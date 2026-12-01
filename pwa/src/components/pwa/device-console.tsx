@@ -140,7 +140,7 @@ export function DeviceConsole({ deviceName, online, projects, slots, onlineSlotI
       <Button variant="default" size="compact-sm" type="button" leftSection={<RefreshCw size={16} />} disabled={loading} onClick={onRefresh}>{copy.refresh}</Button>
     </header>
     {online ? null : <p className="pwa-console-notice" role="status">{copy.offlineNotice}</p>}
-    <p className="pwa-console-notice">{copy.stage2Notice}</p>
+    <p className="pwa-console-notice">{copy.consoleNotice}</p>
     {error ? <div className="pwa-console-error" role="alert"><strong>{copy.errorTitle}</strong><span>{error}</span><Button variant="transparent" size="compact-sm" type="button" onClick={onRefresh}>{t.common.retry}</Button></div> : null}
     {loading && projects.length === 0 && slots.length === 0 ? <p className="pwa-console-loading" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{copy.loading}</p> : null}
     <section className="pwa-card pwa-console-section" aria-labelledby="pwa-console-projects-heading">

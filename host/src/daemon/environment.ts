@@ -26,7 +26,8 @@ function readJson(path: string, maxBytes: number, requirePrivate: boolean): unkn
 }
 
 export function workerEnvironment(root: string, agentDir: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: process.env.PATH || FALLBACK_PATH, PI_CODING_AGENT_DIR: agentDir };
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: process.env.PATH || FALLBACK_PATH, PI_CODING_AGENT_DIR: agentDir,
+    PI_DECK_DATA_ROOT: root, PI_DECK_ATTACHMENT_ROOT: join(root, 'attachments') };
   // Worker 从明确的 Node 可执行文件启动，不继承会偷偷修改 SDK 装配的运行参数。
   delete env.NODE_OPTIONS;
   delete env.NODE_PATH;

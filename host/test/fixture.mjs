@@ -51,21 +51,42 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
     const input = { text, outputClosed: false };
     inputs.push(input);
     res.on('close', () => { input.outputClosed = true; });
+    // 只让带合成标记的第一轮触发 SDK 上下文溢出；压缩后的同一用户轮可以重试成功。
+    if (text.includes('fixture-overflow') && inputs.filter((entry) => entry.text.includes('fixture-overflow')).length === 1) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
+        message: 'Request exceeds the model context window (context_length_exceeded)',
+        type: 'invalid_request_error', code: 'context_length_exceeded',
+      } }));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.flushHeaders();
-    if (text.includes('fixture-hold')) return; // 真实 AbortSignal 须让 loopback 响应关闭。
-    const data = { id: 'synthetic', model: 'synthetic-1', object: 'chat.completion.chunk', created: 0, choices: [{ index: 0, delta: { role: 'assistant', content: 'local fixture' }, finish_reason: null }] };
-    res.write(`data: ${JSON.stringify(data)}\n\n`);
-    res.write(`data: ${JSON.stringify({ ...data, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}\n\n`);
-    res.end('data: [DONE]\n\n');
+    const sse = (delta, finish_reason) => res.write(`data: ${JSON.stringify({ id: 'synthetic', model: 'synthetic-1',
+      object: 'chat.completion.chunk', created: 0, choices: [{ index: 0, delta, finish_reason }],
+      ...(finish_reason ? { usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } } : {}) })}\n\n`);
+    const reply = () => {
+      if (res.destroyed || res.writableEnded) return;
+      const publish = text.includes('fixture-publish') && body.messages?.at(-1)?.role === 'user' &&
+        body.tools?.some((tool) => tool.function?.name === 'publish_file');
+      if (publish) sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_fixture_publication', type: 'function',
+        function: { name: 'publish_file', arguments: JSON.stringify({ path: 'phase3-sample.txt' }) } }] }, null);
+      else {
+        if (text.includes('fixture-reasoning')) sse({ role: 'assistant', reasoning_content: 'synthetic reasoning trace' }, null);
+        sse({ role: 'assistant', content: 'local fixture' }, null);
+      }
+      sse({}, publish ? 'tool_calls' : 'stop');
+      res.end('data: [DONE]\n\n');
+    };
+    if (text.includes('fixture-hold')) { input.release = reply; return; } // 也可验证真实 AbortSignal 关闭连接。
+    reply();
   });
   model.on('connection', (socket) => { modelSockets.add(socket); socket.on('close', () => modelSockets.delete(socket)); });
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
   const modelId = { id: 'synthetic-1', name: 'Synthetic 1', reasoning: false, input: ['text'], contextWindow: 8192, maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${model.address().port}/v1`, api: 'openai-completions', apiKey: 'isolated-fixture-only', models: [modelId, { ...modelId, id: 'synthetic-2' }] } } }));
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${model.address().port}/v1`, api: 'openai-completions', apiKey: 'isolated-fixture-only', models: [modelId, { ...modelId, id: 'synthetic-2' }, { ...modelId, id: 'synthetic-thinking', name: 'Synthetic reasoning', reasoning: true }] } } }));
   writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: 'isolated-fixture-only' } }), { mode: 0o600 });
-  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'synthetic-1', enabledModels: ['fixture/synthetic-1', 'fixture/synthetic-2'], retry: { enabled: false } }));
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'synthetic-1', enabledModels: ['fixture/synthetic-1', 'fixture/synthetic-2', 'fixture/synthetic-thinking'], retry: { enabled: false } }));
   if (extension) writeFileSync(join(agentDir, 'extensions', 'test-fixture.ts'), extension);
   const hostnameStub = join(scratch, 'hostname.mjs');
   writeFileSync(hostnameStub, `import os from 'node:os';
@@ -160,7 +181,7 @@ export async function control(client, f, generation, type, fields = {}, { id = r
 
 export function sessionFrame(slot, type, fields = {}, id = randomUUID()) {
   const base = { type, id, protocol_version: 2, channel_id: 'healthy', ...fields };
-  return type === 'session_hello' ? base : { ...base, session_id: slot.session_id, leaf_id: null };
+  return type === 'session_hello' ? base : { leaf_id: null, ...base, session_id: slot.session_id };
 }
 export async function session(client, f, slot, frame, { padding = 0, awaitResult = true } = {}) {
   const ep = { endpoint_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id };

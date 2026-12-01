@@ -1,0 +1,100 @@
+import { randomUUID } from 'node:crypto';
+import type { SessionManager } from '@earendil-works/pi-coding-agent';
+import {
+  ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
+  ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE, attachmentMetadataSchema, attachmentMessageBindingSchema,
+  type AttachmentMetadata, type ClientFrame, type ServerFrame,
+} from '@pi-deck/protocol/session';
+import { AttachmentStore, AttachmentStoreError } from './attachments/store.js';
+import { AttachmentSourceResolver } from './files/attachment-source.js';
+import { collectPublications } from './files/publications.js';
+import { FileReaderRuntime, type FileScope } from './files/reader.js';
+import { attachmentContent, attachmentDisplayBlocks } from './timeline/attachment_content.js';
+import type { TimelineRuntime, TimelineStarted } from './timeline/runtime.js';
+
+type AttachRequest = Extract<ClientFrame, { type: `attachment_${string}` }>;
+type FileRequest = Extract<ClientFrame, { type: `file_${string}` }>;
+type Prompt = Extract<ClientFrame, { type: 'user_message' }>;
+
+export function isAttachmentFrame(frame: ClientFrame): frame is AttachRequest { return frame.type.startsWith('attachment_'); }
+export function isFileFrame(frame: ClientFrame): frame is FileRequest { return frame.type.startsWith('file_'); }
+
+export class SessionResources {
+  private readonly runtimeId = randomUUID();
+  private readonly uploads: AttachmentStore;
+  private readonly sources: AttachmentSourceResolver;
+  readonly files: FileReaderRuntime;
+  constructor(private readonly manager: SessionManager, root: string | undefined,
+    channelValid: (id: string, owner: string) => boolean) {
+    this.uploads = new AttachmentStore({ runtimeId: this.runtimeId, ...(root ? { rootDir: root } : {}) });
+    this.sources = new AttachmentSourceResolver(root);
+    this.files = new FileReaderRuntime({
+      isCurrent: (scope) => scope.runtimeId === this.runtimeId && scope.sessionId === this.manager.getSessionId() && channelValid(scope.channelId, scope.ownerId),
+      resolve: (_scope, source) => {
+        if (source.kind === 'attachment') return this.sources.resolve(this.manager, source.id);
+        const publication = collectPublications(this.manager).get(source.id);
+        return publication ? { sourcePath: publication.sourcePath, fileName: publication.metadata.file_name, byteLength: publication.metadata.byte_length } : null;
+      },
+    });
+  }
+
+  async attachment(frame: AttachRequest, ownerId: string): Promise<ServerFrame> {
+    const common = { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id, session_id: frame.session_id };
+    const store = this.uploads;
+    if (frame.type === 'attachment_capabilities_request') return {
+      ...common, type: 'attachment_capabilities', upload_scope: store.scopeFor(frame.session_id),
+      max_file_bytes: ATTACHMENT_MAX_FILE_BYTES, max_message_bytes: ATTACHMENT_MAX_MESSAGE_BYTES,
+      max_attachments: ATTACHMENT_MAX_COUNT, chunk_bytes: ATTACHMENT_CHUNK_BYTES, max_in_flight: ATTACHMENT_MAX_IN_FLIGHT,
+    };
+    const base = { ...common, upload_scope: frame.upload_scope };
+    const scope = { ownerId, sessionId: frame.session_id, uploadScope: frame.upload_scope };
+    try {
+      if (frame.type === 'attachment_discard') return { ...base, type: 'attachment_discarded', attachment_id: frame.attachment_id,
+        status: await store.discard(scope, frame.attachment_id) };
+      const state = await (() => {
+        switch (frame.type) {
+          case 'attachment_begin': return store.begin(scope, { uploadId: frame.upload_id, fileName: frame.file_name,
+            mimeType: frame.mime_type, byteLength: frame.byte_length, sha256: frame.sha256, preview: frame.preview });
+          case 'attachment_chunk': return store.write(scope, frame.upload_id, frame.offset, Buffer.from(frame.data_base64, 'base64'));
+          case 'attachment_finish': return store.finish(scope, frame.upload_id);
+          case 'attachment_status_request': return store.status(scope, frame.upload_id);
+          case 'attachment_cancel': return store.cancel(scope, frame.upload_id);
+        }
+      })();
+      return { ...base, type: 'attachment_state', upload_id: state.uploadId, received_bytes: state.receivedBytes,
+        status: state.status, ...(state.attachment ? { attachment: state.attachment } : {}) } as ServerFrame;
+    } catch (reason) {
+      const error = reason instanceof AttachmentStoreError ? reason : new AttachmentStoreError('io_error', true);
+      return { ...base, type: 'attachment_error', ...(frame.type === 'attachment_discard' ? { attachment_id: frame.attachment_id } : { upload_id: frame.upload_id }),
+        code: error.code, retryable: error.retryable };
+    }
+  }
+
+  file(frame: FileRequest, ownerId: string): Promise<ServerFrame> {
+    const scope: FileScope = { ownerId, channelId: frame.channel_id, runtimeId: this.runtimeId, sessionId: frame.session_id, generation: 0 };
+    return this.files.handle(frame, scope);
+  }
+
+  prepare(frame: Prompt, ownerId: string, senderRef: string, timeline: TimelineRuntime): { body: string; metadata: AttachmentMetadata } {
+    const attachmentIds = frame.attachment_ids ?? [];
+    const scope = { ownerId, sessionId: frame.session_id, uploadScope: this.uploads.scopeFor(frame.session_id) };
+    const files = this.uploads.resolve(scope, attachmentIds);
+    const metadata = attachmentMetadataSchema.parse({ version: 1, client_request_id: frame.client_request_id, sender_ref: senderRef,
+      text: frame.text, attachments: files.map((file) => file.descriptor) });
+    const body = attachmentContent(frame.text, files);
+    // 先保护引用再交给 SDK；任何后续异常也不能按“未发送”删掉可能被引用的文件。
+    this.uploads.retain(scope, attachmentIds);
+    timeline.appendDeferredCustom(this.manager, ATTACHMENT_METADATA_TYPE, metadata);
+    return { body, metadata };
+  }
+
+  bind(started: TimelineStarted, metadata: AttachmentMetadata, timeline: TimelineRuntime): TimelineStarted {
+    timeline.appendDeferredCustom(this.manager, ATTACHMENT_MESSAGE_TYPE, attachmentMessageBindingSchema.parse({
+      version: 1, client_request_id: metadata.client_request_id, sender_ref: metadata.sender_ref, message_id: started.eventId,
+    }));
+    return { ...started, blocks: attachmentDisplayBlocks(metadata) };
+  }
+
+  async revoke(owner: string): Promise<void> { await Promise.all([this.uploads.cancelOwner(owner), this.files.cancelOwner(owner)]); }
+  async dispose(): Promise<void> { await Promise.all([this.uploads.dispose(), this.files.dispose()]); }
+}

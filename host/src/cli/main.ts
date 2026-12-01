@@ -46,11 +46,12 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
   const supervisor = new Supervisor(store, {
     agentDir, env: workerEnvironment(store.root, agentDir),
     onEndpoint: () => link.syncEndpoints(),
+    onSessionPush: (slotId, runtimeId, ownerId, ct) => link.pushSession(slotId, runtimeId, ownerId, ct),
     validateStart: (slots) => link.validateCapacity(slots),
     onError: () => process.stderr.write('{"event":"worker_lifecycle_error"}\n'),
   });
   const ctx = { store, supervisor, agentDir, unavailableProjects: new Set<string>(), accepting: () => !stopping };
-  const link = new RelayLink(relayUrl(rawUrl), ctx);
+  const link: RelayLink = new RelayLink(relayUrl(rawUrl), ctx);
   const service = await serveLocal(store.root, (cmd) => executeLocal(ctx, cmd, link));
   await new Promise<void>((done, fail) => {
     const stop = () => {

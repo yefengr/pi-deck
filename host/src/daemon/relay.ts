@@ -10,6 +10,11 @@ import { sanitizeDisplayName } from './display-name.js';
 import { DeckError, type Slot } from './store.js';
 
 const ACK_TIMEOUT_MS = 5_000;
+const OUTPUT_ACK_TIMEOUT_MS = 2_000;
+const MAX_PENDING_OUTPUT_ACKS = 512;
+const PUSH_TTL_MS = 30 * 60_000;
+const MAX_PUSH_SUBSCRIPTIONS = 2048;
+const PUSH_BYTES = 1024 * 1024;
 const MAX_RECONNECT_MS = 15_000;
 const OUTBOUND_SOCKET_BYTES = 8 * 1024 * 1024;
 const OUTBOUND_CONTROL_RESERVE = 512 * 1024;
@@ -27,6 +32,19 @@ type Generation = {
   timer?: NodeJS.Timeout;
   endpointRetry?: NodeJS.Timeout;
   announced: Map<string, Endpoint>;
+};
+type PendingOutput = {
+  gen: Generation;
+  owner: string;
+  timer: NodeJS.Timeout;
+  resolve: (accepted: boolean) => void;
+};
+type PushSubscription = {
+  gen: Generation;
+  owner: string;
+  endpointId: string;
+  runtimeId: string;
+  expiresAt: number;
 };
 type PairOffer = {
   code: string;
@@ -50,6 +68,8 @@ export class RelayLink {
   private closed = false;
   private offer?: PairOffer;
   private controlPending = 0;
+  private readonly pendingOutputs = new Map<string, PendingOutput>();
+  private readonly pushSubscriptions = new Map<string, PushSubscription>();
   private readonly revocations = new Map<string, symbol>();
   private readonly displayHostname?: string;
 
@@ -86,6 +106,8 @@ export class RelayLink {
     this.closed = true;
     clearTimeout(this.retry);
     this.retry = undefined;
+    this.failPendingOutputs();
+    this.pushSubscriptions.clear();
     const gen = this.generation;
     this.generation = undefined;
     this.offer = undefined;
@@ -118,6 +140,10 @@ export class RelayLink {
 
   revoke(owner: string): void {
     this.revocations.delete(owner);
+    this.failPendingOutputs(owner);
+    for (const [key, subscription] of this.pushSubscriptions) {
+      if (subscription.owner === owner) this.pushSubscriptions.delete(key);
+    }
     this.offer = undefined;
     this.syncAcl();
   }
@@ -136,6 +162,7 @@ export class RelayLink {
       if (!this.send(gen, { type: 'endpoint_upsert', control_runtime_id: gen.control, endpoint: ep })) return this.retryEndpoints(gen);
       gen.announced.set(id, ep);
     }
+    this.prunePushSubscriptions(gen);
     clearTimeout(gen.endpointRetry);
     gen.endpointRetry = undefined;
   }
@@ -180,6 +207,10 @@ export class RelayLink {
       this.finishPair(gen);
       return;
     }
+    if (frame.type === 'route_ack') {
+      this.completeOutput(frame.route_id, frame.outcome === 'accepted');
+      return;
+    }
     if (frame.type === 'route') void this.route(gen, frame);
   }
 
@@ -197,10 +228,12 @@ export class RelayLink {
 
   private async route(gen: Generation, route: RouteToHost): Promise<void> {
     let admitted: Promise<string | undefined> | undefined;
+    let outputClass: RouteToHost['traffic_class'] | undefined;
     const owner = route.source_owner_id;
     const permit = this.revocations.get(owner) ?? Symbol('authorization');
     try {
-      admitted = this.admit(gen, route);
+      outputClass = route.purpose === 'session' ? this.sessionTrafficClass(route) : undefined;
+      admitted = this.admit(gen, route, permit, outputClass);
       if (admitted) this.revocations.set(owner, permit);
     }
     catch { /* 非法内层、撤销或过载：丢弃该副本。 */ }
@@ -211,11 +244,16 @@ export class RelayLink {
     }
     try {
       const ct = await admitted;
-      if (ct && this.revocations.get(owner) === permit && this.allowed(owner)) this.respond(gen, route, ct);
+      if (ct && this.revocations.get(owner) === permit && this.allowed(owner)) this.respond(gen, route, ct, outputClass);
     } catch { /* 不输出 ct、SDK 错误或敏感数据。 */ }
   }
 
-  private admit(gen: Generation, route: RouteToHost): Promise<string | undefined> | undefined {
+  private admit(
+    gen: Generation,
+    route: RouteToHost,
+    permit: symbol,
+    outputClass: RouteToHost['traffic_class'] | undefined,
+  ): Promise<string | undefined> | undefined {
     if (route.device_id !== this.ctx.store.state.deviceId || !this.ctx.accepting()) return;
     if (route.target.kind === 'control' && route.target.control_runtime_id !== gen.control) return;
     if (route.purpose === 'pairing') { this.pair(gen, route); return; }
@@ -232,9 +270,11 @@ export class RelayLink {
       return executeControl(this.ctx, route.source_owner_id, request).then(encodeControlResponse).finally(() => this.controlPending--);
     }
     if (route.target.kind === 'session' && route.traffic_class !== 'control') {
+      this.registerPush(gen, route);
       try {
         return this.ctx.supervisor.session(route.target.endpoint_id, route.target.runtime_instance_id, {
           ownerId: route.source_owner_id, ct: route.ct, trafficClass: route.traffic_class,
+          onOutput: (ct) => this.output(gen, route, permit, outputClass ?? 'normal', ct),
         });
       } catch (error) {
         if (!(error instanceof DeckError) || !['capacity', 'stale', 'slot_unknown', 'not_found'].includes(error.code)) throw error;
@@ -286,19 +326,160 @@ export class RelayLink {
     }));
   }
 
-  private respond(gen: Generation, route: RouteToHost, ct: string): void {
-    const sent = this.send(gen, {
-      type: 'route', device_id: route.device_id, purpose: route.purpose, target: route.target, route_id: randomUUID(),
-      traffic_class: route.traffic_class, ct, target_owner_id: route.source_owner_id,
-      ...(route.pair_attempt_id ? { pair_attempt_id: route.pair_attempt_id } : {}),
-    });
+  private respond(gen: Generation, route: RouteToHost, ct: string, trafficClass?: RouteToHost['traffic_class']): void {
+    const sent = this.forward(gen, route, randomUUID(), trafficClass ?? route.traffic_class, ct);
     // 第一阶段会话只产生有界的小回执。若连保留的审计失败回执也不能送出，
     // 保持未知结果，绝不自动重发业务变更。
     if (!sent && route.purpose === 'session') {
       const request = decodeSession(route.ct);
       const failure = Buffer.from(encodeServerFrameV2(sessionError(request, 'internal_error', '会话回执未能送出，请重新同步'))).toString('base64');
-      this.send(gen, { type: 'route', device_id: route.device_id, purpose: 'session', target: route.target,
-        route_id: randomUUID(), traffic_class: route.traffic_class, ct: failure, target_owner_id: route.source_owner_id }, true);
+      this.forward(gen, route, randomUUID(), trafficClass ?? route.traffic_class, failure, true);
+    }
+  }
+
+  /** 单帧输出逐跳等待 Relay ACK；超时或有界队列满时让上游停止，不重发。 */
+  private output(
+    gen: Generation,
+    route: RouteToHost,
+    permit: symbol,
+    trafficClass: RouteToHost['traffic_class'],
+    ct: string,
+  ): Promise<boolean> {
+    if (this.generation !== gen || this.revocations.get(route.source_owner_id) !== permit || !this.allowed(route.source_owner_id)) {
+      return Promise.resolve(false);
+    }
+    if (this.pendingOutputs.size >= MAX_PENDING_OUTPUT_ACKS) return Promise.resolve(false);
+    const routeId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingOutputs.delete(routeId);
+        resolve(false);
+      }, OUTPUT_ACK_TIMEOUT_MS);
+      timer.unref();
+      this.pendingOutputs.set(routeId, { gen, owner: route.source_owner_id, timer, resolve });
+      if (this.forward(gen, route, routeId, trafficClass, ct)) return;
+      clearTimeout(timer);
+      this.pendingOutputs.delete(routeId);
+      resolve(false);
+    });
+  }
+
+  /** 只沿本代已准入且仍公告同一 runtime 的 session_hello 订阅推送；无订阅返回 false。 */
+  async pushSession(slotId: string, runtimeId: string, ownerId: string, ct: string): Promise<boolean> {
+    const gen = this.generation;
+    if (this.closed || !this.ctx.accepting() || gen?.phase !== 'ready' || !this.allowed(ownerId) ||
+        Buffer.byteLength(ct, 'utf8') > PUSH_BYTES) return false;
+    this.prunePushSubscriptions(gen);
+    const targets: PushSubscription[] = [];
+    for (const subscription of this.pushSubscriptions.values()) {
+      if (subscription.gen !== gen || subscription.owner !== ownerId || subscription.endpointId !== slotId ||
+          subscription.runtimeId !== runtimeId) continue;
+      targets.push(subscription);
+    }
+    if (targets.length === 0) return false;
+    const results = await Promise.all(targets.map((target) => this.pushOnce(gen, target, ct)));
+    return results.every(Boolean);
+  }
+
+  private registerPush(gen: Generation, route: RouteToHost): void {
+    if (route.target.kind !== 'session' || !this.ctx.accepting() || !this.allowed(route.source_owner_id)) return;
+    let request;
+    try { request = decodeSession(route.ct); } catch { return; }
+    const endpoint = gen.announced.get(route.target.endpoint_id);
+    if (!endpoint || endpoint.runtime_instance_id !== route.target.runtime_instance_id) return;
+    this.prunePushSubscriptions(gen);
+    const key = this.pushKey(route.source_owner_id, route.target.endpoint_id, route.target.runtime_instance_id);
+    const existing = this.pushSubscriptions.has(key);
+    if ((!existing && this.pushSubscriptions.size >= MAX_PUSH_SUBSCRIPTIONS) ||
+        (!existing && (request.type !== 'session_hello' || request.tool_details !== 1))) return;
+    this.pushSubscriptions.set(key, {
+      gen, owner: route.source_owner_id, endpointId: route.target.endpoint_id,
+      runtimeId: route.target.runtime_instance_id, expiresAt: Date.now() + PUSH_TTL_MS,
+    });
+  }
+
+  private pushOnce(gen: Generation, subscription: PushSubscription, ct: string): Promise<boolean> {
+    if (this.generation !== gen || !this.allowed(subscription.owner) ||
+        gen.announced.get(subscription.endpointId)?.runtime_instance_id !== subscription.runtimeId) {
+      return Promise.resolve(false);
+    }
+    if (this.pendingOutputs.size >= MAX_PENDING_OUTPUT_ACKS) return Promise.resolve(false);
+    const routeId = randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingOutputs.delete(routeId);
+        resolve(false);
+      }, OUTPUT_ACK_TIMEOUT_MS);
+      timer.unref();
+      this.pendingOutputs.set(routeId, { gen, owner: subscription.owner, timer, resolve });
+      const sent = this.send(gen, {
+        type: 'route', device_id: this.ctx.store.state.deviceId, purpose: 'session',
+        target: { kind: 'session', endpoint_id: subscription.endpointId, runtime_instance_id: subscription.runtimeId },
+        route_id: routeId, traffic_class: 'normal', ct, target_owner_id: subscription.owner,
+      });
+      if (sent) return;
+      clearTimeout(timer);
+      this.pendingOutputs.delete(routeId);
+      resolve(false);
+    });
+  }
+
+  private pushKey(owner: string, endpointId: string, runtimeId: string): string {
+    return `${owner}\u0000${endpointId}\u0000${runtimeId}`;
+  }
+
+  private prunePushSubscriptions(gen?: Generation): void {
+    const now = Date.now();
+    for (const [key, subscription] of this.pushSubscriptions) {
+      const announced = subscription.gen.announced.get(subscription.endpointId);
+      if (subscription.expiresAt <= now || subscription.gen !== this.generation ||
+          (gen !== undefined && subscription.gen !== gen) ||
+          announced?.runtime_instance_id !== subscription.runtimeId) {
+        this.pushSubscriptions.delete(key);
+      }
+    }
+  }
+
+  private completeOutput(routeId: string, accepted: boolean): void {
+    const pending = this.pendingOutputs.get(routeId);
+    if (!pending) return;
+    this.pendingOutputs.delete(routeId);
+    clearTimeout(pending.timer);
+    pending.resolve(accepted && pending.gen === this.generation);
+  }
+
+  private failPendingOutputs(owner?: string, gen?: Generation): void {
+    for (const [routeId, pending] of this.pendingOutputs) {
+      if (owner !== undefined && pending.owner !== owner) continue;
+      if (gen !== undefined && pending.gen !== gen) continue;
+      this.pendingOutputs.delete(routeId);
+      clearTimeout(pending.timer);
+      pending.resolve(false);
+    }
+  }
+
+  private forward(
+    gen: Generation,
+    route: RouteToHost,
+    routeId: string,
+    trafficClass: RouteToHost['traffic_class'],
+    ct: string,
+    failure = false,
+  ): boolean {
+    return this.send(gen, {
+      type: 'route', device_id: route.device_id, purpose: route.purpose, target: route.target, route_id: routeId,
+      traffic_class: trafficClass, ct, target_owner_id: route.source_owner_id,
+      ...(route.pair_attempt_id ? { pair_attempt_id: route.pair_attempt_id } : {}),
+    }, failure);
+  }
+
+  /** history 输出由初始请求推断 bulk；其余沿用入站类，不逐片解码 Worker ct。 */
+  private sessionTrafficClass(route: RouteToHost): RouteToHost['traffic_class'] {
+    if (route.traffic_class === 'bulk') return 'bulk';
+    try {
+      return decodeSession(route.ct).type === 'session_sync' ? 'bulk' : 'normal';
+    } catch {
+      return 'normal';
     }
   }
 
@@ -338,6 +519,10 @@ export class RelayLink {
   private disconnected(gen: Generation): void {
     clearTimeout(gen.timer);
     clearTimeout(gen.endpointRetry);
+    this.failPendingOutputs(undefined, gen);
+    for (const [key, subscription] of this.pushSubscriptions) {
+      if (subscription.gen === gen) this.pushSubscriptions.delete(key);
+    }
     if (this.generation !== gen) return;
     this.generation = undefined;
     this.offer = undefined;

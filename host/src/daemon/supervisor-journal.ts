@@ -5,6 +5,9 @@ import { canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, type Se
 
 export const LIVE_STATES: ReadonlySet<Slot['state']> = new Set(['starting', 'ready', 'running', 'stopping']);
 
+/** 落盘状态只接受小写 UUID 形式的公开会话 ID。 */
+const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 export function slotSummary(slot: Slot): SlotSummary {
   const { slot_id, project_id, session_id, state, runtime_instance_id } = slot;
   return {
@@ -110,6 +113,47 @@ export class SlotJournal {
       slot.sessionPath = claim.path;
       if (claim.identity !== undefined) slot.fileIdentity = claim.identity;
       else delete slot.fileIdentity;
+    });
+  }
+
+  /**
+   * 会话换代：Worker 已在同 runtime 内销毁旧 SDK 会话，这里只把槽位的公开 ID
+   * 与新的原生会话路径一次性落盘；旧会话不可恢复，因此不保留旧身份也不回滚。
+   */
+  replaceSession(
+    slotId: string,
+    runtimeId: string,
+    previousSessionId: string,
+    sessionId: string,
+    proposedPath: string,
+  ): Slot {
+    const slot = this.requireSlot(slotId);
+    if (slot.runtime_instance_id !== runtimeId || slot.session_id !== previousSessionId) {
+      throw new DeckError('stale');
+    }
+    if (slot.state !== 'ready' && slot.state !== 'running') throw new DeckError('slot_unknown');
+    if (sessionId === previousSessionId) throw new DeckError('request_conflict');
+    if (!SESSION_ID_PATTERN.test(sessionId)) throw new DeckError('runtime_error');
+    const file = canonicalizeSessionFile(proposedPath, this.sessionsRoot, 'runtime_error');
+    // 新原生会话必须尚未落盘：已有文件说明计划被复用或指向已登记的会话。
+    if (file.identity !== undefined) throw new DeckError('request_conflict');
+    if (this.store.state.slots.some((other) => other.session_id === sessionId)) {
+      throw new DeckError('request_conflict');
+    }
+    // 任何已登记槽位路径（含本槽位旧路径）都视为占用，不允许被新会话接管。
+    if (this.store.state.slots.some((other) => other.sessionPath === file.path)) {
+      throw new DeckError('request_conflict');
+    }
+    this.assertPathAvailable(file.path, file.identity, slotId);
+    return this.store.update((draft) => {
+      const target = draft.slots.find((candidate) => candidate.slot_id === slotId);
+      if (!target || target.runtime_instance_id !== runtimeId || target.session_id !== previousSessionId) {
+        throw new DeckError('stale');
+      }
+      target.session_id = sessionId;
+      target.sessionPath = file.path;
+      delete target.fileIdentity;
+      return { ...target };
     });
   }
 

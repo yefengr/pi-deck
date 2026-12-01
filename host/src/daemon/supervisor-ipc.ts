@@ -3,6 +3,7 @@
 // 由监督器按保守路径断开对应子进程。会话正文（ct）不写入任何日志或 stdout。
 
 import type { ChildProcess } from 'node:child_process';
+import { identitySchema } from '@pi-deck/protocol/outer';
 import { z } from 'zod';
 
 export type TrafficClass = 'normal' | 'bulk';
@@ -11,13 +12,22 @@ export type TrafficClass = 'normal' | 'bulk';
 export const SESSION_BYTES = 4 * 1024 * 1024;
 /** 每个 traffic class 的在途 + 排队任务数上限。 */
 export const SESSION_TASKS = 32;
+/** Worker 单帧输出上限；足够容纳 512 KiB v2 chunk 的 Base64 编码。 */
+export const OUTPUT_BYTES = 1024 * 1024;
+/** Worker 主动推送的会话帧上限；与 task 输出独立计量。 */
+export const PUSH_BYTES = 1024 * 1024;
 
 const MAX_PATH_CHARS = 4096;
 const MAX_CT_CHARS = Math.ceil((SESSION_BYTES * 4) / 3) + 4;
+const MAX_OUTPUT_CT_CHARS = Math.ceil((OUTPUT_BYTES * 4) / 3) + 4;
+const MAX_PUSH_CT_CHARS = Math.ceil((PUSH_BYTES * 4) / 3) + 4;
 
 const tokenSchema = z.string().min(1).max(96);
+const seqSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const sessionPathSchema = z.string().min(1).max(MAX_PATH_CHARS);
 const ctSchema = z.string().min(1).max(MAX_CT_CHARS);
+const outputCtSchema = z.string().min(1).max(MAX_OUTPUT_CT_CHARS);
+const pushCtSchema = z.string().min(1).max(MAX_PUSH_CT_CHARS);
 
 const planSchema = z.strictObject({
   type: z.literal('plan'),
@@ -41,6 +51,20 @@ const resultSchema = z.strictObject({
   ct: ctSchema.optional(),
 });
 
+const outputSchema = z.strictObject({
+  type: z.literal('output'),
+  id: tokenSchema,
+  seq: seqSchema,
+  ct: outputCtSchema,
+});
+
+const pushSchema = z.strictObject({
+  type: z.literal('push'),
+  id: tokenSchema,
+  ownerId: identitySchema,
+  ct: pushCtSchema,
+});
+
 const noticeSchema = z.strictObject({
   type: z.literal('notice'),
   code: z.literal('unsupported_ui'),
@@ -55,15 +79,41 @@ const disposedSchema = z.strictObject({ type: z.literal('disposed') });
 
 const admitSchema = z.strictObject({ type: z.literal('admit'), id: tokenSchema });
 
+// 会话换代计划只来自 SDK 唯一 private 子会话的计划，不接受客户端路径。
+const replacePlanSchema = z.strictObject({
+  type: z.literal('replace_plan'),
+  id: tokenSchema,
+  previousSessionId: tokenSchema,
+  sessionId: tokenSchema,
+  sessionPath: sessionPathSchema,
+});
+
+// detached turn：Worker 在没有在途请求任务时仍要执行一轮，必须先拿到父进程的显式有界授权。
+const turnStartSchema = z.strictObject({
+  type: z.literal('turn_start'),
+  id: tokenSchema,
+  ownerId: identitySchema,
+});
+
+const turnDoneSchema = z.strictObject({
+  type: z.literal('turn_done'),
+  id: tokenSchema,
+});
+
 const workerMessageSchema = z.union([
   planSchema,
   readySchema,
   failedSchema,
   resultSchema,
+  outputSchema,
+  pushSchema,
   noticeSchema,
   workingSchema,
   disposedSchema,
   admitSchema,
+  replacePlanSchema,
+  turnStartSchema,
+  turnDoneSchema,
 ]);
 
 export type WorkerMessage = z.infer<typeof workerMessageSchema>;
@@ -81,6 +131,10 @@ export type ParentMessage =
   | { type: 'task'; id: string; ownerId: string; ct: string; trafficClass: TrafficClass }
   | { type: 'revoke'; ownerId: string }
   | { type: 'permit'; id: string; allowed: boolean }
+  | { type: 'replace_grant'; id: string; allowed: boolean }
+  | { type: 'turn_permit'; id: string; allowed: boolean }
+  | { type: 'output_ack'; id: string; seq: number; accepted: boolean }
+  | { type: 'push_ack'; id: string; accepted: boolean }
   | { type: 'stop' };
 
 /**

@@ -23,6 +23,12 @@ const protocolErrorMessages: Record<string, string> = {
   invalid_message: "Pi rejected this message. Check it and try again.",
 };
 
+const workerFeedback: Record<string, string> = {
+  "unsupported_type:extension_ui_unsupported": "This extension dialog was cancelled because it is not available in Pi Deck.",
+  "internal_error:delivery_journal_full": "This session reached its delivery record limit. Start a new session to send more messages.",
+  "internal_error:delivery_journal_unavailable": "This session could not save delivery records. Start a new session to avoid duplicate sends.",
+};
+
 // 只保留明确的产品文案，异常字符串不能通过关键词匹配进入界面。
 const messageReplacements: Record<string, string> = {
   "Relay is not connected.": "Message could not be sent. Check the connection and try again.",
@@ -37,6 +43,7 @@ const safeMessages = new Set([
   ...Object.values(fallbackMessages),
   ...Object.values(messageReplacements),
   ...Object.values(protocolErrorMessages),
+  ...Object.values(workerFeedback),
   "Too many unconfirmed messages or attachments. Wait for delivery confirmation before sending more.",
   "Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.",
   "Could not read saved conversations.",
@@ -73,7 +80,9 @@ export function safeFeedbackMessage(message: string | null | undefined, source: 
   return safeMessages.has(message) ? message : fallbackMessages[source];
 }
 
-export function safeProtocolFeedbackMessage(code: string): string {
+export function safeProtocolFeedbackMessage(code: string, detail?: string): string {
+  const key = `${code}:${detail ?? ""}`;
+  if (Object.hasOwn(workerFeedback, key)) return workerFeedback[key];
   return Object.hasOwn(protocolErrorMessages, code) ? protocolErrorMessages[code] : fallbackMessages.protocol;
 }
 
@@ -97,6 +106,9 @@ const zhFeedback: Record<string, string> = {
   "This session is out of date. Reconnect and try again.": "当前会话已过期，请重新连接后重试。",
   "This message is too large to send.": "这条消息太大，无法发送。",
   "This operation is not supported. Update Pi and try again.": "不支持此操作，请更新 Pi 后重试。",
+  "This extension dialog was cancelled because it is not available in Pi Deck.": "Pi Deck 暂不支持此扩展弹窗，已安全取消。",
+  "This session reached its delivery record limit. Start a new session to send more messages.": "当前会话已达到投递记录上限。请新建会话后继续发送。",
+  "This session could not save delivery records. Start a new session to avoid duplicate sends.": "当前会话无法保存投递记录。为避免重复发送，请新建会话。",
   "Refresh Pi Deck to update this app and reconnect.": "请刷新 Pi Deck，更新页面后重新连接。",
   "Pi rejected this message. Check it and try again.": "Pi 拒绝了这条消息，请检查后重试。",
   "Message could not be sent. Check the connection and try again.": "消息未能发送，请检查连接后重试。",

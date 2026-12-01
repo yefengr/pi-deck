@@ -7,7 +7,7 @@ Pi Deck 通过 PWA 管理电脑上的授权项目和受管会话。一个本机 
 | `packages/protocol/` | 浏览器可用的 v3 信封、v1 配对／控制与 v2 会话编解码 |
 | `relay/` | 认证、设备发现、透明转发、逐连接 credit 和端点公平调度 |
 | `host/` | 前台 CLI、私有本机控制 socket、身份／ACL、Worker 监督及 SDK 1.7.0 装配 |
-| `pwa/` | 设备级配对、项目／实例控制台、隔离本地历史与最小会话；[运行说明](pwa/README.md) |
+| `pwa/` | 设备级配对、项目／实例控制台、隔离本地历史与实时会话；[运行说明](pwa/README.md) |
 
 ## 本地验证
 
@@ -20,7 +20,7 @@ pnpm verify
 pnpm --filter pwa test:e2e:phase2
 ```
 
-根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 受影响浏览器组件测试、路由脚本检查及生产构建。阶段2 E2E 使用生产 PWA、真实本机 Relay／Host／SDK Worker，覆盖配对、控制与最小会话。Host 测试创建临时 HOME、Pi profile 和项目，通过 loopback 启动本地 Relay 与假模型，且清理自有进程；运行测试不需要现有 Pi 凭据。`pnpm --filter @pi-deck/relay start` 默认只监听 `127.0.0.1:3000`。
+根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 受影响浏览器组件测试、路由脚本检查及生产构建。浏览器 E2E 使用生产 PWA、真实本机 Relay／Host／SDK Worker，覆盖零 Worker 配对、控制、同槽位新建会话以及双 Owner 实时会话和私有队列。Host 测试创建临时 HOME、Pi profile 和项目，通过 loopback 启动本地 Relay 与假模型，且清理自有进程；运行测试不需要现有 Pi 凭据。`pnpm --filter @pi-deck/relay start` 默认只监听 `127.0.0.1:3000`。
 
 ## PWA 生产预览
 
@@ -57,4 +57,4 @@ pi-deck project remove <project-id> --force
 - `project remove` 遇到活跃 Worker 会拒绝；`--force` 先受控停止。若无法证明旧写入者已退出，槽位保持 `unknown`，即使 PID 消失也不恢复、不认领、不自动杀进程。启动结果记录保留在本机，达到 4096 条或 4 MiB 状态上限时拒绝新操作而不自动淘汰去重记录。
 - 正常停止等待 SDK `dispose()`、直接子进程退出并检查其进程组。第三方扩展和程序不应创建脱离 Worker 生命周期的后台写入者；主进程无法可靠控制主动脱组的任意同用户进程。异常窗口不靠 PID 判断可恢复，须由操作者核查外部进程与原生文件；当前不提供自动解除 `unknown` 的命令。Pi 终端本身不遵守 Deck 的锁，不要同时用终端 Pi 写入同一会话。
 
-当前阶段2支持设备配对、项目／实例控制及普通文本、手动 `model_set`、Ping。普通文本回执仍为 `unknown_delivery`，不表示正式提交成功。成熟时间线、附件、文件、工具详情与状态组件保留，阶段3再接完整 Worker 能力；服务安装、线上部署和 iOS 真机验收留到阶段4。
+正式会话使用 Pi 的原生历史，支持分页同步、流式正文和思考、队列、模型／思考切换、附件、发布文件、工具详情和会话状态。新建会话沿用当前槽位并保留旧历史。普通消息只有确认原生记录后才报告提交；无法确认时显示投递未知，不自动重发。远程扩展弹窗暂不支持，会安全取消并提示。服务安装、线上部署和 iOS 真机验收留到后续阶段。

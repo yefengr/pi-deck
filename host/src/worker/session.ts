@@ -8,19 +8,25 @@ export function decodeSession(ct: string): ClientFrame {
   return decodeClientFrameV2(bytes);
 }
 
+const MODEL_LIST_LIMIT = 1024;
+function wireModel(model: NonNullable<AgentSessionRuntime['session']['model']>) {
+  return { id: model.id, name: model.name, provider: model.provider, reasoning: model.reasoning,
+    context_window: model.contextWindow, vision: model.input.includes('image') };
+}
+
 const UNSUPPORTED: Extract<ServerFrame, { type: 'protocol_error' }>['code'] = 'unsupported_type';
 export function sessionError(frame: ClientFrame, code: Extract<ServerFrame, { type: 'protocol_error' }>['code'], message: string): ServerFrame {
   return { type: 'protocol_error', protocol_version: 2, target_channel_id: frame.channel_id, in_reply_to: frame.id, code, message };
 }
 
-export async function executeSession(runtime: AgentSessionRuntime, frame: ClientFrame, owner: string): Promise<ServerFrame> {
+export async function executeSession(runtime: AgentSessionRuntime, frame: ClientFrame, owner: string, leaf: string | null = null, advanced = false): Promise<ServerFrame> {
   const session = runtime.session;
   const direct = { protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id };
   if (frame.type === 'session_hello') {
     return { ...direct, type: 'session_ready', session_id: session.sessionId, leaf_id: null, head_seq: 0,
       self_sender_ref: createHash('sha256').update(owner).digest('hex').slice(0, 32) };
   }
-  if (frame.session_id !== session.sessionId || ('leaf_id' in frame && frame.leaf_id !== null)) {
+  if (frame.session_id !== session.sessionId || ('leaf_id' in frame && frame.leaf_id !== leaf)) {
     return sessionError(frame, 'invalid_leaf', '会话或分支已变更');
   }
   switch (frame.type) {
@@ -35,6 +41,27 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
     }
     case 'user_message_status_request':
       return { ...direct, type: 'user_message_status', session_id: session.sessionId, leaf_id: null, client_request_id: frame.client_request_id, status: 'unknown_delivery' };
+    case 'extension_info_request':
+      return advanced ? { ...direct, type: 'extension_info', version: '1.7.0' } : sessionError(frame, UNSUPPORTED, '当前未接通此能力');
+    case 'list_models': {
+      if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
+      const scoped = session.scopedModels.map(({ model }) => model);
+      const available = scoped.length ? scoped : await runtime.services.modelRuntime.getAvailable();
+      return { ...direct, type: 'models_list', models: available.slice(0, MODEL_LIST_LIMIT).map(wireModel),
+        ...(session.model ? { current: wireModel(session.model) } : {}), thinking_level: session.thinkingLevel };
+    }
+    case 'thinking_set': {
+      if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
+      session.setThinkingLevel(frame.level);
+      return { ...direct, type: 'action_ok', action: 'thinking_set', thinking_level: session.thinkingLevel };
+    }
+    case 'session_compact': {
+      if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
+      try {
+        const compacted = await session.compact();
+        return { ...direct, type: 'action_ok', action: 'session_compact', phase: compacted ? 'completed' : 'cancelled' };
+      } catch { return { ...direct, type: 'action_error', action: 'session_compact', error: '压缩未完成' }; }
+    }
     case 'model_set': {
       const scoped = session.scopedModels.map(({ model }) => model);
       const models = scoped.length ? scoped : await runtime.services.modelRuntime.getAvailable(frame.provider);
@@ -42,8 +69,7 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       if (!model) return sessionError(frame, 'invalid_message', '所选模型不可用');
       await session.setModel(model, { persist: true });
       return { ...direct, type: 'action_ok', action: 'model_set', thinking_level: session.thinkingLevel,
-        model: { id: model.id, name: model.name, provider: model.provider, reasoning: model.reasoning,
-          context_window: model.contextWindow, vision: model.input.includes('image') } };
+        model: wireModel(model) };
     }
     default: return sessionError(frame, UNSUPPORTED, '本阶段不支持此会话操作');
   }

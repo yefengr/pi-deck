@@ -12,7 +12,17 @@ export type QueuedTask = {
   readonly trafficClass: TrafficClass;
   readonly bytes: number;
   readonly resolve: (value: string | undefined) => void;
+  /** 可选的流式输出；返回 false 表示接收方停止接收。任务结算后释放引用。 */
+  onOutput?: (ct: string) => Promise<boolean>;
   settled: boolean;
+  /** Worker 的 permit 已获准；只有获准后的任务才接受输出。 */
+  admitted: boolean;
+  /** 下一片期望的 Worker 序号。 */
+  outputNext: number;
+  /** 当前等待接收方确认的序号；同一任务最多一个。 */
+  outputPending?: number;
+  /** 接收方拒绝、撤销或协议违背后不再接收任何输出。 */
+  outputClosed: boolean;
 };
 
 type Bucket = {
@@ -100,6 +110,9 @@ export class TaskQueue {
   private settle(task: QueuedTask, ct: string | undefined): void {
     if (task.settled) return;
     task.settled = true;
+    task.outputClosed = true;
+    // 结算后不再持有接收方监听器；在途 ACK 由代次/任务校验自行失效。
+    task.onOutput = undefined;
     const bucket = this.buckets[task.trafficClass];
     bucket.count -= 1;
     bucket.bytes -= task.bytes;

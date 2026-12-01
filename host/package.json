@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": { "pi-deck": "./dist/cli/main.js" },
+  "bin": {
+    "pi-deck": "./dist/cli/main.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
@@ -12,11 +14,14 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",
     "@pi-deck/protocol": "workspace:*",
+    "typebox": "1.3.27",
     "ws": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@pi-deck/relay": "workspace:*",
-    "@types/node": "catalog:", "@types/ws": "catalog:", "typescript": "catalog:"
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "typescript": "catalog:"
   }
 }

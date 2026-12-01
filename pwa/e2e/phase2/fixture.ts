@@ -78,7 +78,8 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
 /** 本地历史样本只用于离线读取回归；不伪造当前 Worker 的正式提交或时间线回包。 */
 export async function seedReadOnlyHistory(page: Page, deviceId: string, slotId: string) {
   const eventId = randomUUID();
-  const event = parseTimelineEventV2({ event_id: eventId, event_seq: 1, session_id: randomUUID(), leaf_id: "cached-leaf", timestamp: Date.now(), group_id: "cached-group", kind: "user", message_id: eventId, blocks: [{ type: "text", text: "本地只读回归样本" }], origin: "extension", delivery: "normal", status: "committed" });
+  const event = { event_id: eventId, event_seq: 1, session_id: randomUUID(), leaf_id: "cached-leaf", timestamp: Date.now(), group_id: "cached-group", kind: "user", message_id: eventId, blocks: [{ type: "text", text: "本地只读回归样本" }], origin: "extension", delivery: "normal", status: "committed" };
+  parseTimelineEventV2(event);
   await page.evaluate(async ({ deviceId, slotId, event }) => {
     if (location.hostname !== "127.0.0.1") throw new Error("cache fixture must stay on loopback");
     const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("pi-deck"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });

@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
-import type { AgentSession, AgentSessionRuntime, ExtensionUIContext, SessionManager } from '@earendil-works/pi-coding-agent';
+import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
+import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
 
 export type WorkerInit = { cwd: string; agentDir: string; sessionId: string; sessionPath?: string };
 export type Sdk = typeof import('@earendil-works/pi-coding-agent');
@@ -16,17 +17,36 @@ export async function planSession(init: WorkerInit): Promise<{ sdk: Sdk; fresh?:
   return { sdk, fresh, planned };
 }
 
-export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: string, fresh?: SessionManager): Promise<AgentSessionRuntime> {
+type RuntimeHooks = { input?(source: InputSource): void; status?(payload: unknown): void; publication?: PublishFileToolOptions;
+  leaseNewSession?(previousSessionId: string, sessionId: string, path: string): Promise<boolean>; };
+
+export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: string, fresh?: SessionManager, hooks: RuntimeHooks = {}): Promise<AgentSessionRuntime> {
   const sessionManager = fresh ?? sdk.SessionManager.open(nativePath);
   if (realpathSync(sessionManager.getCwd()) !== init.cwd || sessionManager.getSessionId() !== init.sessionId ||
       sessionManager.getSessionFile() !== nativePath) throw new Error('invalid native target');
+  let leasedPath = nativePath;
+  let leasedId = init.sessionId;
   return sdk.createAgentSessionRuntime(async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
-    if (realpathSync(cwd) !== init.cwd || agentDir !== init.agentDir || sessionManager.getSessionFile() !== nativePath ||
-        sessionManager.getSessionId() !== init.sessionId) throw new Error('unleased native target');
+    if (realpathSync(cwd) !== init.cwd || agentDir !== init.agentDir) throw new Error('unleased native target');
+    const nextPath = sessionManager.getSessionFile();
+    const nextId = sessionManager.getSessionId();
+    if (nextPath !== leasedPath || nextId !== leasedId) {
+      // SDK 的 new 生命周期已退出旧 session，此处尚未装配或允许扩展写新文件。
+      if (!nextPath || sessionStartEvent?.reason !== 'new' || !await hooks.leaseNewSession?.(leasedId, nextId, nextPath)) {
+        throw new Error('unleased native target');
+      }
+      leasedPath = nextPath;
+      leasedId = nextId;
+    }
     const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
     const services = await sdk.createAgentSessionServices({
       cwd, agentDir, settingsManager,
       resourceLoaderOptions: { extensionFactories: [
+        { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
+          pi.on('input', (event) => { hooks.input?.(event.source); });
+          if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));
+          pi.events.on('pi-reach:status', (payload) => hooks.status?.(payload));
+        } },
         { name: 'codemode', factory: sdk.createCodemodeExtension(), builtin: true, replaceable: true },
         { name: 'tool-search', factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },
         { name: 'mcp', factory: sdk.createMcpExtension(), builtin: true, replaceable: true },
@@ -60,21 +80,26 @@ function safeUi(sdk: Sdk, notice: () => void): ExtensionUIContext {
   };
 }
 
-export async function bindRuntime(sdk: Sdk, runtime: AgentSessionRuntime, nativePath: string, hooks: {
+export async function bindRuntime(sdk: Sdk, runtime: AgentSessionRuntime, getLeasedPath: () => string | undefined, hooks: {
   notice(): void; shutdown(): void; working(value: boolean): void;
+  event?(event: AgentSessionEvent): void;
+  error?(error: ExtensionError): void;
+  rebind?(session: AgentSession): void | Promise<void>;
 }): Promise<() => void> {
   const uiContext = safeUi(sdk, hooks.notice);
   const denyReplacement = async () => { hooks.notice(); return { cancelled: true }; };
   let unsubscribe: (() => void) | undefined;
   const rebindSession = async (session: AgentSession) => {
-    if (session.sessionFile !== nativePath) throw new Error('unleased native target');
+    if (!session.sessionFile || session.sessionFile !== getLeasedPath()) throw new Error('unleased native target');
     unsubscribe?.();
+    await hooks.rebind?.(session);
     unsubscribe = session.subscribe((event) => {
       if (event.type === 'agent_start') hooks.working(true);
       if (event.type === 'agent_end') hooks.working(false);
+      hooks.event?.(event);
     });
     await session.bindExtensions({
-      uiContext, mode: 'rpc', shutdownHandler: hooks.shutdown, onError: () => undefined,
+      uiContext, mode: 'rpc', shutdownHandler: hooks.shutdown, onError: hooks.error ?? (() => undefined),
       commandContextActions: {
         waitForIdle: () => session.waitForIdle(), newSession: denyReplacement, fork: denyReplacement,
         switchSession: denyReplacement, navigateTree: denyReplacement, reload: async () => hooks.notice(),

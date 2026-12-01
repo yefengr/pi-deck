@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { OperationResult, SlotSummary } from '@pi-deck/protocol/control';
 
+import { decodeSession } from '../worker/session.js';
 import { DeckError, type Operation, type Slot, type Store } from './store.js';
 import {
   canonicalizeDirectory,
@@ -12,12 +13,14 @@ import {
   type SessionFile,
 } from './supervisor-paths.js';
 import {
+  PUSH_BYTES,
   SESSION_BYTES,
   parseWorkerMessage,
   sendToWorker,
   type ParentMessage,
   type TrafficClass,
   type WorkerFailureCode,
+  type WorkerMessage,
 } from './supervisor-ipc.js';
 import { TaskQueue, type QueuedTask } from './supervisor-queue.js';
 import { deferred, resolveWorkerEntry, spawnWorker, terminateWorker, withTimeout, type Deferred } from './supervisor-process.js';
@@ -31,6 +34,8 @@ export type SupervisorOptions = {
   onError?: () => void;
   /** 基于全端点快照阻断超预算启动；抛出即拒绝启动。 */
   validateStart?: (slots: Slot[]) => void;
+  /** Worker 会话主动推送；返回 false 表示未送达任何当前订阅方。 */
+  onSessionPush?: (slotId: string, runtimeId: string, ownerId: string, ct: string) => Promise<boolean>;
   /** Worker 环境；缺省继承父进程（调用方负责隔离）。 */
   env?: NodeJS.ProcessEnv;
   stopTimeoutMs?: number;
@@ -44,7 +49,10 @@ type Runtime = {
   runtimeId: string;
   ownerId: string;
   stopPromise?: Promise<SlotSummary>;
-  revokeTimer?: NodeJS.Timeout;
+  /** revoke 后等待 Worker 响应的有界 watchdogs；退出或停止时统一清除。 */
+  revokeTimers: Set<NodeJS.Timeout>;
+  /** detached turn：无在途请求任务仍占用该 Worker 的唯一执行权，用于 revoke 时定位。 */
+  turn?: { id: string; ownerId: string };
   child: ReturnType<typeof spawnWorker>;
   pid: number;
   queue: TaskQueue;
@@ -56,6 +64,8 @@ type Runtime = {
   abortReason?: Error;
   plan: Deferred<{ sessionPath: string }>;
   ready: Deferred<{ sessionId?: string; sessionPath?: string }>;
+  /** 每个 runtime 同时只允许一个 push 在途，与 task 输出独立。 */
+  push?: { id: string; ownerId: string };
 };
 
 const TASK_STATES: ReadonlySet<Slot['state']> = new Set(['ready', 'running']);
@@ -87,6 +97,9 @@ export class Supervisor {
   private readonly sessionsRoot: string;
   private readonly journal: SlotJournal;
   private readonly onEndpoint: (slot: Slot) => void;
+  private readonly onSessionPush:
+    | ((slotId: string, runtimeId: string, ownerId: string, ct: string) => Promise<boolean>)
+    | undefined;
   private readonly onError: (() => void) | undefined;
   private readonly validateStart: ((slots: Slot[]) => void) | undefined;
   private readonly childEnv: NodeJS.ProcessEnv;
@@ -104,6 +117,7 @@ export class Supervisor {
     this.sessionsRoot = canonicalizeDirectory(join(this.agentDir, 'sessions'), 'runtime_error');
     this.journal = new SlotJournal(store, this.sessionsRoot);
     this.onEndpoint = options.onEndpoint;
+    this.onSessionPush = options.onSessionPush;
     this.onError = options.onError;
     this.validateStart = options.validateStart;
     this.childEnv = { ...(options.env ?? process.env) };
@@ -207,7 +221,12 @@ export class Supervisor {
   session(
     slotId: string,
     runtimeId: string,
-    task: { ownerId: string; ct: string; trafficClass: TrafficClass },
+    task: {
+      ownerId: string;
+      ct: string;
+      trafficClass: TrafficClass;
+      onOutput?: (ct: string) => Promise<boolean>;
+    },
   ): Promise<string | undefined> {
     if (this.shuttingDown) throw new DeckError('shutting_down');
     const slot = this.journal.requireSlot(slotId);
@@ -226,6 +245,8 @@ export class Supervisor {
     const result = deferred<string | undefined>();
     runtime.queue.enqueue({
       id, ownerId: task.ownerId, ct: task.ct, trafficClass: task.trafficClass, bytes, settled: false,
+      ...(task.onOutput !== undefined ? { onOutput: task.onOutput } : {}),
+      admitted: false, outputNext: 0, outputClosed: false,
       resolve: (value) => { usage.tasks--; usage.bytes -= bytes; result.resolve(value); },
     });
     usage.tasks++;
@@ -240,16 +261,39 @@ export class Supervisor {
       if (runtime.ownerId === ownerId && runtime.phase === 'starting') {
         void this.stop(runtime.slotId).catch(() => this.safeOnError());
       }
+      if (runtime.phase !== 'ready') continue;
+      const inFlight = runtime.queue.inFlight;
+      const activeTask = inFlight !== undefined && inFlight.ownerId === ownerId ? inFlight : undefined;
       // revoke 优先于积压。同步扩展不响应 IPC 时，退回该 Worker 的有界停机，不停其它槽位。
-      if (runtime.queue.inFlight?.ownerId !== ownerId) continue;
-      const revokedTask = runtime.queue.inFlight.id;
+      if (activeTask) activeTask.outputClosed = true;
+      const activeTurn = runtime.turn?.ownerId === ownerId ? runtime.turn : undefined;
+      const revokedTaskId = activeTask?.id;
+      const revokedTurnId = activeTurn?.id;
+      // 闭包只针对本次 revoke 捕捉的 task/turn 与 Owner：其它 Owner 的执行不受牵连。
       const force = () => {
-        if (runtime.queue.inFlight?.id !== revokedTask || runtime.phase !== 'ready') return;
+        if (runtime.phase !== 'ready') return;
+        const current = runtime.queue.inFlight;
+        const taskStillActive = revokedTaskId !== undefined && current?.id === revokedTaskId && current.ownerId === ownerId;
+        const turnStillActive =
+          revokedTurnId !== undefined && runtime.turn?.id === revokedTurnId && runtime.turn.ownerId === ownerId;
+        if (!taskStillActive && !turnStillActive) return;
         void this.stop(runtime.slotId).catch(() => this.safeOnError());
       };
-      if (!sendToWorker(runtime.child, { type: 'revoke', ownerId }, force)) force();
-      clearTimeout(runtime.revokeTimer);
-      runtime.revokeTimer = setTimeout(force, REVOKE_STOP_MS);
+      const active = revokedTaskId !== undefined || revokedTurnId !== undefined;
+      // 每个 ready Worker 都收到 revoke：即使没有活动执行，也要清掉该 Owner 的异步资源。
+      // 只有该 Owner 还有在执行的请求任务或 detached turn 时，IPC 失败才退回停机。
+      const sent = sendToWorker(runtime.child, { type: 'revoke', ownerId }, () => {
+        if (active) force();
+        else this.safeOnError();
+      });
+      if (sent === false && active) force();
+      if (!active) continue;
+      // 成功入队后仍兜底：Worker 可能收到消息却不真正中止。
+      const timer = setTimeout(() => {
+        runtime.revokeTimers.delete(timer);
+        force();
+      }, REVOKE_STOP_MS);
+      runtime.revokeTimers.add(timer);
     }
   }
 
@@ -319,6 +363,7 @@ export class Supervisor {
       slotId: plan.slotId,
       runtimeId,
       ownerId,
+      revokeTimers: new Set(),
       child,
       pid: child.pid,
       queue: new TaskQueue(),
@@ -476,12 +521,19 @@ export class Supervisor {
         runtime.plan.reject(new DeckError(message.code));
         runtime.ready.reject(new DeckError(message.code));
         break;
+      case 'output':
+        this.handleOutput(runtime, message);
+        break;
+      case 'push':
+        void this.handlePush(runtime, message);
+        break;
       case 'result': {
         const ct = message.ct !== undefined && Buffer.byteLength(message.ct, 'utf8') <= SESSION_BYTES
           ? message.ct
           : undefined;
         if (runtime.queue.settleInFlight(message.id, ct)) {
-          clearTimeout(runtime.revokeTimer);
+          // 不在这里清 revoke watchdog：它可能正守着该 Owner 的 detached turn，
+          // 由闭包按捕捉的 id 自行失效并在有界时间内自然结束。
           this.dispatch(runtime);
         }
         break;
@@ -497,13 +549,160 @@ export class Supervisor {
       case 'admit':
         this.handleAdmit(runtime, message.id);
         break;
+      case 'replace_plan':
+        this.handleReplacePlan(runtime, message);
+        break;
+      case 'turn_start':
+        this.handleTurnStart(runtime, message);
+        break;
+      case 'turn_done':
+        // 只按 id 清理；迟到的 turn_done 不得清掉后续 turn。
+        if (runtime.turn?.id === message.id) runtime.turn = undefined;
+        break;
     }
+  }
+
+  /**
+   * detached turn 授权：revoke 时没有在途请求任务可依据，改为按 turn 跟踪。
+   * 同一 runtime 同时只允许一个 turn；未获准的 Worker 不得调用 SDK。
+   */
+  private handleTurnStart(runtime: Runtime, message: Extract<WorkerMessage, { type: 'turn_start' }>): void {
+    const allowed = this.turnStartAllowed(runtime, message);
+    if (allowed) runtime.turn = { id: message.id, ownerId: message.ownerId };
+    sendToWorker(runtime.child, { type: 'turn_permit', id: message.id, allowed }, () => this.safeOnError());
+  }
+
+  private turnStartAllowed(runtime: Runtime, message: Extract<WorkerMessage, { type: 'turn_start' }>): boolean {
+    if (runtime.turn !== undefined) return false;
+    // 该 runtime 必须仍是当前注册且 ready 的槽位，且发出请求的 Owner 仍在 ACL 中。
+    if (!this.pushRuntimeCurrent(runtime)) return false;
+    return this.journal.isOwnerAllowed(message.ownerId);
   }
 
   private handleAdmit(runtime: Runtime, id: string): void {
     const task = runtime.queue.inFlight;
     const allowed = task !== undefined && task.id === id && this.admitAllowed(runtime, task);
+    if (task !== undefined && task.id === id) task.admitted = allowed;
     sendToWorker(runtime.child, { type: 'permit', id, allowed }, () => this.safeOnError());
+  }
+
+  /**
+   * 会话换代授权：Worker 已销毁旧 SDK 会话且尚未创建新 runtime，
+   * 只对完全匹配当前在途任务的计划切换槽位身份；拒绝时不写任何状态。
+   */
+  private handleReplacePlan(runtime: Runtime, message: Extract<WorkerMessage, { type: 'replace_plan' }>): void {
+    let allowed = false;
+    try {
+      allowed = this.replaceAllowed(runtime, message);
+    } catch {
+      allowed = false;
+    }
+    sendToWorker(runtime.child, { type: 'replace_grant', id: message.id, allowed }, () => this.safeOnError());
+  }
+
+  private replaceAllowed(runtime: Runtime, message: Extract<WorkerMessage, { type: 'replace_plan' }>): boolean {
+    // 同一槽位、同一 runtime，且仍处于可执行状态。
+    if (!this.pushRuntimeCurrent(runtime)) return false;
+    const task = runtime.queue.inFlight;
+    if (!task || task.id !== message.id || !task.admitted || !this.admitAllowed(runtime, task)) return false;
+    if (message.sessionId === message.previousSessionId) return false;
+    // 计划必须来自该任务自身的 session_new，且换代源就是槽位当前会话。
+    const frame = decodeSession(task.ct);
+    if (frame.type !== 'session_new' || frame.session_id !== message.previousSessionId) return false;
+    this.journal.replaceSession(
+      runtime.slotId,
+      runtime.runtimeId,
+      message.previousSessionId,
+      message.sessionId,
+      message.sessionPath,
+    );
+    this.emitEndpoint(runtime.slotId);
+    return true;
+  }
+
+  private handleOutput(runtime: Runtime, message: Extract<WorkerMessage, { type: 'output' }>): void {
+    const task = runtime.queue.inFlight;
+    // 迟到的分片不得影响下一任务：id、当前在途任务与源 Owner 必须同时匹配。
+    if (!task || task.id !== message.id || !task.onOutput) return;
+    if (task.outputClosed) {
+      if (task.outputPending === undefined) this.sendOutputAck(runtime, task, message.seq, false);
+      return;
+    }
+    if (!task.admitted || !this.outputAllowed(runtime, task)) {
+      task.outputClosed = true;
+      if (task.outputPending === undefined) this.sendOutputAck(runtime, task, message.seq, false);
+      return;
+    }
+    // Worker 必须逐片等待确认；并发或跳号一律停止该任务后续输出。
+    if (task.outputPending !== undefined || message.seq !== task.outputNext) {
+      task.outputClosed = true;
+      if (task.outputPending === undefined) this.sendOutputAck(runtime, task, message.seq, false);
+      return;
+    }
+    task.outputPending = message.seq;
+    void this.runOutput(runtime, task, message.seq, message.ct);
+  }
+
+  private async runOutput(runtime: Runtime, task: QueuedTask, seq: number, ct: string): Promise<void> {
+    let accepted = false;
+    try {
+      accepted = await task.onOutput?.(ct) === true;
+    } catch {
+      accepted = false;
+    }
+    // 任务已结算、撤销或代次已变更时不回 ACK，也不推进序号；结果通道自行收口。
+    if (runtime.queue.inFlight !== task || task.outputPending !== seq) return;
+    task.outputPending = undefined;
+    const valid = accepted && !task.outputClosed && this.outputAllowed(runtime, task);
+    if (valid) task.outputNext = seq + 1;
+    else task.outputClosed = true;
+    this.sendOutputAck(runtime, task, seq, valid);
+  }
+
+  private outputAllowed(runtime: Runtime, task: QueuedTask): boolean {
+    return !this.shuttingDown && runtime.queue.inFlight === task && task.admitted &&
+      runtime.phase === 'ready' && this.journal.isOwnerAllowed(task.ownerId);
+  }
+
+  private sendOutputAck(runtime: Runtime, task: QueuedTask, seq: number, accepted: boolean): void {
+    sendToWorker(runtime.child, { type: 'output_ack', id: task.id, seq, accepted }, () => this.safeOnError());
+  }
+
+  private async handlePush(runtime: Runtime, message: Extract<WorkerMessage, { type: 'push' }>): Promise<void> {
+    // 死亡/被替换的 runtime 不再回 ACK；当前 runtime 的非法推送用 false 收口。
+    if (!this.pushRuntimeCurrent(runtime)) return;
+    if (runtime.push || Buffer.byteLength(message.ct, 'utf8') > PUSH_BYTES || !this.journal.isOwnerAllowed(message.ownerId)) {
+      this.sendPushAck(runtime, message.id, false);
+      return;
+    }
+    const callback = this.onSessionPush;
+    if (!callback) {
+      this.sendPushAck(runtime, message.id, false);
+      return;
+    }
+    const record = { id: message.id, ownerId: message.ownerId };
+    runtime.push = record;
+    let accepted = false;
+    try {
+      accepted = await callback(runtime.slotId, runtime.runtimeId, message.ownerId, message.ct) === true;
+    } catch {
+      accepted = false;
+    }
+    if (runtime.push !== record) return;
+    runtime.push = undefined;
+    // 回调期间可能退出、切换代次或撤销；只对仍然当前的 runtime 回 ACK。
+    if (!this.pushRuntimeCurrent(runtime)) return;
+    this.sendPushAck(runtime, message.id, accepted && this.journal.isOwnerAllowed(message.ownerId));
+  }
+
+  private pushRuntimeCurrent(runtime: Runtime): boolean {
+    if (this.shuttingDown || this.runtimes.get(runtime.slotId) !== runtime || runtime.phase !== 'ready') return false;
+    const slot = this.store.state.slots.find((candidate) => candidate.slot_id === runtime.slotId);
+    return slot?.runtime_instance_id === runtime.runtimeId && TASK_STATES.has(slot.state);
+  }
+
+  private sendPushAck(runtime: Runtime, id: string, accepted: boolean): void {
+    sendToWorker(runtime.child, { type: 'push_ack', id, accepted }, () => this.safeOnError());
   }
 
   private admitAllowed(runtime: Runtime, task: QueuedTask): boolean {
@@ -572,7 +771,10 @@ export class Supervisor {
   }
 
   private releaseRuntime(runtime: Runtime): void {
-    clearTimeout(runtime.revokeTimer);
+    for (const timer of runtime.revokeTimers) clearTimeout(timer);
+    runtime.revokeTimers.clear();
+    runtime.turn = undefined;
+    runtime.push = undefined;
     if (this.runtimes.get(runtime.slotId) === runtime) this.runtimes.delete(runtime.slotId);
   }
 

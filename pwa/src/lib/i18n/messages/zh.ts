@@ -138,7 +138,7 @@ export const zh: Messages = {
     refresh: "刷新",
     loading: "正在加载设备控制…",
     offlineNotice: "这台电脑当前离线，重新连接后才能启动或变更实例。",
-    stage2Notice: "阶段 2 只支持启动、恢复、停止和进入会话；扩展的选择、确认、输入、编辑器、完整时间线和附件暂不可用。",
+    consoleNotice: "在此启动、恢复、停止实例或进入会话。扩展交互弹窗暂不支持浏览器，会被安全取消。",
     projects: "项目",
     projectsEmpty: "这台电脑没有可用的项目。",
     moreProjects: "加载更多项目",

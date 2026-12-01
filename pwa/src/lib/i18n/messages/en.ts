@@ -135,7 +135,7 @@ export const en = {
     refresh: "Refresh",
     loading: "Loading device control…",
     offlineNotice: "This computer is offline. Reconnect before starting or changing instances.",
-    stage2Notice: "Stage 2 supports starting, resuming, stopping and opening sessions. Extended select, confirm, input, editor, full timeline and attachments are not available yet.",
+    consoleNotice: "Start, resume, stop or open sessions here. Interactive extension dialogs are cancelled safely and are not available in the browser.",
     projects: "Projects",
     projectsEmpty: "No projects are available for this computer.",
     moreProjects: "Load more projects",

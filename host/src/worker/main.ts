@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
-import { encodeServerFrameV2 } from '@pi-deck/protocol/session';
+import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
+import { encodeServerFrameV2, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 import { SESSION_BYTES, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { bindRuntime, createRuntime, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError } from './session.js';
+import { WorkerConversation } from './conversation.js';
+import { PushQueue } from './push-queue.js';
 
 const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
@@ -13,19 +16,31 @@ const ipc = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('grant'), sessionPath: pathname }),
   z.strictObject({ type: z.literal('task'), id: token, ownerId, ct: z.string().min(1).max(SESSION_BYTES), trafficClass: z.enum(['normal', 'bulk']) }),
   z.strictObject({ type: z.literal('permit'), id: token, allowed: z.boolean() }),
+  z.strictObject({ type: z.literal('output_ack'), id: token, seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), accepted: z.boolean() }),
+  z.strictObject({ type: z.literal('push_ack'), id: token, accepted: z.boolean() }),
+  z.strictObject({ type: z.literal('replace_grant'), id: token, allowed: z.boolean() }),
+  z.strictObject({ type: z.literal('turn_permit'), id: token, allowed: z.boolean() }),
   z.strictObject({ type: z.literal('revoke'), ownerId }),
   z.strictObject({ type: z.literal('stop') }),
 ]);
 type Task = Extract<z.infer<typeof ipc>, { type: 'task' }>;
-type Active = { task: Task; cancelled: boolean; unsupportedUi: boolean; run?: Promise<void> };
+const OUTPUT_ACK_TIMEOUT_MS = 3_000;
+const STREAMED = new Set(['session_sync', 'user_message_observed', 'session_status_subscribe', 'tool_details_open', 'tool_details_close']);
+type Active = { task: Task; cancelled: boolean; unsupportedUi: boolean; run?: Promise<void>;
+  outputSeq: number; output?: { seq: number; complete: (accepted: boolean) => void };
+  replacing?: boolean; lease?: (allowed: boolean) => void; afterResult?: () => void; sdkOwned?: boolean };
 
 class Worker {
   private runtime?: AgentSessionRuntime;
+  private leasedPath?: string;
+  private conversation?: WorkerConversation;
+  private readonly pushes = new PushQueue((message) => this.send(message));
   private planning?: Promise<Awaited<ReturnType<typeof planSession>>>;
   private boot?: Promise<void>;
   private unbind?: () => void;
   private init?: WorkerInit;
   private active?: Active;
+  private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; revoked: boolean };
   private ready = false;
   private stopping = false;
   private uiNoticeSent = false;
@@ -50,7 +65,7 @@ class Worker {
         return;
       case 'task':
         if (!this.ready || this.active || Buffer.byteLength(msg.ct) > SESSION_BYTES) { void this.send({ type: 'result', id: msg.id }); return; }
-        this.active = { task: msg, cancelled: false, unsupportedUi: false };
+        this.active = { task: msg, cancelled: false, unsupportedUi: false, outputSeq: 0 };
         void this.send({ type: 'admit', id: msg.id });
         return;
       case 'permit':
@@ -58,7 +73,20 @@ class Worker {
         if (!msg.allowed || this.active.cancelled) { void this.finish(this.active); return; }
         this.active.run = this.execute(this.active);
         return;
+      case 'output_ack':
+        if (this.active?.task.id === msg.id && this.active.output?.seq === msg.seq) this.active.output.complete(msg.accepted);
+        return;
+      case 'push_ack': this.pushes.acknowledge(msg.id, msg.accepted); return;
+      case 'replace_grant':
+        if (this.active?.task.id === msg.id) this.active.lease?.(msg.allowed);
+        return;
+      case 'turn_permit':
+        if (this.turn?.id === msg.id) this.turn.finishPermit?.(msg.allowed);
+        return;
       case 'revoke':
+        this.pushes.cancel(msg.ownerId);
+        if (this.turn?.owner === msg.ownerId) { this.turn.revoked = true; this.turn.finishPermit?.(false); }
+        this.conversation?.revoke(msg.ownerId);
         if (this.active?.task.ownerId === msg.ownerId) this.cancel(this.active);
         return;
       case 'stop': void this.stop();
@@ -69,12 +97,30 @@ class Worker {
     const { sdk, fresh, planned } = await planning;
     if (this.stopping) return;
     if (path !== planned) throw new Error('invalid session claim');
-    this.runtime = await createRuntime(sdk, init, path, fresh);
+    this.leasedPath = path;
+    this.runtime = await createRuntime(sdk, init, path, fresh, {
+      input: (source) => this.conversation?.noteInput(source),
+      status: (payload) => this.conversation?.noteStatus(payload),
+      leaseNewSession: (previous, next, native) => this.leaseNewSession(previous, next, native),
+      publication: {
+        getManager: () => this.runtime?.session.sessionManager ?? null,
+        isCurrent: () => !this.stopping && this.conversation?.canPublish() === true,
+        getGeneration: () => this.conversation?.timeline.currentEpoch ?? 0,
+        getGroupId: () => this.conversation?.timeline.currentGroupId ?? null,
+        inspect: async (file) => {
+          if (!this.conversation) throw new Error('publication unavailable');
+          return this.conversation.resources.files.inspectForPublication(file);
+        },
+      },
+    });
     if (this.stopping) return;
-    this.unbind = await bindRuntime(sdk, this.runtime, path, {
+    this.unbind = await bindRuntime(sdk, this.runtime, () => this.leasedPath, {
+      rebind: (session) => this.rebindConversation(session),
+      event: (event) => this.conversation?.onEvent(event),
+      error: (error) => this.conversation?.noteError(error),
       notice: () => this.notice(), shutdown: () => { void this.stop(); },
       working: (value) => {
-        if (value && (this.stopping || this.active?.cancelled)) {
+        if (value && (this.stopping || (this.active?.sdkOwned && this.active.cancelled) || this.conversation?.isCancelling)) {
           // prompt 的扩展输入钩子可能仍在收尾，真正进入 SDK 运行时再次发出中止。
           queueMicrotask(() => { void this.runtime?.session.abort().catch(() => undefined); });
         }
@@ -92,33 +138,128 @@ class Worker {
     try {
       const frame = decodeSession(active.task.ct);
       if (!this.runtime || this.stopping || active.cancelled) return;
-      let result;
-      try { result = await executeSession(this.runtime, frame, active.task.ownerId); }
-      catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
-      if (active.unsupportedUi) result = sessionError(frame, 'unsupported_type', '当前暂不支持该扩展交互');
-      if (!active.cancelled && !this.stopping) ct = Buffer.from(encodeServerFrameV2(result)).toString('base64');
+      const conversation = this.conversation;
+      const owner = active.task.ownerId;
+      const emit = (outgoing: ServerFrame) => this.output(active, outgoing);
+      let result: ServerFrame | undefined;
+      try {
+        const advanced = conversation?.isAdvanced(frame.channel_id, owner) === true;
+        result = await conversation?.handle(frame, owner, emit);
+        if (!result && advanced && frame.type === 'session_new') result = await this.replaceSession(active, frame);
+        if (!result && (!advanced || !STREAMED.has(frame.type))) {
+          active.sdkOwned = frame.type === 'user_message' || frame.type === 'session_compact';
+          result = await executeSession(this.runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
+        }
+      } catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
+      if (active.unsupportedUi) result = sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
+      if (result && !active.cancelled && !this.stopping) ct = Buffer.from(encodeServerFrameV2(result)).toString('base64');
     } catch {
       // 不解码未知域、不输出正文或 SDK 错误详情。
     } finally { await this.finish(active, ct); }
+  }
+
+  private async rebindConversation(session: AgentSession): Promise<void> {
+    const previous = this.conversation;
+    if (previous) {
+      if (!this.active?.replacing) throw new Error('unexpected native transition');
+      this.active.afterResult = previous.replacementNotice();
+      await previous.dispose();
+    }
+    this.conversation = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
+      (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
+      (owner, execute) => this.runTurn(owner, execute));
+  }
+
+  private async runTurn(owner: string, execute: () => Promise<void>): Promise<boolean> {
+    if (this.stopping || this.turn) return false;
+    const turn: NonNullable<Worker['turn']> = { id: randomUUID(), owner, revoked: false };
+    this.turn = turn;
+    try {
+      const allowed = await new Promise<boolean>((resolve) => {
+        const finish = (value: boolean) => { clearTimeout(timer); turn.finishPermit = undefined; resolve(value); };
+        const timer = setTimeout(() => finish(false), OUTPUT_ACK_TIMEOUT_MS);
+        turn.finishPermit = finish;
+        void this.send({ type: 'turn_start', id: turn.id, ownerId: owner });
+      });
+      if (!allowed || turn.revoked || this.stopping) return false;
+      await execute();
+      return true;
+    } finally {
+      this.turn = undefined;
+      await this.send({ type: 'turn_done', id: turn.id });
+    }
+  }
+
+  private async replaceSession(active: Active, frame: Extract<ClientFrame, { type: 'session_new' }>): Promise<ServerFrame> {
+    const error = { type: 'action_error' as const, protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id,
+      action: 'session_new' as const, error: '新会话未完成' };
+    const runtime = this.runtime;
+    if (!runtime || !this.conversation?.canReplace) return error;
+    active.replacing = true;
+    try {
+      const result = await runtime.newSession();
+      if (result.cancelled) return error;
+      if (!runtime.session.model) throw new MissingCredentials();
+      return { type: 'action_ok', protocol_version: 2, in_reply_to: frame.id, target_channel_id: frame.channel_id,
+        action: 'session_new', session_id: runtime.session.sessionId };
+    } catch {
+      // SDK 已可能销毁原会话；不恢复旧对象或在未租用路径继续运行。
+      active.afterResult = () => { void this.stop(); };
+      return error;
+    } finally { active.replacing = false; }
+  }
+
+  private async leaseNewSession(previousSessionId: string, sessionId: string, sessionPath: string): Promise<boolean> {
+    const active = this.active;
+    if (!active?.replacing || active.cancelled || this.stopping || active.lease) return false;
+    const granted = await new Promise<boolean>((resolve) => {
+      const complete = (allowed: boolean) => { clearTimeout(timeout); active.lease = undefined; resolve(allowed); };
+      const timeout = setTimeout(() => complete(false), OUTPUT_ACK_TIMEOUT_MS);
+      active.lease = complete;
+      void this.send({ type: 'replace_plan', id: active.task.id, previousSessionId, sessionId, sessionPath });
+    });
+    if (!granted || active.cancelled || this.stopping || this.active !== active) return false;
+    this.leasedPath = sessionPath;
+    return true;
+  }
+
+  private output(active: Active, frame: ServerFrame): Promise<boolean> {
+    if (this.active !== active || active.cancelled || this.stopping || active.output) return Promise.resolve(false);
+    const ct = Buffer.from(encodeServerFrameV2(frame)).toString('base64');
+    const seq = active.outputSeq++;
+    return new Promise((resolve) => {
+      const complete = (accepted: boolean) => {
+        clearTimeout(timer);
+        if (active.output?.seq === seq) active.output = undefined;
+        resolve(accepted);
+      };
+      const timer = setTimeout(() => complete(false), OUTPUT_ACK_TIMEOUT_MS);
+      active.output = { seq, complete };
+      void this.send({ type: 'output', id: active.task.id, seq, ct });
+    });
   }
 
   private async finish(active: Active, ct?: string): Promise<void> {
     if (this.active !== active) return;
     this.active = undefined;
     await this.send({ type: 'result', id: active.task.id, ...(ct ? { ct } : {}) });
+    active.afterResult?.();
   }
 
   private cancel(active: Active): void {
     if (active.cancelled) return;
     active.cancelled = true;
+    active.output?.complete(false);
+    active.lease?.(false);
     if (!active.run) { void this.finish(active); return; }
+    if (!active.sdkOwned && !active.replacing) return;
     const sdk = this.runtime?.session;
     sdk?.clearQueue();
     void sdk?.abort().catch(() => undefined);
   }
 
   private notice(): void {
-    if (this.active) this.active.unsupportedUi = true;
+    if (!this.conversation?.unsupportedInteraction() && this.active) this.active.unsupportedUi = true;
     if (this.uiNoticeSent) return;
     this.uiNoticeSent = true;
     void this.send({ type: 'notice', code: 'unsupported_ui' });
@@ -133,6 +274,7 @@ class Worker {
   async stop(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    this.turn?.finishPermit?.(false);
     const active = this.active;
     if (active) this.cancel(active);
     try {
@@ -141,6 +283,8 @@ class Worker {
       this.runtime?.session.clearQueue();
       await this.runtime?.session.abort();
       this.unbind?.();
+      this.pushes.dispose();
+      await this.conversation?.dispose();
       await this.runtime?.dispose();
       await this.send({ type: 'disposed' });
       process.exit(0);

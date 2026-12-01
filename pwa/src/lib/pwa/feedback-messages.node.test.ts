@@ -58,6 +58,14 @@ test("upgrade feedback is localized and never forwards arbitrary server error te
   expect(safeFeedbackMessage(`${message} SYNTHETIC_SERVER_DETAIL`, "protocol")).toBe("Pi could not process this request. Try again.");
 });
 
+test("explains safe dialog cancellation and journal recovery without displaying Worker details", () => {
+  const cancelled = safeProtocolFeedbackMessage("unsupported_type", "extension_ui_unsupported");
+  expect(localizeFeedback(safeFeedbackMessage(cancelled)!, "zh-CN")).toBe("Pi Deck 暂不支持此扩展弹窗，已安全取消。");
+  const full = safeProtocolFeedbackMessage("internal_error", "delivery_journal_full");
+  expect(localizeFeedback(full, "zh-CN")).toContain("新建会话");
+  expect(safeProtocolFeedbackMessage("internal_error", "delivery_journal_full arbitrary host text")).toBe("Pi could not process this request. Try again.");
+});
+
 test("keeps send and local-history feedback specific through the final Toast boundary", () => {
   expect(safeFeedbackMessage(safeFeedbackMessage("unrecognized send error", "message-send"))).toBe("Could not send this message. Try again.");
   expect(safeFeedbackMessage(safeFeedbackMessage("Local timeline changed unexpectedly.", "local-history"))).toBe("This conversation changed elsewhere. Reconnect and try again.");

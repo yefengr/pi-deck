@@ -76,7 +76,7 @@ export function receiveTimelineFrame(frame: ServerFrame, state: TimelineFrameSta
   }
   if (frame.type === "timeline_event") { commit(frame.event); return; }
   if (frame.type === "session_history_chunk") return;
-  if (frame.type === "protocol_error") setError(safeProtocolFeedbackMessage(frame.code), "protocol");
+  if (frame.type === "protocol_error") setError(safeProtocolFeedbackMessage(frame.code, frame.message), "protocol");
   if (frame.type === "timeline_partial") receiveRealtimeOutput(frame.group_id);
   applyTimelineChange(runtime.receive(frame));
 }
