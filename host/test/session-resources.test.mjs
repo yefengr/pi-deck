@@ -102,8 +102,13 @@ test('附件经上传、发送、历史与原件下载保持同一内容且不�
   assert.equal(committed.type, 'user_message_status');
   assert.equal(committed.status, 'committed');
 
+  // 提交回执不等整轮；历史同步需要本轮实际完成后的当前叶。
+  const end = inner(await owner.next((packet) => {
+    const frame = inner(packet);
+    return frame?.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === committed.group_id;
+  }));
   // 正式历史只展示原文件名与正文，绝不带原件路径。
-  const events = await readHistory(owner, f, slot, committed.leaf_id);
+  const events = await readHistory(owner, f, slot, end.leaf_id);
   const message = events.find((event) => event.kind === 'user' && event.event_id === committed.message_id);
   assert.ok(message, 'sent user message must be in committed history');
   const display = message.blocks.map((block) => block.text).join('\n');

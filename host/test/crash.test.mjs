@@ -37,6 +37,7 @@ test('强杀 Host：未完成启动意图、卡死 Worker、仅外部工具残�
     const owner = await Client.connect(f.server.port, 'owner');
     const g = (await pair(f, owner)).generation;
     const ready = (await control(owner, f, g, 'start_slot', { project_id })).slot;
+    await session(owner, f, ready, sessionFrame(ready, 'session_hello'));
     const prompt = (text) => sessionFrame(ready, 'user_message', { text, client_request_id: randomUUID() });
     assert.equal((await session(owner, f, ready, prompt('native history exists'))).status, 'unknown_delivery');
     assert.equal(f.inputs.length, 1);

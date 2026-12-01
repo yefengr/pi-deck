@@ -1,21 +1,43 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { WorkerConversation } from '../dist/worker/conversation.js';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
-const extension = `export default (pi) => {
+const extension = `import { existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
+export default (pi) => {
   pi.on('input', (event) => {
     if (event.text === 'transform fixture') return { action: 'transform', text: 'transformed fixture' };
     if (event.text === 'consume fixture') return { action: 'handled' };
     return { action: 'continue' };
   });
   pi.registerCommand('fixture-only', { description: 'isolated command', handler: async () => {} });
-  pi.on('session_before_compact', (event) => ({ compaction: { summary: 'synthetic compact summary',
-    firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } }));
+  pi.on('agent_end', async (event, ctx) => {
+    if (event.messages.some(m => m.role === 'user' && m.content.some?.(b => b.text === 'dialog after commit'))) {
+      if (await ctx.ui.confirm('fixture', 'expected cancellation')) throw new Error('dialog must be cancelled');
+    }
+  });
+  pi.on('session_before_switch', async (event, ctx) => {
+    if (event.reason === 'new') await ctx.ui.confirm('fixture', 'do not veto replacement');
+  });
+  pi.on('session_before_compact', async (event) => {
+    const dir = process.env.PI_CODING_AGENT_DIR;
+    if (event.reason === 'manual' && existsSync(join(dir, 'hold-compaction'))) {
+      writeFileSync(join(dir, 'compaction-entered'), 'entered');
+      const until = Date.now() + 10_000;
+      while (!event.signal.aborted && !existsSync(join(dir, 'release-compaction')) && Date.now() < until) {
+        await new Promise(r => setTimeout(r, 10));
+      }
+      if (event.signal.aborted) writeFileSync(join(dir, 'compaction-aborted'), 'aborted');
+    }
+    if (event.reason === 'manual' && existsSync(join(dir, 'cancel-compaction'))) return { cancel: true };
+    return { compaction: { summary: 'synthetic compact summary',
+      firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } };
+  });
 };`;
 
 function inner(packet) {
@@ -134,6 +156,71 @@ test('双 Owner：运行中保留控制、状态和隔离队列，提交事件�
   assert.equal(f.inputs.length, 1);
 });
 
+test('真实 Worker 在模型完成前确认落盘，等待消息出队后保留不可编辑快照', async (t) => {
+  const gate = `import { existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
+    export default (pi) => { pi.on('input', async (event) => {
+      if (event.text !== 'queued fixture-hold') return;
+      const dir = process.env.PI_CODING_AGENT_DIR;
+      writeFileSync(join(dir, 'queued-entered'), 'entered');
+      const until = Date.now() + 10_000;
+      while (!existsSync(join(dir, 'release-queued')) && Date.now() < until) await new Promise(r => setTimeout(r, 10));
+    }); };`;
+  const { f, owner, slot } = await world(t, gate);
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const request = (text) => sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, text, client_request_id: randomUUID() });
+  const active = request('fixture-hold');
+  const queued = request('queued fixture-hold');
+  const releaseQueued = () => writeFileSync(join(f.agentDir, 'release-queued'), 'release');
+  const receipt = (message) => waitPush(owner, (frame) => frame.type === 'user_message_status' && frame.in_reply_to === message.id);
+  const query = (message) => session(owner, f, slot, sessionFrame(slot, 'user_message_status_request', {
+    leaf_id: ready.leaf_id, client_request_id: message.client_request_id,
+  }));
+  const isQueued = (frame) => frame?.type === 'queued_message_state' && frame.items.some((item) => item.id === queued.client_request_id);
+  assert.equal((await session(owner, f, slot, active)).status, 'received');
+  const firstModel = await eventually(() => f.inputs[0]?.release && f.inputs[0]);
+  try {
+    const first = await receipt(active);
+    assert.equal(first.status, 'committed');
+    assert.equal(firstModel.outputClosed, false);
+    const queried = await query(active);
+    assert.equal(queried.status, 'committed');
+    assert.equal(queried.message_id, first.message_id);
+    assert.equal(queried.group_id, first.group_id);
+    const busy = await session(owner, f, slot, sessionFrame(slot, 'session_compact', { leaf_id: ready.leaf_id }));
+    assert.equal(busy.type, 'action_error');
+    assert.equal(busy.action, 'session_compact');
+
+    assert.equal((await session(owner, f, slot, queued)).status, 'received');
+    let waiting;
+    do { waiting = await waitPush(owner, (frame) => frame.type === 'queued_message_state'); } while (!isQueued(waiting));
+    assert.equal(waiting.items.find((item) => item.id === queued.client_request_id).editable, true);
+    firstModel.release();
+    await eventually(() => existsSync(join(f.agentDir, 'queued-entered')));
+    const flight = await waitPush(owner, (frame) => frame.type === 'queued_message_state');
+    assert.deepEqual(flight.items.map((item) => [item.id, item.editable]), [[queued.client_request_id, false]]);
+    assert.equal(f.inputs.length, 1, 'queued input has not reached the model yet');
+    assert.equal(owner.frames.map(inner).some((frame) => frame?.type === 'user_message_status' && frame.in_reply_to === queued.id), false);
+
+    releaseQueued();
+    const secondModel = await eventually(() => f.inputs[1]?.release && f.inputs[1]);
+    try {
+      const second = await receipt(queued);
+      assert.equal(second.status, 'committed');
+      assert.equal(secondModel.outputClosed, false);
+      assert.equal((await query(queued)).message_id, second.message_id);
+      const drained = await waitPush(owner, (frame) => frame.type === 'queued_message_state');
+      assert.deepEqual(drained.items, []);
+      secondModel.release();
+      await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === second.group_id);
+      await session(owner, f, slot, sessionFrame(slot, 'ping', { leaf_id: ready.leaf_id }));
+      assert.equal(owner.frames.map(inner).some((frame) => frame?.type === 'user_message_status' && [active.id, queued.id].includes(frame.in_reply_to)), false);
+    } finally { secondModel.release(); }
+  } finally {
+    firstModel.release();
+    releaseQueued();
+  }
+});
+
 test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工具详情与下载文件', async (t) => {
   const { f, owner, slot } = await world(t);
   const fileContents = 'only synthetic file payload';
@@ -143,14 +230,15 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工�
   const message = sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, client_request_id: randomUUID(), text: 'fixture-publish' });
   const result = await submit(owner, f, slot, message);
   assert.equal(result.status, 'committed');
-  const { events } = await readHistory(owner, f, slot, result.leaf_id);
+  const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === result.group_id);
+  const { events } = await readHistory(owner, f, slot, end.leaf_id);
   const publication = events.find((event) => event.kind === 'custom' && event.payload.custom_type === 'pi-reach:published-file-v1');
   assert.ok(publication);
   assert.equal(publication.payload.data.file_name, 'phase3-sample.txt');
   assert.ok(!JSON.stringify(events).includes(actualPath));
   const tool = events.find((event) => event.kind === 'tool' && event.tool_ref);
   assert.ok(tool);
-  const request = sessionFrame(slot, 'tool_details_open', { leaf_id: result.leaf_id, group_id: tool.group_id, tool_ref: tool.tool_ref });
+  const request = sessionFrame(slot, 'tool_details_open', { leaf_id: end.leaf_id, group_id: tool.group_id, tool_ref: tool.tool_ref });
   await session(owner, f, slot, request, { awaitResult: false });
   const details = await waitPush(owner, (frame) => frame.in_reply_to === request.id);
   assert.equal(details.type, 'tool_details_chunk');
@@ -169,11 +257,18 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工�
   assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), fileContents);
 });
 
-test('思考流使用真实 SDK 事件，手动压缩有活动信号和正式原生条目', async (t) => {
+test('切换模型刷新状态订阅；手动压缩不会堵住 ping 和历史同步', async (t) => {
   const { f, owner, slot } = await world(t);
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const status = sessionFrame(slot, 'session_status_subscribe', { leaf_id: ready.leaf_id });
+  await session(owner, f, slot, status, { awaitResult: false });
+  const initial = await waitPush(owner, (frame) => frame.type === 'session_status' && frame.subscription_id === status.id);
+  assert.equal(initial.status.context.window, 8192);
   const model = await session(owner, f, slot, sessionFrame(slot, 'model_set', { leaf_id: ready.leaf_id, provider: 'fixture', model_id: 'synthetic-thinking' }));
   assert.equal(model.type, 'action_ok');
+  const updated = await waitPush(owner, (frame) => frame.type === 'session_status' && frame.subscription_id === status.id);
+  assert.equal(updated.status.context.window, 16384);
+  assert.equal(updated.status.context.auto_compact, false);
   const level = await session(owner, f, slot, sessionFrame(slot, 'thinking_set', { leaf_id: ready.leaf_id, level: 'low' }));
   assert.equal(level.thinking_level, 'low');
   let leaf = ready.leaf_id;
@@ -181,34 +276,185 @@ test('思考流使用真实 SDK 事件，手动压缩有活动信号和正式原
     const request = sessionFrame(slot, 'user_message', { leaf_id: leaf, text: `fixture-reasoning ${'synthetic context '.repeat(100)}`, client_request_id: randomUUID() });
     const response = await submit(owner, f, slot, request);
     assert.equal(response.status, 'committed');
-    leaf = response.leaf_id;
+    const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === response.group_id);
+    leaf = end.leaf_id;
   }
   const reasoning = await waitPush(owner, (frame) => frame.type === 'timeline_partial' && frame.kind === 'thinking' && frame.delta?.includes('synthetic reasoning'));
   assert.equal(reasoning.status, 'delta');
-  const response = await session(owner, f, slot, sessionFrame(slot, 'session_compact', { leaf_id: leaf }));
-  assert.equal(response.type, 'action_ok'); assert.equal(response.phase, 'completed');
-  const formal = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'compaction');
-  assert.equal(formal.event.payload.summary, 'synthetic compact summary');
-  const activity = await waitPush(owner, (frame) => frame.type === 'compaction_activity' && frame.status === 'completed');
-  assert.equal(activity.reason, 'manual');
+  const compact = sessionFrame(slot, 'session_compact', { leaf_id: leaf });
+  writeFileSync(join(f.agentDir, 'hold-compaction'), 'hold');
+  try {
+    const response = await session(owner, f, slot, compact);
+    assert.equal(response.type, 'action_ok'); assert.equal(response.phase, 'accepted');
+    await eventually(() => existsSync(join(f.agentDir, 'compaction-entered')));
+    await waitPush(owner, (frame) => frame.type === 'compaction_activity' && frame.reason === 'manual' && frame.status === 'running');
+    assert.equal((await session(owner, f, slot, sessionFrame(slot, 'ping', { leaf_id: leaf }))).type, 'pong');
+    assert.ok((await readHistory(owner, f, slot, leaf)).events.some((event) => event.kind === 'assistant'));
+    assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_compact', { leaf_id: leaf }))).type, 'action_error');
+    assert.equal(owner.frames.map(inner).some((frame) => frame?.type === 'compaction_activity' && frame.status === 'completed'), false);
+  } finally { writeFileSync(join(f.agentDir, 'release-compaction'), 'release'); }
+  const terminal = await waitPush(owner, (frame) => frame.in_reply_to === compact.id);
+  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'completed',
+    in_reply_to: compact.id, target_channel_id: compact.channel_id });
+  const frames = owner.frames.map(inner);
+  const formal = frames.find((frame) => frame?.type === 'timeline_event' && frame.event.kind === 'compaction');
+  assert.equal(formal?.event.payload.summary, 'synthetic compact summary', '正式条目须先于请求终态到达');
+  const activity = frames.find((frame) => frame?.type === 'compaction_activity' && frame.status === 'completed');
+  assert.equal(activity?.reason, 'manual', '广播终态须先于请求终态到达');
   const persisted = f.state().slots.find((entry) => entry.slot_id === slot.slot_id).sessionPath;
   assert.equal(SessionManager.open(persisted).getEntry(formal.event.event_id).type, 'compaction');
 });
 
-test('新建会话先换持久租约，同槽同 runtime，旧原生文件完整保留', async (t) => {
+test('空会话手动压缩先受理，再向原请求返回失败终态', async (t) => {
+  const { f, owner, slot } = await world(t);
+  const hello = sessionFrame(slot, 'session_hello', { tool_details: 1, channel_id: 'compact-empty' });
+  const ready = await session(owner, f, slot, hello);
+  const compact = sessionFrame(slot, 'session_compact', { leaf_id: ready.leaf_id, channel_id: hello.channel_id });
+  assert.equal((await session(owner, f, slot, compact, { trafficClass: 'normal' })).phase, 'accepted');
+  const terminal = await waitPush(owner, (frame) => frame.in_reply_to === compact.id);
+  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_error', action: 'session_compact', error: '压缩未完成',
+    in_reply_to: compact.id, target_channel_id: compact.channel_id });
+  assert.ok(owner.frames.map(inner).some((frame) => frame?.type === 'compaction_activity' && frame.reason === 'manual' && frame.status === 'failed'));
+  assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_new', { leaf_id: ready.leaf_id, channel_id: hello.channel_id }))).type, 'action_ok');
+});
+
+test('扩展取消手动压缩时只向发起方返回关联的取消终态', async (t) => {
+  const { f, owner, slot } = await world(t);
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const observer = await Client.connect(f.server.port, 'owner'); t.after(() => observer.close());
+  await pair(f, observer); await subscribe(observer, f.device);
+  await session(observer, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1, channel_id: 'observer' }));
+  let leaf = ready.leaf_id;
+  for (const text of ['prior context ', 'another prior context ']) {
+    const request = sessionFrame(slot, 'user_message', { leaf_id: leaf, text: text.repeat(100), client_request_id: randomUUID() });
+    const committed = await submit(owner, f, slot, request);
+    assert.equal(committed.status, 'committed');
+    leaf = (await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === committed.group_id)).leaf_id;
+  }
+  writeFileSync(join(f.agentDir, 'cancel-compaction'), 'cancel');
+  const compact = sessionFrame(slot, 'session_compact', { leaf_id: leaf });
+  assert.equal((await session(owner, f, slot, compact, { trafficClass: 'normal' })).phase, 'accepted');
+  const terminal = await waitPush(owner, (frame) => frame.in_reply_to === compact.id);
+  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'cancelled',
+    in_reply_to: compact.id, target_channel_id: compact.channel_id });
+  const activity = (frame) => frame.type === 'compaction_activity' && frame.reason === 'manual' && frame.status === 'cancelled';
+  assert.ok(owner.frames.map(inner).some((frame) => frame && activity(frame)));
+  await waitPush(observer, activity);
+  const ping = sessionFrame(slot, 'ping', { channel_id: 'observer', leaf_id: leaf });
+  assert.equal((await session(observer, f, slot, ping)).type, 'pong');
+  assert.ok(!observer.frames.map(inner).some((frame) => frame?.in_reply_to === compact.id));
+});
+
+test('手动压缩未获回合许可时不调用 SDK，并返回关联取消终态', async (t) => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const slot = { session_id: manager.getSessionId() };
+  const pushed = [];
+  let sdkCalled = false;
+  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id, compact: async () => { sdkCalled = true; } },
+    undefined, async (owner, frame) => { pushed.push({ owner, frame }); return true; }, undefined, async () => false);
+  t.after(() => conversation.dispose());
+  const handle = (frame) => conversation.handle(frame, 'owner', async () => true);
+  const ready = await handle(sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const compact = sessionFrame(slot, 'session_compact', { leaf_id: ready.leaf_id });
+  assert.equal((await handle(compact)).phase, 'accepted');
+  const terminal = await eventually(() => pushed.find(({ frame }) => frame.in_reply_to === compact.id));
+  assert.equal(sdkCalled, false);
+  assert.equal(terminal.owner, 'owner');
+  assert.deepEqual(terminal.frame, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'cancelled',
+    in_reply_to: compact.id, target_channel_id: compact.channel_id });
+  assert.ok(pushed.some(({ frame }) => frame.type === 'compaction_activity' && frame.status === 'cancelled'));
+});
+
+test('撤销压缩发起方会中止原生压缩，另一 Owner 仍可操作', async (t) => {
+  const { f, owner, slot } = await world(t);
+  const [{ short_id: shortId }] = await f.cli('owners');
+  const second = await Client.connect(f.server.port, 'owner'); t.after(() => second.close());
+  await pair(f, second); await subscribe(second, f.device);
+  const a = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const b = await session(second, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1, channel_id: 'second' }));
+  for (const text of ['prior context', 'another prior context']) {
+    const request = sessionFrame(slot, 'user_message', { leaf_id: a.leaf_id, text: text.repeat(100), client_request_id: randomUUID() });
+    const saved = await submit(owner, f, slot, request);
+    await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === saved.group_id);
+  }
+  writeFileSync(join(f.agentDir, 'hold-compaction'), 'hold');
+  try {
+    assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_compact', { leaf_id: a.leaf_id }))).phase, 'accepted');
+    await eventually(() => existsSync(join(f.agentDir, 'compaction-entered')));
+    await f.cli('revoke', shortId);
+    await eventually(() => existsSync(join(f.agentDir, 'compaction-aborted')));
+    await waitPush(second, (frame) => frame.type === 'compaction_activity' && frame.status === 'cancelled' && frame.reason === 'manual');
+    assert.equal((await session(second, f, slot, sessionFrame(slot, 'ping', { channel_id: 'second', leaf_id: b.leaf_id }))).type, 'pong');
+    const path = f.state().slots.find((entry) => entry.slot_id === slot.slot_id).sessionPath;
+    assert.equal(SessionManager.open(path).getBranch().some((entry) => entry.type === 'compaction'), false);
+  } finally { writeFileSync(join(f.agentDir, 'release-compaction'), 'release'); }
+});
+
+test('过期的 Worker channel 明确拒绝旧请求，重新握手可恢复', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const manager = SessionManager.inMemory(process.cwd());
+  const slot = { session_id: manager.getSessionId() };
+  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id });
+  t.after(() => conversation.dispose());
+  const hello = sessionFrame(slot, 'session_hello', { tool_details: 1 });
+  const handle = (frame) => conversation.handle(frame, 'owner', async () => true);
+  const ready = await handle(hello);
+  const ping = { ...sessionFrame(slot, 'ping', { leaf_id: ready.leaf_id }), id: 'ping' };
+  assert.equal((await handle(ping)).type, 'pong');
+  t.mock.timers.tick(30 * 60_000 + 1);
+  assert.equal((await handle(ping)).code, 'invalid_channel');
+  assert.equal((await handle(hello)).type, 'session_ready');
+  assert.equal((await handle(ping)).type, 'pong');
+});
+
+test('Relay 丢失推送路由后，仍有效的 Worker channel 可用下一条请求恢复推送', async (t) => {
+  const { f, owner, slot } = await world(t);
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  await f.server.close();
+  const relay = await f.start(f.server.port);
+  await eventually(async () => (await f.cli('status')).relay_online);
+  const restored = await Client.connect(relay.port, 'owner', owner.who); t.after(() => restored.close());
+  assert.equal((await subscribe(restored, f.device)).online, true);
+  assert.equal((await session(restored, f, slot, sessionFrame(slot, 'ping', { leaf_id: ready.leaf_id }))).type, 'pong');
+  const status = sessionFrame(slot, 'session_status_subscribe', { leaf_id: ready.leaf_id });
+  await session(restored, f, slot, status, { awaitResult: false });
+  const pushed = await waitPush(restored, (frame) => frame.type === 'session_status' && frame.subscription_id === status.id);
+  assert.equal(pushed.target_channel_id, status.channel_id);
+});
+
+test('已落盘的消息随后遇到扩展弹窗，保留提交回执并另发提示', async (t) => {
+  const { f, owner, slot } = await world(t);
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const request = sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, text: 'dialog after commit', client_request_id: randomUUID() });
+  const saved = await submit(owner, f, slot, request);
+  assert.equal(saved.status, 'committed');
+  const notice = await waitPush(owner, (frame) => frame.type === 'protocol_error' && frame.message === 'extension_ui_unsupported');
+  assert.equal(notice.target_channel_id, request.channel_id);
+  assert.equal(notice.in_reply_to, undefined);
+  const again = await session(owner, f, slot, sessionFrame(slot, 'user_message_status_request', {
+    leaf_id: ready.leaf_id, client_request_id: request.client_request_id,
+  }));
+  assert.equal(again.message_id, saved.message_id);
+  assert.equal(again.status, 'committed');
+});
+
+test('新建会话先换持久租约，扩展弹窗不覆写成功回执，旧原生文件保留', async (t) => {
   const { f, owner, generation, slot } = await world(t);
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
   const oldMessage = await submit(owner, f, slot, sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, text: 'old fixture conversation', client_request_id: randomUUID() }));
   assert.equal(oldMessage.status, 'committed');
+  const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === oldMessage.group_id);
   const oldPath = f.state().slots.find((entry) => entry.slot_id === slot.slot_id).sessionPath;
   const original = readFileSync(oldPath, 'utf8');
-  const action = await session(owner, f, slot, sessionFrame(slot, 'session_new', { leaf_id: oldMessage.leaf_id }));
+  const action = await session(owner, f, slot, sessionFrame(slot, 'session_new', { leaf_id: end.leaf_id }));
   assert.equal(action.type, 'action_ok');
   const replacement = (await f.cli('ps'))[0];
   assert.equal(replacement.slot_id, slot.slot_id);
   assert.equal(replacement.runtime_instance_id, slot.runtime_instance_id);
   assert.equal(replacement.session_id, action.session_id);
   assert.notEqual(replacement.session_id, slot.session_id);
+  const notice = await waitPush(owner, (frame) => frame.type === 'protocol_error' && frame.message === 'extension_ui_unsupported');
+  assert.equal(notice.in_reply_to, undefined);
   await waitPush(owner, (frame) => frame.type === 'bye' && frame.reason === 'session_replaced' && frame.session_id === slot.session_id);
   const next = await session(owner, f, replacement, sessionFrame(replacement, 'session_hello', { tool_details: 1 }));
   assert.equal(next.head_seq, 0);
@@ -217,7 +463,8 @@ test('新建会话先换持久租约，同槽同 runtime，旧原生文件完整
   assert.equal(readFileSync(oldPath, 'utf8'), original);
   const listed = await control(owner, f, generation, 'list_slots');
   assert.equal(listed.items[0].session_id, replacement.session_id);
-  const history = await readHistory(owner, f, replacement, nextMessage.leaf_id);
+  const nextEnd = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === nextMessage.group_id);
+  const history = await readHistory(owner, f, replacement, nextEnd.leaf_id);
   assert.deepEqual(history.events.filter((event) => event.kind === 'user').map((event) => event.blocks[0].text), ['new fixture conversation']);
 });
 

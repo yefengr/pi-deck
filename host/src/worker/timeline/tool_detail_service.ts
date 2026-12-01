@@ -5,35 +5,117 @@ import { toolDetailStore } from "./tool_detail_store.js";
 
 type Open = Extract<ClientFrame, { type: "tool_details_open" }>;
 type ErrorCode = Extract<ServerFrame, { type: "tool_details_error" }>["code"];
-type Subscription = { request: Open; revision: number; unwatch: () => void; timer: ReturnType<typeof setTimeout> | null };
+type Emit = (frame: ServerFrame) => Promise<boolean>;
+type Subscription = { request: Open; revision: number; unwatch: () => void; timer: ReturnType<typeof setTimeout> | null;
+  active: boolean; dirty: boolean };
+type Snapshot = { frames: Iterable<ServerFrame>; terminal: boolean };
 
-/** 详情独立于正式发布/发送门禁；每次更新都是完整替换快照。 */
+/** 详情独立于正式发布/发送门禁；每次更新都是完整替换快照，并逐帧等待接收方确认。 */
 export class ToolDetailService {
   private readonly subscriptions = new Map<string, Subscription>();
   constructor(private readonly runtime: TimelineRuntime,
     private readonly valid: (frame: Open) => boolean,
-    private readonly send?: (frame: ServerFrame) => boolean) {}
+    private readonly send: Emit) {}
 
-  open(request: Open): ServerFrame[] {
+  async open(request: Open, emit: Emit): Promise<ServerFrame | undefined> {
     this.closeChannel(request.channel_id);
-    const subscription: Subscription = { request, revision: 0, unwatch: () => {}, timer: null };
-    if (!toolDetailStore.acquire(subscription)) return [this.error(subscription, "busy", true, true)];
+    const subscription: Subscription = { request, revision: 0, unwatch: () => {}, timer: null, active: true, dirty: false };
+    if (!toolDetailStore.acquire(subscription)) return this.error(subscription, "busy", true, true);
     this.subscriptions.set(request.channel_id, subscription);
-    subscription.unwatch = toolDetailStore.watch(this.runtime.detailKey(request.tool_ref), () => this.deliver(subscription, this.snapshot(subscription)));
+    subscription.unwatch = toolDetailStore.watch(this.runtime.detailKey(request.tool_ref), () => this.changed(subscription));
+    try {
+      const snapshot = this.snapshot(subscription);
+      const outcome = await this.emitFrames(subscription, snapshot.frames, emit);
+      // 任务输出通道关闭后无法再经 emit 重试，只能把终态作为直接结果交还调用方。
+      if (outcome === "stale") return;
+      if (outcome === "refused") { this.closeSubscription(subscription); return this.error(subscription, "busy", true, true); }
+      if (snapshot.terminal) { this.closeSubscription(subscription); return; }
+    } catch (error) {
+      // 快照生成或输出意外失败时只清理自身，不向后续替代通道发送任何帧。
+      this.closeSubscription(subscription);
+      throw error;
+    } finally {
+      subscription.active = false;
+    }
+    // 初始快照占用请求槽，ping 要到输出完成才能续租；此时再启动实时订阅的租约。
     this.renew(request.channel_id);
-    const frames = this.snapshot(subscription);
-    if (!this.send) return frames;
-    this.deliver(subscription, frames);
-    return [];
+    // 等待初始 ACK 期间的变更只保留一次最新替换，不逐块排队快照。
+    if (subscription.dirty) this.schedule(subscription);
+    return;
   }
 
-  private deliver(subscription: Subscription, frames: ServerFrame[]): void {
-    if (!this.send) return;
+  private changed(subscription: Subscription): void {
+    if (!this.isCurrent(subscription)) return;
+    subscription.dirty = true;
+    this.schedule(subscription);
+  }
+
+  /** 通知本身保持同步且不阻塞 SDK 事件；同一订阅同时最多推送一份快照。 */
+  private schedule(subscription: Subscription): void {
+    if (subscription.active || !this.isCurrent(subscription)) return;
+    subscription.active = true;
+    void this.flush(subscription).catch(() => this.closeSubscription(subscription));
+  }
+
+  private async flush(subscription: Subscription): Promise<void> {
+    try {
+      while (subscription.dirty && this.isCurrent(subscription)) {
+        subscription.dirty = false;
+        const snapshot = this.snapshot(subscription);
+        const outcome = await this.emitFrames(subscription, snapshot.frames, this.send);
+        if (outcome === "stale") return;
+        if (outcome === "refused") { await this.refuse(subscription); return; }
+        if (snapshot.terminal) { this.closeSubscription(subscription); return; }
+      }
+    } finally {
+      subscription.active = false;
+      // 收尾与通知竞争时补发一次最新快照；已关闭或替换的订阅由 isCurrent 拦下。
+      if (subscription.dirty) this.schedule(subscription);
+    }
+  }
+
+  private async emitFrames(subscription: Subscription, frames: Iterable<ServerFrame>, emit: Emit): Promise<"ok" | "refused" | "stale"> {
     for (const frame of frames) {
-      if (this.send(frame)) continue;
-      this.send(this.error(subscription, "busy", true, true));
-      this.closeChannel(subscription.request.channel_id);
-      break;
+      if (!this.isCurrent(subscription)) return "stale";
+      let accepted = false;
+      try { accepted = await emit(frame); } catch { accepted = false; }
+      // ACK 返回时订阅可能已关闭、撤销或被同通道替代；此时既不续发也不得发送终态。
+      if (!this.isCurrent(subscription)) return "stale";
+      if (!accepted) return "refused";
+    }
+    return "ok";
+  }
+
+  /** 推送被拒后本通道已不可继续；终态尽力经同一通道发出，不关闭无关通道。 */
+  private async refuse(subscription: Subscription): Promise<void> {
+    try { await this.send(this.error(subscription, "busy", true, true)); } catch { /* 接收方已断开 */ }
+    this.closeSubscription(subscription);
+  }
+
+  private isCurrent(subscription: Subscription): boolean {
+    return this.subscriptions.get(subscription.request.channel_id) === subscription;
+  }
+
+  private snapshot(subscription: Subscription): Snapshot {
+    const request = subscription.request;
+    subscription.revision += 1;
+    if (!this.valid(request)) return { frames: [this.error(subscription, "cancelled", true, false)], terminal: true };
+    const result = this.runtime.details(request.tool_ref, request.group_id);
+    if (!("content" in result)) {
+      return { frames: [this.error(subscription, result.code, result.terminal, !result.terminal)], terminal: result.terminal };
+    }
+    const bytes = Buffer.from(JSON.stringify(result.content), "utf8");
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    return { frames: this.fragments(subscription, bytes, digest), terminal: result.content.source === "session" };
+  }
+
+  /** 仅保留整份 JSON 与当前分片编码，避免提前复制全部 base64 分片。 */
+  private *fragments(subscription: Subscription, bytes: Buffer, digest: string): Generator<ServerFrame> {
+    for (let offset = 0, index = 0; offset < bytes.length; offset += MAX_FRAGMENT_BYTES, index += 1) {
+      const chunk = bytes.subarray(offset, offset + MAX_FRAGMENT_BYTES);
+      const final = offset + chunk.length >= bytes.length;
+      yield { ...this.base(subscription), type: "tool_details_chunk", index, data_base64: chunk.toString("base64"),
+        ...(final ? { final: true, total_bytes: bytes.length, sha256: digest } : { final: false }) };
     }
   }
 
@@ -42,13 +124,18 @@ export class ToolDetailService {
   }
   closeChannel(channelId: string): void {
     const subscription = this.subscriptions.get(channelId);
-    if (!subscription) return;
-    this.subscriptions.delete(channelId);
+    if (subscription) this.closeSubscription(subscription);
+  }
+  private closeSubscription(subscription: Subscription): void {
+    if (!this.isCurrent(subscription)) return;
+    this.subscriptions.delete(subscription.request.channel_id);
+    subscription.dirty = false;
     if (subscription.timer) clearTimeout(subscription.timer);
+    subscription.timer = null;
     subscription.unwatch();
     toolDetailStore.release(subscription);
   }
-  dispose(): void { for (const channelId of this.subscriptions.keys()) this.closeChannel(channelId); }
+  dispose(): void { for (const channelId of [...this.subscriptions.keys()]) this.closeChannel(channelId); }
   renew(channelId: string): void {
     const subscription = this.subscriptions.get(channelId);
     if (!subscription) return;
@@ -57,30 +144,6 @@ export class ToolDetailService {
     subscription.timer.unref?.();
   }
 
-  private snapshot(subscription: Subscription): ServerFrame[] {
-    const request = subscription.request;
-    subscription.revision += 1;
-    if (!this.valid(request)) {
-      this.closeChannel(request.channel_id);
-      return [this.error(subscription, "cancelled", true, false)];
-    }
-    const result = this.runtime.details(request.tool_ref, request.group_id);
-    if (!("content" in result)) {
-      if (result.terminal) this.closeChannel(request.channel_id);
-      return [this.error(subscription, result.code, result.terminal, !result.terminal)];
-    }
-    const bytes = Buffer.from(JSON.stringify(result.content), "utf8");
-    const digest = createHash("sha256").update(bytes).digest("hex");
-    const frames: ServerFrame[] = [];
-    for (let offset = 0, index = 0; offset < bytes.length; offset += MAX_FRAGMENT_BYTES, index += 1) {
-      const chunk = bytes.subarray(offset, offset + MAX_FRAGMENT_BYTES);
-      const final = offset + chunk.length >= bytes.length;
-      frames.push({ ...this.base(subscription), type: "tool_details_chunk", index, data_base64: chunk.toString("base64"),
-        ...(final ? { final: true, total_bytes: bytes.length, sha256: digest } : { final: false }) });
-    }
-    if (result.content.source === "session") this.closeChannel(request.channel_id);
-    return frames;
-  }
   private base(subscription: Subscription) {
     const frame = subscription.request;
     return { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id,

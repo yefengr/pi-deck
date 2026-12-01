@@ -213,7 +213,7 @@ test("a start with no reply keeps its id and a repeat start only queries the sam
     expect(query.target_request_id).toBe(first.request_id);
     expect(relay.requests.filter((request) => request.type === "start_slot")).toHaveLength(1);
 
-    await vi.waitFor(() => expect(current().error).toContain("尚未查到操作结果"));
+    await vi.waitFor(() => expect(current().error).toBe("not_found"));
     expect(current().pending).toHaveLength(1);
   } finally { await screen.unmount(); }
 });
@@ -310,7 +310,7 @@ test.each(["direct", "query"] as const)("confirmed business failure via %s relea
       relay.failPending(); await vi.waitFor(() => expect(current().loading).toBe(false));
       current().start(PROJECT);
     }
-    await vi.waitFor(() => expect(current().error).toContain(mode === "direct" ? "missing_credentials" : "runtime_error"));
+    await vi.waitFor(() => expect(current().error).toBe(mode === "direct" ? "missing_credentials" : "runtime_error"));
     await vi.waitFor(() => expect(current().pending).toHaveLength(0));
     expect(relay.requests.filter((request) => request.type === "start_slot")).toHaveLength(1);
     relay.handler = base;
@@ -319,17 +319,156 @@ test.each(["direct", "query"] as const)("confirmed business failure via %s relea
   } finally { await screen.unmount(); }
 });
 
-test("a corrupt ledger is reported by the hook and blocks start without sending", async () => {
+test("a queried slot_unknown settles the intent and refreshes slots without replay", async () => {
+  let slots: SlotSummary[] = [];
+  let listSlots = 0;
+  const base = baseHandler(() => { listSlots += 1; return slots; });
+  const relay = new FakeRelay();
+  relay.handler = (request, instance, route) => {
+    if (request.type === "start_slot") return;
+    if (request.type === "get_operation_result") {
+      slots = [slot("unknown")];
+      instance.respond(route, request, { ...errorHead(request), type: "get_operation_result_result", error: { code: "slot_unknown" } });
+      return;
+    }
+    base(request, instance, route);
+  };
+  const { screen, current } = await mount(relay);
+  try {
+    current().start(PROJECT);
+    await vi.waitFor(() => expect(current().pending).toHaveLength(1));
+    const first = relay.requests.find((request) => request.type === "start_slot");
+    if (first?.type !== "start_slot") throw new Error("missing start request");
+    relay.failPending();
+    await vi.waitFor(() => expect(current().loading).toBe(false));
+
+    const before = listSlots;
+    current().query(first.request_id);
+    await vi.waitFor(() => expect(current().pending).toHaveLength(0));
+    await vi.waitFor(() => expect(current().error).toBe("slot_unknown"));
+    await vi.waitFor(() => expect(current().slots[0]?.state).toBe("unknown"));
+    expect(listSlots).toBe(before + 1);
+    expect(relay.requests.filter((request) => request.type === "get_operation_result")).toHaveLength(1);
+    expect(relay.requests.filter((request) => request.type === "start_slot")).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("a settlement waits for the in-flight initial slot list and then reloads the latest slots", async () => {
+  // 第一期：留下一条结果未知的启动意图，模拟重连后需要自动查询。
+  const firstRelay = new FakeRelay();
+  firstRelay.handler = (request, instance, route) => {
+    if (request.type === "start_slot") return;
+    baseHandler(() => [])(request, instance, route);
+  };
+  const first = await mount(firstRelay);
+  try {
+    first.current().start(PROJECT);
+    await vi.waitFor(() => expect(first.current().pending).toHaveLength(1));
+  } finally { await first.screen.unmount(); }
+  await vi.waitFor(() => expect(window.sessionStorage.getItem(STORAGE_KEY)).toContain("start_slot"));
+
+  // 第二期：初始 list_slots 未完成时，自动恢复查询先返回 slot_unknown。
+  const relay = new FakeRelay();
+  let listSlots = 0;
+  let held: { route: OwnerRoute; request: ControlRequest } | null = null;
+  relay.handler = (request, instance, route) => {
+    if (request.type === "list_projects") {
+      instance.respond(route, request, { ...okHead(request), type: "list_projects_result", result: { items: [project] } });
+      return;
+    }
+    if (request.type === "list_slots") {
+      listSlots += 1;
+      if (listSlots === 1) { held = { route, request }; return; }
+      instance.respond(route, request, { ...okHead(request), type: "list_slots_result", result: { items: [slot("unknown")] } });
+      return;
+    }
+    if (request.type === "get_operation_result") {
+      instance.respond(route, request, { ...errorHead(request), type: "get_operation_result_result", error: { code: "slot_unknown" } });
+    }
+  };
+  const ref: { current: ConsoleController | null } = { current: null };
+  const screen = await renderPwa(<Harness relay={relay as unknown as RelayClient} expose={(value) => { ref.current = value; }} />);
+  try {
+    await vi.waitFor(() => expect(relay.requests.some((request) => request.type === "get_operation_result")).toBe(true));
+    await vi.waitFor(() => expect(ref.current?.pending).toHaveLength(0));
+    expect(listSlots).toBe(1);
+
+    const response = held!;
+    relay.respond(response.route, response.request, { ...okHead(response.request), type: "list_slots_result", result: { items: [slot("stopped")] } });
+    await vi.waitFor(() => expect(listSlots).toBe(2));
+    await vi.waitFor(() => expect(ref.current?.slots[0]?.state).toBe("unknown"));
+    expect(ref.current?.error).toBe("slot_unknown");
+    expect(relay.requests.filter((request) => request.type === "get_operation_result")).toHaveLength(1);
+    expect(relay.requests.filter((request) => request.type === "start_slot")).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test("typed direct failures settle, refresh slots and never replay or expose raw details", async () => {
+  let slots: SlotSummary[] = [];
+  let listSlots = 0;
+  const base = baseHandler(() => { listSlots += 1; return slots; });
+  const relay = new FakeRelay();
+  relay.handler = (request, instance, route) => {
+    if (request.type === "start_slot") {
+      slots = [slot("running")];
+      instance.respond(route, request, { ...errorHead(request), type: "start_slot_result", error: { code: "slot_active" } });
+      return;
+    }
+    if (request.type === "stop_slot") {
+      instance.respond(route, request, { ...errorHead(request), type: "stop_slot_result", error: { code: "slot_unknown" } });
+      return;
+    }
+    base(request, instance, route);
+  };
+  const { screen, current } = await mount(relay);
+  try {
+    const before = listSlots;
+    current().start(PROJECT);
+    await vi.waitFor(() => expect(current().error).toBe("slot_active"));
+    await vi.waitFor(() => expect(current().pending).toHaveLength(0));
+    await vi.waitFor(() => expect(current().slots[0]?.state).toBe("running"));
+    expect(listSlots).toBe(before + 1);
+    expect(relay.requests.filter((request) => request.type === "start_slot")).toHaveLength(1);
+
+    const beforeStop = listSlots;
+    current().stop(current().slots[0]);
+    await vi.waitFor(() => expect(current().error).toBe("slot_unknown"));
+    await vi.waitFor(() => expect(listSlots).toBe(beforeStop + 1));
+    expect(current().slots[0]?.state).toBe("running");
+    expect(relay.requests.filter((request) => request.type === "stop_slot")).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("a transport failure keeps the intent and reports a controlled status, not the raw message", async () => {
+  const relay = new FakeRelay();
+  relay.handler = (request, instance, route) => {
+    if (request.type === "start_slot") return;
+    baseHandler(() => [])(request, instance, route);
+  };
+  const { screen, current } = await mount(relay);
+  try {
+    current().start(PROJECT);
+    await vi.waitFor(() => expect(current().pending).toHaveLength(1));
+    relay.failPending();
+    await vi.waitFor(() => expect(current().error).toBe("transport"));
+    expect(current().error).not.toContain("stale");
+    expect(current().pending).toHaveLength(1);
+    expect(relay.requests.filter((request) => request.type === "start_slot")).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("a corrupt ledger is reported as a controlled local failure and blocks start without sending", async () => {
   window.sessionStorage.setItem(STORAGE_KEY, "{not json");
   const relay = new FakeRelay();
   relay.handler = baseHandler(() => []);
   const { screen, current } = await mount(relay);
   try {
-    await vi.waitFor(() => expect(current().error).toContain("corrupt"));
+    await vi.waitFor(() => expect(current().error).toBe("local"));
     current().start(PROJECT);
-    await vi.waitFor(() => expect(current().error).toContain("corrupt"));
+    await vi.waitFor(() => expect(current().error).toBe("local"));
     expect(relay.requests.filter((request) => request.type === "start_slot")).toHaveLength(0);
     expect(current().pending).toHaveLength(0);
-    await expect.element(screen.getByTestId("error")).toHaveTextContent("corrupt");
+    await expect.element(screen.getByTestId("error")).toHaveTextContent("local");
+    expect(current().error).not.toContain("operation ledger");
   } finally { await screen.unmount(); }
 });

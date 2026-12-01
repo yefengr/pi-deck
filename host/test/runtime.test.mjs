@@ -75,6 +75,10 @@ test('真实 Owner → Relay → Host → 两个隔离 SDK Worker：配对、幂
   assert.equal((await control(owner, f, g, 'get_operation_result', { target_request_id: idA })).slot.slot_id, a.slot_id);
   assert.deepEqual(await control(owner, f, g, 'resume_slot', { slot_id: a.slot_id, session_id: a.session_id }, { id: idA }), { error: 'request_conflict' });
   assert.equal((await session(owner, f, a, sessionFrame(a, 'session_hello'))).session_id, a.session_id);
+  const unknown = await session(owner, f, b, sessionFrame(b, 'ping'));
+  assert.equal(unknown.code, 'invalid_channel');
+  assert.equal(unknown.target_channel_id, 'healthy');
+  await session(owner, f, b, sessionFrame(b, 'session_hello'));
   assert.equal((await session(owner, f, b, sessionFrame(b, 'ping'))).type, 'pong');
   const ui = await session(owner, f, a, sessionFrame(a, 'user_message', { text: '/fixture-ui', client_request_id: randomUUID() }));
   assert.equal(ui.code, 'unsupported_type');
@@ -120,6 +124,7 @@ test('真实 Owner → Relay → Host → 两个隔离 SDK Worker：配对、幂
   const newProject = await f.cli('project', 'add', f.project);
   const last = (await control(owner, f, g, 'start_slot', { project_id: newProject.project_id })).slot;
   const lastPid = Number(readFileSync(join(f.agentDir, `pid-${last.session_id}`), 'utf8'));
+  await session(owner, f, last, sessionFrame(last, 'session_hello'));
   await session(owner, f, last, sessionFrame(last, 'user_message', { text: '/fixture-tool', client_request_id: randomUUID() }));
   const trackedTool = Number(readFileSync(join(f.agentDir, 'tracked-tool'), 'utf8'));
   assert.equal(isPidAlive(trackedTool), true);
@@ -147,6 +152,8 @@ test('Relay 离线时撤销落盘、作废同端点 bulk 队列并中止真实 S
   const big = (await control(a, f, g, 'start_slot', { project_id }, { id: originalOperation })).slot;
   assert.deepEqual(await control(b, f, g, 'get_operation_result', { target_request_id: originalOperation }), { error: 'not_found' });
   const healthy = (await control(b, f, g, 'start_slot', { project_id })).slot;
+  await session(a, f, big, sessionFrame(big, 'session_hello'));
+  await session(b, f, healthy, sessionFrame(healthy, 'session_hello'));
   const message = (slot, text) => sessionFrame(slot, 'user_message', { client_request_id: randomUUID(), text });
   assert.equal(await session(a, f, big, message(big, 'fixture-hold'), { awaitResult: false }), 'accepted');
   await eventually(() => f.inputs.length === 1);
@@ -167,6 +174,8 @@ test('Relay 离线时撤销落盘、作废同端点 bulk 队列并中止真实 S
   const device = await subscribe(ownerB, f.device);
   assert.equal(device.online, true);
   assert.notEqual(device.control_runtime_id, g);
+  assert.equal((await session(ownerB, f, big, sessionFrame(big, 'ping'))).code, 'invalid_channel');
+  await session(ownerB, f, big, sessionFrame(big, 'session_hello'));
   assert.equal((await session(ownerB, f, big, sessionFrame(big, 'ping'))).type, 'pong');
   assert.equal((await session(ownerB, f, healthy, sessionFrame(healthy, 'ping'))).type, 'pong');
   assert.equal(f.inputs.length, 1);

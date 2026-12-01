@@ -2,11 +2,13 @@ import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { identitySchema, uuidSchema } from '@pi-deck/protocol/outer';
-import { idSchema } from '@pi-deck/protocol/session';
+import { idSchema, MAX_ID_CHARS } from '@pi-deck/protocol/session';
 import { assertDirectories } from './attachments/safe-files.js';
 
 const MAX_RECORDS = 2048;
 const MAX_BYTES = 4 * 1024 * 1024;
+// JSON 转义后每个 UTF-16 码元最坏占 6 字节（孤立代理项被写成 \uXXXX）。
+const WORST_ID = '\uD800'.repeat(MAX_ID_CHARS);
 const fingerprint = z.string().regex(/^[0-9a-f]{64}$/u);
 const identity = { owner: identitySchema, request: idSchema };
 const change = z.discriminatedUnion('kind', [
@@ -18,12 +20,24 @@ type RecordChange = z.infer<typeof change>;
 export type Committed = { id: string; group: string };
 export type DeliveryRecord = { fingerprint: string; committed?: Committed; cancelled?: boolean };
 
+function rowBytes(row: unknown): number { return Buffer.byteLength(`${JSON.stringify(row)}\n`); }
+
+/** 准入判断与容量判断共用同一组上界，保证字节拒绝都会被分类为"已满"。 */
+// Owner 是固定长度的规范 Base64，序列化时不需要转义。
+const OWNER_EXAMPLE = Buffer.alloc(32).toString('base64');
+const WORST_INTENT_BYTES = rowBytes({ owner: OWNER_EXAMPLE, request: WORST_ID, kind: 'intent', fingerprint: '0'.repeat(64) });
+const WORST_TERMINAL_BYTES = rowBytes({ owner: OWNER_EXAMPLE, request: WORST_ID, kind: 'committed', id: WORST_ID, group: WORST_ID });
+
 /** 日志只记录幂等意图与已证实的原生引用，不保存正文。每槽单一持有者，保留直到会话终止。 */
 export class DeliveryJournal {
   private readonly records = new Map<string, DeliveryRecord>();
   private readonly file?: string;
   private invalid = false;
   private identity?: { device: bigint; inode: bigint };
+  /** 载入或写盘累计的行字节数，用于不再重读文件就能判断容量。 */
+  private bytes = 0;
+  /** 待决意图为其最坏终态行预留的字节数，终态成功落盘后释放。 */
+  private reserved = 0;
 
   constructor(root: string | undefined, session: string) {
     if (!root) return; // 单元装配允许无磁盘日志；实际 Host 总会传独立私有根。
@@ -40,7 +54,13 @@ export class DeliveryJournal {
     } catch { this.invalid = true; }
   }
 
-  get atCapacity(): boolean { return this.records.size >= MAX_RECORDS; }
+  get atCapacity(): boolean {
+    if (this.invalid) return false;
+    if (this.records.size >= MAX_RECORDS) return true;
+    // 内存日志没有磁盘上限；只有文件日志需要为新意图及其终态预留空间。
+    return this.file !== undefined &&
+      this.bytes + this.reserved + WORST_INTENT_BYTES + WORST_TERMINAL_BYTES > MAX_BYTES;
+  }
 
   get(owner: string, request: string): DeliveryRecord | undefined {
     if (this.invalid) return undefined;
@@ -48,31 +68,36 @@ export class DeliveryJournal {
   }
 
   reserve(owner: string, request: string, value: string): boolean {
-    if (this.invalid || this.records.size >= MAX_RECORDS || this.get(owner, request)) return false;
     return this.append({ kind: 'intent', owner, request, fingerprint: value });
   }
 
   settle(owner: string, request: string, committed?: Committed): boolean {
-    if (!committed || !this.get(owner, request)) return false;
-    return this.append({ kind: 'committed', owner, request, ...committed });
+    return committed !== undefined && this.append({ kind: 'committed', owner, request, ...committed });
   }
 
   cancel(owner: string, request: string): boolean {
-    return this.get(owner, request) !== undefined && this.append({ kind: 'cancelled', owner, request });
+    return this.append({ kind: 'cancelled', owner, request });
   }
 
   private key(owner: string, request: string): string { return JSON.stringify([owner, request]); }
 
-  private apply(row: RecordChange): void {
-    const key = this.key(row.owner, row.request);
-    const old = this.records.get(key);
-    if (row.kind === 'intent') {
-      if (old || this.records.size >= MAX_RECORDS) throw new Error('invalid delivery intent');
-      this.records.set(key, { fingerprint: row.fingerprint });
-    } else {
-      if (!old || old.committed || old.cancelled) throw new Error('invalid delivery result');
-      this.records.set(key, { ...old, ...(row.kind === 'committed' ? { committed: { id: row.id, group: row.group } } : { cancelled: true }) });
-    }
+  /** 追加与载入共用的状态迁移校验；重复或逆向终态返回 undefined，不修改任何状态。 */
+  private next(row: RecordChange): DeliveryRecord | undefined {
+    const old = this.records.get(this.key(row.owner, row.request));
+    if (row.kind === 'intent') return old || this.records.size >= MAX_RECORDS ? undefined : { fingerprint: row.fingerprint };
+    if (!old || old.committed || old.cancelled) return undefined;
+    return row.kind === 'committed' ? { ...old, committed: { id: row.id, group: row.group } } : { ...old, cancelled: true };
+  }
+
+  /** 单条待决意图的最坏终态行：id 与 group 各自可达最大转义长度。 */
+  private headroom(owner: string, request: string): number {
+    return rowBytes({ owner, request, kind: 'committed', id: WORST_ID, group: WORST_ID });
+  }
+
+  private remember(row: RecordChange, next: DeliveryRecord): void {
+    this.records.set(this.key(row.owner, row.request), next);
+    const headroom = this.headroom(row.owner, row.request);
+    this.reserved += row.kind === 'intent' ? headroom : -headroom;
   }
 
   private open(flags: number): number {
@@ -103,7 +128,13 @@ export class DeliveryJournal {
       }
       if (!count) return;
       if (count > MAX_BYTES || bytes[count - 1] !== 10) throw new Error('incomplete delivery journal');
-      for (const line of bytes.subarray(0, count - 1).toString('utf8').split('\n')) this.apply(change.parse(JSON.parse(line)));
+      for (const line of bytes.subarray(0, count - 1).toString('utf8').split('\n')) {
+        const row = change.parse(JSON.parse(line));
+        const next = this.next(row);
+        if (!next) throw new Error('invalid delivery journal transition');
+        this.remember(row, next);
+      }
+      this.bytes = count;
     } finally { closeSync(fd); }
   }
 
@@ -113,21 +144,33 @@ export class DeliveryJournal {
   }
 
   private append(row: RecordChange): boolean {
+    if (this.invalid) return false;
+    const parsed = change.safeParse(row);
+    if (!parsed.success) return false;
+    const validated = parsed.data;
+    const next = this.next(validated);
+    // 重复意图与重复/逆向终态只是普通拒绝：不写盘、不置无效，保留原记录。
+    if (!next) return false;
+    const size = rowBytes(validated);
+    // 字节上限同样只是普通拒绝：新意图还须为自己和现有待决终态留出空间。
+    if (validated.kind === 'intent' ? this.atCapacity : this.bytes + size > MAX_BYTES) return false;
     try {
-      const validated = change.parse(row);
       if (this.file) {
         const fd = this.open(constants.O_WRONLY | constants.O_APPEND | (this.identity ? 0 : constants.O_CREAT | constants.O_EXCL));
         try {
           const bytes = Buffer.from(`${JSON.stringify(validated)}\n`);
-          if (fstatSync(fd).size + bytes.length > MAX_BYTES) throw new Error('delivery journal is full');
+          // 日志只有一个持有者，外部长度变化会使内存状态无法再证明磁盘迁移合法。
+          if (fstatSync(fd).size !== this.bytes) throw new Error('delivery journal size changed');
           if (writeSync(fd, bytes) !== bytes.length) throw new Error('incomplete delivery write');
           fsyncSync(fd);
         } finally { closeSync(fd); }
         // 首次创建的目录项也必须持久化，否则掉电后可能丢失去重意图。
         this.syncDirectory(dirname(this.file));
       }
-      this.apply(validated);
-      return true;
     } catch { this.invalid = true; return false; }
+    // 只有持久化成功后才更新内存；正常拒绝不影响原记录。
+    this.remember(validated, next);
+    this.bytes += size;
+    return true;
   }
 }

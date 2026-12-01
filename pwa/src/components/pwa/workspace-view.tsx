@@ -215,7 +215,7 @@ export function WorkspaceNavigationFooter({ devices, activeDeviceId, pairingPres
 export function WorkspaceConsoleEntry({ onOpenConsole, consoleActive, controlOnline }: Pick<WorkspaceNavigationProps, "onOpenConsole" | "consoleActive" | "controlOnline">) {
   const { t } = useI18n();
   if (!onOpenConsole) return null;
-  return <div className="pwa-console-entry"><Button variant="transparent" type="button" data-active={consoleActive || undefined} aria-current={consoleActive ? "page" : undefined} onClick={onOpenConsole}><span className="pwa-console-entry-copy"><span className="pwa-console-entry-label">{t.console.entry}</span><span className="pwa-console-entry-status">{controlOnline ? t.console.controlOnline : t.console.controlOffline}</span></span></Button></div>;
+  return <div className="pwa-console-entry"><Button variant="transparent" type="button" data-active={consoleActive || undefined} aria-current={consoleActive ? "page" : undefined} onClick={onOpenConsole}><span className="pwa-console-entry-copy"><span className="pwa-console-entry-label">{t.console.entry}</span><span className="pwa-console-entry-status" data-online={controlOnline ? "true" : "false"}>{controlOnline ? t.console.controlOnline : t.console.controlOffline}</span></span></Button></div>;
 }
 
 export function WorkspaceNavigationContent({ onOpenConsole, consoleActive, controlOnline, devices, endpoints, history, historyListStatus, onRetryHistory, activeDeviceId, activeEndpointId, selectedHistoryId, snapshotReady, pairingPresence = {}, deviceActivity, completedEndpointIds, onPair, onSettings, onSelectDevice, onSelectEndpoint, onSelectHistory, onRename, onRemove, idPrefix = "pwa-navigation", collapsed = false }: WorkspaceNavigationContentProps) {

@@ -8,6 +8,7 @@ import { PwaStatusError } from "./pwa-app-actions";
 import { useToast } from "./pwa-operation-notifications";
 import { ServiceWorkerNotice } from "./service-worker-register";
 import { SettingsPage } from "./settings-page";
+import { getLanguageState, setLanguagePreference, type LanguagePreference } from "@/lib/i18n/locale";
 import { useSettingsRoute } from "@/lib/pwa/settings-route";
 import { isAppleKeyboard, shortcutLabel } from "@/lib/pwa/keyboard-shortcuts";
 import { ConfirmActionDialog } from "./confirm-action-dialog";
@@ -414,13 +415,18 @@ test.each([1280, 390])("keeps the notice below navigation/settings and confirmat
   await screen.unmount();
 });
 
+let previousLanguage: LanguagePreference;
 beforeEach(async () => {
+  // 布局断言使用英文的可访问名称，不依赖浏览器语言或上一测试文件的偏好。
+  previousLanguage = getLanguageState().preference;
+  setLanguagePreference("en");
   window.history.replaceState(null, "");
   window.localStorage.removeItem("pi-deck-sidebar-collapsed");
   window.localStorage.removeItem("pi-deck-sidebar-width");
   await page.viewport(1280, 900);
 });
 afterEach(async () => {
+  setLanguagePreference(previousLanguage);
   window.history.replaceState(null, "");
   window.localStorage.removeItem("pi-deck-enter-sends");
   await page.viewport(1280, 900);

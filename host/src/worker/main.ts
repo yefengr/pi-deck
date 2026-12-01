@@ -1,10 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { encodeServerFrameV2, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 import { SESSION_BYTES, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { bindRuntime, createRuntime, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
-import { decodeSession, executeSession, sessionError } from './session.js';
+import { decodeSession, executeSession, sessionError, unsupportedUiNotice } from './session.js';
 import { WorkerConversation } from './conversation.js';
 import { PushQueue } from './push-queue.js';
 
@@ -40,6 +41,7 @@ class Worker {
   private unbind?: () => void;
   private init?: WorkerInit;
   private active?: Active;
+  private readonly activeScope = new AsyncLocalStorage<Active>();
   private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; revoked: boolean };
   private ready = false;
   private stopping = false;
@@ -68,11 +70,13 @@ class Worker {
         this.active = { task: msg, cancelled: false, unsupportedUi: false, outputSeq: 0 };
         void this.send({ type: 'admit', id: msg.id });
         return;
-      case 'permit':
-        if (this.active?.task.id !== msg.id || this.active.run) return;
-        if (!msg.allowed || this.active.cancelled) { void this.finish(this.active); return; }
-        this.active.run = this.execute(this.active);
+      case 'permit': {
+        const active = this.active;
+        if (active?.task.id !== msg.id || active.run) return;
+        if (!msg.allowed || active.cancelled) { void this.finish(active); return; }
+        active.run = this.activeScope.run(active, () => this.execute(active));
         return;
+      }
       case 'output_ack':
         if (this.active?.task.id === msg.id && this.active.output?.seq === msg.seq) this.active.output.complete(msg.accepted);
         return;
@@ -147,11 +151,17 @@ class Worker {
         result = await conversation?.handle(frame, owner, emit);
         if (!result && advanced && frame.type === 'session_new') result = await this.replaceSession(active, frame);
         if (!result && (!advanced || !STREAMED.has(frame.type))) {
-          active.sdkOwned = frame.type === 'user_message' || frame.type === 'session_compact';
+          active.sdkOwned = frame.type === 'user_message';
           result = await executeSession(this.runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
         }
       } catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
-      if (active.unsupportedUi) result = sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
+      if (result?.type === 'action_ok' && result.action === 'model_set') conversation?.modelChanged();
+      if (active.unsupportedUi) {
+        if (result?.type === 'action_ok' && result.action === 'session_new') {
+          const notifyReplacement = active.afterResult;
+          active.afterResult = () => { void this.pushes.output(owner, unsupportedUiNotice(frame)); notifyReplacement?.(); };
+        } else result = sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
+      }
       if (result && !active.cancelled && !this.stopping) ct = Buffer.from(encodeServerFrameV2(result)).toString('base64');
     } catch {
       // 不解码未知域、不输出正文或 SDK 错误详情。
@@ -259,7 +269,9 @@ class Worker {
   }
 
   private notice(): void {
-    if (!this.conversation?.unsupportedInteraction() && this.active) this.active.unsupportedUi = true;
+    const active = this.activeScope.getStore();
+    // 未关联的扩展回调不能改写此时恰好在途的其他请求。
+    if (!this.conversation?.unsupportedInteraction() && active && this.active === active) active.unsupportedUi = true;
     if (this.uiNoticeSent) return;
     this.uiNoticeSent = true;
     void this.send({ type: 'notice', code: 'unsupported_ui' });
@@ -275,6 +287,7 @@ class Worker {
     if (this.stopping) return;
     this.stopping = true;
     this.turn?.finishPermit?.(false);
+    this.conversation?.cancel();
     const active = this.active;
     if (active) this.cancel(active);
     try {

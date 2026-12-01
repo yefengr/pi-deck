@@ -1,13 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OperationResult, ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
-import { ControlClient, ControlResponseError } from "@/lib/control/control-client";
+import { ControlClient, ControlClientError, ControlResponseError } from "@/lib/control/control-client";
 import { OperationLedger, type PendingOperation } from "@/lib/control/operation-ledger";
 import type { RelayClient } from "@/lib/pi-deck/relay-client";
 import { getPwaDatabase, makePwaEndpointId } from "./db";
 
 export type DeviceConsoleOptions = { relay: RelayClient | null; deviceId: string | null; controlRuntimeId: string | null };
+
+/** 控制失败的受控状态：只保存类别，界面按当前语言取文案，不回显原始 message 或响应细节。 */
+export type DeviceConsoleErrorCode =
+  | "not_found"
+  | "request_conflict"
+  | "unauthorized"
+  | "invalid_cursor"
+  | "stale"
+  | "slot_unknown"
+  | "slot_active"
+  | "project_unavailable"
+  | "capacity"
+  | "runtime_error"
+  | "missing_credentials"
+  | "shutting_down"
+  | "transport"
+  | "local"
+  | "unknown";
+
+const KNOWN_RESPONSE_ERRORS: ReadonlySet<string> = new Set<DeviceConsoleErrorCode>([
+  "not_found", "request_conflict", "unauthorized", "invalid_cursor", "stale", "slot_unknown", "slot_active",
+  "project_unavailable", "capacity", "runtime_error", "missing_credentials", "shutting_down",
+]);
+/** 这些 Host journal 结果已证明请求结束，可结算本地意图；not_found 等仍必须继续查询。 */
+const SETTLED_RESPONSE_ERRORS: ReadonlySet<string> = new Set(["runtime_error", "missing_credentials", "slot_unknown"]);
+
+function consoleErrorCode(reason: unknown): DeviceConsoleErrorCode {
+  if (reason instanceof ControlResponseError) return KNOWN_RESPONSE_ERRORS.has(reason.code) ? reason.code as DeviceConsoleErrorCode : "unknown";
+  // 传输中断的内部 code 与 message 只用于日志，不进入界面。
+  if (reason instanceof ControlClientError) return "transport";
+  // 本地台账与存储异常同样只报告受控状态。
+  return "local";
+}
+
 const SAFE_RESUME_STATES = new Set(["stopped", "failed", "crashed"]);
-/** 只有这些槽位状态是明确的业务终态，可结算本地操作意图。 */
 
 async function readPage<T>(read: (cursor?: string) => Promise<T>, cursor?: string): Promise<{ page: T; append: boolean }> {
   try { return { page: await read(cursor), append: cursor !== undefined }; }
@@ -24,12 +57,14 @@ export function useDeviceConsole({ relay, deviceId, controlRuntimeId }: DeviceCo
   const [projectCursor, setProjectCursor] = useState<string>();
   const [slotCursor, setSlotCursor] = useState<string>();
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DeviceConsoleErrorCode | null>(null);
   const [pending, setPending] = useState<PendingOperation[]>([]);
   const clientRef = useRef<ControlClient | null>(null);
   const ledgerRef = useRef<OperationLedger | null>(null);
   const active = useRef({ deviceId, controlRuntimeId });
   const inflight = useRef(new Set<string>());
+  const loadTasks = useRef(new Map<string, Promise<void>>());
+  const settlementRefreshes = useRef(new Map<Promise<void>, Promise<void>>());
   const online = relay?.state === "open" && !!deviceId && !!controlRuntimeId;
 
   const ledger = useCallback(() => {
@@ -37,43 +72,64 @@ export function useDeviceConsole({ relay, deviceId, controlRuntimeId }: DeviceCo
     if (!ledgerRef.current) ledgerRef.current = new OperationLedger(window.sessionStorage);
     return ledgerRef.current;
   }, []);
-  const report = useCallback((reason: unknown) => {
-    const code = reason && typeof reason === "object" && "code" in reason ? String(reason.code) : reason instanceof Error ? reason.message : "failed";
-    setError(code === "not_found" ? "尚未查到操作结果；这不代表未执行，请继续查询，不要重复启动。" : `控制请求未完成（${code}），启动与恢复不会自动重发。`);
-  }, []);
+  const report = useCallback((reason: unknown) => { setError(consoleErrorCode(reason)); }, []);
   const remember = useCallback(async (kind: "projects" | "slots", id: string, items: readonly (ProjectSummary | SlotSummary)[]) => {
     const db = getPwaDatabase();
     if (kind === "projects") await db.projects.bulkPut((items as ProjectSummary[]).map((item) => ({ ...item, id: makePwaEndpointId(id, item.project_id), deviceId: id, updatedAt: Date.now() })));
     else await db.slots.bulkPut((items as SlotSummary[]).map((item) => ({ ...item, id: makePwaEndpointId(id, item.slot_id), deviceId: id, updatedAt: Date.now() })));
   }, []);
-  const load = useCallback(async (kind: "projects" | "slots", cursor?: string): Promise<void> => {
+  const load = useCallback((kind: "projects" | "slots", cursor?: string): Promise<void> => {
     const client = clientRef.current; const id = active.current.deviceId;
-    if (!client || !id) return;
+    if (!client || !id) return Promise.resolve();
     const key = `${kind}:${cursor ?? ""}`;
-    if (inflight.current.has(key)) return;
-    inflight.current.add(key); setLoading(true);
-    try {
-      if (kind === "projects") {
-        const { page, append } = await readPage((value) => client.listProjects(value), cursor);
+    // 同一 key 只保留一个任务；结算刷新需要等待它而不是被直接丢掉。
+    const tasks = loadTasks.current;
+    const pending = tasks.get(key);
+    if (pending) return pending;
+    const keys = inflight.current;
+    keys.add(key); setLoading(true);
+    const entry: { task: Promise<void> } = { task: Promise.resolve() };
+    entry.task = (async () => {
+      try {
+        if (kind === "projects") {
+          const { page, append } = await readPage((value) => client.listProjects(value), cursor);
+          if (client !== clientRef.current) return;
+          setProjects((all) => append ? [...new Map([...all, ...page.items].map((item) => [item.project_id, item])).values()] : page.items);
+          setProjectCursor(page.next_cursor);
+          await remember(kind, id, page.items);
+        } else {
+          const { page, append } = await readPage((value) => client.listSlots(value), cursor);
+          if (client !== clientRef.current) return;
+          setSlots((all) => append ? [...new Map([...all, ...page.items].map((item) => [item.slot_id, item])).values()] : page.items);
+          setSlotCursor(page.next_cursor);
+          await remember(kind, id, page.items);
+        }
+      } catch (reason) {
         if (client !== clientRef.current) return;
-        setProjects((all) => append ? [...new Map([...all, ...page.items].map((item) => [item.project_id, item])).values()] : page.items);
-        setProjectCursor(page.next_cursor);
-        await remember(kind, id, page.items);
-      } else {
-        const { page, append } = await readPage((value) => client.listSlots(value), cursor);
-        if (client !== clientRef.current) return;
-        setSlots((all) => append ? [...new Map([...all, ...page.items].map((item) => [item.slot_id, item])).values()] : page.items);
-        setSlotCursor(page.next_cursor);
-        await remember(kind, id, page.items);
+        report(reason);
+      } finally {
+        keys.delete(key);
+        if (tasks.get(key) === entry.task) tasks.delete(key);
+        if (client === clientRef.current) setLoading(inflight.current.size > 0);
       }
-    } catch (reason) {
-      if (client !== clientRef.current) return;
-      report(reason);
-    } finally {
-      inflight.current.delete(key);
-      if (client === clientRef.current) setLoading(inflight.current.size > 0);
-    }
+    })();
+    tasks.set(key, entry.task);
+    return entry.task;
   }, [remember, report]);
+  /** 结算后必须发出新的列表请求；同一旧快照在途期间的多次结算共用一轮补查。 */
+  const refreshSlotsAfterSettlement = useCallback((client: ControlClient): Promise<void> => {
+    if (client !== clientRef.current) return Promise.resolve();
+    const pending = loadTasks.current.get("slots:");
+    if (!pending) return load("slots");
+    const refreshes = settlementRefreshes.current;
+    const merged = refreshes.get(pending);
+    if (merged) return merged;
+    const task = pending.then(() => {
+      if (client === clientRef.current) return load("slots");
+    }).finally(() => refreshes.delete(pending));
+    refreshes.set(pending, task);
+    return task;
+  }, [load]);
   const refresh = useCallback(() => { setError(null); void load("projects"); void load("slots"); }, [load]);
   const applySlot = useCallback(async (client: ControlClient, id: string, slot: SlotSummary) => {
     if (client !== clientRef.current) return;
@@ -82,8 +138,9 @@ export function useDeviceConsole({ relay, deviceId, controlRuntimeId }: DeviceCo
   }, [remember]);
   const query = useCallback(async (requestId: string) => {
     const client = clientRef.current; const id = active.current.deviceId;
-    if (!client || !id || inflight.current.has(requestId)) return;
-    inflight.current.add(requestId); setLoading(true);
+    const keys = inflight.current;
+    if (!client || !id || keys.has(requestId)) return;
+    keys.add(requestId); setLoading(true);
     try {
       const result = await client.getOperationResult(requestId);
       if (client !== clientRef.current) return;
@@ -93,23 +150,28 @@ export function useDeviceConsole({ relay, deviceId, controlRuntimeId }: DeviceCo
       if (entry?.operation === result.operation) {
         ledger().settle(requestId);
         setPending(ledger().list(id));
+        await refreshSlotsAfterSettlement(client);
+      } else {
+        await load("slots");
       }
-      await load("slots");
     }
     catch (reason) {
       if (client !== clientRef.current) return;
-      // Host journal 对已记录的失败返回这两种结果；not_found/unauthorized 不能证明未执行。
-      if (reason instanceof ControlResponseError && ["runtime_error", "missing_credentials"].includes(reason.code)) {
+      // Host journal 对这些结果已确认请求结束；not_found/unauthorized 不能证明未执行，保持原意图。
+      if (reason instanceof ControlResponseError && SETTLED_RESPONSE_ERRORS.has(reason.code)) {
         ledger().settle(requestId); setPending(ledger().list(id));
-        await load("slots");
+        await refreshSlotsAfterSettlement(client);
+        if (client !== clientRef.current) return;
       }
       report(reason);
     }
-    finally { inflight.current.delete(requestId); if (client === clientRef.current) setLoading(inflight.current.size > 0); }
-  }, [ledger, load, report]);
+    finally { keys.delete(requestId); if (client === clientRef.current) setLoading(keys.size > 0); }
+  }, [ledger, load, refreshSlotsAfterSettlement, report]);
   useEffect(() => {
     active.current = { deviceId, controlRuntimeId };
     inflight.current = new Set();
+    loadTasks.current = new Map();
+    settlementRefreshes.current = new Map();
     const client = online && relay && deviceId && controlRuntimeId ? new ControlClient({ relay, deviceId, controlRuntimeId }) : null;
     clientRef.current = client;
     let cancelled = false;
@@ -132,7 +194,8 @@ export function useDeviceConsole({ relay, deviceId, controlRuntimeId }: DeviceCo
       const { entry, fresh } = ledger().begin(input);
       setPending(ledger().list(input.deviceId));
       if (!fresh) { await query(entry.requestId); return; }
-      inflight.current.add(entry.requestId); setLoading(true); setError(null);
+      const keys = inflight.current;
+      keys.add(entry.requestId); setLoading(true); setError(null);
       try {
         const result: OperationResult = entry.operation === "start_slot"
           ? await client.startSlot(entry.projectId!, entry.requestId)
@@ -145,13 +208,15 @@ export function useDeviceConsole({ relay, deviceId, controlRuntimeId }: DeviceCo
           setPending(ledger().list(input.deviceId));
         }
       } catch (reason) {
+        // 只有类型化的业务拒绝能证明请求已结束；传输失败保留原意图且不重发。
         if (client === clientRef.current && reason instanceof ControlResponseError) {
           ledger().settle(entry.requestId); setPending(ledger().list(input.deviceId));
+          await refreshSlotsAfterSettlement(client);
         }
         throw reason;
-      } finally { inflight.current.delete(entry.requestId); if (client === clientRef.current) setLoading(inflight.current.size > 0); }
+      } finally { keys.delete(entry.requestId); if (client === clientRef.current) setLoading(keys.size > 0); }
     } catch (reason) { if (client === clientRef.current) report(reason); }
-  }, [applySlot, ledger, query, report]);
+  }, [applySlot, ledger, query, refreshSlotsAfterSettlement, report]);
   const start = useCallback((projectId: string) => {
     if (!deviceId || !projects.some((project) => project.project_id === projectId)) return;
     void mutate({ deviceId, operation: "start_slot", projectId });
@@ -165,14 +230,19 @@ export function useDeviceConsole({ relay, deviceId, controlRuntimeId }: DeviceCo
     const client = clientRef.current; const id = active.current.deviceId;
     if (!client || !id || !slot.runtime_instance_id || !slots.some((item) => item.slot_id === slot.slot_id && item.runtime_instance_id === slot.runtime_instance_id)) return;
     const key = `stop:${slot.slot_id}`;
-    if (inflight.current.has(key)) return;
-    inflight.current.add(key); setLoading(true);
+    const keys = inflight.current;
+    if (keys.has(key)) return;
+    keys.add(key); setLoading(true);
     try {
       await applySlot(client, id, await client.stopSlot(slot.slot_id, slot.runtime_instance_id));
     }
-    catch (reason) { if (client === clientRef.current) report(reason); }
-    finally { inflight.current.delete(key); if (client === clientRef.current) setLoading(inflight.current.size > 0); }
-  }, [applySlot, report, slots]);
+    catch (reason) {
+      if (client !== clientRef.current) return;
+      if (reason instanceof ControlResponseError) await refreshSlotsAfterSettlement(client);
+      if (client === clientRef.current) report(reason);
+    }
+    finally { keys.delete(key); if (client === clientRef.current) setLoading(keys.size > 0); }
+  }, [applySlot, refreshSlotsAfterSettlement, report, slots]);
   return { online, projects, slots, projectCursor, slotCursor, pending, loading, error, refresh, start, resume, stop,
     query: (requestId: string) => { void query(requestId); },
     moreProjects: () => { if (projectCursor) void load("projects", projectCursor); },

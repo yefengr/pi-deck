@@ -84,7 +84,7 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
   const modelId = { id: 'synthetic-1', name: 'Synthetic 1', reasoning: false, input: ['text'], contextWindow: 8192, maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${model.address().port}/v1`, api: 'openai-completions', apiKey: 'isolated-fixture-only', models: [modelId, { ...modelId, id: 'synthetic-2' }, { ...modelId, id: 'synthetic-thinking', name: 'Synthetic reasoning', reasoning: true }] } } }));
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${model.address().port}/v1`, api: 'openai-completions', apiKey: 'isolated-fixture-only', models: [modelId, { ...modelId, id: 'synthetic-2' }, { ...modelId, id: 'synthetic-thinking', name: 'Synthetic reasoning', reasoning: true, contextWindow: 16384 }] } } }));
   writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: 'isolated-fixture-only' } }), { mode: 0o600 });
   writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'synthetic-1', enabledModels: ['fixture/synthetic-1', 'fixture/synthetic-2', 'fixture/synthetic-thinking'], retry: { enabled: false } }));
   if (extension) writeFileSync(join(agentDir, 'extensions', 'test-fixture.ts'), extension);
@@ -183,10 +183,10 @@ export function sessionFrame(slot, type, fields = {}, id = randomUUID()) {
   const base = { type, id, protocol_version: 2, channel_id: 'healthy', ...fields };
   return type === 'session_hello' ? base : { leaf_id: null, ...base, session_id: slot.session_id };
 }
-export async function session(client, f, slot, frame, { padding = 0, awaitResult = true } = {}) {
+export async function session(client, f, slot, frame, { padding = 0, awaitResult = true, trafficClass = 'bulk' } = {}) {
   const ep = { endpoint_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id };
   const data = Buffer.from(encodeClientFrameV2(frame)).toString('utf8') + ' '.repeat(padding);
-  const packet = bulkRoute(f.device, ep, Buffer.from(data).toString('base64'));
+  const packet = { ...bulkRoute(f.device, ep, Buffer.from(data).toString('base64')), traffic_class: trafficClass };
   const outcome = await client.route(packet);
   if (!awaitResult) return outcome;
   assert.equal(outcome, 'accepted');

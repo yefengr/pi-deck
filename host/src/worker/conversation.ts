@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
 import { type AttachmentMetadata, type ClientFrame, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
 import { confirmsNativeUser } from './native-receipt.js';
 import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
-import { sessionError } from './session.js';
+import { sessionError, unsupportedUiNotice } from './session.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { isAttachmentFrame, isFileFrame, SessionResources } from './session-resources.js';
 import { TimelineHistoryPager } from './timeline/history.js';
@@ -24,7 +25,11 @@ type Receipt = Extract<ServerFrame, { type: 'user_message_status' }>;
 type Channel = { owner: string; advanced: boolean; seen: number };
 type Queued = { frame: UserMessage; owner: string; created: number; bytes: number };
 type SteerReceipt = { item: Queued; replyId: string; message: object; started?: TimelineStarted };
-type Attempt = { owner: string; correlation: Correlation;
+type CompactionStatus = Extract<ServerFrame, { type: 'compaction_activity' }>['status'];
+type CompactionOutcome = Exclude<CompactionStatus, 'running'>;
+type ManualCompaction = { owner: string; cancelled: boolean; unsupportedUi?: boolean; outcome?: CompactionOutcome;
+  request: Extract<ClientFrame, { type: 'session_compact' }> };
+type Attempt = { item: Queued; owner: string; correlation: Correlation;
   candidate?: { message: object; started: TimelineStarted }; ambiguous: boolean; commandError: boolean; cancelled: boolean; unsupportedUi?: boolean;
   committed?: { id: string; group: string }; attachment?: AttachmentMetadata };
 
@@ -44,6 +49,9 @@ export class WorkerConversation {
   private readonly details: ToolDetailService;
   private readonly statusExtensions = new SessionStatusExtensions();
   private attempt?: Attempt;
+  private inFlight?: Queued;
+  private readonly compactionScope = new AsyncLocalStorage<ManualCompaction>();
+  private manualCompaction?: ManualCompaction;
   private run?: Promise<void>;
   private closed = false;
   private readonly history: TimelineHistoryPager;
@@ -77,13 +85,14 @@ export class WorkerConversation {
     const valid = (frame: { channel_id: string; session_id: string }) => this.channels.get(frame.channel_id)?.advanced === true
       && frame.session_id === this.session.sessionId;
     this.statusBinding = this.statusService.bind(valid, (frame) => this.pushToChannel(frame));
-    this.details = new ToolDetailService(this.timeline, valid, (frame) => this.pushToChannel(frame));
+    this.details = new ToolDetailService(this.timeline, valid, (frame) => this.sendToChannel(frame));
   }
 
   get leaf(): string | null { return this.timeline.leafId; }
   canPublish(): boolean { return this.attempt !== undefined && !this.attempt.cancelled; }
   get isCancelling(): boolean { return this.attempt?.cancelled === true; }
-  get canReplace(): boolean { return !this.run && this.queue.length === 0 && !this.session.isStreaming && !this.session.isCompacting; }
+  private get isIdle(): boolean { return !this.closed && !this.run && !this.session.isStreaming && !this.session.isCompacting; }
+  get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
 
   replacementNotice(): () => void {
     const owners = this.owners();
@@ -99,10 +108,22 @@ export class WorkerConversation {
   }
 
   noteStatus(payload: unknown): void { if (this.statusExtensions.update(payload)) this.statusService.changed(); }
+  modelChanged(): void { this.statusService.changed(); }
 
   unsupportedInteraction(): boolean {
-    if (!this.attempt) return false;
-    this.attempt.unsupportedUi = true;
+    const attempt = this.attempt;
+    if (attempt && this.timeline.currentCorrelation() === attempt.correlation) {
+      if (!attempt.unsupportedUi && attempt.committed && !attempt.cancelled) {
+        void this.push(attempt.owner, unsupportedUiNotice(attempt.item.frame));
+      }
+      attempt.unsupportedUi = true;
+      return true;
+    }
+    // 手动压缩与 IPC 请求可并行；它的 UI hook 不能覆盖碰巧在途的请求。
+    const compaction = this.manualCompaction;
+    if (!compaction || this.compactionScope.getStore() !== compaction) return false;
+    if (!compaction.cancelled && !compaction.unsupportedUi) void this.push(compaction.owner, unsupportedUiNotice(compaction.request));
+    compaction.unsupportedUi = true;
     return true;
   }
 
@@ -135,13 +156,19 @@ export class WorkerConversation {
         if (!event.willRetry) this.timeline.onAgentEnd(event.messages);
         this.statusService.changed();
         break;
-      case 'compaction_start': this.compaction('running', event.reason); break;
+      case 'compaction_start':
+        if (event.reason === 'manual' && this.manualCompaction?.cancelled) this.session.abortCompaction();
+        this.compaction('running', event.reason);
+        break;
       case 'compaction_end': {
         if (event.result) {
           const entry = [...manager.getBranch()].reverse().find((item) => item.type === 'compaction');
           if (entry) this.timeline.publishSessionEntry(entry, manager);
         }
-        this.compaction(event.aborted ? 'cancelled' : event.result ? 'completed' : 'failed', event.reason);
+        const outcome = event.aborted ? 'cancelled' : event.result ? 'completed' : 'failed';
+        const task = this.manualCompaction;
+        if (event.reason === 'manual' && task && this.compactionScope.getStore() === task) task.outcome = outcome;
+        this.compaction(outcome, event.reason);
         this.statusService.changed();
         setImmediate(() => this.schedule());
         break;
@@ -168,10 +195,10 @@ export class WorkerConversation {
       return { ...direct, type: 'session_ready', session_id: this.session.sessionId, leaf_id: advanced ? this.leaf : null,
         head_seq: events.length, self_sender_ref: senderRef(owner), ...(advanced ? { tool_details: TOOL_DETAILS_CAPABILITY } : {}) };
     }
-    const channel = this.channels.get(frame.channel_id);
-    if (channel && channel.owner !== owner) return sessionError(frame, 'invalid_channel', '会话通道不可用');
-    if (!channel?.advanced) return;
+    const channel = this.channel(frame.channel_id);
+    if (!channel || channel.owner !== owner) return sessionError(frame, 'invalid_channel', '会话通道不可用');
     channel.seen = Date.now();
+    if (!channel.advanced) return;
     if (frame.session_id !== this.session.sessionId) return sessionError(frame, 'invalid_leaf', '会话已变更');
     if (frame.type === 'session_sync') {
       const frames = this.history.sync({ requestId: frame.id, targetChannelId: frame.channel_id,
@@ -185,8 +212,9 @@ export class WorkerConversation {
     if (frame.type === 'ping') { this.statusBinding.renew(frame.channel_id); this.details.renew(frame.channel_id); return { ...direct, type: 'pong' }; }
     if (frame.type === 'user_message_status_request') return this.status(frame, this.knownReceipt(owner, frame.client_request_id));
     if (frame.type === 'session_status_subscribe') { this.statusBinding.subscribe(frame); return; }
-    if (frame.type === 'tool_details_open') { this.details.open(frame); return; }
+    if (frame.type === 'tool_details_open') return this.details.open(frame, emit);
     if (frame.type === 'tool_details_close') { this.details.close(frame.channel_id, frame.subscription_id); return; }
+    if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
     if (frame.type === 'cancel') {
       if (this.attempt?.owner !== owner || this.timeline.currentGroupId !== frame.group_id) return sessionError(frame, 'invalid_message', '当前任务不可停止');
       this.session.clearQueue();
@@ -200,7 +228,7 @@ export class WorkerConversation {
     if (frame.type === 'user_message_observed') return;
   }
 
-  isAdvanced(channelId: string, owner: string): boolean { const channel = this.channels.get(channelId); return channel?.owner === owner && channel.advanced; }
+  isAdvanced(channelId: string, owner: string): boolean { const channel = this.channel(channelId); return channel?.owner === owner && channel.advanced; }
 
   async dispose(): Promise<void> {
     this.closed = true; this.cancel(); this.liveOutput.stop(); this.queue.length = 0;
@@ -216,10 +244,11 @@ export class WorkerConversation {
       this.receipts.cancel(owner, item!.frame.client_request_id);
     }
     if (this.attempt?.owner === owner) {
-      this.cancel();
+      this.attempt.cancelled = true;
       this.session.clearQueue();
       void this.session.abort().catch(() => undefined);
     }
+    if (this.manualCompaction?.owner === owner) this.cancelCompaction();
     for (const [token, record] of this.steered) if (record.item.owner === owner) {
       this.timeline.unbindSteerMessage(record.message); this.steered.delete(token);
     }
@@ -227,7 +256,23 @@ export class WorkerConversation {
     void this.resources.revoke(owner).catch(() => undefined);
   }
 
-  cancel(): void { if (this.attempt) this.attempt.cancelled = true; }
+  cancel(): void {
+    if (this.attempt) this.attempt.cancelled = true;
+    this.cancelCompaction();
+  }
+
+  private cancelCompaction(): void {
+    if (!this.manualCompaction) return;
+    this.manualCompaction.cancelled = true;
+    this.session.abortCompaction();
+  }
+
+  private channel(id: string): Channel | undefined {
+    const channel = this.channels.get(id);
+    if (!channel || Date.now() - channel.seen <= CHANNEL_TTL_MS) return channel;
+    this.closeChannel(id);
+    return undefined;
+  }
 
   private closeChannel(id: string): void {
     this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.details.closeChannel(id);
@@ -269,7 +314,14 @@ export class WorkerConversation {
     if (active && !active.cancelled && event.kind === 'user' && candidate && !active.ambiguous && this.didObserveInput && !active.committed
       && event.event_id === candidate.started.eventId && correlation.deliveryToken === active.correlation.deliveryToken
       && confirmsNativeUser(this.session.sessionManager, candidate.message, event.event_id)) {
-      active.committed = { id: event.event_id, group: event.group_id };
+      const { item } = active;
+      const committed = { id: event.event_id, group: event.group_id };
+      if (this.receipts.settle(item.owner, item.frame.client_request_id, committed)) {
+        active.committed = committed;
+        void this.push(item.owner, this.status(item.frame, { committed }));
+        if (active.unsupportedUi) void this.push(item.owner, unsupportedUiNotice(item.frame));
+        this.clearInFlight(item);
+      }
     }
     const token = correlation.deliveryToken;
     const inserted = token ? this.steered.get(token) : undefined;
@@ -290,8 +342,8 @@ export class WorkerConversation {
     const previous = this.knownReceipt(owner, frame.client_request_id);
     if (previous) return previous.fingerprint === fingerprint ? this.status(frame, previous) : sessionError(frame, 'invalid_message', '投递标识冲突');
     const bytes = Buffer.byteLength(frame.text);
-    if (this.queue.length >= MAX_QUEUED_MESSAGES ||
-        this.queue.reduce((sum, item) => sum + item.bytes, bytes) > MAX_QUEUED_BYTES) {
+    if (this.queue.length + Number(this.inFlight !== undefined) >= MAX_QUEUED_MESSAGES ||
+        this.queue.reduce((sum, item) => sum + item.bytes, bytes + (this.inFlight?.bytes ?? 0)) > MAX_QUEUED_BYTES) {
       return { ...this.statusBase(frame), status: 'rejected', code: 'queue_full', retryable: true };
     }
     if (!this.receipts.reserve(owner, frame.client_request_id, fingerprint)) {
@@ -352,21 +404,67 @@ export class WorkerConversation {
   }
 
   private schedule(): void {
-    if (this.closed || this.run || this.session.isStreaming || this.session.isCompacting) return;
+    if (!this.isIdle) return;
     const item = this.queue.shift();
     if (!item) return;
+    this.inFlight = item;
     this.queueChanged();
     this.run = this.permitTurn(item.owner, () => this.prompt(item)).then((allowed) => {
-      if (!allowed) this.receipts.cancel(item.owner, item.frame.client_request_id);
-    }).catch(() => { void this.push(item.owner, this.status(item.frame)); }).finally(() => {
+      if (!allowed && !this.closed) {
+        const cancelled = this.receipts.cancel(item.owner, item.frame.client_request_id);
+        void this.push(item.owner, this.status(item.frame, { cancelled }));
+      }
+    }).catch(() => { if (!this.closed && this.inFlight === item) void this.push(item.owner, this.status(item.frame)); }).finally(() => {
+      this.clearInFlight(item);
       this.run = undefined;
       this.schedule();
     });
   }
 
+  private clearInFlight(item: Queued): void {
+    if (this.inFlight !== item) return;
+    this.inFlight = undefined;
+    this.queueChanged();
+  }
+
+  private startCompaction(frame: ManualCompaction['request'], owner: string): ServerFrame {
+    const direct = this.replyScope(frame);
+    if (!this.canReplace) return { ...direct, type: 'action_error', action: 'session_compact', error: '当前会话正忙，无法压缩' };
+    const task: ManualCompaction = { owner, cancelled: false, request: frame };
+    this.manualCompaction = task;
+    this.run = this.finishCompaction(task).finally(() => {
+      this.manualCompaction = undefined;
+      this.run = undefined;
+      this.schedule();
+    });
+    return { ...direct, type: 'action_ok', action: 'session_compact', phase: 'accepted' };
+  }
+
+  private async finishCompaction(task: ManualCompaction): Promise<void> {
+    let outcome: CompactionOutcome = 'failed';
+    try {
+      const allowed = await this.permitTurn(task.owner, async () => {
+        if (task.cancelled) return;
+        const result = await this.compactionScope.run(task, () => this.session.compact());
+        outcome = result ? 'completed' : 'cancelled';
+      });
+      if (!allowed || task.cancelled) outcome = 'cancelled';
+    } catch {
+      // SDK 连扩展主动取消也会抛错；以对应 compaction_end 的 aborted 为准。
+      outcome = task.outcome ?? 'failed';
+    }
+    if (!task.outcome && !this.closed) this.compaction(outcome, 'manual');
+    await this.liveOutput.flush();
+    if (this.closed || task.cancelled) return;
+    const direct = this.replyScope(task.request);
+    void this.push(task.owner, outcome === 'failed'
+      ? { ...direct, type: 'action_error', action: 'session_compact', error: '压缩未完成' }
+      : { ...direct, type: 'action_ok', action: 'session_compact', phase: outcome });
+  }
+
   private async prompt(item: Queued): Promise<void> {
     const { frame, owner } = item;
-    const attempt: Attempt = { owner, ambiguous: false, commandError: false, cancelled: false,
+    const attempt: Attempt = { item, owner, ambiguous: false, commandError: false, cancelled: false,
       correlation: { deliveryToken: randomUUID(), origin: 'pwa', delivery: 'normal', senderRef: senderRef(owner),
         requestId: frame.id, channelId: frame.channel_id, clientRequestId: frame.client_request_id } };
     this.attempt = attempt;
@@ -382,17 +480,15 @@ export class WorkerConversation {
     } catch { /* SDK 拒绝或抛错不证明当前消息未执行。 */ }
     finally {
       this.timeline.onTurnEnd(this.session.sessionManager);
-      const committed = attempt.ambiguous ? undefined : attempt.committed;
-      const saved = this.receipts.settle(owner, frame.client_request_id, committed) ? { committed } : undefined;
       if (this.attempt === attempt) this.attempt = undefined;
       for (const [token, record] of this.steered) if (record.item.owner === owner) {
         this.timeline.unbindSteerMessage(record.message); this.steered.delete(token);
         if (!this.closed && !attempt.cancelled) void this.push(owner, this.status({ ...record.item.frame, id: record.replyId }));
       }
       await this.liveOutput.flush();
-      if (!this.closed && !attempt.cancelled) {
+      if (!this.closed && !attempt.cancelled && !attempt.committed) {
         const reply = attempt.unsupportedUi ? sessionError(frame, 'unsupported_type', 'extension_ui_unsupported')
-          : attempt.commandError ? sessionError(frame, 'invalid_message', '扩展命令未完成') : this.status(frame, saved);
+          : attempt.commandError ? sessionError(frame, 'invalid_message', '扩展命令未完成') : this.status(frame);
         void this.push(owner, reply);
       }
     }
@@ -419,14 +515,24 @@ export class WorkerConversation {
   }
 
   private pushToChannel(frame: ServerFrame): boolean {
-    if (!('target_channel_id' in frame) || !frame.target_channel_id || this.closed) return false;
-    const channel = this.channels.get(frame.target_channel_id);
-    if (!channel?.advanced) return false;
-    void this.push(channel.owner, frame);
+    const owner = this.targetOwner(frame);
+    if (!owner) return false;
+    void this.push(owner, frame);
     return true;
   }
 
-  private compaction(status: Extract<ServerFrame, { type: 'compaction_activity' }>['status'],
+  private sendToChannel(frame: ServerFrame): Promise<boolean> {
+    const owner = this.targetOwner(frame);
+    return owner ? this.push(owner, frame) : Promise.resolve(false);
+  }
+
+  private targetOwner(frame: ServerFrame): string | undefined {
+    if (!('target_channel_id' in frame) || !frame.target_channel_id || this.closed) return;
+    const channel = this.channel(frame.target_channel_id);
+    return channel?.advanced ? channel.owner : undefined;
+  }
+
+  private compaction(status: CompactionStatus,
     reason: Extract<ServerFrame, { type: 'compaction_activity' }>['reason']): void {
     this.liveOutput.output({ protocol_version: 2, type: 'compaction_activity', session_id: this.session.sessionId, leaf_id: this.leaf, status, reason });
   }
@@ -435,8 +541,9 @@ export class WorkerConversation {
 
   private pushQueue(owner: string): void {
     if (this.closed || !this.owners().has(owner)) return;
-    const items = this.queue.filter((item) => item.owner === owner).map((item) => ({ id: item.frame.client_request_id,
-      text: item.frame.text, sender_ref: senderRef(owner), editable: true, created_at: item.created }));
+    const queued = this.inFlight ? [this.inFlight, ...this.queue] : this.queue;
+    const items = queued.filter((item) => item.owner === owner).map((item) => ({ id: item.frame.client_request_id,
+      text: item.frame.text, sender_ref: senderRef(owner), editable: item !== this.inFlight, created_at: item.created }));
     void this.push(owner, { protocol_version: 2, type: 'queued_message_state', session_id: this.session.sessionId,
       leaf_id: this.leaf, snapshot_id: randomUUID(), chunk_index: 0, final: true, items });
   }

@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import WebSocket from 'ws';
 import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk } from '@pi-deck/protocol/control';
 import { decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-deck/protocol/outer';
-import { encodeServerFrameV2, type ServerFrame } from '@pi-deck/protocol/session';
+import { encodeServerFrameV2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 import { decodeSession, sessionError } from '../worker/session.js';
 import { executeControl, type ControlContext } from './control.js';
 import { sanitizeDisplayName } from './display-name.js';
@@ -270,15 +270,15 @@ export class RelayLink {
       return executeControl(this.ctx, route.source_owner_id, request).then(encodeControlResponse).finally(() => this.controlPending--);
     }
     if (route.target.kind === 'session' && route.traffic_class !== 'control') {
-      this.registerPush(gen, route);
+      const request = decodeSession(route.ct);
       try {
+        if (!this.registerPush(gen, route, request)) throw new DeckError('capacity');
         return this.ctx.supervisor.session(route.target.endpoint_id, route.target.runtime_instance_id, {
           ownerId: route.source_owner_id, ct: route.ct, trafficClass: route.traffic_class,
           onOutput: (ct) => this.output(gen, route, permit, outputClass ?? 'normal', ct),
         });
       } catch (error) {
         if (!(error instanceof DeckError) || !['capacity', 'stale', 'slot_unknown', 'not_found'].includes(error.code)) throw error;
-        const request = decodeSession(route.ct);
         const busy = error.code === 'capacity';
         const reply: ServerFrame = request.type === 'user_message' ? {
           protocol_version: 2, type: 'user_message_status', session_id: request.session_id, leaf_id: request.leaf_id,
@@ -364,7 +364,7 @@ export class RelayLink {
     });
   }
 
-  /** 只沿本代已准入且仍公告同一 runtime 的 session_hello 订阅推送；无订阅返回 false。 */
+  /** 只向本代已准入且仍公告同一 runtime 的 Owner 推送，具体 channel 由 Worker 校验。 */
   async pushSession(slotId: string, runtimeId: string, ownerId: string, ct: string): Promise<boolean> {
     const gen = this.generation;
     if (this.closed || !this.ctx.accepting() || gen?.phase !== 'ready' || !this.allowed(ownerId) ||
@@ -381,21 +381,23 @@ export class RelayLink {
     return results.every(Boolean);
   }
 
-  private registerPush(gen: Generation, route: RouteToHost): void {
-    if (route.target.kind !== 'session' || !this.ctx.accepting() || !this.allowed(route.source_owner_id)) return;
-    let request;
-    try { request = decodeSession(route.ct); } catch { return; }
+  private registerPush(gen: Generation, route: RouteToHost, request: ClientFrame): boolean {
+    if (route.target.kind !== 'session') return true;
     const endpoint = gen.announced.get(route.target.endpoint_id);
-    if (!endpoint || endpoint.runtime_instance_id !== route.target.runtime_instance_id) return;
+    if (!endpoint || endpoint.runtime_instance_id !== route.target.runtime_instance_id) return true;
     this.prunePushSubscriptions(gen);
     const key = this.pushKey(route.source_owner_id, route.target.endpoint_id, route.target.runtime_instance_id);
-    const existing = this.pushSubscriptions.has(key);
-    if ((!existing && this.pushSubscriptions.size >= MAX_PUSH_SUBSCRIPTIONS) ||
-        (!existing && (request.type !== 'session_hello' || request.tool_details !== 1))) return;
+    if (!this.pushSubscriptions.has(key)) {
+      if (request.type === 'session_hello' && request.tool_details !== TOOL_DETAILS_CAPABILITY) return true;
+      if (this.pushSubscriptions.size >= MAX_PUSH_SUBSCRIPTIONS) return false;
+    }
+    // Relay 的投递路由可能先于 Worker channel 过期（例如队列延迟或重连）。
+    // 在派发前恢复路由，Worker 仍独立校验 channel、Owner 和会话，不放行过期请求。
     this.pushSubscriptions.set(key, {
       gen, owner: route.source_owner_id, endpointId: route.target.endpoint_id,
       runtimeId: route.target.runtime_instance_id, expiresAt: Date.now() + PUSH_TTL_MS,
     });
+    return true;
   }
 
   private pushOnce(gen: Generation, subscription: PushSubscription, ct: string): Promise<boolean> {

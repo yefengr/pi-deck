@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { decodeServerFrameV2, parseTimelineEventV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeServerFrameV2, parseTimelineEventV2 } from '@pi-deck/protocol/session';
 import { identity, withLimit } from '../../relay/test/client.mjs';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
@@ -111,4 +111,72 @@ test('无 credit 的长历史接收方退场；健康 Owner 可对话，原 Owne
   assert.deepEqual(events.map((event) => event.event_seq), Array.from({ length: rehello.head_seq }, (_, i) => i + 1));
   assert.deepEqual(events.filter((event) => nativeIds.includes(event.event_id)).map((event) => digest(event.blocks[0].text)), payload.map(digest));
   assert.equal(recovered.frames.some((packet) => inner(packet)?.in_reply_to === first.id), false);
+});
+
+test('真实 Worker 的保存工具详情超过 600 KiB 时按分片完整送达并校验摘要', { timeout: 35_000 }, async (t) => {
+  const f = await fixture(t);
+  const project = await f.cli('project', 'add', f.project);
+  await f.host();
+  await eventually(async () => (await f.cli('status')).relay_online);
+  const owner = await Client.connect(f.server.port, 'owner');
+  t.after(() => owner.close());
+  const { generation } = await pair(f, owner);
+  await subscribe(owner, f.device);
+  const started = (await control(owner, f, generation, 'start_slot', { project_id: project.project_id })).slot;
+  const seedReady = await session(owner, f, started, sessionFrame(started, 'session_hello', { channel_id: 'detail-seed', tool_details: 1 }));
+  const seed = sessionFrame(started, 'user_message', { channel_id: 'detail-seed', leaf_id: seedReady.leaf_id,
+    text: 'seed native session', client_request_id: 'detail-seed' });
+  assert.equal((await session(owner, f, started, seed)).status, 'received');
+  const committed = inner(await owner.next((packet) => inner(packet)?.in_reply_to === seed.id));
+  assert.equal(committed.status, 'committed');
+  await owner.next((packet) => {
+    const frame = inner(packet);
+    return frame?.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === committed.group_id;
+  });
+  await control(owner, f, generation, 'stop_slot', { slot_id: started.slot_id, runtime_instance_id: started.runtime_instance_id });
+
+  // 终端在 Worker 退出后写入真实原生记录，模拟已保存的完整工具结果。
+  const slotPath = f.state().slots.find((entry) => entry.slot_id === started.slot_id).sessionPath;
+  const manager = SessionManager.open(slotPath);
+  const payload = 'native saved detail\n'.repeat(40_000);
+  const timestamp = Date.now();
+  manager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'native detail fixture' }], timestamp });
+  manager.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'call_saved_detail', name: 'read',
+    arguments: { path: 'synthetic.txt' } }], stopReason: 'toolUse', api: 'openai-completions', provider: 'fixture',
+    model: 'synthetic-1', timestamp, usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  manager.appendMessage({ role: 'toolResult', toolCallId: 'call_saved_detail', toolName: 'read',
+    content: [{ type: 'text', text: payload }], isError: false, details: {}, timestamp: timestamp + 1 });
+  const resumed = await control(owner, f, generation, 'resume_slot', { slot_id: started.slot_id, session_id: started.session_id });
+  assert.ok(resumed.slot, JSON.stringify(resumed));
+  const { slot } = resumed;
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { channel_id: 'detail', tool_details: 1 }));
+  const sync = sessionFrame(slot, 'session_sync', { channel_id: 'detail', leaf_id: ready.leaf_id, before: null });
+  assert.equal(await session(owner, f, slot, sync, { awaitResult: false }), 'accepted');
+  const events = await collectHistory(owner, sync);
+  const tool = events.find((event) => event.kind === 'tool' && event.tool_ref);
+  assert.ok(tool);
+
+  const request = sessionFrame(slot, 'tool_details_open', { channel_id: 'detail', leaf_id: ready.leaf_id,
+    group_id: tool.group_id, tool_ref: tool.tool_ref });
+  assert.equal(await session(owner, f, slot, request, { awaitResult: false, trafficClass: 'normal' }), 'accepted');
+  const parts = [];
+  let final;
+  for (let index = 0; index < 64; index += 1) {
+    const frame = inner(await owner.next((packet) => inner(packet)?.in_reply_to === request.id));
+    assert.equal(frame.type, 'tool_details_chunk');
+    assert.equal(frame.index, index);
+    assert.deepEqual(decodeServerFrameV2(Buffer.from(encodeServerFrameV2(frame))), frame);
+    parts.push(Buffer.from(frame.data_base64, 'base64'));
+    if (frame.final) { final = frame; break; }
+  }
+  assert.ok(final);
+  const bytes = Buffer.concat(parts);
+  assert.ok(bytes.length > 600 * 1024);
+  assert.equal(final.total_bytes, bytes.length);
+  assert.equal(final.sha256, createHash('sha256').update(bytes).digest('hex'));
+  const content = JSON.parse(bytes.toString('utf8'));
+  assert.equal(content.source, 'session');
+  assert.equal(content.limited, false);
+  assert.equal(content.result[0].text, payload);
 });

@@ -19,6 +19,11 @@ export function sessionError(frame: ClientFrame, code: Extract<ServerFrame, { ty
   return { type: 'protocol_error', protocol_version: 2, target_channel_id: frame.channel_id, in_reply_to: frame.id, code, message };
 }
 
+export function unsupportedUiNotice(frame: ClientFrame): ServerFrame {
+  return { type: 'protocol_error', protocol_version: 2, target_channel_id: frame.channel_id,
+    code: 'unsupported_type', message: 'extension_ui_unsupported' };
+}
+
 export async function executeSession(runtime: AgentSessionRuntime, frame: ClientFrame, owner: string, leaf: string | null = null, advanced = false): Promise<ServerFrame> {
   const session = runtime.session;
   const direct = { protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id };
@@ -54,13 +59,6 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
       session.setThinkingLevel(frame.level);
       return { ...direct, type: 'action_ok', action: 'thinking_set', thinking_level: session.thinkingLevel };
-    }
-    case 'session_compact': {
-      if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
-      try {
-        const compacted = await session.compact();
-        return { ...direct, type: 'action_ok', action: 'session_compact', phase: compacted ? 'completed' : 'cancelled' };
-      } catch { return { ...direct, type: 'action_error', action: 'session_compact', error: '压缩未完成' }; }
     }
     case 'model_set': {
       const scoped = session.scopedModels.map(({ model }) => model);

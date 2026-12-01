@@ -1,6 +1,7 @@
 import type { ProjectSummary, SlotState, SlotSummary } from "@pi-deck/protocol/control";
 import { Button } from "@mantine/core";
 import { LoaderCircle, LogIn, Play, RefreshCw, RotateCcw, Square } from "lucide-react";
+import type { DeviceConsoleErrorCode } from "@/lib/pwa/use-device-console";
 import { useI18n } from "@/lib/i18n";
 import "./device-console.css";
 
@@ -18,7 +19,7 @@ export type DeviceConsoleProps = {
   slots: readonly SlotSummary[];
   onlineSlotIds: ReadonlySet<string>;
   loading: boolean;
-  error: string | null;
+  error: DeviceConsoleErrorCode | null;
   projectCursor?: string;
   slotCursor?: string;
   pending: readonly DeviceConsolePendingOperation[];
@@ -98,7 +99,7 @@ function SlotRow({ slot, projectName, onlineSlotIds, controlDisabled, pending, o
     actions = <>
       {enterable ? <Button variant="default" size="compact-sm" type="button" leftSection={<LogIn size={16} />} aria-label={copy.enterLabel(name)} disabled={controlDisabled || !enterReady} title={enterReady ? undefined : copy.enterUnavailable} onClick={() => onEnter(slot.slot_id)}>{copy.enter}</Button> : null}
       {canStop(slot) ? <Button variant="default" size="compact-sm" type="button" leftSection={<Square size={16} />} aria-label={copy.stopLabel(name)} disabled={controlDisabled} title={controlDisabled ? copy.offlineNotice : undefined} onClick={() => onStop(slot)}>{copy.stop}</Button> : null}
-      {pending ? <Button variant="default" type="button" disabled={controlDisabled} aria-label={copy.checkResultLabel(name)} onClick={() => onQuery(pending.requestId)}>{copy.checkResult}</Button> : RESUMABLE_SLOT_STATES.has(slot.state) ? <Button variant="default" size="compact-sm" type="button" leftSection={<RotateCcw size={16} />} aria-label={copy.resumeLabel(name)} disabled={controlDisabled || !canResume(slot)} title={canResume(slot) ? undefined : copy.resumeUnavailable} onClick={() => onResume(slot)}>{copy.resume}</Button> : null}
+      {pending ? <Button variant="default" size="compact-sm" type="button" disabled={controlDisabled} aria-label={copy.checkResultLabel(name)} onClick={() => onQuery(pending.requestId)}>{copy.checkResult}</Button> : RESUMABLE_SLOT_STATES.has(slot.state) ? <Button variant="default" size="compact-sm" type="button" leftSection={<RotateCcw size={16} />} aria-label={copy.resumeLabel(name)} disabled={controlDisabled || !canResume(slot)} title={canResume(slot) ? undefined : copy.resumeUnavailable} onClick={() => onResume(slot)}>{copy.resume}</Button> : null}
       {!enterable && !canStop(slot) && !RESUMABLE_SLOT_STATES.has(slot.state) ? <span className="pwa-console-reason" role="note">{copy.waitForState}</span> : null}
     </>;
   }
@@ -137,18 +138,18 @@ export function DeviceConsole({ deviceName, online, projects, slots, onlineSlotI
         <h1 className="pwa-console-title" id="pwa-console-title">{deviceName}</h1>
         <p className="pwa-console-status" data-online={online ? "true" : "false"}>{online ? copy.controlOnline : copy.controlOffline}</p>
       </div>
-      <Button variant="default" size="compact-sm" type="button" leftSection={<RefreshCw size={16} />} disabled={loading} onClick={onRefresh}>{copy.refresh}</Button>
+      <Button variant="default" size="compact-sm" type="button" leftSection={<RefreshCw size={16} />} disabled={!online || loading} onClick={onRefresh}>{copy.refresh}</Button>
     </header>
     {online ? null : <p className="pwa-console-notice" role="status">{copy.offlineNotice}</p>}
     <p className="pwa-console-notice">{copy.consoleNotice}</p>
-    {error ? <div className="pwa-console-error" role="alert"><strong>{copy.errorTitle}</strong><span>{error}</span><Button variant="transparent" size="compact-sm" type="button" onClick={onRefresh}>{t.common.retry}</Button></div> : null}
+    {error ? <div className="pwa-console-error" role="alert"><strong>{copy.errorTitle}</strong><span>{copy.errors[error]}</span><Button variant="transparent" size="compact-sm" type="button" disabled={!online || loading} onClick={onRefresh}>{t.common.retry}</Button></div> : null}
     {loading && projects.length === 0 && slots.length === 0 ? <p className="pwa-console-loading" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{copy.loading}</p> : null}
     <section className="pwa-card pwa-console-section" aria-labelledby="pwa-console-projects-heading">
       <div className="pwa-console-section-head" id="pwa-console-projects-heading"><h2>{copy.projects}</h2><small className="pwa-tabular">{projects.length}</small></div>
       {projects.length === 0
         ? <p className="pwa-console-empty">{copy.projectsEmpty}</p>
         : <ul className="pwa-console-list">{projects.map((project) => <ProjectRow key={project.project_id} project={project} startDisabled={controlDisabled} pending={pendingStartByProject.get(project.project_id)} onStart={onStart} onQuery={onQuery} />)}</ul>}
-      {projectCursor ? <div className="pwa-console-more"><Button variant="transparent" size="compact-sm" type="button" onClick={onMoreProjects}>{copy.moreProjects}</Button></div> : null}
+      {projectCursor ? <div className="pwa-console-more"><Button variant="transparent" size="compact-sm" type="button" disabled={!online || loading} onClick={onMoreProjects}>{copy.moreProjects}</Button></div> : null}
     </section>
     {groups.map((group) => <section key={group.key} className="pwa-card pwa-console-section" aria-labelledby={`pwa-console-${group.key}-heading`}>
       <div className="pwa-console-section-head" id={`pwa-console-${group.key}-heading`}><h2>{group.heading}</h2><small className="pwa-tabular">{group.slots.length}</small></div>
@@ -166,6 +167,6 @@ export function DeviceConsole({ deviceName, online, projects, slots, onlineSlotI
         <div className="pwa-console-actions"><Button variant="default" size="compact-sm" type="button" disabled={!online || loading} onClick={() => onQuery(entry.requestId)}>{copy.checkPendingResult}</Button></div>
       </li>)}</ul>
     </section> : null}
-    {slotCursor ? <div className="pwa-console-more"><Button variant="transparent" size="compact-sm" type="button" onClick={onMoreSlots}>{copy.moreSlots}</Button></div> : null}
+    {slotCursor ? <div className="pwa-console-more"><Button variant="transparent" size="compact-sm" type="button" disabled={!online || loading} onClick={onMoreSlots}>{copy.moreSlots}</Button></div> : null}
   </section>;
 }

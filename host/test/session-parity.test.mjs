@@ -100,9 +100,10 @@ test('真实 Worker 展开本地 /skill:，扩展命令不冒报正式提交', a
   assert.equal(f.inputs.length, 0);
   const skill = await submit(owner, f, slot, request('/skill:deck-fixture synthetic-arg', ready.leaf_id));
   assert.equal(skill.status, 'committed');
+  const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === skill.group_id);
   assert.match(f.inputs[0].text, /Accept only the synthetic skill marker/);
   assert.match(f.inputs[0].text, /synthetic-arg/);
-  const { events } = await readHistory(owner, f, slot, skill.leaf_id);
+  const { events } = await readHistory(owner, f, slot, end.leaf_id);
   assert.deepEqual(events.filter((event) => event.kind === 'user').map((event) => event.event_id), [skill.message_id]);
 });
 
