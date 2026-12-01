@@ -1,0 +1,578 @@
+{
+  "schema_version": 2,
+  "cases": [
+    {
+      "id": "session-hello",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "session_hello",
+        "id": "hello-1",
+        "channel_id": "channel-1"
+      }
+    },
+    {
+      "id": "session-ready",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "session_ready",
+        "in_reply_to": "hello-1",
+        "target_channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "head_seq": 0,
+        "self_sender_ref": "owner-1"
+      }
+    },
+    {
+      "id": "session-ready-unknown-extension-version",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "session_ready",
+        "extension_version": "0.0.3",
+        "in_reply_to": "hello-1",
+        "target_channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "head_seq": 0,
+        "self_sender_ref": "owner-1"
+      }
+    },
+    {
+      "id": "extension-info-request",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "extension_info_request",
+        "id": "info-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": "generation-1"
+      }
+    },
+    {
+      "id": "extension-info",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "extension_info",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "info-1",
+        "version": "0.0.3"
+      }
+    },
+    {
+      "id": "extension-info-missing-version",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "extension_info",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "info-1"
+      }
+    },
+    {
+      "id": "extension-info-unknown-field",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "extension_info",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "info-1",
+        "version": "0.0.3",
+        "extra": true
+      }
+    },
+    {
+      "id": "extension-info-as-client",
+      "direction": "client",
+      "valid": false,
+      "expected_code": "direction",
+      "value": {
+        "protocol_version": 2,
+        "type": "extension_info",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "info-1",
+        "version": "0.0.3"
+      }
+    },
+    {
+      "id": "extension-info-request-as-server",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "direction",
+      "value": {
+        "protocol_version": 2,
+        "type": "extension_info_request",
+        "id": "info-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": "generation-1"
+      }
+    },
+    {
+      "id": "timeline-event",
+      "direction": "timeline",
+      "valid": true,
+      "value": {
+        "event_id": "event-1",
+        "session_id": "session-1",
+        "leaf_id": "generation-1",
+        "timestamp": 0,
+        "group_id": "group-1",
+        "kind": "user",
+        "message_id": "event-1",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "hello"
+          }
+        ],
+        "origin": "unknown",
+        "delivery": "normal",
+        "status": "committed"
+      }
+    },
+    {
+      "id": "timeline-run-end",
+      "direction": "timeline",
+      "valid": true,
+      "value": {
+        "event_id": "event-2",
+        "session_id": "session-1",
+        "leaf_id": "generation-1",
+        "timestamp": 1,
+        "group_id": "group-1",
+        "kind": "run_end",
+        "status": "complete"
+      }
+    },
+    {
+      "id": "timeline-run-end-unknown-status",
+      "direction": "timeline",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "event_id": "event-2",
+        "session_id": "session-1",
+        "leaf_id": "generation-1",
+        "timestamp": 1,
+        "group_id": "group-1",
+        "kind": "run_end",
+        "status": "settled"
+      }
+    },
+    {
+      "id": "timeline-event-fragment",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "timeline_event_fragment",
+        "session_id": "session-1",
+        "leaf_id": "generation-1",
+        "event_id": "event-1",
+        "index": 0,
+        "data_base64": "aGk=",
+        "final": true
+      }
+    },
+    {
+      "id": "marker-assistant",
+      "direction": "marker",
+      "valid": true,
+      "value": {
+        "version": 2,
+        "group_id": "group-1",
+        "kind": "assistant"
+      }
+    },
+    {
+      "id": "marker-run-end",
+      "direction": "marker",
+      "valid": true,
+      "value": {
+        "version": 2,
+        "group_id": "group-1",
+        "kind": "run_end",
+        "status": "interrupted"
+      }
+    },
+    {
+      "id": "unknown-frame",
+      "direction": "client",
+      "valid": false,
+      "value": {
+        "protocol_version": 2,
+        "type": "unknown_frame",
+        "id": "unknown-1"
+      },
+      "expected_code": "unsupported"
+    },
+    {
+      "id": "file-open",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_open",
+        "id": "open-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "publication_id": "event-1"
+      }
+    },
+    {
+      "id": "file-open-with-leaf",
+      "direction": "client",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_open",
+        "id": "open-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": "generation-1",
+        "publication_id": "event-1"
+      }
+    },
+    {
+      "id": "file-read",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_read",
+        "id": "read-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0
+      }
+    },
+    {
+      "id": "file-read-offset-out-of-range",
+      "direction": "client",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_read",
+        "id": "read-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 52428801
+      }
+    },
+    {
+      "id": "file-close",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_close",
+        "id": "close-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1"
+      }
+    },
+    {
+      "id": "file-opened-text",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_opened",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "open-1",
+        "session_id": "session-1",
+        "publication_id": "event-1",
+        "transfer_id": "transfer-1",
+        "file_name": "report.txt",
+        "mime_type": "text/plain",
+        "byte_length": 3,
+        "preview": {
+          "kind": "text"
+        }
+      }
+    },
+    {
+      "id": "file-opened-image",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_opened",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "open-1",
+        "session_id": "session-1",
+        "publication_id": "event-1",
+        "transfer_id": "transfer-1",
+        "file_name": "photo.png",
+        "mime_type": "image/png",
+        "byte_length": 3,
+        "preview": {
+          "kind": "image",
+          "width": 5000,
+          "height": 4000
+        }
+      }
+    },
+    {
+      "id": "file-opened-source-path",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_opened",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "open-1",
+        "session_id": "session-1",
+        "publication_id": "event-1",
+        "transfer_id": "transfer-1",
+        "file_name": "report.txt",
+        "mime_type": "text/plain",
+        "byte_length": 3,
+        "preview": {
+          "kind": "text"
+        },
+        "source_path": "/tmp/report.txt"
+      }
+    },
+    {
+      "id": "file-opened-unknown-preview",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_opened",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "open-1",
+        "session_id": "session-1",
+        "publication_id": "event-1",
+        "transfer_id": "transfer-1",
+        "file_name": "clip.mp4",
+        "mime_type": "video/mp4",
+        "byte_length": 3,
+        "preview": {
+          "kind": "video"
+        }
+      }
+    },
+    {
+      "id": "file-chunk-non-final",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0,
+        "data_base64": "aGk=",
+        "final": false
+      }
+    },
+    {
+      "id": "file-chunk-final",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0,
+        "data_base64": "aGk=",
+        "final": true,
+        "total_bytes": 2,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "id": "file-chunk-empty-final",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0,
+        "data_base64": "",
+        "final": true,
+        "total_bytes": 0,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "id": "file-chunk-empty-non-zero-offset",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 2,
+        "data_base64": "",
+        "final": true,
+        "total_bytes": 0,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "id": "file-chunk-total-mismatch",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0,
+        "data_base64": "aGk=",
+        "final": true,
+        "total_bytes": 3,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "id": "file-chunk-non-canonical-base64",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0,
+        "data_base64": "aGl=",
+        "final": false
+      }
+    },
+    {
+      "id": "file-chunk-missing-sha256",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0,
+        "data_base64": "aGk=",
+        "final": true,
+        "total_bytes": 2
+      }
+    },
+    {
+      "id": "file-chunk-as-client",
+      "direction": "client",
+      "valid": false,
+      "expected_code": "direction",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_chunk",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "read-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "offset": 0,
+        "data_base64": "aGk=",
+        "final": false
+      }
+    },
+    {
+      "id": "file-closed",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_closed",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "close-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1"
+      }
+    },
+    {
+      "id": "file-error",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "file_error",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "open-1",
+        "session_id": "session-1",
+        "code": "not_available"
+      }
+    },
+    {
+      "id": "file-error-unknown-code",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_error",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "open-1",
+        "session_id": "session-1",
+        "code": "unknown"
+      }
+    },
+    {
+      "id": "file-error-with-retryable",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "file_error",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "open-1",
+        "session_id": "session-1",
+        "transfer_id": "transfer-1",
+        "code": "io_error",
+        "retryable": true
+      }
+    }
+  ]
+}

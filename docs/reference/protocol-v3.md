@@ -1,0 +1,97 @@
+# Pi Deck Protocol v3
+
+**阶段 1 冻结契约。** 外层服务是 Relay；设备控制端和受管会话均由同一个 Host 主连接承载。Relay 是认证与路由的信任方，不提供端到端认证或加密。它只计量和转发 `ct` 字符串，不解码、记录或持久化。配对和会话仍需要受信任的 Relay；非 loopback 的 Host 连接只使用 WSS。
+
+## 1. 版本、字段与方向
+
+| 域 | 版本 | 消费者 |
+| --- | --- | --- |
+| Relay 信封 | `hello.protocol_version: 3` | `@pi-deck/protocol/outer`；拒绝 v2 外层，无自动回退 |
+| 设备配对和控制 | `control_version: 1` | `@pi-deck/protocol/control`；根据 `purpose` 选配对或控制解码器；`ct` 是 UTF-8 JSON 的标准 canonical Base64 |
+| 会话 | `protocol_version: 2` | `@pi-deck/protocol/session`；保留现有会话编解码与持久 marker，移除会话域旧配对帧 |
+
+JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝重复键、孤立 UTF-16 代理项；整数必须用非负十进制整数字面量，不能用 `-0`、指数或小数。JSON 整数范围 `0..9007199254740991`；`expires_at`、`started_at` 用毫秒 epoch。以下字段通用于各节：
+
+- `pubkey`、`device_id`、Owner ID 都是 32 字节 Ed25519 公钥的标准 canonical Base64（含 padding）；challenge `nonce` 同为 32 字节，`sig` 为 64 字节。
+- `control_runtime_id`、`endpoint_id`、`runtime_instance_id`、`project_id`、`slot_id`、控制域 `session_id` 和 `pair_attempt_id` 用小写 UUID；服务新发 ID 使用 v4。`slot_id` 与 `endpoint_id` 是同一个设备内的同一 UUID。
+- 上、下行 `route_id`、`delivery_id`、控制域的 `request_id` / `in_reply_to`、`channel_id` / `target_channel_id` 用 `[A-Za-z0-9_:-]{1,96}`。ID 不是授权凭据。
+- 展示文字最多 96 UTF-8 字节、不能为空、不允许 `/`、`\\` 或 C0/DEL/C1 控制字符；不传绝对路径、凭据或正文。`ct` 是非空不透明字符串，由目标域校验格式。
+
+## 2. 认证、注册与发现
+
+| 方向 | 帧（所有行另有 `type`） | 生效条件 |
+| --- | --- | --- |
+| Host / Owner → Relay | `hello { protocol_version:3, role:'host'\|'owner', pubkey }` | 不因 hello 替换任何注册 |
+| Relay → 对端 → Relay | `challenge {nonce}` → `auth {sig}` | 签名原始 nonce；一次性，绑定此次连接 |
+| Host → Relay | `device_snapshot {control_runtime_id, acl_revision, authorized_owner_ids, endpoints}` | 完整在线清单；校验全部字段、重复 endpoint/ACL、字节、ACL 版本后原子接管；新连接用新控制代次，存活 Worker 保持运行代次 |
+| Relay → Host | `device_snapshot_ack {control_runtime_id, acl_revision, accepted, reason?}` | `accepted:true` 才可宣告就绪；`reason` 只在拒绝时可用：`stale`、`conflict`、`limit`。语法非法不保证有回复 |
+| Host → Relay | `endpoint_upsert {control_runtime_id, endpoint}`、`endpoint_remove {control_runtime_id, endpoint_id, runtime_instance_id}` | 只接受权威连接和当前控制代；删除还须匹配 Worker 运行代。若增量使完整发现状态超出预算，Relay 记录限额并断开 Host；Host 以新连接完整快照重新同步，仍超限的快照继续拒绝 |
+| Host → Relay → Host | `acl_update {control_runtime_id, acl_revision, authorized_owner_ids}` → `acl_ack {control_runtime_id, acl_revision, applied}` | 完整 ACL；低版本或同版本异集合无效；同版本同集合幂等确认；ACK 不跨连接／控制代次／版本 |
+| Relay → Owner | `relay_info {version}` | Owner 认证后第一条业务帧；版本是 1–64 字符的 Relay 软件版本 |
+| Owner → Relay | `subscribe_devices {device_ids}` | 按连接替换订阅；每项收到完整状态 |
+| Relay → Owner | `device_state {device_id,online:true,control_runtime_id,endpoints}` 或 `{device_id,online:false}` | 订阅初始、授权、上线或接管。初始不在线与未授权同形 |
+| Relay → Owner | `device_offline {device_id,control_runtime_id}` | 仅发给见过该代的 Owner；撤销和离线同形，不附原因，不要求清本地配对／历史 |
+| Relay → Owner | `endpoint_upserted {device_id,control_runtime_id,endpoint}`、`endpoint_removed {device_id,control_runtime_id,endpoint_id,runtime_instance_id}` | 仅向订阅、已授权的 Owner 连接发布；迟到增量不得应用到其他代 |
+
+`endpoint` 是 `{endpoint_id,runtime_instance_id,metadata}`，`metadata` 为 `{name,started_at?,working?}`。停止槽位不在发现清单；通过 `list_slots` 查询。Relay 不保留离线 endpoint 清单；同一 Relay 进程保留有界设备 ACL 水位，重启由 Host 持久状态恢复。
+
+## 3. 路由、背压与重同步
+
+`route {device_id,purpose,target,route_id,traffic_class,ct,pair_attempt_id?}`：
+
+- `purpose:pairing|control` 用 `target:{kind:'control',control_runtime_id}` 及 `traffic_class:'control'`；只有 `pairing` 必须带 `pair_attempt_id`，计入独立的配对额度。
+- `purpose:session` 用 `target:{kind:'session',endpoint_id,runtime_instance_id}`，`traffic_class:'normal'|'bulk'`。
+- Owner → Relay 禁止 `source_owner_id`、`target_owner_id`、`delivery_id`；Relay → Host 添加认证的 `source_owner_id` 和 `delivery_id`。
+- Host → Relay 必须指定 `target_owner_id`，禁止 `source_owner_id`、`delivery_id`；Relay → Owner 保留 `target_owner_id` 并添加该连接独立的 `delivery_id`。普通控制与会话回复可能到达同 Owner 的多条连接；页面必须核对绑定，而不是以公钥单独结算。
+- Relay 回各发送连接 `route_ack {route_id,outcome}`，`outcome` 为 `accepted`、`busy`、`stale`、`closed`、`denied`。`accepted` 仅表示至少对应的某份逐跳转发已接纳，不是执行、持久化或交付证明。
+- 收方消费、接入独立有界队列或确定丢弃后发 `route_credit {delivery_id}`。只认同一接收连接已经发出的那一张票；重复、未知、迟到和其他连接的票都无效。连接关闭或接管立即注销关联的入、出副本与票据。
+
+接收队列预算和 credit 分连接。连续慢标签页不妨碍 Host 或同 Owner 的健康标签；该副本不可交付且没有独立通知通道时，Relay 断开失效的标签页。设备逻辑通道拥塞返回 `busy` 或内层的有界失败，不因单 endpoint 主动断 Host。链路本身不读的 TCP 不保证控制消息仍可到达。断线或传输无法确认时：正式会话重新同步、启动／恢复只查结果；文件与附件消费者须终止当前传输、明确失败，不能静默略过分片或重发业务变更。
+
+### 固定预算
+
+全部按完整 UTF-8 WebSocket 文本（含 JSON 转义、Base64 膨胀和逐跳投影字段）计量，不截断 JSON。`4 MiB` 会话外层上限可承载 v2 的 `2 MiB` 内层帧；较大的流必须切片。
+
+| 帧 | 上限 |
+| --- | ---: |
+| 控制 Owner → Host／Host → Owner | 4 KiB／64 KiB |
+| 配对 route 每向 | 4 KiB |
+| 会话 route 每向 | 4 MiB |
+| 其它信封（含 snapshot 与发现） | 512 KiB |
+
+| 记账范围 | control 字节／帧 | pairing 字节／帧 | normal 与 bulk 各自字节／帧 |
+| --- | --- | --- | --- |
+| 接收连接 | 512 KiB／64 | 128 KiB／32 | 8 MiB／128 |
+| 接收连接内每设备 endpoint | — | — | 4 MiB／32 |
+| 每设备 | 1 MiB／128 | 256 KiB／64 | 32 MiB／512 |
+| 全局 | 8 MiB／1024 | 2 MiB／512 | 48 MiB／4096 |
+
+窗口计量覆盖入队、已发送未还及进入 WebSocket 的帧；另保护物理 WS 写缓冲，默认每连接 8 MiB／全局 64 MiB、为系统帧及控制保留额度。调度每轮按 `control > normal > bulk > pairing` 检查，配额 `4:2:1:1`，空级别跳过，每次 flush 最多 64 帧。`normal`／`bulk` 内按设备 endpoint 轮转。credit 自发送尝试起默认 15 秒；心跳每 25 秒发送 WebSocket ping，下一次心跳仍无 pong 即断开。hello、auth、完整注册分别默认 5 秒。每设备 ACL 最多 256 项；每连接最多订阅 128 台；Relay 默认最多 256 条连接、32 条待认证／注册连接和 4096 个设备 ACL 水位。
+
+## 4. 零 Worker 设备配对
+
+1. 本机 CLI 发布 `pairing_offer {control_runtime_id,code,expires_at}`。一次性码为 8 位 `[0-9A-HJKMNP-TV-Z]` 大写字符，默认 120 秒，允许 1–300 秒。Relay 拒绝已过期的 offer；若到期时间超过 Relay 当前时间加 300 秒，钳位到该上限，避免主机时钟偏快导致整张 offer 被拒。解析限速 12 次／300 秒（按连接和 Owner 身份），另有全局窗口 8192 次和至多 4096 个活跃预约，同一 offer 最多 32 个预约。
+2. Owner 发 `resolve_pairing_code {request_id,code}`。成功回 `pairing_target {in_reply_to,device_id,control_runtime_id,pair_attempt_id}`，不可用回 `{in_reply_to,found:false}`。预约绑定当前 Owner 连接、当前 Host 连接、控制代和 TTL；不授予控制或会话权限。原连接同码同 resolve `request_id` 重放时返回同一有效预约。
+3. Owner 在 `purpose:pairing` 的 `route` 使用预约，并封装 `pair_request {control_version:1,request_id,code}`。Host 以注入的 Owner 身份核对本机记录，先原子写 ACL，再等待对应连接和版本的生效确认。已授权且当前 ACL 已确认时不用重复写。最后向原预约连接回 `pair_ok {control_version:1,in_reply_to,device_id,hostname?}`；`hostname` 是按展示文字规则处理过的本机名，不参与认证，清洗后为空则省略；没有 `session_name`，不触发 `session_hello`。
+4. TTL 内同原连接、同预约、同码、同内层 `request_id` 可重放并拿到同结果，不重复写 ACL。不同请求不能认领。过期、断开、接管或撤销使旧预约失效；用新码重新配对。响应丢失不逆转已耐久化授权。
+
+## 5. 控制内层
+
+请求共用 `{control_version:1,request_id,channel_id}`；响应共用 `{control_version:1,in_reply_to,target_channel_id}`。响应名是请求名加 `_result`（含 `get_operation_result_result`）。成功使用 `{status:'ok',result}`；失败用 `{status:'error',error:{code}}`。只在设备、控制代、页面通道、请求 ID 和预期响应类型全匹配时结算。
+
+| 请求 | 额外字段 | `result` |
+| --- | --- | --- |
+| `list_projects` | `cursor?` | `{items:[{project_id,name}],next_cursor?}` |
+| `list_slots` | `cursor?` | `{items:[Slot],next_cursor?}` |
+| `start_slot` | `project_id` | `{operation:'start_slot',slot:Slot}` |
+| `get_operation_result` | `target_request_id` | `{operation:'start_slot'\|'resume_slot',slot:Slot}` |
+| `stop_slot` | `slot_id,runtime_instance_id` | `Slot` |
+| `resume_slot` | `slot_id,session_id` | `{operation:'resume_slot',slot:Slot}` |
+
+`Slot {slot_id,project_id,session_id,state,runtime_instance_id?}`。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。每页最多 32 项，按小写 UUID 升序；游标是上一页最后一项 UUID，项目/槽位清单变化导致该项消失时返回 `invalid_cursor`，客户端从第一页重取。不能从远端传入本机路径、命令或环境参数。
+
+错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`capacity`、`runtime_error`、`missing_credentials`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
+
+启动与恢复均先 fsync 持久意图再 spawn。以认证 Owner + `request_id` 去重，比对操作类型和规范化参数；不比较临时 `channel_id`。查结果只读且按同一认证 Owner 隔离。`not_found` 或 `unknown` 都不是未执行的证明；不自动重发启动、恢复或消息。停止要求所见 Worker 代；无法确认旧写入者退出的 `unknown` 槽位禁止恢复。Owner 撤销为本机操作，在线或离线先耐久化，再清未执行任务、中止在途任务和同步 Relay。
+
+阶段 1 实现最小会话通道（`session_hello`、`ping`、普通文本和 `model_set`）；没有正式时间线，因此普通文本只返回 `unknown_delivery`（或明确的拒绝），不把 Promise 完成当成落盘证明。PWA、时间线同步及完整文件／附件／工具详情属于后续阶段。

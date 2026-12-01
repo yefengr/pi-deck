@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Store } from '../dist/daemon/store.js';
+import { identity } from '../../relay/test/client.mjs';
+import { fixture } from './fixture.mjs';
+
+function persistedState(f) {
+  const file = join(f.root, 'state.json');
+  return { bytes: readFileSync(file), mtimeNs: statSync(file, { bigint: true }).mtimeNs };
+}
+
+test('离线诊断和查询不要求 Pi profile，也不碰状态文件', async (t) => {
+  const f = await fixture(t, { relay: false });
+  rmSync(f.agentDir, { recursive: true });
+  const file = join(f.root, 'state.json');
+  utimesSync(file, 1_600_000_000, 1_600_000_000);
+  const initial = persistedState(f);
+  const diag = await f.cli('doctor');
+  assert.equal(diag.auth_file_configured, false);
+  assert.equal(diag.identity_ok, true);
+  assert.equal(diag.sdk_ok, true);
+  assert.deepEqual(await f.cli('status'), {
+    relay_online: false, host_running: false, acl_revision: 0, active_workers: 0, unknown_slots: 0, registered_slots: 0,
+  });
+  for (const command of [['ps'], ['owners'], ['project', 'list']]) assert.deepEqual(await f.cli(...command), []);
+  assert.deepEqual(persistedState(f), initial);
+  assert.equal(existsSync(f.agentDir), false);
+});
+
+test('离线只呈现残留槽位为 unknown；撤销和移除项目不冒领旧 Worker', async (t) => {
+  const f = await fixture(t, { relay: false });
+  const { project_id } = await f.cli('project', 'add', f.project);
+  const unused = (await f.cli('project', 'add', f.scratch)).project_id;
+  const owner = identity().id;
+  const slot = { slot_id: randomUUID(), project_id, session_id: randomUUID(), runtime_instance_id: randomUUID(), state: 'running' };
+  const store = Store.open(f.root);
+  try {
+    store.update((state) => {
+      state.slots.push(slot);
+      state.owners.push({ publicKey: owner, permissions: {} });
+      state.aclRevision++;
+    });
+  } finally { store.close(); }
+
+  utimesSync(join(f.root, 'state.json'), 1_600_000_000, 1_600_000_000);
+  const initial = persistedState(f);
+  assert.deepEqual(await f.cli('ps'), [{ slot_id: slot.slot_id, project_id, session_id: slot.session_id, state: 'unknown' }]);
+  const status = await f.cli('status');
+  assert.equal(status.unknown_slots, 1);
+  assert.equal(status.active_workers, 0);
+  await f.cli('doctor');
+  await f.rejected('slot_unknown', 'stop', slot.slot_id);
+  await f.rejected('slot_unknown', 'project', 'remove', project_id, '--force');
+  assert.deepEqual(persistedState(f), initial);
+
+  const shortId = createHash('sha256').update(owner).digest('hex').slice(0, 12);
+  assert.deepEqual(await f.cli('revoke', shortId), { acl_revision: 2 });
+  assert.deepEqual(await f.cli('owners'), []);
+  assert.deepEqual(await f.cli('project', 'remove', unused), { removed: unused });
+  assert.deepEqual(f.state().slots, [slot]);
+  assert.deepEqual((await f.cli('project', 'list')).map((record) => record.project_id), [project_id]);
+});

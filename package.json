@@ -1,0 +1,19 @@
+{
+  "name": "pi-deck-workspace",
+  "private": true,
+  "packageManager": "pnpm@11.20.0",
+  "engines": { "node": ">=24.20.0 <25" },
+  "type": "module",
+  "scripts": {
+    "typecheck": "pnpm --filter @pi-deck/protocol build && pnpm -r typecheck",
+    "lint": "eslint packages relay host",
+    "test": "pnpm build && pnpm -r test",
+    "build": "pnpm -r build",
+    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "eslint": "9.39.4",
+    "typescript-eslint": "8.59.3",
+    "typescript": "catalog:"
+  }
+}

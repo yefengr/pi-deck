@@ -1,0 +1,83 @@
+/** 本机持久层的共享类型与常量；不依赖 SDK 或 Pi profile。 */
+export type SlotState =
+  | "starting"
+  | "ready"
+  | "running"
+  | "stopping"
+  | "stopped"
+  | "failed"
+  | "crashed"
+  | "unknown";
+
+export type OperationKind = "start_slot" | "resume_slot";
+export type OperationStatus = "intent" | "started" | "failed";
+export type OperationError = "missing_credentials" | "runtime_error" | "slot_unknown";
+
+export type Owner = {
+  publicKey: string;
+  permissions: Record<string, never>;
+};
+
+export type Project = {
+  project_id: string;
+  name: string;
+  cwd: string;
+  dev: string;
+  ino: string;
+};
+
+export type Slot = {
+  slot_id: string;
+  project_id: string;
+  session_id: string;
+  runtime_instance_id?: string;
+  state: SlotState;
+  sessionPath?: string;
+  fileIdentity?: string;
+};
+
+export type Operation = {
+  ownerId: string;
+  requestId: string;
+  operation: OperationKind;
+  params: string;
+  slotId: string;
+  status: OperationStatus;
+  error?: OperationError;
+};
+
+export type State = {
+  format: 1;
+  deviceId: string;
+  aclRevision: number;
+  owners: Owner[];
+  projects: Project[];
+  slots: Slot[];
+  operations: Operation[];
+};
+
+export const STATE_FORMAT = 1 as const;
+export const IDENTITY_FORMAT = 1 as const;
+export const STATE_MAX_BYTES = 4 * 1024 * 1024;
+export const MAX_OPERATIONS = 4096;
+export const MAX_IDENTITY_BYTES = 64 * 1024;
+export const ROOT_MODE = 0o700;
+export const PRIVATE_FILE_MODE = 0o600;
+export const IDENTITY_FILE = "identity.json";
+export const STATE_FILE = "state.json";
+export const LOCK_FILE = "lock.db";
+
+export class DeckError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.name = "DeckError";
+    this.code = code;
+  }
+}
+
+/** 对外错误只保留稳定 code；系统错误信息可能包含路径，不能带出。 */
+export function asDeckError(error: unknown, fallback: string): DeckError {
+  return error instanceof DeckError ? error : new DeckError(fallback);
+}

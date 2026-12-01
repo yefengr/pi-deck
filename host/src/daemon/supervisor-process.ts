@@ -1,0 +1,142 @@
+// Worker 进程生命周期：fork、POSIX 进程组有界清理。
+// 只对当前父进程仍持有的 child/进程组发信号，绝不按持久化 PID 猜测。
+
+import { fork, type ChildProcess } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DeckError } from './store.js';
+
+import { sendToWorker } from './supervisor-ipc.js';
+
+/** 子进程本身退出后，等待同组成员退出的宽限。 */
+const KILL_GRACE_MS = 1_000;
+const GROUP_POLL_MS = 25;
+const FINAL_EXIT_MS = 250;
+
+export type TerminationOutcome = {
+  /** 观察到了直接子进程真实退出。 */
+  exited: boolean;
+  /** 进程组已无成员。 */
+  groupEmpty: boolean;
+  /** 退出前收到并处理过 Worker 的 disposed。 */
+  disposedSeen: boolean;
+};
+
+export function spawnWorker(entry: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
+  return fork(entry, [], {
+    cwd,
+    env,
+    execArgv: [],
+    // 独立进程组便于有界清理；父进程崩溃时 Worker 不随父退出，留给重启后的 unknown 判定。
+    detached: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+}
+
+export function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // 组已消失或无权发送；结果由后续 groupAlive 观测。
+  }
+}
+
+export function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const finish = (exited: boolean): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      child.off('exit', onExit);
+      resolve(exited);
+    };
+    const onExit = (): void => finish(true);
+    const timer = setTimeout(() => finish(false), Math.max(0, timeoutMs));
+    child.once('exit', onExit);
+  });
+}
+
+export async function waitForGroupGone(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (!groupAlive(pid)) return true;
+    if (Date.now() >= deadline) return false;
+    await delay(GROUP_POLL_MS);
+  }
+}
+
+/**
+ * 有界停止：先发 stop 等真实退出，超时向当前进程组发 SIGTERM，再超时 SIGKILL。
+ * 只能证明仍被本父进程跟踪的进程组；已 setsid 脱组的外部程序无法由这里保证清理。
+ */
+export async function terminateWorker(params: {
+  child: ChildProcess;
+  pid: number;
+  isDisposed: () => boolean;
+  timeoutMs: number;
+}): Promise<TerminationOutcome> {
+  const { child, pid, isDisposed, timeoutMs } = params;
+  sendToWorker(child, { type: 'stop' });
+  let exited = await waitForExit(child, timeoutMs);
+  // 不向已退出的组长 PID 发信号：PID/PGID 可能被复用；残余不能核对时保留 unknown。
+  if (!exited && child.exitCode === null && child.signalCode === null) {
+    signalGroup(pid, 'SIGTERM');
+    exited = await waitForExit(child, KILL_GRACE_MS);
+  }
+  if (!exited && child.exitCode === null && child.signalCode === null) {
+    signalGroup(pid, 'SIGKILL');
+    exited = await waitForExit(child, KILL_GRACE_MS);
+  }
+  if (!exited) exited = await waitForExit(child, FINAL_EXIT_MS);
+  if (exited) await waitForGroupGone(pid, KILL_GRACE_MS);
+  return { exited, groupEmpty: !groupAlive(pid), disposedSeen: isDisposed() };
+}
+
+export type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+};
+
+export function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((innerResolve, innerReject) => {
+    resolve = innerResolve;
+    reject = innerReject;
+  });
+  // 无人等待的启动阶段 promise 也不能变成 unhandled rejection。
+  promise.catch(() => {});
+  return { promise, resolve, reject };
+}
+
+export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new DeckError('runtime_error')), Math.max(0, timeoutMs));
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+export function resolveWorkerEntry(entry: string | URL | undefined): string {
+  if (entry === undefined) return filePathFromModuleUrl(new URL('../worker/main.js', import.meta.url));
+  if (entry instanceof URL) return filePathFromModuleUrl(entry);
+  if (isAbsolute(entry)) return entry;
+  return filePathFromModuleUrl(new URL(entry, import.meta.url));
+}
+
+function filePathFromModuleUrl(url: URL): string {
+  if (url.protocol !== 'file:') throw new DeckError('runtime_error');
+  return fileURLToPath(url);
+}

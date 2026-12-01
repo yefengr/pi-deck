@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { decodeControlResponse, decodePairOk, encodeControlRequest, encodePairRequest } from '@pi-deck/protocol/control';
+import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-deck/protocol/session';
+import { startRelay } from '@pi-deck/relay';
+import { Client, controlRoute, bulkRoute, withLimit } from '../../relay/test/client.mjs';
+
+const CLI = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url));
+const exec = promisify(execFile);
+const requestTimeout = 12_000;
+
+export async function eventually(fn, timeout = 6000) {
+  const until = Date.now() + timeout;
+  for (;;) {
+    const result = await fn();
+    if (result) return result;
+    if (Date.now() >= until) throw new Error('condition timed out');
+    await delay(25);
+  }
+}
+
+export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local' } = {}) {
+  const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-'));
+  const root = join(scratch, 'host');
+  const agentDir = join(scratch, 'agent');
+  const project = join(scratch, 'project');
+  const home = join(scratch, 'home');
+  for (const path of [project, agentDir, home, join(agentDir, 'extensions')]) mkdirSync(path, { mode: 0o700 });
+  const runEnv = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: scratch, XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_CACHE_HOME: join(home, '.cache'), PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir, PI_DECK_HOME: root };
+  const children = new Set();
+  const relays = new Set();
+  const modelSockets = new Set();
+  const inputs = [];
+  const model = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return; }
+    const raw = [];
+    for await (const chunk of req) raw.push(chunk);
+    const body = JSON.parse(Buffer.concat(raw).toString());
+    const text = JSON.stringify(body.messages?.at(-1)?.content ?? '');
+    const input = { text, outputClosed: false };
+    inputs.push(input);
+    res.on('close', () => { input.outputClosed = true; });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.flushHeaders();
+    if (text.includes('fixture-hold')) return; // 真实 AbortSignal 须让 loopback 响应关闭。
+    const data = { id: 'synthetic', model: 'synthetic-1', object: 'chat.completion.chunk', created: 0, choices: [{ index: 0, delta: { role: 'assistant', content: 'local fixture' }, finish_reason: null }] };
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+    res.write(`data: ${JSON.stringify({ ...data, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  model.on('connection', (socket) => { modelSockets.add(socket); socket.on('close', () => modelSockets.delete(socket)); });
+  model.listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  const modelId = { id: 'synthetic-1', name: 'Synthetic 1', reasoning: false, input: ['text'], contextWindow: 8192, maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${model.address().port}/v1`, api: 'openai-completions', apiKey: 'isolated-fixture-only', models: [modelId, { ...modelId, id: 'synthetic-2' }] } } }));
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: 'isolated-fixture-only' } }), { mode: 0o600 });
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'synthetic-1', enabledModels: ['fixture/synthetic-1', 'fixture/synthetic-2'], retry: { enabled: false } }));
+  if (extension) writeFileSync(join(agentDir, 'extensions', 'test-fixture.ts'), extension);
+  const hostnameStub = join(scratch, 'hostname.mjs');
+  writeFileSync(hostnameStub, `import os from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
+os.hostname = () => ${JSON.stringify(hostname)};
+syncBuiltinESMExports();
+`);
+  t.after(async () => {
+    await Promise.allSettled([...children].map((proc) => proc.stop()));
+    await Promise.allSettled([...relays].map((server) => server.close()));
+    for (const socket of modelSockets) socket.destroy();
+    await new Promise((done) => model.close(done));
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const start = async (port = 0) => {
+    const server = await startRelay({ port, limits: { creditTimeoutMs: 3200 } });
+    relays.add(server);
+    return server;
+  };
+  const server = relay ? await start() : undefined;
+  const cli = async (...args) => {
+    const { stdout } = await exec(process.execPath, [CLI, ...args], { env: runEnv, cwd: scratch, timeout: requestTimeout });
+    return JSON.parse(stdout);
+  };
+  const rejected = async (error, ...args) => assert.rejects(cli(...args), (failure) => failure.stderr?.includes(`"error":"${error}"`));
+  const host = async (port = server?.port) => {
+    const child = spawn(process.execPath, ['--import', hostnameStub, CLI, 'run', '--relay', `ws://127.0.0.1:${port}`], {
+      env: runEnv, cwd: scratch, stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const closed = once(child, 'exit');
+    const lines = createInterface({ input: child.stderr });
+    const proc = {
+      pid: child.pid, closed,
+      stop: async (signal = 'SIGTERM') => {
+        if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+        try { return await withLimit(closed, 10000); }
+        catch (err) { child.kill('SIGKILL'); await closed; throw err; }
+      },
+    };
+    children.add(proc);
+    await withLimit(new Promise((resolve, reject) => {
+      lines.on('line', (line) => {
+        try {
+          const event = JSON.parse(line);
+          if (event.event === 'host_listening') resolve();
+          else if (event.error) reject(new Error(event.error));
+        } catch { /* 运行时警告不包含业务正文。 */ }
+      });
+      void closed.then(() => reject(new Error('host exited before listening')));
+    }), 6000);
+    return proc;
+  };
+  const { device_id: device } = await cli('init');
+  return { scratch, project, world: runEnv, agentDir, root, device, server, start, cli, rejected, host, inputs, state: () => JSON.parse(readFileSync(join(root, 'state.json'), 'utf8')) };
+}
+
+export async function pair(f, client, { ttl, resolveId = randomUUID(), requestId = randomUUID() } = {}) {
+  const { code } = await f.cli('pair', ...(ttl ? ['--ttl', String(ttl)] : []));
+  const target = await eventually(async () => {
+    client.send({ type: 'resolve_pairing_code', request_id: resolveId, code });
+    const target = await client.next('pairing_target');
+    return target.found === false ? undefined : target;
+  });
+  const packet = { ...controlRoute(f.device, target.control_runtime_id, encodePairRequest({ type: 'pair_request', control_version: 1, request_id: requestId, code })), purpose: 'pairing', pair_attempt_id: target.pair_attempt_id };
+  assert.equal(await client.route(packet), 'accepted');
+  const pf = await client.next((frame) => frame.type === 'route' && frame.purpose === 'pairing');
+  const { hostname, ...reply } = decodePairOk(pf.ct);
+  assert.deepEqual(reply, { type: 'pair_ok', control_version: 1, in_reply_to: requestId, device_id: f.device });
+  return { packet, generation: target.control_runtime_id, requestId, hostname };
+}
+
+export async function subscribe(client, device) {
+  client.send({ type: 'subscribe_devices', device_ids: [device] });
+  return client.next((frame) => frame.type === 'device_state' && frame.device_id === device);
+}
+
+export async function control(client, f, generation, type, fields = {}, { id = randomUUID(), channel = 'healthy', dropResult = false } = {}) {
+  const ct = encodeControlRequest({ type, control_version: 1, request_id: id, channel_id: channel, ...fields });
+  assert.equal(await client.route(controlRoute(f.device, generation, ct)), 'accepted');
+  if (dropResult) return id;
+  const reply = await client.next((frame) => {
+    if (frame.type !== 'route' || frame.purpose !== 'control' || frame.target.control_runtime_id !== generation) return false;
+    const response = decodeControlResponse(frame.ct);
+    return response.type === `${type}_result` && response.in_reply_to === id && response.target_channel_id === channel;
+  }, requestTimeout);
+  const decoded = decodeControlResponse(reply.ct);
+  assert.equal(reply.target.control_runtime_id, generation);
+  assert.equal(decoded.type, `${type}_result`);
+  return decoded.status === 'ok' ? decoded.result : { error: decoded.error.code };
+}
+
+export function sessionFrame(slot, type, fields = {}, id = randomUUID()) {
+  const base = { type, id, protocol_version: 2, channel_id: 'healthy', ...fields };
+  return type === 'session_hello' ? base : { ...base, session_id: slot.session_id, leaf_id: null };
+}
+export async function session(client, f, slot, frame, { padding = 0, awaitResult = true } = {}) {
+  const ep = { endpoint_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id };
+  const data = Buffer.from(encodeClientFrameV2(frame)).toString('utf8') + ' '.repeat(padding);
+  const packet = bulkRoute(f.device, ep, Buffer.from(data).toString('base64'));
+  const outcome = await client.route(packet);
+  if (!awaitResult) return outcome;
+  assert.equal(outcome, 'accepted');
+  const reply = await client.next((value) => value.type === 'route' && value.purpose === 'session' && value.target.endpoint_id === ep.endpoint_id &&
+    decodeServerFrameV2(Buffer.from(value.ct, 'base64')).in_reply_to === frame.id, requestTimeout);
+  return decodeServerFrameV2(Buffer.from(reply.ct, 'base64'));
+}
+
+export { Client };

@@ -1,0 +1,183 @@
+import type { KeyObject } from "node:crypto";
+import {
+  DeckError,
+  IDENTITY_FILE,
+  MAX_OPERATIONS,
+  STATE_FILE,
+  STATE_MAX_BYTES,
+  asDeckError,
+  type State,
+} from "./store-types.js";
+import {
+  assertDirectoryEmpty,
+  assertEntryPresent,
+  assertInitStillEmpty,
+  prepareInitRoot,
+  readPrivateFile,
+  resolveExistingRoot,
+  writePrivateFileAtomic,
+} from "./store-files.js";
+import { acquireLock, releaseLock, type LockHandle } from "./store-lock.js";
+import { createIdentity, loadIdentity, writeIdentity } from "./store-identity.js";
+import {
+  deepFreeze,
+  emptyState,
+  parseState,
+  parseStateBytes,
+  serializeState,
+} from "./store-state.js";
+
+export { DeckError };
+export type {
+  Operation,
+  OperationError,
+  OperationKind,
+  OperationStatus,
+  Owner,
+  Project,
+  Slot,
+  SlotState,
+  State,
+} from "./store-types.js";
+
+export class Store {
+  readonly root: string;
+  readonly privateKey: KeyObject;
+
+  private _state: State;
+  private readonly lock: LockHandle;
+  private closed = false;
+  private poisoned = false;
+
+  private constructor(root: string, state: State, privateKey: KeyObject, lock: LockHandle) {
+    this.root = root;
+    this._state = state;
+    this.privateKey = privateKey;
+    this.lock = lock;
+  }
+
+  /** 只读快照；每次更新都会替换为新的深冻结对象。 */
+  get state(): Readonly<State> {
+    if (this.closed || this.poisoned) throw new DeckError('state_unavailable');
+    return this._state;
+  }
+
+  static init(root: string): Store {
+    try {
+      return Store.initInternal(root);
+    } catch (error) {
+      throw asDeckError(error, "io_error");
+    }
+  }
+
+  static open(root: string): Store {
+    try {
+      return Store.openInternal(root);
+    } catch (error) {
+      throw asDeckError(error, "io_error");
+    }
+  }
+
+  update<T>(change: (draft: State) => T): T {
+    if (this.closed || this.poisoned) throw new DeckError("state_unavailable");
+
+    let draft: State;
+    try {
+      draft = structuredClone(this._state) as State;
+    } catch {
+      throw new DeckError("invalid_state");
+    }
+
+    // 回调错误原样抛给调用方；只有持久层自身的失败统一转成 DeckError。
+    const result = change(draft);
+    if (this.closed) throw new DeckError("closed");
+
+    if (draft === null || typeof draft !== "object") throw new DeckError("invalid_state");
+    const operations = (draft as { operations?: unknown }).operations;
+    if (!Array.isArray(operations)) throw new DeckError("invalid_state");
+    if (operations.length > MAX_OPERATIONS) throw new DeckError("operations_full");
+
+    let next: State;
+    try {
+      next = parseState(draft, "invalid_state");
+    } catch (error) {
+      throw asDeckError(error, "invalid_state");
+    }
+    if (next.format !== this._state.format || next.deviceId !== this._state.deviceId || next.aclRevision < this._state.aclRevision) {
+      throw new DeckError("invalid_state");
+    }
+    if (next.aclRevision === this._state.aclRevision && JSON.stringify(next.owners) !== JSON.stringify(this._state.owners)) {
+      throw new DeckError('invalid_state');
+    }
+
+    let bytes: Buffer;
+    try {
+      bytes = serializeState(next);
+    } catch (error) {
+      throw asDeckError(error, "state_too_large");
+    }
+    try {
+      writePrivateFileAtomic(this.root, STATE_FILE, bytes, "state_corrupt");
+    } catch (error) {
+      // rename 后的 fsync 失败可能已改磁盘，禁止再用旧内存 ACL 准入。
+      this.poisoned = true;
+      throw asDeckError(error, "io_error");
+    }
+
+    this._state = deepFreeze(next);
+    return result;
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    releaseLock(this.lock);
+  }
+
+  private static initInternal(rootArg: string): Store {
+    const root = prepareInitRoot(rootArg);
+    assertDirectoryEmpty(root);
+
+    const lock = acquireLock(root);
+    try {
+      // 拿到锁后再次确认没有其他初始化者在空目录检查与加锁之间完成写入。
+      assertInitStillEmpty(root);
+      const identity = createIdentity();
+      const state = emptyState(identity.record.deviceId);
+      const bytes = serializeState(state);
+
+      writeIdentity(root, identity.record);
+      writePrivateFileAtomic(root, STATE_FILE, bytes, "state_corrupt");
+      return new Store(root, deepFreeze(state), identity.privateKey, lock);
+    } catch (error) {
+      releaseLock(lock);
+      throw error;
+    }
+  }
+
+  private static openInternal(rootArg: string): Store {
+    const root = resolveExistingRoot(rootArg);
+    // 缺失文件时不要创建 lock.db，否则空目录会被运行时锁文件污染。
+    assertEntryPresent(root, IDENTITY_FILE, "identity_missing");
+    assertEntryPresent(root, STATE_FILE, "state_missing");
+    const lock = acquireLock(root);
+    try {
+      const identity = loadIdentity(root);
+      const state = parseStateBytes(
+        readPrivateFile(
+          root,
+          STATE_FILE,
+          STATE_MAX_BYTES,
+          "state_missing",
+          "state_corrupt",
+          "state_too_large",
+        ),
+      );
+      if (state.deviceId !== identity.record.deviceId) throw new DeckError("identity_mismatch");
+      return new Store(root, deepFreeze(state), identity.privateKey, lock);
+    } catch (error) {
+      releaseLock(lock);
+      throw error;
+    }
+  }
+}
