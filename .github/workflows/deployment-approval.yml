@@ -1,0 +1,63 @@
+name: Deployment approval rehearsal
+
+on:
+  workflow_dispatch:
+    inputs:
+      relay_image:
+        description: Relay OCI image reference pinned by SHA-256 digest
+        required: true
+        type: string
+      pwa_image:
+        description: PWA OCI image reference pinned by SHA-256 digest
+        required: true
+        type: string
+      host_tarball_sha256:
+        description: SHA-256 of the tested Host tarball
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pi-deck-deployment-approval
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate immutable candidate coordinates
+        shell: bash
+        env:
+          RELAY_IMAGE: ${{ inputs.relay_image }}
+          PWA_IMAGE: ${{ inputs.pwa_image }}
+          HOST_TARBALL_SHA256: ${{ inputs.host_tarball_sha256 }}
+        run: |
+          image_pattern='^[a-z0-9][a-z0-9.:-]*(/[a-z0-9][a-z0-9._-]*)+@sha256:[a-f0-9]{64}$'
+          if ! [[ $RELAY_IMAGE =~ $image_pattern && $PWA_IMAGE =~ $image_pattern && $RELAY_IMAGE != "$PWA_IMAGE" && $HOST_TARBALL_SHA256 =~ ^[a-f0-9]{64}$ ]]; then
+            echo 'Expected distinct digest-pinned OCI references and a Host tarball SHA-256.' >&2
+            exit 1
+          fi
+          printf '### Candidate\n\n- Relay: `%s`\n- PWA: `%s`\n- Host SHA-256: `%s`\n' \
+            "$RELAY_IMAGE" "$PWA_IMAGE" "$HOST_TARBALL_SHA256" >> "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    name: Rehearse staging approval
+    needs: candidate
+    if: ${{ vars.PI_DECK_APPROVAL_REHEARSAL == 'true' }}
+    environment: pi-deck-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo 'Staging approval rehearsal only. No registry, deployment or secrets are connected.' >> "$GITHUB_STEP_SUMMARY"
+
+  production:
+    name: Rehearse production promotion approval
+    needs: staging
+    if: ${{ vars.PI_DECK_APPROVAL_REHEARSAL == 'true' }}
+    environment: pi-deck-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo 'Production approval rehearsal only, for the same immutable candidate. Nothing was deployed or published.' >> "$GITHUB_STEP_SUMMARY"

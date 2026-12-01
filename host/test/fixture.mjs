@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -29,7 +29,7 @@ export async function eventually(fn, timeout = 6000) {
   }
 }
 
-export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local' } = {}) {
+export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin } = {}) {
   const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-'));
   const root = join(scratch, 'host');
   const agentDir = join(scratch, 'agent');
@@ -38,6 +38,7 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
   for (const path of [project, agentDir, home, join(agentDir, 'extensions')]) mkdirSync(path, { mode: 0o700 });
   const runEnv = { HOME: home, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: scratch, XDG_CONFIG_HOME: join(home, '.config'),
     XDG_CACHE_HOME: join(home, '.cache'), PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir, PI_DECK_HOME: root };
+  if (bin) runEnv.PATH = `${dirname(process.execPath)}${delimiter}${runEnv.PATH}`;
   const children = new Set();
   const relays = new Set();
   const modelSockets = new Set();
@@ -108,13 +109,15 @@ syncBuiltinESMExports();
     return server;
   };
   const server = relay ? await start() : undefined;
-  const cli = async (...args) => {
-    const { stdout } = await exec(process.execPath, [CLI, ...args], { env: runEnv, cwd: scratch, timeout: requestTimeout });
-    return JSON.parse(stdout);
+  const cliText = async (...args) => {
+    const { stdout } = await exec(bin ?? process.execPath, bin ? args : [CLI, ...args], { env: runEnv, cwd: scratch, timeout: requestTimeout });
+    return stdout;
   };
+  const cli = async (...args) => JSON.parse(await cliText(...args));
   const rejected = async (error, ...args) => assert.rejects(cli(...args), (failure) => failure.stderr?.includes(`"error":"${error}"`));
   const host = async (port = server?.port) => {
-    const child = spawn(process.execPath, ['--import', hostnameStub, CLI, 'run', '--relay', `ws://127.0.0.1:${port}`], {
+    const args = ['run', '--relay', `ws://127.0.0.1:${port}`];
+    const child = spawn(bin ?? process.execPath, bin ? args : ['--import', hostnameStub, CLI, ...args], {
       env: runEnv, cwd: scratch, stdio: ['ignore', 'ignore', 'pipe'],
     });
     const closed = once(child, 'exit');
@@ -141,7 +144,7 @@ syncBuiltinESMExports();
     return proc;
   };
   const { device_id: device } = await cli('init');
-  return { scratch, project, world: runEnv, agentDir, root, device, server, start, cli, rejected, host, inputs, state: () => JSON.parse(readFileSync(join(root, 'state.json'), 'utf8')) };
+  return { scratch, project, world: runEnv, agentDir, root, device, server, start, cliText, cli, rejected, host, inputs, state: () => JSON.parse(readFileSync(join(root, 'state.json'), 'utf8')) };
 }
 
 export async function pair(f, client, { ttl, resolveId = randomUUID(), requestId = randomUUID() } = {}) {

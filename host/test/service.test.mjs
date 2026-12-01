@@ -1,0 +1,419 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Store } from '../dist/daemon/store.js';
+import {
+  DEFAULT_LABEL, installService, serviceStatus, startService, stopService, uninstallService,
+} from '../dist/daemon/macos-service.js';
+
+const LAUNCH_AGENTS = join('Library', 'LaunchAgents');
+
+function fakeLaunchctl() {
+  const calls = [];
+  let loaded = false;
+  let plistPath;
+  let printCode;
+  let bootoutCode;
+  let bootoutLag = 0;
+  let pendingPrints;
+  let beforeCommand;
+  return {
+    calls,
+    get loaded() { return loaded; },
+    set loaded(value) { loaded = value; },
+    set plistPath(value) { plistPath = value; },
+    set printCode(value) { printCode = value; },
+    set bootoutCode(value) { bootoutCode = value; },
+    set bootoutLag(value) { bootoutLag = value; },
+    set beforeCommand(value) { beforeCommand = value; },
+    run(args) {
+      calls.push([...args]);
+      beforeCommand?.(args);
+      if (args[0] === 'print') {
+        if (printCode !== undefined) return { code: printCode, stdout: '' };
+        if (pendingPrints !== undefined && pendingPrints-- === 0) { loaded = false; pendingPrints = undefined; }
+        return loaded ? { code: 0, stdout: `gui/501/example = {\n\tpath = ${plistPath}\n\tpid = 4242\n}\n` } : { code: 113, stdout: '' };
+      }
+      if (args[0] === 'bootstrap') { loaded = true; return { code: 0, stdout: '' }; }
+      if (args[0] === 'bootout') {
+        if (bootoutCode !== undefined) return { code: bootoutCode, stdout: '' };
+        if (bootoutLag > 0) pendingPrints = bootoutLag;
+        else loaded = false;
+        return { code: 0, stdout: '' };
+      }
+      return { code: 127, stdout: '' };
+    },
+  };
+}
+
+function world(t, label = 'com.pi-deck.host.test-a') {
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'deck-service-'));
+  const home = join(scratch, 'home');
+  const root = join(scratch, 'data');
+  const agent = join(scratch, 'agent');
+  mkdirSync(home, { mode: 0o700 });
+  mkdirSync(agent, { mode: 0o700 });
+  Store.init(root).close();
+  const launchctl = fakeLaunchctl();
+  launchctl.plistPath = join(home, LAUNCH_AGENTS, `${label}.plist`);
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  return {
+    scratch, home, root, agent, launchctl,
+    target(overrides = {}) {
+      return {
+        root, agentDir: agent, label, dataDirExplicit: true, agentDirExplicit: true,
+        deps: { home, uid: process.getuid(), platform: 'darwin', launchctl },
+        ...overrides,
+      };
+    },
+  };
+}
+
+function modeOf(path) {
+  return lstatSync(path).mode & 0o7777;
+}
+
+function programArgs(plist) {
+  const match = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist);
+  assert.ok(match, 'plist has ProgramArguments');
+  return [...match[1].matchAll(/<string>([^<]*)<\/string>/g)].map((arg) => arg[1]);
+}
+
+test('install 写入自有 plist、日志和最小登录环境，且不读取终端环境', (t) => {
+  const w = world(t);
+  const plist = join(w.home, 'Library', 'LaunchAgents', `${w.target().label}.plist`);
+  process.env.PI_DECK_SERVICE_SECRET = 'must-not-reach-plist';
+  try {
+    assert.deepEqual(installService({ ...w.target(), relay: 'ws://127.0.0.1:3000' }), { installed: true });
+  } finally {
+    delete process.env.PI_DECK_SERVICE_SECRET;
+  }
+
+  const text = readFileSync(plist, 'utf8');
+  assert.match(text, /<key>Label<\/key>\s*<string>com\.pi-deck\.host\.test-a<\/string>/);
+  assert.match(text, /<key>RunAtLoad<\/key>\s*<true\/>/);
+  assert.match(text, /<string>--no-warnings<\/string>/);
+  assert.match(text, /<key>KeepAlive<\/key>\s*<true\/>/);
+  assert.match(text, /<key>ThrottleInterval<\/key>\s*<integer>10<\/integer>/);
+  assert.match(text, /<key>ExitTimeOut<\/key>\s*<integer>20<\/integer>/);
+  assert.deepEqual(programArgs(text).slice(0, 4), ['/usr/bin/env', '-i', `HOME=${w.root}`, 'PATH=/usr/bin:/bin:/usr/sbin:/sbin']);
+  assert.doesNotMatch(text, /EnvironmentVariables|must-not-reach-plist|HTTP_PROXY/);
+  assert.match(text, new RegExp(`<string>${w.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</string>`));
+  assert.match(text, /<string>--data-dir<\/string>/);
+  assert.match(text, /<string>--agent-dir<\/string>/);
+  assert.match(text, /<string>--relay<\/string>/);
+  assert.match(text, /<string>ws:\/\/127\.0\.0\.1:3000\/<\/string>/);
+
+  assert.equal(modeOf(plist), 0o600);
+  assert.equal(modeOf(join(w.root, 'logs')), 0o700);
+  assert.equal(modeOf(join(w.root, 'logs', 'host.out.log')), 0o600);
+  assert.equal(modeOf(join(w.root, 'logs', 'host.err.log')), 0o600);
+  assert.equal(modeOf(join(w.root, 'worker-env.json')), 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'worker-env.json'), 'utf8')), { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' });
+  assert.deepEqual(w.launchctl.calls.map(([action]) => action), ['print']);
+});
+
+test('service 生命周期幂等，stop/uninstall 不删除身份、配置和日志', (t) => {
+  const w = world(t);
+  const target = w.target();
+  const plist = join(w.home, 'Library', 'LaunchAgents', `${target.label}.plist`);
+
+  assert.deepEqual(serviceStatus(target), { installed: false, loaded: false });
+  assert.throws(() => startService(target), (error) => error.code === 'service_not_installed');
+
+  assert.deepEqual(installService({ ...target, relay: 'ws://127.0.0.1:3000' }), { installed: true });
+  const first = readFileSync(plist, 'utf8');
+  assert.deepEqual(installService({ ...target, relay: 'ws://127.0.0.1:3000' }), { installed: true });
+  assert.equal(readFileSync(plist, 'utf8'), first);
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
+
+  assert.deepEqual(startService(target), { loaded: true });
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: true, pid: 4242 });
+  const bootstraps = w.launchctl.calls.filter((args) => args[0] === 'bootstrap').length;
+  assert.deepEqual(startService(target), { loaded: true, pid: 4242 });
+  assert.equal(w.launchctl.calls.filter((args) => args[0] === 'bootstrap').length, bootstraps);
+
+  w.launchctl.bootoutLag = 1;
+  assert.deepEqual(stopService(target), { loaded: false });
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
+  const bootouts = w.launchctl.calls.filter((args) => args[0] === 'bootout').length;
+  assert.deepEqual(stopService(target), { loaded: false });
+  assert.equal(w.launchctl.calls.filter((args) => args[0] === 'bootout').length, bootouts);
+
+  const identity = readFileSync(join(w.root, 'identity.json'));
+  assert.deepEqual(uninstallService(target), { installed: false });
+  assert.equal(existsSync(plist), false);
+  assert.deepEqual(readFileSync(join(w.root, 'identity.json')), identity);
+  assert.ok(existsSync(join(w.root, 'worker-env.json')));
+  assert.ok(existsSync(join(w.root, 'logs', 'host.out.log')));
+  const calls = w.launchctl.calls.length;
+  assert.deepEqual(uninstallService(target), { installed: false });
+  assert.deepEqual(w.launchctl.calls.slice(calls).map(([action]) => action), ['print']);
+});
+
+test('显式 worker-env 只把白名单配置写入 root，plist 仍只有 PATH/HOME', (t) => {
+  const w = world(t);
+  const source = join(w.scratch, 'manual-env.json');
+  writeFileSync(source, JSON.stringify({ PATH: '/opt/custom/bin:/usr/bin:/bin', HTTPS_PROXY: 'http://127.0.0.1:9' }), { mode: 0o600 });
+  const target = w.target();
+  installService({ ...target, relay: 'ws://127.0.0.1:3000', workerEnvPath: source });
+
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'worker-env.json'), 'utf8')), {
+    PATH: '/opt/custom/bin:/usr/bin:/bin', HTTPS_PROXY: 'http://127.0.0.1:9',
+  });
+  const text = readFileSync(join(w.home, 'Library', 'LaunchAgents', `${target.label}.plist`), 'utf8');
+  assert.equal(programArgs(text)[3], 'PATH=/usr/bin:/bin:/usr/sbin:/sbin');
+  assert.doesNotMatch(text, /HTTPS_PROXY|\/opt\/custom\/bin/);
+
+  const existing = join(w.root, 'worker-env.json');
+  const before = readFileSync(existing);
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  assert.deepEqual(readFileSync(existing), before);
+});
+
+test('worker-env 拒绝非 0600、未知键和符号链接', (t) => {
+  const w = world(t);
+  const source = join(w.scratch, 'manual-env.json');
+  writeFileSync(source, JSON.stringify({ PATH: '/usr/bin:/bin' }), { mode: 0o600 });
+  chmodSync(source, 0o644);
+  assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000', workerEnvPath: source }),
+    (error) => error.code === 'invalid_worker_env');
+
+  writeFileSync(source, JSON.stringify({ SECRET: 'nope' }), { mode: 0o600 });
+  assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000', workerEnvPath: source }),
+    (error) => error.code === 'invalid_worker_env');
+
+  const installed = join(w.root, 'worker-env.json');
+  writeFileSync(source, JSON.stringify({ PATH: '/usr/bin:/bin' }), { mode: 0o600 });
+  symlinkSync(source, installed);
+  assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_worker_env');
+  assert.equal(existsSync(join(w.home, 'Library', 'LaunchAgents', `${w.target().label}.plist`)), false);
+});
+
+test('自定义 root 需要显式 data/agent/label，且拒绝正式目录树和路径别名', (t) => {
+  const w = world(t);
+  const defaultRoot = join(w.home, '.pi-deck');
+  const defaultAgent = join(w.home, '.pi', 'agent');
+  mkdirSync(defaultRoot, { mode: 0o700 });
+  mkdirSync(defaultAgent, { recursive: true, mode: 0o700 });
+
+  const childRoot = join(defaultRoot, 'nested');
+  mkdirSync(childRoot, { mode: 0o700 });
+  assert.throws(() => installService({ ...w.target({ root: childRoot }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_scope');
+
+  const childAgent = join(defaultAgent, 'nested');
+  mkdirSync(childAgent, { mode: 0o700 });
+  assert.throws(() => installService({ ...w.target({ agentDir: childAgent }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_scope');
+
+  assert.throws(() => installService({ ...w.target({ label: DEFAULT_LABEL }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_label');
+  assert.throws(() => installService({ ...w.target({ dataDirExplicit: false }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_scope');
+  assert.throws(() => installService({ ...w.target({ label: undefined }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_scope');
+
+  const realRoot = join(w.scratch, 'real-root');
+  Store.init(realRoot).close();
+  const aliasRoot = join(w.scratch, 'alias-root');
+  symlinkSync(realRoot, aliasRoot);
+  assert.throws(() => installService({ ...w.target({ root: aliasRoot }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_scope');
+  assert.equal(w.launchctl.calls.length, 0);
+});
+
+test('正式 root/agent 使用默认 label，隔离 HOME 指向数据根', (t) => {
+  const home = join(mkdtempSync(join(realpathSync(tmpdir()), 'deck-service-home-')), 'home');
+  t.after(() => rmSync(join(home, '..'), { recursive: true, force: true }));
+  mkdirSync(home, { mode: 0o700 });
+  const root = join(home, '.pi-deck');
+  const agent = join(home, '.pi', 'agent');
+  mkdirSync(join(home, '.pi'), { mode: 0o700 });
+  mkdirSync(agent, { mode: 0o700 });
+  Store.init(root).close();
+  const launchctl = fakeLaunchctl();
+  const target = {
+    root, agentDir: agent, dataDirExplicit: false, agentDirExplicit: false,
+    deps: { home, uid: process.getuid(), platform: 'darwin', launchctl },
+  };
+  launchctl.plistPath = join(home, 'Library', 'LaunchAgents', `${DEFAULT_LABEL}.plist`);
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const text = readFileSync(join(home, 'Library', 'LaunchAgents', `${DEFAULT_LABEL}.plist`), 'utf8');
+  assert.match(text, /<key>Label<\/key>\s*<string>com\.pi-deck\.host<\/string>/);
+  assert.equal(programArgs(text)[2], `HOME=${home}`);
+});
+
+test('别家 root 的 plist 不被覆盖、启动、停止或删除', (t) => {
+  const w = world(t);
+  const target = w.target();
+  const plist = join(w.home, 'Library', 'LaunchAgents', `${target.label}.plist`);
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const foreign = readFileSync(plist, 'utf8').replace(w.root, join(w.scratch, 'foreign-root'));
+  writeFileSync(plist, foreign, { mode: 0o600 });
+  const calls = w.launchctl.calls.length;
+
+  for (const action of [
+    () => startService(target), () => stopService(target), () => uninstallService(target),
+    () => installService({ ...target, relay: 'ws://127.0.0.1:3000' }),
+  ]) {
+    assert.throws(action, (error) => error.code === 'service_owned_elsewhere');
+  }
+  assert.equal(readFileSync(plist, 'utf8'), foreign);
+  assert.equal(w.launchctl.calls.length, calls);
+});
+
+test('plist 符号链接和错误权限都按外来配置失败关闭', (t) => {
+  const w = world(t);
+  const target = w.target();
+  const plist = join(w.home, 'Library', 'LaunchAgents', `${target.label}.plist`);
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const own = readFileSync(plist, 'utf8');
+  const other = join(w.scratch, 'other.plist');
+  writeFileSync(other, own, { mode: 0o600 });
+
+  chmodSync(plist, 0o644);
+  assert.throws(() => uninstallService(target), (error) => error.code === 'service_owned_elsewhere');
+  assert.ok(existsSync(plist));
+
+  chmodSync(plist, 0o600);
+  rmSync(plist);
+  symlinkSync(other, plist);
+  assert.throws(() => serviceStatus(target), (error) => error.code === 'service_owned_elsewhere');
+  assert.ok(lstatSync(plist).isSymbolicLink());
+});
+
+test('plist XML 转义特殊路径，并能重新解析为自有配置', (t) => {
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'deck-service-xml-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const home = join(scratch, 'home');
+  mkdirSync(home, { mode: 0o700 });
+  const root = join(scratch, 'host & <deck> "quote" \'apos\'');
+  const agent = join(scratch, 'agent & <x>');
+  mkdirSync(agent, { mode: 0o700 });
+  Store.init(root).close();
+  const launchctl = fakeLaunchctl();
+  const target = {
+    root, agentDir: agent, label: 'com.pi-deck.host.test-xml', dataDirExplicit: true, agentDirExplicit: true,
+    deps: { home, uid: process.getuid(), platform: 'darwin', launchctl },
+  };
+  launchctl.plistPath = join(home, 'Library', 'LaunchAgents', `${target.label}.plist`);
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const text = readFileSync(join(home, 'Library', 'LaunchAgents', `${target.label}.plist`), 'utf8');
+  assert.match(text, /host &amp; &lt;deck&gt; &quot;quote&quot; &apos;apos&apos;/);
+  assert.match(text, /agent &amp; &lt;x&gt;/);
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
+});
+
+test('launchctl 缺席只接受 113，其他错误码按 launchctl_failed 失败关闭', (t) => {
+  const w = world(t);
+  const target = w.target();
+  assert.deepEqual(serviceStatus(target), { installed: false, loaded: false });
+  w.launchctl.printCode = 112;
+  assert.throws(() => serviceStatus(target), (error) => error.code === 'launchctl_failed');
+  assert.throws(() => startService(target), (error) => error.code === 'launchctl_failed');
+  assert.throws(() => stopService(target), (error) => error.code === 'launchctl_failed');
+  assert.throws(() => uninstallService(target), (error) => error.code === 'launchctl_failed');
+  assert.equal(w.launchctl.calls.some((args) => args[0] === 'bootstrap'), false);
+});
+
+test('已加载标签必须指向自有 plist，路径不符时不得启动或卸载', (t) => {
+  const w = world(t);
+  const target = w.target();
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  w.launchctl.loaded = true;
+  w.launchctl.plistPath = join(w.scratch, 'foreign.plist');
+  for (const action of [() => serviceStatus(target), () => startService(target), () => stopService(target), () => uninstallService(target)]) {
+    assert.throws(action, (error) => error.code === 'service_owned_elsewhere');
+  }
+  assert.equal(w.launchctl.calls.some((args) => args[0] === 'bootstrap' || args[0] === 'bootout'), false);
+});
+
+test('没有自有 plist 的已加载标签是孤儿，status/stop/uninstall 都失败关闭', (t) => {
+  const w = world(t);
+  const target = w.target();
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const plist = join(w.home, LAUNCH_AGENTS, `${target.label}.plist`);
+  rmSync(plist);
+  w.launchctl.loaded = true;
+  for (const action of [
+    () => serviceStatus(target), () => stopService(target), () => uninstallService(target),
+    () => installService({ ...target, relay: 'ws://127.0.0.1:3000' }),
+  ]) {
+    assert.throws(action, (error) => error.code === 'service_owned_elsewhere');
+  }
+  assert.equal(w.launchctl.calls.some((args) => args[0] === 'bootout'), false);
+  assert.equal(existsSync(plist), false);
+});
+
+test('bootout 失败后重新确认仍加载则 launchctl_failed，不报告已停止', (t) => {
+  const w = world(t);
+  const target = w.target();
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  startService(target);
+  w.launchctl.bootoutCode = 1;
+  assert.throws(() => stopService(target), (error) => error.code === 'launchctl_failed');
+  assert.throws(() => uninstallService(target), (error) => error.code === 'launchctl_failed');
+  assert.ok(existsSync(join(w.home, LAUNCH_AGENTS, `${target.label}.plist`)));
+});
+
+test('uninstall 检查作业状态期间，并发 start 不能留下无 plist 的作业', (t) => {
+  const w = world(t);
+  const target = w.target();
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const lock = join(w.home, LAUNCH_AGENTS, `.${target.label}.lock`);
+  let checked = false;
+  w.launchctl.beforeCommand = ([action]) => {
+    if (action !== 'print') return;
+    checked = true;
+    assert.equal(modeOf(lock), 0o700);
+    assert.throws(() => startService(target), (error) => error.code === 'service_busy');
+  };
+  assert.deepEqual(uninstallService(target), { installed: false });
+  assert.equal(checked, true);
+  assert.equal(w.launchctl.loaded, false);
+  assert.equal(existsSync(lock), false);
+});
+
+test('LaunchAgents 祖先在读取操作中只读校验，符号链接按外来配置拒绝', (t) => {
+  const w = world(t);
+  const target = w.target();
+  const outside = join(w.scratch, 'outside-agents');
+  mkdirSync(outside, { mode: 0o700 });
+  mkdirSync(join(w.home, 'Library'), { mode: 0o700 });
+  symlinkSync(outside, join(w.home, LAUNCH_AGENTS));
+  assert.throws(() => serviceStatus(target), (error) => error.code === 'service_owned_elsewhere');
+  assert.throws(() => startService(target), (error) => error.code === 'service_owned_elsewhere');
+  assert.equal(existsSync(join(outside, `${target.label}.plist`)), false);
+});
+
+test('bootstrap 前重新校验日志目录和文件权限', (t) => {
+  const w = world(t);
+  const target = w.target();
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  chmodSync(join(w.root, 'logs', 'host.out.log'), 0o644);
+  assert.throws(() => startService(target), (error) => error.code === 'invalid_service_path');
+  assert.equal(w.launchctl.calls.some((args) => args[0] === 'bootstrap'), false);
+});
+
+test('正式目录本身是符号链接时，隔离路径仍按真实 formal 树拒绝', (t) => {
+  const w = world(t);
+  const realRoot = join(w.scratch, 'real-formal');
+  const child = join(realRoot, 'child');
+  mkdirSync(realRoot, { mode: 0o700 });
+  mkdirSync(child, { mode: 0o700 });
+  symlinkSync(realRoot, join(w.home, '.pi-deck'));
+  assert.throws(() => installService({ ...w.target({ root: child }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_scope');
+
+  const realAgent = join(w.scratch, 'real-pi');
+  const agentChild = join(realAgent, 'agent', 'child');
+  mkdirSync(join(realAgent, 'agent'), { recursive: true, mode: 0o700 });
+  mkdirSync(agentChild, { mode: 0o700 });
+  symlinkSync(realAgent, join(w.home, '.pi'));
+  assert.throws(() => installService({ ...w.target({ agentDir: agentChild }), relay: 'ws://127.0.0.1:3000' }),
+    (error) => error.code === 'invalid_service_scope');
+});

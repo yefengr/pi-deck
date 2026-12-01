@@ -6,7 +6,7 @@ Pi Deck 通过 PWA 管理电脑上的授权项目和受管会话。一个本机 
 | --- | --- |
 | `packages/protocol/` | 浏览器可用的 v3 信封、v1 配对／控制与 v2 会话编解码 |
 | `relay/` | 认证、设备发现、透明转发、逐连接 credit 和端点公平调度 |
-| `host/` | 前台 CLI、私有本机控制 socket、身份／ACL、Worker 监督及 SDK 1.7.0 装配 |
+| `host/` | CLI 与 macOS LaunchAgent、私有本机控制 socket、身份／ACL、Worker 监督及 SDK 1.7.0 装配 |
 | `pwa/` | 设备级配对、项目／实例控制台、隔离本地历史与实时会话；[运行说明](pwa/README.md) |
 
 ## 本地验证
@@ -17,10 +17,10 @@ Pi Deck 通过 PWA 管理电脑上的授权项目和受管会话。一个本机 
 pnpm install --frozen-lockfile
 pnpm --filter pwa exec playwright install chromium
 pnpm verify
-pnpm --filter pwa test:e2e:phase2
+pnpm --filter pwa test:e2e
 ```
 
-根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 受影响浏览器组件测试、路由脚本检查及生产构建。浏览器 E2E 使用生产 PWA、真实本机 Relay／Host／SDK Worker，覆盖零 Worker 配对、控制、同槽位新建会话以及双 Owner 实时会话和私有队列。Host 测试创建临时 HOME、Pi profile 和项目，通过 loopback 启动本地 Relay 与假模型，且清理自有进程；运行测试不需要现有 Pi 凭据。`pnpm --filter @pi-deck/relay start` 默认只监听 `127.0.0.1:3000`。
+根验证包含所有包的类型检查、lint、Node 单／集成测试、PWA 工作区浏览器组件测试、路由脚本检查及生产构建。`test:e2e` 依次运行桌面／窄屏生产预览回归和真实本机 Relay／Host／SDK Worker 集成，覆盖零 Worker 配对、会话与双 Owner 隔离。测试使用临时 HOME、Pi profile、项目及 loopback 模型替身，完成后清理自有进程，不需要现有 Pi 凭据。`pnpm --filter @pi-deck/relay start` 默认只监听 `127.0.0.1:3000`。
 
 ## PWA 生产预览
 
@@ -32,9 +32,20 @@ HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 
 打开 `http://127.0.0.1:4173/app`。电脑启动 Host 并生成配对码后，在网页输入配对码进入「项目与实例」；显式选择项目启动实例，再进入会话。`unknown` 槽位不能恢复；未确认的启动／恢复只查询原请求结果，不自动重发。
 
-## 前台 Host
+## 安装 Host
 
-构建后可在仓库根运行 `node host/dist/cli/main.js`；下文把它记作 `pi-deck`。本机有意运行时，默认从 `~/.pi-deck` 读取 Pi Deck 独立身份与登记，从 `~/.pi/agent` 读取终端 Pi 的共享配置和原生会话。如需隔离，明确指定 `--data-dir` 和 `--agent-dir`（或 `PI_DECK_HOME` 和 `PI_DECK_AGENT_DIR`）；数据目录使用真实绝对路径，其父目录必须已存在。连接地址由 `--relay` 或 `PI_DECK_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`。非本机地址要求 `wss://`。
+从已安装构建依赖的仓库生成本地 tarball（未发布到 npm）：
+
+```sh
+mkdir -p .pi/tmp
+pnpm --filter @pi-deck/host pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
+```
+
+在仓库外的独立 pnpm 项目中，用 `pnpm add /absolute/path/to/pi-deck-host.tgz` 安装后运行 `pnpm exec pi-deck`。tarball 含 CLI、Worker 与内联协议，安装时仍需 Pi SDK 1.7.0 和其他运行依赖，不依赖全局 Pi 可执行文件；离线安装需先准备当前平台的 pnpm store。用 `node host/test/manual/packed-host-smoke.mjs --prefetch` 可复现：单独种子目录预取，干净目录只做离线安装。已预热的 store 可省略 `--prefetch`；登录了 macOS GUI 时可显式加 `--launch-agent`，用一次性 label 实测安装包的常驻流程。
+
+## 运行 Host
+
+下文用 `pi-deck` 表示已安装的入口；也可在仓库根执行构建后的 `node host/dist/cli/main.js`。默认从 `~/.pi-deck` 读取设备身份与登记，从 `~/.pi/agent` 读取终端 Pi 的共享配置和原生会话。前台测试可用 `--data-dir`／`--agent-dir`（或 `PI_DECK_HOME`／`PI_DECK_AGENT_DIR`）隔离；数据目录须使用真实绝对路径，其父目录必须已存在。Relay 地址由 `--relay` 或 `PI_DECK_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`；非本机地址要求 `wss://`。
 
 ```sh
 pi-deck init
@@ -52,9 +63,30 @@ pi-deck project list
 pi-deck project remove <project-id> --force
 ```
 
-- `doctor` 自检身份、Node、SDK、`git` 与本地凭据文件的配置状态，不联网验证凭据。可在私有数据目录放 `0600` 的 `worker-env.json` 显式配置 `PATH`、代理或 `NODE_EXTRA_CA_CERTS`，无需依赖交互式 shell。当前不安装系统服务。
+- `doctor` 在等价的最小环境下检查设备身份与文件权限、Node、SDK、`git`、`sh` 和本地 `0600` 的 Pi `auth.json`，不联网验证凭据。
 - 配对的 Owner 默认可管理所有已添加项目。allowlist 限制远程选择的项目，不是 Pi 工具的文件系统沙箱。Relay 在认证信任边界内；本机同一系统用户运行的程序也不受 `0700`／`0600` 保护边界隔离。
 - `project remove` 遇到活跃 Worker 会拒绝；`--force` 先受控停止。若无法证明旧写入者已退出，槽位保持 `unknown`，即使 PID 消失也不恢复、不认领、不自动杀进程。启动结果记录保留在本机，达到 4096 条或 4 MiB 状态上限时拒绝新操作而不自动淘汰去重记录。
 - 正常停止等待 SDK `dispose()`、直接子进程退出并检查其进程组。第三方扩展和程序不应创建脱离 Worker 生命周期的后台写入者；主进程无法可靠控制主动脱组的任意同用户进程。异常窗口不靠 PID 判断可恢复，须由操作者核查外部进程与原生文件；当前不提供自动解除 `unknown` 的命令。Pi 终端本身不遵守 Deck 的锁，不要同时用终端 Pi 写入同一会话。
 
-正式会话使用 Pi 的原生历史，支持分页同步、流式正文和思考、队列、模型／思考切换、附件、发布文件、工具详情和会话状态。新建会话沿用当前槽位并保留旧历史。普通消息只有确认原生记录后才报告提交；无法确认时显示投递未知，不自动重发。远程扩展弹窗暂不支持，会安全取消并提示。服务安装、线上部署和 iOS 真机验收留到后续阶段。
+正式会话使用 Pi 的原生历史，支持分页同步、流式正文和思考、队列、模型／思考切换、附件、发布文件、工具详情和会话状态。新建会话沿用当前槽位并保留旧历史。普通消息只有确认原生记录后才报告提交；无法确认时显示投递未知，不自动重发。远程扩展弹窗暂不支持，会安全取消并提示。
+
+## macOS 常驻
+
+当前用户登录 GUI 后可使用 LaunchAgent，无需 root 或 macOS 钥匙串。先 `pi-deck init`、配置本机 Pi profile，并停止占用同一个数据目录的前台 Host。示例（换成自己的 WSS Relay；本地默认地址可省略 `--relay`）：
+
+```sh
+pi-deck service install --relay wss://relay.example.com
+pi-deck service start
+pi-deck service status
+pi-deck doctor
+# 停止本次登录中的常驻服务；下次登录会重新加载。
+pi-deck service stop
+# 不再自动启动；保留身份、配对和会话。
+pi-deck service uninstall
+```
+
+- `install` 只写 plist，不立即启动。常驻进程固定当前 Node 和 CLI 的绝对路径；移动或重装后，用新入口重新 `stop → install → start`。测试须同时显式指定 `--data-dir`、`--agent-dir` 和 `--label com.pi-deck.host.test-<name>`；这些目录不得与正式目录重合。
+- 启动 Node 前清空继承环境，不读取 `.zshrc`。可用 `service install --worker-env /absolute/path/to/file.json` 从自有 `0600` 文件导入白名单：`PATH`、大小写的 `HTTP_PROXY`／`HTTPS_PROXY`／`ALL_PROXY`／`NO_PROXY`、`NODE_EXTRA_CA_CERTS`。配置只写入数据目录下 `0600` 的 `worker-env.json`，供 Worker 使用，不把代理值复制到 plist。未指定时保留已有有效配置，或写入系统默认 PATH。代理变量的实际支持取决于 Worker 中的工具或模型客户端。
+- `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-deck status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
+
+Relay／PWA 容器、本地冒烟、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)。

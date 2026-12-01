@@ -105,6 +105,8 @@ for (const scenario of appearanceScenarios) {
       if (message.type() === "error") consoleErrors.push(message.text());
     });
 
+    // 外观回归不依赖本机常驻 Relay；仍严格检查页面和控制台错误。
+    await page.routeWebSocket((url) => url.origin === "ws://127.0.0.1:3000", () => undefined);
     await prepareAppearance(page, scenario);
 
     await page.goto("/app");

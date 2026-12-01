@@ -18,7 +18,7 @@ HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 
 ## 验证与路由
 
-- 根 `pnpm verify`；`pwa/` 下 `pnpm test:e2e:phase2` 用真实本机 Relay/Host/SDK Worker，创建并清理临时 HOME 和配置，模型服务仅使用 loopback 测试替身。
+- 根 `pnpm verify`；`pwa/` 下 `pnpm test:e2e` 跑完整本地浏览器套件。`pnpm test:e2e:host` 只跑真实本机 Relay／Host／SDK Worker 集成，使用临时 HOME 和 loopback 模型替身。旧 `test:e2e:remote` 入口依赖本仓未包含的迁移测试设施，不属于本地验证。
 - `/app` 与 `/app/settings` 是正式路由，`/` 重定向到 `/app`。Vite 生产输出含 Serwist `sw.js`；应用壳缓存、更新和软键盘逻辑沿用成熟实现。
-- `pwa/Dockerfile` 从仓库根构建，非 root Nginx 配置与运行时 metadata 注入保持原契约。`PI_DECK_DEFAULT_RELAY_URL` 可显式指定自托管地址，本阶段不部署。
-- iOS真机、安装打包和 macOS 常驻服务属于阶段4；`public/install.sh` 当前只提示使用源码构建的 Host，不安装旧扩展。
+- `pwa/Dockerfile` 从仓库根构建，使用非 root Nginx；启动时通过 `PI_DECK_DEFAULT_RELAY_URL` 注入公开 Relay 地址。见[部署与容器冒烟](../docs/DEPLOYMENT.md)。
+- Host 本地安装包和 macOS 常驻见[根 README](../README.md)。`public/install.sh` 只提示安装途径，不下载产物或安装旧扩展。

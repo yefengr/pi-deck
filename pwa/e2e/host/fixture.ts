@@ -6,7 +6,7 @@ import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
 
 export async function startWorld() {
   const cleanups: (() => Promise<void>)[] = [];
-  const f = await fixture({ after: (fn: () => Promise<void>) => cleanups.push(fn) }, { hostname: "phase2-browser-host" });
+  const f = await fixture({ after: (fn: () => Promise<void>) => cleanups.push(fn) }, { hostname: "deck-browser-host" });
   const preview = await startStaticPreview({ host: "127.0.0.1", port: 0 });
   const address = preview.httpServer.address();
   if (!address || typeof address === "string") throw new Error("preview address missing");
@@ -72,7 +72,7 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
   // 成熟配对输入在凑齐8位时自动提交，不能再点击已退出的弹窗。
   await dialog.getByPlaceholder("K7MP4Q2D").fill(code);
   await expect(dialog).not.toBeVisible();
-  await expect(page.locator(".pwa-console-title")).toHaveText("phase2-browser-host");
+  await expect(page.locator(".pwa-console-title")).toHaveText("deck-browser-host");
   await expect(page.locator(".pwa-console-status")).toHaveText("设备控制在线");
 }
 /** 本地历史样本只用于离线读取回归；不伪造当前 Worker 的正式提交或时间线回包。 */

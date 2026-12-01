@@ -1,8 +1,8 @@
 import { defineConfig, devices } from "playwright/test";
 
 export default defineConfig({
-  testDir: "./e2e/phase2",
-  outputDir: "./test-results/phase2",
+  testDir: "./e2e/host",
+  outputDir: "./test-results/host",
   fullyParallel: false,
   workers: 1,
   retries: 0,

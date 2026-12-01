@@ -21,14 +21,14 @@
 在 `pwa/`：
 - `pnpm typecheck` / `pnpm lint`
 - `pnpm test:unit`：全部 Node 单测。
-- `pnpm test:component:phase2`：设备控制与会话受影响组件（串行隔离焦点）。
+- `pnpm test:component:workspace`：设备控制与会话工作区组件（串行隔离焦点）。
 - `pnpm test:component`：保留全量 Browser Mode 入口；本地通常只跑直接受影响文件。
 - `pnpm build`：生产构建；`pnpm start`：本机 Vite preview。
-- `pnpm test:e2e:phase2`：生产构建就绪后，真实 loopback Relay + 临时 Host + 真实 SDK Worker 的浏览器验证。
+- `pnpm test:e2e`：完整本地浏览器套件（生产预览桌面／窄屏回归和真实 loopback Relay + 临时 Host + SDK Worker）。只运行后者时使用 `pnpm test:e2e:host`，需要先有根生产构建。
 
 根 `pnpm verify` 包含各包类型、lint、单测、PWA受影响浏览器测试与生产构建。测试不连接生产、不读真实 Pi 用户配置。临时服务使用 loopback；Host fixture 创建临时 HOME/agentDir。最终执行 `git diff --check`。
 
 ## 交付与发布
 - 不自动提交、push、发布或部署。
-- 保留 Vite preview 与非 root Nginx 路由契约；默认 Relay 为 loopback，部署可显式配置 `PI_DECK_DEFAULT_RELAY_URL`。安装包与生产部署留阶段4。
+- 保留 Vite preview 与非 root Nginx 路由契约；默认 Relay 为 loopback，部署显式配置 `PI_DECK_DEFAULT_RELAY_URL`。本地镜像与部署准备见根 `docs/DEPLOYMENT.md`。
 - 不提交 `dist/`、`node_modules/`、报告截图和测试临时目录。真实移动端/iOS安装模式不以 Chromium 窄屏冒充验收。

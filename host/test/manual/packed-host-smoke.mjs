@@ -1,0 +1,150 @@
+// 仓库外安装验收：只使用 pnpm pack 产物与离线 store，运行真实 CLI、Worker 和 SDK 会话。
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { fixture } from '../fixture.mjs';
+import { pairAndTalk } from './deck-smoke.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const PNPM = process.env.PNPM ?? 'pnpm';
+const TIMEOUT = 300_000;
+
+function parseOptions(argv) {
+  const options = { archive: undefined, prefetch: false, launchAgent: false, storeDir: process.env.PI_DECK_PACK_STORE_DIR };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--prefetch') {
+      options.prefetch = true;
+    } else if (arg === '--launch-agent') {
+      options.launchAgent = true;
+    } else if (arg === '--store-dir') {
+      index += 1;
+      if (argv[index] === undefined) throw new Error('--store-dir requires a path');
+      options.storeDir = resolve(argv[index]);
+    } else if (arg.startsWith('-')) {
+      throw new Error(`unknown option: ${arg}`);
+    } else {
+      if (options.archive !== undefined) throw new Error('only one tarball argument is supported');
+      options.archive = resolve(arg);
+    }
+  }
+  return options;
+}
+
+function run(command, args, options = {}) {
+  return execFileSync(command, args, { encoding: 'utf8', timeout: TIMEOUT, ...options });
+}
+
+function prepareConsumer(directory, archive) {
+  mkdirSync(directory);
+  writeFileSync(join(directory, 'package.json'), `${JSON.stringify({
+    name: 'packed-host-smoke', private: true,
+    dependencies: { '@pi-deck/host': `file:${archive}` },
+  }, null, 2)}\n`);
+  writeFileSync(join(directory, 'pnpm-workspace.yaml'), `allowBuilds:
+  '@google/genai': false
+  koffi: true
+  protobufjs: false
+  sharp: true
+`);
+  return directory;
+}
+
+const options = parseOptions(process.argv.slice(2));
+const pnpmArgs = options.storeDir === undefined ? [] : ['--store-dir', options.storeDir];
+
+test('packed host runs the CLI and a real SDK worker outside the repository', { timeout: TIMEOUT }, async (t) => {
+  const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-packed-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+
+  const archive = options.archive ?? join(scratch, 'pi-deck-host.tgz');
+  if (options.archive === undefined) {
+    run(PNPM, [...pnpmArgs, '--filter', '@pi-deck/host', 'pack', '--out', archive], { cwd: ROOT });
+  }
+  assert.ok(existsSync(archive), 'tarball must exist');
+  t.diagnostic(`tarball: ${archive}`);
+
+  const extract = (member) => run('tar', ['-xOzf', archive, `package/${member}`]);
+  const members = run('tar', ['-tzf', archive]).trim().split('\n').sort();
+  assert.deepEqual(members, [
+    'package/LICENSE',
+    'package/dist/packed/cli/main.js',
+    'package/dist/packed/worker/main.js',
+    'package/package.json',
+  ]);
+
+  const manifest = JSON.parse(extract('package.json'));
+  const rootManifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(manifest.name, '@pi-deck/host');
+  assert.equal(manifest.private, true);
+  assert.deepEqual(manifest.engines, rootManifest.engines);
+  assert.deepEqual(manifest.bin, { 'pi-deck': './dist/packed/cli/main.js' });
+  assert.deepEqual(manifest.files, ['dist/packed/cli/main.js', 'dist/packed/worker/main.js']);
+
+  const dependencies = manifest.dependencies ?? {};
+  assert.equal(dependencies['@earendil-works/pi-coding-agent'], '1.7.0');
+  for (const name of ['typebox', 'ws', 'zod']) assert.equal(typeof dependencies[name], 'string', `${name} must be a runtime dependency`);
+  assert.equal(dependencies['@pi-deck/protocol'], undefined, 'bundled protocol must not be a runtime dependency');
+  assert.equal(typeof manifest.devDependencies?.['@pi-deck/protocol'], 'string', 'protocol stays a dev dependency');
+  for (const [name, specifier] of Object.entries(dependencies)) {
+    assert.ok(!specifier.startsWith('catalog:') && !specifier.startsWith('workspace:'), `${name} must use a concrete version`);
+  }
+
+  const cli = extract('dist/packed/cli/main.js');
+  const worker = extract('dist/packed/worker/main.js');
+  assert.ok(cli.startsWith('#!/usr/bin/env node\n'), 'packed CLI keeps its shebang');
+  assert.doesNotMatch(cli, /@pi-deck\/protocol/);
+  assert.doesNotMatch(worker, /@pi-deck\/protocol/);
+  assert.match(cli, /from "ws"/);
+  assert.match(worker, /from "@earendil-works\/pi-coding-agent"/);
+  assert.match(worker, /from "typebox"/);
+
+  const consumer = prepareConsumer(join(scratch, 'consumer'), archive);
+  if (options.prefetch) {
+    // 只在单独种子目录解析并缓存 registry 依赖；目标 consumer 从未联网安装。
+    const seed = prepareConsumer(join(scratch, 'seed'), archive);
+    run(PNPM, [...pnpmArgs, 'install', '--lockfile-only', '--ignore-scripts', '--prod'], { cwd: seed });
+    run(PNPM, [...pnpmArgs, 'fetch', '--prod', '--ignore-scripts'], { cwd: seed });
+    copyFileSync(join(seed, 'pnpm-lock.yaml'), join(consumer, 'pnpm-lock.yaml'));
+  }
+  assert.equal(existsSync(join(consumer, 'node_modules')), false);
+  run(PNPM, [...pnpmArgs, 'install', '--offline', '--prod', ...(options.prefetch ? ['--frozen-lockfile'] : [])], { cwd: consumer });
+
+  const bin = join(consumer, 'node_modules', '.bin', 'pi-deck');
+  assert.ok(existsSync(bin), 'installed package exposes the pi-deck bin');
+  const installedCliDir = realpathSync(join(consumer, 'node_modules', '@pi-deck', 'host', dirname(manifest.bin['pi-deck'])));
+  const sdkUrl = run(process.execPath, ['--input-type=module', '-e', 'console.log(import.meta.resolve("@earendil-works/pi-coding-agent"))'], {
+    cwd: installedCliDir, env: { HOME: consumer },
+  }).trim();
+  const sdkDirectory = dirname(dirname(fileURLToPath(sdkUrl)));
+  assert.ok(sdkDirectory.startsWith(`${consumer}${sep}`), 'SDK must resolve from the installed package');
+  assert.ok(existsSync(join(sdkDirectory, 'schemas', 'settings.schema.json')));
+  assert.ok(existsSync(join(sdkDirectory, 'dist', 'modes', 'interactive', 'theme', 'dark.json')));
+  const f = await fixture(t, { bin });
+  const help = await f.cliText('--help');
+  assert.match(help, /pi-deck \[--data-dir PATH\]/);
+  assert.match(help, /service install\|start\|stop\|status\|uninstall/);
+  const doctor = await f.cli('doctor');
+  assert.equal(doctor.identity_ok, true);
+  assert.equal(doctor.node_ok, true);
+  assert.equal(doctor.node_path_ok, true);
+  assert.equal(doctor.sdk_ok, true, 'doctor must resolve the installed SDK');
+  assert.equal(doctor.git_ok, true);
+  assert.equal(doctor.sh_ok, true);
+  assert.equal(doctor.auth_file_configured, true);
+
+  await f.host();
+  const talk = await pairAndTalk(f, f.server.port);
+  assert.ok(talk.slot.runtime_instance_id, 'a real SDK Worker must start');
+  assert.equal(f.inputs.length, 1, 'the fixture model must receive exactly one turn');
+  if (options.launchAgent) {
+    assert.equal(process.platform, 'darwin', '--launch-agent needs a logged-in macOS GUI user');
+    run(process.execPath, ['--test', fileURLToPath(new URL('./launch-agent-smoke.mjs', import.meta.url))], {
+      env: { ...process.env, DECK_SMOKE_BIN: bin }, stdio: 'inherit',
+    });
+  }
+});

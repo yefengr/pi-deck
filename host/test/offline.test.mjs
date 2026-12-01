@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, chmodSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Store } from '../dist/daemon/store.js';
@@ -28,6 +28,44 @@ test('离线诊断和查询不要求 Pi profile，也不碰状态文件', async 
   for (const command of [['ps'], ['owners'], ['project', 'list']]) assert.deepEqual(await f.cli(...command), []);
   assert.deepEqual(persistedState(f), initial);
   assert.equal(existsSync(f.agentDir), false);
+});
+
+test('doctor 使用 launchd 等价环境，显式 worker-env 覆盖终端 PATH，auth 必须是私有文件', async (t) => {
+  const f = await fixture(t, { relay: false });
+  const normal = await f.cli('doctor');
+  assert.equal(normal.identity_ok, true);
+  assert.equal(normal.node_path_ok, true);
+  assert.equal(normal.git_ok, true);
+  assert.equal(normal.sh_ok, true);
+  assert.equal(normal.auth_file_configured, true);
+
+  writeFileSync(join(f.root, 'worker-env.json'), JSON.stringify({ PATH: '/nonexistent' }), { mode: 0o600 });
+  const configured = await f.cli('doctor');
+  assert.equal(configured.git_ok, false);
+  assert.equal(configured.sh_ok, false);
+
+  chmodSync(join(f.agentDir, 'auth.json'), 0o644);
+  const unsafe = await f.cli('doctor');
+  assert.equal(unsafe.auth_file_configured, false);
+});
+
+test('CLI 拒绝不适用于当前命令的标志', async (t) => {
+  const f = await fixture(t, { relay: false });
+  const root = join(f.scratch, 'uninitialized');
+  const isolation = ['--data-dir', root, '--agent-dir', f.agentDir];
+  const services = ['install', 'start', 'stop', 'status', 'uninstall'].map((action) => ['service', action]);
+  for (const command of [['init'], ['run'], ...services]) {
+    for (const flag of [['--ttl', '30'], ['--force'], ['--all']]) {
+      await f.rejected('invalid_command', ...command, ...isolation, ...flag);
+    }
+  }
+  for (const command of [
+    ['init'], ['doctor'], ['status'], ['ps'], ['owners'], ['pair'], ['revoke', 'abcdef012345'], ['stop', '--all'],
+    ['project', 'list'], ['project', 'add', f.project], ['project', 'remove', randomUUID()], ...services.slice(1),
+  ]) {
+    await f.rejected('invalid_command', ...command, ...isolation, '--relay', 'ws://127.0.0.1:3000');
+  }
+  assert.equal(existsSync(root), false);
 });
 
 test('离线只呈现残留槽位为 unknown；撤销和移除项目不冒领旧 Worker', async (t) => {

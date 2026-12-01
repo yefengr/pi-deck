@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,5 +28,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter pwa exec playwright install --with-deps chromium
       - run: pnpm verify
-      - run: pnpm --filter pwa test:e2e:phase2
+      - run: pnpm --filter pwa test:e2e
+      - name: Install packed Host outside the workspace
+        run: node host/test/manual/packed-host-smoke.mjs --prefetch
+      - name: Build and smoke-test both container images
+        if: runner.os == 'Linux'
+        run: |
+          docker build -f relay/Dockerfile -t pi-deck-relay:ci .
+          docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
+          node pwa/scripts/smoke-containers.mjs pi-deck-relay:ci pi-deck-pwa:ci
       - run: git diff --check

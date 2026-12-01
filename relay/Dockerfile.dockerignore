@@ -1,0 +1,19 @@
+# Relay 独立镜像只读取参与构建的文件。
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!.npmrc
+!relay/
+!relay/package.json
+!relay/tsconfig.json
+!relay/tsconfig.build.json
+!relay/src/
+!relay/src/**
+!packages/
+!packages/protocol/
+!packages/protocol/package.json
+!packages/protocol/tsconfig.json
+!packages/protocol/src/
+!packages/protocol/src/**
+**/*.test.ts

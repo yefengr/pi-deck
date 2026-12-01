@@ -18,7 +18,7 @@ export default defineConfig({
   testDir: "./e2e",
   outputDir: "./test-results/ui",
   testMatch: "**/*.spec.ts",
-  testIgnore: ["**/real/**", "**/phase2/**"],
+  testIgnore: ["**/real/**", "**/host/**"],
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,

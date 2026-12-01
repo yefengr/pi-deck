@@ -46,7 +46,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
 
     const second = await context.newPage(); const secondWire = await observeWire(second, world);
     await second.goto(`${world.baseURL}/app`);
-    await expect(second.locator(".pwa-console-title")).toHaveText("phase2-browser-host");
+    await expect(second.locator(".pwa-console-title")).toHaveText("deck-browser-host");
     await Promise.all([page.getByRole("button", { name: "刷新", exact: true }).click(), second.getByRole("button", { name: "刷新", exact: true }).click()]);
     await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
     await expect(second.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
@@ -92,7 +92,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
       const result = { devices: await count("devices"), slots: await count("slots") }; db.close(); return result;
     });
     expect(counts.devices).toBe(1); expect(counts.slots).toBeGreaterThan(0); expect(errors).toEqual([]);
-    await page.screenshot({ path: "test-results/phase2/desktop.png", fullPage: true });
+    await page.screenshot({ path: "test-results/host/desktop.png", fullPage: true });
     const helloBeforeHistory = wire.sent.filter((frame) => inner(frame)?.type === "session_hello").length;
     await seedReadOnlyHistory(page, world.device, first.slot_id);
     await page.reload();
@@ -101,7 +101,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
     expect(wire.sent.filter((frame) => inner(frame)?.type === "session_hello")).toHaveLength(helloBeforeHistory);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(1);
-    await page.screenshot({ path: "test-results/phase2/history.png", fullPage: true });
+    await page.screenshot({ path: "test-results/host/history.png", fullPage: true });
   } finally { await context.close(); await world.cleanup(); }
 });
 
@@ -181,7 +181,7 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     await page.locator('.pwa-console-row[data-state="unknown"]').last().scrollIntoViewIfNeeded();
     await expect(page.locator('.pwa-console-row[data-state="unknown"]').last()).toBeInViewport();
     await consoleView.evaluate((node) => { node.scrollTop = 0; });
-    await page.screenshot({ path: "test-results/phase2/mobile.png", fullPage: true });
+    await page.screenshot({ path: "test-results/host/mobile.png", fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   } finally { await context.close(); await world.cleanup(); }
 });
