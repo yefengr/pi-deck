@@ -1,0 +1,74 @@
+/* 状态卡片与侧栏同为常驻面板：取侧栏的 panel 底、16px 圆角与 shadow-sidebar，不用临时浮层阴影。
+   卡片左侧留出间距，避免消息滚动条贴住卡片。左右安全区只消费一次。 */
+.pwa-root .pwa-main { --pwa-status-card-width: 248px; --pwa-status-card-inset: 12px; --pwa-status-card-gap: 12px; }
+.pwa-root .pwa-main .pwa-workspace-body { padding-right: calc(var(--pwa-main-safe-right) + var(--pwa-status-reserve, 0px)); transition: padding-right var(--pwa-sidebar-motion) var(--pwa-ease-content); }
+.pwa-root .pwa-main-notices { right: var(--pwa-status-reserve, 0px); transition: right var(--pwa-sidebar-motion) var(--pwa-ease-content); }
+.pwa-root .pwa-main[data-session-status-instant] .pwa-workspace-body,
+.pwa-root .pwa-main[data-session-status-instant] .pwa-main-notices { transition: none; }
+.pwa-root .pwa-session-status-card { display: block; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard), visibility var(--pwa-duration-fade); position: absolute; top: var(--pwa-status-top); right: calc(var(--pwa-status-card-inset) + var(--pwa-main-safe-right)); width: var(--pwa-status-card-width); max-height: calc(100% - var(--pwa-status-top) - var(--pwa-status-card-inset)); overflow-y: auto; padding: 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-xl); background: var(--pwa-panel); box-shadow: var(--pwa-shadow-sidebar); color: var(--pwa-ink); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-root [data-session-status-card] > .pwa-session-status-card { opacity: 1; visibility: visible; pointer-events: auto; }
+.pwa-root .pwa-session-status-card[data-presence="leaving"] { opacity: 0; visibility: visible; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
+.pwa-root .pwa-session-status-kinds { position: relative; overflow: hidden; }
+.pwa-root .pwa-session-status-kind { transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-session-status-kind[data-presence="leaving"] { position: absolute; inset: 0; overflow: hidden; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
+.pwa-root .pwa-main[data-session-status-instant] .pwa-session-status-card,
+.pwa-root .pwa-main[data-session-status-instant] .pwa-session-status-kind { transition: none; }
+@starting-style {
+  .pwa-root [data-session-status-card] > .pwa-session-status-card:not([data-presence="leaving"]) { opacity: 0; }
+}
+.pwa-root .pwa-session-status-card h2 { margin: 0 0 var(--pwa-space-xs); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+
+/* 桌面卡片：只保留总标题，上下文、用量与扩展行读作同一块信息；块间用发丝线分隔。 */
+.pwa-root .pwa-session-status-content dl { margin: 0; }
+.pwa-root .pwa-session-status-block + .pwa-session-status-block { margin-top: var(--pwa-space-sm); padding-top: var(--pwa-space-sm); border-top: var(--pwa-hairline) solid var(--pwa-separator); }
+.pwa-root .pwa-session-status-row { display: flex; align-items: baseline; gap: var(--pwa-space-sm); min-width: 0; }
+.pwa-root .pwa-session-status-row + .pwa-session-status-row { margin-top: var(--pwa-space-2xs); }
+.pwa-root .pwa-session-status-row dt { flex: none; color: var(--pwa-secondary); }
+.pwa-root .pwa-session-status-row dd { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-session-status-context-row { flex-wrap: wrap; align-items: center; gap: var(--pwa-space-2xs) var(--pwa-space-status); }
+.pwa-root .pwa-session-status-context-key { display: inline-flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-session-status-context-row .pwa-session-status-percent { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--pwa-space-status); margin-left: auto; overflow: visible; white-space: nowrap; font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-session-status-context-row .pwa-session-status-meta { flex: 0 0 100%; }
+.pwa-root .pwa-session-status-row .pwa-session-status-meta { margin: 0; overflow: visible; color: var(--pwa-secondary); text-align: start; white-space: normal; font-size: var(--pwa-text-meta); font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-session-status-level { display: inline-flex; align-items: center; min-height: 20px; padding: 0 var(--pwa-space-status); border-radius: var(--pwa-radius-pill); background: var(--pwa-running-wash); color: var(--pwa-running); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-session-status-level[data-level="full"] { background: var(--pwa-error-wash); color: var(--pwa-error); }
+.pwa-root .pwa-session-status-pie { flex: none; width: 1em; height: 1em; fill: none; color: var(--pwa-secondary); transform: rotate(-90deg); }
+.pwa-root .pwa-session-status-pie-track { stroke: currentColor; stroke-width: 2; }
+.pwa-root .pwa-session-status-pie-fill { stroke: currentColor; stroke-width: 10; }
+.pwa-root .pwa-session-status-pie[data-level="high"] { color: var(--pwa-running); }
+.pwa-root .pwa-session-status-pie[data-level="full"] { color: var(--pwa-error); }
+.pwa-root .pwa-session-status-pie[data-level="unknown"] .pwa-session-status-pie-track { stroke-dasharray: 4 4; }
+.pwa-root .pwa-session-status-content [data-tone="warning"] { color: var(--pwa-running); }
+.pwa-root .pwa-session-status-content [data-tone="error"] { color: var(--pwa-error); }
+.pwa-root .pwa-session-status-branch-row { align-items: center; gap: var(--pwa-space-status); color: var(--pwa-soft-ink); font-family: var(--pwa-font-mono); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-session-status-branch-icon { flex: none; width: 1em; height: 1em; color: var(--pwa-secondary); }
+.pwa-root .pwa-session-status-branch-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-session-status-branch-row + .pwa-session-status-list { margin-top: var(--pwa-space-status); }
+.pwa-root .pwa-session-status-note { margin: var(--pwa-space-2xs) 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+
+/* 移动抽屉：设置页式分组，组内细线、44px 行高。 */
+.pwa-root .pwa-session-status-drawer { background: var(--pwa-grouped-bg); border-radius: 0; }
+.pwa-root .pwa-session-status-head { padding-inline: 16px calc(4px + var(--pwa-safe-right)); background: var(--pwa-grouped-bg); }
+.pwa-root .pwa-session-status-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px calc(16px + var(--pwa-safe-right)) max(24px, var(--pwa-safe-bottom)) 16px; }
+.pwa-root:has(.pwa-session-status-drawer) { --pwa-status-backdrop: var(--pwa-grouped-bg); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-section + .pwa-session-status-section { margin-top: var(--pwa-space-lg); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-section h3 { margin: 0 0 var(--pwa-space-xs) var(--pwa-space-md); color: var(--pwa-ink); font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-group { padding: 0; border-radius: var(--pwa-radius-xl); background: var(--pwa-surface); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-row { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--pwa-space-2xs) var(--pwa-space-sm); min-height: var(--pwa-hit-target); padding: var(--pwa-space-xs) var(--pwa-space-md); font-size: var(--pwa-text-list); }
+/* 短值留在同行右侧；实际宽度放不下时整个值换到下一行，由单行 space-between 靠左。 */
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-row + .pwa-session-status-row { margin-top: 0; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-row + .pwa-session-status-row::before { content: ""; position: absolute; top: 0; left: var(--pwa-space-md); right: var(--pwa-space-md); height: var(--pwa-hairline); background: var(--pwa-separator); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-row dt { flex: none; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-row dd { flex: 0 0 auto; max-width: 100%; overflow: visible; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-stack { flex-direction: column; align-items: stretch; justify-content: flex-start; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-stack > * { flex: none; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-context-row { align-items: center; gap: var(--pwa-space-2xs) var(--pwa-space-status); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-context-row .pwa-session-status-meta { flex: 0 0 100%; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-name { margin: 0; font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); overflow-wrap: anywhere; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-branch { display: flex; align-items: flex-start; gap: var(--pwa-space-status); color: var(--pwa-soft-ink); font-family: var(--pwa-font-mono); font-size: var(--pwa-text-list); line-height: var(--pwa-leading-ui); overflow-wrap: anywhere; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-branch .pwa-session-status-branch-icon { margin-top: 2px; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-path textarea { width: 100%; field-sizing: content; }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-note { margin: var(--pwa-space-xs) var(--pwa-space-md) 0; }
+@media (max-width: 767.98px) {
+  .pwa-root .pwa-session-status-card { display: none; }
+}

@@ -1,0 +1,382 @@
+
+
+.pwa-root .pwa-button.pwa-device-trigger { width: 100%; min-width: 0; min-height: 52px; height: auto; justify-content: stretch; padding: 6px 8px; border-color: var(--pwa-line); color: var(--pwa-ink); background: var(--pwa-surface); }
+
+/* 只配对一台电脑时收成无框的一行，悬停浅底；多台时保持卡片样式。 */
+.pwa-root .pwa-button.pwa-device-trigger.pwa-device-trigger-compact { min-height: var(--pwa-hit-target); padding: 0 8px 0 12px; border-color: transparent; background: transparent; }
+@media (hover: hover) { .pwa-root .pwa-button.pwa-device-trigger.pwa-device-trigger-compact:hover:not(:disabled) { background: var(--pwa-hover); } }
+/* 导航底部入口与电脑面板内的配对入口属于导航行与面板行，触控下不改为胶囊：与导航行同形，并与面板圆角同心（8 + 内边距 4）。 */
+.pwa-root .pwa-button.pwa-device-trigger, .pwa-root .pwa-button.pwa-nav-pair, .pwa-root .pwa-button.pwa-device-panel-pair { border-radius: var(--pwa-radius-md); }
+
+.pwa-root .pwa-device-trigger .mantine-Button-inner,
+.pwa-root .pwa-device-trigger .mantine-Button-label {
+  min-width: 0;
+  flex: 1;
+  justify-content: flex-start;
+}
+
+.pwa-root .pwa-device-trigger .mantine-Button-section[data-position="right"] {
+  margin-left: 8px;
+  gap: 8px;
+}
+
+/* 入口提示始终预留位置，蓝点显隐不改变名称的可用宽度。 */
+.pwa-root .pwa-device-trigger-status {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  place-items: center;
+}
+
+/* 面板向下弹开时箭头向上；减少动态效果时瞬时翻转，不保留旋转过渡。 */
+.pwa-root .pwa-device-trigger-chevron { flex: 0 0 auto; transition: transform var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-device-trigger[aria-expanded="true"] .pwa-device-trigger-chevron { transform: rotate(180deg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .pwa-root .pwa-device-trigger-chevron { transition: none; }
+}
+
+.pwa-root .pwa-device-trigger-copy {
+  min-width: 0;
+  display: grid;
+  gap: var(--pwa-space-pair);
+  text-align: left;
+}
+
+.pwa-root .pwa-device-trigger-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--pwa-text-list);
+  font-weight: var(--pwa-weight-strong);
+}
+
+.pwa-root .pwa-device-popover {
+  max-width: calc(100vw - max(12px, var(--pwa-safe-left)) - max(12px, var(--pwa-safe-right)));
+  max-height: min(65dvh, 480px);
+  padding: 4px;
+  overflow: hidden;
+  border: var(--pwa-hairline) solid var(--pwa-edge);
+  border-radius: var(--pwa-radius-lg);
+  color: var(--pwa-ink);
+  background: var(--pwa-surface);
+  box-shadow: var(--pwa-shadow-float);
+}
+
+.pwa-root .pwa-device-panel {
+  min-width: 0;
+  min-height: 0;
+  max-height: inherit;
+  display: flex;
+  flex-direction: column;
+}
+
+.pwa-root .pwa-device-panel-list {
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pwa-root .pwa-device-panel-empty {
+  margin: 0;
+  padding: 16px 12px;
+  color: var(--pwa-secondary);
+  font-size: var(--pwa-text-meta);
+  text-align: center;
+}
+
+.pwa-root .pwa-device-panel-pair {
+  width: 100%;
+  flex: 0 0 auto;
+  margin-top: 6px;
+}
+
+.pwa-root .pwa-peer-card {
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  margin-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--pwa-radius-md);
+  transition: background var(--pwa-duration-fade) var(--pwa-ease-standard), border-color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+
+.pwa-root .pwa-peer-card.active {
+  border-color: var(--pwa-line);
+  background: var(--pwa-selected);
+}
+
+@media (hover: hover) { .pwa-root .pwa-peer-card:not(.active):hover {
+  background: var(--pwa-hover);
+} }
+
+.pwa-root .pwa-computer-select {
+  width: auto;
+  min-width: 0;
+  min-height: 62px;
+  flex: 1;
+  gap: 10px;
+  padding: 6px 8px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pwa-root .pwa-computer-select:hover,
+.pwa-root .pwa-computer-select:active,
+.pwa-root .pwa-computer-select[data-active],
+.pwa-root .pwa-computer-select[data-active]:hover,
+.pwa-root .pwa-computer-select[data-active]:active {
+  color: inherit;
+  background: transparent;
+}
+
+.pwa-root .pwa-computer-select .pwa-peer-section {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+/* 电脑行状态槽固定 16px 且始终占位，右侧操作菜单不被状态标记挤压。 */
+.pwa-root .pwa-computer-select .pwa-peer-status-slot {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  display: grid;
+  place-items: center;
+  color: var(--pwa-running);
+}
+
+/* 行首电脑图标与设置页单选行同为裸图标（不加底色块），在线与离线只靠图标颜色区分；到文字的间隔由行的 gap 10 负责。 */
+.pwa-root .pwa-peer-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  color: var(--pwa-secondary);
+}
+
+.pwa-root .pwa-peer-icon.online {
+  color: var(--pwa-ink);
+}
+
+.pwa-root .pwa-computer-select .pwa-peer-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: grid;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.pwa-root .pwa-computer-select .pwa-peer-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--pwa-text-list);
+  font-weight: var(--pwa-weight-strong);
+}
+
+.pwa-root .pwa-computer-select .pwa-peer-description,
+.pwa-root .pwa-computer-select[data-active] .pwa-peer-description {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--pwa-secondary);
+  font-size: var(--pwa-text-meta);
+  opacity: 1;
+}
+
+.pwa-root .pwa-peer-presence {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  overflow: hidden;
+  color: var(--pwa-secondary);
+  font-size: var(--pwa-text-meta);
+  white-space: nowrap;
+}
+
+.pwa-root .pwa-peer-presence > .pwa-peer-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pwa-root .pwa-presence-label,
+.pwa-root .pwa-current-label {
+  width: max-content;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--pwa-radius-pill);
+  color: var(--pwa-secondary);
+  /* 状态标签为无边框的 tonal 胶囊，不继承 Mantine 浅色变体的底色；部分在线另用运行轻底。 */
+  background: var(--pwa-tonal);
+  font-size: var(--pwa-text-meta);
+  font-weight: var(--pwa-weight-strong);
+  /* 不沿用 Mantine Badge 的全大写：标签按文案原样显示。 */
+  text-transform: none;
+}
+
+.pwa-root .pwa-presence-label.online {
+  color: var(--pwa-ink);
+}
+
+.pwa-root .pwa-presence-label.partial {
+  color: var(--pwa-running);
+  background: var(--pwa-running-wash);
+}
+
+.pwa-root .pwa-current-label {
+  color: var(--pwa-ink);
+}
+
+.pwa-root .pwa-peer-menu-trigger {
+  flex: 0 0 var(--pwa-hit-target);
+  align-self: center;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+}
+
+.pwa-root .pwa-peer-menu-trigger:focus-visible,
+.pwa-root .pwa-peer-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+
+@media (hover: hover) { .pwa-root .pwa-peer-card:hover .pwa-peer-menu-trigger {
+  opacity: 1;
+} }
+
+/* 触屏或混合输入没有可靠的悬停，宽视口（如平板）也常显操作入口。 */
+@media (any-pointer: coarse), (hover: none) {
+  .pwa-root .pwa-peer-menu-trigger { opacity: 1; }
+}
+
+@media (hover: hover) { .pwa-root .pwa-peer-menu-trigger:hover:not(:disabled) {
+  color: var(--pwa-ink);
+  background: transparent;
+} }
+
+.pwa-root .pwa-peer-menu-panel {
+  min-width: 190px;
+  padding: 4px;
+  border: var(--pwa-hairline) solid var(--pwa-edge);
+  border-radius: var(--pwa-radius-lg);
+  color: var(--pwa-ink);
+  background: var(--pwa-surface);
+  box-shadow: var(--pwa-shadow-float);
+}
+
+.pwa-root .pwa-peer-menu-panel button {
+  min-height: var(--pwa-hit-target);
+  padding-inline: var(--pwa-space-menu-pad);
+  border-radius: var(--pwa-radius-md);
+  font-size: var(--pwa-text-meta);
+}
+
+.pwa-root .pwa-session-sheet {
+  width: 100%;
+  height: var(--pwa-app-height);
+  max-width: 100%;
+  max-height: var(--pwa-app-height);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  color: var(--pwa-ink);
+  background: var(--pwa-panel);
+  box-shadow: var(--pwa-shadow-modal);
+}
+
+.pwa-root .pwa-session-sheet-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  overflow: hidden;
+  padding: 0;
+}
+
+.pwa-root .pwa-session-sheet-body > .pwa-navigation-content {
+  flex: 1 1 auto;
+}
+
+.pwa-root .pwa-device-drawer {
+  width: 100%;
+  height: auto;
+  max-height: min(72dvh, 560px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* 底部弹出、不占满屏幕的面板上沿圆角；侧边 Drawer 与全屏页面仍为直角。 */
+  border-radius: var(--pwa-radius-xl) var(--pwa-radius-xl) 0 0;
+  color: var(--pwa-ink);
+  background: var(--pwa-surface);
+}
+
+.pwa-root .pwa-device-drawer-head {
+  min-height: 56px;
+  flex: 0 0 auto;
+  padding: 8px calc(12px + var(--pwa-safe-right)) 8px calc(16px + var(--pwa-safe-left));
+}
+
+.pwa-root .pwa-device-drawer-body {
+  min-height: 0;
+  flex: 0 1 auto;
+  display: flex;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--pwa-space-menu-pad) calc(var(--pwa-space-menu-pad) + var(--pwa-safe-right)) max(24px, var(--pwa-safe-bottom)) calc(var(--pwa-space-menu-pad) + var(--pwa-safe-left));
+}
+
+.pwa-root .pwa-device-drawer-body .pwa-device-panel {
+  width: 100%;
+  max-height: none;
+  flex: 0 0 auto;
+}
+
+.pwa-root .pwa-device-drawer-body .pwa-device-panel-list {
+  overflow: visible;
+}
+
+@media (max-width: 767.98px) {
+  .pwa-root .pwa-navigation-drawer,
+  .pwa-root .pwa-navigation-drawer .pwa-navigation-scroll { touch-action: pan-y; }
+
+  /* 底部面板下拉关闭：纵向拖动交给手势；正文溢出时（data-swipe-vertical）改回浏览器滚动，只有头部可下拉。 */
+  .pwa-root .pwa-device-drawer,
+  .pwa-root .pwa-device-drawer-body { touch-action: pan-x; }
+  .pwa-root .pwa-device-drawer-body[data-swipe-vertical] { touch-action: pan-y; }
+
+  .pwa-root .pwa-peer-presence {
+    gap: 4px;
+    font-size: var(--pwa-text-meta);
+  }
+}
+
+
+
+
+
+/* 移动导航：左侧 min(320px, 85vw)，顶部为品牌与关闭按钮，内容与桌面侧栏一致。 */
+/* 品牌与下方导航列表左缘对齐（内容区 8px + 行内 8px）。 */
+/* 移动导航只贴左边缘：面板总宽另加左安全区，头部与内容内缩同样的距离。 */
+.pwa-root .pwa-session-sheet-head { position: relative; padding-right: 4px; padding-left: calc(16px + var(--pwa-safe-left)); background: var(--pwa-panel); }
+/* 移动导航顶栏：列表离开顶部时在固定头部下沿淡入发丝线，贯穿面板宽度（与其它移动顶栏一致）。 */
+.pwa-root .pwa-session-sheet-head::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-session-sheet:has(.pwa-navigation-scroll[data-scroll-edge]) .pwa-session-sheet-head::after { opacity: 1; }
+.pwa-root .pwa-session-sheet-head .pwa-sidebar-brand { min-height: 0; padding: 0; }
+.pwa-root .pwa-session-sheet .pwa-navigation-content { padding: 0 8px 0 calc(8px + var(--pwa-safe-left)); }
+.pwa-scrim { background: var(--pwa-scrim) !important; backdrop-filter: none !important; }
+/* 跟手拖动的 WAAPI 动画必须压过 Mantine 的 CSS 过渡：过渡的层叠优先级高于脚本动画，
+   外部关闭时否则面板会先跳回起点再由过渡滑出。属性由 swipe-drag 在动画存续期间设置。 */
+[data-swipe-drag-active] { transition: none !important; }

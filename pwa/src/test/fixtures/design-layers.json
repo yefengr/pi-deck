@@ -1,0 +1,15 @@
+[
+  { "name": "composer", "value": 3 },
+  { "name": "sidebar-toggle", "value": 7 },
+  { "name": "workspace-float", "value": 8 },
+  { "name": "page", "value": 20 },
+  { "name": "reader", "value": 30 },
+  { "name": "image-transition", "value": 31 },
+  { "name": "navigation", "value": 200 },
+  { "name": "device-panel", "value": 220 },
+  { "name": "device-menu", "value": 230 },
+  { "name": "modal", "value": 300 },
+  { "name": "modal-top", "value": 310 },
+  { "name": "feedback", "value": 400 },
+  { "name": "status-backdrop", "value": 500 }
+]

@@ -1,0 +1,410 @@
+import Dexie from "dexie";
+import { preserveToolInline } from "./tool-details-inline";
+import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import { getPwaDatabase, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
+import { compareSavedTimelineEvents } from "./timeline-order";
+
+/** Runtime identity deliberately does not participate in persistent history keys. */
+export type TimelineScope = {
+  deviceId: string;
+  endpointId: string;
+  sessionId: string;
+  leafId: string | null;
+};
+
+export type TimelineSessionSummary = TimelineScope & {
+  id: string;
+  startedAt: number;
+  updatedAt: number;
+  eventCount: number;
+  preview: string;
+  name?: string;
+  model?: string;
+  thinking?: string;
+};
+
+/** 会话在线时从 Pi 状态记下的信息；摘要按记录重建时原样保留。 */
+export type TimelineSessionDetails = Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking">;
+const SESSION_DETAIL_KEYS = ["name", "model", "thinking"] as const;
+
+type ScopedTimelineEvent = { event: TimelineEvent; timestamp: number };
+
+export type TimelineBranchCheckpoint = PwaTimelineBranchCheckpoint;
+
+export class TimelineStoreConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TimelineStoreConflictError";
+  }
+}
+
+export function makeTimelineScopeId(scope: TimelineScope): string {
+  return [scope.deviceId, scope.endpointId, scope.sessionId]
+    .map((value) => encodeURIComponent(value))
+    .join(":");
+}
+
+export function makePwaTimelineEventId(scope: TimelineScope, eventId: string): string {
+  return `${makeTimelineScopeId(scope)}:${encodeURIComponent(eventId)}`;
+}
+
+export function isPersistableTimelineEvent(event: TimelineEvent): boolean {
+  return "event_id" in event;
+}
+
+function assertEventInScope(scope: TimelineScope, event: TimelineEvent): void {
+  if (event.session_id !== scope.sessionId) {
+    throw new Error("Timeline event does not belong to the active session.");
+  }
+}
+
+function scopedEvents(scope: TimelineScope, events: readonly TimelineEvent[]): ScopedTimelineEvent[] {
+  return events.map((event) => {
+    assertEventInScope(scope, event);
+    return { event, timestamp: event.timestamp };
+  });
+}
+
+function compareEvents(a: ScopedTimelineEvent, b: ScopedTimelineEvent): number {
+  return compareSavedTimelineEvents(a.event, b.event);
+}
+
+export function selectPersistableTimelineEvents(scope: TimelineScope, events: readonly TimelineEvent[]): TimelineEvent[] {
+  return scopedEvents(scope, events).sort(compareEvents).map((item) => item.event);
+}
+
+function toRecord(scope: TimelineScope, event: TimelineEvent): PwaTimelineEventRecord {
+  const preview = timelineEventPreview(event);
+  return {
+    id: makePwaTimelineEventId(scope, event.event_id),
+    deviceId: scope.deviceId,
+    endpointId: scope.endpointId,
+    sessionId: scope.sessionId,
+    leafId: event.leaf_id,
+    eventId: event.event_id,
+    eventSeq: event.event_seq,
+    ...(preview ? { hasPreview: 1 } : {}),
+    groupId: event.group_id,
+    timestamp: event.timestamp,
+    event,
+  };
+}
+
+function recordSequence(record: PwaTimelineEventRecord): number | undefined {
+  return record.eventSeq ?? record.event.event_seq;
+}
+
+function shouldReplaceRecord(previous: PwaTimelineEventRecord | undefined, incoming: PwaTimelineEventRecord): boolean {
+  if (!previous) return true;
+  const previousSequence = recordSequence(previous);
+  const incomingSequence = recordSequence(incoming);
+  return (incomingSequence === undefined && previousSequence === undefined)
+    || (incomingSequence !== undefined && (previousSequence === undefined || incomingSequence >= previousSequence));
+}
+
+function finalRecordsById(
+  existing: readonly PwaTimelineEventRecord[],
+  incoming: readonly PwaTimelineEventRecord[],
+): Map<string, PwaTimelineEventRecord> {
+  const byEventId = new Map(existing.map((record) => [record.eventId, record]));
+  for (const record of incoming) {
+    const previous = byEventId.get(record.eventId);
+    if (shouldReplaceRecord(previous, record)) {
+      const event = preserveToolInline(previous?.event, record.event);
+      byEventId.set(record.eventId, event === record.event ? record : { ...record, event });
+    }
+  }
+  return byEventId;
+}
+
+export function findTimelineConflict(existing: PwaTimelineEventRecord[], incoming: PwaTimelineEventRecord[]): PwaTimelineEventRecord | undefined {
+  const bySequence = new Map<number, PwaTimelineEventRecord>();
+  for (const record of finalRecordsById(existing, incoming).values()) {
+    const sequence = recordSequence(record);
+    if (sequence === undefined) continue;
+    const previous = bySequence.get(sequence);
+    if (previous && previous.eventId !== record.eventId) return record;
+    bySequence.set(sequence, record);
+  }
+  return undefined;
+}
+
+export function mergeTimelineRecords(existing: PwaTimelineEventRecord[], incoming: PwaTimelineEventRecord[]): PwaTimelineEventRecord[] {
+  if (findTimelineConflict(existing, incoming)) return [];
+  const existingById = new Map(existing.map((record) => [record.eventId, record]));
+  const finalById = finalRecordsById(existing, incoming);
+  return [...new Set(incoming.map((record) => record.eventId))]
+    .flatMap((eventId) => {
+      const record = finalById.get(eventId);
+      return record && record !== existingById.get(eventId) ? [record] : [];
+    });
+}
+
+function scopeWhere(scope: TimelineScope): readonly [string, string, string] {
+  return [scope.deviceId, scope.endpointId, scope.sessionId];
+}
+
+async function recordsForScope(scope: TimelineScope): Promise<PwaTimelineEventRecord[]> {
+  return getPwaDatabase().events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).toArray();
+}
+
+async function mergeCandidates(
+  scope: TimelineScope,
+  incoming: readonly PwaTimelineEventRecord[],
+): Promise<PwaTimelineEventRecord[]> {
+  const db = getPwaDatabase();
+  const byId = await db.events.bulkGet([...new Set(incoming.map((record) => record.id))]);
+  const sequenceKeys = [...new Set(incoming.flatMap((record) => record.eventSeq === undefined ? [] : [record.eventSeq]))]
+    .map((eventSeq) => [...scopeWhere(scope), eventSeq]);
+  const bySequence = sequenceKeys.length === 0
+    ? []
+    : await db.events.where("[deviceId+endpointId+sessionId+eventSeq]").anyOf(sequenceKeys).toArray();
+  return [...new Map([...byId.filter((record): record is PwaTimelineEventRecord => record !== undefined), ...bySequence]
+    .map((record) => [record.eventId, record])).values()];
+}
+
+async function clearScopeInTransaction(scope: TimelineScope): Promise<void> {
+  const db = getPwaDatabase();
+  await Promise.all([
+    db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).delete(),
+    db.sessions.delete(makeTimelineScopeId(scope)),
+    db.toolDetails.where("deviceId").equals(scope.deviceId)
+      .filter(record => record.endpointId === scope.endpointId && record.sessionId === scope.sessionId).delete(),
+  ]);
+}
+
+export async function loadTimeline(scope: TimelineScope): Promise<TimelineEvent[]> {
+  const records = await recordsForScope(scope);
+  return selectPersistableTimelineEvents(scope, records.map((record) => record.event));
+}
+
+export async function listTimelineSessions(deviceId?: string): Promise<TimelineSessionSummary[]> {
+  const db = getPwaDatabase();
+  const records = deviceId
+    ? await db.sessions.where("deviceId").equals(deviceId).toArray()
+    : await db.sessions.toArray();
+  return records
+    .filter((record) => record.eventCount > 0)
+    .map((record) => ({
+      id: record.id,
+      deviceId: record.deviceId,
+      endpointId: record.endpointId,
+      sessionId: record.sessionId,
+      leafId: record.leafId,
+      startedAt: record.startedAt,
+      updatedAt: record.updatedAt,
+      eventCount: record.eventCount,
+      preview: record.preview,
+      ...savedSessionDetails(record),
+    }))
+    .sort((left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id));
+}
+
+function savedSessionDetails(record: TimelineSessionDetails | undefined): TimelineSessionDetails {
+  const details: TimelineSessionDetails = {};
+  for (const key of SESSION_DETAIL_KEYS) {
+    const value = record?.[key];
+    if (value !== undefined) details[key] = value;
+  }
+  return details;
+}
+
+function summarizeSession(
+  scope: TimelineScope,
+  records: readonly PwaTimelineEventRecord[],
+  existing: PwaTimelineSessionRecord | undefined,
+  preserveEmptySummary = false,
+): PwaTimelineSessionRecord {
+  const sorted = [...records].sort((left, right) => left.timestamp - right.timestamp || left.eventId.localeCompare(right.eventId));
+  const previewRecord = [...sorted].reverse().find((record) => record.hasPreview === 1);
+  const first = sorted[0];
+  const last = sorted.at(-1);
+  return {
+    id: makeTimelineScopeId(scope),
+    deviceId: scope.deviceId,
+    endpointId: scope.endpointId,
+    sessionId: scope.sessionId,
+    leafId: scope.leafId,
+    ...savedSessionDetails(existing),
+    startedAt: first?.timestamp ?? existing?.startedAt ?? Date.now(),
+    updatedAt: last?.timestamp ?? existing?.updatedAt ?? Date.now(),
+    eventCount: records.length > 0 || !preserveEmptySummary ? records.length : existing?.eventCount ?? 0,
+    preview: previewRecord ? timelineEventPreview(previewRecord.event) : existing?.preview ?? "Saved conversation",
+    ...(previewRecord
+      ? { previewEventId: previewRecord.eventId }
+      : preserveEmptySummary && existing?.previewEventId ? { previewEventId: existing.previewEventId } : {}),
+    ...(first
+      ? { firstEventId: first.eventId }
+      : preserveEmptySummary && existing?.firstEventId ? { firstEventId: existing.firstEventId } : {}),
+    ...(last
+      ? { lastEventId: last.eventId }
+      : preserveEmptySummary && existing?.lastEventId ? { lastEventId: existing.lastEventId } : {}),
+    // 只有改名沿用检查点；整段替换后的记录来自当前分支，无需再核对。
+    ...(preserveEmptySummary && existing?.branchCheckpoint ? { branchCheckpoint: existing.branchCheckpoint } : {}),
+  };
+}
+
+function scopeTimeRange(scope: TimelineScope): { lower: unknown[]; upper: unknown[] } {
+  return {
+    lower: [...scopeWhere(scope), Dexie.minKey, Dexie.minKey],
+    upper: [...scopeWhere(scope), Dexie.maxKey, Dexie.maxKey],
+  };
+}
+
+async function summarizeStoredSession(
+  scope: TimelineScope,
+  eventCount: number,
+  existing: PwaTimelineSessionRecord | undefined,
+): Promise<PwaTimelineSessionRecord> {
+  const db = getPwaDatabase();
+  const range = scopeTimeRange(scope);
+  const ordered = db.events.where("[deviceId+endpointId+sessionId+timestamp+eventId]")
+    .between(range.lower, range.upper, true, true);
+  const previewRange = {
+    lower: [...scopeWhere(scope), 1, Dexie.minKey, Dexie.minKey],
+    upper: [...scopeWhere(scope), 1, Dexie.maxKey, Dexie.maxKey],
+  };
+  const [first, last, previewRecord] = await Promise.all([
+    ordered.first(),
+    ordered.clone().reverse().first(),
+    db.events.where("[deviceId+endpointId+sessionId+hasPreview+timestamp+eventId]")
+      .between(previewRange.lower, previewRange.upper, true, true)
+      .reverse()
+      .first(),
+  ]);
+  if (!first || !last) return summarizeSession(scope, [], existing);
+  return {
+    id: makeTimelineScopeId(scope),
+    deviceId: scope.deviceId,
+    endpointId: scope.endpointId,
+    sessionId: scope.sessionId,
+    leafId: scope.leafId,
+    ...savedSessionDetails(existing),
+    startedAt: first.timestamp,
+    updatedAt: last.timestamp,
+    eventCount,
+    preview: previewRecord ? timelineEventPreview(previewRecord.event) : "Saved conversation",
+    ...(previewRecord ? { previewEventId: previewRecord.eventId } : {}),
+    firstEventId: first.eventId,
+    lastEventId: last.eventId,
+    ...(existing?.branchCheckpoint ? { branchCheckpoint: existing.branchCheckpoint } : {}),
+  };
+}
+
+export async function saveTimelineSessionName(scope: TimelineScope, name: string): Promise<void> {
+  await saveTimelineSessionDetails(scope, { name });
+}
+
+/** 合并保存会话名称、模型与思考级别；空值不覆盖已保存的内容。 */
+export async function saveTimelineSessionDetails(scope: TimelineScope, details: TimelineSessionDetails): Promise<void> {
+  const updates: TimelineSessionDetails = {};
+  for (const key of SESSION_DETAIL_KEYS) {
+    const value = details[key]?.trim();
+    if (value) updates[key] = value;
+  }
+  if (Object.keys(updates).length === 0) return;
+  const db = getPwaDatabase();
+  const id = makeTimelineScopeId(scope);
+  await db.transaction("rw", db.sessions, async () => {
+    const existing = await db.sessions.get(id);
+    await db.sessions.put({
+      ...summarizeSession(scope, [], existing, true),
+      ...updates,
+    });
+  });
+}
+
+export async function mergeTimelineEvents(scope: TimelineScope, events: readonly TimelineEvent[]): Promise<void> {
+  const db = getPwaDatabase();
+  const incoming = scopedEvents(scope, events).map((item) => toRecord(scope, item.event));
+  if (incoming.length === 0) return;
+  await db.transaction("rw", [db.events, db.sessions], async () => {
+    const existing = await mergeCandidates(scope, incoming);
+    const conflict = findTimelineConflict(existing, incoming);
+    if (conflict) throw new TimelineStoreConflictError("Local timeline contains a conflicting event sequence.");
+    const writes = mergeTimelineRecords(existing, incoming);
+    if (writes.length === 0) return;
+    const existingById = new Set(existing.map((record) => record.eventId));
+    const addedCount = writes.filter((record) => !existingById.has(record.eventId)).length;
+    await db.events.bulkPut(writes);
+    const existingSession = await db.sessions.get(makeTimelineScopeId(scope));
+    const eventCount = existingSession
+      ? existingSession.eventCount + addedCount
+      : await db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).count();
+    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession));
+  });
+}
+
+/** 本地已保存的序号最大的正式事件；没有带序号的记录时为 null。 */
+export async function latestTimelineEvent(scope: TimelineScope): Promise<TimelineEvent | null> {
+  const latest = await getPwaDatabase().events.where("[deviceId+endpointId+sessionId+eventSeq]")
+    .between([...scopeWhere(scope), Dexie.minKey], [...scopeWhere(scope), Dexie.maxKey], true, true)
+    .last();
+  return latest?.event ?? null;
+}
+
+/** 删除序号高于 headSeq 的记录：Pi 切换分支后序号回退，留下的是旧分支内容。会话摘要随之更新。 */
+export async function discardTimelineEventsAfter(scope: TimelineScope, headSeq: number): Promise<void> {
+  const db = getPwaDatabase();
+  await db.transaction("rw", [db.events, db.sessions], async () => {
+    const removed = await db.events.where("[deviceId+endpointId+sessionId+eventSeq]")
+      .between([...scopeWhere(scope), headSeq + 1], [...scopeWhere(scope), Dexie.maxKey], true, true)
+      .delete();
+    if (removed === 0) return;
+    const existingSession = await db.sessions.get(makeTimelineScopeId(scope));
+    const eventCount = await db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).count();
+    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession));
+  });
+}
+
+/**
+ * 返回待与当前分支核对的检查点：沿用尚未核对通过的检查点，没有时以本地序号最大的记录建立。
+ * 须在补齐写入新记录前调用，否则新写入的当前分支记录会顶替真正待核对的旧记录。
+ */
+export async function ensureTimelineBranchCheckpoint(scope: TimelineScope): Promise<TimelineBranchCheckpoint | null> {
+  const db = getPwaDatabase();
+  return db.transaction("rw", [db.events, db.sessions], async () => {
+    const session = await db.sessions.get(makeTimelineScopeId(scope));
+    if (!session) return null;
+    if (session.branchCheckpoint) return session.branchCheckpoint;
+    const latest = await latestTimelineEvent(scope);
+    if (latest?.event_seq === undefined) return null;
+    const checkpoint = { eventSeq: latest.event_seq, eventId: latest.event_id };
+    await db.sessions.put({ ...session, branchCheckpoint: checkpoint });
+    return checkpoint;
+  });
+}
+
+/** 核对通过后清除检查点；已被替换为其他检查点时保持不变。 */
+export async function clearTimelineBranchCheckpoint(scope: TimelineScope, checkpoint: TimelineBranchCheckpoint): Promise<void> {
+  const db = getPwaDatabase();
+  await db.transaction("rw", db.sessions, async () => {
+    const session = await db.sessions.get(makeTimelineScopeId(scope));
+    const current = session?.branchCheckpoint;
+    if (!session || current?.eventSeq !== checkpoint.eventSeq || current.eventId !== checkpoint.eventId) return;
+    const next = { ...session };
+    delete next.branchCheckpoint;
+    await db.sessions.put(next);
+  });
+}
+
+export async function replaceTimelineEvents(scope: TimelineScope, events: readonly TimelineEvent[]): Promise<void> {
+  const db = getPwaDatabase();
+  const incoming = scopedEvents(scope, events).map((item) => toRecord(scope, item.event));
+  const conflict = findTimelineConflict([], incoming);
+  if (conflict) throw new TimelineStoreConflictError("Replacement contains a conflicting event sequence.");
+  const records = mergeTimelineRecords([], incoming);
+  await db.transaction("rw", [db.events, db.sessions], async () => {
+    const existingSession = await db.sessions.get(makeTimelineScopeId(scope));
+    const previous = await db.events.bulkGet(records.map(record => record.id));
+    const retained = records.map((record, index) => ({ ...record, event: preserveToolInline(previous[index]?.event, record.event) }));
+    await db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).delete();
+    if (retained.length > 0) await db.events.bulkPut(retained);
+    await db.sessions.put(summarizeSession(scope, retained, existingSession));
+  });
+}
+
+export async function clearScope(scope: TimelineScope): Promise<void> {
+  const db = getPwaDatabase();
+  await db.transaction("rw", [db.events, db.sessions, db.toolDetails], () => clearScopeInTransaction(scope));
+}

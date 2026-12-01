@@ -1,0 +1,1493 @@
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { finishCssTransitions } from "@/test/browser/motion";
+import { Drawer, Modal } from "@mantine/core";
+import { ENTER_SENDS_STORAGE_KEY, isAppleKeyboard, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
+import { page, userEvent } from "vitest/browser";
+import { renderPwa } from "@/test/browser/render";
+import { MOBILE_LAYOUT_QUERY, TOUCH_INPUT_QUERY } from "@/lib/ui/viewport-queries";
+import { PwaUiProvider } from "./pwa-ui-provider";
+import { PwaAppShell } from "./pwa-app-shell";
+import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
+import { MessageComposer } from "./message-composer";
+import type { ComposerAttachmentItem } from "./attachment-cards";
+import type { OperationHint } from "@/lib/pwa/operation-feedback";
+
+const model: WireModel = {
+  id: "claude-sonnet-4",
+  name: "Claude Sonnet 4",
+  provider: "anthropic",
+  reasoning: true,
+  context_window: 200_000,
+  vision: true,
+};
+
+type ComposerHarnessProps = {
+  initialDraft?: string;
+  initialWorking?: boolean;
+  canAttach?: boolean;
+  sendReady?: boolean;
+  keyboardPreferences?: boolean;
+  enterSends?: boolean;
+  attachmentNotice?: string;
+  operationHint?: OperationHint | null;
+  commandModels?: WireModel[];
+  commandCurrentModel?: WireModel | null;
+  commandCurrentModelFallback?: string | null;
+  onCommandsOpen?: () => void;
+  onNewSession?: () => void;
+  onSend?: () => void | Promise<void>;
+  /** 与正式应用一样在发送成功后清空草稿。 */
+  clearOnSend?: boolean;
+  onStop?: () => void;
+  onAddFiles?: (files: File[]) => void;
+  onSetModel?: (nextModel: WireModel) => void;
+  onSetThinking?: (level: ThinkingLevel) => void;
+};
+
+function attachmentFrom(source: File): ComposerAttachmentItem {
+  return { id: source.name, fileName: source.name, byteLength: source.size, status: "draft" };
+}
+
+function ComposerHarness({
+  initialDraft = "",
+  initialWorking = false,
+  canAttach = true,
+  sendReady = true,
+  keyboardPreferences = false,
+  enterSends,
+  attachmentNotice,
+  operationHint,
+  commandModels = [model],
+  commandCurrentModel = model,
+  commandCurrentModelFallback = null,
+  onCommandsOpen = () => {},
+  onNewSession = () => {},
+  onSend = () => {},
+  clearOnSend = false,
+  onStop = () => {},
+  onAddFiles = () => {},
+  onSetModel = () => {},
+  onSetThinking = () => {},
+}: ComposerHarnessProps) {
+  const [draft, setDraft] = useState(initialDraft);
+  const [ready, setReady] = useState(sendReady);
+  const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const [isOnline, setIsOnline] = useState(true);
+  const [isWorking, setIsWorking] = useState(initialWorking);
+  const [stopping, setStopping] = useState(false);
+  const [sendingImage, setSendingImage] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"model_set" | null>(null);
+
+  const addFiles = (files: File[]) => {
+    onAddFiles(files);
+    setAttachments(current => [...current, ...files.map(attachmentFrom)]);
+  };
+
+  return (
+    <>
+      <button type="button">Outside composer</button>
+      <button type="button" data-testid="composer-ready" hidden onClick={() => setReady(true)} />
+      {keyboardPreferences ? <KeyboardPreferenceControls /> : null}
+      <button type="button" data-testid="composer-set-draft" hidden onClick={() => setDraft("Continue this task")} />
+      <button type="button" data-testid="composer-toggle-working" hidden onClick={() => setIsWorking((current) => !current)} />
+      <button type="button" data-testid="composer-set-stopping" hidden onClick={() => setStopping(true)} />
+      <button type="button" data-testid="composer-set-attachment" hidden onClick={() => setAttachments([attachmentFrom(new File(["image"], "Queued image", { type: "image/png" }))])} />
+      <button type="button" data-testid="composer-set-sending-image" hidden onClick={() => setSendingImage(true)} />
+      <button type="button" data-testid="composer-go-offline" hidden onClick={() => setIsOnline(false)} />
+      <button type="button" data-testid="composer-set-command-pending" hidden onClick={() => setPendingAction("model_set")} />
+      <MessageComposer
+        enterSends={enterSends}
+        attachments={attachments}
+        canAttach={isOnline && canAttach}
+        sendingAttachments={sendingImage}
+        attachmentNotice={attachmentNotice}
+        operationHint={operationHint}
+        isOnline={isOnline}
+        sendReady={ready}
+        isWorking={isWorking}
+        stopping={stopping}
+        draft={draft}
+        onDraftChange={setDraft}
+        onSend={clearOnSend ? async () => { await onSend(); setDraft(""); } : onSend}
+        onStop={onStop}
+        onAddFiles={addFiles}
+        onRemoveAttachment={id => setAttachments(current => current.filter(item => item.id !== id))}
+        onRetryAttachment={() => {}}
+        commandModels={commandModels}
+        commandCurrentModel={commandCurrentModel}
+        commandCurrentModelFallback={commandCurrentModelFallback}
+        commandThinking="medium"
+        commandPendingAction={pendingAction}
+        onNewSession={onNewSession}
+        onCompactSession={() => {}}
+        onSetModel={onSetModel}
+        onSetThinking={onSetThinking}
+        onCommandsOpen={onCommandsOpen}
+      />
+    </>
+  );
+}
+
+function KeyboardPreferenceControls() {
+  const [enterSends, setEnterSends] = useEnterSends();
+  return <button type="button" data-testid="composer-toggle-enter-sends" hidden onClick={() => setEnterSends(!enterSends)} />;
+}
+
+function dispatchEnter(input: HTMLTextAreaElement, options: KeyboardEventInit = {}, prevented = false) {
+  const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options });
+  if (prevented) event.preventDefault();
+  input.dispatchEvent(event);
+  return event;
+}
+
+const primaryEnter = isAppleKeyboard() ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}";
+const primaryModifier = isAppleKeyboard() ? { metaKey: true } : { ctrlKey: true };
+
+describe("desktop composer sending shortcuts", () => {
+  beforeEach(async () => {
+    localStorage.removeItem(ENTER_SENDS_STORAGE_KEY);
+    await page.viewport(1280, 900);
+  });
+  afterEach(async () => {
+    localStorage.removeItem(ENTER_SENDS_STORAGE_KEY);
+    await page.viewport(1280, 900);
+  });
+
+  test.each([true, false])("history recovery blocks mouse, Enter and native submit while keeping the draft editable (Enter=%s)", async enterSends => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="Local draft" sendReady={false} enterSends={enterSends} onSend={() => { sends += 1; }} />);
+    const textbox = screen.getByRole("textbox");
+    const input = textbox.element() as HTMLTextAreaElement;
+    await textbox.fill("Edited local draft");
+    const send = screen.getByRole("button", { name: "Send message" });
+    await expect.element(send).toBeDisabled();
+    (send.element() as HTMLButtonElement).click();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(primaryEnter);
+    input.form!.requestSubmit();
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    dispatchEnter(input, { isComposing: true });
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    expect(sends).toBe(0);
+    expect(input.value.trim()).toBe("Edited local draft");
+    expect(input.readOnly).toBe(false);
+    screen.getByTestId("composer-ready").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect.element(send).toBeEnabled();
+    await send.click();
+    expect(sends).toBe(1);
+  });
+
+  test("sends Enter and primary Enter through native submit without inserting a newline", async () => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />);
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    let submits = 0;
+    input.form!.addEventListener("submit", () => { submits += 1; });
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    await userEvent.keyboard("{Enter}");
+    expect(sends).toBe(1);
+    expect(submits).toBe(1);
+    expect(input.value).toBe("Ready");
+    await userEvent.keyboard(primaryEnter);
+    expect(sends).toBe(2);
+    expect(submits).toBe(2);
+    expect(input.value).toBe("Ready");
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(input.value).toBe("Ready\n");
+    expect(sends).toBe(2);
+  });
+
+  test("reads disabled Enter sending before the first key and keeps primary Enter available", async () => {
+    localStorage.setItem(ENTER_SENDS_STORAGE_KEY, "false");
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />);
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    await userEvent.keyboard("{Enter}");
+    expect(input.value).toBe("Ready\n");
+    expect(sends).toBe(0);
+    await userEvent.keyboard(primaryEnter);
+    expect(sends).toBe(1);
+    expect(input.value).toBe("Ready\n");
+  });
+
+  test.each([true, false])("explicit Enter preference %s stays in memory without initializing browser settings", async (enterSends) => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="Ready" enterSends={enterSends} onSend={() => { sends += 1; }} />);
+    expect(localStorage.getItem(ENTER_SENDS_STORAGE_KEY)).toBeNull();
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    await userEvent.keyboard("{Enter}");
+    expect(sends).toBe(enterSends ? 1 : 0);
+    await userEvent.keyboard(primaryEnter);
+    expect(sends).toBe(enterSends ? 2 : 1);
+    expect(localStorage.getItem(ENTER_SENDS_STORAGE_KEY)).toBeNull();
+  });
+
+  test("synchronizes an Enter preference change from another mounted consumer", async () => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness keyboardPreferences initialDraft="Ready" onSend={() => { sends += 1; }} />);
+    screen.getByTestId("composer-toggle-enter-sends").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect.poll(() => localStorage.getItem(ENTER_SENDS_STORAGE_KEY)).toBe("false");
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    await userEvent.keyboard("{Enter}");
+    expect(input.value).toBe("Ready\n");
+    expect(sends).toBe(0);
+    screen.getByTestId("composer-toggle-enter-sends").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect.poll(() => localStorage.getItem(ENTER_SENDS_STORAGE_KEY)).toBe("true");
+    await userEvent.keyboard("{Enter}");
+    expect(sends).toBe(1);
+    expect(input.value).toBe("Ready\n");
+  });
+
+  test("leaves mobile Enter, Shift Enter and primary Enter unchanged", async () => {
+    await page.viewport(390, 844);
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />);
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    await userEvent.keyboard("{Enter}{Shift>}{Enter}{/Shift}");
+    expect(input.value).toBe("Ready\n\n");
+    const event = dispatchEnter(input, primaryModifier);
+    expect(event.defaultPrevented).toBe(false);
+    await userEvent.keyboard(primaryEnter);
+    expect(sends).toBe(0);
+  });
+
+  test("sends a working draft for queueing and never maps Enter shortcuts to Stop", async () => {
+    let sends = 0;
+    let stops = 0;
+    const screen = await renderPwa(<ComposerHarness initialWorking initialDraft="Continue" onSend={() => { sends += 1; }} onStop={() => { stops += 1; }} />);
+    await expect.element(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "Stop current task" })).not.toBeInTheDocument();
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => sends).toBe(1);
+    await userEvent.keyboard(primaryEnter);
+    await expect.poll(() => sends).toBe(2);
+    expect(input.value).toBe("Continue");
+    await userEvent.clear(input);
+    await expect.element(screen.getByRole("button", { name: "Stop current task" })).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(primaryEnter);
+    expect(sends).toBe(2);
+    expect(stops).toBe(0);
+    await expect.element(screen.getByRole("button", { name: "Stop current task" })).toBeVisible();
+  });
+
+  test.each(["empty", "offline", "uploading", "attachment-permission"] as const)("does not submit an unavailable %s message", async state => {
+    let sends = 0;
+    const draft = state === "empty" ? "" : "Ready";
+    const screen = await renderPwa(<ComposerHarness initialDraft={draft} canAttach={state !== "attachment-permission"} onSend={() => { sends += 1; }} />);
+    const actions = { offline: "composer-go-offline", uploading: "composer-set-sending-image", "attachment-permission": "composer-set-attachment" };
+    if (state !== "empty") {
+      screen.getByTestId(actions[state]).element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    }
+    await expect.element(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    let submits = 0;
+    input.form!.addEventListener("submit", () => { submits += 1; });
+    expect(dispatchEnter(input).defaultPrevented).toBe(false);
+    expect(dispatchEnter(input, primaryModifier).defaultPrevented).toBe(false);
+    expect(sends).toBe(0);
+    expect(submits).toBe(0);
+    expect(input.value).toBe(draft);
+  });
+
+  test("allows attachment-only Enter and guards concurrent keyboard and button submits", async () => {
+    let sends = 0;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const screen = await renderPwa(<ComposerHarness onSend={() => { sends += 1; return pending; }} />);
+    screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect.element(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    dispatchEnter(input);
+    dispatchEnter(input, primaryModifier);
+    (screen.getByRole("button", { name: "Send message" }).element() as HTMLButtonElement).click();
+    expect(sends).toBe(1);
+    finish();
+    await pending;
+    dispatchEnter(input);
+    expect(sends).toBe(2);
+    expect(input.value).toBe("");
+  });
+
+  test.each([
+    { isComposing: true }, { keyCode: 229 }, { repeat: true }, { altKey: true }, { shiftKey: true },
+    { ...primaryModifier, altKey: true }, { ...primaryModifier, shiftKey: true },
+    { metaKey: true, ctrlKey: true }, isAppleKeyboard() ? { ctrlKey: true } : { metaKey: true },
+  ])("ignores unsafe Enter modifiers or IME state %j", async options => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="你好" onSend={() => { sends += 1; }} />);
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    const event = dispatchEnter(input, options);
+    expect(event.defaultPrevented).toBe(false);
+    expect(sends).toBe(0);
+    expect(input.value).toBe("你好");
+  });
+
+  test("ignores prevented and AltGraph Enter and the entire composition lifecycle", async () => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="你好" onSend={() => { sends += 1; }} />);
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    dispatchEnter(input, {}, true);
+    const altGraph = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    Object.defineProperty(altGraph, "getModifierState", { value: (key: string) => key === "AltGraph" });
+    input.dispatchEvent(altGraph);
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "你" }));
+    expect(dispatchEnter(input).defaultPrevented).toBe(false);
+    expect(dispatchEnter(input, primaryModifier).defaultPrevented).toBe(false);
+    expect(sends).toBe(0);
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "你好" }));
+    expect(dispatchEnter(input).defaultPrevented).toBe(true);
+    expect(sends).toBe(1);
+  });
+
+  test("keeps slash menu Enter out of sending and preserves arrow navigation and Escape focus", async () => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness onSend={() => { sends += 1; }} />);
+    const textbox = screen.getByRole("textbox");
+    const input = textbox.element() as HTMLTextAreaElement;
+    input.focus();
+    await userEvent.keyboard("/");
+    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).toBeVisible();
+    expect(dispatchEnter(input).defaultPrevented).toBe(false);
+    expect(dispatchEnter(input, primaryModifier).defaultPrevented).toBe(false);
+    expect(sends).toBe(0);
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+    await expect.element(textbox).toHaveFocus();
+    expect(dispatchEnter(input).defaultPrevented).toBe(true);
+    expect(sends).toBe(1);
+  });
+
+  test.each(["attachments", "model"] as const)("blocks background Enter while the %s menu is visible", async menu => {
+    let sends = 0;
+    const screen = await renderPwa(<ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />);
+    const trigger = screen.getByRole("button", { name: menu === "attachments" ? "Add attachments" : /^Model and thinking settings, current/ });
+    await trigger.click();
+    await expect.element(screen.getByRole("menu")).toBeVisible();
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    expect(dispatchEnter(input).defaultPrevented).toBe(false);
+    expect(dispatchEnter(input, primaryModifier).defaultPrevented).toBe(false);
+    expect(sends).toBe(0);
+  });
+
+  test.each([Modal, Drawer])("blocks background sends while a real $displayName overlay is visible", async Overlay => {
+    let sends = 0;
+    const screen = await renderPwa(<>
+      <ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />
+      <Overlay opened onClose={() => {}} title="Keyboard overlay" portalProps={{ target: ".pwa-root" }}>Overlay content</Overlay>
+    </>);
+    await expect.element(screen.getByRole("dialog", { name: "Keyboard overlay" })).toBeVisible();
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    expect(dispatchEnter(input).defaultPrevented).toBe(false);
+    expect(dispatchEnter(input, primaryModifier).defaultPrevented).toBe(false);
+    expect(sends).toBe(0);
+  });
+});
+
+test("keeps the image remove action at a 44px touch target", async () => {
+  const screen = await renderPwa(<ComposerHarness />);
+  screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  const remove = screen.getByRole("button", { name: "Remove Queued image" });
+  await expect.element(remove).toBeVisible();
+  const rect = remove.element().getBoundingClientRect();
+
+  expect(rect.width).toBeGreaterThanOrEqual(44);
+  expect(rect.height).toBeGreaterThanOrEqual(44);
+});
+
+test.each([[1280, 900], [390, 844]])("keeps a single Composer surface, frameless tools, and an accent Send target at %ix%i", async (width, height) => {
+  await page.viewport(width, height);
+  const screen = await renderPwa(<ComposerHarness />);
+  try {
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    const send = screen.getByRole("button", { name: "Send message" }).element() as HTMLButtonElement;
+    const image = screen.getByRole("button", { name: "Add attachments" }).element();
+    const commands = screen.getByRole("button", { name: "Pi commands" }).element();
+    const cardStyle = getComputedStyle(card);
+    const inputStyle = getComputedStyle(input);
+    const paletteProbe = document.createElement("span");
+    paletteProbe.style.cssText = "color: var(--pwa-accent); background: var(--pwa-surface)";
+    card.append(paletteProbe);
+    const accent = getComputedStyle(paletteProbe).color;
+    const surface = getComputedStyle(paletteProbe).backgroundColor;
+    paletteProbe.remove();
+    expect(cardStyle.backgroundColor).toBe(surface);
+    expect(cardStyle.borderTopWidth).toBe(getComputedStyle(document.documentElement).getPropertyValue("--pwa-hairline").trim());
+    expect(cardStyle.paddingTop).toBe("10px");
+    expect(cardStyle.paddingLeft).toBe("12px");
+    expect(cardStyle.borderRadius).toBe("32px");
+    expect(inputStyle.borderTopWidth).toBe("0px");
+    expect(inputStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    // 文字在卡片内边距 12 之外再内缩 12，距卡片内缘 24，远离 32 的大圆角。
+    expect([inputStyle.paddingLeft, inputStyle.paddingRight]).toEqual(["12px", "12px"]);
+    const textLeft = input.getBoundingClientRect().left + Number.parseFloat(inputStyle.paddingLeft);
+    expect(Math.round(textLeft - card.getBoundingClientRect().left - Number.parseFloat(cardStyle.borderLeftWidth))).toBe(24);
+    for (const tool of [image, commands]) {
+      expect(tool.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+      expect(tool.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      expect(getComputedStyle(tool).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(tool, "::before").borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    }
+    expect(send.querySelector("svg")?.classList.contains("lucide-arrow-up")).toBe(true);
+    expect(send.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+    expect(send.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(getComputedStyle(send, "::before").width).toBe("36px");
+    expect(send.disabled).toBe(true);
+    expect(getComputedStyle(send, "::before").backgroundColor).toBe(accent);
+    expect(Number(getComputedStyle(send).opacity)).toBeLessThan(1);
+    input.focus();
+    await expect.element(screen.getByRole("textbox")).toHaveFocus();
+    await expect.poll(() => getComputedStyle(card).borderColor).toBe(accent);
+    await page.screenshot({ path: `../../../.vitest/screenshots/composer-${width}x${height}.png` });
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
+});
+
+test.each([320, 390, 1440])("places the single attachment notice and the attachment tiles inside the card above the text at %ipx", async width => {
+  await page.viewport(width, 900);
+  const screen = await renderPwa(<ComposerHarness attachmentNotice="Uploads paused" />);
+  screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  screen.getByTestId("composer-go-offline").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await expect.element(screen.getByText("Uploads paused")).toBeVisible();
+  const notice = document.querySelector<HTMLElement>(".pwa-composer-hint")!;
+  const tiles = document.querySelector<HTMLElement>(".pwa-attachment-tiles")!;
+  const surface = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+  const input = screen.getByRole("textbox").element();
+  // 提示与附件都属于当前草稿，位于卡片内文本框之上，聚焦边框一并覆盖；左缘与文本对齐。
+  expect(surface.contains(notice)).toBe(true);
+  expect(surface.contains(tiles)).toBe(true);
+  expect(document.querySelectorAll(".pwa-composer-hint")).toHaveLength(1);
+  expect(Math.round(notice.getBoundingClientRect().bottom)).toBeLessThanOrEqual(Math.round(tiles.getBoundingClientRect().top));
+  expect(Math.round(tiles.getBoundingClientRect().bottom)).toBeLessThanOrEqual(Math.round(input.getBoundingClientRect().top));
+  expect(Math.round(notice.getBoundingClientRect().left)).toBe(Math.round(input.getBoundingClientRect().left));
+  const tile = tiles.querySelector<HTMLElement>(".pwa-attachment-tile")!.getBoundingClientRect();
+  expect([Math.round(tile.width), Math.round(tile.height)]).toEqual([72, 72]);
+  expect(Math.round(tile.left)).toBe(Math.round(input.getBoundingClientRect().left));
+  const remove = screen.getByRole("button", { name: "Remove Queued image" }).element().getBoundingClientRect();
+  expect(Math.round(remove.width)).toBeGreaterThanOrEqual(44);
+  expect(Math.round(remove.height)).toBeGreaterThanOrEqual(44);
+  // 角标越出方块，但仍在附件行的滚动区域内，不被裁切。
+  expect(remove.top).toBeGreaterThanOrEqual(tiles.getBoundingClientRect().top - 0.5);
+  expect(remove.right).toBeLessThanOrEqual(tiles.getBoundingClientRect().right + 0.5);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  await screen.unmount();
+  await page.viewport(1280, 900);
+});
+
+test("shows the Stop action with the same accent circle as Send", async () => {
+  const screen = await renderPwa(<ComposerHarness initialWorking />);
+  const stop = screen.getByRole("button", { name: "Stop current task" }).element();
+  const rect = stop.getBoundingClientRect();
+
+  // 与发送按钮同形同色：强调色圆（浅色 #446396、深色 #98B8E6）加 on-accent 图标，点击区 44px，不用错误色。
+  expect(["rgb(68, 99, 150)", "rgb(152, 184, 230)"]).toContain(window.getComputedStyle(stop, "::before").backgroundColor);
+  expect(["rgb(255, 255, 255)", "rgb(23, 38, 56)"]).toContain(window.getComputedStyle(stop).color);
+  expect(rect.width).toBeGreaterThanOrEqual(44);
+  expect(rect.height).toBeGreaterThanOrEqual(44);
+  expect(stop.textContent).toBe("");
+  await screen.unmount();
+});
+
+test("Send and Stop cross-fade in one icon slot on every swap, not only the first", async () => {
+  const screen = await renderPwa(<ComposerHarness initialWorking />);
+  const textarea = screen.getByRole("textbox");
+  const slot = document.querySelector<HTMLElement>(".pwa-composer-action-icons")!;
+  const send = slot.querySelector<HTMLElement>(".pwa-composer-action-send")!;
+  const stop = slot.querySelector<HTMLElement>(".pwa-composer-action-stop")!;
+  // 首次挂载不播放：停止图标直接可见，发送图标隐去并缩到 --pwa-swap-scale。
+  expect(getComputedStyle(stop).opacity).toBe("1");
+  expect(getComputedStyle(send).opacity).toBe("0");
+  expect(new DOMMatrix(getComputedStyle(send).transform).a).toBe(0.8);
+  expect(slot.getAnimations({ subtree: true })).toHaveLength(0);
+  for (const draft of ["a", "", "b", ""]) {
+    if (draft) await textarea.fill(draft);
+    else await userEvent.clear(textarea);
+    const [shown, hidden] = draft ? [send, stop] : [stop, send];
+    await expect.element(screen.getByRole("button", { name: draft ? "Send message" : "Stop current task" })).toBeVisible();
+    // 两个图标留在同一个槽里，每次互换都有过渡在播放，而不是只有第一次。
+    expect(document.querySelector(".pwa-composer-action-icons")).toBe(slot);
+    expect(slot.getAnimations({ subtree: true }).length).toBeGreaterThan(0);
+    await expect.poll(() => getComputedStyle(shown).opacity).toBe("1");
+    await expect.poll(() => getComputedStyle(hidden).opacity).toBe("0");
+    expect(getComputedStyle(shown).transform).toBe("none");
+  }
+  await screen.unmount();
+});
+
+function getImageInputs(): [HTMLInputElement, HTMLInputElement] {
+  const inputs = [...document.querySelectorAll<HTMLInputElement>("input.pwa-image-input")];
+  expect(inputs).toHaveLength(2);
+  const imageInput = inputs.find((input) => !input.hasAttribute("capture"));
+  const cameraInput = inputs.find((input) => input.getAttribute("capture") === "environment");
+  expect(imageInput).toBeDefined();
+  expect(cameraInput).toBeDefined();
+  return [imageInput!, cameraInput!];
+}
+
+function closePopoverFromOutside() {
+  document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+  document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+}
+
+async function settleOverlayFocus() {
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
+}
+
+test("opens commands only when / is typed at the start; preserves the draft, caret and menu focus", async () => {
+  let opens = 0;
+  const screen = await renderPwa(<ComposerHarness onCommandsOpen={() => { opens += 1; }} />);
+  const textbox = screen.getByRole("textbox");
+  const input = textbox.element() as HTMLTextAreaElement;
+  input.focus();
+  await userEvent.keyboard("notes/inside");
+  expect(input.value).toBe("notes/inside");
+  expect(opens).toBe(0);
+  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+
+  input.setSelectionRange(0, 0);
+  await userEvent.keyboard("/");
+  expect(input.value).toBe("/notes/inside");
+  expect(input.selectionStart).toBe(1);
+  expect(input.selectionEnd).toBe(1);
+  expect(opens).toBe(0);
+  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).toBeVisible();
+  await expect.element(textbox).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  await expect.element(textbox).toHaveFocus();
+  expect(input.value).toBe("/notes/inside");
+  expect(input.selectionStart).toBe(1);
+  expect(input.selectionEnd).toBe(1);
+
+  input.setSelectionRange(input.value.length, input.value.length);
+  await userEvent.keyboard("/");
+  expect(input.value).toBe("/notes/inside/");
+  expect(opens).toBe(0);
+});
+
+test("keeps slash menu typing, button entry, model settings actions and image menu focus isolated", async () => {
+  let opens = 0;
+  let thinking: ThinkingLevel | null = null;
+  const screen = await renderPwa(<ComposerHarness onCommandsOpen={() => { opens += 1; }} onSetThinking={(value) => { thinking = value; }} />);
+  const textbox = screen.getByRole("textbox");
+  const input = textbox.element() as HTMLTextAreaElement;
+  input.focus();
+  await userEvent.keyboard("/");
+  // 键入「/」只打开会话命令，不请求模型列表，也不提供模型或思考级别入口。
+  expect(opens).toBe(0);
+  await expect.element(screen.getByRole("menuitem", { name: /\/compact/ })).toBeVisible();
+  await expect.element(screen.getByRole("menuitem", { name: /\/thinking/ })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(textbox).toHaveFocus();
+  expect(input.value).toBe("/");
+  expect(input.selectionStart).toBe(1);
+
+  // 思考级别只能从输入区模型标签进入，打开设置菜单时请求一次模型列表。
+  const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+  await chip.click();
+  expect(opens).toBe(1);
+  const thinkingEntry = screen.getByRole("menuitem", { name: /Thinking level/ });
+  thinkingEntry.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("menuitem", { name: "Back", exact: true })).toHaveFocus();
+  await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+  await expect.poll(() => thinking).toBe("high");
+  await expect.element(chip).toHaveFocus();
+
+  const trigger = screen.getByRole("button", { name: "Pi commands" });
+  trigger.element().focus();
+  await trigger.click();
+  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(trigger).toHaveFocus();
+  const image = screen.getByRole("button", { name: "Add attachments" });
+  image.element().focus();
+  await image.click();
+  await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(image).toHaveFocus();
+});
+
+test("does not open commands for pasted slash or when offline", async () => {
+  let opens = 0;
+  const screen = await renderPwa(<ComposerHarness onCommandsOpen={() => { opens += 1; }} />);
+  const textbox = screen.getByRole("textbox");
+  const input = textbox.element() as HTMLTextAreaElement;
+  input.focus();
+  // Vitest Browser 的 userEvent.paste 无剪贴板写权限时只发 paste 事件；模拟浏览器粘贴的 insertFromPaste 输入。
+  input.setRangeText("/pasted");
+  input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: "/pasted" }));
+  await expect.element(textbox).toHaveValue("/pasted");
+  expect(opens).toBe(0);
+  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  screen.getByTestId("composer-go-offline").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  input.setSelectionRange(0, 0);
+  await userEvent.keyboard("/");
+  expect(input.value).toBe("//pasted");
+  expect(opens).toBe(0);
+});
+
+test("portals mutually exclusive image and Pi command menus, then returns focus after closing", async () => {
+  const screen = await renderPwa(<ComposerHarness />);
+  const imageTrigger = screen.getByRole("button", { name: "Add attachments" });
+  const commandTrigger = screen.getByRole("button", { name: "Pi commands" });
+
+  imageTrigger.element().focus();
+  await expect.element(imageTrigger).toHaveFocus();
+  await imageTrigger.click();
+  const chooseImage = screen.getByRole("menuitem", { name: "Choose files" });
+  await expect.element(chooseImage).toBeVisible();
+  expect(chooseImage.element().closest(".pwa-root")).not.toBeNull();
+  chooseImage.element().focus();
+  await expect.element(chooseImage).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(chooseImage).not.toBeInTheDocument();
+  await expect.element(imageTrigger).toHaveFocus();
+
+  await imageTrigger.click();
+  await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).toBeVisible();
+  commandTrigger.element().focus();
+  await commandTrigger.click();
+  await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).not.toBeInTheDocument();
+  const commandsMenu = screen.getByRole("menu", { name: "Pi commands" });
+  await expect.element(commandsMenu).toBeVisible();
+  expect(commandsMenu.element().closest(".pwa-root")).not.toBeNull();
+  await settleOverlayFocus();
+  await expect.element(commandTrigger).toHaveFocus();
+  const newCommand = screen.getByRole("menuitem", { name: /\/new/ });
+  newCommand.element().focus();
+  await expect.element(newCommand).toHaveFocus();
+  closePopoverFromOutside();
+  await expect.element(commandsMenu).not.toBeInTheDocument();
+  await expect.element(commandTrigger).toHaveFocus();
+});
+
+test("keeps both menu switch directions stable and does not steal valid outside focus", async () => {
+  const screen = await renderPwa(<ComposerHarness />);
+  const image = screen.getByRole("button", { name: "Add attachments" });
+  const commands = screen.getByRole("button", { name: "Pi commands" });
+  for (let cycle = 0; cycle < 2; cycle += 1) {
+    commands.element().focus();
+    await commands.click();
+    await screen.getByRole("menuitem", { name: /\/compact/ }).click();
+    image.element().focus();
+    await image.click();
+    await settleOverlayFocus();
+    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+    const chooseImage = screen.getByRole("menuitem", { name: "Choose files" });
+    await expect.element(chooseImage).toBeVisible();
+    expect(chooseImage.element().closest('[role="menu"]')?.contains(document.activeElement)).toBe(true);
+    commands.element().focus();
+    await commands.click();
+    await settleOverlayFocus();
+    await expect.element(commands).toHaveFocus();
+    await expect.element(chooseImage).not.toBeInTheDocument();
+    const outside = screen.getByRole("button", { name: "Outside composer" });
+    await outside.click();
+    await settleOverlayFocus();
+    await expect.element(outside).toHaveFocus();
+    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  }
+});
+
+test("navigates slash command keys and the model settings subviews without requesting models again", async () => {
+  let opens = 0;
+  const screen = await renderPwa(<ComposerHarness onCommandsOpen={() => { opens += 1; }} />);
+  const trigger = screen.getByRole("button", { name: "Pi commands" });
+  trigger.element().focus();
+  await userEvent.keyboard("{ArrowDown}");
+  const newCommand = screen.getByRole("menuitem", { name: /\/new/ });
+  const compact = screen.getByRole("menuitem", { name: /\/compact/ });
+  await expect.element(newCommand).toHaveFocus();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.element(compact).toHaveFocus();
+  await userEvent.keyboard("{Home}");
+  await expect.element(newCommand).toHaveFocus();
+  await userEvent.keyboard("{End}");
+  await expect.element(compact).toHaveFocus();
+  expect(opens).toBe(0);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(trigger).toHaveFocus();
+
+  // 设置子视图的 Back 回到设置根并聚焦对应入口；切换子视图不重复请求模型。
+  const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+  chip.element().focus();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(opens).toBe(1);
+  const modelEntry = screen.getByRole("menuitem", { name: /Change model/ });
+  const thinkingEntry = screen.getByRole("menuitem", { name: /Thinking level/ });
+  await expect.element(modelEntry).toHaveFocus();
+  await userEvent.keyboard("{End}");
+  await expect.element(thinkingEntry).toHaveFocus();
+  for (const entry of [thinkingEntry, modelEntry]) {
+    entry.element().focus();
+    await userEvent.keyboard("{Enter}");
+    const back = screen.getByRole("menuitem", { name: "Back", exact: true });
+    await expect.element(back).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    await expect.element(back).not.toHaveFocus();
+    await userEvent.keyboard("{Home}{Enter}");
+    await expect.element(entry).toHaveFocus();
+  }
+  expect(opens).toBe(1);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(chip).toHaveFocus();
+  await chip.click();
+  expect(opens).toBe(2);
+});
+
+test("uses 16px action text in composer menus and keeps the current model and thinking level marked", async () => {
+  const other: WireModel = { ...model, id: "other-model", name: "Other Model" };
+  const screen = await renderPwa(<ComposerHarness commandModels={[model, other]} />);
+  const probe = document.createElement("span");
+  // 当前项用中性 selected 底与 ink 文字，不用主色。
+  probe.style.color = "var(--pwa-ink)";
+  probe.style.backgroundColor = "var(--pwa-selected)";
+  document.querySelector(".pwa-root")!.append(probe);
+  const ink = getComputedStyle(probe).color;
+  const selectedBackground = getComputedStyle(probe).backgroundColor;
+
+  await screen.getByRole("button", { name: "Add attachments" }).click();
+  const choose = screen.getByRole("menuitem", { name: "Choose files" });
+  await expect.element(choose).toBeVisible();
+  expect(getComputedStyle(choose.element()).fontSize).toBe("16px");
+  await userEvent.keyboard("{Escape}");
+
+  await screen.getByRole("button", { name: /^Model and thinking settings, current/ }).click();
+  const modelEntry = screen.getByRole("menuitem", { name: /Change model/ });
+  await expect.element(modelEntry).toBeVisible();
+  expect(getComputedStyle(modelEntry.element()).fontSize).toBe("16px");
+  expect(getComputedStyle(modelEntry.element().querySelector("small")!).fontSize).toBe("13px");
+
+  for (const [entry, current, alternative] of [[/Change model/, /Claude Sonnet 4/, /Other Model/], [/Thinking level/, /^medium/, /^high/]] as const) {
+    await screen.getByRole("menuitem", { name: entry }).click();
+    const selected = screen.getByRole("menuitem", { name: current }).element() as HTMLElement;
+    const unselected = screen.getByRole("menuitem", { name: alternative }).element() as HTMLElement;
+    await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
+    expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).color).toBe(ink);
+    expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).fontSize).toBe("16px");
+    expect(getComputedStyle(unselected, "::before").backgroundColor).not.toBe(selectedBackground);
+    await userEvent.hover(unselected);
+    unselected.focus();
+    await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
+    expect(getComputedStyle(unselected, "::before").backgroundColor).not.toBe(selectedBackground);
+    await screen.getByRole("menuitem", { name: "Back", exact: true }).click();
+  }
+  probe.remove();
+});
+
+test.each([[1280, 900], [390, 844], [390, 500], [756, 413]])("keeps the Composer model menu usable at %ix%i", async (width, height) => {
+  await page.viewport(width, height);
+  const models = Array.from({ length: 24 }, (_, index) => ({ ...model, id: `composer-${index}`, name: `Model ${index} ${"Long name ".repeat(15)}` }));
+  const screen = await renderPwa(<div style={{ position: "fixed", bottom: "env(safe-area-inset-bottom, 0px)", left: 0, right: 0 }}><ComposerHarness commandModels={models} /></div>);
+  try {
+    const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+    chip.element().focus();
+    await chip.click();
+    await screen.getByRole("menuitem", { name: /Change model/ }).click();
+    const menu = screen.getByRole("menu", { name: "Model and thinking" });
+    await expect.poll(() => menu.element().getBoundingClientRect().top >= 0).toBe(true);
+    const dropdown = menu.element() as HTMLElement;
+    // 切换子视图的高度过渡结束后再量几何与滚动。
+    await expect.poll(() => dropdown.getAnimations().length).toBe(0);
+    const box = dropdown.getBoundingClientRect();
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(width);
+    expect(box.bottom).toBeLessThanOrEqual(height);
+    expect(dropdown.scrollWidth).toBeLessThanOrEqual(dropdown.clientWidth);
+    expect(dropdown.scrollHeight).toBeGreaterThan(dropdown.clientHeight);
+    expect(getComputedStyle(dropdown).overflowY).toBe("auto");
+    expect(getComputedStyle(dropdown).zIndex).toBe("8");
+    for (const item of dropdown.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
+      expect(Math.round(item.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    }
+    dropdown.scrollTop = dropdown.scrollHeight;
+    const last = dropdown.querySelector<HTMLElement>('[role="menuitem"]:last-child')!;
+    const lastBox = last.getBoundingClientRect();
+    expect(lastBox.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(last.contains(document.elementFromPoint(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2))).toBe(true);
+    await page.screenshot({ path: `../../../.vitest/screenshots/menu-composer-${width}x${height}.png` });
+    await userEvent.keyboard("{Escape}");
+    await settleOverlayFocus();
+    await expect.element(chip).toHaveFocus();
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
+});
+
+test("accepts dragged files on the composer, leaves text drags native and blocks file drops elsewhere", async () => {
+  const attachments: File[][] = [];
+  const screen = await renderPwa(<PwaAppShell runtimeNotice={null}><ComposerHarness onAddFiles={files => attachments.push(files)} /></PwaAppShell>);
+  const form = document.querySelector<HTMLFormElement>(".pwa-composer")!;
+  const card = form.querySelector<HTMLElement>(".pwa-composer-card")!;
+  const textarea = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+  const file = new File(["image"], "dropped.png", { type: "image/png" });
+  const withFiles = () => { const data = new DataTransfer(); data.items.add(file); return data; };
+  const drag = (target: Element, type: string, dataTransfer: DataTransfer) => {
+    const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer });
+    target.dispatchEvent(event);
+    return event;
+  };
+  const accent = () => { const probe = document.createElement("span"); probe.style.color = "var(--pwa-accent)"; form.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; };
+  try {
+    const files = withFiles();
+    drag(textarea, "dragenter", files);
+    const over = drag(textarea, "dragover", files);
+    expect(over.defaultPrevented).toBe(true);
+    await expect.poll(() => form.hasAttribute("data-file-drag")).toBe(true);
+    await expect.poll(() => getComputedStyle(card).borderTopColor).toBe(accent());
+    expect(drag(textarea, "drop", files).defaultPrevented).toBe(true);
+    expect(attachments).toEqual([[file]]);
+    expect(attachments[0][0]).toBe(file);
+    await expect.poll(() => form.hasAttribute("data-file-drag")).toBe(false);
+
+    // 子元素之间移动时 dragenter／dragleave 成对出现，指针仍在输入区内就不撤销提示；离开最外层才撤销。
+    const moving = withFiles();
+    drag(form, "dragenter", moving);
+    drag(textarea, "dragenter", moving);
+    drag(form, "dragleave", moving);
+    // 等两帧让状态提交，确认中间的 dragleave 没有撤销提示。
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(form.hasAttribute("data-file-drag")).toBe(true);
+    drag(textarea, "dragleave", moving);
+    await expect.poll(() => form.hasAttribute("data-file-drag")).toBe(false);
+
+    // 拖动文字不接管，仍由浏览器插入输入框。
+    const text = new DataTransfer();
+    text.setData("text/plain", "dragged words");
+    drag(textarea, "dragenter", text);
+    expect(drag(textarea, "dragover", text).defaultPrevented).toBe(false);
+    await expect.poll(() => form.hasAttribute("data-file-drag")).toBe(false);
+
+    // 输入区之外的文件拖放被拦截，浏览器不会离开应用打开文件。
+    const outside = screen.getByRole("button", { name: "Outside composer" }).element();
+    const elsewhere = withFiles();
+    expect(drag(outside, "dragover", elsewhere).defaultPrevented).toBe(true);
+    expect(drag(outside, "drop", elsewhere).defaultPrevented).toBe(true);
+    expect(attachments).toHaveLength(1);
+
+    // 不能添加附件时（如断线）不提示、不加入，拖放同样被拦截。
+    screen.getByTestId("composer-go-offline").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect.poll(() => (screen.getByRole("button", { name: "Add attachments" }).element() as HTMLButtonElement).disabled).toBe(true);
+    const offline = withFiles();
+    drag(textarea, "dragenter", offline);
+    expect(drag(textarea, "dragover", offline).defaultPrevented).toBe(true);
+    await expect.poll(() => form.hasAttribute("data-file-drag")).toBe(false);
+    expect(drag(textarea, "drop", offline).defaultPrevented).toBe(true);
+    expect(attachments).toHaveLength(1);
+  } finally {
+    await screen.unmount();
+  }
+});
+
+test("passes all selected, pasted and camera files without converting their originals", async () => {
+  const attachments: File[][] = [];
+  const screen = await renderPwa(<ComposerHarness onAddFiles={files => attachments.push(files)} />);
+  const [imageInput, cameraInput] = getImageInputs();
+  const imageTrigger = screen.getByRole("button", { name: "Add attachments" });
+
+  expect(imageInput.accept).toBe("");
+  expect(imageInput.multiple).toBe(true);
+  expect(cameraInput.accept).toBe("image/*");
+  expect(cameraInput.getAttribute("capture")).toBe("environment");
+
+  let imageClicks = 0;
+  let cameraClicks = 0;
+  imageInput.addEventListener("click", () => { imageClicks += 1; });
+  cameraInput.addEventListener("click", () => { cameraClicks += 1; });
+
+  await imageTrigger.click();
+  await screen.getByRole("menuitem", { name: "Choose files" }).click();
+  expect(imageClicks).toBe(1);
+  expect(cameraClicks).toBe(0);
+
+  await imageTrigger.click();
+  await screen.getByRole("menuitem", { name: "Use camera" }).click();
+  expect(imageClicks).toBe(1);
+  expect(cameraClicks).toBe(1);
+
+  const textarea = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+  const imageFile = new File(["image"], "clipboard.webp", { type: "image/webp" });
+  const imageClipboard = new DataTransfer();
+  imageClipboard.items.add(imageFile);
+  const imagePaste = new ClipboardEvent("paste", {
+    bubbles: true,
+    cancelable: true,
+    clipboardData: imageClipboard,
+  });
+  textarea.dispatchEvent(imagePaste);
+  expect(imagePaste.defaultPrevented).toBe(true);
+  expect(attachments).toEqual([[imageFile]]);
+  expect(attachments[0][0]).toBe(imageFile);
+
+  const textFile = new File(["plain text"], "notes.txt", { type: "text/plain" });
+  const textClipboard = new DataTransfer();
+  textClipboard.items.add(textFile);
+  const textPaste = new ClipboardEvent("paste", {
+    bubbles: true,
+    cancelable: true,
+    clipboardData: textClipboard,
+  });
+  textarea.dispatchEvent(textPaste);
+  expect(textPaste.defaultPrevented).toBe(true);
+  expect(attachments[1][0]).toBe(textFile);
+
+  const selected = new DataTransfer();
+  selected.items.add(imageFile);
+  selected.items.add(textFile);
+  imageInput.files = selected.files;
+  imageInput.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(attachments[2]).toEqual([imageFile, textFile]);
+  expect(attachments[2][0]).toBe(imageFile);
+  expect(attachments[2][1]).toBe(textFile);
+  const captured = new File(["camera original"], "camera.heic", { type: "image/heic" });
+  const cameraFiles = new DataTransfer();
+  cameraFiles.items.add(captured);
+  cameraInput.files = cameraFiles.files;
+  cameraInput.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(attachments[3][0]).toBe(captured);
+  expect(cameraInput.value).toBe("");
+});
+
+test.each([1280, 390])("keeps the file input mounted after menu close and resets repeated selections at %ipx", async (width) => {
+  await page.viewport(width, 844);
+  const attachments: File[][] = [];
+  const screen = await renderPwa(<ComposerHarness onAddFiles={files => attachments.push(files)} />);
+  try {
+    const [imageInput, cameraInput] = getImageInputs();
+    const trigger = screen.getByRole("button", { name: "Add attachments" });
+    let chooserOpens = 0;
+    imageInput.addEventListener("click", (event) => {
+      event.preventDefault();
+      chooserOpens += 1;
+    });
+    expect(getComputedStyle(imageInput).display).toBe("none");
+    expect(imageInput.closest('[role="menu"]')).toBeNull();
+
+    const openChooser = async () => {
+      trigger.element().focus();
+      await trigger.click();
+      const choose = screen.getByRole("menuitem", { name: "Choose files", exact: true });
+      // 等非零入场和初始 FocusTrap placeholder 稳定，再模拟用户选择。
+      await expect.poll(() => getComputedStyle(choose.element().closest('[role="menu"]')!).opacity).toBe("1");
+      choose.element().focus();
+      await expect.element(choose).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(choose).not.toBeInTheDocument();
+      await expect.element(trigger).toHaveFocus();
+      expect(imageInput.isConnected).toBe(true);
+      expect(getImageInputs()[0]).toBe(imageInput);
+    };
+
+    await openChooser();
+    imageInput.dispatchEvent(new Event("cancel", { bubbles: true }));
+    imageInput.files = new DataTransfer().files;
+    imageInput.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(attachments).toEqual([]);
+
+    const file = new File(["image"], "chosen.webp", { type: "image/webp" });
+    for (let selection = 0; selection < 2; selection += 1) {
+      await openChooser();
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      imageInput.files = transfer.files;
+      expect(imageInput.value).toContain("chosen.webp");
+      imageInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await expect.poll(() => attachments.length).toBe(selection + 1);
+      expect(attachments[selection][0]).toBe(file);
+      expect(imageInput.value).toBe("");
+      expect(imageInput.files).toHaveLength(0);
+      expect(cameraInput.files).toHaveLength(0);
+      await screen.getByRole("button", { name: "Remove chosen.webp" }).click();
+    }
+    expect(chooserOpens).toBe(3);
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
+});
+
+test("navigates model and thinking settings, reports opens once, and closes after each selection", async () => {
+  let commandOpens = 0;
+  const selectedModels: WireModel[] = [];
+  const selectedThinking: ThinkingLevel[] = [];
+  const screen = await renderPwa(
+    <ComposerHarness
+      onCommandsOpen={() => { commandOpens += 1; }}
+      onSetModel={(nextModel) => selectedModels.push(nextModel)}
+      onSetThinking={(level) => selectedThinking.push(level)}
+    />,
+  );
+  const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+
+  await chip.click();
+  expect(commandOpens).toBe(1);
+  await screen.getByRole("menuitem", { name: /Change model/ }).click();
+  const modelGroup = screen.getByRole("group", { name: "Change model" });
+  await expect.element(modelGroup).toBeVisible();
+  await screen.getByRole("menuitem", { name: /anthropic \/ Claude Sonnet 4/ }).click();
+  await expect.poll(() => selectedModels).toEqual([model]);
+  await expect.element(modelGroup).not.toBeInTheDocument();
+  await expect.element(chip).toHaveFocus();
+
+  await chip.click();
+  expect(commandOpens).toBe(2);
+  await screen.getByRole("menuitem", { name: /Thinking level/ }).click();
+  const thinkingGroup = screen.getByRole("group", { name: "Thinking level" });
+  await expect.element(thinkingGroup).toBeVisible();
+  await expect.element(screen.getByLabelText("Current thinking level")).toBeVisible();
+  await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+  await expect.poll(() => selectedThinking).toEqual(["high"]);
+  await expect.element(thinkingGroup).not.toBeInTheDocument();
+  await expect.element(chip).toHaveFocus();
+});
+
+test("resets a closing model settings subview even when reopened before the fade completes", async () => {
+  const screen = await renderPwa(<ComposerHarness />);
+  const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+  await chip.click();
+  await screen.getByRole("menuitem", { name: /Change model/ }).click();
+  await expect.element(screen.getByRole("menuitem", { name: "Back", exact: true })).toBeVisible();
+  (chip.element() as HTMLElement).click();
+  await expect.element(chip).toHaveAttribute("aria-expanded", "false");
+  (chip.element() as HTMLElement).click();
+  await expect.element(screen.getByRole("menuitem", { name: /Change model/ })).toBeVisible();
+  await expect.element(screen.getByRole("menuitem", { name: "Back", exact: true })).not.toBeInTheDocument();
+  await screen.unmount();
+});
+
+test.each([false, true])("hands off a double-triggered action once after menu removal (parent unmount=%s)", async unmount => {
+  const menusAtCallback: Array<Element | null> = [];
+  const screen = await renderPwa(<ComposerHarness onNewSession={() => menusAtCallback.push(document.querySelector(".pwa-command-menu-dropdown"))} />);
+  const trigger = screen.getByRole("button", { name: "Pi commands" });
+  await trigger.click();
+  const item = screen.getByRole("menuitem", { name: /\/new/ }).element();
+  item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  if (unmount) await screen.unmount();
+  else (trigger.element() as HTMLElement).click(); // pending action 期间不能打断退出并重开。
+  await expect.poll(() => menusAtCallback).toEqual([null]);
+  if (!unmount) {
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    await trigger.click();
+    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toBeVisible();
+    await screen.unmount();
+  }
+});
+
+test("gates session commands while working and disables model settings actions when an action is pending", async () => {
+  const screen = await renderPwa(<ComposerHarness initialWorking />);
+  await screen.getByRole("button", { name: "Pi commands" }).click();
+  await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toBeDisabled();
+  await expect.element(screen.getByRole("menuitem", { name: /\/compact/ })).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+
+  const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+  await chip.click();
+  const changeModel = screen.getByRole("menuitem", { name: /Change model/ });
+  const thinkingLevel = screen.getByRole("menuitem", { name: /Thinking level/ });
+  await expect.element(changeModel).toBeEnabled();
+  await expect.element(thinkingLevel).toBeEnabled();
+
+  screen.getByTestId("composer-set-command-pending").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  await expect.element(changeModel).toBeDisabled();
+  await expect.element(thinkingLevel).toBeDisabled();
+});
+
+test("keeps Back enabled after thinking choices become pending", async () => {
+  const screen = await renderPwa(<ComposerHarness />);
+  const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+  chip.element().focus();
+  await userEvent.keyboard("{ArrowUp}");
+  // 等菜单把焦点移到最后一项再确认，避免负载较高时 Enter 先于焦点移动到达。
+  await expect.element(screen.getByRole("menuitem", { name: /Thinking level/ })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  const back = screen.getByRole("menuitem", { name: "Back", exact: true });
+  await expect.element(back).toHaveFocus();
+  screen.getByTestId("composer-set-command-pending").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  await expect.element(screen.getByRole("menuitem", { name: "high", exact: true })).toBeDisabled();
+  await expect.element(back).toBeEnabled();
+  await userEvent.keyboard("{End}");
+  await expect.element(back).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(document.activeElement).not.toBe(document.body);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(chip).toHaveFocus();
+});
+
+test("updates Stop and Send client state through working, stopping, image sending, and offline transitions", async () => {
+  let stopCalls = 0;
+  let sendCalls = 0;
+  const screen = await renderPwa(
+    <ComposerHarness
+      onStop={() => { stopCalls += 1; }}
+      onSend={() => { sendCalls += 1; }}
+    />,
+  );
+  const textarea = screen.getByRole("textbox");
+
+  await expect.element(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  screen.getByTestId("composer-toggle-working").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  const stop = screen.getByRole("button", { name: "Stop current task" });
+  await expect.element(stop).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+  await stop.click();
+  expect(stopCalls).toBe(1);
+
+  // 运行中有草稿时同一位置换成发送，消息交给 Extension 排队。
+  screen.getByTestId("composer-set-draft").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  await expect.element(textarea).toHaveValue("Continue this task");
+  await expect.element(screen.getByRole("button", { name: "Stop current task" })).not.toBeInTheDocument();
+  const workingSend = screen.getByRole("button", { name: "Send message" });
+  await expect.element(workingSend).toBeEnabled();
+  await workingSend.click();
+  await expect.poll(() => sendCalls).toBe(1);
+
+  await userEvent.clear(textarea);
+  screen.getByTestId("composer-set-stopping").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  await expect.element(screen.getByRole("button", { name: "Stopping current task" })).toBeDisabled();
+
+  screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  screen.getByTestId("composer-set-sending-image").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  await expect.element(textarea).toHaveAttribute("readonly");
+  await expect.element(textarea).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Remove Queued image" })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Stopping current task" })).not.toBeInTheDocument();
+
+  screen.getByTestId("composer-go-offline").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  const offlineSend = screen.getByRole("button", { name: "Send message" });
+  await expect.element(offlineSend).toBeDisabled();
+  await expect.element(textarea).toHaveAttribute("readonly");
+  await expect.element(textarea).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Pi commands" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Add attachments" })).toBeDisabled();
+});
+
+test.each([[1280, 900], [390, 844]])("keeps uploading text readable, selectable and scrollable without allowing edits at %ix%i", async (width, height) => {
+  await page.viewport(width, height);
+  const draft = Array.from({ length: 12 }, (_, index) => `Attachment instructions line ${index + 1}`).join("\n");
+  let sends = 0;
+  let added = 0;
+  const screen = await renderPwa(<ComposerHarness initialDraft={draft} onSend={() => { sends += 1; }} onAddFiles={() => { added += 1; }} />);
+  try {
+    const textbox = screen.getByRole("textbox");
+    const input = textbox.element() as HTMLTextAreaElement;
+    const editableColor = getComputedStyle(input).color;
+    screen.getByTestId("composer-set-sending-image").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect.element(textbox).toHaveAttribute("readonly");
+    await expect.element(textbox).toBeEnabled();
+    await expect.element(textbox).toHaveValue(draft);
+    expect(getComputedStyle(input).color).toBe(editableColor);
+    expect(getComputedStyle(input).opacity).toBe("1");
+    expect(getComputedStyle(input).overflowY).toBe("auto");
+    await textbox.click();
+    input.setSelectionRange(0, 10);
+    expect(document.activeElement).toBe(input);
+    expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe(draft.slice(0, 10));
+    await userEvent.keyboard("should not be inserted{Backspace}{Enter}");
+    await expect.element(textbox).toHaveValue(draft);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["not added"], "extra.txt"));
+    input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+    input.scrollTop = input.scrollHeight;
+    expect(input.scrollTop).toBeGreaterThan(0);
+    document.querySelector("form.pwa-composer")!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+    expect(sends).toBe(0);
+    expect(added).toBe(0);
+    await expect.element(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
+});
+
+test("prevents duplicate native submits until an asynchronous send settles, then permits the next submit", async () => {
+  let attempts = 0;
+  let completed = false;
+  let resolveSend!: () => void;
+  const pendingSend = new Promise<void>((resolve) => {
+    resolveSend = resolve;
+  });
+  const screen = await renderPwa(
+    <ComposerHarness
+      initialDraft="Review this change"
+      onSend={() => {
+        attempts += 1;
+        return pendingSend.then(() => { completed = true; });
+      }}
+    />,
+  );
+  const form = document.querySelector<HTMLFormElement>("form.pwa-composer");
+  expect(form).not.toBeNull();
+
+  expect(form!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }))).toBe(false);
+  expect(form!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }))).toBe(false);
+  const attemptsBeforeCompletion = attempts;
+
+  resolveSend();
+  await expect.poll(() => completed).toBe(true);
+  expect(form!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }))).toBe(false);
+
+  expect(attemptsBeforeCompletion).toBe(1);
+  expect(attempts).toBe(2);
+  await expect.element(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+});
+
+test.each([[1280, 900], [390, 844]])("shows the current model beside Send and opens shared settings at %ix%i", async (width, height) => {
+  await page.viewport(width, height);
+  let modelChoices = 0;
+  let thinkingChoices = 0;
+  let opens = 0;
+  const other: WireModel = { ...model, id: "other-model", name: "Other Model" };
+  const screen = await renderPwa(<ComposerHarness commandModels={[model, other]} onCommandsOpen={() => { opens += 1; }} onSetModel={() => { modelChoices += 1; }} onSetThinking={() => { thinkingChoices += 1; }} />);
+  try {
+    const chip = screen.getByRole("button", { name: "Model and thinking settings, current Claude Sonnet 4, thinking level medium" });
+    await expect.element(chip).toBeVisible();
+    const chipElement = chip.element();
+    const send = screen.getByRole("button", { name: "Send message" }).element();
+    // 模型标签在发送按钮左侧、点击区 44px；桌面同时显示思考级别，手机只显示模型名。
+    expect(chipElement.getBoundingClientRect().right).toBeLessThanOrEqual(send.getBoundingClientRect().left);
+    expect(chipElement.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    const thinking = chipElement.querySelector<HTMLElement>(".pwa-composer-model-thinking")!;
+    if (width < 768) expect(getComputedStyle(thinking).display).toBe("none");
+    else expect(getComputedStyle(thinking).display).not.toBe("none");
+    await chip.click();
+    await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
+    expect(opens).toBe(1);
+    const settings = screen.getByRole("menu", { name: "Model and thinking" }).element();
+    expect(settings.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    expect(settings.textContent).not.toMatch(/\/new|\/compact/);
+    await page.screenshot({ path: `../../../.vitest/screenshots/menu-settings-root-${width}x${height}.png` });
+    await screen.getByRole("menuitem", { name: /Change model/ }).click();
+    await expect.element(screen.getByRole("group", { name: "Change model" })).toBeVisible();
+    await screen.getByRole("menuitem", { name: /anthropic \/ Other Model/ }).click();
+    await expect.poll(() => modelChoices).toBe(1);
+    await expect.element(screen.getByRole("group", { name: "Change model" })).not.toBeInTheDocument();
+    await expect.element(chip).toHaveFocus();
+
+    // 同一个唯一入口在桌面和移动都能进入思考级别列表，选择后焦点回到标签。
+    await chip.click();
+    await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
+    await screen.getByRole("menuitem", { name: /Thinking level/ }).click();
+    await expect.element(screen.getByRole("group", { name: "Thinking level" })).toBeVisible();
+    await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+    await expect.poll(() => thinkingChoices).toBe(1);
+    await expect.element(chip).toHaveFocus();
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
+});
+
+test.each([[1280, 900], [390, 844]])("keeps thinking settings reachable without model metadata at %ix%i", async (width, height) => {
+  await page.viewport(width, height);
+  const chosen: ThinkingLevel[] = [];
+  const screen = await renderPwa(<ComposerHarness commandModels={[]} commandCurrentModel={null} onSetThinking={(level) => chosen.push(level)} />);
+  try {
+    const chip = screen.getByRole("button", { name: /^Model and thinking settings, current Current model unavailable/ });
+    await expect.element(chip).toBeVisible();
+    await chip.click();
+    await screen.getByRole("menuitem", { name: /Change model/ }).click();
+    await expect.element(screen.getByText("No models available.", { exact: true })).toBeVisible();
+    await screen.getByRole("menuitem", { name: "Back", exact: true }).click();
+    const menu = screen.getByRole("menu", { name: "Model and thinking" }).element();
+    expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    expect(menu.textContent).not.toMatch(/\/new|\/compact/);
+    await screen.getByRole("menuitem", { name: /Thinking level/ }).click();
+    await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+    await expect.poll(() => chosen).toEqual(["high"]);
+    await expect.element(screen.getByRole("menu", { name: "Model and thinking" })).not.toBeInTheDocument();
+    await expect.element(chip).toHaveFocus();
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
+});
+
+test("keeps the model settings and the Pi command menu exclusive, closes on Escape, and disables the model chip offline", async () => {
+  const screen = await renderPwa(<ComposerHarness />);
+  try {
+    await screen.getByRole("button", { name: "Pi commands" }).click();
+    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toBeVisible();
+    const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+    await chip.click();
+    await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
+    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("group", { name: "Model and thinking" })).not.toBeInTheDocument();
+    await expect.element(chip).toHaveFocus();
+
+    screen.getByTestId("composer-go-offline").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await expect.element(chip).toBeDisabled();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+
+test("operation hint owns the single in-card notice line with a text-sized spinner", async () => {
+  await page.viewport(390, 844);
+  const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Creating a new session…", tone: "running", busy: true }} attachmentNotice="Uploads paused" />);
+  try {
+    expect(document.querySelectorAll(".pwa-composer-hint")).toHaveLength(1);
+    const hint = document.querySelector<HTMLElement>(".pwa-composer-hint")!;
+    expect(hint.textContent).toContain("Creating a new session…");
+    expect(hint.textContent).not.toContain("Uploads paused");
+    expect(hint.getAttribute("data-tone")).toBe("running");
+    const spinner = hint.querySelector("svg")!;
+    const text = hint.querySelector("span")!;
+    const fontSize = Math.round(Number.parseFloat(getComputedStyle(text).fontSize));
+    expect(Math.round(Number.parseFloat(getComputedStyle(spinner).width))).toBe(fontSize);
+    expect(Math.round(text.getBoundingClientRect().left - spinner.getBoundingClientRect().right)).toBe(6);
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+    expect(card.contains(hint)).toBe(true);
+    expect(Math.round(hint.getBoundingClientRect().left)).toBe(Math.round(screen.getByRole("textbox").element().getBoundingClientRect().left));
+  } finally { await screen.unmount(); }
+});
+
+test("the in-card hint fades in and out, keeping its height until the fade ends and staying silent while it leaves", async () => {
+  await page.viewport(390, 844);
+  const hint = { text: "Creating a new session…", tone: "running" as const, busy: true };
+  const screen = await renderPwa(<ComposerHarness operationHint={hint} />);
+  try {
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+    const line = document.querySelector<HTMLElement>(".pwa-composer-hint")!;
+    // 沿用浮动入口与局部提示的进出：只过渡透明度，高度一次到位。
+    expect(line.classList.contains("pwa-presence")).toBe(true);
+    expect(getComputedStyle(line).transitionProperty).toContain("opacity");
+    expect(getComputedStyle(line).transitionProperty).not.toContain("height");
+    const shown = Math.round(card.getBoundingClientRect().height);
+    await screen.rerender(<PwaUiProvider><div className="pwa-root"><ComposerHarness operationHint={null} /></div></PwaUiProvider>);
+    // 隐藏后读屏不再读到提示：淡出副本不带 status 角色与 .pwa-composer-hint，且 inert。
+    expect(document.querySelector(".pwa-composer-hint")).toBeNull();
+    const leaving = document.querySelector<HTMLElement>(".pwa-composer-hint-line")!;
+    expect(leaving.getAttribute("data-presence")).toBe("leaving");
+    expect(leaving.getAttribute("aria-hidden")).toBe("true");
+    expect(leaving.getAttribute("role")).toBeNull();
+    expect(leaving.hasAttribute("inert")).toBe(true);
+    expect(Math.round(card.getBoundingClientRect().height)).toBe(shown);
+    await expect.poll(() => document.querySelector(".pwa-composer-hint-line")).toBeNull();
+    expect(Math.round(card.getBoundingClientRect().height)).toBeLessThan(shown);
+  } finally { await screen.unmount(); }
+});
+
+test("the in-card hint leaves at once while the own-send transition owns the footer height", async () => {
+  await page.viewport(390, 844);
+  const harness = (operationHint: OperationHint | null) => <PwaUiProvider><div className="pwa-root"><div className="pwa-chat-footer" data-own-send=""><ComposerHarness operationHint={operationHint} /></div></div></PwaUiProvider>;
+  const screen = await renderPwa(<div className="pwa-chat-footer" data-own-send=""><ComposerHarness operationHint={{ text: "Creating a new session…", tone: "running", busy: true }} /></div>);
+  try {
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+    const shown = Math.round(card.getBoundingClientRect().height);
+    await screen.rerender(harness(null));
+    // 副本立即不占位：要么已移除，要么在移除前隐藏。
+    const leaving = document.querySelector<HTMLElement>(".pwa-composer-hint-line");
+    if (leaving) expect(getComputedStyle(leaving).display).toBe("none");
+    const settled = Math.round(card.getBoundingClientRect().height);
+    expect(settled).toBeLessThan(shown);
+    // 过渡先结束、标记移除后，尚未卸载的副本也不能重新占位。
+    delete document.querySelector<HTMLElement>(".pwa-chat-footer")!.dataset.ownSend;
+    expect(Math.round(card.getBoundingClientRect().height)).toBe(settled);
+    await expect.poll(() => document.querySelector(".pwa-composer-hint-line")).toBeNull();
+    expect(Math.round(card.getBoundingClientRect().height)).toBe(settled);
+  } finally { await screen.unmount(); }
+});
+
+test("the in-card hint sits 13px below the card edge and 14px above the text", async () => {
+  await page.viewport(390, 844);
+  const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Creating a new session…", tone: "neutral", busy: false }} />);
+  try {
+    // 提示行随出现过渡高度，等过渡结束再量静止几何。
+    await finishCssTransitions();
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!.getBoundingClientRect();
+    const text = document.querySelector<HTMLElement>(".pwa-composer-hint span")!.getBoundingClientRect();
+    const input = document.querySelector<HTMLElement>(".pwa-composer-input")!;
+    const textTop = input.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(input).paddingTop);
+    // 提示离卡片上沿略近于离正文，读作卡片的状态行而不是正文的一部分；发丝线按整像素取整。
+    expect(Math.round(text.top - card.top)).toBe(13);
+    expect(Math.round(textTop - text.bottom)).toBe(14);
+    // 提示行与正文同一左缘。
+    const line = document.querySelector<HTMLElement>(".pwa-composer-hint-line")!;
+    const hintLeft = line.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(line).paddingLeft);
+    expect(Math.round(hintLeft)).toBe(Math.round(input.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(input).paddingLeft)));
+  } finally { await screen.unmount(); }
+});
+
+test("unconfirmed operation hint is neutral without a spinner", async () => {
+  await page.viewport(390, 844);
+  const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Compaction not confirmed. Reconnect to check before compacting again.", tone: "neutral", busy: false }} />);
+  try {
+    const hint = document.querySelector<HTMLElement>(".pwa-composer-hint")!;
+    expect(hint.getAttribute("data-tone")).toBe("neutral");
+    expect(hint.querySelector("svg")).toBeNull();
+    expect(hint.textContent).toContain("Compaction not confirmed.");
+  } finally { await screen.unmount(); }
+});
+
+test("sending from a focused input keeps focus so the soft keyboard stays open", async () => {
+  let sends = 0;
+  const screen = await renderPwa(<ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />);
+  try {
+    const input = screen.getByRole("textbox", { name: /Message your agent/i }).element() as HTMLTextAreaElement;
+    input.focus();
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    // 按下发送不抢走焦点；未聚焦输入框时保留按钮默认行为。
+    const pressed = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    send.element().dispatchEvent(pressed);
+    expect(pressed.defaultPrevented).toBe(true);
+    await send.click();
+    await expect.poll(() => sends).toBe(1);
+    expect(document.activeElement).toBe(input);
+    input.blur();
+    const unfocused = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    send.element().dispatchEvent(unfocused);
+    expect(unfocused.defaultPrevented).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("dismisses the soft keyboard after a successful send on a touch phone", async () => {
+  // 无头 Chromium 关闭触控模拟后无法恢复指针媒体特性，只替换布局与触屏两条查询。
+  const original = window.matchMedia.bind(window);
+  vi.stubGlobal("matchMedia", (query: string) => query === MOBILE_LAYOUT_QUERY || query === TOUCH_INPUT_QUERY
+    ? { ...original(query), matches: true } : original(query));
+  let sends = 0;
+  const screen = await renderPwa(<ComposerHarness initialDraft="Ready" clearOnSend onSend={() => { sends += 1; }} />);
+  try {
+    const input = screen.getByRole("textbox", { name: /Message your agent/i }).element() as HTMLTextAreaElement;
+    input.focus();
+    // 按下发送时仍不抢焦点，键盘在发送过渡期间保持打开；这里没有时间线过渡，发送成功即收起。
+    const pressed = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    screen.getByRole("button", { name: "Send message", exact: true }).element().dispatchEvent(pressed);
+    expect(pressed.defaultPrevented).toBe(true);
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect.poll(() => sends).toBe(1);
+    await expect.poll(() => document.activeElement === input).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+    await screen.unmount();
+  }
+});

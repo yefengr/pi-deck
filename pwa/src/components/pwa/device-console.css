@@ -1,0 +1,72 @@
+/* 设备控制台：独立主区页面，沿用导航行、卡片与状态 token，不新增叠层。 */
+.pwa-root .pwa-console {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-width: var(--pwa-reading-width);
+  margin: 0 auto;
+  padding: var(--pwa-space-lg) var(--pwa-gutter) var(--pwa-space-2xl);
+  display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: var(--pwa-space-md);
+  color: var(--pwa-ink);
+  font-size: var(--pwa-text-body);
+  line-height: var(--pwa-leading-body);
+}
+
+.pwa-root .pwa-console-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--pwa-space-sm); }
+.pwa-root .pwa-console-head-copy { min-width: 0; display: grid; gap: var(--pwa-space-2xs); }
+.pwa-root .pwa-console-eyebrow { margin: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-console-title { margin: 0; overflow-wrap: anywhere; font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-console-status { width: max-content; margin: 0; padding: 2px 8px; border-radius: var(--pwa-radius-md); background: var(--pwa-tonal); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-console-status[data-online="true"] { background: var(--pwa-running-wash); color: var(--pwa-running); }
+.pwa-root .pwa-console-status[data-online="false"] { background: var(--pwa-error-wash); color: var(--pwa-error); }
+
+.pwa-root .pwa-console-notice { margin: 0; padding: 12px 16px; border-radius: var(--pwa-radius-lg); background: var(--pwa-tonal); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-console-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pwa-space-xs); padding: 12px 16px; border-radius: var(--pwa-radius-lg); background: var(--pwa-error-wash); color: var(--pwa-error); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-console-error .pwa-button { color: var(--pwa-error); }
+.pwa-root .pwa-console-loading { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+
+.pwa-root .pwa-console-section { margin: 0; overflow: hidden; }
+.pwa-root .pwa-console-section-head { min-height: 40px; display: flex; align-items: center; gap: var(--pwa-space-xs); padding: 8px 16px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-console-section-head h2 { margin: 0; font-size: inherit; font-weight: inherit; }
+.pwa-root .pwa-console-section-head small { margin-left: auto; font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-regular); }
+.pwa-root .pwa-console-list { margin: 0; padding: 0; list-style: none; }
+.pwa-root .pwa-console-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--pwa-space-xs) var(--pwa-space-sm); min-height: var(--pwa-hit-target); padding: 8px 16px; font-size: var(--pwa-text-list); }
+.pwa-root .pwa-console-row + .pwa-console-row::before { content: ""; position: absolute; top: 0; right: 16px; left: 16px; border-top: var(--pwa-hairline) solid var(--pwa-separator); pointer-events: none; }
+.pwa-root .pwa-console-row-copy { min-width: 0; flex: 1 1 auto; display: grid; gap: var(--pwa-space-2xs); }
+.pwa-root .pwa-console-row-name { min-width: 0; overflow-wrap: anywhere; font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-console-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pwa-space-2xs) var(--pwa-space-xs); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-console-state { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--pwa-radius-md); background: var(--pwa-tonal); color: var(--pwa-secondary); }
+.pwa-root .pwa-console-state[data-state="ready"],
+.pwa-root .pwa-console-state[data-state="running"] { background: var(--pwa-running-wash); color: var(--pwa-running); }
+.pwa-root .pwa-console-state[data-state="failed"],
+.pwa-root .pwa-console-state[data-state="crashed"] { background: var(--pwa-error-wash); color: var(--pwa-error); }
+.pwa-root .pwa-console-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pwa-space-xs); margin-left: auto; }
+.pwa-root .pwa-console-reason { max-width: 240px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-console-empty { margin: 0; padding: 0 16px 12px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-console-more { padding: 0 16px 12px; }
+
+.pwa-root .pwa-minimal-session-controls { margin: var(--pwa-space-xs) var(--pwa-space-sm); padding: var(--pwa-space-sm); }
+.pwa-root .pwa-minimal-session-controls .pwa-button { min-height: var(--pwa-hit-target); }
+
+/* 导航中的控制台入口：与在线 Pi 分组同一行结构，位于其上方；在线说明随控制状态着色。 */
+.pwa-root .pwa-console-entry { margin: 12px 0 0; padding: 0 8px; }
+.pwa-root .pwa-console-entry .pwa-button { width: 100%; min-width: 0; justify-content: flex-start; padding: 8px; border-color: transparent; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; text-align: left; }
+@media (hover: hover) { .pwa-root .pwa-console-entry .pwa-button:hover:not(:disabled):not([data-disabled]) { background: var(--pwa-hover); } }
+.pwa-root .pwa-console-entry .pwa-button[data-active] { background: var(--pwa-selected); }
+.pwa-root .pwa-console-entry .mantine-Button-inner { width: 100%; }
+.pwa-root .pwa-console-entry .mantine-Button-label { min-width: 0; flex: 1; text-align: left; }
+.pwa-root .pwa-console-entry-copy { min-width: 0; display: grid; gap: var(--pwa-space-pair); }
+.pwa-root .pwa-console-entry-label { display: flex; align-items: center; gap: var(--pwa-space-xs); min-width: 0; font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-console-entry-status { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-regular); }
+.pwa-root .pwa-console-entry-status[data-online="true"] { color: var(--pwa-running); }
+.pwa-root .pwa-console-entry-status[data-online="false"] { color: var(--pwa-error); }
+
+/* 没有运行中的 Pi 且控制在线时，空态直接给出进入控制台的入口。 */
+.pwa-root .pwa-nav-console-cta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pwa-space-2xs) var(--pwa-space-xs); }
+.pwa-root .pwa-nav-console-cta .pwa-button { padding: 0 8px; }

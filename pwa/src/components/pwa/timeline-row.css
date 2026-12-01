@@ -1,0 +1,72 @@
+/* 思考与工具状态行：无分割线，以行间留白与对齐区分；手动展开／收起使用轻量高度伸缩。 */
+.pwa-timeline-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 6px 0;
+}
+
+.pwa-timeline-row .pwa-timeline-heading {
+  min-width: 0;
+  font: var(--pwa-weight-strong) var(--pwa-text-list)/var(--pwa-leading-ui) var(--pwa-font-ui);
+  font-style: normal;
+}
+
+.pwa-timeline-toggle {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--pwa-hit-target);
+  padding: 4px 0;
+  border: 0;
+  border-radius: var(--pwa-radius-md);
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+/* 悬停与 :active 底色只给有真实悬停的设备；触屏点击后不残留，按下态由 data-pwa-pressed 延迟给出（见 pwa-controls.css）。 */
+@media (hover: hover) { .pwa-timeline-toggle:hover { background: var(--pwa-hover); } }
+@media (hover: hover) { .pwa-timeline-toggle:active { background: var(--pwa-hover); } }
+.pwa-timeline-toggle:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
+/* 收起时向右的箭头字形在 16 图标框内右侧留约 5，抵消后与阅读列右缘、气泡右缘对齐（展开转为向下时仍不越出 1px 以上）。 */
+.pwa-timeline-chevron { width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); margin-inline-end: -5px; color: var(--pwa-secondary); transition: transform var(--pwa-duration-collapse-out) var(--pwa-ease-content); }
+.pwa-timeline-toggle[aria-expanded="true"] > .pwa-timeline-chevron { transform: rotate(90deg); transition-duration: var(--pwa-duration-collapse-in); }
+
+/* 展开：进入 180ms、退出 140ms；内容略微位移并淡入淡出。减少动态效果时只保留透明度。 */
+.pwa-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--pwa-duration-collapse-out) var(--pwa-ease-content), opacity var(--pwa-duration-collapse-out) var(--pwa-ease-content);
+}
+.pwa-collapse[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition-duration: var(--pwa-duration-collapse-in);
+}
+.pwa-collapse-inner {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--pwa-collapse-shift) * var(--pwa-motion-shift)));
+  transition: transform var(--pwa-duration-collapse-out) var(--pwa-ease-content);
+}
+.pwa-collapse[data-open] > .pwa-collapse-inner {
+  transform: none;
+  transition-duration: var(--pwa-duration-collapse-in);
+}
+/* 自动收起：时长拉长到 settle，高度、透明度与位移同用对称曲线，内容边淡出边被裁切，不先留出空白；三者同时结束后卸载。 */
+.pwa-collapse[data-exit="settle"] {
+  transition-duration: var(--pwa-duration-collapse-settle);
+  transition-timing-function: var(--pwa-ease-settle);
+}
+.pwa-collapse[data-exit="settle"] > .pwa-collapse-inner {
+  transition-duration: var(--pwa-duration-collapse-settle);
+  transition-timing-function: var(--pwa-ease-settle);
+}

@@ -1,0 +1,143 @@
+/* 过程组：固定左状态槽、同字号单行省略，以及只出现在相邻明细之间的短竖线。
+   所有规则都限定在 .pwa-root .pwa-process-group 内，不影响时间线外复用的工具行样式。 */
+.pwa-root .pwa-process-group { min-width: 0; }
+
+/* 组头复用折叠按钮的 44px 点击区、悬停与焦点；无提示时保持三列，箭头始终贴右。 */
+.pwa-root .pwa-process-group .pwa-process-head {
+  grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr) auto;
+  font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
+}
+.pwa-root .pwa-process-group .pwa-process-head:has(.pwa-process-alert) { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr) auto auto; }
+.pwa-root .pwa-process-group .pwa-process-copy { min-width: 0; display: flex; align-items: center; gap: var(--pwa-space-xs); overflow: hidden; white-space: nowrap; }
+/* 当前活动换人时文案淡入；组头高度不变。 */
+.pwa-root .pwa-process-group .pwa-process-copy-swap { animation: pwa-row-enter var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-process-group .pwa-process-summary,
+.pwa-root .pwa-process-group .pwa-process-thinking-heading {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pwa-root .pwa-process-group .pwa-process-summary { color: var(--pwa-secondary); }
+.pwa-root .pwa-process-group .pwa-process-copy strong { min-width: 0; max-width: 45%; flex: 0 1 auto; overflow: hidden; color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); text-overflow: ellipsis; white-space: nowrap; }
+/* 组头与明细同字号：对象、目录与增删行数都用正文字号的等宽字体。 */
+.pwa-root .pwa-process-group :is(.pwa-tool-target, .pwa-tool-context, .pwa-tool-range, .pwa-tool-diff) { font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-mono); }
+/* 思考标题保持斜体与中性色，运行状态只由状态槽表达。 */
+.pwa-root .pwa-process-group .pwa-process-thinking-heading { color: var(--pwa-secondary); font-style: italic; }
+.pwa-root .pwa-process-group .pwa-process-more { flex: none; color: var(--pwa-secondary); font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+
+/* 状态槽与同行文字同宽，不随标题内容或计数伸缩。 */
+.pwa-root .pwa-process-group .pwa-process-status-slot { width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); display: inline-flex; align-items: center; justify-content: center; color: var(--pwa-secondary); }
+.pwa-root .pwa-process-group .pwa-process-status-slot > svg { flex: none; }
+.pwa-root .pwa-process-group .pwa-process-status-slot.pwa-process-status-running { color: var(--pwa-running); }
+/* 准备中：模型仍在生成调用，图标保持转动但用中性色，与真正执行区分。 */
+.pwa-root .pwa-process-group .pwa-process-status-slot.pwa-process-status-running.pwa-process-status-preparing { color: var(--pwa-secondary); }
+/* 整组完成是常态，对勾保持中性色；只有运行与失败用状态色。 */
+.pwa-root .pwa-process-group .pwa-process-status-slot.pwa-process-status-error { color: var(--pwa-error); }
+
+/* 失败、未知与中断计数固定在右侧，不参与主文案省略。 */
+.pwa-root .pwa-process-group .pwa-process-alert { flex: none; display: inline-flex; align-items: center; color: var(--pwa-secondary); }
+.pwa-root .pwa-process-group .pwa-process-alert-error { color: var(--pwa-error); }
+
+/* 单个空思考的静态痕迹：无按钮、无箭头、无明细壳；图标槽为 1em，间隔为 8px。 */
+.pwa-root .pwa-process-group .pwa-process-head-static { display: flex; align-items: center; gap: var(--pwa-space-xs); min-height: var(--pwa-hit-target); color: var(--pwa-secondary); font-style: italic; }
+
+/* 明细：行紧邻排列、行间不留空隙，子行不再叠加时间线外边距。
+   行高与常规按钮同一判定：纯细指针且可悬停时为 36，存在粗指针或不可悬停时保持 44 点击区；组头始终 44。 */
+.pwa-root .pwa-process-group .pwa-process-details { min-width: 0; }
+.pwa-root .pwa-process-group .pwa-process-entries { min-width: 0; display: grid; gap: 0; }
+.pwa-root .pwa-process-group .pwa-process-entry { position: relative; min-width: 0; }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-timeline-row { margin: 0; }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { min-height: var(--pwa-button-height); font-size: var(--pwa-text-body); }
+/*
+ * 竖线居中于相邻两行图标之间的断口（行高减图标，行间无空隙），只连接相邻明细；
+ * 长度取断口一半再加 2，两端留白随行高收放：44 行断口 28、竖线 16，36 行断口 20、竖线 12。
+ */
+.pwa-root .pwa-process-group .pwa-process-entry + .pwa-process-entry::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--pwa-icon-inline) / 2 - 0.5px);
+  top: calc((var(--pwa-icon-inline) - var(--pwa-button-height)) / 4 - 1px);
+  width: 1px;
+  height: calc((var(--pwa-button-height) - var(--pwa-icon-inline)) / 2 + 2px);
+  background: var(--pwa-line);
+  pointer-events: none;
+}
+
+/* 标题已并入组头的运行中思考：本行只有尾部预览，不再连接上一行的图标列；预览尚未出现时整行不占位。 */
+.pwa-root .pwa-process-group .pwa-process-entry:has(> .pwa-thinking-process-row[data-heading-in-head])::before { content: none; }
+.pwa-root .pwa-process-group .pwa-process-entry:has(> .pwa-thinking-process-row:empty) { display: none; }
+/* 预览作为阅读入口：整块可点，命中高度与明细行一致，反馈与思考行一致。 */
+.pwa-root .pwa-process-group .pwa-thinking-tail-action {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: var(--pwa-button-height);
+  padding: 0;
+  border: 0;
+  border-radius: var(--pwa-radius-md);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-tail-action:hover { background: var(--pwa-hover); } }
+@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-tail-action:active { background: var(--pwa-hover); } }
+.pwa-root .pwa-process-group .pwa-thinking-tail-action:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
+
+/* 工具明细：图标移到左侧图标列，状态文字留给读屏，现有 aria-label 不变。
+   成功时图标表示工具类型、用中性色；失败时图标与动词都用错误色。 */
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr); }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status { grid-area: 1 / 1; justify-content: center; min-width: var(--pwa-icon-inline); font: inherit; }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status > span { display: none; }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status-complete { color: var(--pwa-secondary); }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy { grid-area: 1 / 2; }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy strong { max-width: 45%; font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-card-error .pwa-tool-action-copy strong { color: var(--pwa-error); }
+/* 动词很短，窄屏上不省略；无法分类时的原始工具名仍按 45% 上限省略。 */
+.pwa-root .pwa-process-group :is(.pwa-process-copy, .pwa-tool-action-copy) > strong.pwa-tool-verb { flex: none; max-width: none; }
+
+/* 思考明细：可读整行按钮与静态空行共用同一 1em 槽位与单行省略几何。 */
+.pwa-root .pwa-process-group .pwa-thinking-process-row { min-width: 0; }
+.pwa-root .pwa-process-group .pwa-thinking-process-row-action,
+.pwa-root .pwa-process-group .pwa-thinking-process-row-static {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--pwa-button-height);
+  display: grid;
+  grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--pwa-space-xs);
+  padding: 4px 6px 4px 0;
+  border: 0;
+  border-radius: var(--pwa-radius-md);
+  color: var(--pwa-secondary);
+  background: transparent;
+  font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
+  text-align: left;
+}
+.pwa-root .pwa-process-group .pwa-thinking-process-row-action { cursor: pointer; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-process-row-action:hover { background: var(--pwa-hover); } }
+@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-process-row-action:active { background: var(--pwa-hover); } }
+.pwa-root .pwa-process-group .pwa-thinking-process-row-action:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
+.pwa-root .pwa-process-group .pwa-thinking-process-row-static { cursor: default; }
+
+/*
+ * 运行中思考的尾部预览：与标题同左缘（正文字号槽＋间隔），单行；放得下时左对齐，放不下时从左侧溢出、最新内容贴右，
+ * 溢出时左缘渐隐（data-overflow 由组件测量）。末尾伪元素只吸收剩余空间：有余量时把文字留在左侧，溢出时宽度为 0。
+ */
+.pwa-root .pwa-process-group .pwa-thinking-tail {
+  box-sizing: border-box;
+  height: calc(var(--pwa-text-list) * var(--pwa-leading-ui));
+  margin: 0 0 4px calc(var(--pwa-text-body) + var(--pwa-space-xs));
+  overflow: hidden;
+  display: flex;
+  justify-content: flex-end;
+  color: var(--pwa-secondary);
+  font: var(--pwa-weight-regular) var(--pwa-text-list)/var(--pwa-leading-ui) var(--pwa-font-ui);
+}
+.pwa-root .pwa-process-group .pwa-thinking-tail::after { content: ""; flex: 1 0 0; }
+.pwa-root .pwa-process-group .pwa-thinking-tail[data-overflow] { mask-image: linear-gradient(to right, transparent, black 2em); }
+.pwa-root .pwa-process-group .pwa-thinking-tail > p { flex: none; margin: 0; white-space: pre; }

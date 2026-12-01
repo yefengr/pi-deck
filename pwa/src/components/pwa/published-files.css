@@ -1,0 +1,53 @@
+.pwa-root .pwa-published-file { min-width: 0; color: var(--pwa-ink); }
+/* 只限制图片预览的宽度；文件名与操作行始终占满阅读列，各文件的操作列落在同一条竖线上。 */
+.pwa-root .pwa-published-file.is-image > .pwa-published-image, .pwa-root .pwa-published-file.is-image > .pwa-published-placeholder { max-width: 560px; }
+/* 行首图标与行尾操作图标的字形贴齐阅读列左右边缘，点击区向外越出。 */
+.pwa-root .pwa-published-row { display: flex; align-items: center; gap: 8px; min-height: var(--pwa-hit-target); padding: 4px 0; border-radius: var(--pwa-radius-md); }
+.pwa-root .pwa-published-row > svg { flex: none; color: var(--pwa-secondary); }
+.pwa-root .pwa-published-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--pwa-space-pair); }
+.pwa-root .pwa-published-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-published-meta, .pwa-root .pwa-published-error { font-size: var(--pwa-text-meta); line-height: 1.4; color: var(--pwa-secondary); overflow-wrap: anywhere; }
+.pwa-root .pwa-published-error { color: var(--pwa-error); }
+.pwa-root .pwa-published-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 2px; margin-inline-end: calc((var(--pwa-icon-control) - var(--pwa-hit-target)) / 2); }
+/* 可预览文件保留两个44px操作槽和既有间隔，获取／取消交接不挤动名称。 */
+.pwa-root .pwa-published-actions[data-previewable] { min-width: calc(var(--pwa-hit-target) * 2 + 2px); }
+/* 进度占用大小行：行高与大小文字一致，状态文字等宽数字避免百分比变化时抖动。 */
+.pwa-root .pwa-published-progress { display: flex; align-items: center; gap: 8px; }
+.pwa-root .pwa-published-progress .mantine-Progress-root { flex: 1; min-width: 48px; max-width: 160px; }
+.pwa-root .pwa-published-progress [role="status"] { flex: none; font-variant-numeric: tabular-nums; }
+/* 状态行固定一行：错误文字截断，完整内容由 title 提供。 */
+.pwa-root .pwa-published-slot { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.pwa-root .pwa-published-image { display: block; width: 100%; border: 0; padding: 0; background: var(--pwa-panel); cursor: zoom-in; border-radius: var(--pwa-radius-lg); overflow: hidden; }
+.pwa-root .pwa-published-image img { display: block; width: 100%; max-height: 420px; border-radius: var(--pwa-radius-lg); object-fit: contain; }
+.pwa-root .pwa-published-placeholder { min-height: 160px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; padding: 20px; border-radius: var(--pwa-radius-lg); background: var(--pwa-panel); color: var(--pwa-secondary); text-align: center; }
+/* 文件阅读器与工具详情阅读器一样始终保持直角。 */
+.pwa-root .pwa-file-reader { display: flex; flex-direction: column; overflow: hidden; max-width: 100vw; border-radius: 0; color: var(--pwa-ink); background: var(--pwa-bg); box-shadow: var(--pwa-shadow-modal); }
+/* 与工具详情阅读器一致：顶栏与正文同用主界面 bg，状态栏与主界面同色。 */
+.pwa-root .pwa-file-reader-header { gap: var(--pwa-space-2xs); padding-right: calc(8px + var(--pwa-safe-right)); padding-left: var(--pwa-gutter); background: var(--pwa-bg); }
+/* 长文件名单行省略，完整名称见 title 提示。 */
+.pwa-root .pwa-file-reader-header h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; font: var(--pwa-weight-strong) var(--pwa-text-title)/var(--pwa-leading-ui) var(--pwa-font-ui); text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-file-reader-body { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0; overflow: hidden; }
+.pwa-root .pwa-file-reader-scroll { flex: 1; min-height: 0; padding: 16px calc(var(--pwa-gutter) + var(--pwa-safe-right)) max(var(--pwa-gutter), var(--pwa-safe-bottom)) var(--pwa-gutter); overflow: auto; overscroll-behavior: contain; }
+/* 围栏代码是原始 pre：块内横向滚动，不撑宽阅读器正文，否则整块正文都会被右滑返回排除。 */
+.pwa-root .pwa-file-markdown pre { box-sizing: border-box; max-width: 100%; margin: 8px 0; padding: 12px; overflow-x: auto; border-radius: var(--pwa-radius-lg); color: var(--pwa-code-text); background: var(--pwa-code-surface); font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); }
+.pwa-root .pwa-file-markdown pre code { padding: 0; color: inherit; background: transparent; font: inherit; white-space: pre; overflow-wrap: normal; }
+.pwa-root .pwa-file-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); }
+.pwa-root .pwa-file-image-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 20px; overflow: hidden; background: var(--pwa-panel); touch-action: none; }
+/* 下拉关闭期间图片可越出舞台，不被舞台边界裁切。 */
+.pwa-root .pwa-file-image-stage[data-image-pull] { overflow: visible; }
+.pwa-root .pwa-file-image-stage img { max-width: 100%; max-height: 100%; border-radius: var(--pwa-radius-lg); object-fit: contain; user-select: none; pointer-events: none; }
+/* clone仅拥有图片几何，阅读器背景原位淡化；退出和资源释放仍由Drawer负责。 */
+.pwa-root .pwa-published-image-transition { position: fixed; z-index: var(--pwa-z-image-transition); display: block; max-width: none; max-height: none; margin: 0; border-radius: var(--pwa-radius-lg); object-fit: fill; pointer-events: none; user-select: none; visibility: visible; }
+.pwa-root .pwa-file-zoom { display: flex; justify-content: center; gap: 4px; padding: 8px calc(8px + var(--pwa-safe-right)) max(8px, var(--pwa-safe-bottom)) 8px; }
+@media (max-width: 767.98px) {
+  .pwa-root .pwa-file-reader, .pwa-root .pwa-file-reader-scroll { touch-action: pan-y; }
+  .pwa-root .pwa-file-reader-scroll[data-swipe-horizontal] { touch-action: auto; }
+  .pwa-root .pwa-file-reader-header { padding-right: calc(4px + var(--pwa-safe-right)); padding-left: calc(4px + var(--pwa-safe-left)); }
+  .pwa-root .pwa-file-reader-scroll { padding: 16px calc(16px + var(--pwa-safe-right)) max(16px, var(--pwa-safe-bottom)) calc(16px + var(--pwa-safe-left)); }
+  .pwa-root .pwa-published-row { flex-wrap: wrap; }
+  .pwa-root .pwa-published-actions { margin-left: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Mantine已挂载Transition可能保留旧数值；系统偏好在当前帧取消几何并缩短淡化。 */
+  .pwa-root :is(.pwa-file-reader, .pwa-file-reader-overlay)[data-image-reader][style] { transition-duration: var(--pwa-duration-fade) !important; }
+}

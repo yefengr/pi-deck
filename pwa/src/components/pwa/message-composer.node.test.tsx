@@ -1,0 +1,124 @@
+import { expect, test } from "vitest";
+import type { ComponentProps } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ComposerAttachmentMenu, MessageComposer } from "./message-composer";
+import { PwaUiProvider } from "./pwa-ui-provider";
+
+const commonProps = {
+  attachments: [], canAttach: true, sendingAttachments: false, isOnline: true, stopping: false,
+  onDraftChange: () => {}, onSend: () => {}, onStop: () => {}, onAddFiles: () => {},
+  onRemoveAttachment: () => {}, onRetryAttachment: () => {}, commandModels: [], commandCurrentModel: null,
+  commandCurrentModelFallback: null, commandThinking: "off" as const, commandPendingAction: null,
+  onNewSession: () => {}, onCompactSession: () => {}, onSetModel: () => {}, onSetThinking: () => {}, onCommandsOpen: () => {},
+};
+function renderComposer(overrides: Partial<ComponentProps<typeof MessageComposer>> = {}) {
+  return renderToStaticMarkup(<PwaUiProvider><MessageComposer {...commonProps} draft="" isWorking={false} {...overrides} /></PwaUiProvider>);
+}
+function button(html: string, label: string) {
+  return html.match(new RegExp(`<button\\b(?=[^>]*\\baria-label="${label}")[^>]*>(?:(?!<\\/button>)[\\s\\S])*?<\\/button>`))?.[0] ?? "";
+}
+const attachment = { id: "file", fileName: "notes.txt", byteLength: 1024, status: "draft" as const };
+
+test("renders Mantine textarea, attachment menu and a disabled empty Send", () => {
+  const html = renderComposer();
+  expect(html).toContain('rows="1"');
+  expect(html).toContain('placeholder="Message your agent…"');
+  expect(button(html, "Add attachments")).toMatch(/pwa-composer-icon/);
+  expect(button(html, "Pi commands")).toMatch(/aria-expanded="false"/);
+  expect(button(html, "Send message")).toMatch(/disabled=""/);
+  expect(button(html, "Send message")).toMatch(/lucide-arrow-up/);
+  expect(html).not.toContain("pwa-composer-menu-panel");
+  // 提示插槽常驻以过渡高度，没有提示时不渲染提示行本身。
+  expect(html).not.toContain("pwa-composer-hint-line");
+  expect(html).toContain('multiple=""');
+  expect(html).toContain('accept="image/*"');
+});
+
+test("history recovery disables Send without locking the draft or Stop", () => {
+  const html = renderComposer({ draft: "Keep this draft", sendReady: false });
+  expect(button(html, "Send message")).toContain('disabled=""');
+  expect(html).toContain("Keep this draft</textarea>");
+  expect(html.match(/<textarea[^>]*>/)?.[0]).not.toMatch(/disabled|readOnly/);
+  expect(button(renderComposer({ isWorking: true, sendReady: false }), "Stop current task")).not.toContain('disabled=""');
+  expect(button(renderComposer({ draft: "Ready" }), "Send message")).not.toContain('disabled=""');
+});
+
+test("renders the opened Mantine attachment menu", () => {
+  const html = renderToStaticMarkup(<PwaUiProvider><ComposerAttachmentMenu disabled={false} opened onChange={() => {}} onChooseFiles={() => {}} onUseCamera={() => {}} withinPortal={false} /></PwaUiProvider>);
+  expect(button(html, "Add attachments")).toContain('aria-expanded="true"');
+  expect(html).toContain("Choose files");
+  expect(html).toContain("Use camera");
+  expect(html).toContain('role="menuitem"');
+  expect(html).toContain("bottom:auto");
+});
+
+const reconnectingHint = { text: "Reconnecting…", tone: "neutral" as const, busy: true };
+
+test("keeps offline text editable and places its one hint and the attachments inside the card above the text", () => {
+  // 断线 3 秒内的抖动不提示：只有应用层给出连接提示时才出现提示行（ADR-20261105）。
+  expect(renderComposer({ isOnline: false, canAttach: false })).not.toContain("pwa-composer-hint-line");
+  const html = renderComposer({ isOnline: false, canAttach: false, attachments: [attachment], connectionHint: reconnectingHint });
+  expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('disabled=""');
+  expect(button(html, "Pi commands")).toContain('disabled=""');
+  expect(button(html, "Send message")).toContain('disabled=""');
+  const card = html.indexOf('class="pwa-composer-card"');
+  expect(card).toBeGreaterThan(-1);
+  expect(html.indexOf("pwa-composer-hint-line")).toBeGreaterThan(card);
+  expect(html.indexOf("pwa-composer-hint-line")).toBeLessThan(html.indexOf("pwa-attachment-tiles"));
+  expect(html.indexOf("pwa-attachment-tiles")).toBeLessThan(html.indexOf("<textarea"));
+  // 附件提示优先于连接提示，同一时刻只有一行。
+  const explicit = renderComposer({ isOnline: false, attachmentNotice: "Uploads paused", connectionHint: reconnectingHint });
+  expect(explicit).toContain("Uploads paused");
+  expect(explicit).not.toContain("Reconnecting…");
+});
+
+test("locks adding/text/sending during upload without disabling individual cancellation", () => {
+  const html = renderComposer({ draft: "Review these files", attachments: [{ ...attachment, status: "uploading", receivedBytes: 512 }], sendingAttachments: true });
+  expect(button(html, "Cancel notes.txt")).not.toContain('disabled=""');
+  expect(button(html, "Add attachments")).toContain('disabled=""');
+  expect(button(html, "Send message")).toContain('disabled=""');
+  expect(html.match(/<textarea[^>]*>/)?.[0]).toContain('readOnly=""');
+  expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('disabled=""');
+  expect(html).toContain("Review these files</textarea>");
+});
+
+test.each(["", "   "])("shows only Stop while working with an empty draft %j", draft => {
+  const html = renderComposer({ isWorking: true, draft });
+  expect(button(html, "Stop current task")).toMatch(/pwa-composer-stop/);
+  expect(button(html, "Stop current task")).toMatch(/data-variant="filled"/);
+  expect(html).not.toContain('aria-label="Send message"');
+  expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('disabled=""');
+});
+
+test.each([
+  { draft: "Continue this task", attachments: [] },
+  { draft: "", attachments: [attachment] },
+])("shows only an enabled Send while working with content to queue", overrides => {
+  const html = renderComposer({ isWorking: true, ...overrides });
+  expect(button(html, "Send message")).toMatch(/pwa-composer-send/);
+  expect(button(html, "Send message")).not.toContain('disabled=""');
+  expect(html).not.toContain('aria-label="Stop current task"');
+});
+
+test("shows one disabled pending Stop", () => {
+  const html = renderComposer({ isWorking: true, stopping: true });
+  expect(button(html, "Stopping current task")).toContain('disabled=""');
+  expect(button(html, "Stopping current task")).toContain("pwa-spin");
+  expect(html).not.toContain('aria-label="Send message"');
+});
+
+test("allows an attachment-only message but disables it when capability is unavailable", () => {
+  expect(button(renderComposer({ attachments: [attachment] }), "Send message")).not.toContain('disabled=""');
+  expect(button(renderComposer({ attachments: [attachment], canAttach: false }), "Send message")).toContain('disabled=""');
+});
+
+test("always renders the model and thinking chip, falling back to the settings label without model metadata", () => {
+  const html = renderComposer();
+  const chip = button(html, "Model and thinking settings, current Current model unavailable, thinking level off");
+  expect(chip).toMatch(/pwa-composer-model/);
+  expect(chip).toContain("Model and thinking");
+  expect(button(renderComposer({ isOnline: false }), "Model and thinking settings, current Current model unavailable, thinking level off")).toContain('disabled=""');
+
+  const known = renderComposer({ commandCurrentModel: { id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: "anthropic", reasoning: true, context_window: 200000, vision: true } });
+  expect(button(known, "Model and thinking settings, current Claude Sonnet 4, thinking level off")).toContain("Claude Sonnet 4");
+});

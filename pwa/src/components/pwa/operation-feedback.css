@@ -1,0 +1,5 @@
+/* 图标与状态文字统一取 6px 语义档（见 DESIGN「间距」）。 */
+/* 模型菜单的加载行；操作状态行已移到输入区与时间线。 */
+.pwa-operation-list-status { margin: 0; display: flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-secondary); }
+.pwa-operation-list-status > svg { flex: 0 0 auto; }
+.pwa-operation-model-pending { color: var(--pwa-running); }

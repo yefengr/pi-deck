@@ -1,0 +1,526 @@
+/*
+ * Pi Deck 设计 token：颜色角色、字体、圆角、层级与动效。
+ * 中性角色均为无彩灰（R=G=B）；主色只用于操作、链接、焦点与在线圆点，选中态用中性 selected。
+ * 取值与约束见 docs/DESIGN.md；颜色对比度约束由 pwa-theme-contrast 测试按本文件计算。
+ * 半透明色、color-mix 比例与元素透明度都取透明度刻度：32% 以内步长 4%，以上步长 8%（DESIGN「透明度」）。
+ */
+:root,
+:root[data-mantine-color-scheme="light"] {
+  color-scheme: light;
+  --pwa-bg: #FFFFFF;
+  --pwa-surface: #FFFFFF;
+  --pwa-panel: #F7F7F7;
+  /* 设置页分组列表的页面底：浅色用 panel 衬出 surface 分组；深色 panel 与 surface 过近，改用 bg。 */
+  --pwa-grouped-bg: var(--pwa-panel);
+  /* 嵌在 bg 上的卡片底，只由 .pwa-card 引用：只靠底色差成形，不描边；分组列表页（grouped-bg）上改为 surface。 */
+  --pwa-card: var(--pwa-panel);
+  --pwa-message: #F2F2F2;
+  --pwa-hover: #EBEBEB;
+  --pwa-selected: #E5E5E5;
+  --pwa-neutral-active: #DEDEDE;
+  --pwa-disabled-bg: #F0F0F0;
+  /* 色调填充：次级按钮与状态标签的无边框底色，依次为常态、悬停、按下。 */
+  --pwa-tonal: #EBEBEB;
+  --pwa-tonal-hover: #E0E0E0;
+  --pwa-tonal-active: #D6D6D6;
+  --pwa-ink: #2A2A2A;
+  --pwa-secondary: #606060;
+  --pwa-soft-ink: #4A4A4A;
+  --pwa-line: #E0E0E0;
+  --pwa-separator-regular: #00000014;
+  --pwa-separator-hairline: #0000001F;
+  --pwa-edge-regular: #0000001F;
+  --pwa-edge-hairline: #00000033;
+  --pwa-control-line: #878787;
+  --pwa-accent: #446396;
+  --pwa-accent-hover: #395687;
+  --pwa-accent-active: #2E4A78;
+  --pwa-on-accent: #FFFFFF;
+  --pwa-scrim: #00000047;
+  --pwa-shadow-color: #00000014;
+  --pwa-shadow-contact-color: #0000001F;
+  --pwa-shadow-composer: 0 1px 2px var(--pwa-shadow-contact-color), 0 6px 20px var(--pwa-shadow-color);
+  /* 卡片底边接近可见区域底边时（触屏浏览器标签页下方 8、主屏 PWA 聚焦后为 0）：投影改为上移 6px、内缩 6px，
+     只向上方和两侧散开，底边处浓度不足 1%，不留截断硬边。 */
+  --pwa-shadow-composer-docked: 0 1px 2px var(--pwa-shadow-contact-color), 0 -6px 20px -6px var(--pwa-shadow-color);
+  /* 常驻导航比临时浮层更轻：接触层 8%、投影 4%，不改变浮层与 Composer 的阴影。 */
+  --pwa-shadow-sidebar: 0 1px 2px #00000014, 0 2px 8px #0000000A;
+  /* 文字选区：主色 20%，半透明以随气泡、代码块等底色变化，文字保持原色。 */
+  --pwa-selection: #44639633;
+  --pwa-complete: #347953;
+  --pwa-complete-wash: #EAF3EC;
+  --pwa-running: #90611F;
+  --pwa-running-wash: #F9F2E6;
+  --pwa-error: #AE463E;
+  --pwa-error-wash: #F8ECEA;
+  --pwa-error-hover: #973B34;
+  --pwa-error-active: #82312C;
+  --pwa-on-status: #FFFFFF;
+  --pwa-code-bg: #272727;
+  --pwa-code-muted: #C2C2C2;
+  /* 成段代码与工具输出：浅色主题在 panel 上，语法色取浅色版本。 */
+  --pwa-code-surface: var(--pwa-panel);
+  --pwa-code-text: var(--pwa-ink);
+  --pwa-code-dim: var(--pwa-secondary);
+  --pwa-syntax-keyword: #446396;
+  --pwa-syntax-string: #347953;
+  --pwa-syntax-number: #90611F;
+  --pwa-syntax-error: #AE463E;
+  --pwa-syntax-comment: #606060;
+  --pwa-syntax-punctuation: #4A4A4A;
+  --pwa-syntax-function: #6A5590;
+  --pwa-syntax-type: #2C6E75;
+}
+
+:root[data-mantine-color-scheme="dark"] {
+  color-scheme: dark;
+  --pwa-bg: #1E1E1E;
+  --pwa-surface: #2D2D2D;
+  --pwa-panel: #282828;
+  --pwa-grouped-bg: var(--pwa-bg);
+  --pwa-card: var(--pwa-surface);
+  --pwa-message: #353535;
+  --pwa-hover: #353535;
+  --pwa-selected: #3A3A3A;
+  --pwa-neutral-active: #404040;
+  --pwa-disabled-bg: #2A2A2A;
+  --pwa-tonal: #404040;
+  --pwa-tonal-hover: #4A4A4A;
+  --pwa-tonal-active: #545454;
+  --pwa-ink: #F0F0F0;
+  --pwa-secondary: #BCBCBC;
+  --pwa-soft-ink: #D4D4D4;
+  --pwa-line: #464646;
+  --pwa-separator-regular: #FFFFFF1F;
+  --pwa-separator-hairline: #FFFFFF29;
+  --pwa-edge-regular: #FFFFFF29;
+  --pwa-edge-hairline: #FFFFFF3D;
+  --pwa-control-line: #848484;
+  --pwa-accent: #98B8E6;
+  --pwa-accent-hover: #A6C3ED;
+  --pwa-accent-active: #B4CEF4;
+  --pwa-on-accent: #142237;
+  --pwa-scrim: #0000008F;
+  --pwa-shadow-color: #00000047;
+  --pwa-shadow-contact-color: #00000052;
+  --pwa-shadow-composer: none;
+  --pwa-shadow-composer-docked: none;
+  --pwa-shadow-sidebar: none;
+  --pwa-selection: #98B8E63D;
+  --pwa-complete: #95CBA8;
+  --pwa-complete-wash: #26392E;
+  --pwa-running: #DFBA77;
+  --pwa-running-wash: #3D3528;
+  --pwa-error: #EFA39B;
+  --pwa-error-wash: #422F30;
+  --pwa-error-hover: #F4B2AC;
+  --pwa-error-active: #F8C4BD;
+  --pwa-on-status: #1E1E1E;
+  --pwa-code-bg: #191919;
+  --pwa-code-muted: #BEBEBE;
+  /* 深色主题的成段代码与工具输出在 code-bg 上，语法色取深色版本。 */
+  --pwa-code-surface: var(--pwa-code-bg);
+  --pwa-code-text: var(--pwa-code-ink);
+  --pwa-code-dim: var(--pwa-code-muted);
+  --pwa-syntax-keyword: #98B8E6;
+  --pwa-syntax-string: #95CBA8;
+  --pwa-syntax-number: #DFBA77;
+  --pwa-syntax-error: #EFA39B;
+  --pwa-syntax-comment: #C2C2C2;
+  --pwa-syntax-punctuation: #D4D4D4;
+  --pwa-syntax-function: #D2C3EE;
+  --pwa-syntax-type: #8FD0D6;
+}
+
+/* Mantine 在首屏脚本写入 root 属性前，先按系统深色偏好取值。 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mantine-color-scheme]) {
+    color-scheme: dark;
+    --pwa-bg: #1E1E1E;
+    --pwa-surface: #2D2D2D;
+    --pwa-panel: #282828;
+    --pwa-grouped-bg: var(--pwa-bg);
+    --pwa-card: var(--pwa-surface);
+    --pwa-message: #353535;
+    --pwa-hover: #353535;
+    --pwa-selected: #3A3A3A;
+    --pwa-neutral-active: #404040;
+    --pwa-disabled-bg: #2A2A2A;
+    --pwa-tonal: #404040;
+    --pwa-tonal-hover: #4A4A4A;
+    --pwa-tonal-active: #545454;
+    --pwa-ink: #F0F0F0;
+    --pwa-secondary: #BCBCBC;
+    --pwa-soft-ink: #D4D4D4;
+    --pwa-line: #464646;
+    --pwa-separator-regular: #FFFFFF1F;
+    --pwa-separator-hairline: #FFFFFF29;
+    --pwa-edge-regular: #FFFFFF29;
+    --pwa-edge-hairline: #FFFFFF3D;
+    --pwa-control-line: #848484;
+    --pwa-accent: #98B8E6;
+    --pwa-accent-hover: #A6C3ED;
+    --pwa-accent-active: #B4CEF4;
+    --pwa-on-accent: #142237;
+    --pwa-scrim: #0000008F;
+    --pwa-shadow-color: #00000047;
+    --pwa-shadow-contact-color: #00000052;
+    --pwa-shadow-composer: none;
+    --pwa-shadow-composer-docked: none;
+    --pwa-shadow-sidebar: none;
+    --pwa-selection: #98B8E63D;
+    --pwa-complete: #95CBA8;
+    --pwa-complete-wash: #26392E;
+    --pwa-running: #DFBA77;
+    --pwa-running-wash: #3D3528;
+    --pwa-error: #EFA39B;
+    --pwa-error-wash: #422F30;
+    --pwa-error-hover: #F4B2AC;
+    --pwa-error-active: #F8C4BD;
+    --pwa-on-status: #1E1E1E;
+    --pwa-code-bg: #191919;
+    --pwa-code-muted: #BEBEBE;
+    --pwa-code-surface: var(--pwa-code-bg);
+    --pwa-code-text: var(--pwa-code-ink);
+    --pwa-code-dim: var(--pwa-code-muted);
+    --pwa-syntax-keyword: #98B8E6;
+    --pwa-syntax-string: #95CBA8;
+    --pwa-syntax-number: #DFBA77;
+    --pwa-syntax-error: #EFA39B;
+    --pwa-syntax-comment: #C2C2C2;
+    --pwa-syntax-punctuation: #D4D4D4;
+    --pwa-syntax-function: #D2C3EE;
+    --pwa-syntax-type: #8FD0D6;
+  }
+}
+
+:root {
+  /* 深色代码底在两种主题下都是深色；其上的强调色固定使用深色版本。 */
+  --pwa-code-ink: #F2F2F2;
+  --pwa-code-accent: #98B8E6;
+
+  /* 带状态色的装饰边框：在 :root 上按当前主题的状态色与 line 计算，只辅助识别。 */
+  --pwa-error-line: color-mix(in srgb, var(--pwa-error) 40%, var(--pwa-line));
+  /* 色调危险入口的悬停底：错误轻底再混入 4% 错误色，浅色错误色文字约 4.6:1，再加深即低于 4.5:1。 */
+  --pwa-error-wash-hover: color-mix(in srgb, var(--pwa-error) 4%, var(--pwa-error-wash));
+
+  /* 元素透明度（DESIGN「透明度」）：动效端点只用 0 与 1，中间值只取这里的具名 token，均落在透明度刻度上。 */
+  /* 发送／停止按钮禁用；其余禁用态改用 disabled-bg 与 secondary，不靠透明度。 */
+  --pwa-opacity-disabled: 0.48;
+  /* 骨架屏保持轻微呼吸；运行点改为静态实心点，不再占用透明度档位。 */
+  --pwa-opacity-breathe: 0.72;
+  /* 会话内容接管骨架时的淡入起点；脚本副本 CONTENT_ENTER_OPACITY 由 pwa-script-token-guard 校验同值。 */
+  --pwa-opacity-enter: 0.32;
+
+  /*
+   * 发丝线的线宽与颜色，组件只引用 --pwa-hairline 与 --pwa-separator／--pwa-edge。
+   * separator 是行间与分区分隔，参照 iOS 27 调淡；edge 是浮层外框与内容格线，保持更清楚的边缘。
+   * 默认 1px 配常规档；浏览器实际画得出 0.5px 时（根元素 data-pwa-hairline，见 lib/ui/hairline.ts）
+   * 改为 0.5px 配较深一档，补偿线宽减半。
+   */
+  --pwa-hairline: 1px;
+  --pwa-separator: var(--pwa-separator-regular);
+  --pwa-edge: var(--pwa-edge-regular);
+
+  --pwa-font-ui: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+  --pwa-font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+  --pwa-text-meta: 13px;
+  --pwa-text-list: 14px;
+  --pwa-text-body: 16px;
+  --pwa-text-code: 14px;
+  --pwa-text-title: 18px;
+  --pwa-text-page: 24px;
+  /* Markdown 一、二级标题，与正文保持至少 2px 级差。 */
+  --pwa-text-heading: 20px;
+  --pwa-text-subheading: 18px;
+  --pwa-leading-body: 1.65;
+  --pwa-leading-ui: 1.4;
+  /* 页面标题与 Markdown 一、二级标题：字号越大行高倍数越小。 */
+  --pwa-leading-title: 1.25;
+  --pwa-leading-code: 1.55;
+  --pwa-weight-regular: 400;
+  --pwa-weight-strong: 600;
+
+  /*
+   * 行内图标与所在文字同号；图标按钮内的图标（size 20）在触控设备上加大。
+   * 行内图标用 non-scaling-stroke 保持实际线宽，按钮内与 600 字重文字并排时为 2px，其余为 1.5px。
+   * control-stroke 换算回 24 画布（1.5 × 24 ÷ 尺寸），由守卫校验与尺寸对应。
+   */
+  --pwa-icon-inline: 1em;
+  --pwa-icon-inline-stroke: 1.5;
+  --pwa-icon-inline-stroke-strong: 2;
+  /* 无同行文字的小型独立图形沿用原有三档尺寸。 */
+  --pwa-icon-compact: 16px;
+  --pwa-icon-control: 20px;
+  --pwa-icon-control-stroke: 1.8;
+
+  /* 叠层自下而上（DESIGN「叠层」）：全部叠层 Portal 到 .pwa-root，与工作区固定元素共用同一层叠上下文。 */
+  --pwa-z-composer: 3;
+  --pwa-z-sidebar-toggle: 7;
+  --pwa-z-workspace-float: 8;
+  --pwa-z-page: 20;
+  --pwa-z-reader: 30;
+  --pwa-z-image-transition: 31;
+  --pwa-z-navigation: 200;
+  --pwa-z-device-panel: 220;
+  --pwa-z-device-menu: 230;
+  --pwa-z-modal: 300;
+  --pwa-z-modal-top: 310;
+  --pwa-z-feedback: 400;
+  --pwa-z-status-backdrop: 500;
+
+  --pwa-radius-xs: 4px;
+  --pwa-radius-md: 8px;
+  --pwa-radius-lg: 12px;
+  /* 页面级嵌入容器（设置页分组、启动失败卡片）、底部弹出面板上沿与桌面悬浮侧栏。 */
+  --pwa-radius-xl: 16px;
+  /* 居中 Modal：最大的浮层表面，圆角大于菜单与卡片。 */
+  --pwa-radius-2xl: 24px;
+  /* 用户消息气泡：与内部圆角 8 的附件卡片同心（8 + 内边距 12）。 */
+  --pwa-radius-bubble: 20px;
+  /* Toast：单行高 44 的一半，与其 36 圆形关闭按钮同心（18 + 视觉内缩 4）；多行时仍是大圆角而非椭圆两端。 */
+  --pwa-radius-toast: 22px;
+  /* 胶囊：只用于单行的状态标签与浮动入口。 */
+  --pwa-radius-pill: 999px;
+  /* 主要输入操作表面独立于 Modal、Drawer 与贴边主区的圆角；与底部半径 18 的附件、发送圆形同心（18 + 内边距 10 + 视觉内缩 4）。 */
+  --pwa-radius-composer: 32px;
+  /* 消息列表在输入区上方的渐隐高度：正文在此距离内淡出到底色（DESIGN「Composer」）。 */
+  --pwa-composer-fade: 24px;
+  /* 渐隐先慢后快（约 ease-in）：线性渐变的起点会显出一条淡边；各段不透明度取透明度刻度。 */
+  --pwa-composer-fade-gradient: linear-gradient(transparent, color-mix(in srgb, var(--pwa-bg) 16%, transparent) 25%, color-mix(in srgb, var(--pwa-bg) 48%, transparent) 50%, color-mix(in srgb, var(--pwa-bg) 80%, transparent) 75%, var(--pwa-bg));
+
+  /* 通用间距档位，按内容关系选用（见 DESIGN「间距」）；Mantine spacing 2xs–2xl 依次引用 4／8／12／16／24／32／48。
+     页面 gutter（桌面 20、移动 16）不是通用档位，由布局层单独定义。 */
+  --pwa-space-2xs: 4px;
+  --pwa-space-xs: 8px;
+  --pwa-space-sm: 12px;
+  --pwa-space-md: 16px;
+  --pwa-space-lg: 24px;
+  --pwa-space-xl: 32px;
+  --pwa-space-2xl: 48px;
+
+  /* 领域细档：2／6／10，只用于 DESIGN「间距」细档表列出的语义，不作为通用档位；新语义先补表再使用。 */
+  --pwa-space-pair: 2px;
+  --pwa-space-status: 6px;
+  --pwa-space-composer: 10px;
+  /* 菜单行左右内边距取通用档位 12：加上浮层面板内边距 4，菜单文字距面板边缘 16，与移动页面 gutter 同值。 */
+  --pwa-space-menu-pad: 12px;
+
+  /* 浮起两层：贴边接触层（shadow-contact-color）勾出下缘，大范围淡投影提供高度；Composer 同理（深色 Composer 不用阴影）。 */
+  --pwa-shadow-float: 0 1px 2px var(--pwa-shadow-contact-color), 0 4px 16px var(--pwa-shadow-color);
+  --pwa-shadow-modal: 0 12px 32px var(--pwa-shadow-color);
+
+  --pwa-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --pwa-ease-enter: cubic-bezier(0, 0, 0, 1);
+  --pwa-ease-exit: cubic-bezier(0.3, 0, 1, 1);
+  /* 内容与空间变化（气泡与新行进入、折叠展开收起、Toast、Modal、浮动入口、侧栏、图片几何、发送跟随与内容淡入）的出现与移动。
+     参照 iOS 无回弹弹簧（体感时长等于过渡时长、临界阻尼），按 33 个等距采样点归一化到终点；操作反馈层（按压、悬停、菜单）不随之改变。 */
+  --pwa-ease-content: linear(0, 0.017, 0.06, 0.12, 0.189, 0.261, 0.334, 0.405, 0.472, 0.535, 0.592, 0.644, 0.691, 0.733, 0.771, 0.803, 0.832, 0.858, 0.88, 0.899, 0.915, 0.93, 0.942, 0.953, 0.962, 0.97, 0.976, 0.982, 0.987, 0.991, 0.994, 0.997, 1);
+  /* 自动收起：弹簧起步平缓，不会出现标准曲线前段过陡造成的一帧塌陷，与内容曲线统一。 */
+  --pwa-ease-settle: var(--pwa-ease-content);
+  /* 时长档位：毫秒值只在这里定义，组件时长 token 只引用档位；减少动态效果时统一改写档位（见文末）。
+     新增动效先挑最接近的档位，真机调速只改一处。 */
+  --pwa-tier-press: 90ms;
+  --pwa-tier-quick: 120ms;
+  --pwa-tier-short: 160ms;
+  --pwa-tier-leave: 200ms;
+  --pwa-tier-respond: 240ms;
+  --pwa-tier-return: 280ms;
+  --pwa-tier-fade-in: 320ms;
+  --pwa-tier-panel: 360ms;
+  --pwa-tier-appear: 400ms;
+  --pwa-duration-sidebar: var(--pwa-tier-panel);
+  /* 设置页与 Drawer 的进入／离开（含松手收尾与遮罩），内容曲线；离开更快。 */
+  --pwa-duration-page: var(--pwa-tier-panel);
+  --pwa-duration-page-out: var(--pwa-tier-return);
+  --pwa-duration-drawer: var(--pwa-tier-panel);
+  --pwa-duration-drawer-out: var(--pwa-tier-return);
+  /* 桌面等没有导航退出的入口切换会话前的淡出；移动导航中的选择随 drawer-out 淡出。 */
+  --pwa-duration-switch-out: var(--pwa-tier-leave);
+  --pwa-duration-modal-in: var(--pwa-tier-appear);
+  --pwa-duration-modal-out: var(--pwa-tier-leave);
+  /* 思考行左侧旋转图标槽展开与收回，两个方向同长。 */
+  --pwa-duration-collapse-in: var(--pwa-tier-appear);
+  --pwa-duration-collapse-out: var(--pwa-tier-return);
+  /* 过程组自动收起（正文接续或本轮结束）：与手动收起同长，正文不为它多等。 */
+  --pwa-duration-collapse-settle: var(--pwa-tier-return);
+  /* 主屏 PWA 输入区随软键盘停靠：脚本约在 iOS 整页上推（约 250ms）开始后 50ms 检测到键盘并立即停靠，停靠与剩余的上推同时结束，
+     并入上推、不单独出现。抬起仍按 drawer-out，与键盘收起同时开始。 */
+  --pwa-duration-keyboard-dock: var(--pwa-tier-leave);
+  --pwa-duration-image-in: var(--pwa-tier-appear);
+  --pwa-duration-image-out: var(--pwa-tier-return);
+  /* 图片阅读器内的双击与按钮缩放。 */
+  --pwa-duration-image-zoom: var(--pwa-tier-fade-in);
+  /* 越界后松手弹回：图片捏合缩小到原始大小以下或放大到上限以上、Toast 朝关闭的反方向拖动。 */
+  --pwa-duration-overscroll: var(--pwa-tier-return);
+  --pwa-duration-toast: var(--pwa-tier-appear);
+  /* 只用于 Toast 离开；toast 同时是浮动入口与局部提示的出现时长，不随之改变。 */
+  --pwa-duration-toast-out: var(--pwa-tier-leave);
+  --pwa-duration-fade: var(--pwa-tier-quick);
+  --pwa-duration-message-in: var(--pwa-tier-appear);
+  /* 「最新」的逐帧滚动，与发送跟随同长。 */
+  --pwa-duration-scroll-latest: var(--pwa-tier-appear);
+  /* 短列表增删时其余项补位（排队抽屉、附件行、在线 Pi）。 */
+  --pwa-duration-reorder: var(--pwa-tier-return);
+  --pwa-duration-press-in: var(--pwa-tier-press);
+  /* 松开恢复：按钮缩放回弹与行按下底色淡出。 */
+  --pwa-duration-press-out: var(--pwa-tier-respond);
+  --pwa-duration-menu-in: var(--pwa-tier-respond);
+  --pwa-duration-menu-out: var(--pwa-tier-short);
+  /* 菜单内切换子视图：面板高度过渡与新视图淡入。 */
+  --pwa-duration-menu-resize: var(--pwa-tier-return);
+  --pwa-duration-menu-view: var(--pwa-tier-leave);
+  /* 原位图标替换：复制对勾、发送与停止互换、发送按钮可用态。 */
+  --pwa-duration-feedback: var(--pwa-tier-short);
+  /* Switch：滑块位置与底色。 */
+  --pwa-duration-toggle: var(--pwa-tier-return);
+  --pwa-duration-toggle-track: var(--pwa-tier-leave);
+  /* 浅色与深色切换的整屏交叉淡化。 */
+  --pwa-duration-appearance: var(--pwa-tier-fade-in);
+  /* 减少动态效果时所有档位统一改写为此值；独立于档位，不能引用档位（否则改写后自我引用）。 */
+  --pwa-duration-reduced: 120ms;
+  /* 只作用于内部绘制层；外层44px命中区与焦点轮廓不缩放。 */
+  --pwa-press-icon-scale: 0.97;
+  --pwa-press-button-scale: 0.98;
+  /* 菜单与 Popover 从触发按钮展开的起始缩放，乘以 --pwa-motion-shift 后减少动态效果时为 1。 */
+  --pwa-menu-scale: 0.9;
+  /* 图标替换时新图标的起始缩放。 */
+  --pwa-swap-scale: 0.8;
+  /* 居中 Modal、Toast 与浮动入口进出时的位移距离，乘以 --pwa-motion-shift。 */
+  --pwa-overlay-shift: 12px;
+  /* 新发送气泡从下方进入、折叠内容收起时上移的距离，乘以 --pwa-motion-shift。 */
+  --pwa-message-shift: 12px;
+  --pwa-collapse-shift: 8px;
+  /* 密度按输入能力而非视口宽度决定；混合设备保持可触控。 */
+  --pwa-menu-row-padding: 6px;
+  --pwa-navigation-row-padding: 6px;
+  --pwa-menu-visual-inset: 0px;
+  /* 切换会话后新内容与流式新文字的淡入。 */
+  --pwa-duration-content: var(--pwa-tier-fade-in);
+  /* 无限循环：旋转一圈、骨架呼吸一个周期，配 linear；减少动态效果时循环直接暂停，不替换时长。 */
+  --pwa-duration-spin: 1.3s;
+  --pwa-duration-breathe: 2s;
+  /* 位移类动效乘以该系数；减少动态效果时为 0，只保留透明度淡化。 */
+  --pwa-motion-shift: 1;
+
+  --pwa-safe-top: env(safe-area-inset-top, 0px);
+  /* 顶栏首行高度，不含安全区；会话标题区、导航、阅读器与移动设置页共用。 */
+  --pwa-topbar-height: 48px;
+  /* 最小点击区（DESIGN「按钮尺寸」）；同高的行、输入框与操作槽共用，不随字号档位缩放。 */
+  --pwa-hit-target: 44px;
+  /* 常规按钮与文字按钮的高度：默认按触控取 44，纯细指针时为 36（见 pwa-controls.css）。 */
+  --pwa-button-height: 44px;
+  /* 常规按钮与文字按钮的圆角：默认按触控取胶囊（单行高 44 的一半；文字换行时仍是大圆角，不成椭圆两端），纯细指针时为 8（见 pwa-controls.css）。 */
+  --pwa-button-radius: var(--pwa-radius-toast);
+  /* 行内文字操作的视觉底（Toast 操作、输入区提示操作、模型标签）：均为单行，触控取胶囊，纯细指针时为 8。 */
+  --pwa-chip-radius: var(--pwa-radius-pill);
+  --pwa-safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* 横屏刘海与圆角的左右安全区；只由实际贴住该屏幕边缘的布局层使用，同一边不重复叠加（见 DESIGN「安全区」）。 */
+  --pwa-safe-left: env(safe-area-inset-left, 0px);
+  --pwa-safe-right: env(safe-area-inset-right, 0px);
+  /* 应用整体高度；独立窗口见下方覆盖。 */
+  --pwa-app-height: 100dvh;
+}
+
+/* 字号档位：放大字号与行内图标，间距、其他图标、点击区与断点不随档位缩放。 */
+:root[data-pwa-text-size="large"] {
+  --pwa-text-meta: 14px;
+  --pwa-text-list: 16px;
+  --pwa-text-body: 18px;
+  --pwa-text-code: 16px;
+  --pwa-text-title: 20px;
+  --pwa-text-page: 28px;
+  --pwa-text-heading: 22px;
+  --pwa-text-subheading: 20px;
+  --pwa-icon-compact: 18px;
+}
+
+:root[data-pwa-text-size="xlarge"] {
+  --pwa-text-meta: 15px;
+  --pwa-text-list: 18px;
+  --pwa-text-body: 20px;
+  --pwa-text-code: 18px;
+  --pwa-text-title: 22px;
+  --pwa-text-page: 32px;
+  --pwa-text-heading: 24px;
+  --pwa-text-subheading: 22px;
+  --pwa-icon-compact: 20px;
+}
+
+/*
+ * 触控设备的字号基准：手机与平板的阅读字号大于桌面，参照 iOS 正文 17。
+ * 按主输入方式区分而不按宽度，桌面窄窗口不变；代码块标准档保持 14，避免窄屏上每行可见字符过少。
+ */
+@media (pointer: coarse) {
+  :root {
+    --pwa-text-meta: 14px;
+    --pwa-text-list: 16px;
+    --pwa-text-body: 17px;
+    --pwa-text-page: 28px;
+    --pwa-text-heading: 22px;
+    --pwa-text-subheading: 20px;
+    --pwa-icon-control: 22px;
+    --pwa-icon-control-stroke: 1.636;
+  }
+
+  :root[data-pwa-text-size="large"] {
+    --pwa-text-meta: 15px;
+    --pwa-text-list: 18px;
+    --pwa-text-body: 19px;
+    --pwa-text-page: 30px;
+    --pwa-text-heading: 24px;
+    --pwa-text-subheading: 22px;
+  }
+
+  :root[data-pwa-text-size="xlarge"] {
+    --pwa-text-meta: 16px;
+    --pwa-text-list: 20px;
+    --pwa-text-body: 21px;
+    --pwa-text-heading: 26px;
+    --pwa-text-subheading: 24px;
+  }
+}
+
+/* 发丝线档位：0.5px 只在此处定义，正式 CSS 的边框宽度引用 --pwa-hairline。 */
+:root[data-pwa-hairline] {
+  --pwa-hairline: 0.5px;
+  --pwa-separator: var(--pwa-separator-hairline);
+  --pwa-edge: var(--pwa-edge-hairline);
+}
+
+/*
+ * 主屏 PWA 的状态栏为 black-translucent 时，iOS 把初始包含块（height: 100%、inset: 0）缩短一个状态栏高度，
+ * 并在该高度裁切 fixed 盒，底部露出一条空白。独立窗口没有浏览器工具栏，100lvh 即整屏高度。
+ */
+@media (display-mode: standalone) {
+  :root { --pwa-app-height: 100lvh; }
+}
+
+/*
+ * 减少动态效果只跟随系统设置：取消位移、缩放与尺寸过渡，颜色与透明度改为短淡化；
+ * 加载与运行状态保留静态图标和文字，持续循环由活动可见性规则暂停。
+ */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --pwa-motion-shift: 0;
+    /* 只剩短淡化：脚本动画与 CSS 过渡一样退回标准曲线（CSS 过渡另由下方 !important 规则统一）。 */
+    --pwa-ease-content: var(--pwa-ease-standard);
+    --pwa-tier-press: var(--pwa-duration-reduced);
+    --pwa-tier-quick: var(--pwa-duration-reduced);
+    --pwa-tier-short: var(--pwa-duration-reduced);
+    --pwa-tier-leave: var(--pwa-duration-reduced);
+    --pwa-tier-respond: var(--pwa-duration-reduced);
+    --pwa-tier-return: var(--pwa-duration-reduced);
+    --pwa-tier-fade-in: var(--pwa-duration-reduced);
+    --pwa-tier-panel: var(--pwa-duration-reduced);
+    --pwa-tier-appear: var(--pwa-duration-reduced);
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-property: opacity, color, background-color, border-color, outline-color, visibility !important;
+    transition-timing-function: var(--pwa-ease-standard) !important;
+  }
+}

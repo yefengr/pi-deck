@@ -1,0 +1,363 @@
+/* 工作区骨架：导航常驻的桌面侧栏、会话标题区与主区阅读列；移动端单栏，标题区即顶栏。 */
+/* 页面 gutter、阅读列宽与阅读器宽度放在 :root，供工作区外的运行时提示条和 Portal 叠层共用。 */
+:root {
+  --pwa-gutter: 20px;
+  --pwa-reading-width: 680px;
+  /* 桌面右侧阅读器：内容宽 720，面板另加右安全区，由 .pwa-tool-reader 的 max-width 限制在视口内。 */
+  --pwa-reader-drawer-width: calc(720px + var(--pwa-safe-right));
+}
+
+/* 悬浮侧栏偏好宽度由 hook 注入；主区平铺全高，安全区只由实际贴边层承担。 */
+.pwa-root {
+  --pwa-sidebar-width: 280px;
+  /* 桌面悬浮侧栏与窗口上、左、下边缘的距离；桌面首行与输入区底部留白随之取同值，四周等距。 */
+  --pwa-float-inset: 12px;
+  --pwa-sidebar-span: calc(var(--pwa-sidebar-width) + var(--pwa-float-inset) + var(--pwa-safe-left));
+  --pwa-sidebar-motion: var(--pwa-duration-sidebar);
+  --pwa-main-safe-top: var(--pwa-safe-top);
+  --pwa-main-safe-left: 0px;
+  --pwa-main-safe-right: var(--pwa-safe-right);
+  --pwa-main-safe-bottom: var(--pwa-safe-bottom);
+  --pwa-main-inset-start: calc(var(--pwa-gutter) + var(--pwa-main-safe-left));
+  --pwa-main-inset-end: calc(var(--pwa-gutter) + var(--pwa-main-safe-right));
+  /* 主区底部留白：侧栏、分隔条、输入区与只读说明条共用，侧栏底边与 Composer 卡片底边对齐。 */
+  --pwa-composer-bottom: var(--pwa-float-inset);
+  --pwa-main-bottom-gap: max(var(--pwa-composer-bottom), var(--pwa-main-safe-bottom, var(--pwa-safe-bottom)));
+  /* 工作区页面以 bg 承载；悬浮侧栏不再给整条状态区铺 panel，移动导航与设置层另行覆盖。 */
+  --pwa-status-backdrop: var(--pwa-bg);
+}
+.pwa-root[data-sidebar-collapsed] { --pwa-main-safe-left: var(--pwa-safe-left); --pwa-status-backdrop: var(--pwa-bg); }
+/* 移动布局没有悬浮侧栏，输入区底部默认 16；下方主屏 PWA 与触屏标签页的规则在其后覆盖，顺序不能调换。 */
+@media (max-width: 767.98px) { .pwa-root { --pwa-composer-bottom: 16px; } }
+
+/* 工作区与设置页两层视图：设置页为当前视图时工作区隐藏但保持挂载，保留会话、草稿与阅读位置。
+   转场与右侧 Drawer 同一模型：工作区不动，设置层带模态阴影滑入，遮罩只在转场中由脚本淡入淡出。 */
+.pwa-root { position: relative; }
+.pwa-root .pwa-workspace-view { position: relative; isolation: isolate; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.pwa-root .pwa-page-scrim { position: absolute; z-index: var(--pwa-z-page); inset: 0; background: var(--pwa-scrim); opacity: 0; pointer-events: none; }
+.pwa-root .pwa-settings-view { position: absolute; z-index: var(--pwa-z-page); inset: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--pwa-grouped-bg); }
+/* 转场与跟手拖动期间保留阴影，页面表面始终为直角。 */
+.pwa-root[data-view-transition] .pwa-settings-view { border-radius: 0; box-shadow: var(--pwa-shadow-modal); }
+.pwa-root[data-view="settings"]:not([data-view-transition]) .pwa-workspace-view { visibility: hidden; }
+
+/* iOS 27 主屏 PWA 在页面顶边中点下方约 4px 处命中检测：命中元素或其祖先是 fixed 时，按其背景色铺实色状态栏；否则状态栏下方
+   加一段向下延伸的模糊，盖住顶栏。实色状态栏只在页面不延伸到状态栏下方时出现，因此 viewport 不设 viewport-fit=cover。
+   伪元素命中后按宿主元素处理，所以用真实元素，并放在全部叠层之上，导航、设置页与阅读器打开时同样命中。
+   iOS 只在盒高超过 10px 时直接读背景色（否则改为采样像素），取 12px；背景只裁到零高的内容盒，不绘制，也不接收点击。 */
+.pwa-root .pwa-status-backdrop { display: none; }
+@media (display-mode: standalone) {
+  .pwa-root .pwa-status-backdrop { position: fixed; z-index: var(--pwa-z-status-backdrop); top: 0; right: 0; left: 0; display: block; height: 12px; padding-top: 12px; background-color: var(--pwa-status-backdrop); background-clip: content-box; pointer-events: none; }
+}
+/* 移动导航打开时状态栏下方是 panel 头部；设置层在其上时仍按设置页顶栏取 grouped-bg，所以设置规则放在后面。 */
+.pwa-root:has(.pwa-navigation-drawer) { --pwa-status-backdrop: var(--pwa-panel); }
+.pwa-root[data-view="settings"] { --pwa-status-backdrop: var(--pwa-grouped-bg); }
+/* 主屏 PWA 不设 viewport-fit=cover，iOS 不再报告底部安全区；移动输入区与只读说明条的底部下限由 16 提到 24，给 Home 指示条留白。 */
+@media (display-mode: standalone) {
+  @media (max-width: 767.98px) { .pwa-root { --pwa-composer-bottom: 24px; } }
+}
+/* 触屏浏览器标签页：卡片下方紧接浏览器自己的底部工具栏，键盘弹出时浏览器还会在卡片与键盘之间显示地址栏，可见区域都在卡片下方不远处结束。
+   底部留白固定取 8、不随聚焦变化，避免与浏览器工具栏的伸缩叠成来回位移；向下的投影会被截断，始终使用只向上方和两侧散开的贴底阴影。 */
+@media (any-pointer: coarse), (hover: none) {
+  @media (display-mode: browser) and (max-width: 767.98px) {
+    .pwa-root { --pwa-composer-bottom: 8px; }
+    .pwa-root .pwa-composer .pwa-composer-card { box-shadow: var(--pwa-shadow-composer-docked); }
+  }
+}
+/* 主屏 PWA 触屏移动布局下，输入框聚焦且软键盘到位（根节点 data-soft-keyboard="open"，按可视窗口高度判断，见 use-soft-keyboard）时，
+   软键盘与系统辅助栏贴住屏幕底边，不再需要为 Home 指示条留白：输入区停靠，整体下移一个底部留白、卡片贴住可见区底边，改用贴底阴影；
+   键盘收起或失焦即抬起。停靠用位移而不改留白：输入区布局高度不变，消息列表的底部留白与可滚动范围随之不变，跟随最新时也不随输入区
+   一起下沉。外接键盘只聚焦、可视高度不变，不触发。停靠并入系统上推：脚本检测到键盘即标记，停靠以 keyboard-dock 与剩余的上推同时
+   结束，CSS 不设延迟；抬起与键盘收起同时开始，取 drawer-out。阴影与位移同一时长与曲线，从朝下投影平滑过渡为朝上；
+   减少动态效果时只保留颜色与透明度过渡，二者一次到位。 */
+@media (display-mode: standalone) {
+  @media (any-pointer: coarse), (hover: none) {
+    @media (max-width: 767.98px) {
+      .pwa-root .pwa-chat-footer { transition: transform var(--pwa-duration-drawer-out) var(--pwa-ease-content); }
+      .pwa-root .pwa-composer .pwa-composer-card { box-shadow: var(--pwa-shadow-composer); transition: border-color var(--pwa-duration-fade) var(--pwa-ease-standard), box-shadow var(--pwa-duration-drawer-out) var(--pwa-ease-content); }
+      :root[data-soft-keyboard="open"] .pwa-root .pwa-chat-footer:has(.pwa-composer-input:focus) { transform: translateY(var(--pwa-main-bottom-gap)); transition-duration: var(--pwa-duration-keyboard-dock); }
+      :root[data-soft-keyboard="open"] .pwa-root .pwa-chat-footer:has(.pwa-composer-input:focus) .pwa-composer-card { box-shadow: var(--pwa-shadow-composer-docked); transition-duration: var(--pwa-duration-fade), var(--pwa-duration-keyboard-dock); }
+    }
+  }
+}
+
+.pwa-root .pwa-layout {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--pwa-sidebar-span) minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--pwa-bg);
+  transition: grid-template-columns var(--pwa-sidebar-motion) var(--pwa-ease-content);
+}
+.pwa-root[data-sidebar-collapsed] .pwa-layout { grid-template-columns: 0px minmax(0, 1fr); }
+
+.pwa-root .pwa-desktop-navigation {
+  width: var(--pwa-sidebar-width);
+  min-height: 0;
+  margin-top: calc(var(--pwa-float-inset) + var(--pwa-safe-top));
+  margin-bottom: var(--pwa-main-bottom-gap);
+  margin-left: calc(var(--pwa-float-inset) + var(--pwa-safe-left));
+  overflow: hidden;
+  border: var(--pwa-hairline) solid var(--pwa-edge);
+  border-radius: var(--pwa-radius-xl);
+  background: var(--pwa-panel);
+  box-shadow: var(--pwa-shadow-sidebar);
+  /* 展开时立即可见；只在收起时延迟到过渡结束再隐藏，避免从设置页返回时继承的隐藏状态被过渡拖住而无法聚焦。 */
+  transition: transform var(--pwa-sidebar-motion) var(--pwa-ease-content), opacity var(--pwa-sidebar-motion) var(--pwa-ease-content), visibility 0s;
+}
+/* 外框已消费普通安全区，内部不重复叠加。 */
+.pwa-root .pwa-desktop-navigation .pwa-sidebar { width: 100%; height: 100%; padding-top: 0; padding-left: 8px; }
+.pwa-root .pwa-desktop-navigation .pwa-sidebar-brand { padding-right: calc(var(--pwa-hit-target) + 8px); font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-regular); white-space: nowrap; }
+/* 命中区完全在侧栏右侧，避开品牌行按钮和列表滚动条；视觉分隔只由侧栏自身边框承担。 */
+.pwa-root .pwa-sidebar-resizer { position: absolute; z-index: var(--pwa-z-sidebar-toggle); top: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + var(--pwa-topbar-height)); bottom: var(--pwa-main-bottom-gap); left: var(--pwa-sidebar-span); width: 8px; cursor: col-resize; touch-action: none; }
+.pwa-root .pwa-sidebar-resizer::before { content: ""; position: absolute; top: 8px; bottom: 8px; left: -1px; width: 2px; border-radius: var(--pwa-radius-xs); background: transparent; pointer-events: none; }
+/* 悬停与拖动都不画竖线；其余路径只在键盘聚焦时给轮廓提示。 */
+.pwa-root .pwa-sidebar-resizer:focus-visible { outline: none; }
+.pwa-root .pwa-sidebar-resizer:focus-visible::before { box-shadow: 0 0 0 2px var(--pwa-accent); }
+.pwa-root[data-sidebar-resizing] .pwa-sidebar-resizer:focus-visible::before { box-shadow: none; }
+.pwa-root[data-sidebar-collapsed] .pwa-sidebar-resizer { display: none; }
+.pwa-root[data-sidebar-resizing] .pwa-layout,
+.pwa-ui-scope .pwa-root[data-sidebar-resizing] .pwa-icon-button.pwa-sidebar-toggle { transition: none; }
+.pwa-root[data-sidebar-collapsed] .pwa-desktop-navigation { transform: translateX(calc(-100% * var(--pwa-motion-shift))); opacity: 0; visibility: hidden; transition-delay: 0s, 0s, var(--pwa-sidebar-motion); }
+
+/* 收展入口：展开时位于侧栏品牌行右端，收起后停在贴边主区标题区左端，两处同高，收展时只水平移动；与导航列表不重叠。 */
+.pwa-ui-scope .pwa-root .pwa-icon-button.pwa-sidebar-toggle {
+  position: absolute;
+  z-index: var(--pwa-z-sidebar-toggle);
+  top: calc((var(--pwa-topbar-height) - var(--pwa-hit-target)) / 2 + var(--pwa-float-inset) + var(--pwa-safe-top));
+  left: calc(var(--pwa-sidebar-span) - 52px);
+  transition: left var(--pwa-sidebar-motion) var(--pwa-ease-content), top var(--pwa-sidebar-motion) var(--pwa-ease-content), color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+.pwa-ui-scope .pwa-root[data-sidebar-collapsed] .pwa-icon-button.pwa-sidebar-toggle { left: calc(8px + var(--pwa-safe-left)); }
+
+/* 侧栏内部复用导航结构；浮动边界由桌面外框承担。 */
+.pwa-root .pwa-sidebar { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 0 8px; background: var(--pwa-panel); }
+.pwa-root .pwa-navigation-content { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; }
+.pwa-root .pwa-sidebar-brand { min-height: var(--pwa-topbar-height); flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--pwa-ink); font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+/* 桌面侧栏品牌行是固定层：列表离开顶部时淡入发丝线（data-scroll-edge，见 useScrollIndicator）；与其它顶栏一样贯穿品牌行，面板内边距使线不碰外框。 */
+.pwa-root .pwa-desktop-navigation .pwa-sidebar-brand { position: relative; }
+.pwa-root .pwa-desktop-navigation .pwa-sidebar-brand::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-desktop-navigation:has(.pwa-navigation-scroll[data-scroll-edge]) .pwa-sidebar-brand::after { opacity: 1; }
+.pwa-root .pwa-navigation-scroll { min-width: 0; min-height: 0; flex: 1 1 auto; overflow-x: hidden; overflow-y: auto; padding: 0 0 12px; overscroll-behavior: contain; }
+
+.pwa-root .pwa-nav-section { margin-top: 12px; }
+.pwa-root .pwa-nav-section-heading { min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-nav-section-heading > small { margin-left: auto; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-regular); }
+.pwa-root .pwa-nav-heading-copy { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
+.pwa-root .pwa-nav-heading-copy strong { flex: 0 0 auto; font-size: inherit; font-weight: inherit; }
+.pwa-root .pwa-nav-heading-copy em { min-width: 0; overflow: hidden; font-size: var(--pwa-text-meta); font-style: normal; font-weight: var(--pwa-weight-regular); text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-nav-empty { margin: 0; padding: 4px 8px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+/* 带图标的加载行按状态行排版；纯文字与带操作的空态仍保持普通块流。 */
+.pwa-root .pwa-nav-empty-status { display: flex; align-items: center; gap: var(--pwa-space-status); }
+
+/* 会话双行按内容撑高；纯细指针上下4，触控／混合6，左右8与分组标题对齐。 */
+.pwa-root .pwa-nav-session,
+.pwa-root .pwa-history-row { width: 100%; min-width: 0; min-height: var(--pwa-hit-target); margin: 0 0 var(--pwa-space-pair); padding: var(--pwa-navigation-row-padding) 8px; border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; text-align: left; cursor: pointer; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-nav-session .pwa-nav-link-body,
+.pwa-root .pwa-history-row .pwa-nav-link-body { min-width: 0; display: grid; gap: var(--pwa-space-pair); }
+.pwa-root .pwa-nav-session .pwa-nav-link-label,
+.pwa-root .pwa-nav-session .pwa-nav-link-description,
+.pwa-root .pwa-history-row .pwa-nav-link-label,
+.pwa-root .pwa-history-row .pwa-nav-link-description { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-nav-session .pwa-nav-link-label,
+.pwa-root .pwa-history-row .pwa-nav-link-label { font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-nav-session .pwa-nav-link-description,
+.pwa-root .pwa-history-row .pwa-nav-link-description { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); opacity: 1; }
+.pwa-root .pwa-nav-session .pwa-nav-link-section { margin: 0 0 0 8px; }
+/* 当前项悬停时保持 selected，不跳回 hover。 */
+@media (hover: hover) { .pwa-root .pwa-nav-session:hover:not(:disabled):not([data-disabled]):not([data-active]),
+.pwa-root .pwa-history-row:hover:not(:disabled):not([data-disabled]):not([data-active]) { background: var(--pwa-hover); } }
+.pwa-root .pwa-nav-session[data-active],
+.pwa-root .pwa-history-row[data-active] { color: var(--pwa-ink); background: var(--pwa-selected); cursor: default; opacity: 1; }
+.pwa-root .pwa-nav-session[data-disabled],
+.pwa-root .pwa-history-row[data-disabled] { cursor: default; opacity: 1; }
+.pwa-root .pwa-pi-directory { color: var(--pwa-secondary); }
+/* 状态位位于文字块之外，随整条导航行居中；留空时也保持宽度，行动箭头另行保留。 */
+.pwa-root .pwa-nav-session .pwa-pi-row-end { display: flex; align-items: center; gap: 8px; }
+.pwa-root .pwa-nav-session .pwa-pi-title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-nav-session .pwa-pi-status-slot { width: 16px; height: 16px; display: grid; place-items: center; color: var(--pwa-running); }
+.pwa-notice-dot { display: inline-block; width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--pwa-accent); }
+
+/* 桌面与移动导航共用同一行底部入口：电脑选择器与设置操作固定，导航列表独立滚动。 */
+.pwa-root .pwa-sidebar-foot,
+.pwa-root .pwa-session-sheet-foot { min-width: 0; flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 8px 0 max(8px, var(--pwa-safe-bottom)); }
+.pwa-root .pwa-session-sheet-foot { padding-bottom: max(24px, var(--pwa-safe-bottom)); }
+.pwa-root .pwa-desktop-navigation .pwa-sidebar-foot { padding: 8px 0; }
+.pwa-root .pwa-sidebar-foot .pwa-device-trigger,
+.pwa-root .pwa-session-sheet-foot .pwa-device-trigger,
+.pwa-root .pwa-sidebar-foot .pwa-nav-pair,
+.pwa-root .pwa-session-sheet-foot .pwa-nav-pair { width: auto; min-width: 0; flex: 1 1 auto; }
+.pwa-root .pwa-sidebar-foot .pwa-nav-settings,
+.pwa-root .pwa-session-sheet-foot .pwa-nav-settings { flex: 0 0 var(--pwa-hit-target); }
+.pwa-root .pwa-sidebar-foot .pwa-button,
+.pwa-root .pwa-session-sheet-foot .pwa-button { min-width: 0; width: 100%; justify-content: flex-start; padding-inline: 10px; }
+.pwa-root .pwa-sidebar-foot .pwa-button .mantine-Button-inner,
+.pwa-root .pwa-session-sheet-foot .pwa-button .mantine-Button-inner { justify-content: flex-start; }
+/* 浏览器能力提示位于导航底部、电脑入口上方（ADR-20261105）：surface 卡片与导航 panel 底区分，导航较窄，内容纵向排列。 */
+.pwa-root .pwa-navigation-notice-slot { flex: 0 0 auto; min-width: 0; min-height: 0; }
+.pwa-root .pwa-navigation-notice-slot .pwa-runtime-notice { --alert-bg: var(--pwa-surface) !important; width: auto; max-width: none; margin: 8px 0 0; padding: 10px 6px 10px 12px; border-radius: var(--pwa-radius-lg); }
+.pwa-root .pwa-navigation-notice-slot .pwa-runtime-notice .pwa-runtime-notice-body,
+.pwa-root .pwa-navigation-notice-slot .pwa-runtime-notice .pwa-runtime-notice-message { display: block; }
+.pwa-root .pwa-navigation-notice-slot .pwa-runtime-notice .pwa-runtime-notice-title { margin-bottom: 4px; }
+.pwa-root .pwa-navigation-notice-slot .pwa-runtime-notice-content { display: flex; align-items: flex-start; flex-direction: column; gap: 10px; }
+
+/* 会话状态抽屉的只读路径字段：等宽、可换行，支持键盘选择与复制。 */
+.pwa-root .pwa-session-info-cwd { min-height: 0; padding: 0; border: 0; border-radius: 0; color: var(--pwa-secondary); background: transparent; font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-mono); overflow-wrap: anywhere; resize: none; user-select: text; }
+
+/* 顶栏：页面与全屏叠层共用 48px 单行，安全区叠加在上内边距，内容垂直居中。左右内边距与底色由各顶栏决定。 */
+.pwa-root .pwa-topbar { flex: 0 0 auto; min-width: 0; min-height: calc(var(--pwa-topbar-height) + var(--pwa-safe-top)); display: flex; align-items: center; gap: 8px; margin: 0; padding-top: var(--pwa-safe-top); padding-bottom: 0; }
+/* 返回按钮不收缩；与标题的 4px 间距由阅读器顶栏的 gap 提供。 */
+.pwa-ui-scope .pwa-root .pwa-topbar > .pwa-topbar-back { flex: none; }
+
+/* 主区与会话标题区。 */
+.pwa-root .pwa-main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; margin: 0; border-radius: 0; background: var(--pwa-bg); }
+/* 会话列：外层消费主区左右安全区，内层为消息列表与输入区提供独立滚动上下文。 */
+.pwa-root .pwa-workspace-body { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding-inline: var(--pwa-main-safe-left) var(--pwa-main-safe-right); }
+.pwa-root .pwa-workspace-column { --pwa-main-safe-left: 0px; --pwa-main-safe-right: 0px; --pwa-main-inset-start: var(--pwa-gutter); --pwa-main-inset-end: var(--pwa-gutter); position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+/* 桌面标题区贴顶，上方留出与侧栏相同的 float-inset 再避让安全区，首行与侧栏品牌行共用 48px 顶栏带；收起侧栏时不变，收展不引起纵向跳动。
+   不含上方留白的最小高 64px；字号变大时自然撑高。 */
+/* 左内边距与侧栏列宽同时长、同曲线过渡：收展时标题只朝一个方向移动，不先反向跳到收起入口的避让位置。 */
+.pwa-root .pwa-title-bar { min-height: calc(64px + var(--pwa-float-inset) + var(--pwa-main-safe-top)); align-items: flex-start; padding-top: calc(var(--pwa-float-inset) + var(--pwa-main-safe-top)); padding-right: calc(8px + var(--pwa-main-safe-right)); padding-bottom: 6px; padding-left: var(--pwa-main-inset-start); transition: padding-left var(--pwa-sidebar-motion) var(--pwa-ease-content); }
+.pwa-root[data-sidebar-collapsed] .pwa-title-bar { padding-left: calc(56px + var(--pwa-main-safe-left)); }
+/* 首行文字的中心落在 48px 顶栏带中央；行距按 2px，第二行是普通项目文本。 */
+.pwa-root .pwa-title-bar-heading { min-width: 0; flex: 1 1 auto; display: grid; align-content: start; gap: var(--pwa-space-pair); padding-top: calc((var(--pwa-topbar-height) - var(--pwa-text-title) * var(--pwa-leading-ui)) / 2); }
+.pwa-root .pwa-title-bar-name { min-width: 0; margin: 0; overflow: hidden; color: var(--pwa-ink); font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-title-bar-project { min-width: 0; overflow: hidden; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-regular); line-height: var(--pwa-leading-ui); text-overflow: ellipsis; white-space: nowrap; }
+/* 右侧操作按首行 48px 带垂直居中，不随两行整体高度下移。 */
+.pwa-root .pwa-title-bar-actions { flex: 0 0 auto; display: flex; align-items: center; min-height: var(--pwa-topbar-height); }
+.pwa-root .pwa-session-trigger { display: none; }
+/*
+ * 主区提示区浮在会话标题区下方、不占布局（ADR-20261105）：不设 top，停在流式布局中的原位置（标题区下沿）；
+ * 只承载局部错误卡片。提示区自身避让主区贴边一侧的安全区，卡片按 gutter 居中；
+ * 布局脚本把提示区放到标题区下沿，按其高度同步消息列表的顶部留白并保持阅读位置，Toast 落在提示区下沿之下。
+ */
+.pwa-root .pwa-main-notices { position: absolute; z-index: var(--pwa-z-composer); right: 0; left: 0; display: flex; flex-direction: column; padding-inline: var(--pwa-main-safe-left) var(--pwa-main-safe-right); pointer-events: none; }
+.pwa-root .pwa-main-notices > * { pointer-events: auto; }
+/* 输入约束与操作状态共用一行；进行中只由旋转图标表达，文字保持中性色。 */
+.pwa-root .pwa-composer-hint { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 0 0 8px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); text-align: left; }
+.pwa-root .pwa-composer-hint > svg { flex: 0 0 auto; }
+/*
+ * 卡片内提示（DESIGN「Composer」）：位于附件与文本框之上，与文本框左缘对齐；距卡片上沿 13、距正文 14，提示归属卡片而非贴着正文。进出沿用 .pwa-presence：出现淡入、隐藏淡出后再移除，
+ * 高度一次到位，不逐帧改变布局。本端发送过渡期间（footer 带 data-own-send）淡出中的副本直接隐藏，不与输入区回缩争抢高度。
+ */
+.pwa-chat-footer[data-own-send] .pwa-composer-hint-slot[data-presence="leaving"] { display: none; }
+/* 提示行随包裹层收拢时裁切，不溢出到正文上；裁切范围上下各外扩 10，留给文字操作 44 的点击区与悬停底色。 */
+.pwa-root .pwa-composer-hint-slot > .pwa-composer-hint-line { overflow: clip; overflow-clip-margin: 10px; }
+.pwa-root .pwa-composer-card .pwa-composer-hint-line { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 0; padding: 2px 12px 4px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); text-align: left; }
+.pwa-root .pwa-composer-card .pwa-composer-hint-line > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pwa-root .pwa-composer-card .pwa-composer-hint-line > svg { flex: 0 0 auto; }
+/* 提示行的文字操作（如「立即重试」）：中性色、600，靠右；点击区 44，越出提示行的部分由负外边距抵消，不撑高提示行；悬停底色上下各内缩 10。 */
+.pwa-root .pwa-composer-card .pwa-composer-hint-line > span { flex: 1 1 auto; }
+.pwa-root .pwa-composer-hint-action { position: relative; z-index: 1; isolation: isolate; flex: 0 0 auto; min-height: var(--pwa-hit-target); margin-block: -10px; padding: 0 8px; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font: inherit; font-weight: var(--pwa-weight-strong); white-space: nowrap; }
+.pwa-root .pwa-composer-hint-action::before { content: ""; position: absolute; z-index: -1; inset: 10px 0; border-radius: var(--pwa-chip-radius); background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-composer-hint-action:focus-visible { outline-offset: -10px; }
+.pwa-root .pwa-composer-hint-action:disabled { color: var(--pwa-secondary); cursor: default; }
+@media (hover: hover) { .pwa-root .pwa-composer-hint-action:not(:disabled):hover::before { background: var(--pwa-hover); } }
+
+/* 连接状态：在线为 accent 圆点加中性文字，连接中／重连运行色并带动态图形，离线中性色；带文字（移动端已连接时只显示圆点）。 */
+.pwa-status-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: currentColor; }
+
+/* 主区空状态：阅读列中部偏上，图标、标题、一行说明，最多一个操作。 */
+.pwa-root .pwa-workspace-state { min-width: 0; flex: 1 1 auto; display: grid; align-content: start; justify-items: center; gap: 0; overflow-y: auto; padding: clamp(48px, 24dvh, 260px) var(--pwa-main-inset-end) 48px var(--pwa-main-inset-start); text-align: center; }
+.pwa-root .pwa-workspace-state-icon { display: grid; place-items: center; color: var(--pwa-secondary); }
+/* 空态说明里的进行中状态：只有动态图标用运行色，文字保持中性色。 */
+.pwa-root .pwa-workspace-state-busy { display: inline-flex; align-items: center; gap: var(--pwa-space-status); }
+.pwa-root .pwa-workspace-state-busy > svg { flex: 0 0 auto; color: var(--pwa-running); }
+/* 间距只由各元素的上外边距负责：图标到标题 16、标题到说明 8，说明到命令块、操作或列表 16。 */
+.pwa-root .pwa-workspace-state .pwa-workspace-state-icon + h2 { margin-top: 16px; }
+.pwa-root .pwa-workspace-state h2 { max-width: var(--pwa-reading-width); margin: 8px 0 0; color: var(--pwa-ink); font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-workspace-state p { max-width: min(var(--pwa-reading-width), 480px); margin: 8px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); }
+.pwa-root .pwa-workspace-state > .pwa-button { margin-top: 16px; }
+/* 未配对空状态的命令块：panel 底、高 44，右侧复制按钮。 */
+.pwa-root .pwa-command-block { display: inline-flex; align-items: center; gap: 4px; min-height: var(--pwa-hit-target); margin-top: 16px; padding-left: 12px; border-radius: var(--pwa-radius-md); background: var(--pwa-panel); }
+.pwa-root .pwa-command-block code { padding: 0; color: var(--pwa-ink); background: transparent; font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); }
+/*
+ * 首次使用流程（ADR-20261106「安装引导」）：一屏一步，沿用空态结构，图标上方为步骤进度。
+ * 顶部改为固定 48，换步时标题与操作不随内容高度上下跳动。
+ */
+.pwa-root .pwa-workspace-state.pwa-onboarding { padding-top: 48px; }
+.pwa-root .pwa-onboarding-progress { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 24px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-onboarding-dots { display: inline-flex; gap: 4px; }
+.pwa-root .pwa-onboarding-dots > span { width: 6px; height: 6px; border-radius: 50%; background: var(--pwa-line); }
+.pwa-root .pwa-onboarding-dots > span[data-reached] { background: var(--pwa-accent); }
+.pwa-root .pwa-onboarding-mark { display: grid; color: var(--pwa-ink); }
+/* 换步后焦点落在标题上，与设置页标题一致：指针操作不显示轮廓，键盘操作显示。 */
+.pwa-root .pwa-onboarding h2:focus { outline: none; }
+.pwa-root .pwa-onboarding h2:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 2px; border-radius: var(--pwa-radius-xs); }
+/* 手动添加的步骤：panel 底的左对齐列表，说明到列表 16。 */
+.pwa-root .pwa-onboarding .pwa-install-steps { width: fit-content; max-width: min(var(--pwa-reading-width), 100%); margin-top: 16px; padding: 12px 16px; border-radius: var(--pwa-radius-md); background: var(--pwa-panel); }
+/* 主操作在上、文字按钮在下，纵向相距 8。 */
+.pwa-root .pwa-onboarding-actions { display: grid; justify-items: center; gap: 8px; margin-top: 16px; }
+/* 选择 Pi：卡片底的可点行（不描边），悬停 hover、按下 neutral-active，右侧箭头提示可进入。 */
+.pwa-root .pwa-choose-pi-list { width: min(var(--pwa-reading-width), 100%); display: grid; gap: 8px; margin-top: 16px; text-align: left; }
+.pwa-root .pwa-choose-pi-list .pwa-nav-session { min-height: 56px; margin: 0; padding: 8px 12px; }
+@media (hover: hover) { .pwa-root .pwa-choose-pi-list .pwa-nav-session:active:not(:disabled):not([data-disabled]) { background: var(--pwa-neutral-active); } }
+.pwa-root .pwa-choose-pi-list .pwa-nav-link-section { color: var(--pwa-secondary); }
+
+/* 本地历史的只读说明条替换输入区。 */
+
+/* 骨架屏：hover 色块按真实布局排列，约 2 秒轻微明暗呼吸，减少动态效果时静止。 */
+.pwa-root .pwa-skeleton-rows { display: grid; gap: 12px; }
+.pwa-skeleton { display: block; height: 14px; border-radius: var(--pwa-radius-xs); background: var(--pwa-hover); animation: pwa-breathe var(--pwa-duration-breathe) linear infinite; }
+.pwa-root .pwa-skeleton-user { justify-self: end; width: 45%; height: 40px; border-radius: var(--pwa-radius-bubble); }
+.pwa-root .pwa-skeleton-short { width: 60%; }
+.pwa-root .pwa-nav-skeleton { display: grid; gap: 10px; padding: 8px; }
+.pwa-root .pwa-nav-skeleton .pwa-skeleton:last-child { width: 70%; }
+@keyframes pwa-breathe { 0%, 100% { opacity: 1; } 50% { opacity: var(--pwa-opacity-breathe); } }
+@media (prefers-reduced-motion: reduce) { .pwa-skeleton { animation: none; } }
+
+/*
+ * 滚动边缘分隔：顶栏平时不画分隔，下方滚动容器离开顶部（data-scroll-edge，由 useScrollIndicator 写入）时淡入一条发丝线。
+ * 分隔画在伪元素上，不改变顶栏高度；电脑 Drawer 头部由 Mantine 设为 sticky，本身即可作定位容器。
+ */
+.pwa-root .pwa-title-bar,
+.pwa-root .pwa-tool-reader-header { position: relative; }
+.pwa-root .pwa-title-bar::after,
+.pwa-root .pwa-tool-reader-header::after,
+.pwa-root .pwa-device-drawer-head::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-main:has(.pwa-message-list[data-scroll-edge]) .pwa-title-bar::after,
+.pwa-root .pwa-tool-reader:has(.pwa-tool-reader-body [data-scroll-edge]) .pwa-tool-reader-header::after,
+.pwa-root .pwa-device-drawer:has(.pwa-device-drawer-body[data-scroll-edge]) .pwa-device-drawer-head::after { opacity: 1; }
+/* 桌面设置页的标题随内容滚走，只有移动端固定（sticky）顶栏需要分隔。 */
+@media (max-width: 767.98px) {
+  .pwa-root .pwa-settings-header::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+  .pwa-root .pwa-settings-view[data-scroll-edge] .pwa-settings-header::after { opacity: 1; }
+}
+
+@media (max-width: 767.98px) {
+  :root { --pwa-gutter: 16px; }
+  /* 移动主区贴满屏幕，不做卡片；内部按各侧安全区避让。 */
+  .pwa-root { --pwa-main-safe-left: var(--pwa-safe-left); --pwa-main-safe-right: var(--pwa-safe-right); --pwa-main-safe-bottom: var(--pwa-safe-bottom); --pwa-status-backdrop: var(--pwa-bg); transition: none; }
+  .pwa-root .pwa-layout { display: flex; transition: none; background: var(--pwa-bg); }
+  .pwa-root .pwa-main { flex: 1 1 auto; margin: 0; border-radius: 0; touch-action: pan-y; transition: none; }
+  .pwa-root .pwa-workspace-state { touch-action: pan-y; }
+  .pwa-root .pwa-settings-view { touch-action: pan-y; }
+  .pwa-root .pwa-desktop-navigation,
+  .pwa-root .pwa-sidebar-resizer,
+  .pwa-ui-scope .pwa-root .pwa-icon-button.pwa-sidebar-toggle { display: none; }
+  /* 移动顶栏：菜单图标与会话名共同构成导航入口，不显示 Logo；避开状态栏。 */
+  /* 移动端回到单行 48px 顶栏，项目行随标题区隐藏；安全区叠加在上内边距，内容垂直居中。 */
+  .pwa-root .pwa-title-bar,
+  .pwa-root[data-sidebar-collapsed] .pwa-title-bar { min-height: calc(var(--pwa-topbar-height) + var(--pwa-safe-top)); align-items: center; padding-top: var(--pwa-safe-top); padding-bottom: 0; padding-right: calc(4px + var(--pwa-safe-right)); padding-left: calc(4px + var(--pwa-safe-left)); transition: none; }
+  .pwa-root .pwa-title-bar-heading { display: none; }
+  /* 已连接时只显示圆点，把宽度留给会话名；文字仍供读屏，其他状态照常显示。 */
+  .pwa-root .pwa-session-trigger { min-width: 0; min-height: var(--pwa-hit-target); flex: 1 1 auto; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+  .pwa-root .pwa-session-trigger:focus-visible { outline: none; }
+  .pwa-root .pwa-session-trigger-icon { position: relative; width: var(--pwa-hit-target); height: var(--pwa-hit-target); flex: 0 0 var(--pwa-hit-target); display: grid; place-items: center; border-radius: 50%; color: var(--pwa-secondary); }
+  .pwa-root .pwa-session-trigger-icon::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+  .pwa-root .pwa-session-trigger-icon > svg { position: relative; }
+  @media (hover: hover) { .pwa-root .pwa-session-trigger:hover .pwa-session-trigger-icon::before { background: var(--pwa-hover); } }
+  .pwa-root .pwa-session-trigger:focus-visible .pwa-session-trigger-icon { outline: 2px solid var(--pwa-accent); outline-offset: -4px; }
+  /* 已知普通触摸关闭后不残留入口圆圈；键盘与虚拟激活会先清掉标记，强制颜色模式保留原生可见焦点。 */
+  @media (forced-colors: none) {
+    .pwa-root .pwa-session-trigger[data-navigation-touch]:focus-visible .pwa-session-trigger-icon { outline: none; }
+  }
+  .pwa-root .pwa-session-trigger-icon .pwa-notice-dot { position: absolute; top: 9px; right: 9px; }
+  .pwa-root .pwa-session-trigger-copy { min-width: 0; display: grid; text-align: left; }
+  .pwa-root .pwa-session-trigger-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 桌面极矮窗口的提示条留白收紧只服务桌面两行标题区；移动单行顶栏保持 4/6。 */
+  /* 移动顶栏只保留导航入口、连接状态与「更多」，把宽度留给会话名。 */
+  .pwa-root .pwa-title-bar .pwa-title-bar-refresh { display: none; }
+}

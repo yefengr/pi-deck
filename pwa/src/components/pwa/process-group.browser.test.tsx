@@ -1,0 +1,478 @@
+import { useState } from "react";
+import { flushSync } from "react-dom";
+import { afterEach, expect, test, vi } from "vitest";
+import { cdp, page } from "vitest/browser";
+import { renderPwa } from "@/test/browser/render";
+import { buttonHeight } from "@/test/browser/button-height";
+import { getLanguageState } from "@/lib/i18n/locale";
+import { setLanguagePreference } from "@/lib/i18n";
+import { en } from "@/lib/i18n/messages/en";
+import type { PresentationEntry, ThinkingEntry, ToolEntry } from "@/lib/pwa/timeline-presentation";
+import { ProcessGroup as ProcessGroupView } from "./process-group";
+import { processGroups, withProcessExpansion, type ProcessExpansion, type ProcessGroup } from "./process-groups";
+import { processGroupState, type ProcessGroupState } from "./process-group-state";
+import { observeProcessEntries, timelineActivity } from "./timeline-activity";
+
+// 隔离的合成展示数据，不连接真实会话，也不写入历史或运行状态。
+const scope = { session_id: "process-fixture", leaf_id: "leaf", group_id: "run" };
+const tool = (key: string, status?: "complete" | "error" | "interrupted", command = `pnpm ${key}`): ToolEntry => ({ kind: "tool", key, value: status === undefined ? {
+  ...scope, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: key, tool_call_id: key, tool: "bash", args: { command }, status: "running",
+} : {
+  ...scope, kind: "tool", event_id: key, timestamp: 1, tool_call_id: key, tool: "bash", args: { command }, truncated: false,
+  ...(status === "error" ? { status, error: "failed" } : status === "interrupted" ? { status } : { status, result: "done" }),
+} });
+const thinking = (text = "**Reviewing Pi Deck**\nDetails.", streaming = true): ThinkingEntry => ({ kind: "thinking", key: "thought", groupId: "run", text, streaming });
+type Source = {
+  entries: readonly PresentationEntry[];
+  live: boolean;
+  running: boolean;
+  ended: boolean;
+  choices: ReadonlyMap<string, ProcessExpansion>;
+};
+type Snapshot = Source & {
+  groups: readonly ProcessGroup[];
+  observed: ReadonlyMap<string, number>;
+  expanded: ReadonlyMap<string, boolean>;
+  states: ReadonlyMap<string, ProcessGroupState>;
+};
+function project(previous: Snapshot | undefined, patch: Partial<Source>): Snapshot {
+  const source: Source = { entries: [], live: true, running: true, ended: false, choices: new Map(), ...previous, ...patch };
+  const groups = processGroups(source.entries, new Set(), previous?.groups);
+  const observed = observeProcessEntries(source.entries, previous?.observed ?? new Map());
+  const activity = timelineActivity(source.entries, source.live, source.running, () => source.ended);
+  const states = new Map(groups.map(group => [group.key, processGroupState(group, {
+    entries: source.entries, activity, observed, completion: source.ended ? { status: "complete", timestamp: 2 } : undefined,
+    choices: source.choices, previousExpanded: previous?.expanded.get(group.key),
+  })]));
+  return { ...source, groups, observed, states, expanded: new Map([...states].map(([key, state]) => [key, state.expanded])) };
+}
+
+const language = getLanguageState().preference;
+const scheme = document.documentElement.getAttribute("data-mantine-color-scheme");
+afterEach(async () => {
+  setLanguagePreference(language);
+  if (scheme === null) document.documentElement.removeAttribute("data-mantine-color-scheme");
+  else document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
+  document.documentElement.style.removeProperty("--pwa-text-body");
+  await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  await page.viewport(1280, 900);
+});
+
+async function harness(options: Partial<Source> = {}) {
+  setLanguagePreference("en");
+  let update!: (patch: Partial<Source>) => void;
+  let snapshot!: Snapshot;
+  const read = vi.fn();
+  const focused = vi.fn();
+  const visible = vi.fn();
+  function Harness() {
+    const [source, setSource] = useState(() => project(undefined, { entries: [thinking(), tool("check")], ...options }));
+    snapshot = source;
+    update = patch => flushSync(() => setSource(previous => project(previous, patch)));
+    const toggle = (key: string, expanded: boolean) => setSource(previous => {
+      const group = previous.groups.find(candidate => candidate.key === key)!;
+      return project(previous, { choices: withProcessExpansion(previous.choices, group.entries.map(entry => entry.key), expanded) });
+    });
+    return <div style={{ maxWidth: 720, width: "100%" }}>{source.groups.map(group => <ProcessGroupView key={group.key} group={group} state={source.states.get(group.key)!}
+      onToggle={toggle} onRead={read} onFocusWithinChange={focused} onRunningToolsChange={visible} />)}</div>;
+  }
+  const screen = await renderPwa(<Harness />);
+  const root = () => document.querySelector<HTMLElement>(".pwa-process-group")!;
+  const head = () => root().querySelector<HTMLElement>(".pwa-process-head")!;
+  return { screen, root, head, update, read, focused, visible, snapshot: () => snapshot };
+}
+
+async function finish(element: Element) {
+  await Promise.allSettled(element.getAnimations({ subtree: true }).filter(animation =>
+    Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map(animation => animation.finished));
+}
+const rect = (node: Element) => node.getBoundingClientRect();
+const round = (value: number) => Math.round(value);
+/** 折叠箭头的 16 图标框越出组头右缘 5，使向右的字形贴齐阅读列右缘（DESIGN「间距」）。 */
+const CHEVRON_OUTSET = 5;
+
+test("running groups mount immediately with one viewport identity, real rows and no entry motion", async () => {
+  const view = await harness();
+  expect(view.head().getAttribute("aria-expanded")).toBe("true");
+  const collapse = view.root().querySelector<HTMLElement>(".pwa-collapse")!;
+  expect(getComputedStyle(collapse).opacity).toBe("1");
+  expect(collapse.getAnimations({ subtree: true }).filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity))).toHaveLength(0);
+  const key = view.snapshot().groups[0]!.key;
+  expect(view.root().dataset.timelineKey).toBe(key);
+  expect(view.root().dataset.viewportRow).toBe(key);
+  expect(view.root().querySelectorAll("[data-viewport-row]")).toHaveLength(0);
+  expect(view.root().querySelectorAll(".pwa-process-entry")).toHaveLength(2);
+  expect(view.root().querySelectorAll(".pwa-thinking-process-row .pwa-text-plain, .pwa-process-entry pre")).toHaveLength(0);
+});
+
+test("collapsed header switches immediately to the latest still-running item and never replays finished calls", async () => {
+  const view = await harness({ entries: [tool("first"), tool("second")] });
+  await page.elementLocator(view.head()).click();
+  await finish(view.root());
+  expect(view.head().textContent).toContain("pnpm second");
+  expect(view.head().textContent).not.toContain("pnpm first");
+  expect(view.head().textContent).toContain("+1");
+  await expect.element(page.getByRole("status", { name: "1 other running tools" })).toBeVisible();
+  view.update({ entries: [tool("first"), tool("second", "complete")] });
+  expect(view.head().textContent).toContain("pnpm first");
+  expect(view.head().textContent).not.toContain("pnpm second");
+  expect(view.head().textContent).not.toContain("+0");
+  // 组头不再承载 Working：全部完成后显示分类摘要，Working 只在时间线末尾兜底。
+  view.update({ entries: [tool("first", "complete"), tool("second", "complete")] });
+  expect(view.head().textContent).not.toContain(en.timeline.working);
+  expect(view.head().textContent).not.toMatch(/pnpm (first|second)/);
+});
+
+test("a current Thinking header counts every parallel running tool and does not restart title motion", async () => {
+  const view = await harness({ entries: [tool("first"), tool("second"), thinking()] });
+  expect(view.head().textContent).not.toContain("+2");
+  await page.elementLocator(view.head()).click();
+  await finish(view.root());
+  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("+2");
+  await expect.element(page.getByRole("status", { name: "2 other running tools" })).toBeVisible();
+  expect(view.head().getAnimations({ subtree: true }).some(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity))).toBe(false);
+  view.update({ entries: [tool("first"), tool("second"), thinking("**A new title**\nMore.")] });
+  expect(view.head().textContent).toContain("A new title");
+  expect(view.head().getAnimations({ subtree: true }).some(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity))).toBe(false);
+});
+
+test("Thinking and tool rows retain their full-row reader trigger and empty traces cannot open a reader", async () => {
+  const view = await harness();
+  const row = view.root().querySelector<HTMLElement>(".pwa-thinking-process-row")!;
+  const button = row.querySelector<HTMLButtonElement>("button")!;
+  await page.elementLocator(button).click();
+  expect(view.read).toHaveBeenLastCalledWith(view.snapshot().groups[0]!.entries[0], button);
+  expect(button.getAttribute("aria-haspopup")).toBe("dialog");
+  const toolButton = view.root().querySelector<HTMLButtonElement>(".pwa-tool-card button")!;
+  await page.elementLocator(toolButton).click();
+  expect(view.read).toHaveBeenLastCalledWith(view.snapshot().groups[0]!.entries[1], toolButton);
+  view.update({ entries: [thinking("", false)], live: false, running: false, ended: true });
+  expect(view.root().querySelectorAll("button")).toHaveLength(0);
+  expect(view.root().querySelectorAll(".pwa-collapse, .pwa-timeline-chevron")).toHaveLength(0);
+  expect(view.root().textContent).toBe(en.timeline.thinkingTrace);
+  expect(round(rect(view.root().querySelector(".pwa-process-status-slot")!).width)).toBe(16);
+});
+
+test("manual expansion remains on formal completion and disconnect preserves choices while stopping spinners", async () => {
+  const view = await harness({ entries: [tool("first")] });
+  await page.elementLocator(view.head()).click();
+  await finish(view.root());
+  await page.elementLocator(view.head()).click();
+  await finish(view.root());
+  const choices = view.snapshot().choices;
+  view.update({ live: false });
+  expect(view.snapshot().choices).toBe(choices);
+  expect(view.head().getAttribute("aria-expanded")).toBe("true");
+  expect(view.root().querySelectorAll(".pwa-tool-spinner")).toHaveLength(0);
+  view.update({ entries: [tool("first", "complete")], ended: true });
+  expect(view.head().getAttribute("aria-expanded")).toBe("true");
+  expect(view.snapshot().choices).toBe(choices);
+});
+
+test("a running header preserves an accessible failure badge even when the current call replaces its summary", async () => {
+  const view = await harness({ entries: [tool("failed", "error"), tool("current")] });
+  await page.elementLocator(view.head()).click();
+  await finish(view.root());
+  expect(view.head().textContent).toContain("pnpm current");
+  const badge = view.head().querySelector<HTMLElement>(".pwa-process-alert")!;
+  expect(badge).not.toBeNull();
+  expect(badge.getAttribute("aria-label")).toContain(en.tools.groupFailed(1));
+  expect(round(rect(badge).width)).toBeGreaterThanOrEqual(16);
+});
+
+test("focus protection reports only detail focus and releases when the focused member disappears", async () => {
+  const view = await harness();
+  view.head().focus();
+  expect(view.focused.mock.calls.some(([, focused]) => focused)).toBe(false);
+  view.root().querySelector<HTMLButtonElement>(".pwa-thinking-process-row button")!.focus();
+  await expect.poll(() => view.focused.mock.calls.at(-1)?.[1]).toBe(true);
+  view.update({ entries: [tool("check")] });
+  await expect.poll(() => view.focused.mock.calls.at(-1)?.[1]).toBe(false);
+});
+
+const sizes = [320, 402, 1280].flatMap(width => ["light", "dark"].map(theme => ({ width, theme })));
+test.each(sizes)("short connectors, fixed left status slots and single-line rows at $width/$theme", async ({ width, theme }) => {
+  await page.viewport(width, 900);
+  const long = "pwa/src/components/pwa/".repeat(8);
+  const view = await harness({ entries: [thinking("**A long Pi Deck title repeated repeatedly**\nDetails.", false), tool("read", "complete", long), tool("running", undefined, long)] });
+  document.documentElement.setAttribute("data-mantine-color-scheme", theme);
+  const entries = [...view.root().querySelectorAll<HTMLElement>(".pwa-process-entry")];
+  expect(entries).toHaveLength(3);
+  const slots = entries.map(entry => entry.querySelector<HTMLElement>(".pwa-process-status-slot, .pwa-tool-status")!);
+  // 明细行高与常规按钮同一判定：纯细指针 36，粗指针或不可悬停 44；组头始终保持 44 点击区。
+  const rowHeight = buttonHeight();
+  expect(round(rect(view.head()).height)).toBeGreaterThanOrEqual(44);
+  for (const [index, entry] of entries.entries()) {
+    const control = entry.querySelector<HTMLElement>("button")!;
+    expect(round(rect(control).height)).toBe(round(rowHeight));
+    expect(round(rect(control).width)).toBe(round(rect(entry).width));
+    const font = Number.parseFloat(getComputedStyle(control).fontSize);
+    expect(round(rect(slots[index]!).width)).toBe(round(font));
+    expect(round(Number.parseFloat(getComputedStyle(slots[index]!.querySelector("svg")!).width))).toBe(round(font));
+    expect(round(rect(slots[index]!).left)).toBe(round(rect(slots[0]!).left));
+    const line = getComputedStyle(entry, "::before");
+    if (index === 0) expect(line.content).toMatch(/^(none|normal)$/);
+    else {
+      expect(line.content).not.toMatch(/^(none|normal)$/);
+      // 竖线随当前文字与图标尺寸取断口一半再加 2，并居中于上下两个图标之间。
+      const height = Number.parseFloat(line.height);
+      expect(round(height)).toBe(round((rowHeight - font) / 2 + 2));
+      const center = rect(entry).top + Number.parseFloat(line.top) + height / 2;
+      expect(Math.abs(center - (rect(slots[index - 1]!).bottom + rect(slots[index]!).top) / 2)).toBeLessThanOrEqual(1);
+      expect(round(Number.parseFloat(line.width))).toBe(1);
+      expect(line.pointerEvents).toBe("none");
+    }
+    expect(getComputedStyle(entry, "::after").content).toMatch(/^(none|normal)$/);
+  }
+  const heading = view.root().querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
+  expect(getComputedStyle(heading).fontStyle).toBe("italic");
+  expect(getComputedStyle(heading).fontSize).toBe(getComputedStyle(view.head()).fontSize);
+  const detail = view.root().querySelector<HTMLElement>(".pwa-tool-action-copy > span")!;
+  expect(getComputedStyle(detail).textOverflow).toBe("ellipsis");
+  expect(getComputedStyle(detail).whiteSpace).toBe("nowrap");
+  // 只有折叠箭头的图标框按设计越出 5（字形贴齐右缘），长文字不得撑出组宽。
+  expect(view.root().scrollWidth).toBeLessThanOrEqual(view.root().clientWidth + CHEVRON_OUTSET);
+  expect(round(rect(view.root()).right)).toBeLessThanOrEqual(width);
+  const color = getComputedStyle(heading).color;
+  document.documentElement.setAttribute("data-mantine-color-scheme", theme === "light" ? "dark" : "light");
+  expect(getComputedStyle(heading).color).not.toBe(color);
+  document.documentElement.setAttribute("data-mantine-color-scheme", theme);
+  if (width === 402) {
+    await cdp().send("Input.dispatchMouseEvent", { type: "mouseMoved", x: width - 1, y: 899 });
+    await page.screenshot({ element: view.root(), path: `../../../../.pi/tmp/thinking-tool-p3-${theme}.png` });
+  }
+});
+
+test("completed rows show neutral type icons, failures stay red and a finished group's check is neutral", async () => {
+  const view = await harness({ entries: [tool("done", "complete"), tool("failed", "error")], live: false, running: false, ended: true });
+  const tokenColor = (token: string) => {
+    const probe = document.createElement("span");
+    probe.style.color = `var(${token})`;
+    view.root().append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  };
+  await page.elementLocator(view.head()).click();
+  await finish(view.root());
+  const [done, failed] = [...view.root().querySelectorAll<HTMLElement>(".pwa-tool-card")];
+  expect(done!.querySelector(".pwa-tool-status .lucide-terminal")).not.toBeNull();
+  expect(view.root().querySelector(".pwa-process-entry .lucide-check")).toBeNull();
+  expect(getComputedStyle(done!.querySelector(".pwa-tool-status")!).color).toBe(tokenColor("--pwa-secondary"));
+  expect(done!.querySelector(".pwa-tool-action-copy strong")!.textContent).toBe("Run");
+  expect(getComputedStyle(done!.querySelector(".pwa-tool-target")!).color).toBe(tokenColor("--pwa-soft-ink"));
+  expect(failed!.querySelector(".pwa-tool-status .lucide-circle-alert")).not.toBeNull();
+  expect(getComputedStyle(failed!.querySelector(".pwa-tool-action-copy strong")!).color).toBe(tokenColor("--pwa-error"));
+  expect(getComputedStyle(view.head().querySelector(".pwa-process-status-slot")!).color).toBe(tokenColor("--pwa-error"));
+  // 整组成功不打勾：同类工具显示该类图标，类型混合时为步骤列表，均为中性色。
+  view.update({ entries: [tool("done", "complete"), tool("again", "complete")] });
+  const slot = () => view.head().querySelector<HTMLElement>(".pwa-process-status-slot")!;
+  expect(slot().querySelector(".lucide-terminal")).not.toBeNull();
+  expect(slot().querySelector(".lucide-check")).toBeNull();
+  expect(getComputedStyle(slot()).color).toBe(tokenColor("--pwa-secondary"));
+  const read: ToolEntry = { kind: "tool", key: "read", value: {
+    ...scope, kind: "tool", event_id: "read", timestamp: 1, tool_call_id: "read", tool: "read", args: { path: "a.ts" }, truncated: false, status: "complete", result: "ok",
+  } };
+  view.update({ entries: [read, tool("done", "complete")] });
+  expect(slot().querySelector(".lucide-list-tree")).not.toBeNull();
+  expect(getComputedStyle(slot()).color).toBe(tokenColor("--pwa-secondary"));
+});
+
+test("narrow rows keep the verb and file name whole and shorten the directory first", async () => {
+  await page.viewport(320, 900);
+  const read: ToolEntry = { kind: "tool", key: "read", value: {
+    ...scope, kind: "tool", event_id: "read", timestamp: 1, tool_call_id: "read", tool: "read", args: { path: `${"pwa/src/components/".repeat(4)}tool-card.tsx` }, truncated: false, status: "complete", result: "ok",
+  } };
+  const view = await harness({ entries: [read, tool("other", "complete")] });
+  const row = view.root().querySelector<HTMLElement>(".pwa-tool-card .pwa-tool-action-copy")!;
+  const fits = (selector: string) => {
+    const node = row.querySelector<HTMLElement>(selector)!;
+    return node.scrollWidth <= node.clientWidth;
+  };
+  expect(row.querySelector("strong")!.textContent).toBe("Read");
+  expect(fits("strong")).toBe(true);
+  expect(fits(".pwa-tool-target")).toBe(true);
+  expect(fits(".pwa-tool-context")).toBe(false);
+  expect(getComputedStyle(row.querySelector(".pwa-tool-context")!).textOverflow).toBe("ellipsis");
+  // 目录从左侧省略：路径末尾贴住可见区右缘，开头越出左缘；文字顺序保持原样。
+  const context = row.querySelector<HTMLElement>(".pwa-tool-context")!;
+  const path = context.querySelector<HTMLElement>(".pwa-tool-context-path")!;
+  expect(path.textContent).toBe("pwa/src/components/".repeat(4));
+  expect(Math.round(path.getBoundingClientRect().right)).toBe(Math.round(context.getBoundingClientRect().right));
+  expect(Math.round(path.getBoundingClientRect().left)).toBeLessThan(Math.round(context.getBoundingClientRect().left));
+});
+
+test("a short directory stays left-aligned immediately before the file name", async () => {
+  const read: ToolEntry = { kind: "tool", key: "read", value: {
+    ...scope, kind: "tool", event_id: "read", timestamp: 1, tool_call_id: "read", tool: "read", args: { path: "/src/a.ts" }, truncated: false, status: "complete", result: "ok",
+  } };
+  const view = await harness({ entries: [read, tool("other", "complete")] });
+  const context = view.root().querySelector<HTMLElement>(".pwa-tool-card .pwa-tool-context")!;
+  const path = context.querySelector<HTMLElement>(".pwa-tool-context-path")!;
+  // 开头的斜杠仍画在最左侧，没有被双向排版挪到末尾。
+  expect(path.textContent).toBe("/src/");
+  const slash = document.createRange();
+  slash.setStart(path.firstChild!, 0);
+  slash.setEnd(path.firstChild!, 1);
+  expect(Math.round(slash.getBoundingClientRect().left)).toBe(Math.round(path.getBoundingClientRect().left));
+  expect(Math.round(path.getBoundingClientRect().left)).toBe(Math.round(context.getBoundingClientRect().left));
+  expect(Math.round(path.getBoundingClientRect().right)).toBe(Math.round(context.getBoundingClientRect().right));
+  const target = view.root().querySelector<HTMLElement>(".pwa-tool-card .pwa-tool-target")!;
+  expect(Math.round(target.getBoundingClientRect().left)).toBe(Math.round(context.getBoundingClientRect().right));
+});
+
+test("the head keeps a full-width hit row while its chevron glyph reaches the reading column's right edge", async () => {
+  const view = await harness({ entries: [tool("read", "complete", "README.md"), tool("bash", "complete", "pnpm test")] });
+  const chevron = view.head().querySelector<SVGElement>(".pwa-timeline-chevron")!;
+  expect(round(rect(view.head()).width)).toBe(round(rect(view.root()).width));
+  expect(getComputedStyle(view.head()).paddingRight).toBe("0px");
+  // 向右箭头的字形在 16 图标框右侧留约 5，图标框越出 5 后字形贴齐组头右缘（DESIGN「间距」）。
+  expect(round(rect(chevron).right - rect(view.head()).right)).toBe(CHEVRON_OUTSET);
+});
+
+test("a running Thinking title moves into the expanded head; its row keeps only the readable tail until it ends", async () => {
+  const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nFirst detail line.\nSecond detail line.")] });
+  expect(view.head().getAttribute("aria-expanded")).toBe("true");
+  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).not.toContain("+");
+  const row = () => view.root().querySelector<HTMLElement>(".pwa-thinking-process-row")!;
+  expect(row().hasAttribute("data-heading-in-head")).toBe(true);
+  expect(row().querySelector(".pwa-process-thinking-heading, .pwa-process-status-slot")).toBeNull();
+  const tail = row().querySelector<HTMLButtonElement>("button.pwa-thinking-tail-action")!;
+  expect(tail.getAttribute("aria-label")).toBe(en.timeline.readThinking);
+  expect(round(rect(tail).height)).toBeGreaterThanOrEqual(round(buttonHeight()));
+  await page.elementLocator(tail).click();
+  expect(view.read).toHaveBeenCalledTimes(1);
+  // 思考结束、本轮仍在运行：组头回到分类摘要，标题回到本行并淡入，预览收起。
+  view.update({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nFirst detail line.\nSecond detail line.", false)] });
+  expect(view.head().getAttribute("aria-expanded")).toBe("true");
+  expect(view.head().textContent).not.toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain(en.tools.groupCommand(1));
+  expect(row().hasAttribute("data-heading-in-head")).toBe(false);
+  const action = row().querySelector<HTMLElement>(".pwa-thinking-process-row-action")!;
+  expect(action.textContent).toContain("Reviewing Pi Deck");
+  expect(action.classList.contains("pwa-row-enter")).toBe(true);
+  expect(row().querySelector(".pwa-thinking-tail-action")).toBeNull();
+});
+
+test("detail rows sit flush with no gap and the connector stays centered between their icons", async () => {
+  const view = await harness({ entries: [tool("one", "complete"), tool("two", "complete"), tool("three")] });
+  const entries = [...view.root().querySelectorAll<HTMLElement>(".pwa-process-entry")];
+  expect(entries).toHaveLength(3);
+  for (let index = 1; index < entries.length; index += 1) {
+    expect(round(rect(entries[index]!).top - rect(entries[index - 1]!).bottom)).toBe(0);
+    const above = rect(entries[index - 1]!.querySelector(".pwa-tool-status svg")!);
+    const below = rect(entries[index]!.querySelector(".pwa-tool-status svg")!);
+    const line = getComputedStyle(entries[index]!, "::before");
+    const top = rect(entries[index]!).top + Number.parseFloat(line.top);
+    // 竖线中点与两图标断口的中点对齐（整像素比较）。
+    expect(round(top + Number.parseFloat(line.height) / 2)).toBe(round((above.bottom + below.top) / 2));
+    expect(top).toBeGreaterThan(above.bottom);
+    expect(top + Number.parseFloat(line.height)).toBeLessThan(below.top);
+  }
+});
+
+test("the running Thinking tail is one line: short text stays left without a fade, long text keeps the newest words at the right", async () => {
+  const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nShort note.")] });
+  const preview = () => view.root().querySelector<HTMLElement>(".pwa-thinking-tail")!;
+  const line = () => preview().querySelector<HTMLElement>("p")!;
+  const lineHeight = Number.parseFloat(getComputedStyle(preview()).lineHeight);
+  expect(round(rect(preview()).height)).toBe(round(lineHeight));
+  expect(round(rect(line()).left)).toBe(round(rect(preview()).left));
+  expect(preview().hasAttribute("data-overflow")).toBe(false);
+  const long = Array.from({ length: 30 }, (_, index) => `step ${index}`).join("\nthen ");
+  view.update({ entries: [tool("check", "complete"), thinking(`**Reviewing Pi Deck**\n${long} newest`)] });
+  // 换行合并为单行；溢出时最新内容贴右，左缘渐隐。
+  expect(line().textContent).not.toContain("\n");
+  expect(round(rect(preview()).height)).toBe(round(lineHeight));
+  expect(preview().hasAttribute("data-overflow")).toBe(true);
+  expect(round(rect(line()).right)).toBe(round(rect(preview()).right));
+  expect(getComputedStyle(preview()).maskImage).toContain("linear-gradient");
+});
+
+test("a new Thinking in a group with tools takes over the head only once it has text", async () => {
+  const view = await harness({ entries: [tool("check", "complete"), thinking("")] });
+  // 尚无文字：组头保持工具摘要，不先换成「Thinking…」；该行也不占位。
+  expect(view.head().textContent).toContain(en.tools.groupCommand(1));
+  expect(view.head().textContent).not.toContain(en.timeline.thinking);
+  const entry = () => view.root().querySelector<HTMLElement>(".pwa-process-entry:has(> .pwa-thinking-process-row)")!;
+  expect(getComputedStyle(entry()).display).toBe("none");
+  view.update({ entries: [tool("check", "complete"), thinking("**Round two**\nDetails.")] });
+  expect(view.head().textContent).toContain("Round two");
+  expect(view.head().textContent).not.toContain(en.tools.groupCommand(1));
+  // 收起后同样不以占位替换摘要。
+  view.update({ entries: [tool("check", "complete"), thinking("**Round two**\nDetails.", false), tool("next"), thinking("", true)].map((entry, index) => index === 3 ? { ...entry, key: "thought-2" } : entry) });
+  await page.elementLocator(view.head()).click();
+  expect(view.head().getAttribute("aria-expanded")).toBe("false");
+  expect(view.head().textContent).not.toContain(en.timeline.thinking);
+});
+
+test("a Thinking-only group still shows the running placeholder before text arrives", async () => {
+  const view = await harness({ entries: [thinking("")] });
+  expect(view.head().textContent).toContain(en.timeline.thinking);
+});
+
+test("a running Thinking without preview text hides its empty row instead of leaving a gap", async () => {
+  const view = await harness({ entries: [tool("check", "complete"), thinking("**Only a title**")] });
+  expect(view.head().textContent).toContain("Only a title");
+  const entry = view.root().querySelector<HTMLElement>(".pwa-process-entry:has(> .pwa-thinking-process-row)")!;
+  expect(getComputedStyle(entry).display).toBe("none");
+});
+
+test("a finished Thinking-only group keeps its last title and settles with the automatic collapse timing", async () => {
+  const view = await harness({ entries: [thinking()] });
+  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  view.update({ entries: [thinking("**Reviewing Pi Deck**\nDetails.", false)], ended: true });
+  expect(view.head().getAttribute("aria-expanded")).toBe("false");
+  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).not.toBe(en.timeline.thinkingTrace);
+  const details = view.root().querySelector<HTMLElement>(".pwa-process-details")!;
+  expect(details.dataset.exit).toBe("settle");
+  expect(getComputedStyle(details).transitionDuration.split(", ")).toContain("0.28s");
+  await expect.poll(() => view.root().querySelector(".pwa-process-details")).toBeNull();
+});
+
+test("an automatic collapse holds the head copy until the height settles, then shows the summary", async () => {
+  const view = await harness({ entries: [tool("check", "complete"), thinking()] });
+  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  view.update({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nDetails.", false)], ended: true });
+  expect(view.head().getAttribute("aria-expanded")).toBe("false");
+  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  // 退出中的明细保持收起前的样子：标题仍在组头，不在淡出内容里重新出现。
+  const details = view.root().querySelector<HTMLElement>(".pwa-process-details")!;
+  expect(details.querySelector(".pwa-thinking-process-row[data-heading-in-head]")).not.toBeNull();
+  expect(details.querySelector(".pwa-thinking-process-row-action")).toBeNull();
+  await expect.poll(() => view.head().textContent).toContain(en.tools.groupCommand(1));
+  expect(view.head().textContent).not.toContain("Reviewing Pi Deck");
+});
+
+test("a manual collapse keeps the short exit and switches the head copy immediately", async () => {
+  const view = await harness({ entries: [tool("check", "complete"), thinking()] });
+  await page.elementLocator(view.head()).click();
+  const details = view.root().querySelector<HTMLElement>(".pwa-process-details")!;
+  expect(details.dataset.exit).toBeUndefined();
+  expect(getComputedStyle(details).transitionDuration.split(", ")).toContain("0.28s");
+  // 收起后当前活动仍是运行中的思考，组头保持其标题。
+  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+});
+
+test("large text and reduced motion retain icon alignment without geometric title transitions", async () => {
+  await page.viewport(320, 900);
+  document.documentElement.style.setProperty("--pwa-text-body", "24px");
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const view = await harness({ entries: [thinking()] });
+  const title = () => view.root().querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
+  const left = round(rect(title()).left);
+  // 运行中与结束后的纯思考组都由组头显示标题，图标槽与标题左缘保持不动。
+  const slot = view.head().querySelector<HTMLElement>(".pwa-process-status-slot")!;
+  expect(round(rect(slot).width)).toBe(24);
+  expect(getComputedStyle(title()).fontSize).toBe("24px");
+  expect(round(rect(view.root().querySelector(".pwa-thinking-tail")!).left)).toBe(left);
+  view.update({ entries: [thinking("**Finished title**\nDetails.", false)], ended: true });
+  expect(round(rect(title()).left)).toBe(left);
+  expect(round(rect(slot).width)).toBe(24);
+  expect(title().getAnimations({ subtree: true })).toHaveLength(0);
+  expect(getComputedStyle(title()).transitionProperty).not.toMatch(/width|transform/);
+  expect(view.root().scrollWidth).toBeLessThanOrEqual(view.root().clientWidth + CHEVRON_OUTSET);
+});

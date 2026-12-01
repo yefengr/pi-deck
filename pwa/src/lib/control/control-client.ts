@@ -1,0 +1,349 @@
+import {
+  CONTROL_VERSION,
+  decodeControlResponse,
+  encodeControlRequest,
+  matchesControlResponse,
+} from "@pi-deck/protocol/control";
+import type {
+  ControlRequest,
+  ControlResponse,
+  OperationResult,
+  ProjectPage,
+  SlotPage,
+  SlotSummary,
+} from "@pi-deck/protocol/control";
+import { identitySchema, tokenSchema, uuidSchema } from "@pi-deck/protocol/outer";
+import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+
+/** 单次控制请求的等待上限；超时只表示结果未知，调用方应通过 operation ledger 查询。 */
+export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
+/** 单实例最多同时等待的控制请求数，避免 pending 无界增长。 */
+export const MAX_PENDING_CONTROL_REQUESTS = 64;
+
+/**
+ * ControlClient 只依赖这一窄接口，真实 RelayClient 在结构上满足它。
+ * `state` 有意放宽为 string，以接纳更窄的 RelayClientState 联合类型。
+ */
+export interface ControlTransport {
+  readonly ownerId: string;
+  readonly state: string;
+  sendRoute(route: OwnerRoute): boolean;
+  on(event: "route", callback: (route: RouteToOwner) => void): () => void;
+  on(event: "state", callback: (state: string) => void): () => void;
+}
+
+export interface ControlClientOptions {
+  relay: ControlTransport;
+  deviceId: string;
+  controlRuntimeId: string;
+  /** 默认每次实例新建；显式传入仅供测试或同一标签内复用通道。 */
+  channelId?: string;
+  timeoutMs?: number;
+}
+
+/** 传输层、超时和协议错误共用一个错误类型，`code` 保留协议错误码原值。 */
+export class ControlClientError extends Error {
+  public readonly name = "ControlClientError";
+
+  constructor(
+    public readonly code: string,
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+  }
+}
+
+/** 仅由严格匹配的业务错误回包构造，不能把传输失败当成已确认失败。 */
+export class ControlResponseError extends ControlClientError {}
+
+type ResponseType = ControlResponse["type"];
+
+type PendingRequest = {
+  readonly requestId: string;
+  readonly expectedType: ResponseType;
+  readonly resolve: (response: ControlResponse) => void;
+  readonly reject: (error: ControlClientError) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+function newToken(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID()}`;
+}
+
+function assertUuid(value: string, field: string): string {
+  if (!uuidSchema.safeParse(value).success) {
+    throw new ControlClientError("invalid", `${field} must be a lowercase UUID`);
+  }
+  return value;
+}
+
+function assertIdentity(value: string, field: string): string {
+  if (!identitySchema.safeParse(value).success) {
+    throw new ControlClientError("invalid", `${field} must be a canonical Base64 identity`);
+  }
+  return value;
+}
+
+function assertToken(value: string, field: string): string {
+  if (!tokenSchema.safeParse(value).success) {
+    throw new ControlClientError("invalid", `${field} must be a 1..96 character route token`);
+  }
+  return value;
+}
+
+/**
+ * 单页面标签的控制客户端：绑定一个设备控制代次和一个专属 channel_id。
+ * 只登记、发送、匹配并结算请求；自身从不重试，也不缓存业务结果。
+ */
+export class ControlClient {
+  private readonly relay: ControlTransport;
+  private readonly deviceId: string;
+  private readonly controlRuntimeId: string;
+  private readonly channelIdValue: string;
+  private readonly timeoutMs: number;
+  private readonly pending = new Map<string, PendingRequest>();
+  private readonly unsubscribeRoute: () => void;
+  private readonly unsubscribeState: () => void;
+  private closed = false;
+
+  constructor(options: ControlClientOptions) {
+    if (options.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)) {
+      throw new ControlClientError("invalid", "timeoutMs must be a positive finite number");
+    }
+    this.relay = options.relay;
+    this.deviceId = options.deviceId;
+    this.controlRuntimeId = options.controlRuntimeId;
+    this.channelIdValue =
+      options.channelId === undefined ? newToken("channel") : assertToken(options.channelId, "channelId");
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
+    this.unsubscribeRoute = this.relay.on("route", (route) => this.handleRoute(route));
+    this.unsubscribeState = this.relay.on("state", (state) => this.handleState(state));
+  }
+
+  get channelId(): string {
+    return this.channelIdValue;
+  }
+
+  /** 只释放本客户端的监听与 pending；共享的 Relay 传输由上层管理。 */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.unsubscribeRoute();
+    this.unsubscribeState();
+    this.failPending("closed", "control client is closed");
+  }
+
+  async listProjects(cursor?: string): Promise<ProjectPage> {
+    const response = await this.send(
+      {
+        type: "list_projects",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        ...(cursor === undefined ? {} : { cursor: assertUuid(cursor, "cursor") }),
+      },
+      "list_projects_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "list_projects failed");
+    return response.result;
+  }
+
+  async listSlots(cursor?: string): Promise<SlotPage> {
+    const response = await this.send(
+      {
+        type: "list_slots",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        ...(cursor === undefined ? {} : { cursor: assertUuid(cursor, "cursor") }),
+      },
+      "list_slots_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "list_slots failed");
+    return response.result;
+  }
+
+  async startSlot(projectId: string, requestId: string): Promise<OperationResult> {
+    const response = await this.send(
+      {
+        type: "start_slot",
+        control_version: CONTROL_VERSION,
+        request_id: assertToken(requestId, "requestId"),
+        channel_id: this.channelIdValue,
+        project_id: assertUuid(projectId, "projectId"),
+      },
+      "start_slot_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "start_slot failed");
+    return response.result;
+  }
+
+  async resumeSlot(slotId: string, sessionId: string, requestId: string): Promise<OperationResult> {
+    const response = await this.send(
+      {
+        type: "resume_slot",
+        control_version: CONTROL_VERSION,
+        request_id: assertToken(requestId, "requestId"),
+        channel_id: this.channelIdValue,
+        slot_id: assertUuid(slotId, "slotId"),
+        session_id: assertUuid(sessionId, "sessionId"),
+      },
+      "resume_slot_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "resume_slot failed");
+    return response.result;
+  }
+
+  async stopSlot(slotId: string, runtimeInstanceId: string): Promise<SlotSummary> {
+    const response = await this.send(
+      {
+        type: "stop_slot",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        slot_id: assertUuid(slotId, "slotId"),
+        runtime_instance_id: assertUuid(runtimeInstanceId, "runtimeInstanceId"),
+      },
+      "stop_slot_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "stop_slot failed");
+    return response.result;
+  }
+
+  /** 只读查询：targetRequestId 是原 start/resume 的稳定请求 ID。 */
+  async getOperationResult(targetRequestId: string): Promise<OperationResult> {
+    const response = await this.send(
+      {
+        type: "get_operation_result",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        target_request_id: assertToken(targetRequestId, "targetRequestId"),
+      },
+      "get_operation_result_result",
+    );
+    if (response.status === "error") {
+      throw new ControlResponseError(response.error.code, "get_operation_result failed");
+    }
+    return response.result;
+  }
+
+  /**
+   * 先登记 pending 再发送；失败、超时或关闭时清理并拒绝。
+   * 任何一次发送都只对应调用者给出的请求 ID，不在此处重试。
+   */
+  private send<T extends ResponseType>(
+    request: ControlRequest,
+    expectedType: T,
+  ): Promise<Extract<ControlResponse, { type: T }>> {
+    if (this.closed) throw new ControlClientError("closed", "control client is closed");
+    if (this.relay.state !== "open") throw new ControlClientError("offline", "relay is not open");
+    if (this.pending.size >= MAX_PENDING_CONTROL_REQUESTS) {
+      throw new ControlClientError("busy", `control client already has ${MAX_PENDING_CONTROL_REQUESTS} pending requests`);
+    }
+    if (this.pending.has(request.request_id)) {
+      throw new ControlClientError("busy", "request id is already pending");
+    }
+    assertIdentity(this.deviceId, "deviceId");
+    assertUuid(this.controlRuntimeId, "controlRuntimeId");
+    let ct: string;
+    try {
+      ct = encodeControlRequest(request);
+    } catch (error) {
+      throw new ControlClientError("invalid", "control request could not be encoded", { cause: error });
+    }
+
+    return new Promise<Extract<ControlResponse, { type: T }>>((resolve, reject) => {
+      const pending: PendingRequest = {
+        requestId: request.request_id,
+        expectedType,
+        // 结算前已核对 response.type 等于 expectedType，这里的收窄是安全的。
+        resolve: (response) => resolve(response as Extract<ControlResponse, { type: T }>),
+        reject,
+        timer: null,
+      };
+      pending.timer = setTimeout(() => {
+        if (this.pending.get(pending.requestId) !== pending) return;
+        this.pending.delete(pending.requestId);
+        pending.timer = null;
+        reject(new ControlClientError("timeout", `${expectedType} timed out`));
+      }, this.timeoutMs);
+      this.pending.set(pending.requestId, pending);
+
+      let accepted = false;
+      try {
+        accepted = this.relay.sendRoute({
+          type: "route",
+          device_id: this.deviceId,
+          purpose: "control",
+          target: { kind: "control", control_runtime_id: this.controlRuntimeId },
+          route_id: newToken("route"),
+          traffic_class: "control",
+          ct,
+        });
+      } catch {
+        accepted = false;
+      }
+      if (accepted) return;
+      this.pending.delete(pending.requestId);
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      pending.timer = null;
+      reject(new ControlClientError("offline", "control route was refused by the relay"));
+    });
+  }
+
+  private handleRoute(route: RouteToOwner): void {
+    // 只处理本设备控制代次的 control 路由；其余目的、目标和 Owner 一律丢弃。
+    if (route.purpose !== "control" || route.target.kind !== "control") return;
+    if (route.device_id !== this.deviceId) return;
+    if (route.target.control_runtime_id !== this.controlRuntimeId) return;
+    if (route.target_owner_id !== this.relay.ownerId) return;
+
+    let response: ControlResponse;
+    try {
+      response = decodeControlResponse(route.ct);
+    } catch {
+      return;
+    }
+    if (response.target_channel_id !== this.channelIdValue) return;
+    const pending = this.pending.get(response.in_reply_to);
+    if (pending === undefined) return;
+    if (response.type !== pending.expectedType) return;
+    const expected = {
+      device_id: this.deviceId,
+      control_runtime_id: this.controlRuntimeId,
+      channel_id: this.channelIdValue,
+      request_id: pending.requestId,
+    };
+    const actual = {
+      device_id: route.device_id,
+      control_runtime_id: route.target.control_runtime_id,
+      channel_id: response.target_channel_id,
+      request_id: response.in_reply_to,
+    };
+    if (!matchesControlResponse(expected, actual, response)) return;
+
+    this.pending.delete(pending.requestId);
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    pending.timer = null;
+    pending.resolve(response);
+  }
+
+  private handleState(state: string): void {
+    // 传输离开 open 后，等待中的绑定已失去意义；只清理，不自动重发业务请求。
+    if (state === "open") return;
+    this.failPending("stale", `relay left open state (${state})`);
+  }
+
+  private failPending(code: string, message: string): void {
+    if (this.pending.size === 0) return;
+    const entries = [...this.pending.values()];
+    this.pending.clear();
+    for (const entry of entries) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      entry.timer = null;
+      entry.reject(new ControlClientError(code, message));
+    }
+  }
+}

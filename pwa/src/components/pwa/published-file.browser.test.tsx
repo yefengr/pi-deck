@@ -1,0 +1,1137 @@
+import { act, createRef, useState, type ComponentProps } from "react";
+import { flushSync } from "react-dom";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { cdp, page, userEvent } from "vitest/browser";
+import { Modal } from "@mantine/core";
+import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
+import { renderPwa } from "@/test/browser/render";
+import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
+import { PublishedFile } from "./published-file";
+import { IMAGE_MAX_ZOOM, IMAGE_PULL_DISMISS_PX, IMAGE_UNDERZOOM_LIMIT } from "./published-image-gesture";
+import { pointerAt } from "@/test/browser/swipe";
+import { MessageList } from "./message-list";
+import { PublishedFilesProvider, type PublishedFilesView, type PublishedFileViewState } from "./published-files-context";
+
+const readerCallbacks: { close: () => void; exit: () => void }[] = [];
+vi.mock("./published-file-reader", async importOriginal => {
+  const original = await importOriginal<typeof import("./published-file-reader")>();
+  return { PublishedFileReader: (props: ComponentProps<typeof original.PublishedFileReader>) => {
+    // 保留真实 Drawer 和 cleanup，只捕获边界回调以可重复验证迟到调用。
+    readerCallbacks.push({ close: props.onClose, exit: props.onExitTransitionEnd });
+    return <original.PublishedFileReader {...props} />;
+  } };
+});
+
+const descriptor: PublishedFileDescriptor = { publication_id: "publication", file_name: "说明.md", mime_type: "text/markdown", byte_length: 20, tool_call_id: "publish-tool" };
+const base = { session_id: "session", leaf_id: "leaf", group_id: "group", timestamp: 10 };
+function published(file = descriptor): TimelineEvent & { kind: "custom" } {
+  const { publication_id, ...data } = file;
+  return { ...base, kind: "custom", event_id: publication_id, truncated: false, payload: { custom_type: PUBLISHED_FILE_TYPE, data } };
+}
+const event = (value: TimelineEvent): TimelineViewItem => ({ kind: "event", event: value });
+const image: PublishedFileDescriptor = { ...descriptor, file_name: "图.png", mime_type: "image/png", byte_length: 100 };
+const imagePreview = { kind: "image" as const, width: 1, height: 1 };
+const imageBlob = new Blob([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII="), char => char.charCodeAt(0))], { type: "image/png" });
+let urls: string[] = [];
+let observers: { callback: IntersectionObserverCallback; element: Element }[] = [];
+function visibility(visible: boolean) {
+  flushSync(() => observers.forEach(({ callback, element }) => callback([{ isIntersecting: visible, target: element } as IntersectionObserverEntry], {} as IntersectionObserver)));
+}
+function blobUrl(blob = new Blob(["whole original"], { type: "text/plain" })) { const url = URL.createObjectURL(blob); urls.push(url); return url; }
+beforeEach(() => {
+  readerCallbacks.length = 0;
+  observers = [];
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(element: Element) { observers.push({ callback: this.callback, element }); }
+    disconnect() {}
+    unobserve() {}
+  });
+});
+afterEach(async () => {
+  await page.viewport(1280, 900);
+  vi.unstubAllGlobals();
+  urls.forEach(url => URL.revokeObjectURL(url));
+  document.documentElement.style.removeProperty("--pwa-duration-image-in");
+  document.documentElement.style.removeProperty("--pwa-duration-image-out");
+  window.localStorage.removeItem(TEXT_SIZE_STORAGE_KEY);
+  resetTextSizeStateForTest();
+  urls = [];
+});
+
+async function harness({ file = descriptor, initial, canFetch = true, active = false, live = true, items, modal = false }: { file?: PublishedFileDescriptor; initial?: PublishedFileViewState; canFetch?: boolean; active?: boolean; live?: boolean; items?: TimelineViewItem[]; modal?: boolean } = {}) {
+  let state = initial;
+  let fetch = canFetch;
+  let busy = active;
+  let records = items;
+  let scopeToken = {};
+  let provided = true;
+  let showModal!: (value: boolean) => void;
+  let update!: () => void;
+  let notify!: () => void;
+  const onRead = vi.fn();
+  const pin = vi.fn();
+  const unpin = vi.fn();
+  const reading = vi.fn();
+  const open = vi.fn<PublishedFilesView["open"]>().mockResolvedValue(undefined);
+  const cancel = vi.fn(() => { state = undefined; update(); });
+  const getState = () => state;
+  function Harness() {
+    const [, refresh] = useState(0);
+    const [modalOpened, setModalOpened] = useState(false);
+    update = () => flushSync(() => refresh(value => value + 1));
+    // 真实控制器在事件之外通知，React 按普通优先级调度，不同步提交。
+    notify = () => refresh(value => value + 1);
+    showModal = value => flushSync(() => setModalOpened(value));
+    const view: PublishedFilesView = { scopeToken, canFetch: fetch, active: busy, getState, open, cancel, pin, unpin, onReadingChange: reading };
+    return <PublishedFilesProvider value={provided ? view : null!}>{records ? <MessageList items={records} hasEarlier={false} listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} isLive={live} /> : <PublishedFile file={file} live={live} onRead={onRead} />}{modal ? <Modal opened={modalOpened} onClose={() => setModalOpened(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><button>Confirm</button></Modal> : null}</PublishedFilesProvider>;
+  }
+  const screen = await renderPwa(<Harness />);
+  return { screen, publish: (value: PublishedFileViewState) => { state = value; notify(); }, open, cancel, pin, unpin, reading, onRead, showModal, replaceScope: () => { scopeToken = {}; update(); }, removeProvider: () => { provided = false; update(); }, removeState: () => { state = undefined; update(); }, setItems: (next: TimelineViewItem[]) => { records = next; update(); }, update: (value: PublishedFileViewState | undefined = state, options: { canFetch?: boolean; active?: boolean } = {}) => { state = value; fetch = options.canFetch ?? fetch; busy = options.active ?? busy; update(); } };
+}
+
+test("legal custom is independent output and a summary boundary with one group completion", async () => {
+  const tool = (id: string): TimelineEvent => ({ ...base, kind: "tool", event_id: id, tool_call_id: id, tool: "read", args: { path: `${id}.txt` }, status: "complete", truncated: false, result: {} });
+  const unknown: TimelineEvent = { ...base, kind: "custom", event_id: "unknown", truncated: false, payload: { custom_type: "unknown", data: { file_name: "hidden" } } };
+  const invalid: TimelineEvent = { ...published(), event_id: "invalid", payload: { custom_type: PUBLISHED_FILE_TYPE, data: { ...descriptor, source_path: "/private" } } };
+  const items = [tool("a"), tool("b"), published(), tool("c"), unknown, invalid, { ...base, kind: "run_end", event_id: "end", status: "complete" } as TimelineEvent].map(event);
+  const h = await harness({ items });
+  await expect.element(h.screen.getByText("说明.md", { exact: true })).toBeVisible();
+  expect(document.querySelectorAll(".pwa-published-file")).toHaveLength(1);
+  // 文件行把工具分成两段，各自成组。
+  // 已发布文件断开同轮工具组；组头摘要按成员统计，证明两侧分别成组。
+  expect([...document.querySelectorAll("button.pwa-process-head")].map(head => head.getAttribute("title"))).toEqual(["Read 2 files", "Read 1 file"]);
+  expect(document.querySelectorAll(".pwa-turn-meta")).toHaveLength(1);
+  expect(document.querySelector(".pwa-published-file")?.closest(".pwa-process-group")).toBeNull();
+  await h.screen.unmount();
+});
+
+test("history and disconnected metadata never fetch, even when a live gate remains true", async () => {
+  const h = await harness({ file: image, live: false, initial: { phase: "ready", receivedBytes: 100, preview: imagePreview, url: blobUrl(imageBlob) } });
+  visibility(true);
+  await expect.element(h.screen.getByText("Connect and open the original session to fetch")).toBeVisible();
+  expect(h.open).not.toHaveBeenCalled();
+  expect(document.querySelector(".pwa-published-actions button")).toBeNull();
+  expect(document.querySelector(".pwa-published-image")).toBeNull();
+  await h.screen.unmount();
+  const offline = await harness({ file: image, canFetch: false });
+  visibility(true);
+  expect(offline.open).not.toHaveBeenCalled();
+  await offline.screen.unmount();
+});
+
+test("auto only near viewport, deduplicates failures, waits for busy without an offscreen queue", async () => {
+  const h = await harness({ file: image, active: true });
+  visibility(true);
+  expect(h.open).not.toHaveBeenCalled();
+  visibility(false);
+  h.update(undefined, { active: false });
+  expect(h.open).not.toHaveBeenCalled();
+  h.open.mockRejectedValue(new Error("private path /secret"));
+  visibility(true);
+  await expect.poll(() => h.open.mock.calls.length).toBe(1);
+  await expect.element(h.screen.getByText("Couldn't fetch the file. Try again.").last()).toBeVisible();
+  visibility(false); visibility(true); h.update();
+  expect(h.open).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).not.toContain("/secret");
+  await h.screen.unmount();
+});
+
+test("cancel locks out automatic retry, explicit retry catches rejected operations", async () => {
+  const h = await harness({ file: image });
+  visibility(true);
+  await expect.poll(() => h.open.mock.calls.length).toBe(1);
+  h.update({ phase: "reading", receivedBytes: 30, preview: imagePreview });
+  await h.screen.getByRole("button", { name: "Cancel" }).click();
+  expect(h.cancel).toHaveBeenCalledTimes(1);
+  visibility(false); visibility(true);
+  expect(h.open).toHaveBeenCalledTimes(1);
+  h.open.mockRejectedValue(new Error("unsafe details"));
+  await h.screen.getByRole("button", { name: "Fetch image" }).click();
+  await expect.poll(() => h.open.mock.calls.length).toBe(2);
+  expect(document.body.textContent).not.toContain("unsafe details");
+  await h.screen.unmount();
+});
+
+test("current metadata decides large image and none, never old image MIME", async () => {
+  const h = await harness({ file: image, initial: { phase: "manual", receivedBytes: 0, preview: imagePreview, byteLength: 15 * 1024 * 1024, fileName: "当前照片.png" } });
+  visibility(true);
+  await expect.element(h.screen.getByText("Large image — click to fetch")).toBeVisible();
+  expect(h.open).not.toHaveBeenCalled();
+  await h.screen.getByRole("button", { name: "Fetch image" }).click();
+  expect(h.open).toHaveBeenCalledWith(image, "view");
+  h.update({ phase: "manual", receivedBytes: 0, preview: { kind: "none" }, fileName: "current.zip", mimeType: "application/zip", byteLength: 2048 });
+  await expect.element(h.screen.getByText("current.zip")).toBeVisible();
+  expect(document.querySelector(".pwa-published-image")).toBeNull();
+  expect(h.screen.getByRole("button", { name: "View", exact: true }).query()).toBeNull();
+  await h.screen.getByRole("button", { name: "Download", exact: true }).click();
+  expect(h.open).toHaveBeenLastCalledWith(image, "download");
+  await h.screen.unmount();
+});
+
+test.each(["image/png", "image/gif", "image/webp"])("server-denied %s stays download-only even after becoming ready", async mimeType => {
+  const file = { ...image, mime_type: mimeType };
+  const h = await harness({ file, initial: { phase: "manual", receivedBytes: 0, preview: { kind: "none" }, mimeType } });
+  visibility(true);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(document.querySelector(".pwa-published-file img")).toBeNull();
+  expect(h.screen.getByRole("button", { name: "Fetch image" }).query()).toBeNull();
+  expect(h.screen.getByRole("button", { name: "View", exact: true }).query()).toBeNull();
+  await h.screen.getByRole("button", { name: "Download", exact: true }).click();
+  expect(h.open).toHaveBeenCalledWith(file, "download");
+
+  const url = blobUrl(new Blob(["unchanged original"], { type: "application/octet-stream" }));
+  h.update({ phase: "ready", receivedBytes: file.byte_length, preview: { kind: "none" }, mimeType, url });
+  const save = h.screen.getByRole("link", { name: "Save file" });
+  await expect.element(save).toBeVisible();
+  expect(save.element().getAttribute("href")).toBe(url);
+  expect(save.element().getAttribute("download")).toBe(file.file_name);
+  expect(document.querySelector(".pwa-published-file img")).toBeNull();
+  expect(h.screen.getByRole("button", { name: "View", exact: true }).query()).toBeNull();
+  expect(h.onRead).not.toHaveBeenCalled();
+  await h.screen.unmount();
+});
+
+test("download completes as a fresh safe save anchor and ready survives disconnection", async () => {
+  const h = await harness();
+  const url = blobUrl();
+  h.open.mockImplementation(async () => h.update({ phase: "ready", receivedBytes: 20, preview: { kind: "text" }, fileName: "../成果.md", text: "original", url }));
+  await h.screen.getByRole("button", { name: "Download", exact: true }).click();
+  const save = h.screen.getByRole("link", { name: "Save file" });
+  await expect.element(save).toBeVisible();
+  expect(save.element().getAttribute("href")).toBe(url);
+  expect(save.element().getAttribute("download")).toBe(".._成果.md");
+  expect(h.open).toHaveBeenCalledWith(descriptor, "download");
+  h.update(undefined, { canFetch: false });
+  await expect.element(save).toBeVisible();
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  expect(h.onRead).toHaveBeenCalledTimes(1);
+  await h.screen.unmount();
+});
+
+test("safe bounded file reader escapes raw HTML and blocks external resources", async () => {
+  const text = '# Report\n![secret](https://invalid.example/secret.png)\n<script>alert(1)</script>\n[bad](javascript:alert(1))\n[local](file:///secret)\n[ok](https://example.com)\n' + "x".repeat(100000);
+  const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 110000, byteLength: 110000, preview: { kind: "text" }, mimeType: "text/markdown", text, url: blobUrl() } });
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
+  await expect.element(h.screen.getByRole("button", { name: "Source", exact: true })).toHaveAttribute("aria-pressed", "true");
+  expect(document.querySelector(".pwa-reader-file-info")?.textContent).toContain("107.4 KiB");
+  await h.screen.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect.element(h.screen.getByRole("heading", { name: "Report" })).toBeVisible();
+  expect(document.querySelector(".pwa-file-reader img, .pwa-file-reader script, .pwa-file-reader iframe")).toBeNull();
+  expect(document.querySelector('.pwa-file-reader a[href^="javascript:"], .pwa-file-reader a[href^="file:"]')).toBeNull();
+  expect(document.querySelector('.pwa-file-reader a[href="https://example.com/"]')?.getAttribute("rel")).toBe("noopener noreferrer");
+  await expect.element(h.screen.getByText("Only part of the content is shown. Save the file for the complete original.")).toBeVisible();
+  expect(document.querySelector(".pwa-file-reader-scroll")!.textContent!.length).toBeLessThan(66000);
+  await h.screen.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await h.screen.unmount();
+  const raw = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, mimeType: "image/svg+xml", text: '<svg onload="alert(1)"><script>bad()</script></svg>', url: blobUrl() } });
+  await raw.screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-plain")?.textContent).toContain("<svg");
+  expect(document.querySelector(".pwa-file-reader svg[onload], .pwa-file-reader script")).toBeNull();
+  await raw.screen.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await raw.screen.unmount();
+});
+
+test("published Markdown shares document preview, original metadata, TOC and save capability", async () => {
+  await page.viewport(320, 740);
+  setTextSize("xlarge");
+  const text = "# First\n\n## Second\n\n".padEnd(3072, "x");
+  const file = { ...descriptor, file_name: "a-very-long-published-document-name.md", byte_length: 3072 };
+  const url = blobUrl();
+  const h = await harness({ file, items: [event(published(file))], initial: { phase: "ready", receivedBytes: 3072, preview: { kind: "text" }, text, url } });
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.element(h.screen.getByRole("heading", { name: "First", exact: true })).toBeVisible();
+  expect(document.querySelector(".pwa-reader-file-info")?.textContent).toBe("Markdown · 3 KiB");
+  const toolbar = document.querySelector<HTMLElement>(".pwa-file-reader .pwa-reader-document-toolbar")!;
+  expect(toolbar.contains(document.querySelector(".pwa-reader-file-info"))).toBe(true);
+  expect(document.querySelectorAll(".pwa-file-reader .pwa-reader-document-toolbar")).toHaveLength(1);
+  expect(Math.round(document.querySelector(".pwa-file-markdown")!.getBoundingClientRect().top - toolbar.getBoundingClientRect().bottom)).toBe(16);
+  const contents = h.screen.getByRole("button", { name: "Contents", exact: true });
+  const header = document.querySelector<HTMLElement>(".pwa-file-reader-header")!;
+  expect(header.scrollWidth).toBe(header.clientWidth);
+  const save = header.querySelector<HTMLElement>('a[download]')!;
+  expect(Math.round(contents.element().getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(save.getBoundingClientRect().left));
+  expect(Math.round(save.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
+  (contents.element() as HTMLButtonElement).focus();
+  await contents.click();
+  await expect.element(h.screen.getByRole("menuitem", { name: "Second", exact: true })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.querySelector(".pwa-reader-toc")).toBeNull();
+  expect(document.activeElement).toBe(contents.element());
+  expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
+  await h.screen.getByRole("button", { name: "Source", exact: true }).click();
+  expect(contents.query()).toBeNull();
+  expect(document.querySelector(".pwa-file-plain")?.textContent).toBe(text);
+  expect(document.querySelector(".pwa-file-reader a[download]")?.getAttribute("href")).toBe(url);
+  await h.screen.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeFalsy();
+  await h.screen.unmount();
+});
+
+test("plain text reader follows the code text size token", async () => {
+  setTextSize("large");
+  const plainFile: PublishedFileDescriptor = { ...descriptor, file_name: "notes.txt", mime_type: "text/plain" };
+  const h = await harness({ file: plainFile, items: [event(published(plainFile))], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, mimeType: "text/plain", text: "plain content", url: blobUrl() } });
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-plain")?.textContent).toContain("plain content");
+  expect(getComputedStyle(document.querySelector(".pwa-file-plain")!).fontSize).toBe("16px");
+  await h.screen.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await h.screen.unmount();
+});
+
+test("reader pins through exit, releases reading lock, returns focus, and Escape closes only top layer", async () => {
+  const h = await harness({ modal: true, items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe content", url: blobUrl() } });
+  const trigger = h.screen.getByRole("button", { name: "View", exact: true });
+  await trigger.click();
+  await expect.poll(() => document.activeElement?.tagName).toBe("H2");
+  expect(h.pin).toHaveBeenCalledWith("publication");
+  expect(h.reading).toHaveBeenLastCalledWith(true);
+  h.showModal(true);
+  await expect.element(h.screen.getByRole("heading", { name: "Top confirmation" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(h.screen.getByText("Top confirmation")).not.toBeInTheDocument();
+  expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
+  const unpins = h.unpin.mock.calls.length;
+  await userEvent.keyboard("{Escape}");
+  expect(h.unpin.mock.calls.length).toBe(unpins);
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await expect.poll(() => h.unpin.mock.calls.length).toBe(unpins + 1);
+  await expect.poll(() => h.reading.mock.lastCall?.[0]).toBe(false);
+  expect(document.activeElement).toBe(trigger.element());
+  expect(h.cancel).not.toHaveBeenCalled();
+  await h.screen.unmount();
+});
+
+test("system Back closes only the file reader without cancelling transfer", async () => {
+  const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe content", url: blobUrl() } });
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  // 历史标记可能早于 Portal 挂载；先确认打开态，避免把尚未挂载误判为返回后的卸载。
+  await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  window.history.back();
+  // 等原生返回提交后再卸载，防止 cleanup 对尚未撤回的记录再次调用 history.back()。
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeUndefined();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(h.cancel).not.toHaveBeenCalled();
+  await h.screen.unmount();
+});
+
+test.each([390, 1280].flatMap(width => [false, true].map(reduce => ({ width, reduce }))))("file reader plays its enter motion when opened at $width (reduce=$reduce)", async ({ width, reduce }) => {
+  await page.viewport(width, 844);
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: reduce ? "reduce" : "no-preference" }] });
+  const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe content", url: blobUrl() } });
+  try {
+    const seen = { minOpacity: 1, maxLeft: 0, finalLeft: 0 };
+    let stop = false;
+    const tick = () => {
+      const node = document.querySelector<HTMLElement>(".pwa-file-reader");
+      if (node) {
+        seen.minOpacity = Math.min(seen.minOpacity, Number(getComputedStyle(node).opacity));
+        seen.finalLeft = Math.round(node.getBoundingClientRect().left);
+        seen.maxLeft = Math.max(seen.maxLeft, seen.finalLeft);
+      }
+      if (!stop) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    stop = true;
+    if (reduce) {
+      // 减少动态效果：无位移，只淡入。
+      expect(seen.maxLeft).toBe(seen.finalLeft);
+      expect(seen.minOpacity).toBeLessThan(1);
+    } else {
+      // 阅读器必须从屏外滑入，而不是直接出现在终点；面板全程不透明。
+      expect(seen.maxLeft).toBeGreaterThan(seen.finalLeft);
+      expect(seen.minOpacity).toBe(1);
+    }
+    await h.screen.unmount();
+  } finally {
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+    window.history.replaceState(null, "");
+  }
+});
+
+/** 首次获取和阅读器进出共用宽松等待窗口，不再包含固定完成态停留。 */
+const FILE_READER_WAIT = { timeout: 3000 };
+
+/** 首次查看：先经历获取再就绪；就绪后主线程忙于重渲染，模拟真机上帧已到期才继续打开阅读器。 */
+function fetchOnFirstView(h: Awaited<ReturnType<typeof harness>>) {
+  const ready: PublishedFileViewState = { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe content", url: blobUrl() };
+  h.open.mockImplementation(async () => {
+    h.publish({ phase: "opening", receivedBytes: 0 });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    h.publish({ phase: "reading", receivedBytes: 10 });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    h.publish(ready);
+    const busyUntil = performance.now() + 40;
+    while (performance.now() < busyUntil) { /* 占住主线程直到下一帧到期 */ }
+  });
+}
+
+test("first view after fetching still slides the reader in", async () => {
+  await page.viewport(390, 844);
+  const h = await harness({ items: [event(published())] });
+  fetchOnFirstView(h);
+  try {
+    const seen = { maxLeft: 0, finalLeft: 0 };
+    let stop = false;
+    const tick = () => {
+      const node = document.querySelector<HTMLElement>(".pwa-file-reader");
+      if (node) {
+        seen.finalLeft = Math.round(node.getBoundingClientRect().left);
+        seen.maxLeft = Math.max(seen.maxLeft, seen.finalLeft);
+      }
+      if (!stop) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true }), FILE_READER_WAIT).toBeVisible();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    stop = true;
+    expect(h.open).toHaveBeenCalledWith(descriptor, "view");
+    // 挂载与打开不得合并到同一次提交，否则阅读器直接出现在终点。
+    expect(seen.maxLeft).toBeGreaterThan(seen.finalLeft);
+    expect(seen.finalLeft).toBe(0);
+    await h.screen.unmount();
+  } finally {
+    window.history.replaceState(null, "");
+  }
+});
+
+test("first view returns focus to the View button that started the fetch", async () => {
+  const h = await harness({ items: [event(published())] });
+  fetchOnFirstView(h);
+  const trigger = h.screen.getByRole("button", { name: "View", exact: true });
+  await trigger.click();
+  await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true }), FILE_READER_WAIT).toBeVisible();
+  await expect.poll(() => document.activeElement?.tagName).toBe("H2");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  // 获取期间同一按钮元素暂显示为「取消」，就绪后复原为「查看」，回焦不落到消息列表。
+  await expect.poll(() => document.activeElement).toBe(trigger.element());
+  expect(trigger.element().getAttribute("aria-label")).toBe("View");
+  await h.screen.unmount();
+});
+
+test("first view keeps the progress slot stable and cached views do not replay fetching", async () => {
+  const h = await harness({ items: [event(published())] });
+  fetchOnFirstView(h);
+  const seen: string[] = [];
+  const heights = new Set<number>();
+  const actionWidths = new Set<number>();
+  const record = () => {
+    const card = document.querySelector<HTMLElement>(".pwa-published-file");
+    if (card) heights.add(Math.round(card.getBoundingClientRect().height));
+    const actions = document.querySelector(".pwa-published-actions");
+    if (actions) actionWidths.add(Math.round(actions.getBoundingClientRect().width));
+    if (document.querySelector(".pwa-file-reader") && !seen.includes("reader")) seen.push("reader");
+    const status = document.querySelector(".pwa-published-file [role=status]")?.textContent;
+    if (status && seen.at(-1) !== status) seen.push(status);
+  };
+  const observer = new MutationObserver(record);
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  record();
+  try {
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true }), FILE_READER_WAIT).toBeVisible();
+    expect(seen.some(entry => entry.startsWith("Fetching "))).toBe(true);
+    expect(seen).not.toContain("Fetched");
+    expect([...heights]).toHaveLength(1);
+    expect([...actionWidths]).toHaveLength(1);
+    expect(document.querySelector(".pwa-published-file [role=status], .pwa-published-file [role=progressbar]")).toBeNull();
+    await expect.poll(() => document.activeElement?.tagName).toBe("H2");
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+    seen.length = 0;
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
+    expect(seen).toEqual(["reader"]);
+    expect(h.open).toHaveBeenCalledTimes(1);
+    await h.screen.unmount();
+  } finally {
+    observer.disconnect();
+    window.history.replaceState(null, "");
+  }
+});
+
+async function commitFetch(settle: () => void) {
+  const previous = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try { await act(async () => settle()); }
+  finally { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", previous); }
+}
+
+test("first view hands off ready content without advancing a completion timer and gates repeated clicks", async () => {
+  const h = await harness();
+  let finish!: () => void;
+  h.open.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const button = h.screen.getByRole("button", { name: "View", exact: true }).element() as HTMLButtonElement;
+    flushSync(() => { button.click(); button.click(); });
+    expect(h.open).toHaveBeenCalledTimes(1);
+    await commitFetch(() => {
+      h.publish({ phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe", url: blobUrl() });
+      finish();
+    });
+    expect(h.onRead).toHaveBeenCalledExactlyOnceWith(descriptor, button);
+    expect(document.querySelector(".pwa-published-file [role=progressbar]")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    await h.screen.unmount();
+  }
+});
+
+test.each(["cancel", "scope", "unmount"])("a late fetch cannot open a reader after %s", async action => {
+  const h = await harness();
+  let finish!: () => void;
+  h.open.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  if (action === "cancel") await h.screen.getByRole("button", { name: "Cancel", exact: true }).click();
+  if (action === "scope") h.replaceScope();
+  if (action === "unmount") await h.screen.unmount();
+  await commitFetch(() => {
+    if (action !== "unmount") h.publish({ phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "late", url: blobUrl() });
+    finish();
+  });
+  expect(h.onRead).not.toHaveBeenCalled();
+  if (action !== "unmount") await h.screen.unmount();
+});
+
+test("a failed fetch replaces the size line in place and every action is an icon", async () => {
+  await page.viewport(390, 844);
+  const h = await harness();
+  const card = () => Math.round(document.querySelector(".pwa-published-file")!.getBoundingClientRect().height);
+  const idle = card();
+  h.open.mockRejectedValue(new Error("private path /secret"));
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  const alert = h.screen.getByRole("alert");
+  await expect.element(alert).toHaveTextContent("Couldn't fetch the file. Try again.");
+  // 错误占用大小行而不是追加一行，卡片高度不变。
+  expect(alert.element().closest(".pwa-published-info")?.children).toHaveLength(2);
+  expect(card()).toBe(idle);
+  const actions = [...document.querySelectorAll(".pwa-published-actions > *")];
+  expect(actions.map(action => action.getAttribute("aria-label"))).toEqual(["Retry", "Download"]);
+  expect(actions.every(action => action.textContent === "" && action.querySelector("svg"))).toBe(true);
+  // 重试统一用 RefreshCw。
+  expect(actions[0].querySelector("svg")).toHaveClass("lucide-refresh-cw");
+  // 卡片操作与其他图标按钮同规格：44 点击区、圆形反馈、常态 secondary。
+  for (const action of actions) {
+    expect(action).toHaveClass("pwa-icon-button");
+    expect(Math.round(action.getBoundingClientRect().width)).toBe(44);
+    expect(Math.round(action.getBoundingClientRect().height)).toBe(44);
+  }
+  expect(document.body.textContent).not.toContain("/secret");
+  await h.screen.unmount();
+});
+
+test("a failed download of a file without preview retries with the shared retry icon", async () => {
+  const h = await harness({ file: { ...descriptor, file_name: "包.zip", mime_type: "application/zip" } });
+  h.open.mockRejectedValue(new Error("network"));
+  await h.screen.getByRole("button", { name: "Download", exact: true }).click();
+  const retry = h.screen.getByRole("button", { name: "Retry", exact: true });
+  await expect.element(retry).toBeVisible();
+  expect(retry.element().querySelector("svg")).toHaveClass("lucide-refresh-cw");
+  await h.screen.unmount();
+});
+
+test("the desktop file reader header clears a translucent status bar on the main background", async () => {
+  const safeTop = 24;
+  await page.viewport(1024, 768);
+  document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
+  try {
+    const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, mimeType: "text/markdown", text: "# Report", url: blobUrl() } });
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
+    const header = document.querySelector<HTMLElement>(".pwa-file-reader-header")!;
+    // 阅读器贯通全高，顶栏与会话标题区同为安全区之下 48px，标题、保存与关闭垂直居中。
+    const children = [...header.children].filter(child => child.getBoundingClientRect().height > 0);
+    expect(children.length).toBe(3);
+    expect(Math.round(header.getBoundingClientRect().height)).toBe(48 + safeTop);
+    for (const child of children) {
+      const box = child.getBoundingClientRect();
+      expect(Math.abs(box.top + box.height / 2 - (safeTop + 24)), child.className).toBeLessThanOrEqual(1);
+    }
+    // 顶栏与阅读器同用主界面底色，状态栏与主界面一致。
+    const probe = document.createElement("div");
+    probe.style.background = "var(--pwa-bg)";
+    document.querySelector(".pwa-root")!.append(probe);
+    const main = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    for (const element of [header, document.querySelector<HTMLElement>(".pwa-file-reader")!]) {
+      expect(getComputedStyle(element).backgroundColor).toBe(main);
+    }
+    await h.screen.unmount();
+  } finally {
+    document.documentElement.style.removeProperty("--pwa-safe-top");
+    window.history.replaceState(null, "");
+  }
+});
+
+test("the mobile file reader header starts with a back button and keeps the name on one line", async () => {
+  await page.viewport(390, 844);
+  try {
+    const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, mimeType: "text/markdown", text: "# Report", url: blobUrl() } });
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
+    const header = document.querySelector<HTMLElement>(".pwa-file-reader-header")!;
+    await expect.poll(() => Math.round(header.getBoundingClientRect().left)).toBe(0);
+    const back = h.screen.getByRole("button", { name: "Close file reader" });
+    expect(header.firstElementChild).toBe(back.element());
+    // 与设置页同一位置：返回按钮距左缘 4px，标题紧随其后 4px，单行省略。
+    expect(Math.round(back.element().getBoundingClientRect().left)).toBe(4);
+    const title = header.querySelector("h2")!;
+    expect(Math.round(title.getBoundingClientRect().left)).toBe(52);
+    expect(getComputedStyle(title).whiteSpace).toBe("nowrap");
+    expect(getComputedStyle(title).textOverflow).toBe("ellipsis");
+    expect(Math.round(header.getBoundingClientRect().height)).toBe(48);
+    await h.screen.unmount();
+  } finally {
+    await page.viewport(1280, 900);
+    window.history.replaceState(null, "");
+  }
+});
+
+test("reader mounts text only after its enter motion ends", async () => {
+  const width = 390;
+  await page.viewport(width, 844);
+  const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 13, byteLength: 13, preview: { kind: "text" }, mimeType: "text/markdown", text: "# Report\nbody", url: blobUrl() } });
+  let pendingSeen = false;
+  let contentLeft: number | null = null;
+  const observer = new MutationObserver(() => {
+    const reader = document.querySelector<HTMLElement>(".pwa-file-reader");
+    if (!reader) return;
+    if (reader.querySelector(".pwa-file-reader-scroll[aria-busy]") && !reader.querySelector("h1")) pendingSeen = true;
+    if (contentLeft === null && reader.querySelector("h1")) contentLeft = Math.round(reader.getBoundingClientRect().left);
+  });
+  observer.observe(document.body, { subtree: true, childList: true });
+  try {
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.element(h.screen.getByRole("heading", { name: "Report" })).toBeVisible();
+    // 滑入期间只有占位，正文在进入动画结束时才挂载，解析不推迟滑入起点。
+    // 过渡计时与 CSS 时钟可能差一帧，只要求面板已基本到位（不足屏宽一成）。
+    expect(pendingSeen).toBe(true);
+    expect(contentLeft).not.toBeNull();
+    expect(contentLeft!).toBeLessThan(width / 10);
+    await h.screen.unmount();
+  } finally {
+    observer.disconnect();
+    window.history.replaceState(null, "");
+  }
+});
+
+test("native Back closes the file reader before popstate returns without cancelling transfer", async () => {
+  const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe content", url: blobUrl() } });
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  // 注入 UA 信号但仍使用真实 React 与 Drawer；不模拟 Safari 的原生转场。
+  const popstate = new PopStateEvent("popstate", { state: window.history.state });
+  Object.defineProperty(popstate, "hasUAVisualTransition", { value: true });
+  window.dispatchEvent(popstate);
+  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(document.querySelector(".mantine-Drawer-overlay")).toBeNull();
+  expect(h.cancel).not.toHaveBeenCalled();
+  await h.screen.unmount();
+  // 合成事件没有真正弹出已压入的记录，清掉标记以免影响后续用例。
+  window.history.replaceState(null, "");
+});
+
+test.each(["scope", "provider"] as const)("reused nonempty timeline destroys the old reader on %s loss without moving focus", async loss => {
+  const ready: PublishedFileViewState = { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "old scope", url: blobUrl() };
+  const h = await harness({ items: [event(published())], initial: ready });
+  const removedListener = vi.spyOn(window, "removeEventListener");
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  // 阅读器先收起挂载、随后才进入，等对话框真正渲染后再取引用。
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).not.toBeNull();
+  const oldDialog = document.querySelector<HTMLElement>(".pwa-file-reader")!;
+  const staleCallbacks = readerCallbacks.at(-1)!;
+  expect(document.querySelectorAll(".pwa-scrim")).toHaveLength(1);
+  await expect.poll(() => document.body.hasAttribute("data-scroll-locked"), { timeout: 5000 }).toBe(true);
+  const trigger = h.screen.getByRole("button", { name: "View", exact: true }).element();
+  const focus = vi.spyOn(trigger, "focus");
+  const listFocus = vi.spyOn(document.querySelector<HTMLElement>(".pwa-message-list")!, "focus");
+  expect(h.reading).toHaveBeenLastCalledWith(true);
+  if (loss === "scope") h.replaceScope(); else h.removeProvider();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(oldDialog.isConnected).toBe(false);
+  expect(document.querySelector(".pwa-scrim")).toBeNull();
+  await expect.poll(() => document.body.hasAttribute("data-scroll-locked"), { timeout: 5000 }).toBe(false);
+  await expect.poll(() => h.unpin.mock.calls.length).toBe(1);
+  expect(h.unpin).toHaveBeenCalledExactlyOnceWith("publication");
+  await expect.poll(() => h.reading.mock.lastCall?.[0]).toBe(false);
+  await expect.poll(() => window.history.state?.piDeckFileReader, { timeout: 5000 }).toBeUndefined();
+  expect(removedListener.mock.calls.some(([type]) => String(type) === "popstate")).toBe(true);
+  expect(focus).not.toHaveBeenCalled();
+  expect(listFocus).not.toHaveBeenCalled();
+  if (loss === "scope") {
+    h.update({ ...ready, text: "new scope" });
+    await h.screen.getByRole("button", { name: "View", exact: true }).click();
+    await expect.element(h.screen.getByText("new scope", { exact: true })).toBeVisible();
+    const nextDialog = document.querySelector(".pwa-file-reader");
+    flushSync(() => { staleCallbacks.close(); staleCallbacks.exit(); });
+    expect(document.querySelector(".pwa-file-reader")).toBe(nextDialog);
+    expect(document.querySelectorAll(".pwa-file-reader")).toHaveLength(1);
+    expect(focus).not.toHaveBeenCalled();
+    expect(listFocus).not.toHaveBeenCalled();
+    expect(h.reading).toHaveBeenLastCalledWith(true);
+    expect(h.pin).toHaveBeenCalledTimes(2);
+    expect(h.unpin).toHaveBeenCalledTimes(1);
+    await h.screen.getByRole("button", { name: "Close file reader" }).click();
+    await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+    await expect.poll(() => h.unpin.mock.calls.length).toBe(2);
+  }
+  focus.mockRestore(); listFocus.mockRestore(); removedListener.mockRestore();
+  await h.screen.unmount();
+});
+
+test("same scope keeps the reader and lock across item replacement, missing state and disconnection", async () => {
+  const ready: PublishedFileViewState = { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "cached", url: blobUrl() };
+  const h = await harness({ items: [event(published())], initial: ready });
+  await h.screen.getByRole("button", { name: "View", exact: true }).click();
+  // 阅读器先以收起态挂载、下一帧才打开，等对话框出现后再取引用。
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).not.toBeNull();
+  const dialog = document.querySelector(".pwa-file-reader");
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  const marker = window.history.state.piDeckFileReader;
+  h.setItems([event(published({ ...descriptor }))]);
+  h.update(undefined, { canFetch: false, active: false });
+  h.removeState();
+  expect(document.querySelector(".pwa-file-reader")).toBe(dialog);
+  h.update({ phase: "idle", receivedBytes: 0 }, { canFetch: false });
+  h.setItems([event(published({ ...descriptor, publication_id: "other" }))]);
+  expect(document.querySelector(".pwa-file-reader")).toBe(dialog);
+  expect(h.reading).toHaveBeenLastCalledWith(true);
+  expect(h.unpin).not.toHaveBeenCalled();
+  expect(window.history.state.piDeckFileReader).toBe(marker);
+  await h.screen.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await expect.poll(() => h.reading.mock.lastCall?.[0]).toBe(false);
+  await h.screen.unmount();
+});
+
+function screenImageRadii(image: HTMLImageElement) {
+  const style = getComputedStyle(image);
+  const bounds = image.getBoundingClientRect();
+  const scaleX = bounds.width / parseFloat(style.width);
+  const scaleY = bounds.height / parseFloat(style.height);
+  return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius].flatMap(corner => {
+    const [x, y = x] = corner.split(" ").map(parseFloat);
+    return [Math.round(x * scaleX), Math.round(y * scaleY)];
+  });
+}
+
+test.each([1280, 390])("image zoom preserves 12px screen-space corners through the zoom limit and reset at width %s", async width => {
+  await page.viewport(width, 844);
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 240;
+  const data = canvas.toDataURL("image/png").split(",")[1];
+  const blob = new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))], { type: "image/png" });
+  const file = { ...image, byte_length: blob.size };
+  const h = await harness({ file, items: [event(published(file))], initial: { phase: "ready", receivedBytes: blob.size, preview: { kind: "image", width: 320, height: 240 }, url: blobUrl(blob) } });
+  try {
+    await h.screen.getByRole("button", { name: "View image" }).click();
+    await expect.element(h.screen.getByRole("button", { name: "Zoom in" })).toBeVisible();
+    const picture = document.querySelector<HTMLImageElement>(".pwa-file-image-stage img")!;
+    await expect.poll(() => picture.complete && picture.naturalWidth === 320).toBe(true);
+    // 有尺寸的图片排除过大圆角自动收缩；不能用 1px 夹具证明实际圆角。
+    expect(parseFloat(getComputedStyle(picture).height)).toBeGreaterThan(16);
+    expect(screenImageRadii(picture)).toEqual(Array(8).fill(12));
+    const stepsToLimit = Math.ceil(Math.log(IMAGE_MAX_ZOOM) / Math.log(1.5));
+    // 缩放按钮以 image-zoom 过渡；屏幕圆角在过渡结束后核对。
+    const settled = () => expect.poll(() => picture.getAnimations().length).toBe(0);
+    for (let step = 0; step < stepsToLimit; step += 1) {
+      await h.screen.getByRole("button", { name: "Zoom in" }).click();
+      await settled();
+      expect(screenImageRadii(picture)).toEqual(Array(8).fill(12));
+    }
+    expect(new DOMMatrix(getComputedStyle(picture).transform).a).toBe(IMAGE_MAX_ZOOM);
+    await h.screen.getByRole("button", { name: "Zoom out" }).click();
+    await settled();
+    expect(screenImageRadii(picture)).toEqual(Array(8).fill(12));
+    await h.screen.getByRole("button", { name: "Reset zoom" }).click();
+    await settled();
+    expect(new DOMMatrix(getComputedStyle(picture).transform).a).toBe(1);
+    expect(getComputedStyle(picture).borderRadius).toBe("12px");
+    expect(screenImageRadii(picture)).toEqual(Array(8).fill(12));
+    await h.screen.getByRole("button", { name: "Close file reader" }).click();
+    await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+    await expect.poll(() => window.history.state?.piDeckFileReader === true).toBe(false);
+  } finally {
+    await h.screen.unmount();
+  }
+});
+
+test("ready image embeds once, visibility pins inline, zoom/pointer pan/pinch and reset work", async () => {
+  const h = await harness({ file: image, items: [event(published(image))], initial: { phase: "ready", receivedBytes: 100, preview: imagePreview, url: blobUrl(imageBlob) } });
+  visibility(true);
+  expect(h.pin).toHaveBeenCalledTimes(1);
+  const embedded = document.querySelector<HTMLElement>(".pwa-published-image")!;
+  expect(getComputedStyle(embedded).borderRadius).toBe("12px");
+  expect(getComputedStyle(embedded.querySelector("img")!).borderRadius).toBe("12px");
+  await h.screen.getByRole("button", { name: "View image" }).click();
+  await expect.element(h.screen.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  expect(h.pin).toHaveBeenCalledTimes(2);
+  visibility(false);
+  expect(h.unpin).toHaveBeenCalledTimes(1);
+  await h.screen.getByRole("button", { name: "Zoom in" }).click();
+  const stage = document.querySelector<HTMLDivElement>(".pwa-file-image-stage")!;
+  await expect.poll(() => stage.querySelector("img")!.getAnimations().length).toBe(0);
+  expect(screenImageRadii(stage.querySelector("img")!)).toEqual(Array(8).fill(12));
+  const pointer = (type: string, id: number, x: number, y: number) => stage.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: id, pointerType: "touch", clientX: x, clientY: y }));
+  // 合成事件没有 UA 活跃指针，单独屏蔽 capture；真实指针捕获由浏览器负责。
+  stage.setPointerCapture = () => {};
+  flushSync(() => { pointer("pointerdown", 1, 10, 10); pointer("pointermove", 1, 30, 30); });
+  await expect.poll(() => stage.querySelector("img")?.style.transform).toContain("translate(20px, 20px)");
+  flushSync(() => pointer("pointerdown", 2, 40, 30));
+  flushSync(() => pointer("pointermove", 2, 50, 30));
+  await expect.poll(() => stage.querySelector("img")?.style.transform).toContain("scale(3)");
+  expect(screenImageRadii(stage.querySelector("img")!)).toEqual(Array(8).fill(12));
+  flushSync(() => { pointer("pointerup", 1, 30, 30); pointer("pointercancel", 2, 50, 30); });
+  await h.screen.getByRole("button", { name: "Reset zoom" }).click();
+  await expect.poll(() => stage.querySelector("img")?.style.transform).toBe("translate(0px, 0px) scale(1)");
+  await h.screen.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await expect.poll(() => h.unpin.mock.calls.length).toBe(2);
+  expect(h.open).not.toHaveBeenCalled();
+  await h.screen.unmount();
+});
+
+async function openImageReader() {
+  const h = await harness({ file: image, items: [event(published(image))], initial: { phase: "ready", receivedBytes: 100, preview: imagePreview, url: blobUrl(imageBlob) } });
+  await h.screen.getByRole("button", { name: "View image" }).click();
+  await expect.element(h.screen.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  const stage = document.querySelector<HTMLDivElement>(".pwa-file-image-stage")!;
+  // 合成事件没有 UA 活跃指针，单独屏蔽 capture；真实指针捕获由浏览器负责。
+  stage.setPointerCapture = () => {};
+  const picture = stage.querySelector("img")!;
+  await expect.poll(() => picture.complete && picture.naturalWidth > 0).toBe(true);
+  await expect.poll(() => document.querySelector(".pwa-published-image-transition")).toBeNull();
+  const box = stage.getBoundingClientRect();
+  return { h, stage, picture, x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+}
+
+test("a double tap zooms the image around the tapped point and the next double tap resets it", async () => {
+  const { h, stage, picture, x, y } = await openImageReader();
+  const tap = (px: number, py: number, time: number) => flushSync(() => { pointerAt(stage, "pointerdown", px, py, time); pointerAt(stage, "pointerup", px, py, time + 40); });
+  const centre = () => { const box = picture.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; };
+  const rest = centre();
+  // 单击与间隔过长的两次点按都不缩放。
+  tap(x, y, 0);
+  tap(x, y, 1000);
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  expect(picture.style.transform).toBe("translate(0px, 0px) scale(1)");
+  // 落点偏离图片中心 20px：放大 2 倍后该点保持不动，图片中心反向移开 20px。
+  tap(rest.x + 20, rest.y, 2000);
+  tap(rest.x + 20, rest.y, 2150);
+  await expect.poll(() => picture.style.transform).toBe("translate(-20px, 0px) scale(2)");
+  // 双击以 image-zoom 过渡到目标倍率，结束后落点保持不动。
+  expect(picture.getAnimations().length).toBeGreaterThan(0);
+  await expect.poll(() => picture.getAnimations().length).toBe(0);
+  expect(Math.round(centre().x)).toBe(Math.round(rest.x - 20));
+  await expect.element(h.screen.getByRole("button", { name: "Reset zoom" })).toHaveTextContent("200%");
+  tap(x, y, 3000);
+  tap(x, y, 3150);
+  await expect.poll(() => picture.style.transform).toBe("translate(0px, 0px) scale(1)");
+  // 两次落点相距过远不算双击。
+  tap(x - 60, y, 4000);
+  tap(x + 60, y, 4150);
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  expect(picture.style.transform).toBe("translate(0px, 0px) scale(1)");
+  await h.screen.unmount();
+});
+
+test("pinching below the original size follows with resistance and springs back on release", async () => {
+  const { h, stage, picture, x, y } = await openImageReader();
+  flushSync(() => {
+    pointerAt(stage, "pointerdown", x - 100, y, 0, { pointerId: 1, isPrimary: true });
+    pointerAt(stage, "pointerdown", x + 100, y, 0, { pointerId: 2, isPrimary: false });
+  });
+  // 两指距离缩到一半：越过原始大小的部分带阻尼，不按手指比例缩到 0.5。
+  flushSync(() => { pointerAt(stage, "pointermove", x - 50, y, 50, { pointerId: 1, isPrimary: true }); pointerAt(stage, "pointermove", x + 50, y, 50, { pointerId: 2, isPrimary: false }); });
+  // 指针移动是连续事件，提交不随 flushSync 同步完成。
+  await expect.poll(() => new DOMMatrix(getComputedStyle(picture).transform).a).toBeLessThan(1);
+  const scale = new DOMMatrix(getComputedStyle(picture).transform).a;
+  expect(scale).toBeGreaterThan(1 - IMAGE_UNDERZOOM_LIMIT);
+  expect(scale).toBeGreaterThan(0.5);
+  flushSync(() => pointerAt(stage, "pointerup", x - 50, y, 100, { pointerId: 1, isPrimary: true }));
+  await expect.poll(() => picture.style.transform).toBe("translate(0px, 0px) scale(1)");
+  expect(picture.getAnimations().length).toBeGreaterThan(0);
+  await expect.poll(() => picture.getAnimations().length).toBe(0);
+  flushSync(() => pointerAt(stage, "pointerup", x + 50, y, 120, { pointerId: 2, isPrimary: false }));
+  expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
+  await h.screen.unmount();
+});
+
+test("pinching above the zoom limit follows with resistance and springs back to the limit on release", async () => {
+  const { h, stage, picture, x, y } = await openImageReader();
+  flushSync(() => {
+    pointerAt(stage, "pointerdown", x - 10, y, 0, { pointerId: 1, isPrimary: true });
+    pointerAt(stage, "pointerdown", x + 10, y, 0, { pointerId: 2, isPrimary: false });
+  });
+  // 两指距离拉开到 16 倍，是上限的两倍：超出上限的部分带阻尼，不按手指比例放大。
+  flushSync(() => { pointerAt(stage, "pointermove", x - 160, y, 50, { pointerId: 1, isPrimary: true }); pointerAt(stage, "pointermove", x + 160, y, 50, { pointerId: 2, isPrimary: false }); });
+  await expect.poll(() => new DOMMatrix(getComputedStyle(picture).transform).a).toBeGreaterThan(IMAGE_MAX_ZOOM);
+  expect(new DOMMatrix(getComputedStyle(picture).transform).a).toBeLessThan(IMAGE_MAX_ZOOM * 1.5);
+  flushSync(() => pointerAt(stage, "pointerup", x - 160, y, 100, { pointerId: 1, isPrimary: true }));
+  await expect.poll(() => picture.style.transform).toBe(`translate(0px, 0px) scale(${IMAGE_MAX_ZOOM})`);
+  expect(picture.getAnimations().length).toBeGreaterThan(0);
+  await expect.poll(() => picture.getAnimations().length).toBe(0);
+  expect(new DOMMatrix(getComputedStyle(picture).transform).a).toBe(IMAGE_MAX_ZOOM);
+  flushSync(() => pointerAt(stage, "pointerup", x + 160, y, 120, { pointerId: 2, isPrimary: false }));
+  expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
+  await h.screen.unmount();
+});
+
+test("pulling the unzoomed image down follows the finger, springs back when short and closes past the dismiss distance", async () => {
+  await page.viewport(390, 844);
+  const { h, stage, picture, x, y } = await openImageReader();
+  const drag = (dy: number) => flushSync(() => {
+    pointerAt(stage, "pointerdown", x, y, 0);
+    pointerAt(stage, "pointermove", x, y + 14, 50);
+    pointerAt(stage, "pointermove", x, y + 14 + dy, 200);
+  });
+  drag(50);
+  // 位移 = 手指位移 − 方向锁定那一帧的位移；图片随下拉略微缩小，缩放平移状态不变。
+  await expect.poll(() => picture.style.translate).toBe("0px 50px");
+  expect(Number(picture.style.scale)).toBeLessThan(1);
+  expect(Number(picture.style.scale)).toBeGreaterThan(0.9);
+  expect(picture.style.transform).toBe("translate(0px, 0px) scale(1)");
+  expect(stage.hasAttribute("data-image-pull")).toBe(true);
+  // 停稳后松手，停点不足关闭距离：回到原位，阅读器仍打开。
+  flushSync(() => pointerAt(stage, "pointerup", x, y + 64, 600));
+  await expect.poll(() => picture.style.translate).toBe("");
+  expect(stage.hasAttribute("data-image-pull")).toBe(false);
+  await expect.poll(() => picture.getAnimations().length).toBe(0);
+  expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
+
+  drag(IMAGE_PULL_DISMISS_PX + 20);
+  flushSync(() => pointerAt(stage, "pointerup", x, y + 14 + IMAGE_PULL_DISMISS_PX + 20, 600));
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await h.screen.unmount();
+});
+
+test("a zoomed image pans under one finger instead of pulling down, and an upward drag at fit does nothing", async () => {
+  await page.viewport(390, 844);
+  const { h, stage, picture, x, y } = await openImageReader();
+  flushSync(() => {
+    pointerAt(stage, "pointerdown", x, y, 0);
+    pointerAt(stage, "pointermove", x, y - 14, 50);
+    pointerAt(stage, "pointermove", x, y - 160, 200);
+    pointerAt(stage, "pointerup", x, y - 160, 230);
+  });
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  expect(picture.style.translate).toBe("");
+  expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
+  await h.screen.getByRole("button", { name: "Zoom in" }).click();
+  await expect.poll(() => picture.getAnimations().length).toBe(0);
+  flushSync(() => {
+    pointerAt(stage, "pointerdown", x, y, 1000);
+    pointerAt(stage, "pointermove", x, y + 14, 1050);
+    pointerAt(stage, "pointermove", x, y + 200, 1200);
+  });
+  await expect.poll(() => picture.style.transform).toBe("translate(0px, 200px) scale(1.5)");
+  expect(picture.style.translate).toBe("");
+  flushSync(() => pointerAt(stage, "pointerup", x, y + 200, 1230));
+  expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
+  await h.screen.unmount();
+});
+
+test("decode error never loops and retry is explicitly manual", async () => {
+  const h = await harness({ file: image, initial: { phase: "ready", receivedBytes: 100, preview: imagePreview, url: blobUrl(new Blob(["not an image"])) } });
+  visibility(true);
+  await expect.element(h.screen.getByText("Couldn't display the image. Retry manually.").last()).toBeVisible();
+  for (const message of h.screen.getByText("Couldn't display the image. Retry manually.").elements()) expect(message.classList.contains("pwa-published-error")).toBe(true);
+  expect(document.querySelector(".pwa-published-image")).toBeNull();
+  visibility(false); visibility(true); h.update();
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.onRead).not.toHaveBeenCalled();
+  await h.screen.getByRole("button", { name: "Retry", exact: true }).click();
+  // 重试经过一次真实获取，就绪后直接交给阅读器。
+  await expect.poll(() => h.onRead.mock.calls.length, FILE_READER_WAIT).toBe(1);
+  await h.screen.unmount();
+});
+
+test("publishing during a run is visible immediately, singleton reader survives removed origin with list focus fallback", async () => {
+  await page.viewport(390, 844);
+  const second = { ...descriptor, publication_id: "second", file_name: "second.md" };
+  const h = await harness({ items: [event(published()), event(published(second))], initial: { phase: "ready", receivedBytes: 20, preview: { kind: "text" }, text: "safe", url: blobUrl() } });
+  expect(document.querySelectorAll(".pwa-published-file")).toHaveLength(2);
+  expect(document.querySelectorAll(".pwa-turn-meta")).toHaveLength(0);
+  const buttons = document.querySelectorAll<HTMLButtonElement>(".pwa-published-actions button");
+  buttons[0].click();
+  await expect.element(h.screen.getByRole("button", { name: "Close file reader" })).toBeVisible();
+  // 绕过遮罩模拟第二个异步 view 完成，不允许创建第二个 reader。
+  buttons[1].click();
+  expect(document.querySelectorAll(".pwa-file-reader")).toHaveLength(1);
+  expect(h.pin).toHaveBeenCalledTimes(1);
+  h.setItems([event(published(second))]);
+  await h.screen.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(document.activeElement).toBe(document.querySelector(".pwa-message-list"));
+  expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+  await expect.poll(() => h.unpin.mock.calls.length).toBe(1);
+  await h.screen.unmount();
+});
+
+async function imageReaderHarness() {
+  const url = blobUrl(imageBlob);
+  const h = await harness({ file: image, items: [event(published(image))], initial: { phase: "ready", receivedBytes: 100, preview: imagePreview, url } });
+  const source = h.screen.getByRole("button", { name: "View image", exact: true }).element() as HTMLButtonElement;
+  await expect.poll(() => { const image = source.querySelector("img"); return image?.complete && image.naturalWidth > 0; }).toBe(true);
+  return { ...h, source };
+}
+const imageClone = () => document.querySelector<HTMLImageElement>(".pwa-published-image-transition");
+
+test("image source handoff owns one geometric layer and keeps pins until Drawer exit", async () => {
+  await page.viewport(390, 844);
+  document.documentElement.style.setProperty("--pwa-duration-image-in", "1500ms");
+  document.documentElement.style.setProperty("--pwa-duration-image-out", "1500ms");
+  const h = await imageReaderHarness();
+  h.source.click();
+  await expect.poll(imageClone).not.toBeNull();
+  const clone = imageClone()!;
+  expect(document.querySelectorAll(".pwa-published-image-transition")).toHaveLength(1);
+  expect(getComputedStyle(clone).borderRadius).toBe("12px");
+  expect(getComputedStyle(h.source.querySelector("img")!).borderRadius).toBe("12px");
+  expect(getComputedStyle(document.querySelector(".pwa-file-image-stage img")!).borderRadius).toBe("12px");
+  const frames = (clone.getAnimations()[0].effect as KeyframeEffect).getKeyframes();
+  expect(frames[0].width).not.toBe(frames[1].width);
+  expect(getComputedStyle(document.querySelector(".pwa-file-reader")!).transform).toBe("none");
+  expect(h.source.querySelector("img")!.style.visibility).toBe("hidden");
+  expect(document.querySelector<HTMLImageElement>(".pwa-file-image-stage img")!.style.visibility).toBe("hidden");
+  clone.getAnimations()[0].finish();
+  await expect.poll(imageClone).toBeNull();
+  expect(h.source.querySelector("img")!.style.visibility).toBe("");
+  (h.screen.getByRole("button", { name: "Close file reader" }).element() as HTMLButtonElement).click();
+  await expect.poll(imageClone).not.toBeNull();
+  expect(h.unpin).not.toHaveBeenCalled();
+  imageClone()!.getAnimations()[0].finish();
+  await expect.poll(imageClone).toBeNull();
+  expect(h.unpin).not.toHaveBeenCalled();
+  await expect.poll(() => document.querySelector(".pwa-file-reader"), { timeout: 4000 }).toBeNull();
+  expect(h.unpin).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(h.source);
+  expect(h.source.querySelector("img")!.style.visibility).toBe("");
+  await h.screen.unmount();
+});
+
+test("image source handoff reverses from its current geometry and cancels on runtime reduced motion", async () => {
+  await page.viewport(390, 844);
+  document.documentElement.style.setProperty("--pwa-duration-image-in", "1500ms");
+  document.documentElement.style.setProperty("--pwa-duration-image-out", "1500ms");
+  const h = await imageReaderHarness();
+  try {
+    h.source.click();
+    await expect.poll(imageClone).not.toBeNull();
+    const first = imageClone()!;
+    first.getAnimations()[0].pause();
+    first.getAnimations()[0].currentTime = 400;
+    const before = first.getBoundingClientRect();
+    flushSync(() => (h.screen.getByRole("button", { name: "Close file reader" }).element() as HTMLButtonElement).click());
+    await expect.poll(() => imageClone() !== null && imageClone() !== first).toBe(true);
+    const second = imageClone()!;
+    second.getAnimations()[0].pause();
+    second.getAnimations()[0].currentTime = 0;
+    const after = second.getBoundingClientRect();
+    expect(Math.round(after.left)).toBe(Math.round(before.left));
+    expect(Math.round(after.top)).toBe(Math.round(before.top));
+    expect(Math.round(after.width)).toBe(Math.round(before.width));
+    expect(document.querySelectorAll(".pwa-published-image-transition")).toHaveLength(1);
+    await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await expect.poll(imageClone).toBeNull();
+    expect(h.source.querySelector("img")!.style.visibility).toBe("");
+    await expect.poll(() => document.querySelector(".pwa-file-reader"), { timeout: 4000 }).toBeNull();
+    expect(h.unpin).toHaveBeenCalledTimes(1);
+  } finally {
+    await h.screen.unmount();
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  }
+});
+
+test.each(["scope", "resize", "hidden", "clipped"])("an active image handoff cleans its drawing layer after %s", async action => {
+  await page.viewport(390, 844);
+  document.documentElement.style.setProperty("--pwa-duration-image-in", "1500ms");
+  const h = await imageReaderHarness();
+  let hidden: ReturnType<typeof vi.spyOn> | undefined;
+  try {
+    h.source.click();
+    await expect.poll(imageClone).not.toBeNull();
+    if (action === "scope") h.replaceScope();
+    if (action === "resize") await page.viewport(420, 844);
+    if (action === "hidden") {
+      hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    if (action === "clipped") Object.assign(h.source.parentElement!.style, { maxHeight: "96px", overflow: "hidden" });
+    await expect.poll(imageClone).toBeNull();
+    expect(h.source.querySelector("img")!.style.visibility).toBe("");
+    const target = document.querySelector<HTMLImageElement>(".pwa-file-image-stage img");
+    if (target) expect(target.style.visibility).toBe("");
+    if (action === "scope") {
+      expect(document.querySelector(".pwa-file-reader")).toBeNull();
+      expect(h.unpin).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    hidden?.mockRestore();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await h.screen.unmount();
+  }
+});
+
+test.each(["removed", "clipped", "animation failure"])("image source handoff falls back when the source is %s", async reason => {
+  await page.viewport(390, 844);
+  const h = await imageReaderHarness();
+  const animate = reason === "animation failure" ? vi.spyOn(HTMLImageElement.prototype, "animate").mockImplementation(() => { throw new Error("unavailable"); }) : null;
+  try {
+    if (reason === "clipped") Object.assign(h.source.parentElement!.style, { maxHeight: "96px", overflow: "hidden" });
+    h.source.click();
+    await expect.element(h.screen.getByRole("dialog", { name: image.file_name, exact: true })).toBeVisible();
+    if (reason === "removed") {
+      imageClone()?.getAnimations()[0].finish();
+      await expect.poll(imageClone).toBeNull();
+      h.setItems([event(published({ ...descriptor, publication_id: "retained" }))]);
+    }
+    await expect.poll(() => document.activeElement?.tagName).toBe("H2");
+    expect(imageClone()).toBeNull();
+    expect(getComputedStyle(document.querySelector(".pwa-file-reader")!).transform).toBe("none");
+    (h.screen.getByRole("button", { name: "Close file reader" }).element() as HTMLButtonElement).click();
+    await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+    expect(imageClone()).toBeNull();
+    expect(h.source.querySelector("img")!.style.visibility).toBe("");
+    if (reason === "removed") expect(document.activeElement).toBe(document.querySelector(".pwa-message-list"));
+  } finally {
+    animate?.mockRestore();
+    await h.screen.unmount();
+  }
+});
+
+test("image and text file rows share the column edges while only the image preview is capped", async () => {
+  const h = await harness({ items: [event(published(image)), event(published({ ...descriptor, publication_id: "text" }))] });
+  visibility(false);
+  await expect.poll(() => document.querySelectorAll(".pwa-published-actions svg").length).toBeGreaterThan(1);
+  const [imageCard, textCard] = [...document.querySelectorAll<HTMLElement>(".pwa-published-file")];
+  const right = (element: Element) => Math.round(element.getBoundingClientRect().right);
+  const left = (element: Element) => Math.round(element.getBoundingClientRect().left);
+  // 图片卡片与文本卡片同宽，限宽只作用在预览上。
+  expect(right(imageCard)).toBe(right(textCard));
+  const preview = imageCard.querySelector(".pwa-published-image, .pwa-published-placeholder");
+  if (preview) expect(Math.round(preview.getBoundingClientRect().width)).toBeLessThanOrEqual(560);
+  for (const card of [imageCard, textCard]) {
+    const glyphs = [...card.querySelectorAll(".pwa-published-actions svg")];
+    // 行尾操作图标的字形贴齐阅读列右缘，行首类型图标贴齐左缘；点击区向外越出。
+    expect(Math.abs(right(glyphs.at(-1)!) - right(card))).toBeLessThanOrEqual(1);
+    expect(Math.abs(left(card.querySelector(".pwa-published-row > svg")!) - left(card))).toBeLessThanOrEqual(1);
+  }
+  await h.screen.unmount();
+});

@@ -1,0 +1,5 @@
+/* 运行点：外层固定 16px 占位，内点为静态满亮实心点；侧栏 6px、默认 8px，替换图标时文字不位移。 */
+.pwa-running-indicator { box-sizing: border-box; display: inline-grid; place-items: center; flex: 0 0 auto; width: 16px; height: 16px; }
+.pwa-running-indicator-dot { box-sizing: border-box; display: block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+/* 会话行使用更小的点，居中由整行布局负责，不随字号缩放，也不呼吸。 */
+.pwa-running-indicator-compact .pwa-running-indicator-dot { width: 6px; height: 6px; }

@@ -3,3 +3,9 @@ dist/
 .pnpm-store/
 .pi/
 .DS_Store
+*.tsbuildinfo
+pwa/.vitest/
+pwa/.vitest-attachments/
+pwa/coverage/
+pwa/playwright-report/
+pwa/test-results/

@@ -1,0 +1,81 @@
+@import "./timeline-row.css";
+
+/* 工具状态行：命令、完成／运行等文字与图形状态，无横向分割线。 */
+.pwa-root .pwa-tool-card { padding: 0; border: 0; color: var(--pwa-ink); background: transparent; box-shadow: none; }
+.pwa-root .pwa-tool-head { width: 100%; }
+/* 仅工具行使用两列；思考保留左侧箭头的三列布局。 */
+.pwa-root .pwa-tool-action { grid-template-columns: minmax(0, 1fr) auto; }
+.pwa-root .pwa-tool-action-copy { min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; }
+.pwa-root .pwa-tool-action-copy strong { min-width: 0; max-width: 45%; flex: 0 1 auto; overflow: hidden; color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-tool-action-copy strong:only-child { max-width: 100%; }
+/* 文件路径连续排列：目录先从左侧省略，文件名占满后才尾部省略。 */
+.pwa-root .pwa-tool-path { min-width: 0; display: flex; flex: 0 1 auto; overflow: hidden; }
+.pwa-root .pwa-tool-path .pwa-tool-context { flex: 0 1 auto; }
+.pwa-root .pwa-tool-path .pwa-tool-target { flex: 0 0 auto; max-width: 100%; }
+.pwa-root .pwa-tool-range { flex: none; color: var(--pwa-secondary); font: var(--pwa-weight-regular) var(--pwa-text-code)/var(--pwa-leading-ui) var(--pwa-font-mono); }
+.pwa-root .pwa-tool-target,
+.pwa-root .pwa-tool-context { min-width: 0; overflow: hidden; font: var(--pwa-weight-regular) var(--pwa-text-code)/var(--pwa-leading-ui) var(--pwa-font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-tool-target { flex: 0 1 auto; color: var(--pwa-soft-ink); }
+.pwa-root .pwa-tool-context { flex: 1 1 0; color: var(--pwa-secondary); }
+/*
+ * 目录从左侧省略，保留靠近文件名的末几级：容器按 RTL 排版让溢出与省略号落在左侧，放得下时仍左对齐；
+ * 路径本身隔离为 LTR，开头的斜杠与点号不会被双向算法挪到另一端。
+ */
+.pwa-root .pwa-tool-context { direction: rtl; text-align: left; }
+.pwa-root .pwa-tool-context-path { direction: ltr; unicode-bidi: isolate; }
+.pwa-root .pwa-tool-diff { flex: none; display: inline-flex; gap: var(--pwa-space-2xs); font: var(--pwa-weight-regular) var(--pwa-text-code)/var(--pwa-leading-ui) var(--pwa-font-mono); }
+.pwa-root .pwa-tool-diff-add { color: var(--pwa-complete); }
+.pwa-root .pwa-tool-diff-remove { color: var(--pwa-error); }
+.pwa-root .pwa-tool-status { min-width: 0; display: inline-flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-secondary); font: var(--pwa-weight-strong) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); white-space: nowrap; }
+.pwa-root .pwa-tool-status-running { color: var(--pwa-running); }
+/* 准备中：模型仍在生成调用，沿用旋转图标但用中性色，与真正执行区分。 */
+.pwa-root .pwa-tool-status-running.pwa-tool-status-preparing { color: var(--pwa-secondary); }
+.pwa-root .pwa-tool-status-complete { color: var(--pwa-complete); }
+.pwa-root .pwa-tool-status-error { color: var(--pwa-error); }
+/* 中断是用户主动停止，与未知状态同用中性色，不与失败混淆。 */
+.pwa-root .pwa-tool-status-interrupted, .pwa-root .pwa-tool-status-unknown { color: var(--pwa-secondary); }
+.pwa-root .pwa-tool-status > svg { flex-shrink: 0; }
+.pwa-root .pwa-tool-status-running > svg { animation: pwa-rotate var(--pwa-duration-spin) linear infinite; }
+
+/* diff 的增删行以轻底加 3px 左侧色条区分。 */
+.pwa-root .pwa-reader-line-add { display: block; box-shadow: inset 3px 0 0 var(--pwa-complete); background: var(--pwa-complete-wash); }
+.pwa-root .pwa-reader-line-remove { display: block; box-shadow: inset 3px 0 0 var(--pwa-error); background: var(--pwa-error-wash); }
+.pwa-root .pwa-tool-empty { margin: 0; color: var(--pwa-secondary); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); overflow-wrap: anywhere; white-space: normal; }
+/* 主机真实截断与详情加载状态需要关注，用运行色。 */
+.pwa-root .pwa-tool-notice { margin: 4px 0 0; color: var(--pwa-running); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-root .pwa-tool-output-image { display: block; width: auto; max-width: 100%; height: auto; object-fit: contain; object-position: left top; border-radius: var(--pwa-radius-lg); background: var(--pwa-panel); }
+.pwa-root .pwa-image-omitted { margin: 0; color: var(--pwa-secondary); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); overflow-wrap: anywhere; }
+
+/* 工具详情阅读器：桌面右侧 720px Drawer，移动端全屏；输出不带行号、长行自动换行。
+   顶栏与正文同用主界面 bg，状态栏与主界面同色；桌面 Drawer 靠阴影与遮罩和主区分开。 */
+/* 阅读器在静止、滑入和跟手拖动期间均保持直角。 */
+.pwa-root .pwa-tool-reader { max-width: 100vw; display: flex; flex-direction: column; overflow: hidden; border-radius: 0; color: var(--pwa-ink); background: var(--pwa-bg); box-shadow: var(--pwa-shadow-modal); }
+/* 桌面右侧阅读器只贴右边缘，避让右安全区；移动全屏左右都贴边。 */
+.pwa-root .pwa-tool-reader-header { gap: var(--pwa-space-2xs); padding-right: calc(8px + var(--pwa-safe-right)); padding-left: var(--pwa-gutter); background: var(--pwa-bg); }
+.pwa-root .pwa-tool-reader-title { min-width: 0; flex: 1 1 auto; margin: 0; overflow: hidden; color: var(--pwa-ink); font: var(--pwa-weight-strong) var(--pwa-text-title)/var(--pwa-leading-ui) var(--pwa-font-ui); text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-tool-reader-title:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
+.pwa-root .pwa-tool-reader-status { flex: none; display: inline-flex; align-items: center; gap: var(--pwa-space-status); font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); white-space: nowrap; }
+.pwa-root .pwa-tool-reader-status.pwa-tool-status-complete { color: var(--pwa-secondary); }
+.pwa-root .pwa-tool-reader-status.pwa-tool-status-complete > svg { color: var(--pwa-complete); }
+.pwa-root .pwa-tool-reader-actions { flex: 0 0 auto; display: flex; align-items: center; gap: var(--pwa-space-status); }
+.pwa-root .pwa-tool-reader-body { min-height: 0; display: flex; flex: 1 1 auto; flex-direction: column; padding: 0; overflow: hidden; }
+.pwa-root .pwa-tool-reader-scroll { min-width: 0; min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 16px calc(var(--pwa-gutter) + var(--pwa-safe-right)) max(var(--pwa-gutter), var(--pwa-safe-bottom)) var(--pwa-gutter); background: var(--pwa-bg); }
+.pwa-root .pwa-tool-reader-scroll > * + * { margin-top: 12px; }
+.pwa-root .pwa-thinking-reader-scroll { font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-ui); overflow-wrap: anywhere; }
+.pwa-root .pwa-thinking-reader-scroll .pwa-code-block pre,
+.pwa-root .pwa-thinking-reader-scroll .pwa-markdown-table { touch-action: auto; }
+.pwa-root .pwa-reader-error { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--pwa-radius-lg); color: var(--pwa-error); background: var(--pwa-error-wash); font-size: var(--pwa-text-code); }
+.pwa-root .pwa-reader-error > svg { flex: 0 0 auto; margin-top: 2px; }
+.pwa-root .pwa-reader-error pre { min-width: 0; margin: 0; color: var(--pwa-ink); font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pwa-root .pwa-reader-block-label { margin: 0 0 4px; color: var(--pwa-code-dim); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-root .pwa-reader-text { margin: 0; color: var(--pwa-code-text); font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
+/* diff 行统一留出色条位置，增删行与上下文行左缘对齐；空行保留一行高度。 */
+.pwa-root .pwa-reader-line { display: block; min-height: calc(var(--pwa-text-code) * var(--pwa-leading-code)); padding-left: 8px; }
+
+
+@media (max-width: 767.98px) {
+  .pwa-root .pwa-tool-reader, .pwa-root .pwa-tool-reader-scroll { touch-action: pan-y; }
+  .pwa-root .pwa-tool-reader-header { padding-right: calc(4px + var(--pwa-safe-right)); padding-left: calc(4px + var(--pwa-safe-left)); }
+  /* 移动全屏阅读器四边都贴屏幕：底部与 Composer 一样取 16 与底部安全区中的较大值。 */
+  .pwa-root .pwa-tool-reader-scroll { padding: 16px calc(16px + var(--pwa-safe-right)) max(16px, var(--pwa-safe-bottom)) calc(16px + var(--pwa-safe-left)); }
+}

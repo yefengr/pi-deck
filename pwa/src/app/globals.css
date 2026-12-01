@@ -1,0 +1,686 @@
+@import "tailwindcss";
+@import "./pwa-theme.css";
+@import "./workspace-navigation.css";
+@import "./workspace-shell.css";
+@import "./session-status.css";
+@import "./queued-messages.css";
+@import "./keyboard-shortcuts.css";
+@import "./pwa-controls.css";
+
+/* Tailwind 只提供 preflight 与入口；业务组件不使用其间距、颜色和圆角工具类，颜色一律引用 --pwa-* token。 */
+@theme inline {
+  --font-sans: var(--pwa-font-ui);
+  --font-mono: var(--pwa-font-mono);
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+/* 浅色与深色手动切换的整屏交叉淡化（View Transitions，见 pwa-appearance）；只用于这类低频、无需交互的整屏切换。 */
+::view-transition-old(root),
+::view-transition-new(root) { animation-duration: var(--pwa-duration-appearance); animation-timing-function: var(--pwa-ease-standard); }
+
+body {
+  margin: 0;
+  background: var(--pwa-bg);
+  color: var(--pwa-ink);
+  font-family: var(--pwa-font-ui);
+  font-size: var(--pwa-text-body);
+  font-weight: var(--pwa-weight-regular);
+  line-height: var(--pwa-leading-body);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+button,
+input,
+select,
+textarea { font: inherit; }
+
+button,
+a,
+input,
+select,
+textarea,
+[tabindex] { -webkit-tap-highlight-color: transparent; }
+
+/* 控件作用域提高按钮与链接的兜底优先级，覆盖 Mantine 的 .mantine-focus-never:focus。 */
+.pwa-ui-scope button:focus-visible,
+.pwa-ui-scope a:focus-visible,
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--pwa-accent);
+  outline-offset: 0;
+}
+
+::selection { background: var(--pwa-selection); }
+
+/* 时间、计数等数字等宽，避免刷新时抖动。 */
+time,
+.pwa-tabular { font-variant-numeric: tabular-nums; }
+
+/* 滚动条统一：细滑块 + 透明轨道，滚动时显示、停止 3s 后隐藏（淡入淡出）。
+   宽度不继承（Chrome 实测子元素仍为 auto），只能逐元素设置；脚本未就绪时颜色从 :root 继承，覆盖含 body 浮层的全部容器。
+   data-scroll-hints 由 useScrollIndicator 在脚本就绪后添加，脚本失败时滚动条保持可见；
+   data-scroll-host 标记真正滚动过的容器，过渡只挂在它们身上，避免覆盖组件自身的布局过渡；
+   data-scroll-hold 用于加载更早记录期间抑制显示，避免看到滑块因内容高度变化而突然变短。 */
+:root,
+:root * {
+  scrollbar-width: thin;
+}
+
+[data-scroll-host] {
+  transition: scrollbar-color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+
+:root { scrollbar-color: var(--pwa-control-line) transparent; }
+/* 脚本就绪后每个元素自身取透明、不靠继承：显示只作用于被滚动的那个容器，消息内表格、代码块不会带出滑块；
+   切换 data-scrolling 时也只重算该容器本身，长会话的整棵消息子树不随滚动开始、停止重新匹配样式。 */
+:root[data-scroll-hints],
+:root[data-scroll-hints] * { scrollbar-color: transparent transparent; }
+:root[data-scroll-hints] [data-scrolling]:not([data-scroll-hold]) { scrollbar-color: var(--pwa-control-line) transparent; }
+
+a { color: var(--pwa-accent); }
+
+html:has(.pwa-root),
+body:has(.pwa-root) { overscroll-behavior-y: none; }
+
+body:has(.pwa-root) { overflow: hidden; }
+/* 独立窗口的 fixed 叠层会被缩短的初始包含块裁切；改为相对整屏高的 .pwa-root（或工作区视图）定位。 */
+@media (display-mode: standalone) {
+  html:has(.pwa-root),
+  body:has(.pwa-root) { height: var(--pwa-app-height); }
+  .pwa-root .mantine-Drawer-overlay,
+  .pwa-root .mantine-Drawer-inner,
+  .pwa-root .mantine-Modal-overlay,
+  .pwa-root .mantine-Modal-inner { position: absolute !important; }
+}
+
+.pwa-root,
+.pwa-root *,
+.pwa-root *::before,
+.pwa-root *::after,
+.pwa-runtime-notice,
+.pwa-runtime-notice * { box-sizing: border-box; }
+
+.pwa-root {
+  width: 100%;
+  max-width: 100%;
+  height: var(--pwa-app-height);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--pwa-ink);
+  background: var(--pwa-bg);
+  font-family: var(--pwa-font-ui);
+}
+
+.pwa-app-shell { height: var(--pwa-app-height); min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--pwa-bg); }
+.pwa-runtime-notice-fallback,
+.pwa-runtime-notice-slot { flex: 0 0 auto; min-width: 0; min-height: 0; }
+.pwa-runtime-notice-fallback:has(.pwa-runtime-notice) { padding-top: var(--pwa-safe-top); }
+.pwa-app-shell > .pwa-root,
+.pwa-app-shell > .pwa-loading,
+.pwa-app-shell > .pwa-startup-error { flex: 1 1 0; height: auto; min-height: 0; }
+
+.pwa-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+
+.pwa-brand-mark { flex: 0 0 auto; color: var(--pwa-ink); }
+
+
+/* 无框图标按钮：透明底、44px 点击区域，悬停时直径 36 的圆形浅底；键盘聚焦为圆形轮廓。 */
+.pwa-ui-scope .pwa-icon-button {
+  position: relative;
+  isolation: isolate;
+  width: var(--pwa-hit-target);
+  min-width: var(--pwa-hit-target);
+  height: var(--pwa-hit-target);
+  min-height: var(--pwa-hit-target);
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  font-size: inherit;
+  color: var(--pwa-secondary);
+  background: transparent;
+  cursor: pointer;
+  transition: color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+.pwa-ui-scope .pwa-icon-button::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 4px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard), border-color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+.pwa-ui-scope .pwa-icon-button:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -4px; }
+@media (hover: hover) { .pwa-ui-scope .pwa-icon-button:hover:not(:disabled):not([data-disabled]) { color: var(--pwa-ink); background: transparent; } }
+@media (hover: hover) { .pwa-ui-scope .pwa-icon-button:hover:not(:disabled):not([data-disabled])::before { background: var(--pwa-hover); } }
+.pwa-ui-scope .pwa-icon-button:active:not(:disabled):not([data-disabled])::before { background: var(--pwa-neutral-active); }
+/* 实心发送按钮：常显直径 36 的强调色圆。 */
+.pwa-ui-scope .pwa-icon-button[data-variant="filled"] { color: var(--pwa-on-accent); }
+@media (hover: hover) { .pwa-ui-scope .pwa-icon-button[data-variant="filled"]:hover:not(:disabled):not([data-disabled]) { color: var(--pwa-on-accent); } }
+.pwa-ui-scope .pwa-icon-button[data-variant="filled"]::before { background: var(--pwa-accent); }
+@media (hover: hover) { .pwa-ui-scope .pwa-icon-button[data-variant="filled"]:hover:not(:disabled):not([data-disabled])::before { background: var(--pwa-accent-hover); } }
+.pwa-ui-scope .pwa-icon-button[data-variant="filled"]:active:not(:disabled):not([data-disabled])::before { background: var(--pwa-accent-active); }
+.pwa-ui-scope .pwa-icon-button:disabled,
+.pwa-ui-scope .pwa-icon-button[data-disabled] { color: var(--pwa-secondary); cursor: default; }
+.pwa-ui-scope .pwa-icon-button[data-variant="filled"]:disabled::before,
+.pwa-ui-scope .pwa-icon-button[data-variant="filled"][data-disabled]::before { background: var(--pwa-disabled-bg); }
+.pwa-ui-scope .pwa-icon-button:disabled::before,
+.pwa-ui-scope .pwa-icon-button[data-disabled]::before { border-color: transparent; }
+
+
+.pwa-session-title { min-width: 0; max-width: 100%; display: inline-flex; align-items: baseline; vertical-align: bottom; white-space: nowrap; }
+.pwa-session-title-name { flex: 1 1 auto; min-width: 0; overflow: hidden; font-weight: var(--pwa-weight-strong); text-overflow: ellipsis; }
+.pwa-message-list { --pwa-timeline-pad-top: 24px; --pwa-timeline-pad-bottom: 88px; box-sizing: border-box; flex: 1 1 auto; min-width: 0; min-height: 0; width: 100%; margin: 0; padding: calc(var(--pwa-timeline-pad-top) + var(--pwa-top-notices-space, 0px)) max(var(--pwa-main-inset-end), calc((100% - var(--pwa-reading-width)) / 2)) calc(var(--pwa-timeline-pad-bottom) + var(--pwa-chat-footer-space, 0px)) max(var(--pwa-main-inset-start), calc((100% - var(--pwa-reading-width)) / 2)); overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; scroll-padding-bottom: calc(var(--pwa-timeline-pad-bottom) + var(--pwa-chat-footer-space, 0px)); -webkit-overflow-scrolling: touch; touch-action: pan-y; scrollbar-gutter: stable; overflow-anchor: none; }
+.pwa-bottom-sentinel { width: 1px; height: 1px; }
+/* 过程组收起保持期间的临时空间：位于哨兵之后，高度由视口协调层写入；不用底部内边距，避免撑高滚动容器。 */
+.pwa-message-list[data-timeline-hold]::after { content: ""; display: block; height: var(--pwa-timeline-hold, 0px); }
+/*
+ * 输入区浮在消息列表之上（ADR-20261105）：列表占满工作区列，输入区贴底覆盖，不占列表高度；
+ * 列表底部留白由视口观察器按输入区实际高度写入 --pwa-chat-footer-space。
+ * 发送过渡只改变高度，不在结束时切换格式化上下文，避免滚动合成层重新定位。
+ */
+.pwa-chat-footer { display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; position: absolute; right: 0; bottom: 0; left: 0; z-index: var(--pwa-z-composer); pointer-events: none; }
+/*
+ * 消息列表与输入区之间不硬切（输入区浮在列表之上，见 .pwa-chat-footer）：自输入区最上方的不透明表面（有排队抽屉时为抽屉 radius-xl，
+ * 否则为输入框卡片 radius-composer）上方 --pwa-composer-fade 起画「透明 → 底色」渐变，到该表面上沿以下一个其圆角高度为止（--pwa-composer-overlap），
+ * 正文从圆角两侧滑到表面下方并淡出，再往下为底色（.pwa-chat-footer::after）。提示行与附件都在卡片内，不改变最上方表面。
+ * footer 与表单自身不接收指针，渐隐区内仍可滚动与选中列表。
+ * 紧凑高度与输入框预算受限（data-composer-budget）时底部留白只有 8，不画渐隐，避免淡化最后一行；
+ * 这两种状态写进启用条件，不靠后续规则覆盖（:has 选择器的优先级更高）。
+ */
+.pwa-app-shell:not([data-compact-height]) .pwa-main:not([data-composer-budget]):has(.pwa-composer-card) { --pwa-composer-overlap: calc(var(--pwa-composer-fade) + var(--pwa-radius-composer)); --pwa-composer-lead: var(--pwa-composer-fade); }
+.pwa-app-shell:not([data-compact-height]) .pwa-main:not([data-composer-budget]):has(.pwa-composer-card):has(.pwa-queued-messages:not([data-presence="leaving"])) { --pwa-composer-overlap: calc(var(--pwa-composer-fade) + var(--pwa-radius-xl)); }
+.pwa-chat-footer::before { content: ""; position: absolute; z-index: -1; right: 0; bottom: 100%; left: 0; height: var(--pwa-composer-fade); background: var(--pwa-composer-fade-gradient); pointer-events: none; }
+/* 渐隐以下为不透明底色，遮住从输入区下方穿过的正文；底色区接收指针，避免点到被盖住的内容。 */
+.pwa-chat-footer::after { content: ""; position: absolute; z-index: -1; top: var(--pwa-composer-overlap, 0px); right: 0; bottom: 0; left: 0; background: var(--pwa-bg); pointer-events: auto; }
+.pwa-app-shell:not([data-compact-height]) .pwa-main:not([data-composer-budget]):has(.pwa-composer-card) .pwa-chat-footer::before { top: 0; bottom: auto; height: var(--pwa-composer-overlap); }
+.pwa-app-shell[data-compact-height] .pwa-chat-footer::before,
+.pwa-main[data-composer-budget] .pwa-chat-footer::before { content: none; }
+/* 重叠时卡片上方留出整段渐隐高度（--pwa-composer-lead）；「最新」入口按原位置（卡片上沿以上 space-composer）补偿 footer 上沿的上移。 */
+.pwa-chat-footer .pwa-composer { padding-top: var(--pwa-composer-lead, var(--pwa-space-composer)); }
+.pwa-chat-footer .pwa-message-actions { bottom: calc(100% - var(--pwa-composer-lead, var(--pwa-space-composer)) + var(--pwa-space-composer)); }
+.pwa-chat-footer > * { pointer-events: auto; }
+.pwa-chat-footer > .pwa-composer { pointer-events: none; }
+.pwa-composer > * { pointer-events: auto; }
+/*
+ * 输入区内的增减（DESIGN「动效」）：输入区浮在列表之上，增减不再改变列表高度，排队抽屉、提示行与附件行的高度随进出过渡。
+ * 包裹层以 grid 行高 1fr ↔ 0fr 伸缩：出现由 @starting-style 从 0 起，离开（data-presence="leaving"）收回到 0；
+ * 子项 min-height 为 0 才能被收拢。时长由各包裹层的 --pwa-composer-grow-in／out 指定，默认沿用折叠。
+ * 减少动态效果时全局规则取消尺寸过渡，只剩透明度淡化。
+ */
+.pwa-composer-grow { display: grid; grid-template-rows: 1fr; grid-template-columns: minmax(0, 1fr); min-width: 0; transition: grid-template-rows var(--pwa-composer-grow-in, var(--pwa-duration-collapse-in)) var(--pwa-ease-content); }
+/* 列宽不随内容撑开：提示行等单行内容过长时按自身规则省略，不把右侧操作挤出卡片。 */
+.pwa-composer-grow > * { min-width: 0; min-height: 0; }
+.pwa-composer-grow[data-presence="leaving"] { grid-template-rows: 0fr; transition-duration: var(--pwa-composer-grow-out, var(--pwa-duration-collapse-out)); }
+@starting-style { .pwa-composer-grow { grid-template-rows: 0fr; } }
+/* 输入框的固定内容（如只读说明）随输入框一同出现，不单独过渡。 */
+.pwa-composer-grow[data-instant], .pwa-composer-grow[data-instant] > * { transition: none; }
+/*
+ * 浮动入口与局部提示的进出（DESIGN「动效」）：出现淡入（toast 时长、进入曲线），离开淡出（fade 时长、退出曲线），
+ * 离开期间由 usePresence 设置 inert 与 aria-hidden。占布局的提示条只淡化、高度一次到位；
+ * 浮在内容上的入口另从下方位移进出。不支持 starting-style 时直接显示，属于安全降级。
+ */
+.pwa-presence { transition: opacity var(--pwa-duration-toast) var(--pwa-ease-content); }
+.pwa-presence[data-presence="leaving"] { opacity: 0; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
+.pwa-presence-float { transition: opacity var(--pwa-duration-toast) var(--pwa-ease-content), transform var(--pwa-duration-toast) var(--pwa-ease-content); }
+.pwa-presence-float[data-presence="leaving"] { transform: translateY(calc(var(--pwa-overlay-shift) * var(--pwa-motion-shift))); transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit), transform var(--pwa-duration-fade) var(--pwa-ease-exit); }
+@starting-style {
+  .pwa-presence { opacity: 0; }
+  .pwa-presence-float { transform: translateY(calc(var(--pwa-overlay-shift) * var(--pwa-motion-shift))); }
+}
+.pwa-message-actions { position: absolute; left: 0; right: 0; bottom: 100%; min-height: var(--pwa-hit-target); display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 var(--pwa-main-inset-end) 12px var(--pwa-main-inset-start); pointer-events: none; }
+
+/* 按钮层级：主操作实心强调色；次级为无边框色调底；文字按钮无底无框；危险入口为错误色轻底与文字。 */
+/*
+ * 嵌入式卡片（DESIGN「卡片」）：只靠与所在页面底色的差成形，不描边、无阴影；内边距与尺寸由各自的布局类负责。
+ * 默认圆角 12，成列的可点行用 pwa-card-row 的 8。卡片底取 --pwa-card，分组列表页把它改为 surface。
+ * 选择器优先级与导航行基础规则相同且位置在后，覆盖其透明底；悬停、按下与选中规则优先级更高，仍然生效。
+ */
+:is(.pwa-root, .pwa-startup-error) .pwa-card { border: 0; border-radius: var(--pwa-radius-xl); background: var(--pwa-card); box-shadow: none; }
+:is(.pwa-root, .pwa-startup-error) .pwa-card-row { border-radius: var(--pwa-radius-md); }
+
+/* 行内图标及布局槽随所在文字取 1em；在图元上取消线宽缩放，兼容不同字号与图标替换。 */
+.lucide[width="16"] { width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); flex-shrink: 0; stroke-width: var(--pwa-icon-inline-stroke); }
+.lucide[width="16"] > * { vector-effect: non-scaling-stroke; }
+/* 按钮文字为 600 字重，同行图标的线宽随之加重。 */
+.pwa-button .lucide[width="16"] { stroke-width: var(--pwa-icon-inline-stroke-strong); }
+.pwa-icon-button .lucide[width="20"], .pwa-session-trigger-icon .lucide[width="20"] { width: var(--pwa-icon-control); height: var(--pwa-icon-control); stroke-width: var(--pwa-icon-control-stroke); }
+/* 停止方块、附件移除角标与局部错误关闭是固定尺寸的独立图形。 */
+:is(.pwa-composer-action-stop, .pwa-attachment-tile-badge, .pwa-status-error-dismiss) .lucide[width="16"] { width: var(--pwa-icon-compact); height: var(--pwa-icon-compact); }
+
+.pwa-ui-scope .pwa-button { min-height: var(--pwa-button-height); height: auto; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border: 1px solid transparent; border-radius: var(--pwa-button-radius); font-family: var(--pwa-font-ui); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); cursor: pointer; white-space: nowrap; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard), border-color var(--pwa-duration-fade) var(--pwa-ease-standard), color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-ui-scope .pwa-button[data-variant="filled"] { border-color: var(--pwa-accent); color: var(--pwa-on-accent); background: var(--pwa-accent); }
+@media (hover: hover) { .pwa-ui-scope .pwa-button[data-variant="filled"]:hover:not(:disabled):not([data-disabled]) { border-color: var(--pwa-accent-hover); background: var(--pwa-accent-hover); } }
+.pwa-ui-scope .pwa-button[data-variant="filled"]:active:not(:disabled):not([data-disabled]) { border-color: var(--pwa-accent-active); background: var(--pwa-accent-active); }
+/* 次级按钮只用 default 变体：无边框的 tonal 色调底、ink 文字；浅色下 surface 与 bg 同为白色，不能靠细边识别。 */
+.pwa-ui-scope .pwa-button[data-variant="default"] { border-color: transparent; color: var(--pwa-ink); background: var(--pwa-tonal); }
+@media (hover: hover) { .pwa-ui-scope .pwa-button[data-variant="default"]:hover:not(:disabled):not([data-disabled]) { background: var(--pwa-tonal-hover); } }
+.pwa-ui-scope .pwa-button[data-variant="default"]:active:not(:disabled):not([data-disabled]) { background: var(--pwa-tonal-active); }
+.pwa-ui-scope .pwa-button[data-variant="transparent"] { padding: 0 10px; border-color: transparent; color: var(--pwa-accent); background: transparent; }
+@media (hover: hover) { .pwa-ui-scope .pwa-button[data-variant="transparent"]:hover:not(:disabled):not([data-disabled]) { background: var(--pwa-hover); } }
+/* outline 变体只用于危险入口（会弹出确认的操作），不作普通次级按钮；外观为无边框的错误色轻底与错误色文字。 */
+.pwa-ui-scope .pwa-button[data-variant="outline"] { border-color: transparent; color: var(--pwa-error); background: var(--pwa-error-wash); }
+@media (hover: hover) { .pwa-ui-scope .pwa-button[data-variant="outline"]:hover:not(:disabled):not([data-disabled]) { background: var(--pwa-error-wash-hover); } }
+.pwa-ui-scope .pwa-button:disabled,
+.pwa-ui-scope .pwa-button[data-disabled] { border-color: transparent; color: var(--pwa-secondary); background: var(--pwa-disabled-bg); cursor: default; }
+.pwa-ui-scope .pwa-button[data-variant="transparent"]:disabled,
+.pwa-ui-scope .pwa-button[data-variant="transparent"][data-disabled] { background: transparent; }
+.pwa-message-action { display: inline-flex; }
+.pwa-ui-scope .pwa-button.pwa-latest-button { min-height: var(--pwa-hit-target); padding: 0 16px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-pill); color: var(--pwa-accent); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); pointer-events: auto; }
+@media (hover: hover) { .pwa-ui-scope .pwa-button.pwa-latest-button:hover:not(:disabled) { border-color: var(--pwa-edge); color: var(--pwa-accent); background: var(--pwa-hover); } }
+
+.pwa-composer { box-sizing: border-box; flex: 0 0 auto; width: 100%; min-width: 0; margin: 0; padding: var(--pwa-space-composer) max(var(--pwa-main-inset-end), calc((100% - var(--pwa-reading-width)) / 2)) var(--pwa-main-bottom-gap) max(var(--pwa-main-inset-start), calc((100% - var(--pwa-reading-width)) / 2)); container: pwa-composer / inline-size; }
+.pwa-image-input { display: none; }
+.pwa-composer-card { position: relative; z-index: 1; min-width: 0; padding: var(--pwa-space-composer) 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-composer); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-composer); transition: border-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-composer-card:focus-within { border-color: var(--pwa-accent); }
+/* 拖着文件经过可添加附件的输入区时，外框与聚焦同样改为强调色，表示松手即加入附件。 */
+.pwa-composer[data-file-drag] .pwa-composer-card { border-color: var(--pwa-accent); }
+.pwa-composer-remove { position: absolute; top: 4px; right: 4px; }
+.pwa-ui-scope .pwa-composer-icon { border-color: transparent; border-radius: 50%; background: transparent; }
+@media (hover: hover) { .pwa-ui-scope .pwa-composer-icon:hover:not(:disabled):not([data-disabled])::before { border-color: transparent; } }
+.pwa-composer-textarea { display: block; width: 100%; min-width: 0; }
+/* 文字在卡片左右内边距 12 之外再内缩 12：远离 32 的大圆角，并与下方附件、命令图标的可见字形大致同一左缘。 */
+.pwa-ui-scope .pwa-composer .pwa-composer-input,
+.pwa-ui-scope .pwa-composer .pwa-composer-input:hover,
+.pwa-ui-scope .pwa-composer .pwa-composer-input:focus,
+.pwa-ui-scope .pwa-composer .pwa-composer-input:focus-within { display: block; width: 100%; min-width: 0; height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); max-height: calc(6lh + 20px); resize: none; overflow-y: hidden; padding: var(--pwa-space-composer) 12px; border: 0; border-radius: 0; outline: none; box-shadow: none; color: var(--pwa-ink); background: transparent; font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-ui-scope .pwa-composer .pwa-composer-input:disabled { background: transparent; }
+.pwa-composer .pwa-composer-input::placeholder { color: var(--pwa-secondary); }
+.pwa-composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pwa-composer-tools,
+.pwa-composer-actions { display: flex; align-items: center; min-width: 0; gap: 6px; }
+.pwa-composer-actions { flex: 1 1 auto; justify-content: flex-end; }
+/* 模型标签：发送按钮左侧的文字按钮，显示当前模型与思考级别；视觉高 32、点击区 44，手机只显示模型名。 */
+.pwa-ui-scope .pwa-composer-model { position: relative; isolation: isolate; min-width: 0; max-width: 240px; min-height: var(--pwa-hit-target); display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: var(--pwa-radius-md); color: var(--pwa-secondary); font: var(--pwa-weight-strong) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); white-space: nowrap; cursor: pointer; }
+.pwa-ui-scope .pwa-composer-model::before { content: ""; position: absolute; z-index: -1; inset: 6px 0; border-radius: var(--pwa-chip-radius); background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+@media (hover: hover) { .pwa-ui-scope .pwa-composer-model:hover:not(:disabled)::before { background: var(--pwa-hover); } }
+@media (hover: hover) { .pwa-ui-scope .pwa-composer-model:active:not(:disabled)::before { background: var(--pwa-neutral-active); } }
+@media (hover: hover) { .pwa-ui-scope .pwa-composer-model:hover:not(:disabled) { color: var(--pwa-ink); } }
+.pwa-ui-scope .pwa-composer-model:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -6px; }
+.pwa-ui-scope .pwa-composer-model:disabled { cursor: default; }
+.pwa-ui-scope .pwa-composer-model > svg { flex: 0 0 auto; }
+.pwa-composer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pwa-composer-model-thinking { flex: 0 0 auto; }
+/* 420px 以下的输入容器先让出次级思考说明；不因桌面视口宽就挤压窄面板。 */
+@container pwa-composer (max-width: 420px) {
+  .pwa-ui-scope .pwa-composer-model { max-width: 160px; flex: 0 1 auto; }
+  .pwa-composer-model-thinking { display: none; }
+}
+@media (max-width: 767.98px) {
+  .pwa-ui-scope .pwa-composer-model { max-width: 160px; }
+  .pwa-composer-model-thinking { display: none; }
+}
+/* 停止按钮与发送按钮同形同色：强调色圆，停止中与不可发送时一样降低不透明度。 */
+.pwa-ui-scope .pwa-icon-button.pwa-composer-send:disabled,
+.pwa-ui-scope .pwa-icon-button.pwa-composer-send[data-disabled],
+.pwa-ui-scope .pwa-icon-button.pwa-composer-stop:disabled,
+.pwa-ui-scope .pwa-icon-button.pwa-composer-stop[data-disabled] { color: var(--pwa-on-accent); opacity: var(--pwa-opacity-disabled); }
+.pwa-ui-scope .pwa-icon-button.pwa-composer-send[data-variant="filled"]:disabled::before,
+.pwa-ui-scope .pwa-icon-button.pwa-composer-send[data-variant="filled"][data-disabled]::before,
+.pwa-ui-scope .pwa-icon-button.pwa-composer-stop[data-variant="filled"]:disabled::before,
+.pwa-ui-scope .pwa-icon-button.pwa-composer-stop[data-variant="filled"][data-disabled]::before { background: var(--pwa-accent); }
+/* 图标替换：可用态的透明度变化随之过渡；发送与停止的图标叠放在同一槽内，互换时交叉淡化，
+   隐去的一侧缩到 --pwa-swap-scale，新图标从它放大到原尺寸。两个图标常驻，每次互换都播放，首次挂载不播放。 */
+.pwa-ui-scope .pwa-icon-button:is(.pwa-composer-send, .pwa-composer-stop) { transition: opacity var(--pwa-duration-feedback) var(--pwa-ease-standard); }
+.pwa-composer-action-icons { display: grid; place-items: center; }
+.pwa-composer-action-icons > span { grid-area: 1 / 1; display: grid; place-items: center; transition: opacity var(--pwa-duration-feedback) var(--pwa-ease-standard), transform var(--pwa-duration-feedback) var(--pwa-ease-content); }
+.pwa-composer-action-icons:not([data-stop]) > .pwa-composer-action-stop,
+.pwa-composer-action-icons[data-stop] > .pwa-composer-action-send { opacity: 0; transform: scale(calc(1 - (1 - var(--pwa-swap-scale)) * var(--pwa-motion-shift))); }
+.pwa-composer-menu,
+.pwa-composer-command { position: relative; flex: 0 0 auto; }
+.pwa-root .pwa-composer-menu-panel,
+.pwa-root .pwa-command-menu-dropdown { border: var(--pwa-hairline) solid var(--pwa-edge); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); }
+/* 浮层面板与菜单行同心：面板圆角 12 = 菜单行 8 + 内边距 4。 */
+.pwa-root .pwa-composer-menu-panel { min-width: 190px; padding: 4px; border-radius: var(--pwa-radius-lg); }
+.pwa-composer-menu-panel { bottom: calc(100% + 8px); left: 0; }
+.pwa-composer-menu-panel button { width: 100%; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: 8px; padding: 0 var(--pwa-space-menu-pad); border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; cursor: pointer; }
+@media (hover: hover) { .pwa-composer-menu-panel button:hover { color: var(--pwa-ink); background: var(--pwa-hover); } }
+.pwa-root .pwa-command-menu-dropdown { /* 浮层宽度上限扣除两侧留白，留白取 16 与安全区中的较大值。 */ --pwa-command-menu-width: min(340px, calc(100vw - max(16px, var(--pwa-safe-left)) - max(16px, var(--pwa-safe-right)))); width: var(--pwa-command-menu-width); max-height: min(380px, 58dvh); overflow-y: auto; padding: 4px; border-radius: var(--pwa-radius-lg); }
+.pwa-command-menu-panel { display: grid; grid-template-columns: minmax(0, 1fr); color: inherit; }
+.pwa-command-row,
+.pwa-command-back { --menu-item-hover: var(--pwa-hover); width: 100%; min-width: 0; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: 8px; padding: var(--pwa-menu-row-padding) var(--pwa-space-menu-pad); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; }
+.pwa-command-menu-dropdown .mantine-Menu-itemLabel { min-width: 0; }
+.pwa-command-menu-dropdown .mantine-Menu-itemSection { flex-shrink: 0; margin: 0; }
+.pwa-command-row:focus-visible:not(:disabled),
+.pwa-command-back:focus-visible { color: var(--pwa-ink); background: var(--pwa-hover); }
+@media (hover: hover) { .pwa-command-row:hover:not(:disabled),
+.pwa-command-back:hover { color: var(--pwa-ink); background: var(--pwa-hover); } }
+/* 禁用项不靠透明度：文字与图标改为 secondary，保持可读。 */
+.pwa-command-row:disabled,
+.pwa-command-row:disabled .pwa-command-copy code,
+.pwa-command-row:disabled .pwa-command-copy > span { color: var(--pwa-secondary); cursor: default; }
+.pwa-command-copy { display: grid; min-width: 0; flex: 1; gap: var(--pwa-space-pair); }
+.pwa-command-copy code,
+.pwa-command-copy > span { overflow: hidden; color: var(--pwa-ink); font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-overflow: ellipsis; white-space: nowrap; }
+.pwa-command-copy small,
+.pwa-command-menu-heading,
+.pwa-command-empty { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-command-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 模型名称与标识可完整换行；菜单自身滚动，不把长名字截成无法区分的前缀。 */
+.pwa-menu-motion .pwa-command-copy > span,
+.pwa-menu-motion .pwa-command-copy small { white-space: normal; overflow-wrap: anywhere; }
+.pwa-command-chevron { flex: 0 0 auto; color: var(--pwa-secondary); }
+.pwa-command-check { flex: 0 0 auto; color: var(--pwa-ink); }
+/* 当前模型／思考等级：持久的 selected 中性底与 ink 文字，悬停和键盘高亮时保持不变。 */
+.pwa-command-choice[data-selected] { --menu-item-hover: var(--pwa-selected); color: var(--pwa-ink); background: var(--pwa-selected); }
+.pwa-command-choice[data-selected]:hover:not(:disabled),
+.pwa-command-choice[data-selected]:focus-visible:not(:disabled) { color: var(--pwa-ink); background: var(--pwa-selected); }
+.pwa-command-choice[data-selected] .pwa-command-copy > span { color: var(--pwa-ink); }
+.pwa-command-menu-heading { padding: 8px var(--pwa-space-menu-pad) 6px; font-weight: var(--pwa-weight-strong); }
+.pwa-command-back { color: var(--pwa-secondary); }
+.pwa-command-empty { margin: 0; padding: 12px var(--pwa-space-menu-pad); line-height: var(--pwa-leading-ui); }
+
+/* 独立设置页：分组列表底色 grouped-bg，内容最大宽 640，分区间距 32，页面本身为主滚动区。 */
+/* 设置层左右都贴屏幕边缘，由页面自身内缩左右安全区；内部 640 容器及其内边距不再叠加。 */
+/* grouped-bg 上的卡片底为 surface：浅色页面底是 panel、深色是 bg，与 bg 上的卡片互为镜像。 */
+.pwa-root .pwa-settings-page { --pwa-card: var(--pwa-surface); min-height: 100%; padding-inline: var(--pwa-safe-left) var(--pwa-safe-right); color: var(--pwa-ink); background: var(--pwa-grouped-bg); }
+/* 桌面设置页没有固定顶栏，顶部吸附一条与页面同底色的遮挡条，系统报告状态栏安全区时内容不滚入状态栏；负外边距使其不占布局高度。 */
+.pwa-root .pwa-status-bar-shield { position: sticky; z-index: 1; top: 0; height: var(--pwa-safe-top); margin-bottom: calc(-1 * var(--pwa-safe-top)); background: var(--pwa-grouped-bg); }
+.pwa-root .pwa-settings-inner { width: min(640px, 100%); margin: 0 auto; padding: calc(32px + var(--pwa-safe-top)) var(--pwa-gutter) calc(48px + var(--pwa-safe-bottom, 0px)); display: grid; gap: 32px; }
+.pwa-root .pwa-settings-header { display: grid; justify-items: start; gap: 8px; }
+.pwa-ui-scope .pwa-root .pwa-button.pwa-settings-back { margin-left: -8px; padding-inline: 8px; }
+.pwa-root .pwa-settings-title { margin: 0; font-size: var(--pwa-text-page); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-title); }
+.pwa-root .pwa-settings-title:focus { outline: none; }
+.pwa-root .pwa-settings-title:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 2px; border-radius: var(--pwa-radius-xs); }
+.pwa-root .pwa-settings-section { min-width: 0; }
+/* 分区标题与分组内的行文字、分组下方的说明同一左缘（分组内边距 16）。 */
+.pwa-root .pwa-settings-section-title { margin: 0 0 8px; padding-inline: 16px; color: var(--pwa-ink); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-settings-section-description { margin: 4px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+/* 分组下方的补充说明：与分组相距 6（附属说明），左右与行内文字同缩进 16。 */
+.pwa-root .pwa-settings-footnote { margin-top: 6px; padding-inline: 16px; overflow-wrap: anywhere; }
+/* 分组：surface 底、圆角 12，无边框与阴影；行间发丝线左右各缩进 16，不碰分组边缘。 */
+.pwa-root .pwa-settings-group { margin: 0; overflow: hidden; }
+.pwa-root .pwa-settings-row { position: relative; box-sizing: border-box; width: 100%; min-height: var(--pwa-hit-target); margin: 0; padding: 8px 16px; display: flex; align-items: center; gap: 10px; color: var(--pwa-ink); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-settings-row + .pwa-settings-row::before { content: ""; position: absolute; top: 0; right: 16px; left: 16px; border-top: var(--pwa-hairline) solid var(--pwa-separator); pointer-events: none; }
+/* 带行首图标的单选行，分隔线从文字起（内边距 16＋图标 20＋间隔 10），图标读作一列；右端仍内缩 16。 */
+.pwa-root .pwa-settings-choice + .pwa-settings-choice::before { left: 46px; }
+/* 单选行：行首图标、主副文字，选中项行尾为 accent 对勾；原生 radio 只在视觉上隐藏，读屏、方向键与表单语义不变，键盘聚焦时整行显示焦点轮廓。 */
+.pwa-root .pwa-settings-choice { display: block; cursor: pointer; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+@media (hover: hover) { .pwa-root .pwa-settings-choice:hover { background: var(--pwa-hover); } }
+@media (hover: hover) { .pwa-root .pwa-settings-choice:active { background: var(--pwa-neutral-active); } }
+.pwa-root .pwa-settings-choice:has(.mantine-Radio-radio:focus-visible) { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
+.pwa-root .pwa-settings-choice .mantine-Radio-body { display: flex; align-items: center; gap: 10px; }
+.pwa-root .pwa-settings-choice .mantine-Radio-inner { position: absolute; inset: 0; width: auto; height: auto; opacity: 0; }
+.pwa-root .pwa-settings-choice .mantine-Radio-radio { width: 100%; height: 100%; margin: 0; border-radius: 0; cursor: pointer; }
+.pwa-root .pwa-settings-choice .mantine-Radio-labelWrapper { min-width: 0; flex: 1; }
+.pwa-root .pwa-settings-choice .mantine-Radio-label { display: block; padding: 0; color: var(--pwa-ink); line-height: var(--pwa-leading-ui); cursor: pointer; }
+.pwa-settings-choice-copy { display: flex; align-items: center; gap: 10px; }
+.pwa-settings-choice-copy > svg { flex: 0 0 auto; color: var(--pwa-secondary); }
+.pwa-settings-choice-copy > .pwa-settings-choice-check { color: var(--pwa-accent); visibility: hidden; }
+/* 语言选项用该语言的文字作行首标记，与 20 图标同宽同色。 */
+.pwa-settings-choice-glyph { flex: 0 0 auto; width: 20px; height: 20px; display: inline-grid; place-items: center; color: var(--pwa-secondary); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: 1; }
+/* 字号选项的 A 逐级增大，随字号档位一起放大；大于 20 的字形向槽外居中溢出，不改变行布局。 */
+.pwa-settings-choice-glyph[data-text-size="standard"] { font-size: var(--pwa-text-meta); }
+.pwa-settings-choice-glyph[data-text-size="xlarge"] { font-size: var(--pwa-text-heading); }
+.pwa-root .pwa-settings-choice:has(.mantine-Radio-radio:checked) .pwa-settings-choice-check { visibility: visible; }
+.pwa-settings-choice-text { min-width: 0; flex: 1; display: grid; gap: var(--pwa-space-pair); }
+.pwa-settings-choice-text strong { font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
+.pwa-settings-choice-text small { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+/* 跳转行：整行是按钮，右侧为 secondary 箭头。 */
+.pwa-root .pwa-settings-row-button { text-align: left; cursor: pointer; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+@media (hover: hover) { .pwa-root .pwa-settings-row-button:hover { background: var(--pwa-hover); } }
+@media (hover: hover) { .pwa-root .pwa-settings-row-button:active { background: var(--pwa-neutral-active); } }
+.pwa-root .pwa-settings-row-button:focus-visible { outline-offset: -2px; }
+.pwa-root .pwa-settings-row-label { min-width: 0; flex: 1; }
+.pwa-root .pwa-settings-row-chevron { flex: 0 0 auto; color: var(--pwa-secondary); }
+/* 操作分组：内边距 16，按钮纵向排列、相距 8（相邻独立按钮）。 */
+.pwa-root .pwa-settings-group-actions { padding: 16px; display: grid; justify-items: start; gap: 8px; }
+/* 应用分区：内边距 16，名称与说明 2（复用单选行主副文字），说明到步骤或安装按钮 16。 */
+.pwa-root .pwa-settings-install { padding: 16px; display: grid; justify-items: start; gap: 16px; }
+/* 设置分组内的步骤与行标题同为列表字号。 */
+.pwa-root .pwa-settings-install .pwa-install-steps { margin: 0; font-size: var(--pwa-text-list); }
+/* 手动添加的步骤：首次打开与设置页共用；序号与正文 8，步骤之间 8。 */
+.pwa-root .pwa-install-steps { min-width: 0; display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; color: var(--pwa-ink); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); text-align: left; }
+.pwa-root .pwa-install-steps li { min-width: 0; display: flex; gap: 8px; }
+.pwa-root .pwa-install-step-number { flex: 0 0 auto; color: var(--pwa-secondary); font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-install-step-icon { display: inline-block; margin-inline-start: 4px; vertical-align: text-bottom; color: var(--pwa-accent); }
+/* 表单分组：内边距 16，标签到输入框 8（输入组件自带），输入项到主操作 16。 */
+.pwa-root .pwa-settings-form { padding: 16px; display: grid; justify-items: start; gap: var(--pwa-space-md); }
+.pwa-root .pwa-settings-form .pwa-field { width: 100%; }
+.pwa-root .pwa-settings-actions { margin-top: 16px; display: grid; justify-items: start; gap: 8px; }
+/* 滚动诊断的状态与操作放进内边距 16 的分组；Stack 间隔 8 加 8，状态文字到操作仍为 16。 */
+.pwa-root .pwa-settings-diagnostics { padding: 16px; }
+.pwa-root .pwa-settings-diagnostics .pwa-settings-section-description { margin: 0; }
+.pwa-root .pwa-settings-diagnostics .pwa-settings-actions { margin-top: 8px; }
+/* 右侧复制按钮的 16 图标在 44 点击区内各留 14，再让 2，使图标右缘与行内版本号右缘同在内缩 16 处。 */
+.pwa-root .pwa-settings-about-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; padding-inline-end: 2px; }
+.pwa-root .pwa-settings-about-heading .pwa-settings-section-title { margin: 0; }
+.pwa-root .pwa-settings-versions > .pwa-settings-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; }
+.pwa-root .pwa-settings-versions dt { margin: 0; }
+.pwa-root .pwa-settings-versions dd { margin: 0; text-align: right; color: var(--pwa-secondary); overflow-wrap: anywhere; user-select: text; }
+/* 表单输入：单行高 44，surface 底、1px control-line 边框；聚焦为贴边强调色轮廓，边框不变。 */
+.pwa-ui-scope .pwa-input input,
+.pwa-ui-scope .pwa-textarea textarea,
+.pwa-ui-scope .pwa-select .mantine-Select-input { box-sizing: border-box; min-height: var(--pwa-hit-target); padding-inline: 12px; border: 1px solid var(--pwa-control-line); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: var(--pwa-surface); font-size: var(--pwa-text-body); }
+.pwa-ui-scope .pwa-input input:focus,
+.pwa-ui-scope .pwa-textarea textarea:focus,
+.pwa-ui-scope .pwa-select .mantine-Select-input:focus { border-color: var(--pwa-control-line); outline: 2px solid var(--pwa-accent); outline-offset: 0; }
+.pwa-ui-scope .pwa-input input::placeholder,
+.pwa-ui-scope .pwa-textarea textarea::placeholder { color: var(--pwa-secondary); }
+.pwa-ui-scope .pwa-input input[aria-invalid="true"],
+.pwa-ui-scope .pwa-textarea textarea[aria-invalid="true"] { border-color: var(--pwa-error); }
+.pwa-ui-scope .pwa-input input:disabled,
+.pwa-ui-scope .pwa-textarea textarea:disabled { color: var(--pwa-secondary); background: var(--pwa-disabled-bg); opacity: 1; }
+/* 标签为块级，避免 inline-block 被正文行高撑出额外间距；与输入框间隔只由 margin 负责。 */
+.pwa-ui-scope .pwa-input .mantine-InputWrapper-label,
+.pwa-ui-scope .pwa-textarea .mantine-InputWrapper-label { display: block; margin-bottom: var(--pwa-space-xs); color: var(--pwa-ink); font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
+.pwa-ui-scope .pwa-input .mantine-InputWrapper-description,
+.pwa-ui-scope .pwa-textarea .mantine-InputWrapper-description { margin-top: 4px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+
+.pwa-rename-dialog,
+.pwa-confirm-dialog { min-width: 0; padding: 24px; border-radius: var(--pwa-radius-2xl); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-modal); }
+/* 三种居中弹窗共用同一标题行，标题上方不加眉题：行高只由标题撑开，关闭按钮的 44 点击区向上、右、下各越出 10，
+   与标题首行对齐且不撑高标题行，标题换行时到说明的距离仍不变。 */
+.pwa-ui-scope :is(.pwa-pairing-head, .pwa-rename-head, .pwa-confirm-head) { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-height: 0; margin: 0; padding: 0; background: transparent; }
+.pwa-ui-scope :is(.pwa-pairing-head, .pwa-rename-head, .pwa-confirm-head) > .mantine-Modal-close { flex: none; margin: -10px -10px -10px 0; }
+.pwa-pairing-title,
+.pwa-rename-title,
+.pwa-confirm-title { font-family: var(--pwa-font-ui); font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+.pwa-rename-description,
+.pwa-confirm-description { margin: 16px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); }
+.pwa-rename-description { margin-bottom: 16px; }
+.pwa-rename-description strong { color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
+.pwa-rename-actions,
+.pwa-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.pwa-rename-actions .pwa-button { min-width: 88px; }
+.pwa-confirm-actions .pwa-button { min-width: 120px; margin-top: 0; }
+.pwa-confirm-error,
+.pwa-error { color: var(--pwa-error); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-confirm-error { margin: 12px 0 0; }
+
+/* 危险确认：实心错误色，仅用于确认弹窗的最后一步。 */
+.pwa-ui-scope .pwa-button.pwa-danger-confirm { border-color: var(--pwa-error); color: var(--pwa-on-status); background: var(--pwa-error); }
+@media (hover: hover) { .pwa-ui-scope .pwa-button.pwa-danger-confirm:hover:not(:disabled) { border-color: var(--pwa-error-hover); background: var(--pwa-error-hover); } }
+.pwa-ui-scope .pwa-button.pwa-danger-confirm:active:not(:disabled) { border-color: var(--pwa-error-active, var(--pwa-error-hover)); background: var(--pwa-error-active, var(--pwa-error-hover)); }
+/* Modal 标题行与弹窗同一表面，不用 Mantine 默认的标题底色。 */
+.pwa-ui-scope .mantine-Modal-header { background: transparent; }
+/* 遮罩始终只有一层：Modal 叠在带遮罩的 Drawer 上时，下层遮罩隐去，不叠加加深。 */
+.pwa-root:has(.mantine-Modal-overlay) .mantine-Drawer-overlay { opacity: 0 !important; }
+/* 配对弹窗（表单类，480）：与重命名弹窗同一表面；扫码取景、配对码输入与其他方式的文字按钮自上而下排列。 */
+.pwa-pairing-dialog { min-width: 0; max-height: min(92dvh, 760px); padding: 24px; border-radius: var(--pwa-radius-2xl); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-modal); overscroll-behavior: contain; }
+.pwa-pairing-body { min-width: 0; padding: 0; }
+.pwa-pairing-description { margin: 16px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); }
+/* 配对命令与未配对空态同一命令块：说明到命令块 16（命令块自带上外边距），命令块到下方表单或取景同为 16。 */
+.pwa-pairing-dialog .pwa-command-block { margin-bottom: 16px; }
+.pwa-pairing-form { display: grid; gap: var(--pwa-space-md); }
+.pwa-ui-scope .pwa-pairing-input input { font-family: var(--pwa-font-mono); letter-spacing: 0.04em; }
+.pwa-field-error { display: inline-flex; align-items: flex-start; gap: var(--pwa-space-status); }
+.pwa-field-error svg { flex: 0 0 auto; margin-top: 1px; }
+/* 错误句中的命令用等宽行内代码，颜色沿用错误色，不另换底色以免削弱错误提示。 */
+.pwa-field-error .pwa-inline-command { font-family: var(--pwa-font-mono); }
+.pwa-pairing-hint { margin: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-pairing-error { margin: 8px 0 0; color: var(--pwa-error); font-size: var(--pwa-text-meta); }
+.pwa-pairing-status { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 12px 0 0; color: var(--pwa-running); font-size: var(--pwa-text-meta); }
+.pwa-pairing-methods { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 16px 0 0 -8px; }
+.pwa-ui-scope .pwa-button.pwa-pairing-method { padding-inline: 8px; }
+.pwa-scanner { min-width: 0; }
+.pwa-scanner-frame { position: relative; overflow: hidden; aspect-ratio: 1; max-height: min(52dvh, 360px); margin: 0 auto 12px; border-radius: var(--pwa-radius-md); background: var(--pwa-code-bg); }
+.pwa-scanner-frame video { width: 100%; height: 100%; object-fit: cover; }
+.pwa-scan-corner { position: absolute; width: 35px; height: 35px; border-color: var(--pwa-code-accent); border-style: solid; }
+.pwa-scan-corner-tl { top: 18%; left: 18%; border-width: 3px 0 0 3px; }
+.pwa-scan-corner-tr { top: 18%; right: 18%; border-width: 3px 3px 0 0; }
+.pwa-scan-corner-bl { bottom: 18%; left: 18%; border-width: 0 0 3px 3px; }
+.pwa-scan-corner-br { right: 18%; bottom: 18%; border-width: 0 3px 3px 0; }
+
+.pwa-startup-error,
+.pwa-loading { min-height: var(--pwa-app-height); display: grid; place-items: center; padding: calc(24px + var(--pwa-safe-top)) 24px calc(24px + var(--pwa-safe-bottom)); color: var(--pwa-ink); background: var(--pwa-bg); text-align: center; }
+.pwa-startup-card { width: min(520px, 100%); padding: 32px; }
+.pwa-startup-icon,
+.pwa-chat-empty-icon { display: grid; place-items: center; border-radius: var(--pwa-radius-md); color: var(--pwa-running); background: var(--pwa-running-wash); }
+/* 卡片内容整体居中，与主区空状态同一排布：图标块、标题、说明与操作都在中线上。 */
+.pwa-startup-icon { width: 48px; height: 48px; margin: 0 auto 16px; }
+.pwa-startup-card h1 { margin: 12px 0 8px; font-family: var(--pwa-font-ui); font-size: var(--pwa-text-page); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-title); }
+.pwa-startup-card p { color: var(--pwa-secondary); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); }
+.pwa-startup-action-note { color: var(--pwa-secondary) !important; font-size: var(--pwa-text-meta) !important; }
+.pwa-startup-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 24px; }
+.pwa-startup-actions a { text-decoration: none; }
+.pwa-spin { color: var(--pwa-running); animation: pwa-rotate var(--pwa-duration-spin) linear infinite; }
+.pwa-loading { color: var(--pwa-secondary); font-size: var(--pwa-text-body); }
+.pwa-loading p { margin: 16px 0 0; }
+.pwa-loading-mark { display: block; margin: 0 auto; color: var(--pwa-ink); }
+
+
+.pwa-runtime-notice {
+  --alert-radius: var(--pwa-radius-md) !important;
+  --alert-bg: var(--pwa-panel) !important;
+  --alert-color: var(--pwa-ink) !important;
+  --alert-bd: var(--pwa-edge) !important;
+  /* 位于应用壳顶层、横跨全宽：两侧 gutter 加各侧安全区。 */
+  width: min(var(--pwa-reading-width), calc(100% - 2 * var(--pwa-gutter) - var(--pwa-safe-left) - var(--pwa-safe-right)));
+  max-width: var(--pwa-reading-width);
+  margin: 8px auto 0;
+  padding: 10px 8px 10px 12px;
+  border: var(--pwa-hairline) solid var(--alert-bd);
+  border-radius: var(--pwa-radius-md);
+  color: var(--pwa-ink);
+  background: var(--alert-bg);
+  box-shadow: none;
+  font-size: var(--pwa-text-meta);
+  line-height: var(--pwa-leading-ui);
+}
+.pwa-runtime-notice .pwa-runtime-notice-wrapper { align-items: center; min-width: 0; }
+.pwa-runtime-notice .pwa-runtime-notice-body { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--pwa-space-pair) 12px; }
+.pwa-runtime-notice .pwa-runtime-notice-title { grid-column: 1; margin: 0; color: var(--pwa-ink); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+.pwa-runtime-notice .pwa-runtime-notice-message,
+.pwa-runtime-notice-content { display: contents; }
+.pwa-runtime-notice-description { grid-column: 1; min-width: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); overflow-wrap: anywhere; }
+.pwa-runtime-notice .pwa-runtime-notice-dismiss { flex: 0 0 var(--pwa-hit-target); align-self: center; width: var(--pwa-hit-target); min-width: var(--pwa-hit-target); height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); margin: -4px -4px -4px 4px; border: 1px solid transparent; border-radius: var(--pwa-radius-md); color: var(--pwa-secondary); }
+@media (hover: hover) { .pwa-runtime-notice .pwa-runtime-notice-dismiss:hover:not(:disabled) { border-color: var(--pwa-line); color: var(--pwa-ink); background: var(--pwa-hover); } }
+/*
+ * 局部错误浮动卡片（ADR-20261105）：与 Toast 同族，浮在会话标题区下方、不占布局；surface 底、浮层阴影＋edge 发丝线、
+ * Toast 圆角，只给错误图标着色，正文中性色；文字换行时圆角改为 16。与 Toast 同时出现时错误在上、Toast 在下。
+ */
+.pwa-status-error { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; width: min(400px, calc(100% - 2 * var(--pwa-gutter))); min-height: var(--pwa-hit-target); margin: 8px auto 0; padding: 0 0 0 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-toast); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-status-error[data-multiline] { border-radius: var(--pwa-radius-xl); }
+.pwa-status-error-icon { flex: 0 0 auto; color: var(--pwa-error); }
+.pwa-status-error > span { flex: 1 1 auto; min-width: 0; max-height: min(14dvh, 100px); padding-block: 10px; overflow-y: auto; overflow-wrap: anywhere; }
+/* 关闭按钮：点击区 44、圆形；悬停底色画在四周内缩 4 的伪元素上（36）。 */
+.pwa-ui-scope .pwa-status-error-dismiss { position: relative; isolation: isolate; flex: 0 0 var(--pwa-hit-target); width: var(--pwa-hit-target); min-width: var(--pwa-hit-target); height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); margin: 0; padding: 0; border: 0; border-radius: 50%; color: var(--pwa-secondary); background: transparent; cursor: pointer; }
+.pwa-ui-scope .pwa-status-error-dismiss::before { content: ""; position: absolute; z-index: -1; inset: 4px; border-radius: 50%; background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+@media (hover: hover) { .pwa-ui-scope .pwa-status-error-dismiss:hover:not(:disabled)::before { background: var(--pwa-hover); } }
+
+/* Toast：顶部居中、会话标题区与局部错误卡片下方的最顶层浮层；surface 底、浮层阴影＋edge 发丝线外框、圆角 8、最大宽 400。 */
+.pwa-operation-notifications { display: none; }
+.pwa-operation-notifications[data-position="top-center"]:has(.pwa-operation-notification) { display: block; position: absolute; top: max(calc(var(--pwa-safe-top) + var(--pwa-topbar-height) + 8px), calc(var(--pwa-main-notices-bottom, 0px) + 8px)); left: var(--pwa-main-center, 50%); right: auto; bottom: auto; width: min(400px, calc(var(--pwa-main-width, 100%) - 32px)); max-width: 400px; margin: 0; padding: 0; transform: translateX(-50%); pointer-events: none; }
+.pwa-operation-notifications .pwa-operation-notification { min-height: var(--pwa-hit-target); padding: 4px 4px 4px 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-toast); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); pointer-events: auto; }
+.pwa-operation-notifications .pwa-operation-notification[data-multiline] { border-radius: var(--pwa-radius-xl); }
+.pwa-operation-notifications .pwa-operation-notification::before { display: none; }
+/* 进出只做轻微位移＋淡化；Mantine 通知状态变量区分退出，不使用整段滑入与回弹。
+ * Mantine 只接受一个 transitionDuration（取 toast，决定卸载时机），离开时长在此覆盖；离开短于卸载时机，只会更早结束。 */
+.pwa-operation-notifications .pwa-operation-notification { transform: translateY(calc((1 - var(--notifications-state-opacity, 1)) * -1 * var(--pwa-overlay-shift) * var(--pwa-motion-shift, 1))) !important; transition-timing-function: var(--pwa-ease-content) !important; }
+.pwa-operation-notifications .pwa-operation-notification[style*="--notifications-state-opacity: 0"] { transition-duration: var(--pwa-duration-toast-out) !important; transition-timing-function: var(--pwa-ease-exit) !important; }
+/* Mantine 的遮罩与内容是兄弟节点，不能继承内容 in/out 上的曲线变量；Drawer 遮罩沿用 transitionProps 的标准曲线，只有 Modal 遮罩区分进入／退出。 */
+.mantine-Modal-overlay.pwa-scrim[style] { transition-timing-function: var(--pwa-ease-content) !important; }
+.mantine-Modal-overlay.pwa-scrim[style*="opacity: 0;"] { transition-timing-function: var(--pwa-ease-exit) !important; }
+@media (prefers-reduced-motion: reduce) {
+  .pwa-operation-notifications .pwa-operation-notification[style],
+  .mantine-Modal-overlay.pwa-scrim[style] { transition-timing-function: var(--pwa-ease-standard) !important; }
+}
+/* 触屏上滑收走：纵向拖动交给手势，不触发页面平移。 */
+.pwa-operation-notifications .pwa-operation-notification { touch-action: none; }
+.pwa-operation-notifications .pwa-toast-icon { width: var(--pwa-icon-inline); min-width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); margin-right: 8px; border-radius: 0; background: transparent; }
+.pwa-operation-notifications .pwa-toast-success .pwa-toast-icon { color: var(--pwa-complete); }
+.pwa-operation-notifications .pwa-toast-info .pwa-toast-icon { color: var(--pwa-ink); }
+.pwa-operation-notifications .pwa-toast-error .pwa-toast-icon { color: var(--pwa-error); }
+.pwa-operation-notifications .pwa-operation-notification-message { color: inherit; font: inherit; overflow-wrap: anywhere; }
+.pwa-operation-notifications .pwa-toast-content { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+/* 操作按钮点击区 44，视觉底色仍为 36 高：底色画在上下各内缩 4 的伪元素上，焦点轮廓同样内缩。 */
+.pwa-operation-notifications .pwa-toast-action { position: relative; isolation: isolate; flex: 0 0 auto; white-space: nowrap; min-height: var(--pwa-hit-target); padding: 0 8px; border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-accent); background: transparent; font: inherit; font-weight: var(--pwa-weight-strong); cursor: pointer; }
+.pwa-operation-notifications .pwa-toast-action::before { content: ""; position: absolute; z-index: -1; inset: 4px 0; border-radius: var(--pwa-chip-radius); background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-operation-notifications .pwa-toast-action:focus-visible { outline-offset: -4px; }
+@media (hover: hover) { .pwa-operation-notifications .pwa-toast-action:hover::before { background: var(--pwa-hover); } }
+.pwa-operation-notifications .pwa-operation-notification-close { flex: 0 0 var(--pwa-hit-target); width: var(--pwa-hit-target); min-width: var(--pwa-hit-target); height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); color: var(--pwa-secondary); }
+
+/* 密度取应用壳的实际可见高度；软键盘不改变 layout viewport 时也使用同一套规则。 */
+.pwa-app-shell[data-compact-height] .pwa-message-list { --pwa-timeline-pad-top: 8px; --pwa-timeline-pad-bottom: 8px; }
+/* 矮窗口只压缩应用壳顶部的回退提示；导航底部的提示不占消息区高度。 */
+.pwa-app-shell[data-compact-height] .pwa-runtime-notice-fallback .pwa-runtime-notice { margin-top: 4px; padding-block: 6px; }
+.pwa-app-shell[data-compact-height] .pwa-runtime-notice-fallback .pwa-runtime-notice-content { gap: 6px; }
+.pwa-app-shell[data-compact-height] .pwa-runtime-notice-fallback .pwa-runtime-notice-description { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.pwa-app-shell[data-compact-height] .pwa-status-error > span { max-height: 2lh; }
+.pwa-app-shell[data-wide-compact] .pwa-runtime-notice-fallback .pwa-runtime-notice .pwa-runtime-notice-body { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+.pwa-app-shell[data-wide-compact] .pwa-runtime-notice-fallback .pwa-runtime-notice .pwa-runtime-notice-message,
+.pwa-app-shell[data-wide-compact] .pwa-runtime-notice-fallback .pwa-runtime-notice-content { display: contents; }
+
+@keyframes pwa-rotate { to { transform: rotate(360deg); } }
+
+@media (max-width: 767.98px) {
+  /* 移动设置页分组内的按钮纵向全宽，与移动确认弹窗一致，避免宽度随文字长短参差。 */
+  .pwa-root .pwa-settings-group .pwa-button { justify-self: stretch; }
+  /* 移动端与桌面保持同一块输入表面的内边距。 */
+  /* 移动设置页：返回箭头与标题组成固定顶栏，尺寸同 .pwa-topbar；左右各让出内容区 16px 铺满屏宽，由顶栏遮挡状态栏。 */
+  .pwa-root .pwa-settings-inner { padding: 0 var(--pwa-gutter) calc(48px + var(--pwa-safe-bottom, 0px)); }
+  .pwa-root .pwa-settings-header { position: sticky; z-index: 2; top: 0; min-height: calc(var(--pwa-topbar-height) + var(--pwa-safe-top)); grid-template-columns: var(--pwa-hit-target) minmax(0, 1fr); align-items: center; gap: 4px; margin: 0 calc(-1 * var(--pwa-gutter)); padding: var(--pwa-safe-top) var(--pwa-gutter) 0 4px; background: var(--pwa-grouped-bg); }
+  .pwa-root .pwa-status-bar-shield { display: none; }
+  /* 只剩箭头时与其他图标按钮同色：常态 secondary、悬停 ink；桌面带文字时仍为强调色文字按钮。 */
+  .pwa-ui-scope .pwa-root .pwa-button.pwa-settings-back { width: var(--pwa-hit-target); height: var(--pwa-hit-target); margin: 0; padding: 0; border-radius: 50%; color: var(--pwa-secondary); }
+  @media (hover: hover) { .pwa-ui-scope .pwa-root .pwa-button.pwa-settings-back:hover:not(:disabled):not([data-disabled]) { color: var(--pwa-ink); background: transparent; } }
+  .pwa-ui-scope .pwa-root .pwa-button.pwa-settings-back .mantine-Button-section { margin: 0; }
+  .pwa-root .pwa-settings-back-label { display: none; }
+  .pwa-settings-back .lucide[width="16"] { width: var(--pwa-icon-control); height: var(--pwa-icon-control); stroke-width: var(--pwa-icon-inline-stroke); }
+  .pwa-root .pwa-settings-title { font-size: var(--pwa-text-title); line-height: var(--pwa-leading-ui); }
+  .pwa-startup-card { padding: 24px 16px; }
+  .pwa-runtime-notice { margin-top: 6px; padding: 10px 6px 10px 12px; }
+  .pwa-runtime-notice .pwa-runtime-notice-body,
+  .pwa-runtime-notice .pwa-runtime-notice-message { display: block; }
+  .pwa-runtime-notice .pwa-runtime-notice-title { margin-bottom: 4px; }
+  .pwa-runtime-notice-content { display: flex; align-items: flex-start; flex-direction: column; gap: 10px; }
+  /* 居中弹窗不贴边，距屏幕边缘取 16 与安全区中的较大值，不相加。 */
+  :root .mantine-Modal-root { --modal-x-offset: max(16px, var(--pwa-safe-left), var(--pwa-safe-right)); }
+  .pwa-pairing-dialog,
+  .pwa-rename-dialog,
+  .pwa-confirm-dialog { width: 100%; }
+  .pwa-pairing-dialog,
+  .pwa-rename-dialog,
+  .pwa-confirm-dialog { padding: 16px; }
+  /* 移动端所有输入框 16px，避免 iOS 聚焦时自动放大。 */
+  .pwa-ui-scope .pwa-input input { font-size: max(16px, var(--pwa-text-body)); }
+  /* 移动端弹窗正文到操作区统一为 16，与确认弹窗一致。 */
+  .pwa-rename-actions { margin-top: var(--pwa-space-md); }
+  .pwa-rename-actions .pwa-button { flex: 1; }
+  .pwa-confirm-actions { flex-direction: column; align-items: stretch; margin-top: 16px; }
+  .pwa-confirm-actions .pwa-button { width: 100%; min-width: 0; }
+}

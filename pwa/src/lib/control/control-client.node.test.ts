@@ -1,0 +1,518 @@
+import { describe, expect, test, vi } from "vitest";
+import {
+  CONTROL_VERSION,
+  decodeControlRequest,
+  encodeControlResponse,
+} from "@pi-deck/protocol/control";
+import type { ControlRequest, ControlResponse, SlotSummary } from "@pi-deck/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import {
+  ControlClient,
+  DEFAULT_CONTROL_TIMEOUT_MS,
+  MAX_PENDING_CONTROL_REQUESTS,
+  type ControlTransport,
+} from "./control-client";
+
+const OWNER_ID = "owner-test";
+const DEVICE_ID = identity(1);
+const OTHER_DEVICE_ID = identity(2);
+const CONTROL_RUNTIME_ID = "22222222-2222-4222-8222-222222222222";
+const OTHER_CONTROL_RUNTIME_ID = "22222222-2222-4222-8222-333333333333";
+const PROJECT_ID = "33333333-3333-4333-8333-333333333333";
+const NEXT_CURSOR = "44444444-4444-4444-8444-444444444444";
+const SLOT_ID = "55555555-5555-4555-8555-555555555555";
+const SESSION_ID = "66666666-6666-4666-8666-666666666666";
+const RUNTIME_INSTANCE_ID = "77777777-7777-4777-8777-777777777777";
+
+const RUNNING_SLOT: SlotSummary = {
+  slot_id: SLOT_ID,
+  project_id: PROJECT_ID,
+  session_id: SESSION_ID,
+  state: "starting",
+  runtime_instance_id: RUNTIME_INSTANCE_ID,
+};
+const STOPPED_SLOT: SlotSummary = {
+  slot_id: SLOT_ID,
+  project_id: PROJECT_ID,
+  session_id: SESSION_ID,
+  state: "stopped",
+};
+
+function identity(byte: number): string {
+  return btoa(String.fromCharCode(...new Uint8Array(32).fill(byte)));
+}
+
+class FakeTransport implements ControlTransport {
+  readonly ownerId: string;
+  state = "open";
+  accept = true;
+  readonly sent: OwnerRoute[] = [];
+  private readonly routeListeners = new Set<(route: RouteToOwner) => void>();
+  private readonly stateListeners = new Set<(state: string) => void>();
+
+  constructor(ownerId = OWNER_ID) {
+    this.ownerId = ownerId;
+  }
+
+  sendRoute(route: OwnerRoute): boolean {
+    if (!this.accept) return false;
+    this.sent.push(route);
+    return true;
+  }
+
+  on(event: "route", callback: (route: RouteToOwner) => void): () => void;
+  on(event: "state", callback: (state: string) => void): () => void;
+  on(
+    event: "route" | "state",
+    callback: ((route: RouteToOwner) => void) | ((state: string) => void),
+  ): () => void {
+    if (event === "route") {
+      const listener = callback as (route: RouteToOwner) => void;
+      this.routeListeners.add(listener);
+      return () => {
+        this.routeListeners.delete(listener);
+      };
+    }
+    const listener = callback as (state: string) => void;
+    this.stateListeners.add(listener);
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  emitRoute(route: RouteToOwner): void {
+    for (const listener of [...this.routeListeners]) listener(route);
+  }
+
+  setState(state: string): void {
+    this.state = state;
+    for (const listener of [...this.stateListeners]) listener(state);
+  }
+
+  listenerCounts(): { route: number; state: number } {
+    return { route: this.routeListeners.size, state: this.stateListeners.size };
+  }
+}
+
+function createClient(transport = new FakeTransport(), options: Partial<{ channelId: string; timeoutMs: number }> = {}): ControlClient {
+  return new ControlClient({ relay: transport, deviceId: DEVICE_ID, controlRuntimeId: CONTROL_RUNTIME_ID, ...options });
+}
+
+function routeFor(ct: string, overrides: Partial<RouteToOwner> = {}): RouteToOwner {
+  return {
+    type: "route",
+    device_id: DEVICE_ID,
+    purpose: "control",
+    target: { kind: "control", control_runtime_id: CONTROL_RUNTIME_ID },
+    route_id: "route-1",
+    traffic_class: "control",
+    ct,
+    target_owner_id: OWNER_ID,
+    delivery_id: "delivery-1",
+    ...overrides,
+  };
+}
+
+function lastRequest(transport: FakeTransport): ControlRequest {
+  const route = transport.sent[transport.sent.length - 1];
+  if (route === undefined) throw new Error("no route was sent");
+  return decodeControlRequest(route.ct);
+}
+
+function projectsResponse(request: ControlRequest, overrides: { in_reply_to?: string; target_channel_id?: string } = {}): ControlResponse {
+  return {
+    type: "list_projects_result",
+    control_version: CONTROL_VERSION,
+    in_reply_to: overrides.in_reply_to ?? request.request_id,
+    target_channel_id: overrides.target_channel_id ?? request.channel_id,
+    status: "ok",
+    result: { items: [{ project_id: PROJECT_ID, name: "Alpha" }] },
+  };
+}
+
+function slotsResponse(request: ControlRequest): ControlResponse {
+  return {
+    type: "list_slots_result",
+    control_version: CONTROL_VERSION,
+    in_reply_to: request.request_id,
+    target_channel_id: request.channel_id,
+    status: "ok",
+    result: { items: [] },
+  };
+}
+
+function operationResponse(request: ControlRequest, operation: "start_slot" | "resume_slot"): ControlResponse {
+  const base = {
+    control_version: CONTROL_VERSION,
+    in_reply_to: request.request_id,
+    target_channel_id: request.channel_id,
+    status: "ok" as const,
+    result: { operation, slot: RUNNING_SLOT },
+  };
+  return operation === "start_slot"
+    ? { ...base, type: "start_slot_result", result: { operation: "start_slot", slot: RUNNING_SLOT } }
+    : { ...base, type: "resume_slot_result", result: { operation: "resume_slot", slot: RUNNING_SLOT } };
+}
+
+function stopResponse(request: ControlRequest): ControlResponse {
+  return {
+    type: "stop_slot_result",
+    control_version: CONTROL_VERSION,
+    in_reply_to: request.request_id,
+    target_channel_id: request.channel_id,
+    status: "ok",
+    result: STOPPED_SLOT,
+  };
+}
+
+function errorResponse(request: ControlRequest, code: "slot_active" | "stale"): ControlResponse {
+  return {
+    type: "start_slot_result",
+    control_version: CONTROL_VERSION,
+    in_reply_to: request.request_id,
+    target_channel_id: request.channel_id,
+    status: "error",
+    error: { code },
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe("ControlClient", () => {
+  test("sends a control route bound to device, control generation and its own channel", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    expect(client.channelId).toMatch(/^[A-Za-z0-9_:-]{1,96}$/);
+
+    const promise = client.listProjects();
+    expect(transport.sent).toHaveLength(1);
+    const route = transport.sent[0];
+    expect(route).toMatchObject({
+      type: "route",
+      device_id: DEVICE_ID,
+      purpose: "control",
+      traffic_class: "control",
+      target: { kind: "control", control_runtime_id: CONTROL_RUNTIME_ID },
+    });
+    const request = decodeControlRequest(route.ct);
+    expect(request).toMatchObject({ type: "list_projects", control_version: CONTROL_VERSION, channel_id: client.channelId });
+    expect("cursor" in request).toBe(false);
+
+    transport.emitRoute(routeFor(encodeControlResponse(projectsResponse(request))));
+    await expect(promise).resolves.toEqual({ items: [{ project_id: PROJECT_ID, name: "Alpha" }] });
+  });
+
+  test("round trips start, resume, stop and get_operation_result envelopes", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+
+    const startPromise = client.startSlot(PROJECT_ID, "request-start");
+    const startRequest = lastRequest(transport);
+    expect(startRequest).toMatchObject({
+      type: "start_slot",
+      control_version: CONTROL_VERSION,
+      request_id: "request-start",
+      channel_id: client.channelId,
+      project_id: PROJECT_ID,
+    });
+    transport.emitRoute(routeFor(encodeControlResponse(operationResponse(startRequest, "start_slot"))));
+    await expect(startPromise).resolves.toEqual({ operation: "start_slot", slot: RUNNING_SLOT });
+
+    const resumePromise = client.resumeSlot(SLOT_ID, SESSION_ID, "request-resume");
+    const resumeRequest = lastRequest(transport);
+    expect(resumeRequest).toMatchObject({
+      type: "resume_slot",
+      request_id: "request-resume",
+      slot_id: SLOT_ID,
+      session_id: SESSION_ID,
+    });
+    transport.emitRoute(routeFor(encodeControlResponse(operationResponse(resumeRequest, "resume_slot"))));
+    await expect(resumePromise).resolves.toEqual({ operation: "resume_slot", slot: RUNNING_SLOT });
+
+    const stopPromise = client.stopSlot(SLOT_ID, RUNTIME_INSTANCE_ID);
+    const stopRequest = lastRequest(transport);
+    expect(stopRequest).toMatchObject({
+      type: "stop_slot",
+      slot_id: SLOT_ID,
+      runtime_instance_id: RUNTIME_INSTANCE_ID,
+    });
+    expect(stopRequest.request_id).toMatch(/^[A-Za-z0-9_:-]{1,96}$/);
+    transport.emitRoute(routeFor(encodeControlResponse(stopResponse(stopRequest))));
+    await expect(stopPromise).resolves.toEqual(STOPPED_SLOT);
+
+    const queryPromise = client.getOperationResult("request-start");
+    const queryRequest = lastRequest(transport);
+    expect(queryRequest).toMatchObject({ type: "get_operation_result", target_request_id: "request-start" });
+    expect(queryRequest.request_id).not.toBe("request-start");
+    transport.emitRoute(
+      routeFor(
+        encodeControlResponse({
+          type: "get_operation_result_result",
+          control_version: CONTROL_VERSION,
+          in_reply_to: queryRequest.request_id,
+          target_channel_id: queryRequest.channel_id,
+          status: "ok",
+          result: { operation: "start_slot", slot: RUNNING_SLOT },
+        }),
+      ),
+    );
+    await expect(queryPromise).resolves.toEqual({ operation: "start_slot", slot: RUNNING_SLOT });
+  });
+
+  test("keeps two channels of the same owner isolated", async () => {
+    const transport = new FakeTransport();
+    const first = createClient(transport);
+    const second = createClient(transport, { channelId: "channel-second" });
+    expect(first.channelId).not.toBe(second.channelId);
+
+    const firstPromise = first.listProjects();
+    const firstRequest = lastRequest(transport);
+    const secondPromise = second.listProjects();
+    const secondRequest = lastRequest(transport);
+
+    let firstSettled = false;
+    firstPromise.then(
+      () => {
+        firstSettled = true;
+      },
+      () => {
+        firstSettled = true;
+      },
+    );
+    // 同 Owner 的另一标签即使拿到同 request ID，也不能用别的 target_channel_id 结算。
+    transport.emitRoute(
+      routeFor(
+        encodeControlResponse(projectsResponse(firstRequest, { target_channel_id: second.channelId })),
+      ),
+    );
+    await flushMicrotasks();
+    expect(firstSettled).toBe(false);
+
+    transport.emitRoute(routeFor(encodeControlResponse(projectsResponse(firstRequest))));
+    await expect(firstPromise).resolves.toBeDefined();
+    transport.emitRoute(routeFor(encodeControlResponse(projectsResponse(secondRequest))));
+    await expect(secondPromise).resolves.toBeDefined();
+  });
+
+  test("ignores responses whose five bindings or owner do not match", async () => {
+    const mismatchCases: Array<[string, (request: ControlRequest) => RouteToOwner]> = [
+      [
+        "device",
+        (request) => routeFor(encodeControlResponse(projectsResponse(request)), { device_id: OTHER_DEVICE_ID }),
+      ],
+      [
+        "control generation",
+        (request) =>
+          routeFor(encodeControlResponse(projectsResponse(request)), {
+            target: { kind: "control", control_runtime_id: OTHER_CONTROL_RUNTIME_ID },
+          }),
+      ],
+      [
+        "target owner",
+        (request) => routeFor(encodeControlResponse(projectsResponse(request)), { target_owner_id: "owner-other" }),
+      ],
+      [
+        "channel",
+        (request) =>
+          routeFor(encodeControlResponse(projectsResponse(request, { target_channel_id: "channel-other" }))),
+      ],
+      [
+        "request",
+        (request) => routeFor(encodeControlResponse(projectsResponse(request, { in_reply_to: "request-other" }))),
+      ],
+      ["expected type", (request) => routeFor(encodeControlResponse(slotsResponse(request)))],
+      [
+        "purpose",
+        (request) => routeFor(encodeControlResponse(projectsResponse(request)), { purpose: "pairing" }),
+      ],
+      [
+        "target kind",
+        (request) =>
+          routeFor(encodeControlResponse(projectsResponse(request)), {
+            purpose: "session",
+            target: { kind: "session", endpoint_id: SLOT_ID, runtime_instance_id: RUNTIME_INSTANCE_ID },
+          }),
+      ],
+    ];
+
+    for (const [binding, craft] of mismatchCases) {
+      const transport = new FakeTransport();
+      const client = createClient(transport);
+      const promise = client.listProjects();
+      const request = lastRequest(transport);
+      let settled = false;
+      promise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      transport.emitRoute(craft(request));
+      await flushMicrotasks();
+      expect(settled, `${binding} mismatch must be discarded`).toBe(false);
+
+      transport.emitRoute(routeFor(encodeControlResponse(projectsResponse(request))));
+      await expect(promise, `${binding} mismatch must not poison pending`).resolves.toBeDefined();
+    }
+  });
+
+  test("drops malformed and non-codec payloads without settling", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const promise = client.listProjects();
+    const request = lastRequest(transport);
+
+    let settled = false;
+    promise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    transport.emitRoute(routeFor("not-base64-ct"));
+    transport.emitRoute(routeFor("bm90IGpzb24="));
+    transport.emitRoute(routeFor("AAAA"));
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+
+    transport.emitRoute(routeFor(encodeControlResponse(projectsResponse(request)), { delivery_id: "delivery-3" }));
+    await expect(promise).resolves.toBeDefined();
+  });
+
+  test("passes cursors through and rejects an invalid cursor before sending", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+
+    const promise = client.listProjects(PROJECT_ID);
+    const request = lastRequest(transport);
+    expect(request).toMatchObject({ type: "list_projects", cursor: PROJECT_ID });
+    transport.emitRoute(
+      routeFor(
+        encodeControlResponse({
+          type: "list_projects_result",
+          control_version: CONTROL_VERSION,
+          in_reply_to: request.request_id,
+          target_channel_id: request.channel_id,
+          status: "ok",
+          result: { items: [], next_cursor: NEXT_CURSOR },
+        }),
+      ),
+    );
+    await expect(promise).resolves.toEqual({ items: [], next_cursor: NEXT_CURSOR });
+
+    await expect(client.listSlots("not-a-uuid")).rejects.toMatchObject({ name: "ControlClientError", code: "invalid" });
+    expect(transport.sent).toHaveLength(1);
+  });
+
+  test("maps protocol error responses to their code", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const promise = client.startSlot(PROJECT_ID, "request-active");
+    const request = lastRequest(transport);
+    const expectation = expect(promise).rejects.toMatchObject({ name: "ControlClientError", code: "slot_active" });
+    transport.emitRoute(routeFor(encodeControlResponse(errorResponse(request, "slot_active"))));
+    await expectation;
+  });
+
+  test("times out pending requests without resending them", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      const client = createClient(transport);
+      const promise = client.listProjects();
+      const expectation = expect(promise).rejects.toMatchObject({ name: "ControlClientError", code: "timeout" });
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS - 1);
+      expect(transport.sent).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expectation;
+      expect(transport.sent).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("rejects pending requests on close and refuses further work", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const promise = client.listProjects();
+    const expectation = expect(promise).rejects.toMatchObject({ name: "ControlClientError", code: "closed" });
+    client.close();
+    client.close();
+    await expectation;
+    await expect(client.listProjects()).rejects.toMatchObject({ code: "closed" });
+    expect(transport.listenerCounts()).toEqual({ route: 0, state: 0 });
+    transport.emitRoute(routeFor("ignored"));
+  });
+
+  test("clears pending with stale when the relay leaves open state and never resends", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const promise = client.listProjects();
+    const expectation = expect(promise).rejects.toMatchObject({ name: "ControlClientError", code: "stale" });
+    transport.setState("closed");
+    await expectation;
+    expect(transport.sent).toHaveLength(1);
+    transport.setState("open");
+    expect(transport.sent).toHaveLength(1);
+  });
+
+  test("rejects with offline when the relay is not open or refuses the route", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    transport.state = "connecting";
+    await expect(client.listProjects()).rejects.toMatchObject({ name: "ControlClientError", code: "offline" });
+    expect(transport.sent).toHaveLength(0);
+
+    transport.state = "open";
+    transport.accept = false;
+    await expect(client.listProjects()).rejects.toMatchObject({ code: "offline" });
+    expect(transport.sent).toHaveLength(0);
+
+    transport.accept = true;
+    const promise = client.listProjects();
+    const request = lastRequest(transport);
+    transport.emitRoute(routeFor(encodeControlResponse(projectsResponse(request))));
+    await expect(promise).resolves.toBeDefined();
+  });
+
+  test("caps pending requests and rejects a duplicate pending request id", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new FakeTransport();
+      const client = createClient(transport);
+      const promises: Array<Promise<unknown>> = [];
+      for (let index = 0; index < MAX_PENDING_CONTROL_REQUESTS; index += 1) promises.push(client.listProjects());
+      await expect(client.listProjects()).rejects.toMatchObject({ name: "ControlClientError", code: "busy" });
+      expect(transport.sent).toHaveLength(MAX_PENDING_CONTROL_REQUESTS);
+
+      await expect(client.startSlot(PROJECT_ID, "request-overflow")).rejects.toMatchObject({ code: "busy" });
+      client.close();
+      await Promise.allSettled(promises);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("rejects duplicate in-flight request ids and caller-supplied invalid ids", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const first = client.startSlot(PROJECT_ID, "request-stable");
+    const duplicate = client.startSlot(PROJECT_ID, "request-stable");
+    const duplicateExpectation = expect(duplicate).rejects.toMatchObject({ code: "busy" });
+    const request = lastRequest(transport);
+    transport.emitRoute(routeFor(encodeControlResponse(operationResponse(request, "start_slot"))));
+    await expect(first).resolves.toBeDefined();
+    await duplicateExpectation;
+
+    await expect(client.startSlot("not-a-uuid", "request-invalid")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.startSlot(PROJECT_ID, "bad id")).rejects.toMatchObject({ code: "invalid" });
+    expect(transport.sent).toHaveLength(1);
+  });
+});
