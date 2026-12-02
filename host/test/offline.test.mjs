@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, chmodSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, chmodSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Store } from '../dist/daemon/store.js';
@@ -47,6 +47,15 @@ test('doctor 使用 launchd 等价环境，显式 worker-env 覆盖终端 PATH�
   chmodSync(join(f.agentDir, 'auth.json'), 0o644);
   const unsafe = await f.cli('doctor');
   assert.equal(unsafe.auth_file_configured, false);
+});
+
+test('doctor 等待启动较慢但可以正常执行的 Git', async (t) => {
+  const f = await fixture(t, { relay: false });
+  const bin = join(f.scratch, 'slow-bin');
+  mkdirSync(bin, { mode: 0o700 });
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\n[ "$1" = --version ] || exit 1\n/bin/sleep 2.25\n', { mode: 0o700 });
+  writeFileSync(join(f.root, 'worker-env.json'), JSON.stringify({ PATH: `${bin}:${f.world.PATH}` }), { mode: 0o600 });
+  assert.equal((await f.cli('doctor')).git_ok, true);
 });
 
 test('CLI 拒绝不适用于当前命令的标志', async (t) => {

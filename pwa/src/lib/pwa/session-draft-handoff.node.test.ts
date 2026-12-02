@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { handoffDraftText, type SessionDraftHandoff } from "./session-draft-handoff";
+import { handoffDraftText, migrateProvisionalDraft, type SessionDraftHandoff } from "./session-draft-handoff";
 
 const handoff: SessionDraftHandoff = { sourceKey: "source", text: "unsent", version: 4, attachments: { target: "source-files", revision: 0 } };
 
@@ -22,4 +22,32 @@ test.each([
 test("duplicate handoff cannot resurrect the original text", () => {
   const first = handoffDraftText({ source: "unsent" }, handoff, "target", 4)!;
   expect(handoffDraftText({ ...first, target: "new editing" }, handoff, "target", 4)).toBeNull();
+});
+
+test("first ready moves the edited provisional draft and keeps both drafts addressable", () => {
+  const original = { provisional: "unsent", other: "keep" };
+  expect(migrateProvisionalDraft(original, "session", "provisional", 1)).toEqual({ session: "unsent", other: "keep" });
+  expect(original).toEqual({ provisional: "unsent", other: "keep" });
+});
+
+test("existing session text stays in front and provisional input follows after a blank line", () => {
+  expect(migrateProvisionalDraft({ provisional: "tail", session: "head" }, "session", "provisional", 2)).toEqual({ session: "head\n\ntail" });
+  expect(migrateProvisionalDraft({ provisional: "same", session: "same" }, "session", "provisional", 2)).toEqual({ session: "same" });
+});
+
+test.each([
+  [{}, 1],
+  [{ provisional: "" }, 1],
+  [{ provisional: "unsent" }, 0],
+] as const)("provisional drafts without a browser edit or text never move (%j, %s)", (drafts, version) => {
+  expect(migrateProvisionalDraft(drafts, "session", "provisional", version)).toBeNull();
+});
+
+test("migration never targets its own key", () => {
+  expect(migrateProvisionalDraft({ provisional: "unsent" }, "provisional", "provisional", 1)).toBeNull();
+});
+
+test("repeated migration cannot duplicate the moved text", () => {
+  const first = migrateProvisionalDraft({ provisional: "unsent" }, "session", "provisional", 1)!;
+  expect(migrateProvisionalDraft(first, "session", "provisional", 1)).toBeNull();
 });

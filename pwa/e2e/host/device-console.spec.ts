@@ -13,7 +13,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await prepareContext(context, world);
     const page = await context.newPage();
     const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
-    const wire = await observeWire(page, world, true);
+    const wire = await observeWire(page, world, { loseFirstStartResult: true });
     await pairPage(page, world, wire);
     expect((await world.cli("ps"))).toHaveLength(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "session_hello")).toHaveLength(0);
@@ -114,7 +114,7 @@ test("独立双 Owner 实时观察，排队只对发起人可见并可撤回编�
     const [first, second] = contexts;
     await Promise.all(contexts.map((context) => prepareContext(context, world)));
     const page = await first.newPage(); const observer = await second.newPage();
-    const wire = await observeWire(page, world); const other = await observeWire(observer, world);
+    const wire = await observeWire(page, world, { holdFirstSessionReady: true }); const other = await observeWire(observer, world);
     await pairPage(page, world, wire);
     await page.getByRole("button", { name: `启动 ${project.name}`, exact: true }).click();
     await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
@@ -123,8 +123,14 @@ test("独立双 Owner 实时观察，排队只对发起人可见并可撤回编�
     await Promise.all([page, observer].map((tab) => tab.getByRole("button", { name: /进入.*的会话/ }).click()));
     const sender = page.getByPlaceholder("向 Pi 发送消息…");
     const queued = observer.getByPlaceholder("向 Pi 发送消息…");
+    await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_ready")).toBe(true);
     await sender.fill("fixture-hold 主消息");
-    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    const send = page.getByRole("button", { name: "发送消息", exact: true });
+    await expect(send).toBeDisabled();
+    wire.releaseFirstSessionReady();
+    await expect(send).toBeEnabled();
+    await expect(sender).toHaveValue("fixture-hold 主消息");
+    await send.click();
     await expect.poll(() => world.inputs.some((input: { release?: unknown }) => typeof input.release === "function")).toBe(true);
     await queued.fill("将要撤回的排队正文");
     await observer.getByRole("button", { name: "发送消息", exact: true }).click();

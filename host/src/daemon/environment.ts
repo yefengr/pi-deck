@@ -12,6 +12,8 @@ export const SERVICE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 const FALLBACK_PATH = SERVICE_PATH;
 const CONFIG_LIMIT = 16 * 1024;
 const AUTH_LIMIT = 2 * 1024 * 1024;
+// macOS 的系统 Git 可能经 Xcode 命令行工具分发，冷启动比直接执行 shell 慢。
+const GIT_PROBE_TIMEOUT_MS = 5_000;
 const MANUAL_ENV = new Set(['PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS']);
 
 export type WorkerEnvironmentConfig = Record<string, string>;
@@ -110,7 +112,7 @@ export function doctor(root: string, agentDir: string) {
     sdk_ok = sdk.name === SDK_PACKAGE && sdk.version === SDK_VERSION;
   } catch { /* 不打印模块解析路径。 */ }
   let git_ok = false;
-  try { execFileSync('git', ['--version'], { env, timeout: 2_000, stdio: 'ignore' }); git_ok = true; } catch { /* launchd 等价最小环境可能缺工具。 */ }
+  try { execFileSync('git', ['--version'], { env, timeout: GIT_PROBE_TIMEOUT_MS, stdio: 'ignore' }); git_ok = true; } catch { /* launchd 等价最小环境可能缺工具。 */ }
   let sh_ok = false;
   try { execFileSync('sh', ['-c', 'exit 0'], { env, timeout: 2_000, stdio: 'ignore' }); sh_ok = true; } catch { /* 只报告布尔值。 */ }
   let auth_file_configured = false;

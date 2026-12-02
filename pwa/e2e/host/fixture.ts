@@ -37,9 +37,11 @@ export async function prepareContext(context: BrowserContext, world: World) {
     await route.fulfill({ response, body: html });
   });
 }
-export async function observeWire(page: Page, world: World, loseFirstStartResult = false) {
+export async function observeWire(page: Page, world: World, options: { loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean } = {}) {
   const sent: Wire[] = []; const received: Wire[] = [];
   let dropped = false;
+  let holdFirstSessionReady = options.holdFirstSessionReady;
+  let releaseSessionReady: (() => void) | undefined;
   await page.routeWebSocket(`${world.relayUrl}/**`, (socket) => {
     const server = socket.connectToServer();
     socket.onMessage((message) => {
@@ -49,13 +51,23 @@ export async function observeWire(page: Page, world: World, loseFirstStartResult
     server.onMessage((message) => {
       const frame = JSON.parse(String(message)) as Wire;
       received.push(frame);
-      if (loseFirstStartResult && !dropped && inner(frame)?.type === "start_slot_result") {
+      if (options.loseFirstStartResult && !dropped && inner(frame)?.type === "start_slot_result") {
         dropped = true; socket.close({ code: 1012, reason: "isolated test response loss" }); return;
+      }
+      if (holdFirstSessionReady && inner(frame)?.type === "session_ready") {
+        holdFirstSessionReady = false;
+        releaseSessionReady = () => socket.send(message);
+        return;
       }
       socket.send(message);
     });
   });
-  return { sent, received };
+  return { sent, received, releaseFirstSessionReady: () => {
+    if (!releaseSessionReady) throw new Error("expected a held session_ready first");
+    const release = releaseSessionReady;
+    releaseSessionReady = undefined;
+    release();
+  } };
 }
 export async function pairPage(page: Page, world: World, wire: { received: Wire[] }) {
   await page.goto(`${world.baseURL}/app`);

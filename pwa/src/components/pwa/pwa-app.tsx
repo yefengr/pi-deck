@@ -3,7 +3,7 @@ import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-comp
 import { DeviceConsole } from "./device-console";
 import { MinimalSessionControls, type PingState } from "./minimal-session-controls";
 import { useDeviceConsole } from "@/lib/pwa/use-device-console";
-import { handoffDraftText, type SessionDraftHandoff } from "@/lib/pwa/session-draft-handoff";
+import { handoffDraftText, migrateProvisionalDraft, type SessionDraftHandoff } from "@/lib/pwa/session-draft-handoff";
 import type { PendingSessionAction } from "@/lib/pwa/operation-feedback";
 import { useSessionActions } from "@/lib/pwa/use-session-actions";
 import { compactionTerminalKind, currentRunGroup, OPERATION_CONFIRMATION_TIMEOUT_MS, operationHint, stopHasEnded, type CompactionActivity, type CompactionNotice, type OperationHint } from "@/lib/pwa/operation-feedback";
@@ -767,6 +767,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       const runtimeKey = `${context.deviceId}\u0000${context.endpointId}\u0000${context.runtimeInstanceId}`;
       const previousSession = lastSessionByRuntimeRef.current.get(runtimeKey);
       lastSessionByRuntimeRef.current.set(runtimeKey, frame.session_id);
+      // 首个 session_ready 把会话未定期间写入的暂存文字并入真实会话键；普通 /new 与重连已有前值，不迁移。
+      // 已有业务交接（新建请求的 draftHandoff）时文字归它管，避免同一段输入被搬两次。
+      if (previousSession === undefined && !pending?.draftHandoff) {
+        const provisionalKey = JSON.stringify([context.deviceId, context.endpointId, context.runtimeInstanceId, null]);
+        const sessionKey = JSON.stringify([context.deviceId, context.endpointId, context.runtimeInstanceId, frame.session_id]);
+        const migrated = migrateProvisionalDraft(draftsRef.current, sessionKey, provisionalKey, draftVersionsRef.current.get(provisionalKey) ?? 0);
+        // 与 setDraftSessions 同一批更新，避免旧键与新键同时可见。
+        if (migrated) { draftsRef.current = migrated; setDrafts(migrated); }
+      }
       setDraftSessions((current) => current[runtimeKey] === frame.session_id ? current : { ...current, [runtimeKey]: frame.session_id });
       if (previousSession !== undefined && previousSession !== frame.session_id) {
         operationNotifications.clearSession();

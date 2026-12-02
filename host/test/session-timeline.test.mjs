@@ -126,6 +126,19 @@ async function waitPush(owner, match) {
   return inner(await owner.next((packet) => { const frame = inner(packet); return frame && match(frame); }, 8000));
 }
 
+// run_end 先于 this.run 收尾与 liveOutput.flush 到达；只重试 startCompaction 在任何副作用前的精确忙碌拒绝，
+// 其余响应（含未知错误）原样返回给调用方断言，避免重发状态不明的操作。
+const COMPACTION_BUSY = '当前会话正忙，无法压缩';
+
+async function startCompaction(owner, f, slot, fields = {}, options = {}) {
+  return eventually(async () => {
+    const request = sessionFrame(slot, 'session_compact', fields);
+    const response = await session(owner, f, slot, request, options);
+    if (response?.type === 'action_error' && response.action === 'session_compact' && response.error === COMPACTION_BUSY) return undefined;
+    return { request, response };
+  });
+}
+
 test('双 Owner：运行中保留控制、状态和隔离队列，提交事件一起推送', async (t) => {
   const { f, owner, slot } = await world(t);
   const second = await Client.connect(f.server.port, 'owner'); t.after(() => second.close());
@@ -281,11 +294,12 @@ test('切换模型刷新状态订阅；手动压缩不会堵住 ping 和历史�
   }
   const reasoning = await waitPush(owner, (frame) => frame.type === 'timeline_partial' && frame.kind === 'thinking' && frame.delta?.includes('synthetic reasoning'));
   assert.equal(reasoning.status, 'delta');
-  const compact = sessionFrame(slot, 'session_compact', { leaf_id: leaf });
   writeFileSync(join(f.agentDir, 'hold-compaction'), 'hold');
+  let compact;
   try {
-    const response = await session(owner, f, slot, compact);
-    assert.equal(response.type, 'action_ok'); assert.equal(response.phase, 'accepted');
+    const started = await startCompaction(owner, f, slot, { leaf_id: leaf });
+    compact = started.request;
+    assert.equal(started.response.type, 'action_ok'); assert.equal(started.response.phase, 'accepted');
     await eventually(() => existsSync(join(f.agentDir, 'compaction-entered')));
     await waitPush(owner, (frame) => frame.type === 'compaction_activity' && frame.reason === 'manual' && frame.status === 'running');
     assert.equal((await session(owner, f, slot, sessionFrame(slot, 'ping', { leaf_id: leaf }))).type, 'pong');
@@ -332,8 +346,8 @@ test('扩展取消手动压缩时只向发起方返回关联的取消终态', as
     leaf = (await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === committed.group_id)).leaf_id;
   }
   writeFileSync(join(f.agentDir, 'cancel-compaction'), 'cancel');
-  const compact = sessionFrame(slot, 'session_compact', { leaf_id: leaf });
-  assert.equal((await session(owner, f, slot, compact, { trafficClass: 'normal' })).phase, 'accepted');
+  const { request: compact, response } = await startCompaction(owner, f, slot, { leaf_id: leaf }, { trafficClass: 'normal' });
+  assert.equal(response.phase, 'accepted');
   const terminal = await waitPush(owner, (frame) => frame.in_reply_to === compact.id);
   assert.deepEqual(terminal, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'cancelled',
     in_reply_to: compact.id, target_channel_id: compact.channel_id });
@@ -379,7 +393,7 @@ test('撤销压缩发起方会中止原生压缩，另一 Owner 仍可操作', a
   }
   writeFileSync(join(f.agentDir, 'hold-compaction'), 'hold');
   try {
-    assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_compact', { leaf_id: a.leaf_id }))).phase, 'accepted');
+    assert.equal((await startCompaction(owner, f, slot, { leaf_id: a.leaf_id })).response.phase, 'accepted');
     await eventually(() => existsSync(join(f.agentDir, 'compaction-entered')));
     await f.cli('revoke', shortId);
     await eventually(() => existsSync(join(f.agentDir, 'compaction-aborted')));
