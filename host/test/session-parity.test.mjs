@@ -39,12 +39,22 @@ async function world(t, settings = { compaction: { enabled: false, keepRecentTok
   return { f, owner, generation: p.generation, slot: start.slot };
 }
 
-async function readHistory(owner, f, slot, leafId) {
-  const request = sessionFrame(slot, 'session_sync', { leaf_id: leafId, before: null });
+async function readHistory(owner, f, slot, leafId, { channelId = 'healthy', allowBranchChange = false } = {}) {
+  const request = sessionFrame(slot, 'session_sync', { channel_id: channelId, leaf_id: leafId, before: null });
   const events = [];
   await session(owner, f, slot, request, { awaitResult: false });
   for (let index = 0; index < 20; index++) {
-    const result = inner(await owner.next((packet) => inner(packet)?.in_reply_to === request.id));
+    const result = inner(await owner.next((packet) => {
+      const frame = inner(packet);
+      if (frame?.target_channel_id !== channelId || packet.target.endpoint_id !== slot.slot_id ||
+        packet.target.runtime_instance_id !== slot.runtime_instance_id) return false;
+      // reset 只声明会话/通道，不一定带 in_reply_to，不能当作遗失的响应一直等。
+      return frame.in_reply_to === request.id || (frame.type === 'reset' && frame.session_id === slot.session_id);
+    }));
+    if (result.type === 'reset') {
+      if (allowBranchChange && index === 0 && result.reason === 'branch_changed') return undefined;
+      assert.fail(`unexpected history reset: ${result.reason}`);
+    }
     assert.equal(result.type, 'session_history_chunk');
     assert.equal(result.chunk_index, index);
     events.push(...result.events);
@@ -220,39 +230,67 @@ test('真实 Worker 遇到上下文溢出时压缩并重试原轮，不重复提
   assert.equal(events.filter((event) => event.kind === 'run_end' && event.group_id === retried.group_id).length, 1);
 });
 
+async function compactionStep(label, action) {
+  try { return await action(); }
+  catch (cause) { throw new Error(`threshold compaction: ${label}`, { cause }); }
+}
+
+async function readHistoryAfterTurn(owner, f, slot, groupId) {
+  await waitPush(owner, (frame) => frame.type === 'timeline_event' &&
+    frame.event.kind === 'run_end' && frame.event.group_id === groupId);
+  const channelId = 'threshold-history';
+  const maxSnapshots = 3;
+  for (let index = 0; index < maxSnapshots; index++) {
+    const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { channel_id: channelId, tool_details: 1 }));
+    assert.equal(ready.type, 'session_ready');
+    // run_end 之后 SDK 仍可能追加压缩条目；只在明确的 branch_changed 响应下重新握手。
+    const history = await readHistory(owner, f, slot, ready.leaf_id, { channelId, allowBranchChange: true });
+    if (history) return history;
+  }
+  assert.fail('history head kept changing after run_end');
+}
+
 test('自动阈值压缩经真实 Worker 推送原生条目并在重启后恢复', { timeout: 40_000 }, async (t) => {
-  const { f, owner, generation, slot } = await world(t, {
+  const { f, owner, generation, slot } = await compactionStep('start worker', () => world(t, {
     compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 64 },
-  });
-  let ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  }));
+  let ready = await compactionStep('open session', () =>
+    session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 })));
   assert.equal(ready.type, 'session_ready');
 
   const firstId = randomUUID();
-  const first = await submit(owner, f, slot, sessionFrame(slot, 'user_message', {
+  const first = await compactionStep('first commit receipt', () => submit(owner, f, slot, sessionFrame(slot, 'user_message', {
     leaf_id: ready.leaf_id, text: 'small threshold fixture', client_request_id: firstId,
-  }));
+  })));
   assert.equal(first.status, 'committed');
+  // committed 只证明用户消息已落盘；等首轮真正结束，再提交触发压缩的第二轮。
+  await compactionStep('first run end', () => waitPush(owner, (frame) => frame.type === 'timeline_event' &&
+    frame.event.kind === 'run_end' && frame.event.group_id === first.group_id));
+  ready = await compactionStep('sync leaf after first run', () =>
+    session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 })));
+  assert.equal(ready.type, 'session_ready');
 
   // 第二个用户跨度足够长，keepRecentTokens 无法覆盖它；自动阈值压缩才会留下可摘要的旧跨度。
   const secondId = randomUUID();
-  const second = await submit(owner, f, slot, sessionFrame(slot, 'user_message', {
-    leaf_id: first.leaf_id, text: `threshold context ${'synthetic compaction payload '.repeat(100)}`, client_request_id: secondId,
-  }));
+  const second = await compactionStep('second commit receipt', () => submit(owner, f, slot, sessionFrame(slot, 'user_message', {
+    leaf_id: ready.leaf_id, text: `threshold context ${'synthetic compaction payload '.repeat(100)}`, client_request_id: secondId,
+  })));
   assert.equal(second.status, 'committed');
 
-  const running = await waitPush(owner, (frame) => frame.type === 'compaction_activity' &&
-    frame.status === 'running' && frame.reason === 'threshold', 12_000);
+  const running = await compactionStep('running push', () => waitPush(owner, (frame) => frame.type === 'compaction_activity' &&
+    frame.status === 'running' && frame.reason === 'threshold', 12_000));
   assert.equal(running.reason, 'threshold');
-  const completed = await waitPush(owner, (frame) => frame.type === 'compaction_activity' &&
-    frame.status === 'completed' && frame.reason === 'threshold', 12_000);
+  const completed = await compactionStep('completion push', () => waitPush(owner, (frame) => frame.type === 'compaction_activity' &&
+    frame.status === 'completed' && frame.reason === 'threshold', 12_000));
   assert.equal(completed.reason, 'threshold');
-  const formal = await waitPush(owner, (frame) => frame.type === 'timeline_event' &&
-    frame.event.kind === 'compaction', 12_000);
+  const formal = await compactionStep('native compaction push', () => waitPush(owner, (frame) => frame.type === 'timeline_event' &&
+    frame.event.kind === 'compaction', 12_000));
   assert.equal(formal.event.payload.summary, 'synthetic compact summary');
   assert.equal(typeof formal.event.event_id, 'string');
 
-  ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
-  const history = await readHistory(owner, f, slot, ready.leaf_id);
+  ready = await compactionStep('open compacted session', () =>
+    session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 })));
+  const history = await compactionStep('read compacted history', () => readHistory(owner, f, slot, ready.leaf_id));
   const compaction = history.events.find((event) => event.kind === 'compaction');
   assert.ok(compaction);
   assert.equal(compaction.payload.summary, 'synthetic compact summary');
@@ -260,7 +298,9 @@ test('自动阈值压缩经真实 Worker 推送原生条目并在重启后恢复
   assert.ok(history.events.some((event) => event.kind === 'user' && event.event_id === first.message_id));
   assert.ok(history.events.some((event) => event.kind === 'user' && event.event_id === second.message_id));
 
-  await control(owner, f, generation, 'stop_slot', { slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id });
+  await compactionStep('stop worker', () => control(owner, f, generation, 'stop_slot', {
+    slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id,
+  }));
   const { stored, manager } = nativeManager(f, slot);
   const native = manager.getEntry(formal.event.event_id);
   assert.equal(native?.type, 'compaction');
@@ -269,24 +309,28 @@ test('自动阈值压缩经真实 Worker 推送原生条目并在重启后恢复
   assert.ok(readFileSync(stored.sessionPath, 'utf8').includes('"compaction"'));
   assert.equal(readFileSync(stored.sessionPath, 'utf8').includes(formal.event.event_id), true);
 
-  const { slot: resumed } = await control(owner, f, generation, 'resume_slot', { slot_id: slot.slot_id, session_id: slot.session_id });
-  const resumedReady = await session(owner, f, resumed, sessionFrame(resumed, 'session_hello', { tool_details: 1 }));
-  const restored = await readHistory(owner, f, resumed, resumedReady.leaf_id);
-  assert.deepEqual(restored.events, history.events);
-  const recovered = await session(owner, f, resumed, sessionFrame(resumed, 'user_message_status_request', {
-    leaf_id: resumedReady.leaf_id, client_request_id: secondId,
+  const { slot: resumed } = await compactionStep('resume worker', () => control(owner, f, generation, 'resume_slot', {
+    slot_id: slot.slot_id, session_id: slot.session_id,
   }));
+  const resumedReady = await compactionStep('open resumed session', () =>
+    session(owner, f, resumed, sessionFrame(resumed, 'session_hello', { tool_details: 1 })));
+  const restored = await compactionStep('read resumed history', () => readHistory(owner, f, resumed, resumedReady.leaf_id));
+  assert.deepEqual(restored.events, history.events);
+  const recovered = await compactionStep('query recovered receipt', () =>
+    session(owner, f, resumed, sessionFrame(resumed, 'user_message_status_request', {
+      leaf_id: resumedReady.leaf_id, client_request_id: secondId,
+    })));
   assert.equal(recovered.status, 'committed');
   assert.equal(recovered.message_id, second.message_id);
 
   // 压缩后仍能接收正式用户消息，重启后的历史保留压缩条目和新的提交。
   const afterId = randomUUID();
-  const after = await submit(owner, f, resumed, sessionFrame(resumed, 'user_message', {
+  const after = await compactionStep('post-resume commit receipt', () => submit(owner, f, resumed, sessionFrame(resumed, 'user_message', {
     leaf_id: resumedReady.leaf_id, text: 'threshold aftermath fixture', client_request_id: afterId,
-  }));
+  })));
   assert.equal(after.status, 'committed');
-  const afterReady = await session(owner, f, resumed, sessionFrame(resumed, 'session_hello', { tool_details: 1 }));
-  const afterHistory = await readHistory(owner, f, resumed, afterReady.leaf_id);
+  const afterHistory = await compactionStep('read history after next turn', () =>
+    readHistoryAfterTurn(owner, f, resumed, after.group_id));
   assert.ok(afterHistory.events.some((event) => event.kind === 'compaction' && event.event_id === formal.event.event_id));
   assert.ok(afterHistory.events.some((event) => event.kind === 'user' && event.event_id === after.message_id));
 });

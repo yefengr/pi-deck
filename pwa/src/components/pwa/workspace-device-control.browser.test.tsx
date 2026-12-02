@@ -75,7 +75,11 @@ function DeviceActivityHarness({ variant, events }: { variant: WorkspaceDeviceCo
   </div>;
 }
 
-beforeEach(async () => { await page.viewport(1280, 800); });
+beforeEach(async () => {
+  // 固定普通动效，避免 Popover 时长断言受系统偏好或前一用例影响。
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  await page.viewport(1280, 800);
+});
 
 test("desktop chooser uses a portal Popover, truncates long names, and finishes selection without stealing focus", async () => {
   const events: string[] = [];
@@ -361,9 +365,10 @@ test("mobile chooser is a compact z220 bottom Drawer with reachable actions and 
     screen.getByRole("button", { name: "Pair a computer" }),
     screen.getByRole("button", { name: "Close computer chooser" }),
   ]) {
-    const box = action.element().getBoundingClientRect();
-    expect(box.width).toBeGreaterThanOrEqual(44);
-    expect(box.height).toBeGreaterThanOrEqual(minimumControlHeight(action.element()));
+    const button = action.element() as HTMLElement;
+    // 这里验证 CSS 点击区；抽屉的位移不应引入屏幕坐标舍入误差。
+    expect(button.offsetWidth).toBeGreaterThanOrEqual(44);
+    expect(button.offsetHeight).toBeGreaterThanOrEqual(minimumControlHeight(button));
   }
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   await page.screenshot({ path: "../../../.vitest/screenshots/workspace-device-control-320x568.png" });

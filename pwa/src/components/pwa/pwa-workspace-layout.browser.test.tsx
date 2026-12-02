@@ -417,6 +417,8 @@ test.each([1280, 390])("keeps the notice below navigation/settings and confirmat
 
 let previousLanguage: LanguagePreference;
 beforeEach(async () => {
+  // 普通动效的布局断言不依赖 runner 系统偏好；减少动效的用例会显式切换。
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
   // 布局断言使用英文的可访问名称，不依赖浏览器语言或上一测试文件的偏好。
   previousLanguage = getLanguageState().preference;
   setLanguagePreference("en");
@@ -701,7 +703,8 @@ test.each(emptyViewports.flatMap((viewport) => ["light", "dark"].map((scheme) =>
         expect(drawer.boxShadow).not.toBe("none");
       } else {
         await expect.poll(() => document.querySelector<HTMLElement>(".pwa-device-popover")?.getClientRects().length ?? 0).toBeGreaterThan(0);
-        // 弹层从触发角缩放展开，测量前等进入过渡结束，否则尺寸按缩放后的 0.9 倍读出。
+        // Mantine 可能在检测到挂载后的下一帧才启动过渡；测量前直接等缩放到最终尺寸。
+        await expect.poll(() => new DOMMatrix(getComputedStyle(chooser()).transform).isIdentity).toBe(true);
         await finishCssTransitions();
       }
     };
