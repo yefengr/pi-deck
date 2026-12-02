@@ -16,8 +16,8 @@ permissions:
 
 jobs:
   verify:
-    name: Verify (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: Verify (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -49,12 +49,12 @@ jobs:
       - run: git diff --check
 
   browser-components:
-    name: Browser Components (ubuntu-latest, ${{ matrix.suite }})
+    name: Browser Components (ubuntu-24.04, ${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
         suite: [layout, remaining]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
