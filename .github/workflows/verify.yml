@@ -16,12 +16,8 @@ permissions:
 
 jobs:
   verify:
-    name: Verify (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Verify (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -51,7 +47,6 @@ jobs:
       - name: Install packed Host outside the workspace
         run: node host/test/manual/packed-host-smoke.mjs --prefetch
       - name: Build and smoke-test both container images
-        if: runner.os == 'Linux'
         run: |
           docker build -f relay/Dockerfile -t pi-deck-relay:ci .
           docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
@@ -59,23 +54,12 @@ jobs:
       - run: git diff --check
 
   browser-components:
-    name: Browser Components (${{ matrix.os }}, ${{ matrix.suite }})
+    name: Browser Components (ubuntu-latest, ${{ matrix.suite }})
     strategy:
       fail-fast: false
-      # 显式 include：macOS 合并为单个作业（按 remaining → layout 顺序执行），少占一个 runner；
-      # Ubuntu 保持 layout/remaining 两个作业，覆盖内容与拆分前一致且每平台只跑一次。
       matrix:
-        include:
-          - os: ubuntu-latest
-            suite: layout
-            script: test:component:workspace:layout
-          - os: ubuntu-latest
-            suite: remaining
-            script: test:component:workspace:remaining
-          - os: macos-latest
-            suite: all
-            script: test:component:workspace
-    runs-on: ${{ matrix.os }}
+        suite: [layout, remaining]
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -89,8 +73,8 @@ jobs:
       - run: pnpm --filter pwa exec playwright install --with-deps chromium
       # 协议包导出指向 dist，干净作业先构建协议再跑浏览器测试。
       - run: pnpm --filter @pi-deck/protocol build
-      - run: pnpm --filter pwa ${{ matrix.script }}
+      - run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
       - name: Test service worker registration in production mode
-        if: matrix.suite != 'layout'
+        if: matrix.suite == 'remaining'
         run: pnpm --filter pwa test:component:production
       - run: git diff --check

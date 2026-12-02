@@ -11,7 +11,9 @@ Pi Deck 通过 PWA 管理电脑上的授权项目和受管会话。一个本机 
 
 ## 本地验证
 
-使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
+每次创建或更新 PR 前，先把改动提交到本地，使用 `.node-version` 指定的 Node，在本机 macOS 的干净检出运行 `pnpm verify:macos`。该命令会准备依赖和 Chromium，运行浏览器组件、两套 E2E 和仓库外 Host 安装等原 macOS CI 检查，并输出验收提交的 SHA。通过后才推送该提交，在 PR 中注明 SHA 和 macOS 验收结果。GitHub Actions 只自动验证 Linux，不替代这一步。
+
+单独运行本地检查时，使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
 
 ```sh
 pnpm install --frozen-lockfile
