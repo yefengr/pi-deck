@@ -15,22 +15,26 @@ export async function pairAndTalk(f, port) {
     assert.equal(state.endpoints.length, 0);
     const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
     assert.ok(slot?.runtime_instance_id, 'real SDK Worker must start');
-    const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
-    assert.equal(ready.type, 'session_ready');
-    const requestId = randomUUID();
-    const request = sessionFrame(slot, 'user_message', {
-      leaf_id: ready.leaf_id, text: 'deck-isolated-smoke-turn', client_request_id: requestId,
-    });
-    assert.equal((await session(owner, f, slot, request)).status, 'received');
-    const committed = await nextSession(owner, (frame) => frame.type === 'user_message_status' &&
-      frame.client_request_id === requestId && frame.status !== 'received');
-    assert.equal(committed.status, 'committed');
-    const reply = await nextSession(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'assistant');
-    assert.ok(JSON.stringify(reply.event).includes('local fixture'), 'assistant must return the loopback model response');
-    await nextSession(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
+    await talkOnSlot(owner, f, slot);
     assert.equal(f.inputs.length, 1);
     return { who: owner.who, generation, slot };
   } finally { await owner.close(); }
+}
+
+export async function talkOnSlot(owner, f, slot) {
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  assert.equal(ready.type, 'session_ready');
+  const requestId = randomUUID();
+  const request = sessionFrame(slot, 'user_message', {
+    leaf_id: ready.leaf_id, text: 'deck-isolated-smoke-turn', client_request_id: requestId,
+  });
+  assert.equal((await session(owner, f, slot, request)).status, 'received');
+  const committed = await nextSession(owner, (frame) => frame.type === 'user_message_status' &&
+    frame.client_request_id === requestId && frame.status !== 'received');
+  assert.equal(committed.status, 'committed');
+  const reply = await nextSession(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'assistant');
+  assert.ok(JSON.stringify(reply.event).includes('local fixture'), 'assistant must return the loopback model response');
+  await nextSession(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
 }
 
 async function nextSession(owner, match) {

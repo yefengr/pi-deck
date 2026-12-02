@@ -12,7 +12,7 @@ import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  SERVICE_PATH, readInstalledWorkerEnvironment, readWorkerEnvironmentFile,
+  SERVICE_PATH, readInstalledWorkerEnvironment, readRelayProxy, readWorkerEnvironmentFile,
 } from './environment.js';
 import { relayUrl } from './relay.js';
 import { DeckError, Store } from './store.js';
@@ -420,8 +420,9 @@ function installWorkerEnvironment(scope: ServiceScope, workerEnvPath: string | u
 export function installService(options: ServiceInstallOptions): { installed: true } {
   const { scope, deps } = prepareTarget(options, options.deps);
   const url = relayUrl(options.relay);
-  // 只验证现有身份，不初始化也不改动身份文件。
+  // 只验证现有身份和配置，不复制代理配置到 plist。
   Store.open(scope.root).close();
+  readRelayProxy(scope.root);
   const agents = prepareLaunchAgents(scope.home, deps.uid, true, 'invalid_service_path');
   return withServiceLock(scope, agents, () => {
     const logs = logPaths(scope.root);

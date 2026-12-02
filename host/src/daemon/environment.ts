@@ -3,6 +3,8 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, rea
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { parseHttpProxyUrl } from '../proxy-url.js';
 import { DeckError } from './store.js';
 
 const SDK_PACKAGE = '@earendil-works/pi-coding-agent';
@@ -14,7 +16,11 @@ const CONFIG_LIMIT = 16 * 1024;
 const AUTH_LIMIT = 2 * 1024 * 1024;
 // macOS 的系统 Git 可能经 Xcode 命令行工具分发，冷启动比直接执行 shell 慢。
 const GIT_PROBE_TIMEOUT_MS = 5_000;
-const MANUAL_ENV = new Set(['PATH', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS']);
+const MANUAL_ENV = new Set(['PATH', 'NODE_EXTRA_CA_CERTS']);
+const INHERITED_PROXY_ENV = /^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy)$/i;
+const hostSettings = z.strictObject({
+  relay: z.strictObject({ httpProxy: z.string().optional() }).optional(),
+});
 
 export type WorkerEnvironmentConfig = Record<string, string>;
 
@@ -38,6 +44,19 @@ function readJson(path: string, maxBytes: number, requirePrivate: boolean, code:
     }
     try { return JSON.parse(readFileSync(file, 'utf8')); } catch { throw new DeckError(code); }
   } finally { closeSync(file); }
+}
+
+export function readRelayProxy(root: string): URL | undefined {
+  const code = 'invalid_host_settings';
+  const value = readJson(join(root, 'settings.json'), CONFIG_LIMIT, true, code, true);
+  if (value === undefined) return undefined;
+  const parsed = hostSettings.safeParse(value);
+  if (!parsed.success) throw new DeckError(code);
+  const rawProxy = parsed.data.relay?.httpProxy;
+  if (rawProxy === undefined) return undefined;
+  const proxy = parseHttpProxyUrl(rawProxy);
+  if (!proxy) throw new DeckError(code);
+  return proxy;
 }
 
 function parseWorkerEnvironment(value: unknown): WorkerEnvironmentConfig {
@@ -72,6 +91,10 @@ export function workerEnvironment(root: string, agentDir: string): NodeJS.Proces
   // Worker 从明确的 Node 可执行文件启动，不继承会偷偷修改 SDK 装配的运行参数。
   delete env.NODE_OPTIONS;
   delete env.NODE_PATH;
+  // 模型代理只从当前 Pi profile 读取，不继承前台终端的代理或绕行规则。
+  for (const key of Object.keys(env)) {
+    if (INHERITED_PROXY_ENV.test(key)) delete env[key];
+  }
   return applyWorkerEnvironment(env, readInstalledWorkerEnvironment(root));
 }
 

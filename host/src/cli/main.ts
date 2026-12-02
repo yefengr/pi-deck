@@ -2,7 +2,7 @@
 import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { agentDirectory, workerEnvironment } from '../daemon/environment.js';
+import { agentDirectory, readRelayProxy, workerEnvironment } from '../daemon/environment.js';
 import { executeLocal, parseLocal, type LocalCommand } from '../daemon/local.js';
 import { serveLocal, tryLocal } from '../daemon/local-socket.js';
 import {
@@ -46,6 +46,8 @@ function toLocal(args: readonly string[], options: Flags): LocalCommand {
 }
 
 async function foreground(store: Store, agentDir: string, rawUrl: string): Promise<void> {
+  const url = relayUrl(rawUrl);
+  const proxy = readRelayProxy(store.root);
   let stopping = false;
   const supervisor = new Supervisor(store, {
     agentDir, env: workerEnvironment(store.root, agentDir),
@@ -55,7 +57,7 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
     onError: () => process.stderr.write('{"event":"worker_lifecycle_error"}\n'),
   });
   const ctx = { store, supervisor, agentDir, unavailableProjects: new Set<string>(), accepting: () => !stopping };
-  const link: RelayLink = new RelayLink(relayUrl(rawUrl), ctx);
+  const link: RelayLink = new RelayLink(url, ctx, proxy);
   const service = await serveLocal(store.root, (cmd) => executeLocal(ctx, cmd, link));
   await new Promise<void>((done, fail) => {
     const stop = () => {

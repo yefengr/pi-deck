@@ -22,7 +22,9 @@ pi-deck project add /absolute/path/to/project
 pi-deck run
 ```
 
-`init` 在 `~/.pi-deck` 创建设备身份与登记；`doctor` 在不联网的前提下检查设备身份与文件权限、Node、Pi SDK、`git`、`sh` 以及本地 `0600` 的 Pi `auth.json`；`project add` 只接受真实绝对路径。`run` 在前台运行 Host，另开终端用 `pi-deck status` 查看 Relay 在线状态与 Worker 数量。
+`init` 在 `~/.pi-deck` 创建设备身份与登记；`doctor` 在不联网的前提下检查设备身份与文件权限、Node、Pi SDK、`git`、`sh` 以及本地 `0600` 的 Pi `auth.json`；`project add` 保存磁盘上的实际路径及目录身份。`run` 在前台运行 Host，另开终端用 `pi-deck status` 查看 Relay 在线状态与 Worker 数量。
+
+如果旧测试版把项目登记成了大小写不一致的路径，用 `pi-deck project list` 查项目 ID，先 `project remove <project-id>`，再重新 `project add <path>`。旧登记不会自动转换，重复添加也不会覆盖。
 
 ## 常用命令
 
@@ -38,6 +40,18 @@ pi-deck project remove <project-id> [--force]
 
 前台调试可用 `--data-dir`／`--agent-dir`（或 `PI_DECK_HOME`／`PI_DECK_AGENT_DIR`）隔离数据目录与 Pi profile；数据目录须是真实绝对路径且父目录已存在。Relay 地址由 `--relay` 或 `PI_DECK_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`，非本机地址要求 `wss://`。
 
+## 代理配置
+
+前台和 macOS 常驻各自只读取本机配置，不继承终端代理环境变量。两条连接默认直连，配置互不影响：
+
+- **Host → Relay**：只在需要代理时，在 Deck 数据目录（默认 `~/.pi-deck`）创建当前用户所有、权限为 `0600` 的 `settings.json`。配置后重启 Host 生效。
+  ```json
+  { "relay": { "httpProxy": "http://127.0.0.1:7890" } }
+  ```
+- **Worker → 模型**：读取所选 Pi profile（默认 `~/.pi/agent`）的全局 `settings.json` 中已有的 `httpProxy`。不用在 Deck 再填一遍，也不读取项目的代理配置。更改后停止并恢复 Worker 即可。
+
+两处 `httpProxy` 都接受 `http://` 或 `https://` 代理地址。代理设定不会写入 LaunchAgent plist。常驻 Host 不读取 Worker 的 `NODE_EXTRA_CA_CERTS`；通过私有 CA 签发证书的 Relay 或 HTTPS 代理，不能靠 `--worker-env` 为 Host 增加信任。旧测试安装若曾用 `--worker-env` 传代理，请从 `worker-env.json` 移除代理变量。
+
 ## macOS 常驻
 
 当前用户登录 GUI 后即可使用 LaunchAgent，不需要 root，也不使用 macOS 钥匙串。先 `pi-deck init`、配置本机 Pi profile，并停止占用同一数据目录的前台 Host：
@@ -51,7 +65,7 @@ pi-deck service uninstall    # 不再自动启动，保留身份、配对与会�
 ```
 
 - `install` 只写 plist，不立即启动；常驻进程固定当前 Node 与 CLI 的绝对路径，移动或重装后用新入口重新 `stop → install → start`。
-- 启动 Node 前会清空继承环境，不读取 shell 启动文件。需要代理或自签 CA 时用 `service install --worker-env /absolute/path/to/file.json` 从自有 `0600` 文件导入白名单变量：`PATH`、大小写的 `HTTP_PROXY`／`HTTPS_PROXY`／`ALL_PROXY`／`NO_PROXY` 和 `NODE_EXTRA_CA_CERTS`。这些值写入数据目录下 `0600` 的 `worker-env.json` 供 Worker 使用，不复制进 plist。
+- 启动 Node 前会清空继承环境，不读取 shell 启动文件。`service install --worker-env /absolute/path/to/file.json` 仅从自有 `0600` 文件导入 `PATH` 和 `NODE_EXTRA_CA_CERTS`，写入数据目录下 `0600` 的 `worker-env.json` 供 Worker 使用，不复制进 plist。
 - 日志目录为 `0700`、常驻日志为 `0600`，只记录受控事件。
 
 ## 安全边界

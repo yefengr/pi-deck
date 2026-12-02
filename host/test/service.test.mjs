@@ -153,19 +153,22 @@ test('service 生命周期幂等，stop/uninstall 不删除身份、配置和日
   assert.deepEqual(w.launchctl.calls.slice(calls).map(([action]) => action), ['print']);
 });
 
-test('显式 worker-env 只把白名单配置写入 root，plist 仍只有 PATH/HOME', (t) => {
+test('常驻安装独立读取 Relay 代理，plist 仍只有 PATH/HOME', (t) => {
   const w = world(t);
   const source = join(w.scratch, 'manual-env.json');
-  writeFileSync(source, JSON.stringify({ PATH: '/opt/custom/bin:/usr/bin:/bin', HTTPS_PROXY: 'http://127.0.0.1:9' }), { mode: 0o600 });
+  const workerEnv = { PATH: '/opt/custom/bin:/usr/bin:/bin', NODE_EXTRA_CA_CERTS: '/opt/custom/fixture.pem' };
+  writeFileSync(source, JSON.stringify(workerEnv), { mode: 0o600 });
+  const settings = join(w.root, 'settings.json');
+  const config = JSON.stringify({ relay: { httpProxy: 'http://fixture:dummy-only@127.0.0.1:9' } });
+  writeFileSync(settings, config, { mode: 0o600 });
   const target = w.target();
   installService({ ...target, relay: 'ws://127.0.0.1:3000', workerEnvPath: source });
 
-  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'worker-env.json'), 'utf8')), {
-    PATH: '/opt/custom/bin:/usr/bin:/bin', HTTPS_PROXY: 'http://127.0.0.1:9',
-  });
+  assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'worker-env.json'), 'utf8')), workerEnv);
+  assert.equal(readFileSync(settings, 'utf8'), config);
   const text = readFileSync(join(w.home, 'Library', 'LaunchAgents', `${target.label}.plist`), 'utf8');
   assert.equal(programArgs(text)[3], 'PATH=/usr/bin:/bin:/usr/sbin:/sbin');
-  assert.doesNotMatch(text, /HTTPS_PROXY|\/opt\/custom\/bin/);
+  assert.doesNotMatch(text, /PROXY|dummy-only|\/opt\/custom/);
 
   const existing = join(w.root, 'worker-env.json');
   const before = readFileSync(existing);
@@ -181,9 +184,12 @@ test('worker-env 拒绝非 0600、未知键和符号链接', (t) => {
   assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000', workerEnvPath: source }),
     (error) => error.code === 'invalid_worker_env');
 
-  writeFileSync(source, JSON.stringify({ SECRET: 'nope' }), { mode: 0o600 });
-  assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000', workerEnvPath: source }),
-    (error) => error.code === 'invalid_worker_env');
+  for (const unsupported of [{ SECRET: 'nope' }, { HTTPS_PROXY: 'http://127.0.0.1:9' }]) {
+    writeFileSync(source, JSON.stringify(unsupported), { mode: 0o600 });
+    chmodSync(source, 0o600);
+    assert.throws(() => installService({ ...w.target(), relay: 'ws://127.0.0.1:3000', workerEnvPath: source }),
+      (error) => error.code === 'invalid_worker_env');
+  }
 
   const installed = join(w.root, 'worker-env.json');
   writeFileSync(source, JSON.stringify({ PATH: '/usr/bin:/bin' }), { mode: 0o600 });

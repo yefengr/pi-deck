@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID, sign } from 'node:crypto';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
 import { hostname } from 'node:os';
 import WebSocket from 'ws';
 import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk } from '@pi-deck/protocol/control';
@@ -72,8 +74,13 @@ export class RelayLink {
   private readonly pushSubscriptions = new Map<string, PushSubscription>();
   private readonly revocations = new Map<string, symbol>();
   private readonly displayHostname?: string;
+  private readonly agent: HttpAgent | false;
 
-  constructor(private readonly url: URL, private readonly ctx: ControlContext) {
+  constructor(private readonly url: URL, private readonly ctx: ControlContext, proxy?: URL) {
+    // 专用 agent 不读取终端代理；false 让 Node 不使用可能已启用代理的 globalAgent。
+    this.agent = !proxy ? false : url.protocol === 'wss:'
+      ? new HttpsAgent({ proxyEnv: { HTTPS_PROXY: proxy.href }, timeout: ACK_TIMEOUT_MS })
+      : new HttpAgent({ proxyEnv: { HTTP_PROXY: proxy.href }, timeout: ACK_TIMEOUT_MS });
     try { this.displayHostname = sanitizeDisplayName(hostname()); } catch { /* 无法获取时省略可选名称。 */ }
   }
 
@@ -81,7 +88,7 @@ export class RelayLink {
 
   start(): void {
     if (this.closed || this.generation || this.retry) return;
-    const ws = new WebSocket(this.url, { handshakeTimeout: ACK_TIMEOUT_MS, perMessageDeflate: false, maxPayload: LIMITS.sessionBytes });
+    const ws = new WebSocket(this.url, { agent: this.agent, handshakeTimeout: ACK_TIMEOUT_MS, perMessageDeflate: false, maxPayload: LIMITS.sessionBytes });
     const gen: Generation = { ws, control: randomUUID(), phase: 'challenge', announced: new Map() };
     this.generation = gen;
     this.deadline(gen);
@@ -116,6 +123,7 @@ export class RelayLink {
       clearTimeout(gen.endpointRetry);
       gen.ws.terminate();
     }
+    if (this.agent) this.agent.destroy();
   }
 
   validateCapacity(slots: readonly Slot[]): void {
