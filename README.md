@@ -11,7 +11,12 @@ Pi Deck 通过 PWA 管理电脑上的授权项目和受管会话。一个本机 
 
 ## 本地验证
 
-每次创建或更新 PR 前，先把改动提交到本地，使用 `.node-version` 指定的 Node，在本机 macOS 的干净检出运行 `pnpm verify:macos`。该命令会准备依赖和 Chromium，运行浏览器组件、两套 E2E 和仓库外 Host 安装等原 macOS CI 检查，并输出验收提交的 SHA。通过后才推送该提交，在 PR 中注明 SHA 和 macOS 验收结果。GitHub Actions 只自动验证 Linux，不替代这一步。
+每次创建或更新 PR 前，先把改动提交到本地，再使用 `.node-version` 指定的 Node，在本机 macOS 的干净检出运行验证：
+
+- 日常改动用 `pnpm verify:macos:pr`：验证快捷键、焦点与设置转场的定向浏览器回归（包含已知竞态）、Host 测试、真实 Host E2E 和仓库外安装冒烟。
+- 发布前，或改动布局、动画、Host 运行时或依赖时，改跑 `pnpm verify:macos`：执行原有完整 macOS 检查，包括完整浏览器组件测试和两套 E2E。
+
+命令输出验收 SHA 和用时。通过后才推送该提交，在 PR 中注明 SHA、验证模式和结果。GitHub Actions 保留完整 Linux 检查，不替代本机 macOS 验收。
 
 单独运行本地检查时，使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
 

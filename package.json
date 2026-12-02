@@ -10,7 +10,8 @@
     "test": "pnpm build && pnpm -r test && node --test scripts/test/*.test.mjs",
     "build": "pnpm -r build",
     "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
-    "verify:macos": "bash scripts/verify-macos.sh"
+    "verify:macos": "bash scripts/verify-macos.sh",
+    "verify:macos:pr": "bash scripts/verify-macos.sh pr"
   },
   "devDependencies": {
     "eslint": "9.39.4",

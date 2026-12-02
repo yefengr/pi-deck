@@ -834,7 +834,9 @@ test("keeps the mobile drawer open when the background close is rejected", async
   expect(events).toEqual(["close-request"]);
 });
 
-test("fades navigation and settings without movement under reduced motion and preserves return focus", async () => {
+const macosPr = { tags: ["macos-pr"] };
+
+test("fades navigation and settings without movement under reduced motion and preserves return focus", macosPr, async () => {
   await page.viewport(390, 700);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   const events: string[] = [];
@@ -899,7 +901,7 @@ function nativePopstate(state: unknown) {
   window.dispatchEvent(event);
 }
 
-test.each([false, true])("restores native navigation back without page animations or lost Portal hints (reduced=%s)", async (reduced) => {
+test.each([false, true])("restores native navigation back without page animations or lost Portal hints (reduced=%s)", macosPr, async (reduced) => {
   await page.viewport(390, 700);
   if (reduced) await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   const screen = await renderLayout({ events: [], savedHistory: longHistory });
@@ -1045,7 +1047,7 @@ test.each([
   }
 });
 
-test.each(["running", "queued"] as const)("settles a native back synchronously during a $0 enter without stale animation cleanup", async (phase) => {
+test.each(["running", "queued"] as const)("settles a native back synchronously during a $0 enter without stale animation cleanup", macosPr, async (phase) => {
   const screen = await renderLayout({ events: [] });
   try {
     const entry = screen.getByRole("button", { name: "Open settings" });
@@ -1124,7 +1126,7 @@ test("pushes the desktop settings page over the workspace and restores it throug
   await expect.element(entry).toHaveFocus();
 });
 
-test("returns from settings to the expanded mobile navigation with its scroll position and settings entry focus", async () => {
+test("returns from settings to the expanded mobile navigation with its scroll position and settings entry focus", macosPr, async () => {
   const events: string[] = [];
   await page.viewport(390, 700);
   const screen = await renderLayout({ events, savedHistory: longHistory });
@@ -1319,7 +1321,7 @@ function dispatchWorkspaceShortcut(key: string, target: EventTarget = document.b
   return event;
 }
 
-test("keyboard shortcuts toggle the desktop sidebar through its existing action without remounting content", async () => {
+test("keyboard shortcuts toggle the desktop sidebar through its existing action without remounting content", macosPr, async () => {
   const screen = await renderLayout({ events: [] });
   const child = screen.getByTestId("stateful-child");
   await child.click();
@@ -1335,7 +1337,7 @@ test("keyboard shortcuts toggle the desktop sidebar through its existing action 
   await expect.element(screen.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
 });
 
-test("keyboard shortcuts open help in the app Portal and Escape restores its valid origin", async () => {
+test("keyboard shortcuts open help in the app Portal and Escape restores its valid origin", macosPr, async () => {
   const screen = await renderLayout({ events: [] });
   const child = screen.getByTestId("stateful-child");
   child.element().focus();
@@ -1356,7 +1358,7 @@ test("keyboard shortcuts open help in the app Portal and Escape restores its val
   await expect.element(child).toHaveFocus();
 });
 
-test.each(["workspace", "settings"] as const)("keyboard shortcuts restore a valid fallback when help opens from body in %s", async (view) => {
+test.each(["workspace", "settings"] as const)("keyboard shortcuts restore a valid fallback when help opens from body in %s", macosPr, async (view) => {
   const screen = await renderLayout({ events: [] });
   if (view === "settings") {
     dispatchWorkspaceShortcut(",");
@@ -1377,7 +1379,7 @@ test.each(["workspace", "settings"] as const)("keyboard shortcuts restore a vali
   await expect.element(origin).toHaveFocus();
 });
 
-test("keyboard shortcuts answer help on the commit that ends the settings transition", async () => {
+test("keyboard shortcuts answer help on the commit that ends the settings transition", { tags: [...macosPr.tags, "macos-pr-settings-transition"] }, async () => {
   const screen = await renderLayout({ events: [] });
   const root = document.querySelector<HTMLElement>(".pwa-root")!;
   // 转场收尾由动画 promise 触发，属性消失与快捷键监听同步必须在同一次提交内完成；
@@ -1407,7 +1409,7 @@ test("keyboard shortcuts answer help on the commit that ends the settings transi
   await expect.element(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
 });
 
-test("keyboard shortcuts ignore editors, IME, repeats, handled events and extra modifiers", async () => {
+test("keyboard shortcuts ignore editors, IME, repeats, handled events and extra modifiers", macosPr, async () => {
   await renderLayout({ events: [] });
   const root = document.querySelector<HTMLElement>(".pwa-root")!;
   for (const tag of ["input", "textarea", "select", "div"]) {
@@ -1427,7 +1429,7 @@ test("keyboard shortcuts ignore editors, IME, repeats, handled events and extra 
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
-test("keyboard shortcuts pause behind a real computer Popover and recover after Escape", async () => {
+test("keyboard shortcuts pause behind a real computer Popover and recover after Escape", macosPr, async () => {
   const screen = await renderLayout({ events: [] });
   const chooser = document.querySelector<HTMLButtonElement>(".pwa-desktop-navigation .pwa-device-trigger")!;
   chooser.focus();
@@ -1442,7 +1444,7 @@ test("keyboard shortcuts pause behind a real computer Popover and recover after 
   await expect.element(screen.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
 });
 
-test("keyboard shortcuts use the settings route and the clickable help entry shares the same dialog", async () => {
+test("keyboard shortcuts use the settings route and the clickable help entry shares the same dialog", macosPr, async () => {
   const events: string[] = [];
   const screen = await renderLayout({ events });
   screen.getByTestId("stateful-child").element().focus();
@@ -1472,7 +1474,7 @@ test.each([
   { width: 390, native: true, reduced: false },
   { width: 1280, native: false, reduced: true },
   { width: 390, native: false, reduced: true },
-])("keyboard shortcuts close help on settings back and restore route focus ($width px, native=$native, reduced=$reduced)", async ({ width, native, reduced }) => {
+])("keyboard shortcuts close help on settings back and restore route focus ($width px, native=$native, reduced=$reduced)", macosPr, async ({ width, native, reduced }) => {
   await page.viewport(width, 844);
   if (reduced) await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   const screen = await renderLayout({ events: [] });
@@ -1517,7 +1519,7 @@ test.each([
   }
 });
 
-test("settings back keeps a focus the user moved during the exit animation at 1280 px", async () => {
+test("settings back keeps a focus the user moved during the exit animation at 1280 px", macosPr, async () => {
   await page.viewport(1280, 844);
   const screen = await renderLayout({ events: [] });
   try {
@@ -1544,7 +1546,7 @@ test.each([
   { width: 1280, prior: "control" },
   { width: 390, prior: "body" },
   { width: 390, prior: "control" },
-])("keyboard shortcuts return help focus to the clicked button without pointer autofocus ($width px, $prior)", async ({ width, prior }) => {
+])("keyboard shortcuts return help focus to the clicked button without pointer autofocus ($width px, $prior)", macosPr, async ({ width, prior }) => {
   await page.viewport(width, 844);
   const screen = await renderLayout({ events: [] });
   if (width < 768) {
@@ -1581,7 +1583,7 @@ test.each([
   expect(document.querySelector(".pwa-root")?.getAttribute("data-view")).toBe("settings");
 });
 
-test.each([767, 390])("keyboard shortcuts remain inactive in mobile layout at %ipx and help stays clickable", async (width) => {
+test.each([767, 390])("keyboard shortcuts remain inactive in mobile layout at %ipx and help stays clickable", macosPr, async (width) => {
   await page.viewport(width, 844);
   const screen = await renderLayout({ events: [] });
   for (const key of ["\\", ",", "/"]) expect(dispatchWorkspaceShortcut(key).defaultPrevented).toBe(false);
