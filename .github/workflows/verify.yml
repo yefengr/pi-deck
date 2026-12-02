@@ -3,7 +3,13 @@ name: Verify
 on:
   pull_request:
   push:
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  # PR 内复用同一组并取消旧运行；其余事件按 run id 隔离，避免排队运行被 pending 替换。
+  group: verify-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -27,7 +33,17 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter pwa exec playwright install --with-deps chromium
-      - run: pnpm verify
+      # 显式拆分等价于本地 `pnpm verify`，PWA 工作区浏览器套件交给下面的并行作业。
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm build
+      - name: Run tests
+        run: |
+          pnpm -r --filter '!pwa' --filter '!pi-deck-workspace' test
+          pnpm --filter pwa test:unit
+          pnpm --filter pwa test:scripts
+          node --test scripts/test/*.test.mjs
+      - run: pnpm build
       - run: pnpm --filter pwa test:e2e
       - name: Install packed Host outside the workspace
         run: node host/test/manual/packed-host-smoke.mjs --prefetch
@@ -37,4 +53,31 @@ jobs:
           docker build -f relay/Dockerfile -t pi-deck-relay:ci .
           docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
           node pwa/scripts/smoke-containers.mjs pi-deck-relay:ci pi-deck-pwa:ci
+      - run: git diff --check
+
+  browser-components:
+    name: Browser Components (${{ matrix.os }}, ${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        suite: [layout, remaining]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter pwa exec playwright install --with-deps chromium
+      # 协议包导出指向 dist，干净作业先构建协议再跑浏览器测试。
+      - run: pnpm --filter @pi-deck/protocol build
+      - run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
+      - name: Test service worker registration in production mode
+        if: matrix.suite == 'remaining'
+        run: pnpm --filter pwa test:component:production
       - run: git diff --check
