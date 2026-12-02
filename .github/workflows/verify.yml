@@ -28,6 +28,8 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - name: Pin Ubuntu APT mirror
+        run: bash .github/scripts/pin-ubuntu-apt-mirror.sh
       - run: pnpm --filter pwa exec playwright install --with-deps chromium
       # 显式拆分等价于本地 `pnpm verify`，PWA 工作区浏览器套件交给下面的并行作业。
       - run: pnpm typecheck
@@ -65,6 +67,8 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - name: Pin Ubuntu APT mirror
+        run: bash .github/scripts/pin-ubuntu-apt-mirror.sh
       - run: pnpm --filter pwa exec playwright install --with-deps chromium
       # 协议包导出指向 dist，干净作业先构建协议再跑浏览器测试。
       - run: pnpm --filter @pi-deck/protocol build
