@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
 import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
+import { createHeadlessTheme } from './headless-theme.js';
 
 export type WorkerInit = { cwd: string; agentDir: string; sessionId: string; sessionPath?: string };
 export type Sdk = typeof import('@earendil-works/pi-coding-agent');
@@ -71,9 +72,8 @@ function safeUi(sdk: Sdk, notice: () => void): ExtensionUIContext {
     setHiddenThinkingLabel: noop, setWidget: noop, setFooter: noop, setHeader: noop, setTitle: noop,
     pasteToEditor: noop, setEditorText: noop, getEditorText: () => '', addAutocompleteProvider: noop,
     setEditorComponent: noop, getEditorComponent: noop,
-    // 没有 TUI；用公开构造器给扩展提供终端默认色，满足 SDK 1.7 的主题回退。
-    theme: new sdk.Theme({ muted: '', text: '', thinkingXhigh: '' } as ConstructorParameters<Sdk['Theme']>[0],
-      { selectedBg: '' } as ConstructorParameters<Sdk['Theme']>[1], '256color'),
+    // 没有 TUI；用公开构造器给扩展提供完整的终端默认色，满足 SDK 1.7 的主题回退。
+    theme: createHeadlessTheme(sdk),
     getAllThemes: () => [], getTheme: noop,
     setTheme: () => ({ success: false, error: 'unsupported_ui' }),
     getToolsExpanded: () => false, setToolsExpanded: noop,

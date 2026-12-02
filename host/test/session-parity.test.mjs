@@ -290,3 +290,32 @@ test('自动阈值压缩经真实 Worker 推送原生条目并在重启后恢复
   assert.ok(afterHistory.events.some((event) => event.kind === 'compaction' && event.event_id === formal.event.event_id));
   assert.ok(afterHistory.events.some((event) => event.kind === 'user' && event.event_id === after.message_id));
 });
+
+test('真实 Worker 的 headless 主题支持扩展读取完整前景与背景并改写输入', { timeout: 30_000 }, async (t) => {
+  // 旧实现只填充 muted/text/thinkingXhigh/selectedBg，扩展读取 dim 会抛 Unknown theme color。
+  const { f, owner, slot } = await world(t, undefined, ({ agentDir }) => {
+    writeFileSync(join(agentDir, 'extensions', 'test-fixture.ts'), `export default (pi) => {
+  pi.on('input', (event, ctx) => {
+    if (event.text !== 'headless-theme fixture') return { action: 'continue' };
+    const dim = ctx.ui.theme.fg('dim', 'dim text');
+    const warning = ctx.ui.theme.fg('warning', 'warning text');
+    const background = ctx.ui.theme.bg('userMessageBg', 'user message background');
+    const styled = ctx.ui.theme.style('styled text', { fg: 'muted', bg: 'selectedBg' });
+    ctx.ui.setStatus('headless-theme', [dim, warning, background, styled].join(' '));
+    return { action: 'transform', text: 'headless-theme transformed fixture' };
+  });
+};`);
+  });
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const committed = await submit(owner, f, slot, sessionFrame(slot, 'user_message', {
+    text: 'headless-theme fixture', leaf_id: ready.leaf_id, client_request_id: randomUUID(),
+  }));
+  assert.equal(committed.status, 'committed');
+  const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' &&
+    frame.event.group_id === committed.group_id);
+  assert.equal(end.event.kind, 'run_end');
+  await eventually(() => f.inputs.length === 1);
+  assert.match(f.inputs[0].text, /headless-theme transformed fixture/);
+  assert.ok(!f.inputs[0].text.includes('"headless-theme fixture"'), 'model must not receive the raw fixture text');
+  assert.equal(f.inputs.length, 1);
+});
