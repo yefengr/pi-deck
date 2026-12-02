@@ -34,11 +34,18 @@ HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 
 ## 安装 Host
 
-从已安装构建依赖的仓库生成本地 tarball（未发布到 npm）：
+使用 Node.js `>=24.20.0 <25`，从 npm 安装：
+
+```sh
+npm install -g @yefengr/pi-deck
+pi-deck --help
+```
+
+也可从已安装构建依赖的仓库生成本地 tarball，不需要先发布到 npm：
 
 ```sh
 mkdir -p .pi/tmp
-pnpm --filter @pi-deck/host pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
+pnpm --filter @yefengr/pi-deck pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
 ```
 
 在仓库外的独立 pnpm 项目中，用 `pnpm add /absolute/path/to/pi-deck-host.tgz` 安装后运行 `pnpm exec pi-deck`。tarball 含 CLI、Worker 与内联协议，安装时仍需 Pi SDK 1.7.0 和其他运行依赖，不依赖全局 Pi 可执行文件；离线安装需先准备当前平台的 pnpm store。用 `node host/test/manual/packed-host-smoke.mjs --prefetch` 可复现：单独种子目录预取，干净目录只做离线安装。已预热的 store 可省略 `--prefetch`；登录了 macOS GUI 时可显式加 `--launch-agent`，用一次性 label 实测安装包的常驻流程。
@@ -89,4 +96,4 @@ pi-deck service uninstall
 - 启动 Node 前清空继承环境，不读取 `.zshrc`。可用 `service install --worker-env /absolute/path/to/file.json` 从自有 `0600` 文件导入白名单：`PATH`、大小写的 `HTTP_PROXY`／`HTTPS_PROXY`／`ALL_PROXY`／`NO_PROXY`、`NODE_EXTRA_CA_CERTS`。配置只写入数据目录下 `0600` 的 `worker-env.json`，供 Worker 使用，不把代理值复制到 plist。未指定时保留已有有效配置，或写入系统默认 PATH。代理变量的实际支持取决于 Worker 中的工具或模型客户端。
 - `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-deck status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
 
-Relay／PWA 容器、本地冒烟、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)。
+Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。

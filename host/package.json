@@ -1,7 +1,26 @@
 {
-  "name": "@pi-deck/host",
+  "name": "@yefengr/pi-deck",
   "version": "0.1.0",
-  "private": true,
+  "description": "Pi Deck 本机 Host：pi-deck CLI、macOS 常驻服务与受管会话的 Pi SDK Worker 监督",
+  "license": "MIT",
+  "keywords": [
+    "pi",
+    "pi-coding-agent",
+    "coding-agent",
+    "cli",
+    "pwa",
+    "macos",
+    "launchagent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yefengr/pi-deck",
+    "directory": "host"
+  },
+  "homepage": "https://github.com/yefengr/pi-deck#readme",
+  "bugs": {
+    "url": "https://github.com/yefengr/pi-deck/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=24.20.0 <25"
@@ -32,5 +51,8 @@
     "@types/ws": "catalog:",
     "rolldown": "1.2.19",
     "typescript": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

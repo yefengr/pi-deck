@@ -10,6 +10,7 @@ import { fixture } from '../fixture.mjs';
 import { pairAndTalk } from './deck-smoke.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const PACKAGE_NAME = '@yefengr/pi-deck';
 const PNPM = process.env.PNPM ?? 'pnpm';
 const TIMEOUT = 300_000;
 
@@ -43,7 +44,7 @@ function prepareConsumer(directory, archive) {
   mkdirSync(directory);
   writeFileSync(join(directory, 'package.json'), `${JSON.stringify({
     name: 'packed-host-smoke', private: true,
-    dependencies: { '@pi-deck/host': `file:${archive}` },
+    dependencies: { [PACKAGE_NAME]: `file:${archive}` },
   }, null, 2)}\n`);
   writeFileSync(join(directory, 'pnpm-workspace.yaml'), `allowBuilds:
   '@google/genai': false
@@ -63,7 +64,7 @@ test('packed host runs the CLI and a real SDK worker outside the repository', { 
 
   const archive = options.archive ?? join(scratch, 'pi-deck-host.tgz');
   if (options.archive === undefined) {
-    run(PNPM, [...pnpmArgs, '--filter', '@pi-deck/host', 'pack', '--out', archive], { cwd: ROOT });
+    run(PNPM, [...pnpmArgs, '--filter', PACKAGE_NAME, 'pack', '--out', archive], { cwd: ROOT });
   }
   assert.ok(existsSync(archive), 'tarball must exist');
   t.diagnostic(`tarball: ${archive}`);
@@ -72,6 +73,7 @@ test('packed host runs the CLI and a real SDK worker outside the repository', { 
   const members = run('tar', ['-tzf', archive]).trim().split('\n').sort();
   assert.deepEqual(members, [
     'package/LICENSE',
+    'package/README.md',
     'package/dist/packed/cli/main.js',
     'package/dist/packed/worker/main.js',
     'package/package.json',
@@ -79,9 +81,19 @@ test('packed host runs the CLI and a real SDK worker outside the repository', { 
 
   const manifest = JSON.parse(extract('package.json'));
   const rootManifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(manifest.name, '@pi-deck/host');
-  assert.equal(manifest.private, true);
+  const hostManifest = JSON.parse(readFileSync(join(ROOT, 'host', 'package.json'), 'utf8'));
+  assert.equal(manifest.name, PACKAGE_NAME);
+  assert.equal('private' in manifest, false, 'published manifest must not stay private');
+  assert.equal(manifest.license, 'MIT');
+  // pnpm 打包时会按 publishConfig 白名单改写到 manifest 顶层并移除 publishConfig，
+  // 因此公开权限要在源 manifest 强制、在产物上接受两种等价形态。
+  assert.deepEqual(hostManifest.publishConfig, { access: 'public' }, 'package must publish publicly');
+  assert.equal(manifest.publishConfig?.access ?? manifest.access, 'public', 'packed manifest must keep public access');
+  assert.equal(manifest.version, hostManifest.version, 'packed version must match the repository manifest');
+  assert.equal(manifest.repository?.directory, 'host');
+  assert.ok(manifest.description && manifest.homepage, 'published manifest needs discovery metadata');
   assert.deepEqual(manifest.engines, rootManifest.engines);
+  assert.match(extract('README.md'), /^# @yefengr\/pi-deck\n/, 'packed README documents the published name');
   assert.deepEqual(manifest.bin, { 'pi-deck': './dist/packed/cli/main.js' });
   assert.deepEqual(manifest.files, ['dist/packed/cli/main.js', 'dist/packed/worker/main.js']);
 
@@ -91,7 +103,7 @@ test('packed host runs the CLI and a real SDK worker outside the repository', { 
   assert.equal(dependencies['@pi-deck/protocol'], undefined, 'bundled protocol must not be a runtime dependency');
   assert.equal(typeof manifest.devDependencies?.['@pi-deck/protocol'], 'string', 'protocol stays a dev dependency');
   for (const [name, specifier] of Object.entries(dependencies)) {
-    assert.ok(!specifier.startsWith('catalog:') && !specifier.startsWith('workspace:'), `${name} must use a concrete version`);
+    assert.match(specifier, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, `${name} must pin one exact registry version`);
   }
 
   const cli = extract('dist/packed/cli/main.js');
@@ -116,7 +128,7 @@ test('packed host runs the CLI and a real SDK worker outside the repository', { 
 
   const bin = join(consumer, 'node_modules', '.bin', 'pi-deck');
   assert.ok(existsSync(bin), 'installed package exposes the pi-deck bin');
-  const installedCliDir = realpathSync(join(consumer, 'node_modules', '@pi-deck', 'host', dirname(manifest.bin['pi-deck'])));
+  const installedCliDir = realpathSync(join(consumer, 'node_modules', '@yefengr', 'pi-deck', dirname(manifest.bin['pi-deck'])));
   const sdkUrl = run(process.execPath, ['--input-type=module', '-e', 'console.log(import.meta.resolve("@earendil-works/pi-coding-agent"))'], {
     cwd: installedCliDir, env: { HOME: consumer },
   }).trim();
