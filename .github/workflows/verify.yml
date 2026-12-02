@@ -59,9 +59,19 @@ jobs:
     name: Browser Components (${{ matrix.os }}, ${{ matrix.suite }})
     strategy:
       fail-fast: false
+      # 显式 include：macOS 合并为单个作业（按 remaining → layout 顺序执行），少占一个 runner；
+      # Ubuntu 保持 layout/remaining 两个作业，覆盖内容与拆分前一致且每平台只跑一次。
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        suite: [layout, remaining]
+        include:
+          - os: ubuntu-latest
+            suite: layout
+            script: test:component:workspace:layout
+          - os: ubuntu-latest
+            suite: remaining
+            script: test:component:workspace:remaining
+          - os: macos-latest
+            suite: all
+            script: test:component:workspace
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -76,8 +86,8 @@ jobs:
       - run: pnpm --filter pwa exec playwright install --with-deps chromium
       # 协议包导出指向 dist，干净作业先构建协议再跑浏览器测试。
       - run: pnpm --filter @pi-deck/protocol build
-      - run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
+      - run: pnpm --filter pwa ${{ matrix.script }}
       - name: Test service worker registration in production mode
-        if: matrix.suite == 'remaining'
+        if: matrix.suite != 'layout'
         run: pnpm --filter pwa test:component:production
       - run: git diff --check
