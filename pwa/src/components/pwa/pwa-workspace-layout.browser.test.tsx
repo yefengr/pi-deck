@@ -1377,6 +1377,36 @@ test.each(["workspace", "settings"] as const)("keyboard shortcuts restore a vali
   await expect.element(origin).toHaveFocus();
 });
 
+test("keyboard shortcuts answer help on the commit that ends the settings transition", async () => {
+  const screen = await renderLayout({ events: [] });
+  const root = document.querySelector<HTMLElement>(".pwa-root")!;
+  // 转场收尾由动画 promise 触发，属性消失与快捷键监听同步必须在同一次提交内完成；
+  // 于是直接在属性变化的首个回调里按键，不受 poll 或下一帧的影响。
+  let answered: boolean | null = null;
+  let blurred = false;
+  const observer = new MutationObserver(() => {
+    if (answered !== null || root.dataset.view !== "settings" || root.hasAttribute("data-view-transition")) return;
+    const title = document.getElementById("pwa-settings-title")!;
+    title.focus();
+    title.blur();
+    blurred = document.activeElement === document.body;
+    answered = dispatchWorkspaceShortcut("/").defaultPrevented;
+  });
+  observer.observe(root, { attributes: true, attributeFilter: ["data-view-transition"] });
+  try {
+    dispatchWorkspaceShortcut(",");
+    await expect.poll(() => answered).toBe(true);
+  } finally {
+    observer.disconnect();
+  }
+  expect(blurred).toBe(true);
+  const help = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect.element(help).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(help).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+});
+
 test("keyboard shortcuts ignore editors, IME, repeats, handled events and extra modifiers", async () => {
   await renderLayout({ events: [] });
   const root = document.querySelector<HTMLElement>(".pwa-root")!;

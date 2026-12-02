@@ -346,7 +346,9 @@ export function PwaWorkspaceLayout({
     setShortcutsOpen(true);
   }, [settingsRoute.change, settingsRoute.open]);
 
-  useEffect(() => {
+  // 转场收尾、拖动交接等提交不会等 passive effect：data-view-transition 撤下与该订阅必须同一次提交生效，
+  // 否则旧 handler 仍按转场中（或旧路由）门禁丢弃按键，把一次快捷键整个吞掉。
+  useLayoutEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       const root = rootRef.current;
       if (!root || transitioning || workspaceDrag.dragging || !window.matchMedia(DESKTOP_LAYOUT_QUERY).matches

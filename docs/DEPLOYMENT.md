@@ -76,7 +76,7 @@ chmod 600 deploy.staging.env
 DEPLOY_CONFIG=deploy.staging.env ./scripts/deploy-self-hosted.sh staging both
 
 mkdir -p .pi/tmp
-pnpm --filter @pi-deck/host pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
+pnpm --filter @yefengr/pi-deck pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
 shasum -a 256 .pi/tmp/pi-deck-host.tgz
 node host/test/manual/packed-host-smoke.mjs --prefetch "$PWD/.pi/tmp/pi-deck-host.tgz"
 ```
@@ -131,13 +131,54 @@ REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self
 
 1. **冻结候选。** 同一版本运行 `pnpm verify`、全量本地浏览器套件、仓库外 Host 安装和双容器冒烟。保存 Git SHA、两张镜像的 OCI 摘要及 Host tarball 的 SHA-256、验证结果和上一可回滚版本。Docker 本地 image ID 不是仓库 OCI 摘要；后者在获授权上传到选定 registry 后记录。
 2. **先到 staging。** 使用独立的 HTTPS PWA 域名、WSS Relay 域名和测试 Host 数据/Pi profile。先确认 Relay `/health` 与 WSS，再部署 PWA，确认注入的是 staging Relay；最后用候选 tarball 启动 Host，验证零 Worker 配对和一轮会话。把 macOS 与 iOS 真机结果附到候选记录，再申请生产审批。
-3. **生产审批后晋升同一候选。** 不重新构建。检查新 Relay 与当前生产 Host、PWA 的协议兼容性后，按 Relay → PWA → Host 顺序推进。若不能滚动兼容，先准备并行端点和迁移窗口，不直接替换现网。上线后检查实际生效的 HTTPS/WSS、重连与基础会话。npm 发布或 GitHub Release 是独立操作，需要另行授权。
+3. **生产审批后晋升同一候选。** 不重新构建镜像。检查新 Relay 与当前生产 Host、PWA 的协议兼容性后，按 Relay → PWA → Host 顺序推进。若不能滚动兼容，先准备并行端点和迁移窗口，不直接替换现网。上线后检查实际生效的 HTTPS/WSS、重连与基础会话。Host 候选 tarball 可先行部署验收；公开 npm 版本走下文的独立发版流程，待审上传使用发布脚本自身打包并验收的同一份 tarball。
 
 ### GitHub Actions 审批演练
 
 [`deployment-approval.yml`](../.github/workflows/deployment-approval.yml) 仅支持手动触发，校验两张镜像的摘要引用与 Host tarball 的 SHA-256。默认只执行候选校验。平台和审批策略确认后，先建 `pi-deck-staging`、`pi-deck-production` 两个 GitHub Environments，配置 Required reviewers、禁止发起人自审、限制发布分支并禁止绕过门禁（按仓库套餐可用能力设置），再启用 `PI_DECK_APPROVAL_REHEARSAL=true`。生产演练必须在 staging 演练通过后才能请求审批。
 
 演练不会登录 registry、访问托管平台或部署。接入真实流程时，才替换演练步骤、加入 staging 实际验证并冻结候选摘要；平台凭据应限定到各自 Environment，优先短期 OIDC 身份，不使用该仓库通用的长效管理员密钥。
+
+## Host npm 发布与 GitHub Release
+
+只发布 `@yefengr/pi-deck`。协议包、Relay 和 PWA 不发布到 npm。版本号使用 `X.Y.Z`，发布后不可复用。
+
+### 首次发包（仅维护者）
+
+首次须先建包，再配置 Trusted Publishing。在已验收并提交的 `main` 版本上，使用干净工作树、`.node-version` 锁定的 Node 及仓库指定的 pnpm：
+
+```sh
+pnpm install --frozen-lockfile
+bash host/scripts/publish-npm.sh --dry-run --prefetch
+npm login --registry https://registry.npmjs.org/
+bash host/scripts/publish-npm.sh --prefetch
+```
+
+最后一条是实际公开发布命令；只在获准建包时交互执行，并按 npm 提示完成 2FA。脚本会类型检查、测试、打包并在仓库外离线安装，启动真实 Pi SDK Worker。`--prefetch` 只在单独的种子目录预取运行依赖；目标项目仍离线安装。干跑打印包名、版本、tarball 名称、SHA-256 和发布模式，退出时清理临时 tarball。已预热依赖缓存且无法访问 registry 时，可用 `SKIP_REGISTRY_CHECK=1 bash host/scripts/publish-npm.sh --dry-run`；真实上传不能跳过版本查询。
+
+首次直接发布不经过 `tag` 作业。维护者须在核对实际发包的 `main` 提交后，为它补上并推送注解标签 `host-vX.Y.Z`，再等待 `Host GitHub Release` 或手动运行它补建首版 Release。不要用移动中的 `main` HEAD 代替记录的发包 SHA。
+
+### 一次性配置 Trusted Publishing
+
+在 npmjs.com 打开 `@yefengr/pi-deck` 的包设置，在 **Trusted publishing** 添加 GitHub Actions：
+
+| 设置 | 填写内容 |
+| --- | --- |
+| Organization or user | `yefengr` |
+| Repository | `pi-deck` |
+| Workflow filename | `release-host.yml` |
+| Environment | 留空 |
+| 允许直接 `npm publish` | 不勾选；只通过 OIDC 提交 `npm stage publish` 待审 |
+
+工作流用 `.node-version` 对应 Node 自带的 npm；待审命令要求 npm `>=11.15.0`。OIDC 作业不持有 GitHub 内容写权限，打标签的作业不持有 OIDC 权限。安装依赖、构建和冒烟不直接接收 OIDC 变量，但 GitHub 的 OIDC 权限授予整个待审作业；请保护 `main` 和发布工作流，只在受信任的提交上运行。不要给 GitHub Actions 配 npm token。跑通后，将 npm 包设置的 **Publishing access** 改为 **Require two-factor authentication and disallow tokens**，并撤销不再需要的发布 token。
+
+### 日常发版与补建
+
+1. 升高 `host/package.json` 的版本并合入 `main`。[Host npm](../.github/workflows/release-host.yml) 只在版本变更且 npm 上尚无该版本时提交待审；也可在 Actions 里选择 `main` 手动运行（不比较旧版本，仍检查 npm）。待审提交成功后，独立作业在触发的提交上打注解标签 `host-vX.Y.Z`。
+2. 如涉及协议变更，先部署并验证 **Relay → PWA**，确认新旧版本兼容，再到 npmjs.com 的 **Staged Packages** 核对并用 2FA 批准。待审上传和 Git 标签都不等于 npm 已上线。
+3. [Host GitHub Release](../.github/workflows/release-host-github.yml) 按 UTC 每小时第 7 和 37 分钟检查 `main` 的 Host 版本，实际执行时间以 GitHub 调度为准。版本在 npm 上线且标签已存在时才创建 Release，当前版本标记为 **Latest**。若 `main` 已升到新版本，手动在 `main` 运行此工作流并填 `version` 补建历史版本，不会把旧版本设为 Latest。
+
+若只有打标签作业失败，从同一次 `Host npm` 运行重试该作业。若运行在打标签前中断，先查 **Staged Packages**；已成功提交待审则无需再上传。若 npm 已上线但标签缺失或不匹配，Release 作业会报错而不会创建或覆盖标签。这两种情况都请维护者核对原发布提交和版本，修复指向该 SHA 的注解标签后再运行 Release。npm 查询不是 200 或 404 时发布流程停止，不把网络故障当作版本未发布。
 
 ## 回滚
 

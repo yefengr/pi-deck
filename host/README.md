@@ -1,0 +1,66 @@
+# @yefengr/pi-deck
+
+Pi Deck 的本机 Host。它以单条认证 WebSocket 连接 Relay，执行 `pi-deck` CLI 的本地控制命令，并让每个受管会话运行在独立的 Pi SDK Worker 中；浏览器设备配对后即可选择已授权的绝对路径项目。macOS 上还能以当前用户的 LaunchAgent 常驻。
+
+## 安装
+
+需要 Node.js 24.20.0 及以上、25 以下：
+
+```sh
+npm install -g @yefengr/pi-deck
+pi-deck --help
+```
+
+升级时重装同一入口即可。Host 不内置模型凭据，也不依赖全局 Pi 可执行文件：运行前请自备 Terminal Pi 的配置，默认从 `~/.pi/agent` 读取。
+
+## 首次配置
+
+```sh
+pi-deck init
+pi-deck doctor
+pi-deck project add /absolute/path/to/project
+pi-deck run
+```
+
+`init` 在 `~/.pi-deck` 创建设备身份与登记；`doctor` 在不联网的前提下检查设备身份与文件权限、Node、Pi SDK、`git`、`sh` 以及本地 `0600` 的 Pi `auth.json`；`project add` 只接受真实绝对路径。`run` 在前台运行 Host，另开终端用 `pi-deck status` 查看 Relay 在线状态与 Worker 数量。
+
+## 常用命令
+
+```sh
+pi-deck pair --ttl 120      # 生成配对码，TTL 1..300 秒
+pi-deck owners              # 列出已配对 Owner
+pi-deck revoke <shortid>    # 撤销 Owner
+pi-deck ps                  # 查看会话槽位
+pi-deck stop <slot-id|--all>
+pi-deck project list
+pi-deck project remove <project-id> [--force]
+```
+
+前台调试可用 `--data-dir`／`--agent-dir`（或 `PI_DECK_HOME`／`PI_DECK_AGENT_DIR`）隔离数据目录与 Pi profile；数据目录须是真实绝对路径且父目录已存在。Relay 地址由 `--relay` 或 `PI_DECK_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`，非本机地址要求 `wss://`。
+
+## macOS 常驻
+
+当前用户登录 GUI 后即可使用 LaunchAgent，不需要 root，也不使用 macOS 钥匙串。先 `pi-deck init`、配置本机 Pi profile，并停止占用同一数据目录的前台 Host：
+
+```sh
+pi-deck service install --relay wss://relay.example.com
+pi-deck service start
+pi-deck service status
+pi-deck service stop         # 仅停止本次登录中的常驻服务
+pi-deck service uninstall    # 不再自动启动，保留身份、配对与会话
+```
+
+- `install` 只写 plist，不立即启动；常驻进程固定当前 Node 与 CLI 的绝对路径，移动或重装后用新入口重新 `stop → install → start`。
+- 启动 Node 前会清空继承环境，不读取 shell 启动文件。需要代理或自签 CA 时用 `service install --worker-env /absolute/path/to/file.json` 从自有 `0600` 文件导入白名单变量：`PATH`、大小写的 `HTTP_PROXY`／`HTTPS_PROXY`／`ALL_PROXY`／`NO_PROXY` 和 `NODE_EXTRA_CA_CERTS`。这些值写入数据目录下 `0600` 的 `worker-env.json` 供 Worker 使用，不复制进 plist。
+- 日志目录为 `0700`、常驻日志为 `0600`，只记录受控事件。
+
+## 安全边界
+
+- 已配对的 Owner 默认可管理所有已添加项目。项目 allowlist 限制的是远程能选择的范围，不是 Pi 工具的文件系统沙箱。
+- Relay 处于认证信任边界内；同一系统用户运行的其他程序不被 `0700`／`0600` 保护边界隔离。
+- 无法证明旧写入者已退出时，槽位保持 `unknown`，不恢复、不认领、不自动杀进程；`project remove` 遇到活跃 Worker 会拒绝，`--force` 才受控停止。第三方扩展和程序不应创建脱离 Worker 生命周期的后台写入者。
+- Pi 终端本身不遵守 Deck 的锁，不要同时用终端 Pi 写入同一会话。
+
+## 许可
+
+MIT

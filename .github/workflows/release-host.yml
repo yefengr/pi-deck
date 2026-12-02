@@ -1,0 +1,83 @@
+name: Host npm
+
+on:
+  push:
+    branches: [main]
+    paths: [host/package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-host
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      release: ${{ steps.decide.outputs.release }}
+      version: ${{ steps.decide.outputs.version }}
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Decide whether to stage
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: bash scripts/host-github-release.sh decide "$EVENT" "$PUSH_BEFORE"
+      - name: Install workspace dependencies
+        if: steps.decide.outputs.release == 'true'
+        run: |
+          unset NPM_TOKEN NPM_ID_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          corepack enable
+          pnpm install --frozen-lockfile
+      - name: Stage the verified tarball on npm
+        if: steps.decide.outputs.release == 'true'
+        run: bash host/scripts/publish-npm.sh --stage --prefetch
+      - name: Approval instructions
+        if: steps.decide.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          {
+            printf '### @yefengr/pi-deck@%s 已提交到 npm 待审区\n\n' "$VERSION"
+            printf '%s\n' '如涉及协议变更，先部署并验证 Relay → PWA，确认兼容后再到 npmjs.com 的 Staged Packages 使用 2FA 批准。' \
+              'npm 上线后，Host GitHub Release 会定时检查已创建的标签并补齐 Release。'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  tag:
+    needs: stage
+    if: needs.stage.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Tag the staged main commit
+        env:
+          VERSION: ${{ needs.stage.outputs.version }}
+        run: bash scripts/host-github-release.sh tag "$VERSION" "$GITHUB_SHA"
