@@ -1,0 +1,24 @@
+name: pi-deck
+
+services:
+  relay:
+    image: "${IMAGE_NAMESPACE:?set IMAGE_NAMESPACE}/pi-deck-relay-production:${RELAY_VERSION:?set RELAY_VERSION}"
+    container_name: pi-deck-relay
+    restart: unless-stopped
+    pull_policy: never
+    ports:
+      - "127.0.0.1:13000:3000"
+    environment:
+      PI_DECK_RELAY_HOST: "0.0.0.0"
+      PI_DECK_RELAY_PORT: "3000"
+
+  pwa:
+    image: "${IMAGE_NAMESPACE:?set IMAGE_NAMESPACE}/pi-deck-pwa-production:${PWA_VERSION:?set PWA_VERSION}"
+    container_name: pi-deck-pwa
+    restart: unless-stopped
+    pull_policy: never
+    ports:
+      - "127.0.0.1:13001:3000"
+    environment:
+      PORT: "3000"
+      PI_DECK_DEFAULT_RELAY_URL: "${PI_DECK_DEFAULT_RELAY_URL:?set PI_DECK_DEFAULT_RELAY_URL}"

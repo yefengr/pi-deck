@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "pnpm --filter @pi-deck/protocol build && pnpm -r typecheck",
-    "lint": "eslint packages relay host && pnpm --filter pwa lint",
-    "test": "pnpm build && pnpm -r test",
+    "lint": "eslint packages relay host scripts && pnpm --filter pwa lint",
+    "test": "pnpm build && pnpm -r test && node --test scripts/test/*.test.mjs",
     "build": "pnpm -r build",
     "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
   },

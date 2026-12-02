@@ -1,6 +1,6 @@
 # Pi Deck 独立部署
 
-Pi Deck 由两张独立镜像和一台用户电脑上的 Host 组成。PWA 和 Relay 可以分别部署、升级和回滚；Host 与 Pi 原生会话、设备身份及配对始终留在电脑上。本文的域名和镜像引用是示例。仓库目前只配置本地验证和审批演练，未连接实际托管环境。
+Pi Deck 由两张独立镜像和一台用户电脑上的 Host 组成。PWA 和 Relay 可以分别部署、升级和回滚；Host 与 Pi 原生会话、设备身份及配对始终留在电脑上。本文的域名和镜像引用是示例。仓库提供本机 SSH 自托管脚手架，以及不执行真实部署的托管平台审批演练。
 
 ## 先在本机验收
 
@@ -30,7 +30,7 @@ node pwa/scripts/smoke-containers.mjs pi-deck-relay:local pi-deck-pwa:local
 - 两个容器均非 root。容器端口只对入口层开放。PWA 启动时会写入 `index.html` 的公开 metadata，不能挂成只读文件系统；保持 `/app`、`/app/settings` 的入口不缓存，并允许已有的静态资源缓存策略。发布后确认客户端实际生效的 Relay 地址：已有浏览器资料里手动保存的地址可覆盖新默认值。
 - Relay 无持久卷；当前会话内容和文件不靠 Relay 落盘。保留 Host 私有数据目录、Pi profile 和原生会话目录；不要为部署把 `auth.json`、设备私钥、本机代理凭据或配对码放进容器、构建上下文或 CI 日志。
 
-在已授权的托管环境中，平台应等价地以镜像摘要和环境变量部署两个服务。以本机回环反代为例（命令自身只开放本机端口，域名/TLS 还须由入口层配置）：
+在已授权的托管环境中，平台应等价地以镜像摘要和环境变量部署两个服务。以下 `docker run` 示例与后文的生产 Compose 使用相同名称和端口，在同一台机器上只能二选一（域名/TLS 还须由入口层配置）：
 
 ```sh
 docker run -d --name pi-deck-relay --restart unless-stopped \
@@ -39,6 +39,93 @@ docker run -d --name pi-deck-pwa --restart unless-stopped \
   -e PI_DECK_DEFAULT_RELAY_URL=wss://relay.example.com \
   -p 127.0.0.1:13001:3000 "$PWA_IMAGE_DIGEST_REF"
 ```
+
+## 本机 SSH 自托管部署
+
+### 一次性准备
+
+- Linux 服务器安装 Docker Engine、Compose v2（建议 v2.39 或更新，须支持 `up --wait --wait-timeout`）、Bash 和 gzip；脚本优先使用 `docker compose` 插件，也接受独立的 `docker-compose` v2。部署用户须能执行 `docker`、通过 SFTP 上传文件并写入各自的部署目录。Docker 权限等同主机管理权限，只授予可信账号。用不同目录（例如 `/srv/pi-deck-staging`、`/srv/pi-deck`），不要复用其他服务的目录；预留本节四个回环端口及镜像上传所需磁盘空间。
+- 本机安装 `.node-version` 锁定的 Node、Docker Buildx、OpenSSH 和 curl。把目标写入 `~/.ssh/config`（例如 `your-ssh-alias`），通过可信渠道核对 SSH 主机指纹并加入 `known_hosts`；脚本只做非交互连接，拒绝未知或变更的主机密钥。
+- 将四个 DNS 名称指向入口服务器，确认防火墙和受信任证书；仅向公网开放 Caddy 入口，不开放容器的回环端口。先备份 Caddyfile，确认不存在同名站块，**只追加**以下示例。`reverse_proxy` 原生转发 WebSocket Upgrade，不需要手工重写请求头。生产路由可先准备，但生产服务启动前不会健康。
+
+```caddyfile
+deck.example.com {
+    reverse_proxy 127.0.0.1:13001
+}
+deck-relay.example.com {
+    reverse_proxy 127.0.0.1:13000
+}
+deck-stg.example.com {
+    reverse_proxy 127.0.0.1:13101
+}
+deck-relay-stg.example.com {
+    reverse_proxy 127.0.0.1:13100
+}
+```
+
+由有权限的管理员运行 `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`。部署脚本不编辑或重载 Caddy。
+
+### 部署 staging，打包 Host 并验收真机
+
+```sh
+pnpm verify
+umask 077
+cp -n deploy.env.example deploy.staging.env
+chmod 600 deploy.staging.env
+# 编辑 deploy.staging.env：填预发 SSH 别名、用户、独立目录、版本及预发 URL。
+DEPLOY_CONFIG=deploy.staging.env ./scripts/deploy-self-hosted.sh staging both
+
+mkdir -p .pi/tmp
+pnpm --filter @pi-deck/host pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
+shasum -a 256 .pi/tmp/pi-deck-host.tgz
+node host/test/manual/packed-host-smoke.mjs --prefetch "$PWD/.pi/tmp/pi-deck-host.tgz"
+```
+
+以下示例在 macOS 上使用仓库外临时测试项目、独立 Host 身份和 Pi profile；换成真机测试专用目录及凭据，不要复制生产身份。先把 `archive` 设为刚生成的 tarball 绝对路径，再执行：
+
+```sh
+archive="$PWD/.pi/tmp/pi-deck-host.tgz"
+smoke_dir=$(mktemp -d /tmp/pi-deck-staging-host.XXXXXXXX)
+mkdir "$smoke_dir/pi" "$smoke_dir/project" "$smoke_dir/consumer"
+cd "$smoke_dir/consumer"
+pnpm init
+# pnpm 11 默认限制依赖构建脚本；复用打包冒烟的显式许可。
+cat > pnpm-workspace.yaml <<'YAML'
+allowBuilds:
+  '@google/genai': false
+  koffi: true
+  protobufjs: false
+  sharp: true
+YAML
+pnpm add "$archive"
+export PI_DECK_HOME="$smoke_dir/data" PI_DECK_AGENT_DIR="$smoke_dir/pi"
+export PI_DECK_RELAY_URL=wss://deck-relay-stg.example.com
+# 按项目 README 配置隔离 Pi profile 的测试模型与凭据。
+pnpm exec pi-deck init
+pnpm exec pi-deck doctor
+pnpm exec pi-deck project add "$smoke_dir/project"
+printf '消费者目录：%s\n' "$PWD"
+pnpm exec pi-deck run
+```
+
+在另一终端进入上一步打印的消费者目录，再设置相同的 `PI_DECK_HOME`、`PI_DECK_AGENT_DIR` 和 `PI_DECK_RELAY_URL`，执行 `pnpm exec pi-deck pair --ttl 120`。在真机浏览器用干净的 PWA profile 打开 `https://deck-stg.example.com/app`，确认设置页 Relay 地址、配对后零 Worker 控制、启动实例并完成一轮会话。保留候选版本、Git SHA、两张 staging 镜像 ID 和 Host tarball 哈希；记录 macOS / iOS 真机结果。
+
+### 获批准后晋升同一镜像
+
+```sh
+umask 077
+cp -n deploy.env.example deploy.production.env
+chmod 600 deploy.production.env
+# 编辑生产 SSH／目录和生产 URL；镜像命名空间及各服务版本与已验收 staging 相同。
+REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self-hosted.sh production relay
+REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self-hosted.sh production pwa
+```
+
+在原构建机器保留预发镜像。`REUSE_STAGING_IMAGES=1` 只允许生产，在服务器架构相同的前提下重新标记已部署的本机 staging 镜像，不重新构建；Host 使用同一份已验收的 tarball。生产目标如果架构不同，应先另做相同架构的预发验收。
+
+配置是数据文件，只接受 `KEY=value`、整行注释或空行，不支持引号、变量展开和行尾注释。`PWA_URL` / `RELAY_URL` 可留空，仅在明确不做对应公网检查时使用。脚本默认选择 `deploy.<环境>.env`，不存在才读 `deploy.env`；`DEPLOY_CONFIG` 可显式指定，真实配置只保留在本机受忽略的 `0600` 文件。版本标签不可变；同一标签对应不同镜像时换新版本。单服务部署保留另一服务已生效的版本和运行时配置。
+
+只有容器健康且启用的公网检查成功，才清理已部署服务旧版本；默认保留当前与最近验收版本共 3 个，并额外保护容器（含已停止容器）引用的镜像。`KEEP_IMAGE_ARCHIVE=1` 额外把成功上传包留在远端 `archives/`，须单独管理磁盘占用。脚本失败不会自动回滚：`.env` 是期望配置，不是健康证明；先检查选定容器和此文件，再重试原服务或回滚。若确有残留 `.deploy-lock`，确认没有发布仍在运行后，由管理员仅清理该环境的残留锁。回滚时在对应目录保留 `.env` 的 `0600` 权限，将所选版本改成仍存在的已验收版本，再用 `docker compose up -d --no-deps --pull never --wait <服务>`（独立版用 `docker-compose`）恢复并重新探活。
 
 ## 候选、staging 与生产晋升
 

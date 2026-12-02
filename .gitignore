@@ -9,3 +9,6 @@ pwa/.vitest-attachments/
 pwa/coverage/
 pwa/playwright-report/
 pwa/test-results/
+/deploy.env
+/deploy.*.env
+!/deploy.env.example
