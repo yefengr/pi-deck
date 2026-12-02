@@ -29,6 +29,10 @@ export default defineConfig({
         extends: true,
         test: {
           name: "browser",
+          tags: [
+            { name: "macos-pr", description: "macOS PR 门禁：快捷键、焦点与设置转场" },
+            { name: "macos-pr-settings-transition", description: "macOS PR 门禁必须通过的设置转场快捷键竞态回归" },
+          ],
           include: ["src/**/*.browser.test.tsx"],
           setupFiles: ["src/test/browser/setup.ts"],
           testTimeout: 15_000,

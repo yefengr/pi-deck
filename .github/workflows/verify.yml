@@ -3,19 +3,21 @@ name: Verify
 on:
   pull_request:
   push:
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  # PR 内复用同一组并取消旧运行；其余事件按 run id 隔离，避免排队运行被 pending 替换。
+  group: verify-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   verify:
-    name: Verify (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Verify (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -26,13 +28,60 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - name: Pin Ubuntu APT mirror
+        run: bash .github/scripts/pin-ubuntu-apt-mirror.sh
       - run: pnpm --filter pwa exec playwright install --with-deps chromium
-      - run: pnpm verify
-      - run: pnpm --filter pwa test:e2e
+      # 显式拆分等价于本地 `pnpm verify`，PWA 工作区浏览器套件交给下面的并行作业。
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm build
+      - name: Run tests
+        run: |
+          pnpm -r --filter '!pwa' --filter '!pi-deck-workspace' test
+          pnpm --filter pwa test:unit
+          pnpm --filter pwa test:scripts
+          node --test scripts/test/*.test.mjs
+      # 复用本作业 tests 前的 pnpm build 产物，避免重复构建；本地仍默认先构建。
+      - name: Run PWA E2E tests
+        run: pnpm --filter pwa test:e2e
+        env:
+          PLAYWRIGHT_E2E_PREBUILT: "1"
       - name: Install packed Host outside the workspace
         run: node host/test/manual/packed-host-smoke.mjs --prefetch
+      - run: git diff --check
+
+  browser-components:
+    name: Browser Components (ubuntu-24.04, ${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [layout, remaining]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Pin Ubuntu APT mirror
+        run: bash .github/scripts/pin-ubuntu-apt-mirror.sh
+      - run: pnpm --filter pwa exec playwright install --with-deps chromium
+      # 协议包导出指向 dist，干净作业先构建协议再跑浏览器测试。
+      - run: pnpm --filter @pi-deck/protocol build
+      - run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
+      - name: Test service worker registration in production mode
+        if: matrix.suite == 'remaining'
+        run: pnpm --filter pwa test:component:production
+      # 容器冒烟复用此作业的 Chromium，与主作业 E2E 并行；本机测试夹具仍需要 Host 和 Relay 的 dist。
+      - name: Build Host and Relay for container smoke
+        if: matrix.suite == 'remaining'
+        run: pnpm --filter @pi-deck/relay --filter @yefengr/pi-deck build
       - name: Build and smoke-test both container images
-        if: runner.os == 'Linux'
+        if: matrix.suite == 'remaining'
         run: |
           docker build -f relay/Dockerfile -t pi-deck-relay:ci .
           docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
