@@ -46,11 +46,6 @@ jobs:
           PLAYWRIGHT_E2E_PREBUILT: "1"
       - name: Install packed Host outside the workspace
         run: node host/test/manual/packed-host-smoke.mjs --prefetch
-      - name: Build and smoke-test both container images
-        run: |
-          docker build -f relay/Dockerfile -t pi-deck-relay:ci .
-          docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
-          node pwa/scripts/smoke-containers.mjs pi-deck-relay:ci pi-deck-pwa:ci
       - run: git diff --check
 
   browser-components:
@@ -77,4 +72,14 @@ jobs:
       - name: Test service worker registration in production mode
         if: matrix.suite == 'remaining'
         run: pnpm --filter pwa test:component:production
+      # 容器冒烟复用此作业的 Chromium，与主作业 E2E 并行；本机测试夹具仍需要 Host 和 Relay 的 dist。
+      - name: Build Host and Relay for container smoke
+        if: matrix.suite == 'remaining'
+        run: pnpm --filter @pi-deck/relay --filter @yefengr/pi-deck build
+      - name: Build and smoke-test both container images
+        if: matrix.suite == 'remaining'
+        run: |
+          docker build -f relay/Dockerfile -t pi-deck-relay:ci .
+          docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
+          node pwa/scripts/smoke-containers.mjs pi-deck-relay:ci pi-deck-pwa:ci
       - run: git diff --check
