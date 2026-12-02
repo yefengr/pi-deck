@@ -13,6 +13,11 @@ function resolvePort(): number {
 
 const port = resolvePort();
 const baseURL = `http://127.0.0.1:${port}`;
+// 仅在调用方确认已产出 dist（如 CI 前序构建）时跳过 webServer 内的重复构建；本地默认仍先构建。
+const e2ePrebuilt = process.env.PLAYWRIGHT_E2E_PREBUILT === "1";
+const previewServerCommand = e2ePrebuilt
+  ? "pnpm start:e2e-server"
+  : "pnpm build && pnpm start:e2e-server";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -48,7 +53,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "pnpm build && pnpm start:e2e-server",
+    command: previewServerCommand,
     url: `${baseURL}/app`,
     reuseExistingServer: false,
     timeout: 120_000,

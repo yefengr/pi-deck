@@ -43,8 +43,11 @@ jobs:
           pnpm --filter pwa test:unit
           pnpm --filter pwa test:scripts
           node --test scripts/test/*.test.mjs
-      - run: pnpm build
-      - run: pnpm --filter pwa test:e2e
+      # 复用本作业 tests 前的 pnpm build 产物，避免重复构建；本地仍默认先构建。
+      - name: Run PWA E2E tests
+        run: pnpm --filter pwa test:e2e
+        env:
+          PLAYWRIGHT_E2E_PREBUILT: "1"
       - name: Install packed Host outside the workspace
         run: node host/test/manual/packed-host-smoke.mjs --prefetch
       - name: Build and smoke-test both container images
