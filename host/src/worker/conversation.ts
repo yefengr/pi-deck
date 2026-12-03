@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
-import { type AttachmentMetadata, type ClientFrame, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
+import { type AttachmentMetadata, type ClientFrame, MODEL_THINKING_LEVELS_CAPABILITY, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
+import { AgentRetry } from './agent-retry.js';
 import { getExtensionCommand, listCommands } from './commands.js';
 import { ExtensionCommandRun, type CommandDisposition } from './extension-command-run.js';
 import { confirmsNativeUser } from './native-receipt.js';
@@ -34,7 +35,8 @@ type ManualCompaction = { owner: string; cancelled: boolean; unsupportedUi?: boo
 type Attempt = { item: Queued; owner: string; correlation: Correlation;
   candidate?: { message: object; started: TimelineStarted }; ambiguous: boolean; commandError: boolean; cancelled: boolean; unsupportedUi?: boolean;
   committed?: { id: string; group: string }; attachment?: AttachmentMetadata; extension?: true;
-  pendingSteers?: Set<Promise<boolean>> };
+  pendingSteers?: Set<Promise<boolean>>;
+  retryEnd?: { groupId: string; messages: readonly unknown[]; resuming: boolean; cancelled?: true } };
 
 export function senderRef(owner: string): string {
   return createHash('sha256').update(owner).digest('hex').slice(0, 32);
@@ -60,6 +62,7 @@ export class WorkerConversation {
   private readonly history: TimelineHistoryPager;
   private readonly requestScope: TimelineRequestScope;
   private readonly commandRun: ExtensionCommandRun;
+  private readonly retry: AgentRetry;
   private didObserveInput = false;
   readonly resources: SessionResources;
 
@@ -91,6 +94,11 @@ export class WorkerConversation {
       && frame.session_id === this.session.sessionId;
     this.statusBinding = this.statusService.bind(valid, (frame) => this.pushToChannel(frame));
     this.details = new ToolDetailService(this.timeline, valid, (frame) => this.sendToChannel(frame));
+    this.retry = new AgentRetry(session, (owner, frame) => {
+      if (this.targetOwner(frame) !== owner || this.requestScope.invalidReason(frame.target_channel_id, { sessionId: frame.session_id })) return false;
+      void this.push(owner, frame);
+      return true;
+    });
   }
 
   get leaf(): string | null { return this.timeline.leafId; }
@@ -144,7 +152,19 @@ export class WorkerConversation {
   onEvent(event: AgentSessionEvent): void {
     const manager = this.session.sessionManager;
     switch (event.type) {
-      case 'agent_start': this.timeline.onAgentStart(); break;
+      case 'agent_start': {
+        const attempt = this.ordinaryAttempt();
+        const ending = attempt?.retryEnd;
+        if (attempt) this.retry.clear();
+        if (ending?.resuming && !ending.cancelled && !attempt?.cancelled && this.timeline.currentGroupId === ending.groupId) {
+          // SDK continue 的新请求仍属于已落盘的正式用户组，不重开时间线 epoch。
+          ending.resuming = false;
+          break;
+        }
+        if (attempt) this.finishRetry(attempt);
+        this.timeline.onAgentStart();
+        break;
+      }
       case 'message_start': {
         const started = this.timeline.onMessageStart(event.message, manager);
         const attempt = this.attempt;
@@ -161,10 +181,39 @@ export class WorkerConversation {
       case 'message_update': this.timeline.onMessageUpdate(event, manager); break;
       case 'message_end': this.timeline.onMessageEnd(event.message, manager); break;
       case 'turn_end': this.timeline.onTurnEnd(manager); break;
-      case 'agent_end':
-        if (!event.willRetry) this.timeline.onAgentEnd(event.messages);
+      case 'agent_end': {
+        const attempt = this.ordinaryAttempt();
+        const groupId = this.timeline.currentGroupId;
+        if (event.willRetry) {
+          if (attempt && groupId) attempt.retryEnd = { groupId, messages: event.messages, resuming: false };
+        } else {
+          if (attempt) attempt.retryEnd = undefined;
+          this.timeline.onAgentEnd(event.messages);
+        }
         this.statusService.changed();
         break;
+      }
+      case 'auto_retry_start': {
+        const attempt = this.ordinaryAttempt();
+        if (!attempt || attempt.cancelled || !attempt.retryEnd || this.timeline.currentGroupId !== attempt.retryEnd.groupId) break;
+        attempt.retryEnd.resuming = true;
+        this.retry.start(attempt.owner, event);
+        break;
+      }
+      case 'auto_retry_end': {
+        const attempt = this.ordinaryAttempt();
+        if (!attempt) break;
+        if (attempt.retryEnd) attempt.retryEnd.resuming = false;
+        this.retry.clear();
+        break;
+      }
+      case 'agent_settled': {
+        const attempt = this.ordinaryAttempt();
+        if (!attempt) break;
+        this.retry.clear();
+        this.finishRetry(attempt, event.aborted);
+        break;
+      }
       case 'compaction_start':
         if (event.reason === 'manual' && this.manualCompaction?.cancelled) this.session.abortCompaction();
         this.compaction('running', event.reason);
@@ -188,6 +237,19 @@ export class WorkerConversation {
       case 'tool_execution_end': this.timeline.onToolExecutionEnd(event, manager); break;
       case 'entry_appended': this.timeline.publishSessionEntry(event.entry, manager); break;
     }
+  }
+
+  private ordinaryAttempt(): Attempt | undefined {
+    const attempt = this.attempt;
+    return attempt && !attempt.extension && this.timeline.currentCorrelation() === attempt.correlation ? attempt : undefined;
+  }
+
+  private finishRetry(attempt: Attempt, aborted = false): void {
+    const ending = attempt.retryEnd;
+    attempt.retryEnd = undefined;
+    if (!ending || this.timeline.currentGroupId !== ending.groupId) return;
+    // SDK 在等待被取消时不会另发 agent_end；无 assistant 输入表示已核实的中断。
+    this.timeline.onAgentEnd(aborted || attempt.cancelled || ending.cancelled ? undefined : ending.messages);
   }
 
   replyScope(frame: ClientFrame) {
@@ -218,10 +280,21 @@ export class WorkerConversation {
     const invalid = this.requestScope.invalidReason(frame.channel_id, { sessionId: frame.session_id,
       ...('leaf_id' in frame ? { leafId: frame.leaf_id } : {}) });
     if (invalid) return this.requestScope.resetFrame(frame.channel_id, invalid);
-    if (frame.type === 'ping') { this.statusBinding.renew(frame.channel_id); this.details.renew(frame.channel_id); return { ...direct, type: 'pong' }; }
+    if (frame.type === 'ping') {
+      this.statusBinding.renew(frame.channel_id);
+      this.details.renew(frame.channel_id);
+      return { ...direct, type: 'pong', ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
+        ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
+    }
     if (frame.type === 'list_commands') return { ...direct, type: 'commands_list', ...listCommands(this.session) };
     if (frame.type === 'user_message_status_request') return this.status(frame, this.knownReceipt(owner, frame.client_request_id));
     if (frame.type === 'session_status_subscribe') { this.statusBinding.subscribe(frame); return; }
+    if (frame.type === 'retry_subscribe') return this.retry.subscribe(frame, owner);
+    if (frame.type === 'retry_cancel') {
+      const result = this.retry.cancel(frame, owner);
+      if (result.result === 'accepted' && this.attempt?.retryEnd) this.attempt.retryEnd.cancelled = true;
+      return result;
+    }
     if (frame.type === 'tool_details_open') return this.details.open(frame, emit);
     if (frame.type === 'tool_details_close') { this.details.close(frame.channel_id, frame.subscription_id); return; }
     if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
@@ -243,7 +316,7 @@ export class WorkerConversation {
 
   async dispose(): Promise<void> {
     this.closed = true; this.cancel(); this.liveOutput.stop(); this.queue.length = 0;
-    this.statusService.dispose(); this.details.dispose(); this.channels.clear(); this.steered.clear();
+    this.statusService.dispose(); this.details.dispose(); this.retry.dispose(); this.channels.clear(); this.steered.clear();
     await this.run;
     await this.resources.dispose();
   }
@@ -256,6 +329,7 @@ export class WorkerConversation {
     }
     if (this.attempt?.owner === owner) {
       this.attempt.cancelled = true;
+      this.retry.clear();
       this.commandRun.cancel();
       this.session.clearQueue();
       void this.session.abort().catch(() => undefined);
@@ -270,6 +344,7 @@ export class WorkerConversation {
 
   cancel(): void {
     if (this.attempt) this.attempt.cancelled = true;
+    this.retry.clear();
     this.commandRun.cancel();
     this.cancelCompaction();
   }
@@ -288,7 +363,7 @@ export class WorkerConversation {
   }
 
   private closeChannel(id: string): void {
-    this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.details.closeChannel(id);
+    this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.details.closeChannel(id); this.retry.close(id);
   }
 
   private openChannel(id: string, owner: string, advanced: boolean): boolean {
@@ -528,6 +603,10 @@ export class WorkerConversation {
       }
     } catch { /* SDK 拒绝或抛错不证明当前消息未执行。 */ }
     finally {
+      if (this.attempt === attempt && !attempt.extension) {
+        this.retry.clear();
+        this.finishRetry(attempt);
+      }
       this.timeline.onTurnEnd(this.session.sessionManager);
       if (attempt.pendingSteers) {
         // 扩展回合可能先于插队的异步输入钩子结束；不让迟到的 steering 泄入下一轮。

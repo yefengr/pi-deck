@@ -26,19 +26,19 @@
 
 ### A2. 模型可用思考级别约束与自动重试可见性
 
-- **目标**：思考级别菜单只开放当前模型支持的档位；模型限流/瞬断触发自动重试时，前端明确展示重试进度并允许取消重试。
-- **涉及模块**：
-  - `packages/protocol/src/session/`：`models_list` / `model_set` 结果补充当前模型可选字段 `available_thinking_levels`；新增 `retry_activity` 服务端推送帧（`status: retrying | completed | failed | cancelled`、`source: agent | compaction | branch_summary`、`attempt`、`max_attempts`、`delay_ms?`）与 `abort_retry` 客户端帧。
-  - `host/src/worker/session.ts`、`host/src/worker/conversation.ts`：读取 `session.getAvailableThinkingLevels()`；订阅 `auto_retry_start` / `auto_retry_end` / `summarization_retry_*` 事件并投影；处理 `abort_retry`（仅允许当前回合发起 Owner 取消）。
-  - `pwa/src/components/pwa/composer-command-menu.tsx`、`pwa-app.tsx`：动态渲染思考级别选项；在会话提示区展示重试倒计时与「停止重试」入口。
-- **实施步骤**：
-  1. 扩展协议 schema 与单测，确保新增字段可选、旧端解析兼容。
-  2. 在 Worker 接入 `getAvailableThinkingLevels()` 与重试事件订阅、`abortRetry()` 鉴权。
-  3. 在 PWA 更新思考菜单过滤逻辑和重试状态条（与既有 `operationHint` / 压缩提示条按优先级互斥）。
-  4. 使用 loopback 假模型模拟 429/瞬断重试与手动取消重试，补齐自动化回归。
-- **验收标准**：
-  - [ ] 不支持推理的模型不再展示误导性的高思考档位；切换模型后思考档位菜单与实际生效值同步。
-  - [ ] 自动重试触发后 PWA 显示第 `N/M` 次重试状态，点击停止后 Worker 立即中止重试且不产生重复提交。
+先交付 A2.1，再单独实施 A2.2。保持新旧端兼容，不沿用 A1 的配套版本切换例外。
+
+#### A2.1 当前模型的思考档位
+
+- Host 使用 Pi SDK `getAvailableThinkingLevels()`，将列表和同一次读回的实际生效档位一起返回。切换模型后以 SDK 实际值为准，`thinking_set` 保留 SDK 对不支持档位的校正。
+- 旧端会拒绝未知字段，所以正式会话保留现有请求；独立只读探针拿到匹配回显后，才请求携带档位的回复。协议细节见 [Session v2](../../reference/protocol-v3.md#6-受管会话内层)。没有回显时维持旧行为；已确认支持但还没取得列表时不展示猜测档位。
+- 验收：不推理的模型只显示 `off`；切换模型即更新选项及实际档位；迟到回复不能覆盖新模型，重连重新确认；新旧端任一端未升级时仍能按原流程切换模型与思考档位。
+
+#### A2.2 普通对话的自动重试
+
+- 仅投影普通对话的自动重试：显示第 `N/M` 次和剩余等待时间。仅当前回合发起 Owner 可以取消尚未发出的重试，不清队列；请求已经发出时继续使用现有的「停止」。压缩和分支摘要不纳入本切片。
+- 断线重连以 Host 的当前重试状态为准：仍在等待才恢复提示，不沿用旧倒计时。通过独立只读订阅按通道投递快照，取消请求绑定订阅和某一段等待，迟到请求不得取消后续重试。具体字段与兼容规则见 [Session v2](../../reference/protocol-v3.md#6-受管会话内层)。
+- 验收：用 loopback 模型触发 429／瞬断，覆盖重试等待、取消后队列继续、重连恢复、非发起者及迟到取消被拒绝。
 
 ### A3. 会话命名（`/name`）与热重载（`/reload`）
 

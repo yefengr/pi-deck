@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import type { ClientFrame, ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import { MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { generateOwnerKeyPair } from "@/lib/pi-deck/crypto";
 import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
@@ -19,6 +20,8 @@ const CURSOR = "44444444-4444-4444-8444-444444444444";
 const SLOT = "55555555-5555-4555-8555-555555555555";
 const SESSION = "66666666-6666-4666-8666-666666666666";
 const RUNTIME = "77777777-7777-4777-8777-777777777777";
+const ALPHA: WireModel = { provider: "local", id: "alpha", name: "Alpha", reasoning: true, context_window: 1000, vision: false };
+const BETA: WireModel = { ...ALPHA, id: "beta", name: "Beta", reasoning: false };
 const slot: SlotSummary = { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "ready", runtime_instance_id: RUNTIME };
 type Listener = (value: unknown) => void;
 type TestRelay = {
@@ -124,9 +127,9 @@ async function mountConsole(endpoints = false) {
   await expect.element(screen.getByRole("button", { name: "Start Demo", exact: true })).toBeVisible();
   return screen;
 }
-function readySession(channel: TestChannel, advanced: boolean) {
+function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION) {
   const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id, session_id: SESSION, leaf_id: null, head_seq: 0, self_sender_ref: "self", ...(advanced ? { tool_details: 1 as const } : {}) });
+  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id, session_id: sessionId, leaf_id: null, head_seq: 0, self_sender_ref: "self", ...(advanced ? { tool_details: 1 as const } : {}) });
 }
 async function enterSession(advanced = false) {
   const screen = await mountConsole(true);
@@ -140,12 +143,167 @@ async function enterSession(advanced = false) {
 function resetSession(channel: TestChannel) {
   channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
 }
+function retrySubscriptions(channel: TestChannel) {
+  return channel.frames.filter((frame) => frame.type === "retry_subscribe");
+}
+function retryCancellations(channel: TestChannel) {
+  return channel.frames.filter((frame) => frame.type === "retry_cancel");
+}
+type RetryState = Extract<ServerFrame, { type: "retry_state" }>;
+type WaitingRetry = Extract<RetryState, { status: "waiting" }>;
+function retryWaiting(channel: TestChannel, overrides: Partial<WaitingRetry> = {}) {
+  channel.emit({ protocol_version: 2, type: "retry_state", target_channel_id: channel.channelId, session_id: SESSION, subscription_id: retrySubscriptions(channel)[0].id,
+    revision: 0, status: "waiting", retry_id: "retry-one", attempt: 1, max_attempts: 3, remaining_ms: 60_000, can_cancel: true, ...overrides });
+}
+function retryResult(channel: TestChannel, result: Extract<ServerFrame, { type: "retry_cancel_result" }>["result"], overrides: Partial<Extract<ServerFrame, { type: "retry_cancel_result" }>> = {}) {
+  const request = retryCancellations(channel).at(-1)!;
+  channel.emit({ protocol_version: 2, type: "retry_cancel_result", target_channel_id: channel.channelId, session_id: request.session_id,
+    subscription_id: request.subscription_id, in_reply_to: request.id, retry_id: request.retry_id, result, ...overrides });
+}
 function replyCommands(channel: TestChannel, requestId: string, name: string, target = channel.channelId) {
   channel.emit({ protocol_version: 2, type: "commands_list", target_channel_id: target, in_reply_to: requestId, commands: [{ name, source: "skill" }], truncated: false });
 }
 function replyCompact(channel: TestChannel, requestId: string, phase: "accepted" | "completed" | "cancelled") {
   channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_compact", phase });
 }
+
+function modelLists(channel: TestChannel) {
+  return channel.frames.filter((frame) => frame.type === "list_models");
+}
+function thinkingLevelsProbe(channel: TestChannel) {
+  return channel.frames.find((frame) => frame.type === "ping" && frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY)!;
+}
+function acknowledgeThinkingLevels(channel: TestChannel, requestId: string, target = channel.channelId) {
+  channel.emit({ protocol_version: 2, type: "pong", target_channel_id: target, in_reply_to: requestId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
+}
+function replyModels(channel: TestChannel, requestId: string, current: WireModel, thinking: ThinkingLevel, levels?: ThinkingLevel[]) {
+  channel.emit({ protocol_version: 2, type: "models_list", target_channel_id: channel.channelId, in_reply_to: requestId, models: [ALPHA, BETA], current,
+    thinking_level: thinking, ...(levels ? { available_thinking_levels: levels } : {}) });
+}
+function modelSettings(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  return screen.getByRole("button", { name: /^Model and thinking settings, current/ });
+}
+async function showThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  await modelSettings(screen).click();
+  await screen.getByRole("menuitem", { name: /^Thinking level/ }).click();
+}
+
+test.each(["silent", "protocol_error", "plain_pong"])("a %s legacy probe keeps model discovery and actions usable without opt-in", async (result) => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const [initial] = modelLists(channel);
+    const probe = thinkingLevelsProbe(channel);
+    expect(probe).toMatchObject({ channel_id: channel.channelId, session_id: SESSION });
+    expect(probe.id).not.toBe(initial.id);
+    expect(initial).not.toHaveProperty("model_thinking_levels");
+    if (result === "protocol_error") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: probe.id, code: "invalid_message", message: "private probe failure" });
+    if (result === "plain_pong") channel.emit({ protocol_version: 2, type: "pong", target_channel_id: channel.channelId, in_reply_to: probe.id });
+    expect(modelLists(channel)).toHaveLength(1);
+    replyModels(channel, initial.id, ALPHA, "medium");
+    await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Alpha, thinking level medium");
+    await showThinking(screen);
+    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(modelSettings(screen)).toHaveFocus();
+    await modelSettings(screen).click();
+    await screen.getByRole("menuitem", { name: /^Change model/ }).click();
+    await screen.getByRole("menuitem", { name: /local \/ Beta/ }).click();
+    await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
+    const change = channel.frames.find((frame) => frame.type === "model_set")!;
+    expect(change).toMatchObject({ provider: "local", model_id: BETA.id });
+    expect(change).not.toHaveProperty("model_thinking_levels");
+    channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: change.id, action: "model_set", model: BETA, thinking_level: "off" });
+    await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Beta, thinking level off");
+    expect(modelLists(channel).every((request) => !request.model_thinking_levels)).toBe(true);
+    expect(document.querySelector(".pwa-status-error")).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+test("a correlated thinking probe enables the real ordered choices and preserves actual action results", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const probe = thinkingLevelsProbe(channel);
+    const [initial] = modelLists(channel);
+    acknowledgeThinkingLevels(channel, probe.id, "wrong-channel");
+    acknowledgeThinkingLevels(channel, initial.id);
+    expect(modelLists(channel)).toHaveLength(1);
+    acknowledgeThinkingLevels(channel, probe.id);
+    acknowledgeThinkingLevels(channel, probe.id);
+    expect(modelLists(channel)).toHaveLength(2);
+    expect(modelLists(channel).at(-1)).toMatchObject({ session_id: SESSION, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
+
+    await showThinking(screen);
+    const latest = modelLists(channel).at(-1)!;
+    replyModels(channel, initial.id, BETA, "off");
+    await expect.element(screen.getByText("Available thinking levels not confirmed.", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).not.toBeInTheDocument();
+    replyModels(channel, latest.id, ALPHA, "medium", ["xhigh", "off", "medium"]);
+    await expect.element(screen.getByRole("menuitem", { name: /medium/ })).toHaveAttribute("data-selected", "true");
+    const group = screen.getByRole("group", { name: "Thinking level" }).element();
+    expect([...group.querySelectorAll(".pwa-command-choice")].map((choice) => choice.textContent)).toEqual(["xhigh", "off", "medium"]);
+    await screen.getByRole("menuitem", { name: "xhigh", exact: true }).click();
+    await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "thinking_set")).toMatchObject({ level: "xhigh" }));
+    const update = channel.frames.find((frame) => frame.type === "thinking_set")!;
+    expect(update).not.toHaveProperty("model_thinking_levels");
+    channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: update.id, action: "thinking_set", thinking_level: "off" });
+    await showThinking(screen);
+    await expect.element(screen.getByRole("menuitem", { name: /off/ })).toHaveAttribute("data-selected", "true");
+    await screen.getByRole("menuitem", { name: "Back", exact: true }).click();
+    await screen.getByRole("menuitem", { name: /^Change model/ }).click();
+    const beforeSwitch = modelLists(channel).at(-1)!;
+    await screen.getByRole("menuitem", { name: /local \/ Beta/ }).click();
+    await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toMatchObject({ model_id: BETA.id, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY }));
+    const change = channel.frames.find((frame) => frame.type === "model_set")!;
+    channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: change.id, action: "model_set", model: BETA, thinking_level: "off", available_thinking_levels: [] });
+    expect(modelLists(channel).at(-1)?.id).toBe(beforeSwitch.id);
+    replyModels(channel, beforeSwitch.id, ALPHA, "medium", ["medium", "high"]);
+    await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Beta, thinking level off");
+    await showThinking(screen);
+    await expect.element(screen.getByText("No thinking levels available.", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("menuitem", { name: "xhigh", exact: true })).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test("defers probe refresh during a legacy model change and discards it across a new session", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium");
+    await modelSettings(screen).click();
+    await screen.getByRole("menuitem", { name: /^Change model/ }).click();
+    await screen.getByRole("menuitem", { name: /local \/ Beta/ }).click();
+    await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
+    const change = channel.frames.find((frame) => frame.type === "model_set")!;
+    expect(change).not.toHaveProperty("model_thinking_levels");
+    const beforeAck = modelLists(channel).length;
+    const oldProbe = thinkingLevelsProbe(channel);
+    acknowledgeThinkingLevels(channel, oldProbe.id);
+    expect(modelLists(channel)).toHaveLength(beforeAck);
+    channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: change.id, action: "model_set", model: BETA, thinking_level: "off" });
+    expect(modelLists(channel)).toHaveLength(beforeAck + 1);
+    const query = modelLists(channel).at(-1)!;
+    expect(query).toMatchObject({ model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
+    replyModels(channel, query.id, BETA, "off", ["off"]);
+    await showThinking(screen);
+    await expect.element(screen.getByRole("menuitem", { name: /off/ })).toHaveAttribute("data-selected", "true");
+    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+
+    channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
+    await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
+    const replacement = harness.channels[1];
+    const newSession = "88888888-8888-4888-8888-888888888888";
+    readySession(replacement, true, newSession);
+    const newProbe = thinkingLevelsProbe(replacement);
+    expect(newProbe).toMatchObject({ session_id: newSession });
+    acknowledgeThinkingLevels(channel, newProbe.id);
+    acknowledgeThinkingLevels(replacement, oldProbe.id);
+    expect(modelLists(replacement)).toHaveLength(1);
+    expect(modelLists(replacement)[0]).not.toHaveProperty("model_thinking_levels");
+    replyModels(replacement, modelLists(replacement)[0].id, ALPHA, "medium");
+    await showThinking(screen);
+    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).toBeVisible();
+  } finally { await screen.unmount(); }
+});
 
 test("matches command discovery to the ready session and ignores stale requests after reset", async () => {
   const { screen, channel } = await enterSession(true);
@@ -190,6 +348,113 @@ test("matches command discovery to the ready session and ignores stale requests 
     await expect.element(item("/skill:after-error")).not.toBeInTheDocument();
     expect(document.querySelector(".pwa-status-error")).toBeNull();
     expect(harness.channels).toHaveLength(2);
+  } finally { await screen.unmount(); }
+});
+
+test("correlates retry snapshots and cancellation, reads the latest leaf, and waits for an idle snapshot", async () => {
+  const { screen, channel } = await enterSession(true);
+  const cancel = screen.getByRole("button", { name: "Cancel retry", exact: true });
+  const waiting = screen.getByText(/^Automatic retry 1\/3 in about \d+s$/);
+  try {
+    const [subscription] = retrySubscriptions(channel);
+    expect(subscription).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, leaf_id: null });
+    expect(channel.frames.filter((frame) => frame.id === subscription.id)).toHaveLength(1);
+    readySession(channel, true);
+    expect(retrySubscriptions(channel)).toHaveLength(1);
+    retryWaiting(channel, { revision: 99, target_channel_id: "wrong-channel" });
+    retryWaiting(channel, { revision: 99, session_id: "wrong-session" });
+    retryWaiting(channel, { revision: 99, subscription_id: "wrong-subscription" });
+    await expect.element(cancel).not.toBeInTheDocument();
+    retryWaiting(channel);
+    await expect.element(waiting).toBeVisible();
+    await expect.element(cancel).toBeEnabled();
+    retryWaiting(channel, { revision: 1 });
+    retryWaiting(channel, { revision: 1, attempt: 2, can_cancel: false });
+    retryWaiting(channel, { revision: 0, attempt: 2, can_cancel: false });
+
+    const leaf = "retry-new-leaf";
+    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: leaf, event: {
+      kind: "user", event_id: "retry-user-event", event_seq: 1, message_id: "retry-user-event", group_id: "retry-group", session_id: SESSION, leaf_id: leaf, timestamp: 2,
+      blocks: [{ type: "text", text: "Append while waiting" }], origin: "extension", delivery: "normal", status: "committed",
+    } });
+    await expect.element(screen.getByText("Append while waiting", { exact: true })).toBeVisible();
+    expect(retrySubscriptions(channel)).toHaveLength(1);
+    await expect.element(waiting).toBeVisible();
+    const button = cancel.element() as HTMLButtonElement;
+    button.click(); button.click();
+    expect(retryCancellations(channel)).toHaveLength(1);
+    expect(retryCancellations(channel)[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, leaf_id: leaf, subscription_id: subscription.id, retry_id: "retry-one" });
+    expect(retryCancellations(channel)[0].id).not.toBe(subscription.id);
+    retryResult(channel, "not_waiting", { retry_id: "wrong-retry" });
+    retryResult(channel, "not_waiting", { in_reply_to: "wrong-cancel" });
+    retryWaiting(channel, { revision: 2 });
+    await expect.element(waiting).toBeVisible();
+    await expect.element(cancel).toBeDisabled();
+    retryResult(channel, "accepted");
+    await expect.element(cancel).not.toBeInTheDocument();
+    await expect.element(waiting).toBeVisible();
+    channel.emit({ protocol_version: 2, type: "retry_state", target_channel_id: channel.channelId, session_id: SESSION, subscription_id: subscription.id, revision: 3, status: "idle" });
+    await expect.element(waiting).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test("shows an observation-only retry and applies guarded cancellation outcomes", async () => {
+  const { screen, channel } = await enterSession();
+  const cancel = screen.getByRole("button", { name: "Cancel retry", exact: true });
+  try {
+    retryWaiting(channel, { can_cancel: false });
+    await expect.element(screen.getByText(/^Automatic retry 1\/3/)).toBeVisible();
+    await expect.element(cancel).not.toBeInTheDocument();
+    retryWaiting(channel, { revision: 1 });
+    await cancel.click();
+    retryResult(channel, "forbidden");
+    retryWaiting(channel, { revision: 2 });
+    await expect.element(screen.getByText("You can't cancel this retry.", { exact: true })).toBeVisible();
+    await expect.element(cancel).not.toBeInTheDocument();
+    expect(retryCancellations(channel)).toHaveLength(1);
+    retryWaiting(channel, { revision: 3, retry_id: "retry-two", attempt: 2 });
+    await cancel.click();
+    const request = retryCancellations(channel).at(-1)!;
+    channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: request.id, code: "invalid_message", message: "private cancel failure" });
+    await expect.element(screen.getByText("Retry cancellation not confirmed.", { exact: true })).toBeVisible();
+    expect(document.querySelector(".pwa-status-error")).toBeNull();
+    retryWaiting(channel, { revision: 4, retry_id: "retry-three", attempt: 3 });
+    await cancel.click();
+    retryResult(channel, "not_waiting");
+    await expect.element(screen.getByText(/^Automatic retry 3\/3/)).not.toBeInTheDocument();
+    await expect.element(cancel).not.toBeInTheDocument();
+    expect(retryCancellations(channel)).toHaveLength(3);
+  } finally { await screen.unmount(); }
+});
+
+test("clears retry state on reset and offline, then trusts only a fresh subscription", async () => {
+  const { screen, channel } = await enterSession();
+  const cancel = screen.getByRole("button", { name: "Cancel retry", exact: true });
+  try {
+    const [first] = retrySubscriptions(channel);
+    retryWaiting(channel);
+    await cancel.click();
+    resetSession(channel);
+    await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
+    await expect.element(cancel).not.toBeInTheDocument();
+    const replacement = harness.channels[1];
+    readySession(replacement, false);
+    const [next] = retrySubscriptions(replacement);
+    expect(next.id).not.toBe(first.id);
+    expect(replacement.channelId).toBe(channel.channelId);
+    retryWaiting(channel, { subscription_id: next.id, revision: 99 });
+    retryWaiting(replacement, { subscription_id: first.id, revision: 99 });
+    replacement.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: replacement.channelId, in_reply_to: retryCancellations(channel)[0].id, code: "invalid_leaf", message: "private stale cancel" });
+    await expect.element(screen.getByText(/^Automatic retry/)).not.toBeInTheDocument();
+    retryWaiting(replacement, { attempt: 2, remaining_ms: 12_000 });
+    retryResult(channel, "not_waiting", { subscription_id: next.id });
+    await expect.element(screen.getByText(/^Automatic retry 2\/3 in about 1[012]s$/)).toBeVisible();
+    await expect.element(cancel).toBeEnabled();
+    expect(retryCancellations(replacement)).toHaveLength(0);
+    expect(document.querySelector(".pwa-status-error")).toBeNull();
+    harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
+    await expect.element(cancel).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(replacement.closed).toBe(true));
   } finally { await screen.unmount(); }
 });
 
@@ -265,7 +530,7 @@ test.each([1280, 390])("zero-worker device opens a live control console, not a s
 test("does not auto-enter the only worker, and returns to console through navigation", async () => {
   const { screen, channel } = await enterSession();
   try {
-    expect(channel.frames.map((frame) => frame.type)).toEqual(["session_hello"]);
+    expect(channel.frames.map((frame) => frame.type)).toEqual(["session_hello", "retry_subscribe"]);
     await screen.getByRole("button", { name: /^Projects & instances/ }).click();
     await expect.element(screen.getByText("Device control online", { exact: true }).last()).toBeVisible();
     expect(channel.closed).toBe(true);
@@ -286,9 +551,11 @@ test("removing the selected slot never opens the other online slot implicitly", 
   } finally { await screen.unmount(); }
 });
 
-test("head-zero session sends normal text without queue snapshots, retaining unknown delivery", async () => {
+test.each(["silent", "unsupported_type"] as const)("a %s legacy retry subscription still sends normal text without queue snapshots", async (result) => {
   const { screen, channel } = await enterSession();
   try {
+    const [subscription] = retrySubscriptions(channel);
+    if (result === "unsupported_type") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId, in_reply_to: subscription.id, code: result, message: "private subscription failure" });
     await screen.getByPlaceholder("Message your agent…").fill("hello minimal worker");
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
     const sent = channel.frames.find((frame) => frame.type === "user_message");
@@ -297,6 +564,8 @@ test("head-zero session sends normal text without queue snapshots, retaining unk
     expect(sent).not.toHaveProperty("streaming_behavior");
     channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id, session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, status: "unknown_delivery" });
     await expect.element(screen.getByText("Not confirmed", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Cancel retry", exact: true })).not.toBeInTheDocument();
+    expect(document.querySelector(".pwa-status-error")).toBeNull();
     expect(channel.frames.some((frame) => ["list_models", "session_status_request", "attachment_capabilities_request", "user_message_status_request"].includes(frame.type))).toBe(false);
     const db = await openPwaDatabase();
     expect(await db.events.count()).toBe(0);

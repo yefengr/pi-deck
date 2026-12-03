@@ -123,6 +123,109 @@
       }
     },
     {
+      "id": "model-thinking-capability-ping",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "ping",
+        "id": "model-options-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "model_thinking_levels": 1
+      }
+    },
+    {
+      "id": "model-thinking-capability-pong",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "pong",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "model-options-1",
+        "model_thinking_levels": 1
+      }
+    },
+    {
+      "id": "models-list-with-thinking-levels",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "models_list",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "models-1",
+        "models": [],
+        "current": { "id": "synthetic-1", "name": "Synthetic model", "provider": "fixture", "reasoning": false, "context_window": 8192, "vision": false },
+        "thinking_level": "off",
+        "available_thinking_levels": ["off"]
+      }
+    },
+    {
+      "id": "retry-subscribe",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "retry_subscribe",
+        "id": "retry-subscription-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null
+      }
+    },
+    {
+      "id": "retry-state-waiting",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "retry_state",
+        "target_channel_id": "channel-1",
+        "session_id": "session-1",
+        "subscription_id": "retry-subscription-1",
+        "revision": 1,
+        "status": "waiting",
+        "retry_id": "wait-1",
+        "attempt": 1,
+        "max_attempts": 3,
+        "remaining_ms": 1000,
+        "can_cancel": true
+      }
+    },
+    {
+      "id": "retry-cancel",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "retry_cancel",
+        "id": "retry-cancel-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "subscription_id": "retry-subscription-1",
+        "retry_id": "wait-1"
+      }
+    },
+    {
+      "id": "retry-cancel-result",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "retry_cancel_result",
+        "target_channel_id": "channel-1",
+        "session_id": "session-1",
+        "subscription_id": "retry-subscription-1",
+        "in_reply_to": "retry-cancel-1",
+        "retry_id": "wait-1",
+        "result": "accepted"
+      }
+    },
+    {
       "id": "list-commands",
       "direction": "client",
       "valid": true,

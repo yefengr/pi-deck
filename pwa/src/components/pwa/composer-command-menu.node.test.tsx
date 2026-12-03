@@ -137,6 +137,25 @@ test("renders every thinking level and marks the active level", () => {
   expect(html).toMatch(/aria-label="Current thinking level"/);
 });
 
+test("uses only the reported thinking choices in host order without assuming which is active", () => {
+  const html = renderSettings("thinking", { availableThinkingLevels: ["xhigh", "off", "low"] });
+
+  expect([...html.matchAll(/<span>(xhigh|off|low)<\/span>/g)].map((match) => match[1])).toEqual(["xhigh", "off", "low"]);
+  expect(html.match(/role="menuitem"/g)).toHaveLength(4);
+  expect(html).not.toContain("Current thinking level");
+});
+
+test.each([
+  { availableThinkingLevels: null, message: "Available thinking levels not confirmed." },
+  { availableThinkingLevels: [], message: "No thinking levels available." },
+])("does not fall back to legacy choices for %j", ({ availableThinkingLevels, message }) => {
+  const html = renderSettings("thinking", { availableThinkingLevels });
+
+  expect(html).toContain(message);
+  expect(html.match(/role="menuitem"/g)).toHaveLength(1);
+  expect(html).toContain("Back");
+});
+
 test("keeps Back enabled when model and thinking choices are pending", () => {
   for (const view of ["models", "thinking"] as const) {
     const html = renderSettings(view, { pendingAction: "model_set" });

@@ -18,6 +18,7 @@ import { Client, controlRoute, bulkRoute, withLimit } from '../../relay/test/cli
 const CLI = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url));
 const exec = promisify(execFile);
 const requestTimeout = 12_000;
+const retryMarker = 'fixture-retry-twice';
 
 export async function eventually(fn, timeout = 6000) {
   const until = Date.now() + timeout;
@@ -43,6 +44,7 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
   const relays = new Set();
   const modelSockets = new Set();
   const inputs = [];
+  let retryInputs = 0;
   const model = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return; }
     const raw = [];
@@ -52,6 +54,13 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
     const input = { text, outputClosed: false };
     inputs.push(input);
     res.on('close', () => { input.outputClosed = true; });
+    // 只让标记输入的前两次请求失败，SDK 是否重试由测试临时配置决定。
+    if (text.includes(retryMarker) && ++retryInputs <= 2) {
+      res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
+        message: 'Synthetic rate limit', type: 'rate_limit_error', code: 'rate_limit_exceeded',
+      } }));
+      return;
+    }
     // 只让带合成标记的第一轮触发 SDK 上下文溢出；压缩后的同一用户轮可以重试成功。
     if (text.includes('fixture-overflow') && inputs.filter((entry) => entry.text.includes('fixture-overflow')).length === 1) {
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {

@@ -108,6 +108,7 @@ type MessageComposerProps = {
   commandCurrentModel: WireModel | null;
   commandCurrentModelFallback: string | null;
   commandThinking: ThinkingLevel;
+  commandAvailableThinkingLevels?: readonly ThinkingLevel[] | null;
   commandPendingAction: ComposerCommandAction | null;
   commands?: readonly WireCommand[];
   commandsTruncated?: boolean;
@@ -174,6 +175,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   commandCurrentModel,
   commandCurrentModelFallback,
   commandThinking,
+  commandAvailableThinkingLevels,
   commandPendingAction,
   commands,
   commandsTruncated,
@@ -564,6 +566,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
                   currentModel={commandCurrentModel}
                   currentModelFallback={commandCurrentModelFallback}
                   thinking={commandThinking}
+                  availableThinkingLevels={commandAvailableThinkingLevels}
                   onSetModel={(model) => closeModelThen(() => onSetModel(model))}
                   onSetThinking={(level) => closeModelThen(() => onSetThinking(level))}
                 />

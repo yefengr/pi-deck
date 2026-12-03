@@ -39,6 +39,12 @@ export const en = {
     historyLoading: "Loading local history…",
     historyError: "Could not read saved conversations.",
   },
+  agentRetry: {
+    waiting: (attempt: number, maxAttempts: number, seconds: number) => `Automatic retry ${attempt}/${maxAttempts} in about ${seconds}s`,
+    cancel: "Cancel retry",
+    forbidden: "You can't cancel this retry.",
+    unconfirmed: "Retry cancellation not confirmed.",
+  },
   files: {
     view: "View",
     viewImage: "View image",
@@ -355,6 +361,8 @@ export const en = {
     currentModel: "Current model",
     noModels: "No models available.",
     thinkingLevel: "Thinking level",
+    noThinkingLevels: "No thinking levels available.",
+    thinkingLevelsUnconfirmed: "Available thinking levels not confirmed.",
     currentThinkingLevel: "Current thinking level",
     thinkingLevelValue: (level: string) => `Thinking level: ${level}`,
     modelChipLabel: (model: string, level: string) => `Model and thinking settings, current ${model}, thinking level ${level}`,

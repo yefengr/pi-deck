@@ -94,6 +94,7 @@ export type ComposerModelSettingsMenuPanelProps = {
   currentModel: WireModel | null;
   currentModelFallback: string | null;
   thinking: ThinkingLevel;
+  availableThinkingLevels?: readonly ThinkingLevel[] | null;
   onSetModel: (model: WireModel) => void;
   onSetThinking: (level: ThinkingLevel) => void;
   onBack: () => void;
@@ -164,6 +165,7 @@ export function ComposerModelSettingsMenuPanel({
   currentModel,
   currentModelFallback,
   thinking,
+  availableThinkingLevels,
   onSetModel,
   onSetThinking,
   onBack,
@@ -195,15 +197,16 @@ export function ComposerModelSettingsMenuPanel({
   }
 
   if (view === "thinking") {
+    const levels = availableThinkingLevels === undefined ? COMPOSER_THINKING_LEVELS : availableThinkingLevels;
     return <div ref={panelRef} className="pwa-command-menu-panel" role="group" aria-label={c.thinkingLevel}>
       <Menu.Item className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} closeMenuOnClick={false} onClick={() => changeView("thinking", onBack)}>{t.common.back}</Menu.Item>
       <Menu.Label className="pwa-command-menu-heading">{c.thinkingLevel}</Menu.Label>
-      {COMPOSER_THINKING_LEVELS.map((level) => {
+      {levels?.length ? levels.map((level) => {
         const selected = thinking === level;
         return <Menu.Item className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} key={level} disabled={actionDisabled} leftSection={<Gauge size={16} />} rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={c.currentThinkingLevel} /> : null} onClick={() => onSetThinking(level)}>
           <span className="pwa-command-copy"><span>{level}</span></span>
         </Menu.Item>;
-      })}
+      }) : <p className="pwa-command-empty" role="status">{levels === null ? c.thinkingLevelsUnconfirmed : c.noThinkingLevels}</p>}
     </div>;
   }
 
