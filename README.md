@@ -100,7 +100,7 @@ pi-deck service uninstall
 ```
 
 - `install` 只写 plist，不立即启动。常驻进程固定当前 Node 和 CLI 的绝对路径；移动或重装后，用新入口重新 `stop → install → start`。测试须同时显式指定 `--data-dir`、`--agent-dir` 和 `--label com.pi-deck.host.test-<name>`；这些目录不得与正式目录重合。
-- 启动 Node 前清空继承环境，不读取 `.zshrc`。可用 `service install --worker-env /absolute/path/to/file.json` 从自有 `0600` 文件导入白名单：`PATH`、大小写的 `HTTP_PROXY`／`HTTPS_PROXY`／`ALL_PROXY`／`NO_PROXY`、`NODE_EXTRA_CA_CERTS`。配置只写入数据目录下 `0600` 的 `worker-env.json`，供 Worker 使用，不把代理值复制到 plist。未指定时保留已有有效配置，或写入系统默认 PATH。代理变量的实际支持取决于 Worker 中的工具或模型客户端。
+- 启动 Node 前清空继承环境，不读取 `.zshrc`。Relay 代理与 Pi 模型代理独立读取本机配置，详见 [Host 代理配置](host/README.md#代理配置)。`service install --worker-env` 只用于 Worker 的 `PATH` 和 `NODE_EXTRA_CA_CERTS`。
 - `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-deck status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
 
 Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。

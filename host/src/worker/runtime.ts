@@ -1,5 +1,7 @@
 import { realpathSync } from 'node:fs';
+import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
+import { parseHttpProxyUrl } from '../proxy-url.js';
 import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
 import { createHeadlessTheme } from './headless-theme.js';
 
@@ -9,7 +11,7 @@ export type Sdk = typeof import('@earendil-works/pi-coding-agent');
 export class MissingCredentials extends Error {}
 
 export async function planSession(init: WorkerInit): Promise<{ sdk: Sdk; fresh?: SessionManager; planned: string }> {
-  if (realpathSync(process.cwd()) !== init.cwd || process.env.PI_CODING_AGENT_DIR !== init.agentDir) throw new Error('invalid context');
+  if (realpathSync.native(process.cwd()) !== init.cwd || process.env.PI_CODING_AGENT_DIR !== init.agentDir) throw new Error('invalid context');
   const sdk = await import('@earendil-works/pi-coding-agent');
   if (init.sessionPath) return { sdk, planned: init.sessionPath };
   const fresh = sdk.SessionManager.create(init.cwd, undefined, { id: init.sessionId });
@@ -21,14 +23,25 @@ export async function planSession(init: WorkerInit): Promise<{ sdk: Sdk; fresh?:
 type RuntimeHooks = { input?(source: InputSource): void; status?(payload: unknown): void; publication?: PublishFileToolOptions;
   leaseNewSession?(previousSessionId: string, sessionId: string, path: string): Promise<boolean>; };
 
+function configureModelProxy(value: string | undefined): void {
+  if (!value?.trim()) return;
+  const proxy = parseHttpProxyUrl(value);
+  if (!proxy) throw new Error('invalid Pi httpProxy');
+  // SDK 不走 Pi CLI 的代理初始化。此设置只影响当前 Worker 进程。
+  const proxyEnv = { HTTP_PROXY: proxy.href, HTTPS_PROXY: proxy.href };
+  setGlobalProxyFromEnv(proxyEnv);
+  Object.assign(process.env, proxyEnv);
+}
+
 export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: string, fresh?: SessionManager, hooks: RuntimeHooks = {}): Promise<AgentSessionRuntime> {
   const sessionManager = fresh ?? sdk.SessionManager.open(nativePath);
-  if (realpathSync(sessionManager.getCwd()) !== init.cwd || sessionManager.getSessionId() !== init.sessionId ||
+  if (realpathSync.native(sessionManager.getCwd()) !== init.cwd || sessionManager.getSessionId() !== init.sessionId ||
       sessionManager.getSessionFile() !== nativePath) throw new Error('invalid native target');
   let leasedPath = nativePath;
   let leasedId = init.sessionId;
+  let proxyInitialized = false;
   return sdk.createAgentSessionRuntime(async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
-    if (realpathSync(cwd) !== init.cwd || agentDir !== init.agentDir) throw new Error('unleased native target');
+    if (realpathSync.native(cwd) !== init.cwd || agentDir !== init.agentDir) throw new Error('unleased native target');
     const nextPath = sessionManager.getSessionFile();
     const nextId = sessionManager.getSessionId();
     if (nextPath !== leasedPath || nextId !== leasedId) {
@@ -40,6 +53,10 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       leasedId = nextId;
     }
     const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+    if (!proxyInitialized) {
+      configureModelProxy(settingsManager.getGlobalSettings().httpProxy);
+      proxyInitialized = true;
+    }
     const services = await sdk.createAgentSessionServices({
       cwd, agentDir, settingsManager,
       resourceLoaderOptions: { extensionFactories: [

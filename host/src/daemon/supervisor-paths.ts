@@ -51,13 +51,13 @@ function statOrNull(target: string, code: string): BigIntStats | null {
 }
 
 /**
- * 目录身份：realpath 后必须是目录。用于项目 cwd 以及 agentDir 校验。
+ * 目录身份：用文件系统实际路径大小写与 inode 校验目录，保持与 Worker 的 cwd 一致。
  * 符号链接目录允许，但比较的是解析后的真实路径与 inode。
  */
 export function readDirectoryIdentity(dir: string, code: string): DirectoryIdentity {
   let canonical: string;
   try {
-    canonical = realpathSync(dir);
+    canonical = realpathSync.native(dir);
   } catch {
     throw new DeckError(code);
   }

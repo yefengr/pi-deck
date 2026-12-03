@@ -115,8 +115,8 @@ syncBuiltinESMExports();
   };
   const cli = async (...args) => JSON.parse(await cliText(...args));
   const rejected = async (error, ...args) => assert.rejects(cli(...args), (failure) => failure.stderr?.includes(`"error":"${error}"`));
-  const host = async (port = server?.port) => {
-    const args = ['run', '--relay', `ws://127.0.0.1:${port}`];
+  const host = async (relayTarget = server?.port) => {
+    const args = ['run', '--relay', typeof relayTarget === 'string' ? relayTarget : `ws://127.0.0.1:${relayTarget}`];
     const child = spawn(bin ?? process.execPath, bin ? args : ['--import', hostnameStub, CLI, ...args], {
       env: runEnv, cwd: scratch, stdio: ['ignore', 'ignore', 'pipe'],
     });

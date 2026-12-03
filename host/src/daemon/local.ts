@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { z } from 'zod';
 import { sanitizeDisplayName } from './display-name.js';
@@ -7,6 +6,7 @@ import { doctor } from './environment.js';
 import type { RelayLink } from './relay.js';
 import { DeckError, type Slot, type Store } from './store.js';
 import { LIVE_STATES, slotSummary } from './supervisor-journal.js';
+import { readDirectoryIdentity } from './supervisor-paths.js';
 import type { Supervisor } from './supervisor.js';
 
 const id = z.string().uuid().refine((value) => value === value.toLowerCase());
@@ -77,18 +77,10 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
     }
     case 'project-list': return store.state.projects.map(({ project_id, name, cwd }) => ({ project_id, name, cwd }));
     case 'project-add': {
-      let cwd: string;
-      let stats;
-      try {
-        cwd = realpathSync(resolve(cmd.path));
-        stats = statSync(cwd, { bigint: true });
-        if (!stats.isDirectory()) throw new DeckError('project_unavailable');
-      } catch { throw new DeckError('project_unavailable'); }
-      const dev = String(stats.dev);
-      const ino = String(stats.ino);
+      const { path: cwd, dev, ino } = readDirectoryIdentity(resolve(cmd.path), 'project_unavailable');
       const prior = store.state.projects.find((project) => project.cwd === cwd || (project.dev === dev && project.ino === ino));
       if (prior) {
-        if (prior.dev !== dev || prior.ino !== ino) throw new DeckError('project_unavailable');
+        if (prior.cwd !== cwd || prior.dev !== dev || prior.ino !== ino) throw new DeckError('project_unavailable');
         return { project_id: prior.project_id, name: prior.name };
       }
       const project = { project_id: randomUUID(), name: sanitizeDisplayName(basename(cwd)) ?? 'Project', cwd, dev, ino };
