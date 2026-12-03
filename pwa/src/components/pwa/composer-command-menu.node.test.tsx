@@ -65,19 +65,21 @@ test("renders only the new and compact Pi commands in the slash menu", () => {
   expect(html).not.toMatch(/Thinking level/);
 });
 
-test("groups discovered commands, preserves spelling and reports truncation without listing extensions", () => {
+test("groups discovered commands by source, preserves spelling and reports truncation", () => {
   const commands: WireCommand[] = [
-    { name: "skill:Review", source: "skill" }, { name: "Daily", source: "prompt" }, { name: "hidden", source: "extension" },
+    { name: "skill:Review", source: "skill" }, { name: "Daily", source: "prompt" }, { name: "ReviewNow", source: "extension" },
   ];
   const list = renderSession({ commands, truncated: true });
   expect(list).toContain('role="group" aria-label="Built-in commands"');
   expect(list).toContain('role="group" aria-label="Skills"');
   expect(list).toContain('role="group" aria-label="Prompt templates"');
+  expect(list).toContain('role="group" aria-label="Extension commands"');
+  expect(list).toContain("/ReviewNow");
   expect(list).toContain("Only part of the command list is shown.");
-  expect(list).not.toContain("/hidden");
   const filtered = renderSession({ commands, prefix: "sKILL:r" });
   expect(filtered).toContain("/skill:Review");
   expect(filtered).not.toContain("/Daily");
+  expect(filtered).not.toContain("/ReviewNow");
   expect(filtered).not.toContain("/compact");
   expect(renderSession({ commands, prefix: "eview" })).toContain("No matching commands.");
 });

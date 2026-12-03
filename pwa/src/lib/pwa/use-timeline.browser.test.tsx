@@ -316,7 +316,7 @@ test("an oversized queue reports capacity without replacing existing messages", 
     const snapshot: Extract<ServerFrame, { type: "queued_message_state" }> = {
       protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId,
       leaf_id: scope.leafId, snapshot_id: "too-large", chunk_index: 0, final: true,
-      items: Array.from({ length: 129 }, (_, index) => ({ id: `queued-${index}`, text: "Queued", sender_ref: scope.selfSenderRef, editable: true, created_at: index })),
+      items: Array.from({ length: 129 }, (_, index) => ({ id: `queued-${index}`, text: "Queued", sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: index })),
     };
     flushSync(() => api.applyTimelineChange(api.runtimeRef.current.receive(snapshot)));
     expect(report).toHaveBeenCalledWith("Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.");

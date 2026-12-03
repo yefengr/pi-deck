@@ -106,7 +106,8 @@ test('真实 Worker 展开本地 /skill:，扩展命令不冒报正式提交', a
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
   const request = (text, leaf) => sessionFrame(slot, 'user_message', { text, leaf_id: leaf, client_request_id: randomUUID() });
   const slash = await submit(owner, f, slot, request('/fixture-only', ready.leaf_id));
-  assert.equal(slash.status, 'unknown_delivery');
+  assert.equal(slash.status, 'handled');
+  assert.equal(slash.message_id, undefined);
   assert.equal(f.inputs.length, 0);
   const skill = await submit(owner, f, slot, request('/skill:deck-fixture synthetic-arg', ready.leaf_id));
   assert.equal(skill.status, 'committed');

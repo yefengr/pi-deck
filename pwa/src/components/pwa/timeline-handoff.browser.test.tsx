@@ -40,7 +40,7 @@ function queue(editable: boolean): ServerFrame {
   return { protocol_version: 2, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId,
     leaf_id: HANDOFF_SCOPE.leafId, snapshot_id: `handoff-queue-${String(editable)}`,
     chunk_index: 0, final: true, items: [{ id: "handoff-queued", text: "The queued follow-up",
-      sender_ref: HANDOFF_SCOPE.selfSenderRef, editable, created_at: 1 }] };
+      sender_ref: HANDOFF_SCOPE.selfSenderRef, editable, insertable: editable, created_at: 1 }] };
 }
 
 /** 只记录有限几何与控制状态，不记录消息正文。每次操作清空诊断，避免环形容量截掉交接边界。 */

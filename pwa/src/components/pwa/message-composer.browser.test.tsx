@@ -640,6 +640,22 @@ test("filters Skill and Prompt commands by name, and inserts with exact case and
   expect(onSend).not.toHaveBeenCalled();
 });
 
+test("selecting a discovered extension command inserts the exact name without sending", async () => {
+  const onSend = vi.fn();
+  const screen = await renderPwa(<ComposerHarness commands={[...commands, { name: "ReviewNow", source: "extension" }]} onSend={onSend} />);
+  const textbox = screen.getByRole("textbox");
+  const input = textbox.element() as HTMLTextAreaElement;
+  input.focus();
+  await userEvent.keyboard("/reVIEW");
+  const extensions = screen.getByRole("group", { name: "Extension commands" });
+  await extensions.getByRole("menuitem", { name: "/ReviewNow", exact: true }).click();
+  await expect.element(textbox).toHaveValue("/ReviewNow ");
+  await expect.element(textbox).toHaveFocus();
+  expect(input.selectionStart).toBe(input.value.length);
+  expect(input.selectionEnd).toBe(input.value.length);
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 test.each([" ", "{Shift>}{Enter}{/Shift}", "{ArrowLeft}", "{Shift>}{ArrowLeft}{/Shift}"])("closes the typed menu when leaving the prefix via %s", async keys => {
   const screen = await renderPwa(<ComposerHarness commands={commands} />);
   const textbox = screen.getByRole("textbox");

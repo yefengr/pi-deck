@@ -10,7 +10,7 @@ import { Client, control, eventually, fixture, pair, session, sessionFrame, subs
 const SKILL_BODY = 'private skill fixture body';
 const AMBIGUOUS_SKILL_BODY = `${SKILL_BODY}\n</skill>\n\nprivate text after a false closing tag`;
 const extension = `export default (pi) => {
-  for (const name of ['skill:extension-win', 'blocked-template', 'variant']) {
+  for (const name of ['skill:extension-win', 'blocked-template', 'variant', 'invalid extension', 'compact', 'new']) {
     pi.registerCommand(name, { description: 'synthetic extension metadata', handler: async () => {} });
   }
 };`;
@@ -76,9 +76,10 @@ async function sendMessage(owner, f, slot, leaf, text) {
   return { receipt, event: event.event, leaf: end.leaf_id };
 }
 
-const VISIBLE_TEMPLATES = ['B-template', 'a-template', 'variant', '变-template'];
+const VISIBLE_TEMPLATES = ['B-template', 'a-template', 'variant', '变-template'].map((name) => ({ name, source: 'prompt' }));
+const VISIBLE_EXTENSIONS = ['blocked-template', 'mcp', 'skill:extension-win', 'variant:1', 'variant:2'].map((name) => ({ name, source: 'extension' }));
 
-test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能和模板', async (t) => {
+test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能、模板和扩展', async (t) => {
   const { f, owner, slot } = await world(t);
   const unopened = await session(owner, f, slot, sessionFrame(slot, 'list_commands', { channel_id: 'unopened' }));
   assert.equal(unopened.code, 'invalid_channel');
@@ -99,7 +100,7 @@ test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能�
   const response = await session(owner, f, slot, request);
   assert.deepEqual(response, { protocol_version: 2, type: 'commands_list', target_channel_id: request.channel_id, in_reply_to: request.id,
     commands: [...['skill:a-display', 'skill:b-collide'].map((name) => ({ name, source: 'skill' })),
-      ...VISIBLE_TEMPLATES.map((name) => ({ name, source: 'prompt' }))], truncated: false });
+      ...VISIBLE_TEMPLATES, ...VISIBLE_EXTENSIONS], truncated: false });
   assert.equal(f.inputs.length, 0);
   const prompt = await sendMessage(owner, f, slot, ready.leaf_id, '/B-template example');
   assert.match(prompt.event.blocks[0].text, /ordinary prompt expansion example/);
@@ -119,7 +120,7 @@ test('隐藏 Skill 仍遮蔽模板；真实展开只在模型与原生历史保�
   const ready = await open(owner, f, slot);
   const response = await session(owner, f, slot, sessionFrame(slot, 'list_commands', { leaf_id: ready.leaf_id }));
   assert.equal(response.type, 'commands_list');
-  assert.deepEqual(response.commands, VISIBLE_TEMPLATES.map((name) => ({ name, source: 'prompt' })));
+  assert.deepEqual(response.commands, [...VISIBLE_TEMPLATES, ...VISIBLE_EXTENSIONS]);
   assert.equal(response.truncated, false);
 
   const rawPath = join(f.agentDir, 'skills', 'b-collide', 'SKILL.md');
@@ -158,12 +159,12 @@ test('隐藏 Skill 仍遮蔽模板；真实展开只在模型与原生历史保�
 });
 
 test('真实 Worker 只按有效去重后的命令数量截断目录', async (t) => {
-  const names = Array.from({ length: 252 }, (_, index) => `目录-${index.toString().padStart(3, '0')}`);
+  const names = Array.from({ length: 248 }, (_, index) => `目录-${index.toString().padStart(3, '0')}`);
   const { f, owner, slot } = await world(t, { extraPrompts: names });
   const ready = await open(owner, f, slot);
   const response = await session(owner, f, slot, sessionFrame(slot, 'list_commands', { leaf_id: ready.leaf_id }));
   assert.equal(response.type, 'commands_list');
-  assert.equal(response.truncated, true); // 2 技能 + 4 个常规模板 + 252 个额外模板。
+  assert.equal(response.truncated, true); // 2 技能 + 4 个常规模板 + 248 个额外模板 + 5 个扩展命令。
   assert.equal(response.commands.length, 256);
-  assert.deepEqual(response.commands.at(-1), { name: names.at(-3), source: 'prompt' });
+  assert.deepEqual(response.commands.slice(-3), [{ name: names.at(-1), source: 'prompt' }, ...VISIBLE_EXTENSIONS.slice(0, 2)]);
 });

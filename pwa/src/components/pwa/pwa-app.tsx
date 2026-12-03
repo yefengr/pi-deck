@@ -215,6 +215,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const emptySessionFocusRef = useRef<string | null>(null);
   // 由运行时确认的排队消息撤回，交给当前输入区回填；帧处理回调经 ref 取最新的草稿与附件。
   const restoreQueuedRef = useRef<(cancellations: readonly QueuedCancellation[]) => boolean>(() => false);
+  const deliveryQueriesRef = useRef<{ channel: PeerChannel | null; sessionId: string | null; checked: Map<string, string> }>({ channel: null, sessionId: null, checked: new Map() });
   const {
     items: timelineItems,
     queueSnapshotReady,
@@ -930,6 +931,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
           applied = restored ? timelineRuntimeRef.current.confirmCancelledRestore(ids) : timelineRuntimeRef.current.keepCancelledRestore();
         }
         applyTimelineChange(applied, reset);
+        if (change.handledCommand) {
+          deliveryQueriesRef.current.checked.delete(change.handledCommand);
+          operationNotifications.notify(getMessages().operationFeedback.commandHandled, { kind: "info", sessionScoped: true });
+        }
         const stop = stopRequestRef.current;
         if (stop && stopHasEnded(stop, applied.items)) { setStopRequest(null); operationNotifications.clearStop(); }
         connectReadyAttachments();
@@ -1126,7 +1131,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (outcome === "handled") setDraftFor(draftKey, "");
     else if (!prepareReported) reportSessionFailure("Could not send this message. Try again.", "message-send");
   }, [applyTimelineChange, attachmentComposer, captureOwnSend, draft, draftKey, followOwnSend, followingNow, operationNotifications, pendingActionRef, reportSessionFailure, sendCommandAction, setDraftFor, timelineRuntimeRef]);
-  const deliveryQueriesRef = useRef<{ channel: PeerChannel | null; sessionId: string | null; checked: Map<string, string> }>({ channel: null, sessionId: null, checked: new Map() });
   // 查询超时后的自动重查到期时由定时器递增，重新运行下方的自动查询。
   const [deliveryRetryTick, setDeliveryRetryTick] = useState(0);
   const checkDeliveryStatus = useCallback((clientRequestId: string) => {

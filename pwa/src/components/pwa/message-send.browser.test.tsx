@@ -1086,7 +1086,7 @@ const queueScope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInsta
 const emptyChannel: { current: PeerChannel | null } = { current: null };
 type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
 function queueSnapshot(id: string, text: string, editable: boolean): QueueFrame {
-  return { protocol_version: 2, type: "queued_message_state", session_id: "send-session", leaf_id: "leaf", snapshot_id: `queue-${id}-${String(editable)}`, chunk_index: 0, final: true, items: [{ id, text, sender_ref: "local-sender", editable, created_at: 1 }] };
+  return { protocol_version: 2, type: "queued_message_state", session_id: "send-session", leaf_id: "leaf", snapshot_id: `queue-${id}-${String(editable)}`, chunk_index: 0, final: true, items: [{ id, text, sender_ref: "local-sender", editable, insertable: editable, created_at: 1 }] };
 }
 function startedFrame(id: string, text: string): Extract<ServerFrame, { type: "user_message_started" }> {
   return { protocol_version: 2, type: "user_message_started", target_channel_id: "c", in_reply_to: "send", session_id: "send-session", leaf_id: "leaf", message: { id, group_id: `group-${id}`, blocks: [{ type: "text", text }], origin: "pwa", sender_ref: "local-sender", delivery: "normal" } };

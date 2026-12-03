@@ -127,6 +127,7 @@ export const userMessageStatusFrameSchema = z.union([
   strictObject({ ...userMessageStatusBase, status: z.literal("received") }),
   strictObject({ ...userMessageStatusBase, status: z.literal("accepted"), message_id: idSchema.optional(), group_id: idSchema.optional() }),
   strictObject({ ...userMessageStatusBase, status: z.literal("committed"), message_id: idSchema, group_id: idSchema.optional() }),
+  strictObject({ ...userMessageStatusBase, status: z.literal("handled") }),
   strictObject({ ...userMessageStatusBase, status: z.literal("unknown_delivery") }),
   strictObject({ ...userMessageStatusBase, status: z.literal("rejected"), code: z.enum(["queue_full", "invalid_target", "unavailable"]), retryable: z.boolean() }),
   strictObject({ ...userMessageStatusBase, status: z.literal("cancelled") }),
@@ -153,10 +154,12 @@ export const sessionHistoryChunkFrameSchema = z.union([
   strictObject({ ...historyChunkBase, ...historyChunkNext }),
 ]).superRefine(validateHistoryChunk);
 
-const protocolErrorFields = { type: z.literal("protocol_error"), in_reply_to: idSchema.optional(), code: z.enum(["protocol_upgrade_required", "invalid_message", "unsupported_type", "invalid_channel", "invalid_leaf", "invalid_cursor", "reset_required", "too_large", "internal_error"]), message: textSchema.min(1) };
+const protocolErrorBase = { ...protocol, type: z.literal("protocol_error"), message: textSchema.min(1) };
+const protocolErrorFields = { ...protocolErrorBase, in_reply_to: idSchema.optional(), code: z.enum(["protocol_upgrade_required", "invalid_message", "unsupported_type", "invalid_channel", "invalid_leaf", "invalid_cursor", "reset_required", "too_large", "internal_error"]) };
 export const protocolErrorFrameSchema = z.union([
-  strictObject({ ...protocol, ...protocolErrorFields, target_channel_id: channelIdSchema }),
-  strictObject({ ...protocol, ...protocolErrorFields }),
+  strictObject({ ...protocolErrorFields, target_channel_id: channelIdSchema }),
+  strictObject(protocolErrorFields),
+  strictObject({ ...protocolErrorBase, target_channel_id: channelIdSchema, in_reply_to: idSchema, code: z.literal("queued_insert_not_applied") }),
 ]);
 export const resetFrameSchema = strictObject({ ...directResponse, type: z.literal("reset"), session_id: idSchema, leaf_id: leafIdSchema, reason: z.enum(["branch_changed", "session_replaced", "conflict", "invalid_cursor"]) });
 export const pongFrameSchema = strictObject({ ...directResponse, type: z.literal("pong"), in_reply_to: idSchema });

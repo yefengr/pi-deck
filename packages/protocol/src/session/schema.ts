@@ -373,6 +373,7 @@ export const queuedMessageItemSchema = strictObject({
   images: z.array(wireImageSchema).max(1).optional(),
   sender_ref: idSchema.optional(),
   editable: z.boolean(),
+  insertable: z.boolean(),
   created_at: timestampSchema,
 });
 export const wireModelSchema = strictObject({

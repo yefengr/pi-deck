@@ -15,10 +15,11 @@ const change = z.discriminatedUnion('kind', [
   z.strictObject({ ...identity, kind: z.literal('intent'), fingerprint }),
   z.strictObject({ ...identity, kind: z.literal('committed'), id: idSchema, group: idSchema }),
   z.strictObject({ ...identity, kind: z.literal('cancelled') }),
+  z.strictObject({ ...identity, kind: z.literal('handled') }),
 ]);
 type RecordChange = z.infer<typeof change>;
 export type Committed = { id: string; group: string };
-export type DeliveryRecord = { fingerprint: string; committed?: Committed; cancelled?: boolean };
+export type DeliveryRecord = { fingerprint: string; committed?: Committed; cancelled?: boolean; handled?: true };
 
 function rowBytes(row: unknown): number { return Buffer.byteLength(`${JSON.stringify(row)}\n`); }
 
@@ -28,7 +29,7 @@ const OWNER_EXAMPLE = Buffer.alloc(32).toString('base64');
 const WORST_INTENT_BYTES = rowBytes({ owner: OWNER_EXAMPLE, request: WORST_ID, kind: 'intent', fingerprint: '0'.repeat(64) });
 const WORST_TERMINAL_BYTES = rowBytes({ owner: OWNER_EXAMPLE, request: WORST_ID, kind: 'committed', id: WORST_ID, group: WORST_ID });
 
-/** 日志只记录幂等意图与已证实的原生引用，不保存正文。每槽单一持有者，保留直到会话终止。 */
+/** 日志只记录幂等意图与已证实的投递终态，不保存正文。每槽单一持有者，保留直到会话终止。 */
 export class DeliveryJournal {
   private readonly records = new Map<string, DeliveryRecord>();
   private readonly file?: string;
@@ -79,14 +80,19 @@ export class DeliveryJournal {
     return this.append({ kind: 'cancelled', owner, request });
   }
 
+  markHandled(owner: string, request: string): boolean {
+    return this.append({ kind: 'handled', owner, request });
+  }
+
   private key(owner: string, request: string): string { return JSON.stringify([owner, request]); }
 
   /** 追加与载入共用的状态迁移校验；重复或逆向终态返回 undefined，不修改任何状态。 */
   private next(row: RecordChange): DeliveryRecord | undefined {
     const old = this.records.get(this.key(row.owner, row.request));
     if (row.kind === 'intent') return old || this.records.size >= MAX_RECORDS ? undefined : { fingerprint: row.fingerprint };
-    if (!old || old.committed || old.cancelled) return undefined;
-    return row.kind === 'committed' ? { ...old, committed: { id: row.id, group: row.group } } : { ...old, cancelled: true };
+    if (!old || old.committed || old.cancelled || old.handled) return undefined;
+    if (row.kind === 'committed') return { ...old, committed: { id: row.id, group: row.group } };
+    return row.kind === 'handled' ? { ...old, handled: true } : { ...old, cancelled: true };
   }
 
   /** 单条待决意图的最坏终态行：id 与 group 各自可达最大转义长度。 */

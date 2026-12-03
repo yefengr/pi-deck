@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@mantine/core";
-import { ArrowLeft, Check, ChevronRight, Cpu, FilePlus2, FileText, Gauge, LoaderCircle, Minimize2, RefreshCw, Sparkles } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Cpu, FilePlus2, FileText, Gauge, LoaderCircle, Minimize2, Puzzle, RefreshCw, Sparkles } from "lucide-react";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { useI18n } from "@/lib/i18n";
@@ -53,6 +53,7 @@ export function ComposerCommandMenuPanel({
   const groups = [
     { label: c.skills, items: matching.filter(({ source }) => source === "skill"), Icon: Sparkles },
     { label: c.promptTemplates, items: matching.filter(({ source }) => source === "prompt"), Icon: FileText },
+    { label: c.extensions, items: matching.filter(({ source }) => source === "extension"), Icon: Puzzle },
   ];
 
   return <div className="pwa-command-menu-panel">
