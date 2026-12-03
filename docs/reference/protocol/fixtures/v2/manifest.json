@@ -123,6 +123,64 @@
       }
     },
     {
+      "id": "list-commands",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "list_commands",
+        "id": "commands-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null
+      }
+    },
+    {
+      "id": "commands-list",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "commands_list",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "commands-1",
+        "commands": [
+          { "name": "skill:example", "source": "skill" },
+          { "name": "example", "source": "prompt" }
+        ],
+        "truncated": false
+      }
+    },
+    {
+      "id": "commands-list-with-leaf",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "commands_list",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "commands-1",
+        "leaf_id": null,
+        "commands": [],
+        "truncated": false
+      }
+    },
+    {
+      "id": "session-compact-with-instructions",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "session_compact",
+        "id": "compact-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": "generation-1",
+        "instructions": "列出进度\n\t以及后续事项"
+      }
+    },
+    {
       "id": "timeline-event",
       "direction": "timeline",
       "valid": true,

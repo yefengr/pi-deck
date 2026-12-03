@@ -55,6 +55,21 @@ export const protocolVersionSchema = z.literal(PROTOCOL_VERSION);
 export const channelIdSchema = idSchema;
 export const leafIdSchema = idSchema.nullable();
 
+export const MAX_COMMANDS = 256;
+export const MAX_COMMAND_NAME_CHARS = 128;
+export const MAX_COMPACT_INSTRUCTIONS_CHARS = 4096;
+// Wire limits use JavaScript string length (UTF-16 code units).
+const commandNameForbidden = /[\/\s\x00-\x1f\x7f-\x9f]/;
+const compactInstructionsForbidden = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
+export const commandNameSchema = z.string()
+  .refine((name) => name.length >= 1 && name.length <= MAX_COMMAND_NAME_CHARS && !commandNameForbidden.test(name), "invalid command name");
+export const commandSourceSchema = z.enum(["skill", "prompt", "extension"]);
+export const wireCommandSchema = strictObject({ name: commandNameSchema, source: commandSourceSchema });
+export type WireCommand = z.infer<typeof wireCommandSchema>;
+export const compactInstructionsSchema = z.string()
+  .refine((instructions) => instructions.length <= MAX_COMPACT_INSTRUCTIONS_CHARS
+    && instructions.trim().length > 0 && !compactInstructionsForbidden.test(instructions), "invalid compact instructions");
+
 export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
   z.union([
     z.null(),
@@ -373,7 +388,7 @@ export const harnessSchema = strictObject({ name: idSchema, version: idSchema })
 
 export const CLIENT_FRAME_TYPES = [
   "session_hello", "user_message", "user_message_status_request", "user_message_observed", "session_sync", "ping", "cancel",
-  "session_new", "session_compact", "model_set", "thinking_set", "list_models", "queued_message_set",
+  "session_new", "session_compact", "model_set", "thinking_set", "list_models", "list_commands", "queued_message_set",
   "queued_message_clear", "queued_message_steer", "approve_tool", "extension_info_request",
   "attachment_capabilities_request", "attachment_begin", "attachment_chunk", "attachment_finish", "attachment_status_request", "attachment_cancel", "attachment_discard",
   "file_open", "file_attachment_open", "file_read", "file_close",
@@ -382,7 +397,7 @@ export const CLIENT_FRAME_TYPES = [
 export const SERVER_FRAME_TYPES = [
   "session_ready", "user_message_started", "user_message_status", "timeline_event",
   "timeline_partial", "timeline_event_fragment", "session_history_chunk", "protocol_error", "reset", "pong",
-  "cancelled", "action_ok", "action_error", "compaction_activity", "models_list", "queued_message_state", "bye",
+  "cancelled", "action_ok", "action_error", "compaction_activity", "models_list", "commands_list", "queued_message_state", "bye",
   "extension_info",
   "attachment_capabilities", "attachment_state", "attachment_error", "attachment_discarded",
   "file_opened", "file_chunk", "file_closed", "file_error",

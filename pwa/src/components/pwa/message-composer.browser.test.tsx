@@ -2,6 +2,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { finishCssTransitions } from "@/test/browser/motion";
 import { Drawer, Modal } from "@mantine/core";
+import type { WireCommand } from "@pi-deck/protocol/session";
 import { ENTER_SENDS_STORAGE_KEY, isAppleKeyboard, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
 import { page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
@@ -22,6 +23,12 @@ const model: WireModel = {
   vision: true,
 };
 
+const commands = [
+  { name: "skill:FrontEnd", source: "skill" },
+  { name: "skill:Test", source: "skill" },
+  { name: "Daily", source: "prompt" },
+] as const satisfies readonly WireCommand[];
+
 type ComposerHarnessProps = {
   initialDraft?: string;
   initialWorking?: boolean;
@@ -34,6 +41,7 @@ type ComposerHarnessProps = {
   commandModels?: WireModel[];
   commandCurrentModel?: WireModel | null;
   commandCurrentModelFallback?: string | null;
+  commands?: readonly WireCommand[];
   onCommandsOpen?: () => void;
   onNewSession?: () => void;
   onSend?: () => void | Promise<void>;
@@ -61,6 +69,7 @@ function ComposerHarness({
   commandModels = [model],
   commandCurrentModel = model,
   commandCurrentModelFallback = null,
+  commands,
   onCommandsOpen = () => {},
   onNewSession = () => {},
   onSend = () => {},
@@ -119,6 +128,7 @@ function ComposerHarness({
         commandCurrentModelFallback={commandCurrentModelFallback}
         commandThinking="medium"
         commandPendingAction={pendingAction}
+        commands={commands}
         onNewSession={onNewSession}
         onCompactSession={() => {}}
         onSetModel={onSetModel}
@@ -355,24 +365,39 @@ describe("desktop composer sending shortcuts", () => {
     expect(sends).toBe(1);
   });
 
-  test("keeps slash menu Enter out of sending and preserves arrow navigation and Escape focus", async () => {
-    let sends = 0;
-    const screen = await renderPwa(<ComposerHarness onSend={() => { sends += 1; }} />);
+  test.each([true, false])("splits the slash menu Enter by focus and respects the desktop send preference (Enter=%s)", async enterSends => {
+    const onSend = vi.fn();
+    const onNewSession = vi.fn();
+    const screen = await renderPwa(<ComposerHarness enterSends={enterSends} onSend={onSend} onNewSession={onNewSession} />);
     const textbox = screen.getByRole("textbox");
     const input = textbox.element() as HTMLTextAreaElement;
+    const menu = screen.getByRole("menu", { name: "Pi commands" });
     input.focus();
-    await userEvent.keyboard("/");
-    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).toBeVisible();
-    expect(dispatchEnter(input).defaultPrevented).toBe(false);
-    expect(dispatchEnter(input, primaryModifier).defaultPrevented).toBe(false);
-    expect(sends).toBe(0);
+    await userEvent.keyboard("/n");
+    await expect.element(menu).toBeVisible();
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
-    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+    await expect.element(menu).not.toBeInTheDocument();
     await expect.element(textbox).toHaveFocus();
-    expect(dispatchEnter(input).defaultPrevented).toBe(true);
-    expect(sends).toBe(1);
+    await expect.element(textbox).toHaveValue("/n");
+
+    await textbox.fill("");
+    await userEvent.keyboard("/n{ArrowDown}");
+    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => onNewSession.mock.calls.length).toBe(1);
+    expect(onSend).not.toHaveBeenCalled();
+    await expect.element(textbox).toHaveValue("");
+    await expect.element(textbox).toHaveFocus();
+
+    await userEvent.keyboard("/n");
+    await expect.element(menu).toBeVisible();
+    if (!enterSends) expect(dispatchEnter(input).defaultPrevented).toBe(false);
+    await userEvent.keyboard(enterSends ? "{Enter}" : primaryEnter);
+    await expect.element(menu).not.toBeInTheDocument();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(onNewSession).toHaveBeenCalledOnce();
   });
 
   test.each(["attachments", "model"] as const)("blocks background Enter while the %s menu is visible", async menu => {
@@ -554,7 +579,7 @@ async function settleOverlayFocus() {
   await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
 }
 
-test("opens commands only when / is typed at the start; preserves the draft, caret and menu focus", async () => {
+test("opens commands only when / is typed into a truly empty draft; preserves the caret and Escape focus", async () => {
   let opens = 0;
   const screen = await renderPwa(<ComposerHarness onCommandsOpen={() => { opens += 1; }} />);
   const textbox = screen.getByRole("textbox");
@@ -571,6 +596,10 @@ test("opens commands only when / is typed at the start; preserves the draft, car
   expect(input.selectionStart).toBe(1);
   expect(input.selectionEnd).toBe(1);
   expect(opens).toBe(0);
+  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+
+  await textbox.fill("");
+  await userEvent.keyboard("/");
   await expect.element(screen.getByRole("menu", { name: "Pi commands" })).toBeVisible();
   await expect.element(textbox).toHaveFocus();
   await userEvent.keyboard("{ArrowDown}");
@@ -578,14 +607,62 @@ test("opens commands only when / is typed at the start; preserves the draft, car
   await userEvent.keyboard("{Escape}");
   await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
   await expect.element(textbox).toHaveFocus();
-  expect(input.value).toBe("/notes/inside");
+  expect(input.value).toBe("/");
   expect(input.selectionStart).toBe(1);
   expect(input.selectionEnd).toBe(1);
 
-  input.setSelectionRange(input.value.length, input.value.length);
-  await userEvent.keyboard("/");
-  expect(input.value).toBe("/notes/inside/");
+  await userEvent.keyboard("name/");
+  expect(input.value).toBe("/name/");
+  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
   expect(opens).toBe(0);
+});
+
+test("filters Skill and Prompt commands by name, and inserts with exact case and a trailing space without sending", async () => {
+  const onSend = vi.fn();
+  const screen = await renderPwa(<ComposerHarness commands={commands} onSend={onSend} />);
+  const textbox = screen.getByRole("textbox");
+  const input = textbox.element() as HTMLTextAreaElement;
+  input.focus();
+  await userEvent.keyboard("/");
+  await expect.element(screen.getByRole("group", { name: "Skills" })).toBeVisible();
+  await expect.element(screen.getByRole("group", { name: "Prompt templates" })).toBeVisible();
+  await userEvent.keyboard("SKILL:f");
+  const skill = screen.getByRole("menuitem", { name: "/skill:FrontEnd", exact: true });
+  await expect.element(skill).toBeVisible();
+  await expect.element(screen.getByRole("menuitem", { name: "/skill:Test", exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("group", { name: "Built-in commands" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("group", { name: "Prompt templates" })).not.toBeInTheDocument();
+  await skill.click();
+  await expect.element(textbox).toHaveValue("/skill:FrontEnd ");
+  await expect.element(textbox).toHaveFocus();
+  expect(input.selectionStart).toBe(input.value.length);
+  expect(input.selectionEnd).toBe(input.value.length);
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+test.each([" ", "{Shift>}{Enter}{/Shift}", "{ArrowLeft}", "{Shift>}{ArrowLeft}{/Shift}"])("closes the typed menu when leaving the prefix via %s", async keys => {
+  const screen = await renderPwa(<ComposerHarness commands={commands} />);
+  const textbox = screen.getByRole("textbox");
+  const menu = screen.getByRole("menu", { name: "Pi commands" });
+  textbox.element().focus();
+  await userEvent.keyboard("/dai");
+  await expect.element(screen.getByRole("menuitem", { name: "/Daily", exact: true })).toBeVisible();
+  await userEvent.keyboard(keys);
+  await expect.element(menu).not.toBeInTheDocument();
+  await expect.element(textbox).toHaveFocus();
+});
+
+test.each(["text", "attachment"])("button menu disables dynamic insertion with an existing %s and preserves built-in handoff", async existing => {
+  const draft = existing === "text" ? "  existing draft" : "";
+  const onNewSession = vi.fn();
+  const screen = await renderPwa(<ComposerHarness commands={commands} onNewSession={onNewSession} initialDraft={draft} />);
+  if (existing === "attachment") (screen.getByTestId("composer-set-attachment").element() as HTMLButtonElement).click();
+  await screen.getByRole("button", { name: "Pi commands" }).click();
+  await expect.element(screen.getByRole("menuitem", { name: "/Daily", exact: true })).toBeDisabled();
+  await screen.getByRole("menuitem", { name: /\/new/ }).click();
+  await expect.poll(() => onNewSession.mock.calls.length).toBe(1);
+  await expect.element(screen.getByRole("textbox")).toHaveValue(draft);
+  if (existing === "attachment") await expect.element(screen.getByRole("button", { name: "Remove Queued image" })).toBeVisible();
 });
 
 test("keeps slash menu typing, button entry, model settings actions and image menu focus isolated", async () => {

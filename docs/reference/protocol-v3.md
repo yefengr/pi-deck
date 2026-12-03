@@ -102,3 +102,6 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 - 业务回执与外层接纳独立。投递先持久化 Owner、请求 ID 与内容指纹，再回 `received`；`committed` 需有当前分支的原生用户记录证据，无法认领时返回 `unknown_delivery`，查询回执不重新执行原请求。每个原生会话保留最多 2048 个请求、4 MiB 私有投递日志，不删除幂等记录腾位。满额或日志不可用时拒绝新投递，用户可新建会话继续。
 - 历史分片和文件仍受 §3 约束。Host 按端点和流量等级限制入站 IPC（4 MiB／32 项）；应答分片单帧内层不超过 1 MiB，需等该帧的发送结果后继续。正常回复、正式推送和私有队列绑定已认证 Owner、当前运行代和相应会话／通道；页面不能把其他通道的回包当作自己的业务结果。
 - `session_new` 在同槽位、同运行代切换原生会话。Host 先保存新文件租约，Worker 再切换；旧订阅收到 `bye(session_replaced)`，已保存的旧历史不删除。远程第三方扩展 UI 安全取消，提示暂不支持交互。
+- `list_commands` 仅在正式会话中使用，沿用 `{protocol_version:2,type,id,channel_id,session_id,leaf_id}` 请求信封。`commands_list` 定向回复 `{protocol_version:2,type,target_channel_id,in_reply_to,commands,truncated}`，不含 `session_id` 或 `leaf_id`。条目仅有 `{name,source}`，`source` 可为 `skill`、`prompt` 或 `extension`；本阶段不返回 `extension`。`name` 为 1–128 个 UTF-16 码元，不含 `/`、JavaScript 空白和 C0／DEL／C1 控制字符。先按 SDK 实际派发优先级处理扩展、Skill、模板的同名遮蔽（隐藏项仍可遮蔽），再去除 Deck 内置项与不可见项；先 Skill、后模板，组内按 UTF-16 码元排序。最多 256 条，`truncated` 仅表示数量截断；不传路径、描述等元数据。
+- `session_compact` 可附 `instructions`，为 1–4096 个 UTF-16 码元、修剪后非空的字符串，仅允许 Tab 与 LF 两种 C0 控制字符，禁止 DEL／C1。Host 修剪后交给 SDK，省略时仍执行无参压缩。`action_ok` 的 `accepted` 只表示接纳，`completed` 才表示完成；继续沿用 `cancelled`、`action_error` 和独立广播的 `compaction_activity`。
+- Skill 的 SDK 展开包络只在 Host 的用户消息开始、正式事件和历史回读投影中替换为命令名（仅在闭合边界和参数明确时保留原参数）或中性提示；不发送展开正文或 SDK 注入的路径，原生记录及模型上下文保持原样。

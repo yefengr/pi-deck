@@ -22,20 +22,7 @@
 
 ### A1. 命令发现、`/` 补全与自定义压缩指令
 
-- **目标**：让输入框 `/` 能发现并补全当前会话可用的内置命令、扩展命令、Prompt Templates 和 `/skill:<name>`；支持 `/compact [自定义指令]`。
-- **涉及模块**：
-  - `packages/protocol/src/session/`：新增 `list_commands` / `commands_list` 帧（含 `name`、`description`、`source: builtin | extension | prompt | skill`、`argument_hint?` 与条数/字节预算）；为 `session_compact` 增加可选 `instructions?: string`（带长度上限）。
-  - `host/src/worker/conversation.ts`、`host/src/worker/session.ts`：聚合内置命令 + 当前会话已加载的 extension commands、prompt templates 与 skills 返回；`session.compact(frame.instructions)` 透传自定义压缩指令。
-  - `pwa/src/components/pwa/composer-command-menu.tsx`、`message-composer.tsx`、`pwa-app.tsx`：升级 `/` 菜单为可筛选列表（区分内置操作与插入草稿的 skill/prompt/扩展命令）；`/compact` 支持快捷执行或带指令执行。
-- **实施步骤**：
-  1. 在 `packages/protocol` 定义命令清单与 `session_compact.instructions` schema，补充编解码与预算单测。
-  2. 在 Host Worker 实现只读命令汇总与 `compact(instructions)`，为长列表加确定性排序与上限保护。
-  3. 在 PWA 接入命令查询（按会话缓存，`/reload` 后刷新）和 `/` 菜单交互；旧 Worker 不支持 `list_commands` 时回退到内置 `/new` + `/compact`。
-  4. 补充 Host 集成测试、PWA 组件焦点/键盘回归与 E2E 测试。
-- **验收标准**：
-  - [ ] 输入 `/` 可检索并选中项目内真实安装的 Skill / Prompt Template / 扩展命令；选中后正确填入或触发。
-  - [ ] `/compact` 传自定义指令后，压缩摘要实际接收该指令；超长或非法参数被协议层拒绝。
-  - [ ] 面对不支持 `list_commands` 的旧 Worker，菜单不报错且保持原有功能可用。
+实施范围、协议和验收以 [A1 专项方案](20261203-a1-commands-and-compact.md) 为准。A1 按该方案同版升级 PWA 与 Host，不要求新旧端混跑或单独发布 Relay；保留本指南的验证门禁。
 
 ### A2. 模型可用思考级别约束与自动重试可见性
 

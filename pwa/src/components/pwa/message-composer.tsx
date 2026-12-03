@@ -1,4 +1,5 @@
-import { createContext, memo, useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FocusEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
+import type { WireCommand } from "@pi-deck/protocol/session";
 import { ActionIcon, FileButton, Menu, Textarea, UnstyledButton } from "@mantine/core";
 import { ArrowUp, Camera, ChevronDown, Files, LoaderCircle, Plus, Slash, Square } from "lucide-react";
 import type { ComposerAttachmentItem } from "./attachment-cards";
@@ -14,6 +15,7 @@ import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
 import { hasKeyboardOverlay, ignoreShortcutEvent, isPrimaryModifier, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
 import { DESKTOP_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { dismissKeyboardAfterSend } from "@/lib/pwa/dismiss-keyboard-after-send";
+import { slashCommandPrefix } from "@/lib/pwa/composer-slash-commands";
 import { useFileDropTarget } from "./use-file-drop";
 
 type ComposerAttachmentMenuProps = {
@@ -107,6 +109,8 @@ type MessageComposerProps = {
   commandCurrentModelFallback: string | null;
   commandThinking: ThinkingLevel;
   commandPendingAction: ComposerCommandAction | null;
+  commands?: readonly WireCommand[];
+  commandsTruncated?: boolean;
   onNewSession: () => void;
   onCompactSession: () => void;
   onSetModel: (model: WireModel) => void;
@@ -171,6 +175,8 @@ const MessageComposerContent = memo(function MessageComposerContent({
   commandCurrentModelFallback,
   commandThinking,
   commandPendingAction,
+  commands,
+  commandsTruncated,
   onNewSession,
   onCompactSession,
   onSetModel,
@@ -192,13 +198,15 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const imageMenuOpenRef = useRef(false);
   const commandMenuOpenRef = useRef(false);
   const commandFocusOriginRef = useRef<"trigger" | "textarea">("trigger");
+  const insertedCommandRef = useRef<string | null>(null);
   const imageFocusFrameRef = useRef<number | null>(null);
   const commandFocusFrameRef = useRef<number | null>(null);
   const sendPendingRef = useRef(false);
   const cancelKeyboardDismissRef = useRef<() => void>(() => {});
   const composingRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [commandMenuOpen, setCommandMenuOpen] = useState(false);
+  const [commandMenuOrigin, setCommandMenuOrigin] = useState<"trigger" | "textarea" | null>(null);
+  const commandMenuOpen = commandMenuOrigin !== null;
   // 模型标签是模型与思考级别的唯一入口，与会话命令菜单分别锚定。
   const modelAction = useMenuExitAction();
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -221,12 +229,13 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (wasOpen) scheduleFocusReturn(imageFocusFrameRef, imageTriggerRef, () => !imageMenuOpenRef.current);
   }, []);
 
-  const setCommandMenuOpened = useCallback((opened: boolean) => {
+  const setCommandMenuOpened = useCallback((opened: boolean, origin: "trigger" | "textarea" = "trigger") => {
     if (opened && commandAction.hasPending()) return;
     const wasOpen = commandMenuOpenRef.current;
-    if (wasOpen === opened) return;
+    if (opened) commandFocusOriginRef.current = origin;
     commandMenuOpenRef.current = opened;
-    setCommandMenuOpen(opened);
+    setCommandMenuOrigin(opened ? origin : null);
+    if (wasOpen === opened) return;
     if (opened) {
       if (commandFocusFrameRef.current !== null) cancelAnimationFrame(commandFocusFrameRef.current);
       commandFocusFrameRef.current = null;
@@ -259,11 +268,19 @@ const MessageComposerContent = memo(function MessageComposerContent({
   }, [modelAction, onCommandsOpen, setCommandMenuOpened, setImageMenuOpened]);
 
   useComposerAutosize(textareaRef, draft);
+  useLayoutEffect(() => {
+    if (insertedCommandRef.current === null) return;
+    const inserted = insertedCommandRef.current;
+    insertedCommandRef.current = null;
+    if (draft === inserted) textareaRef.current?.setSelectionRange(draft.length, draft.length);
+  }, [draft]);
 
   useEffect(() => {
     if (!commandMenuOpen) return;
     const closeCommandMenuOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && commandMenuOpenRef.current && !commandDropdownRef.current?.contains(event.target as Node)) setCommandMenuOpened(false);
+      if (event.key !== "Escape" || !commandMenuOpenRef.current || event.defaultPrevented || event.isComposing
+        || commandDropdownRef.current?.contains(event.target as Node) || hasKeyboardOverlay(document, commandDropdownRef.current)) return;
+      setCommandMenuOpened(false);
     };
     document.addEventListener("keydown", closeCommandMenuOnEscape);
     return () => document.removeEventListener("keydown", closeCommandMenuOnEscape);
@@ -327,17 +344,39 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (!addDisabled) cameraInputRef.current?.click();
   };
 
+  const typedMenuOpen = () => commandMenuOpenRef.current && commandFocusOriginRef.current === "textarea";
+  const isEditingPrefix = (textarea: HTMLTextAreaElement) => slashCommandPrefix(textarea.value) !== null
+    && textarea.selectionStart === textarea.value.length && textarea.selectionEnd === textarea.value.length;
+  const prefix = commandMenuOrigin === "textarea" ? slashCommandPrefix(draft) : "";
+  const canInsertCommand = !attachments.length && !sendingAttachments && !newSessionPending
+    && (commandMenuOrigin === "textarea" ? prefix !== null : draft === "");
+
   const handleDraftChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     if (sendingAttachments) return;
     const textarea = event.currentTarget;
     onDraftChange(textarea.value);
+    if (typedMenuOpen() && !isEditingPrefix(textarea)) setCommandMenuOpened(false);
     const inputEvent = event.nativeEvent;
-    // 只识别开头实际键入的 /；粘贴、正文中的 / 和程序恢复的草稿不触发菜单。
-    if (commandMenuOpenRef.current || !isOnline || sendingAttachments || !(inputEvent instanceof InputEvent)
-      || inputEvent.isComposing || inputEvent.inputType !== "insertText" || inputEvent.data !== "/"
-      || textarea.selectionStart !== 1 || textarea.selectionEnd !== 1) return;
-    commandFocusOriginRef.current = "textarea";
-    setCommandMenuOpened(true);
+    // 恢复草稿、粘贴、合成和在非空正文中键入 / 都不启动补全。
+    if (commandMenuOpenRef.current || !isOnline || newSessionPending || draft !== "" || textarea.value !== "/" || !isEditingPrefix(textarea)
+      || !(inputEvent instanceof InputEvent) || composingRef.current || inputEvent.isComposing || inputEvent.inputType !== "insertText" || inputEvent.data !== "/") return;
+    setCommandMenuOpened(true, "textarea");
+  };
+
+  const handleTextareaBlur = (event: FocusEvent<HTMLTextAreaElement>) => {
+    const next = event.relatedTarget;
+    if (typedMenuOpen() && next && next !== commandTriggerRef.current && !commandDropdownRef.current?.contains(next)) setCommandMenuOpened(false);
+  };
+
+  const insertCommand = (name: string) => {
+    const textarea = textareaRef.current;
+    if (!textarea || !commandMenuOpenRef.current || !canInsertCommand
+      || (typedMenuOpen() ? !isEditingPrefix(textarea) : textarea.value !== "")) return;
+    const next = `/${name} `;
+    insertedCommandRef.current = next;
+    onDraftChange(next);
+    textarea.focus({ preventScroll: true });
+    setCommandMenuOpened(false);
   };
 
   // 首帧时 Dropdown 可能尚未挂载；保存待聚焦意图，在过渡 onEnter 时消费。
@@ -347,7 +386,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     const items = commandDropdownRef.current?.querySelectorAll<HTMLButtonElement>("[data-menu-item]:not(:disabled)");
     if (!items?.length) return;
     commandFocusIntentRef.current = null;
-    items[intent === "last" ? items.length - 1 : 0].focus({ preventScroll: true });
+    items[intent === "last" ? items.length - 1 : 0].focus();
   };
 
   const focusCommandItem = (last: boolean) => {
@@ -356,37 +395,40 @@ const MessageComposerContent = memo(function MessageComposerContent({
   };
 
   const handleTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (commandMenuOpenRef.current && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    const nativeEvent = event.nativeEvent;
+    if (commandMenuOpenRef.current && !composingRef.current && !nativeEvent.isComposing && !event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       focusCommandItem(event.key === "ArrowUp");
       return;
     }
-    const nativeEvent = event.nativeEvent;
     if (event.key !== "Enter" || !window.matchMedia(DESKTOP_LAYOUT_QUERY).matches
       || composingRef.current || ignoreShortcutEvent(nativeEvent) || event.altKey || event.shiftKey
-      || commandMenuOpenRef.current || imageMenuOpenRef.current || modelMenuOpenRef.current
-      || hasKeyboardOverlay()) return;
+      || imageMenuOpenRef.current || modelMenuOpenRef.current
+      || (commandMenuOpenRef.current && document.activeElement !== event.currentTarget)
+      || hasKeyboardOverlay(document, commandMenuOpenRef.current ? commandDropdownRef.current : null)) return;
     const plainEnter = !event.metaKey && !event.ctrlKey;
     if (!(plainEnter ? enterSends : isPrimaryModifier(nativeEvent))) return;
-    if (!sendReady || !isOnline || sendingAttachments || !hasMessage || (attachments.length > 0 && !canAttach)) return;
-    // 仍由表单统一校验并发发送和权限；空草稿已在上方返回，快捷键不会触发运行中的停止按钮。
+    if (sendPendingRef.current || !sendReady || !isOnline || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach)) return;
+    // 菜单项的 Enter 只由菜单处理；输入框沿用表单的发送就绪检查。
     event.preventDefault();
+    if (commandMenuOpenRef.current) setCommandMenuOpened(false);
     event.currentTarget.form?.requestSubmit();
   };
 
   const handleCommandTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    commandFocusOriginRef.current = "trigger";
     setCommandMenuOpened(true);
     focusCommandItem(event.key === "ArrowUp");
   };
 
   const closeCommandThen = (callback: () => void) => {
-    if (commandAction.hasPending()) return;
+    if (!commandMenuOpenRef.current || commandAction.hasPending()) return;
     commandAction.queue(callback);
-    // 确认框以稳定按钮为起点；键入 / 的菜单动作则返回原输入框，保留草稿光标。
-    const focusOrigin = commandFocusOriginRef.current === "textarea" ? textareaRef.current : commandTriggerRef.current;
+    const textarea = textareaRef.current;
+    // 只移除触发过滤的临时 token；按钮打开的菜单不改变草稿交接。
+    if (typedMenuOpen() && textarea && isEditingPrefix(textarea)) onDraftChange("");
+    const focusOrigin = commandFocusOriginRef.current === "textarea" ? textarea : commandTriggerRef.current;
     focusOrigin?.focus({ preventScroll: true });
     setCommandMenuOpened(false);
   };
@@ -438,7 +480,9 @@ const MessageComposerContent = memo(function MessageComposerContent({
       <div className="pwa-composer-card">
         <ComposerHint hint={hint} />
         <ComposerAttachmentTiles items={attachments} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
-        <Textarea ref={textareaRef} className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} resize="none" value={draft} onChange={handleDraftChange} onKeyDown={handleTextareaKeyDown} onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }} onPaste={handlePaste} placeholder={t.composer.placeholder} readOnly={sendingAttachments || newSessionPending} rows={1} />
+        <Textarea ref={textareaRef} className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} resize="none" value={draft} onChange={handleDraftChange} onKeyDown={handleTextareaKeyDown} onBlur={handleTextareaBlur} onSelect={(event) => {
+          if (typedMenuOpen() && !isEditingPrefix(event.currentTarget)) setCommandMenuOpened(false);
+        }} onCompositionStart={() => { composingRef.current = true; if (typedMenuOpen()) setCommandMenuOpened(false); }} onCompositionEnd={() => { composingRef.current = false; }} onPaste={handlePaste} placeholder={t.composer.placeholder} readOnly={sendingAttachments || newSessionPending} rows={1} />
         <div className="pwa-composer-footer">
           <div className="pwa-composer-tools">
             <div className="pwa-composer-menu">
@@ -479,7 +523,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
               </FileButton>
             </div>
             <div className="pwa-composer-command">
-              <Menu width="var(--pwa-command-menu-width)" middlewares={floatingMiddlewares} opened={commandMenuOpen} onChange={(opened) => { if (opened) commandFocusOriginRef.current = "trigger"; setCommandMenuOpened(opened); }} trapFocus={false} withInitialFocusPlaceholder={false} menuItemTabIndex={0} returnFocus={false} closeOnItemClick={false} clickOutsideEvents={["mousedown", "touchstart"]} closeOnClickOutside closeOnEscape position="top-start" preventPositionChangeWhenVisible={false} offset={{ mainAxis: 8, crossAxis: -52 }} transitionProps={{ ...menuTransition, onEnter: consumeCommandFocusIntent }} onExitTransitionEnd={finishCommandExit} floatingStrategy="fixed" withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-workspace-float)">
+              <Menu width="var(--pwa-command-menu-width)" middlewares={floatingMiddlewares} opened={commandMenuOpen} onChange={setCommandMenuOpened} trapFocus={false} withInitialFocusPlaceholder={false} menuItemTabIndex={0} returnFocus={false} closeOnItemClick={false} clickOutsideEvents={["mousedown", "touchstart"]} closeOnClickOutside closeOnEscape position="top-start" preventPositionChangeWhenVisible={false} offset={{ mainAxis: 8, crossAxis: -52 }} transitionProps={{ ...menuTransition, onEnter: consumeCommandFocusIntent }} onExitTransitionEnd={finishCommandExit} floatingStrategy="fixed" withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-workspace-float)">
                 <Menu.Target>
                   <ActionIcon ref={commandTriggerRef} className="pwa-composer-icon" type="button" onKeyDown={handleCommandTriggerKeyDown} disabled={!isOnline || newSessionPending} aria-label={t.commands.piCommands} title={t.commands.piCommands}><Slash size={20} /></ActionIcon>
                 </Menu.Target>
@@ -488,6 +532,11 @@ const MessageComposerContent = memo(function MessageComposerContent({
                     isOnline={isOnline}
                     isWorking={isWorking}
                     pendingAction={commandPendingAction}
+                    commands={commands}
+                    truncated={commandsTruncated}
+                    prefix={prefix ?? undefined}
+                    canInsert={canInsertCommand}
+                    onSelect={insertCommand}
                     onNewSession={() => closeCommandThen(onNewSession)}
                     onCompactSession={() => closeCommandThen(onCompactSession)}
                   />

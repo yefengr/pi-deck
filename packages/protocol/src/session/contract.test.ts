@@ -8,6 +8,7 @@ import {
   MAX_HISTORY_CHUNK_BYTES,
   MAX_WINDOW_BYTES,
   PUBLISHED_FILE_TYPE,
+  compactInstructionsSchema,
   decodeClientFrameV2,
   decodeServerFrameV2,
   encodeClientFrameTextV2,
@@ -163,6 +164,63 @@ describe("shared session protocol fixture contract", () => {
     expectCode(() => decodeClientFrameV2({ ...decoded, limit: 0 }), "schema");
     expect(decodeClientFrameV2({ ...decoded, limit: 160 })).toMatchObject({ limit: 160 });
     expectCode(() => decodeClientFrameV2({ ...decoded, limit: 161 }), "schema");
+  });
+});
+
+describe("command discovery and manual compaction", () => {
+  const list = { ...version, ...channel, type: "list_commands" as const, id: "commands-1" };
+  const reply = { ...version, ...direct, type: "commands_list" as const, in_reply_to: list.id, truncated: false, commands: [] };
+
+  test("isolates a strict, directional command query and a metadata-free reply", () => {
+    expect(decodeClientFrameV2(encodeClientFrameV2(list))).toEqual(list);
+    expect(decodeClientFrameV2({ ...list, leaf_id: null })).toHaveProperty("leaf_id", null);
+    expect(decodeServerFrameV2(encodeServerFrameV2(reply))).toEqual(reply);
+    expectCode(() => decodeServerFrameV2(list), "direction");
+    expectCode(() => decodeClientFrameV2(reply), "direction");
+    for (const field of ["id", "channel_id", "session_id", "leaf_id"]) {
+      const missing: Record<string, unknown> = { ...list };
+      delete missing[field];
+      expectCode(() => decodeClientFrameV2(missing), "schema");
+    }
+    expectCode(() => decodeClientFrameV2({ ...list, extra: true }), "schema");
+    for (const extra of [session, { truncated: undefined }, { truncated: 1 }, { in_reply_to: undefined }]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, ...extra }), "schema");
+    }
+    for (const source of ["skill", "prompt", "extension"]) {
+      const valid = { ...reply, commands: [{ name: "z", source }] };
+      expect(decodeServerFrameV2(valid)).toEqual(valid);
+    }
+    for (const extra of [{ source: "builtin" }, { path: "/fixture" }, { description: "fixture" }]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, commands: [{ name: "z", source: "skill", ...extra }] }), "schema");
+    }
+  });
+
+  test("enforces UTF-16 name bounds and encodes the full multibyte catalog without a second cap", () => {
+    const value = "🙂".repeat(64);
+    expect(decodeServerFrameV2({ ...reply, commands: [{ name: value, source: "skill" }] })).toHaveProperty("commands.0.name", value);
+    for (const name of ["", value + "a", "/skill:sample", "skill:/sample", "a b", "a\tb", "a\nb", "a\u00a0b", "a\uFEFFb", "a\x00b", "a\x1fb", "a\x7fb", "a\x9fb"]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, commands: [{ name, source: "prompt" }] }), "schema");
+    }
+    const commands = Array.from({ length: 256 }, (_, index) => ({ name: `${"命".repeat(125)}${index.toString().padStart(3, "0")}`, source: "prompt" as const }));
+    const full = { ...reply, truncated: true, commands };
+    const encoded = encodeServerFrameV2(full);
+    expect(encoded.byteLength).toBeGreaterThan(64 * 1024);
+    expect(decodeServerFrameV2(encoded)).toEqual(full);
+    expectCode(() => decodeServerFrameV2({ ...reply, commands: [...commands, { name: "extra", source: "prompt" }] }), "schema");
+  });
+
+  test("allows an omitted compaction focus, or bounded nonblank instructions with only Tab/LF controls", () => {
+    const compact = { ...version, ...channel, type: "session_compact" as const, id: "compact-1" };
+    expect(decodeClientFrameV2(encodeClientFrameV2(compact))).toEqual(compact);
+    for (const instructions of ["a", " \t保留\n重点  ", "🙂".repeat(2048)]) {
+      expect(compactInstructionsSchema.parse(instructions)).toBe(instructions);
+      const custom = { ...compact, instructions };
+      expect(decodeClientFrameV2(encodeClientFrameV2(custom))).toEqual(custom);
+    }
+    for (const instructions of ["", "\t\n \u00a0", null, 1, "🙂".repeat(2048) + " ", "\x00a", "a\x08", "a\x0b", "\ra", "a\x1f", "a\x7f", "a\x80", "a\x9f"]) {
+      expectCode(() => decodeClientFrameV2({ ...compact, instructions }), "schema");
+    }
+    expectCode(() => decodeClientFrameV2({ ...compact, extra: true }), "schema");
   });
 });
 

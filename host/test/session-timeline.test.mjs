@@ -319,6 +319,35 @@ test('切换模型刷新状态订阅；手动压缩不会堵住 ping 和历史�
   assert.equal(SessionManager.open(persisted).getEntry(formal.event.event_id).type, 'compaction');
 });
 
+test('真实 SDK 手动压缩将修剪后的自定义指令发送给摘要模型', async (t) => {
+  const { f, owner, slot } = await world(t, null);
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  let leaf = ready.leaf_id;
+  for (const text of ['first synthetic turn', 'second synthetic turn']) {
+    const receipt = await submit(owner, f, slot, sessionFrame(slot, 'user_message', {
+      leaf_id: leaf, text: `${text} ${'isolated transcript history '.repeat(60)}`, client_request_id: randomUUID(),
+    }));
+    assert.equal(receipt.status, 'committed');
+    const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === receipt.group_id);
+    leaf = end.leaf_id;
+  }
+  const focus = 'Retain the synthetic focus.\n\tInclude only the next task.';
+  const { request, response } = await startCompaction(owner, f, slot, { leaf_id: leaf, instructions: ` \t${focus}\n ` });
+  assert.equal(response.phase, 'accepted');
+  const terminal = await waitPush(owner, (frame) => frame.in_reply_to === request.id);
+  assert.deepEqual(terminal, { protocol_version: 2, type: 'action_ok', action: 'session_compact', phase: 'completed',
+    in_reply_to: request.id, target_channel_id: request.channel_id });
+  const summaries = f.inputs.slice(2);
+  assert.ok(summaries.length > 0);
+  for (const summary of summaries) {
+    const content = JSON.parse(summary.text);
+    const text = typeof content === 'string' ? content : content.map((part) => part.text).join('');
+    assert.ok(text.endsWith(`Additional focus: ${focus}`));
+  }
+  const formal = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'compaction');
+  assert.match(formal.event.payload.summary, /local fixture/);
+});
+
 test('空会话手动压缩先受理，再向原请求返回失败终态', async (t) => {
   const { f, owner, slot } = await world(t);
   const hello = sessionFrame(slot, 'session_hello', { tool_details: 1, channel_id: 'compact-empty' });

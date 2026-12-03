@@ -8,6 +8,7 @@ import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
+import { DRAFT_STORAGE_KEY } from "@/lib/pwa/draft-storage";
 import { renderPwa } from "@/test/browser/render";
 import { PwaApp } from "./pwa-app";
 
@@ -99,6 +100,7 @@ beforeEach(async () => {
   metadata.content = "http://127.0.0.1:8787"; document.head.append(metadata);
   setLanguagePreference("en");
   window.localStorage.removeItem("pi-deck-sidebar-collapsed");
+  window.localStorage.removeItem(DRAFT_STORAGE_KEY);
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.paginate = false;
   await page.viewport(1280, 900);
@@ -122,16 +124,132 @@ async function mountConsole(endpoints = false) {
   await expect.element(screen.getByRole("button", { name: "Start Demo", exact: true })).toBeVisible();
   return screen;
 }
-async function enterSession() {
+function readySession(channel: TestChannel, advanced: boolean) {
+  const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
+  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id, session_id: SESSION, leaf_id: null, head_seq: 0, self_sender_ref: "self", ...(advanced ? { tool_details: 1 as const } : {}) });
+}
+async function enterSession(advanced = false) {
   const screen = await mountConsole(true);
   await screen.getByRole("button", { name: "Open session for Demo 55555555", exact: true }).click();
   await vi.waitFor(() => expect(harness.channels).toHaveLength(1));
   const channel = harness.channels[0];
-  const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id, session_id: SESSION, leaf_id: null, head_seq: 0, self_sender_ref: "self" });
+  readySession(channel, advanced);
   await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
   return { screen, channel };
 }
+function resetSession(channel: TestChannel) {
+  channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
+}
+function replyCommands(channel: TestChannel, requestId: string, name: string, target = channel.channelId) {
+  channel.emit({ protocol_version: 2, type: "commands_list", target_channel_id: target, in_reply_to: requestId, commands: [{ name, source: "skill" }], truncated: false });
+}
+function replyCompact(channel: TestChannel, requestId: string, phase: "accepted" | "completed" | "cancelled") {
+  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_compact", phase });
+}
+
+test("matches command discovery to the ready session and ignores stale requests after reset", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const query = channel.frames.find((frame) => frame.type === "list_commands")!;
+    expect(query).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, leaf_id: null });
+    const trigger = screen.getByRole("button", { name: "Pi commands", exact: true });
+    const item = (name: string) => screen.getByRole("menuitem", { name, exact: true });
+    replyCommands(channel, "unrelated-request", "skill:unrelated");
+    replyCommands(channel, query.id, "skill:wrong-channel", "wrong-channel");
+    await trigger.click();
+    await expect.element(item("/new New session")).toBeVisible();
+    await expect.element(item("/skill:unrelated")).not.toBeInTheDocument();
+    await expect.element(item("/skill:wrong-channel")).not.toBeInTheDocument();
+
+    const leaf = "user-leaf";
+    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: leaf, event: {
+      kind: "user", event_id: "user-event", event_seq: 1, message_id: "user-event", group_id: "group", session_id: SESSION, leaf_id: leaf, timestamp: 2,
+      blocks: [{ type: "text", text: "A new live event" }], origin: "extension", delivery: "normal", status: "committed",
+    } });
+    await expect.element(screen.getByText("A new live event", { exact: true })).toBeVisible();
+    expect(channel.frames.filter((frame) => frame.type === "list_commands")).toHaveLength(1);
+    replyCommands(channel, query.id, "skill:before-reset");
+    await expect.element(item("/skill:before-reset")).toBeVisible();
+
+    resetSession(channel);
+    await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
+    const replacement = harness.channels[1];
+    readySession(replacement, true);
+    const newQuery = replacement.frames.find((frame) => frame.type === "list_commands")!;
+    expect(newQuery.id).not.toBe(query.id);
+    replyCommands(channel, newQuery.id, "skill:old-channel");
+    replyCommands(replacement, query.id, "skill:late");
+    await expect.element(trigger).toBeEnabled();
+    if (trigger.element().getAttribute("aria-expanded") !== "true") await trigger.click();
+    await expect.element(item("/skill:before-reset")).not.toBeInTheDocument();
+    await expect.element(item("/skill:old-channel")).not.toBeInTheDocument();
+    await expect.element(item("/skill:late")).not.toBeInTheDocument();
+    replacement.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: replacement.channelId, in_reply_to: newQuery.id, code: "invalid_leaf", message: "private query failure" });
+    replyCommands(replacement, newQuery.id, "skill:after-error");
+    await expect.element(item("/new New session")).toBeVisible();
+    await expect.element(item("/skill:after-error")).not.toBeInTheDocument();
+    expect(document.querySelector(".pwa-status-error")).toBeNull();
+    expect(harness.channels).toHaveLength(2);
+  } finally { await screen.unmount(); }
+});
+
+test("settles a typed compact draft only on a matching completion and preserves an edited version", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    const draft = "/compact   Keep context\nAnd decisions  ";
+    await input.fill(draft);
+    await send.click();
+    const request = channel.frames.find((frame) => frame.type === "session_compact")!;
+    expect(request).toMatchObject({ instructions: "Keep context\nAnd decisions" });
+    replyCompact(channel, "unrelated-request", "completed");
+    replyCompact(channel, request.id, "accepted");
+    channel.emit({ protocol_version: 2, type: "compaction_activity", session_id: SESSION, leaf_id: null, reason: "manual", status: "completed" });
+    await expect.element(input).toHaveValue(draft);
+    await send.click();
+    expect(channel.frames.filter((frame) => frame.type === "session_compact")).toHaveLength(1);
+    await input.fill("changed while compacting");
+    await input.fill(draft);
+    replyCompact(channel, request.id, "completed");
+    await expect.element(input).toHaveValue(draft);
+    await send.click();
+    const second = channel.frames.filter((frame) => frame.type === "session_compact").at(-1)!;
+    expect(second.id).not.toBe(request.id);
+    replyCompact(channel, second.id, "completed");
+    await expect.element(input).toHaveValue("");
+    expect(channel.frames.some((frame) => frame.type === "user_message")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("a compact completion delivered after reconnect releases the pending action but cannot clear its draft", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    await input.fill("/compact");
+    await send.click();
+    const request = channel.frames.find((frame) => frame.type === "session_compact")!;
+    expect(request).not.toHaveProperty("instructions");
+    replyCompact(channel, request.id, "accepted");
+    resetSession(channel);
+    await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
+    const replacement = harness.channels[1];
+    expect(replacement.channelId).toBe(channel.channelId);
+    readySession(replacement, true);
+    await expect.element(send).toBeEnabled();
+    await expect.element(input).toHaveValue("/compact");
+    replyCompact(channel, request.id, "completed");
+    await send.click();
+    expect(replacement.frames.some((frame) => frame.type === "session_compact")).toBe(false);
+    replyCompact(replacement, request.id, "completed");
+    await expect.element(input).toHaveValue("/compact");
+    await send.click();
+    const next = replacement.frames.find((frame) => frame.type === "session_compact")!;
+    replyCompact(replacement, next.id, "cancelled");
+    await expect.element(input).toHaveValue("/compact");
+  } finally { await screen.unmount(); }
+});
 
 test.each([1280, 390])("zero-worker device opens a live control console, not a session at %ipx", async (width) => {
   await page.viewport(width, 844);

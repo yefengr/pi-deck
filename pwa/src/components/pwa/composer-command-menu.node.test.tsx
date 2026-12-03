@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Menu } from "@mantine/core";
+import type { WireCommand } from "@pi-deck/protocol/session";
 import type { WireModel } from "@/lib/pi-deck/types";
 import {
   ComposerCommandMenuPanel,
@@ -62,6 +63,23 @@ test("renders only the new and compact Pi commands in the slash menu", () => {
   expect(html).not.toMatch(/\/thinking/);
   expect(html).not.toMatch(/Change model/);
   expect(html).not.toMatch(/Thinking level/);
+});
+
+test("groups discovered commands, preserves spelling and reports truncation without listing extensions", () => {
+  const commands: WireCommand[] = [
+    { name: "skill:Review", source: "skill" }, { name: "Daily", source: "prompt" }, { name: "hidden", source: "extension" },
+  ];
+  const list = renderSession({ commands, truncated: true });
+  expect(list).toContain('role="group" aria-label="Built-in commands"');
+  expect(list).toContain('role="group" aria-label="Skills"');
+  expect(list).toContain('role="group" aria-label="Prompt templates"');
+  expect(list).toContain("Only part of the command list is shown.");
+  expect(list).not.toContain("/hidden");
+  const filtered = renderSession({ commands, prefix: "sKILL:r" });
+  expect(filtered).toContain("/skill:Review");
+  expect(filtered).not.toContain("/Daily");
+  expect(filtered).not.toContain("/compact");
+  expect(renderSession({ commands, prefix: "eview" })).toContain("No matching commands.");
 });
 
 test("disables both slash commands while working, offline or when another action is pending", () => {

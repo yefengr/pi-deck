@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
 import { type AttachmentMetadata, type ClientFrame, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
+import { listCommands } from './commands.js';
 import { confirmsNativeUser } from './native-receipt.js';
 import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
 import { sessionError, unsupportedUiNotice } from './session.js';
@@ -210,6 +211,7 @@ export class WorkerConversation {
       ...('leaf_id' in frame ? { leafId: frame.leaf_id } : {}) });
     if (invalid) return this.requestScope.resetFrame(frame.channel_id, invalid);
     if (frame.type === 'ping') { this.statusBinding.renew(frame.channel_id); this.details.renew(frame.channel_id); return { ...direct, type: 'pong' }; }
+    if (frame.type === 'list_commands') return { ...direct, type: 'commands_list', ...listCommands(this.session) };
     if (frame.type === 'user_message_status_request') return this.status(frame, this.knownReceipt(owner, frame.client_request_id));
     if (frame.type === 'session_status_subscribe') { this.statusBinding.subscribe(frame); return; }
     if (frame.type === 'tool_details_open') return this.details.open(frame, emit);
@@ -445,7 +447,8 @@ export class WorkerConversation {
     try {
       const allowed = await this.permitTurn(task.owner, async () => {
         if (task.cancelled) return;
-        const result = await this.compactionScope.run(task, () => this.session.compact());
+        const instructions = task.request.instructions?.trim();
+        const result = await this.compactionScope.run(task, () => instructions ? this.session.compact(instructions) : this.session.compact());
         outcome = result ? 'completed' : 'cancelled';
       });
       if (!allowed || task.cancelled) outcome = 'cancelled';

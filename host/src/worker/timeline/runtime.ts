@@ -2,12 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessageUpdateEvent, SessionManager, ToolExecutionEndEvent, ToolExecutionStartEvent, ToolExecutionUpdateEvent } from "@earendil-works/pi-coding-agent";
 import { TimelineEventSchema, type JsonValue, type TimelineEvent, type TimelinePartial } from "@pi-deck/protocol/session";
-import { attachmentRecords, attachmentDisplayBlocks, userContentBlocks } from "./attachment_content.js";
+import { attachmentRecords, attachmentDisplayBlocks } from "./attachment_content.js";
 import type { AttachmentMetadata } from "@pi-deck/protocol/session";
 import { partialDeltaChunks } from "./partial_delta.js";
 import { TimelinePublications } from "./publication.js";
 import { isRunEndMarker, runEndEvent, runEndMarker, runEndStatus } from "./run_end.js";
 import { sequenceTimelineProjections, type TimelineProjection } from "./sequence.js";
+import { displayUserBlocks } from "./skill-display.js";
 import { SteerCorrelations } from "./steer_correlations.js";
 import { recoverToolCalls, ToolLifecycleTracker, toolPartial, toolTimelineEvent, type ToolCallDetails } from "./tool_lifecycle.js";
 import { systemTimelineEvent } from "./system_event.js";
@@ -280,7 +281,7 @@ export class TimelineRuntime {
       groupId,
       role: record.role,
       correlation: { ...correlation },
-      blocks: record.role === "user" ? userContentBlocks(record.content) : [],
+      blocks: record.role === "user" ? displayUserBlocks(record.content) : [],
     };
     started = this.prepareStarted?.(started, sessionManager, this) ?? started;
     this.onStarted?.(started);
@@ -656,7 +657,7 @@ export class TimelineRuntime {
       return TimelineEventSchema.parse({
         ...base, group_id: groupId, kind: "user", message_id: marker.event_id,
         blocks: attachmentMetadata && attachmentMetadata.sender_ref === senderRef.sender_ref
-          ? attachmentDisplayBlocks(attachmentMetadata) : userContentBlocks(message.content),
+          ? attachmentDisplayBlocks(attachmentMetadata) : displayUserBlocks(message.content),
         origin: correlation.origin, delivery: correlation.delivery,
         status: "committed", ...senderRef,
       });
