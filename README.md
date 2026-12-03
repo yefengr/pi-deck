@@ -104,3 +104,14 @@ pi-deck service uninstall
 - `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-deck status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
 
 Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。
+
+## 文档导航
+
+- 协作规范与文档职责：[AGENTS.md](AGENTS.md)（PWA 局部规则见 [pwa/AGENTS.md](pwa/AGENTS.md)）
+- 系统架构与安全边界：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- PWA 视觉与交互规范：[docs/DESIGN.md](docs/DESIGN.md)
+- 协议规范：[docs/reference/protocol-v3.md](docs/reference/protocol-v3.md)
+- 部署、运维与发版：[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- 已确认路线图（唯一状态来源）：[docs/ROADMAP.md](docs/ROADMAP.md)
+- 候选池：[docs/BACKLOG.md](docs/BACKLOG.md)
+- 包级说明：[host/README.md](host/README.md) · [pwa/README.md](pwa/README.md)

@@ -1,0 +1,35 @@
+# Pi Deck 路线图
+
+本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃方案文档，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
+
+> 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
+> 更新日期：2026-12-03（基线：`main` `e75f0d5` / Host `0.1.1` / Pi SDK `1.7.0`）
+
+## 已完成基线里程碑
+
+| 编号 | 事项 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| M1 | Protocol v3、Relay 与 Host/SDK Worker 基础 | 已完成 | 协议契约见 [Protocol v3](reference/protocol-v3.md) |
+| M2 | PWA 设备控制台与工作区迁入 | 已完成 | 零 Worker 配对、项目与槽位管理 |
+| M3 | 原生会话历史与实时交互等价 | 已完成 | 分页历史、投递证明、流式输出、排队、附件与文件、工具详情、状态栏 |
+| M4 | macOS LaunchAgent、Host 打包、自托管部署与 npm 0.1.0 首发 | 已完成 | 运维与发版见 [DEPLOYMENT](DEPLOYMENT.md) |
+| M5 | CI 并行化与本机 macOS PR 门禁 | 已完成 | `pnpm verify:macos:pr` / `pnpm verify:macos` |
+
+## 后续已确认事项（Pi 能力对齐）
+
+以下事项的详细协议设计、模块改动、风险控制与验收标准见 [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)。
+
+| 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
+| --- | --- | --- | --- | --- | --- |
+| A1 | 阶段 A | 命令发现、`/` 补全与自定义压缩指令 | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A1） |
+| A2 | 阶段 A | 模型可用思考级别约束与自动重试可见性 | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A2） |
+| A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A3） |
+| B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |
+| B2 | 阶段 B | 阻塞式扩展交互弹窗（`select` / `confirm` / `input` / `editor`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B2） |
+| C1 | 阶段 C | 会话树查看、分支切换与分叉（`/tree`、`/fork`、`/clone`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C1） |
+| C2 | 阶段 C | 浏览与接管终端既有 Pi 会话（`/resume`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C2） |
+
+## 状态流转约定
+
+1. 候选事项确认排期后，从 [BACKLOG](BACKLOG.md) 移入本表并设状态为 `待开始`。
+2. 单个事项收官时：先同步有效事实到长期文档（如 [ARCHITECTURE](ARCHITECTURE.md)、[Protocol v3](reference/protocol-v3.md)、[DEPLOYMENT](DEPLOYMENT.md)），再在整份方案全部结束时归档至 `docs/plans/completed/`，最后更新本表状态。
