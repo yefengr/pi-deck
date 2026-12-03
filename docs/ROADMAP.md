@@ -17,11 +17,11 @@
 
 ## 后续已确认事项（Pi 能力对齐）
 
-以下事项的详细协议设计、模块改动、风险控制与验收标准见 [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)。
+各事项的详细协议设计、模块改动、风险控制与验收标准见表中对应方案。
 
 | 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
 | --- | --- | --- | --- | --- | --- |
-| A1 | 阶段 A | 命令发现、`/` 补全与自定义压缩指令 | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A1） |
+| A1 | 阶段 A | 命令发现、`/` 补全与自定义压缩指令 | P0 | 进行中 | [A1 专项方案](plans/active/20261203-a1-commands-and-compact.md) |
 | A2 | 阶段 A | 模型可用思考级别约束与自动重试可见性 | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A2） |
 | A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A3） |
 | B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |

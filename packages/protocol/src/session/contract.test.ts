@@ -8,6 +8,7 @@ import {
   MAX_HISTORY_CHUNK_BYTES,
   MAX_WINDOW_BYTES,
   PUBLISHED_FILE_TYPE,
+  compactInstructionsSchema,
   decodeClientFrameV2,
   decodeServerFrameV2,
   encodeClientFrameTextV2,
@@ -132,7 +133,7 @@ describe("shared session protocol fixture contract", () => {
     const base = { ...version, ...direct, ...session, type: "user_message_status", in_reply_to: "query", client_request_id: "original" };
     for (const details of [
       { status: "received" }, { status: "accepted" }, { status: "accepted", message_id: "m", group_id: "g" },
-      { status: "committed", message_id: "m" }, { status: "unknown_delivery" },
+      { status: "committed", message_id: "m" }, { status: "handled" }, { status: "unknown_delivery" },
       { status: "cancelled" }, { status: "not_found" },
       ...["queue_full", "invalid_target", "unavailable"].map((code) => ({ status: "rejected", code, retryable: code === "queue_full" })),
     ]) {
@@ -147,7 +148,57 @@ describe("shared session protocol fixture contract", () => {
       { status: "rejected", code: "queue_full", retryable: true, message_id: "m" },
       { status: "not_found", retryable: true }, { status: "cancelled", message_id: "m" },
       { status: "received", code: "queue_full" }, { status: "committed" },
+      { status: "handled", message_id: "m" }, { status: "handled", group_id: "g" },
     ]) expectCode(() => decodeServerFrameV2({ ...base, ...details }), "schema");
+
+    const handled = { ...base, type: "user_message_status" as const, status: "handled" as const };
+    expect(decodeServerFrameV2(encodeServerFrameV2(handled))).toEqual(handled);
+    for (const field of ["target_channel_id", "in_reply_to", "session_id", "leaf_id", "client_request_id"]) {
+      const missing: Record<string, unknown> = { ...handled };
+      delete missing[field];
+      expectCode(() => decodeServerFrameV2(missing), "schema");
+    }
+  });
+
+  test("requires separate boolean queue capabilities without inferring them", () => {
+    const item = { id: "queued-1", text: "/sample", created_at: 0 };
+    const snapshot = {
+      ...version, ...session, type: "queued_message_state" as const, snapshot_id: "snapshot-1",
+      chunk_index: 0, final: true, items: [],
+    };
+    const items = [
+      { ...item, editable: true, insertable: false },
+      { ...item, id: "queued-2", text: "plain text", editable: false, insertable: true },
+    ];
+    expect(decodeServerFrameV2(encodeServerFrameV2({ ...snapshot, items }))).toEqual({ ...snapshot, items });
+    expect(decodeServerFrameV2(snapshot)).toEqual(snapshot);
+    for (const invalid of [
+      { ...item, editable: true }, { ...item, insertable: true },
+      { ...items[0], insertable: 0 }, { ...items[0], insertable: "false" },
+      { ...items[0], insertable: null }, { ...items[0], extra: true },
+    ]) expectCode(() => decodeServerFrameV2({ ...snapshot, items: [invalid] }), "schema");
+    expectCode(() => decodeClientFrameV2(snapshot), "direction");
+    const steer = { ...version, ...channel, type: "queued_message_steer", id: "steer-1", target_id: item.id };
+    expect(decodeClientFrameV2(steer)).toEqual(steer);
+    expectCode(() => decodeClientFrameV2({ ...steer, insertable: true }), "schema");
+  });
+
+  test("requires both original request locators only for a queue insertion rejection", () => {
+    const base = { ...version, type: "protocol_error" as const, message: "Not inserted" };
+    const ordinary = { ...base, code: "invalid_message" };
+    for (const fields of [{}, direct, { in_reply_to: "steer-1" }, { ...direct, in_reply_to: "steer-1" }]) {
+      const frame = { ...ordinary, ...fields };
+      expect(decodeServerFrameV2(frame)).toEqual(frame);
+    }
+    const queued = { ...base, code: "queued_insert_not_applied" as const };
+    const reply = { ...queued, ...direct, in_reply_to: "steer-1" };
+    expect(decodeServerFrameV2(encodeServerFrameV2(reply))).toEqual(reply);
+    expectCode(() => decodeClientFrameV2(reply), "direction");
+    for (const invalid of [
+      queued, { ...queued, ...direct }, { ...queued, in_reply_to: "steer-1" },
+      { ...reply, target_channel_id: "" }, { ...reply, in_reply_to: "" },
+      { ...reply, message: "" }, { ...reply, target_id: "queued-1" },
+    ]) expectCode(() => decodeServerFrameV2(invalid), "schema");
   });
 
   test("defaults session_sync limit to 80 and rejects values outside 1..160", () => {
@@ -163,6 +214,63 @@ describe("shared session protocol fixture contract", () => {
     expectCode(() => decodeClientFrameV2({ ...decoded, limit: 0 }), "schema");
     expect(decodeClientFrameV2({ ...decoded, limit: 160 })).toMatchObject({ limit: 160 });
     expectCode(() => decodeClientFrameV2({ ...decoded, limit: 161 }), "schema");
+  });
+});
+
+describe("command discovery and manual compaction", () => {
+  const list = { ...version, ...channel, type: "list_commands" as const, id: "commands-1" };
+  const reply = { ...version, ...direct, type: "commands_list" as const, in_reply_to: list.id, truncated: false, commands: [] };
+
+  test("isolates a strict, directional command query and a metadata-free reply", () => {
+    expect(decodeClientFrameV2(encodeClientFrameV2(list))).toEqual(list);
+    expect(decodeClientFrameV2({ ...list, leaf_id: null })).toHaveProperty("leaf_id", null);
+    expect(decodeServerFrameV2(encodeServerFrameV2(reply))).toEqual(reply);
+    expectCode(() => decodeServerFrameV2(list), "direction");
+    expectCode(() => decodeClientFrameV2(reply), "direction");
+    for (const field of ["id", "channel_id", "session_id", "leaf_id"]) {
+      const missing: Record<string, unknown> = { ...list };
+      delete missing[field];
+      expectCode(() => decodeClientFrameV2(missing), "schema");
+    }
+    expectCode(() => decodeClientFrameV2({ ...list, extra: true }), "schema");
+    for (const extra of [session, { truncated: undefined }, { truncated: 1 }, { in_reply_to: undefined }]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, ...extra }), "schema");
+    }
+    for (const source of ["skill", "prompt", "extension"]) {
+      const valid = { ...reply, commands: [{ name: "z", source }] };
+      expect(decodeServerFrameV2(valid)).toEqual(valid);
+    }
+    for (const extra of [{ source: "builtin" }, { path: "/fixture" }, { description: "fixture" }]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, commands: [{ name: "z", source: "skill", ...extra }] }), "schema");
+    }
+  });
+
+  test("enforces UTF-16 name bounds and encodes the full multibyte catalog without a second cap", () => {
+    const value = "🙂".repeat(64);
+    expect(decodeServerFrameV2({ ...reply, commands: [{ name: value, source: "skill" }] })).toHaveProperty("commands.0.name", value);
+    for (const name of ["", value + "a", "/skill:sample", "skill:/sample", "a b", "a\tb", "a\nb", "a\u00a0b", "a\uFEFFb", "a\x00b", "a\x1fb", "a\x7fb", "a\x9fb"]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, commands: [{ name, source: "prompt" }] }), "schema");
+    }
+    const commands = Array.from({ length: 256 }, (_, index) => ({ name: `${"命".repeat(125)}${index.toString().padStart(3, "0")}`, source: "prompt" as const }));
+    const full = { ...reply, truncated: true, commands };
+    const encoded = encodeServerFrameV2(full);
+    expect(encoded.byteLength).toBeGreaterThan(64 * 1024);
+    expect(decodeServerFrameV2(encoded)).toEqual(full);
+    expectCode(() => decodeServerFrameV2({ ...reply, commands: [...commands, { name: "extra", source: "prompt" }] }), "schema");
+  });
+
+  test("allows an omitted compaction focus, or bounded nonblank instructions with only Tab/LF controls", () => {
+    const compact = { ...version, ...channel, type: "session_compact" as const, id: "compact-1" };
+    expect(decodeClientFrameV2(encodeClientFrameV2(compact))).toEqual(compact);
+    for (const instructions of ["a", " \t保留\n重点  ", "🙂".repeat(2048)]) {
+      expect(compactInstructionsSchema.parse(instructions)).toBe(instructions);
+      const custom = { ...compact, instructions };
+      expect(decodeClientFrameV2(encodeClientFrameV2(custom))).toEqual(custom);
+    }
+    for (const instructions of ["", "\t\n \u00a0", null, 1, "🙂".repeat(2048) + " ", "\x00a", "a\x08", "a\x0b", "\ra", "a\x1f", "a\x7f", "a\x80", "a\x9f"]) {
+      expectCode(() => decodeClientFrameV2({ ...compact, instructions }), "schema");
+    }
+    expectCode(() => decodeClientFrameV2({ ...compact, extra: true }), "schema");
   });
 });
 

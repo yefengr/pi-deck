@@ -454,6 +454,35 @@ function deliveryReply(frame: { id: string; client_request_id: string }) {
     in_reply_to: frame.id, client_request_id: frame.client_request_id, session_id: scope.sessionId, leaf_id: scope.leafId };
 }
 
+test("a handled receipt settles only its exact originating request, without a timeline event or observation", () => {
+  const runtime = new TimelineRuntime(); runtime.setScope(scope);
+  const sent = runtime.sendUser("/ReviewNow")!;
+  const another = runtime.sendUser("another request")!;
+  const receipt = { ...deliveryReply(sent.frame), status: "handled" } as const;
+  const untrusted = [
+    { ...receipt, in_reply_to: another.frame.id }, { ...receipt, client_request_id: another.frame.client_request_id },
+    { ...receipt, target_channel_id: "wrong-channel" }, { ...receipt, session_id: "wrong-session" },
+  ];
+  for (const frame of untrusted) expect(runtime.receive(frame).handledCommand).toBeUndefined();
+  expect(runtime.pendingItems).toHaveLength(2);
+  runtime.receive({ ...receipt, status: "accepted" });
+  const settled = runtime.receive(receipt);
+  expect(settled).toMatchObject({ handledCommand: sent.frame.client_request_id, committed: [], observed: [], unknown: [] });
+  expect(settled.items).toEqual([expect.objectContaining({ kind: "pending", clientRequestId: another.frame.client_request_id })]);
+  expect(runtime.formalEvents()).toEqual([]);
+  expect(runtime.receive(receipt).handledCommand).toBeUndefined();
+  expect(runtime.retryFailed(sent.frame.client_request_id)).toBeNull();
+});
+
+test("handled never undoes a started native message", () => {
+  const runtime = new TimelineRuntime(); runtime.setScope(scope);
+  const sent = runtime.sendUser("/ReviewNow")!;
+  runtime.receive({ ...deliveryReply(sent.frame), status: "accepted", message_id: "formal" });
+  const settled = runtime.receive({ ...deliveryReply(sent.frame), status: "handled" });
+  expect(settled.handledCommand).toBeUndefined();
+  expect(settled.items[0]).toMatchObject({ kind: "pending", messageId: "formal", delivery: "accepted" });
+});
+
 test("normal sends have no failure and only explicit retryable failures can retry with the same identity", () => {
   const runtime = new TimelineRuntime(); runtime.setScope(scope);
   const sent = runtime.sendUser("original")!;
@@ -663,7 +692,7 @@ test("rejected query results become explicit failures and cancelled only settles
   expect(runtime.pendingItems).toHaveLength(1);
   runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
     snapshot_id: "queued", chunk_index: 0, final: true,
-    items: [{ id: sent.frame.client_request_id, sender_ref: scope.selfSenderRef, text: "hello", editable: true, created_at: 1 }] });
+    items: [{ id: sent.frame.client_request_id, sender_ref: scope.selfSenderRef, text: "hello", editable: true, insertable: true, created_at: 1 }] });
   runtime.actOnQueued(sent.frame.client_request_id, "cancel");
   const cancellation = runtime.receive({ ...deliveryReply(sent.frame), status: "cancelled" });
   expect(cancellation.cancelledQueued).toEqual([expect.objectContaining({ clientRequestId: sent.frame.client_request_id, text: "hello" })]);
@@ -749,7 +778,7 @@ test.each(["attempt", "accepted", "not_found", "queue", "cancelled", "started", 
       runtime.markUnknownDelivery(pending.clientRequestId);
     } else if (evidence === "queue") {
       runtime.receive(ownQueueSnapshot("new-evidence", [{ id: pending.clientRequestId, text: pending.text,
-        sender_ref: scope.selfSenderRef, editable: true, created_at: 1 }]));
+        sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: 1 }]));
       runtime.markUnknownDelivery(pending.clientRequestId);
     } else if (evidence === "started" || evidence === "formal") {
       runtime.receive({ ...deliveryReply(sent.frame), type: "user_message_started", message: {
@@ -924,7 +953,7 @@ test("disconnecting during an unfinished replacement keeps restored queue conten
   runtime.markDisconnected();
   const reconnect = { ...scope, channelId: "second" };
   expect(runtime.prepareLive(reconnect, 5).plan.mode).toBe("replace");
-  runtime.receive(ownQueueSnapshot("during-replacement", [{ id: "own", text: "queued while offline", images: image, sender_ref: scope.selfSenderRef, editable: true, created_at: 1 }], reconnect));
+  runtime.receive(ownQueueSnapshot("during-replacement", [{ id: "own", text: "queued while offline", images: image, sender_ref: scope.selfSenderRef, editable: true, insertable: false, created_at: 1 }], reconnect));
   expect(runtime.replacing).toBe(true);
   // 替换未完成就断线只是投影放弃，不能证明目标失效，更不能丢掉正文与图片。
   runtime.markDisconnected();
@@ -977,7 +1006,7 @@ test("read-only content of an invalid target does not block a new queue snapshot
   runtime.prepareLive(next, 0);
   expect(runtime.pendingItems).toEqual([expect.objectContaining({ clientRequestId: "stale", scopeInvalid: true })]);
   // 准入与快照共用活动容量口径：只读保留项不占用新会话的队列预算。
-  const change = runtime.receive(ownQueueSnapshot("fresh", [{ id: "queued", text: "fresh", sender_ref: "peer", editable: false, created_at: 1 }], next));
+  const change = runtime.receive(ownQueueSnapshot("fresh", [{ id: "queued", text: "fresh", sender_ref: "peer", editable: false, insertable: false, created_at: 1 }], next));
   expect(change.pendingCapacityExceeded).toBeUndefined();
   expect(runtime.pendingItems.map((pending) => pending.clientRequestId).sort()).toEqual(["queued", "stale"]);
 });
@@ -986,7 +1015,7 @@ test("the delivery timer deadline uses local evidence time, not a future host ti
   const runtime = new TimelineRuntime();
   runtime.beginLive(scope, 0);
   const future = Date.now() + 60 * 60 * 1000;
-  runtime.receive(ownQueueSnapshot("future", [{ id: "flight", text: "x", sender_ref: "peer", editable: false, created_at: future }]));
+  runtime.receive(ownQueueSnapshot("future", [{ id: "flight", text: "x", sender_ref: "peer", editable: false, insertable: false, created_at: future }]));
   const pending = runtime.pendingItems[0]!;
   const local = Math.max(pending.confirmationStartedAt!, pending.lastEvidenceAt!);
   expect(runtime.nextDeliveryDeadline()).toBe(local + USER_MESSAGE_CONFIRMATION_TIMEOUT_MS);

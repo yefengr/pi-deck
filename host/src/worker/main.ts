@@ -26,7 +26,7 @@ const ipc = z.discriminatedUnion('type', [
 ]);
 type Task = Extract<z.infer<typeof ipc>, { type: 'task' }>;
 const OUTPUT_ACK_TIMEOUT_MS = 3_000;
-const STREAMED = new Set(['session_sync', 'user_message_observed', 'session_status_subscribe', 'tool_details_open', 'tool_details_close']);
+const STREAMED = new Set(['session_sync', 'user_message_observed', 'session_status_subscribe', 'tool_details_open', 'tool_details_close', 'queued_message_steer']);
 type Active = { task: Task; cancelled: boolean; unsupportedUi: boolean; run?: Promise<void>;
   outputSeq: number; output?: { seq: number; complete: (accepted: boolean) => void };
   replacing?: boolean; lease?: (allowed: boolean) => void; afterResult?: () => void; sdkOwned?: boolean };

@@ -23,6 +23,8 @@ export type QueuedMessageView = {
   attention?: boolean;
   dismissible?: boolean;
   canManage: boolean;
+  /** 展示夹具可省略；真实队列项从权威快照提供。 */
+  canInsert?: boolean;
   busy?: boolean;
 };
 
@@ -83,7 +85,7 @@ function QueuedMessageRow({ item, index, numbered, isOnline, onInsert, onCancel,
     </div>
     <div className="pwa-queued-message-actions">
       {manageable ? <>
-        <ActionIcon className="pwa-queued-message-insert" type="button" disabled={!isOnline} onClick={() => onInsert(item.id)} aria-label={q.insertLabel(description)} title={q.insertLabel(description)}><ArrowUp size={20} /></ActionIcon>
+        {item.canInsert !== false ? <ActionIcon className="pwa-queued-message-insert" type="button" disabled={!isOnline} onClick={() => onInsert(item.id)} aria-label={q.insertLabel(description)} title={q.insertLabel(description)}><ArrowUp size={20} /></ActionIcon> : null}
         <ActionIcon className="pwa-queued-message-cancel" type="button" disabled={!isOnline} onClick={() => onCancel(item.id)} aria-label={q.cancelLabel(description)} title={q.cancelLabel(description)}><Pencil size={20} /></ActionIcon>
       </> : null}
       {item.dismissible && onDismissNotice ? <ActionIcon className="pwa-queued-message-dismiss" type="button" onClick={() => onDismissNotice(item.id)} aria-label={q.dismissLabel(description)} title={q.dismissLabel(description)}><X size={20} /></ActionIcon> : null}

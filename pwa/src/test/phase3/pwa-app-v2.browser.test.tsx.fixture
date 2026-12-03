@@ -710,12 +710,12 @@ test("streaming replies preserve the composer render boundary, draft and open co
     expect(document.querySelector(".pwa-queued-messages")?.textContent).toContain("Keep this draft");
     expect(list.textContent).not.toContain("Keep this draft");
     // Pi 输出期间快照 leaf 已领先本端 tip，仍应把这条放到输入框上方而不是对话区。
-    channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "assistant-marker", snapshot_id: "working-queue", chunk_index: 0, final: true, items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable: true, created_at: 1 }] });
+    channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "assistant-marker", snapshot_id: "working-queue", chunk_index: 0, final: true, items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable: true, insertable: true, created_at: 1 }] });
     await expect.element(screen.getByRole("button", { name: /Insert into conversation/ })).toBeEnabled();
     expect(document.querySelector(".pwa-queued-messages")?.textContent).toContain("Keep this draft");
     expect(list.textContent).not.toContain("Keep this draft");
     // 开始投递后离开排队区，以发送同款进入动画出现在对话区；排队条高度由发送过渡收回。
-    channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "assistant-marker", snapshot_id: "working-queue-started", chunk_index: 0, final: true, items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable: false, created_at: 1 }] });
+    channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "assistant-marker", snapshot_id: "working-queue-started", chunk_index: 0, final: true, items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable: false, insertable: false, created_at: 1 }] });
     await expect.poll(() => list.querySelector(".pwa-message.user.pwa-user-message-in")?.textContent).toContain("Keep this draft");
     // 抽屉清空后先滑回卡片背后再移除。
     await expect.poll(() => document.querySelector(".pwa-queued-messages")).toBeNull();
@@ -728,7 +728,7 @@ test("streaming replies preserve the composer render boundary, draft and open co
 
 test("keeps queued messages beside the composer and inserts the original item only once", async () => {
   const { screen, channel, list } = await renderReadyTimeline(renderWorkspaceApp);
-  const queued = { protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "generation-session-1", snapshot_id: "queue", chunk_index: 0, final: true, items: [{ id: "queued-1", text: "Follow up after this task", sender_ref: "sender-session-1", editable: true, created_at: 1 }] };
+  const queued = { protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "generation-session-1", snapshot_id: "queue", chunk_index: 0, final: true, items: [{ id: "queued-1", text: "Follow up after this task", sender_ref: "sender-session-1", editable: true, insertable: true, created_at: 1 }] };
   channel.emit(queued);
   await expect.element(screen.getByText("Follow up after this task", { exact: true })).toBeVisible();
   expect(list.textContent).not.toContain("Follow up after this task");
@@ -780,7 +780,7 @@ test.each([[1280, false], [390, false], [1280, true]] as const)("keeps a just-se
       // 空态提示可能仍在原位淡出（inert、aria-hidden），只要求不再显示为当前状态。
       expect(document.querySelector(".pwa-chat-empty-slot:not([data-leaving])")).toBeNull();
     };
-    const inFlight = (snapshotId: string) => ({ protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "generation-session-1", snapshot_id: snapshotId, chunk_index: 0, final: true, items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable: false, created_at: 1 }] });
+    const inFlight = (snapshotId: string) => ({ protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "generation-session-1", snapshot_id: snapshotId, chunk_index: 0, final: true, items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable: false, insertable: false, created_at: 1 }] });
     // 按 Extension 空闲发送的实际帧序：同步回执 accepted + 在途快照，随后 drain 再推一次在途快照。
     channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id, client_request_id: sent.client_request_id, session_id: "session-1", leaf_id: "generation-session-1", status: "accepted" });
     channel.emit(inFlight("queue-reply"));
@@ -2096,7 +2096,7 @@ test("the delivery timer uses the local window for an in-flight message with a f
   vi.useFakeTimers();
   try {
     const future = Date.now() + 60 * 60 * 1000;
-    channel.emit({ ...queuedStateFrame([], "future-host"), items: [{ id: "future-flight", text: "Host clock ahead", sender_ref: "sender-session-1", editable: false, created_at: future }] });
+    channel.emit({ ...queuedStateFrame([], "future-host"), items: [{ id: "future-flight", text: "Host clock ahead", sender_ref: "sender-session-1", editable: false, insertable: false, created_at: future }] });
     // React 经真实 MessageChannel 提交并在 effect 中按 deadline 设置受控定时器。
     for (let index = 0; index < 3; index += 1) await new Promise<void>((resolve) => { const port = new MessageChannel(); port.port1.onmessage = () => resolve(); port.port2.postMessage(null); });
     await vi.advanceTimersByTimeAsync(USER_MESSAGE_CONFIRMATION_TIMEOUT_MS - 1);
@@ -4981,7 +4981,7 @@ test("uses the product name as the mobile title before any computer is paired", 
 });
 
 function queuedStateFrame(items: Array<{ id: string; text: string }>, snapshotId: string) {
-  return { protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "generation-session-1", snapshot_id: snapshotId, chunk_index: 0, final: true, items: items.map((item) => ({ ...item, sender_ref: "sender-session-1", editable: true, created_at: 1 })) };
+  return { protocol_version: 2, type: "queued_message_state", session_id: "session-1", leaf_id: "generation-session-1", snapshot_id: snapshotId, chunk_index: 0, final: true, items: items.map((item) => ({ ...item, sender_ref: "sender-session-1", editable: true, insertable: true, created_at: 1 })) };
 }
 
 test("returns a withdrawn queued message from the direct cancellation receipt without an unconfirmed bubble", async () => {
@@ -6011,7 +6011,7 @@ function queueCommitReplies(channel: QueueCommitChannel, sent: QueueCommitReques
   const queue = (editable: boolean) => emit({
     protocol_version: 2, type: "queued_message_state", session_id: sent.session_id, leaf_id: sent.leaf_id,
     snapshot_id: editable ? "queue-commit-waiting" : "queue-commit-inflight", chunk_index: 0, final: true,
-    items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable, created_at: 1 }],
+    items: [{ id: sent.client_request_id, text: sent.text, sender_ref: "sender-session-1", editable, insertable: editable, created_at: 1 }],
   });
   const started = () => {
     accepted(true);

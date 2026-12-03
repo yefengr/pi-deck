@@ -123,6 +123,157 @@
       }
     },
     {
+      "id": "list-commands",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "list_commands",
+        "id": "commands-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null
+      }
+    },
+    {
+      "id": "commands-list",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "commands_list",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "commands-1",
+        "commands": [
+          { "name": "skill:example", "source": "skill" },
+          { "name": "example", "source": "prompt" }
+        ],
+        "truncated": false
+      }
+    },
+    {
+      "id": "commands-list-with-leaf",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "commands_list",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "commands-1",
+        "leaf_id": null,
+        "commands": [],
+        "truncated": false
+      }
+    },
+    {
+      "id": "session-compact-with-instructions",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "session_compact",
+        "id": "compact-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": "generation-1",
+        "instructions": "列出进度\n\t以及后续事项"
+      }
+    },
+    {
+      "id": "user-message-status-handled",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "user_message_status",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "query-1",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "client_request_id": "request-1",
+        "status": "handled"
+      }
+    },
+    {
+      "id": "user-message-status-handled-with-message-id",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "user_message_status",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "query-1",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "client_request_id": "request-1",
+        "status": "handled",
+        "message_id": "message-1"
+      }
+    },
+    {
+      "id": "queued-message-state-with-insertable",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "queued_message_state",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "snapshot_id": "snapshot-1",
+        "chunk_index": 0,
+        "final": true,
+        "items": [
+          { "id": "queued-1", "text": "/sample", "editable": true, "insertable": false, "created_at": 0 }
+        ]
+      }
+    },
+    {
+      "id": "queued-message-state-missing-insertable",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "queued_message_state",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "snapshot_id": "snapshot-1",
+        "chunk_index": 0,
+        "final": true,
+        "items": [
+          { "id": "queued-1", "text": "/sample", "editable": true, "created_at": 0 }
+        ]
+      }
+    },
+    {
+      "id": "queued-insert-not-applied",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "protocol_error",
+        "target_channel_id": "channel-1",
+        "in_reply_to": "steer-1",
+        "code": "queued_insert_not_applied",
+        "message": "Not inserted"
+      }
+    },
+    {
+      "id": "queued-insert-not-applied-missing-reply-to",
+      "direction": "server",
+      "valid": false,
+      "expected_code": "schema",
+      "value": {
+        "protocol_version": 2,
+        "type": "protocol_error",
+        "target_channel_id": "channel-1",
+        "code": "queued_insert_not_applied",
+        "message": "Not inserted"
+      }
+    },
+    {
       "id": "timeline-event",
       "direction": "timeline",
       "valid": true,

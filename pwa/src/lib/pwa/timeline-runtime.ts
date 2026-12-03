@@ -56,6 +56,8 @@ export type TimelinePending = {
   /** 消息真实 sender_ref；本端发送为 selfSenderRef，队列取 item.sender_ref，用于元信息关联。 */
   senderRef?: string;
   cancelable?: boolean;
+  /** 只由权威队列项赋值；未收到队列项前不允许插队。 */
+  insertable?: boolean;
   queued?: boolean;
   /** 权威队列快照声明该项已在途发送（editable===false）；只影响展示归属，不代表可操作性。 */
   queueInFlight?: boolean;
@@ -94,6 +96,8 @@ export type TimelineRuntimeChange = {
   tipAdvanced?: boolean;
   reset?: Extract<ServerFrame, { type: "reset" }>;
   cancelledQueued?: QueuedCancellation[];
+  /** 已由 Pi 处理、没有原生消息的命令投递 ID。 */
+  handledCommand?: string;
 };
 export type TimelineLivePlan = {
   mode: "append" | "replace";
@@ -417,6 +421,7 @@ export class TimelineRuntime {
     const scope = this.scope;
     const pending = this.findPending((candidate) => candidate.clientRequestId === clientRequestId);
     if (!scope || !pending || !this.isCurrentPending(pending) || !pending.queued || !pending.cancelable || pending.messageId || pending.queuedAction || pending.insertionStatus) return null;
+    if (action === "insert" && (pending.insertable !== true || pending.delivery === "unknown_delivery")) return null;
     const requestId = randomId();
     pending.queuedAction = action;
     pending.queuedActionRequestId = requestId;
@@ -549,7 +554,7 @@ export class TimelineRuntime {
   }
   /** null 表示非本连接的已知查询；非 null 即已消费，旧查询只吞错，不写回新证据。 */
   consumeDeliveryStatusError(frame: Extract<ServerFrame, { type: "protocol_error" }>): TimelineRuntimeChange | null {
-    if (!this.scope || "target_channel_id" in frame && frame.target_channel_id !== this.scope.channelId || !frame.in_reply_to) return null;
+    if (frame.code === "queued_insert_not_applied" || !this.scope || "target_channel_id" in frame && frame.target_channel_id !== this.scope.channelId || !frame.in_reply_to) return null;
     this.pruneDeliveryQueries();
     const query = this.deliveryQueries.get(frame.in_reply_to);
     if (!query) return null;
@@ -712,6 +717,7 @@ export class TimelineRuntime {
             existing.delivery = "accepted";
           }
           existing.cancelable = item.editable && item.sender_ref === scope.selfSenderRef;
+          existing.insertable = item.insertable;
           delete existing.deliveryFailure;
           delete existing.statusQueryUnsupported;
           existing.confirmationStartedAt ??= Date.now();
@@ -719,7 +725,7 @@ export class TimelineRuntime {
           applyQueueInFlight(existing, item.editable);
           continue;
         }
-        this.storePending({ kind: "pending", scope, id: `pending:${item.id}`, clientRequestId: item.id, text: item.text, ...(item.images ? { images: item.images } : {}), senderRef: item.sender_ref, queued: true, cancelable: item.editable && item.sender_ref === scope.selfSenderRef, ...(item.editable ? {} : { queueInFlight: true }), createdAt: item.created_at, confirmationStartedAt: Date.now(), lastEvidenceAt: Date.now(), delivery: "accepted", requestId: item.id }, { text: item.text, ...(item.images ? { images: item.images } : {}) });
+        this.storePending({ kind: "pending", scope, id: `pending:${item.id}`, clientRequestId: item.id, text: item.text, ...(item.images ? { images: item.images } : {}), senderRef: item.sender_ref, queued: true, cancelable: item.editable && item.sender_ref === scope.selfSenderRef, insertable: item.insertable, ...(item.editable ? {} : { queueInFlight: true }), createdAt: item.created_at, confirmationStartedAt: Date.now(), lastEvidenceAt: Date.now(), delivery: "accepted", requestId: item.id }, { text: item.text, ...(item.images ? { images: item.images } : {}) });
       }
       this.clearQueuedSnapshot(true);
       const change = this.change();
@@ -733,11 +739,12 @@ export class TimelineRuntime {
     if (frame.type === "protocol_error" && frame.in_reply_to) {
       const action = this.findPending((candidate) => candidate.queuedActionRequestId === frame.in_reply_to);
       if (action?.insertionStatus) {
-        // 网络错误回执不同于同步发送失败：随后快照为空时仍需保留未确认提示。
-        action.insertionRejected = true;
+        // 只有明确拒绝才能结合后续快照恢复；一般错误可能发生在插入之后。
+        if (frame.code === "queued_insert_not_applied") action.insertionRejected = true;
         this.markInsertionUnconfirmed(action);
         return this.change();
       }
+      if (frame.code === "queued_insert_not_applied") return this.change();
       if (action) return this.releaseQueuedAction(frame.in_reply_to);
       const pending = this.findPending((candidate) => candidate.requestId === frame.in_reply_to);
       if (pending && !pending.messageId && pending.delivery !== "committed") return this.markUnknownDelivery(pending.clientRequestId);
@@ -822,13 +829,15 @@ export class TimelineRuntime {
     if (!pending) return this.change();
     this.pruneDeliveryQueries();
     const query = this.deliveryQueries.get(frame.in_reply_to);
+    const handled = frame.status === "handled";
     const hasMessage = (frame.status === "accepted" || frame.status === "committed") && Boolean(frame.message_id);
+    if (handled && pending.senderRef !== this.scope?.selfSenderRef && !this.pendingBases.get(pending)?.local) return this.change();
     if (query) {
       if (query.pending !== pending || !this.isCurrentDeliveryQuery(frame.in_reply_to, query)) return this.change();
-      // 同查询的新证据挡住弱／负状态；肯定 ID 仍可关联原消息，但不能跨新查询、尝试或操作。
-      if (!hasMessage && this.deliveryEvidence.get(pending) !== query.evidence) return this.change();
+      // 同查询的新证据挡住弱／负状态；肯定回执仍可结清，但不能跨新查询、尝试或操作。
+      if (!hasMessage && !handled && this.deliveryEvidence.get(pending) !== query.evidence) return this.change();
       if (pending.statusQuery?.requestId === frame.in_reply_to) delete pending.statusQuery;
-    } else if (pending.requestId !== frame.in_reply_to && pending.queuedActionRequestId !== frame.in_reply_to) return this.change();
+    } else if (pending.requestId !== frame.in_reply_to && (handled || pending.queuedActionRequestId !== frame.in_reply_to)) return this.change();
     // 正式关联优先，较早查询与迟到的接收/拒绝都不能使已启动消息回退。
     if (pending.messageId || pending.delivery === "committed") {
       if (frame.status === "committed" && hasMessage && pending.messageId === frame.message_id) pending.delivery = "committed";
@@ -836,6 +845,17 @@ export class TimelineRuntime {
     }
     // 取消已由 Pi 确认，迟到的查询或投递回执不能把它改回未知或在途。
     if (pending.delivery === "cancelled") return this.change();
+    if (handled) {
+      // 命令已完成但没有原生消息，不写入历史，也没有可确认观察的 message_id。
+      this.deletePending(pending);
+      delete pending.statusQuery;
+      this.latestDeliveryQuery.delete(pending);
+      this.deliveryQueryRetries.delete(pending);
+      for (const [requestId, association] of this.deliveryQueries) {
+        if (association.pending === pending) this.deliveryQueries.delete(requestId);
+      }
+      return { ...this.change(), handledCommand: pending.clientRequestId };
+    }
     this.deliveryEvidence.set(pending, {});
     this.deliveryQueryRetries.delete(pending);
     if (frame.status === "not_found") return this.change();

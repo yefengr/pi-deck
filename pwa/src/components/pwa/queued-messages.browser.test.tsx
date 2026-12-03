@@ -16,7 +16,7 @@ import "@/app/queued-messages.css";
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 const queueScope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "s", leafId: "g", selfSenderRef: "owner", channelId: "c" };
 type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
-const runtimeQueueItem: QueueFrame["items"][number] = { id: "q", text: "Timer queue item", sender_ref: "owner", editable: true, created_at: 1 };
+const runtimeQueueItem: QueueFrame["items"][number] = { id: "q", text: "Timer queue item", sender_ref: "owner", editable: true, insertable: true, created_at: 1 };
 function runtimeSnapshot(items: QueueFrame["items"]): QueueFrame {
   return { protocol_version: 2, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: "snapshot", chunk_index: 0, final: true, items };
 }
@@ -124,6 +124,18 @@ test("renders parent-supplied status, previews, actions, and disabled states", a
   expect(document.querySelector(".pwa-queued-message-index")).toBeNull();
 });
 
+test("only authoritative insertable items show the insert action; both remain withdrawable", async () => {
+  const runtime = panelRuntime();
+  runtime.receive(runtimeSnapshot([runtimeQueueItem, { ...runtimeQueueItem, id: "extension", text: "/ReviewNow", insertable: false }]));
+  const onSend = vi.fn(() => true);
+  const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} />);
+  await expect.element(screen.getByRole("button", { name: /Insert into conversation.*Timer queue item/ })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: /Edit queued message.*Timer queue item/ })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: /Insert into conversation.*ReviewNow/ })).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: /Edit queued message.*ReviewNow/ }).click();
+  expect(onSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "queued_message_clear", target_id: "extension" }));
+});
+
 test("queue panel shows pending attachments only as a paperclip count", async () => {
   const runtime = new TimelineRuntime();
   runtime.setScope(queueScope);
@@ -131,7 +143,7 @@ test("queue panel shows pending attachments only as a paperclip count", async ()
     { attachment_id: "file", file_name: "queued-notes.txt", mime_type: "text/plain", byte_length: 1024, sha256: "a".repeat(64) },
     { attachment_id: "file-2", file_name: "queued-log.txt", mime_type: "text/plain", byte_length: 2048, sha256: "b".repeat(64) },
   ], { clientRequestId: "q", requestId: "send" });
-  runtime.receive(runtimeSnapshot([{ ...runtimeQueueItem, text: "Original queue text" }]));
+  runtime.receive(runtimeSnapshot([{ ...runtimeQueueItem, text: "Original queue text", insertable: false }]));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
   const count = document.querySelector<HTMLElement>(".pwa-queued-message-attachments")!;
   await expect.element(screen.getByText("2 attachments")).toBeInTheDocument();
@@ -268,8 +280,8 @@ test("hides an in-flight item from the waiting area while other-owner waiting it
   runtime.setScope(queueScope);
   runtime.sendUser("Local in flight", undefined, { clientRequestId: "q", requestId: "send" });
   runtime.receive(runtimeSnapshot([
-    { id: "q", text: "Local in flight", sender_ref: "owner", editable: false, created_at: 1 },
-    { id: "peer", text: "Peer waiting", sender_ref: "other", editable: true, created_at: 2 },
+    { id: "q", text: "Local in flight", sender_ref: "owner", editable: false, insertable: false, created_at: 1 },
+    { id: "peer", text: "Peer waiting", sender_ref: "other", editable: true, insertable: true, created_at: 2 },
   ]));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
   try {

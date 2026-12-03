@@ -19,6 +19,7 @@ export type NonStreamToken =
     statusQueryUnsupported: TimelinePending["statusQueryUnsupported"];
     lastEvidenceAt: TimelinePending["lastEvidenceAt"];
     cancelable: boolean | undefined;
+    insertable: boolean | undefined;
     queued: boolean | undefined;
     queueInFlight: boolean | undefined;
     queuedAction: TimelinePending["queuedAction"];
@@ -61,6 +62,7 @@ function sameItem(a: TimelineViewItem, b: TimelineViewItem): boolean {
       && a.createdAt === b.createdAt
       && a.messageId === b.messageId
       && a.cancelable === b.cancelable
+      && a.insertable === b.insertable
       && a.queued === b.queued
       && a.queueInFlight === b.queueInFlight
       && a.queuedAction === b.queuedAction
@@ -100,6 +102,7 @@ export function nonStreamTokens(items: readonly TimelineViewItem[]): NonStreamTo
         statusQueryUnsupported: item.statusQueryUnsupported,
         lastEvidenceAt: item.lastEvidenceAt,
         cancelable: item.cancelable,
+        insertable: item.insertable,
         queued: item.queued,
         queueInFlight: item.queueInFlight,
         queuedAction: item.queuedAction,
@@ -128,6 +131,7 @@ export function sameNonStreamTokens(a: readonly NonStreamToken[], b: readonly No
         && token.delivery === next.delivery
         && sameDeliveryMetadata(token, next)
         && token.cancelable === next.cancelable
+        && token.insertable === next.insertable
         && token.queued === next.queued
         && token.queueInFlight === next.queueInFlight
         && token.queuedAction === next.queuedAction

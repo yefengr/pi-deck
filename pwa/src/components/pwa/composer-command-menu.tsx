@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@mantine/core";
-import { ArrowLeft, Check, ChevronRight, Cpu, FilePlus2, Gauge, LoaderCircle, Minimize2, RefreshCw } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Cpu, FilePlus2, FileText, Gauge, LoaderCircle, Minimize2, Puzzle, RefreshCw, Sparkles } from "lucide-react";
+import type { WireCommand } from "@pi-deck/protocol/session";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { useI18n } from "@/lib/i18n";
+import { NO_SLASH_COMMANDS } from "@/lib/pwa/composer-slash-commands";
 import { useDelayedVisibility } from "./use-delayed-visibility";
 import { pwaContentEasing, pwaMotionShiftDisabled, usePwaMotionDuration } from "./use-pwa-motion";
 import "./operation-feedback.css";
@@ -13,11 +15,16 @@ export type ComposerCommandAction = "session_new" | "session_compact" | "model_s
 
 export const COMPOSER_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ThinkingLevel[];
 
-/** 会话命令菜单：输入区的「/」只提供新会话与压缩。 */
+/** 会话命令与可填入输入区的已发现命令；模型设置仍使用独立菜单。 */
 export type ComposerCommandMenuPanelProps = {
   isOnline: boolean;
   isWorking: boolean;
   pendingAction: ComposerCommandAction | null;
+  commands?: readonly WireCommand[];
+  truncated?: boolean;
+  prefix?: string;
+  canInsert?: boolean;
+  onSelect?: (name: string) => void;
   onNewSession: () => void;
   onCompactSession: () => void;
 };
@@ -28,20 +35,45 @@ export function ComposerCommandMenuPanel({
   isOnline,
   isWorking,
   pendingAction,
+  commands = NO_SLASH_COMMANDS,
+  truncated = false,
+  prefix = "",
+  canInsert = false,
+  onSelect,
   onNewSession,
   onCompactSession,
 }: ComposerCommandMenuPanelProps) {
   const { t } = useI18n();
   const c = t.commands;
   const disabled = !isOnline || pendingAction !== null || isWorking;
+  const match = prefix.toLowerCase();
+  const showNew = "new".startsWith(match);
+  const showCompact = "compact".startsWith(match);
+  const matching = commands.filter(({ name }) => name.toLowerCase().startsWith(match));
+  const groups = [
+    { label: c.skills, items: matching.filter(({ source }) => source === "skill"), Icon: Sparkles },
+    { label: c.promptTemplates, items: matching.filter(({ source }) => source === "prompt"), Icon: FileText },
+    { label: c.extensions, items: matching.filter(({ source }) => source === "extension"), Icon: Puzzle },
+  ];
 
   return <div className="pwa-command-menu-panel">
-    <Menu.Item className="pwa-command-row" disabled={disabled} leftSection={<FilePlus2 size={16} />} onClick={onNewSession}>
-      <span className="pwa-command-copy"><code>/new</code><small>{c.newSession}</small></span>
-    </Menu.Item>
-    <Menu.Item className="pwa-command-row" disabled={disabled} leftSection={<Minimize2 size={16} />} onClick={onCompactSession}>
-      <span className="pwa-command-copy"><code>/compact</code><small>{c.compactContext}</small></span>
-    </Menu.Item>
+    {showNew || showCompact ? <div role="group" aria-label={c.builtIn}>
+      <Menu.Label className="pwa-command-menu-heading">{c.builtIn}</Menu.Label>
+      {showNew ? <Menu.Item className="pwa-command-row" disabled={disabled} leftSection={<FilePlus2 size={16} />} onClick={onNewSession}>
+        <span className="pwa-command-copy"><code>/new</code><small>{c.newSession}</small></span>
+      </Menu.Item> : null}
+      {showCompact ? <Menu.Item className="pwa-command-row" disabled={disabled} leftSection={<Minimize2 size={16} />} onClick={onCompactSession}>
+        <span className="pwa-command-copy"><code>/compact</code><small>{c.compactContext}</small></span>
+      </Menu.Item> : null}
+    </div> : null}
+    {groups.map(({ label, items, Icon }) => items.length ? <div key={label} role="group" aria-label={label}>
+      <Menu.Label className="pwa-command-menu-heading">{label}</Menu.Label>
+      {items.map(({ name }) => <Menu.Item key={name} className="pwa-command-row" disabled={!isOnline || !canInsert || !onSelect} leftSection={<Icon size={16} />} onClick={() => onSelect?.(name)}>
+        <span className="pwa-command-copy"><code title={`/${name}`}>/{name}</code></span>
+      </Menu.Item>)}
+    </div> : null)}
+    {!showNew && !showCompact && groups.every(({ items }) => !items.length) ? <p className="pwa-command-empty" role="status">{c.noMatches}</p> : null}
+    {truncated ? <p className="pwa-command-empty">{c.truncated}</p> : null}
   </div>;
 }
 

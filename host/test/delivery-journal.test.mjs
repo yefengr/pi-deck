@@ -59,25 +59,64 @@ test('重复或逆向终态只被拒绝：不写盘、不污染日志且重开�
   const root = workspace(t); const session = randomUUID();
   const path = join(root, 'delivery', `${session}.jsonl`);
   const journal = new DeliveryJournal(root, session);
-  assert.ok(journal.reserve(owner, 'settled', hash));
-  assert.ok(journal.reserve(owner, 'cancelled', hash));
-  assert.ok(journal.settle(owner, 'settled', { id: 'native', group: 'turn' }));
-  assert.ok(journal.cancel(owner, 'cancelled'));
-  const before = readFileSync(path);
-  assert.equal(journal.settle(owner, 'settled', { id: 'other', group: 'other' }), false);
-  assert.equal(journal.cancel(owner, 'settled'), false);
-  assert.equal(journal.settle(owner, 'cancelled', { id: 'native', group: 'turn' }), false);
-  assert.equal(journal.cancel(owner, 'cancelled'), false);
-  assert.equal(journal.reserve(owner, 'settled', hash), false);
+  const committed = { id: 'native', group: 'turn' };
+  const finish = {
+    committed: (request) => journal.settle(owner, request, committed),
+    cancelled: (request) => journal.cancel(owner, request),
+    handled: (request) => journal.markHandled(owner, request),
+  };
+  for (const [request, transition] of Object.entries(finish)) {
+    assert.ok(journal.reserve(owner, request, hash));
+    assert.ok(transition(request));
+  }
+  const before = readFileSync(path, 'utf8');
+  assert.deepEqual(JSON.parse(before.trimEnd().split('\n').at(-1)), { owner, request: 'handled', kind: 'handled' });
+  for (const request of Object.keys(finish)) {
+    for (const [kind, transition] of Object.entries(finish)) {
+      assert.equal(transition(request), false, `${request} -> ${kind}`);
+    }
+    assert.equal(journal.reserve(owner, request, hash), false);
+  }
   assert.equal(journal.reserve(owner, 'invalid-fingerprint', 'not-a-sha256'), false);
-  assert.deepEqual(readFileSync(path), before);
-  assert.equal(journal.get(owner, 'settled').committed.id, 'native');
-  assert.equal(journal.get(owner, 'cancelled').cancelled, true);
+  assert.equal(journal.markHandled(other, 'handled'), false);
+  assert.equal(journal.markHandled(owner, 'absent'), false);
+  assert.equal(journal.markHandled(owner, ''), false);
+  assert.equal(journal.markHandled('invalid-owner', 'handled'), false);
+  assert.equal(readFileSync(path, 'utf8'), before);
   const reopened = new DeliveryJournal(root, session);
-  assert.equal(reopened.get(owner, 'settled').committed.id, 'native');
-  assert.equal(reopened.get(owner, 'cancelled').cancelled, true);
+  for (const opened of [journal, reopened]) {
+    assert.deepEqual(opened.get(owner, 'committed'), { fingerprint: hash, committed });
+    assert.deepEqual(opened.get(owner, 'cancelled'), { fingerprint: hash, cancelled: true });
+    assert.deepEqual(opened.get(owner, 'handled'), { fingerprint: hash, handled: true });
+  }
   assert.equal(reopened.atCapacity, false);
   assert.ok(reopened.reserve(owner, 'next', hash));
+});
+
+test('载入时拒绝带额外字段、缺少意图或冲突的 handled 行', (t) => {
+  const root = workspace(t);
+  const folder = join(root, 'delivery');
+  mkdirSync(folder, { mode: 0o700 });
+  const key = { owner, request: 'command' };
+  const intent = { ...key, kind: 'intent', fingerprint: hash };
+  const handled = { ...key, kind: 'handled' };
+  for (const rows of [
+    [handled],
+    [intent, { ...handled, id: 'native' }],
+    [intent, { ...handled, group: 'turn' }],
+    [intent, { ...key, kind: 'committed', id: 'native', group: 'turn' }, handled],
+    [intent, handled, { ...key, kind: 'cancelled' }],
+    [intent, handled, handled],
+  ]) {
+    const session = randomUUID();
+    const path = join(folder, `${session}.jsonl`);
+    const content = rows.map((row) => `${JSON.stringify(row)}\n`).join('');
+    writeFileSync(path, content, { mode: 0o600 });
+    const reopened = new DeliveryJournal(root, session);
+    assert.equal(reopened.get(owner, key.request), undefined);
+    assert.equal(reopened.reserve(owner, 'new', hash), false);
+    assert.equal(readFileSync(path, 'utf8'), content);
+  }
 });
 
 test('记录数达上限后已准入的待决请求仍可终结', () => {
@@ -86,8 +125,10 @@ test('记录数达上限后已准入的待决请求仍可终结', () => {
   assert.equal(journal.atCapacity, true);
   assert.ok(journal.settle(owner, 'request-0', { id: 'native', group: 'turn' }));
   assert.ok(journal.cancel(owner, 'request-1'));
+  assert.ok(journal.markHandled(owner, 'request-2'));
   assert.equal(journal.get(owner, 'request-0').committed.id, 'native');
   assert.equal(journal.get(owner, 'request-1').cancelled, true);
+  assert.equal(journal.get(owner, 'request-2').handled, true);
   assert.equal(journal.settle(owner, 'request-0', { id: 'other', group: 'other' }), false);
   assert.equal(journal.atCapacity, true);
 });
@@ -113,7 +154,7 @@ function nearCapacityLines(account) {
     rows.push(intent, terminal);
     bytes += pair;
   }
-  for (const request of ['pending-settle', 'pending-cancel']) {
+  for (const request of ['pending-settle', 'pending-cancel', 'pending-handle']) {
     const row = `${JSON.stringify({ owner: account, request, kind: 'intent', fingerprint: hash })}\n`;
     rows.push(row);
     bytes += Buffer.byteLength(row);
@@ -130,7 +171,7 @@ test('磁盘达到 4 MiB 时只拒绝新增，已提交和已取消的结果在�
   assert.ok(journal.cancel(owner, 'cancelled'));
   const path = join(root, 'delivery', `${session}.jsonl`);
   const { rows } = nearCapacityLines(other);
-  const existing = readFileSync(path, 'utf8') + rows.slice(0, -2).join('');
+  const existing = readFileSync(path, 'utf8') + rows.slice(0, -3).join('');
   const full = `${existing.slice(0, -1)}${' '.repeat(BYTE_LIMIT - Buffer.byteLength(existing))}\n`;
   writeFileSync(path, full);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -172,11 +213,13 @@ test('字节容量按真实近上限 JSONL 判定：拒绝新增仍保留原请�
   assert.deepEqual(readFileSync(path), before);
   assert.ok(reopened.settle(owner, 'pending-settle', { id: 'native', group: 'turn' }));
   assert.ok(reopened.cancel(owner, 'pending-cancel'));
+  assert.ok(reopened.markHandled(owner, 'pending-handle'));
   const after = readFileSync(path);
   assert.ok(after.length < BYTE_LIMIT);
   const final = new DeliveryJournal(root, session);
   assert.equal(final.get(owner, 'pending-settle').committed.id, 'native');
   assert.equal(final.get(owner, 'pending-cancel').cancelled, true);
+  assert.equal(final.get(owner, 'pending-handle').handled, true);
   assert.equal(final.get(owner, escapedId(0)).committed.id, escapedId('90'));
   assert.equal(final.reserve(owner, escapedId(0), hash), false);
   assert.equal(final.settle(owner, 'pending-settle', { id: 'other', group: 'other' }), false);

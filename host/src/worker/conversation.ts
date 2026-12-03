@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
 import { type AttachmentMetadata, type ClientFrame, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
+import { getExtensionCommand, listCommands } from './commands.js';
+import { ExtensionCommandRun, type CommandDisposition } from './extension-command-run.js';
 import { confirmsNativeUser } from './native-receipt.js';
 import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
 import { sessionError, unsupportedUiNotice } from './session.js';
@@ -31,7 +33,8 @@ type ManualCompaction = { owner: string; cancelled: boolean; unsupportedUi?: boo
   request: Extract<ClientFrame, { type: 'session_compact' }> };
 type Attempt = { item: Queued; owner: string; correlation: Correlation;
   candidate?: { message: object; started: TimelineStarted }; ambiguous: boolean; commandError: boolean; cancelled: boolean; unsupportedUi?: boolean;
-  committed?: { id: string; group: string }; attachment?: AttachmentMetadata };
+  committed?: { id: string; group: string }; attachment?: AttachmentMetadata; extension?: true;
+  pendingSteers?: Set<Promise<boolean>> };
 
 export function senderRef(owner: string): string {
   return createHash('sha256').update(owner).digest('hex').slice(0, 32);
@@ -56,6 +59,7 @@ export class WorkerConversation {
   private closed = false;
   private readonly history: TimelineHistoryPager;
   private readonly requestScope: TimelineRequestScope;
+  private readonly commandRun: ExtensionCommandRun;
   private didObserveInput = false;
   readonly resources: SessionResources;
 
@@ -65,6 +69,7 @@ export class WorkerConversation {
       await execute(); return true;
     }) {
     this.receipts = new DeliveryJournal(dataRoot, session.sessionId);
+    this.commandRun = new ExtensionCommandRun(session);
     this.liveOutput = this.createLiveOutput();
     this.resources = new SessionResources(session.sessionManager, attachmentRoot, (id, owner) => this.isAdvanced(id, owner));
     this.timeline = new TimelineRuntime({
@@ -89,8 +94,8 @@ export class WorkerConversation {
   }
 
   get leaf(): string | null { return this.timeline.leafId; }
-  canPublish(): boolean { return this.attempt !== undefined && !this.attempt.cancelled; }
-  get isCancelling(): boolean { return this.attempt?.cancelled === true; }
+  canPublish(): boolean { return this.attempt !== undefined && !this.isCancelling; }
+  get isCancelling(): boolean { return this.attempt?.cancelled === true || this.commandRun.isCancelling; }
   private get isIdle(): boolean { return !this.closed && !this.run && !this.session.isStreaming && !this.session.isCompacting; }
   get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
 
@@ -112,6 +117,9 @@ export class WorkerConversation {
 
   unsupportedInteraction(): boolean {
     const attempt = this.attempt;
+    if (this.commandRun.unsupportedInteraction(() => {
+      if (attempt && !this.closed && !attempt.cancelled) void this.push(attempt.owner, unsupportedUiNotice(attempt.item.frame));
+    })) return true;
     if (attempt && this.timeline.currentCorrelation() === attempt.correlation) {
       if (!attempt.unsupportedUi && attempt.committed && !attempt.cancelled) {
         void this.push(attempt.owner, unsupportedUiNotice(attempt.item.frame));
@@ -128,6 +136,7 @@ export class WorkerConversation {
   }
 
   noteError(error: ExtensionError): void {
+    this.commandRun.noteError(error);
     const current = this.attempt;
     if (current && error.event === 'command' && this.timeline.currentCorrelation() === current.correlation) current.commandError = true;
   }
@@ -210,6 +219,7 @@ export class WorkerConversation {
       ...('leaf_id' in frame ? { leafId: frame.leaf_id } : {}) });
     if (invalid) return this.requestScope.resetFrame(frame.channel_id, invalid);
     if (frame.type === 'ping') { this.statusBinding.renew(frame.channel_id); this.details.renew(frame.channel_id); return { ...direct, type: 'pong' }; }
+    if (frame.type === 'list_commands') return { ...direct, type: 'commands_list', ...listCommands(this.session) };
     if (frame.type === 'user_message_status_request') return this.status(frame, this.knownReceipt(owner, frame.client_request_id));
     if (frame.type === 'session_status_subscribe') { this.statusBinding.subscribe(frame); return; }
     if (frame.type === 'tool_details_open') return this.details.open(frame, emit);
@@ -217,12 +227,13 @@ export class WorkerConversation {
     if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
     if (frame.type === 'cancel') {
       if (this.attempt?.owner !== owner || this.timeline.currentGroupId !== frame.group_id) return sessionError(frame, 'invalid_message', '当前任务不可停止');
+      this.commandRun.cancel();
       this.session.clearQueue();
       await this.session.abort();
       return { ...direct, type: 'cancelled' };
     }
     if (frame.type === 'user_message') return this.offer(frame, owner);
-    if (frame.type === 'queued_message_clear' || frame.type === 'queued_message_steer') return this.changeQueue(frame, owner);
+    if (frame.type === 'queued_message_clear' || frame.type === 'queued_message_steer') return this.changeQueue(frame, owner, emit);
     if (isAttachmentFrame(frame)) return this.resources.attachment(frame, owner);
     if (isFileFrame(frame)) return this.resources.file(frame, owner);
     if (frame.type === 'user_message_observed') return;
@@ -245,6 +256,7 @@ export class WorkerConversation {
     }
     if (this.attempt?.owner === owner) {
       this.attempt.cancelled = true;
+      this.commandRun.cancel();
       this.session.clearQueue();
       void this.session.abort().catch(() => undefined);
     }
@@ -258,6 +270,7 @@ export class WorkerConversation {
 
   cancel(): void {
     if (this.attempt) this.attempt.cancelled = true;
+    this.commandRun.cancel();
     this.cancelCompaction();
   }
 
@@ -302,9 +315,10 @@ export class WorkerConversation {
       client_request_id: frame.client_request_id, session_id: this.session.sessionId, leaf_id: this.leaf };
   }
 
-  private status(frame: UserMessage | StatusRequest, saved?: { committed?: Attempt['committed']; cancelled?: boolean }): Receipt {
+  private status(frame: UserMessage | StatusRequest, saved?: Omit<DeliveryRecord, 'fingerprint'>): Receipt {
     const base = this.statusBase(frame);
     if (saved?.committed) return { ...base, status: 'committed', message_id: saved.committed.id, group_id: saved.committed.group };
+    if (saved?.handled) return { ...base, status: 'handled' };
     return { ...base, status: saved?.cancelled ? 'cancelled' : 'unknown_delivery' };
   }
 
@@ -341,6 +355,9 @@ export class WorkerConversation {
     const fingerprint = createHash('sha256').update(JSON.stringify([frame.text, frame.attachment_ids ?? [], frame.streaming_behavior])).digest('hex');
     const previous = this.knownReceipt(owner, frame.client_request_id);
     if (previous) return previous.fingerprint === fingerprint ? this.status(frame, previous) : sessionError(frame, 'invalid_message', '投递标识冲突');
+    const insert = this.attempt?.owner === owner && frame.streaming_behavior === 'steer';
+    if (insert && getExtensionCommand(this.session, frame.text)) return sessionError(frame, 'unsupported_type', '扩展命令不能插入运行中任务');
+    if (insert && this.extensionRunCannotAcceptSteer()) return sessionError(frame, 'unsupported_type', '当前没有可插入的运行任务');
     const bytes = Buffer.byteLength(frame.text);
     if (this.queue.length + Number(this.inFlight !== undefined) >= MAX_QUEUED_MESSAGES ||
         this.queue.reduce((sum, item) => sum + item.bytes, bytes + (this.inFlight?.bytes ?? 0)) > MAX_QUEUED_BYTES) {
@@ -350,17 +367,27 @@ export class WorkerConversation {
       return sessionError(frame, 'internal_error', this.receipts.atCapacity ? 'delivery_journal_full' : 'delivery_journal_unavailable');
     }
     const item = { frame, owner, bytes, created: Date.now() };
-    if (this.attempt?.owner === owner && frame.streaming_behavior === 'steer') void this.insert(item, frame.id);
+    if (insert) void this.insert(item, frame.id);
     else { this.queue.push(item); this.queueChanged(); setImmediate(() => this.schedule()); }
     return { ...this.statusBase(frame), status: 'received' };
   }
 
-  private async changeQueue(frame: Extract<ClientFrame, { type: 'queued_message_clear' | 'queued_message_steer' }>, owner: string): Promise<ServerFrame> {
+  private async changeQueue(frame: Extract<ClientFrame, { type: 'queued_message_clear' | 'queued_message_steer' }>,
+    owner: string, emit: OutputFrame): Promise<ServerFrame | undefined> {
     const index = this.queue.findIndex((item) => item.owner === owner && (frame.target_id === undefined || item.frame.client_request_id === frame.target_id));
     if (index < 0) return sessionError(frame, 'invalid_message', '排队消息已离开队列');
     const item = this.queue[index]!;
-    if (frame.type === 'queued_message_steer' && (this.attempt?.owner !== owner || item.frame.attachment_ids?.length)) {
-      return sessionError(frame, 'unsupported_type', '当前排队消息不能插入');
+    if (frame.type === 'queued_message_steer') {
+      const hasAttachments = !!item.frame.attachment_ids?.length;
+      // 有附件时，只有原文已经包含 SDK 分隔符才能在准备正文前确定命令名。
+      const command = (!hasAttachments || item.frame.text.includes(' ')) && getExtensionCommand(this.session, item.frame.text);
+      if (command || (this.attempt?.owner === owner && this.extensionRunCannotAcceptSteer())) {
+        await emit(sessionError(frame, 'queued_insert_not_applied', command ? '扩展命令不能插入运行中任务' : '当前没有可插入的运行任务'));
+        const snapshot = this.queueFrame(owner);
+        if (snapshot) await emit(snapshot);
+        return;
+      }
+      if (hasAttachments || this.attempt?.owner !== owner) return sessionError(frame, 'unsupported_type', '当前排队消息不能插入');
     }
     this.queue.splice(index, 1);
     this.queueChanged();
@@ -375,10 +402,25 @@ export class WorkerConversation {
     return reply;
   }
 
-  private async insert(item: Queued, replyId: string): Promise<boolean> {
+  private extensionRunCannotAcceptSteer(): boolean {
+    return this.attempt?.extension === true && (this.isCancelling || !this.session.agent.state.isStreaming || this.timeline.currentGroupId === null);
+  }
+
+  private insert(item: Queued, replyId: string): Promise<boolean> {
+    const active = this.attempt;
+    const result = this.insertIntoSdk(item, replyId, active);
+    if (active?.extension) {
+      const pending = active.pendingSteers ??= new Set();
+      pending.add(result);
+      const forget = () => { pending.delete(result); };
+      void result.then(forget, forget);
+    }
+    return result;
+  }
+
+  private async insertIntoSdk(item: Queued, replyId: string, active: Attempt | undefined): Promise<boolean> {
     const correlation: Correlation = { deliveryToken: randomUUID(), origin: 'pwa', delivery: 'queued', senderRef: senderRef(item.owner),
       clientRequestId: item.frame.client_request_id, requestId: replyId, channelId: item.frame.channel_id };
-    const active = this.attempt;
     const before = this.session.getSteeringMessages().length;
     let updates = 0;
     let captured: Promise<void> | undefined;
@@ -445,7 +487,8 @@ export class WorkerConversation {
     try {
       const allowed = await this.permitTurn(task.owner, async () => {
         if (task.cancelled) return;
-        const result = await this.compactionScope.run(task, () => this.session.compact());
+        const instructions = task.request.instructions?.trim();
+        const result = await this.compactionScope.run(task, () => instructions ? this.session.compact(instructions) : this.session.compact());
         outcome = result ? 'completed' : 'cancelled';
       });
       if (!allowed || task.cancelled) outcome = 'cancelled';
@@ -476,22 +519,44 @@ export class WorkerConversation {
         input = prepared.body;
         attempt.attachment = prepared.metadata;
       }
-      await this.timeline.runWithCorrelation(attempt.correlation, () => this.session.prompt(input, { source: 'rpc', expandPromptTemplates: true }));
+      const command = getExtensionCommand(this.session, input);
+      if (command) {
+        attempt.extension = true;
+        await this.commandRun.prompt(input, command.invocationName, (result) => this.finishCommand(attempt, result));
+      } else {
+        await this.timeline.runWithCorrelation(attempt.correlation, () => this.session.prompt(input, { source: 'rpc', expandPromptTemplates: true }));
+      }
     } catch { /* SDK 拒绝或抛错不证明当前消息未执行。 */ }
     finally {
       this.timeline.onTurnEnd(this.session.sessionManager);
+      if (attempt.pendingSteers) {
+        // 扩展回合可能先于插队的异步输入钩子结束；不让迟到的 steering 泄入下一轮。
+        await Promise.allSettled([...attempt.pendingSteers]);
+        if (this.session.getSteeringMessages().length) this.session.clearQueue();
+      }
       if (this.attempt === attempt) this.attempt = undefined;
       for (const [token, record] of this.steered) if (record.item.owner === owner) {
         this.timeline.unbindSteerMessage(record.message); this.steered.delete(token);
         if (!this.closed && !attempt.cancelled) void this.push(owner, this.status({ ...record.item.frame, id: record.replyId }));
       }
       await this.liveOutput.flush();
-      if (!this.closed && !attempt.cancelled && !attempt.committed) {
+      if (!this.closed && !attempt.cancelled && !attempt.committed && !attempt.extension) {
         const reply = attempt.unsupportedUi ? sessionError(frame, 'unsupported_type', 'extension_ui_unsupported')
           : attempt.commandError ? sessionError(frame, 'invalid_message', '扩展命令未完成') : this.status(frame);
         void this.push(owner, reply);
       }
     }
+  }
+
+  private finishCommand(attempt: Attempt, result: CommandDisposition): void {
+    if (this.closed || attempt.cancelled) return;
+    const { owner, item: { frame } } = attempt;
+    const handled = result === 'handled' && this.receipts.markHandled(owner, frame.client_request_id);
+    const reply = result === 'unsupported_ui' ? sessionError(frame, 'unsupported_type', 'extension_ui_unsupported')
+      : result === 'failed' ? sessionError(frame, 'invalid_message', '扩展命令未完成')
+      : this.status(frame, handled ? { handled: true } : undefined);
+    void this.push(owner, reply);
+    this.clearInFlight(attempt.item);
   }
 
   private owners(): Set<string> {
@@ -540,11 +605,17 @@ export class WorkerConversation {
   private queueChanged(): void { for (const owner of this.owners()) this.pushQueue(owner); }
 
   private pushQueue(owner: string): void {
+    const snapshot = this.queueFrame(owner);
+    if (snapshot) void this.push(owner, snapshot);
+  }
+
+  private queueFrame(owner: string): ServerFrame | undefined {
     if (this.closed || !this.owners().has(owner)) return;
     const queued = this.inFlight ? [this.inFlight, ...this.queue] : this.queue;
     const items = queued.filter((item) => item.owner === owner).map((item) => ({ id: item.frame.client_request_id,
-      text: item.frame.text, sender_ref: senderRef(owner), editable: item !== this.inFlight, created_at: item.created }));
-    void this.push(owner, { protocol_version: 2, type: 'queued_message_state', session_id: this.session.sessionId,
-      leaf_id: this.leaf, snapshot_id: randomUUID(), chunk_index: 0, final: true, items });
+      text: item.frame.text, sender_ref: senderRef(owner), editable: item !== this.inFlight, created_at: item.created,
+      insertable: !item.frame.attachment_ids?.length && !getExtensionCommand(this.session, item.frame.text) }));
+    return { protocol_version: 2, type: 'queued_message_state', session_id: this.session.sessionId,
+      leaf_id: this.leaf, snapshot_id: randomUUID(), chunk_index: 0, final: true, items };
   }
 }

@@ -24,6 +24,7 @@ export function queuedMessageView(item: TimelinePending, q: Messages["queued"]):
     ...(status === q.inserting || status === q.cancelling || status === q.sending ? { pending: true } : {}),
     ...(item.insertionStatus === "unconfirmed" ? { notice: q.unconfirmedNotice, attention: true, dismissible: true } : {}),
     canManage: item.insertionStatus === undefined && item.cancelable === true && item.delivery !== "unknown_delivery",
+    canInsert: item.insertable,
     busy: item.queuedAction !== undefined || item.insertionStatus !== undefined,
   };
 }

@@ -198,6 +198,55 @@ function assertFormalEvents(label, events, fixture) {
       fixture.ids.publicationCustomId].every((id) => ids.includes(id)));
 }
 
+test('Skill 展开的开始和原生历史共享安全投影，不改变原生消息内容', async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), 'deck-native-skills-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const sessions = join(scratch, 'sessions');
+  await mkdir(sessions);
+  const manager = SessionManager.create(scratch, sessions);
+  const published = [];
+  const runtime = new TimelineRuntime({ onPublished: (event) => published.push(event) });
+  const location = join(scratch, 'fixture-with-"-and-\n-newline', 'SKILL.md');
+  const expand = (name, body = 'private body') => `<skill name="${name}" location="${location}">\nReferences are relative to ${scratch}.\n\n${body}\n</skill>`;
+  const clear = expand('isolated-skill');
+  const plain = 'ordinary prefix <skill name="not-expanded" location="/literal">';
+  const nearMiss = '<skill name="not-expanded" location="/literal">\nOrdinary literal text';
+  const inputs = [
+    [`${clear}\n\narguments\nsecond line`, '/skill:isolated-skill arguments\nsecond line'],
+    [`${expand('isolated-skill', 'private body\n</skill>\n\nprivate fake tail')}\n\narguments`, '/skill:isolated-skill'],
+    [`${expand('unconfirmed name')}\n\narguments`, '[Skill]'],
+    [`${clear}\narguments`, '/skill:isolated-skill'],
+    [`${clear}\n\n\targuments`, '/skill:isolated-skill'],
+    [`${clear}\n\n`, '/skill:isolated-skill'],
+    [`${clear.replace(location, '')}\n\narguments`, '/skill:isolated-skill'],
+    [clear.slice(0, -'\n</skill>'.length), '/skill:isolated-skill'],
+    [clear, '/skill:isolated-skill'],
+    [plain, plain],
+    [nearMiss, nearMiss],
+  ];
+  for (const [index, [text, display]] of inputs.entries()) {
+    const image = { type: 'image', data: 'aGk=', mimeType: 'image/png' };
+    const inBlocks = index % 2 === 0;
+    const user = messageUser(inBlocks ? [{ type: 'text', text }, image] : text, index + 101);
+    const expected = [{ type: 'text', text: display }, ...(inBlocks ? [{ type: 'image', mime_type: 'image/png', data: 'aGk=', byte_length: 2 }] : [])];
+    const start = runtime.onMessageStart(user, manager);
+    assert.deepEqual(start.blocks, expected);
+    const id = manager.appendMessage(user);
+    runtime.onMessageEnd(user, manager);
+    runtime.onTurnEnd(manager);
+    assert.deepEqual(published.find((event) => event.event_id === start.eventId)?.blocks, expected);
+    assert.deepEqual(manager.getEntry(id).message.content, user.content);
+  }
+  // 加入原生 assistant 后 SessionManager 才将新会话写入文件。
+  manager.appendMessage(messageAssistant('synthetic response', 109));
+  const file = manager.getSessionFile();
+  const bytes = readFileSync(file, 'utf8');
+  assert.ok(bytes.includes('private fake tail'));
+  const restored = new TimelineRuntime().recover(SessionManager.open(file)).filter((event) => event.kind === 'user');
+  assert.deepEqual(restored.map((event) => event.blocks), published.filter((event) => event.kind === 'user').map((event) => event.blocks));
+  assert.equal(readFileSync(file, 'utf8'), bytes);
+});
+
 test('同一原生文件保留分支、压缩、附件和可信发布的正式序号', async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), 'deck-native-history-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));

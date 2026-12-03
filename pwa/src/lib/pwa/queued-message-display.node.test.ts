@@ -9,7 +9,7 @@ type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
 function snapshot(items: QueueFrame["items"], id = "snapshot"): QueueFrame {
   return { protocol_version: 2, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: id, chunk_index: 0, final: true, items };
 }
-const queueItem = (editable: boolean): QueueFrame["items"][number] => ({ id: "q", text: "later", sender_ref: "owner", editable, created_at: 1 });
+const queueItem = (editable: boolean): QueueFrame["items"][number] => ({ id: "q", text: "later", sender_ref: "owner", editable, insertable: editable, created_at: 1 });
 /** 运行时原位修改 pending；比较前后归属时按值复制当前视图。 */
 const view = (runtime: TimelineRuntime): TimelineViewItem[] => runtime.pendingItems.map((pending) => ({ ...pending }));
 const pendingOf = (items: readonly TimelineViewItem[]): TimelinePending => items.find((item): item is TimelinePending => item.kind === "pending")!;

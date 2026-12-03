@@ -16,7 +16,10 @@ function wireModel(model: NonNullable<AgentSessionRuntime['session']['model']>) 
 
 const UNSUPPORTED: Extract<ServerFrame, { type: 'protocol_error' }>['code'] = 'unsupported_type';
 export function sessionError(frame: ClientFrame, code: Extract<ServerFrame, { type: 'protocol_error' }>['code'], message: string): ServerFrame {
-  return { type: 'protocol_error', protocol_version: 2, target_channel_id: frame.channel_id, in_reply_to: frame.id, code, message };
+  const base = { type: 'protocol_error' as const, protocol_version: 2 as const,
+    target_channel_id: frame.channel_id, in_reply_to: frame.id, message };
+  if (code === 'queued_insert_not_applied') return { ...base, code };
+  return { ...base, code };
 }
 
 export function unsupportedUiNotice(frame: ClientFrame): ServerFrame {

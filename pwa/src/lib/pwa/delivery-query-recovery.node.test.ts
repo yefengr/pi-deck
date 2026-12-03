@@ -46,6 +46,21 @@ test.each([
   expect(runtime.pendingItems).toEqual([]);
 });
 
+test.each([false, true])("a delivery status recheck settles a handled command (query expired=%s) without observing a message", (expired) => {
+  const { runtime, query, pending, reply } = setup(expired);
+  if (expired) expect(runtime.deliveryQueryRetryAt(pending.clientRequestId)).toEqual(expect.any(Number));
+  const receipt = reply({ status: "handled" });
+  const change = runtime.receive(receipt);
+  expect(change).toMatchObject({ handledCommand: pending.clientRequestId, items: [], committed: [], observed: [], unknown: [] });
+  expect(pending.statusQuery).toBeUndefined();
+  expect(runtime.deliveryQueryRetryAt(pending.clientRequestId)).toBeNull();
+  expect(runtime.requestDeliveryStatus(pending.clientRequestId)).toBeNull();
+  expect(runtime.consumeDeliveryStatusError({ protocol_version: 2, type: "protocol_error", target_channel_id: scope.channelId,
+    in_reply_to: query.frame.id, code: "internal_error", message: "late error" })).toBeNull();
+  expect(runtime.receive(receipt).handledCommand).toBeUndefined();
+  expect(runtime.formalEvents()).toEqual([]);
+});
+
 test.each(["received", "accepted", "unknown_delivery", "not_found", "cancelled", "rejected"] as const)("expired delivery query applies fresh %s without resending", (status) => {
   const { runtime, pending, reply } = setup();
   const result = status === "rejected" ? { status, code: "queue_full" as const, retryable: false } : { status };
@@ -69,7 +84,7 @@ test.each([true, false])("delivery query expired=%s rejects stale weak and negat
   expect(change.observed).toHaveLength(1);
 });
 
-test.each(["accepted", "committed", "cancelled", "rejected", "unknown_delivery", "not_found"] as const)("older delivery query %s cannot clear or settle a newer query", (status) => {
+test.each(["accepted", "committed", "handled", "cancelled", "rejected", "unknown_delivery", "not_found"] as const)("older delivery query %s cannot clear or settle a newer query", (status) => {
   const { runtime, pending, reply } = setup();
   const next = runtime.requestDeliveryStatus(pending.clientRequestId)!;
   const before = JSON.stringify(pending);
@@ -89,7 +104,7 @@ test.each(["attempt", "operation"] as const)("expired delivery query cannot sett
   } else {
     runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
       snapshot_id: "queue", chunk_index: 0, final: true,
-      items: [{ id: pending.clientRequestId, text: "hello", sender_ref: scope.selfSenderRef, editable: true, created_at: 1 }] });
+      items: [{ id: pending.clientRequestId, text: "hello", sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: 1 }] });
     expect(runtime.actOnQueued(pending.clientRequestId, "cancel")).not.toBeNull();
   }
   const before = JSON.stringify(pending);

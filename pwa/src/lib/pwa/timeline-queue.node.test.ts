@@ -7,7 +7,7 @@ import { ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor, type TimelineEvent
 
 const scope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "s", leafId: "g", selfSenderRef: "owner", channelId: "c" };
 type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
-const item: QueueFrame["items"][number] = { id: "q", text: "later", images: [{ mime: "image/png", data: "abc" }], sender_ref: "owner", editable: true, created_at: 1 };
+const item: QueueFrame["items"][number] = { id: "q", text: "later", images: [{ mime: "image/png", data: "abc" }], sender_ref: "owner", editable: true, insertable: true, created_at: 1 };
 function snapshot(items: QueueFrame["items"], extra: Partial<QueueFrame> = {}): QueueFrame {
   return { protocol_version: 2, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: "snapshot", chunk_index: 0, final: true, items, ...extra };
 }
@@ -122,7 +122,8 @@ test.each(["insert", "cancel"] as const)("%s targets the original queue id and s
   expect(result.frame).not.toHaveProperty("text");
   expect(runtime.actOnQueued("q", action)).toBeNull();
   expect(runtime.actOnQueued("q", action === "insert" ? "cancel" : "insert")).toBeNull();
-  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: result.frame.id, target_channel_id: "c", code: "internal_error", message: "Try again" });
+  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: result.frame.id, target_channel_id: "c",
+    code: action === "insert" ? "queued_insert_not_applied" : "internal_error", message: "Try again" });
   // 拒绝插入后仍需等待错误之后的权威快照，不能凭点击前的队列状态解锁。
   if (action === "insert") expect(runtime.actOnQueued("q", action)).toBeNull();
   runtime.receive(snapshot([item]));
@@ -156,7 +157,8 @@ test.each(["insert", "cancel"] as const)("an in-flight %s rejection releases its
   runtime.receive(snapshot([{ ...item, editable: false }]));
   expect(queuedPending(runtime)).toMatchObject({ queued: true, cancelable: false, queuedAction: action });
   if (action === "insert") expect(queuedPending(runtime)).toMatchObject({ insertionStatus: "waiting" });
-  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: request.frame.id, target_channel_id: "c", code: "invalid_message", message: "Already sending" });
+  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: request.frame.id, target_channel_id: "c",
+    code: action === "insert" ? "queued_insert_not_applied" : "invalid_message", message: "Already sending" });
   runtime.receive(snapshot([{ ...item, editable: false }]));
   expect(queuedPending(runtime)).toMatchObject({ queued: true, cancelable: false });
   expect(queuedPending(runtime).queuedAction).toBeUndefined();
@@ -281,6 +283,26 @@ test("display buffer renders insertion metadata changes without requiring new te
   expect(buffer.ingest(runtime.expireQueuedInsertions(Date.now() + QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS).items).shouldRender).toBe(true);
 });
 
+test("a snapshot changing only insertable updates display and the runtime gate without changing withdrawal", () => {
+  const runtime = new TimelineRuntime(); runtime.setScope(scope);
+  const buffer = new StreamDisplayBuffer();
+  runtime.sendUser("later", undefined, { clientRequestId: "q", requestId: "send" }, { queueExpected: true });
+  expect(runtime.actOnQueued("q", "insert")).toBeNull();
+  const plain = { ...item, images: undefined };
+  expect(buffer.ingest(runtime.receive(snapshot([plain])).items).items[0]).toMatchObject({ insertable: true, cancelable: true });
+  const restricted = buffer.ingest(runtime.receive(snapshot([{ ...plain, insertable: false }])).items);
+  expect(restricted.shouldRender).toBe(true);
+  expect(restricted.items[0]).toMatchObject({ insertable: false, cancelable: true });
+  expect(runtime.actOnQueued("q", "insert")).toBeNull();
+  runtime.markDisconnected();
+  runtime.setScope({ ...scope, channelId: "reconnected" });
+  expect(runtime.actOnQueued("q", "insert")).toBeNull();
+  runtime.receive(snapshot([{ ...plain, insertable: false }]));
+  expect(queuedPending(runtime)).toMatchObject({ insertable: false, cancelable: true, delivery: "accepted" });
+  expect(runtime.actOnQueued("q", "insert")).toBeNull();
+  expect(runtime.actOnQueued("q", "cancel")?.frame.type).toBe("queued_message_clear");
+});
+
 test("an inserted queued message survives repeated empty snapshots with its text and image", () => {
   const runtime = queuedRuntime();
   const action = requestInsertion(runtime);
@@ -369,7 +391,7 @@ test("queue operation failures only restore editability while the original queue
 test.each(["empty", "editable", "in-flight"] as const)("an insertion error followed by a %s snapshot keeps content until the outcome is known", (outcome) => {
   const runtime = queuedRuntime();
   const action = requestInsertion(runtime);
-  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: action.frame.id, target_channel_id: "c", code: "invalid_message", message: "No longer available to steer" });
+  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: action.frame.id, target_channel_id: "c", code: "queued_insert_not_applied", message: "No longer available to steer" });
   expect(queuedPending(runtime)).toMatchObject({ insertionStatus: "unconfirmed", text: item.text, images: item.images });
   expect(runtime.actOnQueued("q", "insert")).toBeNull();
   const changed = runtime.receive(snapshot(outcome === "empty" ? [] : [{ ...item, editable: outcome === "editable" }]));
@@ -386,14 +408,36 @@ test.each(["empty", "editable", "in-flight"] as const)("an insertion error follo
   }
 });
 
-test("a rejection after the insertion timeout still reconciles the following queue snapshot", () => {
+test("only an exact rejection after insertion timeout can restore actions from the following snapshot", () => {
   const runtime = queuedRuntime();
   const action = requestInsertion(runtime);
   runtime.expireQueuedInsertions(queuedPending(runtime).insertionRequestedAt! + QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS);
-  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: action.frame.id, target_channel_id: "c", code: "invalid_message", message: "Not inserted" });
+  const rejection = { protocol_version: 2, type: "protocol_error", in_reply_to: action.frame.id, target_channel_id: "c",
+    code: "queued_insert_not_applied", message: "Not inserted" } as const;
+  runtime.receive({ ...rejection, code: "internal_error" });
+  runtime.receive({ ...rejection, in_reply_to: "send" });
+  runtime.receive({ ...rejection, target_channel_id: "other" });
+  runtime.receive(snapshot([item]));
+  expect(queuedPending(runtime)).toMatchObject({ insertionStatus: "unconfirmed", cancelable: true, queued: false });
+  expect(runtime.actOnQueued("q", "cancel")).toBeNull();
+  runtime.receive(rejection);
+  expect(runtime.actOnQueued("q", "insert")).toBeNull();
   runtime.receive(snapshot([item]));
   expect(queuedPending(runtime).insertionStatus).toBeUndefined();
   expect(runtime.actOnQueued("q", "insert")).not.toBeNull();
+});
+
+test("a late insertion rejection cannot reopen a message that already started", () => {
+  const runtime = queuedRuntime();
+  const action = requestInsertion(runtime);
+  runtime.receive({ protocol_version: 2, type: "user_message_status", target_channel_id: "c", in_reply_to: "send",
+    client_request_id: "q", session_id: "s", leaf_id: "g", status: "accepted", message_id: "started" });
+  runtime.receive({ protocol_version: 2, type: "protocol_error", in_reply_to: action.frame.id, target_channel_id: "c",
+    code: "queued_insert_not_applied", message: "Not inserted" });
+  runtime.receive(snapshot([item]));
+  expect(queuedPending(runtime)).toMatchObject({ queued: false, messageId: "started" });
+  expect(queuedPending(runtime).insertionStatus).toBeUndefined();
+  expect(runtime.actOnQueued("q", "cancel")).toBeNull();
 });
 
 test("cancelling a queued message keeps it unknown until the host confirms", () => {
@@ -666,9 +710,9 @@ test("an in-flight queue item keeps its content and descriptor while leaving the
   const descriptor = attachmentDescriptor("file");
   runtime.sendUserWithAttachments("later in flight", [descriptor], { clientRequestId: "q", requestId: "send" });
   const flight = runtime.receive(snapshot([
-    { id: "q", text: "later in flight", sender_ref: "owner", editable: false, created_at: 1 },
-    { id: "peer-flight", text: "peer later", sender_ref: "other", editable: false, created_at: 2 },
-    { id: "peer-wait", text: "peer waiting", sender_ref: "other", editable: true, created_at: 3 },
+    { id: "q", text: "later in flight", sender_ref: "owner", editable: false, insertable: false, created_at: 1 },
+    { id: "peer-flight", text: "peer later", sender_ref: "other", editable: false, insertable: false, created_at: 2 },
+    { id: "peer-wait", text: "peer waiting", sender_ref: "other", editable: true, insertable: true, created_at: 3 },
   ]));
   // editable===false 是在途标志，与 sender 归属无关；cancelable 只表示能否操作队列条目。
   expect(flight.items).toEqual([
@@ -678,7 +722,7 @@ test("an in-flight queue item keeps its content and descriptor while leaving the
   ]);
   expect(flight.items[2]).not.toHaveProperty("queueInFlight");
   // 权威快照恢复可编辑时清空在途标志并回到等待区，queued 仍是真实队列成员身份。
-  const requeued = runtime.receive(snapshot([{ id: "q", text: "later in flight", sender_ref: "owner", editable: true, created_at: 1 }], { snapshot_id: "snapshot-2" }));
+  const requeued = runtime.receive(snapshot([{ id: "q", text: "later in flight", sender_ref: "owner", editable: true, insertable: false, created_at: 1 }], { snapshot_id: "snapshot-2" }));
   expect(requeued.items).toEqual([expect.objectContaining({ clientRequestId: "q", queued: true, cancelable: true, delivery: "accepted" })]);
   expect(requeued.items[0]).not.toHaveProperty("queueInFlight");
 });
@@ -689,7 +733,7 @@ test("an in-flight item hands off to its formal event without leaving the conver
   expect(sent.change.items).toHaveLength(1);
   expect(sent.change.items[0]).toMatchObject({ kind: "pending", clientRequestId: "q" });
   expect(sent.change.items[0]).not.toHaveProperty("queueInFlight");
-  const queued = { id: "q", text: "later", sender_ref: "owner", editable: true, created_at: 1 };
+  const queued = { id: "q", text: "later", sender_ref: "owner", editable: true, insertable: true, created_at: 1 };
   runtime.receive(snapshot([queued]));
   const flight = runtime.receive(snapshot([{ ...queued, editable: false }], { snapshot_id: "in-flight" }));
   expect(flight.items[0]).toMatchObject({ id: "pending:q", queueInFlight: true, cancelable: false, delivery: "accepted" });

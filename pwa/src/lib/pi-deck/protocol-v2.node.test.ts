@@ -143,6 +143,7 @@ test("accepts server frames while rejecting old wrappers and direction drift", (
     { ...version, type: "user_message_status", ...direct, in_reply_to: "R1", ...session, client_request_id: "R1", status: "accepted", message_id: "M1", group_id: "GR1" },
     { ...version, type: "user_message_status", ...direct, in_reply_to: "R1", ...session, client_request_id: "R1", status: "committed", message_id: "M1", group_id: "GR1" },
     { ...version, type: "user_message_status", ...direct, in_reply_to: "R1", ...session, client_request_id: "R1", status: "unknown_delivery" },
+    { ...version, type: "user_message_status", ...direct, in_reply_to: "R1", ...session, client_request_id: "R1", status: "handled" },
   ];
   const frames = [
     ready,
@@ -154,13 +155,14 @@ test("accepts server frames while rejecting old wrappers and direction drift", (
     { ...version, type: "session_history_chunk", ...direct, in_reply_to: "Y1", ...session, leaf_id: "HEAD", chunk_index: 0, events: [userEvent()], fragments: [], final_chunk: true, eos: true },
     { ...version, type: "protocol_error", ...direct, code: "too_large", message: "too large" },
     { ...version, type: "protocol_error", code: "invalid_message", message: "invalid message" },
+    { ...version, type: "protocol_error", ...direct, in_reply_to: "STEER1", code: "queued_insert_not_applied", message: "not inserted" },
     { ...version, type: "reset", ...direct, ...session, reason: "conflict" },
     { ...version, type: "pong", ...direct, in_reply_to: "Q1" },
     { ...version, type: "cancelled", ...direct, in_reply_to: "X1" },
     { ...version, type: "action_ok", ...direct, in_reply_to: "N1", action: "session_new", session_id: "S2" },
     { ...version, type: "action_error", ...direct, in_reply_to: "N2", action: "session_compact", error: "busy" },
     { ...version, type: "models_list", ...direct, in_reply_to: "N5", models: [], thinking_level: "off" },
-    { ...version, type: "queued_message_state", ...session, snapshot_id: "SNAP1", chunk_index: 0, final: true, items: [{ id: "Q1", text: "queued image", images: [{ data: "abc", mime: "image/png" }], editable: true, created_at: 1 }] },
+    { ...version, type: "queued_message_state", ...session, snapshot_id: "SNAP1", chunk_index: 0, final: true, items: [{ id: "Q1", text: "queued image", images: [{ data: "abc", mime: "image/png" }], editable: true, insertable: false, created_at: 1 }] },
     { ...version, type: "bye", ...session, reason: "shutdown" },
   ];
   for (const frame of frames) expect(decodeServerFrameV2(frame).protocol_version).toBe(2);

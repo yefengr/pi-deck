@@ -4,6 +4,7 @@ import type { TimelineViewItem } from "./timeline-runtime";
 
 export type OperationAction = "session_new" | "session_compact" | "model_set" | "thinking_set";
 export const OPERATION_CONFIRMATION_TIMEOUT_MS = 30_000;
+export type CompactDraft = { key: string; version: number; connectionGeneration: number };
 export type PendingSessionAction = {
   id: string;
   sessionId: string;
@@ -15,6 +16,8 @@ export type PendingSessionAction = {
   readySessionId?: string;
   dataSessionId?: string;
   draftHandoff?: SessionDraftHandoff;
+  /** 只有手打 /compact 会根据关联终态结算草稿。 */
+  compactDraft?: CompactDraft;
   /** 仅 /new 交接期间保留当前可见投影，不作为其他会话的缓存。 */
   projection?: TimelineViewItem[];
 };
