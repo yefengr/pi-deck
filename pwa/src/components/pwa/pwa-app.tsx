@@ -7,6 +7,7 @@ import { handoffDraftText, migrateProvisionalDraft, type SessionDraftHandoff } f
 import type { CompactDraft, PendingSessionAction } from "@/lib/pwa/operation-feedback";
 import { parseCompactCommand } from "@/lib/pwa/composer-slash-commands";
 import { useSessionActions } from "@/lib/pwa/use-session-actions";
+import { useAgentRetry } from "@/lib/pwa/use-agent-retry";
 import { compactionTerminalKind, currentRunGroup, OPERATION_CONFIRMATION_TIMEOUT_MS, operationHint, stopHasEnded, type CompactionActivity, type CompactionNotice, type OperationHint } from "@/lib/pwa/operation-feedback";
 import type { ModelListStatus } from "./composer-command-menu";
 import { RenamePairingDialog } from "@/components/pwa/rename-pairing-dialog";
@@ -63,7 +64,7 @@ import { actionErrorFeedback, actionSendFailureFeedback, createOperationNotifica
 import { safeFeedbackMessage, type FeedbackSource } from "@/lib/pwa/feedback-messages";
 import { recoverServerFrame } from "@/lib/pwa/server-frame-recovery";
 import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
-import type { ClientFrame, ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import { MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import { getMessages, useI18n } from "@/lib/i18n";
 import {
@@ -95,6 +96,16 @@ function resolveEndpointModel(models: readonly WireModel[], endpointModel: strin
   return matches.length === 1 ? matches[0] : undefined;
 }
 const NO_EVENTS: readonly TimelineEvent[] = [];
+type ModelConfiguration = {
+  model: WireModel | null;
+  thinking: ThinkingLevel | null;
+  // undefined：沿用旧端行为；null：已协商、尚未取得档位；[]：Host 明确没有档位。
+  availableThinkingLevels: readonly ThinkingLevel[] | null | undefined;
+};
+const EMPTY_MODEL_CONFIGURATION: ModelConfiguration = { model: null, thinking: null, availableThinkingLevels: undefined };
+function isConfigurationAction(action: ComposerCommandRequest["action"] | undefined): boolean {
+  return action === "model_set" || action === "thinking_set";
+}
 
 export function PwaApp() {
   const sharedNotifications = useToast();
@@ -134,8 +145,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [exitedEndpoint, setExitedEndpoint] = useState<import("@/lib/pwa/db").PwaEndpointRecord | null>(null);
   const [sessionSwitched, setSessionSwitched] = useState(false);
   const [models, setModels] = useState<WireModel[]>([]);
-  const [currentModel, setCurrentModel] = useState<WireModel | null>(null);
-  const [reportedThinking, setReportedThinking] = useState<ThinkingLevel | null>(null);
+  const [modelConfiguration, setModelConfiguration] = useState(EMPTY_MODEL_CONFIGURATION);
+  const { model: currentModel, thinking: reportedThinking, availableThinkingLevels } = modelConfiguration;
+  const modelConfigurationRef = useRef(EMPTY_MODEL_CONFIGURATION);
+  const commitModelConfiguration = useCallback((configuration: ModelConfiguration) => {
+    modelConfigurationRef.current = configuration;
+    setModelConfiguration(configuration);
+  }, []);
   const [modelsStatus, setModelsStatus] = useState<ModelListStatus>("idle");
   const [modelsRequestId, setModelsRequestId] = useState<string | null>(null);
   const [commandCatalog, setCommandCatalog] = useState<SessionCommandCatalog | null>(null);
@@ -203,6 +219,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [sessionStatusController]);
   const [toolDetailsController] = useState(() => new ToolDetailsController(new PersistentToolDetailsCache()));
   const modelRequestRef = useRef<string | null>(null);
+  const modelThinkingLevelsProbeRef = useRef<{ requestId: string; generation: number; channel: PeerChannel; sessionId: string; settled: boolean } | null>(null);
+  const modelThinkingLevelsSupportedRef = useRef(false);
+  const clearModelThinkingLevels = useCallback(() => {
+    modelThinkingLevelsProbeRef.current = null;
+    modelThinkingLevelsSupportedRef.current = false;
+    if (modelConfigurationRef.current.availableThinkingLevels !== undefined) {
+      commitModelConfiguration({ ...modelConfigurationRef.current, availableThinkingLevels: undefined });
+    }
+  }, [commitModelConfiguration]);
   // 仅关联当前配置失败后的读回；列表请求接替时保留语义，不保存结果。
   const configurationReadbackRef = useRef<{ channelId: string; sessionId: string } | null>(null);
   const extensionInfoRequestRef = useRef<string | null>(null);
@@ -268,6 +293,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   useLayoutEffect(() => { sendReadyRef.current = sendReady; });
   const timelineItemsRef = useRef(timelineItems);
   useLayoutEffect(() => { timelineItemsRef.current = timelineItems; }, [timelineItems]);
+  const getRetryCancelScope = useCallback((channel: Pick<PeerChannel, "channelId">) => {
+    const context = channelContextRef.current;
+    const scope = timelineRuntimeRef.current.currentScope;
+    if (!scope || context?.channel !== channel || channelRef.current !== channel || context.generation !== connectionGenerationRef.current
+      || connectionRef.current !== "online" || selectedHistoryRef.current !== null || pendingActionRef.current?.action === "session_new"
+      || scope.deviceId !== context.deviceId || scope.endpointId !== context.endpointId || scope.runtimeInstanceId !== context.runtimeInstanceId) return null;
+    return scope;
+  }, [pendingActionRef, timelineRuntimeRef]);
+  const { clear: clearAgentRetry, subscribe: subscribeAgentRetry, receive: receiveAgentRetry, hint: agentRetryHint } = useAgentRetry(id, getRetryCancelScope, t.agentRetry);
 
   // 压缩终态从活动状态推导，每种终态只追加一次；锚点取当前会话最后一条正式记录。
   useEffect(() => {
@@ -338,7 +372,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const onDeviceSelected = useCallback(() => {
     setConsoleActive(true);
     operationNotifications.clearSession();
-    resetActions(); setModels([]); setCurrentModel(null); setReportedThinking(null); setModelsStatus("idle"); setCompactionActivity(null);
+    resetActions(); setModels([]); commitModelConfiguration(EMPTY_MODEL_CONFIGURATION); setModelsStatus("idle"); setCompactionActivity(null);
     historyLoadTokenRef.current += 1;
     setSelectedHistory(null); setHistoryError(null);
     setLiveEndpointSnapshot(null);
@@ -346,7 +380,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setSessionSwitched(false);
     clearTimeline();
     setError(null);
-  }, [clearTimeline, operationNotifications, resetActions]);
+  }, [clearTimeline, commitModelConfiguration, operationNotifications, resetActions]);
   const reportRegistryFailure = useCallback(() => operationNotifications.show("registry-save"), [operationNotifications]);
   const reportPreferenceSaveFailure = useCallback(() => operationNotifications.show("preference-save"), [operationNotifications]);
   const { endpoints, onlineDevices, snapshotDeviceIds, applyControl, markAllOffline, invalidatePersistence } = useEndpointRegistry({ devices, activeDevice: null, onError: reportRegistryFailure });
@@ -458,6 +492,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     fileController.disconnect();
     filesReadyRef.current = false;
     connectionGenerationRef.current += 1;
+    clearAgentRetry();
     channelRef.current?.close();
     channelRef.current = null;
     channelContextRef.current = null;
@@ -466,6 +501,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     pingRequestRef.current = null;
     setPingState("idle");
     setModelFeedback(null);
+    clearModelThinkingLevels();
     modelRequestRef.current = null;
     configurationReadbackRef.current = null;
     operationNotifications.clearSession({ toastsOnly: true });
@@ -477,7 +513,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setExtensionVersion(null);
     disconnectTimeline();
     attachmentComposer.disconnect();
-  }, [attachmentComposer, clearCommandCatalog, disconnectActions, disconnectTimeline, fileController, filesReadyRef, operationNotifications, sessionStatusController, toolDetailsController]);
+  }, [attachmentComposer, clearAgentRetry, clearCommandCatalog, clearModelThinkingLevels, disconnectActions, disconnectTimeline, fileController, filesReadyRef, operationNotifications, sessionStatusController, toolDetailsController]);
   const finishRetry = useCallback(() => {
     retryPendingRef.current = false;
     retryDeviceIdRef.current = null;
@@ -618,7 +654,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [sessionStatusController, clearSessionConnection, openTimelineHistory, operationNotifications, rememberSessionPosition, resetActions, restoreSessionPosition, sessionPositions]);
   const openLiveEndpoint = useCallback((endpointId: string) => {
     setConsoleActive(false);
-    if (selectedHistory !== null || activeEndpointId !== endpointId) { sessionStatusController.disconnect(false); setExtensionVersion(null); resetActions(); setModels([]); setCurrentModel(null); setReportedThinking(null); setModelsStatus("idle"); setCompactionActivity(null); }
+    if (selectedHistory !== null || activeEndpointId !== endpointId) { sessionStatusController.disconnect(false); setExtensionVersion(null); resetActions(); setModels([]); clearModelThinkingLevels(); commitModelConfiguration(EMPTY_MODEL_CONFIGURATION); setModelsStatus("idle"); setCompactionActivity(null); }
     operationNotifications.clearSession();
     historyLoadTokenRef.current += 1;
     setSelectedHistory(null); setHistoryError(null);
@@ -641,7 +677,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const saved = activeDevice ? sessionPositions.get(`live:${activeDevice.deviceId}\u0000${endpointId}`) : undefined;
     restoreSessionPosition(saved && !("history" in saved) ? saved : null);
     selectEndpoint(endpointId);
-  }, [sessionStatusController, activeDevice, activeEndpointId, endpoints, historySessions, liveEndpointSnapshot?.endpointId, onlineRef, operationNotifications, rememberSessionPosition, resetActions, resetOutputFollowing, restoreSessionPosition, selectEndpoint, selectedHistory, sessionPositions, switchLiveTimeline]);
+  }, [sessionStatusController, activeDevice, activeEndpointId, clearModelThinkingLevels, commitModelConfiguration, endpoints, historySessions, liveEndpointSnapshot?.endpointId, onlineRef, operationNotifications, rememberSessionPosition, resetActions, resetOutputFollowing, restoreSessionPosition, selectEndpoint, selectedHistory, sessionPositions, switchLiveTimeline]);
   const sendModelsRequest = useCallback((scope: TimelineScope, channel: PeerChannel): boolean => {
     if (!toolDetailsSupportedRef.current) return false;
     const readback = configurationReadbackRef.current;
@@ -649,7 +685,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const requestId = id();
     modelRequestRef.current = requestId;
     setModelsRequestId(requestId); setModelsStatus("loading");
-    if (channel.send({ protocol_version: 2, type: "list_models", id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId })) return true;
+    if (channel.send({ protocol_version: 2, type: "list_models", id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId,
+      ...(modelThinkingLevelsSupportedRef.current ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) })) return true;
     if (modelRequestRef.current === requestId) {
       modelRequestRef.current = null; setModelsRequestId(null); setModelsStatus("error");
       if (configurationReadbackRef.current) {
@@ -668,6 +705,33 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     sendModelsRequest(scope, channel);
   }, [operationNotifications, sendModelsRequest, timelineRuntimeRef]);
 
+  const probeModelThinkingLevels = useCallback((scope: TimelineScope, context: ConnectionContext) => {
+    const probe = { requestId: id(), generation: context.generation, channel: context.channel, sessionId: scope.sessionId, settled: false };
+    modelThinkingLevelsProbeRef.current = probe;
+    // 与用户的连通性检查无关，旧端不回显时也不等待或报错。
+    if (!context.channel.send({ protocol_version: 2, type: "ping", id: probe.requestId, channel_id: scope.channelId, session_id: scope.sessionId,
+      leaf_id: scope.leafId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY }) && modelThinkingLevelsProbeRef.current === probe) {
+      modelThinkingLevelsProbeRef.current = null;
+    }
+  }, []);
+
+  const receiveModelThinkingLevels = useCallback((frame: Extract<ServerFrame, { type: "pong" | "protocol_error" }>, context: ConnectionContext): boolean => {
+    const probe = modelThinkingLevelsProbeRef.current;
+    if (!probe || probe.requestId !== frame.in_reply_to || probe.channel !== context.channel || probe.generation !== context.generation) return false;
+    if (probe.settled) return true;
+    probe.settled = true;
+    const scope = timelineRuntimeRef.current.currentScope;
+    if (frame.type !== "pong" || frame.target_channel_id !== probe.channel.channelId || frame.model_thinking_levels !== MODEL_THINKING_LEVELS_CAPABILITY
+      || connectionRef.current !== "online" || scope?.sessionId !== probe.sessionId || scope.channelId !== probe.channel.channelId
+      || scope.deviceId !== context.deviceId || scope.endpointId !== context.endpointId || scope.runtimeInstanceId !== context.runtimeInstanceId) return true;
+    modelThinkingLevelsSupportedRef.current = true;
+    commitModelConfiguration({ ...modelConfigurationRef.current, availableThinkingLevels: null });
+    const pending = pendingActionRef.current;
+    if (pending?.sessionId !== scope.sessionId || !isConfigurationAction(pending.action)) sendModelsRequest(scope, context.channel);
+    else if (pending.phase === "unknown") confirmConfiguration(context.channel);
+    return true;
+  }, [commitModelConfiguration, confirmConfiguration, pendingActionRef, sendModelsRequest, timelineRuntimeRef]);
+
   const sendExtensionInfoRequest = useCallback((scope: TimelineScope, channel: PeerChannel) => {
     const requestId = id();
     extensionInfoRequestRef.current = requestId;
@@ -680,6 +744,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (pending?.id !== frame.in_reply_to || pending.action !== frame.action) return;
     const submitted = pending.compactDraft;
     const scope = timelineRuntimeRef.current.currentScope;
+    if (isConfigurationAction(pending.action) && (scope?.sessionId !== pending.sessionId || scope.channelId !== channel.channelId)) return;
     receiveAction(frame);
     if (frame.type === "action_error") {
       if (pending.action === "model_set") setModelFeedback(getMessages().minimalSession.modelFailed);
@@ -698,9 +763,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       modelRequestRef.current = null; setModelsRequestId(null); setModelsStatus("success");
       const confirming = configurationReadbackRef.current !== null;
       configurationReadbackRef.current = null;
-      setReportedThinking(frame.thinking_level);
+      const previous = modelConfigurationRef.current;
+      const levels = frame.action === "thinking_set" ? previous.availableThinkingLevels
+        : modelThinkingLevelsSupportedRef.current ? frame.available_thinking_levels ?? null : undefined;
+      commitModelConfiguration({ model: frame.action === "model_set" ? frame.model : previous.model, thinking: frame.thinking_level, availableThinkingLevels: levels });
       if (frame.action === "model_set") {
-        setCurrentModel(frame.model);
         setModelFeedback(getMessages().minimalSession.modelUpdated(frame.model.provider, frame.model.id));
         const feedback = getMessages().operationFeedback;
         operationNotifications.notify(confirming ? feedback.configConfirmed(frame.model.name, frame.thinking_level) : feedback.modelUpdated(frame.model.name), { kind: confirming ? "info" : "success", sessionScoped: true });
@@ -709,6 +776,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         operationNotifications.notify(pending.requestedThinking && pending.requestedThinking !== frame.thinking_level
           ? feedback.thinkingAdjusted(frame.thinking_level) : feedback.thinkingUpdated(frame.thinking_level), { sessionScoped: true });
       }
+      // 协商可能在旧格式操作已发出后才完成；等实际回执到达再补查。
+      if (levels === null && scope) sendModelsRequest(scope, channel);
     }
     if (frame.action === "session_compact" && frame.phase !== "accepted") {
       setCompactionActivity(frame.phase === "cancelled" ? { sessionId: scope?.sessionId ?? "", status: "cancelled" } : null);
@@ -720,12 +789,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         setDraftFor(submitted.key, "");
       }
     }
-  }, [confirmConfiguration, operationNotifications, pendingActionRef, receiveAction, setDraftFor, timelineRuntimeRef]);
+  }, [commitModelConfiguration, confirmConfiguration, operationNotifications, pendingActionRef, receiveAction, sendModelsRequest, setDraftFor, timelineRuntimeRef]);
 
   const handleServerFrame = useCallback((frame: ServerFrame, context: ConnectionContext) => {
     const current = channelContextRef.current;
     if (!current || current.generation !== context.generation || current.deviceId !== context.deviceId || current.endpointId !== context.endpointId || current.runtimeInstanceId !== context.runtimeInstanceId || channelRef.current !== context.channel || relayRef.current !== context.relay) return;
     if ("target_channel_id" in frame && frame.target_channel_id !== context.channel.channelId) return;
+    if (receiveAgentRetry(frame, context.channel)) return;
     if (frame.type === "commands_list" || frame.type === "protocol_error") {
       const expected = commandListRequestRef.current;
       const scope = timelineRuntimeRef.current.currentScope;
@@ -737,6 +807,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       }
       if (frame.type === "commands_list") return;
     }
+    if ((frame.type === "pong" || frame.type === "protocol_error") && receiveModelThinkingLevels(frame, context)) return;
     if (frame.type === "pong") {
       const expected = pingRequestRef.current;
       if (expected?.channelId === context.channel.channelId && frame.target_channel_id === expected.channelId && frame.in_reply_to === expected.requestId) {
@@ -785,6 +856,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (frame.in_reply_to !== helloRequestRef.current) return;
       helloRequestRef.current = null;
       clearCommandCatalog();
+      clearModelThinkingLevels();
+      commitModelConfiguration(EMPTY_MODEL_CONFIGURATION);
       toolDetailsSupportedRef.current = frame.tool_details === 1;
       setToolDetailsSupported(frame.tool_details === 1);
       const pending = pendingActionRef.current;
@@ -835,11 +908,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       }
       // 无批次时允许先发现能力；原批次的恢复交接等 React 提交真实就绪后再尝试。
       connectionRef.current = "online";
+      if (channelRef.current === context.channel) subscribeAgentRetry(context.channel, scope);
       connectReadyAttachments();
       setLiveSession({ deviceId: context.deviceId, endpointId: context.endpointId, sessionId: frame.session_id });
       rememberSessionDetails(scope);
       sendModelsRequest(scope, context.channel);
-      if (frame.tool_details === 1) sendExtensionInfoRequest(scope, context.channel);
+      if (frame.tool_details === 1) {
+        sendExtensionInfoRequest(scope, context.channel);
+        probeModelThinkingLevels(scope, context);
+      }
       finishRetry();
       setConnectionFeedback(null);
       setConnection("online");
@@ -858,12 +935,16 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     if (frame.type === "models_list") {
       if (frame.in_reply_to !== modelRequestRef.current) return;
+      const scope = timelineRuntimeRef.current.currentScope;
+      if (!scope || scope.channelId !== context.channel.channelId || scope.deviceId !== context.deviceId || scope.endpointId !== context.endpointId || scope.runtimeInstanceId !== context.runtimeInstanceId) return;
       modelRequestRef.current = null; setModelsRequestId(null); setModelsStatus("success");
-      const currentModelFromEndpoint = frame.current ?? resolveEndpointModel(frame.models, activeEndpointModelRef.current);
-      setModels(frame.models); setCurrentModel(currentModelFromEndpoint ?? null); setReportedThinking(frame.thinking_level);
+      const model = frame.current ?? resolveEndpointModel(frame.models, activeEndpointModelRef.current) ?? null;
+      const levels = frame.current || frame.available_thinking_levels?.length === 0 ? frame.available_thinking_levels : undefined;
+      setModels(frame.models);
+      commitModelConfiguration({ model, thinking: frame.thinking_level,
+        availableThinkingLevels: modelThinkingLevelsSupportedRef.current ? levels ?? null : undefined });
       const readback = configurationReadbackRef.current;
       configurationReadbackRef.current = null;
-      const scope = timelineRuntimeRef.current.currentScope;
       if (readback && readback.channelId === context.channel.channelId && readback.sessionId === scope?.sessionId) {
         const feedback = getMessages().operationFeedback;
         // 缺少 wire current 不能用 endpoint 旧值冒充已确认配置。
@@ -941,7 +1022,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       },
       receiveRealtimeOutput, setError: reportSessionFailure, setLastSyncedAt, onHistoryChanged: refreshHistory,
     });
-  }, [sessionStatusController, toolDetailsController, attachmentComposer, clearCommandCatalog, connectReadyAttachments, fileController, filesReadyRef, applyTimelineChange, confirmConfiguration, disconnectSession, finishRetry, fragmentAssemblerRef, handleActionReply, historyLoaderRef, invalidateTimelineScope, observeSession, operationNotifications, pendingActionRef, receiveRealtimeOutput, refreshHistory, relayRef, rememberSessionDetails, reportSessionFailure, resetActions, restartSession, sendExtensionInfoRequest, sendModelsRequest, setLastSyncedAt, setPendingAction, setStopRequest, startLive, stopRequestRef, timelineRuntimeRef]);
+  }, [sessionStatusController, toolDetailsController, attachmentComposer, clearCommandCatalog, clearModelThinkingLevels, commitModelConfiguration, connectReadyAttachments, fileController, filesReadyRef, applyTimelineChange, confirmConfiguration, disconnectSession, finishRetry, fragmentAssemblerRef, handleActionReply, historyLoaderRef, invalidateTimelineScope, observeSession, operationNotifications, pendingActionRef, probeModelThinkingLevels, receiveAgentRetry, receiveModelThinkingLevels, receiveRealtimeOutput, refreshHistory, relayRef, rememberSessionDetails, reportSessionFailure, resetActions, restartSession, sendExtensionInfoRequest, sendModelsRequest, setLastSyncedAt, setPendingAction, setStopRequest, startLive, stopRequestRef, subscribeAgentRetry, timelineRuntimeRef]);
 
   // bridge、草稿范围与就绪 refs 均已在前面的 layout effects 更新，允许能力回调同步完成原批次交接。
   useLayoutEffect(() => { connectReadyAttachments(); }, [connectReadyAttachments, sendReady, connection, liveSession]);
@@ -959,6 +1040,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     return () => window.clearTimeout(timer);
   }, [modelsRequestId, operationNotifications]);
   useEffect(() => {
+    // 协商刷新曾让位给配置操作；结果超时后复用只读确认，不重发修改。
+    if (connection !== "online" || pendingAction?.phase !== "unknown" || !isConfigurationAction(pendingAction.action)
+      || pendingActionRef.current !== pendingAction || modelConfigurationRef.current.availableThinkingLevels !== null || modelRequestRef.current !== null) return;
+    const channel = channelRef.current;
+    const scope = timelineRuntimeRef.current.currentScope;
+    if (channel && scope?.sessionId === pendingAction.sessionId && scope.channelId === channel.channelId) confirmConfiguration(channel);
+  }, [connection, confirmConfiguration, pendingAction, pendingActionRef, timelineRuntimeRef]);
+  useEffect(() => {
     const scope = timelineRuntimeRef.current.currentScope;
     if (scope && connection === "online" && !catchingUp && !catchupFailed && !reconnectPhase) observeSession(scope.sessionId, true);
   }, [catchingUp, catchupFailed, connection, liveSession, observeSession, reconnectPhase, timelineRuntimeRef]);
@@ -968,6 +1057,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   useEffect(() => {
     const model = activeEndpoint?.model;
     if (activeEndpointModelRef.current === model && activeEndpointThinkingRef.current === activeEndpoint?.thinking) return;
+    const modelChanged = activeEndpointModelRef.current !== model;
     activeEndpointModelRef.current = model;
     activeEndpointThinkingRef.current = activeEndpoint?.thinking;
     // 会话尚未就绪时，session_ready 的首个请求会读取当前模型。
@@ -975,8 +1065,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const scope = timelineRuntimeRef.current.currentScope;
     const channel = channelRef.current;
     if (!scope || !channel) return;
+    const configuration = modelConfigurationRef.current;
+    if (modelChanged && modelThinkingLevelsSupportedRef.current && model !== configuration.model?.id && model !== configuration.model?.name) {
+      commitModelConfiguration({ ...configuration, availableThinkingLevels: null });
+    }
     sendModelsRequest(scope, channel);
-  }, [activeEndpoint?.model, activeEndpoint?.thinking, connection, sendModelsRequest, timelineRuntimeRef]);
+  }, [activeEndpoint?.model, activeEndpoint?.thinking, commitModelConfiguration, connection, sendModelsRequest, timelineRuntimeRef]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1015,7 +1109,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         sessionRecoveryStateRef.current.replacementBye();
         sessionIdentityRef.current = sessionIdentity;
         resetActions(); setCompactionActivity(null); remoteCompactionPresentationRef.current = false;
-        setModels([]); setCurrentModel(null); setReportedThinking(null); setModelsStatus("idle");
+        setModels([]); commitModelConfiguration(EMPTY_MODEL_CONFIGURATION); setModelsStatus("idle");
       }
       clearSessionConnection();
       if (sessionRecoveryStateRef.current.isTerminal) { setConnection("offline"); return; }
@@ -1053,12 +1147,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       toolDetailsController.disconnect();
       fileController.disconnect();
       filesReadyRef.current = false;
+      clearAgentRetry();
       channel?.close();
       disconnectTimeline();
       attachmentComposer.disconnect();
       if (channelRef.current === channel) channelRef.current = null;
     };
-  }, [sessionStatusController, toolDetailsController, attachmentComposer, fileController, filesReadyRef, clearSessionConnection, closeRelayIntentionally, disconnectTimeline, handleServerFrame, identity, onlineRef, operationNotifications, relayConnectionGeneration, relayRef, reportProtocolFailure, sessionDeviceId, sessionEndpointId, sessionOnline, sessionRestartToken, sessionRuntimeInstanceId, startupState, resetActions]);
+  }, [sessionStatusController, toolDetailsController, attachmentComposer, fileController, filesReadyRef, clearAgentRetry, clearSessionConnection, closeRelayIntentionally, commitModelConfiguration, disconnectTimeline, handleServerFrame, identity, onlineRef, operationNotifications, relayConnectionGeneration, relayRef, reportProtocolFailure, sessionDeviceId, sessionEndpointId, sessionOnline, sessionRestartToken, sessionRuntimeInstanceId, startupState, resetActions]);
 
   const sendCommandAction = useCallback((request: ComposerCommandRequest, draftHandoff?: SessionDraftHandoff): boolean => {
     const scope = timelineRuntimeRef.current.currentScope; const channel = channelRef.current;
@@ -1074,7 +1169,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     switch (request.action) {
       case "session_new": frame = { ...base, type: request.action }; break;
       case "session_compact": frame = { ...base, type: request.action, ...(request.instructions !== undefined ? { instructions: request.instructions } : {}) }; break;
-      case "model_set": frame = { ...base, type: request.action, provider: request.provider, model_id: request.modelId }; break;
+      case "model_set": frame = { ...base, type: request.action, provider: request.provider, model_id: request.modelId,
+        ...(modelThinkingLevelsSupportedRef.current ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) }; break;
       case "thinking_set": frame = { ...base, type: request.action, level: request.level }; break;
     }
     setCompactionActivity(null);
@@ -1496,6 +1592,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const composerRecoveryHint: OperationHint | null = liveSessionShown && connection === "online" && !sendReady
     ? { text: recoveryFailed ? t.composer.historyRecoveryFailed : t.composer.historyRecovering, tone: recoveryFailed ? "neutral" : "running", busy: !recoveryFailed }
     : null;
+  const composerRetryHint = liveSessionShown && connection === "online" && !exitedDisplay && !newSessionPending && !compactionVisible ? agentRetryHint : null;
   const retryDisabled = retryPending || displayConnection === "connecting";
   const composerConnectionHint: OperationHint | null = connectionHintView ? {
     text: connectionHintView.text, tone: "neutral", busy: connectionHintView.busy,
@@ -1514,7 +1611,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     : activeDevice && (consoleActive || !displayEndpoint)
       ? <DeviceConsole deviceName={computerName} online={deviceConsole.online} projects={deviceConsole.projects} slots={deviceConsole.slots} onlineSlotIds={onlineSlotIds} loading={deviceConsole.loading} error={deviceConsole.error} projectCursor={deviceConsole.projectCursor} slotCursor={deviceConsole.slotCursor} pending={deviceConsole.pending} onRefresh={deviceConsole.refresh} onMoreProjects={deviceConsole.moreProjects} onMoreSlots={deviceConsole.moreSlots} onStart={deviceConsole.start} onResume={deviceConsole.resume} onStop={(slot) => { void deviceConsole.stop(slot); }} onEnter={(slotId) => { if (onlineSlotIds.has(slotId)) selectLiveEndpoint(slotId); }} onQuery={deviceConsole.query} />
       : activeDevice && displayEndpoint
-      ? <TimelineWorkspace timeline={liveTimeline} footer={<>{exitedDisplay ? <ReadOnlyComposer notice={t.workspace.exitedNote} modelName={currentModel?.name ?? displayEndpoint.model ?? null} thinking={activeThinking} /> : <><PwaMessageActions show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} />{!toolDetailsSupported ? <MinimalSessionControls key={liveSourceKey} online={connection === "online"} currentModel={currentModel} modelPending={pendingAction?.action === "model_set" ? pendingAction.phase : null} modelFeedback={modelFeedback} pingState={pingState} onSetModel={(provider, modelId) => sendCommandAction({ action: "model_set", provider, modelId })} onPing={sendPing} /> : null}<MessageComposer queuedMessages={toolDetailsSupported ? <QueuedMessagesPanel items={visibleTimelineItems} onCommit={reportQueueCommit} isOnline={connection === "online" && !newSessionPending} isWorking={displayEndpoint.working === true} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null} attachments={attachments.items} canAttach={canAttach} sendingAttachments={attachments.snapshot.active} attachmentNotice={attachments.notice} operationHint={operationNotice ?? composerRecoveryHint} connectionHint={composerConnectionHint} sendReady={sendReady} isOnline={connection === "online"} isWorking={displayEndpoint.working === true} stopping={stopRequest !== null} draft={draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask} onAddFiles={attachments.addFiles} onRemoveAttachment={attachments.remove} onRetryAttachment={attachments.retry} commandModels={models} commandModelsStatus={modelsStatus} commandCurrentModel={currentModel} commandCurrentModelFallback={displayEndpoint.model ?? null} commandThinking={activeThinking} commandPendingAction={pendingAction?.action ?? null} commands={composerCatalog?.commands} commandsTruncated={composerCatalog?.truncated} onNewSession={requestNewSession} onCompactSession={compactCurrentSession} onSetModel={setComposerModel} onSetThinking={setComposerThinking} onCommandsOpen={requestModels} /></>}</>} />
+      ? <TimelineWorkspace timeline={liveTimeline} footer={<>{exitedDisplay ? <ReadOnlyComposer notice={t.workspace.exitedNote} modelName={currentModel?.name ?? displayEndpoint.model ?? null} thinking={activeThinking} /> : <><PwaMessageActions show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} />{!toolDetailsSupported ? <MinimalSessionControls key={liveSourceKey} online={connection === "online"} currentModel={currentModel} modelPending={pendingAction?.action === "model_set" ? pendingAction.phase : null} modelFeedback={modelFeedback} pingState={pingState} onSetModel={(provider, modelId) => sendCommandAction({ action: "model_set", provider, modelId })} onPing={sendPing} /> : null}<MessageComposer queuedMessages={toolDetailsSupported ? <QueuedMessagesPanel items={visibleTimelineItems} onCommit={reportQueueCommit} isOnline={connection === "online" && !newSessionPending} isWorking={displayEndpoint.working === true} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null} attachments={attachments.items} canAttach={canAttach} sendingAttachments={attachments.snapshot.active} attachmentNotice={attachments.notice} operationHint={operationNotice ?? composerRetryHint ?? composerRecoveryHint} connectionHint={composerConnectionHint} sendReady={sendReady} isOnline={connection === "online"} isWorking={displayEndpoint.working === true} stopping={stopRequest !== null} draft={draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask} onAddFiles={attachments.addFiles} onRemoveAttachment={attachments.remove} onRetryAttachment={attachments.retry} commandModels={models} commandModelsStatus={modelsStatus} commandCurrentModel={currentModel} commandCurrentModelFallback={displayEndpoint.model ?? null} commandThinking={activeThinking} commandAvailableThinkingLevels={availableThinkingLevels} commandPendingAction={pendingAction?.action ?? null} commands={composerCatalog?.commands} commandsTruncated={composerCatalog?.truncated} onNewSession={requestNewSession} onCompactSession={compactCurrentSession} onSetModel={setComposerModel} onSetThinking={setComposerThinking} onCommandsOpen={requestModels} /></>}</>} />
       : devices.length > 0 && connectionIssue !== null && connectionStage !== null
         ? <ConnectionIssueWorkspace kind={connectionIssue} stage={connectionStage} busy={connectionHintView?.busy ?? false} onRetry={retryCurrentSession} retryDisabled={retryDisabled} />
         : skeletonVisible || mainLoading

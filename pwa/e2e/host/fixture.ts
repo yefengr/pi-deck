@@ -42,8 +42,10 @@ export async function observeWire(page: Page, world: World, options: { loseFirst
   let dropped = false;
   let holdFirstSessionReady = options.holdFirstSessionReady;
   let releaseSessionReady: (() => void) | undefined;
+  let disconnect: (() => void) | undefined;
   await page.routeWebSocket(`${world.relayUrl}/**`, (socket) => {
     const server = socket.connectToServer();
+    disconnect = () => socket.close({ code: 1012, reason: "isolated test reconnect" });
     socket.onMessage((message) => {
       const frame = JSON.parse(String(message)) as Wire;
       sent.push(frame); server.send(message);
@@ -62,7 +64,10 @@ export async function observeWire(page: Page, world: World, options: { loseFirst
       socket.send(message);
     });
   });
-  return { sent, received, releaseFirstSessionReady: () => {
+  return { sent, received, disconnect: () => {
+    if (!disconnect) throw new Error("expected an open Relay route");
+    disconnect();
+  }, releaseFirstSessionReady: () => {
     if (!releaseSessionReady) throw new Error("expected a held session_ready first");
     const release = releaseSessionReady;
     releaseSessionReady = undefined;

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
-import { decodeClientFrameV2, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+import { decodeClientFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 
 export function decodeSession(ct: string): ClientFrame {
   const bytes = Buffer.from(ct, 'base64');
@@ -55,8 +55,11 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
       const scoped = session.scopedModels.map(({ model }) => model);
       const available = scoped.length ? scoped : await runtime.services.modelRuntime.getAvailable();
+      const current = session.model;
       return { ...direct, type: 'models_list', models: available.slice(0, MODEL_LIST_LIMIT).map(wireModel),
-        ...(session.model ? { current: wireModel(session.model) } : {}), thinking_level: session.thinkingLevel };
+        ...(current ? { current: wireModel(current) } : {}), thinking_level: session.thinkingLevel,
+        ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
+          ? { available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] } : {}) };
     }
     case 'thinking_set': {
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
@@ -69,8 +72,11 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       const model = models.find((value) => value.provider === frame.provider && value.id === frame.model_id);
       if (!model) return sessionError(frame, 'invalid_message', '所选模型不可用');
       await session.setModel(model, { persist: true });
+      const includeThinkingLevels = advanced && frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY;
+      const current = session.model;
       return { ...direct, type: 'action_ok', action: 'model_set', thinking_level: session.thinkingLevel,
-        model: wireModel(model) };
+        model: wireModel(includeThinkingLevels && current ? current : model),
+        ...(includeThinkingLevels ? { available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] } : {}) };
     }
     default: return sessionError(frame, UNSUPPORTED, '本阶段不支持此会话操作');
   }

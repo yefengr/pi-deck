@@ -74,9 +74,16 @@ const fileChannelRequest = { ...protocol, channel_id: channelIdSchema, session_i
 const fileResponse = { ...directResponse, in_reply_to: idSchema, session_id: idSchema };
 const safeOffsetSchema = z.number().int().nonnegative().finite().max(Number.MAX_SAFE_INTEGER);
 
+export const MODEL_THINKING_LEVELS_CAPABILITY = 1;
+const modelThinkingLevelsCapability = { model_thinking_levels: z.literal(MODEL_THINKING_LEVELS_CAPABILITY).optional() };
+const availableThinkingLevels = { available_thinking_levels: z.array(thinkingLevelSchema).max(thinkingLevelSchema.options.length)
+  .refine((levels) => levels.length === new Set(levels).size, "Thinking levels must be unique").optional() };
+
 export const sessionHelloFrameSchema = strictObject({ ...protocol, type: z.literal("session_hello"), id: idSchema, channel_id: channelIdSchema, tool_details: z.literal(TOOL_DETAILS_CAPABILITY).optional() });
 export const extensionInfoRequestFrameSchema = strictObject({ ...protocol, type: z.literal("extension_info_request"), id: idSchema, ...channelRequest });
 export const sessionStatusSubscribeFrameSchema = strictObject({ ...channelRequest, type: z.literal("session_status_subscribe"), id: idSchema });
+export const retrySubscribeFrameSchema = strictObject({ ...channelRequest, type: z.literal("retry_subscribe"), id: idSchema });
+export const retryCancelFrameSchema = strictObject({ ...channelRequest, type: z.literal("retry_cancel"), id: idSchema, subscription_id: idSchema, retry_id: idSchema });
 export const userMessageFrameSchema = strictObject({ ...protocol, type: z.literal("user_message"), id: idSchema, ...channelRequest, client_request_id: idSchema, text: textSchema, images: z.array(wireImageSchema).max(1).optional(), attachment_ids: attachmentIdsSchema.optional(), streaming_behavior: z.literal("steer").optional() }).superRefine((frame, ctx) => {
   if (frame.images !== undefined && frame.attachment_ids !== undefined) {
     ctx.addIssue({ code: "custom", path: ["attachment_ids"], message: "attachment_ids and images are mutually exclusive" });
@@ -85,13 +92,13 @@ export const userMessageFrameSchema = strictObject({ ...protocol, type: z.litera
 export const userMessageStatusRequestFrameSchema = strictObject({ ...protocol, type: z.literal("user_message_status_request"), id: idSchema, ...channelRequest, client_request_id: idSchema });
 export const userMessageObservedFrameSchema = strictObject({ ...protocol, type: z.literal("user_message_observed"), id: idSchema, ...channelRequest, client_request_id: idSchema, message_id: idSchema, status: z.literal("committed") });
 export const sessionSyncFrameSchema = strictObject({ ...protocol, type: z.literal("session_sync"), id: idSchema, ...channelRequest, before: eventSequenceSchema.nullable(), limit: z.number().int().min(1).finite().max(MAX_SESSION_SYNC_LIMIT).default(LEGACY_SESSION_SYNC_LIMIT) });
-export const pingFrameSchema = strictObject({ ...protocol, type: z.literal("ping"), id: idSchema, ...channelRequest });
+export const pingFrameSchema = strictObject({ ...protocol, type: z.literal("ping"), id: idSchema, ...channelRequest, ...modelThinkingLevelsCapability });
 export const cancelFrameSchema = strictObject({ ...protocol, type: z.literal("cancel"), id: idSchema, ...channelRequest, group_id: idSchema });
 export const sessionNewFrameSchema = strictObject({ ...protocol, type: z.literal("session_new"), id: idSchema, ...channelRequest });
 export const sessionCompactFrameSchema = strictObject({ ...protocol, type: z.literal("session_compact"), id: idSchema, ...channelRequest, instructions: compactInstructionsSchema.optional() });
-export const modelSetFrameSchema = strictObject({ ...protocol, type: z.literal("model_set"), id: idSchema, ...channelRequest, provider: idSchema, model_id: idSchema });
+export const modelSetFrameSchema = strictObject({ ...protocol, type: z.literal("model_set"), id: idSchema, ...channelRequest, provider: idSchema, model_id: idSchema, ...modelThinkingLevelsCapability });
 export const thinkingSetFrameSchema = strictObject({ ...protocol, type: z.literal("thinking_set"), id: idSchema, ...channelRequest, level: thinkingLevelSchema });
-export const listModelsFrameSchema = strictObject({ ...protocol, type: z.literal("list_models"), id: idSchema, ...channelRequest });
+export const listModelsFrameSchema = strictObject({ ...protocol, type: z.literal("list_models"), id: idSchema, ...channelRequest, ...modelThinkingLevelsCapability });
 export const listCommandsFrameSchema = strictObject({ ...channelRequest, type: z.literal("list_commands"), id: idSchema });
 export const queuedMessageSetFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_set"), id: idSchema, ...channelRequest, text: textSchema, images: z.array(wireImageSchema).max(1).optional() });
 export const queuedMessageClearFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_clear"), id: idSchema, ...channelRequest, target_id: idSchema.optional() });
@@ -162,18 +169,31 @@ export const protocolErrorFrameSchema = z.union([
   strictObject({ ...protocolErrorBase, target_channel_id: channelIdSchema, in_reply_to: idSchema, code: z.literal("queued_insert_not_applied") }),
 ]);
 export const resetFrameSchema = strictObject({ ...directResponse, type: z.literal("reset"), session_id: idSchema, leaf_id: leafIdSchema, reason: z.enum(["branch_changed", "session_replaced", "conflict", "invalid_cursor"]) });
-export const pongFrameSchema = strictObject({ ...directResponse, type: z.literal("pong"), in_reply_to: idSchema });
+export const pongFrameSchema = strictObject({ ...directResponse, type: z.literal("pong"), in_reply_to: idSchema, ...modelThinkingLevelsCapability });
 export const cancelledFrameSchema = strictObject({ ...directResponse, type: z.literal("cancelled"), in_reply_to: idSchema });
 const actionOkBase = { ...directResponse, type: z.literal("action_ok"), in_reply_to: idSchema };
 export const actionOkFrameSchema = z.discriminatedUnion("action", [
-  strictObject({ ...actionOkBase, action: z.literal("model_set"), model: wireModelSchema, thinking_level: thinkingLevelSchema }),
+  strictObject({ ...actionOkBase, action: z.literal("model_set"), model: wireModelSchema, thinking_level: thinkingLevelSchema, ...availableThinkingLevels }),
   strictObject({ ...actionOkBase, action: z.literal("thinking_set"), thinking_level: thinkingLevelSchema }),
   strictObject({ ...actionOkBase, action: z.literal("session_new"), session_id: idSchema }),
   strictObject({ ...actionOkBase, action: z.literal("session_compact"), phase: z.enum(["accepted", "completed", "cancelled"]) }),
 ]);
+const retryResponse = { ...directResponse, session_id: idSchema, subscription_id: idSchema };
+const retryState = { ...retryResponse, type: z.literal("retry_state"), revision: safeOffsetSchema };
+// 与 Node 和浏览器支持的单次延时上限一致。
+export const MAX_RETRY_WAIT_MS = 2_147_483_647;
+const retryCount = safeOffsetSchema.min(1);
+export const retryStateFrameSchema = z.discriminatedUnion("status", [
+  strictObject({ ...retryState, status: z.literal("idle") }),
+  strictObject({ ...retryState, status: z.literal("waiting"), retry_id: idSchema, attempt: retryCount,
+    max_attempts: retryCount, remaining_ms: retryCount.max(MAX_RETRY_WAIT_MS), can_cancel: z.boolean() })
+    .refine((frame) => frame.attempt <= frame.max_attempts, { path: ["attempt"], message: "Attempt exceeds retry budget" }),
+]);
+export const retryCancelResultFrameSchema = strictObject({ ...retryResponse, type: z.literal("retry_cancel_result"), in_reply_to: idSchema,
+  retry_id: idSchema, result: z.enum(["accepted", "not_waiting", "forbidden"]) });
 export const compactionActivityFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("compaction_activity"), status: z.enum(["running", "completed", "failed", "cancelled"]), reason: z.enum(["manual", "threshold", "overflow"]) });
 export const actionErrorFrameSchema = strictObject({ ...directResponse, type: z.literal("action_error"), in_reply_to: idSchema, action: actionNameSchema, error: textSchema.min(1) });
-export const modelsListFrameSchema = strictObject({ ...directResponse, type: z.literal("models_list"), in_reply_to: idSchema, models: z.array(wireModelSchema).max(MAX_ARRAY_ITEMS), current: wireModelSchema.optional(), thinking_level: thinkingLevelSchema });
+export const modelsListFrameSchema = strictObject({ ...directResponse, type: z.literal("models_list"), in_reply_to: idSchema, models: z.array(wireModelSchema).max(MAX_ARRAY_ITEMS), current: wireModelSchema.optional(), thinking_level: thinkingLevelSchema, ...availableThinkingLevels });
 export const commandsListFrameSchema = strictObject({ ...directResponse, type: z.literal("commands_list"), in_reply_to: idSchema, commands: z.array(wireCommandSchema).max(MAX_COMMANDS), truncated: z.boolean() });
 export const queuedMessageStateFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("queued_message_state"), snapshot_id: idSchema, chunk_index: z.number().int().nonnegative().finite(), final: z.boolean(), items: z.array(queuedMessageItemSchema).max(MAX_ARRAY_ITEMS) });
 export const byeFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("bye"), reason: byeReasonSchema });
@@ -268,8 +288,8 @@ export const sessionStatusFrameSchema = strictObject({
   subscription_id: idSchema, in_reply_to: idSchema.optional(), status: sessionStatusSchema,
 }).refine((frame) => frame.in_reply_to === undefined || frame.in_reply_to === frame.subscription_id, { path: ["in_reply_to"], message: "must match subscription_id" });
 
-export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionNewFrameSchema, sessionCompactFrameSchema, modelSetFrameSchema, thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentChunkFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReadFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema]);
-export const serverFrameSchema = z.union([sessionReadyFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema]);
+export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionNewFrameSchema, sessionCompactFrameSchema, modelSetFrameSchema, thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentChunkFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReadFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema, retrySubscribeFrameSchema, retryCancelFrameSchema]);
+export const serverFrameSchema = z.union([sessionReadyFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
 
 export const ClientFrameSchema = clientFrameSchema;
 export const ServerFrameSchema = serverFrameSchema;

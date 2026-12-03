@@ -22,7 +22,7 @@
 | 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
 | --- | --- | --- | --- | --- | --- |
 | A1 | 阶段 A | 命令发现、`/` 补全与自定义压缩指令 | P0 | 已完成 | [归档方案](plans/completed/20261203-a1-commands-and-compact.md) · [PR #5](https://github.com/yefengr/pi-deck/pull/5) |
-| A2 | 阶段 A | 模型可用思考级别约束与自动重试可见性 | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A2） |
+| A2 | 阶段 A | 模型可用思考级别约束与自动重试可见性 | P0 | 进行中 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A2） |
 | A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A3） |
 | B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |
 | B2 | 阶段 B | 阻塞式扩展交互弹窗（`select` / `confirm` / `input` / `editor`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B2） |

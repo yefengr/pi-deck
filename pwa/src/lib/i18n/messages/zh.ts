@@ -41,6 +41,12 @@ export const zh: Messages = {
     historyLoading: "正在读取本地历史…",
     historyError: "未能读取本地会话。",
   },
+  agentRetry: {
+    waiting: (attempt, maxAttempts, seconds) => `第 ${attempt}/${maxAttempts} 次自动重试，约 ${seconds} 秒后`,
+    cancel: "取消重试",
+    forbidden: "你无法取消本次重试。",
+    unconfirmed: "未能确认是否取消重试。",
+  },
   files: {
     view: "查看",
     viewImage: "查看图片",
@@ -358,6 +364,8 @@ export const zh: Messages = {
     currentModel: "当前模型",
     noModels: "没有可用的模型。",
     thinkingLevel: "思考级别",
+    noThinkingLevels: "暂无可用的思考级别。",
+    thinkingLevelsUnconfirmed: "尚未确认可用的思考级别。",
     currentThinkingLevel: "当前思考级别",
     thinkingLevelValue: (level) => `思考级别：${level}`,
     modelChipLabel: (model, level) => `模型与思考设置，当前 ${model}，思考级别 ${level}`,

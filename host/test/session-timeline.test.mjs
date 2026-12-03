@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY } from '@pi-deck/protocol/session';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
@@ -268,6 +268,63 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工�
   const chunk = await session(owner, f, slot, read);
   assert.equal(chunk.type, 'file_chunk');
   assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), fileContents);
+});
+
+test('真实 Worker 按请求协商当前模型推理档位', async (t) => {
+  const { f, owner, slot } = await world(t);
+  const channel_id = 'model-thinking-levels';
+  const optIn = { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY };
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1, channel_id }));
+  assert.equal(ready.type, 'session_ready');
+  assert.ok(!Object.hasOwn(ready, 'model_thinking_levels'));
+  const scoped = (type, fields = {}) => sessionFrame(slot, type, { leaf_id: ready.leaf_id, channel_id, ...fields });
+  for (const fields of [optIn, {}]) {
+    const ping = scoped('ping', fields);
+    assert.deepEqual(await session(owner, f, slot, ping), { protocol_version: 2, type: 'pong',
+      in_reply_to: ping.id, target_channel_id: channel_id, ...fields });
+  }
+
+  const list = (fields) => session(owner, f, slot, scoped('list_models', fields));
+  const switchModel = (model_id, fields) => session(owner, f, slot, scoped('model_set', { provider: 'fixture', model_id, ...fields }));
+  const legacyList = await list();
+  assert.equal(legacyList.type, 'models_list');
+  assert.ok(!Object.hasOwn(legacyList, 'available_thinking_levels'));
+  const initial = await list(optIn);
+  assert.equal(initial.current.id, 'synthetic-1');
+  assert.equal(initial.thinking_level, 'off');
+  assert.deepEqual(initial.available_thinking_levels, ['off']);
+
+  const reasoning = await switchModel('synthetic-thinking', optIn);
+  assert.equal(reasoning.type, 'action_ok');
+  assert.equal(reasoning.action, 'model_set');
+  assert.equal(reasoning.model.id, 'synthetic-thinking');
+  assert.deepEqual(reasoning.available_thinking_levels, ['off', 'minimal', 'low', 'medium', 'high']);
+  assert.ok(reasoning.available_thinking_levels.includes(reasoning.thinking_level));
+  const active = await list(optIn);
+  assert.deepEqual(active.current, reasoning.model);
+  assert.equal(active.thinking_level, reasoning.thinking_level);
+  assert.deepEqual(active.available_thinking_levels, reasoning.available_thinking_levels);
+
+  const thinking = await session(owner, f, slot, scoped('thinking_set', { level: 'xhigh' }));
+  assert.equal(thinking.action, 'thinking_set');
+  assert.equal(thinking.thinking_level, 'high');
+  const plain = await switchModel('synthetic-1', optIn);
+  assert.equal(plain.model.id, 'synthetic-1');
+  assert.equal(plain.thinking_level, 'off');
+  assert.deepEqual(plain.available_thinking_levels, ['off']);
+  const legacySwitch = await switchModel('synthetic-thinking');
+  assert.equal(legacySwitch.action, 'model_set');
+  assert.ok(!Object.hasOwn(legacySwitch, 'available_thinking_levels'));
+
+  const minimal = { channel_id: 'minimal-model-thinking-levels' };
+  assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_hello', minimal))).type, 'session_ready');
+  const minimalPing = sessionFrame(slot, 'ping', { ...minimal, ...optIn });
+  assert.deepEqual(await session(owner, f, slot, minimalPing), { protocol_version: 2, type: 'pong',
+    in_reply_to: minimalPing.id, target_channel_id: minimalPing.channel_id });
+  const minimalSwitch = await session(owner, f, slot, sessionFrame(slot, 'model_set', { ...minimal, ...optIn,
+    provider: 'fixture', model_id: 'synthetic-1' }));
+  assert.equal(minimalSwitch.action, 'model_set');
+  assert.ok(!Object.hasOwn(minimalSwitch, 'available_thinking_levels'));
 });
 
 test('切换模型刷新状态订阅；手动压缩不会堵住 ping 和历史同步', async (t) => {

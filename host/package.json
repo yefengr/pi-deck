@@ -1,6 +1,6 @@
 {
   "name": "@yefengr/pi-deck",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Pi Deck 本机 Host：pi-deck CLI、macOS 常驻服务与受管会话的 Pi SDK Worker 监督",
   "license": "MIT",
   "keywords": [
