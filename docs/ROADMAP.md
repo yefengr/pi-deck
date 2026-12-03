@@ -1,9 +1,9 @@
 # Pi Deck 路线图
 
-本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃方案文档，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
+本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-03（基线：`main` `e75f0d5` / Host `0.1.1` / Pi SDK `1.7.0`）
+> 更新日期：2026-12-04（基线：`main` `ec1ffff` / Host `0.2.0` / PWA `0.0.46` / Pi SDK `1.7.0`）
 
 ## 已完成基线里程碑
 
@@ -21,7 +21,7 @@
 
 | 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
 | --- | --- | --- | --- | --- | --- |
-| A1 | 阶段 A | 命令发现、`/` 补全与自定义压缩指令 | P0 | 进行中 | [A1 专项方案](plans/active/20261203-a1-commands-and-compact.md) |
+| A1 | 阶段 A | 命令发现、`/` 补全与自定义压缩指令 | P0 | 已完成 | [归档方案](plans/completed/20261203-a1-commands-and-compact.md) · [PR #5](https://github.com/yefengr/pi-deck/pull/5) |
 | A2 | 阶段 A | 模型可用思考级别约束与自动重试可见性 | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A2） |
 | A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A3） |
 | B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |

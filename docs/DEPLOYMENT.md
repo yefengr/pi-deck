@@ -178,6 +178,8 @@ bash host/scripts/publish-npm.sh --prefetch
 2. 如涉及协议变更，先部署并验证 **Relay → PWA**，确认新旧版本兼容，再到 npmjs.com 的 **Staged Packages** 核对并用 2FA 批准。待审上传和 Git 标签都不等于 npm 已上线。
 3. [Host GitHub Release](../.github/workflows/release-host-github.yml) 按 UTC 每小时第 7 和 37 分钟检查 `main` 的 Host 版本，实际执行时间以 GitHub 调度为准。版本在 npm 上线且标签已存在时才创建 Release，当前版本标记为 **Latest**。若 `main` 已升到新版本，手动在 `main` 运行此工作流并填 `version` 补建历史版本，不会把旧版本设为 Latest。
 
+**A1 发布例外（PWA `0.0.46` / Host `0.2.0`）：** Relay 不变，PWA 与 Host 必须按配套版本切换，不支持新旧端混跑或降级。Host 升级后，浏览器和已安装的 PWA 须刷新到新版，原有配对与会话保留。切换步骤见 [A1 归档方案](plans/completed/20261203-a1-commands-and-compact.md#4-验收与同版切换)。
+
 若只有打标签作业失败，从同一次 `Host npm` 运行重试该作业。若运行在打标签前中断，先查 **Staged Packages**；已成功提交待审则无需再上传。若 npm 已上线但标签缺失或不匹配，Release 作业会报错而不会创建或覆盖标签。这两种情况都请维护者核对原发布提交和版本，修复指向该 SHA 的注解标签后再运行 Release。npm 查询不是 200 或 404 时发布流程停止，不把网络故障当作版本未发布。
 
 ## 回滚
