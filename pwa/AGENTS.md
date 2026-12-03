@@ -4,7 +4,7 @@
 - React + Vite、Mantine 9、Dexie、Serwist；产品路由 `/app`、`/app/settings`。依赖使用根 pnpm workspace/catalog，禁止子项目锁文件。
 - 迁入自 Pi Reach。完整保留 `src/app/` 视觉 token、Mantine 主题、iOS 弹簧/键盘适配、时间线、流式缓冲、阅读器、附件/文件、工具详情和状态组件。
 - 正式会话由实际 Worker 握手声明能力；保留旧 Worker 的最小界面，不以假历史或假成功填补能力缺口。
-- 视觉参考为迁入时旧仓 `docs/DESIGN.md`，旧仓只读；本仓主题为实现真源，叠层表独立冻结在 `src/test/fixtures/design-layers.json` 防止迁入回归。
+- 视觉与交互规范见根 `docs/DESIGN.md`（迁自 Pi Reach）；本仓主题为实现真源，叠层表独立冻结在 `src/test/fixtures/design-layers.json` 防止迁入回归。
 
 ## 实现规则
 - 协议来自 `@pi-deck/protocol/outer`、`control`、`session`；`src/lib/pi-deck` 是浏览器适配，不重定义 wire schema。
