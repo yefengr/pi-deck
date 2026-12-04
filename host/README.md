@@ -68,6 +68,22 @@ pi-deck service uninstall    # 不再自动启动，保留身份、配对与会�
 - 启动 Node 前会清空继承环境，不读取 shell 启动文件。`service install --worker-env /absolute/path/to/file.json` 仅从自有 `0600` 文件导入 `PATH` 和 `NODE_EXTRA_CA_CERTS`，写入数据目录下 `0600` 的 `worker-env.json` 供 Worker 使用，不复制进 plist。
 - 日志目录为 `0700`、常驻日志为 `0600`，只记录受控事件。
 
+## macOS 重启后修复旧项目登记
+
+旧版用 `dev:ino` 记录身份；APFS 重启后设备号可能变化，原目录和会话文件因此被判为不可用。新版有 APFS 稳定身份的记录不需要因设备号变化重绑。旧记录遇到这种情况可在本机迁移，不要删除再添加项目：
+
+```sh
+pi-deck project list                         # 查看项目 ID
+pi-deck service stop                         # 前台运行时改用 Ctrl-C 并等进程退出
+pi-deck project rebind <project-id>           # 预览，不写登记
+pi-deck project rebind <project-id> --apply   # 确认摘要后应用
+pi-deck service start                        # 前台运行时改用 pi-deck run
+```
+
+操作前也请退出正在写同一原生会话的本机 Pi TUI。自定义数据目录或 Pi profile 时使用与 Host 相同的配置。迁移只更新指定项目和能验证身份的已停止会话，不改变项目、会话 ID 或配对；找不到文件、文件不符或 `unknown` 的槽位原样跳过，摘要列出槽位 ID 和原因。Host 持锁或该项目仍登记有活跃槽位时会拒绝，不能用重绑清理可能的写入者。
+
+有实际更改时，`--apply` 会先在数据目录生成仅本机用户可读写的 `state.rebind-*.json` 备份，并返回相对文件名。回退到不支持稳定身份的旧版时，应先停 Host，再用**尚未写入新字段**的备份恢复 `state.json`；备份只覆盖登记，恢复会撤回备份之后的登记和配对变更。旧版仍不能识别已经漂移的 APFS 设备号。
+
 ## 安全边界
 
 - 已配对的 Owner 默认可管理所有已添加项目。项目 allowlist 限制的是远程能选择的范围，不是 Pi 工具的文件系统沙箱。

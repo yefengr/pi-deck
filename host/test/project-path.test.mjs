@@ -12,7 +12,7 @@ test('项目登记遵守卷的大小写规则，真实 Worker 可恢复，原目
   const alias = join(f.scratch, name.toLowerCase());
   mkdirSync(project);
   const canonical = realpathSync.native(project);
-  const { dev, ino } = statSync(canonical, { bigint: true });
+  const { dev, ino, birthtimeNs } = statSync(canonical, { bigint: true });
   const acceptsAlias = existsSync(alias);
   if (!acceptsAlias) {
     await f.rejected('project_unavailable', 'project', 'add', alias);
@@ -23,7 +23,16 @@ test('项目登记遵守卷的大小写规则，真实 Worker 可恢复，原目
   const registeredPath = acceptsAlias ? alias : project;
   const { project_id } = await f.cli('project', 'add', registeredPath);
   assert.deepEqual(await f.cli('project', 'add', project), { project_id, name });
-  assert.deepEqual(f.state().projects, [{ project_id, name, cwd: canonical, dev: String(dev), ino: String(ino) }]);
+  const [record] = f.state().projects;
+  assert.equal(f.state().projects.length, 1);
+  const { persistentIdentity, ...legacy } = record;
+  assert.deepEqual(legacy, { project_id, name, cwd: canonical, dev: String(dev), ino: String(ino) });
+  if (persistentIdentity !== undefined) {
+    assert.deepEqual(persistentIdentity, {
+      volumeUuid: persistentIdentity.volumeUuid, ino: String(ino), birthtimeNs: String(birthtimeNs),
+    });
+    assert.match(persistentIdentity.volumeUuid, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  }
 
   await f.host();
   await eventually(async () => (await f.cli('status')).relay_online);

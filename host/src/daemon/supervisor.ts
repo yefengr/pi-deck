@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { OperationResult, SlotSummary } from '@pi-deck/protocol/control';
 
 import { decodeSession } from '../worker/session.js';
+import type { PersistentIdentities } from './filesystem-identity.js';
 import { DeckError, type Operation, type Slot, type Store } from './store.js';
 import {
   canonicalizeDirectory,
@@ -42,6 +43,7 @@ export type SupervisorOptions = {
   startupTimeoutMs?: number;
   /** 默认真实 Worker；测试可显式注入隔离子进程。 */
   workerEntry?: string | URL;
+  persistentIdentities?: PersistentIdentities;
 };
 
 type Runtime = {
@@ -115,7 +117,7 @@ export class Supervisor {
     this.store = store;
     this.agentDir = canonicalizeDirectory(options.agentDir, 'runtime_error');
     this.sessionsRoot = canonicalizeDirectory(join(this.agentDir, 'sessions'), 'runtime_error');
-    this.journal = new SlotJournal(store, this.sessionsRoot);
+    this.journal = new SlotJournal(store, this.sessionsRoot, options.persistentIdentities);
     this.onEndpoint = options.onEndpoint;
     this.onSessionPush = options.onSessionPush;
     this.onError = options.onError;
@@ -203,11 +205,9 @@ export class Supervisor {
       const target = draft.slots.find((candidate) => candidate.slot_id === slotId);
       if (!target) return undefined;
       target.state = clean ? 'stopped' : 'unknown';
-      if (clean && target.sessionPath) {
-        try {
-          const identity = fileIdentityOf(target.sessionPath, 'stale');
-          if (identity) target.fileIdentity = identity;
-        } catch { target.state = 'unknown'; }
+      if (clean && runtime.started && target.sessionPath) {
+        try { this.journal.captureSessionIdentity(target, target.sessionPath, 'stale'); }
+        catch { target.state = 'unknown'; }
       }
       delete target.runtime_instance_id;
       return { ...target };
@@ -440,7 +440,8 @@ export class Supervisor {
     if (runtime.phase !== 'starting' || !this.journal.isOwnerAllowed(runtime.ownerId) || runtime.child.exitCode !== null || runtime.child.signalCode !== null) {
       throw new DeckError('runtime_error');
     }
-    const identity = fileIdentityOf(claim.path, 'runtime_error') ?? claim.identity;
+    // 已占用的恢复文件在租约前已验证；这里仅保持就绪时的文件类型检查。
+    if (claim.identity !== undefined) fileIdentityOf(claim.path, 'runtime_error');
     // ready 与当前请求的结果一起落盘；新旧 resume 不共用记录。
     const updated = this.store.update((draft) => {
       const slot = draft.slots.find((candidate) => candidate.slot_id === plan.slotId);
@@ -449,7 +450,7 @@ export class Supervisor {
       }
       slot.state = 'ready';
       slot.sessionPath = claim.path;
-      if (identity !== undefined) slot.fileIdentity = identity;
+      if (claim.identity === undefined) this.journal.captureSessionIdentity(slot, claim.path, 'runtime_error');
       const operation = draft.operations.find(
         (candidate) => candidate.ownerId === runtime.ownerId && candidate.requestId === requestId,
       );

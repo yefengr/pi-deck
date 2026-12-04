@@ -2,12 +2,14 @@
 import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 import { agentDirectory, readRelayProxy, workerEnvironment } from '../daemon/environment.js';
 import { executeLocal, parseLocal, type LocalCommand } from '../daemon/local.js';
 import { serveLocal, tryLocal } from '../daemon/local-socket.js';
 import {
   installService, serviceStatus, startService, stopService, uninstallService, type ServiceTarget,
 } from '../daemon/macos-service.js';
+import { rebindProject } from '../daemon/project-rebind.js';
 import { RelayLink, relayUrl } from '../daemon/relay.js';
 import { DeckError, Store } from '../daemon/store.js';
 import { Supervisor } from '../daemon/supervisor.js';
@@ -16,11 +18,13 @@ const HELP = `pi-deck [--data-dir PATH] [--agent-dir PATH] <命令>
   init | doctor | run [--relay URL] | status | ps | owners
   pair [--ttl 1..300] | revoke <shortid>
   project add <path> | project list | project remove <id> [--force]
+  project rebind <id> [--apply]
   stop <slot-id|--all>
   service install|start|stop|status|uninstall [--label LABEL]
     install 可另外指定 [--relay URL] [--worker-env FILE]`;
 
 const SERVICE_ACTIONS = new Set(['install', 'start', 'stop', 'status', 'uninstall']);
+const projectIdSchema = z.string().uuid().refine((id) => id === id.toLowerCase());
 
 type Flags = { ttl?: string; force?: boolean; all?: boolean };
 function toLocal(args: readonly string[], options: Flags): LocalCommand {
@@ -76,15 +80,22 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
 async function main() {
   let parsed;
   try {
-    parsed = parseArgs({ allowPositionals: true, options: {
+    parsed = parseArgs({ allowPositionals: true, tokens: true, options: {
       'data-dir': { type: 'string' }, 'agent-dir': { type: 'string' }, relay: { type: 'string' },
       ttl: { type: 'string' }, force: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean' },
-      label: { type: 'string' }, 'worker-env': { type: 'string' },
+      label: { type: 'string' }, 'worker-env': { type: 'string' }, apply: { type: 'boolean' },
     } });
   } catch { throw new DeckError('invalid_command'); }
-  const { values, positionals } = parsed;
+  const { values, positionals, tokens } = parsed;
+  const [cmd, sub, id] = positionals;
+  const rebindingProject = cmd === 'project' && sub === 'rebind';
+  if (values.apply) {
+    const applyTokens = tokens.filter((token) => token.kind === 'option' && token.name === 'apply');
+    const idToken = tokens.filter((token) => token.kind === 'positional')[2];
+    if (!rebindingProject || positionals.length !== 3 || values.help || applyTokens.length !== 1 ||
+        !idToken || applyTokens[0]!.index < idToken.index) throw new DeckError('invalid_command');
+  }
   if (values.help || !positionals.length) { process.stdout.write(`${HELP}\n`); return; }
-  const [cmd, sub] = positionals;
   const installingService = cmd === 'service' && sub === 'install';
   if (values.ttl !== undefined && cmd !== 'pair') throw new DeckError('invalid_command');
   if (values.force && (cmd !== 'project' || sub !== 'remove')) throw new DeckError('invalid_command');
@@ -118,6 +129,12 @@ async function main() {
     const store = Store.open(root);
     try { await foreground(store, agentDir, relay); } finally { store.close(); }
     return;
+  } else if (rebindingProject) {
+    const projectId = projectIdSchema.safeParse(id);
+    if (positionals.length !== 3 || !projectId.success) throw new DeckError('invalid_command');
+    // 重绑不通过运行中的 Host 执行，只由持有离线登记锁的 CLI 操作。
+    const store = Store.open(root);
+    try { result = rebindProject(store, agentDir, projectId.data, values.apply ?? false); } finally { store.close(); }
   } else {
     const local = toLocal(positionals, values);
     const online = await tryLocal(root, local);
