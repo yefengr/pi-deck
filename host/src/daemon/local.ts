@@ -3,8 +3,9 @@ import { basename, resolve } from 'node:path';
 import { z } from 'zod';
 import { sanitizeDisplayName } from './display-name.js';
 import { doctor } from './environment.js';
+import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import type { RelayLink } from './relay.js';
-import { DeckError, type Slot, type Store } from './store.js';
+import { DeckError, type Project, type Slot, type Store } from './store.js';
 import { LIVE_STATES, slotSummary } from './supervisor-journal.js';
 import { readDirectoryIdentity } from './supervisor-paths.js';
 import type { Supervisor } from './supervisor.js';
@@ -34,6 +35,7 @@ type LocalContext = {
   unavailableProjects: Set<string>;
   agentDir: string;
   accepting: () => boolean;
+  persistentIdentities?: PersistentIdentities;
 };
 
 function mayHaveWriter(slot: Slot): boolean {
@@ -76,17 +78,7 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       return { acl_revision };
     }
     case 'project-list': return store.state.projects.map(({ project_id, name, cwd }) => ({ project_id, name, cwd }));
-    case 'project-add': {
-      const { path: cwd, dev, ino } = readDirectoryIdentity(resolve(cmd.path), 'project_unavailable');
-      const prior = store.state.projects.find((project) => project.cwd === cwd || (project.dev === dev && project.ino === ino));
-      if (prior) {
-        if (prior.cwd !== cwd || prior.dev !== dev || prior.ino !== ino) throw new DeckError('project_unavailable');
-        return { project_id: prior.project_id, name: prior.name };
-      }
-      const project = { project_id: randomUUID(), name: sanitizeDisplayName(basename(cwd)) ?? 'Project', cwd, dev, ino };
-      store.update((draft) => draft.projects.push(project));
-      return { project_id: project.project_id, name: project.name };
-    }
+    case 'project-add': return addProject(store, cmd.path, ctx.persistentIdentities);
     case 'project-remove': {
       if (!store.state.projects.some((project) => project.project_id === cmd.id)) throw new DeckError('not_found');
       if (!supervisor) {
@@ -114,6 +106,38 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       return Promise.allSettled(supervisor.active().map((slot) => supervisor.stop(slot.slot_id))).then((results) =>
         results.map((result) => result.status === 'fulfilled' ? result.value : { error: result.reason instanceof DeckError ? result.reason.code : 'runtime_error' }));
   }
+}
+
+function addProject(store: Store, path: string, identities = new PersistentIdentities()): { project_id: string; name: string } {
+  const code = 'project_unavailable';
+  const { path: cwd, dev, ino } = readDirectoryIdentity(resolve(path), code);
+  const prior = store.state.projects.find((project) => project.cwd === cwd);
+  const matchesRaw = (project: Project) => project.dev === dev && project.ino === ino;
+  if (prior && (prior.ino !== ino || (prior.persistentIdentity === undefined && !matchesRaw(prior)))) {
+    throw new DeckError(code);
+  }
+  const persistentIdentity = identities.read(cwd, `${dev}:${ino}`, 'directory', code);
+  const matchesObject = (project: Project) => project.persistentIdentity !== undefined
+    ? samePersistentIdentity(project.persistentIdentity, persistentIdentity)
+    : matchesRaw(project);
+  if (store.state.projects.some((project) => project.cwd !== cwd && matchesObject(project))) {
+    throw new DeckError(code);
+  }
+  if (prior) {
+    if (!matchesObject(prior)) throw new DeckError(code);
+    if (prior.persistentIdentity === undefined && persistentIdentity !== undefined) {
+      store.update((draft) => {
+        draft.projects.find((project) => project.project_id === prior.project_id)!.persistentIdentity = persistentIdentity;
+      });
+    }
+    return { project_id: prior.project_id, name: prior.name };
+  }
+  const project: Project = {
+    project_id: randomUUID(), name: sanitizeDisplayName(basename(cwd)) ?? 'Project', cwd, dev, ino,
+    ...(persistentIdentity !== undefined ? { persistentIdentity } : {}),
+  };
+  store.update((draft) => draft.projects.push(project));
+  return { project_id: project.project_id, name: project.name };
 }
 
 function removeProject(store: Store, id: string): { removed: string } {

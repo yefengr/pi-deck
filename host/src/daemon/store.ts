@@ -1,4 +1,5 @@
-import type { KeyObject } from "node:crypto";
+import { randomUUID, type KeyObject } from "node:crypto";
+import { join } from "node:path";
 import {
   DeckError,
   IDENTITY_FILE,
@@ -12,6 +13,7 @@ import {
   assertDirectoryEmpty,
   assertEntryPresent,
   assertInitStillEmpty,
+  lstatOrNull,
   prepareInitRoot,
   readPrivateFile,
   resolveExistingRoot,
@@ -39,6 +41,11 @@ export type {
   SlotState,
   State,
 } from "./store-types.js";
+
+function hasPersistentIdentity(state: State): boolean {
+  return state.projects.some((project) => project.persistentIdentity !== undefined)
+    || state.slots.some((slot) => slot.persistentFileIdentity !== undefined);
+}
 
 export class Store {
   readonly root: string;
@@ -115,6 +122,20 @@ export class Store {
       bytes = serializeState(next);
     } catch (error) {
       throw asDeckError(error, "state_too_large");
+    }
+    // 两种持久身份字段都会让旧 Host 拒绝读取；首次写入前保留磁盘上的精确旧字节。
+    if (hasPersistentIdentity(next) && !hasPersistentIdentity(this._state)) {
+      try {
+        const previous = readPrivateFile(
+          this.root, STATE_FILE, STATE_MAX_BYTES, "state_missing", "state_corrupt", "state_too_large",
+        );
+        const backup = `state.before-apfs-${randomUUID()}.json`;
+        if (lstatOrNull(join(this.root, backup))) throw new DeckError("io_error");
+        writePrivateFileAtomic(this.root, backup, previous);
+      } catch (error) {
+        // 尚未改写主状态，保留当前内存快照。
+        throw asDeckError(error, "io_error");
+      }
     }
     try {
       writePrivateFileAtomic(this.root, STATE_FILE, bytes, "state_corrupt");

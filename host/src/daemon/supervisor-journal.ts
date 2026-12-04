@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ControlRequest, OperationResult, SlotSummary } from '@pi-deck/protocol/control';
+import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
+import type { PersistentIdentity } from './store-types.js';
 import { DeckError, type Operation, type Project, type Slot, type Store } from './store.js';
 import { canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, type SessionFile } from './supervisor-paths.js';
 
@@ -23,24 +25,31 @@ export type StartPlan = {
   slotId: string;
   sessionId: string;
   project: Project;
-  /** 恢复操作在 fork 前已校验的 canonical 会话路径。 */
+  seedProjectIdentity?: PersistentIdentity;
+  /** 恢复操作在 fork 前已校验的 canonical 会话路径和本次启动的写锁身份。 */
   sessionPath?: string;
   fileIdentity?: string;
+  seedFileIdentity?: PersistentIdentity;
 };
 
 /** 槽位、启动意图与写锁的持久状态。 */
 export class SlotJournal {
-  constructor(private readonly store: Store, private readonly sessionsRoot: string) {}
+  constructor(
+    private readonly store: Store,
+    private readonly sessionsRoot: string,
+    private readonly identities = new PersistentIdentities(),
+  ) {}
 
   prepareStart(projectId: string): StartPlan {
     const project = this.store.state.projects.find((candidate) => candidate.project_id === projectId);
     if (!project) throw new DeckError('not_found');
-    this.assertProjectAvailable(project);
+    const seedProjectIdentity = this.checkProjectIdentity(project);
     return {
       operation: 'start_slot',
       slotId: randomUUID(),
       sessionId: randomUUID(),
       project,
+      ...(seedProjectIdentity !== undefined ? { seedProjectIdentity } : {}),
     };
   }
 
@@ -54,21 +63,37 @@ export class SlotJournal {
       (candidate) => candidate.project_id === slot.project_id,
     );
     if (!project) throw new DeckError('project_unavailable');
-    this.assertProjectAvailable(project);
+    const seedProjectIdentity = this.checkProjectIdentity(project);
     const file = canonicalizeSessionFile(slot.sessionPath, this.sessionsRoot, 'stale');
     if (file.path !== slot.sessionPath) throw new DeckError('stale');
-    if (slot.fileIdentity !== undefined && slot.fileIdentity !== file.identity) {
+    if (slot.persistentFileIdentity === undefined && slot.fileIdentity !== undefined && slot.fileIdentity !== file.identity) {
       throw new DeckError('stale');
     }
     this.assertPathAvailable(file.path, file.identity, slot.slot_id);
+    const seedFileIdentity = this.checkSessionIdentity(slot, file);
     return {
       operation: 'resume_slot',
       slotId: slot.slot_id,
       sessionId: slot.session_id,
       project,
+      ...(seedProjectIdentity !== undefined ? { seedProjectIdentity } : {}),
       // 没有写过消息的原生会话没有文件；仍用已登记 ID，让 SDK 重新分配原生路径。
       ...(file.identity !== undefined ? { sessionPath: file.path, fileIdentity: file.identity } : {}),
+      ...(seedFileIdentity !== undefined ? { seedFileIdentity } : {}),
     };
+  }
+
+  private checkSessionIdentity(slot: Slot, file: SessionFile): PersistentIdentity | undefined {
+    if (file.identity === undefined) {
+      if (slot.persistentFileIdentity !== undefined) throw new DeckError('stale');
+      return undefined;
+    }
+    // 旧槽可能只有路径；保留租约检查，但没有旧原始身份就不能在 intent 补持久身份。
+    if (slot.persistentFileIdentity === undefined && slot.fileIdentity === undefined) return undefined;
+    const persistent = this.identities.read(file.path, file.identity, 'file', 'stale');
+    if (slot.persistentFileIdentity === undefined) return persistent;
+    if (!samePersistentIdentity(persistent, slot.persistentFileIdentity)) throw new DeckError('stale');
+    return undefined;
   }
 
   persistIntent(
@@ -79,6 +104,10 @@ export class SlotJournal {
     runtimeId: string,
   ): void {
     this.store.update((draft) => {
+      if (plan.seedProjectIdentity !== undefined) {
+        const project = draft.projects.find((candidate) => candidate.project_id === plan.project.project_id);
+        if (project) project.persistentIdentity ??= plan.seedProjectIdentity;
+      }
       let slot = draft.slots.find((candidate) => candidate.slot_id === plan.slotId);
       if (!slot) {
         slot = {
@@ -93,6 +122,7 @@ export class SlotJournal {
       slot.runtime_instance_id = runtimeId;
       if (plan.sessionPath !== undefined) slot.sessionPath = plan.sessionPath;
       if (plan.fileIdentity !== undefined) slot.fileIdentity = plan.fileIdentity;
+      if (plan.seedFileIdentity !== undefined) slot.persistentFileIdentity ??= plan.seedFileIdentity;
       draft.operations.push({
         ownerId,
         requestId,
@@ -114,6 +144,18 @@ export class SlotJournal {
       if (claim.identity !== undefined) slot.fileIdentity = claim.identity;
       else delete slot.fileIdentity;
     });
+  }
+
+  /** 仅在已确认写者的 ready 或 clean stop 处采纳首次看到的文件身份。 */
+  captureSessionIdentity(slot: Slot, path: string, code: string): void {
+    const file = canonicalizeSessionFile(path, this.sessionsRoot, code);
+    if (file.path !== path) throw new DeckError(code);
+    if (file.identity === undefined || slot.persistentFileIdentity !== undefined) return;
+    // 已登记的文件不能被同路径的替换文件覆盖；resume 会重新核对原身份。
+    if (slot.fileIdentity !== undefined && slot.fileIdentity !== file.identity) return;
+    const persistent = this.identities.read(path, file.identity, 'file', code);
+    slot.fileIdentity = file.identity;
+    if (persistent !== undefined) slot.persistentFileIdentity = persistent;
   }
 
   /**
@@ -153,6 +195,7 @@ export class SlotJournal {
       target.session_id = sessionId;
       target.sessionPath = file.path;
       delete target.fileIdentity;
+      delete target.persistentFileIdentity;
       return { ...target };
     });
   }
@@ -165,11 +208,16 @@ export class SlotJournal {
     return { operation: operation.operation, slot: slotSummary(slot) };
   }
 
-  private assertProjectAvailable(project: Project): void {
-    const identity = readDirectoryIdentity(project.cwd, 'project_unavailable');
-    if (identity.path !== project.cwd || identity.dev !== project.dev || identity.ino !== project.ino) {
-      throw new DeckError('project_unavailable');
+  private checkProjectIdentity(project: Project): PersistentIdentity | undefined {
+    const code = 'project_unavailable';
+    const { path, dev, ino } = readDirectoryIdentity(project.cwd, code);
+    if (path !== project.cwd || ino !== project.ino || (project.persistentIdentity === undefined && dev !== project.dev)) {
+      throw new DeckError(code);
     }
+    const persistent = this.identities.read(path, `${dev}:${ino}`, 'directory', code);
+    if (project.persistentIdentity === undefined) return persistent;
+    if (!samePersistentIdentity(persistent, project.persistentIdentity)) throw new DeckError(code);
+    return undefined;
   }
 
   assertPathAvailable(

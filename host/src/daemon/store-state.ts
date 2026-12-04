@@ -6,6 +6,7 @@ import {
   MAX_OPERATIONS,
   STATE_FORMAT,
   STATE_MAX_BYTES,
+  VOLUME_UUID_PATTERN,
   type Operation,
   type Owner,
   type Project,
@@ -43,6 +44,12 @@ const fileIdentitySchema = z
 
 const devInoSchema = z.string().regex(/^(?:0|[1-9][0-9]{0,39})$/, "dev_ino");
 
+const persistentIdentitySchema = strictObject({
+  volumeUuid: z.string().regex(VOLUME_UUID_PATTERN, "volume_uuid"),
+  ino: devInoSchema,
+  birthtimeNs: z.string().regex(/^[1-9][0-9]{0,39}$/, "birthtime_ns"),
+});
+
 export function canonicalBase64Bytes(value: string): Buffer | undefined {
   if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return undefined;
   const bytes = Buffer.from(value, "base64");
@@ -74,6 +81,7 @@ const projectSchema = strictObject({
   cwd: canonicalPathSchema,
   dev: devInoSchema,
   ino: devInoSchema,
+  persistentIdentity: persistentIdentitySchema.optional(),
 });
 
 const slotSchema = strictObject({
@@ -84,6 +92,7 @@ const slotSchema = strictObject({
   state: slotStateSchema,
   sessionPath: canonicalPathSchema.optional(),
   fileIdentity: fileIdentitySchema.optional(),
+  persistentFileIdentity: persistentIdentitySchema.optional(),
 });
 
 const operationSchema = strictObject({

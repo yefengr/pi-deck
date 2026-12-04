@@ -18,12 +18,19 @@ export type Owner = {
   permissions: Record<string, never>;
 };
 
+export type PersistentIdentity = {
+  volumeUuid: string;
+  ino: string;
+  birthtimeNs: string;
+};
+
 export type Project = {
   project_id: string;
   name: string;
   cwd: string;
   dev: string;
   ino: string;
+  persistentIdentity?: PersistentIdentity;
 };
 
 export type Slot = {
@@ -34,6 +41,7 @@ export type Slot = {
   state: SlotState;
   sessionPath?: string;
   fileIdentity?: string;
+  persistentFileIdentity?: PersistentIdentity;
 };
 
 export type Operation = {
@@ -56,6 +64,7 @@ export type State = {
   operations: Operation[];
 };
 
+export const VOLUME_UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export const STATE_FORMAT = 1 as const;
 export const IDENTITY_FORMAT = 1 as const;
 export const STATE_MAX_BYTES = 4 * 1024 * 1024;
