@@ -12,6 +12,7 @@ import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
 import { makePwaDeviceId, openPwaDatabase } from "@/lib/pwa/db";
+import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { prepareScene, renderScene, type SceneLayout } from "./scenes";
@@ -214,11 +215,22 @@ async function saveHistory(sessionId: string, timestamp: number, question: strin
   await saveTimelineSessionDetails(scope, { name: question, model: MODELS[0].name, thinking: "medium" });
 }
 
-export async function mountSessionWorkspace(layout: SceneLayout, options: { dark?: boolean; offline?: boolean; history?: boolean; modelOutcome?: typeof harness.modelOutcome } = {}) {
+type SessionWorkspaceOptions = {
+  dark?: boolean;
+  offline?: boolean;
+  history?: boolean;
+  modelOutcome?: typeof harness.modelOutcome;
+  resumeDraft?: string;
+};
+
+export async function mountSessionWorkspace(layout: SceneLayout, options: SessionWorkspaceOptions = {}) {
   await prepareScene(layout, { appearance: options.dark ? "dark" : "light" });
   if (options.offline) vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
   harness.modelOutcome = options.modelOutcome ?? "ready";
   await seedWorkspace(options.history ?? true);
+  if (options.resumeDraft !== undefined) {
+    writeStoredDrafts({ [JSON.stringify([DEVICE, "resume", SHOP.endpoint_id, SESSION])]: options.resumeDraft });
+  }
   await renderScene(<PwaApp />);
   await vi.waitFor(() => expect(harness.relays[0]).toBeDefined());
   const relay = harness.relays[0]!;

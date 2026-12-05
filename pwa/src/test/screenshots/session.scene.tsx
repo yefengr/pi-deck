@@ -136,6 +136,25 @@ test("keeps conversation and draft after the browser goes offline", async () => 
   await capture(MOBILE, "network-offline");
 });
 
+test.each([
+  { layout: MOBILE, name: "retrieve-resume-draft" },
+  { layout: DESKTOP, name: "retrieved-resume-draft" },
+] as const)("shows the resume draft on $layout", async ({ layout, name }) => {
+  const resumeDraft = "恢复后请再跑一次并发刷新测试。\n同时确认超时后客户端能重试。";
+  const { channel } = await openLogin(layout, { resumeDraft });
+  const retrieve = page.getByRole("button", { name: "取回草稿", exact: true });
+  await expect.element(page.getByText("恢复前还有一份未发送的草稿", { exact: true })).toBeVisible();
+  await expect.element(retrieve).toBeVisible();
+  await expect.element(input()).toHaveValue("");
+  if (layout === DESKTOP) {
+    await retrieve.click();
+    await expect.element(input()).toHaveValue(resumeDraft);
+    await expect.element(retrieve).not.toBeInTheDocument();
+  }
+  expect(channel.frames.filter(({ type }) => type === "user_message")).toHaveLength(0);
+  await capture(layout, name);
+});
+
 test("shows the model's automatic retry countdown and cancel action", async () => {
   const { channel } = await openLogin(MOBILE);
   await emitAutoRetry(channel);
