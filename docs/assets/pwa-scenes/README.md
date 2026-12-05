@@ -2,7 +2,7 @@
 
 覆盖 `/app` 工作区、`/app/settings` 设置页，以及关键的弹层、阅读器和异常状态。截图来自项目实际组件，由本地 Chromium 渲染：桌面 **1440 × 900**，手机窄屏 **390 × 844**。主要使用简体中文，附有深色和英文示例。点击下表中的链接查看原图。
 
-截图使用合成的设备、会话及文件数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图展示 **Pi Deck 页面内**的引导，扫码图不调用真实摄像头；不包含操作系统原生弹窗，也不作为真机验收。
+截图使用合成的设备、会话、草稿及文件数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图展示 **Pi Deck 页面内**的引导，扫码图不调用真实摄像头；不包含操作系统原生弹窗，也不作为真机验收。
 
 ## 启动、安装与配对
 
@@ -34,7 +34,7 @@
 | 电脑管理 | — | [已配对电脑管理](devices/mobile-computer-management.png) |
 | 离线阅读 | [电脑离线时阅读本地记录](devices/desktop-offline-session-reading.png) | — |
 
-原项目／实例控制台、电脑切换器及在线 Pi／本地历史导航的截图文件保留作历史对照，不再作为当前操作参考。
+本索引只展示当前操作，不包含旧项目／实例控制台和旧版电脑切换器。
 
 ## 会话、命令与历史
 
@@ -43,6 +43,7 @@
 | 进入会话 | [加载骨架](session/desktop-session-loading.png) · [已连接的空时间线](session/desktop-empty-session.png) · [完整对话与右侧状态卡](session/desktop-conversation.png) | [实时会话（深色）](session/mobile-conversation-dark.png) · [会话状态抽屉](session/mobile-session-status.png) |
 | 运行、排队与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [排队消息与操作](session/desktop-queued-messages.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
 | 连接与历史 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |
+| 恢复会话后的未发送草稿 | [取回后在输入框继续编辑](session/desktop-retrieved-resume-draft.png) | [显示「取回草稿」入口](session/mobile-retrieve-resume-draft.png) |
 | 命令与附件 | [斜杠命令](session/desktop-slash-commands.png) · [新会话确认](session/desktop-new-session-confirmation.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) | [发送前的附件预览](session/mobile-attachment-preview.png) · [附件上传中](session/mobile-attachment-upload-in-progress.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
 | 模型与思考 | — | [模型列表](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考级别](session/mobile-thinking-levels.png) |
 
