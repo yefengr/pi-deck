@@ -23,25 +23,35 @@ test("shows saved history without treating a cached Pi as online", async ({ page
     ? await openNavigation(page)
     : page.getByRole("complementary", { name: "Workspace navigation" });
 
-  await expect(navigation.getByText("E2E Pi", { exact: true })).toBeVisible();
   await expect(navigation.getByText("Stale cached Pi", { exact: true })).toHaveCount(0);
-  const history = navigation.getByRole("region", { name: /^Local history/ });
-  await expect(history.getByText(workspace.historyPreview, { exact: true })).toBeVisible();
-  await history.getByRole("button", { name: new RegExp(workspace.historyPreview) }).click();
+  const history = navigation.getByRole("region", { name: "Offline sessions" });
+  const savedSession = history.getByTestId("chat-session-row").filter({ hasText: workspace.historyPreview });
+  await expect(savedSession).toHaveAttribute("data-liveness", "device_offline");
+  await expect(savedSession.getByText("E2E Pi", { exact: true })).toBeVisible();
+  await savedSession.getByRole("button", { name: workspace.historyPreview, exact: true }).click();
 
   const main = page.getByRole("main");
   if (mobile) {
     await expect(navigation).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Open navigation" })).toContainText(workspace.historyPreview);
   }
-  // 桌面在标题区显示会话名，移动端在顶栏导航入口；标题不标注只读，输入区保留在线样式但全部禁用，由提示区说明只读。
+  // 桌面在标题区显示会话名，移动端在顶栏导航入口；输入区保留在线样式，但禁用并提示电脑离线。
   if (!mobile) await expect(main.getByRole("heading", { level: 1, name: workspace.historyPreview })).toBeVisible();
   await expect(main.locator(".pwa-message-list").getByText(workspace.historyPreview, { exact: true })).toBeVisible();
-  await expect(main.getByText("Read only")).toHaveCount(0);
-  await expect(main.getByRole("status").filter({ hasText: "It's read-only." })).toBeVisible();
+  await expect(main.getByRole("status").filter({ hasText: "Computer offline" })).toBeVisible();
   await expect(main.getByRole("textbox")).toBeDisabled();
   await expect(main.getByRole("button", { name: "Send message" })).toBeDisabled();
   await expect(main.getByRole("button", { name: "Pi commands" })).toBeDisabled();
+
+  // 重新打开时即使网络不可用，也恢复上次阅读的本地会话，不尝试启动 Worker。
+  await page.context().setOffline(true);
+  try {
+    await page.reload();
+    await expect(main.locator(".pwa-message-list").getByText(workspace.historyPreview, { exact: true })).toBeVisible();
+    await expect(main.getByRole("textbox")).toBeDisabled();
+  } finally {
+    await page.context().setOffline(false);
+  }
 });
 
 test("cancels and confirms clear-local-data in an isolated seeded workspace", async ({ page, pwa }, testInfo) => {
@@ -62,8 +72,8 @@ test("cancels and confirms clear-local-data in an isolated seeded workspace", as
     ? page.getByRole("dialog")
     : page.getByRole("complementary", { name: "Workspace navigation" });
   await expect(navigation.getByText("E2E Pi", { exact: true })).toBeVisible();
-  const history = navigation.getByRole("region", { name: /^Local history/ });
-  await expect(history.getByText(workspace.historyPreview, { exact: true })).toBeVisible();
+  const history = navigation.getByRole("region", { name: "Offline sessions" });
+  await expect(history.getByRole("button", { name: workspace.historyPreview, exact: true })).toBeVisible();
   if (mobile) {
     await navigation.getByRole("button", { name: "Close navigation" }).click();
     await expect(navigation).toHaveCount(0);

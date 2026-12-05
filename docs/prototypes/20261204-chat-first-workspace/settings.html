@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi Deck — 设置原型</title>
+  <link rel="stylesheet" href="./shared.css?v=20261204-41">
+</head>
+<body class="settings-page" data-page="settings">
+  <main class="settings-container" aria-label="设置">
+    <div>
+      <div class="settings-header">
+        <a class="back-link" href="./index.html" aria-label="返回会话工作区">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+          <span>返回对话</span>
+        </a>
+      </div>
+      <h1 class="settings-title">设置</h1>
+    </div>
+
+    <section class="settings-section" aria-labelledby="sec-appearance">
+      <h2 class="settings-section-title" id="sec-appearance">外观</h2>
+      <div class="settings-group">
+        <div class="settings-row">
+          <span>主题模式</span>
+          <div class="segmented" role="group" aria-label="主题模式">
+            <button type="button" id="theme-light" aria-pressed="true">浅色</button>
+            <button type="button" id="theme-dark" aria-pressed="false">深色</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-section" aria-labelledby="sec-relay">
+      <h2 class="settings-section-title" id="sec-relay">连接与数据</h2>
+      <div class="settings-group">
+        <div class="settings-row">
+          <span>Relay 地址</span>
+          <span class="device-item-meta">wss://relay.example.com</span>
+        </div>
+        <div class="settings-row">
+          <span>默认会话策略</span>
+          <span class="device-item-meta">打开即进入最近在线会话</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="./shared.js?v=20261204-41"></script>
+</body>
+</html>

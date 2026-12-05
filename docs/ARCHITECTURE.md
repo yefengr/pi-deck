@@ -31,7 +31,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 | `packages/protocol/` | `@pi-deck/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v3 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
 | `relay/` | `@pi-deck/relay` | Ed25519 challenge-response 认证、Host 设备快照与在线端点发现、按 `purpose/target` 透明路由 `ct`、逐连接 credit 背压与端点公平调度。不解码、不记录、不持久化会话内容。 |
 | `host/` | `@yefengr/pi-deck` | 本地设备身份与状态持久层（`~/.pi-deck`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.7.0 Worker 进程。 |
-| `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对、项目与槽位控制台、隔离的本地 IndexedDB（`pi-deck`）只读历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
+| `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对与管理、跨电脑会话导航与显式目标选择、隔离的本地 IndexedDB（`pi-deck`）历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
 
 ---
 
@@ -41,7 +41,9 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 1. Host 启动后以设备 Ed25519 身份连接 Relay，上报 `device_snapshot`（含 `control_runtime_id`、`acl_revision`、已授权 Owner 列表与当前在线端点）。此时无需启动任何 Worker。
 2. 电脑通过 `pi-deck pair` 生成短时效配对码；PWA 发送 Control v1 `pair_request`，验证通过后 Host 原子写入 Owner 公钥并向 Relay 推送 `acl_update`。
-3. 已配对 Owner 在控制台执行 `list_projects`、`list_slots`、`start_slot`、`resume_slot`、`stop_slot` 与 `get_operation_result`；启动/恢复回包丢失时只查原请求结果，不自动重发。
+3. PWA 复用在线设备发现，按「设备 + 控制代次」维护控制连接，从 `list_slots` 读取每台在线电脑的会话并按设备游标续页。上线、换代、端点变化、前台恢复、操作结算或手动刷新可更新列表；单台读取失败不阻塞其他电脑，不用端点消失推断槽位已停。
+4. 侧栏把控制槽位、Relay 端点和 IndexedDB 历史合为在线／离线两组。历史仅在设备、端点（槽位）与 `session_id` 均匹配时归并；仅缓存或未核对的历史只读，不能证明在线或授权。控制连接不发送 `session_hello`，Session v2 通道只针对当前打开的实时会话建立。
+5. 首次配对进入「新会话」。项目选择器按设备读取 `list_projects`；提交第一条消息才冻结目标与正文并在现有操作台账登记后发 `start_slot`。已确认可恢复的离线槽位使用原 `slot_id + session_id` 调用 `resume_slot`；只有已知可停止且运行代匹配的槽位才可发 `stop_slot`。
 
 ### 3.2 受管 Worker 与原生会话租约
 
@@ -52,8 +54,9 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 ### 3.3 实时会话与精确投递证明
 
 1. **历史与实时分离**：握手（`session_hello` → `session_ready`）携带 `session_id`、`leaf_id`、`head_seq` 与能力位；历史由 `TimelineHistoryPager` 按密排 `event_seq` 分页同步并支持超大分片，实时输出经有界队列推送，背压过载时下发 `reset` 引导重同步。
-2. **投递回执**：收到 `user_message` 前先写入私有 `DeliveryJournal`；仅在观察到公开 SDK 事件对应的原生用户记录落地后才返回 `committed`。无法证明时保守报告 `unknown_delivery`，日志满额或损坏时拒绝新投递而不淘汰既有幂等记录。
-3. **扩展兜底与多 Owner 隔离**：各 Owner 的排队消息、撤回编辑和私有回执彼此隔离；当前无界面 Worker 通过 `safeUi()` 安全取消未接入远程交互的扩展弹窗并通知发起方（详见 [路线图](ROADMAP.md) 阶段 B）。
+2. **首条消息交接**：只在本次启动／恢复收到与原意图匹配的直接成功回包，而且设备、槽位端点、运行代、`session_id` 和 Session 发送门槛均匹配时，才沿用现有发送路径交接一次。尚未接管时，超时、离开或身份不符等失效情况保留草稿，等待用户确认；接管后按普通投递处理，不恢复为可重发草稿。
+3. **控制结果与投递回执分离**：启动／恢复结果未知时不自动重发，只由同一设备和认证 Owner 使用原请求 ID 查询 `get_operation_result`。查询只结算并刷新列表，所附槽位不是操作完成快照，也不是投递凭据。收到 `user_message` 后，Host 先写入私有 `DeliveryJournal`；仅在观察到公开 SDK 事件对应的原生用户记录落地后才返回 `committed`。无法证明时保守报告 `unknown_delivery`，日志满额或损坏时拒绝新投递而不淘汰既有幂等记录。
+4. **扩展兜底与多 Owner 隔离**：各 Owner 的排队消息、撤回编辑和私有回执彼此隔离；当前无界面 Worker 通过 `safeUi()` 安全取消未接入远程交互的扩展弹窗并通知发起方（详见 [路线图](ROADMAP.md) 阶段 B）。
 
 ---
 

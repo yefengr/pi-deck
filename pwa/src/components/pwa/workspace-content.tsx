@@ -49,13 +49,14 @@ type HistoryConversationProps = {
   /** 该 Pi 最后已知的模型与思考级别，只读输入区按在线样式显示。 */
   modelName: string | null;
   thinking: ThinkingLevel;
+  footer?: ReactNode;
 };
 
 /**
  * 只读历史：与在线会话同一个时间线组件与视口，向前翻页、阅读位置与「最新」的行为一致；
  * 只换底部为只读输入区，并标出未保存在此浏览器的区间。
  */
-export function HistoryConversation({ sourceKey, onReadingChange, items, savedEvents, hasEarlier, loadingEarlier, loadEarlierFailed, onLoadEarlier, loading, viewport, modelName, thinking }: HistoryConversationProps) {
+export function HistoryConversation({ sourceKey, onReadingChange, items, savedEvents, hasEarlier, loadingEarlier, loadEarlierFailed, onLoadEarlier, loading, viewport, modelName, thinking, footer }: HistoryConversationProps) {
   const { t } = useI18n();
   const projection = useMemo(() => savedEvents.map((event): TimelineViewItem => ({ kind: "event", event })), [savedEvents]);
   const { gapBefore, missingStart } = useMemo(() => savedRangeGaps(savedEvents), [savedEvents]);
@@ -65,7 +66,7 @@ export function HistoryConversation({ sourceKey, onReadingChange, items, savedEv
     timeline={<MessageList sourceKey={sourceKey} onReadingChange={onReadingChange} items={items} projectionItems={projection} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />}
     footer={<>
       <PwaMessageActions show={viewport.latestEntryVisible} showRetry={false} showLatest={viewport.latestEntryVisible} unreadOutput={0} onRetry={() => {}} onLatest={viewport.showLatest} />
-      <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} />
+      {footer === undefined ? <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} /> : footer}
     </>}
   />;
 }

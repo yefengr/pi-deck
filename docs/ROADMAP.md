@@ -29,6 +29,12 @@
 | C1 | 阶段 C | 会话树查看、分支切换与分叉（`/tree`、`/fork`、`/clone`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C1） |
 | C2 | 阶段 C | 浏览与接管终端既有 Pi 会话（`/resume`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C2） |
 
+## 后续已确认事项（PWA 工作区重构）
+
+| 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
+| --- | --- | --- | --- | --- | --- |
+| W1 | PWA | 会话优先工作区重构（打开即会话、跨电脑聚合） | P1 | 进行中 | [20261204-chat-first-workspace.md](plans/active/20261204-chat-first-workspace.md) |
+
 ## 状态流转约定
 
 1. 候选事项确认排期后，从 [BACKLOG](BACKLOG.md) 移入本表并设状态为 `待开始`。

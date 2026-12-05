@@ -1,19 +1,17 @@
 import { expect, test } from "playwright/test";
-import { inner, observeWire, pairPage, prepareContext, startWorld } from "./fixture";
+import { inner, observeWire, pairPage, prepareContext, startLiveSession, startWorld } from "./fixture";
 
 test("真实 Host：切换模型后更新可选思考档位和实际生效值", async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
   try {
-    const project = await world.cli("project", "add", world.project);
+    await world.cli("project", "add", world.project);
     await world.host(); await world.online();
     await prepareContext(context, world);
     const page = await context.newPage();
     const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
-    await page.getByRole("button", { name: `启动 ${project.name}`, exact: true }).click();
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
-    await page.getByRole("button", { name: /进入.*的会话/ }).click();
+    await startLiveSession(page, wire);
 
     const chip = page.getByRole("button", { name: /^模型与思考设置/ });
     const thinking = page.getByRole("group", { name: "思考级别", exact: true });

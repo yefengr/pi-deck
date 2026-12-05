@@ -2,7 +2,12 @@ import { test, expect } from "playwright/test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { inner, observeWire, openConsole, pairPage, prepareContext, seedReadOnlyHistory, startWorld } from "./fixture";
+import {
+  composer, desktopNavigation, finishPairing, inner, lostStartTimeout, observeWire, pairPage, prepareContext,
+  renewSession, reply, seedReadOnlyHistory, selectSession, sessionRows, startLiveSession, startWorld, submitFirstMessage,
+} from "./fixture";
+
+const LOST_DRAFT = "真实本机正式消息";
 
 test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式会话、双标签、停止恢复、撤销", async ({ browser }) => {
   const world = await startWorld();
@@ -17,22 +22,47 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await pairPage(page, world, wire);
     expect((await world.cli("ps"))).toHaveLength(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "session_hello")).toHaveLength(0);
-    await expect(page.getByRole("button", { name: `启动 ${project.name}`, exact: true })).toBeEnabled();
-    await page.getByRole("button", { name: `启动 ${project.name}`, exact: true }).dblclick();
+    const nav = desktopNavigation(page);
+    const online = sessionRows(nav, "online");
+    const sent = (type: string) => wire.sent.map(inner).filter((frame) => frame?.type === type);
+    const received = (type: string) => wire.received.map(inner).filter((frame) => frame?.type === type);
+    await expect(page.getByTestId("chat-target")).toContainText(project.name);
+    await submitFirstMessage(page, LOST_DRAFT, true);
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(1);
-    await expect.poll(() => wire.sent.filter((frame) => inner(frame)?.type === "get_operation_result").length).toBeGreaterThan(0);
-    expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot")).toHaveLength(1);
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
+    await expect.poll(() => received("start_slot_result").some((frame) => frame?.status === "ok")).toBe(true);
+    const starts = sent("start_slot");
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ control_version: 1, project_id: project.project_id });
+    await nav.getByTestId("chat-pending").click();
+    const query = page.getByTestId("chat-query");
+    await expect(query).toBeEnabled({ timeout: lostStartTimeout });
+    expect(sent("get_operation_result")).toHaveLength(0);
+    await query.click();
+    await expect.poll(() => sent("get_operation_result").length).toBe(1);
+    await expect.poll(() => received("get_operation_result_result").map((frame) => ({ status: frame?.status, error: frame?.error, requestId: frame?.in_reply_to })))
+      .toContainEqual(expect.objectContaining({ status: "ok", requestId: sent("get_operation_result")[0]?.request_id }));
+    await expect(nav.getByTestId("chat-pending")).toHaveCount(0);
+    await expect(online).toHaveCount(1);
+    await expect(page.getByTestId("chat-first-input")).toHaveValue(LOST_DRAFT);
+    expect(sent("get_operation_result")).toEqual([expect.objectContaining({ control_version: 1, target_request_id: starts[0]?.request_id })]);
+    expect(sent("start_slot")).toHaveLength(1);
+    expect(sent("session_hello")).toHaveLength(0);
+    expect(sent("user_message")).toHaveLength(0);
+    expect(world.inputs).toHaveLength(0);
+
     const first = (await world.cli("ps"))[0];
-    await page.getByRole("button", { name: /进入.*的会话/ }).click();
-    await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_ready")).toBe(true);
-    const composer = page.getByPlaceholder("向 Pi 发送消息…");
-    await expect(composer).toBeEnabled(); await composer.fill("真实本机正式消息");
+    await selectSession(online);
+    await expect.poll(() => received("session_ready").some((frame) => frame?.session_id === first.session_id)).toBe(true);
+    await expect(composer(page)).toBeEnabled();
+    expect(sent("user_message")).toHaveLength(0);
+    await composer(page).fill(LOST_DRAFT);
     await page.locator(".pwa-composer-send").click();
-    await expect.poll(() => world.inputs.length).toBe(1);
-    await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "user_message_status" && inner(frame)?.status === "committed")).toBe(true);
-    await expect(page.locator(".pwa-message-list").getByText("local fixture", { exact: true })).toBeVisible();
-    expect(world.inputs[0].text).toContain("真实本机正式消息");
+    await expect.poll(() => received("user_message_status").some((frame) => frame?.status === "committed" &&
+      frame.in_reply_to === sent("user_message")[0]?.id)).toBe(true);
+    await expect(reply(page)).toBeVisible();
+    expect(sent("user_message")).toEqual([expect.objectContaining({ text: LOST_DRAFT })]);
+    expect(world.inputs).toHaveLength(1);
+    expect(world.inputs[0].text).toContain(LOST_DRAFT);
 
     // 由迁入的模型菜单发请求，Host 持久化模型；不注入任何协议请求。
     await page.locator(".pwa-composer-model").click();
@@ -41,113 +71,168 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await expect.poll(() => JSON.parse(readFileSync(join(world.agentDir, "settings.json"), "utf8")).defaultModel).toBe("synthetic-2");
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_status")).toBe(true);
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "attachment_capabilities")).toBe(true);
-    await openConsole(page);
-    const byeCount = wire.sent.filter((frame) => inner(frame)?.type === "session_hello").length;
-
+    await nav.getByTestId("chat-new").click();
+    await expect(page.getByTestId("chat-first-input")).toBeVisible();
+    const helloCount = sent("session_hello").length;
     const second = await context.newPage(); const secondWire = await observeWire(second, world);
     await second.goto(`${world.baseURL}/app`);
-    await expect(second.locator(".pwa-console-title")).toHaveText("deck-browser-host");
-    await Promise.all([page.getByRole("button", { name: "刷新", exact: true }).click(), second.getByRole("button", { name: "刷新", exact: true }).click()]);
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
-    await expect(second.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
+    const secondNav = desktopNavigation(second);
+    const secondOnline = sessionRows(secondNav, "online");
+    await expect(secondOnline).toHaveCount(1);
+    await Promise.all([nav, secondNav].map((navigation) => navigation.getByTestId("chat-refresh").click()));
+    await expect(online).toHaveCount(1);
+    await expect(secondOnline).toHaveCount(1);
     const channels = (frames: typeof wire.sent) => new Set(frames.map(inner).filter((value) => value?.type === "list_projects").map((value) => value!.channel_id));
     const a = channels(wire.sent); const b = channels(secondWire.sent);
+    expect(a.size).toBeGreaterThan(0);
+    expect(b.size).toBeGreaterThan(0);
     expect([...a].some((channel) => b.has(channel))).toBe(false);
-    expect(wire.sent.filter((frame) => inner(frame)?.type === "session_hello")).toHaveLength(byeCount);
+    expect(sent("session_hello")).toHaveLength(helloCount);
 
-    await page.getByRole("button", { name: new RegExp(`停止 .*${first.slot_id.slice(0, 8)}`) }).click();
+    const runEnds = () => received("timeline_event").filter((frame) => (frame?.event as { kind?: string })?.kind === "run_end");
+    await expect.poll(() => runEnds().length).toBeGreaterThan(0);
+    await online.hover();
+    await online.getByTestId("chat-session-menu").click();
+    await page.getByRole("menuitem", { name: /停止/ }).click();
+    const stopped = sessionRows(nav, "stopped");
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
-    await expect(page.locator('.pwa-console-row[data-state="stopped"]')).toHaveCount(1);
-    await page.getByRole("button", { name: new RegExp(`恢复 .*${first.slot_id.slice(0, 8)}`) }).click();
+    await expect(stopped).toHaveCount(1);
+    expect(sent("stop_slot")).toEqual([expect.objectContaining({ slot_id: first.slot_id, runtime_instance_id: first.runtime_instance_id })]);
+    await selectSession(stopped);
+    await expect(reply(page)).toBeVisible();
+    await page.getByTestId("chat-resume").click();
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(1);
     const resumed = (await world.cli("ps"))[0];
     expect(resumed.slot_id).toBe(first.slot_id); expect(resumed.session_id).toBe(first.session_id);
     expect(resumed.runtime_instance_id).not.toBe(first.runtime_instance_id);
-    expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(1);
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
-    await expect(page.getByRole("heading", { name: "待确认请求", exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: /进入.*的会话/ }).click();
-    await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_history_chunk")).toBe(true);
-    await expect(page.locator(".pwa-message-list").getByText("local fixture", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
-    await page.getByRole("menuitem", { name: /\/new.*新会话/ }).click();
-    const confirm = page.getByRole("dialog", { name: "开始新会话？" });
-    await confirm.getByRole("button", { name: "开始新会话", exact: true }).click();
-    await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "action_ok" && inner(frame)?.action === "session_new")).toBe(true);
-    const renewed = (await world.cli("ps"))[0];
-    expect(renewed.slot_id).toBe(resumed.slot_id);
-    expect(renewed.runtime_instance_id).toBe(resumed.runtime_instance_id);
-    expect(renewed.session_id).not.toBe(resumed.session_id);
-    await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_ready" && inner(frame)?.session_id === renewed.session_id)).toBe(true);
-    await expect(page.locator(".pwa-message-list").getByText("local fixture", { exact: true })).toHaveCount(0);
-    await openConsole(page);
+    expect(sent("resume_slot")).toEqual([expect.objectContaining({ slot_id: first.slot_id, session_id: first.session_id })]);
+    await expect(online).toHaveCount(1);
+    await expect(nav.getByTestId("chat-pending")).toHaveCount(0);
+    await expect(composer(page)).toBeEnabled();
+    await expect.poll(() => received("session_history_chunk").some((frame) => frame?.session_id === resumed.session_id)).toBe(true);
+    await expect(reply(page)).toBeVisible();
+    expect(sent("user_message")).toHaveLength(1);
+
+    // 另一标签在同一 Worker 内换代；刷新后旧历史和新在线会话必须分开。
+    await selectSession(secondOnline);
+    await expect(reply(second)).toBeVisible();
+    const renewed = await renewSession(second, world, secondWire);
+    await nav.getByTestId("chat-new").click();
+    await nav.getByTestId("chat-refresh").click();
+    const oldHistory = sessionRows(nav, "history_only");
+    await expect(oldHistory).toHaveCount(1);
+    await selectSession(oldHistory);
+    await expect(reply(page)).toBeVisible();
+    await expect(page.getByTestId("chat-resume")).toHaveCount(0);
+    await selectSession(online);
+    await expect.poll(() => received("session_ready").some((frame) => frame?.session_id === renewed.session_id)).toBe(true);
+    await expect(reply(page)).toHaveCount(0);
+    await Promise.all([nav, secondNav].map((navigation) => navigation.getByTestId("chat-new").click()));
 
     const owners = await world.cli("owners"); await world.cli("revoke", owners[0].short_id);
-    await expect.poll(() => wire.received.some((frame) => frame.type === "device_offline")).toBe(true);
-    await expect(page.locator(".pwa-console-status")).toHaveText("设备控制离线");
-    await expect(second.locator(".pwa-console-status")).toHaveText("设备控制离线");
+    for (const [tab, tabWire] of [[page, wire], [second, secondWire]] as const) {
+      await expect.poll(() => tabWire.received.some((frame) => frame.type === "device_offline" && frame.device_id === world.device)).toBe(true);
+      await expect(tab.getByRole("heading", { name: "当前没有在线电脑", exact: true })).toBeVisible();
+      await expect(tab.getByTestId("chat-first-input")).not.toBeEditable();
+    }
     const counts = await page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => { const request = indexedDB.open("pi-deck"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       const count = (store: string) => new Promise<number>((resolve) => { const request = db.transaction(store).objectStore(store).count(); request.onsuccess = () => resolve(request.result); });
-      const result = { devices: await count("devices"), slots: await count("slots") }; db.close(); return result;
+      const result = { devices: await count("devices"), sessions: await count("sessions"), events: await count("events") }; db.close(); return result;
     });
-    expect(counts.devices).toBe(1); expect(counts.slots).toBeGreaterThan(0); expect(errors).toEqual([]);
+    expect(counts.devices).toBe(1); expect(counts.sessions).toBeGreaterThan(0); expect(counts.events).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
     await page.screenshot({ path: "test-results/host/desktop.png", fullPage: true });
-    const helloBeforeHistory = wire.sent.filter((frame) => inner(frame)?.type === "session_hello").length;
+    const helloBeforeHistory = sent("session_hello").length;
     await seedReadOnlyHistory(page, world.device, first.slot_id);
     await page.reload();
-    await page.locator(".pwa-desktop-navigation").getByRole("button", { name: /本地只读回归样本/ }).click();
+    await selectSession(sessionRows(nav, "device_offline").filter({ hasText: "本地只读回归样本" }));
     await expect(page.locator(".pwa-message-list").getByText("本地只读回归样本", { exact: true })).toBeVisible();
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
-    expect(wire.sent.filter((frame) => inner(frame)?.type === "session_hello")).toHaveLength(helloBeforeHistory);
-    expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(1);
+    expect(sent("session_hello")).toHaveLength(helloBeforeHistory);
+    expect(sent("resume_slot")).toHaveLength(1);
     await page.screenshot({ path: "test-results/host/history.png", fullPage: true });
   } finally { await context.close(); await world.cleanup(); }
 });
 
-test("独立双 Owner 实时观察，排队只对发起人可见并可撤回编辑", async ({ browser }) => {
+test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队隔离与撤回编辑", async ({ browser }) => {
   const world = await startWorld();
   const contexts = await Promise.all([browser.newContext({ serviceWorkers: "block" }), browser.newContext({ serviceWorkers: "block" })]);
   try {
-    const project = await world.cli("project", "add", world.project);
+    await world.cli("project", "add", world.project);
     await world.host(); await world.online();
     const [first, second] = contexts;
     await Promise.all(contexts.map((context) => prepareContext(context, world)));
     const page = await first.newPage(); const observer = await second.newPage();
-    const wire = await observeWire(page, world, { holdFirstSessionReady: true }); const other = await observeWire(observer, world);
+    const wire = await observeWire(page, world, { holdFirstSessionReady: true });
+    const other = await observeWire(observer, world, { holdFirstSessionReady: true });
     await pairPage(page, world, wire);
-    await page.getByRole("button", { name: `启动 ${project.name}`, exact: true }).click();
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
     await pairPage(observer, world, other);
     expect(await world.cli("owners")).toHaveLength(2);
-    await Promise.all([page, observer].map((tab) => tab.getByRole("button", { name: /进入.*的会话/ }).click()));
-    const sender = page.getByPlaceholder("向 Pi 发送消息…");
-    const queued = observer.getByPlaceholder("向 Pi 发送消息…");
+    const firstPrompt = "fixture-hold 主消息";
+    const queuedDraft = "将要撤回的排队正文";
+    const senderMessages = () => wire.sent.map(inner).filter((frame) => frame?.type === "user_message");
+    await submitFirstMessage(page, firstPrompt);
+    await expect.poll(() => wire.received.map(inner).some((frame) => frame?.type === "start_slot_result" && frame.status === "ok")).toBe(true);
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_ready")).toBe(true);
-    await sender.fill("fixture-hold 主消息");
-    const send = page.getByRole("button", { name: "发送消息", exact: true });
-    await expect(send).toBeDisabled();
+    await selectSession(sessionRows(desktopNavigation(observer), "online"));
+    await expect.poll(() => other.received.some((frame) => inner(frame)?.type === "session_ready")).toBe(true);
+    const queued = composer(observer);
+    const observerSend = observer.getByRole("button", { name: "发送消息", exact: true });
+    await queued.fill(queuedDraft);
+    await expect(observerSend).toBeDisabled();
+    expect(senderMessages()).toHaveLength(0);
+    expect(world.inputs).toHaveLength(0);
     wire.releaseFirstSessionReady();
-    await expect(send).toBeEnabled();
-    await expect(sender).toHaveValue("fixture-hold 主消息");
-    await send.click();
-    await expect.poll(() => world.inputs.some((input: { release?: unknown }) => typeof input.release === "function")).toBe(true);
-    await queued.fill("将要撤回的排队正文");
-    await observer.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect.poll(() => typeof world.inputs[0]?.release).toBe("function");
+    expect(senderMessages()).toEqual([expect.objectContaining({ text: firstPrompt })]);
+    expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot")).toHaveLength(1);
+    await expect(composer(page)).toHaveValue("");
+
+    other.releaseFirstSessionReady();
+    await expect(observerSend).toBeEnabled();
+    await expect(queued).toHaveValue(queuedDraft);
+    await observerSend.click();
     const queue = observer.locator(".pwa-queued-messages");
-    await expect(queue.getByText("将要撤回的排队正文")).toBeVisible();
-    await expect(page.getByText("将要撤回的排队正文")).toHaveCount(0);
+    await expect(queue.getByText(queuedDraft)).toBeVisible();
+    await expect(page.getByText(queuedDraft)).toHaveCount(0);
     await queue.getByRole("button", { name: /撤回编辑/ }).click();
-    await expect(queued).toHaveValue("将要撤回的排队正文");
+    await expect(queued).toHaveValue(queuedDraft);
     await queued.fill("编辑后的正式消息");
-    await observer.getByRole("button", { name: "发送消息", exact: true }).click();
+    await observerSend.click();
     world.inputs.find((input: { release?: () => void }) => input.release)?.release?.();
     for (const tab of [page, observer]) {
       await expect(tab.locator(".pwa-message-list").getByText("编辑后的正式消息", { exact: true })).toBeVisible();
-      await expect(tab.locator(".pwa-message-list").getByText("local fixture", { exact: true }).last()).toBeVisible();
+      await expect(reply(tab)).toHaveCount(2);
     }
     expect(world.inputs).toHaveLength(2);
     expect(world.inputs[1].text).toContain("编辑后的正式消息");
+    await page.reload();
+    await expect(reply(page)).toHaveCount(2);
+    await expect(composer(page)).toHaveValue("");
+    await desktopNavigation(page).getByTestId("chat-new").click();
+    await expect(page.getByTestId("chat-first-input")).toHaveValue("");
+    expect(senderMessages()).toEqual([expect.objectContaining({ text: firstPrompt })]);
+    expect(world.inputs).toHaveLength(2);
+
+    // 在已停止会话的输入区提交，必须恢复原槽位和会话，再投递一条普通消息。
+    const nav = desktopNavigation(page);
+    const original = (await world.cli("ps"))[0];
+    const online = sessionRows(nav, "online");
+    await online.hover();
+    await online.getByTestId("chat-session-menu").click();
+    await page.getByRole("menuitem", { name: /停止/ }).click();
+    const stopped = sessionRows(nav, "stopped");
+    await expect(stopped).toHaveCount(1);
+    await selectSession(stopped);
+    const resumedPrompt = "恢复原会话后的首条消息";
+    await submitFirstMessage(page, resumedPrompt);
+    await expect.poll(() => senderMessages().map((message) => message?.text)).toEqual([firstPrompt, resumedPrompt]);
+    await expect(reply(page)).toHaveCount(3);
+    const resumed = (await world.cli("ps"))[0];
+    expect(resumed).toMatchObject({ slot_id: original.slot_id, session_id: original.session_id });
+    expect(resumed.runtime_instance_id).not.toBe(original.runtime_instance_id);
+    expect(world.inputs).toHaveLength(3);
   } finally { await Promise.all(contexts.map((context) => context.close())); await world.cleanup(); }
 });
 
@@ -166,28 +251,102 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     await world.host(); await world.online(); await prepareContext(context, world);
     const page = await context.newPage(); const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
-    await expect(page.locator("#pwa-console-projects-heading + ul > li")).toHaveCount(32);
-    await page.getByRole("button", { name: "加载更多项目" }).click();
-    await expect(page.locator("#pwa-console-projects-heading + ul > li")).toHaveCount(33);
-    await expect(page.locator('.pwa-console-row[data-state="unknown"]')).toHaveCount(32);
-    await page.getByRole("button", { name: "加载更多实例" }).click();
-    await expect(page.locator('.pwa-console-row[data-state="unknown"]')).toHaveCount(33);
-    expect(await page.getByRole("button", { name: /^恢复 / }).count()).toBe(0);
-    expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(0);
-    await expect(page.locator('.pwa-console-row[data-state="unknown"]').first()).toContainText("禁止恢复");
+    const target = page.getByTestId("chat-target");
+    await expect(target).toBeEnabled();
+    await target.click();
+    const projects = page.getByTestId("chat-project");
+    await expect(projects).toHaveCount(32);
+    await page.getByTestId("chat-more-projects").click();
+    await expect(projects).toHaveCount(33);
+    expect(wire.sent.map(inner).some((frame) => frame?.type === "list_projects" && typeof frame.cursor === "string")).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(projects.first()).not.toBeVisible();
+    await expect(target).toBeFocused();
+
     const before = await page.evaluate(() => document.body.style.overflow);
-    await page.locator(".pwa-session-trigger").focus(); await page.locator(".pwa-session-trigger").click();
-    await expect(page.locator(".pwa-session-sheet")).toBeVisible();
-    await expect(page.locator(".pwa-session-sheet .pwa-console-entry")).toBeVisible();
-    await page.keyboard.press("Escape"); await expect(page.locator(".pwa-session-sheet")).not.toBeVisible();
-    await expect(page.locator(".pwa-session-trigger")).toBeFocused();
+    const trigger = page.locator(".pwa-session-trigger");
+    const sheet = page.locator(".pwa-session-sheet");
+    const unknown = sessionRows(sheet, "unknown");
+    await trigger.focus(); await trigger.click();
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByTestId("chat-new")).toBeVisible();
+    await expect(unknown).toHaveCount(32);
+    await sheet.getByTestId("chat-more-slots").click();
+    await expect(unknown).toHaveCount(33);
+    expect(wire.sent.map(inner).some((frame) => frame?.type === "list_slots" && typeof frame.cursor === "string")).toBe(true);
+    const scroll = sheet.locator(".pwa-navigation-scroll");
+    expect(await scroll.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await unknown.last().scrollIntoViewIfNeeded();
+    await expect(unknown.last()).toBeInViewport();
+    await scroll.evaluate((node) => { node.scrollTop = 0; });
+    await page.keyboard.press("Escape"); await expect(sheet).not.toBeVisible();
+    await expect(trigger).toBeFocused();
     await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe(before);
-    const consoleView = page.locator(".pwa-console");
-    expect(await consoleView.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
-    await page.locator('.pwa-console-row[data-state="unknown"]').last().scrollIntoViewIfNeeded();
-    await expect(page.locator('.pwa-console-row[data-state="unknown"]').last()).toBeInViewport();
-    await consoleView.evaluate((node) => { node.scrollTop = 0; });
+    await trigger.click();
+    await selectSession(unknown.first());
+    await expect(sheet).not.toBeVisible();
+    await expect(trigger.getByTitle("状态未知，禁止恢复", { exact: true })).toBeVisible();
+    await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
+    await expect(page.getByTestId("chat-resume")).toHaveCount(0);
+    expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(0);
+    expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot")).toHaveLength(0);
     await page.screenshot({ path: "test-results/host/mobile.png", fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally { await context.close(); await world.cleanup(); }
+});
+
+test("同一 Relay 聚合两台真实 Host 的会话，目标胶囊选择第二台并正确投递", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
+  try {
+    const peerHostname = "deck-browser-peer";
+    const peer = await world.createPeer(peerHostname);
+    const peerDirectory = join(peer.scratch, "second-project");
+    mkdirSync(peerDirectory);
+    const firstProject = await world.cli("project", "add", world.project);
+    const secondProject = await peer.cli("project", "add", peerDirectory);
+    await Promise.all([world.host(), peer.host(world.server!.port)]);
+    await Promise.all([world.online(), peer.online()]);
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    const nav = desktopNavigation(page);
+    const online = sessionRows(nav, "online");
+    const firstPrompt = "第一台电脑上的独立消息";
+    const secondPrompt = "第二台电脑上的独立消息";
+    await startLiveSession(page, wire, firstPrompt);
+
+    const computers = nav.getByRole("button", { name: /^已配对电脑/ });
+    await computers.click();
+    await page.getByRole("button", { name: "配对新电脑", exact: true }).click();
+    await finishPairing(page, peer);
+    await expect(computers).toContainText("2/2 台在线");
+    await nav.getByTestId("chat-new").click();
+    const target = page.getByTestId("chat-target");
+    await target.click();
+    const secondChoice = page.getByTestId("chat-project").filter({ hasText: secondProject.name });
+    await secondChoice.click();
+    await expect(target).toContainText(`${peerHostname} · ${secondProject.name}`);
+    expect(await world.cli("ps")).toHaveLength(1);
+    expect(await peer.cli("ps")).toHaveLength(0);
+    await startLiveSession(page, wire, secondPrompt);
+
+    await expect(online).toHaveCount(2);
+    const firstRow = online.filter({ hasText: `deck-browser-host · ${firstProject.name}` });
+    const secondRow = online.filter({ hasText: `${peerHostname} · ${secondProject.name}` });
+    const timeline = page.locator(".pwa-message-list");
+    await selectSession(firstRow);
+    await expect(timeline.getByText(firstPrompt, { exact: true })).toBeVisible();
+    await expect(timeline.getByText(secondPrompt, { exact: true })).toHaveCount(0);
+    await selectSession(secondRow);
+    await expect(timeline.getByText(secondPrompt, { exact: true })).toBeVisible();
+    await expect(timeline.getByText(firstPrompt, { exact: true })).toHaveCount(0);
+    expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
+    expect(wire.sent.filter((frame) => inner(frame)?.type === "user_message").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
+    expect(world.inputs).toHaveLength(1);
+    expect(peer.inputs).toHaveLength(1);
+    expect(world.inputs[0].text).toContain(firstPrompt);
+    expect(peer.inputs[0].text).toContain(secondPrompt);
   } finally { await context.close(); await world.cleanup(); }
 });

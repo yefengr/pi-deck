@@ -4,12 +4,14 @@ import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodeP
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import { MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
-import { generateOwnerKeyPair } from "@/lib/pi-deck/crypto";
+import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
+import type { OwnerKeyPair } from "@/lib/pi-deck/types";
 import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
-import { DRAFT_STORAGE_KEY } from "@/lib/pwa/draft-storage";
+import { DRAFT_STORAGE_KEY, readStoredDrafts } from "@/lib/pwa/draft-storage";
+import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
 import { renderPwa } from "@/test/browser/render";
 import { PwaApp } from "./pwa-app";
 
@@ -30,18 +32,27 @@ type TestRelay = {
   emit: (event: string, value: unknown) => void;
 };
 type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
-const harness = vi.hoisted(() => ({ relays: [] as TestRelay[], channels: [] as TestChannel[], paginate: false }));
+const harness = vi.hoisted(() => ({ relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false }));
+
+function replyControl(relay: TestRelay, route: OwnerRoute, response: ControlResponse) {
+  const reply: RouteToOwner = { ...route, target_owner_id: relay.ownerId, delivery_id: `delivery_${crypto.randomUUID()}`, ct: encodeControlResponse(response) };
+  relay.emit("route", reply);
+}
 
 vi.mock("@/lib/pi-deck/relay-client", () => ({
   RelayClient: class implements TestRelay {
     state = "idle";
-    ownerId = "test-owner";
+    ownerId: string;
     relayUrl: string;
     subscriptions: string[][] = [];
     routes: OwnerRoute[] = [];
     controls: Array<{ type: string; request_id?: string }> = [];
     listeners = new Map<string, Set<Listener>>();
-    constructor(options: { relayUrl: string }) { this.relayUrl = options.relayUrl; harness.relays.push(this); }
+    constructor(options: { relayUrl: string; identity: OwnerKeyPair }) {
+      this.relayUrl = options.relayUrl;
+      this.ownerId = publicKeyToRelayId(options.identity.publicKey);
+      harness.relays.push(this);
+    }
     on(event: string, listener: Listener) {
       const listeners = this.listeners.get(event) ?? new Set();
       listeners.add(listener); this.listeners.set(event, listeners);
@@ -70,11 +81,11 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
         let response: ControlResponse;
         if (request.type === "list_projects") response = { ...head, type: "list_projects_result", result: { items: [{ project_id: PROJECT, name: "Demo" }], ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
-        else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: [slot] } };
+        else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
         else if (request.type === "stop_slot") response = { ...head, type: "stop_slot_result", result: { ...slot, state: "stopped" } };
+        else if (request.type === "start_slot" && harness.deferStart) return;
         else response = { ...head, type: `${request.type}_result`, result: { operation: request.type === "resume_slot" ? "resume_slot" : "start_slot", slot } } as ControlResponse;
-        const reply: RouteToOwner = { ...route, target_owner_id: this.ownerId, delivery_id: `delivery_${crypto.randomUUID()}`, ct: encodeControlResponse(response) };
-        this.emit("route", reply);
+        replyControl(this, route, response);
       });
       return true;
     }
@@ -105,7 +116,7 @@ beforeEach(async () => {
   window.localStorage.removeItem("pi-deck-sidebar-collapsed");
   window.localStorage.removeItem(DRAFT_STORAGE_KEY);
   window.sessionStorage.clear();
-  harness.relays.length = 0; harness.channels.length = 0; harness.paginate = false;
+  harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false;
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
@@ -119,23 +130,39 @@ function discovery(endpoints = false, control = CONTROL) {
   return { type: "device_state", device_id: DEVICE, online: true, control_runtime_id: control,
     endpoints: endpoints ? [{ endpoint_id: SLOT, runtime_instance_id: RUNTIME, metadata: { name: "Test session" } }] : [] };
 }
-async function mountConsole(endpoints = false) {
-  const screen = await renderPwa(<PwaApp />);
-  await vi.waitFor(() => expect(harness.relays[0]?.state).toBe("open"));
+async function discoverDevice(endpoints: boolean) {
+  await vi.waitFor(() => expect(harness.relays[0]?.subscriptions).toContainEqual([DEVICE]));
   harness.relays[0].emit("control", discovery(endpoints));
-  await expect.element(screen.getByText("Device control online", { exact: true }).last()).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Start Demo", exact: true })).toBeVisible();
+}
+async function waitForNewTarget(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  await expect.element(screen.getByTestId("chat-target")).toHaveTextContent("test-host · Demo");
+  await expect.element(screen.getByTestId("chat-first-input")).not.toHaveAttribute("readonly");
+}
+async function mountNewWorkspace() {
+  harness.slots = [];
+  const screen = await renderPwa(<PwaApp />);
+  await discoverDevice(false);
+  await waitForNewTarget(screen);
   return screen;
+}
+function controlTraffic(relay = harness.relays[0]) {
+  return relay.routes.filter((route) => route.purpose === "control").map((route) => ({ route, request: decodeControlRequest(route.ct) }));
+}
+async function waitForHello() {
+  await vi.waitFor(() => {
+    expect(harness.channels).toHaveLength(1);
+    expect(harness.channels[0].frames.some((frame) => frame.type === "session_hello")).toBe(true);
+  });
+  return harness.channels[0];
 }
 function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION) {
   const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
   channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id, session_id: sessionId, leaf_id: null, head_seq: 0, self_sender_ref: "self", ...(advanced ? { tool_details: 1 as const } : {}) });
 }
 async function enterSession(advanced = false) {
-  const screen = await mountConsole(true);
-  await screen.getByRole("button", { name: "Open session for Demo 55555555", exact: true }).click();
-  await vi.waitFor(() => expect(harness.channels).toHaveLength(1));
-  const channel = harness.channels[0];
+  const screen = await renderPwa(<PwaApp />);
+  await discoverDevice(true);
+  const channel = await waitForHello();
   readySession(channel, advanced);
   await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
   return { screen, channel };
@@ -516,36 +543,52 @@ test("a compact completion delivered after reconnect releases the pending action
   } finally { await screen.unmount(); }
 });
 
-test.each([1280, 390])("zero-worker device opens a live control console, not a session at %ipx", async (width) => {
+test.each([1280, 390])("a device with no slots opens a new draft without starting a worker at %ipx", async (width) => {
   await page.viewport(width, 844);
-  const screen = await mountConsole();
+  const screen = await mountNewWorkspace();
   try {
-    expect(harness.relays[0].subscriptions).toContainEqual([DEVICE]);
+    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
     expect(harness.channels).toHaveLength(0);
-    await expect.element(screen.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   } finally { await screen.unmount(); }
 });
 
-test("does not auto-enter the only worker, and returns to console through navigation", async () => {
+test("auto-enters the only online session, then stays in a new draft without starting a worker", async () => {
   const { screen, channel } = await enterSession();
   try {
+    await expect.element(screen.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "online");
     expect(channel.frames.map((frame) => frame.type)).toEqual(["session_hello", "retry_subscribe"]);
-    await screen.getByRole("button", { name: /^Projects & instances/ }).click();
-    await expect.element(screen.getByText("Device control online", { exact: true }).last()).toBeVisible();
+    await screen.getByTestId("chat-new").click();
+    await waitForNewTarget(screen);
+    await screen.getByTestId("chat-first-input").fill("Keep this as a draft");
+    await expect.element(screen.getByTestId("chat-first-send")).toBeEnabled();
     expect(channel.closed).toBe(true);
+    expect(harness.channels).toHaveLength(1);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
   } finally { await screen.unmount(); }
 });
 
-test("removing the selected slot never opens the other online slot implicitly", async () => {
+test("endpoint removal never opens another session implicitly", async () => {
   const { screen, channel } = await enterSession();
   try {
+    const relay = harness.relays[0];
     const otherSlot = "88888888-8888-4888-8888-888888888888";
     const otherRuntime = "99999999-9999-4999-8999-999999999999";
-    harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL, endpoint: { endpoint_id: otherSlot, runtime_instance_id: otherRuntime, metadata: { name: "Other session" } } });
-    harness.relays[0].emit("control", { type: "endpoint_removed", device_id: DEVICE, control_runtime_id: CONTROL, endpoint_id: SLOT, runtime_instance_id: RUNTIME });
+    const otherSession = screen.getByRole("button", { name: /^Other session / });
+    const addOther = () => relay.emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL, endpoint: { endpoint_id: otherSlot, runtime_instance_id: otherRuntime, metadata: { name: "Other session" } } });
+    addOther();
+    await expect.element(otherSession).toBeVisible();
+    relay.emit("control", { type: "endpoint_removed", device_id: DEVICE, control_runtime_id: CONTROL, endpoint_id: otherSlot, runtime_instance_id: otherRuntime });
+    await expect.element(otherSession).not.toBeInTheDocument();
+    expect(channel.closed).toBe(false);
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
+    addOther();
+    await expect.element(otherSession).toBeVisible();
+    relay.emit("control", { type: "endpoint_removed", device_id: DEVICE, control_runtime_id: CONTROL, endpoint_id: SLOT, runtime_instance_id: RUNTIME });
     await vi.waitFor(() => expect(channel.closed).toBe(true));
-    await expect.element(screen.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+    await expect.element(otherSession).toBeVisible();
+    await expect.element(otherSession).not.toHaveAttribute("aria-current", "true");
     expect(harness.channels).toHaveLength(1);
     expect(channel.frames.filter((frame) => frame.type === "session_hello")).toHaveLength(1);
   } finally { await screen.unmount(); }
@@ -603,54 +646,177 @@ test("ping requires matching channel and request and releases on device offline"
     await expect.element(screen.getByText("Pong received from this session.", { exact: true })).toBeVisible();
     harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
     await vi.waitFor(() => expect(channel.closed).toBe(true));
-    await expect.element(screen.getByText("Device control offline", { exact: true }).last()).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /^Paired computers/ })).toHaveTextContent("0/1 online");
     expect(await (await openPwaDatabase()).devices.count()).toBe(1);
   } finally { await screen.unmount(); }
 });
 
 test("control runtime replacement rebuilds the client and ignores stale offline", async () => {
-  const screen = await mountConsole();
+  const screen = await mountNewWorkspace();
   try {
     const relay = harness.relays[0];
     const replacement = "88888888-8888-4888-8888-888888888888";
     relay.emit("control", discovery(false, replacement));
     await vi.waitFor(() => expect(relay.routes.some((route) => route.target.kind === "control" && route.target.control_runtime_id === replacement)).toBe(true));
     relay.emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
-    await expect.element(screen.getByText("Device control online", { exact: true }).last()).toBeVisible();
+    await waitForNewTarget(screen);
   } finally { await screen.unmount(); }
 });
 
-test("console wires pagination and start to control routes without entering a session", async () => {
+test("the target menu paginates projects and choosing one does not start a worker", async () => {
   harness.paginate = true;
-  const screen = await mountConsole();
+  const screen = await mountNewWorkspace();
   try {
-    await screen.getByRole("button", { name: "Load more projects", exact: true }).click();
-    await vi.waitFor(() => expect(harness.relays[0].routes.map((route) => decodeControlRequest(route.ct)).some((request) => request.type === "list_projects" && request.cursor === CURSOR)).toBe(true));
-    await screen.getByRole("button", { name: "Start Demo", exact: true }).click();
-    await vi.waitFor(() => expect(harness.relays[0].routes.map((route) => decodeControlRequest(route.ct)).filter((request) => request.type === "start_slot")).toHaveLength(1));
+    await screen.getByTestId("chat-target").click();
+    await screen.getByTestId("chat-more-projects").click();
+    await vi.waitFor(() => expect(controlTraffic().some(({ request }) => request.type === "list_projects" && request.cursor === CURSOR)).toBe(true));
+    await screen.getByTestId("chat-project").click();
+    await waitForNewTarget(screen);
     expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
   } finally { await screen.unmount(); }
 });
 
-test("device pairing persists only device selection and enters console with no worker hello", async () => {
+test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a matching start and worker handshake may hand off the first message (%s)", async (mode) => {
+  harness.deferStart = true;
+  const screen = await mountNewWorkspace();
+  try {
+    const relay = harness.relays[0];
+    const draft = "First message for this worker";
+    const input = screen.getByTestId("chat-first-input");
+    const starts = () => controlTraffic(relay).filter(({ request }) => request.type === "start_slot");
+    await input.fill(draft);
+    await screen.getByTestId("chat-first-send").click();
+    await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    const [{ route, request }] = starts();
+    expect(request).toMatchObject({ project_id: PROJECT });
+    const success: ControlResponse = { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } };
+    replyControl(relay, route, { ...success, in_reply_to: crypto.randomUUID() });
+    harness.slots = [slot];
+    relay.emit("control", discovery(true));
+    await expect.element(screen.getByTestId("chat-session-row")).toBeVisible();
+    await expect.element(input).toHaveValue(draft);
+    expect(harness.channels).toHaveLength(0);
+
+    replyControl(relay, route, success);
+    const channel = await waitForHello();
+    const messages = () => channel.frames.filter((frame) => frame.type === "user_message");
+    expect(messages()).toHaveLength(0);
+    if (mode === "handshake failure") {
+      const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
+      channel.emit({ protocol_version: 2, type: "protocol_error", code: "internal_error", message: "Handshake failed", in_reply_to: hello.id, target_channel_id: channel.channelId });
+      readySession(channel, true);
+      await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
+      expect(messages()).toHaveLength(0);
+      await screen.getByTestId("chat-new").click();
+      await expect.element(input).toHaveValue(draft);
+    } else if (mode === "leave") {
+      await screen.getByTestId("chat-new").click();
+      await waitForNewTarget(screen);
+      readySession(channel, true);
+      await expect.element(input).toHaveValue(draft);
+      expect(channel.closed).toBe(true);
+      expect(messages()).toHaveLength(0);
+    } else {
+      readySession(channel, mode === "ready");
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: draft });
+      replyControl(relay, route, success);
+      readySession(channel, true);
+      await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
+      expect(messages()).toHaveLength(1);
+    }
+    expect(starts()).toHaveLength(1);
+    expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["timeout", "different session", "ready"] as const)("a resumed first draft is handed off only to its intended, ready session (%s)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    await screen.getByRole("button", { name: `Demo ${SESSION.slice(0, 8)}`, exact: true }).click();
+    const draft = "Keep the original recovery draft\nWith a second line";
+    const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
+    const liveKey = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
+    const restore = screen.getByRole("button", { name: "Retrieve draft", exact: true });
+    const input = screen.getByPlaceholder("Message your agent…");
+    await screen.getByTestId("chat-first-input").fill(draft);
+    await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBe(draft));
+    await screen.getByTestId("chat-first-send").click();
+    await vi.waitFor(() => expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1));
+    harness.slots = [slot];
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    const messages = () => channel.frames.filter((frame) => frame.type === "user_message");
+    await expect.element(restore).not.toBeInTheDocument();
+    expect(messages()).toHaveLength(0);
+
+    if (mode === "timeout") {
+      // 只延迟 Worker 握手，等待生产首发计时器到期，不篡改控制请求或历史计时器。
+      await new Promise((resolve) => window.setTimeout(resolve, DEFAULT_CONTROL_TIMEOUT_MS));
+    }
+    const otherSession = "88888888-8888-4888-8888-888888888888";
+    readySession(channel, false, mode === "different session" ? otherSession : SESSION);
+    await expect.element(input).toBeVisible();
+    await expect.element(input).toHaveValue("");
+
+    if (mode === "ready") {
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: draft });
+      await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBeUndefined());
+      await expect.element(restore).not.toBeInTheDocument();
+    } else if (mode === "different session") {
+      await expect.element(restore).not.toBeInTheDocument();
+      expect(messages()).toHaveLength(0);
+      expect(readStoredDrafts()[sourceKey]).toBe(draft);
+    } else {
+      await expect.element(restore).toBeVisible();
+      expect(messages()).toHaveLength(0);
+      expect(readStoredDrafts()[sourceKey]).toBe(draft);
+      const edit = "Already editing in the live session";
+      await input.fill(edit);
+      await restore.click();
+      const merged = `${edit}\n\n${draft}`;
+      await expect.element(input).toHaveValue(merged);
+      await expect.element(restore).not.toBeInTheDocument();
+      expect(messages()).toHaveLength(0);
+      await vi.waitFor(() => {
+        expect(readStoredDrafts()[sourceKey]).toBeUndefined();
+        expect(readStoredDrafts()[liveKey]).toBe(merged);
+      });
+      await screen.getByRole("button", { name: "Send message", exact: true }).click();
+      expect(messages()).toHaveLength(1);
+      expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: merged });
+    }
+  } finally { await screen.unmount(); }
+});
+
+test("device pairing leaves the unpaired view for a new draft without starting or opening a worker", async () => {
   const db = await openPwaDatabase(); await db.devices.clear();
   const screen = await renderPwa(<PwaApp />);
   try {
     await vi.waitFor(() => expect(harness.relays[0]?.state).toBe("open"));
-    await screen.getByRole("button", { name: "Pair a computer", exact: true }).first().click();
+    await expect.element(screen.getByRole("heading", { name: "No computers paired yet", exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: "Start pairing", exact: true }).click();
     await screen.getByRole("textbox", { name: "Pairing code", exact: true }).fill("ABCD1234");
     await vi.waitFor(async () => expect(await db.devices.count()).toBe(1));
     expect(await db.settings.get(activeEndpointSettingKey(makePwaDeviceId(DEVICE)))).toBeUndefined();
+    await discoverDevice(true);
+    await waitForNewTarget(screen);
+    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
+    await expect.element(screen.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "online");
     expect(harness.channels).toHaveLength(0);
-    harness.relays[0].emit("control", discovery());
-    await expect.element(screen.getByText("Device control online", { exact: true }).last()).toBeVisible();
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
     expect(harness.relays[0].routes[0].purpose).toBe("pairing");
   } finally { await screen.unmount(); }
 });
 
 test("stored Relay selection is used verbatim without legacy default migration", async () => {
   await (await openPwaDatabase()).settings.put({ key: RELAY_SETTING, value: "https://relay-pi.example.test" });
-  const screen = await mountConsole();
+  const screen = await mountNewWorkspace();
   try { expect(harness.relays[0].relayUrl).toBe("https://relay-pi.example.test"); }
   finally { await screen.unmount(); }
 });

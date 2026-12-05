@@ -3,6 +3,7 @@ import { listTimelineSessions, type TimelineSessionSummary } from "./timeline-st
 
 type UseHistorySessionListOptions = {
   deviceId: string | null;
+  allDevices?: boolean;
   onError: (message: string) => void;
   onSessionsLoaded: (sessions: TimelineSessionSummary[]) => void;
 };
@@ -15,18 +16,19 @@ type HistorySessionList = {
 };
 
 /** Keeps local history reads scoped to the computer that started them. */
-export function useHistorySessionList({ deviceId, onError, onSessionsLoaded }: UseHistorySessionListOptions): HistorySessionList {
+export function useHistorySessionList({ deviceId, allDevices = false, onError, onSessionsLoaded }: UseHistorySessionListOptions): HistorySessionList {
+  const scope = allDevices ? "all" : deviceId;
   const [loadedSessions, setLoadedSessions] = useState<TimelineSessionSummary[]>([]);
   const [readState, setReadState] = useState<{ deviceId: string | null; status: HistorySessionList["historyListStatus"] }>({ deviceId: null, status: "idle" });
-  const deviceIdRef = useRef(deviceId);
+  const scopeRef = useRef(scope);
   const requestGenerationRef = useRef(0);
   const mountedRef = useRef(false);
   const onErrorRef = useRef(onError);
   const onSessionsLoadedRef = useRef(onSessionsLoaded);
   useLayoutEffect(() => {
     requestGenerationRef.current += 1;
-    deviceIdRef.current = deviceId;
-  }, [deviceId]);
+    scopeRef.current = scope;
+  }, [scope]);
   useLayoutEffect(() => {
     onErrorRef.current = onError;
     onSessionsLoadedRef.current = onSessionsLoaded;
@@ -37,13 +39,13 @@ export function useHistorySessionList({ deviceId, onError, onSessionsLoaded }: U
   }, []);
 
   const refreshHistory = useCallback(async () => {
-    const requestedDeviceId = deviceId;
-    // A callback retained by an old computer must not invalidate a newer request.
-    if (requestedDeviceId !== deviceIdRef.current) return;
+    const requestedDeviceId = scope;
+    // 切换数据范围后不再采纳原查询的结果。
+    if (requestedDeviceId !== scopeRef.current) return;
     const requestGeneration = ++requestGenerationRef.current;
     const isCurrentRequest = () => mountedRef.current
       && requestGeneration === requestGenerationRef.current
-      && requestedDeviceId === deviceIdRef.current;
+      && requestedDeviceId === scopeRef.current;
 
     await Promise.resolve();
     if (!isCurrentRequest()) return;
@@ -54,7 +56,7 @@ export function useHistorySessionList({ deviceId, onError, onSessionsLoaded }: U
     }
     setReadState({ deviceId: requestedDeviceId, status: "loading" });
     try {
-      const sessions = await listTimelineSessions(requestedDeviceId);
+      const sessions = await listTimelineSessions(allDevices ? undefined : requestedDeviceId);
       if (!isCurrentRequest()) return;
       setLoadedSessions(sessions);
       setReadState({ deviceId: requestedDeviceId, status: "success" });
@@ -65,7 +67,7 @@ export function useHistorySessionList({ deviceId, onError, onSessionsLoaded }: U
         onErrorRef.current("Could not read saved conversations.");
       }
     }
-  }, [deviceId]);
+  }, [allDevices, scope]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -81,10 +83,10 @@ export function useHistorySessionList({ deviceId, onError, onSessionsLoaded }: U
   }, [refreshHistory]);
 
   const historySessions = useMemo(
-    () => deviceId ? loadedSessions.filter((session) => session.deviceId === deviceId) : [],
-    [deviceId, loadedSessions],
+    () => allDevices ? loadedSessions : deviceId ? loadedSessions.filter((session) => session.deviceId === deviceId) : [],
+    [allDevices, deviceId, loadedSessions],
   );
 
-  const historyListStatus = !deviceId ? "idle" : readState.deviceId !== deviceId ? "loading" : readState.status;
+  const historyListStatus = !scope ? "idle" : readState.deviceId !== scope ? "loading" : readState.status;
   return { historySessions, historyListStatus, refreshHistory, invalidateHistoryList };
 }

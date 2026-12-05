@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi Deck — 会话工作区原型</title>
+  <link rel="stylesheet" href="./shared.css?v=20261204-41">
+</head>
+<body data-page="workspace">
+  <div class="app-shell" id="app-shell" data-sidebar-collapsed="false">
+    <!-- 桌面悬浮侧栏 -->
+    <div class="sidebar-slot">
+      <aside class="sidebar" aria-label="工作区导航">
+        <div class="sidebar-brand" id="desktop-brand-bar">
+          <div class="brand-identity">
+            <svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true">
+              <path fill="currentColor" d="M13 17h31c3 0 5 2 5 5v4H13c-1.1 0-2-.9-2-2v-5c0-1.1.9-2 2-2Z" />
+              <path fill="currentColor" d="M17 26h8v22c0 1.1-.9 2-2 2h-4c-1.1 0-2-.9-2-2V26Z" />
+              <path fill="currentColor" d="M40 26h8v17c0 5 2 6 7 5v7c-10 2-15-2-15-11V26Z" />
+            </svg>
+            <span>Pi Deck</span>
+          </div>
+          <button type="button" class="icon-btn" id="sidebar-collapse-btn" aria-label="收起侧栏" title="收起侧栏">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect width="18" height="18" x="3" y="3" rx="2" />
+              <path d="M9 3v18" />
+            </svg>
+          </button>
+        </div>
+        <div id="desktop-nav-body" class="nav-body-slot"></div>
+      </aside>
+    </div>
+
+    <!-- 主工作区 -->
+    <main class="main-area" aria-label="会话主区">
+      <!-- 桌面侧栏收起后的左上角快捷入口：展开侧栏 + 新会话 -->
+      <div class="collapsed-quick-actions" id="collapsed-quick-actions" inert>
+        <button type="button" class="icon-btn" id="sidebar-expand-btn" aria-label="展开侧栏" title="展开侧栏">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="18" x="3" y="3" rx="2" />
+            <path d="M9 3v18" />
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="collapsed-new-btn" aria-label="新建会话" title="新会话">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+            <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />
+          </svg>
+        </button>
+      </div>
+
+      <header class="main-topbar" id="main-topbar">
+        <button type="button" class="icon-btn mobile-nav-btn" id="mobile-nav-btn" aria-haspopup="dialog" aria-controls="mobile-drawer" aria-expanded="false" aria-label="打开导航" title="打开导航">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 12H3" />
+            <path d="M17 18H3" />
+            <path d="M21 6H3" />
+          </svg>
+        </button>
+
+        <div class="title-block">
+          <div class="title-row">
+            <h1 class="session-title" id="session-title" tabindex="-1">修复登录超时</h1>
+            <span class="session-state-pill" id="session-state-pill" hidden></span>
+          </div>
+          <p class="session-subtitle" id="session-subtitle">Demo Mac · pi-deck</p>
+        </div>
+
+        <div class="topbar-actions" id="topbar-actions">
+          <button type="button" class="icon-btn status-trigger-btn" id="status-trigger-btn" aria-haspopup="dialog" aria-controls="status-modal" aria-expanded="false" aria-label="查看会话状态" title="会话状态">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 16v-4" />
+              <path d="M12 8h.01" />
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="session-more-btn" aria-label="会话操作" title="更多操作" aria-haspopup="menu" aria-expanded="false">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="1" />
+              <circle cx="19" cy="12" r="1" />
+              <circle cx="5" cy="12" r="1" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="workspace-body">
+        <div class="chat-column-wrap">
+          <div class="messages-scroll" id="messages-scroll">
+            <div class="reading-col" id="reading-col"></div>
+          </div>
+          <div class="composer-dock">
+            <div class="composer-inner" id="composer-area"></div>
+          </div>
+        </div>
+
+        <!-- 桌面右侧只读会话状态卡（>1280px 显示） -->
+        <aside class="status-card-wrap" id="status-card-wrap" aria-label="会话状态">
+          <div class="status-card" id="status-card-content"></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- 浮动操作菜单（侧栏行与顶栏共用） -->
+  <div class="popover-menu" id="action-menu" role="menu" hidden></div>
+
+  <!-- 移动端导航抽屉 -->
+  <div class="mobile-drawer-backdrop" id="mobile-drawer-backdrop" hidden>
+    <div class="mobile-drawer" id="mobile-drawer" role="dialog" aria-modal="true" aria-label="工作区导航">
+      <div class="sidebar-brand">
+        <div class="brand-identity">
+          <svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true">
+            <path fill="currentColor" d="M13 17h31c3 0 5 2 5 5v4H13c-1.1 0-2-.9-2-2v-5c0-1.1.9-2 2-2Z" />
+            <path fill="currentColor" d="M17 26h8v22c0 1.1-.9 2-2 2h-4c-1.1 0-2-.9-2-2V26Z" />
+            <path fill="currentColor" d="M40 26h8v17c0 5 2 6 7 5v7c-10 2-15-2-15-11V26Z" />
+          </svg>
+          <span>Pi Deck</span>
+        </div>
+        <button type="button" class="icon-btn" id="mobile-close-btn" aria-label="关闭导航" title="关闭">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <nav id="mobile-nav-body" class="nav-body-slot" aria-label="会话导航"></nav>
+    </div>
+  </div>
+
+  <!-- 已配对电脑管理面板：桌面从底部入口向上 Popover，移动端底部 Drawer -->
+  <div class="devices-panel-backdrop" id="devices-panel-backdrop" hidden></div>
+  <section class="devices-panel" id="devices-panel" role="dialog" aria-modal="false" aria-labelledby="devices-panel-title" hidden>
+    <div class="devices-panel-head">
+      <h2 id="devices-panel-title">已配对电脑</h2>
+      <button type="button" class="icon-btn" id="devices-panel-close" aria-label="关闭电脑管理" title="关闭">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="devices-panel-body" id="devices-panel-body"></div>
+    <div class="devices-panel-foot" id="devices-panel-foot"></div>
+  </section>
+
+  <!-- 会话状态（<=1280px 使用；手机由右侧打开） -->
+  <div class="modal-backdrop status-overlay" id="status-modal" role="dialog" aria-modal="true" aria-labelledby="status-modal-title" hidden>
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h2 id="status-modal-title">会话状态</h2>
+        <button type="button" class="icon-btn" id="status-modal-close" aria-label="关闭会话状态" title="关闭">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body" id="status-modal-body" tabindex="0" aria-label="会话状态详情"></div>
+    </div>
+  </div>
+
+  <!-- 重命名弹窗（会话 / 电脑共用） -->
+  <div class="modal-backdrop" id="rename-modal" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title" hidden>
+    <div class="modal-panel modal-panel-sm">
+      <div class="modal-head">
+        <h2 id="rename-modal-title">重命名</h2>
+        <button type="button" class="icon-btn" id="rename-modal-close" aria-label="关闭重命名弹窗" title="关闭">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <form class="modal-body" id="rename-form">
+        <input type="text" id="rename-input" class="text-input" maxlength="64" required aria-label="新名称" />
+        <div class="modal-foot">
+          <button type="button" class="secondary-btn" id="rename-cancel-btn">取消</button>
+          <button type="submit" class="primary-btn">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="remove-modal" role="alertdialog" aria-modal="true" aria-labelledby="remove-modal-title" aria-describedby="remove-modal-copy" hidden>
+    <div class="modal-panel modal-panel-sm">
+      <div class="modal-head"><h2 id="remove-modal-title">删除配对？</h2></div>
+      <div class="modal-body">
+        <p class="confirm-copy" id="remove-modal-copy"></p>
+        <div class="modal-foot">
+          <button type="button" class="secondary-btn" id="remove-cancel-btn">取消</button>
+          <button type="button" class="danger-text-btn" id="remove-confirm-btn">删除配对</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="proto-toast" role="status" aria-live="polite" hidden></div>
+  <script src="./shared.js?v=20261204-41"></script>
+</body>
+</html>
