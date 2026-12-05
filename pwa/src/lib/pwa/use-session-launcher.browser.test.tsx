@@ -1,0 +1,318 @@
+import { useLayoutEffect } from "react";
+import { beforeEach, expect, test, vi } from "vitest";
+import { render } from "vitest-browser-react";
+import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import { useSessionLauncher, type SessionLauncher } from "./use-session-launcher";
+import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";
+
+const identity = (n: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(n)));
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const DEVICE = identity(1), SECOND_DEVICE = identity(2), OWNER = identity(3), SECOND_OWNER = identity(4);
+const CONTROL = uuid(1), REPLACEMENT_CONTROL = uuid(2), PROJECT = uuid(3), OTHER_PROJECT = uuid(4);
+const SLOT = uuid(5), SESSION = uuid(6), WORKER = uuid(7), OTHER_SESSION = uuid(8);
+const STOPPED: SlotSummary = { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped" };
+const READY: SlotSummary = { ...STOPPED, state: "ready", runtime_instance_id: WORKER };
+const DEVICES = [{ deviceId: DEVICE }, { deviceId: SECOND_DEVICE }];
+const HISTORIES = [] as const;
+const discovery = (deviceId = DEVICE, controlRuntimeId = CONTROL): DiscoveredDevice => ({ deviceId, controlRuntimeId, endpoints: [] });
+
+type Sent = { route: OwnerRoute; request: ControlRequest };
+type ResponseHeader = "control_version" | "in_reply_to" | "target_channel_id";
+type WithoutHeader<T> = T extends ControlResponse ? Omit<T, ResponseHeader> : never;
+type ResponseBody = WithoutHeader<ControlResponse>;
+
+class ProbeRelay {
+  state = "open";
+  readonly sent: Sent[] = [];
+  readSlots: SlotSummary[] | null = [];
+  private readonly routes = new Set<(route: RouteToOwner) => void>();
+  private readonly states = new Set<(state: string) => void>();
+
+  constructor(readonly ownerId = OWNER) {}
+
+  on(event: "route", listener: (route: RouteToOwner) => void): () => void;
+  on(event: "state", listener: (state: string) => void): () => void;
+  on(event: "route" | "state", listener: ((route: RouteToOwner) => void) | ((state: string) => void)): () => void {
+    if (event === "route") {
+      const callback = listener as (route: RouteToOwner) => void;
+      this.routes.add(callback);
+      return () => { this.routes.delete(callback); };
+    }
+    const callback = listener as (state: string) => void;
+    this.states.add(callback);
+    return () => { this.states.delete(callback); };
+  }
+
+  sendRoute(route: OwnerRoute): boolean {
+    const request = decodeControlRequest(route.ct);
+    const sent = { route, request };
+    this.sent.push(sent);
+    if (request.type === "list_projects") this.reply(sent, { type: "list_projects_result", status: "ok", result: { items: [{ project_id: PROJECT, name: "Demo" }] } });
+    if (request.type === "list_slots" && this.readSlots !== null) this.reply(sent, { type: "list_slots_result", status: "ok", result: { items: this.readSlots } });
+    return true;
+  }
+
+  requests(type: ControlRequest["type"]): Sent[] { return this.sent.filter(({ request }) => request.type === type); }
+
+  setState(state: string): void {
+    this.state = state;
+    // 新建或关闭客户端可以更改监听集合，模拟正常的固定事件批次。
+    for (const listener of [...this.states]) listener(state);
+  }
+
+  reply({ route, request }: Sent, body: ResponseBody, overrides: Partial<RouteToOwner> = {}): void {
+    const response: ControlResponse = { ...body, control_version: 1, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+    const reply: RouteToOwner = { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response), ...overrides };
+    for (const listener of [...this.routes]) listener(reply);
+  }
+}
+
+type HarnessOptions = {
+  relay: ProbeRelay | null;
+  ownerId: string | null;
+  devices: readonly { deviceId: string }[];
+  discovered: readonly DiscoveredDevice[];
+};
+type HarnessResult = { launcher: SessionLauncher; reader: UnifiedSessions };
+
+async function mount(options: Partial<HarnessOptions> = {}) {
+  const onError = vi.fn();
+  const relay = new ProbeRelay();
+  let props: HarnessOptions = { relay, ownerId: OWNER, devices: DEVICES, discovered: [discovery()], ...options };
+  let latest!: HarnessResult;
+  function Harness({ relay, ownerId, devices, discovered }: HarnessOptions) {
+    const reader = useUnifiedSessions({ relay, devices, onlineDevices: new Map(discovered.map((item) => [item.deviceId, item])), histories: HISTORIES });
+    const launcher = useSessionLauncher({ ownerId, deviceIds: devices.map((device) => device.deviceId), getControlClient: reader.getControlClient, refresh: reader.refresh, onError });
+    useLayoutEffect(() => { latest = { launcher, reader }; }, [launcher, reader]);
+    return null;
+  }
+  const screen = await render(<Harness {...props} />);
+  return {
+    relay: props.relay ?? relay,
+    onError,
+    get: () => latest,
+    unmount: () => screen.unmount(),
+    update: async (next: Partial<HarnessOptions>) => {
+      props = { ...props, ...next };
+      await screen.rerender(<Harness {...props} />);
+    },
+  };
+}
+
+beforeEach(() => { window.sessionStorage.clear(); });
+
+test("uses the existing reader channel, admits a same-tick start once, and does not wait for list refresh", async () => {
+  const app = await mount({ discovered: [discovery(), discovery(SECOND_DEVICE)] });
+  const { relay } = app;
+  await vi.waitFor(() => expect(app.get().reader.deviceReads.get(DEVICE)?.controlReady).toBe(true));
+  const getClient = app.get().reader.getControlClient;
+  const client = getClient(DEVICE);
+  const starting = app.get().launcher.start(DEVICE, PROJECT);
+  const repeated = app.get().launcher.start(DEVICE, PROJECT);
+  const parallel = app.get().launcher.start(SECOND_DEVICE, PROJECT);
+  const [first, otherComputer] = relay.requests("start_slot");
+  expect(relay.requests("start_slot")).toHaveLength(2);
+  expect(relay.requests("get_operation_result")).toHaveLength(0);
+  expect(otherComputer.route.device_id).toBe(SECOND_DEVICE);
+  expect(first.request.channel_id).toBe(client?.channelId);
+  expect(first.request.channel_id).toBe(relay.requests("list_slots")[0].request.channel_id);
+  await expect(repeated).resolves.toBeNull();
+  await vi.waitFor(() => expect(app.get().launcher.busy).toBe(true));
+
+  const result = { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: READY } } as const;
+  relay.reply(first, result, { target_owner_id: SECOND_OWNER });
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(2));
+  relay.readSlots = null;
+  relay.reply(first, result);
+  relay.reply(otherComputer, result);
+  await expect(starting).resolves.toEqual(READY);
+  await expect(parallel).resolves.toEqual(READY);
+  await vi.waitFor(() => {
+    expect(app.get().launcher.busy).toBe(false);
+    expect(app.get().launcher.pending).toHaveLength(0);
+    expect(app.get().reader.deviceReads.get(DEVICE)?.slotsLoading).toBe(true);
+  });
+  expect(app.get().reader.getControlClient).toBe(getClient);
+  expect(getClient(DEVICE)).toBe(client);
+});
+
+test("refresh, offline, and owner switches preserve only the correct owner's original intent for read-only query", async () => {
+  const initial = await mount();
+  const start = initial.get().launcher.start(DEVICE, PROJECT);
+  const [original] = initial.relay.requests("start_slot");
+  const legacyKey = "pi-deck-control-operations";
+  window.sessionStorage.setItem(legacyKey, "legacy storage is not part of the owner ledger");
+  await vi.waitFor(() => expect(initial.get().launcher.pending).toHaveLength(1));
+  const [saved] = initial.get().launcher.pending;
+  await initial.unmount();
+  await expect(start).resolves.toBeNull();
+
+  const app = await mount({ relay: null, discovered: [] });
+  await vi.waitFor(() => expect(app.get().launcher.pending).toEqual([saved]));
+  expect(app.get().reader.getControlClient(DEVICE)).toBeNull();
+  await app.get().launcher.query(saved);
+  expect(app.relay.sent).toHaveLength(0);
+  const otherRelay = new ProbeRelay(SECOND_OWNER);
+  await app.update({ ownerId: SECOND_OWNER, relay: otherRelay, discovered: [discovery()] });
+  await app.get().launcher.query(saved);
+  expect(app.get().launcher.pending).toEqual([]);
+  expect(otherRelay.requests("get_operation_result")).toHaveLength(0);
+
+  const relay = app.relay;
+  await app.update({ ownerId: OWNER, relay, discovered: [discovery()] });
+  await vi.waitFor(() => expect(app.get().launcher.pending).toEqual([saved]));
+  const duplicate = app.get().launcher.start(DEVICE, PROJECT);
+  const [query] = relay.requests("get_operation_result");
+  expect(query.request).toMatchObject({ target_request_id: original.request.request_id });
+  expect(query.request.channel_id).not.toBe(original.request.channel_id);
+  relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "not_found" } });
+  await expect(duplicate).resolves.toBeNull();
+  expect(app.onError).toHaveBeenLastCalledWith("not_found");
+  const denied = app.get().launcher.query(saved);
+  relay.reply(relay.requests("get_operation_result")[1], { type: "get_operation_result_result", status: "error", error: { code: "unauthorized" } });
+  await expect(denied).resolves.toBeUndefined();
+  expect(app.onError).toHaveBeenLastCalledWith("unauthorized");
+  expect(app.get().launcher.pending).toEqual([saved]);
+
+  relay.readSlots = [STOPPED];
+  const settling = app.get().launcher.query(saved);
+  relay.reply(relay.requests("get_operation_result")[2], { type: "get_operation_result_result", status: "ok", result: { operation: "start_slot", slot: READY } });
+  await expect(settling).resolves.toBeUndefined();
+  await vi.waitFor(() => {
+    expect(app.get().launcher.pending).toEqual([]);
+    expect(app.get().reader.deviceReads.get(DEVICE)?.slots).toEqual([STOPPED]);
+  });
+  expect(relay.requests("start_slot")).toHaveLength(0);
+  expect(window.sessionStorage.getItem(legacyKey)).toBe("legacy storage is not part of the owner ledger");
+});
+
+test("drops late direct results across discovery and Relay changes without clearing the ledger", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const getter = app.get().reader.getControlClient;
+  const firstClient = getter(DEVICE);
+  const starting = app.get().launcher.start(DEVICE, PROJECT);
+  const [original] = relay.requests("start_slot");
+  const success = { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: READY } } as const;
+  await app.update({ discovered: [discovery(DEVICE, REPLACEMENT_CONTROL)] });
+  expect(app.get().reader.getControlClient).toBe(getter);
+  expect(getter(DEVICE)).not.toBe(firstClient);
+  relay.reply(original, success);
+  await expect(starting).resolves.toBeNull();
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(1));
+
+  const repeat = app.get().launcher.start(DEVICE, PROJECT);
+  const [query] = relay.requests("get_operation_result");
+  expect(query.route.target).toEqual({ kind: "control", control_runtime_id: REPLACEMENT_CONTROL });
+  expect(query.request).toMatchObject({ target_request_id: original.request.request_id });
+  relay.reply(query, { type: "get_operation_result_result", status: "ok", result: { operation: "start_slot", slot: READY } });
+  await expect(repeat).resolves.toBeNull();
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(0));
+
+  const next = app.get().launcher.start(DEVICE, PROJECT);
+  relay.reply(relay.requests("start_slot")[1], success);
+  // 回包已被 ControlClient 接收，但 launcher 消费结果之前，控制连接已经失效。
+  relay.setState("closed");
+  expect(getter(DEVICE)).toBeNull();
+  relay.setState("open");
+  await expect(next).resolves.toBeNull();
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(1));
+  expect(relay.requests("start_slot")).toHaveLength(2);
+});
+
+test("checks resume identity, gates unsafe state and stop runtime, and settles a known journal failure", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const launcher = app.get().launcher;
+  await expect(launcher.resume(DEVICE, { ...STOPPED, state: "unknown" })).resolves.toBeNull();
+  await expect(launcher.resume(DEVICE, READY)).resolves.toBeNull();
+  await expect(launcher.stop(DEVICE, { ...READY, runtime_instance_id: undefined })).resolves.toBeUndefined();
+  await expect(launcher.stop(DEVICE, { ...READY, state: "starting" })).resolves.toBeUndefined();
+  expect(relay.requests("resume_slot")).toHaveLength(0);
+  expect(relay.requests("stop_slot")).toHaveLength(0);
+
+  // 停止态中的历史运行代不参与恢复；仍按槽位和会话核对。
+  const resuming = launcher.resume(DEVICE, { ...STOPPED, runtime_instance_id: WORKER });
+  const [first] = relay.requests("resume_slot");
+  expect(first.request).toMatchObject({ slot_id: SLOT, session_id: SESSION });
+  relay.reply(first, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, session_id: OTHER_SESSION } } });
+  await expect(resuming).resolves.toBeNull();
+  expect(app.onError).toHaveBeenLastCalledWith("unknown");
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(1));
+
+  const querying = launcher.resume(DEVICE, STOPPED);
+  const [query] = relay.requests("get_operation_result");
+  expect(query.request).toMatchObject({ target_request_id: first.request.request_id });
+  relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "slot_unknown" } });
+  await expect(querying).resolves.toBeNull();
+  expect(app.onError).toHaveBeenLastCalledWith("slot_unknown");
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(0));
+
+  const retry = launcher.resume(DEVICE, STOPPED);
+  relay.reply(relay.requests("resume_slot")[1], { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  await expect(retry).resolves.toEqual(READY);
+  const stopping = launcher.stop(DEVICE, READY);
+  await launcher.stop(DEVICE, READY);
+  const [stop] = relay.requests("stop_slot");
+  expect(stop.request).toMatchObject({ slot_id: SLOT, runtime_instance_id: WORKER });
+  expect(relay.requests("stop_slot")).toHaveLength(1);
+  relay.reply(stop, { type: "stop_slot_result", status: "ok", result: STOPPED });
+  await expect(stopping).resolves.toBeUndefined();
+});
+
+test("a Control v1 query settles a resumed slot even if its current session changed", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const launcher = app.get().launcher;
+  const original = launcher.resume(DEVICE, STOPPED);
+  const [resume] = relay.requests("resume_slot");
+  relay.reply(resume, { type: "resume_slot_result", status: "error", error: { code: "unauthorized" } });
+  await expect(original).resolves.toBeNull();
+  const lookup = launcher.resume(DEVICE, STOPPED);
+  const [query] = relay.requests("get_operation_result");
+  relay.reply(query, { type: "get_operation_result_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, session_id: OTHER_SESSION } } });
+  await expect(lookup).resolves.toBeNull();
+  expect(relay.requests("resume_slot")).toHaveLength(1);
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(0));
+});
+
+test("keeps mismatched project and unconfirmed rejection, settles a matched result with no usable runtime without handing it off", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const starting = app.get().launcher.start(DEVICE, PROJECT);
+  const [original] = relay.requests("start_slot");
+  relay.reply(original, { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: { ...READY, project_id: OTHER_PROJECT } } });
+  await expect(starting).resolves.toBeNull();
+  expect(app.onError).toHaveBeenLastCalledWith("unknown");
+
+  const rejected = app.get().launcher.start(DEVICE, OTHER_PROJECT);
+  relay.reply(relay.requests("start_slot")[1], { type: "start_slot_result", status: "error", error: { code: "unauthorized" } });
+  await expect(rejected).resolves.toBeNull();
+  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(2));
+  expect(app.onError).toHaveBeenLastCalledWith("unauthorized");
+
+  const settling = app.get().launcher.resume(DEVICE, STOPPED);
+  relay.reply(relay.requests("resume_slot")[0], { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, runtime_instance_id: undefined } } });
+  await expect(settling).resolves.toBeNull();
+  await vi.waitFor(() => expect(app.get().launcher.pending.map((entry) => entry.operation)).toEqual(["start_slot", "start_slot"]));
+});
+
+test.each(["owner", "pairing"] as const)("a result cannot cross %s changes", async (mode) => {
+  const app = await mount();
+  const originalRelay = app.relay;
+  const start = app.get().launcher.start(DEVICE, PROJECT);
+  const [original] = originalRelay.requests("start_slot");
+  const [saved] = await vi.waitFor(() => {
+    expect(app.get().launcher.pending).toHaveLength(1);
+    return app.get().launcher.pending;
+  });
+  if (mode === "owner") await app.update({ ownerId: SECOND_OWNER, relay: new ProbeRelay(SECOND_OWNER) });
+  else await app.update({ devices: DEVICES.filter(({ deviceId }) => deviceId !== DEVICE) });
+  originalRelay.reply(original, { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: READY } });
+  await expect(start).resolves.toBeNull();
+  expect(app.get().launcher.pending).toEqual([]);
+  await app.update({ ownerId: OWNER, relay: originalRelay, devices: DEVICES });
+  await vi.waitFor(() => expect(app.get().launcher.pending).toEqual([saved]));
+});

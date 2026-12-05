@@ -2,12 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Drawer } from "@mantine/core";
 import { PWA_DRAWER_EASE, pwaDrawerTransitions, usePwaMotionDuration } from "@/components/pwa/use-pwa-motion";
 import { useI18n } from "@/lib/i18n";
-import { getActiveDevice, WorkspaceConsoleEntry, WorkspaceHistorySection, WorkspaceNavigationFooter, WorkspaceRunningPiSection, type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
+import { getActiveDevice, WorkspaceHistorySection, WorkspaceNavigationFooter, WorkspaceRunningPiSection, type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
 import { BrandMark } from "@/components/pwa/brand-mark";
 import { useSwipe } from "@/components/pwa/use-swipe";
 import { useDrawerSwipeClose } from "@/components/pwa/use-drawer-swipe-close";
 import type { NavigationGesture } from "@/components/pwa/use-navigation-drag";
 import { swipeBlocked } from "@/components/pwa/swipe-guards";
+import { SessionNavigation } from "./session-navigation";
+import type { TimelineSessionSummary } from "@/lib/pwa/timeline-store";
 
 type SessionSheetProps = WorkspaceNavigationProps & {
   onClose: () => void;
@@ -125,7 +127,7 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
       });
     };
   }, []);
-  const activeDevice = getActiveDevice(navigation.devices, navigation.activeDeviceId);
+  const activeDevice = getActiveDevice(navigation.devices, navigation.activeDeviceId ?? null);
   const duration = instant ? 0 : navigationDuration;
   const exitDuration = instant ? 0 : navigationExitDuration;
   // 跟手关闭收尾到终点后只让本次退出即时；现有 instant 同时作用于进入和退出，不能复用。重新打开时复位。
@@ -193,9 +195,11 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
     onClose();
   }, [onClose, setCloseRequest]);
   useLayoutEffect(() => {
-    // 打开跟手与打开收尾都保留外部焦点；只补这段窗口，普通导航仍由局部键盘路由处理。
-    if (gesture !== "dragging" || preview || !opened || !contentElement) return;
+    // 跟手打开保留外部焦点，分页末尾也可能因按钮卸载而使焦点回到 body。
+    if (preview || !opened || !contentElement) return;
     const escapeFromOutside = (event: KeyboardEvent) => {
+      const focused = document.activeElement;
+      if (gesture !== "dragging" && focused !== document.body && focused !== document.documentElement) return;
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || event.cancelBubble
         || event.composedPath().includes(contentElement) || chooserOpenRef.current
         || !contentElement.isConnected || !contentElement.closest(".pwa-root")
@@ -245,16 +249,20 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
   const wrappedSettings = navigation.onSettings;
   const wrappedDevice = (deviceId: string) => {
     navigation.onSwitchIntent?.({ kind: "device", deviceId });
-    switchAfter(() => navigation.onSelectDevice(deviceId));
+    switchAfter(() => navigation.onSelectDevice?.(deviceId));
   };
   const wrappedEndpoint = (endpointId: string) => {
     navigation.onSwitchIntent?.({ kind: "endpoint", endpointId });
-    switchAfter(() => navigation.onSelectEndpoint(endpointId));
+    switchAfter(() => navigation.onSelectEndpoint?.(endpointId));
   };
-  const wrappedConsole = navigation.onOpenConsole ? () => switchAfter(() => navigation.onOpenConsole?.()) : undefined;
-  const wrappedHistory = (history: Parameters<WorkspaceNavigationProps["onSelectHistory"]>[0]) => {
+  const wrappedHistory = (history: TimelineSessionSummary) => {
     navigation.onSwitchIntent?.({ kind: "history", historyId: history.id });
-    switchAfter(() => navigation.onSelectHistory(history));
+    switchAfter(() => navigation.onSelectHistory?.(history));
+  };
+  const chat = navigation.chat;
+  const switchChatAfter = (key: string | null, action: () => void) => {
+    navigation.onSwitchIntent?.({ kind: "chat", key });
+    switchAfter(action);
   };
   const wrappedRename = (device: Parameters<WorkspaceNavigationProps["onRename"]>[0]) => closeAfter(() => navigation.onRename(device));
   const wrappedRemove = (device: Parameters<WorkspaceNavigationProps["onRemove"]>[0]) => navigation.onRemove(device);
@@ -290,11 +298,12 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
       <Drawer.Body>
         <div className="pwa-navigation-content">
           <div className="pwa-navigation-scroll" ref={scrollRef}>
-            {activeDevice ? <WorkspaceConsoleEntry onOpenConsole={wrappedConsole} consoleActive={navigation.consoleActive} controlOnline={navigation.controlOnline} /> : null}
-            <WorkspaceRunningPiSection controlOnline={navigation.controlOnline} onOpenConsole={wrappedConsole} activeDevice={activeDevice} endpoints={navigation.endpoints} activeEndpointId={navigation.activeEndpointId} selectedHistoryId={navigation.selectedHistoryId} snapshotReady={navigation.snapshotReady} completedEndpointIds={navigation.completedEndpointIds} onSelectEndpoint={wrappedEndpoint} headingId="pwa-sheet-running-heading" variant="sheet" />
-            <WorkspaceHistorySection activeDevice={activeDevice} history={navigation.history} historyListStatus={navigation.historyListStatus} onRetryHistory={navigation.onRetryHistory} selectedHistoryId={navigation.selectedHistoryId} onSelectHistory={wrappedHistory} headingId="pwa-sheet-history-heading" variant="sheet" />
+            {chat ? <SessionNavigation chat={{ ...chat, onNew: () => switchChatAfter(null, chat.onNew), onSelect: (row) => switchChatAfter(row.key, () => chat.onSelect(row)) }} devices={navigation.devices} idPrefix="pwa-sheet" /> : <>
+              <WorkspaceRunningPiSection activeDevice={activeDevice} endpoints={navigation.endpoints} activeEndpointId={navigation.activeEndpointId} selectedHistoryId={navigation.selectedHistoryId} snapshotReady={navigation.snapshotReady} completedEndpointIds={navigation.completedEndpointIds} onSelectEndpoint={wrappedEndpoint} headingId="pwa-sheet-running-heading" variant="sheet" />
+              <WorkspaceHistorySection activeDevice={activeDevice} history={navigation.history} historyListStatus={navigation.historyListStatus} onRetryHistory={navigation.onRetryHistory} selectedHistoryId={navigation.selectedHistoryId} onSelectHistory={wrappedHistory} headingId="pwa-sheet-history-heading" variant="sheet" />
+            </>}
           </div>
-          <WorkspaceNavigationFooter className="pwa-session-sheet-foot" variant="sheet" devices={navigation.devices} activeDeviceId={navigation.activeDeviceId} pairingPresence={navigation.pairingPresence} deviceActivity={navigation.deviceActivity} onPair={wrappedPair} onSelectDevice={wrappedDevice} onRename={wrappedRename} onRemove={wrappedRemove} onSettings={wrappedSettings} autoFocusSettings={autoFocusSettings} onOverlayChange={handleDeviceOverlayChange} />
+          <WorkspaceNavigationFooter className="pwa-session-sheet-foot" variant="sheet" purpose={chat ? "manage" : "choose"} devices={navigation.devices} activeDeviceId={navigation.activeDeviceId} pairingPresence={navigation.pairingPresence} deviceActivity={navigation.deviceActivity} onPair={wrappedPair} onSelectDevice={wrappedDevice} onRename={wrappedRename} onRemove={wrappedRemove} onSettings={wrappedSettings} autoFocusSettings={autoFocusSettings} onOverlayChange={handleDeviceOverlayChange} />
         </div>
       </Drawer.Body>
     </Drawer.Content>

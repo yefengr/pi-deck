@@ -1,7 +1,7 @@
 import { expect, test } from "playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inner, observeWire, pairPage, prepareContext, startWorld } from "./fixture";
+import { inner, observeWire, pairPage, prepareContext, reply, startLiveSession, startWorld } from "./fixture";
 
 const RETRY_MESSAGE = "fixture-retry-twice 浏览器重试样本";
 const QUEUED_MESSAGE = "取消后保留的排队消息";
@@ -16,15 +16,13 @@ test("真实 Host：Relay 重连恢复正在等待的重试，取消后保留队
     writeFileSync(settingsPath, JSON.stringify({ ...settings,
       retry: { enabled: true, maxRetries: 2, baseDelayMs: RETRY_DELAY_MS, provider: { maxRetries: 0 } },
     }));
-    const project = await world.cli("project", "add", world.project);
+    await world.cli("project", "add", world.project);
     await world.host(); await world.online();
     await prepareContext(context, world);
     const page = await context.newPage();
     const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
-    await page.getByRole("button", { name: `启动 ${project.name}`, exact: true }).click();
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
-    await page.getByRole("button", { name: /进入.*的会话/ }).click();
+    await startLiveSession(page, wire);
     const input = page.getByPlaceholder("向 Pi 发送消息…");
     const send = page.getByRole("button", { name: "发送消息", exact: true });
     const cancel = page.getByRole("button", { name: "取消重试", exact: true });
@@ -52,7 +50,7 @@ test("真实 Host：Relay 重连恢复正在等待的重试，取消后保留队
     await cancel.click();
     await expect.poll(() => wire.received.map(inner).some((frame) => frame?.type === "retry_cancel_result" && frame.result === "accepted" && frame.retry_id === original?.retry_id)).toBe(true);
     await expect(cancel).toHaveCount(0);
-    await expect(page.locator(".pwa-message-list").getByText("local fixture", { exact: true })).toBeVisible();
+    await expect(reply(page)).toHaveCount(2);
     expect(world.inputs.filter((input) => input.text.includes(RETRY_MESSAGE))).toHaveLength(1);
     expect(world.inputs.filter((input) => input.text.includes(QUEUED_MESSAGE))).toHaveLength(1);
   } finally {

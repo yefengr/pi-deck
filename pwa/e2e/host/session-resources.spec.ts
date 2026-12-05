@@ -1,7 +1,7 @@
 import { expect, test } from "playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inner, observeWire, pairPage, prepareContext, startWorld } from "./fixture";
+import { inner, observeWire, pairPage, prepareContext, startEmptyLiveSession, startWorld } from "./fixture";
 
 test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送", async ({ browser }) => {
   const world = await startWorld();
@@ -13,14 +13,12 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
         if (selected !== undefined) throw new Error('Expected no selection');
       } });
     };`);
-    const project = await world.cli("project", "add", world.project);
+    await world.cli("project", "add", world.project);
     await world.host(); await world.online(); await prepareContext(context, world);
     const page = await context.newPage();
     const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
-    await page.getByRole("button", { name: `启动 ${project.name}`, exact: true }).click();
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
-    await page.getByRole("button", { name: /进入.*的会话/ }).click();
+    const inputBaseline = await startEmptyLiveSession(page, world, wire);
     const composer = page.getByPlaceholder("向 Pi 发送消息…");
     const send = page.getByRole("button", { name: "发送消息", exact: true });
     await expect(composer).toBeEnabled();
@@ -28,7 +26,7 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     await send.click();
     await expect(page.getByText("Pi Deck 暂不支持此扩展弹窗，已安全取消。", { exact: true })).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    expect(world.inputs).toHaveLength(0);
+    expect(world.inputs).toHaveLength(inputBaseline);
 
     const name = "deck-attachment-fixture.txt";
     const content = Buffer.from("附件原件字节\nDeck synthetic file\n");
@@ -45,7 +43,7 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
     expect(download.suggestedFilename()).toBe(name);
     expect(readFileSync(await download.path())).toEqual(content);
-    expect(world.inputs).toHaveLength(1);
-    expect(world.inputs[0].text).toContain("带附件的正式消息");
+    expect(world.inputs).toHaveLength(inputBaseline + 1);
+    expect(world.inputs[inputBaseline].text).toContain("带附件的正式消息");
   } finally { await context.close(); await world.cleanup(); }
 });

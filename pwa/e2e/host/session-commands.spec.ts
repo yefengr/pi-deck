@@ -1,7 +1,7 @@
 import { expect, test } from "playwright/test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inner, observeWire, openConsole, pairPage, prepareContext, startWorld } from "./fixture";
+import { desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startEmptyLiveSession, startWorld } from "./fixture";
 
 const SKILL_NAME = "deck-a1-browser";
 const SKILL_BODY = "Only the native model input should contain this skill body.";
@@ -23,16 +23,15 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
   const context = await browser.newContext({ serviceWorkers: "block" });
   try {
     const skillFile = seedCommands(world);
-    const project = await world.cli("project", "add", world.project);
+    await world.cli("project", "add", world.project);
     await world.host();
     await world.online();
     await prepareContext(context, world);
     const page = await context.newPage();
     const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
-    await page.getByRole("button", { name: `启动 ${project.name}`, exact: true }).click();
-    await expect(page.locator('.pwa-console-row[data-state="ready"]')).toHaveCount(1);
-    await page.getByRole("button", { name: /进入.*的会话/ }).click();
+    const inputBaseline = await startEmptyLiveSession(page, world, wire);
+    const nav = desktopNavigation(page);
     const composer = page.getByPlaceholder("向 Pi 发送消息…");
     const send = page.getByRole("button", { name: "发送消息", exact: true });
     const timeline = page.locator(".pwa-message-list");
@@ -45,7 +44,7 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
     await send.click();
     await expect.poll(() => received().some((frame) => frame?.type === "action_error" && frame.action === "session_compact")).toBe(true);
     await expect(composer).toHaveValue(cannotCompact);
-    expect(world.inputs).toHaveLength(0);
+    expect(world.inputs).toHaveLength(inputBaseline);
 
     await composer.fill("");
     await composer.pressSequentially("/skill:deck-a1");
@@ -53,18 +52,18 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
     await expect(command).toBeVisible();
     await command.click();
     await expect(composer).toHaveValue(`/skill:${SKILL_NAME} `);
-    expect(world.inputs).toHaveLength(0);
+    expect(world.inputs).toHaveLength(inputBaseline);
     await send.click();
     await expect(timeline.getByText("local fixture", { exact: true })).toBeVisible();
-    expect(world.inputs[0].text).toContain(SKILL_BODY);
-    expect(world.inputs[0].text).toContain(skillFile);
+    expect(world.inputs[inputBaseline].text).toContain(SKILL_BODY);
+    expect(world.inputs[inputBaseline].text).toContain(skillFile);
     await expect(timeline.getByText(`/skill:${SKILL_NAME}`, { exact: true })).toBeVisible();
     expect(JSON.stringify(received())).not.toContain(skillFile);
 
     const endCount = () => received().filter((frame) => frame?.type === "timeline_event" && (frame.event as { kind?: string })?.kind === "run_end").length;
-    await expect.poll(endCount).toBeGreaterThanOrEqual(1);
-    await openConsole(page);
-    await page.getByRole("button", { name: /进入.*的会话/ }).click();
+    await expect.poll(endCount).toBeGreaterThanOrEqual(2);
+    await nav.getByTestId("chat-new").click();
+    await selectSession(sessionRows(nav, "online"));
     await expect(timeline.getByText(`/skill:${SKILL_NAME}`, { exact: true })).toBeVisible();
     expect(JSON.stringify(received())).not.toContain(skillFile);
 

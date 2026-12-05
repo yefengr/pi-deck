@@ -1,0 +1,113 @@
+import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { Endpoint } from "@pi-deck/protocol/outer";
+import { expect, test } from "vitest";
+import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import type { TimelineSessionSummary } from "./timeline-store";
+import { buildUnifiedSessions, type BuildUnifiedSessionsOptions, type UnifiedSessionDeviceRead } from "./unified-sessions";
+
+const DEVICE = "laptop";
+const OTHER = "desktop";
+const UNPAIRED = "unpaired";
+const CONTROL = "control";
+const RUNTIME = "runtime";
+const PROJECT = { project_id: "project", name: "Demo" };
+const SLOT = "slot-00001";
+const SESSION = "sess-00001";
+
+function slot(state: SlotSummary["state"], slotId = SLOT, sessionId = SESSION): SlotSummary {
+  return { slot_id: slotId, project_id: PROJECT.project_id, session_id: sessionId, state,
+    ...(["starting", "ready", "running", "stopping"].includes(state) ? { runtime_instance_id: RUNTIME } : {}) };
+}
+
+function endpoint(endpointId = SLOT, runtime = RUNTIME, working = false, startedAt = 1): Endpoint {
+  return { endpoint_id: endpointId, runtime_instance_id: runtime, metadata: { name: "Discovered Pi", working, started_at: startedAt } };
+}
+
+function history(deviceId: string, endpointId: string, sessionId: string, updatedAt: number, name?: string): TimelineSessionSummary {
+  return { id: `${deviceId}:${endpointId}:${sessionId}`, deviceId, endpointId, sessionId, leafId: null,
+    startedAt: 1, updatedAt, eventCount: 1, name, preview: "Local preview" };
+}
+
+function read(slots: SlotSummary[], controlReady = true, controlRuntimeId = CONTROL): UnifiedSessionDeviceRead {
+  return { slots, projects: [PROJECT], controlRuntimeId, controlReady };
+}
+
+function found(endpoints: Endpoint[], deviceId = DEVICE, controlRuntimeId = CONTROL): DiscoveredDevice {
+  return { deviceId, endpoints, controlRuntimeId };
+}
+
+function build(options: Partial<BuildUnifiedSessionsOptions>) {
+  return buildUnifiedSessions({ devices: [{ deviceId: DEVICE }, { deviceId: OTHER }], histories: [], reads: new Map(), onlineDevices: new Map(), ...options });
+}
+
+test("pairs history only by wire device, slot and session, without exposing unpaired records", () => {
+  const exact = history(DEVICE, SLOT, SESSION, 1, "  Local title  ");
+  const oldSession = history(DEVICE, SLOT, "previous-session", 4);
+  const otherSlot = history(DEVICE, "other-slot", SESSION, 3);
+  const anotherDevice = history(OTHER, SLOT, SESSION, 2);
+  const stopped = slot("stopped");
+  const list = build({
+    reads: new Map([[DEVICE, read([stopped])], [UNPAIRED, read([stopped])]]),
+    onlineDevices: new Map([[DEVICE, found([])], [OTHER, found([], OTHER)], [UNPAIRED, found([endpoint()], UNPAIRED)]]),
+    histories: [exact, oldSession, otherSlot, anotherDevice, history(UNPAIRED, SLOT, SESSION, 99)],
+  });
+  expect(list.online).toEqual([]);
+  expect(list.offline.map((row) => row.history)).toEqual([oldSession, otherSlot, anotherDevice, exact]);
+  expect(list.offline.slice(0, 3).every((row) => row.liveness === "history_only" && !row.canResume && !row.slot && row.title === "Local preview")).toBe(true);
+  expect(list.offline[3]).toMatchObject({ key: `${DEVICE}\0${SLOT}\0${SESSION}`, title: "Local title", history: exact, slot: stopped, canResume: true, liveness: "stopped" });
+});
+
+test("keeps failed, crashed and stopped slots actionable only with successful control, never unknown or offline", () => {
+  const stopped = slot("stopped");
+  const slots = [stopped, slot("unknown", "unknown"), slot("failed", "failed"), slot("crashed", "crashed")];
+  const local = history(DEVICE, SLOT, SESSION, 8);
+  const offline = build({ reads: new Map([[DEVICE, read(slots)]]), histories: [local] });
+  expect(offline.offline).toHaveLength(4);
+  expect(offline.offline[0]).toMatchObject({ liveness: "device_offline", history: local });
+  expect(offline.offline.every((row) => !row.canResume && !row.canStop)).toBe(true);
+  const onlineDevices = new Map([[DEVICE, found([])]]);
+  const unavailable = build({ reads: new Map([[DEVICE, read(slots, false)]]), onlineDevices });
+  expect(unavailable.offline.every((row) => !row.canResume && !row.canStop)).toBe(true);
+  const current = build({ reads: new Map([[DEVICE, read(slots)]]), onlineDevices });
+  expect(current.offline.filter((row) => row.canResume).map((row) => row.slot?.state)).toEqual(["crashed", "failed", "stopped"]);
+  expect(current.offline.find((row) => row.slotId === "unknown")).toMatchObject({ liveness: "unknown", canResume: false, canStop: false });
+});
+
+test("requires a matched runtime for stopping and leaves unmatched discoveries unbound", () => {
+  const slots = [slot("ready"), slot("running", "missing"), slot("stopped", "ended"), slot("starting", "begin"), slot("stopping", "end"), slot("ready", "matched")];
+  const discovered = [endpoint(SLOT, "next-runtime"), endpoint("ended"), endpoint("unlisted"), endpoint("matched")];
+  const local = history(DEVICE, SLOT, SESSION, 8);
+  const unlistedHistory = history(DEVICE, "unlisted", SESSION, 9);
+  const options = { reads: new Map([[DEVICE, read(slots)]]), onlineDevices: new Map([[DEVICE, found(discovered)]]), histories: [local, unlistedHistory] };
+  const list = build(options);
+  expect(list.online.find((row) => row.slotId === SLOT)).toMatchObject({ liveness: "unverified", canStop: false, history: local, endpoint: undefined });
+  expect(list.online.find((row) => row.key === `${DEVICE}\0${SLOT}\0`)).toMatchObject({ liveness: "unverified", canStop: false, hasLocalHistory: false, endpoint: discovered[0] });
+  expect(list.online.find((row) => row.slotId === "missing")).toMatchObject({ liveness: "unverified", canStop: false, canResume: false });
+  expect(list.online.filter((row) => row.working).map((row) => row.slotId)).toEqual(["begin", "end"]);
+  expect(list.online.filter((row) => row.canStop).map((row) => row.slotId)).toEqual(["matched"]);
+  expect(list.offline.find((row) => row.slotId === "ended")).toMatchObject({ liveness: "unverified", canResume: false });
+  expect(list.offline.find((row) => row.history === unlistedHistory)).toMatchObject({ liveness: "history_only", canResume: false });
+  const newGeneration = build({ ...options, onlineDevices: new Map([[DEVICE, found(discovered, DEVICE, "new-control")]]) });
+  expect(newGeneration.online.every((row) => row.liveness === "unverified" && !row.slot && !row.history && !row.canStop)).toBe(true);
+  expect(newGeneration.offline.every((row) => row.liveness === "history_only")).toBe(true);
+});
+
+test("orders completion, working, then idle by local activity and stable key, not discovery time", () => {
+  const slots = [slot("running", "working"), slot("ready", "done"), slot("ready", "idle-old"), slot("ready", "idle-new"), slot("ready", "a"), slot("ready", "b")];
+  const list = build({
+    reads: new Map([[DEVICE, read(slots)]]),
+    onlineDevices: new Map([
+      [DEVICE, found([endpoint("b", RUNTIME, false, 999), endpoint("idle-old", RUNTIME, false, 99), endpoint("idle-new"), endpoint("a"), endpoint("working", RUNTIME, true), endpoint("done")])],
+      [OTHER, found([endpoint("done", RUNTIME, true)], OTHER)],
+    ]),
+    histories: [history(DEVICE, "idle-old", SESSION, 5), history(DEVICE, "idle-new", SESSION, 10)],
+    completedEndpoints: new Map([[DEVICE, new Set(["working", "done"])]]),
+  });
+  expect(list.online.map((row) => `${row.deviceId}:${row.endpointId}`)).toEqual([
+    `${DEVICE}:done`, `${OTHER}:done`, `${DEVICE}:working`, `${DEVICE}:idle-new`, `${DEVICE}:idle-old`, `${DEVICE}:a`, `${DEVICE}:b`,
+  ]);
+  expect(list.online.filter((row) => row.completedUnseen).map((row) => row.key)).toEqual([`${DEVICE}\0done\0${SESSION}`]);
+  expect(list.online[0]).toMatchObject({ title: "Demo sess-000", updatedAt: undefined });
+  expect(list.online[1].title).toBe("Discovered Pi done");
+  expect(list.online[1].updatedAt).toBeUndefined();
+});

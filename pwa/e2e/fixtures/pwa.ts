@@ -233,8 +233,8 @@ export const test = base.extend<{ pwa: PwaFixture }>({
         });
 
         await page.reload();
-        // Relay 不可达时停在「正在查找 Pi」加载态（骨架屏），按结构等待。
-        await expect(page.locator(".pwa-console")).toBeVisible();
+        // 缓存的 Pi 不能打开在线会话；配对设备离线时等待新会话输入区。
+        await expect(page.getByTestId("chat-first-input")).toBeVisible();
         return workspace.seeded;
       },
     });

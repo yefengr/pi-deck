@@ -1,7 +1,8 @@
 import { createRef, useMemo, useState } from "react";
 import { NativeSelect } from "@mantine/core";
 import { PwaInstallContext, type InstallOffer, type PwaInstallState } from "@/components/pwa/pwa-install";
-import { ChoosePiWorkspace, ConnectionIssueWorkspace, TimelineWorkspace, UnpairedWorkspace } from "@/components/pwa/workspace-content";
+import { ConnectionIssueWorkspace, TimelineWorkspace, UnpairedWorkspace } from "@/components/pwa/workspace-content";
+import { LaunchComposer, NewSessionWorkspace, type NewSessionTarget } from "@/components/pwa/new-session-workspace";
 import { describeStartupFailure, StartupErrorView, StartupLoading } from "@/components/pwa/pwa-startup";
 import { PwaStatusError } from "@/components/pwa/pwa-app-actions";
 import { ServiceWorkerNotice } from "@/components/pwa/service-worker-register";
@@ -9,16 +10,25 @@ import { MessageList } from "@/components/pwa/message-list";
 import { ReadOnlyComposer } from "@/components/pwa/message-composer";
 import { useI18n } from "@/lib/i18n";
 import { galleryItems } from "./ui-state-fixtures";
-import { GALLERY_ENDPOINTS } from "./ui-state-shell-fixtures";
+import { GALLERY_DEVICES, GALLERY_PROJECTS, gallerySessionTargets } from "./ui-state-shell-fixtures";
 
-type MainScene = "first-run-prompt" | "first-run-ios" | "first-run-mac" | "choose-pi" | "relay-reconnecting" | "relay-retry" | "network"
+export function GalleryNewSession({ onResult }: { onResult: (message: string) => void }) {
+  const [draft, setDraft] = useState("");
+  const [target, setTarget] = useState<NewSessionTarget>({ deviceId: GALLERY_DEVICES[0].deviceId, projectId: GALLERY_PROJECTS[0].project_id });
+  return <TimelineWorkspace
+    timeline={<NewSessionWorkspace target={target} devices={gallerySessionTargets(GALLERY_DEVICES)} onSelect={setTarget} onMore={() => {}} />}
+    footer={<LaunchComposer newSession draft={draft} onDraftChange={setDraft} disabled={false} busy={false} onSend={() => onResult("已演示首条消息；未启动 Worker 或发送消息。")} />}
+  />;
+}
+
+type MainScene = "first-run-prompt" | "first-run-ios" | "first-run-mac" | "new-session" | "relay-reconnecting" | "relay-retry" | "network"
   | "startup-loading" | "startup-error" | "status-error" | "exited" | "browser-notice";
 
 const SCENES: { value: MainScene; label: string }[] = [
   { value: "first-run-prompt", label: "首次使用 · 可直接安装" },
   { value: "first-run-ios", label: "首次使用 · 添加到主屏幕" },
   { value: "first-run-mac", label: "首次使用 · 添加到程序坞" },
-  { value: "choose-pi", label: "多个在线 Pi 待选择" },
+  { value: "new-session", label: "新会话 · 选择电脑与项目" },
   { value: "relay-reconnecting", label: "无法连接 Relay · 重连中" },
   { value: "relay-retry", label: "无法连接 Relay · 可立即重试" },
   { value: "network", label: "网络不可用" },
@@ -48,7 +58,7 @@ export function UiStateMain() {
   const offer = FIRST_RUN_OFFERS[scene];
   const changeScene = (next: MainScene) => { setScene(next); setResult(""); setErrorDismissed(false); setNoticeDismissed(false); };
   const content = offer ? <FirstRun key={scene} offer={offer} onResult={setResult} />
-    : scene === "choose-pi" ? <ChoosePiWorkspace endpoints={GALLERY_ENDPOINTS} completedEndpointIds={new Set([GALLERY_ENDPOINTS[1].endpointId])} onSelect={() => setResult("已演示选择 Pi；未建立连接。")} />
+    : scene === "new-session" ? <GalleryNewSession onResult={setResult} />
       : scene === "relay-reconnecting" ? <ConnectionIssueWorkspace kind="relay" stage="reconnecting" busy onRetry={() => {}} retryDisabled />
         : scene === "relay-retry" ? <ConnectionIssueWorkspace kind="relay" stage="retry" busy={false} onRetry={() => setResult("已演示立即重试；不连接远程服务。")} retryDisabled={false} />
           : scene === "network" ? <ConnectionIssueWorkspace kind="network" stage="reconnecting" busy onRetry={() => {}} retryDisabled />

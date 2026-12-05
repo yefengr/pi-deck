@@ -1,0 +1,115 @@
+import { ActionIcon, Button, Menu, UnstyledButton } from "@mantine/core";
+import { ChevronDown, Ellipsis, History, MessagesSquare, Plus, RefreshCw, RotateCcw, Square } from "lucide-react";
+import { useState } from "react";
+import type { PendingOperation } from "@/lib/control/operation-ledger";
+import { getMessages, useI18n } from "@/lib/i18n";
+import type { PwaDeviceRecord } from "@/lib/pwa/db";
+import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
+import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
+import { RunningIndicator } from "./running-indicator";
+import { useMenuExitAction, usePwaMenuTransition } from "./use-pwa-motion";
+import { displayDevice } from "./workspace-device-control";
+import "./chat-workspace.css";
+
+export type ChatNavigation = {
+  online: readonly UnifiedSession[];
+  offline: readonly UnifiedSession[];
+  selectedKey: string | null;
+  pending: readonly PendingOperation[];
+  queryableDevices: ReadonlySet<string>;
+  moreSlots: readonly string[];
+  busy: boolean;
+  onNew: () => void;
+  onRefresh: () => void;
+  onSelect: (row: UnifiedSession) => void;
+  onStop: (row: UnifiedSession) => void;
+  onResume: (row: UnifiedSession) => void;
+  onQuery: (entry: PendingOperation) => void;
+  onMoreSlots: (deviceId: string) => void;
+};
+
+type SessionAction = { kind: "stop" | "resume"; run: () => void };
+
+export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disabled = false }: { actions: readonly SessionAction[]; className: string; rowMenu?: boolean; disabled?: boolean }) {
+  const { t } = useI18n();
+  const transitionProps = usePwaMenuTransition();
+  const middlewares = useFloatingSafeMiddlewares();
+  const exitAction = useMenuExitAction();
+  const [opened, setOpened] = useState(false);
+  return <Menu opened={opened} onChange={(next) => {
+    if (!next || !exitAction.hasPending()) setOpened(next);
+  }} onExitTransitionEnd={exitAction.finish} position="bottom-end" returnFocus withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-device-menu)" transitionProps={transitionProps} middlewares={middlewares}>
+    <Menu.Target><ActionIcon className={className} type="button" aria-label={t.chat.sessionActions} title={t.chat.sessionActions} data-testid={rowMenu ? "chat-session-menu" : undefined} data-chat-opened={opened || undefined} disabled={disabled}><Ellipsis size={20} /></ActionIcon></Menu.Target>
+    <Menu.Dropdown className="pwa-peer-menu-panel pwa-menu-motion" inert={!opened || disabled} data-mantine-stop-propagation="true" onKeyDown={(event) => {
+      if (event.key === "Escape") event.stopPropagation();
+    }}>
+      {actions.map(({ kind, run }) => <Menu.Item key={kind} closeMenuOnClick={false} color={kind === "stop" ? "var(--pwa-error)" : undefined} leftSection={kind === "stop" ? <Square size={16} /> : <RotateCcw size={16} />} onClick={() => {
+        exitAction.queue(run);
+        setOpened(false);
+      }}>{t.chat[kind]}</Menu.Item>)}
+    </Menu.Dropdown>
+  </Menu>;
+}
+
+function ChatSessionRow({ row, deviceName, chat }: { row: UnifiedSession; deviceName: string; chat: ChatNavigation }) {
+  const { t } = useI18n();
+  const selected = row.key === chat.selectedKey;
+  const detail = row.projectName ? `${deviceName} · ${row.projectName}` : deviceName;
+  const actions: SessionAction[] = [];
+  if (row.canStop) actions.push({ kind: "stop", run: () => chat.onStop(row) });
+  if (row.canResume) actions.push({ kind: "resume", run: () => chat.onResume(row) });
+  return <div className="pwa-chat-session-row" data-testid="chat-session-row" data-liveness={row.liveness} data-current={selected || undefined}>
+    <UnstyledButton className="pwa-chat-session-select" type="button" aria-label={row.title} aria-description={detail} aria-current={selected ? "true" : undefined} title={row.title} onClick={() => { if (!selected) chat.onSelect(row); }}>
+      <span className="pwa-chat-session-copy"><strong>{row.title}</strong><span title={detail}>{detail}</span></span>
+      {row.working ? <RunningIndicator size="compact" label={t.actions.running} /> : !selected && row.completedUnseen ? <span className="pwa-notice-dot" role="img" aria-label={t.navigation.newReply} title={t.navigation.newReply} /> : null}
+    </UnstyledButton>
+    {actions.length ? <WorkspaceSessionMenu actions={actions} className="pwa-chat-row-menu" rowMenu disabled={chat.busy} /> : null}
+  </div>;
+}
+
+function pairedDeviceName(devices: readonly PwaDeviceRecord[], deviceId: string) {
+  const device = devices.find((item) => item.deviceId === deviceId);
+  return device ? displayDevice(device) : getMessages().devices.fallbackName(deviceId.slice(0, 8));
+}
+
+function PendingOperations({ chat, devices }: { chat: ChatNavigation; devices: readonly PwaDeviceRecord[] }) {
+  const { t } = useI18n();
+  if (!chat.pending.length) return null;
+  return <details className="pwa-chat-pending">
+    <summary data-testid="chat-pending">{t.chat.pending(chat.pending.length)} <ChevronDown size={16} aria-hidden="true" /></summary>
+    <p>{t.chat.pendingNote}</p>
+    <ul>
+      {chat.pending.map((entry) => <li key={`${entry.deviceId}:${entry.requestId}`}>
+        <span>{entry.operation === "start_slot" ? t.chat.pendingStart : t.chat.pendingResume}<small>{pairedDeviceName(devices, entry.deviceId)}</small></span>
+        <Button type="button" variant="transparent" data-testid="chat-query" disabled={chat.busy || !chat.queryableDevices.has(entry.deviceId)} onClick={() => chat.onQuery(entry)}>{t.chat.query}</Button>
+      </li>)}
+    </ul>
+  </details>;
+}
+
+export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavigation; devices: readonly PwaDeviceRecord[]; idPrefix: string }) {
+  const { t } = useI18n();
+  return <>
+    <div className="pwa-chat-nav-actions">
+      <Button className="pwa-chat-new-button" variant="light" type="button" data-testid="chat-new" leftSection={<Plus size={16} />} onClick={chat.onNew}>{t.chat.newSession}</Button>
+      <ActionIcon className="pwa-chat-refresh" type="button" data-testid="chat-refresh" aria-label={t.chat.refresh} title={t.chat.refresh} onClick={chat.onRefresh} disabled={chat.busy}><RefreshCw size={20} /></ActionIcon>
+    </div>
+    <PendingOperations chat={chat} devices={devices} />
+    {(["online", "offline"] as const).map((group) => {
+      const items = chat[group];
+      const online = group === "online";
+      const id = `${idPrefix}-chat-${group}`;
+      return <section key={group} className="pwa-nav-section pwa-chat-nav-group" aria-labelledby={id}>
+        <h2 className="pwa-nav-section-heading" id={id}>{online ? <MessagesSquare size={16} /> : <History size={16} />}{online ? t.chat.onlineSessions : t.chat.offlineSessions}</h2>
+        {!items.length ? <p className="pwa-nav-empty">{online ? t.chat.noOnlineSessions : t.chat.noOfflineSessions}</p> : null}
+        {items.map((row) => <ChatSessionRow key={row.key} row={row} deviceName={pairedDeviceName(devices, row.deviceId)} chat={chat} />)}
+      </section>;
+    })}
+    {chat.moreSlots.length ? <div className="pwa-chat-nav-more">
+      {chat.moreSlots.map((deviceId) => {
+        const label = `${t.chat.moreSlots} · ${pairedDeviceName(devices, deviceId)}`;
+        return <Button type="button" key={deviceId} variant="transparent" data-testid="chat-more-slots" title={label} disabled={chat.busy} onClick={() => chat.onMoreSlots(deviceId)}>{label}</Button>;
+      })}
+    </div> : null}
+  </>;
+}

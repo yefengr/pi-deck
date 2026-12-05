@@ -1,0 +1,244 @@
+import { expect, test } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { detailToolItems, galleryItems } from "@/dev/ui-state-fixtures";
+import { getMessages } from "@/lib/i18n";
+import {
+  ReaderWorkspace, assistantText, navigationDiff, publicationEvent, publishedCode, publishedError,
+  publishedImage, publishedMarkdown, publishedNotes, publishedWaiting, sentAttachmentItems, timelineItem,
+  thoughtItems, toolResult, verificationGuide, verificationLog, type ReaderSceneOptions,
+} from "./readers-fixtures";
+import { captureScene, prepareScene, renderScene, type SceneLayout } from "./scenes";
+
+const TOOL_BODY = ".pwa-tool-reader-scroll";
+const FILE_BODY = ".pwa-file-reader-scroll";
+const PROCESS_GROUP = ".pwa-process-group";
+
+async function click(selector: string, index = 0) {
+  const target = () => document.querySelectorAll<HTMLButtonElement>(selector).item(index);
+  await expect.poll(target).not.toBeNull();
+  await userEvent.click(target());
+}
+
+/** 可见性必须落在实际视口内，而非仅存在于折叠区域或滚动内容的屏外。 */
+async function visible(selector: string, text?: string) {
+  await expect.poll(() => [...document.querySelectorAll<HTMLElement>(selector)].some(element => {
+    if (text !== undefined && !element.textContent?.includes(text)) return false;
+    if (!element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    const rect = element.getBoundingClientRect();
+    const scroll = element.closest('.pwa-tool-reader-scroll, .pwa-file-reader-scroll, .pwa-message-list');
+    const scroller = scroll?.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth
+      && rect.bottom > Math.max(0, scroller?.top ?? 0) && rect.top < Math.min(innerHeight, scroller?.bottom ?? innerHeight);
+  })).toBe(true);
+}
+
+async function reader(layout: SceneLayout, name: string) {
+  const dialog = page.getByRole("dialog", { name, exact: true });
+  await expect.element(dialog).toBeVisible();
+  await expect.poll(() => {
+    const element = dialog.element();
+    if (element.hasAttribute("data-pwa-moving") || getComputedStyle(element).opacity !== "1") return null;
+    const rect = element.getBoundingClientRect();
+    return [Math.round(rect.right), Math.round(rect.width), Math.round(rect.height)];
+  }).toEqual(layout === "desktop" ? [1440, 720, 900] : [390, 390, 844]);
+}
+
+async function expandGroups() {
+  for (const group of document.querySelectorAll<HTMLButtonElement>(`${PROCESS_GROUP} button.pwa-process-head[aria-expanded="false"]`)) {
+    await userEvent.click(group);
+    await expect.element(page.elementLocator(group)).toHaveAttribute("aria-expanded", "true");
+  }
+}
+
+async function openTool(index = 0) {
+  await expandGroups();
+  await click(".pwa-tool-card .pwa-tool-action", index);
+}
+
+async function openFile(id: string, image = false) {
+  const selector = `[data-publication-id="${id}"]`;
+  if (image) {
+    await expect.poll(() => document.querySelector<HTMLImageElement>(`${selector} .pwa-published-image img`)?.naturalWidth ?? 0).toBeGreaterThan(0);
+    await click(`${selector} .pwa-published-image`);
+  } else {
+    await visible(`${selector} a[download]`);
+    const action = page.elementLocator(document.querySelector(`${selector} .pwa-published-actions`)!).getByRole("button", { name: getMessages().files.view, exact: true });
+    await action.click();
+  }
+}
+
+const fileItems = (file: Parameters<typeof publicationEvent>[0], text: string) => [assistantText(text), timelineItem(publicationEvent(file))];
+const mixedTools = galleryItems("tool-types", false).filter(item => item.kind === "event" && item.event.event_id.startsWith("types-")
+  && !["types-edit-only", "types-edit-a", "types-edit-b", "types-end"].includes(item.event.event_id));
+const summaryTools = detailToolItems();
+const summaries = galleryItems("summaries", false);
+const documentItems = [assistantText("我把导航的检查步骤、运行命令和回归观察整理成了文档。"),
+  toolResult("write", { path: "docs/navigation-checklist.md", content: verificationGuide }, "Successfully wrote to docs/navigation-checklist.md")];
+
+function scene(layout: SceneLayout, name: string, options: ReaderSceneOptions, inspect: () => Promise<void>) {
+  test(`${layout}-${name}`, async () => {
+    await prepareScene(layout);
+    const screen = await renderScene(<ReaderWorkspace {...options} />);
+    try {
+      await visible(".pwa-message-list");
+      await inspect();
+      await captureScene("readers", layout, name);
+    } finally {
+      await screen.unmount();
+    }
+  });
+}
+
+scene("desktop", "tool-summary-expanded", { items: mixedTools }, async () => {
+  await expandGroups();
+  await visible(".pwa-process-head[aria-expanded='true']");
+  for (const type of ["eye", "terminal", "search", "file-diff", "pencil"]) await visible(`.pwa-tool-card svg.lucide-${type}`);
+  await visible(".pwa-tool-card .pwa-tool-diff", "+2−1");
+});
+
+scene("desktop", "tool-demand-details", { items: summaryTools, running: true }, async () => {
+  await openTool();
+  await reader("desktop", `${getMessages().tools.actionRead} pwa/src/components/pwa/tool-reader.tsx`);
+  await visible(`${TOOL_BODY} .pwa-reader-source-text`, "按需返回的完整读取结果");
+});
+
+scene("mobile", "tool-details-loading", { items: summaryTools, running: true, detailsReply: "loading" }, async () => {
+  await openTool(1);
+  await reader("mobile", `${getMessages().tools.actionCommand} pnpm typecheck`);
+  await visible(`${TOOL_BODY} .pwa-tool-notice`, getMessages().tools.detailsLoading);
+});
+
+scene("mobile", "tool-details-error", { items: summaryTools, running: true, detailsReply: "error" }, async () => {
+  await openTool(1);
+  await reader("mobile", `${getMessages().tools.actionCommand} pnpm typecheck`);
+  await visible(`${TOOL_BODY} .pwa-tool-notice`, getMessages().tools.detailsUnavailable);
+  await expect.element(page.getByRole("button", { name: getMessages().common.retry, exact: true })).toBeVisible();
+});
+
+scene("mobile", "tool-details-live-preview", { items: summaryTools, running: true }, async () => {
+  await openTool(2);
+  await reader("mobile", `${getMessages().tools.actionCommand} pnpm test`);
+  await visible(`${TOOL_BODY} .pwa-tool-notice`, getMessages().tools.detailsPreview);
+  await visible(`${TOOL_BODY} .pwa-reader-log`, "运行中的输出预览");
+});
+
+const runCommand = "pnpm --filter pwa test:component:workspace";
+scene("desktop", "tool-command-and-output", { items: [assistantText("接下来跑定向验证，检查项目切换、导航焦点和只读历史。"),
+  toolResult("bash", { command: runCommand }, verificationLog)] }, async () => {
+  await openTool();
+  await reader("desktop", `${getMessages().tools.actionCommand} ${runCommand}`);
+  await visible(`${TOOL_BODY} .pwa-reader-command`, runCommand);
+  await visible(`${TOOL_BODY} .pwa-reader-log`, "离线历史不触发会话重启");
+});
+
+scene("mobile", "tool-search-and-results", { items: mixedTools }, async () => {
+  await openTool(2);
+  await reader("mobile", `${getMessages().tools.actionSearch} TOOL_TYPE_ICONS`);
+  await visible(".pwa-reader-search", "TOOL_TYPE_ICONS");
+  await visible(".pwa-reader-search", "pwa/src");
+  await visible(".pwa-reader-block", "tool-card.tsx:16");
+});
+
+scene("desktop", "tool-diff-reader", { items: [assistantText("项目恢复逻辑已调整，离线历史继续保留只读入口。"),
+  toolResult("edit", { path: "src/workspace/navigation.ts" }, "Successfully replaced 1 block(s) in src/workspace/navigation.ts.", { patch: navigationDiff })] }, async () => {
+  await openTool();
+  await reader("desktop", `${getMessages().tools.actionEdit} src/workspace/navigation.ts`);
+  await visible(`${TOOL_BODY} .pwa-reader-diff-row.pwa-reader-diff-add`, "离线历史保持只读");
+  await visible(`${TOOL_BODY} .pwa-reader-diff-row.pwa-reader-diff-remove`, '"hidden"');
+});
+
+scene("mobile", "thinking-reader", { items: thoughtItems }, async () => {
+  await expandGroups();
+  await click(".pwa-thinking-process-row-action");
+  await reader("mobile", getMessages().timeline.thinkingTrace);
+  await visible(".pwa-thinking-reader-scroll strong", "先梳理导航状态");
+  await visible(".pwa-thinking-reader-scroll p", "不自动启动 Pi");
+});
+
+scene("desktop", "compaction-summary", { items: summaries }, async () => {
+  await click(".pwa-summary-action");
+  await reader("desktop", getMessages().summaryReader.compaction);
+  await visible(".pwa-summary-reader-scroll p", "保留当前目标、草稿与阅读上下文");
+});
+
+scene("mobile", "branch-summary", { items: summaries }, async () => {
+  await click(".pwa-summary-action", 1);
+  await reader("mobile", getMessages().summaryReader.branchSummary);
+  await visible(".pwa-summary-reader-scroll p", "此分支使用内存中的演示数据");
+});
+
+scene("desktop", "document-markdown", { items: documentItems }, async () => {
+  await openTool();
+  await reader("desktop", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
+  await visible(`${TOOL_BODY} .pwa-file-markdown h1`, "工作区导航验收指南");
+  await visible(`${TOOL_BODY} .pwa-file-markdown table`, "保留滚动位置");
+  await visible(`${TOOL_BODY} .pwa-code-block code`, "test:component:workspace");
+});
+
+scene("mobile", "document-contents", { items: documentItems }, async () => {
+  await openTool();
+  await reader("mobile", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
+  await page.getByRole("button", { name: getMessages().files.contents, exact: true }).click();
+  const contents = page.getByRole("menu", { name: getMessages().files.contents, exact: true });
+  await expect.element(contents.getByRole("menuitem", { name: "核对滚动位置", exact: true })).toBeVisible();
+  await expect.poll(() => getComputedStyle(contents.element()).opacity).toBe("1");
+  await visible(".pwa-reader-toc [aria-current='location']", "工作区导航验收指南");
+});
+
+scene("mobile", "published-markdown", { items: fileItems(publishedMarkdown, "示例已经发布，可以直接打开对照 Markdown 排版。"), files: "ready" }, async () => {
+  await openFile(publishedMarkdown.publication_id);
+  await reader("mobile", publishedMarkdown.file_name);
+  await visible(`${FILE_BODY} .pwa-file-markdown h1`, "阅读与对话并排");
+  await visible(`${FILE_BODY} .pwa-code-block code`, "const panel");
+});
+
+scene("desktop", "published-code", { items: fileItems(publishedCode, "导航状态选择函数已发布，可直接核对源码。"), files: "ready" }, async () => {
+  await openFile(publishedCode.publication_id);
+  await reader("desktop", publishedCode.file_name);
+  await visible(`${FILE_BODY} .pwa-file-plain`, "export function selectProject");
+  await visible(`${FILE_BODY} .pwa-reader-file-info`, getMessages().files.plainText);
+});
+
+scene("mobile", "published-plain-text", { items: fileItems(publishedNotes, "这是本轮验收记录的纯文本版本。"), files: "ready" }, async () => {
+  await openFile(publishedNotes.publication_id);
+  await reader("mobile", publishedNotes.file_name);
+  await visible(`${FILE_BODY} .pwa-file-plain`, "返回会话：保持原阅读位置");
+});
+
+scene("mobile", "published-image", { items: fileItems(publishedImage, "打开布局草图可查看大图。"), files: "ready" }, async () => {
+  await openFile(publishedImage.publication_id, true);
+  await reader("mobile", publishedImage.file_name);
+  await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-file-image-stage img")?.naturalWidth ?? 0).toBe(640);
+  await visible(".pwa-file-image-stage img");
+  await visible(".pwa-file-zoom", "100%");
+});
+
+scene("mobile", "published-fetch-states", { items: [assistantText("正在从电脑获取这两份附件原件。"),
+  timelineItem(publicationEvent(publishedWaiting)), timelineItem(publicationEvent(publishedError))], files: "states" }, async () => {
+  await visible(`[data-publication-id="${publishedWaiting.publication_id}"] [role="status"]`, "50%");
+  await visible(`[data-publication-id="${publishedError.publication_id}"] [role="alert"]`, getMessages().files.unavailable);
+});
+
+scene("desktop", "published-offline-original", { items: fileItems(publishedMarkdown, "历史里保存了已发布文件的名称与大小。"), files: "offline" }, async () => {
+  await visible(".pwa-published-file", publishedMarkdown.file_name);
+  await visible(".pwa-published-file", getMessages().files.offline);
+  expect(document.querySelector(".pwa-published-actions button, .pwa-published-actions a")).toBeNull();
+});
+
+scene("desktop", "sent-image-original", { items: sentAttachmentItems, files: "ready" }, async () => {
+  const name = "界面截图.png";
+  await page.getByRole("button", { name: getMessages().attachments.view(name), exact: true }).click();
+  await reader("desktop", name);
+  await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-file-image-stage img")?.naturalWidth ?? 0).toBe(640);
+  await visible(".pwa-file-image-stage img");
+  await visible(".pwa-file-zoom", "100%");
+});
+
+scene("mobile", "sent-attachment-cards", { items: sentAttachmentItems, files: "ready" }, async () => {
+  await visible('.pwa-attachment-card[data-attachment-id="sent-photo"]', "界面截图.png");
+  await expect.poll(() => document.querySelector<HTMLImageElement>('img.pwa-attachment-thumb[alt="界面截图.png"]')?.naturalWidth ?? 0).toBe(96);
+  await visible('.pwa-attachment-card[data-attachment-id="sent-notes"]', "调整说明.md");
+  for (const file of ["界面截图.png", "调整说明.md"]) {
+    await expect.element(page.getByRole("button", { name: getMessages().attachments.view(file), exact: true })).toBeEnabled();
+  }
+});

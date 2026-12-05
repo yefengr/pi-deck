@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { useLocalStorage } from "@mantine/hooks";
+import { ActionIcon } from "@mantine/core";
+import { useLocalStorage, useMediaQuery } from "@mantine/hooks";
+import { Plus } from "lucide-react";
 import { type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
 import { PwaDesktopNavigation } from "@/components/pwa/pwa-desktop-chrome";
 import { PwaMobileNavigation } from "@/components/pwa/pwa-mobile-chrome";
@@ -22,7 +24,7 @@ import { SessionStatusCard, type SessionStatusProps } from "./session-status";
 import { SessionStatusDrawer } from "./session-status-drawer";
 import { useSessionStatusSpace } from "./use-session-status-space";
 import { swipeBlocked, SWIPE_EDGE_EXCLUSION_PX } from "./swipe-guards";
-import { DESKTOP_LAYOUT_QUERY, MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
+import { CHAT_STATUS_DRAWER_QUERY, DESKTOP_LAYOUT_QUERY, MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 
 function focusable(element: HTMLElement | null): element is HTMLElement {
   return Boolean(element?.isConnected && !element.matches(":disabled") && !element.closest('[aria-hidden="true"], [inert]') && element.getClientRects().length > 0);
@@ -94,8 +96,12 @@ export function PwaWorkspaceLayout({
   const [sheetFocusOrigin, setSheetFocusOrigin] = useState<HTMLElement | null>(null);
   const [mainElement, setMainElement] = useState<HTMLElement | null>(null);
   const [showSessionStatusCard] = useSessionStatusCardPreference();
-  // 桌面卡片受开关控制；移动触发、抽屉与手势仍由原 sessionStatus 决定。
-  const desktopStatus = showSessionStatusCard ? sessionStatus : undefined;
+  const chatMode = Boolean(navigation.chat);
+  const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY);
+  const statusDrawerQuery = chatMode ? CHAT_STATUS_DRAWER_QUERY : MOBILE_LAYOUT_QUERY;
+  const useStatusDrawer = useMediaQuery(statusDrawerQuery);
+  // 会话优先布局按视口切换卡片与抽屉；独立旧布局保留原主区宽度预算。
+  const desktopStatus = showSessionStatusCard && (!chatMode || !useStatusDrawer) ? sessionStatus : undefined;
   const [statusOpen, setStatusOpen] = useState(false);
   const [statusMounted, setStatusMounted] = useState(false);
   const statusBlockedRef = useRef(false);
@@ -125,7 +131,7 @@ export function PwaWorkspaceLayout({
       closeStatus();
     });
   }, [statusMounted, onOpenSettings, closeBackgroundOverlay, closeStatus]);
-  useSessionStatusSpace(mainElement, Boolean(desktopStatus));
+  useSessionStatusSpace(mainElement, !chatMode && Boolean(desktopStatus));
   const openStatus = useCallback(() => {
     if (statusPresentFrameRef.current !== null) {
       cancelAnimationFrame(statusPresentFrameRef.current);
@@ -139,14 +145,14 @@ export function PwaWorkspaceLayout({
     if (!sessionStatus || settingsRoute.open || transitioning || sheetOpen || statusMounted || statusPresentFrameRef.current !== null || (mainElement && swipeBlocked(mainElement))) return;
     flushSync(() => setStatusMounted(true));
     statusPresentFrameRef.current = requestAnimationFrame(() => {
-      if (!window.matchMedia(MOBILE_LAYOUT_QUERY).matches) {
+      if (!window.matchMedia(statusDrawerQuery).matches) {
         cancelPendingStatus();
         return;
       }
       statusPresentFrameRef.current = null;
       setStatusOpen(true);
     });
-  }, [sessionStatus, settingsRoute.open, transitioning, sheetOpen, statusMounted, mainElement, cancelPendingStatus]);
+  }, [sessionStatus, settingsRoute.open, transitioning, sheetOpen, statusMounted, mainElement, cancelPendingStatus, statusDrawerQuery]);
   useEffect(() => () => {
     if (statusPresentFrameRef.current !== null) cancelAnimationFrame(statusPresentFrameRef.current);
   }, []);
@@ -158,11 +164,11 @@ export function PwaWorkspaceLayout({
   }, [mainElement]);
   useSwipe(mainElement, { direction: "left", enabled: Boolean(sessionStatus) && !settingsRoute.open && !transitioning && (!statusOpen || statusDrag.gesture === "dragging"), onSwipe: () => { if (!statusBlockedRef.current) presentStatus(); }, canSwipe: () => !statusBlockedRef.current && (!sheetOpen || Boolean(rootRef.current?.querySelector('.pwa-session-sheet[data-swipe-drag]'))) && statusDrag.canSwipe(), drag: statusDrag.drag });
   useEffect(() => {
-    const media = window.matchMedia(MOBILE_LAYOUT_QUERY);
+    const media = window.matchMedia(statusDrawerQuery);
     const close = () => { if (!media.matches) closeStatus(); };
     media.addEventListener("change", close);
     return () => media.removeEventListener("change", close);
-  }, [closeStatus]);
+  }, [closeStatus, statusDrawerQuery]);
   useLayoutEffect(() => {
     if (settingsRoute.open || !sessionStatus || transitioning || sheetOpen) cancelPendingStatus();
   }, [settingsRoute.open, sessionStatus, transitioning, sheetOpen, cancelPendingStatus]);
@@ -326,7 +332,7 @@ export function PwaWorkspaceLayout({
       const activeElement = document.activeElement;
       const navigationOwnsFocus = activeElement instanceof HTMLElement && (
         document.getElementById("pwa-desktop-navigation")?.contains(activeElement)
-        || Boolean(activeElement.closest(".pwa-device-panel, .pwa-peer-menu-panel"))
+        || Boolean(activeElement.closest(".pwa-device-panel, .pwa-peer-menu-panel:not(.pwa-chat-target-panel)"))
       );
       if (navigationOwnsFocus) sidebarToggleRef.current?.focus({ preventScroll: true });
     }
@@ -368,16 +374,17 @@ export function PwaWorkspaceLayout({
   const backLabel = settingsRoute.origin?.kind === "navigation" ? t.settings.backToNavigation : t.settings.backToWorkspace;
   const settingsView = settingsRoute.open ? "settings" : "workspace";
 
-  return <div ref={rootRef} className="pwa-root" style={{ "--pwa-sidebar-width": `${sidebarWidth.width}px` } as React.CSSProperties} data-sidebar-resizing={sidebarWidth.dragging || undefined} data-view={settingsView} data-view-transition={transitioning || workspaceDrag.dragging || undefined} data-sidebar-collapsed={sidebarCollapsed || undefined}>
+  return <div ref={rootRef} className="pwa-root" style={{ "--pwa-sidebar-width": `${sidebarWidth.width}px` } as React.CSSProperties} data-sidebar-resizing={sidebarWidth.dragging || undefined} data-view={settingsView} data-view-transition={transitioning || workspaceDrag.dragging || undefined} data-sidebar-collapsed={sidebarCollapsed || undefined} data-chat-workspace={chatMode || undefined}>
     <div className="pwa-status-backdrop" aria-hidden="true" />
     <div ref={workspaceRef} className="pwa-workspace-view" inert={settingsRoute.open || undefined}>
     <div className="pwa-layout">
-      <div id="pwa-desktop-navigation" className="pwa-desktop-navigation" inert={sidebarCollapsed} aria-hidden={sidebarCollapsed || undefined}><PwaDesktopNavigation navigation={desktopNavigation} collapsed={sidebarCollapsed} /></div>
+      <div id="pwa-desktop-navigation" className="pwa-desktop-navigation" inert={sidebarCollapsed} aria-hidden={sidebarCollapsed || undefined}>{!chatMode || !mobileLayout ? <PwaDesktopNavigation navigation={desktopNavigation} collapsed={sidebarCollapsed} /> : null}</div>
       <div className="pwa-sidebar-resizer" role="separator" aria-label={t.navigation.resizeSidebar} aria-orientation="vertical" aria-controls="pwa-desktop-navigation" aria-valuemin={SIDEBAR_MIN_WIDTH} aria-valuemax={sidebarWidth.cap} aria-valuenow={sidebarWidth.width} tabIndex={sidebarWidth.enabled ? 0 : -1} aria-hidden={!sidebarWidth.enabled || undefined} onPointerDown={sidebarWidth.onPointerDown} onKeyDown={sidebarWidth.onKeyDown} onDoubleClick={sidebarWidth.onDoubleClick} />
       {/* 收展入口展开时在侧栏品牌行右端，收起后在会话标题区左端。 */}
       <SidebarToggle ref={sidebarToggleRef} collapsed={sidebarCollapsed} onToggle={toggleSidebar} />
-      <main ref={setMainElement} className="pwa-main" data-connection={connectionState}>
-        <WorkspaceTitleBar {...titleBar} navigationExpanded={sheetOpen} onOpenNavigation={presentNavigation} onOpenStatus={sessionStatus ? presentStatus : undefined} statusExpanded={statusOpen} />
+      {!mobileLayout && sidebarCollapsed && navigation.chat ? <ActionIcon className="pwa-chat-collapsed-new" type="button" data-testid="chat-new" aria-label={t.chat.newSession} title={t.chat.newSession} onClick={navigation.chat.onNew}><Plus size={20} /></ActionIcon> : null}
+      <main ref={setMainElement} className="pwa-main" data-connection={connectionState} data-chat-status-card={chatMode && Boolean(desktopStatus) || undefined}>
+        <WorkspaceTitleBar {...titleBar} chatMode={chatMode} navigationExpanded={sheetOpen} onOpenNavigation={presentNavigation} onOpenStatus={sessionStatus ? presentStatus : undefined} statusExpanded={statusOpen} />
         <div ref={noticesRef} className="pwa-main-notices">
           {toast}
           {operationNotifications}

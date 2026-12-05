@@ -8,9 +8,9 @@
 
 ## 实现规则
 - 协议来自 `@pi-deck/protocol/outer`、`control`、`session`；`src/lib/pi-deck` 是浏览器适配，不重定义 wire schema。
-- 控制在线与在线 Worker 分开。配对成功只保存设备并打开控制台；绝不对控制入口发送 `session_hello`。
-- 控制响应严格匹配设备、控制代次、独立页面 channel、请求 ID 与响应类型。启动/恢复不自动重发；结果未知只读查询。
-- 本地 IndexedDB `pi-deck` 与 `pi-deck-*` 浏览器存储独立；缓存不是在线或授权证明。离线历史只读，不隐式恢复。
+- 控制在线与在线 Worker 分开。首次配对保存设备并打开「新会话」；打开空态、切换目标不启动 Worker，提交首条消息才可发起启动。绝不对控制入口发送 `session_hello`。
+- 控制响应严格匹配设备、控制代次、独立页面 channel、请求 ID 与响应类型。启动／恢复不自动重发；结果未知只读查询原请求。自动交接消息只接受匹配原意图的直接成功回包及目标会话的发送门槛；查账成功只刷新列表，不导航或投递。
+- 本地 IndexedDB `pi-deck` 与 `pi-deck-*` 浏览器存储独立；缓存不是在线或授权证明。仅本地历史、未核对历史和离线电脑的历史只读；恢复只开放给已确认可恢复的槽位，`unknown` 禁止恢复或停止。
 - 复用 Mantine 与现有业务 CSS，不更换视觉/动效体系。颜色、字体、层级、圆角、动效引用 `--pwa-*`；保持44px点击区、系统字体、减少动态效果支持。
 - 修改 Modal/Drawer/Menu/Popover，须验证 Portal、最上层 Escape、焦点返回、滚动锁及退出交接；保留既有手势和阅读器生命周期。
 - 不删除成熟组件单测。旧完整 PwaApp v2 集成夹具保存于 `src/test/phase3/pwa-app-v2.browser.test.tsx.fixture`，作为迁移对照；真实 Worker 集成场景单独运行。
@@ -21,7 +21,7 @@
 在 `pwa/`：
 - `pnpm typecheck` / `pnpm lint`
 - `pnpm test:unit`：全部 Node 单测。
-- `pnpm test:component:workspace`：设备控制与会话工作区组件（串行隔离焦点）。
+- `pnpm test:component:workspace`：会话工作区及电脑管理组件（串行隔离焦点）。
 - `pnpm test:component`：保留全量 Browser Mode 入口；本地通常只跑直接受影响文件。
 - `pnpm build`：生产构建；`pnpm start`：本机 Vite preview。
 - `pnpm test:e2e`：完整本地浏览器套件（生产预览桌面／窄屏回归和真实 loopback Relay + 临时 Host + SDK Worker）。只运行后者时使用 `pnpm test:e2e:host`，需要先有根生产构建。

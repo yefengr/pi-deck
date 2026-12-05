@@ -1,12 +1,14 @@
-import { expect, type BrowserContext, type Page } from "playwright/test";
+import { expect, type BrowserContext, type Locator, type Page } from "playwright/test";
 import { randomUUID } from "node:crypto";
+import { DEFAULT_CONTROL_TIMEOUT_MS } from "../../src/lib/control/control-client";
 import { parseTimelineEventV2 } from "@pi-deck/protocol/session";
 import { fixture, eventually } from "../../../host/test/fixture.mjs";
 import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
 
 export async function startWorld() {
   const cleanups: (() => Promise<void>)[] = [];
-  const f = await fixture({ after: (fn: () => Promise<void>) => cleanups.push(fn) }, { hostname: "deck-browser-host" });
+  const hooks = { after: (fn: () => Promise<void>) => cleanups.push(fn) };
+  const f = await fixture(hooks, { hostname: "deck-browser-host" });
   const preview = await startStaticPreview({ host: "127.0.0.1", port: 0 });
   const address = preview.httpServer.address();
   if (!address || typeof address === "string") throw new Error("preview address missing");
@@ -14,6 +16,10 @@ export async function startWorld() {
   const relayUrl = `ws://127.0.0.1:${f.server!.port}`;
   return { ...f, baseURL, relayUrl,
     online: async () => eventually(async () => (await f.cli("status")).relay_online),
+    createPeer: async (hostname: string) => {
+      const peer = await fixture(hooks, { hostname, relay: false });
+      return { ...peer, online: async () => eventually(async () => (await peer.cli("status")).relay_online) };
+    },
     cleanup: async () => {
       await new Promise<void>((resolve, reject) => preview.httpServer.close((error) => error ? reject(error) : resolve()));
       for (const cleanup of cleanups.reverse()) await cleanup();
@@ -21,7 +27,7 @@ export async function startWorld() {
   };
 }
 export type World = Awaited<ReturnType<typeof startWorld>>;
-export type Wire = { type?: string; purpose?: string; target?: { kind?: string; endpoint_id?: string }; ct?: string; [key: string]: unknown };
+export type Wire = { type?: string; purpose?: string; device_id?: string; target?: { kind?: string; endpoint_id?: string }; ct?: string; [key: string]: unknown };
 export function inner(frame: Wire): Record<string, unknown> | null {
   if (frame.type !== "route" || typeof frame.ct !== "string") return null;
   try { return JSON.parse(Buffer.from(frame.ct, "base64").toString("utf8")); } catch { return null; }
@@ -53,8 +59,11 @@ export async function observeWire(page: Page, world: World, options: { loseFirst
     server.onMessage((message) => {
       const frame = JSON.parse(String(message)) as Wire;
       received.push(frame);
-      if (options.loseFirstStartResult && !dropped && inner(frame)?.type === "start_slot_result") {
-        dropped = true; socket.close({ code: 1012, reason: "isolated test response loss" }); return;
+      const payload = inner(frame);
+      if (options.loseFirstStartResult && !dropped && payload?.type === "start_slot_result" && payload.status === "ok") {
+        // 只丢业务回执，保留连接；等待真实控制超时后由用户显式查账。
+        dropped = true;
+        return;
       }
       if (holdFirstSessionReady && inner(frame)?.type === "session_ready") {
         holdFirstSessionReady = false;
@@ -74,10 +83,17 @@ export async function observeWire(page: Page, world: World, options: { loseFirst
     release();
   } };
 }
+export async function finishPairing(page: Page, host: Pick<World, "cli">) {
+  const { code } = await host.cli("pair");
+  const dialog = page.getByRole("dialog");
+  // 成熟配对输入在凑齐8位时自动提交，不能再点击已退出的弹窗。
+  await dialog.getByPlaceholder("K7MP4Q2D").fill(code);
+  await expect(dialog).not.toBeVisible();
+}
+
 export async function pairPage(page: Page, world: World, wire: { received: Wire[] }) {
   await page.goto(`${world.baseURL}/app`);
   await expect.poll(() => wire.received.map((frame) => frame.type)).toContain("relay_info");
-  const { code } = await world.cli("pair");
   const trigger = page.getByRole("button", { name: "开始配对", exact: true });
   await trigger.click();
   const dialog = page.getByRole("dialog");
@@ -86,11 +102,58 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
   await expect(dialog).not.toBeVisible();
   await expect(trigger).toBeFocused();
   await trigger.click();
-  // 成熟配对输入在凑齐8位时自动提交，不能再点击已退出的弹窗。
-  await dialog.getByPlaceholder("K7MP4Q2D").fill(code);
-  await expect(dialog).not.toBeVisible();
-  await expect(page.locator(".pwa-console-title")).toHaveText("deck-browser-host");
-  await expect(page.locator(".pwa-console-status")).toHaveText("设备控制在线");
+  await finishPairing(page, world);
+  await expect(page.getByTestId("chat-first-input")).toBeVisible();
+}
+
+export const lostStartTimeout = DEFAULT_CONTROL_TIMEOUT_MS + 10_000;
+const BOOTSTRAP_PROMPT = "隔离测试启动会话";
+export const composer = (page: Page) => page.getByPlaceholder("向 Pi 发送消息…");
+export const reply = (page: Page) => page.locator(".pwa-message-list").getByText("local fixture", { exact: true });
+export const desktopNavigation = (page: Page) => page.locator(".pwa-desktop-navigation");
+export function sessionRows(scope: Page | Locator, liveness: "online" | "stopped" | "unknown" | "history_only" | "device_offline" | "unverified") {
+  return scope.getByTestId("chat-session-row").and(scope.locator(`[data-liveness="${liveness}"]`));
+}
+export async function selectSession(row: Locator) {
+  await row.getByRole("button").and(row.locator("button:not([data-testid='chat-session-menu'])")).click();
+}
+export async function submitFirstMessage(page: Page, text: string, doubleClick = false) {
+  const input = page.getByTestId("chat-first-input");
+  await expect(input).toBeEditable();
+  await input.fill(text);
+  const send = page.getByTestId("chat-first-send");
+  if (doubleClick) await send.dblclick();
+  else await send.click();
+}
+export async function startLiveSession(page: Page, wire: { received: Wire[] }, text = BOOTSTRAP_PROMPT) {
+  const runEnds = () => wire.received.map(inner).filter((frame) => frame?.type === "timeline_event" && (frame.event as { kind?: string })?.kind === "run_end").length;
+  const before = runEnds();
+  await submitFirstMessage(page, text);
+  await expect.poll(runEnds).toBeGreaterThan(before);
+  await expect(reply(page)).toBeVisible();
+  await expect(composer(page)).toBeEnabled();
+}
+export async function renewSession(page: Page, world: World, wire: { received: Wire[] }) {
+  const offset = wire.received.length;
+  const original = (await world.cli("ps"))[0];
+  await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
+  await page.getByRole("menuitem", { name: /\/new.*新会话/ }).click();
+  const confirm = page.getByRole("dialog", { name: "开始新会话？" });
+  await confirm.getByRole("button", { name: "开始新会话", exact: true }).click();
+  await expect.poll(() => wire.received.slice(offset).map(inner).some((frame) => frame?.type === "action_ok" && frame.action === "session_new")).toBe(true);
+  const renewed = (await world.cli("ps"))[0];
+  expect(renewed.slot_id).toBe(original.slot_id);
+  expect(renewed.runtime_instance_id).toBe(original.runtime_instance_id);
+  expect(renewed.session_id).not.toBe(original.session_id);
+  await expect.poll(() => wire.received.slice(offset).map(inner).some((frame) => frame?.type === "session_ready" && frame.session_id === renewed.session_id)).toBe(true);
+  await expect(reply(page)).toHaveCount(0);
+  return renewed;
+}
+export async function startEmptyLiveSession(page: Page, world: World, wire: { received: Wire[] }) {
+  // Pi Deck 没有本地启动槽位的 CLI；通过真实 /new 清空测试前置的启动轮次，而不碰模型输入记录。
+  await startLiveSession(page, wire);
+  await renewSession(page, world, wire);
+  return world.inputs.length;
 }
 /** 本地历史样本只用于离线读取回归；不伪造当前 Worker 的正式提交或时间线回包。 */
 export async function seedReadOnlyHistory(page: Page, deviceId: string, slotId: string) {
@@ -110,12 +173,4 @@ export async function seedReadOnlyHistory(page: Page, deviceId: string, slotId: 
       tx.oncomplete = () => { db.close(); resolve(); }; tx.onerror = () => reject(tx.error);
     });
   }, { deviceId, slotId, event });
-}
-
-export async function openConsole(page: Page) {
-  const desktop = page.locator(".pwa-desktop-navigation .pwa-console-entry button");
-  if (await desktop.isVisible()) { await desktop.click(); return; }
-  await page.locator(".pwa-session-trigger").click();
-  await page.locator(".pwa-session-sheet .pwa-console-entry button").click();
-  await expect(page.locator(".pwa-session-sheet")).not.toBeVisible();
 }

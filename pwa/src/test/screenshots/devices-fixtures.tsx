@@ -1,0 +1,203 @@
+import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type SlotSummary } from "@pi-deck/protocol/control";
+import type { DeviceState, Endpoint, OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
+import type { OwnerKeyPair } from "@/lib/pi-deck/types";
+import { makePwaDeviceId, openPwaDatabase, type PwaDeviceRecord } from "@/lib/pwa/db";
+import { DEFAULT_RELAY_META_NAME } from "@/lib/pwa/runtime-config";
+import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
+
+const RELAY_URL = "http://127.0.0.1:8787";
+const CONTROL_RUNTIME = "dc02f351-d63b-4f07-a4b4-0521c09cee00";
+const PROJECT_CURSOR = "dc02f351-d63b-4f07-a4b4-0521c09cee01";
+const PROJECT: ProjectSummary = { project_id: "b51fe8bc-1d04-44f8-96cc-2588986d6070", name: "Design System" };
+const STUDIO_PROJECT: ProjectSummary = { project_id: "b51fe8bc-1d04-44f8-96cc-2588986d6073", name: "Studio Notes" };
+const MORE_PROJECTS: ProjectSummary[] = [
+  { project_id: "b51fe8bc-1d04-44f8-96cc-2588986d6071", name: "Sample Docs" },
+  { project_id: "b51fe8bc-1d04-44f8-96cc-2588986d6072", name: "Demo API" },
+];
+
+function computer(name: string, seed: number): PwaDeviceRecord {
+  const deviceId = btoa(String.fromCharCode(...new Uint8Array(32).fill(seed)));
+  return { id: makePwaDeviceId(deviceId), deviceId, nickname: name, relayUrl: RELAY_URL, pairedAt: "2026-01-01T00:00:00Z" };
+}
+
+export const DEMO_MAC = computer("Demo Mac", 1);
+export const STUDIO_MAC = computer("Studio Mac", 2);
+export const TRAVEL_MAC = computer("Travel Mac", 3);
+export const DEMO_PROJECT = PROJECT.name;
+export const EXTRA_PROJECT = MORE_PROJECTS[0].name;
+export const STUDIO_PROJECT_NAME = STUDIO_PROJECT.name;
+export const OFFLINE_TITLE = "整理出差计划";
+export const OFFLINE_REPLY = "行程和会议资料已归档，可以在离线时继续查看这段记录。";
+
+export const RUNNING: SlotSummary = {
+  slot_id: "44f00ea1-bae0-491c-b4be-45e5df1148f1", project_id: PROJECT.project_id,
+  session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee02", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee03", state: "running",
+};
+export const STUDIO_READY: SlotSummary = {
+  slot_id: "44f00ea1-bae0-491c-b4be-45e5df1148f2", project_id: STUDIO_PROJECT.project_id,
+  session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee09", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee10", state: "ready",
+};
+export const STOPPED: SlotSummary = {
+  slot_id: "345fc5eb-228a-4671-832d-096e944ca8f0", project_id: PROJECT.project_id,
+  session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee04", state: "stopped",
+};
+export const UNKNOWN: SlotSummary = {
+  slot_id: "7e9b58d4-9e36-4512-aa04-f2ceed0380ef", project_id: PROJECT.project_id,
+  session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee05", state: "unknown",
+};
+export const STARTED_ID = "a003c2fe-0c93-4085-a1ed-4cc4001ad008";
+export const STARTED_PI = "组件目录检查";
+export const RESUMED_PI = "界面回归检查";
+export const RUNNING_PI = "控件状态检查";
+
+export function slotName(slotId: string) {
+  return `${PROJECT.name} ${slotId.slice(0, 8)}`;
+}
+
+type Listener = (value: unknown) => void;
+export type RelaySceneOptions = {
+  projects?: "empty" | "paged" | "loading";
+  slots?: readonly SlotSummary[];
+  studioSlots?: readonly SlotSummary[];
+  start?: "rejected" | "unconfirmed";
+};
+
+/** 沿用 PwaApp 浏览器测试的 Relay 替身：输入输出为正式协议，操作只修改临时数据，不打开 socket。 */
+export class DeviceSceneRelay {
+  static current: DeviceSceneRelay | null = null;
+  static options: RelaySceneOptions = {};
+
+  state = "idle";
+  readonly ownerId: string;
+  readonly requests: ControlRequest[] = [];
+  subscribed = false;
+  private readonly listeners = new Map<string, Set<Listener>>();
+  private readonly options = DeviceSceneRelay.options;
+  private slots = [...(this.options.slots ?? [])];
+
+  constructor(options: { identity: OwnerKeyPair }) {
+    this.ownerId = publicKeyToRelayId(options.identity.publicKey);
+    DeviceSceneRelay.current = this;
+  }
+
+  on(event: string, listener: Listener) {
+    const registered = this.listeners.get(event) ?? new Set();
+    registered.add(listener);
+    this.listeners.set(event, registered);
+    return () => { registered.delete(listener); };
+  }
+
+  private emit(event: string, value: unknown) {
+    for (const listener of this.listeners.get(event) ?? []) listener(value);
+  }
+
+  async connect() { this.state = "open"; }
+
+  subscribeDevices(ids: string[]) {
+    this.subscribed = ids.includes(DEMO_MAC.deviceId);
+    return this.state === "open";
+  }
+
+  close() {
+    this.state = "closed";
+    this.emit("state", this.state);
+  }
+
+  publishDiscovery() {
+    const endpointsFrom = (slots: readonly SlotSummary[]) => slots.flatMap((slot) => {
+      if (!slot.runtime_instance_id) return [];
+      const endpoint: Endpoint = {
+        endpoint_id: slot.slot_id,
+        runtime_instance_id: slot.runtime_instance_id,
+        metadata: { name: slot.slot_id === STARTED_ID ? STARTED_PI : slot.slot_id === STOPPED.slot_id ? RESUMED_PI : RUNNING_PI, working: slot.state === "running" },
+      };
+      return [endpoint];
+    });
+    const discovery: DeviceState[] = [
+      { type: "device_state", device_id: DEMO_MAC.deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, endpoints: endpointsFrom(this.slots) },
+      { type: "device_state", device_id: STUDIO_MAC.deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, endpoints: endpointsFrom(this.options.studioSlots ?? []) },
+      { type: "device_state", device_id: TRAVEL_MAC.deviceId, online: false },
+    ];
+    for (const frame of discovery) this.emit("control", frame);
+  }
+
+  sendRoute(route: OwnerRoute) {
+    if (route.purpose !== "control" || this.state !== "open") return false;
+    const request = decodeControlRequest(route.ct);
+    this.requests.push(request);
+    if (request.type === "start_slot" && this.options.start === "unconfirmed") return false;
+    queueMicrotask(() => {
+      if (this.state !== "open") return;
+      const response = this.reply(request, route.device_id === DEMO_MAC.deviceId);
+      if (!response) return;
+      const reply: RouteToOwner = { ...route, target_owner_id: this.ownerId, delivery_id: `delivery_${request.request_id}`, ct: encodeControlResponse(response) };
+      this.emit("route", reply);
+    });
+    return true;
+  }
+
+  private updateSlot(slot: SlotSummary) {
+    this.slots = [...this.slots.filter((item) => item.slot_id !== slot.slot_id), slot];
+    this.publishDiscovery();
+    return slot;
+  }
+
+  private reply(request: ControlRequest, primary: boolean): ControlResponse | undefined {
+    const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+    const ok = { ...head, status: "ok" as const };
+    switch (request.type) {
+      case "list_projects":
+        if (primary && this.options.projects === "loading") return;
+        return { ...ok, type: "list_projects_result", result: {
+          items: !primary ? [STUDIO_PROJECT] : this.options.projects === "empty" ? [] : request.cursor ? MORE_PROJECTS : [PROJECT],
+          ...(primary && this.options.projects === "paged" && !request.cursor ? { next_cursor: PROJECT_CURSOR } : {}),
+        } };
+      case "list_slots":
+        if (primary && this.options.projects === "loading") return;
+        return { ...ok, type: "list_slots_result", result: { items: primary ? this.slots : [...(this.options.studioSlots ?? [])] } };
+      case "start_slot": {
+        if (this.options.start === "rejected") return { ...head, type: "start_slot_result", status: "error", error: { code: "missing_credentials" } };
+        const slot = this.updateSlot({ slot_id: STARTED_ID, project_id: request.project_id, session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee06", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee07", state: "ready" });
+        return { ...ok, type: "start_slot_result", result: { operation: request.type, slot } };
+      }
+      case "resume_slot": {
+        const slot = this.slots.find((item) => item.slot_id === request.slot_id && item.session_id === request.session_id);
+        if (!slot) return { ...head, type: "resume_slot_result", status: "error", error: { code: "not_found" } };
+        const resumed = this.updateSlot({ ...slot, state: "ready", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee08" });
+        return { ...ok, type: "resume_slot_result", result: { operation: request.type, slot: resumed } };
+      }
+      case "stop_slot": {
+        const slot = this.slots.find((item) => item.slot_id === request.slot_id && item.runtime_instance_id === request.runtime_instance_id);
+        if (!slot) return { ...head, type: "stop_slot_result", status: "error", error: { code: "not_found" } };
+        return { ...ok, type: "stop_slot_result", result: this.updateSlot({ slot_id: slot.slot_id, project_id: slot.project_id, session_id: slot.session_id, state: "stopped" }) };
+      }
+      case "get_operation_result":
+        return { ...head, type: "get_operation_result_result", status: "error", error: { code: "not_found" } };
+    }
+  }
+}
+
+async function seedOfflineHistory() {
+  const scope = { deviceId: TRAVEL_MAC.deviceId, endpointId: STOPPED.slot_id, sessionId: STOPPED.session_id, leafId: "scene-offline-leaf" };
+  const common = { session_id: scope.sessionId, leaf_id: scope.leafId };
+  const timestamp = Date.now();
+  await mergeTimelineEvents(scope, [
+    { ...common, kind: "user", event_id: "user", event_seq: 1, group_id: "user-turn", message_id: "user", origin: "pwa", sender_ref: "scene-owner", delivery: "normal", status: "committed", timestamp, blocks: [{ type: "text", text: OFFLINE_TITLE }] },
+    { ...common, kind: "assistant", event_id: "reply", event_seq: 2, group_id: "reply-turn", status: "complete", timestamp: timestamp + 1_000, blocks: [{ type: "text", text: OFFLINE_REPLY }] },
+    { ...common, kind: "run_end", event_id: "end", event_seq: 3, group_id: "reply-turn", status: "complete", timestamp: timestamp + 2_000 },
+  ]);
+  await saveTimelineSessionDetails(scope, { name: OFFLINE_TITLE });
+}
+
+export async function seedDeviceScene(withOfflineHistory = false) {
+  const db = await openPwaDatabase();
+  await Promise.all(db.tables.map((table) => table.clear()));
+  await db.devices.bulkPut([DEMO_MAC, STUDIO_MAC, TRAVEL_MAC]);
+  if (withOfflineHistory) await seedOfflineHistory();
+  const metadata = document.createElement("meta");
+  metadata.name = DEFAULT_RELAY_META_NAME;
+  metadata.content = RELAY_URL;
+  document.head.append(metadata);
+  return () => { metadata.remove(); };
+}
