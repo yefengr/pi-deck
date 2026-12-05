@@ -118,7 +118,7 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     expect(Math.abs(row.getBoundingClientRect().left - cardBox.left - inset)).toBeLessThanOrEqual(1);
     expect(parseFloat(getComputedStyle(note).paddingLeft)).toBeCloseTo(inset);
     expect(row.getBoundingClientRect().top).toBeGreaterThan(note.getBoundingClientRect().bottom);
-    expect(cardBox.bottom - row.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(8);
+    expect(Math.abs(cardBox.bottom - row.getBoundingClientRect().bottom - inset)).toBeLessThanOrEqual(1);
     await screen.getByTestId("chat-query").click();
     expect(events).toEqual(["stop:live", "refresh", "more:travel", "query:pending-operation"]);
   } finally { await screen.unmount(); }
@@ -218,7 +218,13 @@ test("target menu supports keyboard and paging; composer respects IME and the En
     const firstProject = menu.getByRole("menuitem", { name: "Office Mac · Project A" }).element();
     const offlineItem = menu.getByRole("menuitem", { name: "Travel Mac · Project C" });
     const officeName = menu.getByText("Office Mac", { exact: true }).element().getBoundingClientRect();
-    const travelName = menu.getByText("Travel Mac", { exact: true }).element().getBoundingClientRect();
+    const travelHeading = menu.getByText("Travel Mac", { exact: true }).element();
+    const travelName = travelHeading.getBoundingClientRect();
+    const groupStyle = getComputedStyle(travelHeading.closest(".pwa-chat-projects")!);
+    const compactGap = groupStyle.getPropertyValue("--pwa-space-2xs").trim();
+    expect(groupStyle.marginTop).toBe(compactGap);
+    expect(groupStyle.paddingTop).toBe(compactGap);
+    expect(groupStyle.borderTopStyle).toBe("solid");
     const projectLabel = firstProject.querySelector(".mantine-Menu-itemLabel")!.getBoundingClientRect();
     const more = menu.getByTestId("chat-more-projects").element().getBoundingClientRect();
     expect(Math.abs(projectLabel.left - officeName.left)).toBeLessThanOrEqual(1);

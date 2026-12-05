@@ -57,8 +57,8 @@ function detailsReply(request: DetailsOpen) {
     leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision: 1 } as const;
 }
 
-test("delayed details show a separate spinner and only retryable terminal failures can issue a new request", async () => {
-  await page.viewport(390, 844);
+test.each([1280, 320])("delayed details show a separate spinner and only retryable terminal failures can issue a new request at width %s", async width => {
+  await page.viewport(width, 844);
   const { common, tools } = getMessages();
   const { screen, requests, controller, body } = await mountDetails();
   const retry = screen.getByRole("button", { name: common.retry, exact: true });
@@ -78,12 +78,34 @@ test("delayed details show a separate spinner and only retryable terminal failur
     controller.receive(failure);
     const alert = screen.getByRole("alert");
     await expect.element(alert).toHaveTextContent(tools.detailsUnavailable);
-    expect(alert.element()).toHaveClass("pwa-reader-error");
     expect(body()).toHaveAttribute("aria-busy", "false");
     expect(body().querySelector(".pwa-spin")).toBeNull();
     expect(execution.textContent).toBe(tools.status.running);
-    await expect.element(retry).toHaveAttribute("data-variant", "default");
-    expect(retry.element()).toHaveClass("pwa-button");
+    await expect.element(retry).toHaveAttribute("data-variant", "transparent");
+    const reason = alert.element();
+    const button = retry.element();
+    const card = reason.closest(".pwa-reader-error")!;
+    expect(reason.querySelector("svg.lucide-circle-alert")).toHaveAttribute("aria-hidden", "true");
+    expect(button).toHaveClass("pwa-button");
+    expect(button.closest(".pwa-reader-error")).toBe(card);
+    expect(reason.contains(button)).toBe(false);
+
+    const cardBox = card.getBoundingClientRect();
+    const reasonBox = reason.getBoundingClientRect();
+    const buttonBox = button.getBoundingClientRect();
+    expect(buttonBox.height).toBeGreaterThanOrEqual(44);
+    expect(buttonBox.width).toBeGreaterThanOrEqual(44);
+    expect(buttonBox.right).toBeLessThanOrEqual(cardBox.right);
+    expect(buttonBox.bottom).toBeLessThanOrEqual(cardBox.bottom);
+    expect(body().scrollWidth).toBe(body().clientWidth);
+    if (width === 1280) {
+      expect(buttonBox.left).toBeGreaterThan(reasonBox.right);
+      expect(reasonBox.top + reasonBox.height / 2).toBeCloseTo(buttonBox.top + buttonBox.height / 2, 0);
+    } else {
+      expect(buttonBox.top).toBeGreaterThan(reasonBox.bottom);
+      const notice = reason.querySelector("p")!;
+      expect(notice.clientHeight).toBeGreaterThan(parseFloat(getComputedStyle(notice).lineHeight));
+    }
 
     await retry.click();
     await expect.poll(() => requests.length).toBe(2);
@@ -93,8 +115,10 @@ test("delayed details show a separate spinner and only retryable terminal failur
     expect(body()).toHaveAttribute("aria-busy", "true");
     controller.receive({ ...failure, ...detailsReply(second), code: "too_large", retryable: false });
     await expect.element(alert).toHaveTextContent(tools.detailsTooLarge);
+    expect(alert.element().closest(".pwa-reader-error")).not.toBeNull();
     expect(body()).toHaveAttribute("aria-busy", "false");
     await expect.element(retry).not.toBeInTheDocument();
+    expect(requests).toHaveLength(2);
   } finally { await screen.unmount(); controller.cancel(); }
 });
 
@@ -340,7 +364,10 @@ test("Write presents submitted content once, hides the receipt and keeps real fa
     expect(body.textContent).not.toContain("content:");
     flushSync(fail);
     await expect.element(screen.getByText("Attempted write content")).toBeVisible();
-    expect(body.textContent).toContain("Disk is full");
+    const alert = screen.getByRole("alert");
+    await expect.element(alert).toHaveTextContent("Disk is full");
+    expect(alert.element()).toHaveClass("pwa-reader-error");
+    expect(getComputedStyle(alert.element()).flexWrap).toBe("nowrap");
   } finally { await screen.unmount(); }
 });
 

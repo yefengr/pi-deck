@@ -106,10 +106,10 @@ function ToolDetailsFeedback({ state, onRetry }: { state: ToolDetailsState; onRe
   </p>;
   if (state.phase !== "error") return null;
   const notice = state.error === "offline" ? t.tools.detailsOffline : state.error === "invalid" ? t.tools.detailsInvalid : state.error === "too_large" ? t.tools.detailsTooLarge : t.tools.detailsUnavailable;
-  return <>
-    <div className="pwa-reader-error" role="alert"><CircleAlert size={16} aria-hidden="true" /><p className="pwa-tool-notice">{notice}</p></div>
-    {state.retryable === true ? <Button variant="default" onClick={onRetry}>{t.common.retry}</Button> : null}
-  </>;
+  return <div className="pwa-reader-error pwa-tool-detail-error">
+    <div className="pwa-tool-detail-error-reason" role="alert"><CircleAlert size={16} aria-hidden="true" /><p className="pwa-tool-notice">{notice}</p></div>
+    {state.retryable === true ? <Button variant="transparent" onClick={onRetry}>{t.common.retry}</Button> : null}
+  </div>;
 }
 
 /** 保留按需详情、退出快照和流式回看；外壳的 history／手势由 ReaderShell 统一处理。 */

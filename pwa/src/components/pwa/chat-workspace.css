@@ -28,7 +28,7 @@
 .pwa-root .pwa-chat-pending summary::-webkit-details-marker { display: none; }
 .pwa-root .pwa-chat-pending[open] summary > svg { transform: rotate(180deg); }
 .pwa-root .pwa-chat-pending p { margin: 0 0 var(--pwa-space-2xs); }
-.pwa-root .pwa-chat-pending ul { display: grid; gap: var(--pwa-space-2xs); margin: 0; padding-block: 0 var(--pwa-space-xs); list-style: none; }
+.pwa-root .pwa-chat-pending ul { display: grid; gap: var(--pwa-space-2xs); margin: 0; padding-block: 0 var(--pwa-space-sm); list-style: none; }
 .pwa-root .pwa-chat-pending li { display: flex; align-items: center; justify-content: space-between; gap: var(--pwa-space-2xs); }
 .pwa-root .pwa-chat-pending li > span { min-width: 0; overflow-wrap: anywhere; }
 .pwa-root .pwa-chat-pending li small { display: block; font-size: inherit; }
@@ -63,7 +63,7 @@
 @media (hover: hover) { .pwa-root .pwa-chat-target:not([aria-expanded="true"]):hover { background: var(--pwa-tonal-hover); } }
 .pwa-root .pwa-chat-target-panel { width: min(360px, calc(100vw - var(--pwa-space-md) - var(--pwa-safe-left) - var(--pwa-safe-right))); max-height: min(360px, var(--pwa-chat-project-available-height, 100dvh)); overflow: auto; overscroll-behavior: contain; }
 .pwa-root .pwa-chat-target-panel .mantine-Menu-itemLabel { white-space: normal; overflow-wrap: anywhere; }
-.pwa-root .pwa-chat-projects + .pwa-chat-projects { margin-top: var(--pwa-space-xs); padding-top: var(--pwa-space-xs); border-top: var(--pwa-hairline) solid var(--pwa-separator); }
+.pwa-root .pwa-chat-projects + .pwa-chat-projects { margin-top: var(--pwa-space-2xs); padding-top: var(--pwa-space-2xs); border-top: var(--pwa-hairline) solid var(--pwa-separator); }
 .pwa-root .pwa-chat-project-group { display: grid; align-items: baseline; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--pwa-space-xs); padding: var(--pwa-space-2xs) var(--pwa-space-menu-pad) 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); overflow-wrap: anywhere; }
 .pwa-root .pwa-chat-project-group > svg { align-self: center; }
 /* 子项跟电脑名称对齐：组头侧内边距、1em 行内图标和间隔。保留完整命中区。 */
