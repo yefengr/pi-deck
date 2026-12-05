@@ -49,6 +49,7 @@
 /* 移动抽屉：设置页式分组，组内细线、44px 行高。 */
 .pwa-root .pwa-session-status-drawer { background: var(--pwa-grouped-bg); border-radius: 0; }
 .pwa-root .pwa-session-status-head { padding-inline: 16px calc(4px + var(--pwa-safe-right)); background: var(--pwa-grouped-bg); }
+.pwa-root .pwa-session-status-drawer-title { font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-session-status-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px calc(16px + var(--pwa-safe-right)) max(24px, var(--pwa-safe-bottom)) 16px; }
 .pwa-root:has(.pwa-session-status-drawer) { --pwa-status-backdrop: var(--pwa-grouped-bg); }
 .pwa-root .pwa-session-status-content[data-mobile] .pwa-session-status-section + .pwa-session-status-section { margin-top: var(--pwa-space-lg); }

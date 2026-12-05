@@ -53,7 +53,7 @@ function ProjectTargetMenu({ target, devices, onSelect, onMore }: Omit<NewSessio
     }}>
       {devices.map(({ device, online, projects, loading, error, more }) => {
         const name = displayDevice(device);
-        return <div key={device.deviceId} role="group" aria-label={name}>
+        return <div key={device.deviceId} className="pwa-chat-projects" role="group" aria-label={name}>
           <Menu.Label className="pwa-chat-project-group"><Computer size={16} aria-hidden="true" /><span>{name}</span>{!online ? <span>{t.devices.status.offline}</span> : null}</Menu.Label>
           {projects.map((entry) => {
             const current = device.deviceId === target?.deviceId && entry.project_id === target.projectId;
@@ -77,7 +77,7 @@ export function NewSessionWorkspace({ target, devices, onSelect, onMore, onManag
   const error = online.find((entry) => entry.error)?.error;
   return <div className="pwa-chat-new-workspace">
     <div className="pwa-chat-new-content">
-      <BrandMark size={36} className="pwa-chat-new-mark" />
+      <BrandMark size={36} className="pwa-brand-mark pwa-chat-new-mark" />
       <h1>{online.length ? t.chat.startNew : t.chat.noOnlineComputers}</h1>
       {online.length ? <>
         <ProjectTargetMenu target={target} devices={devices} onSelect={onSelect} onMore={onMore} />

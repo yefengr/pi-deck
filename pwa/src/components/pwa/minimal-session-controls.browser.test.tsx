@@ -1,4 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { setLanguagePreference } from "@/lib/i18n";
 import { renderPwa } from "@/test/browser/render";
 import { PwaUiProvider } from "./pwa-ui-provider";
@@ -17,6 +18,30 @@ test("submits explicit identifiers without inventing a model catalog or success"
   expect(onSetModel).toHaveBeenCalledWith("local", "test-model");
   await expect.element(screen.getByText("尚未确认当前模型。", { exact: true })).toBeVisible();
   await screen.unmount();
+});
+
+test("keeps native tab order and keyboard submission for model and ping", async () => {
+  const onSetModel = vi.fn(() => true);
+  const onPing = vi.fn();
+  const screen = await renderPwa(<MinimalSessionControls {...defaults} onSetModel={onSetModel} onPing={onPing} />);
+  const provider = screen.getByLabelText("Provider", { exact: true });
+  const model = screen.getByLabelText("Model ID", { exact: true });
+  const submit = screen.getByRole("button", { name: "设置模型", exact: true });
+  const ping = screen.getByRole("button", { name: "检查连接", exact: true });
+  try {
+    await provider.fill("local");
+    await userEvent.tab();
+    await expect.element(model).toHaveFocus();
+    await userEvent.keyboard("test-model{Enter}");
+    expect(onSetModel).toHaveBeenCalledExactlyOnceWith("local", "test-model");
+    await userEvent.tab();
+    await expect.element(submit).toHaveFocus();
+    await userEvent.tab();
+    await expect.element(ping).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(onPing).toHaveBeenCalledOnce();
+    expect(onSetModel).toHaveBeenCalledOnce();
+  } finally { await screen.unmount(); }
 });
 
 test("shows transport failure and keeps submitted model unconfirmed", async () => {

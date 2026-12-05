@@ -30,6 +30,7 @@ type TestRelay = {
   state: string; ownerId: string; relayUrl: string;
   subscriptions: string[][]; routes: OwnerRoute[]; controls: Array<{ type: string; request_id?: string }>;
   emit: (event: string, value: unknown) => void;
+  close: () => void;
 };
 type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
 const harness = vi.hoisted(() => ({ relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false }));
@@ -155,9 +156,12 @@ async function waitForHello() {
   });
   return harness.channels[0];
 }
-function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION) {
+function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION, replyTo?: string) {
   const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id, session_id: sessionId, leaf_id: null, head_seq: 0, self_sender_ref: "self", ...(advanced ? { tool_details: 1 as const } : {}) });
+  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: replyTo ?? hello.id, session_id: sessionId, leaf_id: null, head_seq: 0, self_sender_ref: "self", ...(advanced ? { tool_details: 1 as const } : {}) });
+}
+function minimalControls(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  return screen.getByRole("region", { name: "Basic session controls", exact: true });
 }
 async function enterSession(advanced = false) {
   const screen = await renderPwa(<PwaApp />);
@@ -612,6 +616,70 @@ test.each(["silent", "unsupported_type"] as const)("a %s legacy retry subscripti
     expect(channel.frames.some((frame) => ["list_models", "session_status_request", "attachment_capabilities_request", "user_message_status_request"].includes(frame.type))).toBe(false);
     const db = await openPwaDatabase();
     expect(await db.events.count()).toBe(0);
+  } finally { await screen.unmount(); }
+});
+
+test("shows basic controls only after this session confirms the legacy capability", async () => {
+  const screen = await renderPwa(<PwaApp />);
+  const panel = minimalControls(screen);
+  try {
+    await discoverDevice(true);
+    const channel = await waitForHello();
+    await expect.element(panel).not.toBeInTheDocument();
+    readySession(channel, false, SESSION, "unrelated-request");
+    await expect.element(panel).not.toBeInTheDocument();
+    readySession(channel, false);
+    await expect.element(panel).toBeVisible();
+
+    const newSession = "88888888-8888-4888-8888-888888888888";
+    channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
+    await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
+    const replacement = harness.channels[1];
+    await expect.element(panel).not.toBeInTheDocument();
+    readySession(channel, false, newSession, replacement.frames.find((frame) => frame.type === "session_hello")!.id);
+    await expect.element(panel).not.toBeInTheDocument();
+    readySession(replacement, true, newSession);
+    await expect.element(screen.getByRole("button", { name: "Pi commands", exact: true })).toBeEnabled();
+    await expect.element(panel).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test.each(["network offline", "Relay retrying"] as const)("hides basic controls during %s without losing the draft", async (failure) => {
+  const { screen, channel } = await enterSession();
+  const panel = minimalControls(screen);
+  const input = screen.getByPlaceholder("Message your agent…");
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
+  try {
+    await expect.element(panel).toBeVisible();
+    await input.fill("Keep the draft while disconnected");
+    await expect.element(send).toBeEnabled();
+    if (failure === "network offline") window.dispatchEvent(new Event("offline"));
+    else harness.relays[0].close();
+    await vi.waitFor(() => expect(channel.closed).toBe(true));
+    await expect.element(send).toBeDisabled();
+    await expect.element(input).toHaveValue("Keep the draft while disconnected");
+    await expect.element(panel).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test.each([1280, 320])("aligns basic controls with the composer and keeps 44px targets at %ipx", async (width) => {
+  await page.viewport(width, 844);
+  const { screen } = await enterSession();
+  const panel = minimalControls(screen);
+  try {
+    await expect.element(panel).toBeVisible();
+    const bounds = panel.element().getBoundingClientRect();
+    const composer = document.querySelector(".pwa-composer-card")!.getBoundingClientRect();
+    expect(bounds.left).toBeCloseTo(composer.left, 0);
+    expect(bounds.right).toBeCloseTo(composer.right, 0);
+    for (const control of panel.element().querySelectorAll("input, button")) {
+      const target = control.getBoundingClientRect();
+      expect(target.height).toBeGreaterThanOrEqual(44);
+      expect(target.width).toBeGreaterThanOrEqual(44);
+      expect(target.left).toBeGreaterThan(bounds.left);
+      expect(target.right).toBeLessThan(bounds.right);
+    }
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   } finally { await screen.unmount(); }
 });
 

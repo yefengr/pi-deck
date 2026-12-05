@@ -8,11 +8,11 @@ import { renderStartApp } from "./startup-fixtures";
 async function openSettings(layout: SceneLayout, options: Parameters<typeof prepareScene>[1] = {}, offer?: "ios") {
   await prepareScene(layout, options);
   const screen = await renderStartApp({ offer });
-  const { chat, navigation } = getMessages();
+  const { navigation } = getMessages();
   await expect.element(screen.getByRole("heading", { name: /^(?:还没有配对的电脑|添加到主屏幕)$/ })).toBeVisible();
   if (layout === "mobile") await screen.getByRole("button", { name: navigation.open, exact: true }).click();
   const sidebar = layout === "mobile" ? screen.getByRole("dialog") : screen.getByRole("complementary", { name: navigation.workspaceNavigation });
-  await expect.element(sidebar.getByRole("region", { name: chat.onlineSessions, exact: true })).toBeVisible();
+  await expect.element(sidebar.getByRole("button", { name: navigation.pairComputer, exact: true })).toBeVisible();
   await sidebar.getByRole("button", { name: navigation.openSettings, exact: true }).click();
   await expect.element(screen.getByRole("heading", { level: 1, name: "设置" })).toBeVisible();
   return screen;

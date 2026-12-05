@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode, type Ref } from "react";
 import { Button, Radio, Switch, TextInput, UnstyledButton } from "@mantine/core";
-import { Check, ChevronLeft, ChevronRight, Download, Globe, Monitor, Moon, RotateCcw, Smartphone, Sun, Trash2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Download, Globe, Monitor, Moon, RefreshCw, RotateCcw, Smartphone, Sun, Trash2 } from "lucide-react";
 import { usePwaAppearance, type PwaAppearance } from "@/components/pwa/pwa-appearance";
 import { usePwaTextSize } from "@/components/pwa/use-pwa-text-size";
 import { setLanguagePreference, useI18n, type LanguagePreference } from "@/lib/i18n";
@@ -10,6 +10,7 @@ import { CopyButton } from "@/components/pwa/copy-button";
 import { InstallSteps, useInstallCopy, usePwaInstall, type InstallOffer } from "@/components/pwa/pwa-install";
 import { shortcutLabel, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
 import { useSessionStatusCardPreference } from "@/lib/pwa/session-status-card-preference";
+import { refreshPwaApp } from "@/lib/pwa/service-worker-update";
 import type { ConnectionViewState } from "@/components/pwa/workspace-view";
 import { version as pwaVersion } from "../../../package.json";
 
@@ -45,6 +46,7 @@ type SettingsPageProps = {
   backLabel: string;
   onClearData: () => void;
   onResetSettings?: (reset: () => void) => void;
+  onRefreshApp?: () => void | Promise<unknown>;
   onShowShortcuts: (origin: HTMLButtonElement) => void;
   titleRef?: Ref<HTMLHeadingElement>;
 };
@@ -65,7 +67,7 @@ function PersistedSettingsPage(props: Omit<SettingsPageProps, "preferences">) {
   return <SettingsPageContent {...props} preferences={{ language: preference, setLanguage: setLanguagePreference, enterSends, setEnterSends, showSessionStatusCard, setShowSessionStatusCard, textSize, setTextSize, textSizeFollowsSystem: followsSystem }} />;
 }
 
-function SettingsPageContent({ preferences, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, backLabel, onClearData, onResetSettings, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
+function SettingsPageContent({ preferences, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
   const [value, setValue] = useState(relayUrl);
   const [saving, setSaving] = useState(false);
   const savePendingRef = useRef(false);
@@ -188,11 +190,16 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
           <h2 id="pwa-about-heading" className="pwa-settings-section-title">{s.about}</h2>
           <CopyButton text={versionInfo} label={s.copyVersionInfo} />
         </div>
-        <dl className="pwa-card pwa-settings-group pwa-settings-versions">
-          <div className="pwa-settings-row"><dt>PWA</dt><dd data-version="pwa">{pwaVersion}</dd></div>
-          <div className="pwa-settings-row"><dt>Relay</dt><dd data-version="relay">{relayVersionText}</dd></div>
-          <div className="pwa-settings-row"><dt>{s.extension}</dt><dd data-version="extension">{extensionVersionText}</dd></div>
-        </dl>
+        <div className="pwa-card pwa-settings-group">
+          <dl className="pwa-settings-versions">
+            <div className="pwa-settings-row"><dt>PWA</dt><dd data-version="pwa">{pwaVersion}</dd></div>
+            <div className="pwa-settings-row"><dt>Relay</dt><dd data-version="relay">{relayVersionText}</dd></div>
+            <div className="pwa-settings-row"><dt>{s.extension}</dt><dd data-version="extension">{extensionVersionText}</dd></div>
+          </dl>
+          <div className="pwa-settings-group-actions">
+            <Button variant="default" type="button" leftSection={<RefreshCw size={16} aria-hidden="true" />} onClick={() => { void onRefreshApp(); }}>{t.navigation.refreshApp}</Button>
+          </div>
+        </div>
         {extensionTarget ? <p className="pwa-settings-section-description pwa-settings-footnote">{s.currentPi(extensionTarget)}</p> : null}
       </section>
     </div>

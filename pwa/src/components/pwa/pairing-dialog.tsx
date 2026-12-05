@@ -139,7 +139,7 @@ export function PairingDialog({ opened, connecting, error, onSubmit, onClearErro
     closeButtonProps={{ "aria-label": p.close, title: p.close }}
     classNames={{ content: "pwa-pairing-dialog", header: "pwa-pairing-head", title: "pwa-pairing-title-wrap", close: "pwa-icon-button", body: "pwa-pairing-body" }}
   >
-    <p className="pwa-pairing-description">{p.description}</p>
+    <p className="pwa-pairing-description">{scanning ? p.scanDescription : p.description}</p>
     <CopyCommand command={PAIR_COMMAND} />
     {scanning ? <QrCamera onScan={receiveScan} onUnavailable={() => { setNotice("cameraUnavailable"); setMode("code"); }} /> : <form className="pwa-pairing-form" onSubmit={(event) => { event.preventDefault(); submit(value); }}>
       {notice === "cameraUnavailable" ? <p className="pwa-pairing-hint" role="status">{p.cameraUnavailable}</p> : null}

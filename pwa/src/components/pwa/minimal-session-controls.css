@@ -1,0 +1,36 @@
+.pwa-minimal-session-layout {
+  /* 与正文、Composer 按同一阅读宽度和两侧安全区对齐。 */
+  padding-inline: max(var(--pwa-main-inset-start, var(--pwa-gutter)), calc((100% - var(--pwa-reading-width)) / 2)) max(var(--pwa-main-inset-end, var(--pwa-gutter)), calc((100% - var(--pwa-reading-width)) / 2));
+  padding-top: var(--pwa-composer-lead, var(--pwa-space-composer));
+}
+
+/* 面板成为最上方的卡片，渐隐留白挪到它前面，卡片之间只保留普通间距。 */
+.pwa-app-shell:not([data-compact-height]) .pwa-main:not([data-composer-budget]):has(.pwa-composer-card):has(.pwa-minimal-session-controls) {
+  --pwa-composer-overlap: calc(var(--pwa-composer-fade) + var(--pwa-radius-xl));
+}
+.pwa-chat-footer > .pwa-minimal-session-layout { pointer-events: none; }
+.pwa-chat-footer .pwa-minimal-session-layout + .pwa-composer { padding-top: var(--pwa-space-composer); }
+
+.pwa-minimal-session-controls {
+  display: grid;
+  gap: var(--pwa-space-xs);
+  padding: var(--pwa-space-sm);
+  pointer-events: auto;
+}
+.pwa-minimal-session-controls > p {
+  margin: 0;
+  color: var(--pwa-secondary);
+  font-size: var(--pwa-text-meta);
+  line-height: var(--pwa-leading-body);
+  overflow-wrap: anywhere;
+}
+.pwa-minimal-session-form,
+.pwa-minimal-session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--pwa-space-xs);
+  min-width: 0;
+}
+.pwa-minimal-session-field { flex: 1 1 8em; min-width: 0; }
+.pwa-ui-scope .pwa-minimal-session-form :is(.pwa-button, input) { min-height: var(--pwa-hit-target); }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { PwaOperationNotifications } from "./pwa-operation-notifications";
@@ -70,6 +70,34 @@ test("portals one floating card under the title area, preserves focus and readin
     controller.show("model_set-error");
     await expect.element(screen.getByText(operationFeedbackMessage("model_set-error"))).toBeVisible();
   } finally { await screen.unmount(); }
+});
+
+test.each([false, true])("dismissing an update toast restores a safe desktop target without an origin (sidebar collapsed=%s)", async (collapsed) => {
+  await page.viewport(1280, 844);
+  const controller = createOperationNotificationController();
+  const screen = await render(<PwaUiProvider><div className="pwa-root" data-sidebar-collapsed={collapsed || undefined}>
+    <div className="pwa-layout">
+      <div className="pwa-desktop-navigation" inert={collapsed}><button className="pwa-nav-settings" type="button">Open settings</button></div>
+      <button className="pwa-sidebar-toggle" type="button">Toggle sidebar</button>
+      <main className="pwa-main"><header className="pwa-title-bar"><button type="button">Stop session</button></header></main>
+    </div>
+    <PwaOperationNotifications controller={controller} />
+  </div></PwaUiProvider>);
+  try {
+    expect(document.activeElement).toBe(document.body);
+    const onDismiss = vi.fn();
+    controller.showUpdate("Pi Deck update ready", { label: "Refresh", onClick: vi.fn() }, onDismiss);
+    const close = screen.getByRole("button", { name: "Dismiss operation notification" });
+    await expect.element(close).toBeVisible();
+    close.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByText("Pi Deck update ready")).not.toBeInTheDocument();
+    expect(onDismiss).toHaveBeenCalledOnce();
+    await expect.element(screen.getByRole("button", { name: collapsed ? "Toggle sidebar" : "Open settings" })).toHaveFocus();
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
 });
 
 test("does not auto-close, consume Escape, or dismiss through horizontal wheel or drag", async () => {

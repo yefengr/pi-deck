@@ -2,7 +2,12 @@ import { useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import type { ClientFrame, ServerFrame, ToolDetailsContent } from "@pi-deck/protocol/session";
 import { renderPwa } from "@/test/browser/render";
+import { getMessages } from "@/lib/i18n";
+import { encodeBase64 } from "@/lib/pi-deck/encoding";
+import { ToolDetailsController } from "@/lib/pwa/tool-details";
+import { ToolDetailsProvider, type ToolDetailsView } from "./tool-details-context";
 import { ToolReader } from "./tool-reader";
 import type { ToolValue } from "./tool-presentation";
 import { AttachmentCards } from "./attachment-cards";
@@ -18,6 +23,119 @@ function value(result: string): ToolValue {
 }
 
 afterEach(async () => { await page.viewport(1280, 900); });
+
+type DetailsOpen = Extract<ClientFrame, { type: "tool_details_open" }>;
+type DetailsError = Extract<ServerFrame, { type: "tool_details_error" }>;
+const toolRef = { call_entry_id: "entry", tool_call_id: base.tool_call_id };
+const summary = {
+  protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: "partial", session_id: base.session_id,
+  leaf_id: base.leaf_id, group_id: base.group_id, tool_call_id: base.tool_call_id, tool_ref: toolRef, tool: base.tool,
+  representation: "summary", summary: { action: "read", path: base.args.path }, status: "running",
+} satisfies ToolValue;
+
+function detailsContent(source: ToolDetailsContent["source"], text: string): ToolDetailsContent {
+  return { tool_ref: toolRef, tool: base.tool, args: base.args, source, status: source === "preview" ? "running" : "complete", result: text, limited: source === "preview" };
+}
+
+async function mountDetails(online = true, cached?: ToolDetailsContent) {
+  const requests: DetailsOpen[] = [];
+  const controller = new ToolDetailsController({ get: async () => cached, put: async () => {} });
+  const sourceKey = "test-details-source";
+  const view: ToolDetailsView = {
+    controller, sourceKey, online, scope: { ownerId: "owner", deviceId: "device", endpointId: "endpoint", sessionId: base.session_id },
+    connection: () => ({ channelId: "channel", sessionId: base.session_id, leafId: base.leaf_id, runtimeInstanceId: "runtime", send: frame => {
+      if (frame.type === "tool_details_open") requests.push(frame);
+      return true;
+    } }),
+  };
+  const screen = await renderPwa(<ToolDetailsProvider value={view}><ToolReader sourceKey={sourceKey} value={summary} opened onClose={() => {}} /></ToolDetailsProvider>);
+  return { screen, requests, controller, body: () => document.querySelector<HTMLElement>(".pwa-tool-reader-scroll")! };
+}
+
+function detailsReply(request: DetailsOpen) {
+  return { protocol_version: 2, target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id,
+    leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision: 1 } as const;
+}
+
+test("delayed details show a separate spinner and only retryable terminal failures can issue a new request", async () => {
+  await page.viewport(390, 844);
+  const { common, tools } = getMessages();
+  const { screen, requests, controller, body } = await mountDetails();
+  const retry = screen.getByRole("button", { name: common.retry, exact: true });
+  try {
+    await expect.poll(() => requests.length).toBe(1);
+    await expect.element(screen.getByText(tools.detailsLoading, { exact: true })).toBeVisible();
+    const spinner = body().querySelector("[role='status'] > .pwa-spin")!;
+    expect(spinner).toHaveAttribute("aria-hidden", "true");
+    expect(getComputedStyle(spinner).animationName).toBe("pwa-rotate");
+    expect(body()).toHaveAttribute("aria-busy", "true");
+    const execution = document.querySelector(".pwa-tool-reader-status")!;
+    expect(execution.textContent).toBe(tools.status.running);
+    await expect.element(retry).not.toBeInTheDocument();
+
+    const first = requests[0]!;
+    const failure: DetailsError = { ...detailsReply(first), type: "tool_details_error", code: "busy", terminal: true, retryable: true };
+    controller.receive(failure);
+    const alert = screen.getByRole("alert");
+    await expect.element(alert).toHaveTextContent(tools.detailsUnavailable);
+    expect(alert.element()).toHaveClass("pwa-reader-error");
+    expect(body()).toHaveAttribute("aria-busy", "false");
+    expect(body().querySelector(".pwa-spin")).toBeNull();
+    expect(execution.textContent).toBe(tools.status.running);
+    await expect.element(retry).toHaveAttribute("data-variant", "default");
+    expect(retry.element()).toHaveClass("pwa-button");
+
+    await retry.click();
+    await expect.poll(() => requests.length).toBe(2);
+    const second = requests[1]!;
+    expect(second.id).not.toBe(first.id);
+    await expect.element(screen.getByText(tools.detailsLoading, { exact: true })).toBeVisible();
+    expect(body()).toHaveAttribute("aria-busy", "true");
+    controller.receive({ ...failure, ...detailsReply(second), code: "too_large", retryable: false });
+    await expect.element(alert).toHaveTextContent(tools.detailsTooLarge);
+    expect(body()).toHaveAttribute("aria-busy", "false");
+    await expect.element(retry).not.toBeInTheDocument();
+  } finally { await screen.unmount(); controller.cancel(); }
+});
+
+test("an available preview remains readable during a nonterminal detail update", async () => {
+  const { tools } = getMessages();
+  const { screen, requests, controller, body } = await mountDetails();
+  const text = "Tool preview remains readable";
+  try {
+    await expect.poll(() => requests.length).toBe(1);
+    const envelope = detailsReply(requests[0]!);
+    const bytes = new TextEncoder().encode(JSON.stringify(detailsContent("preview", text)));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+    controller.receive({ ...envelope, type: "tool_details_chunk", index: 0, data_base64: encodeBase64(bytes), final: true, total_bytes: bytes.length, sha256 });
+    await expect.element(screen.getByText(tools.detailsPreview, { exact: true })).toBeVisible();
+    const preview = screen.getByText(text, { exact: true });
+    await expect.element(preview).toBeVisible();
+    const previewNode = preview.element();
+    expect(body()).toHaveAttribute("aria-busy", "false");
+
+    controller.receive({ ...envelope, type: "tool_details_error", revision: 2, code: "busy", terminal: false, retryable: true });
+    await expect.element(screen.getByText(tools.detailsLoading, { exact: true })).toBeVisible();
+    expect(preview.element()).toBe(previewNode);
+    expect(body()).toHaveAttribute("aria-busy", "true");
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  } finally { await screen.unmount(); controller.cancel(); }
+});
+
+test.each([false, true])("offline details respect cached content (cached: %s) without a request or retry", async cached => {
+  const { tools, common } = getMessages();
+  const text = "Previously saved tool details";
+  const { screen, requests, controller, body } = await mountDetails(false, cached ? detailsContent("session", text) : undefined);
+  try {
+    if (cached) await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    else await expect.element(screen.getByRole("alert")).toHaveTextContent(tools.detailsOffline);
+    expect(body()).toHaveAttribute("aria-busy", "false");
+    expect(body().querySelector(".pwa-spin")).toBeNull();
+    expect(requests).toHaveLength(0);
+    await expect.element(screen.getByRole("button", { name: common.retry, exact: true })).not.toBeInTheDocument();
+  } finally { await screen.unmount(); controller.cancel(); }
+});
 
 test.each([1280, 390])("reader images stay 12px and small thumbnails stay 4px at width %s", async width => {
   await page.viewport(width, 844);
@@ -236,6 +354,9 @@ test("Edit hides hunk headers visually, preserves gaps and copies the full retur
     const body = document.querySelector(".pwa-tool-reader-scroll")!;
     expect(body.textContent).not.toMatch(/@@|PRIVATE_|Successfully replaced/);
     expect(body.querySelector(".pwa-reader-diff-omission")?.getAttribute("aria-label")).toBe("Content in between is omitted");
+    const counts = body.querySelector(".pwa-tool-diff")!;
+    expect([...counts.children].map((child) => child.textContent)).toEqual(["+2", "−2"]);
+    expect(counts.getAttribute("aria-label")).toBe("2 lines added, 2 removed");
     await screen.getByRole("button", { name: "Copy diff", exact: true }).click();
     expect(copied).toHaveBeenLastCalledWith(patch);
   } finally { copied.mockRestore(); await screen.unmount(); }

@@ -58,7 +58,7 @@ export function SessionStatusDrawer({ opened, gesture, onClose, onExitTransition
   };
   return <Drawer.Root opened={opened} onClose={close} onExitTransitionEnd={restoreFocus} position="right" size="min(320px, 85vw)" portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-navigation)" padding={0} returnFocus={false} trapFocus={gesture === null} lockScroll={gesture === null} closeOnEscape={false}
     transitionProps={{ transition: pwaDrawerTransitions.right, duration: gesture ? 0 : duration, exitDuration: history.instant || gesture === "rollback" ? 0 : exitDuration, timingFunction: PWA_DRAWER_EASE }}
-    classNames={{ content: "pwa-session-status-drawer", header: "pwa-topbar pwa-session-status-head", body: "pwa-session-status-body" }}
+    classNames={{ content: "pwa-session-status-drawer", header: "pwa-topbar pwa-session-status-head", title: "pwa-session-status-drawer-title", body: "pwa-session-status-body" }}
     styles={{ content: { width: "min(320px, 85vw)", height: "var(--pwa-app-height)", maxHeight: "var(--pwa-app-height)", display: "flex", flexDirection: "column" } }}>
     <Drawer.Overlay className="pwa-scrim" />
     <Drawer.Content ref={setSurface} role="dialog" aria-modal={gesture ? undefined : true} data-swipe-drag={gesture === "dragging" ? "" : undefined}>

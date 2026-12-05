@@ -60,6 +60,7 @@ function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: 
     : item.status === "failed" ? item.errorText || t.attachments.writeFailed : null;
   const tip = status ? `${item.fileName} · ${status}` : item.fileName;
   const removeLabel = active ? t.attachments.cancel(item.fileName) : t.attachments.remove(item.fileName);
+  const retry = item.status === "failed" ? onRetry : undefined;
   // 悬停说明用原生提示：触屏不弹出，与其他图标按钮、截断文字一致。
   return <div ref={tileRef} title={tip} className="pwa-attachment-tile" {...{ [FLIP_KEY_ATTRIBUTE]: item.id }} data-status={item.status} role="group"
       {...(leaving ? { "data-presence": "leaving", inert: true, "aria-hidden": true } : {})} aria-label={status ? `${item.fileName}，${status}` : item.status === "complete" ? t.attachments.ready(item.fileName) : item.fileName}>
@@ -71,10 +72,9 @@ function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: 
             label={<span className="pwa-attachment-tile-percent">{percent}</span>}
             role="progressbar" aria-label={t.attachments.progress(item.fileName)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} />
         </span> : null}
-        {item.status === "failed" && onRetry ? <span className="pwa-attachment-tile-overlay">
-          <ActionIcon className="pwa-attachment-tile-retry" type="button" disabled={disabled} aria-label={t.attachments.retry(item.fileName)} onClick={() => onRetry(item.id)}><RefreshCw size={20} /></ActionIcon>
-        </span> : null}
+        {retry ? <span className="pwa-attachment-tile-overlay" aria-hidden="true" /> : null}
       </span>
+      {retry ? <ActionIcon className="pwa-attachment-tile-retry" type="button" disabled={disabled} aria-label={t.attachments.retry(item.fileName)} onClick={() => retry(item.id)}><RefreshCw size={20} /></ActionIcon> : null}
       {onRemove ? <ActionIcon className="pwa-attachment-tile-remove" type="button" disabled={disabled} aria-label={removeLabel} onClick={() => onRemove(item.id)}>
         <span className="pwa-attachment-tile-badge"><X size={16} /></span>
       </ActionIcon> : null}

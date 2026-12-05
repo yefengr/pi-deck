@@ -94,7 +94,6 @@ export function UiStateNavigation({ enabled, settingsOpen, nicknames, children, 
       <div className="pwa-main" ref={setMainElement}>
         {enabled ? <WorkspaceTitleBar chatMode title={title} prefix={selectedDevice?.nickname} showTitle={Boolean(selected)} navigationExpanded={sheetOpen}
           onOpenNavigation={button => { if (statusOpen) return; setOrigin(button); setSheetOpen(true); }}
-          onRefresh={() => setNotice("已演示刷新，未重新加载页面或连接远程服务。")}
           onOpenStatus={emptyWorkspace ? undefined : () => { if (!sheetOpen && !settingsOpen) setStatusOpen(true); }} statusExpanded={statusOpen} /> : null}
         <SessionStatusCard status={statusAvailable ? status : undefined} />
         {enabled && notice ? <p className="pwa-ui-states-local-result" role="status">{notice}</p> : null}

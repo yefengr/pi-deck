@@ -8,6 +8,9 @@ import { SESSION_STATUS_CARD_STORAGE_KEY } from "@/lib/pwa/session-status-card-p
 import { resetTextSizeStateForTest, setSystemBodyProbeForTest, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { minimumControlHeight } from "@/test/browser/button-height";
 
+const { refreshPwaApp } = vi.hoisted(() => ({ refreshPwaApp: vi.fn(async () => "reload_requested") }));
+vi.mock("@/lib/pwa/service-worker-update", () => ({ refreshPwaApp }));
+
 const relayUrl = "https://relay.example.test";
 const defaultRelayUrl = "https://relay.default.test";
 
@@ -38,6 +41,7 @@ function SettingsHarness({ events = [], onSave = async () => {}, backLabel = "Ba
 }
 
 beforeEach(() => {
+  refreshPwaApp.mockClear();
   window.localStorage.removeItem(TEXT_SIZE_STORAGE_KEY);
   window.localStorage.removeItem(SESSION_STATUS_CARD_STORAGE_KEY);
   resetTextSizeStateForTest();
@@ -112,6 +116,16 @@ test("routes back, reset and clear to the parent while staying on the page", asy
   await expect.element(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
+test("one click on Refresh app in About delegates to the existing app refresh helper", async () => {
+  const screen = await renderPwa(<SettingsHarness />);
+  const about = screen.getByRole("region", { name: "About", exact: true });
+  expect(refreshPwaApp).not.toHaveBeenCalled();
+  const refresh = about.getByRole("button", { name: "Refresh app", exact: true });
+  await refresh.click();
+  expect(refreshPwaApp).toHaveBeenCalledExactlyOnceWith();
+  await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+});
+
 test.each([1280, 390])("lays out sections, back entry and reachable actions without horizontal overflow at %ipx", async (width) => {
   await page.viewport(width, 844);
   const screen = await renderPwa(<SettingsHarness />);
@@ -154,7 +168,7 @@ test.each([1280, 390])("lays out sections, back entry and reachable actions with
     await expect.element(screen.getByText("Back to workspace", { exact: true })).toBeVisible();
   }
   await page.screenshot({ path: `../../../.vitest/screenshots/settings-page-top-${width}.png` });
-  for (const name of ["Save settings", "Reset settings", "Clear local data", "Copy version information"]) {
+  for (const name of ["Save settings", "Reset settings", "Clear local data", "Copy version information", "Refresh app"]) {
     const action = screen.getByRole("button", { name });
     action.element().scrollIntoView({ block: "nearest" });
     await expect.element(action).toBeVisible();
@@ -177,6 +191,7 @@ test("switches the interface language immediately and remembers a manual choice"
     expect(window.localStorage.getItem("pi-deck-language")).toBe("zh");
     await expect.element(screen.getByRole("heading", { name: "关于" })).toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "复制版本信息" })).toBeInTheDocument();
+    await expect.element(screen.getByRole("region", { name: "关于", exact: true }).getByRole("button", { name: "刷新应用", exact: true })).toBeInTheDocument();
     await expect.element(chinese).toBeChecked();
     await expect.element(chinese).toHaveFocus();
 
@@ -492,11 +507,14 @@ test.each([1280, 390])("section titles, row text and footnotes share one left ed
 test.each([[390, true], [1280, false]])("group buttons stretch to the group width only on mobile (%ipx)", async (width, stretched) => {
   await page.viewport(width, 844);
   await renderPwa(<SettingsHarness />);
-  const group = document.querySelector<HTMLElement>(".pwa-settings-group-actions")!;
-  const inner = group.getBoundingClientRect().width - 32;
-  for (const button of group.querySelectorAll<HTMLElement>(".pwa-button")) {
-    const buttonWidth = Math.round(button.getBoundingClientRect().width);
-    if (stretched) expect(buttonWidth).toBe(Math.round(inner));
-    else expect(buttonWidth).toBeLessThan(Math.round(inner));
+  const groups = document.querySelectorAll<HTMLElement>(".pwa-settings-group-actions");
+  expect(groups).toHaveLength(2);
+  for (const group of groups) {
+    const inner = group.getBoundingClientRect().width - 32;
+    for (const button of group.querySelectorAll<HTMLElement>(".pwa-button")) {
+      const buttonWidth = Math.round(button.getBoundingClientRect().width);
+      if (stretched) expect(buttonWidth).toBe(Math.round(inner));
+      else expect(buttonWidth).toBeLessThan(Math.round(inner));
+    }
   }
 });

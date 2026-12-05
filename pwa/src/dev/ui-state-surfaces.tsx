@@ -19,6 +19,7 @@ export type GallerySurface = "settings" | "pairing" | "confirm" | "rename" | "sh
 
 // 业务反馈固定时长，不随展厅的动画慢放改变。
 const OPERATION_PREVIEW_MS = 900;
+const REFRESH_PREVIEW_RESULT = "已演示刷新操作；当前页面保持原样。";
 
 function usePreviewOperation(surface: GallerySurface) {
   const timers = useRef(new Map<ReturnType<typeof setTimeout>, (active: boolean) => void>());
@@ -163,7 +164,7 @@ export function UiStateSurfaces({ surface, onSurfaceChange, showControls = true,
 
   return <>
     {showControls ? <GallerySurfaceControls inactive={settingsVisible} open={openSurface} outcome={outcome} setOutcome={setOutcome} controller={controller} refresh={setRefreshPreview} /> : null}
-    {refreshPreview ? <p className="pwa-ui-states-note" role="status">已演示刷新操作；当前页面保持原样。</p> : null}
+    {refreshPreview && !settingsVisible ? <p className="pwa-ui-states-note" role="status">{REFRESH_PREVIEW_RESULT}</p> : null}
     <div className="pwa-ui-states-settings" hidden={!settingsVisible}>
       <SettingsPage
         preferences={{ appearance, setAppearance, language, setLanguage, enterSends, setEnterSends, showSessionStatusCard, setShowSessionStatusCard, textSize, setTextSize }}
@@ -175,6 +176,7 @@ export function UiStateSurfaces({ surface, onSurfaceChange, showControls = true,
         extensionStatus="offline"
         extensionTarget={null}
         onSave={saveSettings}
+        onRefreshApp={() => { setRefreshPreview(true); controller.notify(REFRESH_PREVIEW_RESULT); }}
         onBack={() => onSurfaceChange(null)}
         backLabel="返回展厅"
         onClearData={() => { setConfirmAction({ kind: "clear-local-data" }); onSurfaceChange("confirm"); }}

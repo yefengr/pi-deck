@@ -52,6 +52,8 @@ test("codeOnly preserves normalization, automatic submission, connecting and rec
   const screen = await renderPwa(<Harness complete={complete} submitted={submitted} />);
   await screen.getByRole("button", { name: "Open isolated pairing" }).click();
   const input = screen.getByRole("textbox", { name: getMessages().pairing.codeLabel });
+  await expect.element(input).toHaveFocus();
+  const defaultFocusColor = getComputedStyle(input.element()).outlineColor;
   await input.fill("k7mp-4q2d");
   expect(submitted).toHaveBeenCalledExactlyOnceWith("K7MP-4Q2D");
   await expect.element(input).toBeDisabled();
@@ -59,8 +61,21 @@ test("codeOnly preserves normalization, automatic submission, connecting and rec
   finish();
   await expect.element(input).toBeEnabled();
   await expect.element(input).toHaveValue("K7MP-4Q2D");
-  await expect.element(screen.getByText(getMessages().pairing.errors.unknown_code)).toBeVisible();
+  const error = screen.getByText(getMessages().pairing.errors.unknown_code);
+  await expect.element(error).toBeVisible();
+  await expect.element(input).toHaveAttribute("aria-invalid", "true");
   await expect.element(input).toHaveFocus();
+  const focused = getComputedStyle(input.element());
+  const errorColor = getComputedStyle(error.element()).color;
+  expect(focused.borderTopColor).toBe(errorColor);
+  expect(focused.outlineColor).toBe(errorColor);
+  expect(focused.outlineStyle).toBe("solid");
+  expect(focused.outlineWidth).toBe("2px");
+  expect(focused.outlineOffset).toBe("0px");
+  expect(errorColor).not.toBe(defaultFocusColor);
+
   await input.fill("K7MP");
-  await expect.element(screen.getByText(getMessages().pairing.errors.unknown_code)).not.toBeInTheDocument();
+  await expect.element(error).not.toBeInTheDocument();
+  await expect.element(input).toHaveFocus();
+  expect(getComputedStyle(input.element()).outlineColor).toBe(defaultFocusColor);
 });

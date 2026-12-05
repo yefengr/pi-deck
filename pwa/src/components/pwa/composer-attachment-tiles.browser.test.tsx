@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { expect, test, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import type { ComposerAttachmentItem } from "./attachment-cards";
@@ -70,6 +70,41 @@ test("draws a 36px ring with the percentage for uploads and lets a failed tile r
     await expect.element(screen.getByRole("group", { name: "failed.txt，Disk full" })).toBeInTheDocument();
   } finally {
     await screen.unmount();
+  }
+});
+
+test("keeps failed-tile Retry and Remove at independent 44px touch targets", async () => {
+  await page.viewport(390, 844);
+  const onRetry = vi.fn();
+  const onRemove = vi.fn();
+  const screen = await renderPwa(<Card><ComposerAttachmentTiles items={[{ ...file, status: "failed" }]} onRemove={onRemove} onRetry={onRetry} /></Card>);
+  try {
+    const retry = screen.getByRole("button", { name: "Retry notes.txt" }).element();
+    const remove = screen.getByRole("button", { name: "Remove notes.txt" }).element();
+    const retryBox = retry.getBoundingClientRect();
+    const removeBox = remove.getBoundingClientRect();
+    expect([retryBox.width, retryBox.height, removeBox.width, removeBox.height]).toEqual([44, 44, 44, 44]);
+    expect(removeBox.bottom).toBeLessThanOrEqual(retryBox.top);
+    const row = retry.closest(".pwa-attachment-tiles")!;
+    // 附件行首次展开期间会裁切子内容，等收展结束后验证真实命中。
+    await expect.poll(() => row.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(retryBox.bottom);
+
+    const tap = async (button: Element, x: number, y: number) => {
+      expect(button.contains(document.elementFromPoint(x, y))).toBe(true);
+      const frame = window.frameElement?.getBoundingClientRect();
+      await cdp().send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x + (frame?.left ?? 0), y: y + (frame?.top ?? 0) }] });
+      await cdp().send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    // 点触面向另一按钮的一侧，而非只点两块从来就能点到的中心。
+    await tap(retry, retryBox.right - 8, retryBox.top + 8);
+    await expect.poll(() => onRetry.mock.calls).toEqual([["file"]]);
+    expect(onRemove).not.toHaveBeenCalled();
+    await tap(remove, removeBox.left + 8, removeBox.bottom - 8);
+    await expect.poll(() => onRemove.mock.calls).toEqual([["file"]]);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
   }
 });
 

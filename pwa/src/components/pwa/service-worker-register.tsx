@@ -11,7 +11,9 @@ const DEV_SW_CLEANUP_KEY = "pi-deck-dev-sw-cleanup-v1";
 const NOTICE_FOCUS_FALLBACK_SELECTORS = [
   ".pwa-composer textarea:not(:disabled)",
   ".pwa-session-trigger:not(:disabled)",
-  ".pwa-title-bar button:not(:disabled)",
+  ".pwa-desktop-navigation .pwa-nav-settings",
+  ".pwa-sidebar-toggle",
+  ".pwa-session-status-trigger",
   ".pwa-startup-actions button:not(:disabled)",
 ] as const;
 
@@ -23,6 +25,7 @@ function canReceiveFocus(element: HTMLElement | null): element is HTMLElement {
     && element.isConnected
     && !element.matches(":disabled, [aria-disabled='true']")
     && element.getClientRects().length > 0
+    && getComputedStyle(element).visibility === "visible"
     && !element.closest("[aria-hidden='true'], [inert]"),
   );
 }

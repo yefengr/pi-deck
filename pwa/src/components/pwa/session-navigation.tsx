@@ -89,9 +89,11 @@ function PendingOperations({ chat, devices }: { chat: ChatNavigation; devices: r
 
 export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavigation; devices: readonly PwaDeviceRecord[]; idPrefix: string }) {
   const { t } = useI18n();
+  // 未配对时不展示新会话入口和空会话分组，与旧导航空态一致。
+  if (devices.length === 0) return null;
   return <>
     <div className="pwa-chat-nav-actions">
-      <Button className="pwa-chat-new-button" variant="light" type="button" data-testid="chat-new" leftSection={<Plus size={16} />} onClick={chat.onNew}>{t.chat.newSession}</Button>
+      <Button className="pwa-chat-new-button" variant="default" justify="flex-start" type="button" data-testid="chat-new" leftSection={<Plus size={16} />} onClick={chat.onNew}>{t.chat.newSession}</Button>
       <ActionIcon className="pwa-chat-refresh" type="button" data-testid="chat-refresh" aria-label={t.chat.refresh} title={t.chat.refresh} onClick={chat.onRefresh} disabled={chat.busy}><RefreshCw size={20} /></ActionIcon>
     </div>
     <PendingOperations chat={chat} devices={devices} />

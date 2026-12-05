@@ -108,6 +108,7 @@ describe.each([["light", light], ["dark", dark]] as const)("%s theme tokens", (_
     expect(ratio(theme, "selected", "panel")).toBeGreaterThanOrEqual(1.14);
     expect(theme["--pwa-selected"]).not.toBe(theme["--pwa-hover"]);
     expect(theme["--pwa-disabled-bg"]).not.toBe(theme["--pwa-hover"]);
+    expect(ratio(theme, "disabled-bg", "surface"), "borderless disabled control on a card").toBeGreaterThanOrEqual(1.12);
   });
 
   test("keeps accent, focus and control boundaries legible", () => {

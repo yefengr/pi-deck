@@ -268,7 +268,7 @@ export function ReaderWorkspace({ items: initialItems, running = false, detailsR
     : <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={history.model ?? null} thinking="medium" />;
   return <PwaWorkspaceLayout navigation={readerNavigation(online)} titleBar={{
     title: online ? title : history.name ?? title, prefix: titleContext, showTitle: true,
-    statusLabel: online ? undefined : t.chat.readOnly, onRefresh: NOOP,
+    statusLabel: online ? undefined : t.chat.readOnly,
   }}
     connectionState={online ? "online" : "offline"} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings}
     toast={null} overlays={null} renderSettings={() => null} closeBackgroundOverlay={close => close()}>

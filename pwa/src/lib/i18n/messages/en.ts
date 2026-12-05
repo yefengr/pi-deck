@@ -315,7 +315,7 @@ export const en = {
     openSettings: "Open settings",
     showHelp: "Show keyboard shortcuts",
     closeOverlay: "Close the top menu or dialog",
-    workingHint: "While Pi is working, Enter adds a new line. Use the stop button to stop Pi.",
+    workingHint: "While Pi is working, your keyboard settings still apply. Messages you send are queued. To stop Pi, use the stop button.",
   },
   sessionStatus: {
     title: "Session status", context: "Context", occupied: "Used", high: "High", full: "Nearly full", window: "Window",
@@ -417,6 +417,7 @@ export const en = {
     paired: (host: string) => `Paired with ${host}`,
     dialogTitle: "Pair a computer",
     description: "Run this command in your computer terminal, then enter the pairing code.",
+    scanDescription: "Run this command in your computer terminal, then scan the QR code shown there.",
     close: "Close pairing",
     codeLabel: "Pairing code",
     codeHint: "8 characters, not case-sensitive.",

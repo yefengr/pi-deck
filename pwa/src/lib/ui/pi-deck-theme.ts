@@ -83,6 +83,7 @@ export function createPiDeckTheme(modalInDuration: number, modalOutDuration: num
     TextInput: { defaultProps: { size: "md", inputWrapperOrder: ["label", "input", "description", "error"] } },
     Textarea: { defaultProps: { size: "md", inputWrapperOrder: ["label", "input", "description", "error"] } },
     Select: { defaultProps: { size: "md" } },
+    Switch: { defaultProps: { withThumbIndicator: false } },
     Modal: Modal.extend({
       defaultProps: {
         centered: true,

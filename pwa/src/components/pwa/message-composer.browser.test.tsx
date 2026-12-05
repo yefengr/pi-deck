@@ -11,6 +11,7 @@ import { PwaUiProvider } from "./pwa-ui-provider";
 import { PwaAppShell } from "./pwa-app-shell";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { MessageComposer } from "./message-composer";
+import type { ModelListStatus } from "./composer-command-menu";
 import type { ComposerAttachmentItem } from "./attachment-cards";
 import type { OperationHint } from "@/lib/pwa/operation-feedback";
 
@@ -39,6 +40,7 @@ type ComposerHarnessProps = {
   attachmentNotice?: string;
   operationHint?: OperationHint | null;
   commandModels?: WireModel[];
+  commandModelsStatus?: ModelListStatus;
   commandCurrentModel?: WireModel | null;
   commandCurrentModelFallback?: string | null;
   commands?: readonly WireCommand[];
@@ -67,6 +69,7 @@ function ComposerHarness({
   attachmentNotice,
   operationHint,
   commandModels = [model],
+  commandModelsStatus,
   commandCurrentModel = model,
   commandCurrentModelFallback = null,
   commands,
@@ -105,7 +108,8 @@ function ComposerHarness({
       <button type="button" data-testid="composer-set-sending-image" hidden onClick={() => setSendingImage(true)} />
       <button type="button" data-testid="composer-go-offline" hidden onClick={() => setIsOnline(false)} />
       <button type="button" data-testid="composer-set-command-pending" hidden onClick={() => setPendingAction("model_set")} />
-      <MessageComposer
+      {/* 和工作区一样停在底部，给只向上打开的菜单留出真实空间。 */}
+      <div style={{ position: "fixed", inset: "auto 0 0" }}><MessageComposer
         enterSends={enterSends}
         attachments={attachments}
         canAttach={isOnline && canAttach}
@@ -124,6 +128,7 @@ function ComposerHarness({
         onRemoveAttachment={id => setAttachments(current => current.filter(item => item.id !== id))}
         onRetryAttachment={() => {}}
         commandModels={commandModels}
+        commandModelsStatus={commandModelsStatus}
         commandCurrentModel={commandCurrentModel}
         commandCurrentModelFallback={commandCurrentModelFallback}
         commandThinking="medium"
@@ -134,7 +139,7 @@ function ComposerHarness({
         onSetModel={onSetModel}
         onSetThinking={onSetThinking}
         onCommandsOpen={onCommandsOpen}
-      />
+      /></div>
     </>
   );
 }
@@ -892,10 +897,33 @@ test("uses 16px action text in composer menus and keeps the current model and th
   probe.remove();
 });
 
+test("uses standard row spacing and keeps Retry inside the model error menu", async () => {
+  await page.viewport(390, 844);
+  const onCommandsOpen = vi.fn();
+  const screen = await renderPwa(<ComposerHarness commandModels={[]} commandModelsStatus="error" onCommandsOpen={onCommandsOpen} />);
+  try {
+    await screen.getByRole("button", { name: /^Model and thinking settings, current/ }).click();
+    const models = screen.getByRole("menuitem", { name: /Change model/ });
+    const rowStyle = getComputedStyle(models.element());
+    const spacing = [rowStyle.columnGap, rowStyle.paddingInlineStart, rowStyle.paddingBlockStart];
+    await models.click();
+    const retry = screen.getByRole("menuitem", { name: "Retry" });
+    await expect.element(screen.getByText("Could not load models.")).toBeVisible();
+    const retryStyle = getComputedStyle(retry.element());
+    expect([retryStyle.columnGap, retryStyle.paddingInlineStart, retryStyle.paddingBlockStart]).toEqual(spacing);
+    await retry.click();
+    expect(onCommandsOpen).toHaveBeenCalledTimes(2);
+    await expect.element(retry).toBeVisible();
+  } finally {
+    await screen.unmount();
+    await page.viewport(1280, 900);
+  }
+});
+
 test.each([[1280, 900], [390, 844], [390, 500], [756, 413]])("keeps the Composer model menu usable at %ix%i", async (width, height) => {
   await page.viewport(width, height);
   const models = Array.from({ length: 24 }, (_, index) => ({ ...model, id: `composer-${index}`, name: `Model ${index} ${"Long name ".repeat(15)}` }));
-  const screen = await renderPwa(<div style={{ position: "fixed", bottom: "env(safe-area-inset-bottom, 0px)", left: 0, right: 0 }}><ComposerHarness commandModels={models} /></div>);
+  const screen = await renderPwa(<ComposerHarness commandModels={models} initialDraft={"Unsent draft line\n".repeat(8)} />);
   try {
     const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
     chip.element().focus();
@@ -907,9 +935,12 @@ test.each([[1280, 900], [390, 844], [390, 500], [756, 413]])("keeps the Composer
     // 切换子视图的高度过渡结束后再量几何与滚动。
     await expect.poll(() => dropdown.getAnimations().length).toBe(0);
     const box = dropdown.getBoundingClientRect();
+    const card = document.querySelector(".pwa-composer-card")!.getBoundingClientRect();
+    expect(card.top - box.bottom).toBeCloseTo(8, 0);
+    expect(box.right).toBeCloseTo(card.right, 0);
     expect(box.left).toBeGreaterThanOrEqual(0);
     expect(box.right).toBeLessThanOrEqual(width);
-    expect(box.bottom).toBeLessThanOrEqual(height);
+    expect(box.top).toBeGreaterThanOrEqual(4.5);
     expect(dropdown.scrollWidth).toBeLessThanOrEqual(dropdown.clientWidth);
     expect(dropdown.scrollHeight).toBeGreaterThan(dropdown.clientHeight);
     expect(getComputedStyle(dropdown).overflowY).toBe("auto");

@@ -358,6 +358,4 @@
   .pwa-root .pwa-session-trigger-copy { min-width: 0; display: grid; text-align: left; }
   .pwa-root .pwa-session-trigger-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* 桌面极矮窗口的提示条留白收紧只服务桌面两行标题区；移动单行顶栏保持 4/6。 */
-  /* 移动顶栏只保留导航入口、连接状态与「更多」，把宽度留给会话名。 */
-  .pwa-root .pwa-title-bar .pwa-title-bar-refresh { display: none; }
 }

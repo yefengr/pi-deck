@@ -43,6 +43,7 @@
 .pwa-root .pwa-tool-empty { margin: 0; color: var(--pwa-secondary); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); overflow-wrap: anywhere; white-space: normal; }
 /* 主机真实截断与详情加载状态需要关注，用运行色。 */
 .pwa-root .pwa-tool-notice { margin: 4px 0 0; color: var(--pwa-running); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-root .pwa-tool-detail-loading { display: flex; align-items: center; gap: var(--pwa-space-status); }
 .pwa-root .pwa-tool-output-image { display: block; width: auto; max-width: 100%; height: auto; object-fit: contain; object-position: left top; border-radius: var(--pwa-radius-lg); background: var(--pwa-panel); }
 .pwa-root .pwa-image-omitted { margin: 0; color: var(--pwa-secondary); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); overflow-wrap: anywhere; }
 
@@ -66,6 +67,7 @@
 .pwa-root .pwa-thinking-reader-scroll .pwa-markdown-table { touch-action: auto; }
 .pwa-root .pwa-reader-error { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--pwa-radius-lg); color: var(--pwa-error); background: var(--pwa-error-wash); font-size: var(--pwa-text-code); }
 .pwa-root .pwa-reader-error > svg { flex: 0 0 auto; margin-top: 2px; }
+.pwa-root .pwa-reader-error > .pwa-tool-notice { margin: 0; color: var(--pwa-ink); overflow-wrap: anywhere; }
 .pwa-root .pwa-reader-error pre { min-width: 0; margin: 0; color: var(--pwa-ink); font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pwa-root .pwa-reader-block-label { margin: 0 0 4px; color: var(--pwa-code-dim); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
 .pwa-root .pwa-reader-text { margin: 0; color: var(--pwa-code-text); font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }

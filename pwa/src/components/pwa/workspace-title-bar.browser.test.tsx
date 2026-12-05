@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { cleanup } from "vitest-browser-react";
+import { cleanup, render } from "vitest-browser-react";
 import { page } from "vitest/browser";
-import { renderPwa } from "@/test/browser/render";
+import { PwaUiProvider } from "./pwa-ui-provider";
 import { WorkspaceTitleBar } from "./workspace-title-bar";
 
 const LONG_TITLE = `Release check ${"with a very long conversation title ".repeat(10)}`;
@@ -10,9 +10,13 @@ const LONG_PROJECT = `pi-deck-${"long-project-directory-name-".repeat(10)}`;
 const FLOAT_INSET = 12;
 const DESKTOP_TITLE_HEIGHT = 64 + FLOAT_INSET;
 const FIRST_ROW_CENTER = FLOAT_INSET + 24;
+const sessionAction = { kind: "resume", run: () => {} } as const;
 
 function renderBar(props: Partial<Parameters<typeof WorkspaceTitleBar>[0]> = {}) {
-  return renderPwa(<WorkspaceTitleBar title="Release check" showTitle prefix="pi-deck-desk" navigationExpanded={false} onOpenNavigation={() => {}} onRefresh={() => {}} {...props} />);
+  // 桌面收起侧栏时，会话操作进入顶栏。
+  return render(<PwaUiProvider><div className="pwa-root" data-sidebar-collapsed={Boolean(props.sessionAction) || undefined}>
+    <WorkspaceTitleBar title="Release check" showTitle prefix="pi-deck-desk" navigationExpanded={false} onOpenNavigation={() => {}} {...props} />
+  </div></PwaUiProvider>);
 }
 
 function titleBar(): HTMLElement {
@@ -42,7 +46,7 @@ afterEach(async () => {
 
 test("shows only the session name in h1 and the project as a second line without a separator", async () => {
   await page.viewport(1280, 844);
-  const screen = await renderBar();
+  const screen = await renderBar({ sessionAction });
   const heading = screen.getByRole("heading", { level: 1, name: "Release check" });
   await expect.element(heading).toBeVisible();
   const name = heading.element() as HTMLElement;
@@ -81,14 +85,17 @@ test("shows only the session name in h1 and the project as a second line without
   expect(Math.round(actionsBox.top)).toBe(Math.round(barBox.top + FLOAT_INSET));
   expect(Math.round(nameBox.right)).toBeLessThanOrEqual(Math.round(actionsBox.left));
 
-  // 刷新仍是 44px 命中区。
-  const refresh = document.querySelector<HTMLElement>(".pwa-title-bar-refresh")!.getBoundingClientRect();
-  expect([Math.round(refresh.width), Math.round(refresh.height)]).toEqual([44, 44]);
+  // 刷新迁出后，真实会话操作仍保留 44px 命中区。
+  const action = screen.getByRole("button", { name: "Session actions" });
+  await expect.element(action).toBeVisible();
+  const actionBox = action.element().getBoundingClientRect();
+  expect([Math.round(actionBox.width), Math.round(actionBox.height)]).toEqual([44, 44]);
+  await expect.element(screen.getByRole("button", { name: "Refresh app", exact: true })).not.toBeInTheDocument();
 });
 
 test("ellipsizes both lines at the 768px desktop edge without pushing the actions", async () => {
   await page.viewport(768, 900);
-  const screen = await renderBar({ title: LONG_TITLE, prefix: LONG_PROJECT });
+  const screen = await renderBar({ title: LONG_TITLE, prefix: LONG_PROJECT, sessionAction });
   await expect.element(screen.getByRole("heading", { level: 1 })).toBeVisible();
   const name = document.querySelector<HTMLElement>(".pwa-title-bar-name")!;
   const project = document.querySelector<HTMLElement>(".pwa-title-bar-project")!;
@@ -131,7 +138,7 @@ test("keeps the default desktop title area height without a project and without 
 
 test("lets enlarged text grow the title area without clipping and keeps the first row band", async () => {
   await page.viewport(1280, 844);
-  await renderBar();
+  await renderBar({ sessionAction });
   const name = document.querySelector<HTMLElement>(".pwa-title-bar-name")!;
   const project = document.querySelector<HTMLElement>(".pwa-title-bar-project")!;
   document.documentElement.dataset.pwaTextSize = "xlarge";
@@ -163,10 +170,10 @@ test("keeps the mobile title bar at 48 plus safe top with a single navigation en
 
   const barBox = titleBar().getBoundingClientRect();
   expect(Math.round(barBox.height)).toBe(48 + 24);
-  // 项目行随桌面标题区一起隐藏，只剩单行导航入口，刷新也不显示。
+  // 项目行随桌面标题区一起隐藏，只剩单行导航入口。
   expect(getComputedStyle(document.querySelector<HTMLElement>(".pwa-title-bar-heading")!).display).toBe("none");
   expect(Math.round(document.querySelector<HTMLElement>(".pwa-title-bar-project")!.getBoundingClientRect().height)).toBe(0);
-  expect(getComputedStyle(document.querySelector<HTMLElement>(".pwa-title-bar-refresh")!).display).toBe("none");
+  await expect.element(screen.getByRole("button", { name: "Refresh app", exact: true })).not.toBeInTheDocument();
   expect(trigger.element().getAttribute("title")).toBe(LONG_TITLE);
   expect(document.querySelector<HTMLElement>(".pwa-session-trigger-title")!.textContent).toBe(LONG_TITLE);
   const triggerBox = trigger.element().getBoundingClientRect();
