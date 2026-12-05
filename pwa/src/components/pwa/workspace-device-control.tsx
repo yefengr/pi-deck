@@ -92,7 +92,7 @@ function ComputerActionsMenu({ device, onRename, onRemove, onMenuChange }: { dev
 export function ComputerRow({ device, active, presence, activity = null, manage = false, onSelect, onRename, onRemove, onMenuChange }: { device: PwaDeviceRecord; active: boolean; presence?: PairingPresence; activity?: DeviceActivity; manage?: boolean; onSelect: () => void; onRename: () => void; onRemove: () => void; onMenuChange?: (opened: boolean) => void }) {
   const { t } = useI18n();
   const status = presence?.status ?? "checking";
-  if (manage) return <div className="pwa-peer-card">
+  if (manage) return <div className="pwa-peer-card pwa-peer-card-manage">
     <div className="pwa-chat-computer-row">
       <Computer size={20} aria-hidden="true" />
       <div><strong title={displayDevice(device)}>{displayDevice(device)}</strong><span data-status={status}><i className="pwa-status-dot" aria-hidden="true" />{t.devices.status[status]}</span></div>
@@ -134,7 +134,7 @@ function DevicePanel({ devices, activeDeviceId, pairingPresence = {}, deviceActi
         active={device.id === activeDeviceId}
         presence={pairingPresence[device.id]}
         activity={deviceActivity[device.id] ?? null}
-        manage={purpose === "manage" && showPairedStatus}
+        manage={purpose === "manage"}
         onSelect={() => onSelectDevice?.(device.id)}
         onRename={() => onRename(device)}
         onRemove={() => onRemove(device)}
@@ -234,7 +234,7 @@ export function WorkspaceDeviceControl({ devices, activeDeviceId, pairingPresenc
     onRemove={(device) => runAfterClose(() => onRemove(device))}
     panelRef={variant === "sheet" ? setPanelRef : undefined}
   />;
-  if (purpose === "choose" && devices.length === 0) return <Button className="pwa-nav-pair" variant="transparent" type="button" onClick={onPair} leftSection={<Link2 size={16} />}>{t.navigation.pairComputer}</Button>;
+  if (devices.length === 0) return <Button className="pwa-nav-pair" variant="transparent" type="button" onClick={onPair} leftSection={<Link2 size={16} />}>{t.navigation.pairComputer}</Button>;
 
   const trigger: ReactNode = purpose === "manage" ? <Button
     ref={triggerRef}
@@ -272,7 +272,7 @@ export function WorkspaceDeviceControl({ devices, activeDeviceId, pairingPresenc
       // 下拉关闭按该类名找到遮罩，随面板位移同步淡化。
       overlayProps={{ className: "pwa-scrim" }}
       closeButtonProps={{ "aria-label": t.devices.closeChooser, title: t.devices.closeChooser }}
-      classNames={{ content: "pwa-device-drawer", header: "pwa-device-drawer-head", body: "pwa-device-drawer-body", close: "pwa-icon-button" }}
+      classNames={{ content: "pwa-device-drawer", header: "pwa-device-drawer-head", title: purpose === "manage" ? "pwa-device-manage-drawer-title" : undefined, body: "pwa-device-drawer-body", close: "pwa-icon-button" }}
       styles={{ inner: { justifyContent: "flex-end" }, content: { maxHeight: "min(72dvh, 560px)" } }}
       returnFocus={false}
       closeOnEscape={false}

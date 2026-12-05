@@ -6,6 +6,7 @@ import type { ComposerAttachmentItem } from "./attachment-cards";
 import { ComposerAttachmentTiles } from "./composer-attachment-tiles";
 import { ComposerHint } from "./composer-hint";
 import { ComposerCommandMenu, ComposerModelSettingsMenu, type ComposerCommandAction, type ModelListStatus } from "./composer-command-menu";
+import { useComposerMenuMiddlewares, useComposerMenuOffset } from "./composer-menu-position";
 import { useMenuExitAction, usePwaMenuTransition } from "./use-pwa-motion";
 import { useComposerAutosize } from "./use-composer-autosize";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
@@ -186,7 +187,8 @@ const MessageComposerContent = memo(function MessageComposerContent({
   onCommandsOpen,
   enterSends,
 }: ComposerContentProps & { enterSends: boolean }) {
-  const floatingMiddlewares = useFloatingSafeMiddlewares();
+  const composerMenuMiddlewares = useComposerMenuMiddlewares();
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const { t } = useI18n();
   const menuTransition = usePwaMenuTransition();
   const commandAction = useMenuExitAction();
@@ -218,6 +220,8 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const modelFocusFrameRef = useRef<number | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelExitPending, setModelExitPending] = useState(false);
+  const commandMenuOffset = useComposerMenuOffset(cardRef, commandTriggerRef, commandMenuOpen, "start");
+  const modelMenuOffset = useComposerMenuOffset(cardRef, modelTriggerRef, modelMenuOpen, "end");
 
   const setImageMenuOpened = useCallback((opened: boolean) => {
     const wasOpen = imageMenuOpenRef.current;
@@ -479,7 +483,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     <form className="pwa-composer" onSubmit={handleSubmit} data-file-drag={fileDrop.active || undefined} {...fileDrop.handlers}>
       <input ref={cameraInputRef} className="pwa-image-input" type="file" accept="image/*" capture="environment" disabled={addDisabled} onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file && !addDisabled) onAddFiles([file]); event.currentTarget.value = ""; }} />
       <ComposerQueuedMessages />
-      <div className="pwa-composer-card">
+      <div ref={cardRef} className="pwa-composer-card">
         <ComposerHint hint={hint} />
         <ComposerAttachmentTiles items={attachments} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
         <Textarea ref={textareaRef} className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} resize="none" value={draft} onChange={handleDraftChange} onKeyDown={handleTextareaKeyDown} onBlur={handleTextareaBlur} onSelect={(event) => {
@@ -525,7 +529,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
               </FileButton>
             </div>
             <div className="pwa-composer-command">
-              <Menu width="var(--pwa-command-menu-width)" middlewares={floatingMiddlewares} opened={commandMenuOpen} onChange={setCommandMenuOpened} trapFocus={false} withInitialFocusPlaceholder={false} menuItemTabIndex={0} returnFocus={false} closeOnItemClick={false} clickOutsideEvents={["mousedown", "touchstart"]} closeOnClickOutside closeOnEscape position="top-start" preventPositionChangeWhenVisible={false} offset={{ mainAxis: 8, crossAxis: -52 }} transitionProps={{ ...menuTransition, onEnter: consumeCommandFocusIntent }} onExitTransitionEnd={finishCommandExit} floatingStrategy="fixed" withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-workspace-float)">
+              <Menu width="var(--pwa-command-menu-width)" middlewares={composerMenuMiddlewares} opened={commandMenuOpen} onChange={setCommandMenuOpened} trapFocus={false} withInitialFocusPlaceholder={false} menuItemTabIndex={0} returnFocus={false} closeOnItemClick={false} clickOutsideEvents={["mousedown", "touchstart"]} closeOnClickOutside closeOnEscape position="top-start" preventPositionChangeWhenVisible={false} offset={commandMenuOffset} transitionProps={{ ...menuTransition, onEnter: consumeCommandFocusIntent }} onExitTransitionEnd={finishCommandExit} floatingStrategy="fixed" withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-workspace-float)">
                 <Menu.Target>
                   <ActionIcon ref={commandTriggerRef} className="pwa-composer-icon" type="button" onKeyDown={handleCommandTriggerKeyDown} disabled={!isOnline || newSessionPending} aria-label={t.commands.piCommands} title={t.commands.piCommands}><Slash size={20} /></ActionIcon>
                 </Menu.Target>
@@ -547,7 +551,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
             </div>
           </div>
           <div className="pwa-composer-actions">
-            <Menu width="var(--pwa-command-menu-width)" middlewares={floatingMiddlewares} opened={modelMenuOpen} onChange={setModelMenuOpened} trapFocus={false} withInitialFocusPlaceholder={false} menuItemTabIndex={0} returnFocus={false} closeOnItemClick={false} clickOutsideEvents={["mousedown", "touchstart"]} closeOnClickOutside closeOnEscape position="top-end" preventPositionChangeWhenVisible={false} offset={8} transitionProps={{ ...menuTransition, onEnter: consumeModelFocusIntent }} onExitTransitionEnd={finishModelExit} floatingStrategy="fixed" withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-workspace-float)">
+            <Menu width="var(--pwa-command-menu-width)" middlewares={composerMenuMiddlewares} opened={modelMenuOpen} onChange={setModelMenuOpened} trapFocus={false} withInitialFocusPlaceholder={false} menuItemTabIndex={0} returnFocus={false} closeOnItemClick={false} clickOutsideEvents={["mousedown", "touchstart"]} closeOnClickOutside closeOnEscape position="top-end" preventPositionChangeWhenVisible={false} offset={modelMenuOffset} transitionProps={{ ...menuTransition, onEnter: consumeModelFocusIntent }} onExitTransitionEnd={finishModelExit} floatingStrategy="fixed" withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-workspace-float)">
               <Menu.Target>
                 <UnstyledButton ref={modelTriggerRef} className="pwa-composer-model" onKeyDown={handleModelTriggerKeyDown} disabled={!isOnline || newSessionPending} aria-busy={modelPending || undefined} aria-label={t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, commandThinking)} title={t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, commandThinking)}>
                   <span className="pwa-composer-model-name">{modelName ?? t.commands.modelSettings}</span>

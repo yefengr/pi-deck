@@ -24,7 +24,7 @@ function NoticeLayoutHarness({ onSend, initialDraft }: { onSend: () => void; ini
         <PwaRuntimeNoticeSlot className="pwa-navigation-notice-slot" />
         <div className="pwa-sidebar-foot"><button type="button">office</button></div>
       </aside></div><main className="pwa-main">
-        <WorkspaceTitleBar title="Pi Deck" prefix="pi-deck" showTitle navigationExpanded={false} onOpenNavigation={() => {}} onRefresh={() => {}} />
+        <WorkspaceTitleBar title="Pi Deck" prefix="pi-deck" showTitle navigationExpanded={false} onOpenNavigation={() => {}} />
         <div ref={noticesRef} className="pwa-main-notices">
           <PwaStatusError message={error} onDismiss={() => setError(null)} />
         </div>
@@ -43,6 +43,21 @@ function NoticeLayoutHarness({ onSend, initialDraft }: { onSend: () => void; ini
 }
 
 afterEach(async () => { vi.unstubAllGlobals(); await page.viewport(1280, 900); });
+
+test("prefers the Composer when dismissing the runtime notice without a prior focus", async () => {
+  await page.viewport(1280, 844);
+  const screen = await render(<PwaUiProvider><NoticeLayoutHarness onSend={vi.fn()} initialDraft="Draft stays" /></PwaUiProvider>);
+  try {
+    const dismiss = screen.getByRole("button", { name: "Dismiss PWA notice", exact: true });
+    await expect.element(dismiss).toBeVisible();
+    expect(document.activeElement).toBe(document.body);
+    dismiss.element().focus();
+    await dismiss.click();
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveFocus();
+  } finally {
+    await screen.unmount();
+  }
+});
 
 // 软键盘交给浏览器：只有布局视口真实缩小（resizes-content、横屏、矮窗口）时，应用才需容纳在更矮的高度内。
 const viewports = [

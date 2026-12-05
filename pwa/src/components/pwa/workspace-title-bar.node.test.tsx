@@ -4,10 +4,10 @@ import { WorkspaceTitleBar } from "./workspace-title-bar";
 import { PwaUiProvider } from "./pwa-ui-provider";
 
 function render(props: Partial<Parameters<typeof WorkspaceTitleBar>[0]> = {}): string {
-  return renderToStaticMarkup(<PwaUiProvider><WorkspaceTitleBar title="Release check" showTitle navigationExpanded={false} onOpenNavigation={() => {}} onRefresh={() => {}} {...props} /></PwaUiProvider>);
+  return renderToStaticMarkup(<PwaUiProvider><WorkspaceTitleBar title="Release check" showTitle navigationExpanded={false} onOpenNavigation={() => {}} {...props} /></PwaUiProvider>);
 }
 
-test("renders the session title, project line, refresh and navigation entry", () => {
+test("renders the session title, project line and navigation entry without an app refresh action", () => {
   const html = render({ prefix: "pi-deck", status: <span className="probe-status">Connected</span> });
   // 会话名是唯一的 h1，title 只含会话名；项目名是它后面的普通文本行。
   expect(html).toMatch(/<h1 class="pwa-title-bar-name" tabindex="-1" title="Release check">Release check<\/h1>/);
@@ -16,7 +16,7 @@ test("renders the session title, project line, refresh and navigation entry", ()
   expect(html.indexOf("pwa-title-bar-name")).toBeLessThan(html.indexOf("pwa-title-bar-project"));
   expect(html.match(/<h1/g) ?? []).toHaveLength(1);
   expect(html).toContain("probe-status");
-  expect(html).toMatch(/aria-label="Refresh app"/);
+  expect(html).not.toContain("Refresh app");
   // 移动端入口：菜单图标与会话名共同构成导航按钮。
   expect(html).toMatch(/class="[^"]*pwa-session-trigger[^"]*"[^>]*aria-label="Open navigation"/);
   expect(html).toMatch(/aria-haspopup="dialog"/);

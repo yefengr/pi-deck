@@ -2,8 +2,7 @@ import type { ReactNode } from "react";
 import { ActionIcon, UnstyledButton } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { CHAT_STATUS_DRAWER_QUERY, MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
-import { RefreshCw, TextAlignStart, ChartPie } from "lucide-react";
-import { refreshPwaApp } from "@/lib/pwa/service-worker-update";
+import { TextAlignStart, ChartPie } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useNavigationFocusRing } from "./use-navigation-focus-ring";
 import { WorkspaceSessionMenu } from "./session-navigation";
@@ -25,14 +24,13 @@ export type WorkspaceTitleBarProps = {
   onOpenNavigation: (origin: HTMLButtonElement) => void;
   onOpenStatus?: () => void;
   statusExpanded?: boolean;
-  onRefresh?: () => void | Promise<unknown>;
 };
 
 /**
  * 会话标题区：桌面首行沿用 48px 顶栏带并对齐右侧操作，会话名下方是项目名一行；
  * 移动端即工作区顶栏（菜单图标与会话名共同构成导航入口），不显示项目行。
  */
-export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabel, sessionAction, chatMode = false, navigationNotice = false, navigationExpanded, onOpenNavigation, onOpenStatus, statusExpanded = false, onRefresh = refreshPwaApp }: WorkspaceTitleBarProps) {
+export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabel, sessionAction, chatMode = false, navigationNotice = false, navigationExpanded, onOpenNavigation, onOpenStatus, statusExpanded = false }: WorkspaceTitleBarProps) {
   const { t } = useI18n();
   // 按断点卸载入口及其 Portal，避免桌面留下隐藏焦点或重现已打开的信息层。
   const showStatusEntry = useMediaQuery(chatMode ? CHAT_STATUS_DRAWER_QUERY : MOBILE_LAYOUT_QUERY);
@@ -65,9 +63,6 @@ export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabe
     </div>
     <div className="pwa-title-bar-actions">
       {status}
-      <ActionIcon className="pwa-title-bar-refresh" type="button" onClick={() => { void onRefresh(); }} aria-label={t.navigation.refreshApp} title={t.navigation.refreshApp}>
-        <RefreshCw size={20} />
-      </ActionIcon>
       {sessionAction ? <WorkspaceSessionMenu actions={[sessionAction]} className="pwa-chat-top-menu" /> : null}
       {showStatusEntry && onOpenStatus ? <ActionIcon type="button" className="pwa-session-status-trigger" onClick={onOpenStatus} aria-label={t.sessionStatus.title} aria-haspopup="dialog" aria-expanded={statusExpanded}><ChartPie size={20} /></ActionIcon> : null}
     </div>

@@ -62,6 +62,7 @@ const DEDICATED_RADII = new Map([
     "app/globals.css | .pwa-ui-scope .pwa-button.pwa-latest-button",
     "app/workspace-navigation.css | .pwa-root .pwa-presence-label, .pwa-root .pwa-current-label",
     "app/session-status.css | .pwa-root .pwa-session-status-level",
+    "components/pwa/chat-workspace.css | .pwa-root .pwa-chat-target",
   ]],
 ]);
 /** 边框与轮廓宽度只用细线。 */
@@ -106,7 +107,6 @@ const EXCEPTIONS: Exception[] = [
   { file: "app/globals.css", selector: ".pwa-ui-scope .pwa-root .pwa-button.pwa-settings-back", property: "margin-left", values: [-8], reason: ALIGN },
   { file: "app/globals.css", selector: ".pwa-ui-scope :is(.pwa-pairing-head, .pwa-rename-head, .pwa-confirm-head) > .mantine-Modal-close", property: "margin", values: [-10], reason: ALIGN },
   { file: "app/globals.css", selector: ".pwa-field-error svg", property: "margin-top", values: [1], reason: OPTICAL },
-  { file: "app/globals.css", selector: ".pwa-pairing-methods", property: "margin", values: [-8], reason: ALIGN },
   { file: "app/globals.css", selector: ".pwa-runtime-notice .pwa-runtime-notice-dismiss", property: "margin", values: [-4], reason: ALIGN },
   { file: "app/globals.css", selector: ".pwa-app-shell[data-compact-height] .pwa-runtime-notice-fallback .pwa-runtime-notice-description", property: "margin", values: [-1], reason: OPTICAL },
   { file: "app/workspace-shell.css", selector: ".pwa-root[data-sidebar-collapsed] .pwa-title-bar", property: "padding-left", values: [56], reason: "收起侧栏后标题区避让展开入口（8＋44＋4），另加左安全区" },

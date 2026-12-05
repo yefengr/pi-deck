@@ -1,0 +1,178 @@
+import { expect } from "playwright/test";
+import { DEMO_COMPUTER, DEMO_PROJECT, DEMO_TITLE } from "../shared/demo-data.ts";
+import { COMPANION_COMPUTER, COMPANION_PROJECT_NAME, COMPANION_REPLY, COMPANION_TITLE } from "../shared/recording-scenario.ts";
+
+const demoTarget = `${DEMO_COMPUTER} · ${DEMO_PROJECT.name}`;
+const companionTarget = `${COMPANION_COMPUTER} · ${COMPANION_PROJECT_NAME}`;
+const renamedComputer = "开发工作站";
+
+function expectNoWorkerRequests({ control: { requests } }) {
+  expect(requests.start_slot ?? 0).toBe(0);
+  expect(requests.resume_slot ?? 0).toBe(0);
+}
+
+async function checkComputerManagement({ page, mobile, navigation, openNavigation, action, step }) {
+  const entry = navigation.getByRole("button").filter({ hasText: "已配对电脑" });
+  const panel = page.getByRole("dialog", { name: mobile ? "管理已配对电脑" : /已配对电脑/, exact: mobile });
+  const menu = page.getByRole("menu");
+  const renameDialog = page.getByRole("dialog", { name: "重命名电脑", exact: true });
+  const removal = page.getByRole("dialog", { name: `删除 ${renamedComputer} 的配对？`, exact: true });
+  const deviceActions = (computer) => panel.getByRole("button", { name: `${computer} 的电脑操作`, exact: true });
+  const demoRow = navigation.getByTestId("chat-session-row").filter({ hasText: DEMO_TITLE });
+  const expectRenamedRow = async () => {
+    await expect(demoRow).toHaveAttribute("data-liveness", "online");
+    await expect(demoRow).toContainText(`${renamedComputer} · ${DEMO_PROJECT.name}`);
+  };
+  const openManagement = async (computer) => {
+    await expect(entry).toContainText("2/2 台在线");
+    await action(entry);
+    await expect(panel.getByText(computer, { exact: true })).toBeVisible();
+    await expect(panel.getByText(COMPANION_COMPUTER, { exact: true })).toBeVisible();
+  };
+
+  await step("打开电脑管理，确认两台电脑在线", () => openManagement(DEMO_COMPUTER));
+  await step("打开工作电脑的操作菜单", async () => {
+    await action(deviceActions(DEMO_COMPUTER));
+    await expect(menu.getByRole("menuitem", { name: `重命名 ${DEMO_COMPUTER}`, exact: true })).toBeVisible();
+  });
+  const name = renameDialog.getByRole("textbox", { name: "电脑名称", exact: true });
+  await step("选择重命名，查看当前名称", async () => {
+    await action(menu.getByRole("menuitem", { name: `重命名 ${DEMO_COMPUTER}`, exact: true }));
+    await expect(panel).toHaveCount(0);
+    await expect(name).toHaveValue(DEMO_COMPUTER);
+  });
+  await step("输入并保存工作电脑的新名称", async () => {
+    await name.fill(renamedComputer);
+    await action(renameDialog.getByRole("button", { name: "保存", exact: true }));
+    await expect(renameDialog).toHaveCount(0);
+    if (!mobile) await expectRenamedRow();
+  });
+  if (mobile) await step("重新打开移动导航，核对电脑新名称", async () => {
+    await openNavigation();
+    await expectRenamedRow();
+  });
+  await step("重新打开电脑管理，核对新旧名称", async () => {
+    await openManagement(renamedComputer);
+    await expect(panel.getByText(DEMO_COMPUTER, { exact: true })).toHaveCount(0);
+  });
+  await step("打开已重命名电脑的操作菜单", async () => {
+    await action(deviceActions(renamedComputer));
+    await expect(menu.getByRole("menuitem", { name: `删除 ${renamedComputer}`, exact: true })).toBeVisible();
+  });
+  await step("查看删除配对的确认对话框", async () => {
+    await action(menu.getByRole("menuitem", { name: `删除 ${renamedComputer}`, exact: true }));
+    await expect(panel).toHaveCount(0);
+    await expect(removal).toBeVisible();
+    await expect(removal.getByRole("button", { name: "删除配对", exact: true })).toBeEnabled();
+  });
+  await step("取消删除，确认电脑仍然配对", async () => {
+    await action(removal.getByRole("button", { name: "取消", exact: true }));
+    await expect(removal).toHaveCount(0);
+    await expect(entry).toContainText("2/2 台在线");
+    await expectRenamedRow();
+  });
+}
+
+export async function runWorkspace({ page, url, layout, step }) {
+  const mobile = layout === "mobile";
+  const action = (locator) => mobile ? locator.tap() : locator.click();
+  const main = page.getByRole("main");
+  const navigation = mobile ? page.getByRole("dialog", { name: /Pi Deck.*工作区/ })
+    : page.getByRole("complementary", { name: "工作区导航", exact: true });
+  const navigationToggle = main.getByRole("button", { name: "打开导航", exact: true });
+  const sheet = page.locator(".pwa-session-sheet");
+  const online = navigation.getByRole("region", { name: "在线会话", exact: true });
+  // 尚未打开的会话可能显示项目名加短 ID；按电脑与项目定位，不把该回退当成缓存标题。
+  const companionRow = online.getByTestId("chat-session-row").filter({ hasText: companionTarget });
+  const target = main.getByTestId("chat-target");
+  const menu = page.getByRole("menu");
+  const audit = () => page.evaluate(() => window.__pwaRecording.snapshot());
+  const readyCount = async () => (await audit()).session.responses.session_ready ?? 0;
+  const sessionButton = (title) => online.getByRole("button", { name: title, exact: true });
+  const assertLive = async (title) => {
+    if (mobile) await expect(main.locator(".pwa-session-trigger-title")).toHaveText(title);
+    else await expect(main.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(main.locator(".pwa-composer-input")).toBeEditable();
+  };
+  const openNavigation = async () => {
+    await action(navigationToggle);
+    await expect(navigation).toBeVisible();
+    await expect(navigationToggle).toHaveAttribute("aria-expanded", "true");
+  };
+
+  await step("打开工作区，连接工作电脑的在线会话", async () => {
+    await page.goto(url);
+    await assertLive(DEMO_TITLE);
+    await expect.poll(readyCount).toBeGreaterThan(0);
+    if (!mobile) await expect(sessionButton(DEMO_TITLE)).toHaveAttribute("aria-current", "true");
+  });
+  if (mobile) await step("打开移动导航，找到当前会话和新会话入口", async () => {
+    await openNavigation();
+    await expect(sessionButton(DEMO_TITLE)).toHaveAttribute("aria-current", "true");
+    await expect(navigation.getByTestId("chat-new")).toBeVisible();
+  });
+  await step("打开新会话，不发送消息", async () => {
+    await action(navigation.getByTestId("chat-new"));
+    if (mobile) await expect(sheet).toHaveCount(0);
+    await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+    await expect(main.getByTestId("chat-first-send")).toBeDisabled();
+  });
+  await step("打开目标菜单，查看两台电脑的授权项目", async () => {
+    await action(target);
+    for (const label of [demoTarget, companionTarget]) {
+      await expect(menu.getByRole("menuitem", { name: label, exact: true })).toBeEnabled();
+    }
+    await expect.poll(async () => [demoTarget, companionTarget].includes(await target.getAttribute("title"))).toBe(true);
+  });
+  await step("选择另一台电脑的项目，不启动 Worker", async () => {
+    const previous = await target.getAttribute("title");
+    expect([demoTarget, companionTarget]).toContain(previous);
+    const next = previous === demoTarget ? companionTarget : demoTarget;
+    await action(menu.getByRole("menuitem", { name: next, exact: true }));
+    await expect(menu).toHaveCount(0);
+    await expect(target).toHaveText(next);
+    await expect(main.getByTestId("chat-first-send")).toBeDisabled();
+    expectNoWorkerRequests(await audit());
+  });
+  if (mobile) {
+    await step("展开移动导航抽屉", async () => {
+      await openNavigation();
+      await expect(companionRow).toBeVisible();
+    });
+    await step("关闭移动导航抽屉，回到新会话", async () => {
+      await action(navigation.getByRole("button", { name: "关闭导航", exact: true }));
+      await expect(sheet).toHaveCount(0);
+      await expect(navigationToggle).toHaveAttribute("aria-expanded", "false");
+      await expect(target).toBeVisible();
+    });
+    await step("重新打开移动导航，找到电脑管理入口", openNavigation);
+  } else {
+    const collapse = page.getByRole("button", { name: "收起侧栏", exact: true });
+    const expand = page.getByRole("button", { name: "展开侧栏", exact: true });
+    await step("收起桌面侧栏，保留新会话和展开入口", async () => {
+      await action(collapse);
+      await expect(navigation).toHaveCount(0);
+      await expect(expand).toBeVisible();
+      await expect(page.getByRole("button", { name: "新会话", exact: true })).toBeVisible();
+    });
+    await step("重新展开桌面侧栏", async () => {
+      await action(expand);
+      await expect(navigation).toBeVisible();
+      await expect(collapse).toBeVisible();
+    });
+  }
+  await checkComputerManagement({ page, mobile, navigation, openNavigation, action, step });
+  await step("切换到设计电脑的在线会话，等待新握手和正文", async () => {
+    await expect(companionRow).toHaveAttribute("data-liveness", "online");
+    const before = await readyCount();
+    await action(companionRow.locator(".pwa-chat-session-select"));
+    if (mobile) await expect(sheet).toHaveCount(0);
+    await assertLive(COMPANION_TITLE);
+    await expect(main.locator(".pwa-message.assistant").getByText(COMPANION_REPLY, { exact: true })).toBeVisible();
+    await expect.poll(readyCount).toBeGreaterThan(before);
+  });
+  const protocol = await audit();
+  expectNoWorkerRequests(protocol);
+  expect(protocol.errors).toEqual([]);
+  return protocol;
+}

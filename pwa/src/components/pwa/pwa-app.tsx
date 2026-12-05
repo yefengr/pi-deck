@@ -236,7 +236,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const helloRequestRef = useRef<string | null>(null);
   const toolDetailsHelloRetriedRef = useRef(false);
   const toolDetailsSupportedRef = useRef(false);
-  const [toolDetailsSupported, setToolDetailsSupported] = useState(false);
+  const [negotiatedToolDetails, setNegotiatedToolDetails] = useState<boolean | null>(null);
+  const toolDetailsSupported = negotiatedToolDetails === true;
   const [sessionStatusController] = useState(() => new SessionStatusController(id));
   const sessionStatusView = useSyncExternalStore(sessionStatusController.subscribe, sessionStatusController.getSnapshot);
   useEffect(() => {
@@ -507,7 +508,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     sessionStatusController.disconnect();
     toolDetailsController.disconnect();
     toolDetailsSupportedRef.current = false;
-    setToolDetailsSupported(false);
+    setNegotiatedToolDetails(null);
     toolDetailsHelloRetriedRef.current = false;
     fileController.disconnect();
     filesReadyRef.current = false;
@@ -917,7 +918,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       clearModelThinkingLevels();
       commitModelConfiguration(EMPTY_MODEL_CONFIGURATION);
       toolDetailsSupportedRef.current = frame.tool_details === 1;
-      setToolDetailsSupported(frame.tool_details === 1);
+      setNegotiatedToolDetails(frame.tool_details === 1);
       const pending = pendingActionRef.current;
       if (pending && pending.action !== "session_new" && pending.sessionId !== frame.session_id) resetActions();
       setCompactionActivity((current) => current?.sessionId === frame.session_id ? current : null);
@@ -1679,9 +1680,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     draftVersionRef.current += 1;
     setDraftFor(draftKey, value);
   }, [draftKey, setDraftFor]);
-  const resumeSourceKey = liveSession && sessionOnline && connection === "online" && sendReady && !settingsRoute.open && !newSessionPending
+  const currentLiveSessionOnline = liveSession !== null && sessionOnline && connection === "online" && !newSessionPending
     && !liveSession.channel.closed && liveSession.deviceId === sessionDeviceId && liveSession.endpointId === sessionEndpointId
-    && liveSession.runtimeInstanceId === sessionRuntimeInstanceId && liveSession.sessionId === draftSession
+    && liveSession.runtimeInstanceId === sessionRuntimeInstanceId && liveSession.sessionId === draftSession;
+  const showMinimalSessionControls = currentLiveSessionOnline && negotiatedToolDetails === false;
+  const resumeSourceKey = currentLiveSessionOnline && sendReady && !settingsRoute.open
     ? resumeDraftKey({ deviceId: liveSession.deviceId, slotId: liveSession.endpointId, sessionId: liveSession.sessionId }) : "";
   const resumeText = resumeSourceKey && launchAttempt?.draftKey !== resumeSourceKey ? drafts[resumeSourceKey] ?? "" : "";
   const retrieveResumeDraft = useCallback(() => {
@@ -1787,7 +1790,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     : (offlineKey && offlineRow) || exitedDisplay || detachedLive
       ? <TimelineWorkspace timeline={exitedDisplay || detachedLive ? liveTimeline : <p className="pwa-chat-empty">{t.chat.noCache}</p>} footer={recoveryComposer ?? <ReadOnlyComposer notice={t.chat.unavailable} modelName={currentModel?.name ?? null} thinking={activeThinking} />} />
       : activeDevice && displayEndpoint
-      ? <TimelineWorkspace timeline={liveTimeline} footer={<>{exitedDisplay ? <ReadOnlyComposer notice={t.workspace.exitedNote} modelName={currentModel?.name ?? displayEndpoint.model ?? null} thinking={activeThinking} /> : <><PwaMessageActions show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} />{!toolDetailsSupported ? <MinimalSessionControls key={liveSourceKey} online={connection === "online"} currentModel={currentModel} modelPending={pendingAction?.action === "model_set" ? pendingAction.phase : null} modelFeedback={modelFeedback} pingState={pingState} onSetModel={(provider, modelId) => sendCommandAction({ action: "model_set", provider, modelId })} onPing={sendPing} /> : null}<MessageComposer queuedMessages={toolDetailsSupported ? <QueuedMessagesPanel items={visibleTimelineItems} onCommit={reportQueueCommit} isOnline={connection === "online" && !newSessionPending} isWorking={displayEndpoint.working === true} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null} attachments={attachments.items} canAttach={canAttach} sendingAttachments={attachments.snapshot.active} attachmentNotice={attachments.notice} operationHint={operationNotice ?? composerRetryHint ?? composerRecoveryHint ?? resumeDraftHint} connectionHint={composerConnectionHint} sendReady={sendReady} isOnline={connection === "online"} isWorking={displayEndpoint.working === true} stopping={stopRequest !== null} draft={draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask} onAddFiles={attachments.addFiles} onRemoveAttachment={attachments.remove} onRetryAttachment={attachments.retry} commandModels={models} commandModelsStatus={modelsStatus} commandCurrentModel={currentModel} commandCurrentModelFallback={displayEndpoint.model ?? null} commandThinking={activeThinking} commandAvailableThinkingLevels={availableThinkingLevels} commandPendingAction={pendingAction?.action ?? null} commands={composerCatalog?.commands} commandsTruncated={composerCatalog?.truncated} onNewSession={requestNewSession} onCompactSession={compactCurrentSession} onSetModel={setComposerModel} onSetThinking={setComposerThinking} onCommandsOpen={requestModels} /></>}</>} />
+      ? <TimelineWorkspace timeline={liveTimeline} footer={<>{exitedDisplay ? <ReadOnlyComposer notice={t.workspace.exitedNote} modelName={currentModel?.name ?? displayEndpoint.model ?? null} thinking={activeThinking} /> : <><PwaMessageActions show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} />
+        {showMinimalSessionControls ? <MinimalSessionControls key={liveSourceKey} online currentModel={currentModel} modelPending={pendingAction?.action === "model_set" ? pendingAction.phase : null} modelFeedback={modelFeedback} pingState={pingState} onSetModel={(provider, modelId) => sendCommandAction({ action: "model_set", provider, modelId })} onPing={sendPing} /> : null}
+        <MessageComposer queuedMessages={toolDetailsSupported ? <QueuedMessagesPanel items={visibleTimelineItems} onCommit={reportQueueCommit} isOnline={connection === "online" && !newSessionPending} isWorking={displayEndpoint.working === true} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null} attachments={attachments.items} canAttach={canAttach} sendingAttachments={attachments.snapshot.active} attachmentNotice={attachments.notice} operationHint={operationNotice ?? composerRetryHint ?? composerRecoveryHint ?? resumeDraftHint} connectionHint={composerConnectionHint} sendReady={sendReady} isOnline={connection === "online"} isWorking={displayEndpoint.working === true} stopping={stopRequest !== null} draft={draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask} onAddFiles={attachments.addFiles} onRemoveAttachment={attachments.remove} onRetryAttachment={attachments.retry} commandModels={models} commandModelsStatus={modelsStatus} commandCurrentModel={currentModel} commandCurrentModelFallback={displayEndpoint.model ?? null} commandThinking={activeThinking} commandAvailableThinkingLevels={availableThinkingLevels} commandPendingAction={pendingAction?.action ?? null} commands={composerCatalog?.commands} commandsTruncated={composerCatalog?.truncated} onNewSession={requestNewSession} onCompactSession={compactCurrentSession} onSetModel={setComposerModel} onSetThinking={setComposerThinking} onCommandsOpen={requestModels} /></>}</>} />
       : devices.length > 0 && connectionIssue !== null && connectionStage !== null
         ? <ConnectionIssueWorkspace kind={connectionIssue} stage={connectionStage} busy={connectionHintView?.busy ?? false} onRetry={retryCurrentSession} retryDisabled={retryDisabled} />
         : skeletonVisible || mainLoading

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
+import { enableTouch, resetTouch, touchTap } from "@/test/browser/swipe";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import type { ComposerAttachmentItem } from "./attachment-cards";
 import { ComposerAttachmentTiles } from "./composer-attachment-tiles";
@@ -63,13 +64,88 @@ test("draws a 36px ring with the percentage for uploads and lets a failed tile r
     expect([Math.round(box.width), Math.round(box.height)]).toEqual([36, 36]);
     expect(ring.element().textContent).toBe("75");
     const retry = screen.getByRole("button", { name: "Retry failed.txt" });
-    const retryBox = retry.element().getBoundingClientRect();
-    expect(Math.round(retryBox.width)).toBeGreaterThanOrEqual(44);
-    await retry.click();
+    (retry.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
     expect(onRetry).toHaveBeenCalledWith("failed");
     await expect.element(screen.getByRole("group", { name: "failed.txt，Disk full" })).toBeInTheDocument();
   } finally {
     await screen.unmount();
+  }
+});
+
+test("makes the failed tile retry except at its circular remove target, without stealing taps from its neighbor", async () => {
+  await page.viewport(390, 844);
+  const onRetry = vi.fn();
+  const onRemove = vi.fn();
+  const items: ComposerAttachmentItem[] = [{ ...file, status: "failed" }, { ...file, id: "next", fileName: "next.txt", status: "failed" }];
+  const screen = await renderPwa(<Card><ComposerAttachmentTiles items={items} onRemove={onRemove} onRetry={onRetry} /></Card>);
+  try {
+    await enableTouch();
+    await expect.poll(() => matchMedia("(pointer: coarse)").matches).toBe(true);
+    const retry = screen.getByRole("button", { name: "Retry notes.txt" }).element();
+    const remove = screen.getByRole("button", { name: "Remove notes.txt" }).element();
+    const next = screen.getByRole("button", { name: "Retry next.txt" }).element();
+    const row = retry.closest(".pwa-attachment-tiles")!;
+    const tile = retry.closest(".pwa-attachment-tile")!.getBoundingClientRect();
+    // 等行展开到完整尺寸，再测量未被滚动容器裁切的几何和命中。
+    await expect.poll(() => row.getBoundingClientRect().bottom - tile.bottom).toBeCloseTo(8, 0);
+    const retryBox = retry.getBoundingClientRect();
+    const iconBox = retry.querySelector(".lucide-refresh-cw")!.getBoundingClientRect();
+    const removeBox = remove.getBoundingClientRect();
+    const nextBox = next.getBoundingClientRect();
+    const iconX = iconBox.left + iconBox.width / 2;
+    const iconY = iconBox.top + iconBox.height / 2;
+    const removeX = removeBox.left + removeBox.width / 2;
+    const removeY = removeBox.top + removeBox.height / 2;
+    expect([tile.width, tile.height, retryBox.width, retryBox.height]).toEqual([72, 72, 72, 72]);
+    expect([iconBox.width, iconBox.height, removeBox.width, removeBox.height]).toEqual([20, 20, 44, 44]);
+    expect([getComputedStyle(retry).borderRadius, getComputedStyle(remove).zIndex]).toEqual(["12px", "1"]);
+    expect(retryBox.left - tile.left).toBeCloseTo(0, 0);
+    expect(retryBox.top - tile.top).toBeCloseTo(0, 0);
+    expect(iconX - tile.left).toBeCloseTo(36, 0);
+    expect(iconY - tile.top).toBeCloseTo(36, 0);
+    expect(removeX - tile.left).toBeCloseTo(66, 0);
+    expect(removeY - tile.top).toBeCloseTo(6, 0);
+    expect(removeBox.top - row.getBoundingClientRect().top).toBeCloseTo(0, 0);
+    expect(nextBox.left - tile.right).toBeCloseTo(16, 0);
+    expect(removeBox.right - nextBox.left).toBeCloseTo(0, 0);
+    expect(getComputedStyle(row).paddingRight).toBe("16px");
+
+    const tap = async (button: Element, x: number, y: number) => {
+      expect(document.elementFromPoint(x, y)?.closest("button")).toBe(button);
+      await touchTap({ x, y, id: 1 });
+    };
+    // RefreshCw 的可见线条距中心 7.5px，不拿 20px SVG 外框当作图形边缘。
+    const iconEdge = 7.5;
+    const retryPoints = [
+      [iconX, iconY], [iconX, iconY - iconEdge], [iconX, iconY + iconEdge],
+      [iconX - iconEdge, iconY], [iconX + iconEdge, iconY],
+      [tile.left + 8, tile.bottom - 8],
+      // 在移除按钮外接矩形内、但圆形热区外，仍由重试接收。
+      [removeBox.left + 3, removeBox.bottom - 3],
+    ] as const;
+    for (const [index, [x, y]] of retryPoints.entries()) {
+      await tap(retry, x, y);
+      await expect.poll(() => onRetry.mock.calls.length).toBe(index + 1);
+    }
+    expect(onRetry.mock.calls).toEqual(retryPoints.map(() => ["file"]));
+    expect(onRemove).not.toHaveBeenCalled();
+
+    await tap(remove, removeX, removeY);
+    await expect.poll(() => onRemove.mock.calls.length).toBe(1);
+    // 朝重试方向的圆形内边缘，以及同一高度下相邻方块接缝的两侧。
+    await tap(remove, removeX - 14, removeY + 14);
+    await expect.poll(() => onRemove.mock.calls.length).toBe(2);
+    await tap(remove, nextBox.left - 2, removeY + 4);
+    await expect.poll(() => onRemove.mock.calls).toEqual([["file"], ["file"], ["file"]]);
+    expect(onRetry).toHaveBeenCalledTimes(retryPoints.length);
+    await tap(next, nextBox.left + 2, removeY + 4);
+    await expect.poll(() => onRetry.mock.lastCall).toEqual(["next"]);
+    expect(onRemove).toHaveBeenCalledTimes(3);
+  } finally {
+    await screen.unmount();
+    await resetTouch();
+    await page.viewport(1280, 900);
   }
 });
 

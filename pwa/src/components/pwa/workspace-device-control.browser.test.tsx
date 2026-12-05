@@ -118,7 +118,12 @@ test("desktop chooser uses a portal Popover, truncates long names, and finishes 
   for (const summary of panel.querySelectorAll<HTMLElement>(".pwa-peer-summary")) {
     expect(summary.scrollWidth, summary.textContent ?? "").toBeLessThanOrEqual(summary.clientWidth);
   }
-  await screen.getByRole("button", { name: /Travel Mac Offline/ }).click();
+  const travel = screen.getByRole("button", { name: /Travel Mac Offline/ });
+  const travelMenu = screen.getByRole("button", { name: "Computer actions for Travel Mac" });
+  expect(getComputedStyle(travelMenu.element()).opacity).toBe("0");
+  await userEvent.hover(travel);
+  expect(getComputedStyle(travelMenu.element()).opacity).toBe("1");
+  await travel.click();
   await expect.poll(() => events).toEqual(["select:device:next"]);
   await expect.element(screen.getByTestId("device-action-target")).toHaveFocus();
   await new Promise((resolve) => setTimeout(resolve, 30));
@@ -288,7 +293,34 @@ test("desktop management panel routes rename, remove, and pair after it closes",
   const trigger = screen.getByRole("button", { name: "Computers" });
 
   await trigger.click();
-  await screen.getByRole("button", { name: "Computer actions for Travel Mac" }).click();
+  expect(window.matchMedia("(hover: hover) and (pointer: fine)").matches).toBe(true);
+  const more = screen.getByRole("button", { name: "Computer actions for Travel Mac" });
+  await expect.element(more).toBeVisible();
+  const row = more.element().closest(".pwa-peer-card")!;
+  expect(row.matches(":hover")).toBe(false);
+  expect(getComputedStyle(more.element()).opacity).toBe("1");
+  expect(more.element().getAttribute("aria-expanded")).toBe("false");
+  const name = screen.getByText("Travel Mac", { exact: true });
+  expect(name.element().closest('button, [role="button"]')).toBeNull();
+  const rowBackground = getComputedStyle(row).backgroundColor;
+  await name.click();
+  expect(getComputedStyle(row).backgroundColor).toBe(rowBackground);
+  expect(events).toEqual([]);
+  expect(more.element().getAttribute("aria-expanded")).toBe("false");
+
+  trigger.element().focus();
+  await userEvent.tab();
+  await expect.element(screen.getByRole("button", { name: /^Computer actions for Current computer/ })).toHaveFocus();
+  await userEvent.tab();
+  await expect.element(more).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("menuitem", { name: "Rename Travel Mac" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(more).toHaveFocus();
+  await expect.element(screen.getByRole("menu")).not.toBeInTheDocument();
+  expect(trigger.element().getAttribute("aria-expanded")).toBe("true");
+
+  await more.click();
   // 菜单项与其他菜单同规格：最小高 44、左右内边距 12，加面板内边距 4 后文字距面板边缘 16。
   const renameItem = screen.getByRole("menuitem", { name: "Rename Travel Mac" }).element();
   expect(getComputedStyle(renameItem).paddingLeft).toBe("12px");
@@ -532,4 +564,16 @@ test("unpaired mobile footer pairs directly without opening an empty chooser", a
   await pair.click();
   expect(events).toEqual(["pair"]);
   expect(document.querySelector(".pwa-device-drawer")).toBeNull();
+});
+
+test.each(["desktop", "sheet"] as const)("unpaired %s manage footer pairs directly without opening an empty computer panel", async (variant) => {
+  await page.viewport(variant === "sheet" ? 320 : 1280, variant === "sheet" ? 568 : 800);
+  const events: string[] = [];
+  const screen = await renderPwa(<WorkspaceDeviceControl devices={[]} activeDeviceId={null} pairingPresence={{}} variant={variant} purpose="manage" showPairedStatus onPair={() => events.push("pair")} onSelectDevice={() => {}} onRename={() => {}} onRemove={() => {}} />);
+  try {
+    expect(document.querySelector(".pwa-manage-computers")).toBeNull();
+    await screen.getByRole("button", { name: "Pair a computer" }).click();
+    expect(events).toEqual(["pair"]);
+    expect(document.querySelector(".pwa-device-popover, .pwa-device-drawer")).toBeNull();
+  } finally { await screen.unmount(); }
 });

@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
+import { getMessages, setLanguagePreference } from "@/lib/i18n";
+import { getLanguageState } from "@/lib/i18n/locale";
 import { PairingDialog } from "./pairing-dialog";
 
 const desktopUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36";
@@ -48,6 +50,52 @@ test("desktop pairing submits the code from a standard form dialog without start
   expect(getUserMedia).not.toHaveBeenCalled();
 });
 
+async function expectMethodAligned(method: Element, description: Element) {
+  const icon = method.querySelector("svg")!;
+  const left = description.getBoundingClientRect().left;
+  expect(method.closest(".pwa-pairing-methods")!.getBoundingClientRect().left).toBeCloseTo(left);
+  expect(method.getBoundingClientRect().left).toBeCloseTo(left);
+  await expect.poll(() => Math.abs(icon.getBoundingClientRect().left - left)).toBeLessThan(0.5);
+  const targetHeight = parseFloat(getComputedStyle(method).getPropertyValue("--pwa-hit-target"));
+  await expect.poll(() => Math.round(method.getBoundingClientRect().height)).toBeGreaterThanOrEqual(targetHeight);
+}
+
+test.each([
+  { preference: "en", width: 1280, codeDescription: "Run this command in your computer terminal, then enter the pairing code.", scanDescription: "Run this command in your computer terminal, then scan the QR code shown there." },
+  { preference: "zh", width: 390, codeDescription: "在电脑终端运行下面的命令，然后输入配对码。", scanDescription: "在电脑终端运行下面的命令，然后扫描终端显示的二维码。" },
+] as const)("switches pairing instructions and keeps the method aligned in $preference at $width px", async ({ preference, width, codeDescription, scanDescription }) => {
+  await page.viewport(width, 844);
+  const previousPreference = getLanguageState().preference;
+  setLanguagePreference(preference);
+  const labels = getMessages().pairing;
+  const screen = await renderPwa(<PairingDialog opened connecting={false} error={null} onSubmit={vi.fn()} onClearError={vi.fn()} onClose={vi.fn()} withinPortal={false} />);
+  try {
+    const dialog = screen.getByRole("dialog", { name: labels.dialogTitle });
+    await expect.element(dialog).toBeVisible();
+    const description = dialog.element().querySelector(".pwa-pairing-description")!;
+    const scan = screen.getByRole("button", { name: labels.scanQr });
+    expect(description.textContent).toBe(codeDescription);
+    await expectMethodAligned(scan.element(), description);
+    expect(getUserMedia).not.toHaveBeenCalled();
+
+    await scan.click();
+    await expect.element(screen.getByRole("region", { name: labels.scanLabel })).toBeVisible();
+    expect(description.textContent).toBe(scanDescription);
+    const enterCode = screen.getByRole("button", { name: labels.enterCode });
+    await expectMethodAligned(enterCode.element(), description);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    await enterCode.click();
+    await expect.element(screen.getByRole("textbox", { name: labels.codeLabel })).toBeVisible();
+    expect(description.textContent).toBe(codeDescription);
+    await expect.element(screen.getByRole("region", { name: labels.scanLabel })).not.toBeInTheDocument();
+  } finally {
+    await screen.unmount();
+    setLanguagePreference(previousPreference);
+    await page.viewport(1280, 900);
+  }
+});
+
 const pairingViewports = [
   { width: 1280, height: 900 },
   { width: 390, height: 844 },
@@ -72,13 +120,14 @@ test.each(pairingViewports.flatMap((viewport) => ["light", "dark"].map((scheme) 
       await expect.element(dialog).toBeVisible();
       await expect.element(screen.getByText("Connecting to your computer…")).toBeVisible();
       const card = dialog.element() as HTMLElement;
-      const loader = card.querySelector<HTMLElement>(".pwa-pairing-status .mantine-Loader-root")!;
-      const font = Math.round(parseFloat(getComputedStyle(card.querySelector(".pwa-pairing-status")!).fontSize));
+      const status = card.querySelector<HTMLElement>(".pwa-pairing-status")!;
+      const loader = status.querySelector<HTMLElement>(".mantine-Loader-root")!;
+      const font = Math.round(parseFloat(getComputedStyle(status).fontSize));
       await expect.poll(() => Math.round(loader.getBoundingClientRect().width)).toBe(font);
       await expect.poll(() => Math.round(loader.getBoundingClientRect().height)).toBe(font);
       expect(loader.getAttribute("aria-hidden")).toBe("true");
       // 配对中的图标与状态文字按状态行取 6px。
-      expect(getComputedStyle(card.querySelector<HTMLElement>(".pwa-pairing-status")!).gap).toBe("6px");
+      expect(getComputedStyle(status).gap).toBe("6px");
       expect(getComputedStyle(loader).animationName).toBe("none");
       expect(getComputedStyle(loader, "::after").animationName).not.toBe("none");
       expect(getComputedStyle(loader, "::after").borderTopColor).toBe(scheme === "dark" ? "rgb(223, 186, 119)" : "rgb(144, 97, 31)");
@@ -90,7 +139,27 @@ test.each(pairingViewports.flatMap((viewport) => ["light", "dark"].map((scheme) 
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       // 连接中保留表单但暂不可用，不启动摄像头。
       expect(dialog.element().querySelector("video")).toBeNull();
-      await expect.element(screen.getByRole("textbox", { name: "Pairing code" })).toBeDisabled();
+      const input = screen.getByRole("textbox", { name: "Pairing code" });
+      const submit = screen.getByRole("button", { name: "Pair", exact: true });
+      const method = screen.getByRole("button", { name: "Scan QR code" });
+      for (const control of [input, submit, method]) await expect.element(control).toBeDisabled();
+      const description = card.querySelector(".pwa-pairing-description")!;
+      const secondary = getComputedStyle(description).color;
+      const transparent = "rgba(0, 0, 0, 0)";
+      const colorProbe = document.createElement("span");
+      colorProbe.style.color = getComputedStyle(card).getPropertyValue("--pwa-disabled-bg").trim();
+      for (const control of [input, submit, method]) {
+        const style = getComputedStyle(control.element());
+        expect(style.color).toBe(secondary);
+        expect(style.backgroundColor).toBe(control === method ? transparent : colorProbe.style.color);
+        expect(style.borderTopWidth === "0px" || style.borderTopColor === transparent).toBe(true);
+      }
+      expect(getComputedStyle(status).color).toBe(secondary);
+      const inputRect = input.element().getBoundingClientRect();
+      const submitRect = submit.element().getBoundingClientRect();
+      expect(submitRect.left).toBeCloseTo(inputRect.left);
+      expect(submitRect.width).toBeCloseTo(inputRect.width);
+      await expectMethodAligned(method.element(), description);
       expect(getUserMedia).not.toHaveBeenCalled();
 
       await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });

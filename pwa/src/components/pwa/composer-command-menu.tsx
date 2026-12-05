@@ -186,7 +186,7 @@ export function ComposerModelSettingsMenuPanel({
       <Menu.Item className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} closeMenuOnClick={false} onClick={() => changeView("models", onBack)}>{t.common.back}</Menu.Item>
       <Menu.Label className="pwa-command-menu-heading">{c.changeModel}</Menu.Label>
       {loadingVisible ? <p className="pwa-command-empty pwa-operation-list-status" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.operationFeedback.modelsLoading}</p> : null}
-      {modelsStatus === "error" && !loadingVisible ? <><p className="pwa-command-empty" role="status">{t.operationFeedback.modelsError}</p><Menu.Item leftSection={<RefreshCw size={16} />} closeMenuOnClick={false} disabled={!isOnline} onClick={onRetryModels}>{t.common.retry}</Menu.Item></> : null}
+      {modelsStatus === "error" && !loadingVisible ? <><p className="pwa-command-empty" role="status">{t.operationFeedback.modelsError}</p><Menu.Item className="pwa-command-row" leftSection={<RefreshCw size={16} />} closeMenuOnClick={false} disabled={!isOnline} onClick={onRetryModels}>{t.common.retry}</Menu.Item></> : null}
       {models.length ? models.map((model) => {
         const selected = isCurrentModel(model, currentModel);
         return <Menu.Item className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} key={`${model.provider}:${model.id}`} disabled={actionDisabled} leftSection={<Cpu size={16} />} rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={c.currentModel} /> : null} onClick={() => onSetModel(model)}>

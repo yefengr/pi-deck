@@ -6,9 +6,9 @@ import { PublishedFilesProvider, type PublishedFilesView, type PublishedFileView
 import { PwaWorkspaceLayout } from "@/components/pwa/pwa-workspace-layout";
 import { ToolDetailsProvider } from "@/components/pwa/tool-details-context";
 import { TimelineWorkspace } from "@/components/pwa/workspace-content";
-import type { WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
+import { cwdName, displayDevice, type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
 import { createGalleryAssets, GALLERY_FILES, GALLERY_MODELS, galleryItems } from "@/dev/ui-state-fixtures";
-import { GALLERY_DEVICES, GALLERY_ENDPOINTS, GALLERY_HISTORY } from "@/dev/ui-state-shell-fixtures";
+import { GALLERY_DEVICES, GALLERY_ENDPOINTS, GALLERY_HISTORY, gallerySessionGroups } from "@/dev/ui-state-shell-fixtures";
 import { useGalleryToolDetails, type GalleryDetailsReply } from "@/dev/ui-state-tool-details";
 import { useI18n } from "@/lib/i18n";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
@@ -171,17 +171,28 @@ function useAttachmentThumbnail(items: TimelineViewItem[]) {
 }
 
 const NOOP = () => {};
-const endpoint = GALLERY_ENDPOINTS[0];
+const computer = GALLERY_DEVICES[0];
+const offlineComputer = GALLERY_DEVICES[1];
 const title = "工作区导航验收";
-const navigation: WorkspaceNavigationProps = {
-  devices: GALLERY_DEVICES,
-  endpoints: [{ ...endpoint, name: title, working: false }, ...GALLERY_ENDPOINTS.slice(1)],
-  history: GALLERY_HISTORY.filter(entry => entry.deviceId === endpoint.deviceId),
-  activeDeviceId: GALLERY_DEVICES[0].id, activeEndpointId: endpoint.endpointId, selectedHistoryId: null,
-  snapshotReady: true, historyListStatus: "success",
-  pairingPresence: { [GALLERY_DEVICES[0].id]: { status: "online", onlineEndpoints: 3, totalEndpoints: 3 } },
-  onPair: NOOP, onSettings: NOOP, onSelectDevice: NOOP, onSelectEndpoint: NOOP, onSelectHistory: NOOP, onRename: NOOP, onRemove: NOOP,
-};
+const endpoint = { ...GALLERY_ENDPOINTS[0], name: title, working: false };
+const history = GALLERY_HISTORY[0];
+const sessionGroups = gallerySessionGroups(GALLERY_DEVICES, [endpoint, ...GALLERY_ENDPOINTS.slice(1)]);
+
+function readerNavigation(online: boolean): WorkspaceNavigationProps {
+  return {
+    devices: GALLERY_DEVICES,
+    pairingPresence: {
+      [computer.id]: { status: "online", onlineEndpoints: GALLERY_ENDPOINTS.length, totalEndpoints: GALLERY_ENDPOINTS.length },
+      [offlineComputer.id]: { status: "offline", onlineEndpoints: 0, totalEndpoints: 0 },
+    },
+    onPair: NOOP, onSettings: NOOP, onRename: NOOP, onRemove: NOOP,
+    chat: {
+      ...sessionGroups, selectedKey: online ? endpoint.id : history.id,
+      pending: [], queryableDevices: new Set(), moreSlots: [], busy: false,
+      onNew: NOOP, onRefresh: NOOP, onSelect: NOOP, onStop: NOOP, onResume: NOOP, onQuery: NOOP, onMoreSlots: NOOP,
+    },
+  };
+}
 
 function ReaderFiles({ children, mode }: { children: ReactNode; mode: "ready" | "offline" | "states" }) {
   const [scopeToken] = useState(() => ({}));
@@ -248,15 +259,17 @@ export function ReaderWorkspace({ items: initialItems, running = false, detailsR
       listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef}
       onScroll={viewport.handleScroll} onReadingChange={viewport.setReadingDetails} />
   </ToolDetailsProvider>;
-  const history = GALLERY_HISTORY[0];
-  const selectedNavigation = online ? navigation : { ...navigation, activeEndpointId: null, selectedHistoryId: history.id };
+  const titleContext = [displayDevice(computer), online ? cwdName(endpoint.cwd) : undefined].filter(Boolean).join(" · ");
   const footer = online ? <MessageComposer attachments={[]} canAttach sendingAttachments={false} isOnline isWorking={running} stopping={false}
     draft={draft} onDraftChange={setDraft} onSend={NOOP} onStop={NOOP} onAddFiles={NOOP} onRemoveAttachment={NOOP} onRetryAttachment={NOOP}
     commandModels={GALLERY_MODELS} commandCurrentModel={GALLERY_MODELS[0]} commandCurrentModelFallback={null}
     commandThinking="medium" commandPendingAction={null} onNewSession={NOOP} onCompactSession={NOOP}
     onSetModel={NOOP} onSetThinking={NOOP} onCommandsOpen={NOOP} />
     : <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={history.model ?? null} thinking="medium" />;
-  return <PwaWorkspaceLayout navigation={selectedNavigation} titleBar={{ title: online ? title : history.name ?? title, prefix: "pi-deck", showTitle: true, onRefresh: NOOP }}
+  return <PwaWorkspaceLayout navigation={readerNavigation(online)} titleBar={{
+    title: online ? title : history.name ?? title, prefix: titleContext, showTitle: true,
+    statusLabel: online ? undefined : t.chat.readOnly,
+  }}
     connectionState={online ? "online" : "offline"} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings}
     toast={null} overlays={null} renderSettings={() => null} closeBackgroundOverlay={close => close()}>
     <TimelineWorkspace timeline={files ? <ReaderFiles mode={files}>{timeline}</ReaderFiles> : timeline} footer={footer} />

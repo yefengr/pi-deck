@@ -358,7 +358,7 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-composer-menu-panel { bottom: calc(100% + 8px); left: 0; }
 .pwa-composer-menu-panel button { width: 100%; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: 8px; padding: 0 var(--pwa-space-menu-pad); border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; cursor: pointer; }
 @media (hover: hover) { .pwa-composer-menu-panel button:hover { color: var(--pwa-ink); background: var(--pwa-hover); } }
-.pwa-root .pwa-command-menu-dropdown { /* 浮层宽度上限扣除两侧留白，留白取 16 与安全区中的较大值。 */ --pwa-command-menu-width: min(340px, calc(100vw - max(16px, var(--pwa-safe-left)) - max(16px, var(--pwa-safe-right)))); width: var(--pwa-command-menu-width); max-height: min(380px, 58dvh); overflow-y: auto; padding: 4px; border-radius: var(--pwa-radius-lg); }
+.pwa-root .pwa-command-menu-dropdown { /* 浮层宽度上限扣除两侧留白，留白取 16 与安全区中的较大值。 */ --pwa-command-menu-width: min(340px, calc(100vw - max(16px, var(--pwa-safe-left)) - max(16px, var(--pwa-safe-right)))); width: var(--pwa-command-menu-width); max-height: min(380px, var(--pwa-composer-menu-available-height, 58dvh)); overflow-y: auto; padding: 4px; border-radius: var(--pwa-radius-lg); }
 .pwa-command-menu-panel { display: grid; grid-template-columns: minmax(0, 1fr); color: inherit; }
 .pwa-command-row,
 .pwa-command-back { --menu-item-hover: var(--pwa-hover); width: 100%; min-width: 0; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: 8px; padding: var(--pwa-menu-row-padding) var(--pwa-space-menu-pad); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; }
@@ -468,6 +468,7 @@ body:has(.pwa-root) { overflow: hidden; }
 /* 右侧复制按钮的 16 图标在 44 点击区内各留 14，再让 2，使图标右缘与行内版本号右缘同在内缩 16 处。 */
 .pwa-root .pwa-settings-about-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; padding-inline-end: 2px; }
 .pwa-root .pwa-settings-about-heading .pwa-settings-section-title { margin: 0; }
+.pwa-root .pwa-settings-versions { margin: 0; }
 .pwa-root .pwa-settings-versions > .pwa-settings-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; }
 .pwa-root .pwa-settings-versions dt { margin: 0; }
 .pwa-root .pwa-settings-versions dd { margin: 0; text-align: right; color: var(--pwa-secondary); overflow-wrap: anywhere; user-select: text; }
@@ -527,15 +528,18 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-pairing-dialog .pwa-command-block { margin-bottom: 16px; }
 .pwa-pairing-form { display: grid; gap: var(--pwa-space-md); }
 .pwa-ui-scope .pwa-pairing-input input { font-family: var(--pwa-font-mono); letter-spacing: 0.04em; }
+/* 错误描边与焦点轮廓同时着色，避免 Mantine 的边框渐变在重试聚焦时产生双色。 */
+.pwa-ui-scope .pwa-pairing-input input[aria-invalid="true"]:focus { outline-color: var(--pwa-error); transition: none; }
+.pwa-ui-scope .pwa-pairing-input input:disabled { border-color: transparent; }
 .pwa-field-error { display: inline-flex; align-items: flex-start; gap: var(--pwa-space-status); }
 .pwa-field-error svg { flex: 0 0 auto; margin-top: 1px; }
 /* 错误句中的命令用等宽行内代码，颜色沿用错误色，不另换底色以免削弱错误提示。 */
 .pwa-field-error .pwa-inline-command { font-family: var(--pwa-font-mono); }
 .pwa-pairing-hint { margin: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
 .pwa-pairing-error { margin: 8px 0 0; color: var(--pwa-error); font-size: var(--pwa-text-meta); }
-.pwa-pairing-status { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 12px 0 0; color: var(--pwa-running); font-size: var(--pwa-text-meta); }
-.pwa-pairing-methods { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 16px 0 0 -8px; }
-.pwa-ui-scope .pwa-button.pwa-pairing-method { padding-inline: 8px; }
+.pwa-pairing-status { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 12px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-pairing-methods { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-block-start: var(--pwa-space-md); }
+.pwa-ui-scope .pwa-button.pwa-pairing-method { min-height: var(--pwa-hit-target); padding-inline: 0 var(--pwa-space-xs); border: 0; }
 .pwa-scanner { min-width: 0; }
 .pwa-scanner-frame { position: relative; overflow: hidden; aspect-ratio: 1; max-height: min(52dvh, 360px); margin: 0 auto 12px; border-radius: var(--pwa-radius-md); background: var(--pwa-code-bg); }
 .pwa-scanner-frame video { width: 100%; height: 100%; object-fit: cover; }
@@ -602,9 +606,14 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-ui-scope .pwa-status-error-dismiss::before { content: ""; position: absolute; z-index: -1; inset: 4px; border-radius: 50%; background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
 @media (hover: hover) { .pwa-ui-scope .pwa-status-error-dismiss:hover:not(:disabled)::before { background: var(--pwa-hover); } }
 
-/* Toast：顶部居中、会话标题区与局部错误卡片下方的最顶层浮层；surface 底、浮层阴影＋edge 发丝线外框、圆角 8、最大宽 400。 */
+/* 工作区避开标题区与局部错误卡片；全屏设置按自身安全区定位，不跟随背后的侧栏和提示区。 */
 .pwa-operation-notifications { display: none; }
 .pwa-operation-notifications[data-position="top-center"]:has(.pwa-operation-notification) { display: block; position: absolute; top: max(calc(var(--pwa-safe-top) + var(--pwa-topbar-height) + 8px), calc(var(--pwa-main-notices-bottom, 0px) + 8px)); left: var(--pwa-main-center, 50%); right: auto; bottom: auto; width: min(400px, calc(var(--pwa-main-width, 100%) - 32px)); max-width: 400px; margin: 0; padding: 0; transform: translateX(-50%); pointer-events: none; }
+.pwa-root[data-view="settings"] .pwa-operation-notifications[data-position="top-center"] {
+  top: calc(var(--pwa-safe-top) + var(--pwa-topbar-height) + var(--pwa-space-xs));
+  left: calc(50% + (var(--pwa-safe-left) - var(--pwa-safe-right)) / 2);
+  width: min(400px, calc(100% - var(--pwa-safe-left) - var(--pwa-safe-right) - 2 * var(--pwa-space-md)));
+}
 .pwa-operation-notifications .pwa-operation-notification { min-height: var(--pwa-hit-target); padding: 4px 4px 4px 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-toast); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); pointer-events: auto; }
 .pwa-operation-notifications .pwa-operation-notification[data-multiline] { border-radius: var(--pwa-radius-xl); }
 .pwa-operation-notifications .pwa-operation-notification::before { display: none; }

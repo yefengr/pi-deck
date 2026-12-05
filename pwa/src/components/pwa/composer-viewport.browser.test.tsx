@@ -2,18 +2,21 @@ import { useState } from "react";
 import { finishCssTransitions } from "@/test/browser/motion";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { useTimelineViewport, type TimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { activityFollowSpace } from "@/lib/pwa/timeline-follow-motion";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { MessageComposer } from "./message-composer";
+import { QueuedMessages } from "./queued-messages";
 import type { ComposerAttachmentItem } from "./attachment-cards";
 import { MessageList } from "./message-list";
 import { PwaAppShell } from "./pwa-app-shell";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { applyStandaloneRules } from "@/test/browser/standalone";
+
+const longCommandList = Array.from({ length: 24 }, (_, index) => ({ name: `command-${index}`, source: "extension" as const }));
 
 const items: TimelineViewItem[] = Array.from({ length: 5 }, (_, index) => ({
   kind: "event", event: {
@@ -38,7 +41,7 @@ async function settle() {
   for (let frame = 0; frame < 6; frame += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 }
 
-async function renderWorkspace(initialDraft = "") {
+async function renderWorkspace(initialDraft = "", withQueue = false) {
   let changeDraft!: (text: string) => void;
   let changeAttachment!: (value: ComposerAttachmentItem | null) => void;
   let timeline!: TimelineViewport;
@@ -58,7 +61,9 @@ async function renderWorkspace(initialDraft = "") {
             attachments={attachment ? [attachment] : []} canAttach sendingAttachments={false} isOnline isWorking={false} stopping={false}
             draft={draft} onDraftChange={setDraft} onSend={() => {}} onStop={() => {}} onAddFiles={() => {}} onRemoveAttachment={() => setAttachment(null)} onRetryAttachment={() => {}}
             commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
+            commands={withQueue ? longCommandList : undefined}
             onNewSession={() => {}} onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
+            queuedMessages={withQueue ? <QueuedMessages items={Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }))} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
           /></div>
         </main>
       </div>
@@ -145,6 +150,48 @@ test("recalculates visual wrapping on width changes and includes an attachment i
   await settle();
   expect(Math.abs(view.input.getBoundingClientRect().height - wideHeight)).toBeLessThan(1);
   await view.screen.unmount();
+});
+
+test.each([[1280, 900], [390, 413]])("keeps the slash menu above the changing composer and over the queue at %ix%i", async (width, height) => {
+  await page.viewport(width, height);
+  const safeTop = width < 768 ? 28 : 5;
+  document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
+  const view = await renderWorkspace("Initial draft", true);
+  try {
+    const { screen, input } = view;
+    const card = input.closest(".pwa-composer-card")!;
+    const queue = screen.getByRole("region", { name: "Queued messages" }).element();
+    const trigger = screen.getByRole("button", { name: "Pi commands" });
+    await trigger.click();
+    const menu = screen.getByRole("menu", { name: "Pi commands" });
+    const menuRect = () => menu.element().getBoundingClientRect();
+    const gap = () => card.getBoundingClientRect().top - menuRect().bottom;
+    await expect.poll(gap).toBeCloseTo(8, 0);
+    const topBefore = card.getBoundingClientRect().top;
+    expect(menuRect().left).toBeCloseTo(card.getBoundingClientRect().left, 0);
+    expect(menuRect().bottom).toBeGreaterThan(queue.getBoundingClientRect().top);
+    const longer = "Grow the draft\nWithout closing or covering it\nLast line";
+    await view.draft(longer);
+    // 短屏的稿件可能被预算压为单行；附件行仍会让卡片向上长高。
+    if (width < 768) await view.attachment(draftAttachment);
+    await expect.poll(() => card.getBoundingClientRect().top).toBeLessThan(topBefore);
+    await expect.poll(gap).toBeCloseTo(8, 0);
+    await expect.poll(() => menuRect().top).toBeGreaterThanOrEqual(safeTop - 0.5);
+    const dropdown = menu.element();
+    expect(dropdown.scrollHeight).toBeGreaterThan(dropdown.clientHeight);
+    dropdown.scrollTop = dropdown.scrollHeight;
+    expect(dropdown.scrollTop).toBeGreaterThan(0);
+    const rect = input.getBoundingClientRect();
+    expect(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)).toBe(input);
+    expect(input.value).toBe(longer);
+    expect(window.scrollY).toBe(0);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+  } finally {
+    document.documentElement.style.removeProperty("--pwa-safe-top");
+    await view.screen.unmount();
+  }
 });
 
 test.each([[390, 844, 310], [844, 390, 260], [768, 1024, 440]])("leaves a visual-viewport-only keyboard to the browser at %ix%i", async (width, height, keyboardHeight) => {

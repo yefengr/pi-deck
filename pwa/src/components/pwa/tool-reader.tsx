@@ -3,6 +3,7 @@ import { Button } from "@mantine/core";
 import { Check, CircleAlert, CircleHelp, CircleStop, LoaderCircle } from "lucide-react";
 import { ReaderShell } from "./reader-shell";
 import { useToolDetails } from "@/lib/pwa/use-tool-details";
+import type { ToolDetailsState } from "@/lib/pwa/tool-details";
 import { ToolImage } from "./tool-output";
 import { TOOL_TYPE_ICONS } from "./tool-card";
 import { CopyButton } from "./copy-button";
@@ -81,7 +82,7 @@ function ToolBody({ value, status, onHeadings, onPreviewChange }: {
   return <>
     {file ? <div className={`pwa-reader-file-head${diff ? " pwa-reader-diff-head" : ""}`}>
       <p className="pwa-reader-file-path">{action.detail}</p>
-      {diff ? <div className="pwa-reader-toolbar"><span className="pwa-tool-diff" aria-label={t.tools.diffStats(diff.added, diff.removed)}><span className="pwa-tool-diff-remove">−{diff.removed}</span><span className="pwa-tool-diff-add">+{diff.added}</span></span><CopyButton text={diff.text} label={t.tools.copyDiff} className="pwa-icon-button" /></div> : null}
+      {diff ? <div className="pwa-reader-toolbar"><span className="pwa-tool-diff" aria-label={t.tools.diffStats(diff.added, diff.removed)}><span className="pwa-tool-diff-add">+{diff.added}</span><span className="pwa-tool-diff-remove">−{diff.removed}</span></span><CopyButton text={diff.text} label={t.tools.copyDiff} className="pwa-icon-button" /></div> : null}
     </div> : null}
     {error ? <div className="pwa-reader-error" role="alert"><CircleAlert size={16} aria-hidden="true" /><pre>{error}</pre></div> : null}
     {action.kind === "command" ? <div className="pwa-reader-command"><pre className="pwa-reader-text"><span aria-hidden="true">$ </span>{action.detail}</pre><CopyButton text={action.detail} label={t.tools.copyCommand} className="pwa-icon-button" /></div> : null}
@@ -98,13 +99,26 @@ function ToolBody({ value, status, onHeadings, onPreviewChange }: {
   </>;
 }
 
+function ToolDetailsFeedback({ state, onRetry }: { state: ToolDetailsState; onRetry: () => void }) {
+  const { t } = useI18n();
+  if (state.phase === "loading") return <p className="pwa-tool-notice pwa-tool-detail-loading" role="status">
+    <LoaderCircle className="pwa-spin" size={16} aria-hidden="true" /><span>{t.tools.detailsLoading}</span>
+  </p>;
+  if (state.phase !== "error") return null;
+  const notice = state.error === "offline" ? t.tools.detailsOffline : state.error === "invalid" ? t.tools.detailsInvalid : state.error === "too_large" ? t.tools.detailsTooLarge : t.tools.detailsUnavailable;
+  return <div className="pwa-reader-error pwa-tool-detail-error">
+    <div className="pwa-tool-detail-error-reason" role="alert"><CircleAlert size={16} aria-hidden="true" /><p className="pwa-tool-notice">{notice}</p></div>
+    {state.retryable === true ? <Button variant="transparent" onClick={onRetry}>{t.common.retry}</Button> : null}
+  </div>;
+}
+
 /** 保留按需详情、退出快照和流式回看；外壳的 history／手势由 ReaderShell 统一处理。 */
 export function ToolReader({ value: sourceValue, sourceKey, status: statusOverride, opened, onClose, onExitTransitionEnd }: ToolReaderProps) {
   const { t } = useI18n();
   const details = useToolDetails(sourceValue, opened, sourceKey);
   const value = details.value;
   const close = () => { details.cancel?.(); onClose(); };
-  const detailNotice = details.state.error === "offline" ? t.tools.detailsOffline : details.state.error === "invalid" ? t.tools.detailsInvalid : details.state.error === "too_large" ? t.tools.detailsTooLarge : details.state.error ? t.tools.detailsUnavailable : t.tools.detailsLoading;
+  const phase = details.state.phase;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scroll, setScroll] = useState<HTMLDivElement | null>(null);
   // 挂载即打开时 Mantine 已处于进入完成态，不会补发进入结束回调。
@@ -134,12 +148,13 @@ export function ToolReader({ value: sourceValue, sourceKey, status: statusOverri
     closeLabel={t.tools.closeReader} historyKey="piDeckToolReader" describedBy="pwa-tool-reader-description"
     actions={<><span id="pwa-tool-reader-description" className={`pwa-tool-reader-status pwa-tool-status-${status}${preparing ? " pwa-tool-status-preparing" : ""}`} role="status" aria-live="polite" aria-atomic="true"><StatusIcon status={status} /><span>{statusLabel}</span></span>
       {documentState.identity === identity && documentState.preview ? <ReaderToc headings={documentState.headings} scroll={scroll} partial={value ? toolWasTruncated(value) : false} /> : null}</>}>
-    <div className="pwa-tool-reader-scroll" ref={setScrollNode} aria-busy={!entered || details.pending} onScroll={event => {
+    <div className="pwa-tool-reader-scroll" ref={setScrollNode} aria-busy={opened && (!entered || phase === "loading")} onScroll={event => {
       const target = event.currentTarget;
       followRef.current = target.scrollHeight - target.scrollTop - target.clientHeight <= READER_FOLLOW_THRESHOLD_PX;
     }}>
-      {details.pending ? <><p className="pwa-tool-notice" role="status">{detailNotice}</p>{details.state.phase === "error" && details.state.retryable !== false ? <Button variant="subtle" onClick={details.retry}>{t.common.retry}</Button> : null}</> : value === null ? <p className="pwa-tool-empty">{t.tools.noDetails}</p> : entered ? <>
-        {details.state.content?.source === "preview" ? <p className="pwa-tool-notice" role="status">{details.state.error ? detailNotice : t.tools.detailsPreview}</p> : null}
+      <ToolDetailsFeedback state={details.state} onRetry={details.retry} />
+      {value === null || (details.pending && phase === "idle") ? <p className="pwa-tool-empty">{t.tools.noDetails}</p> : entered && !details.pending ? <>
+        {phase === "ready" && details.state.content?.source === "preview" ? <p className="pwa-tool-notice" role="status">{t.tools.detailsPreview}</p> : null}
         <ToolBody key={identity} value={value} status={status} onHeadings={onHeadings} onPreviewChange={onPreviewChange} />
       </> : null}
     </div>

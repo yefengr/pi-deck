@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { PwaUiProvider } from "./pwa-ui-provider";
@@ -49,9 +49,11 @@ type LayoutHarnessProps = {
   computers?: Pick<WorkspaceNavigationProps, "devices" | "activeDeviceId" | "pairingPresence">;
   savedHistory?: TimelineSessionSummary[];
   statusError?: string;
+  showTitleAction?: boolean;
+  onRefreshApp?: () => void;
 };
 
-function LayoutHarness({ events, rejectClose = false, historyMode = false, runtimeNotice = false, toastTrigger = false, title = "Main Pi", unpaired = false, computers, savedHistory = history, statusError }: LayoutHarnessProps) {
+function LayoutHarness({ events, rejectClose = false, historyMode = false, runtimeNotice = false, toastTrigger = false, title = "Main Pi", unpaired = false, computers, savedHistory = history, statusError, showTitleAction = false, onRefreshApp }: LayoutHarnessProps) {
   const [count, setCount] = useState(0);
   const [noticeVisible, setNoticeVisible] = useState(runtimeNotice);
   const { route, openSettings, closeSettings } = useSettingsRoute();
@@ -77,12 +79,12 @@ function LayoutHarness({ events, rejectClose = false, historyMode = false, runti
 
   return <PwaAppShell runtimeNotice={noticeVisible && <ServiceWorkerNotice onDismiss={() => setNoticeVisible(false)} />}><PwaWorkspaceLayout
     navigation={navigation}
-    titleBar={unpaired ? { title: "Navigation", showTitle: false } : historyMode ? { title: "Saved Pi", showTitle: true } : { title, showTitle: true }}
+    titleBar={unpaired ? { title: "Navigation", showTitle: false } : historyMode ? { title: "Saved Pi", showTitle: true } : { title, showTitle: true, sessionAction: showTitleAction ? { kind: "resume", run: () => {} } : undefined }}
     toast={unpaired ? null : statusError ? <PwaStatusError message={statusError} onDismiss={() => {}} /> : null}
     settingsRoute={route}
     onSettingsBack={closeSettings}
     onOpenSettings={(origin) => { events.push(`settings:${origin.kind}`); openSettings(origin); }}
-    renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <SettingsPage onShowShortcuts={onShowShortcuts} relayUrl="https://relay.example.test" defaultRelayUrl="https://relay.example.test" relayVersion={null} relayStatus="offline" extensionVersion={null} extensionStatus="offline" extensionTarget={null} onSave={async () => {}} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => setConfirmOpen(true)} />}
+    renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <SettingsPage onShowShortcuts={onShowShortcuts} relayUrl="https://relay.example.test" defaultRelayUrl="https://relay.example.test" relayVersion={null} relayStatus="offline" extensionVersion={null} extensionStatus="offline" extensionTarget={null} onSave={async () => {}} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => setConfirmOpen(true)} onRefreshApp={onRefreshApp} />}
     overlays={<ConfirmActionDialog action={confirmOpen ? { kind: "clear-local-data" } : null} pending={false} error={null} onConfirm={() => {}} onClose={() => setConfirmOpen(false)} />}
     closeBackgroundOverlay={(close) => { events.push("close-request"); if (!rejectClose) close(); }}
   >
@@ -258,7 +260,7 @@ test.each([
   { width: 768, height: 900, title: `主会话${"很长的会话名称".repeat(12)}` },
 ])("keeps the collapsed toggle clear of the title and its actions at $width×$height for a $title.length-character title", async ({ width, height, title }) => {
   await page.viewport(width, height);
-  const screen = await renderLayout({ events: [], title });
+  const screen = await renderLayout({ events: [], title, showTitleAction: true });
   await screen.getByRole("button", { name: "Collapse sidebar" }).click();
   const toggle = screen.getByRole("button", { name: "Expand sidebar" }).element();
   // 收起后主区贴边，入口距窗口左缘 8。
@@ -316,6 +318,39 @@ const toastCases = [
 ] as const;
 
 const LONG_STATUS_ERROR = "The saved conversation could not be updated because the browser storage is full; free some space and try again.";
+
+test.each([1440, 390])("anchors the same toast to the active surface at %ipx", async (width) => {
+  const mobile = width < 768;
+  await page.viewport(width, 844);
+  const screen = await renderLayout({ events: [], toastTrigger: true, statusError: LONG_STATUS_ERROR });
+  const html = document.documentElement;
+  try {
+    // 工作区的局部错误仍在背后，但不能影响设置页上的 Toast 定位。
+    (screen.getByRole("button", { name: "Show toast" }).element() as HTMLButtonElement).click();
+    await expect.poll(() => document.querySelector(".pwa-operation-notification")?.isConnected).toBe(true);
+    const toast = document.querySelector<HTMLElement>(".pwa-operation-notification")!;
+    await expect.poll(() => getComputedStyle(toast).opacity).toBe("1");
+    const workspaceBox = toast.getBoundingClientRect();
+    if (mobile) await screen.getByRole("button", { name: "Open navigation" }).click();
+    await screen.getByRole("button", { name: "Open settings" }).click();
+    await settleAnimations();
+    if (mobile) html.style.setProperty("--pwa-safe-left", "24px");
+    const center = width / 2 + (mobile ? 12 : 0);
+    await expect.poll(() => Math.round(toast.getBoundingClientRect().left + toast.getBoundingClientRect().width / 2)).toBe(center);
+    const settingsBox = toast.getBoundingClientRect();
+    expect(settingsBox.top).toBeLessThan(workspaceBox.top);
+    expect(settingsBox.left).toBeGreaterThanOrEqual(mobile ? 40 : 16);
+    expect(settingsBox.right).toBeLessThanOrEqual(width - 16);
+    if (!mobile) {
+      await screen.getByRole("button", { name: "Back to workspace" }).click();
+      await settleAnimations();
+      expect(toast.getBoundingClientRect().left).toBeCloseTo(workspaceBox.left);
+    }
+  } finally {
+    html.style.removeProperty("--pwa-safe-left");
+    await screen.unmount();
+  }
+});
 
 // 主区提示区只剩浮在标题区下方的局部错误（ADR-20261105）：Toast 落在其下方 8，两者都不占布局。
 test.each(toastCases)("keeps the $width×$height toast (long: $long, safe top: $safeTop) below the status error and clear of the title bar", async ({ width, height, long, safeTop }) => {
@@ -481,8 +516,8 @@ test("shows saved history without realtime status in the title area", async () =
   const slot = document.querySelector(".pwa-navigation-notice-slot")!;
   const close = screen.getByRole("button", { name: "Dismiss PWA notice" });
   close.element().focus();
-  await close.click();
-  await expect.element(screen.getByRole("button", { name: "Refresh app" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("button", { name: "Open settings" })).toHaveFocus();
   expect(slot.getBoundingClientRect().height).toBe(0);
 });
 
@@ -583,6 +618,40 @@ const computerFixtures: NonNullable<LayoutHarnessProps["computers"]> = {
     "device:partial": { status: "partial", onlineEndpoints: 1, totalEndpoints: 2 },
   },
 };
+
+test.each([1280, 390].flatMap((width) => [false, true].map((standalone) => ({ width, standalone }))))(
+  "opens About and refreshes once from an unpaired workspace at $width px (standalone=$standalone)",
+  async ({ width, standalone }) => {
+    await page.viewport(width, 844);
+    const standaloneRules = standalone ? applyStandaloneRules() : null;
+    const matchMedia = window.matchMedia.bind(window);
+    const simulatedMode = standalone ? vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+      const result = matchMedia(query);
+      if (query === "(display-mode: standalone)") Object.defineProperty(result, "matches", { value: true });
+      return result;
+    }) : null;
+    const onRefreshApp = vi.fn();
+    try {
+      const screen = await renderLayout({ events: [], unpaired: true, onRefreshApp });
+      try {
+        await expect.element(screen.getByRole("heading", { name: "No computers paired yet" })).toBeVisible();
+        await expect.element(screen.getByRole("button", { name: "Refresh app", exact: true })).not.toBeInTheDocument();
+        if (width < 768) await screen.getByRole("button", { name: "Open navigation" }).click();
+        await screen.getByRole("button", { name: "Open settings" }).click();
+        await expect.poll(() => document.querySelector(".pwa-root")?.hasAttribute("data-view-transition")).toBe(false);
+        const about = screen.getByRole("main", { name: "Settings" }).getByRole("region", { name: "About", exact: true });
+        expect(onRefreshApp).not.toHaveBeenCalled();
+        await about.getByRole("button", { name: "Refresh app", exact: true }).click();
+        expect(onRefreshApp).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      simulatedMode?.mockRestore();
+      standaloneRules?.remove();
+    }
+  },
+);
 
 const emptyViewports = [
   { width: 1280, height: 900 },
@@ -1289,7 +1358,7 @@ test("keeps the desktop safe areas inside the flat main without vertical jumping
   document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
   document.documentElement.style.setProperty("--pwa-safe-right", `${safeRight}px`);
   try {
-    const screen = await renderLayout({ events: [] });
+    const screen = await renderLayout({ events: [], showTitleAction: true });
     await expect.element(screen.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
     const main = document.querySelector<HTMLElement>(".pwa-main")!;
     const heading = document.querySelector<HTMLElement>(".pwa-title-bar-heading")!;
@@ -1346,6 +1415,7 @@ test("keyboard shortcuts open help in the app Portal and Escape restores its val
   await expect.element(help).toBeVisible();
   expect(help.element().closest(".pwa-root")).toBe(document.querySelector(".pwa-root"));
   expect(document.querySelector('[data-shortcut="showHelp"] dd')?.textContent).toBe(shortcutLabel("showHelp"));
+  await expect.element(help.getByText(/Messages you send are queued/)).toBeVisible();
   // 帮助本身阻断工作区，不能收起其背后的侧栏或打开设置。
   dispatchWorkspaceShortcut("\\");
   dispatchWorkspaceShortcut(",");
@@ -1526,10 +1596,10 @@ test("settings back keeps a focus the user moved during the exit animation at 12
     await screen.getByRole("button", { name: "Open settings" }).click();
     await expect.poll(() => document.querySelector(".pwa-root")?.hasAttribute("data-view-transition")).toBe(false);
     window.history.back();
-    // 退出动画期间工作区已解除 inert；模拟键盘用户此时把焦点移到刷新按钮。
+    // 退出动画期间工作区已解除 inert；模拟键盘用户此时把焦点移到侧栏收展入口。
     await expect.poll(() => document.querySelector(".pwa-workspace-view")?.hasAttribute("inert")).toBe(false);
     expect(document.querySelector(".pwa-settings-view")).not.toBeNull();
-    const target = document.querySelector<HTMLElement>(".pwa-title-bar-refresh")!;
+    const target = screen.getByRole("button", { name: "Collapse sidebar" }).element();
     target.focus();
     expect(document.activeElement).toBe(target);
     await expect.poll(() => document.querySelector(".pwa-settings-view")).toBeNull();

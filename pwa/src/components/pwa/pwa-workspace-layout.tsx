@@ -382,7 +382,7 @@ export function PwaWorkspaceLayout({
       <div className="pwa-sidebar-resizer" role="separator" aria-label={t.navigation.resizeSidebar} aria-orientation="vertical" aria-controls="pwa-desktop-navigation" aria-valuemin={SIDEBAR_MIN_WIDTH} aria-valuemax={sidebarWidth.cap} aria-valuenow={sidebarWidth.width} tabIndex={sidebarWidth.enabled ? 0 : -1} aria-hidden={!sidebarWidth.enabled || undefined} onPointerDown={sidebarWidth.onPointerDown} onKeyDown={sidebarWidth.onKeyDown} onDoubleClick={sidebarWidth.onDoubleClick} />
       {/* 收展入口展开时在侧栏品牌行右端，收起后在会话标题区左端。 */}
       <SidebarToggle ref={sidebarToggleRef} collapsed={sidebarCollapsed} onToggle={toggleSidebar} />
-      {!mobileLayout && sidebarCollapsed && navigation.chat ? <ActionIcon className="pwa-chat-collapsed-new" type="button" data-testid="chat-new" aria-label={t.chat.newSession} title={t.chat.newSession} onClick={navigation.chat.onNew}><Plus size={20} /></ActionIcon> : null}
+      {!mobileLayout && sidebarCollapsed && navigation.chat && navigation.devices.length > 0 ? <ActionIcon className="pwa-chat-collapsed-new" type="button" data-testid="chat-new" aria-label={t.chat.newSession} title={t.chat.newSession} onClick={navigation.chat.onNew}><Plus size={20} /></ActionIcon> : null}
       <main ref={setMainElement} className="pwa-main" data-connection={connectionState} data-chat-status-card={chatMode && Boolean(desktopStatus) || undefined}>
         <WorkspaceTitleBar {...titleBar} chatMode={chatMode} navigationExpanded={sheetOpen} onOpenNavigation={presentNavigation} onOpenStatus={sessionStatus ? presentStatus : undefined} statusExpanded={statusOpen} />
         <div ref={noticesRef} className="pwa-main-notices">

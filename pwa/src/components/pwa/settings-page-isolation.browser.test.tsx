@@ -37,6 +37,11 @@ test("controlled preferences change selected values without language or keyboard
   const statusSwitch = screen.getByRole("switch", { name: getMessages().settings.showSessionStatus });
   await statusSwitch.click();
   await expect.element(statusSwitch).not.toBeChecked();
+  for (const toggle of [switchInput, statusSwitch]) {
+    const thumb = toggle.element().closest(".mantine-Switch-body")?.querySelector(".mantine-Switch-thumb");
+    expect(thumb).toBeTruthy();
+    expect(thumb?.hasAttribute("data-with-thumb-indicator")).toBe(false);
+  }
   const extraLarge = document.querySelector<HTMLInputElement>('[aria-labelledby="pwa-text-size-heading"] input[value="xlarge"]')!;
   await userEvent.click(extraLarge);
   expect(extraLarge.checked).toBe(true);

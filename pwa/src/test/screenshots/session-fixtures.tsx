@@ -16,6 +16,7 @@ import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { prepareScene, renderScene, type SceneLayout } from "./scenes";
+import { DEMO_BASE_MS } from "./shared/demo-data";
 
 const RELAY_URL = "http://127.0.0.1:8787";
 const DEVICE = btoa(String.fromCharCode(...new Uint8Array(32).fill(5)));
@@ -38,6 +39,13 @@ const SLOTS: SlotSummary[] = [
   { slot_id: SHOP.endpoint_id, project_id: PROJECTS[0].project_id, session_id: SESSION, runtime_instance_id: SHOP.runtime_instance_id, state: "ready" },
   { slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, runtime_instance_id: API.runtime_instance_id, state: "running" },
 ];
+const OFFLINE_SLOT: SlotSummary = {
+  slot_id: "bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbbb", project_id: PROJECTS[0].project_id,
+  session_id: "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbbb", state: "stopped",
+};
+export const STOPPED_TITLE = "检查会话锁释放路径";
+export const STOPPED_REPLY = "已核对所有提前返回分支，锁都在 finally 中释放。";
+export const NO_CACHE_TITLE = `${PROJECTS[0].name} ${OFFLINE_SLOT.session_id.slice(0, 8)}`;
 export const LEAF = "leaf-demo";
 const SENDER = "demo-sender";
 const MINUTE = 60_000;
@@ -64,7 +72,12 @@ const STATUS: SessionStatus = {
 type Listener = (value: unknown) => void;
 type DemoRelay = { state: string; subscribed: boolean; emit: (event: string, value: unknown) => void; close: () => void };
 type DemoChannel = { channelId: string; endpointId: string; frames: ClientFrame[]; closed: boolean; emit: (value: ServerFrame) => void };
-const harness = vi.hoisted(() => ({ relays: [] as DemoRelay[], channels: [] as DemoChannel[], acceptReconnect: true, modelOutcome: "ready" as "ready" | "loading" | "error" }));
+const harness = vi.hoisted(() => ({
+  relays: [] as DemoRelay[], channels: [] as DemoChannel[], acceptReconnect: true,
+  modelOutcome: "ready" as "ready" | "loading" | "error",
+  offlineSlot: undefined as SessionWorkspaceOptions["offlineSlot"],
+  context: undefined as SessionWorkspaceOptions["context"],
+}));
 
 vi.mock("@/lib/pi-deck/relay-client", () => ({
   RelayClient: class implements DemoRelay {
@@ -96,7 +109,9 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const response: ControlResponse | null = request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
-        : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: { items: SLOTS } } : null;
+        : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
+          items: harness.offlineSlot ? [...SLOTS, { ...OFFLINE_SLOT, state: harness.offlineSlot }] : SLOTS,
+        } } : null;
       if (!response) return false;
       queueMicrotask(() => this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response) }));
       return true;
@@ -149,7 +164,8 @@ function demoReply(frame: ClientFrame): ServerFrame | undefined {
     case "extension_info_request": return { ...header, type: "extension_info", version: "1.2.0" };
     case "session_status_subscribe": return {
       ...header, type: "session_status", session_id: frame.session_id, leaf_id: frame.leaf_id, subscription_id: frame.id,
-      status: frame.session_id === API_SESSION ? { ...STATUS, branch: "refactor/order-export", extensions: [{ key: "ci", label: "CI", text: "验证进行中" }] } : STATUS,
+      status: frame.session_id === API_SESSION ? { ...STATUS, branch: "refactor/order-export", extensions: [{ key: "ci", label: "CI", text: "验证进行中" }] }
+        : { ...STATUS, context: harness.context ?? STATUS.context },
     };
     case "attachment_capabilities_request": return {
       ...header, type: "attachment_capabilities", session_id: frame.session_id, upload_scope: "demo-upload",
@@ -169,6 +185,8 @@ beforeEach(() => {
   harness.channels.length = 0;
   harness.acceptReconnect = true;
   harness.modelOutcome = "ready";
+  harness.offlineSlot = undefined;
+  harness.context = undefined;
 });
 afterEach(() => {
   metadata.remove();
@@ -176,48 +194,82 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function turn(session_id: string, timestamp: number, question: string, reply: string, done = true): SequencedTimelineEvent[] {
+function turn(session_id: string, timestamp: number, question: string, reply: string, done = true, offset = 0): SequencedTimelineEvent[] {
   const common = { session_id, leaf_id: LEAF, timestamp };
+  const id = (name: string) => offset ? `${name}-${offset}` : name;
   const events: SequencedTimelineEvent[] = [
-    { ...common, kind: "user", event_id: "user", event_seq: 1, group_id: "user-turn", message_id: "user", origin: "pwa", sender_ref: SENDER, delivery: "normal", status: "committed", blocks: [{ type: "text", text: question }] },
-    { ...common, timestamp: timestamp + 10_000, kind: "assistant", event_id: "reply", event_seq: 2, group_id: "reply-turn", status: "complete", blocks: [{ type: "text", text: reply }] },
+    { ...common, kind: "user", event_id: id("user"), event_seq: offset + 1, group_id: id("user-turn"), message_id: id("user"), origin: "pwa", sender_ref: SENDER, delivery: "normal", status: "committed", blocks: [{ type: "text", text: question }] },
+    { ...common, timestamp: timestamp + 10_000, kind: "assistant", event_id: id("reply"), event_seq: offset + 2, group_id: id("reply-turn"), status: "complete", blocks: [{ type: "text", text: reply }] },
   ];
-  if (done) events.push({ ...common, timestamp: timestamp + 36_000, kind: "run_end", event_id: "end", event_seq: 3, group_id: "reply-turn", status: "complete" });
+  if (done) events.push({ ...common, timestamp: timestamp + 36_000, kind: "run_end", event_id: id("end"), event_seq: offset + 3, group_id: id("reply-turn"), status: "complete" });
   return events;
 }
 
 export function loginConversation() {
-  return turn(SESSION, Date.now() - 5 * MINUTE, "登录接口偶尔会超时，帮我查一下原因并修复。", `${LIVE_MARKER}\n\n**原因**：刷新令牌时会等待会话锁，另一个请求长时间持锁就会拖到网关超时。\n\n**改动**：给 \`refreshSession\` 的锁等待加上 2 秒上限。超时后返回 \`409\`，让客户端重试。\n\n**验证**：\`pnpm test session\` 12 项全部通过，包括新增的并发刷新用例。`);
+  return turn(SESSION, DEMO_BASE_MS - 5 * MINUTE, "登录接口偶尔会超时，帮我查一下原因并修复。", `${LIVE_MARKER}\n\n**原因**：刷新令牌时会等待会话锁，另一个请求长时间持锁就会拖到网关超时。\n\n**改动**：给 \`refreshSession\` 的锁等待加上 2 秒上限。超时后返回 \`409\`，让客户端重试。\n\n**验证**：\`pnpm test session\` 12 项全部通过，包括新增的并发刷新用例。`);
+}
+
+export function loginConversationWithFollowups() {
+  const followups = [
+    ["也看一下网关超时日志的分布。", "超时主要出现在刷新令牌的请求上，同一用户的并发请求更容易碰到锁等待。\n\n已按请求 ID 对齐网关和服务端日志。"],
+    ["确认超时返回的错误码。", "锁等待超过 2 秒返回 `409`；网关自己的超时仍保留 `504`。客户端可据此区分重试策略。"],
+    ["刷新成功后要不要重试前一条请求？", "只重试幂等请求。带副作用的请求保留原状态，引导用户确认后再提交。"],
+    ["补上锁释放的回归测试。", "已覆盖刷新正常结束、刷新抛错、等待超时三个分支，确认不会遗留持有者。"],
+    ["并发测试有没有偶发失败？", "重复跑了 20 次，未出现不稳定用例。测试用屏障控制持锁顺序，不依赖固定延迟。"],
+    ["超时会不会影响正常登录？", "不会。正常请求不用等锁，登录成功流程和刷新前的校验顺序保持不变。"],
+    ["灰度阶段怎么观察？", "先在测试环境看刷新请求的等待分位值，再对比灰度前后的登录成功率。"],
+    ["最后检查一下监控和回滚说明。", "已补充锁等待耗时、`409` 比例和刷新失败率三项观测指标。回滚时不需要迁移数据。"],
+  ] as const;
+  return [...loginConversation(), ...followups.flatMap(([question, reply], index) =>
+    turn(SESSION, DEMO_BASE_MS + index * MINUTE, question, reply, true, 3 * (index + 1)))];
+}
+
+export function emitLoginReply(channel: DemoChannel, eventSeq: number, text: string) {
+  const scope = { session_id: SESSION, leaf_id: LEAF };
+  const eventId = `login-output-${eventSeq}`;
+  channel.emit({ protocol_version: 2, type: "timeline_event", ...scope, event: {
+    ...scope, kind: "assistant", event_seq: eventSeq, event_id: eventId, group_id: eventId,
+    timestamp: DEMO_BASE_MS + 10 * MINUTE, status: "complete", blocks: [{ type: "text", text }],
+  } });
+}
+
+export async function failNextLocalTimelineWrite() {
+  const db = await openPwaDatabase();
+  vi.spyOn(db.events, "bulkPut").mockRejectedValueOnce(new DOMException("Demo workspace is out of space", "QuotaExceededError"));
 }
 
 export function orderConversation() {
-  return turn(API_SESSION, Date.now() - 2 * MINUTE, "把订单导出改成分批写入，先验证内存占用。", RUN_MARKER, false);
+  return turn(API_SESSION, DEMO_BASE_MS - 2 * MINUTE, "把订单导出改成分批写入，先验证内存占用。", RUN_MARKER, false);
 }
 
-async function seedWorkspace(withHistory: boolean) {
+async function seedWorkspace({ history = true, offlineSlot }: SessionWorkspaceOptions) {
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
   const identity = await generateOwnerKeyPair();
-  await db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: Date.now() });
-  await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, nickname: "工作电脑", relayUrl: RELAY_URL, pairedAt: "2026-09-20T08:00:00.000Z" });
-  if (!withHistory) return;
-  const now = Date.now();
+  await db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: DEMO_BASE_MS });
+  await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, nickname: "工作电脑", relayUrl: RELAY_URL, pairedAt: new Date(DEMO_BASE_MS).toISOString() });
+  if (offlineSlot === "stopped") {
+    await saveHistory(OFFLINE_SLOT.session_id, DEMO_BASE_MS - HOUR, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
+  }
+  if (!history) return;
   await Promise.all([
-    saveHistory("aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaaa", now - 2 * HOUR, HISTORY_TITLE, HISTORY_REPLY),
-    saveHistory("aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaaa", now - 26 * HOUR, "补充会话锁的并发测试", "新增了等待超时和锁释放两条用例。"),
-    saveHistory("aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaaa", now - 50 * HOUR, "整理网关错误日志", "按请求 ID 关联了网关与服务日志。"),
+    saveHistory("aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaaa", DEMO_BASE_MS - 2 * HOUR, HISTORY_TITLE, HISTORY_REPLY),
+    saveHistory("aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaaa", DEMO_BASE_MS - 26 * HOUR, "补充会话锁的并发测试", "新增了等待超时和锁释放两条用例。"),
+    saveHistory("aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaaa", DEMO_BASE_MS - 50 * HOUR, "整理网关错误日志", "按请求 ID 关联了网关与服务日志。"),
   ]);
 }
 
-async function saveHistory(sessionId: string, timestamp: number, question: string, reply: string) {
-  const scope = { deviceId: DEVICE, endpointId: SHOP.endpoint_id, sessionId, leafId: LEAF };
+async function saveHistory(sessionId: string, timestamp: number, question: string, reply: string, endpointId = SHOP.endpoint_id) {
+  const scope = { deviceId: DEVICE, endpointId, sessionId, leafId: LEAF };
   await mergeTimelineEvents(scope, turn(sessionId, timestamp, question, reply));
   await saveTimelineSessionDetails(scope, { name: question, model: MODELS[0].name, thinking: "medium" });
 }
 
 type SessionWorkspaceOptions = {
+  context?: SessionStatus["context"];
   dark?: boolean;
   offline?: boolean;
+  offlineSlot?: "stopped" | "unknown";
   history?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
   resumeDraft?: string;
@@ -227,7 +279,9 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   await prepareScene(layout, { appearance: options.dark ? "dark" : "light" });
   if (options.offline) vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
   harness.modelOutcome = options.modelOutcome ?? "ready";
-  await seedWorkspace(options.history ?? true);
+  harness.offlineSlot = options.offlineSlot;
+  harness.context = options.context;
+  await seedWorkspace(options);
   if (options.resumeDraft !== undefined) {
     writeStoredDrafts({ [JSON.stringify([DEVICE, "resume", SHOP.endpoint_id, SESSION])]: options.resumeDraft });
   }
@@ -297,10 +351,17 @@ export function emitStreaming(channel: DemoChannel) {
 export function emitQueue(channel: DemoChannel) {
   channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: API_SESSION, leaf_id: LEAF, snapshot_id: "demo-queue", chunk_index: 0, final: true,
     items: [
-      { id: "queue-one", text: "顺便验证 10 万行数据的导出耗时。", sender_ref: SENDER, insertable: true, editable: true, created_at: Date.now() },
-      { id: "queue-two", text: "检查 CSV 单元格中的逗号与换行。", sender_ref: SENDER, insertable: true, editable: true, created_at: Date.now() + 1000 },
+      { id: "queue-one", text: "顺便验证 10 万行数据的导出耗时。", sender_ref: SENDER, insertable: true, editable: true, created_at: DEMO_BASE_MS },
+      { id: "queue-two", text: "检查 CSV 单元格中的逗号与换行。", sender_ref: SENDER, insertable: true, editable: true, created_at: DEMO_BASE_MS + 1000 },
     ],
   });
+}
+
+export async function requestAttachmentBegin(channel: DemoChannel) {
+  const status = await request(channel, "attachment_status_request");
+  const upload = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: status.session_id, upload_scope: status.upload_scope, upload_id: status.upload_id };
+  channel.emit({ ...upload, type: "attachment_error", in_reply_to: status.id, code: "not_found", retryable: false });
+  return { upload, begin: await request(channel, "attachment_begin") };
 }
 
 export async function emitAutoRetry(channel: DemoChannel) {

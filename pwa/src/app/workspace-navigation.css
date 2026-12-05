@@ -110,7 +110,7 @@
   background: var(--pwa-selected);
 }
 
-@media (hover: hover) { .pwa-root .pwa-peer-card:not(.active):hover {
+@media (hover: hover) { .pwa-root .pwa-peer-card:not(.active, .pwa-peer-card-manage):hover {
   background: var(--pwa-hover);
 } }
 
@@ -245,12 +245,14 @@
   opacity: 0;
 }
 
+/* 管理行本身只展示信息，唯一操作入口常显。 */
+.pwa-root .pwa-peer-card-manage .pwa-peer-menu-trigger,
 .pwa-root .pwa-peer-menu-trigger:focus-visible,
 .pwa-root .pwa-peer-menu-trigger[aria-expanded="true"] {
   opacity: 1;
 }
 
-@media (hover: hover) { .pwa-root .pwa-peer-card:hover .pwa-peer-menu-trigger {
+@media (hover: hover) { .pwa-root .pwa-peer-card:not(.pwa-peer-card-manage):hover .pwa-peer-menu-trigger {
   opacity: 1;
 } }
 
@@ -326,6 +328,11 @@
   min-height: 56px;
   flex: 0 0 auto;
   padding: 8px calc(12px + var(--pwa-safe-right)) 8px calc(16px + var(--pwa-safe-left));
+}
+
+.pwa-root .pwa-device-manage-drawer-title {
+  font-size: var(--pwa-text-title);
+  font-weight: var(--pwa-weight-strong);
 }
 
 .pwa-root .pwa-device-drawer-body {

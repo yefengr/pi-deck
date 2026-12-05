@@ -318,7 +318,7 @@ export const zh: Messages = {
     openSettings: "打开设置",
     showHelp: "查看键盘快捷键",
     closeOverlay: "关闭最上层菜单／弹窗",
-    workingHint: "Pi 运行中，Enter 用于换行；停止运行请使用停止按钮。",
+    workingHint: "Pi 运行中，仍按你的键盘设置发送或换行。发送的消息会排队；要停止运行，请使用停止按钮。",
   },
   sessionStatus: {
     title: "会话状态", context: "上下文", occupied: "占用", high: "偏高", full: "将满", window: "窗口",
@@ -420,6 +420,7 @@ export const zh: Messages = {
     paired: (host) => `已与 ${host} 配对`,
     dialogTitle: "配对电脑",
     description: "在电脑终端运行下面的命令，然后输入配对码。",
+    scanDescription: "在电脑终端运行下面的命令，然后扫描终端显示的二维码。",
     close: "关闭配对",
     codeLabel: "配对码",
     codeHint: "共 8 位，不区分大小写。",
