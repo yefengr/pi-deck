@@ -1,0 +1,120 @@
+import { expect } from "playwright/test";
+import { CONVERSATION_FOLLOWUPS, CONVERSATION_QUESTION, CONVERSATION_REPLY_CHUNKS } from "../shared/conversation-data.ts";
+import { DEMO_TITLE, DEMO_TOOL_PATH } from "../shared/demo-data.ts";
+
+export async function runConversation({ page, url, layout, step }) {
+  const mobile = layout === "mobile";
+  const action = (locator) => mobile ? locator.tap() : locator.click();
+  const main = page.locator(".pwa-main");
+  const composer = main.getByPlaceholder("向 Pi 发送消息…", { exact: true });
+  const messageList = main.locator(".pwa-message-list");
+  const process = messageList.locator(".pwa-process-group");
+  const processHead = process.locator(".pwa-process-head");
+  const reply = messageList.locator(".pwa-message.assistant.partial");
+  const stop = main.getByRole("button", { name: "停止当前任务", exact: true });
+  const queue = main.getByRole("region", { name: "排队的消息", exact: true });
+  const queueToggle = queue.getByRole("button", { name: /^排队的消息\s*2 条排队消息$/ });
+  const queueBody = queue.locator(".pwa-queued-messages-body");
+  const withdraw = (text) => queue.getByRole("article").filter({ has: page.getByText(text, { exact: true }) })
+    .getByRole("button", { name: /^撤回编辑/ });
+  const commands = page.getByRole("menu", { name: "Pi 命令", exact: true });
+  const modelChip = main.getByRole("button", { name: /^模型与思考设置，当前 Atlas Pro/ });
+  const modelSettings = page.getByRole("group", { name: "模型与思考", exact: true });
+  const models = page.getByRole("group", { name: "切换模型", exact: true });
+  const audit = () => page.evaluate(() => window.__pwaRecording.snapshot());
+  const send = async (text) => {
+    await composer.fill(text);
+    await action(main.getByRole("button", { name: "发送消息", exact: true }));
+    await expect(composer).toHaveValue("");
+  };
+
+  await step("打开在线空会话", async () => {
+    await page.goto(url);
+    const title = mobile ? main.locator(".pwa-session-trigger") : main.getByRole("heading", { level: 1 });
+    await expect(title).toContainText(DEMO_TITLE);
+    await expect(main.getByText("向 Pi 发送消息开始。", { exact: true })).toBeVisible();
+    await expect(main.getByRole("button", { name: "Pi 命令", exact: true })).toBeEnabled();
+    await expect(composer).toBeEditable();
+    await expect(process).toHaveCount(0);
+    await expect(queue).toHaveCount(0);
+  });
+  await step("发送消息，过程组随工具运行自动展开", async () => {
+    await send(CONVERSATION_QUESTION);
+    await expect(messageList.locator(".pwa-message.user:not(.pending)")).toContainText(CONVERSATION_QUESTION);
+    await expect(processHead).toHaveAttribute("aria-expanded", "true");
+    await expect(process.locator('.pwa-tool-card[data-tool-status="running"]').getByRole("button", { name: DEMO_TOOL_PATH })).toBeVisible();
+    await expect(reply).toHaveCount(0);
+    await expect(stop).toBeEnabled();
+  });
+  await step("开始流式回复，过程组自动收起", async () => {
+    await page.evaluate(() => window.__pwaRecording.advanceConversation());
+    await expect(processHead).toHaveAttribute("aria-expanded", "false");
+    await expect(process.locator(".pwa-process-details")).toHaveCount(0);
+    await expect(reply.getByText(CONVERSATION_REPLY_CHUNKS[0], { exact: true })).toBeVisible();
+  });
+  await step("同一条回复继续增长，本轮仍在运行", async () => {
+    await expect(reply).toHaveCount(1);
+    await expect(reply.getByText(CONVERSATION_REPLY_CHUNKS[1].trim(), { exact: true })).toBeVisible();
+    await expect(processHead).toHaveAttribute("aria-expanded", "false");
+    await expect(stop).toBeEnabled();
+  });
+  for (const [index, text] of CONVERSATION_FOLLOWUPS.entries()) {
+    await step(`运行中发送第 ${index + 1} 条消息，等待正式排队`, async () => {
+      await send(text);
+      await expect(queue.getByText(text, { exact: true })).toBeVisible();
+      await expect(withdraw(text)).toBeEnabled();
+      await expect(messageList.getByText(text, { exact: true })).toHaveCount(0);
+    });
+  }
+  await step("折叠排队抽屉，保留两条消息的计数", async () => {
+    await expect(queueToggle).toHaveAttribute("aria-expanded", "true");
+    await action(queueToggle);
+    await expect(queueToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(queueBody.locator(".pwa-queued-messages-body-inner")).toHaveAttribute("inert", "");
+    await expect.poll(() => queueBody.evaluate((element) => element.getBoundingClientRect().height)).toBe(0);
+  });
+  await step("重新展开排队抽屉", async () => {
+    await action(queueToggle);
+    await expect(queueToggle).toHaveAttribute("aria-expanded", "true");
+    for (const text of CONVERSATION_FOLLOWUPS) await expect(withdraw(text)).toBeInViewport();
+  });
+  await step("撤回第二条排队消息，原文回填输入框", async () => {
+    const [kept, withdrawn] = CONVERSATION_FOLLOWUPS;
+    await action(withdraw(withdrawn));
+    await expect(composer).toHaveValue(withdrawn);
+    await expect(queue.getByText(withdrawn, { exact: true })).toHaveCount(0);
+    await expect(withdraw(kept)).toBeEnabled();
+    await expect(queueToggle).toHaveCount(0);
+  });
+  await step("清空回填草稿，键入 / 打开 Pi 命令菜单", async () => {
+    await composer.fill("");
+    await action(composer);
+    await composer.press("/");
+    await expect(composer).toHaveValue("/");
+    await expect(commands.getByRole("menuitem", { name: "/skill:review", exact: true })).toBeEnabled();
+    await expect(commands.getByRole("menuitem", { name: /^\/compact/ })).toBeDisabled();
+  });
+  await step("关闭 Pi 命令菜单，打开模型与思考设置", async () => {
+    await page.keyboard.press("Escape");
+    await expect(commands).toHaveCount(0);
+    await action(modelChip);
+    await expect(modelSettings.getByRole("menuitem", { name: /^切换模型/ })).toBeEnabled();
+    await expect(modelSettings.getByRole("menuitem", { name: /^思考级别/ })).toBeVisible();
+  });
+  await step("进入切换模型二级页", async () => {
+    await action(modelSettings.getByRole("menuitem", { name: /^切换模型/ }));
+    await expect(models.getByRole("menuitem", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+    await expect(models.getByRole("menuitem", { name: /local \/ Cedar Code/ })).toBeEnabled();
+    await expect(modelSettings).toHaveCount(0);
+  });
+
+  const protocol = await audit();
+  expect(protocol.session.requests).toMatchObject({ user_message: 3, queued_message_clear: 1 });
+  for (const type of ["session_hello", "list_commands", "list_models"]) expect(protocol.session.requests[type]).toBeGreaterThan(0);
+  expect(protocol.session.responses).toMatchObject({ user_message_started: 1, timeline_event: 2, timeline_partial: 3 });
+  for (const type of ["session_ready", "models_list", "commands_list"]) expect(protocol.session.responses[type]).toBeGreaterThan(0);
+  expect(protocol.session.responses.queued_message_state).toBeGreaterThanOrEqual(4);
+  expect(protocol.session.responses.user_message_status).toBeGreaterThanOrEqual(4);
+  expect(protocol.errors).toEqual([]);
+  return protocol;
+}

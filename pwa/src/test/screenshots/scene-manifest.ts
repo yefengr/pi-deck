@@ -1,0 +1,80 @@
+export type SceneLayout = "desktop" | "mobile";
+export const SCENE_DEVICE_SCALE = 2;
+export const SCENE_VIEWPORTS = {
+  desktop: { viewport: { width: 1440, height: 900 }, outerViewport: { width: 1600, height: 1000 } },
+  mobile: { viewport: { width: 390, height: 844 }, outerViewport: { width: 500, height: 920 } },
+} as const;
+
+export function scenePixelSize(layout: SceneLayout): [width: number, height: number] {
+  const { width, height } = SCENE_VIEWPORTS[layout].viewport;
+  return [width * SCENE_DEVICE_SCALE, height * SCENE_DEVICE_SCALE];
+}
+
+type SceneName = `${SceneLayout}-${string}`;
+const scene = <const Id extends SceneName>(id: Id, label: string) => ({
+  id, label, layout: (id.startsWith("desktop-") ? "desktop" : "mobile") as SceneLayout,
+});
+const row = <const Entries extends readonly ReturnType<typeof scene>[]>(label: string, ...scenes: Entries) => ({ label, scenes });
+const group = <const Id extends string, const Rows extends readonly ReturnType<typeof row>[]>(id: Id, label: string, ...rows: Rows) => ({ id, label, rows });
+
+/** 分组、行和列的先后顺序即索引顺序；同一场景只在这里登记一次。 */
+export const PWA_SCENE_GROUPS = [
+  group("onboarding", "启动、安装与配对",
+    row("启动加载", scene("mobile-startup-loading", "正在打开本地工作区")),
+    row("安装引导", scene("desktop-install-chromium", "Chromium 安装"), scene("desktop-install-safari-dock", "Safari 添加到程序坞"), scene("mobile-install-ios-home-screen", "iOS 添加到主屏幕")),
+    row("开始配对", scene("desktop-unpaired", "未配对工作区"), scene("mobile-pairing-step", "跳过安装后的配对步骤")),
+    row("配对对话框", scene("desktop-pairing-code", "输入配对码"), scene("desktop-pairing-connecting", "连接中"), scene("desktop-pairing-expired", "配对码过期"), scene("mobile-pairing-scan", "扫码取景"), scene("mobile-pairing-code", "切到输入配对码"), scene("mobile-pairing-camera-denied", "摄像头不可用")),
+    row("配对成功", scene("desktop-pairing-success", "进入新会话（尚未启动 Worker）")),
+    row("启动失败", scene("desktop-startup-secure-context", "需要安全连接"), scene("desktop-startup-workspace-busy", "工作区被占用"), scene("mobile-startup-storage", "本地存储不可用"), scene("mobile-startup-timeout", "打开工作区超时")),
+    row("PWA 浏览器提示", scene("desktop-offline-mode-unavailable", "不支持离线应用模式"), scene("mobile-update-ready", "发现可更新版本（深色）")),
+  ),
+  group("devices", "跨电脑工作区与电脑管理",
+    row("新会话", scene("desktop-new-session-target", "选择电脑与授权项目"), scene("desktop-no-online-computers", "没有在线电脑"), scene("mobile-new-session-target", "手机上的目标菜单")),
+    row("跨电脑会话导航", scene("desktop-sidebar-collapsed", "侧栏收起"), scene("desktop-pending-operations", "查询待确认操作"), scene("desktop-session-actions-menu", "会话操作菜单"), scene("mobile-cross-device-navigation", "在线与离线会话")),
+    row("电脑管理", scene("desktop-computer-management", "已配对电脑面板"), scene("desktop-rename-computer", "重命名电脑"), scene("mobile-computer-management", "已配对电脑管理"), scene("mobile-computer-actions-menu", "电脑操作菜单"), scene("mobile-remove-pairing-confirm", "删除配对确认")),
+  ),
+  group("session", "会话交互、命令与历史",
+    row("进入会话", scene("desktop-session-loading", "加载骨架"), scene("desktop-empty-session", "已连接的空时间线"), scene("desktop-conversation", "完整对话与右侧状态卡"), scene("desktop-conversation-dark", "桌面深色对话"), scene("mobile-conversation-dark", "实时会话（深色）"), scene("mobile-session-status", "会话状态抽屉")),
+    row("会话状态与反馈", scene("desktop-context-warning", "上下文占用告警"), scene("desktop-local-status-error", "会话内局部错误"), scene("mobile-agent-auto-retry", "自动重试倒计时")),
+    row("运行、排队与投递", scene("desktop-switch-to-running-pi", "切入正在运行的 Pi"), scene("desktop-streaming-reply", "流式回复"), scene("desktop-queued-messages", "排队消息与操作"), scene("desktop-message-delivery-status", "投递未确认与发送失败"), scene("desktop-floating-latest", "回看时出现最新输出入口")),
+    row("断线、历史与恢复", scene("desktop-relay-reconnecting", "Relay 重连与草稿保留"), scene("desktop-offline-session-reading", "电脑离线时阅读本地记录"), scene("desktop-stopped-resumable", "恢复已停止的会话"), scene("desktop-offline-no-cache", "本地暂无历史缓存"), scene("mobile-network-offline", "网络不可用与草稿保留")),
+    row("恢复会话后的未发送草稿", scene("desktop-retrieved-resume-draft", "取回后在输入框继续编辑"), scene("mobile-retrieve-resume-draft", "显示「取回草稿」入口")),
+    row("命令与附件", scene("desktop-slash-commands", "斜杠命令"), scene("desktop-new-session-confirmation", "新会话确认"), scene("desktop-compact-in-progress", "正在压缩上下文"), scene("mobile-attachment-preview", "发送前的附件预览"), scene("mobile-attachment-upload-in-progress", "附件上传中"), scene("mobile-attachment-upload-failed", "附件上传失败与重试"), scene("mobile-attachment-upload-leave-confirm", "离开上传确认")),
+    row("模型与思考", scene("mobile-model-picker", "模型列表"), scene("mobile-model-loading", "模型加载中"), scene("mobile-model-error", "模型加载失败"), scene("mobile-thinking-levels", "模型支持的思考级别")),
+  ),
+  group("readers", "阅读器与文件",
+    row("工具过程与详情", scene("desktop-tool-summary-expanded", "展开工具摘要"), scene("desktop-tool-demand-details", "按需获取详情"), scene("desktop-tool-command-and-output", "命令与输出"), scene("desktop-tool-diff-reader", "代码差异"), scene("mobile-tool-details-loading", "详情加载中"), scene("mobile-tool-details-error", "获取详情失败"), scene("mobile-tool-details-live-preview", "运行中输出预览"), scene("mobile-tool-search-and-results", "搜索参数与结果")),
+    row("思考与摘要", scene("desktop-compaction-summary", "上下文压缩摘要"), scene("mobile-thinking-reader", "思考正文"), scene("mobile-branch-summary", "分支摘要")),
+    row("文档阅读", scene("desktop-document-markdown", "Markdown、代码块与表格"), scene("mobile-document-contents", "文档目录")),
+    row("发布文件", scene("desktop-published-code", "发布的源码"), scene("desktop-published-offline-original", "离线历史中的原件不可用"), scene("mobile-published-markdown", "Markdown"), scene("mobile-published-plain-text", "纯文本"), scene("mobile-published-image", "图片查看器"), scene("mobile-published-fetch-states", "文件获取中与失败")),
+    row("已发送附件", scene("desktop-sent-image-original", "查看图片原件"), scene("mobile-sent-attachment-cards", "图片与文档附件卡")),
+  ),
+  group("settings", "设置与帮助",
+    row("设置首屏", scene("desktop-appearance-and-workspace", "外观、字体大小与工作区"), scene("mobile-appearance-dark", "深色外观与字体"), scene("mobile-text-size-large", "大字号排版"), scene("mobile-install-guide", "设置中的安装引导")),
+    row("语言、键盘与连接", scene("desktop-language-keyboard-and-connection", "语言、键盘与 Relay"), scene("desktop-language-english", "切换到英文"), scene("desktop-relay-saved", "Relay 设置已保存"), scene("mobile-workspace-language-and-keyboard", "工作区、语言与键盘"), scene("mobile-relay-and-browser-data", "Relay 与浏览器数据")),
+    row("浏览器数据、诊断与版本", scene("desktop-data-diagnostics-and-about", "浏览器数据、滚动诊断与关于"), scene("desktop-reset-defaults-confirm", "恢复默认设置确认"), scene("mobile-diagnostics-and-about", "滚动诊断与关于"), scene("mobile-clear-browser-data-confirm", "清除本地数据确认")),
+    row("键盘快捷键", scene("desktop-keyboard-shortcuts", "桌面帮助弹窗"), scene("mobile-keyboard-shortcuts", "窄屏帮助弹窗")),
+  ),
+] as const;
+
+export type SceneGroup = (typeof PWA_SCENE_GROUPS)[number]["id"];
+export type SceneId = (typeof PWA_SCENE_GROUPS)[number]["rows"][number]["scenes"][number]["id"];
+type Scene = { id: SceneId; label: string; layout: SceneLayout; group: SceneGroup; row: string; path: string };
+
+export const PWA_SCENES: readonly Scene[] = (() => {
+  const scenes: Scene[] = [];
+  for (const group of PWA_SCENE_GROUPS) {
+    for (const row of group.rows) {
+      for (const scene of row.scenes) {
+        scenes.push({ ...scene, group: group.id, row: row.label, path: `${group.id}/${scene.id}.png` });
+      }
+    }
+  }
+  return scenes;
+})();
+
+export function sceneById(id: SceneId): Scene {
+  const scene = PWA_SCENES.find((entry) => entry.id === id);
+  if (!scene) throw new Error(`未登记截图场景：${id}`);
+  return scene;
+}

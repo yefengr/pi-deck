@@ -5,6 +5,7 @@ import type { OwnerKeyPair } from "@/lib/pi-deck/types";
 import { makePwaDeviceId, openPwaDatabase, type PwaDeviceRecord } from "@/lib/pwa/db";
 import { DEFAULT_RELAY_META_NAME } from "@/lib/pwa/runtime-config";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
+import { DEMO_BASE_MS } from "./shared/demo-data";
 
 const RELAY_URL = "http://127.0.0.1:8787";
 const CONTROL_RUNTIME = "dc02f351-d63b-4f07-a4b4-0521c09cee00";
@@ -18,7 +19,7 @@ const MORE_PROJECTS: ProjectSummary[] = [
 
 function computer(name: string, seed: number): PwaDeviceRecord {
   const deviceId = btoa(String.fromCharCode(...new Uint8Array(32).fill(seed)));
-  return { id: makePwaDeviceId(deviceId), deviceId, nickname: name, relayUrl: RELAY_URL, pairedAt: "2026-01-01T00:00:00Z" };
+  return { id: makePwaDeviceId(deviceId), deviceId, nickname: name, relayUrl: RELAY_URL, pairedAt: new Date(DEMO_BASE_MS).toISOString() };
 }
 
 export const DEMO_MAC = computer("Demo Mac", 1);
@@ -61,7 +62,9 @@ export type RelaySceneOptions = {
   slots?: readonly SlotSummary[];
   studioSlots?: readonly SlotSummary[];
   start?: "rejected" | "unconfirmed";
+  allOffline?: boolean;
 };
+export type DeviceSceneHistory = "offline" | "session-actions";
 
 /** 沿用 PwaApp 浏览器测试的 Relay 替身：输入输出为正式协议，操作只修改临时数据，不打开 socket。 */
 export class DeviceSceneRelay {
@@ -114,10 +117,12 @@ export class DeviceSceneRelay {
       };
       return [endpoint];
     });
-    const discovery: DeviceState[] = [
-      { type: "device_state", device_id: DEMO_MAC.deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, endpoints: endpointsFrom(this.slots) },
-      { type: "device_state", device_id: STUDIO_MAC.deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, endpoints: endpointsFrom(this.options.studioSlots ?? []) },
-      { type: "device_state", device_id: TRAVEL_MAC.deviceId, online: false },
+    const offline = ({ deviceId }: PwaDeviceRecord): DeviceState => ({ type: "device_state", device_id: deviceId, online: false });
+    const online = ({ deviceId }: PwaDeviceRecord, slots: readonly SlotSummary[]): DeviceState => ({
+      type: "device_state", device_id: deviceId, online: true, control_runtime_id: CONTROL_RUNTIME, endpoints: endpointsFrom(slots),
+    });
+    const discovery = this.options.allOffline ? [DEMO_MAC, STUDIO_MAC, TRAVEL_MAC].map(offline) : [
+      online(DEMO_MAC, this.slots), online(STUDIO_MAC, this.options.studioSlots ?? []), offline(TRAVEL_MAC),
     ];
     for (const frame of discovery) this.emit("control", frame);
   }
@@ -178,23 +183,29 @@ export class DeviceSceneRelay {
   }
 }
 
-async function seedOfflineHistory() {
-  const scope = { deviceId: TRAVEL_MAC.deviceId, endpointId: STOPPED.slot_id, sessionId: STOPPED.session_id, leafId: "scene-offline-leaf" };
+async function seedHistory(device: PwaDeviceRecord, slot: SlotSummary, name: string, reply?: string) {
+  const scope = { deviceId: device.deviceId, endpointId: slot.slot_id, sessionId: slot.session_id, leafId: "scene-offline-leaf" };
   const common = { session_id: scope.sessionId, leaf_id: scope.leafId };
-  const timestamp = Date.now();
+  const timestamp = DEMO_BASE_MS;
   await mergeTimelineEvents(scope, [
-    { ...common, kind: "user", event_id: "user", event_seq: 1, group_id: "user-turn", message_id: "user", origin: "pwa", sender_ref: "scene-owner", delivery: "normal", status: "committed", timestamp, blocks: [{ type: "text", text: OFFLINE_TITLE }] },
-    { ...common, kind: "assistant", event_id: "reply", event_seq: 2, group_id: "reply-turn", status: "complete", timestamp: timestamp + 1_000, blocks: [{ type: "text", text: OFFLINE_REPLY }] },
+    { ...common, kind: "user", event_id: "user", event_seq: 1, group_id: "user-turn", message_id: "user", origin: "pwa", sender_ref: "scene-owner", delivery: "normal", status: "committed", timestamp, blocks: [{ type: "text", text: name }] },
+  ]);
+  if (reply) await mergeTimelineEvents(scope, [
+    { ...common, kind: "assistant", event_id: "reply", event_seq: 2, group_id: "reply-turn", status: "complete", timestamp: timestamp + 1_000, blocks: [{ type: "text", text: reply }] },
     { ...common, kind: "run_end", event_id: "end", event_seq: 3, group_id: "reply-turn", status: "complete", timestamp: timestamp + 2_000 },
   ]);
-  await saveTimelineSessionDetails(scope, { name: OFFLINE_TITLE });
+  await saveTimelineSessionDetails(scope, { name });
 }
 
-export async function seedDeviceScene(withOfflineHistory = false) {
+export async function seedDeviceScene(history?: DeviceSceneHistory) {
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
   await db.devices.bulkPut([DEMO_MAC, STUDIO_MAC, TRAVEL_MAC]);
-  if (withOfflineHistory) await seedOfflineHistory();
+  if (history === "offline") await seedHistory(TRAVEL_MAC, STOPPED, OFFLINE_TITLE, OFFLINE_REPLY);
+  else if (history === "session-actions") {
+    await seedHistory(DEMO_MAC, RUNNING, RUNNING_PI);
+    await seedHistory(DEMO_MAC, STOPPED, RESUMED_PI);
+  }
   const metadata = document.createElement("meta");
   metadata.name = DEFAULT_RELAY_META_NAME;
   metadata.content = RELAY_URL;

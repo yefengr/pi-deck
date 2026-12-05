@@ -1,13 +1,12 @@
-import { expect, onTestFinished, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { expect, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { messagesFor } from "@/lib/i18n";
-import { finishCssTransitions } from "@/test/browser/motion";
 import {
-  DEMO_MAC, DEMO_PROJECT, DeviceSceneRelay, OFFLINE_REPLY, OFFLINE_TITLE, RUNNING, seedDeviceScene,
-  STOPPED, STUDIO_MAC, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, type RelaySceneOptions,
+  DEMO_MAC, DEMO_PROJECT, DeviceSceneRelay, OFFLINE_REPLY, OFFLINE_TITLE, RESUMED_PI, RUNNING, RUNNING_PI, seedDeviceScene,
+  STOPPED, STUDIO_MAC, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, type DeviceSceneHistory, type RelaySceneOptions,
 } from "./devices-fixtures";
-import { captureScene, prepareScene, renderScene, type SceneLayout } from "./scenes";
+import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } from "./scenes";
 
 vi.mock("@/lib/pi-deck/relay-client", async () => ({ RelayClient: (await import("./devices-fixtures")).DeviceSceneRelay }));
 
@@ -16,11 +15,17 @@ const demoTarget = `${DEMO_MAC.nickname} · ${DEMO_PROJECT}`;
 const studioTarget = `${STUDIO_MAC.nickname} · ${STUDIO_PROJECT_NAME}`;
 const noStartOrResume = (relay: DeviceSceneRelay) => expect(relay.requests.filter(({ type }) => type === "start_slot" || type === "resume_slot")).toHaveLength(0);
 
-async function mountApp(layout: SceneLayout, options: RelaySceneOptions = {}, withOfflineHistory = false) {
+const desktopNavigation = () => page.getByRole("complementary", { name: copy.navigation.workspaceNavigation });
+const managementPanel = (layout: SceneLayout) => page.getByRole("dialog", {
+  name: layout === "desktop" ? new RegExp(copy.chat.pairedComputers) : copy.chat.manageComputers,
+  exact: layout === "mobile",
+});
+
+async function mountApp(layout: SceneLayout, options: RelaySceneOptions = {}, history?: DeviceSceneHistory) {
   await prepareScene(layout);
   DeviceSceneRelay.current = null;
   DeviceSceneRelay.options = options;
-  const removeMeta = await seedDeviceScene(withOfflineHistory);
+  const removeMeta = await seedDeviceScene(history);
   const view = await renderScene(<PwaApp />);
   onTestFinished(async () => { await view.unmount(); removeMeta(); });
   await expect.poll(() => DeviceSceneRelay.current?.subscribed).toBe(true);
@@ -34,17 +39,17 @@ async function openMobileNavigation() {
   return drawer;
 }
 
-async function captureSettledOverlay(layout: SceneLayout, name: string, selector: string) {
-  // 减少动态效果仍保留淡入过程，等浮层完全可见再截取整屏。
-  await expect.poll(() => {
-    const surface = document.querySelector(selector);
-    return surface && Number(getComputedStyle(surface).opacity);
-  }).toBe(1);
-  await finishCssTransitions();
-  await captureScene("devices", layout, name);
+async function openComputerManagement(layout: SceneLayout) {
+  const navigation = layout === "desktop" ? desktopNavigation() : await openMobileNavigation();
+  const entry = navigation.getByRole("button").filter({ hasText: copy.chat.pairedComputers });
+  await expect.element(entry).toHaveTextContent(copy.chat.computersOnline(2, 3));
+  await entry.click();
+  const panel = managementPanel(layout);
+  await expect.element(panel).toBeVisible();
+  return panel;
 }
 
-test("新会话显示按电脑分组的授权项目，切换目标不启动 Worker", async () => {
+sceneTest("desktop", "desktop-new-session-target：新会话显示按电脑分组的授权项目，切换目标不启动 Worker", async () => {
   const relay = await mountApp("desktop");
   relay.publishDiscovery();
   const main = page.getByRole("main");
@@ -61,10 +66,130 @@ test("新会话显示按电脑分组的授权项目，切换目标不启动 Work
   await target.click();
   await expect.element(menu.getByText(TRAVEL_MAC.nickname!, { exact: true })).toBeVisible();
   await expect.element(menu.getByText(copy.devices.status.offline, { exact: true })).toBeVisible();
-  await captureSettledOverlay("desktop", "new-session-target", ".pwa-chat-target-panel");
+  await captureScene("desktop-new-session-target", { settleSelector: ".pwa-chat-target-panel" });
 });
 
-test("移动导航在同一个列表汇总两台电脑的在线会话与已停止会话", async () => {
+sceneTest("mobile", "移动端新会话可选择在线目标，离线电脑不提供启动入口", async () => {
+  const relay = await mountApp("mobile");
+  relay.publishDiscovery();
+  await expect.element(page.getByRole("heading", { level: 1, name: copy.chat.startNew })).toBeVisible();
+  const target = page.getByTestId("chat-target");
+  await target.click();
+  const menu = page.getByRole("menu");
+  await expect.element(menu.getByRole("menuitem", { name: studioTarget, exact: true })).toBeEnabled();
+  await menu.getByRole("menuitem", { name: demoTarget, exact: true }).click();
+  await expect.element(target).toHaveTextContent(demoTarget);
+  await expect.element(page.getByTestId("chat-first-send")).toBeDisabled();
+  await expect.poll(() => document.querySelector(".pwa-chat-target-panel")).toBeNull();
+  await target.click();
+  const offline = menu.getByRole("group", { name: TRAVEL_MAC.nickname!, exact: true });
+  await expect.element(offline.getByText(copy.devices.status.offline, { exact: true })).toBeVisible();
+  await expect.element(offline.getByRole("menuitem")).not.toBeInTheDocument();
+  noStartOrResume(relay);
+  await captureScene("mobile-new-session-target", { settleSelector: ".pwa-chat-target-panel" });
+});
+
+sceneTest("desktop", "三台已配对电脑均离线时显示空态与管理入口", async () => {
+  const relay = await mountApp("desktop", { allOffline: true });
+  relay.publishDiscovery();
+  const main = page.getByRole("main");
+  await expect.element(main.getByRole("heading", { level: 1, name: copy.chat.noOnlineComputers })).toBeVisible();
+  await expect.element(main.getByText(copy.chat.noOnlineNote, { exact: true })).toBeVisible();
+  await expect.element(main.getByTestId("chat-first-send")).toBeDisabled();
+  await expect.element(main.getByTestId("chat-target")).not.toBeInTheDocument();
+  const manage = main.getByRole("button", { name: copy.chat.manageComputers, exact: true });
+  await expect.element(manage).toBeEnabled();
+  const entry = desktopNavigation().getByRole("button").filter({ hasText: copy.chat.pairedComputers });
+  await expect.element(entry).toHaveTextContent(copy.chat.computersOnline(0, 3));
+  await captureScene("desktop-no-online-computers");
+  await manage.click();
+  await expect.element(managementPanel("desktop").getByText(DEMO_MAC.nickname!, { exact: true })).toBeVisible();
+  noStartOrResume(relay);
+});
+
+sceneTest("desktop", "收起侧栏后左上角并排保留展开和新会话按钮", async () => {
+  const relay = await mountApp("desktop");
+  relay.publishDiscovery();
+  await expect.element(page.getByTestId("chat-first-input")).not.toHaveAttribute("readonly");
+  await page.getByRole("button", { name: copy.navigation.collapseSidebar, exact: true }).click();
+  const expand = page.getByRole("button", { name: copy.navigation.expandSidebar, exact: true });
+  const startNew = page.getByRole("button", { name: copy.chat.newSession, exact: true });
+  await expect.element(expand).toBeVisible();
+  await expect.element(startNew).toBeVisible();
+  await expect.element(desktopNavigation()).not.toBeInTheDocument();
+  await expect.poll(() => {
+    const toggle = expand.element().getBoundingClientRect();
+    const button = startNew.element().getBoundingClientRect();
+    return Math.abs(toggle.top - button.top) < 1 && toggle.right <= button.left;
+  }).toBe(true);
+  await captureScene("desktop-sidebar-collapsed");
+  await expand.click();
+  await expect.element(desktopNavigation()).toBeVisible();
+  noStartOrResume(relay);
+});
+
+sceneTest("desktop", "待确认操作展开后可查询原请求，不重发启动", async () => {
+  const relay = await mountApp("desktop", { start: "unconfirmed" });
+  relay.publishDiscovery();
+  const target = page.getByTestId("chat-target");
+  await target.click();
+  await page.getByRole("menuitem", { name: demoTarget, exact: true }).click();
+  await expect.element(target).toHaveTextContent(demoTarget);
+  await page.getByTestId("chat-first-input").fill("请检查工作区的组件状态。");
+  await page.getByTestId("chat-first-send").click();
+  const dismissFeedback = page.getByRole("main").getByRole("button", { name: copy.common.dismiss, exact: true });
+  await dismissFeedback.click();
+  await expect.element(dismissFeedback).not.toBeInTheDocument();
+  const starts = () => relay.requests.filter(({ type }) => type === "start_slot");
+  expect(starts()).toHaveLength(1);
+
+  const navigation = desktopNavigation();
+  const pending = navigation.getByTestId("chat-pending");
+  await expect.element(pending).toHaveTextContent(copy.chat.pending(1));
+  await pending.click();
+  await expect.element(navigation.getByText(copy.chat.pendingNote, { exact: true })).toBeVisible();
+  await expect.element(navigation.getByText(copy.chat.pendingStart, { exact: false })).toBeVisible();
+  await expect.element(navigation.getByText(DEMO_MAC.nickname!, { exact: true })).toBeVisible();
+  const query = navigation.getByRole("button", { name: copy.chat.query, exact: true });
+  await expect.element(query).toBeEnabled();
+  await captureScene("desktop-pending-operations");
+  await query.click();
+  await expect.element(dismissFeedback).toBeVisible();
+  expect(relay.requests.filter(({ type }) => type === "get_operation_result")).toEqual([
+    expect.objectContaining({ target_request_id: starts()[0].request_id }),
+  ]);
+  expect(starts()).toHaveLength(1);
+  await expect.element(pending).toHaveTextContent(copy.chat.pending(1));
+});
+
+sceneTest("desktop", "会话行菜单只对在线实例提供停止、对已停止实例提供恢复", async () => {
+  const relay = await mountApp("desktop", { slots: [RUNNING, STOPPED] }, "session-actions");
+  const navigation = desktopNavigation();
+  await navigation.getByTestId("chat-new").click();
+  relay.publishDiscovery();
+  const online = navigation.getByTestId("chat-session-row").filter({ hasText: RUNNING_PI });
+  const stopped = navigation.getByTestId("chat-session-row").filter({ hasText: RESUMED_PI });
+  await expect.element(online).toHaveAttribute("data-liveness", "online");
+  await expect.element(stopped).toHaveAttribute("data-liveness", "stopped");
+
+  const menu = page.getByRole("menu");
+  const restoreTrigger = stopped.getByTestId("chat-session-menu");
+  await restoreTrigger.click();
+  await expect.element(menu.getByRole("menuitem", { name: copy.chat.resume, exact: true })).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: copy.chat.stop, exact: true })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+  await expect.element(restoreTrigger).toHaveFocus();
+
+  await online.getByTestId("chat-session-menu").click();
+  await expect.element(menu.getByRole("menuitem", { name: copy.chat.stop, exact: true })).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: copy.chat.resume, exact: true })).not.toBeInTheDocument();
+  noStartOrResume(relay);
+  expect(relay.requests.some(({ type }) => type === "stop_slot")).toBe(false);
+  await captureScene("desktop-session-actions-menu", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
+});
+
+sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线会话与已停止会话", async () => {
   const relay = await mountApp("mobile", { slots: [RUNNING, STOPPED], studioSlots: [STUDIO_READY] });
   const firstDrawer = await openMobileNavigation();
   await firstDrawer.getByTestId("chat-new").click();
@@ -78,25 +203,83 @@ test("移动导航在同一个列表汇总两台电脑的在线会话与已停�
   await expect.element(demoRow).toHaveAttribute("data-liveness", "online");
   await expect.element(studioRow).toHaveAttribute("data-liveness", "online");
   await expect.element(offline.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "stopped");
-  await captureSettledOverlay("mobile", "cross-device-navigation", ".pwa-session-sheet");
+  await captureScene("mobile-cross-device-navigation", { settleSelector: ".pwa-session-sheet" });
 });
 
-test("移动端从导航底部打开已配对电脑管理", async () => {
+sceneTest("desktop", "桌面已配对电脑 Popover 显示在线和离线电脑及配对入口", async () => {
+  const relay = await mountApp("desktop");
+  relay.publishDiscovery();
+  const panel = await openComputerManagement("desktop");
+  await expect.element(panel.getByText(DEMO_MAC.nickname!, { exact: true })).toBeVisible();
+  await expect.element(panel.getByText(STUDIO_MAC.nickname!, { exact: true })).toBeVisible();
+  await expect.element(panel.getByText(TRAVEL_MAC.nickname!, { exact: true })).toBeVisible();
+  await expect.element(panel.getByText(copy.devices.status.offline, { exact: true })).toBeVisible();
+  await expect.element(panel.getByRole("button", { name: copy.chat.pairComputer, exact: true })).toBeEnabled();
+  await captureScene("desktop-computer-management", { settleSelector: ".pwa-device-popover" });
+});
+
+sceneTest("mobile", "移动端从导航底部打开已配对电脑管理", async () => {
   const relay = await mountApp("mobile");
   relay.publishDiscovery();
-  const drawer = await openMobileNavigation();
-  const entry = drawer.getByRole("button").filter({ hasText: copy.chat.pairedComputers });
-  await expect.element(entry).toHaveTextContent(copy.chat.computersOnline(2, 3));
-  await entry.click();
-  const panel = page.getByRole("dialog", { name: copy.chat.manageComputers, exact: true });
+  const panel = await openComputerManagement("mobile");
   await expect.element(panel.getByText(TRAVEL_MAC.nickname!, { exact: true })).toBeVisible();
   await expect.element(panel.getByText(copy.devices.status.offline, { exact: true })).toBeVisible();
   await expect.element(panel.getByRole("button", { name: copy.devices.actionsFor(TRAVEL_MAC.nickname!), exact: true })).toBeVisible();
-  await captureSettledOverlay("mobile", "computer-management", ".pwa-device-drawer");
+  await captureScene("mobile-computer-management", { settleSelector: ".pwa-device-drawer" });
 });
 
-test("电脑离线时仍可阅读本地正文，且不能恢复该会话", async () => {
-  const relay = await mountApp("desktop", {}, true);
+sceneTest("mobile", "移动电脑行菜单提供针对该电脑的重命名与删除配对", async () => {
+  const relay = await mountApp("mobile");
+  relay.publishDiscovery();
+  const panel = await openComputerManagement("mobile");
+  const computer = TRAVEL_MAC.nickname!;
+  const trigger = panel.getByRole("button", { name: copy.devices.actionsFor(computer), exact: true });
+  await trigger.click();
+  const menu = page.getByRole("menu");
+  await expect.element(menu.getByRole("menuitem", { name: copy.devices.renameLabel(computer), exact: true })).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: copy.devices.removeLabel(computer), exact: true })).toBeVisible();
+  await expect.element(panel).toBeVisible();
+  await captureScene("mobile-computer-actions-menu", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
+});
+
+sceneTest("desktop", "从桌面电脑操作菜单打开重命名对话框，预填现有名称", async () => {
+  const relay = await mountApp("desktop");
+  relay.publishDiscovery();
+  const panel = await openComputerManagement("desktop");
+  const computer = STUDIO_MAC.nickname!;
+  await panel.getByRole("button", { name: copy.devices.actionsFor(computer), exact: true }).click();
+  await page.getByRole("menuitem", { name: copy.devices.renameLabel(computer), exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: copy.rename.title, exact: true });
+  await expect.element(dialog).toHaveAttribute("aria-modal", "true");
+  await expect.element(panel).not.toBeInTheDocument();
+  const name = dialog.getByRole("textbox", { name: copy.rename.label, exact: true });
+  await expect.element(name).toHaveValue(computer);
+  await expect.element(name).toHaveFocus();
+  await expect.element(dialog.getByRole("button", { name: copy.rename.save, exact: true })).toBeEnabled();
+  await captureScene("desktop-rename-computer", { settleSelector: ".pwa-rename-dialog" });
+});
+
+sceneTest("mobile", "移动端删除配对先要求确认，取消后仍保留这台电脑", async () => {
+  const relay = await mountApp("mobile");
+  relay.publishDiscovery();
+  const panel = await openComputerManagement("mobile");
+  const computer = TRAVEL_MAC.nickname!;
+  await panel.getByRole("button", { name: copy.devices.actionsFor(computer), exact: true }).click();
+  await page.getByRole("menuitem", { name: copy.devices.removeLabel(computer), exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: copy.confirm.removeTitle(computer), exact: true });
+  await expect.element(dialog).toHaveAttribute("aria-modal", "true");
+  await expect.element(panel).not.toBeInTheDocument();
+  await expect.element(dialog.getByText(copy.confirm.removeBody, { exact: true })).toBeVisible();
+  await expect.element(dialog.getByRole("button", { name: copy.confirm.removeConfirm, exact: true })).toBeEnabled();
+  await captureScene("mobile-remove-pairing-confirm", { settleSelector: ".pwa-confirm-dialog" });
+  await dialog.getByRole("button", { name: copy.common.cancel, exact: true }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  const navigation = page.getByRole("dialog", { name: /Pi Deck.*工作区/ });
+  await expect.element(navigation.getByRole("button").filter({ hasText: copy.chat.pairedComputers })).toHaveTextContent(copy.chat.computersOnline(2, 3));
+});
+
+sceneTest("desktop", "电脑离线时仍可阅读本地正文，且不能恢复该会话", async () => {
+  const relay = await mountApp("desktop", {}, "offline");
   relay.publishDiscovery();
   const row = page.getByTestId("chat-session-row").filter({ hasText: OFFLINE_TITLE });
   await expect.element(row).toHaveAttribute("data-liveness", "device_offline");
@@ -106,5 +289,5 @@ test("电脑离线时仍可阅读本地正文，且不能恢复该会话", async
   await expect.element(main.getByPlaceholder(copy.composer.readOnlyPlaceholder)).toBeDisabled();
   await expect.element(row.getByTestId("chat-session-menu")).not.toBeInTheDocument();
   noStartOrResume(relay);
-  await captureScene("devices", "desktop", "offline-session-reading");
+  await captureScene("desktop-offline-session-reading");
 });
