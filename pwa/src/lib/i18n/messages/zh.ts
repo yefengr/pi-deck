@@ -161,6 +161,8 @@ export const zh: Messages = {
     noProjects: "没有可用的项目",
     firstMessage: "发送第一条消息…",
     resumeNotice: "实例已停止 · 发送消息自动恢复",
+    resumeDraftAvailable: "恢复前还有一份未发送的草稿",
+    retrieveDraft: "取回草稿",
   },
   minimalSession: {
     title: "基础会话控制", form: "手动模型设置", setModel: "设置模型", ping: "检查连接",

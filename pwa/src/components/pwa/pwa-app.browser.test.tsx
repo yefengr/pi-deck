@@ -10,7 +10,8 @@ import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
-import { DRAFT_STORAGE_KEY } from "@/lib/pwa/draft-storage";
+import { DRAFT_STORAGE_KEY, readStoredDrafts } from "@/lib/pwa/draft-storage";
+import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
 import { renderPwa } from "@/test/browser/render";
 import { PwaApp } from "./pwa-app";
 
@@ -728,6 +729,68 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
     }
     expect(starts()).toHaveLength(1);
     expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["timeout", "different session", "ready"] as const)("a resumed first draft is handed off only to its intended, ready session (%s)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    await screen.getByRole("button", { name: `Demo ${SESSION.slice(0, 8)}`, exact: true }).click();
+    const draft = "Keep the original recovery draft\nWith a second line";
+    const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
+    const liveKey = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
+    const restore = screen.getByRole("button", { name: "Retrieve draft", exact: true });
+    const input = screen.getByPlaceholder("Message your agent…");
+    await screen.getByTestId("chat-first-input").fill(draft);
+    await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBe(draft));
+    await screen.getByTestId("chat-first-send").click();
+    await vi.waitFor(() => expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1));
+    harness.slots = [slot];
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    const messages = () => channel.frames.filter((frame) => frame.type === "user_message");
+    await expect.element(restore).not.toBeInTheDocument();
+    expect(messages()).toHaveLength(0);
+
+    if (mode === "timeout") {
+      // 只延迟 Worker 握手，等待生产首发计时器到期，不篡改控制请求或历史计时器。
+      await new Promise((resolve) => window.setTimeout(resolve, DEFAULT_CONTROL_TIMEOUT_MS));
+    }
+    const otherSession = "88888888-8888-4888-8888-888888888888";
+    readySession(channel, false, mode === "different session" ? otherSession : SESSION);
+    await expect.element(input).toBeVisible();
+    await expect.element(input).toHaveValue("");
+
+    if (mode === "ready") {
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: draft });
+      await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBeUndefined());
+      await expect.element(restore).not.toBeInTheDocument();
+    } else if (mode === "different session") {
+      await expect.element(restore).not.toBeInTheDocument();
+      expect(messages()).toHaveLength(0);
+      expect(readStoredDrafts()[sourceKey]).toBe(draft);
+    } else {
+      await expect.element(restore).toBeVisible();
+      expect(messages()).toHaveLength(0);
+      expect(readStoredDrafts()[sourceKey]).toBe(draft);
+      const edit = "Already editing in the live session";
+      await input.fill(edit);
+      await restore.click();
+      const merged = `${edit}\n\n${draft}`;
+      await expect.element(input).toHaveValue(merged);
+      await expect.element(restore).not.toBeInTheDocument();
+      expect(messages()).toHaveLength(0);
+      await vi.waitFor(() => {
+        expect(readStoredDrafts()[sourceKey]).toBeUndefined();
+        expect(readStoredDrafts()[liveKey]).toBe(merged);
+      });
+      await screen.getByRole("button", { name: "Send message", exact: true }).click();
+      expect(messages()).toHaveLength(1);
+      expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: merged });
+    }
   } finally { await screen.unmount(); }
 });
 

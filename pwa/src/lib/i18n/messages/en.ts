@@ -158,6 +158,8 @@ export const en = {
     noProjects: "No available projects",
     firstMessage: "Send your first message…",
     resumeNotice: "Instance stopped · Send a message to resume",
+    resumeDraftAvailable: "Unsent draft from before resuming",
+    retrieveDraft: "Retrieve draft",
   },
   minimalSession: {
     title: "Basic session controls", form: "Manual model selection", setModel: "Set model", ping: "Check connection",
