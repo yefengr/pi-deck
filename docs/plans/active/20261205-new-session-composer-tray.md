@@ -61,7 +61,7 @@ flowchart LR
      - 离线电脑置灰禁用（`disabled`），右侧标注「离线」（`t.devices.status.offline`）。
    - **切换电脑后的联动规则**：
      - 若目标电脑已有已加载的 `projects`：自动选中该电脑的第一个项目（或上次记忆的该项目，若存在），直接调用 `onSelect({ deviceId, projectId })`；
-     - 若目标电脑正在加载项目或暂无项目：切换到该电脑上下文（见第 3 节状态设计），项目触发器即时展示「正在加载项目…」或「没有可用项目」，待项目到达后若当前仍无已选项目则按现有默认选择逻辑落位；
+     - 若目标电脑正在加载项目或暂无项目：统一将新会话目标切换到该电脑上下文（`projectId: null`，见第 3 节状态设计），项目触发器即时展示「正在加载项目…」或「没有可用项目」，在目标电脑拥有可选项目前不产生可发送目标、发送入口保持禁用且**绝不回退到其他电脑**；待项目到达后若当前仍未选定项目再落位到该电脑的首个可用项目；
      - 切电脑时同步取消进行中的 `launchAttempt`（保持现有 `cancelLaunch()` 语义）。
 
 2. **项目下拉（`Folder`）**
@@ -89,7 +89,7 @@ flowchart LR
 | 正在启动会话（`busy`） | 保持 | 显示但两个触发器禁用 | 禁用 | 禁用 | 显示发送中禁用 |
 | 离线会话恢复（`recoveryComposer`） | 历史消息 | 不渲染（仅 `newSession` 渲染托盘） | — | — | 保持现有恢复条 |
 
-> **关键不变量检查**：需要扩展「仅选了电脑但尚无项目」的本地选中态（例如 `selectedDeviceId`，当 `target` 为 `null` 或切到一台正在加载/暂无项目的在线电脑时，UI 记住用户刚选的电脑，不回跳到旧电脑）。
+> **关键不变量检查（显示目标与发送目标单一真源）**：不能只在托盘内部维护独立的 `selectedDeviceId` 而沿用旧的跨电脑自动回退逻辑（否则托盘显示 B「没有可用项目」时，旧 `target`、草稿键与发送入口仍可能指向 A）。托盘展示、草稿键与发送门禁必须由**同一个有效目标状态**驱动（例如显式选定电脑后允许 `{ deviceId, projectId: null }`）：一旦用户显式切换到电脑 B，在 B 具备可选项目前 `canLaunchTarget` 必须为 `false`、不产生可发送目标，且绝不自动回退到另一台有项目的电脑 A。
 
 ---
 
@@ -105,7 +105,7 @@ flowchart LR
    - 定义 `.pwa-chat-target-tray-slot` / `.pwa-chat-target-tray`：复用 `.pwa-composer-grow` 与卡片背后叠层几何（`margin: 0 8px calc(-1 * var(--pwa-radius-composer))`、`padding-bottom: var(--pwa-radius-composer)`）。
    - 清理原 `.pwa-chat-target` 胶囊、`.pwa-chat-projects` 分组缩进与分隔线等废弃规则，避免死代码和圆角守卫残留。
 3. **[`pwa/src/components/pwa/pwa-app.tsx`](../../../pwa/src/components/pwa/pwa-app.tsx)**
-   - 将 `target`、`devices`、`onSelect`、`onMore` 传给 `LaunchComposer`（`newSession` 分支），并处理切到暂无项目电脑时的 `selectedDeviceId` 回退状态。
+   - 将 `target`、`devices`、`onSelect`、`onMore` 传给 `LaunchComposer`（`newSession` 分支），并用单一有效目标状态统一驱动托盘、草稿键与发送门禁：显式切换电脑到暂无项目的设备时禁用跨电脑回退，在目标设备具备可选项目前保持不可发送。
 4. **[`pwa/src/lib/i18n/messages/zh.ts`](../../../pwa/src/lib/i18n/messages/zh.ts)** / **[`en.ts`](../../../pwa/src/lib/i18n/messages/en.ts)**
    - 补充必要的可访问名称（如「选择电脑」「选择项目」的 `aria-label`），保持中英文与句首大写规范一致（经 `messages.node.test.ts` 校验）。
 5. **[`pwa/src/dev/ui-state-main.tsx`](../../../pwa/src/dev/ui-state-main.tsx)**
@@ -126,6 +126,7 @@ flowchart LR
 - **组件浏览器测试**（[`session-navigation.browser.test.tsx`](../../../pwa/src/components/pwa/session-navigation.browser.test.tsx)）：
   - 桌面与 390px 触屏下，两个触发器同行不换行、长名称单行省略、各自保持 ≥ 44px 高度且不溢出托盘；
   - 切电脑时正确切换到目标电脑并联动更新项目列表，离线电脑禁用不可点；
+  - 跨电脑防误发回归（`pwa-app` 集成测试）：从已有草稿且可发送的电脑 A 切换到加载完成后仍无可用项目的电脑 B，验证托盘显示 B 无可用项目、发送按钮禁用、草稿与发送目标不再指向 A，且不会向 A 发起启动或发送；
   - 项目菜单支持键盘导航、Escape 回焦到触发器、短屏内部滚动和「加载更多项目」不关闭菜单；
   - 无在线电脑时顶托盘不渲染；`busy` 时两个触发器禁用；
   - 托盘与 `.pwa-composer-card` 的层级关系正确（输入框聚焦轮廓不被托盘遮挡）。
