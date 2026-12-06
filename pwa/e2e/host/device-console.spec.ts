@@ -26,7 +26,9 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     const online = sessionRows(nav, "online");
     const sent = (type: string) => wire.sent.map(inner).filter((frame) => frame?.type === type);
     const received = (type: string) => wire.received.map(inner).filter((frame) => frame?.type === type);
-    await expect(page.getByTestId("chat-target")).toContainText(project.name);
+    await expect(page.getByTestId("chat-target-project")).toContainText(project.name);
+    await expect(page.getByRole("button", { name: "Pi 命令", exact: true })).toBeDisabled();
+    await expect(page.locator(".pwa-composer-model")).toBeDisabled();
     await submitFirstMessage(page, LOST_DRAFT, true);
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(1);
     await expect.poll(() => received("start_slot_result").some((frame) => frame?.status === "ok")).toBe(true);
@@ -251,7 +253,7 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     await world.host(); await world.online(); await prepareContext(context, world);
     const page = await context.newPage(); const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
-    const target = page.getByTestId("chat-target");
+    const target = page.getByTestId("chat-target-project");
     await expect(target).toBeEnabled();
     await target.click();
     const projects = page.getByTestId("chat-project");
@@ -295,7 +297,7 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
   } finally { await context.close(); await world.cleanup(); }
 });
 
-test("同一 Relay 聚合两台真实 Host 的会话，目标胶囊选择第二台并正确投递", async ({ browser }) => {
+test("同一 Relay 聚合两台真实 Host 的会话，双托盘选择第二台并正确投递", async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
   try {
@@ -323,11 +325,19 @@ test("同一 Relay 聚合两台真实 Host 的会话，目标胶囊选择第二�
     await finishPairing(page, peer);
     await expect(computers).toContainText("2/2 台在线");
     await nav.getByTestId("chat-new").click();
-    const target = page.getByTestId("chat-target");
-    await target.click();
+    const computerTarget = page.getByTestId("chat-target-computer");
+    await computerTarget.click();
+    await expect(page.getByTestId("chat-computer")).toHaveCount(2);
+    await page.keyboard.press("Escape");
+    await expect(computerTarget).toBeFocused();
+    await computerTarget.click();
+    await page.getByTestId("chat-computer").filter({ hasText: peerHostname }).click();
+    await expect(computerTarget).toContainText(peerHostname);
+    const projectTarget = page.getByTestId("chat-target-project");
+    await projectTarget.click();
     const secondChoice = page.getByTestId("chat-project").filter({ hasText: secondProject.name });
     await secondChoice.click();
-    await expect(target).toContainText(`${peerHostname} · ${secondProject.name}`);
+    await expect(projectTarget).toContainText(secondProject.name);
     expect(await world.cli("ps")).toHaveLength(1);
     expect(await peer.cli("ps")).toHaveLength(0);
     await startLiveSession(page, wire, secondPrompt);

@@ -6,7 +6,8 @@ export const DRAFT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 /** 超过该长度的草稿不持久化，避免占满浏览器的本地存储配额。 */
 export const DRAFT_MAX_CHARS = 100_000;
 
-type StoredDraft = { text: string; at: number };
+export type DraftMetadata = Readonly<Record<string, { sourceLegacyKey: string }>>;
+type StoredDraft = { text: string; at: number; sourceLegacyKey?: string };
 type StoredDrafts = Record<string, StoredDraft>;
 
 /** 清除本地数据后到页面重载前不再写入，避免内存里的草稿被重新落盘。 */
@@ -29,13 +30,23 @@ export function readStoredDrafts(now = Date.now()): Record<string, string> {
   return Object.fromEntries(Object.entries(readStored()).filter(([, draft]) => now - draft.at <= DRAFT_MAX_AGE_MS).map(([key, draft]) => [key, draft.text]));
 }
 
+export function readStoredDraftMetadata(now = Date.now()): DraftMetadata {
+  if (typeof window === "undefined") return {};
+  return Object.fromEntries(Object.entries(readStored()).filter(([, draft]) => now - draft.at <= DRAFT_MAX_AGE_MS &&
+    typeof draft.sourceLegacyKey === "string" && draft.sourceLegacyKey !== "").map(([key, draft]) => [key, { sourceLegacyKey: draft.sourceLegacyKey! }]));
+}
+
 /** 以当前草稿整体覆盖存储：空草稿删除，文字未变的保留原时间，超出数量时淘汰最久未更新的。 */
-export function writeStoredDrafts(drafts: Readonly<Record<string, string>>, now = Date.now()): void {
+export function writeStoredDrafts(drafts: Readonly<Record<string, string>>, now = Date.now(), metadata?: DraftMetadata): void {
   if (cleared || typeof window === "undefined") return;
   const previous = readStored();
   const entries = Object.entries(drafts)
     .filter(([key, text]) => key !== "" && text !== "" && text.length <= DRAFT_MAX_CHARS)
-    .map(([key, text]): [string, StoredDraft] => [key, { text, at: previous[key]?.text === text ? previous[key].at : now }])
+    .map(([key, text]): [string, StoredDraft] => {
+      const sourceLegacyKey = metadata ? metadata[key]?.sourceLegacyKey : previous[key]?.sourceLegacyKey;
+      return [key, { text, at: previous[key]?.text === text ? previous[key].at : now,
+        ...(typeof sourceLegacyKey === "string" && sourceLegacyKey ? { sourceLegacyKey } : {}) }];
+    })
     .sort((left, right) => right[1].at - left[1].at)
     .slice(0, DRAFT_MAX_ENTRIES);
   try {

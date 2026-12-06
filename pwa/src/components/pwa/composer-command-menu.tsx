@@ -22,6 +22,9 @@ export type ComposerCommandMenuPanelProps = {
   pendingAction: ComposerCommandAction | null;
   commands?: readonly WireCommand[];
   truncated?: boolean;
+  hideBuiltins?: boolean;
+  commandsStatus?: ModelListStatus;
+  onRetryCommands?: () => void;
   prefix?: string;
   canInsert?: boolean;
   onSelect?: (name: string) => void;
@@ -37,6 +40,9 @@ export function ComposerCommandMenuPanel({
   pendingAction,
   commands = NO_SLASH_COMMANDS,
   truncated = false,
+  hideBuiltins = false,
+  commandsStatus = "success",
+  onRetryCommands,
   prefix = "",
   canInsert = false,
   onSelect,
@@ -47,8 +53,9 @@ export function ComposerCommandMenuPanel({
   const c = t.commands;
   const disabled = !isOnline || pendingAction !== null || isWorking;
   const match = prefix.toLowerCase();
-  const showNew = "new".startsWith(match);
-  const showCompact = "compact".startsWith(match);
+  const showNew = !hideBuiltins && "new".startsWith(match);
+  const showCompact = !hideBuiltins && "compact".startsWith(match);
+  const loading = commandsStatus === "idle" || commandsStatus === "loading";
   const matching = commands.filter(({ name }) => name.toLowerCase().startsWith(match));
   const groups = [
     { label: c.skills, items: matching.filter(({ source }) => source === "skill"), Icon: Sparkles },
@@ -72,7 +79,9 @@ export function ComposerCommandMenuPanel({
         <span className="pwa-command-copy"><code title={`/${name}`}>/{name}</code></span>
       </Menu.Item>)}
     </div> : null)}
-    {!showNew && !showCompact && groups.every(({ items }) => !items.length) ? <p className="pwa-command-empty" role="status">{c.noMatches}</p> : null}
+    {loading ? <p className="pwa-command-empty pwa-operation-list-status" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{c.loading}</p> : null}
+    {commandsStatus === "error" ? <><p className="pwa-command-empty" role="status">{c.loadError}</p><Menu.Item className="pwa-command-row" leftSection={<RefreshCw size={16} />} closeMenuOnClick={false} disabled={!isOnline || !onRetryCommands} onClick={onRetryCommands}>{t.common.retry}</Menu.Item></> : null}
+    {commandsStatus === "success" && !showNew && !showCompact && groups.every(({ items }) => !items.length) ? <p className="pwa-command-empty" role="status">{prefix ? c.noMatches : c.empty}</p> : null}
     {truncated ? <p className="pwa-command-empty">{c.truncated}</p> : null}
   </div>;
 }
@@ -90,6 +99,8 @@ export type ComposerModelSettingsMenuPanelProps = {
   pendingAction: ComposerCommandAction | null;
   models: WireModel[];
   modelsStatus?: ModelListStatus;
+  modelsHasMore?: boolean;
+  onMoreModels?: () => void;
   onRetryModels?: () => void;
   currentModel: WireModel | null;
   currentModelFallback: string | null;
@@ -161,6 +172,8 @@ export function ComposerModelSettingsMenuPanel({
   pendingAction,
   models,
   modelsStatus = "success",
+  modelsHasMore = false,
+  onMoreModels,
   onRetryModels,
   currentModel,
   currentModelFallback,
@@ -186,13 +199,14 @@ export function ComposerModelSettingsMenuPanel({
       <Menu.Item className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} closeMenuOnClick={false} onClick={() => changeView("models", onBack)}>{t.common.back}</Menu.Item>
       <Menu.Label className="pwa-command-menu-heading">{c.changeModel}</Menu.Label>
       {loadingVisible ? <p className="pwa-command-empty pwa-operation-list-status" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.operationFeedback.modelsLoading}</p> : null}
-      {modelsStatus === "error" && !loadingVisible ? <><p className="pwa-command-empty" role="status">{t.operationFeedback.modelsError}</p><Menu.Item className="pwa-command-row" leftSection={<RefreshCw size={16} />} closeMenuOnClick={false} disabled={!isOnline} onClick={onRetryModels}>{t.common.retry}</Menu.Item></> : null}
+      {modelsStatus === "error" && !loadingVisible ? <><p className="pwa-command-empty" role="status">{t.operationFeedback.modelsError}</p><Menu.Item className="pwa-command-row" leftSection={<RefreshCw size={16} />} closeMenuOnClick={false} disabled={actionDisabled || !onRetryModels} onClick={onRetryModels}>{t.common.retry}</Menu.Item></> : null}
       {models.length ? models.map((model) => {
         const selected = isCurrentModel(model, currentModel);
         return <Menu.Item className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} key={`${model.provider}:${model.id}`} disabled={actionDisabled} leftSection={<Cpu size={16} />} rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={c.currentModel} /> : null} onClick={() => onSetModel(model)}>
           <span className="pwa-command-copy"><span>{modelLabel(model)}</span><small>{model.id}</small></span>
         </Menu.Item>;
       }) : modelsStatus === "success" && !loadingVisible ? <p className="pwa-command-empty">{c.noModels}</p> : null}
+      {modelsHasMore ? <Menu.Item className="pwa-command-row" closeMenuOnClick={false} disabled={actionDisabled || modelsStatus === "loading" || !onMoreModels} onClick={onMoreModels}>{c.moreModels}</Menu.Item> : null}
     </div>;
   }
 

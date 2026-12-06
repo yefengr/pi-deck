@@ -63,7 +63,7 @@ async function renderWorkspace(initialDraft = "", withQueue = false) {
             commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
             commands={withQueue ? longCommandList : undefined}
             onNewSession={() => {}} onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
-            queuedMessages={withQueue ? <QueuedMessages items={Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }))} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
+            topTray={withQueue ? <QueuedMessages items={Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }))} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
           /></div>
         </main>
       </div>
@@ -152,7 +152,8 @@ test("recalculates visual wrapping on width changes and includes an attachment i
   await view.screen.unmount();
 });
 
-test.each([[1280, 900], [390, 413]])("keeps the slash menu above the changing composer and over the queue at %ix%i", async (width, height) => {
+// 新锚点在整个托盘上方；短屏仍需给三条队列、附件、输入卡及一个菜单点击区留出实际预算。
+test.each([[1280, 900], [390, 520]])("keeps the slash menu above the changing composer and queue at %ix%i", async (width, height) => {
   await page.viewport(width, height);
   const safeTop = width < 768 ? 28 : 5;
   document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
@@ -165,11 +166,11 @@ test.each([[1280, 900], [390, 413]])("keeps the slash menu above the changing co
     await trigger.click();
     const menu = screen.getByRole("menu", { name: "Pi commands" });
     const menuRect = () => menu.element().getBoundingClientRect();
-    const gap = () => card.getBoundingClientRect().top - menuRect().bottom;
+    const gap = () => queue.getBoundingClientRect().top - menuRect().bottom;
     await expect.poll(gap).toBeCloseTo(8, 0);
     const topBefore = card.getBoundingClientRect().top;
     expect(menuRect().left).toBeCloseTo(card.getBoundingClientRect().left, 0);
-    expect(menuRect().bottom).toBeGreaterThan(queue.getBoundingClientRect().top);
+    expect(menuRect().bottom).toBeLessThan(queue.getBoundingClientRect().top);
     const longer = "Grow the draft\nWithout closing or covering it\nLast line";
     await view.draft(longer);
     // 短屏的稿件可能被预算压为单行；附件行仍会让卡片向上长高。

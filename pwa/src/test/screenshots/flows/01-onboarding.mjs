@@ -84,7 +84,8 @@ export async function runOnboarding({ page, url, layout, step }) {
     await expect(page.locator(".pwa-pairing-dialog")).toHaveCount(0);
     await expect.poll(() => toast.evaluate((element) => getComputedStyle(element.closest(".pwa-operation-notification")).opacity)).toBe("1");
     await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
-    await expect(main.getByTestId("chat-target")).toHaveText(`${DEMO_COMPUTER} · ${DEMO_PROJECT.name}`);
+    await expect(main.getByTestId("chat-target-computer")).toHaveText(DEMO_COMPUTER);
+    await expect(main.getByTestId("chat-target-project")).toHaveText(DEMO_PROJECT.name);
     await expect(main.getByTestId("chat-first-input")).toBeEditable();
     await expect(main.getByTestId("chat-first-send")).toBeDisabled();
     await expect(page).toHaveURL(url);

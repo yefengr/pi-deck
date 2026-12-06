@@ -2,7 +2,6 @@ import { expect } from "playwright/test";
 import { DEMO_COMPUTER, DEMO_PROJECT, DEMO_TITLE } from "../shared/demo-data.ts";
 import { COMPANION_COMPUTER, COMPANION_PROJECT_NAME, COMPANION_REPLY, COMPANION_TITLE } from "../shared/recording-scenario.ts";
 
-const demoTarget = `${DEMO_COMPUTER} · ${DEMO_PROJECT.name}`;
 const companionTarget = `${COMPANION_COMPUTER} · ${COMPANION_PROJECT_NAME}`;
 const renamedComputer = "开发工作站";
 
@@ -84,7 +83,8 @@ export async function runWorkspace({ page, url, layout, step }) {
   const online = navigation.getByRole("region", { name: "在线会话", exact: true });
   // 尚未打开的会话可能显示项目名加短 ID；按电脑与项目定位，不把该回退当成缓存标题。
   const companionRow = online.getByTestId("chat-session-row").filter({ hasText: companionTarget });
-  const target = main.getByTestId("chat-target");
+  const target = main.getByTestId("chat-target-computer");
+  const projectTarget = main.getByTestId("chat-target-project");
   const menu = page.getByRole("menu");
   const audit = () => page.evaluate(() => window.__pwaRecording.snapshot());
   const readyCount = async () => (await audit()).session.responses.session_ready ?? 0;
@@ -117,20 +117,25 @@ export async function runWorkspace({ page, url, layout, step }) {
     await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
     await expect(main.getByTestId("chat-first-send")).toBeDisabled();
   });
-  await step("打开目标菜单，查看两台电脑的授权项目", async () => {
+  await step("打开顶托盘电脑菜单，查看两台在线电脑", async () => {
     await action(target);
-    for (const label of [demoTarget, companionTarget]) {
-      await expect(menu.getByRole("menuitem", { name: label, exact: true })).toBeEnabled();
+    for (const label of [DEMO_COMPUTER, COMPANION_COMPUTER]) {
+      await expect(menu.getByTestId("chat-computer").filter({ hasText: label })).toBeEnabled();
     }
-    await expect.poll(async () => [demoTarget, companionTarget].includes(await target.getAttribute("title"))).toBe(true);
+    await expect.poll(async () => [DEMO_COMPUTER, COMPANION_COMPUTER].includes(await target.getAttribute("title"))).toBe(true);
   });
-  await step("选择另一台电脑的项目，不启动 Worker", async () => {
+  await step("选择另一台电脑并查看其项目，不启动 Worker", async () => {
     const previous = await target.getAttribute("title");
-    expect([demoTarget, companionTarget]).toContain(previous);
-    const next = previous === demoTarget ? companionTarget : demoTarget;
-    await action(menu.getByRole("menuitem", { name: next, exact: true }));
+    expect([DEMO_COMPUTER, COMPANION_COMPUTER]).toContain(previous);
+    const next = previous === DEMO_COMPUTER ? COMPANION_COMPUTER : DEMO_COMPUTER;
+    const nextProject = next === DEMO_COMPUTER ? DEMO_PROJECT.name : COMPANION_PROJECT_NAME;
+    await action(menu.getByTestId("chat-computer").filter({ hasText: next }));
     await expect(menu).toHaveCount(0);
     await expect(target).toHaveText(next);
+    await action(projectTarget);
+    await action(menu.getByTestId("chat-project").filter({ hasText: nextProject }));
+    await expect(menu).toHaveCount(0);
+    await expect(projectTarget).toHaveText(nextProject);
     await expect(main.getByTestId("chat-first-send")).toBeDisabled();
     expectNoWorkerRequests(await audit());
   });

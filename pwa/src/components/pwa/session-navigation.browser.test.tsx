@@ -9,7 +9,8 @@ import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touchOrigin, touchTap } from "@/test/browser/swipe";
-import { LaunchComposer, NewSessionWorkspace, type NewSessionTarget } from "./new-session-workspace";
+import { LaunchComposer, NewSessionWorkspace, TargetSelectionTray, type NewSessionDevice, type NewSessionTarget } from "./new-session-workspace";
+import { MessageComposer } from "./message-composer";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { PwaWorkspaceLayout } from "./pwa-workspace-layout";
 import { SessionSheet } from "./session-sheet";
@@ -186,72 +187,81 @@ test("mobile management opens over navigation, restores its trigger, and selecti
   } finally { await screen.unmount(); }
 });
 
-function ComposerHarness({ onEvent }: { onEvent: (event: string) => void }) {
+const targetDevices: readonly NewSessionDevice[] = [
+  { device, online: true, projects: [{ project_id: "a", name: "Project A" }, { project_id: "b", name: "Project B" }], loading: false, more: true },
+  { device: travel, online: false, projects: [{ project_id: "c", name: "Project C" }], loading: false, more: false },
+];
+
+function ComposerHarness({ onEvent, devices = targetDevices }: { onEvent: (event: string) => void; devices?: readonly NewSessionDevice[] }) {
   const [draft, setDraft] = useState("");
-  const [target, setTarget] = useState<NewSessionTarget>({ deviceId: device.deviceId, projectId: "a" });
-  return <>
-    <NewSessionWorkspace target={target} devices={[
-      { device, online: true, projects: [{ project_id: "a", name: "Project A" }, { project_id: "b", name: "Project B" }], loading: false, more: true },
-      { device: travel, online: false, projects: [{ project_id: "c", name: "Project C" }], loading: false, more: false },
-    ]} onSelect={setTarget} onMore={(id) => onEvent(`projects:${id}`)} />
-    <LaunchComposer newSession draft={draft} onDraftChange={setDraft} onSend={() => onEvent(`send:${draft}`)} disabled={false} busy={false} />
-  </>;
+  const [target, setTarget] = useState<NewSessionTarget>({ deviceId: device.deviceId, projectId: devices[0]?.projects[0]?.project_id ?? null });
+  const [newSession, setNewSession] = useState(true);
+  const tray = <TargetSelectionTray target={target} devices={devices} onSelect={(next) => { setTarget(next); onEvent(`target:${next.deviceId}:${next.projectId}`); }} onMore={(id) => onEvent(`projects:${id}`)} />;
+  return <div style={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column" }}>
+    <button type="button" hidden data-testid="enter-session" onClick={() => setNewSession(false)} />
+    {newSession ? <NewSessionWorkspace target={target} devices={devices} onSelect={setTarget} onMore={noop} /> : <div style={{ flex: 1 }} />}
+    <footer className="pwa-chat-footer"><MessageComposer
+      newSession={newSession} topTray={newSession ? tray : undefined}
+      attachments={[]} canAttach={false} sendingAttachments={false} isOnline sendReady={Boolean(target.projectId)} isWorking={false} stopping={false}
+      draft={draft} onDraftChange={setDraft} onSend={() => onEvent(`send:${draft}`)} onStop={noop} onAddFiles={noop} onRemoveAttachment={noop} onRetryAttachment={noop}
+      commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
+      commandsEnabled={false} modelSettingsEnabled={false} hideBuiltins menuScopeKey={`${target.deviceId}:${target.projectId}`}
+      onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop}
+    /></footer>
+  </div>;
 }
 
-test("target menu supports keyboard and paging; composer respects IME and the Enter preference", async () => {
+test("separate target menus support keyboard, offline status, paging and Escape; composer respects IME and Enter preference", async () => {
   await page.viewport(1280, 900);
   const original = localStorage.getItem(ENTER_SENDS_STORAGE_KEY);
   localStorage.setItem(ENTER_SENDS_STORAGE_KEY, "false");
   const events: string[] = [];
   const screen = await renderPwa(<ComposerHarness onEvent={(event) => events.push(event)} />);
   try {
-    const target = screen.getByTestId("chat-target");
-    const targetStyle = getComputedStyle(target.element());
-    expect(targetStyle.borderTopLeftRadius).toBe(targetStyle.getPropertyValue("--pwa-radius-pill").trim());
-    expect(getComputedStyle(document.querySelector(".pwa-chat-new-mark")!).color).toBe(targetStyle.color);
-    target.element().focus();
+    expect(document.querySelector(".pwa-chat-new-content")!.children).toHaveLength(2);
+    const computer = screen.getByTestId("chat-target-computer");
+    computer.element().focus();
     await userEvent.keyboard("{Enter}");
     const menu = screen.getByRole("menu");
     await expect.element(menu).toBeVisible();
     expect(menu.element().closest(".pwa-root")).not.toBeNull();
-    await expect.poll(() => getComputedStyle(menu.element()).opacity).toBe("1");
-    const firstProject = menu.getByRole("menuitem", { name: "Office Mac · Project A" }).element();
-    const offlineItem = menu.getByRole("menuitem", { name: "Travel Mac · Project C" });
-    const officeName = menu.getByText("Office Mac", { exact: true }).element().getBoundingClientRect();
-    const travelHeading = menu.getByText("Travel Mac", { exact: true }).element();
-    const travelName = travelHeading.getBoundingClientRect();
-    const groupStyle = getComputedStyle(travelHeading.closest(".pwa-chat-projects")!);
-    const compactGap = groupStyle.getPropertyValue("--pwa-space-2xs").trim();
-    expect(groupStyle.marginTop).toBe(compactGap);
-    expect(groupStyle.paddingTop).toBe(compactGap);
-    expect(groupStyle.borderTopStyle).toBe("solid");
-    const projectLabel = firstProject.querySelector(".mantine-Menu-itemLabel")!.getBoundingClientRect();
-    const more = menu.getByTestId("chat-more-projects").element().getBoundingClientRect();
-    expect(Math.abs(projectLabel.left - officeName.left)).toBeLessThanOrEqual(1);
-    expect(travelName.top - more.bottom).toBeGreaterThan(projectLabel.top - officeName.bottom);
-    expect(Math.round(firstProject.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    const offlineItem = menu.getByRole("menuitem", { name: "Travel Mac" });
     await expect.element(offlineItem).toBeDisabled();
-    await userEvent.keyboard("{ArrowDown}");
-    await expect.element(screen.getByRole("menuitem", { name: "Office Mac · Project A" })).toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}{Enter}");
-    await expect.element(target).toHaveTextContent("Office Mac · Project B");
-    await target.click();
-    await screen.getByTestId("chat-more-projects").click();
-    expect(events).toEqual(["projects:office"]);
+    await expect.element(offlineItem).toHaveTextContent("Offline");
+    expect(menu.getByTestId("chat-computer").all()).toHaveLength(2);
+    expect(menu.getByTestId("chat-project").all()).toHaveLength(0);
     await userEvent.keyboard("{Escape}");
-    await expect.element(target).toHaveFocus();
+    await expect.element(computer).toHaveFocus();
+    const project = screen.getByTestId("chat-target-project");
+    project.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(menu.getByRole("menuitem", { name: "Project A", exact: true })).toBeVisible();
+    expect(menu.getByTestId("chat-project").all()).toHaveLength(2);
+    expect(menu.getByTestId("chat-computer").all()).toHaveLength(0);
+    await expect.poll(() => getComputedStyle(menu.element()).opacity).toBe("1");
+    expect(Math.round(menu.getByTestId("chat-project").all()[0].element().getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(menu.getByRole("menuitem", { name: "Project A", exact: true })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await expect.element(project).toHaveTextContent("Project B");
+    await project.click();
+    await menu.getByTestId("chat-more-projects").click();
+    expect(events).toEqual(["target:office:b", "projects:office"]);
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(project).toHaveFocus();
     const input = screen.getByTestId("chat-first-input");
     await input.fill("hello");
     await userEvent.keyboard("{Enter}");
-    expect(events).toEqual(["projects:office"]);
+    expect(events).toEqual(["target:office:b", "projects:office"]);
     const textarea = input.element();
     textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: !isAppleKeyboard(), metaKey: isAppleKeyboard(), bubbles: true, isComposing: true }));
-    expect(events).toEqual(["projects:office"]);
+    expect(events).toEqual(["target:office:b", "projects:office"]);
     textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
     await input.fill("hello");
     await screen.getByTestId("chat-first-send").click();
-    expect(events).toEqual(["projects:office", "send:hello"]);
+    expect(events).toEqual(["target:office:b", "projects:office", "send:hello"]);
   } finally {
     await screen.unmount();
     if (original === null) localStorage.removeItem(ENTER_SENDS_STORAGE_KEY);
@@ -259,36 +269,153 @@ test("target menu supports keyboard and paging; composer respects IME and the En
   }
 });
 
-test("a short touch viewport keeps the grouped project menu within the available height", async () => {
-  await page.viewport(320, 360);
+test("a short touch viewport scrolls the current computer's project menu upward without flipping", async () => {
+  await page.viewport(390, 360);
   await enableTouch();
   const events: string[] = [];
   const projects = Array.from({ length: 12 }, (_, index) => ({ project_id: String(index), name: `Project ${index}` }));
-  const screen = await renderPwa(<NewSessionWorkspace target={null} devices={[
-    { device, online: true, projects, loading: false, more: true },
-    { device: travel, online: false, projects: [{ project_id: "saved", name: "Saved project" }], loading: false, more: false },
-  ]} onSelect={(target) => events.push(target.projectId)} onMore={(id) => events.push(`more:${id}`)} />);
+  const screen = await renderPwa(<ComposerHarness devices={[{ ...targetDevices[0], projects }, targetDevices[1]]} onEvent={(event) => events.push(event)} />);
   try {
-    await touchTap(touchOrigin(screen.getByTestId("chat-target").element()));
+    const trigger = screen.getByTestId("chat-target-project");
+    await expect.poll(() => Math.round(document.querySelector(".pwa-chat-target-tray-slot")!.getBoundingClientRect().height)).toBe(46);
+    await touchTap(touchOrigin(trigger.element()));
     const menu = screen.getByRole("menu");
     await expect.element(menu).toBeVisible();
     const panel = menu.element() as HTMLElement;
     await expect.poll(() => getComputedStyle(panel).opacity).toBe("1");
     const box = panel.getBoundingClientRect();
     expect(box.top).toBeGreaterThanOrEqual(0);
-    expect(Math.round(box.bottom)).toBeLessThanOrEqual(window.innerHeight);
+    expect(Math.round(box.bottom)).toBeLessThanOrEqual(trigger.element().getBoundingClientRect().top);
     expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
+    expect(menu.getByTestId("chat-computer").all()).toHaveLength(0);
     panel.scrollTop = panel.scrollHeight;
-    const offlineProject = menu.getByRole("menuitem", { name: "Travel Mac · Saved project" });
-    await expect.element(offlineProject).toBeDisabled();
-    expect(offlineProject.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(box.bottom);
     await touchTap(touchOrigin(menu.getByTestId("chat-more-projects").element()));
-    expect(events).toEqual(["more:office"]);
+    expect(events).toEqual(["projects:office"]);
     await expect.element(menu).toBeVisible();
   } finally {
     await screen.unmount();
     await resetTouch();
   }
+});
+
+test.each([390, 1280])("%ipx target tray truncates long names, preserves hit areas and stays behind the unchanged composer card", async (width) => {
+  await page.viewport(width, 800);
+  const longDevices = [{ ...targetDevices[0], device: { ...device, nickname: "Office computer with a very long display name" }, projects: [{ project_id: "a", name: "An extremely long project name that cannot fit in one narrow line" }] }];
+  const screen = await renderPwa(<ComposerHarness devices={longDevices} onEvent={noop} />);
+  try {
+    const computer = screen.getByTestId("chat-target-computer").element() as HTMLButtonElement;
+    const project = screen.getByTestId("chat-target-project").element() as HTMLButtonElement;
+    const panel = document.querySelector<HTMLElement>(".pwa-chat-target-tray")!;
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+    await expect.poll(() => Math.round(panel.getBoundingClientRect().height - parseFloat(getComputedStyle(panel).paddingBottom))).toBe(46);
+    const cardBox = card.getBoundingClientRect();
+    const computerBox = computer.getBoundingClientRect();
+    const projectBox = project.getBoundingClientRect();
+    expect(computer.tagName).toBe("BUTTON");
+    expect(project.tagName).toBe("BUTTON");
+    expect(computerBox.height).toBeGreaterThanOrEqual(44);
+    expect(projectBox.height).toBeGreaterThanOrEqual(44);
+    expect(computerBox.top).toBe(projectBox.top);
+    expect(computerBox.right).toBeLessThan(projectBox.left);
+    expect(computerBox.width).toBeLessThanOrEqual(panel.clientWidth * 0.45);
+    expect(panel.getBoundingClientRect().left - cardBox.left).toBeCloseTo(8);
+    expect(cardBox.right - panel.getBoundingClientRect().right).toBeCloseTo(8);
+    expect(getComputedStyle(panel).backgroundColor).not.toBe(getComputedStyle(card).backgroundColor);
+    for (const trigger of [computer, project]) {
+      const label = trigger.querySelector("span")!;
+      expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
+      expect(getComputedStyle(label).whiteSpace).toBe("nowrap");
+      expect(trigger.title).toBe(label.textContent);
+      expect(trigger.querySelector("svg")!.getBoundingClientRect().width).toBe(16);
+      expect(trigger.querySelector(".pwa-chat-target-chevron")!.getBoundingClientRect().width).toBe(14);
+      if (width === 390) expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+    }
+    await screen.getByTestId("chat-first-input").click();
+    expect(getComputedStyle(card).zIndex).toBe("1");
+    await expect.poll(() => getComputedStyle(card).borderTopColor).not.toBe(getComputedStyle(panel).borderTopColor);
+    const hit = document.elementFromPoint(cardBox.left + cardBox.width / 2, cardBox.top + 1);
+    expect(hit === card || card.contains(hit)).toBe(true);
+    (screen.getByTestId("enter-session").element() as HTMLButtonElement).click();
+    await expect.element(screen.getByTestId("chat-target-computer")).not.toBeInTheDocument();
+    await expect.poll(() => card.getBoundingClientRect().bottom).toBeCloseTo(cardBox.bottom);
+    expect(card.getBoundingClientRect().height).toBeCloseTo(cardBox.height);
+    expect(card.getBoundingClientRect().width).toBeCloseTo(cardBox.width);
+  } finally { await screen.unmount(); }
+});
+
+test("switching to an online computer without projects emits a locked null project and preserves the draft", async () => {
+  const events: string[] = [];
+  const screen = await renderPwa(<ComposerHarness devices={[targetDevices[0], { ...targetDevices[1], online: true, projects: [] }]} onEvent={(event) => events.push(event)} />);
+  try {
+    await screen.getByTestId("chat-first-input").fill("Keep this draft");
+    await screen.getByTestId("chat-target-computer").click();
+    await screen.getByRole("menuitem", { name: "Travel Mac", exact: true }).click();
+    expect(events).toEqual(["target:travel:null"]);
+    await expect.element(screen.getByTestId("chat-target-computer")).toHaveTextContent("Travel Mac");
+    await expect.element(screen.getByTestId("chat-target-project")).toHaveTextContent("No available projects");
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("Keep this draft");
+    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
+    await screen.getByTestId("chat-target-project").click();
+    const menu = screen.getByRole("menu");
+    await expect.element(menu.getByText("No available projects", { exact: true })).toBeVisible();
+    expect(menu.getByTestId("chat-project").all()).toHaveLength(0);
+    await screen.getByTestId("chat-target-computer").click();
+    await expect.element(menu.getByRole("menuitem", { name: "Office Mac", exact: true })).toBeVisible();
+    expect(menu.getByTestId("chat-project").all()).toHaveLength(0);
+    await menu.getByRole("menuitem", { name: "Office Mac", exact: true }).click();
+    expect(events).toEqual(["target:travel:null", "target:office:a"]);
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("Keep this draft");
+  } finally { await screen.unmount(); }
+});
+
+test.each([
+  { loading: true, error: undefined, label: "Loading projects…" },
+  { loading: false, error: "/private/host/path: raw failure", label: "Could not load projects." },
+  { loading: false, error: undefined, label: "No available projects" },
+])("project status stays in the tray: $label", async ({ loading, error, label }) => {
+  const screen = await renderPwa(<ComposerHarness devices={[{ ...targetDevices[0], projects: [], more: false, loading, error }]} onEvent={noop} />);
+  try {
+    const project = screen.getByTestId("chat-target-project");
+    await expect.element(project).toHaveTextContent(label);
+    expect(document.querySelector(".pwa-chat-new-content")!.children).toHaveLength(2);
+    await project.click();
+    const menu = screen.getByRole("menu");
+    await expect.element(menu.getByText(label, { exact: true })).toBeVisible();
+    expect(menu.getByTestId("chat-project").all()).toHaveLength(0);
+    expect(document.body.textContent).not.toContain("/private/host/path");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(project).toHaveFocus();
+  } finally { await screen.unmount(); }
+});
+
+test("the offline workspace retains its explanation and management action without a target capsule", async () => {
+  const events: string[] = [];
+  const screen = await renderPwa(<NewSessionWorkspace target={null} devices={[targetDevices[1]]} onSelect={noop} onMore={noop} onManage={() => events.push("manage")} />);
+  try {
+    await expect.element(screen.getByRole("heading", { name: "No computers online" })).toBeVisible();
+    await expect.element(screen.getByText("Connect a paired computer to start a session.")).toBeVisible();
+    await screen.getByRole("button", { name: "Manage paired computers" }).click();
+    expect(events).toEqual(["manage"]);
+    expect(document.querySelector(".pwa-chat-target-tray")).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+function RecoveryComposerHarness({ onEvent }: { onEvent: (event: string) => void }) {
+  const [draft, setDraft] = useState("");
+  return <LaunchComposer draft={draft} onDraftChange={setDraft} onSend={() => onEvent(`send:${draft}`)} disabled={false} busy={false} onResume={() => onEvent("resume")} />;
+}
+
+test("the independent recovery composer retains resume and text-send behavior", async () => {
+  const events: string[] = [];
+  const screen = await renderPwa(<RecoveryComposerHarness onEvent={(event) => events.push(event)} />);
+  try {
+    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
+    await screen.getByTestId("chat-resume").click();
+    await screen.getByTestId("chat-first-input").fill("continue");
+    await screen.getByTestId("chat-first-send").click();
+    expect(events).toEqual(["resume", "send:continue"]);
+    expect(document.querySelector(".pwa-chat-target-tray")).toBeNull();
+  } finally { await screen.unmount(); }
 });
 
 function StatusHarness() {
