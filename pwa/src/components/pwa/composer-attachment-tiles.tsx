@@ -39,7 +39,7 @@ function TileFace({ item }: { item: ComposerAttachmentItem }) {
   const { locale } = useI18n();
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const valid = attachmentPreviewSchema.safeParse(item.preview);
-  const source = valid.success ? `data:image/jpeg;base64,${valid.data.data}` : null;
+  const source = item.previewUrl?.startsWith("blob:") ? item.previewUrl : valid.success ? `data:image/jpeg;base64,${valid.data.data}` : null;
   if (source && source !== failedSource) return <img className="pwa-attachment-tile-image" src={source} alt="" onError={() => setFailedSource(source)} />;
   const extension = fileExtension(item.fileName);
   return <span className="pwa-attachment-tile-file" aria-hidden="true">

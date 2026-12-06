@@ -103,11 +103,14 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
   await expect(trigger).toBeFocused();
   await trigger.click();
   await finishPairing(page, world);
-  await expect(page.getByTestId("chat-first-input")).toBeVisible();
+  await expect(firstMessageInput(page)).toBeVisible();
 }
 
 export const lostStartTimeout = DEFAULT_CONTROL_TIMEOUT_MS + 10_000;
 const BOOTSTRAP_PROMPT = "隔离测试启动会话";
+// 新会话与恢复入口共用稳定定位；正式会话继续按自身占位区分。
+export const firstMessageInput = (page: Page) => page.getByTestId("chat-first-input");
+export const firstMessageSend = (page: Page) => page.getByTestId("chat-first-send");
 export const composer = (page: Page) => page.getByPlaceholder("向 Pi 发送消息…");
 export const reply = (page: Page) => page.locator(".pwa-message-list").getByText("local fixture", { exact: true });
 export const desktopNavigation = (page: Page) => page.locator(".pwa-desktop-navigation");
@@ -118,10 +121,10 @@ export async function selectSession(row: Locator) {
   await row.getByRole("button").and(row.locator("button:not([data-testid='chat-session-menu'])")).click();
 }
 export async function submitFirstMessage(page: Page, text: string, doubleClick = false) {
-  const input = page.getByTestId("chat-first-input");
+  const input = firstMessageInput(page);
   await expect(input).toBeEditable();
   await input.fill(text);
-  const send = page.getByTestId("chat-first-send");
+  const send = firstMessageSend(page);
   if (doubleClick) await send.dblclick();
   else await send.click();
 }

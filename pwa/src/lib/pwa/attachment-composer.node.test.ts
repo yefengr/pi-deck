@@ -43,6 +43,54 @@ function setup(ready: (message: AttachmentReadyMessage) => SubmitOutcome = () =>
 }
 
 describe("session attachment message intent", () => {
+  test("cold import is atomic, owns the full batch and prevents partial removal or retry", async () => {
+    const { composer, client, onReady } = setup();
+    const files = [file("one"), file("two")];
+    const receipt = composer.importEmptyDraft(files, attachmentTargetKey(scope), "lease")!;
+    expect(receipt.itemIds).toHaveLength(2);
+    expect(composer.ownsImport(receipt)).toBe(true);
+    expect(composer.start("whole", context)).toBe(true);
+    composer.remove(receipt.itemIds[1]);
+    await client.finish("one");
+    await client.fail("two");
+    composer.retry(receipt.itemIds[1]);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(composer.snapshot().items).toHaveLength(2);
+    const stale = client.job("two");
+    expect(composer.rollbackImport(receipt)).toBe(true);
+    expect(stale.signal?.aborted).toBe(true);
+    expect(composer.snapshot().items).toEqual([]);
+    stale.resolve(descriptor("two")); await Promise.resolve();
+    expect(onReady).not.toHaveBeenCalled();
+    composer.addFiles([file("someone-else")]);
+    expect(composer.rollbackImport(receipt)).toBe(false);
+    expect(composer.snapshot().items[0].fileName).toBe("someone-else");
+  });
+
+  test("cold import refuses occupied targets, invalid batches and stale leases", () => {
+    const { composer } = setup();
+    expect(composer.importEmptyDraft([file("one")], attachmentTargetKey(scope), "wrong")).toBeNull();
+    expect(composer.importEmptyDraft([file("one"), file("bad\nname")], attachmentTargetKey(scope), "lease")).toBeNull();
+    expect(composer.snapshot().items).toEqual([]);
+    composer.addFiles([file("existing")]);
+    expect(composer.importEmptyDraft([file("one")], attachmentTargetKey(scope), "lease")).toBeNull();
+    expect(composer.snapshot().items[0].fileName).toBe("existing");
+  });
+
+  test("cold rollback stays bound to its target after a switch and lease replacement", () => {
+    const { composer, client } = setup();
+    const receipt = composer.importEmptyDraft([file("one")], attachmentTargetKey(scope), "lease")!;
+    composer.start("whole", context);
+    client.changed({ status: "supported", uploadScope: "other" });
+    expect(composer.ownsImport(receipt)).toBe(false);
+    composer.connect({ ...scope, sessionId: "other" }, () => true);
+    composer.addFiles([file("unrelated")]);
+    expect(composer.rollbackImport(receipt)).toBe(true);
+    expect(composer.snapshot().items[0].fileName).toBe("unrelated");
+    composer.connect(scope, () => true);
+    expect(composer.snapshot().items).toEqual([]);
+  });
+
   test("explicit idle handoff moves File identity, order and preview IDs with fresh upload jobs", () => {
     const { composer, clients, client, onReady } = setup();
     const files = [file("one"), file("two")];

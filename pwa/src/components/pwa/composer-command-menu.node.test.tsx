@@ -84,6 +84,26 @@ test("groups discovered commands by source, preserves spelling and reports trunc
   expect(renderSession({ commands, prefix: "eview" })).toContain("No matching commands.");
 });
 
+test("cold command catalogs hide builtins and distinguish loading, error, empty and filtered misses", () => {
+  const cold = { hideBuiltins: true };
+  const empty = renderSession(cold);
+  expect(empty).not.toMatch(/\/new|\/compact/);
+  expect(empty).toContain("No commands available.");
+  expect(renderSession({ ...cold, commandsStatus: "loading" })).toContain("Loading commands…");
+  const error = renderSession({ ...cold, commandsStatus: "error", onRetryCommands: () => {} });
+  expect(error).toContain("Could not load commands.");
+  expect(error).toContain("Retry");
+  expect(error).not.toContain("No commands available.");
+  expect(renderSession({ ...cold, commands: [{ name: "Daily", source: "prompt" }], prefix: "other" })).toContain("No matching commands.");
+});
+
+test("model pagination adds a non-closing action and retains loaded items during retry", () => {
+  const html = renderSettings("models", { modelsHasMore: true, onMoreModels: () => {}, modelsStatus: "error", onRetryModels: () => {} });
+  expect(html).toContain("Load more models");
+  expect(html).toContain("Retry");
+  expect(html).toContain("Claude Sonnet 4");
+});
+
 test("disables both slash commands while working, offline or when another action is pending", () => {
   for (const override of [{ isWorking: true }, { isOnline: false }, { pendingAction: "model_set" as const }]) {
     const html = renderSession(override);

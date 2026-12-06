@@ -88,7 +88,7 @@ async function browserRoundTrip(f, base, relayUrl, project) {
     await page.getByRole("button", { name: "开始配对", exact: true }).click();
     const { code } = await f.cli("pair");
     await page.getByRole("dialog").getByPlaceholder("K7MP4Q2D").fill(code);
-    await check(page.getByTestId("chat-target")).toContainText(project.name);
+    await check(page.getByTestId("chat-target-project")).toContainText(project.name);
     assert.deepEqual(await f.cli("ps"), []);
     const text = "container-smoke-loopback";
     await page.getByTestId("chat-first-input").fill(text);

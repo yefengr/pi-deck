@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { finishCssTransitions } from "@/test/browser/motion";
-import { Drawer, Modal } from "@mantine/core";
+import { Drawer, Menu, Modal } from "@mantine/core";
+import { useComposerOverlay } from "./composer-overlay";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import { ENTER_SENDS_STORAGE_KEY, isAppleKeyboard, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
 import { page, userEvent } from "vitest/browser";
@@ -56,7 +58,7 @@ type ComposerHarnessProps = {
 };
 
 function attachmentFrom(source: File): ComposerAttachmentItem {
-  return { id: source.name, fileName: source.name, byteLength: source.size, status: "draft" };
+  return { id: crypto.randomUUID(), fileName: source.name, byteLength: source.size, status: "draft" };
 }
 
 function ComposerHarness({
@@ -155,6 +157,124 @@ function dispatchEnter(input: HTMLTextAreaElement, options: KeyboardEventInit = 
   input.dispatchEvent(event);
   return event;
 }
+
+function ContractTray({ height }: { height: number }) {
+  const { opened, setOpened } = useComposerOverlay();
+  return <div data-testid="contract-tray" style={{ height }}>
+    {(["computer", "project"] as const).map(kind => <Menu key={kind} opened={opened === kind} onChange={open => { if (open || opened === kind) setOpened(open ? kind : null); }} position="top-start" withinPortal portalProps={{ target: ".pwa-root" }}>
+      <Menu.Target><button type="button">{kind}</button></Menu.Target>
+      <Menu.Dropdown inert={opened !== kind}><Menu.Item>{kind} choice</Menu.Item></Menu.Dropdown>
+    </Menu>)}
+  </div>;
+}
+
+function ContractComposer({ overrides = {} }: { overrides?: Partial<ComponentProps<typeof MessageComposer>> }) {
+  const [scope, setScope] = useState("a");
+  const [shown, setShown] = useState(true);
+  const [height, setHeight] = useState(80);
+  const [draft, setDraft] = useState("");
+  const noop = () => {};
+  return <>
+    <button type="button" onClick={() => setScope(value => value === "a" ? "b" : "a")}>Switch scope</button>
+    <button type="button" onClick={() => setShown(false)}>Remove composer</button>
+    <button type="button" onClick={() => setHeight(120)}>Grow tray</button>
+    {shown ? <div style={{ position: "fixed", inset: "auto 0 0" }}><MessageComposer
+      enterSends attachments={[]} canAttach sendingAttachments={false} isOnline isWorking={false} stopping={false}
+      draft={draft} onDraftChange={setDraft} onSend={noop} onStop={noop} onAddFiles={noop} onRemoveAttachment={noop} onRetryAttachment={noop}
+      commandModels={[model]} commandCurrentModel={model} commandCurrentModelFallback={null} commandThinking="medium" commandPendingAction={null}
+      onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop}
+      menuScopeKey={scope} topTray={<ContractTray height={height} />} {...overrides}
+    /></div> : null}
+  </>;
+}
+
+test.each([1280, 390])("shares five mutually exclusive overlays and measures the real tray above the card at %ipx", async width => {
+  await page.viewport(width, 900);
+  const screen = await renderPwa(<ContractComposer />);
+  try {
+    const slash = screen.getByRole("button", { name: "Pi commands", exact: true });
+    const modelTrigger = screen.getByRole("button", { name: /^Model and thinking settings/ });
+    await screen.getByRole("button", { name: "computer", exact: true }).click();
+    await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).toBeVisible();
+    await screen.getByRole("button", { name: "Add attachments", exact: true }).click();
+    await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).toBeVisible();
+    await slash.click();
+    const commandMenu = screen.getByRole("menu", { name: "Pi commands", exact: true });
+    const tray = screen.getByTestId("contract-tray").element();
+    const card = document.querySelector(".pwa-composer-card")!;
+    await expect.poll(() => tray.getBoundingClientRect().top - commandMenu.element().getBoundingClientRect().bottom).toBeCloseTo(8, 0);
+    expect(commandMenu.element().getBoundingClientRect().left).toBeCloseTo(card.getBoundingClientRect().left, 0);
+    // 不改变打开状态，托盘高度单独变化也必须重新测量。
+    flushSync(() => (screen.getByRole("button", { name: "Grow tray" }).element() as HTMLButtonElement).click());
+    await expect.poll(() => tray.getBoundingClientRect().top - commandMenu.element().getBoundingClientRect().bottom).toBeCloseTo(8, 0);
+    await screen.getByRole("button", { name: "project", exact: true }).click();
+    await expect.element(commandMenu).not.toBeInTheDocument();
+    await modelTrigger.click();
+    await expect.element(screen.getByRole("menuitem", { name: "project choice" })).not.toBeInTheDocument();
+    const modelMenu = screen.getByRole("menu", { name: "Model and thinking" });
+    await expect.poll(() => tray.getBoundingClientRect().top - modelMenu.element().getBoundingClientRect().bottom).toBeCloseTo(8, 0);
+    expect(modelMenu.element().getBoundingClientRect().right).toBeCloseTo(card.getBoundingClientRect().right, 0);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(modelMenu).not.toBeInTheDocument();
+    await expect.element(modelTrigger).toHaveFocus();
+  } finally { await screen.unmount(); await page.viewport(1280, 900); }
+});
+
+test.each(["Switch scope", "Remove composer"])("invalidates queued exit actions on %s", async control => {
+  const action = vi.fn();
+  const screen = await renderPwa(<ContractComposer overrides={{ onNewSession: action }} />);
+  try {
+    await screen.getByRole("button", { name: "Pi commands", exact: true }).click();
+    await screen.getByRole("menuitem", { name: /\/new/ }).click();
+    flushSync(() => (screen.getByRole("button", { name: control }).element() as HTMLButtonElement).click());
+    await finishCssTransitions();
+    await Promise.resolve();
+    expect(action).not.toHaveBeenCalled();
+    if (control === "Remove composer") return;
+    const trigger = screen.getByRole("button", { name: "Pi commands", exact: true });
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    // 再切回原 scope 也不复活旧菜单或旧动作；新动作仍可正常交接。
+    await screen.getByRole("button", { name: control }).click();
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    await trigger.click();
+    await screen.getByRole("menuitem", { name: /\/new/ }).click();
+    await expect.poll(() => action.mock.calls.length).toBe(1);
+  } finally { await screen.unmount(); }
+});
+
+test("keeps model pagination and retries inside the opened model chooser", async () => {
+  const more = vi.fn();
+  const retry = vi.fn();
+  const screen = await renderPwa(<ContractComposer overrides={{ commandModelsHasMore: true, onMoreModels: more, onRetryModels: retry, commandModelsStatus: "error" }} />);
+  try {
+    await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
+    await screen.getByRole("menuitem", { name: /Change model/ }).click();
+    await screen.getByRole("menuitem", { name: "Load more models" }).click();
+    expect(more).toHaveBeenCalledOnce();
+    await expect.element(screen.getByRole("group", { name: "Change model", exact: true })).toBeVisible();
+    await screen.getByRole("menuitem", { name: "Retry", exact: true }).click();
+    expect(retry).toHaveBeenCalledOnce();
+    await expect.element(screen.getByRole("group", { name: "Change model", exact: true })).toBeVisible();
+  } finally { await screen.unmount(); }
+});
+
+test("launch pending blocks native submit and attachment mutations until handoff settles", async () => {
+  const send = vi.fn();
+  const remove = vi.fn();
+  const retry = vi.fn();
+  const screen = await renderPwa(<ContractComposer overrides={{ launchPending: true, draft: "First", newSession: true, attachments: [{ id: "failed", fileName: "notes.txt", byteLength: 1, status: "failed" }], onSend: send, onRemoveAttachment: remove, onRetryAttachment: retry }} />);
+  try {
+    const input = screen.getByTestId("chat-first-input").element() as HTMLTextAreaElement;
+    expect(input.readOnly).toBe(true);
+    input.form!.requestSubmit();
+    (screen.getByRole("button", { name: "Remove notes.txt" }).element() as HTMLButtonElement).click();
+    (screen.getByRole("button", { name: "Retry notes.txt" }).element() as HTMLButtonElement).click();
+    expect(send).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); }
+});
 
 const primaryEnter = isAppleKeyboard() ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}";
 const primaryModifier = isAppleKeyboard() ? { metaKey: true } : { ctrlKey: true };
@@ -1204,7 +1324,7 @@ test("resets a closing model settings subview even when reopened before the fade
   await screen.unmount();
 });
 
-test.each([false, true])("hands off a double-triggered action once after menu removal (parent unmount=%s)", async unmount => {
+test.each([false, true])("hands off once after menu exit but cancels on parent destruction (unmount=%s)", async unmount => {
   const menusAtCallback: Array<Element | null> = [];
   const screen = await renderPwa(<ComposerHarness onNewSession={() => menusAtCallback.push(document.querySelector(".pwa-command-menu-dropdown"))} />);
   const trigger = screen.getByRole("button", { name: "Pi commands" });
@@ -1214,7 +1334,7 @@ test.each([false, true])("hands off a double-triggered action once after menu re
   item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   if (unmount) await screen.unmount();
   else (trigger.element() as HTMLElement).click(); // pending action 期间不能打断退出并重开。
-  await expect.poll(() => menusAtCallback).toEqual([null]);
+  await expect.poll(() => menusAtCallback).toEqual(unmount ? [] : [null]);
   if (!unmount) {
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
     await trigger.click();

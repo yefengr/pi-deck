@@ -2,22 +2,35 @@ import { createRef, useMemo, useState } from "react";
 import { NativeSelect } from "@mantine/core";
 import { PwaInstallContext, type InstallOffer, type PwaInstallState } from "@/components/pwa/pwa-install";
 import { ConnectionIssueWorkspace, TimelineWorkspace, UnpairedWorkspace } from "@/components/pwa/workspace-content";
-import { LaunchComposer, NewSessionWorkspace, type NewSessionTarget } from "@/components/pwa/new-session-workspace";
+import { NewSessionWorkspace, TargetSelectionTray, type NewSessionTarget } from "@/components/pwa/new-session-workspace";
 import { describeStartupFailure, StartupErrorView, StartupLoading } from "@/components/pwa/pwa-startup";
 import { PwaStatusError } from "@/components/pwa/pwa-app-actions";
 import { ServiceWorkerNotice } from "@/components/pwa/service-worker-register";
 import { MessageList } from "@/components/pwa/message-list";
-import { ReadOnlyComposer } from "@/components/pwa/message-composer";
+import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-composer";
+import { useColdAttachmentDraft } from "@/lib/pwa/use-cold-attachment-draft";
 import { useI18n } from "@/lib/i18n";
 import { galleryItems } from "./ui-state-fixtures";
 import { GALLERY_DEVICES, GALLERY_PROJECTS, gallerySessionTargets } from "./ui-state-shell-fixtures";
 
+const noop = () => {};
+
 export function GalleryNewSession({ onResult }: { onResult: (message: string) => void }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const [target, setTarget] = useState<NewSessionTarget>({ deviceId: GALLERY_DEVICES[0].deviceId, projectId: GALLERY_PROJECTS[0].project_id });
+  const attachments = useColdAttachmentDraft(t.attachments);
+  const targets = useMemo(() => gallerySessionTargets(GALLERY_DEVICES), []);
   return <TimelineWorkspace
-    timeline={<NewSessionWorkspace target={target} devices={gallerySessionTargets(GALLERY_DEVICES)} onSelect={setTarget} onMore={() => {}} />}
-    footer={<LaunchComposer newSession draft={draft} onDraftChange={setDraft} disabled={false} busy={false} onSend={() => onResult("已演示首条消息；未启动 Worker 或发送消息。")} />}
+    timeline={<NewSessionWorkspace target={target} devices={targets} onSelect={setTarget} onMore={noop} />}
+    footer={<MessageComposer newSession enterSends topTray={<TargetSelectionTray target={target} devices={targets} onSelect={setTarget} onMore={noop} />}
+      menuScopeKey={JSON.stringify(target)} draft={draft} onDraftChange={setDraft} isOnline sendReady isWorking={false} stopping={false}
+      attachments={attachments.items} attachmentNotice={attachments.notice} canAttach sendingAttachments={false}
+      onAddFiles={attachments.addFiles} onRemoveAttachment={attachments.remove} onRetryAttachment={noop}
+      onSend={() => onResult("已演示首条消息；未启动 Worker 或发送消息。")} onStop={noop}
+      commandsEnabled={false} modelSettingsEnabled={false} hideBuiltins commandModels={[]} commandCurrentModel={null}
+      commandCurrentModelFallback="—" commandThinking="off" commandAvailableThinkingLevels={null} commandPendingAction={null}
+      onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop} />}
   />;
 }
 

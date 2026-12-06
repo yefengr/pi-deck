@@ -43,6 +43,41 @@ test("history recovery disables Send without locking the draft or Stop", () => {
   expect(button(renderComposer({ draft: "Ready" }), "Send message")).not.toContain('disabled=""');
 });
 
+test("new-session mode keeps the card structure, stable first-message locators and an optional top tray", () => {
+  const html = renderComposer({ newSession: true, topTray: <aside>Target tray</aside>, draft: "First" });
+  expect(html).toContain('data-testid="chat-first-input"');
+  expect(html).toContain('data-testid="chat-first-send"');
+  expect(html).toContain('placeholder="Send your first message…"');
+  expect(html.indexOf("Target tray")).toBeLessThan(html.indexOf('class="pwa-composer-card"'));
+  expect(button(html, "Add attachments")).not.toContain('disabled=""');
+});
+
+test.each([false, true])("new-session model placeholders do not imply a confirmed thinking level (enabled=%s)", modelSettingsEnabled => {
+  const html = renderComposer({ newSession: true, modelSettingsEnabled, commandCurrentModelFallback: "—" });
+  expect(html).not.toContain("pwa-composer-model-thinking");
+  expect(html).not.toContain("thinking level off");
+  expect(button(html, "Model and thinking, —")).toContain('title="Model and thinking, —"');
+  const ready = renderComposer({ newSession: true, commandCurrentModel: { id: "model", name: "Confirmed", provider: "test", reasoning: true, context_window: 1, vision: false }, commandAvailableThinkingLevels: ["off"] });
+  expect(ready).toContain("pwa-composer-model-thinking");
+  expect(ready).toContain("thinking level off");
+});
+
+test("launch pending locks editing, sending, attachment mutations and command/model entrances", () => {
+  const html = renderComposer({ launchPending: true, draft: "First", attachments: [{ ...attachment, status: "failed" }] });
+  expect(html.match(/<textarea[^>]*>/)?.[0]).toContain('readOnly=""');
+  for (const label of ["Send message", "Add attachments", "Remove notes.txt", "Retry notes.txt", "Pi commands", "Model and thinking settings, current Current model unavailable, thinking level off"]) {
+    expect(button(html, label), label).toContain('disabled=""');
+  }
+});
+
+test("command and model settings can be disabled independently of draft and send", () => {
+  const html = renderComposer({ commandsEnabled: false, modelSettingsEnabled: false, draft: "Ready" });
+  expect(button(html, "Pi commands")).toContain('disabled=""');
+  expect(button(html, "Model and thinking settings, current Current model unavailable, thinking level off")).toContain('disabled=""');
+  expect(button(html, "Send message")).not.toContain('disabled=""');
+  expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('readOnly=""');
+});
+
 test("renders the opened Mantine attachment menu", () => {
   const html = renderToStaticMarkup(<PwaUiProvider><ComposerAttachmentMenu disabled={false} opened onChange={() => {}} onChooseFiles={() => {}} onUseCamera={() => {}} withinPortal={false} /></PwaUiProvider>);
   expect(button(html, "Add attachments")).toContain('aria-expanded="true"');

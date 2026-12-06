@@ -10,12 +10,15 @@ import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
-import { DRAFT_STORAGE_KEY, readStoredDrafts } from "@/lib/pwa/draft-storage";
+import { DRAFT_STORAGE_KEY, readStoredDrafts, readStoredDraftMetadata } from "@/lib/pwa/draft-storage";
+import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, type AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
 import { renderPwa } from "@/test/browser/render";
 import { PwaApp } from "./pwa-app";
 
 const DEVICE = btoa(String.fromCharCode(...new Uint8Array(32).fill(1)));
+const SECOND_DEVICE = btoa(String.fromCharCode(...new Uint8Array(32).fill(2)));
 const CONTROL = "22222222-2222-4222-8222-222222222222";
 const PROJECT = "33333333-3333-4333-8333-333333333333";
 const CURSOR = "44444444-4444-4444-8444-444444444444";
@@ -33,7 +36,7 @@ type TestRelay = {
   close: () => void;
 };
 type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
-const harness = vi.hoisted(() => ({ relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false }));
+const harness = vi.hoisted(() => ({ relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, secondProjects: "empty" as "empty" | "loading" | "error" }));
 
 function replyControl(relay: TestRelay, route: OwnerRoute, response: ControlResponse) {
   const reply: RouteToOwner = { ...route, target_owner_id: relay.ownerId, delivery_id: `delivery_${crypto.randomUUID()}`, ct: encodeControlResponse(response) };
@@ -81,7 +84,12 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         const request = decodeControlRequest(route.ct);
         const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
         let response: ControlResponse;
-        if (request.type === "list_projects") response = { ...head, type: "list_projects_result", result: { items: [{ project_id: PROJECT, name: "Demo" }], ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
+        if (request.type === "list_projects" && route.device_id === SECOND_DEVICE) {
+          if (harness.secondProjects === "loading") return;
+          response = harness.secondProjects === "error"
+            ? { ...head, status: "error", type: "list_projects_result", error: { code: "project_unavailable" } }
+            : { ...head, type: "list_projects_result", result: { items: [] } };
+        } else if (request.type === "list_projects") response = { ...head, type: "list_projects_result", result: { items: [{ project_id: PROJECT, name: "Demo" }], ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
         else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
         else if (request.type === "stop_slot") response = { ...head, type: "stop_slot_result", result: { ...slot, state: "stopped" } };
         else if (request.type === "start_slot" && harness.deferStart) return;
@@ -116,8 +124,9 @@ beforeEach(async () => {
   setLanguagePreference("en");
   window.localStorage.removeItem("pi-deck-sidebar-collapsed");
   window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+  window.localStorage.removeItem("pi-deck-workspace-project");
   window.sessionStorage.clear();
-  harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false;
+  harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
@@ -136,7 +145,8 @@ async function discoverDevice(endpoints: boolean) {
   harness.relays[0].emit("control", discovery(endpoints));
 }
 async function waitForNewTarget(screen: Awaited<ReturnType<typeof renderPwa>>) {
-  await expect.element(screen.getByTestId("chat-target")).toHaveTextContent("test-host · Demo");
+  await expect.element(screen.getByTestId("chat-target-computer")).toHaveTextContent("test-host");
+  await expect.element(screen.getByTestId("chat-target-project")).toHaveTextContent("Demo");
   await expect.element(screen.getByTestId("chat-first-input")).not.toHaveAttribute("readonly");
 }
 async function mountNewWorkspace() {
@@ -148,6 +158,56 @@ async function mountNewWorkspace() {
 }
 function controlTraffic(relay = harness.relays[0]) {
   return relay.routes.filter((route) => route.purpose === "control").map((route) => ({ route, request: decodeControlRequest(route.ct) }));
+}
+function addColdFiles(files: readonly File[]) {
+  const input = document.querySelector<HTMLInputElement>(".pwa-image-input[multiple]")!;
+  const transfer = new DataTransfer();
+  files.forEach((file) => transfer.items.add(file));
+  input.files = transfer.files;
+  expect(input.files).toHaveLength(files.length);
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+function replyAttachmentCapabilities(channel: TestChannel) {
+  const request = channel.frames.findLast((frame) => frame.type === "attachment_capabilities_request")!;
+  channel.emit({ protocol_version: 2, type: "attachment_capabilities", target_channel_id: channel.channelId, session_id: SESSION,
+    in_reply_to: request.id, upload_scope: "launch-lease", max_file_bytes: ATTACHMENT_MAX_FILE_BYTES,
+    max_message_bytes: ATTACHMENT_MAX_MESSAGE_BYTES, max_attachments: ATTACHMENT_MAX_COUNT,
+    chunk_bytes: ATTACHMENT_CHUNK_BYTES, max_in_flight: ATTACHMENT_MAX_IN_FLIGHT });
+}
+async function beginColdLaunch(screen: Awaited<ReturnType<typeof renderPwa>>, text = "  Whole batch\n ") {
+  await screen.getByTestId("chat-first-input").fill(text);
+  addColdFiles([new File(["one"], "one.txt", { type: "text/plain" }), new File(["two"], "two.txt", { type: "text/plain" })]);
+  await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
+  await screen.getByTestId("chat-first-send").click();
+  harness.slots = [slot]; harness.relays[0].emit("control", discovery(true));
+  return waitForHello();
+}
+async function completeLaunchUploads(channel: TestChannel) {
+  const answered = new Set<string>();
+  const descriptors = new Map<string, AttachmentDescriptor>();
+  const received = new Map<string, number>();
+  await vi.waitFor(() => {
+    for (const request of channel.frames) {
+      if (!request.type.startsWith("attachment_") || request.type === "attachment_capabilities_request" || answered.has(request.id) || !("upload_id" in request)) continue;
+      answered.add(request.id);
+      const base = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: SESSION, in_reply_to: request.id,
+        upload_id: request.upload_id, upload_scope: "launch-lease" };
+      if (request.type === "attachment_status_request") { channel.emit({ ...base, type: "attachment_error", code: "not_found", retryable: false }); continue; }
+      if (request.type === "attachment_begin") {
+        descriptors.set(request.upload_id, { attachment_id: crypto.randomUUID(), file_name: request.file_name, byte_length: request.byte_length,
+          mime_type: request.mime_type, sha256: request.sha256 });
+        received.set(request.upload_id, 0);
+      }
+      if (request.type === "attachment_chunk") received.set(request.upload_id, request.offset + atob(request.data_base64).length);
+      const bytes = received.get(request.upload_id) ?? 0;
+      channel.emit(request.type === "attachment_finish"
+        ? { ...base, type: "attachment_state", status: "complete", received_bytes: bytes, attachment: descriptors.get(request.upload_id)! }
+        : { ...base, type: "attachment_state", status: "receiving", received_bytes: bytes });
+    }
+    expect(channel.frames.filter((frame) => frame.type === "user_message")).toHaveLength(1);
+  });
+  return [...descriptors.values()];
 }
 async function waitForHello() {
   await vi.waitFor(() => {
@@ -735,11 +795,55 @@ test("the target menu paginates projects and choosing one does not start a worke
   harness.paginate = true;
   const screen = await mountNewWorkspace();
   try {
-    await screen.getByTestId("chat-target").click();
+    await screen.getByTestId("chat-target-project").click();
     await screen.getByTestId("chat-more-projects").click();
     await vi.waitFor(() => expect(controlTraffic().some(({ request }) => request.type === "list_projects" && request.cursor === CURSOR)).toBe(true));
     await screen.getByTestId("chat-project").click();
     await waitForNewTarget(screen);
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["empty", "loading", "error"] as const)("explicit computer B with %s projects keeps the shared draft and cannot send to computer A", async (mode) => {
+  harness.slots = [];
+  harness.secondProjects = mode;
+  const db = await openPwaDatabase();
+  await db.devices.put({ id: makePwaDeviceId(SECOND_DEVICE), deviceId: SECOND_DEVICE, hostname: "computer-B", relayUrl: metadata.content, pairedAt: new Date().toISOString() });
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions.some((ids) => ids.includes(DEVICE) && ids.includes(SECOND_DEVICE))).toBe(true));
+    const relay = harness.relays[0];
+    relay.emit("control", discovery(false));
+    relay.emit("control", { ...discovery(false), device_id: SECOND_DEVICE });
+    await expect.element(screen.getByTestId("chat-target-computer")).toBeVisible();
+    await screen.getByTestId("chat-target-computer").click();
+    await screen.getByTestId("chat-computer").filter({ hasText: "test-host" }).click();
+    await waitForNewTarget(screen);
+    const input = screen.getByTestId("chat-first-input");
+    await input.fill("Shared across computers");
+    addColdFiles([new File(["original"], "original.txt", { type: "text/plain" })]);
+    await expect.element(screen.getByTestId("chat-first-send")).toBeEnabled();
+    const chooseComputer = async (name: string) => {
+      await screen.getByTestId("chat-target-computer").click();
+      await screen.getByTestId("chat-computer").filter({ hasText: name }).click();
+    };
+    await chooseComputer("computer-B");
+    await expect.element(screen.getByTestId("chat-target-computer")).toHaveTextContent("computer-B");
+    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
+    await expect.element(input).toHaveValue("Shared across computers");
+    await expect.element(screen.getByRole("button", { name: "Remove original.txt", exact: true })).toBeVisible();
+    // 表单和键盘即使被程序触发，也必须重新核对当前电脑，而不是沿用 A 的目标。
+    const textarea = input.element() as HTMLTextAreaElement;
+    textarea.form!.requestSubmit();
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, metaKey: true, bubbles: true }));
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+    await chooseComputer("test-host");
+    await expect.element(screen.getByTestId("chat-first-send")).toBeEnabled();
+    await expect.element(input).toHaveValue("Shared across computers");
+    await chooseComputer("computer-B");
+    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
   } finally { await screen.unmount(); }
@@ -750,7 +854,7 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
   const screen = await mountNewWorkspace();
   try {
     const relay = harness.relays[0];
-    const draft = "First message for this worker";
+    const draft = "  First message for this worker\n ";
     const input = screen.getByTestId("chat-first-input");
     const starts = () => controlTraffic(relay).filter(({ request }) => request.type === "start_slot");
     await input.fill(draft);
@@ -797,6 +901,148 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
     }
     expect(starts()).toHaveLength(1);
     expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("native input keeps the next draft while the previous long send is still shrinking the Composer", async () => {
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(true);
+    const channel = await waitForHello();
+    readySession(channel, true);
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    for (let index = 0; index < 3; index++) {
+      await input.fill(`Previous ${index}: ${"long message ".repeat(400)}`);
+      await send.click();
+      await expect.element(input).toHaveValue("");
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      expect(document.querySelector(".pwa-chat-footer[data-own-send]")).not.toBeNull();
+      const next = `Next draft ${index}`;
+      await input.fill(next);
+      await expect.element(input).toHaveValue(next);
+      await expect.element(send).toBeEnabled();
+      await expect.poll(() => document.querySelector(".pwa-chat-footer[data-own-send]")).toBeNull();
+      await expect.element(input).toHaveValue(next);
+    }
+  } finally { await screen.unmount(); }
+});
+
+test("new-session input is read-only when all paired computers are offline", async () => {
+  harness.slots = [];
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await expect.element(screen.getByRole("heading", { name: "No computers online", exact: true })).toBeVisible();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("readonly");
+    await expect.element(screen.getByTestId("chat-target-computer")).not.toBeInTheDocument();
+    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Manage paired computers", exact: true })).toBeEnabled();
+  } finally { await screen.unmount(); }
+});
+
+test("cold uploads outlive the control handshake budget while each upload request stays responsive", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async () => {
+  const screen = await mountNewWorkspace();
+  try {
+    const channel = await beginColdLaunch(screen);
+    readySession(channel, true);
+    await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
+    replyAttachmentCapabilities(channel);
+    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
+    // 两次均在逐请求 15s 超时内回应，总上传时间跨过控制阶段的 15s；不是假成功回执。
+    const delay = Math.ceil(DEFAULT_CONTROL_TIMEOUT_MS / 2) + 250;
+    await new Promise((resolve) => window.setTimeout(resolve, delay));
+    for (const request of channel.frames.filter((frame) => frame.type === "attachment_status_request")) {
+      channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
+        in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
+    }
+    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2));
+    await new Promise((resolve) => window.setTimeout(resolve, delay));
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
+    const uploaded = await completeLaunchUploads(channel);
+    expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
+    await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
+    await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
+  } finally { await screen.unmount(); }
+});
+
+test("cold first-message attachments wait for capability and transfer once before clearing the shared source", async () => {
+  const screen = await mountNewWorkspace();
+  try {
+    const channel = await beginColdLaunch(screen);
+    readySession(channel, true);
+    await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
+    expect(channel.frames.some((frame) => frame.type === "user_message" || frame.type === "attachment_begin")).toBe(false);
+    await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBe("  Whole batch\n "));
+    replyAttachmentCapabilities(channel);
+    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
+    await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).toBeDisabled();
+    const uploaded = await completeLaunchUploads(channel);
+    const messages = channel.frames.filter((frame) => frame.type === "user_message");
+    expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
+    expect(messages[0]).toMatchObject({ text: "  Whole batch\n ", attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
+    await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
+    await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
+    readySession(channel, true);
+    expect(channel.frames.filter((frame) => frame.type === "user_message")).toHaveLength(1);
+    await screen.getByTestId("chat-new").click();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
+    await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as const)("cold launch %s retains the whole source and rolls back only its live import", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+  const screen = await mountNewWorkspace();
+  try {
+    const channel = await beginColdLaunch(screen);
+    readySession(channel, mode !== "unsupported");
+    if (mode !== "unsupported") {
+      await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
+      if (mode === "capability timeout") await new Promise((resolve) => window.setTimeout(resolve, DEFAULT_CONTROL_TIMEOUT_MS));
+      else {
+        replyAttachmentCapabilities(channel);
+        await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
+      }
+      if (mode === "upload failure") {
+        const request = channel.frames.find((frame) => frame.type === "attachment_status_request")!;
+        channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
+          in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "no_space", retryable: false });
+      }
+    }
+    if (mode !== "cancel") {
+      await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
+      await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
+      await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).not.toBeInTheDocument();
+    }
+    await screen.getByTestId("chat-new").click();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("  Whole batch\n ");
+    await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
+    expect(channel.frames.some((frame) => frame.type === "user_message")).toBe(false);
+    if (mode !== "unsupported" && mode !== "capability timeout") expect(channel.frames.some((frame) => frame.type === "attachment_cancel")).toBe(true);
+  } finally { await screen.unmount(); }
+});
+
+test("shared legacy-source metadata survives reload and is deleted together only on explicit clear", async () => {
+  const source = JSON.stringify([DEVICE, "new", PROJECT]);
+  const other = JSON.stringify(["other-device", "new", "other-project"]);
+  window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ [source]: { text: "legacy original", at: Date.now() }, [other]: { text: "other", at: Date.now() } }));
+  let screen = await mountNewWorkspace();
+  try {
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("legacy original");
+    await screen.getByTestId("chat-first-input").fill("edited shared");
+    await vi.waitFor(() => expect(readStoredDraftMetadata()[NEW_SESSION_DRAFT_KEY]?.sourceLegacyKey).toBe(source));
+    await screen.unmount();
+    harness.channels.length = 0; harness.relays.length = 0;
+    screen = await mountNewWorkspace();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("edited shared");
+    await screen.getByTestId("chat-first-input").fill("");
+    await vi.waitFor(() => {
+      expect(readStoredDrafts()[source]).toBeUndefined();
+      expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined();
+      expect(readStoredDrafts()[other]).toBe("other");
+    });
   } finally { await screen.unmount(); }
 });
 

@@ -34,16 +34,22 @@ export function useComposerMenuOffset(
     if (!opened || !card || !trigger) return;
     const measure = () => {
       const cardRect = card.getBoundingClientRect();
+      // 插槽保持原有直接子节点结构；只测真实且有高度的托盘，不为缺省插槽增加占位。
+      const tray = card.previousElementSibling;
+      const trayRect = tray instanceof HTMLElement && tray.tagName !== "INPUT" ? tray.getBoundingClientRect() : null;
+      if (trayRect && trayRect.height > 0) observer.observe(tray!);
+      const top = trayRect && trayRect.height > 0 ? Math.min(cardRect.top, trayRect.top) : cardRect.top;
       const triggerRect = trigger.getBoundingClientRect();
-      const mainAxis = triggerRect.top - cardRect.top + COMPOSER_MENU_GAP;
+      const mainAxis = triggerRect.top - top + COMPOSER_MENU_GAP;
       const crossAxis = alignment === "start" ? cardRect.left - triggerRect.left : cardRect.right - triggerRect.right;
       setOffset(current => current.mainAxis === mainAxis && current.crossAxis === crossAxis ? current : { mainAxis, crossAxis });
     };
-    measure();
-    // 草稿、附件、提示都能让卡片向上长高，此时按钮本身可能没动，Floating 观察按钮不足以发现变化。
+    // 草稿、附件、提示与托盘都能向上长高，仅观察按钮无法感知这些变化。
     const observer = new ResizeObserver(measure);
+    measure();
     observer.observe(card);
     observer.observe(trigger);
+    if (card.parentElement) observer.observe(card.parentElement);
     return () => observer.disconnect();
   }, [cardRef, triggerRef, opened, alignment]);
   return offset;

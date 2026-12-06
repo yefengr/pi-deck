@@ -10,8 +10,8 @@ import { PWA_SCENES, scenePixelSize } from "./scene-manifest";
 const sceneDirectory = fileURLToPath(new URL("./", import.meta.url));
 
 describe("截图清单", () => {
-  test("103 张图恰好存在，索引与生成结果相同", () => {
-    expect(PWA_SCENES).toHaveLength(103);
+  test("105 张图恰好存在，索引与生成结果相同", () => {
+    expect(PWA_SCENES).toHaveLength(105);
     checkScenes();
   });
 
