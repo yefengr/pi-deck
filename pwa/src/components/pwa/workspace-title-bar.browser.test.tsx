@@ -86,7 +86,7 @@ test("shows only the session name in h1 and the project as a second line without
   expect(Math.round(nameBox.right)).toBeLessThanOrEqual(Math.round(actionsBox.left));
 
   // 刷新迁出后，真实会话操作仍保留 44px 命中区。
-  const action = screen.getByRole("button", { name: "Session actions" });
+  const action = screen.getByRole("button", { name: "Resume session" });
   await expect.element(action).toBeVisible();
   const actionBox = action.element().getBoundingClientRect();
   expect([Math.round(actionBox.width), Math.round(actionBox.height)]).toEqual([44, 44]);

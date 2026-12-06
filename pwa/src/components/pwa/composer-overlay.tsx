@@ -17,14 +17,16 @@ export function ComposerOverlayProvider({ scopeKey, children }: { scopeKey?: str
   const [state, setState] = useState<{ scopeKey?: string; opened: ComposerOverlay }>({ scopeKey, opened: null });
   const openedRef = useRef<ComposerOverlay>(null);
   const commitPending = useRef(false);
+  const scopeToken = useMemo(() => ({ scopeKey }), [scopeKey]);
+  const currentScopeToken = useRef(scopeToken);
   if (state.scopeKey !== scopeKey) setState({ scopeKey, opened: null });
   const opened = state.scopeKey === scopeKey ? state.opened : null;
-  useLayoutEffect(() => { openedRef.current = opened; }, [opened]);
+  useLayoutEffect(() => { currentScopeToken.current = scopeToken; openedRef.current = opened; }, [opened, scopeToken]);
   const setOpened = useCallback((value: ComposerOverlay) => {
-    if (value && commitPending.current) return;
+    if (currentScopeToken.current !== scopeToken || (value && commitPending.current)) return;
     openedRef.current = value;
     setState({ scopeKey, opened: value });
-  }, [scopeKey]);
+  }, [scopeKey, scopeToken]);
   const closeIfCurrent = useCallback((value: ComposerOverlay) => {
     if (openedRef.current === value) setOpened(null);
   }, [setOpened]);

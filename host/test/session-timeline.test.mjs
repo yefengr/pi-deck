@@ -76,6 +76,63 @@ async function submit(owner, f, slot, request) {
   return inner(await owner.next((packet) => inner(packet)?.in_reply_to === request.id, 8000));
 }
 
+test('Worker 会话集成：空叶 ready 后异步追加 custom，旧空叶 sync 不 reset', async (t) => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const slot = { session_id: manager.getSessionId() };
+  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id });
+  t.after(() => conversation.dispose());
+  const history = [];
+  const handle = (frame) => conversation.handle(frame, 'owner', async (outgoing) => { history.push(outgoing); return true; });
+  const ready = await handle(sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  assert.equal(ready.type, 'session_ready');
+  assert.equal(ready.leaf_id, null);
+  assert.equal(ready.head_seq, 0);
+
+  await new Promise((done) => setImmediate(done));
+  const entryId = manager.appendCustomEntry('history-linear-fixture', { source: 'deferred' });
+  const request = sessionFrame(slot, 'session_sync', { leaf_id: ready.leaf_id, before: null });
+  assert.equal(await handle(request), undefined);
+  assert.equal(history.length, 1);
+  assert.partialDeepStrictEqual(history[0], {
+    type: 'session_history_chunk', leaf_id: null, in_reply_to: request.id, final_chunk: true, eos: true,
+    events: [{ kind: 'custom', event_id: entryId, event_seq: 1, leaf_id: manager.getLeafId() }],
+  });
+});
+
+test('真实 Worker：ready 后异步追加 custom，旧祖先 sync 仍成功且不 reset', async (t) => {
+  const deferred = `import { existsSync } from 'node:fs'; import { join } from 'node:path';
+    export default (pi) => {
+      pi.on('session_start', () => {
+        void (async () => {
+          const release = join(process.env.PI_CODING_AGENT_DIR, 'append-history-entry');
+          const until = Date.now() + 30_000;
+          while (!existsSync(release) && Date.now() < until) await new Promise(r => setTimeout(r, 10));
+          if (existsSync(release)) pi.appendEntry('history-linear-fixture', { source: 'deferred' });
+        })();
+      });
+    };`;
+  const { f, owner, slot } = await world(t, deferred);
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  assert.equal(ready.type, 'session_ready');
+  // 真实 SDK 启动会先写模型/思考配置，因此这里的空历史已有非空祖先叶。
+  assert.notEqual(ready.leaf_id, null);
+  assert.equal(ready.head_seq, 0);
+
+  writeFileSync(join(f.agentDir, 'append-history-entry'), 'release');
+  const appended = await waitPush(owner, (frame) => frame.type === 'timeline_event'
+    && frame.event.kind === 'custom' && frame.event.payload.custom_type === 'history-linear-fixture');
+  assert.notEqual(appended.event.leaf_id, ready.leaf_id);
+  const request = sessionFrame(slot, 'session_sync', { leaf_id: ready.leaf_id, before: null });
+  assert.equal(await session(owner, f, slot, request, { awaitResult: false }), 'accepted');
+  const history = await waitPush(owner, (frame) => frame.type === 'reset' || frame.in_reply_to === request.id);
+  assert.equal(history.type, 'session_history_chunk');
+  assert.equal(history.leaf_id, ready.leaf_id);
+  assert.equal(history.final_chunk, true);
+  assert.equal(history.eos, true);
+  assert.deepEqual(history.events, [appended.event]);
+  assert.equal(f.inputs.length, 0);
+});
+
 test('真实 Worker 以已落盘 marker 关联同文和改写；同步、查询与重启保留正式事件', async (t) => {
   const { f, owner, generation, slot } = await world(t);
   const hello = () => sessionFrame(slot, 'session_hello', { tool_details: 1 });

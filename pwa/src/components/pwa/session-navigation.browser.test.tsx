@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -14,6 +15,7 @@ import { MessageComposer } from "./message-composer";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { PwaWorkspaceLayout } from "./pwa-workspace-layout";
 import { SessionSheet } from "./session-sheet";
+import { WorkspaceSessionMenu } from "./session-navigation";
 import { DesktopSidebar, type WorkspaceNavigationProps } from "./workspace-view";
 
 const device: PwaDeviceRecord = { id: "local-office", deviceId: "office", nickname: "Office Mac", relayUrl: "https://relay.example.test", pairedAt: "2026-01-01T00:00:00Z" };
@@ -93,14 +95,18 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     const first = screen.getByTestId("chat-session-row").filter({ hasText: online.title });
     await expect.element(first).toHaveAttribute("data-liveness", "online");
     await expect.element(first.getByText("Office Mac · Project A")).toBeVisible();
-    first.getByTestId("chat-session-menu").element().focus();
+    const stop = first.getByRole("button", { name: "Stop instance", exact: true });
+    await expect.element(stop).toHaveAttribute("title", "Stop instance");
+    expect(stop.element().hasAttribute("aria-haspopup")).toBe(false);
+    stop.element().focus();
+    await expect.element(stop).toBeVisible();
     await userEvent.keyboard("{Enter}");
-    await expect.element(screen.getByRole("menuitem", { name: "Stop instance" })).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(first.getByTestId("chat-session-menu")).toHaveFocus();
-    await first.getByTestId("chat-session-menu").click();
-    await screen.getByRole("menuitem", { name: "Stop instance" }).click();
-    await expect.poll(() => events).toEqual(["stop:live"]);
+    expect(events).toEqual(["stop:live"]);
+    await expect.element(screen.getByRole("menu")).not.toBeInTheDocument();
+    const resume = screen.getByTestId("chat-session-row").filter({ hasText: offline.title }).getByRole("button", { name: "Resume session", exact: true });
+    resume.element().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(events).toEqual(["stop:live", "resume:saved"]);
     const uncertain = screen.getByTestId("chat-session-row").filter({ hasText: unknown.title });
     await expect.element(uncertain.getByTestId("chat-session-menu")).not.toBeInTheDocument();
     await expect.element(uncertain.getByRole("button", { name: unknown.title })).toHaveAttribute("aria-current", "true");
@@ -121,7 +127,24 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     expect(row.getBoundingClientRect().top).toBeGreaterThan(note.getBoundingClientRect().bottom);
     expect(Math.abs(cardBox.bottom - row.getBoundingClientRect().bottom - inset)).toBeLessThanOrEqual(1);
     await screen.getByTestId("chat-query").click();
-    expect(events).toEqual(["stop:live", "refresh", "more:travel", "query:pending-operation"]);
+    expect(events).toEqual(["stop:live", "resume:saved", "refresh", "more:travel", "query:pending-operation"]);
+  } finally { await screen.unmount(); }
+});
+
+test("multiple session actions keep the menu, Escape focus return and exit handoff", async () => {
+  const events: string[] = [];
+  const screen = await renderPwa(<WorkspaceSessionMenu className="" actions={[
+    { kind: "stop", run: () => events.push("stop") }, { kind: "resume", run: () => events.push("resume") },
+  ]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Session actions" });
+    await trigger.click();
+    await expect.element(screen.getByRole("menuitem", { name: "Stop instance" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(trigger).toHaveFocus();
+    await trigger.click();
+    await screen.getByRole("menuitem", { name: "Resume session" }).click();
+    await expect.poll(() => events).toEqual(["resume"]);
   } finally { await screen.unmount(); }
 });
 
@@ -199,6 +222,7 @@ function ComposerHarness({ onEvent, devices = targetDevices }: { onEvent: (event
   const tray = <TargetSelectionTray target={target} devices={devices} onSelect={(next) => { setTarget(next); onEvent(`target:${next.deviceId}:${next.projectId}`); }} onMore={(id) => onEvent(`projects:${id}`)} />;
   return <div style={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column" }}>
     <button type="button" hidden data-testid="enter-session" onClick={() => setNewSession(false)} />
+    <button type="button" hidden data-testid="switch-target" onClick={() => setTarget({ deviceId: device.deviceId, projectId: "b" })} />
     {newSession ? <NewSessionWorkspace target={target} devices={devices} onSelect={setTarget} onMore={noop} /> : <div style={{ flex: 1 }} />}
     <footer className="pwa-chat-footer"><MessageComposer
       newSession={newSession} topTray={newSession ? tray : undefined}
@@ -340,6 +364,24 @@ test.each([390, 1280])("%ipx target tray truncates long names, preserves hit are
     await expect.poll(() => card.getBoundingClientRect().bottom).toBeCloseTo(cardBox.bottom);
     expect(card.getBoundingClientRect().height).toBeCloseTo(cardBox.height);
     expect(card.getBoundingClientRect().width).toBeCloseTo(cardBox.width);
+  } finally { await screen.unmount(); }
+});
+
+test("a project scope change keeps the actual target tray and focused textarea mounted without replaying entry", async () => {
+  const screen = await renderPwa(<ComposerHarness onEvent={noop} />);
+  try {
+    const tray = document.querySelector<HTMLElement>(".pwa-chat-target-tray-slot")!;
+    await expect.poll(() => Math.round(tray.getBoundingClientRect().height)).toBe(46);
+    await Promise.allSettled(tray.getAnimations().map(animation => animation.finished));
+    const textarea = screen.getByTestId("chat-first-input").element();
+    textarea.focus();
+    flushSync(() => (screen.getByTestId("switch-target").element() as HTMLButtonElement).click());
+    expect(document.querySelector(".pwa-chat-target-tray-slot")).toBe(tray);
+    expect(screen.getByTestId("chat-first-input").element()).toBe(textarea);
+    expect(document.activeElement).toBe(textarea);
+    expect(tray.getBoundingClientRect().height).toBe(46);
+    expect(tray.getAnimations()).toHaveLength(0);
+    await expect.element(screen.getByTestId("chat-target-project")).toHaveTextContent("Project B");
   } finally { await screen.unmount(); }
 });
 

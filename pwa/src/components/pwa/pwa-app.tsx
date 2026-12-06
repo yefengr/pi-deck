@@ -102,6 +102,7 @@ type LaunchConfigExchange = {
   step: LaunchConfigStep | null;
   binding?: { channel: PeerChannel; scope: TimelineScope };
   requestId?: string;
+  recheck?: boolean;
 };
 type LaunchAttempt = {
   deviceId: string; draftKey: string; text: string; draftVersion: number; files: readonly File[]; coldVersion: number;
@@ -648,15 +649,21 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     devices, endpoints, snapshotDeviceIds, viewingEndpoint: liveViewActive ? activeEndpoint : null,
   });
   const deviceActivity = useMemo(() => deriveDeviceActivity(devices, endpoints, completedDeviceIds), [completedDeviceIds, devices, endpoints]);
-  const restartSession = useCallback(() => {
+  const restartSession = useCallback((sameSession = false) => {
     setError(null);
-    interruptLaunch();
+    // 分支重握手只撤下投影；首条消息仍由后续握手的完整目标身份与原超时预算把关。
+    const attempt = launchRef.current;
+    if (!sameSession || attempt?.handoff) interruptLaunch();
+    else if (attempt?.configExchange?.binding) {
+      // 已发配置可能执行成功但回执丢失：新 channel 只读回目标配置，不重发写操作。
+      storeLaunch({ ...attempt, configExchange: { step: "list_models", recheck: true } });
+    }
     sessionRecoveryStateRef.current.replacementBye();
     clearSessionConnection();
     if (!onlineRef.current) { finishRetry(); setConnection("no_network"); return; }
     setConnection("connecting");
     setSessionRestartToken((token) => token + 1);
-  }, [clearSessionConnection, finishRetry, interruptLaunch, onlineRef, setError]);
+  }, [clearSessionConnection, finishRetry, interruptLaunch, onlineRef, setError, storeLaunch]);
   const disconnectSession = useCallback(() => {
     interruptLaunch();
     sessionRecoveryStateRef.current.terminalBye();
@@ -874,13 +881,16 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (!attempt?.configuration || !attempt.slot || !exchange?.step || !exchange.requestId || !exchange.binding
       || !("in_reply_to" in frame) || frame.in_reply_to !== exchange.requestId || channel !== exchange.binding.channel) return false;
     const scope = getCurrentLiveScope(channel);
-    const confirmed = confirmedLaunchConfig(exchange.step, attempt.configuration, frame);
-    if (!confirmed || !launchScopeMatches(scope, attempt.deviceId, attempt.slot) || scope.channelId !== exchange.binding.scope.channelId
+    const configuration = exchange.recheck ? { ...attempt.configuration, expectedModel: attempt.configuration.overrides.model ?? attempt.configuration.expectedModel } : attempt.configuration;
+    const confirmed = confirmedLaunchConfig(exchange.step, configuration, frame);
+    const wrongThinking = exchange.recheck && configuration.overrides.thinkingLevel !== undefined
+      && (frame.type !== "models_list" || frame.thinking_level !== configuration.overrides.thinkingLevel);
+    if (!confirmed || wrongThinking || !launchScopeMatches(scope, attempt.deviceId, attempt.slot) || scope.channelId !== exchange.binding.scope.channelId
       || attachmentTargetKey(scope) !== attachmentTargetKey(exchange.binding.scope)) {
       failLaunch();
       return true;
     }
-    const step = exchange.step !== "thinking_set" && attempt.configuration.overrides.thinkingLevel !== undefined ? "thinking_set" : null;
+    const step = !exchange.recheck && exchange.step !== "thinking_set" && attempt.configuration.overrides.thinkingLevel !== undefined ? "thinking_set" : null;
     storeLaunch({ ...attempt, configExchange: { ...exchange, step, requestId: undefined } });
     if (confirmed.type === "models_list") {
       setModels(confirmed.models);
@@ -1009,7 +1019,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     const recoveryAction = recoverServerFrame(frame, {
       invalidateScope: invalidateTimelineScope,
-      rehello: restartSession,
+      rehello: () => restartSession(frame.type === "reset" && frame.reason === "branch_changed"),
       reconnect: restartSession,
       disconnect: disconnectSession,
     });
@@ -1060,7 +1070,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         fileController.reset();
         filesReadyRef.current = false;
         invalidateTimelineScope();
-        restartSession();
+        restartSession(true);
       } });
       if (frame.tool_details === 1) {
         const request = { requestId: id(), channel: context.channel, sessionId: scope.sessionId };
@@ -1441,7 +1451,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (!toolDetailsSupportedRef.current) { failLaunch(); return false; }
     if (!modelThinkingLevelsSupportedRef.current || exchange.requestId) return false;
     const requestId = id();
-    const frame = launchConfigFrame(exchange.step, attempt.configuration, scope, requestId);
+    const configuration = exchange.recheck ? { ...attempt.configuration, expectedModel: attempt.configuration.overrides.model ?? attempt.configuration.expectedModel } : attempt.configuration;
+    const frame = launchConfigFrame(exchange.step, configuration, scope, requestId);
     if (!frame) { failLaunch(); return false; }
     storeLaunch({ ...attempt, configExchange: { ...exchange, binding: { channel, scope }, requestId } });
     if (!channel.send(frame)) failLaunch();

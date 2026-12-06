@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from "react";
+import { useLayoutEffect, useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { finishCssTransitions } from "@/test/browser/motion";
@@ -246,6 +246,50 @@ test.each(["Switch scope", "Remove composer"])("invalidates queued exit actions 
     await trigger.click();
     await screen.getByRole("button", { name: /\/new/ }).click();
     await expect.poll(() => action.mock.calls.length).toBe(1);
+  } finally { await screen.unmount(); }
+});
+
+function CaptureOverlay({ capture }: { capture: (overlay: ReturnType<typeof useComposerOverlay>) => void }) {
+  const overlay = useComposerOverlay();
+  useLayoutEffect(() => { capture(overlay); }, [capture, overlay]);
+  return null;
+}
+
+test("late tray callbacks from an old scope cannot close or reopen the current scope, including A to B to A", async () => {
+  const capture = vi.fn();
+  const screen = await renderPwa(<ContractComposer overrides={{ topTray: <CaptureOverlay capture={capture} /> }} />);
+  try {
+    const old = capture.mock.calls[0][0] as ReturnType<typeof useComposerOverlay>;
+    const switchScope = () => flushSync(() => (screen.getByRole("button", { name: "Switch scope" }).element() as HTMLButtonElement).click());
+    const chip = screen.getByRole("button", { name: /^Model and thinking settings/ });
+    for (let index = 0; index < 2; index += 1) {
+      switchScope();
+      await chip.click();
+      flushSync(() => { old.closeIfCurrent("model"); old.setOpened("project"); });
+      await expect.element(chip).toHaveAttribute("aria-expanded", "true");
+      await expect.element(screen.getByRole("region", { name: "Model and thinking" })).toBeVisible();
+    }
+  } finally { await screen.unmount(); }
+});
+
+test("scope changes synchronously discard the open panel and reset its view without replacing input or tray", async () => {
+  const screen = await renderPwa(<ContractComposer />);
+  try {
+    const input = document.querySelector<HTMLTextAreaElement>(".pwa-composer-input")!;
+    const tray = screen.getByTestId("contract-tray").element();
+    const chip = screen.getByRole("button", { name: /^Model and thinking settings/ });
+    await chip.click();
+    await screen.getByRole("button", { name: /Thinking level/ }).click();
+    await expect.element(screen.getByRole("button", { name: "Back", exact: true })).toBeVisible();
+    input.focus();
+    flushSync(() => (screen.getByRole("button", { name: "Switch scope" }).element() as HTMLButtonElement).click());
+    expect(document.querySelector(".pwa-composer-panel-slot")).toBeNull();
+    expect(document.querySelector(".pwa-composer-input")).toBe(input);
+    expect(screen.getByTestId("contract-tray").element()).toBe(tray);
+    expect(document.activeElement).toBe(input);
+    await chip.click();
+    await expect.element(screen.getByRole("button", { name: /Change model/ })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Back", exact: true })).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 

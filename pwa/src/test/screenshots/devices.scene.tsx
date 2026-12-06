@@ -248,7 +248,7 @@ sceneTest("desktop", "待确认操作展开后可查询原请求，不重发启�
   await expect.element(pending).toHaveTextContent(copy.chat.pending(1));
 });
 
-sceneTest("desktop", "会话行菜单只对在线实例提供停止、对已停止实例提供恢复", async () => {
+sceneTest("desktop", "会话行单操作直接显示停止或恢复图标", async () => {
   const relay = await mountApp("desktop", { slots: [RUNNING, STOPPED] }, "session-actions");
   const navigation = desktopNavigation();
   await navigation.getByTestId("chat-new").click();
@@ -258,21 +258,17 @@ sceneTest("desktop", "会话行菜单只对在线实例提供停止、对已停�
   await expect.element(online).toHaveAttribute("data-liveness", "online");
   await expect.element(stopped).toHaveAttribute("data-liveness", "stopped");
 
-  const menu = page.getByRole("menu");
-  const restoreTrigger = stopped.getByTestId("chat-session-menu");
-  await restoreTrigger.click();
-  await expect.element(menu.getByRole("menuitem", { name: copy.chat.resume, exact: true })).toBeVisible();
-  await expect.element(menu.getByRole("menuitem", { name: copy.chat.stop, exact: true })).not.toBeInTheDocument();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(menu).not.toBeInTheDocument();
-  await expect.element(restoreTrigger).toHaveFocus();
-
-  await online.getByTestId("chat-session-menu").click();
-  await expect.element(menu.getByRole("menuitem", { name: copy.chat.stop, exact: true })).toBeVisible();
-  await expect.element(menu.getByRole("menuitem", { name: copy.chat.resume, exact: true })).not.toBeInTheDocument();
+  const restoreTrigger = stopped.getByRole("button", { name: copy.chat.resume, exact: true });
+  await expect.element(restoreTrigger).toHaveAttribute("title", copy.chat.resume);
+  const stop = online.getByRole("button", { name: copy.chat.stop, exact: true });
+  await userEvent.keyboard("{Tab}");
+  stop.element().focus();
+  await expect.element(stop).toHaveFocus();
+  await expect.poll(() => getComputedStyle(stop.element()).opacity).toBe("1");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   noStartOrResume(relay);
   expect(relay.requests.some(({ type }) => type === "stop_slot")).toBe(false);
-  await captureScene("desktop-session-actions-menu", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
+  await captureScene("desktop-session-actions-menu");
 });
 
 sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线会话与已停止会话", async () => {

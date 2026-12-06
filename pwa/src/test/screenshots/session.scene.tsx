@@ -301,6 +301,10 @@ sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own
   const menu = page.getByRole("region", { name: "Pi 命令", exact: true });
   await expect.element(menu.getByRole("button", { name: "/skill:review", exact: true })).toBeVisible();
   await expect.element(menu.getByRole("button", { name: /^\/compact/ })).toBeEnabled();
+  await userEvent.keyboard("{ArrowDown}");
+  const skill = menu.getByRole("button", { name: "/skill:review", exact: true });
+  (skill.element() as HTMLElement).focus();
+  await expect.element(skill).toHaveFocus();
   await captureScene("desktop-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
 
   await menu.getByRole("button", { name: /^\/new/ }).click();
@@ -332,6 +336,11 @@ sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
   const models = page.getByRole("group", { name: "切换模型", exact: true });
   await expect.element(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
   await captureScene("desktop-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
+  await closeOverlay();
+  await openModelView(/^思考级别/);
+  await userEvent.keyboard("{End}");
+  await expect.element(page.getByRole("button", { name: "xhigh", exact: true })).toHaveFocus();
+  await captureScene("desktop-thinking-levels", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
 sceneTest(MOBILE, "shows inline slash commands on mobile", async () => {
@@ -356,6 +365,8 @@ sceneTest(MOBILE, "shows available models and only the negotiated thinking level
   await expect.element(group.getByRole("button", { name: /medium/ })).toHaveAttribute("data-selected", "true");
   expect([...group.element().querySelectorAll(".pwa-command-choice")].map((choice) => choice.textContent)).toEqual(THINKING_LEVELS);
   expect(await request(channel, "list_models")).toHaveProperty("model_thinking_levels", MODEL_THINKING_LEVELS_CAPABILITY);
+  await userEvent.keyboard("{End}");
+  await expect.element(group.getByRole("button", { name: "xhigh", exact: true })).toHaveFocus();
   await captureScene("mobile-thinking-levels", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
