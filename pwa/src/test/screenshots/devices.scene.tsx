@@ -101,7 +101,7 @@ sceneTest("mobile", "移动端新会话可选择在线目标，离线电脑不�
   await captureScene("mobile-new-session-target", { settleSelector: ".pwa-chat-target-panel:not([inert])" });
 });
 
-sceneTest("desktop", "新会话的模型菜单从所选项目读取模型并锚在顶托盘上方", async () => {
+sceneTest("desktop", "新会话的模型面板从所选项目读取模型并内嵌在输入卡顶部", async () => {
   const relay = await mountApp("desktop");
   relay.publishDiscovery();
   await page.getByTestId("chat-target-computer").click();
@@ -109,26 +109,27 @@ sceneTest("desktop", "新会话的模型菜单从所选项目读取模型并锚�
   await expectLaunchModel("desktop", relay, DEMO_PROJECT_ID);
   const { name, thinking_level } = DEMO_LAUNCH_MODEL;
   await page.getByRole("button", { name: copy.commands.modelChipLabel(name, thinking_level), exact: true }).click();
-  await page.getByRole("menuitem", { name: new RegExp(`^${copy.commands.changeModel}`) }).click();
-  const modelList = page.getByRole("group", { name: copy.commands.changeModel, exact: true });
-  await expect.element(modelList.getByRole("menuitem", { name: new RegExp(DEMO_LAUNCH_ALTERNATIVE.name) })).toBeEnabled();
+  const panel = page.getByRole("region", { name: copy.commands.modelSettings, exact: true });
+  await panel.getByRole("button", { name: new RegExp(`^${copy.commands.changeModel}`) }).click();
+  const modelList = panel.getByRole("group", { name: copy.commands.changeModel, exact: true });
+  await expect.element(modelList.getByRole("button", { name: new RegExp(DEMO_LAUNCH_ALTERNATIVE.name) })).toBeEnabled();
   noStartOrResume(relay);
-  await captureScene("desktop-new-session-models", { settleSelector: ".pwa-command-menu-dropdown:not([inert])" });
+  await captureScene("desktop-new-session-models", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
-sceneTest("mobile", "新会话只展示项目静态命令，窄屏菜单不遮挡顶托盘", async () => {
+sceneTest("mobile", "新会话只展示项目静态命令，窄屏内嵌面板不遮挡顶托盘", async () => {
   const relay = await mountApp("mobile");
   relay.publishDiscovery();
   await page.getByTestId("chat-target-computer").click();
   await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
   await expectLaunchModel("mobile", relay, DEMO_PROJECT_ID);
   await page.getByRole("button", { name: copy.commands.piCommands, exact: true }).click();
-  const commands = page.getByRole("menu", { name: copy.commands.piCommands, exact: true });
-  await expect.element(commands.getByRole("menuitem", { name: `/${DEMO_LAUNCH_PROMPT}`, exact: true })).toBeEnabled();
-  await expect.element(commands.getByRole("menuitem", { name: `/${DEMO_LAUNCH_SKILL}`, exact: true })).toBeEnabled();
-  await expect.element(commands.getByRole("menuitem", { name: /^\/(new|compact)\b/ })).not.toBeInTheDocument();
+  const commands = page.getByRole("region", { name: copy.commands.piCommands, exact: true });
+  await expect.element(commands.getByRole("button", { name: `/${DEMO_LAUNCH_PROMPT}`, exact: true })).toBeEnabled();
+  await expect.element(commands.getByRole("button", { name: `/${DEMO_LAUNCH_SKILL}`, exact: true })).toBeEnabled();
+  await expect.element(commands.getByRole("button", { name: /^\/(new|compact)\b/ })).not.toBeInTheDocument();
   noStartOrResume(relay);
-  await captureScene("mobile-new-session-commands", { settleSelector: ".pwa-command-menu-dropdown:not([inert])" });
+  await captureScene("mobile-new-session-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
 sceneTest("desktop", "已选电脑没有项目时顶托盘承接空态，不跨电脑回退", async () => {

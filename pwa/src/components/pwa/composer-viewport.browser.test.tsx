@@ -152,42 +152,47 @@ test("recalculates visual wrapping on width changes and includes an attachment i
   await view.screen.unmount();
 });
 
-// 新锚点在整个托盘上方；短屏仍需给三条队列、附件、输入卡及一个菜单点击区留出实际预算。
-test.each([[1280, 900], [390, 520]])("keeps the slash menu above the changing composer and queue at %ix%i", async (width, height) => {
+// 内嵌命令面板位于输入卡顶部、排队抽屉下方；展开时保持卡内边界、独立滚动且不改变时间线底部留白。
+test.each([[1280, 900], [390, 520]])("keeps the slash menu inside the changing composer and below the queue at %ix%i", async (width, height) => {
   await page.viewport(width, height);
   const safeTop = width < 768 ? 28 : 5;
   document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
   const view = await renderWorkspace("Initial draft", true);
   try {
-    const { screen, input } = view;
-    const card = input.closest(".pwa-composer-card")!;
+    const { screen, input, list } = view;
+    const card = input.closest<HTMLElement>(".pwa-composer-card")!;
     const queue = screen.getByRole("region", { name: "Queued messages" }).element();
     const trigger = screen.getByRole("button", { name: "Pi commands" });
+    await finishCssTransitions();
+    await settle();
+    const spaceBefore = list.style.getPropertyValue("--pwa-chat-footer-space");
+    const scrollBefore = list.scrollTop;
     await trigger.click();
-    const menu = screen.getByRole("menu", { name: "Pi commands" });
-    const menuRect = () => menu.element().getBoundingClientRect();
-    const gap = () => queue.getBoundingClientRect().top - menuRect().bottom;
-    await expect.poll(gap).toBeCloseTo(8, 0);
-    const topBefore = card.getBoundingClientRect().top;
-    expect(menuRect().left).toBeCloseTo(card.getBoundingClientRect().left, 0);
-    expect(menuRect().bottom).toBeLessThan(queue.getBoundingClientRect().top);
+    const panel = screen.getByRole("region", { name: "Pi commands" });
+    const scroll = panel.element().querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll")!;
+    const panelRect = () => panel.element().getBoundingClientRect();
+    await expect.poll(() => panelRect().height).toBeGreaterThan(44);
+    expect(card.contains(panel.element())).toBe(true);
+    expect(panelRect().top).toBeGreaterThanOrEqual(card.getBoundingClientRect().top - 0.5);
+    expect(panelRect().bottom).toBeLessThanOrEqual(input.getBoundingClientRect().top + 0.5);
+    expect(queue.getBoundingClientRect().top).toBeLessThan(card.getBoundingClientRect().top);
+    expect(list.style.getPropertyValue("--pwa-chat-footer-space")).toBe(spaceBefore);
+    expect(list.scrollTop).toBe(scrollBefore);
     const longer = "Grow the draft\nWithout closing or covering it\nLast line";
+    const cardTopBefore = card.getBoundingClientRect().top;
     await view.draft(longer);
-    // 短屏的稿件可能被预算压为单行；附件行仍会让卡片向上长高。
     if (width < 768) await view.attachment(draftAttachment);
-    await expect.poll(() => card.getBoundingClientRect().top).toBeLessThan(topBefore);
-    await expect.poll(gap).toBeCloseTo(8, 0);
-    await expect.poll(() => menuRect().top).toBeGreaterThanOrEqual(safeTop - 0.5);
-    const dropdown = menu.element();
-    expect(dropdown.scrollHeight).toBeGreaterThan(dropdown.clientHeight);
-    dropdown.scrollTop = dropdown.scrollHeight;
-    expect(dropdown.scrollTop).toBeGreaterThan(0);
+    await expect.poll(() => card.getBoundingClientRect().top).toBeLessThan(cardTopBefore);
+    await expect.poll(() => queue.getBoundingClientRect().top).toBeGreaterThanOrEqual(safeTop - 0.5);
+    expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+    scroll.scrollTop = scroll.scrollHeight;
+    expect(scroll.scrollTop).toBeGreaterThan(0);
     const rect = input.getBoundingClientRect();
     expect(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)).toBe(input);
     expect(input.value).toBe(longer);
     expect(window.scrollY).toBe(0);
     await userEvent.keyboard("{Escape}");
-    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(panel).not.toBeInTheDocument();
     await expect.element(trigger).toHaveFocus();
   } finally {
     document.documentElement.style.removeProperty("--pwa-safe-top");

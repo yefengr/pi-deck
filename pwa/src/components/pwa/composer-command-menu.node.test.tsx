@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Menu } from "@mantine/core";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import type { WireModel } from "@/lib/pi-deck/types";
 import {
@@ -43,18 +42,18 @@ const settingsProps: Omit<ComposerModelSettingsMenuPanelProps, "view"> = {
 };
 
 function renderSession(overrides: Partial<ComposerCommandMenuPanelProps> = {}): string {
-  return renderToStaticMarkup(<PwaUiProvider><Menu><ComposerCommandMenuPanel {...sessionProps} {...overrides} /></Menu></PwaUiProvider>);
+  return renderToStaticMarkup(<PwaUiProvider><ComposerCommandMenuPanel {...sessionProps} {...overrides} /></PwaUiProvider>);
 }
 
 function renderSettings(view: ComposerModelSettingsMenuPanelProps["view"], overrides: Partial<ComposerModelSettingsMenuPanelProps> = {}): string {
-  return renderToStaticMarkup(<PwaUiProvider><Menu><ComposerModelSettingsMenuPanel {...settingsProps} {...overrides} view={view} /></Menu></PwaUiProvider>);
+  return renderToStaticMarkup(<PwaUiProvider><ComposerModelSettingsMenuPanel {...settingsProps} {...overrides} view={view} /></PwaUiProvider>);
 }
 
 test("renders only the new and compact Pi commands in the slash menu", () => {
   const html = renderSession();
 
-  expect(html.match(/data-menu-item="true"/g)).toHaveLength(2);
-  expect(html).toMatch(/mantine-Menu-item/);
+  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
+  expect(html).not.toMatch(/mantine-Menu-item|role="menuitem"/);
   expect(html).toMatch(/\/new/);
   expect(html).toMatch(/New session/);
   expect(html).toMatch(/\/compact/);
@@ -115,7 +114,7 @@ test("renders the settings root with only the model and thinking entries", () =>
   const html = renderSettings("settings");
 
   expect(html).toMatch(/role="group" aria-label="Model and thinking"/);
-  expect(html.match(/data-menu-item="true"/g)).toHaveLength(2);
+  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
   expect(html).toMatch(/>Change model</);
   expect(html).toMatch(/>Thinking level</);
   expect(html).not.toMatch(/\/new/);
@@ -142,7 +141,8 @@ test("renders the model chooser with provider, name, and current model", () => {
   const html = renderSettings("models");
 
   expect(html).toMatch(/role="group" aria-label="Change model"/);
-  expect(html).toMatch(/role="menuitem"/);
+  expect(html).toMatch(/data-composer-panel-item="true"/);
+  expect(html).toContain('aria-pressed="true"');
   expect(html).toMatch(/Back/);
   expect(html).toMatch(/Change model/);
   expect(html).toMatch(/anthropic \/ Claude Sonnet 4/);
@@ -161,7 +161,7 @@ test("uses only the reported thinking choices in host order without assuming whi
   const html = renderSettings("thinking", { availableThinkingLevels: ["xhigh", "off", "low"] });
 
   expect([...html.matchAll(/<span>(xhigh|off|low)<\/span>/g)].map((match) => match[1])).toEqual(["xhigh", "off", "low"]);
-  expect(html.match(/role="menuitem"/g)).toHaveLength(4);
+  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(4);
   expect(html).not.toContain("Current thinking level");
 });
 
@@ -172,14 +172,14 @@ test.each([
   const html = renderSettings("thinking", { availableThinkingLevels });
 
   expect(html).toContain(message);
-  expect(html.match(/role="menuitem"/g)).toHaveLength(1);
+  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(1);
   expect(html).toContain("Back");
 });
 
 test("keeps Back enabled when model and thinking choices are pending", () => {
   for (const view of ["models", "thinking"] as const) {
     const html = renderSettings(view, { pendingAction: "model_set" });
-    expect(html).toMatch(/mantine-Menu-label/);
+    expect(html).toMatch(/pwa-command-menu-heading/);
     expect((html.match(/disabled=""/g) ?? []).length).toBe(view === "models" ? 1 : 7);
     const back = html.match(/<button\b[^>]*>[\s\S]*?Back[\s\S]*?<\/button>/)?.[0];
     expect(back).toBeDefined();
@@ -190,6 +190,6 @@ test("keeps Back enabled when model and thinking choices are pending", () => {
 test("keeps an empty model catalog readable with a Back action", () => {
   const html = renderSettings("models", { models: [] });
   expect(html).toContain("No models available.");
-  expect(html.match(/role="menuitem"/g)).toHaveLength(1);
+  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(1);
   expect(html).toContain("Back");
 });

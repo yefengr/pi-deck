@@ -1,16 +1,34 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 
-type ComposerOverlay = "computer" | "project" | "attachment" | "commands" | "model" | null;
-type ComposerOverlayState = { opened: ComposerOverlay; setOpened: (value: ComposerOverlay) => void };
+export type ComposerOverlay = "computer" | "project" | "attachment" | "commands" | "model" | null;
+type ComposerOverlayState = {
+  opened: ComposerOverlay;
+  openedRef: MutableRefObject<ComposerOverlay>;
+  commitPending: MutableRefObject<boolean>;
+  providerId: string;
+  setOpened: (value: ComposerOverlay) => void;
+  closeIfCurrent: (value: ComposerOverlay) => void;
+};
 const ComposerOverlayContext = createContext<ComposerOverlayState | null>(null);
 
-/** 托盘与输入卡共享同一个打开状态，避免跨入口残留两个浮层。 */
+/** 托盘与输入卡共享同步引用，迟到的 Portal 关闭回调不能关掉新入口。 */
 export function ComposerOverlayProvider({ scopeKey, children }: { scopeKey?: string; children: ReactNode }) {
+  const providerId = useId();
   const [state, setState] = useState<{ scopeKey?: string; opened: ComposerOverlay }>({ scopeKey, opened: null });
+  const openedRef = useRef<ComposerOverlay>(null);
+  const commitPending = useRef(false);
   if (state.scopeKey !== scopeKey) setState({ scopeKey, opened: null });
   const opened = state.scopeKey === scopeKey ? state.opened : null;
-  const setOpened = useCallback((value: ComposerOverlay) => setState({ scopeKey, opened: value }), [scopeKey]);
-  const value = useMemo(() => ({ opened, setOpened }), [opened, setOpened]);
+  useLayoutEffect(() => { openedRef.current = opened; }, [opened]);
+  const setOpened = useCallback((value: ComposerOverlay) => {
+    if (value && commitPending.current) return;
+    openedRef.current = value;
+    setState({ scopeKey, opened: value });
+  }, [scopeKey]);
+  const closeIfCurrent = useCallback((value: ComposerOverlay) => {
+    if (openedRef.current === value) setOpened(null);
+  }, [setOpened]);
+  const value = useMemo(() => ({ opened, openedRef, commitPending, providerId, setOpened, closeIfCurrent }), [opened, providerId, setOpened, closeIfCurrent]);
   return <ComposerOverlayContext.Provider value={value}>{children}</ComposerOverlayContext.Provider>;
 }
 
@@ -20,7 +38,7 @@ export function useComposerOverlay(): ComposerOverlayState {
   return value;
 }
 
-/** 共享退出钩子会在卸载时消费动作；这里只允许当前目标且仍存活的动作交接。 */
+/** 退出动作只允许交给仍存活且未换代的目标，包括 A→B→A。 */
 export function useComposerActionGuard(scopeKey?: string) {
   const lifetime = useRef({ alive: true, generation: 0, scopeKey });
   useLayoutEffect(() => {

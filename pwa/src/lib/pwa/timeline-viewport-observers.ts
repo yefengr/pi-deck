@@ -1,4 +1,4 @@
-import { chatFooterOf, syncChatFooterSpace } from "./chat-footer-space";
+import { chatFooterOf, COMPOSER_PANEL_SLOT_SELECTOR, syncChatFooterSpaceDetailed } from "./chat-footer-space";
 import type { ViewportInputDirection, ViewportLift } from "./timeline-viewport-coordinator";
 
 export const TIMELINE_GEOMETRY_EVENT = "pwa:timeline-geometry";
@@ -36,15 +36,24 @@ export class TimelineViewportObservers {
   private elements = new Set<Element>();
   private snapshot: { elements: Element[]; classes: (string | null)[] } | null = null;
   private footer: HTMLElement | null = null;
+  private panelSlot: HTMLElement | null = null;
+  private footerMutation: MutationObserver | null;
   private cleanup: () => void;
 
   constructor(readonly list: HTMLDivElement, events: Events) {
     // 输入区浮在列表之上：先按其高度同步列表底部留白，再报告尺寸变化，协调层读到的几何已包含新留白。
     // 跟随时贴底与其他尺寸变化一样合并到下一帧；输入区上沿以上的尾部留白足以容纳这一帧的增量。
     this.observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
-      if (this.footer && entries.some((entry) => entry.target === this.footer)) syncChatFooterSpace(list, this.footer);
+      const { changed } = syncChatFooterSpaceDetailed(list, this.footer);
+      const footerOnly = entries.every(({ target }) => target === this.footer || target === this.panelSlot);
+      if (footerOnly && !changed) return;
       events.resize();
     });
+    // 插槽可独立于时间线挂载；只在目标身份变化时测量，避免草稿测量副本等 DOM 变动唤醒协调器。
+    this.footerMutation = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+      if (this.refreshFooter()) events.resize();
+    });
+    if (list.parentElement) this.footerMutation?.observe(list.parentElement, { childList: true });
     const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0;
     const geometry = (event: Event) => {
       const detail = event instanceof CustomEvent ? event.detail : null;
@@ -133,22 +142,36 @@ export class TimelineViewportObservers {
     this.snapshot = { elements, classes: elements.map(className) };
   }
 
-  /** 输入区与列表同级，可能随只读与在线切换重新挂载；列表子项未变时也要核对。 */
-  private refreshFooter(): void {
+  /** 输入区与插槽都可独立替换；双观察源覆盖外框不变、插槽与草稿等量反向变化的情况。 */
+  private refreshFooter(): boolean {
     const footer = chatFooterOf(this.list);
-    if (footer === this.footer) return;
-    if (this.footer) this.observer?.unobserve(this.footer);
-    this.footer = footer;
-    if (footer) this.observer?.observe(footer, { box: "border-box" });
-    syncChatFooterSpace(this.list, footer);
+    const panelSlot = footer?.querySelector<HTMLElement>(COMPOSER_PANEL_SLOT_SELECTOR) ?? null;
+    if (footer === this.footer && panelSlot === this.panelSlot) return false;
+    if (footer !== this.footer) {
+      if (this.footer) this.observer?.unobserve(this.footer);
+      this.footer = footer;
+      if (footer) this.observer?.observe(footer, { box: "border-box" });
+      this.footerMutation?.disconnect();
+      if (this.list.parentElement) this.footerMutation?.observe(this.list.parentElement, { childList: true });
+      if (footer) this.footerMutation?.observe(footer, { childList: true, subtree: true });
+    }
+    if (panelSlot !== this.panelSlot) {
+      if (this.panelSlot) this.observer?.unobserve(this.panelSlot);
+      this.panelSlot = panelSlot;
+      if (panelSlot) this.observer?.observe(panelSlot, { box: "border-box" });
+    }
+    return syncChatFooterSpaceDetailed(this.list, footer).changed;
   }
 
   disconnect(): void {
     this.observer?.disconnect();
     this.observer = null;
+    this.footerMutation?.disconnect();
+    this.footerMutation = null;
     this.cleanup();
     this.elements.clear();
     this.snapshot = null;
     this.footer = null;
+    this.panelSlot = null;
   }
 }

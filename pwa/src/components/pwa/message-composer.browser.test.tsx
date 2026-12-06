@@ -188,7 +188,7 @@ function ContractComposer({ overrides = {} }: { overrides?: Partial<ComponentPro
   </>;
 }
 
-test.each([1280, 390])("shares five mutually exclusive overlays and measures the real tray above the card at %ipx", async width => {
+test.each([1280, 390])("shares five mutually exclusive overlays with the inline panel inside the card at %ipx", async width => {
   await page.viewport(width, 900);
   const screen = await renderPwa(<ContractComposer />);
   try {
@@ -198,23 +198,26 @@ test.each([1280, 390])("shares five mutually exclusive overlays and measures the
     await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).toBeVisible();
     await screen.getByRole("button", { name: "Add attachments", exact: true }).click();
     await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
     await slash.click();
-    const commandMenu = screen.getByRole("menu", { name: "Pi commands", exact: true });
+    const commandMenu = screen.getByRole("region", { name: "Pi commands", exact: true });
     const tray = screen.getByTestId("contract-tray").element();
     const card = document.querySelector(".pwa-composer-card")!;
-    await expect.poll(() => tray.getBoundingClientRect().top - commandMenu.element().getBoundingClientRect().bottom).toBeCloseTo(8, 0);
-    expect(commandMenu.element().getBoundingClientRect().left).toBeCloseTo(card.getBoundingClientRect().left, 0);
-    // 不改变打开状态，托盘高度单独变化也必须重新测量。
+    await expect.poll(() => commandMenu.element().getBoundingClientRect().height).toBeGreaterThan(44);
+    expect(card.contains(commandMenu.element())).toBe(true);
+    expect(tray.getBoundingClientRect().bottom).toBeLessThanOrEqual(card.getBoundingClientRect().top);
+    const input = document.querySelector(".pwa-composer-input")!;
+    expect(commandMenu.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(input.getBoundingClientRect().top);
     flushSync(() => (screen.getByRole("button", { name: "Grow tray" }).element() as HTMLButtonElement).click());
-    await expect.poll(() => tray.getBoundingClientRect().top - commandMenu.element().getBoundingClientRect().bottom).toBeCloseTo(8, 0);
+    expect(card.contains(commandMenu.element())).toBe(true);
     await screen.getByRole("button", { name: "project", exact: true }).click();
     await expect.element(commandMenu).not.toBeInTheDocument();
     await modelTrigger.click();
     await expect.element(screen.getByRole("menuitem", { name: "project choice" })).not.toBeInTheDocument();
-    const modelMenu = screen.getByRole("menu", { name: "Model and thinking" });
-    await expect.poll(() => tray.getBoundingClientRect().top - modelMenu.element().getBoundingClientRect().bottom).toBeCloseTo(8, 0);
-    expect(modelMenu.element().getBoundingClientRect().right).toBeCloseTo(card.getBoundingClientRect().right, 0);
+    const modelMenu = screen.getByRole("region", { name: "Model and thinking" });
+    await expect.poll(() => modelMenu.element().getBoundingClientRect().height).toBeGreaterThan(44);
+    expect(card.contains(modelMenu.element())).toBe(true);
+    expect(modelMenu.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(input.getBoundingClientRect().top);
     await userEvent.keyboard("{Escape}");
     await expect.element(modelMenu).not.toBeInTheDocument();
     await expect.element(modelTrigger).toHaveFocus();
@@ -226,7 +229,7 @@ test.each(["Switch scope", "Remove composer"])("invalidates queued exit actions 
   const screen = await renderPwa(<ContractComposer overrides={{ onNewSession: action }} />);
   try {
     await screen.getByRole("button", { name: "Pi commands", exact: true }).click();
-    await screen.getByRole("menuitem", { name: /\/new/ }).click();
+    await screen.getByRole("button", { name: /\/new/ }).click();
     flushSync(() => (screen.getByRole("button", { name: control }).element() as HTMLButtonElement).click());
     await finishCssTransitions();
     await Promise.resolve();
@@ -238,7 +241,7 @@ test.each(["Switch scope", "Remove composer"])("invalidates queued exit actions 
     await screen.getByRole("button", { name: control }).click();
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
     await trigger.click();
-    await screen.getByRole("menuitem", { name: /\/new/ }).click();
+    await screen.getByRole("button", { name: /\/new/ }).click();
     await expect.poll(() => action.mock.calls.length).toBe(1);
   } finally { await screen.unmount(); }
 });
@@ -249,11 +252,11 @@ test("keeps model pagination and retries inside the opened model chooser", async
   const screen = await renderPwa(<ContractComposer overrides={{ commandModelsHasMore: true, onMoreModels: more, onRetryModels: retry, commandModelsStatus: "error" }} />);
   try {
     await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
-    await screen.getByRole("menuitem", { name: /Change model/ }).click();
-    await screen.getByRole("menuitem", { name: "Load more models" }).click();
+    await screen.getByRole("button", { name: /Change model/ }).click();
+    await screen.getByRole("button", { name: "Load more models" }).click();
     expect(more).toHaveBeenCalledOnce();
     await expect.element(screen.getByRole("group", { name: "Change model", exact: true })).toBeVisible();
-    await screen.getByRole("menuitem", { name: "Retry", exact: true }).click();
+    await screen.getByRole("button", { name: "Retry", exact: true }).click();
     expect(retry).toHaveBeenCalledOnce();
     await expect.element(screen.getByRole("group", { name: "Change model", exact: true })).toBeVisible();
   } finally { await screen.unmount(); }
@@ -265,8 +268,8 @@ test("a first message cannot submit the previous preset while the model menu is 
   const screen = await renderPwa(<ContractComposer overrides={{ newSession: true, draft: "First", onSetModel: select, onSend: send }} />);
   try {
     await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
-    await screen.getByRole("menuitem", { name: /Change model/ }).click();
-    const choice = screen.getByRole("menuitem", { name: new RegExp(model.name) }).element() as HTMLButtonElement;
+    await screen.getByRole("button", { name: /Change model/ }).click();
+    const choice = screen.getByRole("region").getByRole("button", { name: new RegExp(model.name) }).element() as HTMLButtonElement;
     const input = screen.getByTestId("chat-first-input").element() as HTMLTextAreaElement;
     flushSync(() => choice.click());
     expect(select).not.toHaveBeenCalled();
@@ -515,12 +518,12 @@ describe("desktop composer sending shortcuts", () => {
     const screen = await renderPwa(<ComposerHarness enterSends={enterSends} onSend={onSend} onNewSession={onNewSession} />);
     const textbox = screen.getByRole("textbox");
     const input = textbox.element() as HTMLTextAreaElement;
-    const menu = screen.getByRole("menu", { name: "Pi commands" });
+    const menu = screen.getByRole("region", { name: "Pi commands" });
     input.focus();
     await userEvent.keyboard("/n");
     await expect.element(menu).toBeVisible();
     await userEvent.keyboard("{ArrowDown}");
-    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toHaveFocus();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     await expect.element(textbox).toHaveFocus();
@@ -528,7 +531,7 @@ describe("desktop composer sending shortcuts", () => {
 
     await textbox.fill("");
     await userEvent.keyboard("/n{ArrowDown}");
-    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toHaveFocus();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => onNewSession.mock.calls.length).toBe(1);
     expect(onSend).not.toHaveBeenCalled();
@@ -549,7 +552,7 @@ describe("desktop composer sending shortcuts", () => {
     const screen = await renderPwa(<ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />);
     const trigger = screen.getByRole("button", { name: menu === "attachments" ? "Add attachments" : /^Model and thinking settings, current/ });
     await trigger.click();
-    await expect.element(screen.getByRole("menu")).toBeVisible();
+    await expect.element(screen.getByRole("region")).toBeVisible();
     const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
     expect(dispatchEnter(input).defaultPrevented).toBe(false);
     expect(dispatchEnter(input, primaryModifier).defaultPrevented).toBe(false);
@@ -732,7 +735,7 @@ test("opens commands only when / is typed into a truly empty draft; preserves th
   await userEvent.keyboard("notes/inside");
   expect(input.value).toBe("notes/inside");
   expect(opens).toBe(0);
-  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
 
   input.setSelectionRange(0, 0);
   await userEvent.keyboard("/");
@@ -740,16 +743,16 @@ test("opens commands only when / is typed into a truly empty draft; preserves th
   expect(input.selectionStart).toBe(1);
   expect(input.selectionEnd).toBe(1);
   expect(opens).toBe(0);
-  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
 
   await textbox.fill("");
   await userEvent.keyboard("/");
-  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).toBeVisible();
+  await expect.element(screen.getByRole("region", { name: "Pi commands" })).toBeVisible();
   await expect.element(textbox).toHaveFocus();
   await userEvent.keyboard("{ArrowDown}");
-  await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toHaveFocus();
+  await expect.element(screen.getByRole("button", { name: /\/new/ })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
-  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
   await expect.element(textbox).toHaveFocus();
   expect(input.value).toBe("/");
   expect(input.selectionStart).toBe(1);
@@ -757,7 +760,7 @@ test("opens commands only when / is typed into a truly empty draft; preserves th
 
   await userEvent.keyboard("name/");
   expect(input.value).toBe("/name/");
-  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
   expect(opens).toBe(0);
 });
 
@@ -771,9 +774,9 @@ test("filters Skill and Prompt commands by name, and inserts with exact case and
   await expect.element(screen.getByRole("group", { name: "Skills" })).toBeVisible();
   await expect.element(screen.getByRole("group", { name: "Prompt templates" })).toBeVisible();
   await userEvent.keyboard("SKILL:f");
-  const skill = screen.getByRole("menuitem", { name: "/skill:FrontEnd", exact: true });
+  const skill = screen.getByRole("button", { name: "/skill:FrontEnd", exact: true });
   await expect.element(skill).toBeVisible();
-  await expect.element(screen.getByRole("menuitem", { name: "/skill:Test", exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "/skill:Test", exact: true })).not.toBeInTheDocument();
   await expect.element(screen.getByRole("group", { name: "Built-in commands" })).not.toBeInTheDocument();
   await expect.element(screen.getByRole("group", { name: "Prompt templates" })).not.toBeInTheDocument();
   await skill.click();
@@ -792,7 +795,7 @@ test("selecting a discovered extension command inserts the exact name without se
   input.focus();
   await userEvent.keyboard("/reVIEW");
   const extensions = screen.getByRole("group", { name: "Extension commands" });
-  await extensions.getByRole("menuitem", { name: "/ReviewNow", exact: true }).click();
+  await extensions.getByRole("button", { name: "/ReviewNow", exact: true }).click();
   await expect.element(textbox).toHaveValue("/ReviewNow ");
   await expect.element(textbox).toHaveFocus();
   expect(input.selectionStart).toBe(input.value.length);
@@ -803,10 +806,10 @@ test("selecting a discovered extension command inserts the exact name without se
 test.each([" ", "{Shift>}{Enter}{/Shift}", "{ArrowLeft}", "{Shift>}{ArrowLeft}{/Shift}"])("closes the typed menu when leaving the prefix via %s", async keys => {
   const screen = await renderPwa(<ComposerHarness commands={commands} />);
   const textbox = screen.getByRole("textbox");
-  const menu = screen.getByRole("menu", { name: "Pi commands" });
+  const menu = screen.getByRole("region", { name: "Pi commands" });
   textbox.element().focus();
   await userEvent.keyboard("/dai");
-  await expect.element(screen.getByRole("menuitem", { name: "/Daily", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "/Daily", exact: true })).toBeVisible();
   await userEvent.keyboard(keys);
   await expect.element(menu).not.toBeInTheDocument();
   await expect.element(textbox).toHaveFocus();
@@ -818,8 +821,8 @@ test.each(["text", "attachment"])("button menu disables dynamic insertion with a
   const screen = await renderPwa(<ComposerHarness commands={commands} onNewSession={onNewSession} initialDraft={draft} />);
   if (existing === "attachment") (screen.getByTestId("composer-set-attachment").element() as HTMLButtonElement).click();
   await screen.getByRole("button", { name: "Pi commands" }).click();
-  await expect.element(screen.getByRole("menuitem", { name: "/Daily", exact: true })).toBeDisabled();
-  await screen.getByRole("menuitem", { name: /\/new/ }).click();
+  await expect.element(screen.getByRole("button", { name: "/Daily", exact: true })).toBeDisabled();
+  await screen.getByRole("button", { name: /\/new/ }).click();
   await expect.poll(() => onNewSession.mock.calls.length).toBe(1);
   await expect.element(screen.getByRole("textbox")).toHaveValue(draft);
   if (existing === "attachment") await expect.element(screen.getByRole("button", { name: "Remove Queued image" })).toBeVisible();
@@ -835,8 +838,8 @@ test("keeps slash menu typing, button entry, model settings actions and image me
   await userEvent.keyboard("/");
   // 键入「/」只打开会话命令，不请求模型列表，也不提供模型或思考级别入口。
   expect(opens).toBe(0);
-  await expect.element(screen.getByRole("menuitem", { name: /\/compact/ })).toBeVisible();
-  await expect.element(screen.getByRole("menuitem", { name: /\/thinking/ })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: /\/compact/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /\/thinking/ })).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   await expect.element(textbox).toHaveFocus();
   expect(input.value).toBe("/");
@@ -846,24 +849,24 @@ test("keeps slash menu typing, button entry, model settings actions and image me
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   await chip.click();
   expect(opens).toBe(1);
-  const thinkingEntry = screen.getByRole("menuitem", { name: /Thinking level/ });
+  const thinkingEntry = screen.getByRole("button", { name: /Thinking level/ });
   thinkingEntry.element().focus();
   await userEvent.keyboard("{Enter}");
-  await expect.element(screen.getByRole("menuitem", { name: "Back", exact: true })).toHaveFocus();
-  await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+  await expect.element(screen.getByRole("button", { name: "Back", exact: true })).toHaveFocus();
+  await screen.getByRole("button", { name: "high", exact: true }).click();
   await expect.poll(() => thinking).toBe("high");
   await expect.element(chip).toHaveFocus();
 
   const trigger = screen.getByRole("button", { name: "Pi commands" });
   trigger.element().focus();
   await trigger.click();
-  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).toBeVisible();
+  await expect.element(screen.getByRole("region", { name: "Pi commands" })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();
   const image = screen.getByRole("button", { name: "Add attachments" });
   image.element().focus();
   await image.click();
-  await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(image).toHaveFocus();
 });
@@ -879,7 +882,7 @@ test("does not open commands for pasted slash or when offline", async () => {
   input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: "/pasted" }));
   await expect.element(textbox).toHaveValue("/pasted");
   expect(opens).toBe(0);
-  await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
   screen.getByTestId("composer-go-offline").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   input.setSelectionRange(0, 0);
   await userEvent.keyboard("/");
@@ -895,7 +898,7 @@ test("portals mutually exclusive image and Pi command menus, then returns focus 
   imageTrigger.element().focus();
   await expect.element(imageTrigger).toHaveFocus();
   await imageTrigger.click();
-  const chooseImage = screen.getByRole("menuitem", { name: "Choose files" });
+  const chooseImage = screen.getByRole("button", { name: "Choose files" });
   await expect.element(chooseImage).toBeVisible();
   expect(chooseImage.element().closest(".pwa-root")).not.toBeNull();
   chooseImage.element().focus();
@@ -905,16 +908,16 @@ test("portals mutually exclusive image and Pi command menus, then returns focus 
   await expect.element(imageTrigger).toHaveFocus();
 
   await imageTrigger.click();
-  await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
   commandTrigger.element().focus();
   await commandTrigger.click();
-  await expect.element(screen.getByRole("menuitem", { name: "Choose files" })).not.toBeInTheDocument();
-  const commandsMenu = screen.getByRole("menu", { name: "Pi commands" });
+  await expect.element(screen.getByRole("button", { name: "Choose files" })).not.toBeInTheDocument();
+  const commandsMenu = screen.getByRole("region", { name: "Pi commands" });
   await expect.element(commandsMenu).toBeVisible();
   expect(commandsMenu.element().closest(".pwa-root")).not.toBeNull();
   await settleOverlayFocus();
   await expect.element(commandTrigger).toHaveFocus();
-  const newCommand = screen.getByRole("menuitem", { name: /\/new/ });
+  const newCommand = screen.getByRole("button", { name: /\/new/ });
   newCommand.element().focus();
   await expect.element(newCommand).toHaveFocus();
   closePopoverFromOutside();
@@ -929,14 +932,16 @@ test("keeps both menu switch directions stable and does not steal valid outside 
   for (let cycle = 0; cycle < 2; cycle += 1) {
     commands.element().focus();
     await commands.click();
-    await screen.getByRole("menuitem", { name: /\/compact/ }).click();
+    await screen.getByRole("button", { name: /\/compact/ }).click();
+    // commit 期间暂挡新开；退出交接完成后同一卡片才重新接受入口。
+    await expect.poll(() => document.querySelector(".pwa-composer-panel-slot")).toBeNull();
     image.element().focus();
     await image.click();
     await settleOverlayFocus();
-    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
-    const chooseImage = screen.getByRole("menuitem", { name: "Choose files" });
+    await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
+    const chooseImage = screen.getByRole("button", { name: "Choose files" });
     await expect.element(chooseImage).toBeVisible();
-    expect(chooseImage.element().closest('[role="menu"]')?.contains(document.activeElement)).toBe(true);
+    await expect.element(image).toHaveFocus();
     commands.element().focus();
     await commands.click();
     await settleOverlayFocus();
@@ -946,7 +951,7 @@ test("keeps both menu switch directions stable and does not steal valid outside 
     await outside.click();
     await settleOverlayFocus();
     await expect.element(outside).toHaveFocus();
-    await expect.element(screen.getByRole("menu", { name: "Pi commands" })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
   }
 });
 
@@ -956,8 +961,8 @@ test("navigates slash command keys and the model settings subviews without reque
   const trigger = screen.getByRole("button", { name: "Pi commands" });
   trigger.element().focus();
   await userEvent.keyboard("{ArrowDown}");
-  const newCommand = screen.getByRole("menuitem", { name: /\/new/ });
-  const compact = screen.getByRole("menuitem", { name: /\/compact/ });
+  const newCommand = screen.getByRole("button", { name: /\/new/ });
+  const compact = screen.getByRole("button", { name: /\/compact/ });
   await expect.element(newCommand).toHaveFocus();
   await userEvent.keyboard("{ArrowUp}");
   await expect.element(compact).toHaveFocus();
@@ -974,15 +979,15 @@ test("navigates slash command keys and the model settings subviews without reque
   chip.element().focus();
   await userEvent.keyboard("{ArrowDown}");
   expect(opens).toBe(1);
-  const modelEntry = screen.getByRole("menuitem", { name: /Change model/ });
-  const thinkingEntry = screen.getByRole("menuitem", { name: /Thinking level/ });
+  const modelEntry = screen.getByRole("button", { name: /Change model/ });
+  const thinkingEntry = screen.getByRole("button", { name: /Thinking level/ });
   await expect.element(modelEntry).toHaveFocus();
   await userEvent.keyboard("{End}");
   await expect.element(thinkingEntry).toHaveFocus();
   for (const entry of [thinkingEntry, modelEntry]) {
     entry.element().focus();
     await userEvent.keyboard("{Enter}");
-    const back = screen.getByRole("menuitem", { name: "Back", exact: true });
+    const back = screen.getByRole("button", { name: "Back", exact: true });
     await expect.element(back).toHaveFocus();
     await userEvent.keyboard("{End}");
     await expect.element(back).not.toHaveFocus();
@@ -1008,21 +1013,21 @@ test("uses 16px action text in composer menus and keeps the current model and th
   const selectedBackground = getComputedStyle(probe).backgroundColor;
 
   await screen.getByRole("button", { name: "Add attachments" }).click();
-  const choose = screen.getByRole("menuitem", { name: "Choose files" });
+  const choose = screen.getByRole("button", { name: "Choose files" });
   await expect.element(choose).toBeVisible();
   expect(getComputedStyle(choose.element()).fontSize).toBe("16px");
   await userEvent.keyboard("{Escape}");
 
   await screen.getByRole("button", { name: /^Model and thinking settings, current/ }).click();
-  const modelEntry = screen.getByRole("menuitem", { name: /Change model/ });
+  const modelEntry = screen.getByRole("button", { name: /Change model/ });
   await expect.element(modelEntry).toBeVisible();
   expect(getComputedStyle(modelEntry.element()).fontSize).toBe("16px");
   expect(getComputedStyle(modelEntry.element().querySelector("small")!).fontSize).toBe("13px");
 
   for (const [entry, current, alternative] of [[/Change model/, /Claude Sonnet 4/, /Other Model/], [/Thinking level/, /^medium/, /^high/]] as const) {
-    await screen.getByRole("menuitem", { name: entry }).click();
-    const selected = screen.getByRole("menuitem", { name: current }).element() as HTMLElement;
-    const unselected = screen.getByRole("menuitem", { name: alternative }).element() as HTMLElement;
+    await screen.getByRole("button", { name: entry }).click();
+    const selected = screen.getByRole("region").getByRole("button", { name: current }).element() as HTMLElement;
+    const unselected = screen.getByRole("region").getByRole("button", { name: alternative }).element() as HTMLElement;
     await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
     expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).color).toBe(ink);
     expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).fontSize).toBe("16px");
@@ -1031,7 +1036,7 @@ test("uses 16px action text in composer menus and keeps the current model and th
     unselected.focus();
     await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
     expect(getComputedStyle(unselected, "::before").backgroundColor).not.toBe(selectedBackground);
-    await screen.getByRole("menuitem", { name: "Back", exact: true }).click();
+    await screen.getByRole("button", { name: "Back", exact: true }).click();
   }
   probe.remove();
 });
@@ -1042,11 +1047,11 @@ test("uses standard row spacing and keeps Retry inside the model error menu", as
   const screen = await renderPwa(<ComposerHarness commandModels={[]} commandModelsStatus="error" onCommandsOpen={onCommandsOpen} />);
   try {
     await screen.getByRole("button", { name: /^Model and thinking settings, current/ }).click();
-    const models = screen.getByRole("menuitem", { name: /Change model/ });
+    const models = screen.getByRole("button", { name: /Change model/ });
     const rowStyle = getComputedStyle(models.element());
     const spacing = [rowStyle.columnGap, rowStyle.paddingInlineStart, rowStyle.paddingBlockStart];
     await models.click();
-    const retry = screen.getByRole("menuitem", { name: "Retry" });
+    const retry = screen.getByRole("button", { name: "Retry" });
     await expect.element(screen.getByText("Could not load models.")).toBeVisible();
     const retryStyle = getComputedStyle(retry.element());
     expect([retryStyle.columnGap, retryStyle.paddingInlineStart, retryStyle.paddingBlockStart]).toEqual(spacing);
@@ -1067,30 +1072,32 @@ test.each([[1280, 900], [390, 844], [390, 500], [756, 413]])("keeps the Composer
     const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
     chip.element().focus();
     await chip.click();
-    await screen.getByRole("menuitem", { name: /Change model/ }).click();
-    const menu = screen.getByRole("menu", { name: "Model and thinking" });
+    await screen.getByRole("button", { name: /Change model/ }).click();
+    const menu = screen.getByRole("region", { name: "Model and thinking" });
     await expect.poll(() => menu.element().getBoundingClientRect().top >= 0).toBe(true);
-    const dropdown = menu.element() as HTMLElement;
-    // 切换子视图的高度过渡结束后再量几何与滚动。
-    await expect.poll(() => dropdown.getAnimations().length).toBe(0);
+    const dropdown = menu.element().querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll")!;
+    const clip = menu.element().querySelector<HTMLElement>(".pwa-composer-inline-panel-clip")!;
+    // 高度动画只属于裁切层，滚区始终保有独立滚动。
+    await expect.poll(() => clip.getAnimations().filter(animation => animation.playState === "running").length).toBe(0);
     const box = dropdown.getBoundingClientRect();
     const card = document.querySelector(".pwa-composer-card")!.getBoundingClientRect();
-    expect(card.top - box.bottom).toBeCloseTo(8, 0);
-    expect(box.right).toBeCloseTo(card.right, 0);
-    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.top).toBeGreaterThanOrEqual(card.top);
+    expect(box.bottom).toBeLessThanOrEqual(document.querySelector(".pwa-composer-input")!.getBoundingClientRect().top);
+    expect(box.left).toBeGreaterThanOrEqual(card.left);
+    expect(box.right).toBeLessThanOrEqual(card.right);
     expect(box.right).toBeLessThanOrEqual(width);
-    expect(box.top).toBeGreaterThanOrEqual(4.5);
     expect(dropdown.scrollWidth).toBeLessThanOrEqual(dropdown.clientWidth);
     expect(dropdown.scrollHeight).toBeGreaterThan(dropdown.clientHeight);
     expect(getComputedStyle(dropdown).overflowY).toBe("auto");
-    expect(getComputedStyle(dropdown).zIndex).toBe("8");
-    for (const item of dropdown.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
+    expect(getComputedStyle(dropdown).zIndex).toBe("auto");
+    expect(dropdown.clientHeight).toBeLessThanOrEqual(Math.min(240, height * 0.32));
+    for (const item of dropdown.querySelectorAll<HTMLElement>('[data-composer-panel-item]')) {
       expect(Math.round(item.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     }
     dropdown.scrollTop = dropdown.scrollHeight;
-    const last = dropdown.querySelector<HTMLElement>('[role="menuitem"]:last-child')!;
+    const last = dropdown.querySelector<HTMLElement>('[data-composer-panel-item]:last-child')!;
     const lastBox = last.getBoundingClientRect();
-    expect(lastBox.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(lastBox.bottom).toBeLessThanOrEqual(box.bottom + 1);
     expect(last.contains(document.elementFromPoint(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2))).toBe(true);
     await page.screenshot({ path: `../../../.vitest/screenshots/menu-composer-${width}x${height}.png` });
     await userEvent.keyboard("{Escape}");
@@ -1184,12 +1191,12 @@ test("passes all selected, pasted and camera files without converting their orig
   cameraInput.addEventListener("click", () => { cameraClicks += 1; });
 
   await imageTrigger.click();
-  await screen.getByRole("menuitem", { name: "Choose files" }).click();
+  await screen.getByRole("button", { name: "Choose files" }).click();
   expect(imageClicks).toBe(1);
   expect(cameraClicks).toBe(0);
 
   await imageTrigger.click();
-  await screen.getByRole("menuitem", { name: "Use camera" }).click();
+  await screen.getByRole("button", { name: "Use camera" }).click();
   expect(imageClicks).toBe(1);
   expect(cameraClicks).toBe(1);
 
@@ -1249,14 +1256,14 @@ test.each([1280, 390])("keeps the file input mounted after menu close and resets
       chooserOpens += 1;
     });
     expect(getComputedStyle(imageInput).display).toBe("none");
-    expect(imageInput.closest('[role="menu"]')).toBeNull();
+    expect(imageInput.closest('.pwa-composer-panel-slot')).toBeNull();
 
     const openChooser = async () => {
       trigger.element().focus();
       await trigger.click();
-      const choose = screen.getByRole("menuitem", { name: "Choose files", exact: true });
+      const choose = screen.getByRole("button", { name: "Choose files", exact: true });
       // 等非零入场和初始 FocusTrap placeholder 稳定，再模拟用户选择。
-      await expect.poll(() => getComputedStyle(choose.element().closest('[role="menu"]')!).opacity).toBe("1");
+      await expect.poll(() => getComputedStyle(choose.element().closest('.pwa-composer-panel-slot')!).opacity).toBe("1");
       choose.element().focus();
       await expect.element(choose).toHaveFocus();
       await userEvent.keyboard("{Enter}");
@@ -1309,21 +1316,21 @@ test("navigates model and thinking settings, reports opens once, and closes afte
 
   await chip.click();
   expect(commandOpens).toBe(1);
-  await screen.getByRole("menuitem", { name: /Change model/ }).click();
+  await screen.getByRole("button", { name: /Change model/ }).click();
   const modelGroup = screen.getByRole("group", { name: "Change model" });
   await expect.element(modelGroup).toBeVisible();
-  await screen.getByRole("menuitem", { name: /anthropic \/ Claude Sonnet 4/ }).click();
+  await screen.getByRole("button", { name: /anthropic \/ Claude Sonnet 4/ }).click();
   await expect.poll(() => selectedModels).toEqual([model]);
   await expect.element(modelGroup).not.toBeInTheDocument();
   await expect.element(chip).toHaveFocus();
 
   await chip.click();
   expect(commandOpens).toBe(2);
-  await screen.getByRole("menuitem", { name: /Thinking level/ }).click();
+  await screen.getByRole("button", { name: /Thinking level/ }).click();
   const thinkingGroup = screen.getByRole("group", { name: "Thinking level" });
   await expect.element(thinkingGroup).toBeVisible();
   await expect.element(screen.getByLabelText("Current thinking level")).toBeVisible();
-  await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+  await screen.getByRole("button", { name: "high", exact: true }).click();
   await expect.poll(() => selectedThinking).toEqual(["high"]);
   await expect.element(thinkingGroup).not.toBeInTheDocument();
   await expect.element(chip).toHaveFocus();
@@ -1333,22 +1340,22 @@ test("resets a closing model settings subview even when reopened before the fade
   const screen = await renderPwa(<ComposerHarness />);
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   await chip.click();
-  await screen.getByRole("menuitem", { name: /Change model/ }).click();
-  await expect.element(screen.getByRole("menuitem", { name: "Back", exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: /Change model/ }).click();
+  await expect.element(screen.getByRole("button", { name: "Back", exact: true })).toBeVisible();
   (chip.element() as HTMLElement).click();
   await expect.element(chip).toHaveAttribute("aria-expanded", "false");
   (chip.element() as HTMLElement).click();
-  await expect.element(screen.getByRole("menuitem", { name: /Change model/ })).toBeVisible();
-  await expect.element(screen.getByRole("menuitem", { name: "Back", exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: /Change model/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Back", exact: true })).not.toBeInTheDocument();
   await screen.unmount();
 });
 
 test.each([false, true])("hands off once after menu exit but cancels on parent destruction (unmount=%s)", async unmount => {
   const menusAtCallback: Array<Element | null> = [];
-  const screen = await renderPwa(<ComposerHarness onNewSession={() => menusAtCallback.push(document.querySelector(".pwa-command-menu-dropdown"))} />);
+  const screen = await renderPwa(<ComposerHarness onNewSession={() => menusAtCallback.push(document.querySelector(".pwa-composer-panel-slot"))} />);
   const trigger = screen.getByRole("button", { name: "Pi commands" });
   await trigger.click();
-  const item = screen.getByRole("menuitem", { name: /\/new/ }).element();
+  const item = screen.getByRole("button", { name: /\/new/ }).element();
   item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   if (unmount) await screen.unmount();
@@ -1357,7 +1364,7 @@ test.each([false, true])("hands off once after menu exit but cancels on parent d
   if (!unmount) {
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
     await trigger.click();
-    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).toBeVisible();
     await screen.unmount();
   }
 });
@@ -1365,14 +1372,14 @@ test.each([false, true])("hands off once after menu exit but cancels on parent d
 test("gates session commands while working and disables model settings actions when an action is pending", async () => {
   const screen = await renderPwa(<ComposerHarness initialWorking />);
   await screen.getByRole("button", { name: "Pi commands" }).click();
-  await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toBeDisabled();
-  await expect.element(screen.getByRole("menuitem", { name: /\/compact/ })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: /\/new/ })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: /\/compact/ })).toBeDisabled();
   await userEvent.keyboard("{Escape}");
 
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   await chip.click();
-  const changeModel = screen.getByRole("menuitem", { name: /Change model/ });
-  const thinkingLevel = screen.getByRole("menuitem", { name: /Thinking level/ });
+  const changeModel = screen.getByRole("button", { name: /Change model/ });
+  const thinkingLevel = screen.getByRole("button", { name: /Thinking level/ });
   await expect.element(changeModel).toBeEnabled();
   await expect.element(thinkingLevel).toBeEnabled();
 
@@ -1387,12 +1394,12 @@ test("keeps Back enabled after thinking choices become pending", async () => {
   chip.element().focus();
   await userEvent.keyboard("{ArrowUp}");
   // 等菜单把焦点移到最后一项再确认，避免负载较高时 Enter 先于焦点移动到达。
-  await expect.element(screen.getByRole("menuitem", { name: /Thinking level/ })).toHaveFocus();
+  await expect.element(screen.getByRole("button", { name: /Thinking level/ })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  const back = screen.getByRole("menuitem", { name: "Back", exact: true });
+  const back = screen.getByRole("button", { name: "Back", exact: true });
   await expect.element(back).toHaveFocus();
   screen.getByTestId("composer-set-command-pending").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  await expect.element(screen.getByRole("menuitem", { name: "high", exact: true })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "high", exact: true })).toBeDisabled();
   await expect.element(back).toBeEnabled();
   await userEvent.keyboard("{End}");
   await expect.element(back).toHaveFocus();
@@ -1542,13 +1549,13 @@ test.each([[1280, 900], [390, 844]])("shows the current model beside Send and op
     await chip.click();
     await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
     expect(opens).toBe(1);
-    const settings = screen.getByRole("menu", { name: "Model and thinking" }).element();
-    expect(settings.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    const settings = screen.getByRole("region", { name: "Model and thinking" }).element();
+    expect(settings.querySelectorAll('[data-composer-panel-item]')).toHaveLength(2);
     expect(settings.textContent).not.toMatch(/\/new|\/compact/);
     await page.screenshot({ path: `../../../.vitest/screenshots/menu-settings-root-${width}x${height}.png` });
-    await screen.getByRole("menuitem", { name: /Change model/ }).click();
+    await screen.getByRole("button", { name: /Change model/ }).click();
     await expect.element(screen.getByRole("group", { name: "Change model" })).toBeVisible();
-    await screen.getByRole("menuitem", { name: /anthropic \/ Other Model/ }).click();
+    await screen.getByRole("button", { name: /anthropic \/ Other Model/ }).click();
     await expect.poll(() => modelChoices).toBe(1);
     await expect.element(screen.getByRole("group", { name: "Change model" })).not.toBeInTheDocument();
     await expect.element(chip).toHaveFocus();
@@ -1556,9 +1563,9 @@ test.each([[1280, 900], [390, 844]])("shows the current model beside Send and op
     // 同一个唯一入口在桌面和移动都能进入思考级别列表，选择后焦点回到标签。
     await chip.click();
     await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
-    await screen.getByRole("menuitem", { name: /Thinking level/ }).click();
+    await screen.getByRole("button", { name: /Thinking level/ }).click();
     await expect.element(screen.getByRole("group", { name: "Thinking level" })).toBeVisible();
-    await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+    await screen.getByRole("button", { name: "high", exact: true }).click();
     await expect.poll(() => thinkingChoices).toBe(1);
     await expect.element(chip).toHaveFocus();
   } finally {
@@ -1575,16 +1582,16 @@ test.each([[1280, 900], [390, 844]])("keeps thinking settings reachable without 
     const chip = screen.getByRole("button", { name: /^Model and thinking settings, current Current model unavailable/ });
     await expect.element(chip).toBeVisible();
     await chip.click();
-    await screen.getByRole("menuitem", { name: /Change model/ }).click();
+    await screen.getByRole("button", { name: /Change model/ }).click();
     await expect.element(screen.getByText("No models available.", { exact: true })).toBeVisible();
-    await screen.getByRole("menuitem", { name: "Back", exact: true }).click();
-    const menu = screen.getByRole("menu", { name: "Model and thinking" }).element();
-    expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    await screen.getByRole("button", { name: "Back", exact: true }).click();
+    const menu = screen.getByRole("region", { name: "Model and thinking" }).element();
+    expect(menu.querySelectorAll('[data-composer-panel-item]')).toHaveLength(2);
     expect(menu.textContent).not.toMatch(/\/new|\/compact/);
-    await screen.getByRole("menuitem", { name: /Thinking level/ }).click();
-    await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+    await screen.getByRole("button", { name: /Thinking level/ }).click();
+    await screen.getByRole("button", { name: "high", exact: true }).click();
     await expect.poll(() => chosen).toEqual(["high"]);
-    await expect.element(screen.getByRole("menu", { name: "Model and thinking" })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("region", { name: "Model and thinking" })).not.toBeInTheDocument();
     await expect.element(chip).toHaveFocus();
   } finally {
     await screen.unmount();
@@ -1596,11 +1603,11 @@ test("keeps the model settings and the Pi command menu exclusive, closes on Esca
   const screen = await renderPwa(<ComposerHarness />);
   try {
     await screen.getByRole("button", { name: "Pi commands" }).click();
-    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).toBeVisible();
     const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
     await chip.click();
     await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
-    await expect.element(screen.getByRole("menuitem", { name: /\/new/ })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await expect.element(screen.getByRole("group", { name: "Model and thinking" })).not.toBeInTheDocument();
     await expect.element(chip).toHaveFocus();

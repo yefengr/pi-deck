@@ -126,7 +126,7 @@ type HoverRule = { file: string; selector: string };
 /** 不在 @media (hover: hover) 内的 :hover 规则只允许取消 Mantine 默认悬停或保持选中态；登记失效会失败。 */
 const HOVER_OVERRIDES: (HoverRule & { reason: string })[] = [
   { file: "app/globals.css", selector: ".pwa-ui-scope .pwa-composer .pwa-composer-input, .pwa-ui-scope .pwa-composer .pwa-composer-input:hover, .pwa-ui-scope .pwa-composer .pwa-composer-input:focus, .pwa-ui-scope .pwa-composer .pwa-composer-input:focus-within", reason: "取消 Mantine 输入框的悬停与聚焦样式" },
-  { file: "app/globals.css", selector: ".pwa-command-choice[data-selected]:hover:not(:disabled), .pwa-command-choice[data-selected]:focus-visible:not(:disabled)", reason: "当前项悬停时保持 selected 底色" },
+
   { file: "app/workspace-navigation.css", selector: ".pwa-root .pwa-computer-select:hover, .pwa-root .pwa-computer-select:active, .pwa-root .pwa-computer-select[data-active], .pwa-root .pwa-computer-select[data-active]:hover, .pwa-root .pwa-computer-select[data-active]:active", reason: "取消 Mantine NavLink 悬停底色，由外层卡片负责" },
 ];
 

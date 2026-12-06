@@ -7,7 +7,7 @@ const BUTTON_TARGET = ".pwa-button, .pwa-icon-button";
 const ROW_TARGET = [
   ".pwa-nav-session", ".pwa-history-row", ".pwa-computer-select", ".pwa-session-trigger",
   ".pwa-settings-choice", ".pwa-settings-row-button",
-  ".mantine-Menu-item[data-menu-item]", ".pwa-command-row", ".pwa-command-back", ".pwa-composer-model",
+  ".mantine-Menu-item[data-menu-item]", "[data-composer-panel-item]", ".pwa-composer-model",
   ".pwa-timeline-toggle", ".pwa-thinking-tail-action", ".pwa-thinking-process-row-action",
   ".pwa-queued-messages-toggle", ".pwa-attachment-open",
 ].join(", ");

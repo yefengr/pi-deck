@@ -309,21 +309,21 @@ function modelSettings(screen: Awaited<ReturnType<typeof renderPwa>>) {
 }
 async function showThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await modelSettings(screen).click();
-  await screen.getByRole("menuitem", { name: /^Thinking level/ }).click();
+  await screen.getByRole("button", { name: /^Thinking level/ }).click();
 }
 async function expectLaunchPreset(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel, thinking: ThinkingLevel) {
   await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", `Model and thinking settings, current ${model.name}, thinking level ${thinking}`);
 }
 async function showLaunchModels(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await modelSettings(screen).click();
-  await screen.getByRole("menuitem", { name: /^Change model/ }).click();
+  await screen.getByRole("button", { name: /^Change model/ }).click();
 }
 function launchModelChoice(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel) {
-  return screen.getByRole("menuitem").filter({ hasText: `${model.provider} / ${model.name}` });
+  return screen.getByRole("button").filter({ hasText: `${model.provider} / ${model.name}` });
 }
 async function chooseHighThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await showThinking(screen);
-  await screen.getByRole("menuitem", { name: "high", exact: true }).click();
+  await screen.getByRole("button", { name: "high", exact: true }).click();
 }
 
 test.each(["silent", "protocol_error", "plain_pong"])("a %s legacy probe keeps model discovery and actions usable without opt-in", async (result) => {
@@ -340,12 +340,12 @@ test.each(["silent", "protocol_error", "plain_pong"])("a %s legacy probe keeps m
     replyModels(channel, initial.id, ALPHA, "medium");
     await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Alpha, thinking level medium");
     await showThinking(screen);
-    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "max", exact: true })).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(modelSettings(screen)).toHaveFocus();
     await modelSettings(screen).click();
-    await screen.getByRole("menuitem", { name: /^Change model/ }).click();
-    await screen.getByRole("menuitem", { name: /local \/ Beta/ }).click();
+    await screen.getByRole("button", { name: /^Change model/ }).click();
+    await screen.getByRole("button", { name: /local \/ Beta/ }).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
     expect(change).toMatchObject({ provider: "local", model_id: BETA.id });
@@ -374,22 +374,22 @@ test("a correlated thinking probe enables the real ordered choices and preserves
     const latest = modelLists(channel).at(-1)!;
     replyModels(channel, initial.id, BETA, "off");
     await expect.element(screen.getByText("Available thinking levels not confirmed.", { exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "max", exact: true })).not.toBeInTheDocument();
     replyModels(channel, latest.id, ALPHA, "medium", ["xhigh", "off", "medium"]);
-    await expect.element(screen.getByRole("menuitem", { name: /medium/ })).toHaveAttribute("data-selected", "true");
+    await expect.element(screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button", { name: /medium/ })).toHaveAttribute("data-selected", "true");
     const group = screen.getByRole("group", { name: "Thinking level" }).element();
     expect([...group.querySelectorAll(".pwa-command-choice")].map((choice) => choice.textContent)).toEqual(["xhigh", "off", "medium"]);
-    await screen.getByRole("menuitem", { name: "xhigh", exact: true }).click();
+    await screen.getByRole("button", { name: "xhigh", exact: true }).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "thinking_set")).toMatchObject({ level: "xhigh" }));
     const update = channel.frames.find((frame) => frame.type === "thinking_set")!;
     expect(update).not.toHaveProperty("model_thinking_levels");
     channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: update.id, action: "thinking_set", thinking_level: "off" });
     await showThinking(screen);
-    await expect.element(screen.getByRole("menuitem", { name: /off/ })).toHaveAttribute("data-selected", "true");
-    await screen.getByRole("menuitem", { name: "Back", exact: true }).click();
-    await screen.getByRole("menuitem", { name: /^Change model/ }).click();
+    await expect.element(screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button", { name: /off/ })).toHaveAttribute("data-selected", "true");
+    await screen.getByRole("button", { name: "Back", exact: true }).click();
+    await screen.getByRole("button", { name: /^Change model/ }).click();
     const beforeSwitch = modelLists(channel).at(-1)!;
-    await screen.getByRole("menuitem", { name: /local \/ Beta/ }).click();
+    await screen.getByRole("button", { name: /local \/ Beta/ }).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toMatchObject({ model_id: BETA.id, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY }));
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
     channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: change.id, action: "model_set", model: BETA, thinking_level: "off", available_thinking_levels: [] });
@@ -398,7 +398,7 @@ test("a correlated thinking probe enables the real ordered choices and preserves
     await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Beta, thinking level off");
     await showThinking(screen);
     await expect.element(screen.getByText("No thinking levels available.", { exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("menuitem", { name: "xhigh", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "xhigh", exact: true })).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
@@ -407,8 +407,8 @@ test("defers probe refresh during a legacy model change and discards it across a
   try {
     replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium");
     await modelSettings(screen).click();
-    await screen.getByRole("menuitem", { name: /^Change model/ }).click();
-    await screen.getByRole("menuitem", { name: /local \/ Beta/ }).click();
+    await screen.getByRole("button", { name: /^Change model/ }).click();
+    await screen.getByRole("button", { name: /local \/ Beta/ }).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
     expect(change).not.toHaveProperty("model_thinking_levels");
@@ -422,8 +422,8 @@ test("defers probe refresh during a legacy model change and discards it across a
     expect(query).toMatchObject({ model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
     replyModels(channel, query.id, BETA, "off", ["off"]);
     await showThinking(screen);
-    await expect.element(screen.getByRole("menuitem", { name: /off/ })).toHaveAttribute("data-selected", "true");
-    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button", { name: /off/ })).toHaveAttribute("data-selected", "true");
+    await expect.element(screen.getByRole("button", { name: "max", exact: true })).not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
 
     channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
@@ -439,7 +439,7 @@ test("defers probe refresh during a legacy model change and discards it across a
     expect(modelLists(replacement)[0]).not.toHaveProperty("model_thinking_levels");
     replyModels(replacement, modelLists(replacement)[0].id, ALPHA, "medium");
     await showThinking(screen);
-    await expect.element(screen.getByRole("menuitem", { name: "max", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "max", exact: true })).toBeVisible();
   } finally { await screen.unmount(); }
 });
 
@@ -449,7 +449,7 @@ test("matches command discovery to the ready session and ignores stale requests 
     const query = channel.frames.find((frame) => frame.type === "list_commands")!;
     expect(query).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, leaf_id: null });
     const trigger = screen.getByRole("button", { name: "Pi commands", exact: true });
-    const item = (name: string) => screen.getByRole("menuitem", { name, exact: true });
+    const item = (name: string) => screen.getByRole("button", { name, exact: true });
     replyCommands(channel, "unrelated-request", "skill:unrelated");
     replyCommands(channel, query.id, "skill:wrong-channel", "wrong-channel");
     await trigger.click();
@@ -860,7 +860,7 @@ test("launch catalog appends model pages and replaces them after invalid_cursor"
     await showLaunchModels(screen);
     const first = await waitForControl(({ request }) => request.type === "list_project_models" && !request.cursor);
     expect(first.request).toMatchObject({ project_id: PROJECT });
-    const more = screen.getByRole("menuitem", { name: "Load more models", exact: true });
+    const more = screen.getByRole("button", { name: "Load more models", exact: true });
     const alpha = launchModelChoice(screen, ALPHA);
     const beta = launchModelChoice(screen, BETA);
     replyModelPage(first, [ALPHA_LAUNCH], "models-two");
@@ -897,7 +897,7 @@ test("launch catalog trims thinking for a changed model and restores a different
     await launchModelChoice(screen, BETA).click();
     await expectLaunchPreset(screen, BETA, "off");
     await showThinking(screen);
-    const levels = screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("menuitem");
+    const levels = screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button");
     await expect.element(levels.filter({ hasText: /^off$/ })).toHaveAttribute("data-selected", "true");
     await expect.element(levels.filter({ hasText: /^high$/ })).not.toBeInTheDocument();
     await screen.getByTestId("chat-target-project").click();
@@ -915,7 +915,7 @@ test("launch catalog resets overrides and drops a late model page from a replace
   try {
     const relay = harness.relays[0];
     const replacement = "88888888-8888-4888-8888-888888888888";
-    const more = screen.getByRole("menuitem", { name: "Load more models", exact: true });
+    const more = screen.getByRole("button", { name: "Load more models", exact: true });
     await expectLaunchPreset(screen, ALPHA, "medium");
     await chooseHighThinking(screen);
     await expectLaunchPreset(screen, ALPHA, "high");
@@ -949,9 +949,9 @@ test("launch catalog slash menu displays the project's commands, not live built-
     expect(request).toMatchObject({ project_id: PROJECT });
     replyControl(harness.relays[0], route, { control_version: 1, type: "list_project_commands_result", target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { commands: [{ name: "skill:review", source: "skill" }], truncated: true } });
-    await expect.element(screen.getByRole("menuitem", { name: "/skill:review", exact: true })).toBeEnabled();
+    await expect.element(screen.getByRole("button", { name: "/skill:review", exact: true })).toBeEnabled();
     await expect.element(screen.getByText("Only part of the command list is shown.", { exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("menuitem", { name: /^\/(new|compact)\b/ })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: /^\/(new|compact)\b/ })).not.toBeInTheDocument();
     expect(harness.channels).toHaveLength(0);
   } finally { await screen.unmount(); }
 });

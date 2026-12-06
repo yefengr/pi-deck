@@ -1,4 +1,4 @@
-import { syncChatFooterSpace } from "./chat-footer-space";
+import { composerInlinePanelHeight, effectiveFooterHeight, OWN_SEND_START_EVENT, syncChatFooterSpace } from "./chat-footer-space";
 import { FollowMotionClock } from "./timeline-follow-motion";
 import type { ViewportMotionStep } from "./timeline-viewport-coordinator";
 
@@ -38,7 +38,7 @@ export function captureOwnSendLayout(list: HTMLDivElement): OwnSendLayoutCapture
   return Object.freeze({
     list, input, footer, composer: footer?.querySelector<HTMLElement>(".pwa-composer") ?? null,
     top: list.scrollTop, inputHeight: input?.getBoundingClientRect().height ?? 0,
-    footerHeight: footer?.getBoundingClientRect().height ?? 0,
+    footerHeight: footer ? effectiveFooterHeight(footer) : 0,
     footerStyle: (input ? inputOwners.get(input)?.naturalFooterStyle : undefined) ?? footer?.style.height ?? "",
     paddingTop: Number.parseFloat(getComputedStyle(list).paddingTop) || 0,
   });
@@ -78,12 +78,15 @@ export class OwnSendTransition {
       this.input.style.maxHeight = `${Math.max(this.inputHeight, this.inputSize.maximum)}px`;
       this.input.style.height = `${this.inputHeight}px`;
     }
+    if (this.footer) {
+      // 先隐藏并同步清空内嵌面板快照，再恢复不含面板的起点；提前结束时旧面板也不会重新占位。
+      this.footer.dataset.ownSend = "";
+      this.footer.dispatchEvent(new CustomEvent(OWN_SEND_START_EVENT, { bubbles: false }));
+    }
     if (this.footer && this.composer) {
-      // 附件提交会移除卡片，短期保留真实 footer 尺寸并贴底收回；不留下固定占位。
+      // 附件提交会移除卡片，短期保留有效 footer 尺寸并贴底收回；不留下固定占位。
       this.footer.style.height = `${this.footerHeight}px`;
       syncChatFooterSpace(this.list, this.footer);
-      // 标记发送过渡：输入区内的提示行在此期间即时变化，不与回缩争抢高度（DESIGN「输入区内的增减」）。
-      this.footer.dataset.ownSend = "";
     }
     this.paddingTop = capture.paddingTop;
     this.clock = new FollowMotionClock(this.list);
@@ -92,8 +95,8 @@ export class OwnSendTransition {
   get naturalFooterStyle(): string { return this.footerStyle; }
 
   get naturalChrome(): number | null {
-    if (!this.composer || !this.input) return null;
-    return this.composer.getBoundingClientRect().height - this.input.getBoundingClientRect().height;
+    if (!this.composer || !this.input || !this.footer) return null;
+    return this.composer.getBoundingClientRect().height - this.input.getBoundingClientRect().height - composerInlinePanelHeight(this.footer);
   }
 
   /** 返回当前帧的滚动目标；后续布局只更新目标，时钟不会重启。滚动由协调器按目标平滑追赶，本过程只拥有输入区尺寸。 */
@@ -108,7 +111,7 @@ export class OwnSendTransition {
     let remainingShrink = 0;
     if (this.footer && this.composer) {
       const actualInput = this.input?.getBoundingClientRect().height ?? 0;
-      const target = this.composer.getBoundingClientRect().height + (size ? size.height - actualInput : 0);
+      const target = this.composer.getBoundingClientRect().height - composerInlinePanelHeight(this.footer) + (size ? size.height - actualInput : 0);
       const height = this.footerHeight + (target - this.footerHeight) * progress;
       this.footer.style.height = `${height}px`;
       // 输入区浮在列表之上：同帧同步底部留白，下面读取的 scrollHeight 才对应本帧的输入区高度。

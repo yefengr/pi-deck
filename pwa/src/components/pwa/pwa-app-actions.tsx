@@ -10,6 +10,7 @@ type MessageActionsProps = {
   showRetry: boolean;
   showLatest: boolean;
   unreadOutput: number;
+  inlinePanelActive?: boolean;
   onRetry: () => void;
   onLatest: () => void;
 };
@@ -21,7 +22,7 @@ type StatusErrorProps = {
 
 
 
-export function PwaMessageActions({ show, showRetry, showLatest, unreadOutput, onRetry, onLatest }: MessageActionsProps) {
+export function PwaMessageActions({ show, showRetry, showLatest, unreadOutput, onRetry, onLatest, inlinePanelActive = false }: MessageActionsProps) {
   const { t } = useI18n();
   // 两个入口各自进出：一个出现或消失时另一个不重播；离开时保留最后的未读计数，淡出期间文字不变。
   const retry = usePresence(show && showRetry ? true : null);
@@ -29,7 +30,7 @@ export function PwaMessageActions({ show, showRetry, showLatest, unreadOutput, o
   if (retry.rendered === null && latest.rendered === null) return null;
 
   return (
-    <div className="pwa-message-actions">
+    <div className="pwa-message-actions" data-inline-panel-active={inlinePanelActive || undefined} inert={inlinePanelActive} aria-hidden={inlinePanelActive || undefined}>
       {retry.rendered !== null ? <span className="pwa-message-action pwa-presence pwa-presence-float" {...presenceProps(retry)}><Button variant="default" className="pwa-latest-button" type="button" leftSection={<RefreshCw size={16} />} onClick={onRetry}>{t.actions.tryAgain}</Button></span> : null}
       {latest.rendered !== null ? <span className="pwa-message-action pwa-presence pwa-presence-float" {...presenceProps(latest)}><Button variant="default" className="pwa-latest-button" type="button" leftSection={<ArrowDownToLine size={16} />} onClick={onLatest}>{latest.rendered > 0 ? t.actions.newOutput(latest.rendered) : t.actions.latest}</Button></span> : null}
     </div>

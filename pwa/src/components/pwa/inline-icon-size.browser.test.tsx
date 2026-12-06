@@ -1,18 +1,17 @@
-import { createRef, useState } from "react";
+import { createRef } from "react";
 import { ActionIcon, Button } from "@mantine/core";
 import { Bot, Check, CircleAlert, X } from "lucide-react";
 import { afterEach, expect, test } from "vitest";
-import { cdp, page, userEvent } from "vitest/browser";
+import { cdp, page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { ComposerHint } from "./composer-hint";
 import { MessageList } from "./message-list";
-import { ComposerAttachmentMenu, ReadOnlyComposer } from "./message-composer";
+import { ComposerAttachmentPanel, ReadOnlyComposer } from "./message-composer";
 import "./tool-reader.css";
 
 function AttachmentMenuFixture() {
-  const [opened, onChange] = useState(false);
-  return <div data-testid="menu-trigger"><ComposerAttachmentMenu disabled={false} opened={opened} onChange={onChange} onChooseFiles={() => {}} onUseCamera={() => {}} /></div>;
+  return <div className="pwa-composer-inline-panel"><ComposerAttachmentPanel disabled={false} onChooseFiles={() => {}} onUseCamera={() => {}} /></div>;
 }
 
 const sizes = ["standard", "large", "xlarge"] as const;
@@ -84,14 +83,9 @@ test.each(cases)("inline icons follow their own text at $size, touch=$touch", as
   if (touch) expect(pixels(element(".pwa-settings-back svg"), "width")).toBe(22);
   else sameSize(".pwa-settings-back svg", ".pwa-settings-back-label", 2);
 
-  const trigger = element('[data-testid="menu-trigger"] button') as HTMLButtonElement;
-  trigger.focus();
-  await userEvent.click(trigger);
-  await expect.poll(() => document.querySelector('[role="menu"]')).not.toBeNull();
-  sameSize('[role="menuitem"] svg', '[role="menuitem"] .mantine-Menu-itemLabel');
-  expect(element('[role="menu"]').closest(".pwa-root")).not.toBeNull();
-  await userEvent.keyboard("{Escape}");
-  await expect.poll(() => document.querySelector('[role="menu"]')).toBeNull();
-  await expect.poll(() => document.activeElement).toBe(trigger);
+  const row = element("[data-composer-panel-item]");
+  sameSize("[data-composer-panel-item] svg", "[data-composer-panel-item]");
+  expect(row.tagName).toBe("BUTTON");
+  expect(row.closest(".pwa-root")).not.toBeNull();
   await screen.unmount();
 });

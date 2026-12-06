@@ -46,7 +46,7 @@ type TargetSelectionTrayProps = Omit<NewSessionWorkspaceProps, "onManage"> & { d
 
 export function TargetSelectionTray({ target, devices, onSelect, onMore, disabled = false }: TargetSelectionTrayProps) {
   const { t } = useI18n();
-  const { opened, setOpened } = useComposerOverlay();
+  const { opened, providerId, setOpened, closeIfCurrent } = useComposerOverlay();
   const floatingMiddlewares = useFloatingSafeMiddlewares();
   const transitionProps = usePwaMenuTransition();
   const selected = devices.find(({ device }) => device.deviceId === target?.deviceId);
@@ -67,7 +67,7 @@ export function TargetSelectionTray({ target, devices, onSelect, onMore, disable
   };
   const close = (kind: "computer" | "project", next: boolean) => {
     if (next) setOpened(kind);
-    else if (opened === kind) setOpened(null);
+    else closeIfCurrent(kind);
   };
   const stopEscape = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") event.stopPropagation();
@@ -76,21 +76,21 @@ export function TargetSelectionTray({ target, devices, onSelect, onMore, disable
     <div className="pwa-chat-target-triggers">
       <Menu {...menuProps} zIndex="var(--pwa-z-device-panel)" opened={opened === "computer"} onChange={(next) => close("computer", next)}>
         <Menu.Target>
-          <UnstyledButton type="button" className="pwa-chat-target-trigger pwa-chat-target-computer" title={computerLabel} data-testid="chat-target-computer" disabled={disabled}>
+          <UnstyledButton type="button" className="pwa-chat-target-trigger pwa-chat-target-computer" title={computerLabel} data-composer-overlay-trigger={providerId} data-testid="chat-target-computer" disabled={disabled}>
             <Computer size={16} aria-hidden="true" /><span>{computerLabel}</span><ChevronDown className="pwa-chat-target-chevron" size={16} aria-hidden="true" />
           </UnstyledButton>
         </Menu.Target>
-        <Menu.Dropdown inert={opened !== "computer"} aria-hidden={opened !== "computer"} className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true" onKeyDown={stopEscape}>
+        <Menu.Dropdown inert={opened !== "computer"} aria-hidden={opened !== "computer"} data-composer-overlay-scope={providerId} className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true" onKeyDown={stopEscape}>
           {devices.map(({ device, online, projects }) => <Menu.Item key={device.deviceId} data-testid="chat-computer" disabled={!online} aria-label={displayDevice(device)} rightSection={!online ? <span>{t.devices.status.offline}</span> : device.deviceId === target?.deviceId ? <Check className="pwa-chat-target-check" size={16} aria-hidden="true" /> : undefined} onClick={() => onSelect({ deviceId: device.deviceId, projectId: projects[0]?.project_id ?? null })}>{displayDevice(device)}</Menu.Item>)}
         </Menu.Dropdown>
       </Menu>
       <Menu {...menuProps} zIndex="var(--pwa-z-device-panel)" opened={opened === "project"} onChange={(next) => close("project", next)}>
         <Menu.Target>
-          <UnstyledButton type="button" className="pwa-chat-target-trigger pwa-chat-target-project" title={projectLabel} data-testid="chat-target-project" disabled={disabled || !selected}>
+          <UnstyledButton type="button" className="pwa-chat-target-trigger pwa-chat-target-project" title={projectLabel} data-composer-overlay-trigger={providerId} data-testid="chat-target-project" disabled={disabled || !selected}>
             <Folder size={16} aria-hidden="true" /><span>{projectLabel}</span><ChevronDown className="pwa-chat-target-chevron" size={16} aria-hidden="true" />
           </UnstyledButton>
         </Menu.Target>
-        <Menu.Dropdown inert={opened !== "project"} aria-hidden={opened !== "project"} className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true" onKeyDown={stopEscape}>
+        <Menu.Dropdown inert={opened !== "project"} aria-hidden={opened !== "project"} data-composer-overlay-scope={providerId} className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true" onKeyDown={stopEscape}>
           {selected?.projects.map((entry) => <Menu.Item key={entry.project_id} data-testid="chat-project" disabled={!selected.online || Boolean(selected.error)} rightSection={entry.project_id === target?.projectId ? <Check className="pwa-chat-target-check" size={16} aria-hidden="true" /> : undefined} onClick={() => onSelect({ deviceId: selected.device.deviceId, projectId: entry.project_id })}>{entry.name}</Menu.Item>)}
           {selected?.loading ? <Menu.Label role="status">{t.chat.projectsLoading}</Menu.Label> : null}
           {selected?.error ? <Menu.Label role="status">{t.chat.projectsError}</Menu.Label> : null}

@@ -1,13 +1,19 @@
 import { useEffect } from "react";
 
-/** 没有遮罩的浮层：菜单、Popover 与下拉列表。Modal 与 Drawer 自带遮罩，不在此列。 */
-const FLOATING = ".mantine-Menu-dropdown, .mantine-Popover-dropdown";
-/** 浮层自己的触发器：再点一次由它自行收起，不吞。 */
-const OWN_TRIGGER = '[aria-expanded="true"]';
+export const COMPOSER_INLINE_DISMISS_EVENT = "pwa-composer-inline-dismiss";
+const INLINE_PANEL = '[data-composer-inline-panel="open"]';
+/** 没有遮罩的浮层；Modal 与 Drawer 自带遮罩，不在此列。 */
+const FLOATING = `.mantine-Menu-dropdown, .mantine-Popover-dropdown, ${INLINE_PANEL}`;
 /** 松手后合成的 click 最迟在这段时间内到达；过后撤销拦截，避免误吞之后的点按。 */
 const CLICK_FOLLOW_MS = 700;
 
 const swallowed = new WeakSet<Event>();
+const pointerDownOverlays = new WeakSet<Event>();
+
+/** 捕获阶段记录按下瞬间的浮层；同步关闭后，横滑仍须阻断同一次手势。 */
+export function pointerDownHadOverlay(event: Event): boolean {
+  return pointerDownOverlays.has(event);
+}
 
 /** 本次按下是否属于「只关闭浮层」的外部点按；按压反馈据此不显示按下态。 */
 export function outsideTapSwallowed(event: Event): boolean {
@@ -19,10 +25,28 @@ function openFloating(): HTMLElement[] {
     !element.closest('[inert], [aria-hidden="true"]') && element.getClientRects().length > 0);
 }
 
+function allowedTarget(top: HTMLElement, target: Element): boolean {
+  const scope = top.getAttribute("data-composer-overlay-scope");
+  const composerTrigger = target.closest("[data-composer-overlay-trigger]");
+  // 五入口只认最上层的 Provider，绝不回落到通用展开态触发器例外。
+  if (composerTrigger) return Boolean(scope && scope === composerTrigger.getAttribute("data-composer-overlay-trigger"));
+  if (top.contains(target)) return true;
+  if (top.matches(`${INLINE_PANEL}[data-composer-slash-typed="true"]`)) {
+    const input = target.closest(".pwa-composer-input");
+    return Boolean(scope && input?.getAttribute("data-composer-overlay-scope") === scope);
+  }
+  if (top.matches(INLINE_PANEL)) return false;
+  const trigger = target.closest('[aria-expanded="true"]');
+  if (!trigger) return false;
+  const controls = trigger.getAttribute("aria-controls")?.split(/\s+/);
+  const labelledBy = top.getAttribute("aria-labelledby")?.split(/\s+/);
+  return Boolean((top.id && controls?.includes(top.id)) || (trigger.id && labelledBy?.includes(trigger.id)));
+}
+
 /**
- * 触屏上，菜单或弹层打开时点它外面只关闭它，这一下不再落到下方控件（与系统菜单一致）。
- * 关闭仍由 Mantine 的外部按下监听完成；这里只取消随后的点按：touchend 取消默认行为（不合成 click、不移动焦点），
- * 并在捕获阶段拦下仍然到达的 click。鼠标与触控笔不受影响；手指滑动成滚动时没有点按可吞，滚动照常。
+ * 触屏点外只关闭最上层，不把合成 click 传给下方控件；内嵌面板显式关闭，Portal 仍由 Mantine 关闭。
+ * touchend 取消默认行为以阻止点击与移焦，捕获阶段继续拦截仍然到达的 click；纵向拖动滚动照常。
+ * 鼠标与触控笔不吞 click，由各浮层自己的点外监听处理。
  */
 export function useOutsideTapGuard(): void {
   useEffect(() => {
@@ -35,13 +59,14 @@ export function useOutsideTapGuard(): void {
     };
     const down = (event: PointerEvent) => {
       disarm();
+      // 先冻结，再通知关闭；useSwipe 的冒泡监听不得误把同一次按下视为无浮层起手。
+      const top = openFloating().at(-1);
+      if (top) pointerDownOverlays.add(event);
       if (event.pointerType !== "touch" || !event.isPrimary || !(event.target instanceof Element)) return;
-      const floating = openFloating();
-      // 多个浮层叠放时以最后挂载的为最上层：点在它之外（包括下层浮层内）都只关闭它。
-      const top = floating[floating.length - 1];
-      if (!top || top.contains(event.target) || event.target.closest(OWN_TRIGGER)) return;
+      if (!top || allowedTarget(top, event.target)) return;
       armed = true;
       swallowed.add(event);
+      if (top.matches(INLINE_PANEL)) top.dispatchEvent(new CustomEvent(COMPOSER_INLINE_DISMISS_EVENT, { bubbles: true }));
     };
     const touchEnd = (event: TouchEvent) => {
       if (armed && event.cancelable) event.preventDefault();

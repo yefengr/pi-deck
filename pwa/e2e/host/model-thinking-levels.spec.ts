@@ -18,12 +18,12 @@ test("真实 Host：切换模型后更新可选思考档位和实际生效值", 
     const options = thinking.locator(".pwa-command-choice");
     const openThinking = async () => {
       await chip.click();
-      await page.getByRole("menuitem", { name: /^思考级别/ }).click();
+      await page.getByRole("button", { name: /^思考级别/ }).click();
     };
     const changeModel = async (id: string, label: RegExp) => {
       await chip.click();
-      await page.getByRole("menuitem", { name: /^切换模型/ }).click();
-      await page.getByRole("menuitem", { name: new RegExp(`\\b${id}\\b`) }).click();
+      await page.getByRole("button", { name: /^切换模型/ }).click();
+      await page.getByRole("button", { name: new RegExp(`\\b${id}\\b`) }).click();
       await expect(chip).toHaveAccessibleName(label);
     };
 
@@ -38,7 +38,7 @@ test("真实 Host：切换模型后更新可选思考档位和实际生效值", 
     await changeModel("synthetic-thinking", /Synthetic reasoning/);
     await openThinking();
     await expect(options).toHaveText(["off", "minimal", "low", "medium", "high"]);
-    await thinking.getByRole("menuitem", { name: "low", exact: true }).click();
+    await thinking.getByRole("button", { name: "low", exact: true }).click();
     await expect(chip).toHaveAccessibleName(/Synthetic reasoning.*思考级别 low$/);
 
     await changeModel("synthetic-1", /思考级别 off$/);

@@ -1,0 +1,303 @@
+import { createContext, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { hasKeyboardOverlay, ignoreShortcutEvent } from "@/lib/pwa/keyboard-shortcuts";
+import { pwaContentEasing, pwaMotionShiftDisabled, usePwaMotionDuration } from "./use-pwa-motion";
+import { COMPOSER_INLINE_DISMISS_EVENT } from "./use-outside-tap-guard";
+import type { ComposerOverlay } from "./composer-overlay";
+import "./composer-inline-panel.css";
+
+export type InlinePanelKind = Exclude<ComposerOverlay, "computer" | "project" | null>;
+export type ComposerInlinePanelHandle = {
+  forceClose: () => void;
+  focusItem: (last?: boolean) => boolean;
+  element: () => HTMLDivElement | null;
+};
+
+type Props = {
+  opened: InlinePanelKind | null;
+  providerId: string;
+  id: string;
+  label: string;
+  scopeKey?: string;
+  slashTyped: boolean;
+  skipExit: boolean;
+  viewKey?: string;
+  children: ReactNode;
+  onDismiss: (immediate?: boolean) => void;
+  onExited: () => void;
+  onActiveChange?: (active: boolean) => void;
+};
+
+export const ComposerPanelFrozenContext = createContext(false);
+type Snapshot = { kind: InlinePanelKind; label: string; children: ReactNode };
+const MAX_PANEL_HEIGHT = 240;
+const VIEWPORT_FRACTION = 0.32;
+const FALLBACK_HIT_TARGET = 44;
+const number = (style: CSSStyleDeclaration, name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
+
+/** 所有锚点都用绘制坐标；卡片中的临时高度先扣掉，固定装饰只在此扣一次。 */
+export function composerPanelAvailableHeight(card: HTMLElement): number {
+  const viewport = window.visualViewport;
+  const viewportTop = viewport?.offsetTop ?? 0;
+  const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+  const column = card.closest(".pwa-workspace-column, .pwa-workspace-body")?.getBoundingClientRect();
+  const safeTop = number(getComputedStyle(document.documentElement), "--pwa-safe-top");
+  const top = Math.max(column?.top ?? (viewportTop + safeTop), viewportTop + safeTop);
+  const bottom = Math.min(column?.bottom ?? viewportBottom, viewportBottom);
+  const rect = card.getBoundingClientRect();
+  const slot = card.querySelector<HTMLElement>(".pwa-composer-panel-slot");
+  const slotHeight = slot?.getBoundingClientRect().height ?? 0;
+  const fixedHeight = rect.height - slotHeight;
+  const tray = card.parentElement?.querySelector<HTMLElement>(".pwa-composer-grow:not(.pwa-composer-panel-slot)");
+  const trayHeight = tray?.getBoundingClientRect().height ?? 0;
+  const style = getComputedStyle(card);
+  const panel = slot?.querySelector<HTMLElement>(".pwa-composer-inline-panel");
+  const decoration = panel ? (() => {
+    const computed = getComputedStyle(panel);
+    return number(computed, "padding-top") + number(computed, "padding-bottom")
+      + number(computed, "border-bottom-width") + number(computed, "margin-bottom");
+  })() : number(style, "--pwa-space-xs") * 2 + number(style, "--pwa-hairline");
+  const anchor = rect.bottom - fixedHeight;
+  if (rect.bottom > bottom || anchor - trayHeight < top || rect.bottom - fixedHeight < top) return 0;
+  // dvh 不等同于缩放后的 visualViewport.height；用真实 dvh 探针读取 CSS 的设计上限。
+  const probe = document.createElement("div");
+  probe.style.height = "100dvh";
+  probe.style.position = "absolute";
+  probe.style.visibility = "hidden";
+  card.append(probe);
+  const dvh = probe.getBoundingClientRect().height;
+  probe.remove();
+  const available = Math.floor(Math.min(MAX_PANEL_HEIGHT, VIEWPORT_FRACTION * dvh, anchor - trayHeight - top - decoration));
+  const hitTarget = number(style, "--pwa-hit-target") || FALLBACK_HIT_TARGET;
+  return available >= hitTarget ? available : 0;
+}
+
+/** 聚焦只滚自己的滚区，不让裁切层或主工作区被浏览器连带滚动。 */
+export function focusComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
+  item.focus({ preventScroll: true });
+  const bounds = scroll.getBoundingClientRect();
+  const row = item.getBoundingClientRect();
+  if (row.top < bounds.top) scroll.scrollTop -= bounds.top - row.top;
+  else if (row.bottom > bounds.bottom) scroll.scrollTop += row.bottom - bounds.bottom;
+}
+
+function panelItems(scroll: HTMLElement | null) {
+  return [...scroll?.querySelectorAll<HTMLButtonElement>("[data-composer-panel-item]:not(:disabled)") ?? []];
+}
+
+function topComposerPanel(slot: HTMLElement) {
+  const overlays = [...document.querySelectorAll<HTMLElement>('.mantine-Menu-dropdown, .mantine-Popover-dropdown, [data-composer-inline-panel="open"], [role="dialog"], [role="alertdialog"]')]
+    .filter(element => !element.closest('[inert], [aria-hidden="true"]') && element.getClientRects().length && getComputedStyle(element).visibility !== "hidden");
+  const layer = (element: HTMLElement) => {
+    let current: HTMLElement | null = element;
+    while (current) {
+      const value = Number.parseInt(getComputedStyle(current).zIndex, 10);
+      if (Number.isFinite(value)) return value;
+      current = current.parentElement;
+    }
+    return 0;
+  };
+  return overlays.sort((a, b) => layer(a) - layer(b)).at(-1) === slot;
+}
+
+/** 自有退出时钟：普通退场保留快照；强关和 reduce 同步清空并交接。 */
+export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(function ComposerInlinePanel({
+  opened, providerId, id, label, scopeKey, slashTyped, skipExit, viewKey, children, onDismiss, onExited, onActiveChange,
+}, ref) {
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const slotRef = useRef<HTMLDivElement>(null);
+  const clipRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const animationRef = useRef<Animation | null>(null);
+  const current = useRef({ onDismiss, onExited, onActiveChange, opened });
+  useLayoutEffect(() => { current.current = { onDismiss, onExited, onActiveChange, opened }; });
+  const exitDuration = usePwaMotionDuration("--pwa-duration-collapse-out");
+  const resizeDuration = usePwaMotionDuration("--pwa-duration-menu-resize");
+  const viewDuration = usePwaMotionDuration("--pwa-duration-menu-view");
+  const clearTimer = () => { if (timerRef.current !== null) clearTimeout(timerRef.current); timerRef.current = null; };
+  const forceClose = () => {
+    clearTimer();
+    animationRef.current?.cancel();
+    if (slotRef.current) { slotRef.current.style.display = "none"; slotRef.current.inert = true; }
+    setSnapshot(null);
+    current.current.onActiveChange?.(false);
+    current.current.onExited();
+  };
+  useImperativeHandle(ref, () => ({
+    forceClose,
+    element: () => slotRef.current,
+    focusItem: (last = false) => {
+      const scroll = scrollRef.current;
+      const items = panelItems(scroll);
+      const item = items[last ? items.length - 1 : 0];
+      if (!scroll || !item || slotRef.current?.inert) return false;
+      focusComposerPanelItem(scroll, item);
+      return true;
+    },
+  }));
+  const live = opened ? { kind: opened, label, children } : null;
+  const rendered = live ?? snapshot;
+
+  useLayoutEffect(() => {
+    if (!opened) return;
+    clearTimer();
+    slotRef.current?.style.removeProperty("display");
+    setSnapshot({ kind: opened, label, children });
+  }, [opened, label, children]);
+  useLayoutEffect(() => {
+    clearTimer();
+    if (opened || !snapshot) return;
+    if (skipExit || pwaMotionShiftDisabled(slotRef.current!)) { forceClose(); return; }
+    animationRef.current?.cancel();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      setSnapshot(null);
+    }, exitDuration);
+    return clearTimer;
+    // 关闭后的内容与入口冻结；异步回包不重置退出时钟。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened, scopeKey, skipExit, exitDuration]);
+
+  const wasActive = useRef(false);
+  useLayoutEffect(() => {
+    const active = rendered !== null;
+    if (wasActive.current === active) return;
+    wasActive.current = active;
+    current.current.onActiveChange?.(active);
+    if (!active) current.current.onExited();
+  }, [rendered]);
+  useLayoutEffect(() => () => {
+    clearTimer();
+    animationRef.current?.cancel();
+    current.current.onActiveChange?.(false);
+  }, [scopeKey]);
+
+  useEffect(() => {
+    const slot = slotRef.current;
+    if (!opened || !slot) return;
+    const dismiss = () => current.current.onDismiss();
+    const outside = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || !topComposerPanel(slot)) return;
+      const target = event.target;
+      if (!(target instanceof Element) || slot.contains(target)) return;
+      if (target.closest("[data-composer-overlay-trigger]")?.getAttribute("data-composer-overlay-trigger") === providerId) return;
+      if (slashTyped && target.closest(".pwa-composer-input")?.getAttribute("data-composer-overlay-scope") === providerId) return;
+      dismiss();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || ignoreShortcutEvent(event) || hasKeyboardOverlay(document, slot)) return;
+      event.preventDefault();
+      dismiss();
+    };
+    slot.addEventListener(COMPOSER_INLINE_DISMISS_EVENT, dismiss);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape);
+    return () => {
+      slot.removeEventListener(COMPOSER_INLINE_DISMISS_EVENT, dismiss);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [opened, providerId, slashTyped]);
+
+  useLayoutEffect(() => {
+    const slot = slotRef.current;
+    const card = slot?.closest<HTMLElement>(".pwa-composer-card");
+    if (!opened || !card || !slot) return;
+    let lastHeight: number | null = null;
+    let rafId: number | null = null;
+    const measure = () => {
+      const height = composerPanelAvailableHeight(card);
+      if (!height) { current.current.onDismiss(true); return; }
+      if (height === lastHeight) return;
+      lastHeight = height;
+      slot.style.setProperty("--pwa-composer-panel-max-height", `${height}px`);
+    };
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => { rafId = null; measure(); });
+    };
+    measure();
+    const observer = new ResizeObserver(scheduleMeasure);
+    const targets = [card.closest(".pwa-workspace-column, .pwa-workspace-body"), card, card.parentElement];
+    targets.forEach(target => { if (target) observer.observe(target); });
+    const mutation = new MutationObserver(scheduleMeasure);
+    mutation.observe(document.documentElement, { attributes: true, attributeFilter: ["data-soft-keyboard"] });
+    const footer = card.closest(".pwa-chat-footer");
+    let frame: number | null = null;
+    const track = () => { measure(); frame = requestAnimationFrame(track); };
+    const start = (event: Event) => {
+      if ((event as TransitionEvent).propertyName !== "transform" || event.target !== footer || frame !== null) return;
+      frame = requestAnimationFrame(track);
+    };
+    const end = (event: Event) => {
+      if ((event as TransitionEvent).propertyName !== "transform" || event.target !== footer) return;
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      measure();
+    };
+    footer?.addEventListener("transitionrun", start);
+    footer?.addEventListener("transitionend", end);
+    footer?.addEventListener("transitioncancel", end);
+    window.visualViewport?.addEventListener("resize", scheduleMeasure);
+    window.visualViewport?.addEventListener("scroll", scheduleMeasure);
+    window.addEventListener("resize", scheduleMeasure);
+    return () => {
+      observer.disconnect(); mutation.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (frame !== null) cancelAnimationFrame(frame);
+      footer?.removeEventListener("transitionrun", start);
+      footer?.removeEventListener("transitionend", end);
+      footer?.removeEventListener("transitioncancel", end);
+      window.visualViewport?.removeEventListener("resize", scheduleMeasure);
+      window.visualViewport?.removeEventListener("scroll", scheduleMeasure);
+      window.removeEventListener("resize", scheduleMeasure);
+    };
+  }, [opened, scopeKey]);
+
+  const isOpen = opened !== null;
+  useLayoutEffect(() => {
+    const clip = clipRef.current;
+    const panel = clip?.firstElementChild as HTMLElement | null;
+    if (!clip || !panel || !isOpen) return;
+    if (pwaMotionShiftDisabled(clip)) animationRef.current?.cancel();
+    let height = panel.getBoundingClientRect().height;
+    const observer = new ResizeObserver(() => {
+      const next = panel.getBoundingClientRect().height;
+      if (height === next) return;
+      const from = animationRef.current?.playState === "running" ? clip.getBoundingClientRect().height : height;
+      animationRef.current?.cancel();
+      height = next;
+      if (pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
+      animationRef.current = clip.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: resizeDuration, easing: pwaContentEasing(clip) });
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [isOpen, resizeDuration]);
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!opened || !scroll) return;
+    scroll.scrollTop = 0;
+    if (!pwaMotionShiftDisabled(scroll)) scroll.firstElementChild?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: viewDuration, easing: pwaContentEasing(scroll) });
+  }, [opened, viewKey, viewDuration]);
+
+  if (!rendered) return null;
+  return <div ref={slotRef} id={id} className="pwa-composer-grow pwa-composer-panel-slot" role="region" aria-label={rendered.label}
+    data-presence={opened ? "present" : "leaving"} inert={!opened} aria-hidden={!opened || undefined}
+    data-composer-inline-panel={opened ? "open" : undefined} data-composer-overlay-scope={providerId}
+    data-composer-slash-typed={opened === "commands" && slashTyped ? "true" : undefined}>
+    <div ref={clipRef} className="pwa-composer-inline-panel-clip"><div className="pwa-composer-inline-panel">
+      <div ref={scrollRef} className="pwa-composer-inline-panel-scroll" onKeyDown={event => {
+        if (ignoreShortcutEvent(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        const scroll = event.currentTarget;
+        const items = panelItems(scroll);
+        if (!items.length) return;
+        const current = items.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+          : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+        event.preventDefault();
+        focusComposerPanelItem(scroll, items[next]);
+      }}><ComposerPanelFrozenContext.Provider value={!opened}>{rendered.children}</ComposerPanelFrozenContext.Provider></div>
+    </div></div>
+  </div>;
+});

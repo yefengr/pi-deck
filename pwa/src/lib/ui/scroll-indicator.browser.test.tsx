@@ -32,7 +32,7 @@ const containerSelectors = [
   ".pwa-code-block pre",
   ".pwa-file-reader-scroll",
   ".pwa-queued-message-list",
-  ".pwa-command-menu-dropdown",
+  ".pwa-composer-inline-panel-scroll",
   ".pwa-settings-view",
   ".pwa-workspace-state",
 ];

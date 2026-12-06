@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ComposerAttachmentMenu, MessageComposer } from "./message-composer";
+import { ComposerAttachmentPanel, MessageComposer } from "./message-composer";
 import { PwaUiProvider } from "./pwa-ui-provider";
 
 const commonProps = {
@@ -78,13 +78,12 @@ test("command and model settings can be disabled independently of draft and send
   expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('readOnly=""');
 });
 
-test("renders the opened Mantine attachment menu", () => {
-  const html = renderToStaticMarkup(<PwaUiProvider><ComposerAttachmentMenu disabled={false} opened onChange={() => {}} onChooseFiles={() => {}} onUseCamera={() => {}} withinPortal={false} /></PwaUiProvider>);
-  expect(button(html, "Add attachments")).toContain('aria-expanded="true"');
+test("renders native attachment panel buttons without a Portal menu", () => {
+  const html = renderToStaticMarkup(<PwaUiProvider><ComposerAttachmentPanel disabled={false} onChooseFiles={() => {}} onUseCamera={() => {}} /></PwaUiProvider>);
   expect(html).toContain("Choose files");
   expect(html).toContain("Use camera");
-  expect(html).toContain('role="menuitem"');
-  expect(html).toContain("bottom:auto");
+  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
+  expect(html).not.toContain('role="menuitem"');
 });
 
 const reconnectingHint = { text: "Reconnecting…", tone: "neutral" as const, busy: true };
