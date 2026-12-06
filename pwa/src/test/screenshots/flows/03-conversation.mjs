@@ -17,7 +17,7 @@ export async function runConversation({ page, url, layout, step }) {
   const queueBody = queue.locator(".pwa-queued-messages-body");
   const withdraw = (text) => queue.getByRole("article").filter({ has: page.getByText(text, { exact: true }) })
     .getByRole("button", { name: /^撤回编辑/ });
-  const commands = page.getByRole("menu", { name: "Pi 命令", exact: true });
+  const commands = page.getByRole("region", { name: "Pi 命令", exact: true });
   const modelChip = main.getByRole("button", { name: /^模型与思考设置，当前 Atlas Pro/ });
   const modelSettings = page.getByRole("group", { name: "模型与思考", exact: true });
   const models = page.getByRole("group", { name: "切换模型", exact: true });
@@ -99,20 +99,20 @@ export async function runConversation({ page, url, layout, step }) {
     await action(composer);
     await composer.press("/");
     await expect(composer).toHaveValue("/");
-    await expect(commands.getByRole("menuitem", { name: "/skill:review", exact: true })).toBeEnabled();
-    await expect(commands.getByRole("menuitem", { name: /^\/compact/ })).toBeDisabled();
+    await expect(commands.getByRole("button", { name: "/skill:review", exact: true })).toBeEnabled();
+    await expect(commands.getByRole("button", { name: /^\/compact/ })).toBeDisabled();
   });
-  await step("关闭 Pi 命令菜单，打开模型与思考设置", async () => {
+  await step("关闭 Pi 命令面板，打开模型与思考设置", async () => {
     await page.keyboard.press("Escape");
     await expect(commands).toHaveCount(0);
     await action(modelChip);
-    await expect(modelSettings.getByRole("menuitem", { name: /^切换模型/ })).toBeEnabled();
-    await expect(modelSettings.getByRole("menuitem", { name: /^思考级别/ })).toBeVisible();
+    await expect(modelSettings.getByRole("button", { name: /^切换模型/ })).toBeEnabled();
+    await expect(modelSettings.getByRole("button", { name: /^思考级别/ })).toBeVisible();
   });
   await step("进入切换模型二级页", async () => {
-    await action(modelSettings.getByRole("menuitem", { name: /^切换模型/ }));
-    await expect(models.getByRole("menuitem", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-    await expect(models.getByRole("menuitem", { name: /local \/ Cedar Code/ })).toBeEnabled();
+    await action(modelSettings.getByRole("button", { name: /^切换模型/ }));
+    await expect(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+    await expect(models.getByRole("button", { name: /local \/ Cedar Code/ })).toBeEnabled();
     await expect(modelSettings).toHaveCount(0);
   });
 

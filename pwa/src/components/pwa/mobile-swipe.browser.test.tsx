@@ -6,6 +6,9 @@ import { render } from "vitest-browser-react";
 import { Menu } from "@mantine/core";
 import { enableTouch, pointer, resetTouch, syntheticCapture, syntheticSwipe, touch, touchDrag, touchOrigin, touchTap } from "@/test/browser/swipe";
 import { useSettingsRoute } from "@/lib/pwa/settings-route";
+import { hasKeyboardOverlay, isAppleKeyboard } from "@/lib/pwa/keyboard-shortcuts";
+import { COMPOSER_INLINE_DISMISS_EVENT, pointerDownHadOverlay } from "./use-outside-tap-guard";
+import { swipeBlocked } from "./swipe-guards";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { PwaAppShell } from "./pwa-app-shell";
 import { PwaWorkspaceLayout } from "./pwa-workspace-layout";
@@ -70,6 +73,19 @@ async function setup(synthetic = true, empty = false) {
   return { screen, main, child, clicks };
 }
 const navigationOpen = () => document.querySelector(".pwa-session-trigger")?.getAttribute("aria-expanded") === "true";
+
+function appendInlinePanel(main: HTMLElement, dismiss = false) {
+  const panel = document.createElement("div");
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", "Composer tools");
+  panel.setAttribute("data-composer-inline-panel", "open");
+  panel.setAttribute("data-composer-overlay-scope", "swipe-composer");
+  panel.style.cssText = "position:absolute;right:0;top:400px;width:80px;height:44px";
+  panel.textContent = "Tools";
+  if (dismiss) panel.addEventListener(COMPOSER_INLINE_DISMISS_EVENT, () => panel.remove());
+  main.closest(".pwa-root")!.append(panel);
+  return panel;
+}
 
 beforeEach(async () => {
   window.history.replaceState(null, "", "/app");
@@ -146,6 +162,67 @@ test("G1 dynamically blocks actual command menu and session status drawer", asyn
   await expect.poll(() => document.activeElement?.classList.contains("pwa-session-status-trigger")).toBe(true);
 });
 
+test("G1 keeps the pointerdown overlay snapshot after synchronous inline dismissal", async () => {
+  const { child, main } = await setup();
+  const panel = appendInlinePanel(main, true);
+  const down = new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType: "touch", isPrimary: true });
+  child.dispatchEvent(down);
+  expect(panel.isConnected).toBe(false);
+  expect(pointerDownHadOverlay(down)).toBe(true);
+  expect(swipeBlocked(main)).toBe(false);
+  pointer(child, "pointermove", 50);
+  pointer(main, "pointerup", 100);
+  expect(navigationOpen()).toBe(false);
+  syntheticSwipe(child);
+  await expect.poll(navigationOpen).toBe(true);
+});
+
+test("G1 rechecks non-menu inline panels at commit and ignores their exiting markers", async () => {
+  const { child, main } = await setup();
+  pointer(child, "pointerdown");
+  pointer(child, "pointermove", 50);
+  const panel = appendInlinePanel(main);
+  expect(swipeBlocked(main)).toBe(true);
+  pointer(main, "pointerup", 100);
+  expect(navigationOpen()).toBe(false);
+  panel.inert = true;
+  expect(swipeBlocked(main)).toBe(false);
+  panel.inert = false;
+  panel.setAttribute("aria-hidden", "true");
+  expect(swipeBlocked(main)).toBe(false);
+  panel.remove();
+});
+
+test.each(["\\", ",", "/"])("desktop global shortcut %s respects inline panels and the shared exclude parameter", async (key) => {
+  await resetTouch();
+  await page.viewport(1280, 900);
+  const { main } = await setup(false);
+  const root = main.closest<HTMLElement>(".pwa-root")!;
+  const panel = appendInlinePanel(main);
+  expect(hasKeyboardOverlay(root)).toBe(true);
+  expect(hasKeyboardOverlay(root, panel)).toBe(false);
+  const higher = document.createElement("div");
+  higher.setAttribute("role", "dialog");
+  higher.textContent = "Higher overlay";
+  root.append(higher);
+  expect(hasKeyboardOverlay(root, panel)).toBe(true);
+  higher.remove();
+  const dispatch = () => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...(isAppleKeyboard() ? { metaKey: true } : { ctrlKey: true }) });
+    document.body.dispatchEvent(event);
+    return event;
+  };
+  expect(dispatch().defaultPrevented).toBe(false);
+  expect(root.hasAttribute("data-sidebar-collapsed")).toBe(false);
+  expect(root.dataset.view).toBe("workspace");
+  expect(document.querySelector(".pwa-keyboard-dialog")).toBeNull();
+  panel.remove();
+  expect(dispatch().defaultPrevented).toBe(true);
+  if (key === "\\") await expect.poll(() => root.hasAttribute("data-sidebar-collapsed")).toBe(true);
+  else if (key === ",") await expect.poll(() => root.dataset.view).toBe("settings");
+  else await expect.poll(() => document.querySelector(".pwa-keyboard-dialog")).not.toBeNull();
+});
+
 test("G1 rechecks overlays at commit", async () => {
   const { child, main } = await setup();
   pointer(child, "pointerdown"); pointer(child, "pointermove", 50);
@@ -186,6 +263,27 @@ test("G1 cancels when settings opens and covers the existing scrollable empty st
   pointer(main, "pointerup", 100);
   expect(navigationOpen()).toBe(false);
   expect(getComputedStyle(main).touchAction).toBe("pan-y");
+});
+
+test("CDP a touch swipe that dismisses an inline panel never opens navigation", async () => {
+  const { child, main } = await setup(false);
+  const panel = appendInlinePanel(main, true);
+  await touchDrag(touchOrigin(child), 110, 0);
+  expect(panel.isConnected).toBe(false);
+  expect(navigationOpen()).toBe(false);
+  await touchDrag(touchOrigin(child), 110, 0);
+  await expect.poll(navigationOpen).toBe(true);
+});
+
+test("CDP dismissing an inline panel still allows the same vertical drag to scroll messages", async () => {
+  const { main, screen } = await setup(false);
+  const panel = appendInlinePanel(main, true);
+  const scroll = screen.getByTestId("messages").element() as HTMLElement;
+  const before = scroll.scrollTop;
+  await touchDrag(touchOrigin(scroll, 180, 300), 0, -160);
+  expect(panel.isConnected).toBe(false);
+  await expect.poll(() => Math.round(scroll.scrollTop)).toBeGreaterThan(Math.round(before));
+  expect(navigationOpen()).toBe(false);
 });
 
 test("CDP G1 starts on a body child with implicit capture and commits after capture transfer", async () => {

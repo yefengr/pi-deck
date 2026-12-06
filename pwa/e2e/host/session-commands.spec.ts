@@ -48,7 +48,7 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
 
     await composer.fill("");
     await composer.pressSequentially("/skill:deck-a1");
-    const command = page.getByRole("menuitem", { name: `/skill:${SKILL_NAME}`, exact: true });
+    const command = page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: `/skill:${SKILL_NAME}`, exact: true });
     await expect(command).toBeVisible();
     await command.click();
     await expect(composer).toHaveValue(`/skill:${SKILL_NAME} `);

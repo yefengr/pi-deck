@@ -153,26 +153,26 @@ export async function runWorkspace({ page, url, layout, step }) {
     expectNoWorkerRequests(await audit());
   });
   await step("预选目录中的模型，核对该模型支持的思考级别", async () => {
-    const settings = page.getByRole("menu", { name: /模型与思考/ });
+    const settings = page.getByRole("region", { name: "模型与思考", exact: true });
     await action(modelChip(DEMO_LAUNCH_MODEL));
-    await action(settings.getByRole("menuitem", { name: /^切换模型/ }));
-    await expect(settings.getByRole("menuitem", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-    await action(settings.getByRole("menuitem", { name: /local \/ Cedar Code/ }));
+    await action(settings.getByRole("button", { name: /^切换模型/ }));
+    await expect(settings.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+    await action(settings.getByRole("button", { name: /local \/ Cedar Code/ }));
     await action(modelChip(DEMO_LAUNCH_ALTERNATIVE));
-    await action(settings.getByRole("menuitem", { name: /^思考级别/ }));
+    await action(settings.getByRole("button", { name: /^思考级别/ }));
     const levels = settings.getByRole("group", { name: "思考级别", exact: true });
-    await expect(levels.getByRole("menuitem", { name: /^off/ })).toHaveAttribute("data-selected", "true");
-    await expect(levels.getByRole("menuitem", { name: /^(medium|high)/ })).toHaveCount(0);
+    await expect(levels.getByRole("button", { name: /^off/ })).toHaveAttribute("data-selected", "true");
+    await expect(levels.getByRole("button", { name: /^(medium|high)/ })).toHaveCount(0);
     await action(modelChip(DEMO_LAUNCH_ALTERNATIVE));
     await expect(settings).toHaveCount(0);
     expectNoWorkerRequests(await audit());
   });
-  await step("切到 Pi 命令菜单，插入静态 Skill 作为草稿", async () => {
-    const commands = page.getByRole("menu", { name: "Pi 命令", exact: true });
+  await step("切到 Pi 命令面板，插入静态 Skill 作为草稿", async () => {
+    const commands = page.getByRole("region", { name: "Pi 命令", exact: true });
     await action(main.getByRole("button", { name: "Pi 命令", exact: true }));
-    await expect(commands.getByRole("menuitem", { name: `/${DEMO_LAUNCH_PROMPT}`, exact: true })).toBeEnabled();
-    await expect(commands.getByRole("menuitem", { name: /^\/(new|compact)\b/ })).toHaveCount(0);
-    await action(commands.getByRole("menuitem", { name: `/${DEMO_LAUNCH_SKILL}`, exact: true }));
+    await expect(commands.getByRole("button", { name: `/${DEMO_LAUNCH_PROMPT}`, exact: true })).toBeEnabled();
+    await expect(commands.getByRole("button", { name: /^\/(new|compact)\b/ })).toHaveCount(0);
+    await action(commands.getByRole("button", { name: `/${DEMO_LAUNCH_SKILL}`, exact: true }));
     await expect(main.getByTestId("chat-first-input")).toHaveValue(`/${DEMO_LAUNCH_SKILL} `);
     await expect(send).toBeEnabled();
     const protocol = await audit();

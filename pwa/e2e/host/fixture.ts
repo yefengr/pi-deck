@@ -140,7 +140,7 @@ export async function renewSession(page: Page, world: World, wire: { received: W
   const offset = wire.received.length;
   const original = (await world.cli("ps"))[0];
   await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
-  await page.getByRole("menuitem", { name: /\/new.*新会话/ }).click();
+  await page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: /\/new.*新会话/ }).click();
   const confirm = page.getByRole("dialog", { name: "开始新会话？" });
   await confirm.getByRole("button", { name: "开始新会话", exact: true }).click();
   await expect.poll(() => wire.received.slice(offset).map(inner).some((frame) => frame?.type === "action_ok" && frame.action === "session_new")).toBe(true);

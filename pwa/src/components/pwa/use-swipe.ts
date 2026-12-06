@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { beginSwipe, cancelSwipe, finishSwipe, IDLE_SWIPE, moveSwipe, projectedCommit, trackedDistance, type SwipeDirection, type SwipePoint, type SwipeState } from "./swipe-gesture";
 import { swipeBlocked, swipeEdgeExcluded, swipeStartExcluded } from "./swipe-guards";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
+import { pointerDownHadOverlay } from "./use-outside-tap-guard";
 
 /**
  * 手势无法继续的原因：
@@ -76,7 +77,7 @@ export function useSwipe(element: HTMLElement | null, options: SwipeOptions): vo
       if (state.phase !== "idle" && event.pointerType === "touch" && event.pointerId !== state.pointerId) cancel("interrupted");
     };
     const down = (event: PointerEvent) => {
-      if (state.phase !== "idle" || unavailable() || swipeStartExcluded(element, event.target, optionsRef.current.direction)) return;
+      if (state.phase !== "idle" || pointerDownHadOverlay(event) || unavailable() || swipeStartExcluded(element, event.target, optionsRef.current.direction)) return;
       state = beginSwipe(state, coordinates(event), optionsRef.current.direction, event.pointerType, event.isPrimary);
       if (state.phase !== "idle") window.addEventListener("pointerdown", secondPointer, { capture: true, passive: true });
     };

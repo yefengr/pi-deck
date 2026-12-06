@@ -22,7 +22,7 @@ async function openModels() {
 async function closeOverlay() {
   await userEvent.keyboard("{Escape}");
   await expect.poll(historyOpen).toBe(false);
-  await expect.poll(() => document.querySelector('[role="dialog"], [role="menu"]')).toBeNull();
+  await expect.poll(() => document.querySelector('[role="dialog"], [data-composer-inline-panel="open"]')).toBeNull();
 }
 async function next(step: number) {
   await page.getByRole("button", { name: "下一步", exact: true }).click();
@@ -89,12 +89,12 @@ test("model failure preserves menu context and its real retry switches to succes
   await render(<UiStateGalleryPage />);
   await choose("models-error");
   await openModels();
-  const menu = document.querySelector('[role="menu"]')!;
+  const menu = document.querySelector('[data-composer-inline-panel="open"]')!;
   expect(menu.querySelector('[role="status"]')).not.toBeNull();
-  const retry = menu.querySelectorAll<HTMLButtonElement>("[data-menu-item]");
+  const retry = menu.querySelectorAll<HTMLButtonElement>("[data-composer-panel-item]");
   await userEvent.click(retry[retry.length - 1]);
   await expect.poll(() => document.querySelectorAll(".pwa-command-choice").length).toBeGreaterThan(0);
-  expect(document.querySelector('[role="menu"]')).toBe(menu);
+  expect(document.querySelector('[data-composer-inline-panel="open"]')).toBe(menu);
   await closeOverlay();
 });
 
@@ -122,12 +122,12 @@ test.each(["演示命令完成", "取消演示命令"])("pending action is bound
   await userEvent.fill(composer, "命令期间保留草稿");
   await choose("pending");
   expect(composer.readOnly).toBe(true);
-  expect(document.querySelector<HTMLButtonElement>(".pwa-composer-command button")?.disabled).toBe(true);
+  expect(document.querySelector<HTMLButtonElement>('.pwa-composer-tools button:has(.lucide-slash)')?.disabled).toBe(true);
   await page.getByRole("button", { name: action, exact: true }).click();
   expect(input()).toBe(composer);
   expect(composer.readOnly).toBe(false);
   expect(composer.value).toBe("命令期间保留草稿");
-  expect(document.querySelector<HTMLButtonElement>(".pwa-composer-command button")?.disabled).toBe(false);
+  expect(document.querySelector<HTMLButtonElement>('.pwa-composer-tools button:has(.lucide-slash)')?.disabled).toBe(false);
 });
 
 test("history uses the real readonly workspace without borrowing ready live files or unmounting the draft", async () => {

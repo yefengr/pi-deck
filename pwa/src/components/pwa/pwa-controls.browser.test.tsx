@@ -326,7 +326,7 @@ test("a narrow Composer adapts to its own container even on desktop without shri
   const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
   const thinking = document.querySelector<HTMLElement>(".pwa-composer-model-thinking")!;
   expect(getComputedStyle(thinking).display).toBe("none");
-  for (const button of card.querySelectorAll(".pwa-composer-footer button")) {
+  for (const button of card.querySelectorAll(".pwa-composer-footer button:not([hidden])")) {
     const bounds = button.getBoundingClientRect();
     expect(Math.round(bounds.width)).toBeGreaterThanOrEqual(44);
     expect(Math.round(bounds.height)).toBeGreaterThanOrEqual(44);
@@ -344,11 +344,11 @@ function MenuFixture({ position = "top-start", onControl }: { position?: "top-st
   useLayoutEffect(() => { onControl?.(setOpened); }, [onControl]);
   const transition = usePwaMenuTransition();
   return <div style={{ position: "fixed", left: 80, top: 400 }}>
-    <Menu opened={opened} onChange={setOpened} position={position} withinPortal portalProps={{ target: ".pwa-root" }} returnFocus transitionProps={transition}>
+    <Menu radius="lg" opened={opened} onChange={setOpened} position={position} withinPortal portalProps={{ target: ".pwa-root" }} returnFocus transitionProps={transition}>
       <Menu.Target><Button>Menu fixture</Button></Menu.Target>
-      <Menu.Dropdown className="pwa-menu-motion pwa-command-menu-dropdown" inert={!opened}>
-        <Menu.Item className="pwa-command-row pwa-command-choice" data-selected>One line fixture</Menu.Item>
-        <Menu.Item className="pwa-command-row"><span className="pwa-command-copy"><span>Two line fixture</span><small>Secondary fixture</small></span></Menu.Item>
+      <Menu.Dropdown className="pwa-menu-motion" inert={!opened}>
+        <Menu.Item data-selected>One line fixture</Menu.Item>
+        <Menu.Item><span className="pwa-command-copy"><span>Two line fixture</span><small>Secondary fixture</small></span></Menu.Item>
       </Menu.Dropdown>
     </Menu>
     <NavLink className="pwa-nav-session" classNames={{ body: "pwa-nav-link-body", label: "pwa-nav-link-label", description: "pwa-nav-link-description" }} component="button" label="Session fixture" description="Secondary navigation fixture" />

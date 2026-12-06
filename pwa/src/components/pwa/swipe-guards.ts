@@ -5,7 +5,7 @@ const EXCLUDED_START = 'input:not([type="radio"]):not([type="checkbox"]), textar
 /** Safari 标签页左缘属于浏览器后退手势；起点落在此宽度内时不跟手，退回触发式。 */
 export const SWIPE_EDGE_EXCLUSION_PX = 24;
 const STANDALONE_QUERY = "(display-mode: standalone)";
-const BLOCKING_OVERLAY = '[role="dialog"], [role="menu"], [role="listbox"]';
+const BLOCKING_OVERLAY = '[role="dialog"], [role="menu"], [role="listbox"], [data-composer-inline-panel="open"]';
 
 /** 起点祖先中沿手势主轴真正可滚动的区域不识别：左右滑动看横向滚动，下拉看纵向滚动。 */
 export function swipeStartExcluded(surface: HTMLElement, target: EventTarget | null, direction: SwipeDirection = "right"): boolean {

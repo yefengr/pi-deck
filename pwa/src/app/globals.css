@@ -251,7 +251,9 @@ body:has(.pwa-root) { overflow: hidden; }
   .pwa-presence { opacity: 0; }
   .pwa-presence-float { transform: translateY(calc(var(--pwa-overlay-shift) * var(--pwa-motion-shift))); }
 }
-.pwa-message-actions { position: absolute; left: 0; right: 0; bottom: 100%; min-height: var(--pwa-hit-target); display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 var(--pwa-main-inset-end) 12px var(--pwa-main-inset-start); pointer-events: none; }
+.pwa-message-actions { position: absolute; left: 0; right: 0; bottom: 100%; min-height: var(--pwa-hit-target); display: flex; justify-content: center; align-items: center; gap: 8px; padding: 0 var(--pwa-main-inset-end) 12px var(--pwa-main-inset-start); pointer-events: none; opacity: 1; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
+.pwa-message-actions[data-inline-panel-active] { opacity: 0; pointer-events: none; }
+.pwa-message-actions[data-inline-panel-active] * { pointer-events: none; }
 
 /* 按钮层级：主操作实心强调色；次级为无边框色调底；文字按钮无底无框；危险入口为错误色轻底与文字。 */
 /*
@@ -351,23 +353,8 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-composer-action-icons[data-stop] > .pwa-composer-action-send { opacity: 0; transform: scale(calc(1 - (1 - var(--pwa-swap-scale)) * var(--pwa-motion-shift))); }
 .pwa-composer-menu,
 .pwa-composer-command { position: relative; flex: 0 0 auto; }
-.pwa-root .pwa-composer-menu-panel,
-.pwa-root .pwa-command-menu-dropdown { border: var(--pwa-hairline) solid var(--pwa-edge); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); }
 /* 浮层面板与菜单行同心：面板圆角 12 = 菜单行 8 + 内边距 4。 */
-.pwa-root .pwa-composer-menu-panel { min-width: 190px; padding: 4px; border-radius: var(--pwa-radius-lg); }
-.pwa-composer-menu-panel { bottom: calc(100% + 8px); left: 0; }
-.pwa-composer-menu-panel button { width: 100%; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: 8px; padding: 0 var(--pwa-space-menu-pad); border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; cursor: pointer; }
-@media (hover: hover) { .pwa-composer-menu-panel button:hover { color: var(--pwa-ink); background: var(--pwa-hover); } }
-.pwa-root .pwa-command-menu-dropdown { /* 浮层宽度上限扣除两侧留白，留白取 16 与安全区中的较大值。 */ --pwa-command-menu-width: min(340px, calc(100vw - max(16px, var(--pwa-safe-left)) - max(16px, var(--pwa-safe-right)))); width: var(--pwa-command-menu-width); max-height: min(380px, var(--pwa-composer-menu-available-height, 58dvh)); overflow-y: auto; padding: 4px; border-radius: var(--pwa-radius-lg); }
 .pwa-command-menu-panel { display: grid; grid-template-columns: minmax(0, 1fr); color: inherit; }
-.pwa-command-row,
-.pwa-command-back { --menu-item-hover: var(--pwa-hover); width: 100%; min-width: 0; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: 8px; padding: var(--pwa-menu-row-padding) var(--pwa-space-menu-pad); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; }
-.pwa-command-menu-dropdown .mantine-Menu-itemLabel { min-width: 0; }
-.pwa-command-menu-dropdown .mantine-Menu-itemSection { flex-shrink: 0; margin: 0; }
-.pwa-command-row:focus-visible:not(:disabled),
-.pwa-command-back:focus-visible { color: var(--pwa-ink); background: var(--pwa-hover); }
-@media (hover: hover) { .pwa-command-row:hover:not(:disabled),
-.pwa-command-back:hover { color: var(--pwa-ink); background: var(--pwa-hover); } }
 /* 禁用项不靠透明度：文字与图标改为 secondary，保持可读。 */
 .pwa-command-row:disabled,
 .pwa-command-row:disabled .pwa-command-copy code,
@@ -380,14 +367,9 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-command-empty { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
 .pwa-command-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 模型名称与标识可完整换行；菜单自身滚动，不把长名字截成无法区分的前缀。 */
-.pwa-menu-motion .pwa-command-copy > span,
-.pwa-menu-motion .pwa-command-copy small { white-space: normal; overflow-wrap: anywhere; }
 .pwa-command-chevron { flex: 0 0 auto; color: var(--pwa-secondary); }
 .pwa-command-check { flex: 0 0 auto; color: var(--pwa-ink); }
 /* 当前模型／思考等级：持久的 selected 中性底与 ink 文字，悬停和键盘高亮时保持不变。 */
-.pwa-command-choice[data-selected] { --menu-item-hover: var(--pwa-selected); color: var(--pwa-ink); background: var(--pwa-selected); }
-.pwa-command-choice[data-selected]:hover:not(:disabled),
-.pwa-command-choice[data-selected]:focus-visible:not(:disabled) { color: var(--pwa-ink); background: var(--pwa-selected); }
 .pwa-command-choice[data-selected] .pwa-command-copy > span { color: var(--pwa-ink); }
 .pwa-command-menu-heading { padding: 8px var(--pwa-space-menu-pad) 6px; font-weight: var(--pwa-weight-strong); }
 .pwa-command-back { color: var(--pwa-secondary); }

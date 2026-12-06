@@ -54,7 +54,7 @@ export function isKeyboardInput(target: EventTarget | null): boolean {
 
 /** 与既有叠层门禁一致：退出且已 inert/aria-hidden 的旧节点不再阻断。 */
 export function hasKeyboardOverlay(root: ParentNode = document, exclude?: HTMLElement | null): boolean {
-  return [...root.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')].some((overlay) =>
+  return [...root.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-composer-inline-panel="open"]')].some((overlay) =>
     overlay !== exclude
     && overlay.isConnected
     && !overlay.closest('[inert], [aria-hidden="true"]')

@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, type RefObject } from "react";
 import { TIMELINE_GEOMETRY_EVENT } from "@/lib/pwa/use-timeline-viewport";
 import { ownSendFooterChrome, stageOwnSendInputSize } from "@/lib/pwa/own-send-transition";
+import { effectiveFooterHeight } from "@/lib/pwa/chat-footer-space";
 import { usePwaTextSize } from "./use-pwa-text-size";
 
 const MAX_VISUAL_LINES = 6;
@@ -32,8 +33,8 @@ function availableInputHeight(input: HTMLTextAreaElement, sixLines: number, mini
   const topNotices = pixels(listStyle.getPropertyValue("--pwa-top-notices-space"));
   const compactReadingSpace = Math.ceil(bodyLine + 2 * COMPACT_READING_PADDING + latestHeight + topNotices);
   const normalReadingSpace = bodyLine + pixels(listStyle.getPropertyValue("--pwa-timeline-pad-top")) + pixels(listStyle.getPropertyValue("--pwa-timeline-pad-bottom")) + latestHeight + topNotices;
-  // 从真实布局扣除顶栏/通知及 footer 的非文字高度，附件与队列变化自然计入预算。
-  const footerChrome = ownSendFooterChrome(input) ?? footer.getBoundingClientRect().height - input.getBoundingClientRect().height;
+  // 附件与队列计入固定预算；临时面板只覆盖消息，不挤占草稿可用高度。发送分支已按同一口径扣除面板。
+  const footerChrome = ownSendFooterChrome(input) ?? effectiveFooterHeight(footer) - input.getBoundingClientRect().height;
   const space = main.getBoundingClientRect().bottom - list.getBoundingClientRect().top - footerChrome;
   const compact = space - sixLines < normalReadingSpace;
   const available = space - (compact ? compactReadingSpace : normalReadingSpace);

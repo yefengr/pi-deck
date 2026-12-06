@@ -37,12 +37,13 @@ async function openLogin(layout: SceneLayout = DESKTOP, options?: Parameters<typ
 
 async function openModelView(name: RegExp) {
   await page.getByRole("button", { name: /^模型与思考设置/ }).click();
-  await page.getByRole("menuitem", { name }).click();
+  const panel = page.getByRole("region", { name: "模型与思考", exact: true });
+  await panel.getByRole("button", { name }).click();
 }
 
 async function closeOverlay() {
   await userEvent.keyboard("{Escape}");
-  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  await expect.poll(() => document.querySelector(".pwa-composer-panel-slot")).toBeNull();
 }
 
 sceneTest(DESKTOP, "initialization and empty conversation", async () => {
@@ -295,13 +296,14 @@ sceneTest(MOBILE, "shows the model's automatic retry countdown and cancel action
 
 sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own running line", async () => {
   const { channel } = await openLogin();
-  await input().fill("/");
-  const menu = page.getByRole("menu", { name: "Pi 命令", exact: true });
-  await expect.element(menu.getByRole("menuitem", { name: "/skill:review", exact: true })).toBeVisible();
-  await expect.element(menu.getByRole("menuitem", { name: /^\/compact/ })).toBeEnabled();
-  await captureScene("desktop-slash-commands");
+  await input().click();
+  await userEvent.keyboard("/");
+  const menu = page.getByRole("region", { name: "Pi 命令", exact: true });
+  await expect.element(menu.getByRole("button", { name: "/skill:review", exact: true })).toBeVisible();
+  await expect.element(menu.getByRole("button", { name: /^\/compact/ })).toBeEnabled();
+  await captureScene("desktop-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
 
-  await menu.getByRole("menuitem", { name: /^\/new/ }).click();
+  await menu.getByRole("button", { name: /^\/new/ }).click();
   const confirm = page.getByRole("dialog", { name: "开始新会话？", exact: true });
   await expect.element(confirm.getByRole("button", { name: "开始新会话", exact: true })).toBeVisible();
   await captureScene("desktop-new-session-confirmation");
@@ -309,26 +311,49 @@ sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own
   await expect.element(confirm).not.toBeInTheDocument();
   await input().fill("");
   await commandButton().click();
-  await menu.getByRole("menuitem", { name: /^\/compact/ }).click();
+  await menu.getByRole("button", { name: /^\/compact/ }).click();
   await request(channel, "session_compact");
   await expect.element(page.getByText("正在压缩上下文…", { exact: true })).toBeVisible();
   await captureScene("desktop-compact-in-progress");
 });
 
+sceneTest(DESKTOP, "opens the inline attachment panel and model picker on desktop", async () => {
+  await openLogin(DESKTOP);
+  await page.getByRole("button", { name: "添加附件", exact: true }).click();
+  const attachPanel = page.getByRole("region", { name: "添加附件", exact: true });
+  await expect.element(attachPanel.getByRole("button", { name: "选择文件", exact: true })).toBeVisible();
+  await expect.element(attachPanel.getByRole("button", { name: "使用相机", exact: true })).toBeVisible();
+  await captureScene("desktop-attachment-panel", { settleSelector: '[data-composer-inline-panel="open"]' });
+
+  await openModelView(/^切换模型/);
+  const models = page.getByRole("group", { name: "切换模型", exact: true });
+  await expect.element(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+  await captureScene("desktop-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
+});
+
+sceneTest(MOBILE, "shows inline slash commands on mobile", async () => {
+  await openLogin(MOBILE);
+  await commandButton().click();
+  const menu = page.getByRole("region", { name: "Pi 命令", exact: true });
+  await expect.element(menu.getByRole("button", { name: "/skill:review", exact: true })).toBeVisible();
+  await captureScene("mobile-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
+});
+
 sceneTest(MOBILE, "shows available models and only the negotiated thinking levels", async () => {
   const { channel } = await openLogin(MOBILE);
   await openModelView(/^切换模型/);
-  await expect.element(page.getByRole("menuitem", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-  await expect.element(page.getByRole("menuitem", { name: /local \/ Cedar Code/ })).toBeVisible();
-  await captureScene("mobile-model-picker");
+  const models = page.getByRole("group", { name: "切换模型", exact: true });
+  await expect.element(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+  await expect.element(models.getByRole("button", { name: /local \/ Cedar Code/ })).toBeVisible();
+  await captureScene("mobile-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
 
   await closeOverlay();
   await openModelView(/^思考级别/);
-  await expect.element(page.getByRole("menuitem", { name: /medium/ })).toHaveAttribute("data-selected", "true");
   const group = page.getByRole("group", { name: "思考级别", exact: true });
+  await expect.element(group.getByRole("button", { name: /medium/ })).toHaveAttribute("data-selected", "true");
   expect([...group.element().querySelectorAll(".pwa-command-choice")].map((choice) => choice.textContent)).toEqual(THINKING_LEVELS);
   expect(await request(channel, "list_models")).toHaveProperty("model_thinking_levels", MODEL_THINKING_LEVELS_CAPABILITY);
-  await captureScene("mobile-thinking-levels");
+  await captureScene("mobile-thinking-levels", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
 async function showModelPickerState(modelOutcome: "loading" | "error", label: string) {
@@ -339,12 +364,12 @@ async function showModelPickerState(modelOutcome: "loading" | "error", label: st
 
 sceneTest(MOBILE, "shows the model picker loading state", async () => {
   await showModelPickerState("loading", "正在加载模型…");
-  await captureScene("mobile-model-loading");
+  await captureScene("mobile-model-loading", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
 sceneTest(MOBILE, "shows the model picker error state", async () => {
   await showModelPickerState("error", "未能加载模型。");
-  await captureScene("mobile-model-error");
+  await captureScene("mobile-model-error", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
 sceneTest(MOBILE, "previews attachments, shows upload progress and confirms leaving", async () => {

@@ -28,7 +28,7 @@ test("真实 Host：扩展命令可发现、忙时只排队、不伪造原生用
     await expect.poll(() => typeof world.inputs[0]?.release).toBe("function");
 
     await input.pressSequentially("/deck-ext");
-    await page.getByRole("menuitem", { name: COMMAND, exact: true }).click();
+    await page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: COMMAND, exact: true }).click();
     await expect(input).toHaveValue(`${COMMAND} `);
     expect(world.inputs).toHaveLength(1);
     await send.click();

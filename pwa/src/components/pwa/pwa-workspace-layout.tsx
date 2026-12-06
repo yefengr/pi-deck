@@ -357,6 +357,7 @@ export function PwaWorkspaceLayout({
   useLayoutEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       const root = rootRef.current;
+      // 统一叠层门禁也包含非菜单语义的 Composer 内嵌面板。
       if (!root || transitioning || workspaceDrag.dragging || !window.matchMedia(DESKTOP_LAYOUT_QUERY).matches
         || isKeyboardInput(event.target) || hasKeyboardOverlay(root)) return;
       if (event.target instanceof Element && event.target !== document.body && !root.contains(event.target)) return;

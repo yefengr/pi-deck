@@ -23,14 +23,16 @@
 /* 行类按下态（触屏）：usePwaPressFeedback 延迟标记 data-pwa-pressed，滚动起手不闪；底色统一为 neutral-active，
    盖过 hover 与 selected。延迟结束即直接显示、不再淡入；松开后标记 data-pwa-press-release，以 press-out 淡出。
    有真实悬停的设备仍用各自的 :active 规则。 */
-.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-settings-choice, .pwa-settings-row-button, .pwa-command-row, .pwa-command-back, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-queued-messages-toggle, .pwa-attachment-open)[data-pwa-pressed]:not(:disabled):not([data-disabled]),
+.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-settings-choice, .pwa-settings-row-button, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-queued-messages-toggle, .pwa-attachment-open)[data-pwa-pressed]:not(:disabled):not([data-disabled]),
 .pwa-ui-scope .pwa-root .pwa-peer-card:has(> .pwa-computer-select[data-pwa-pressed]) { background: var(--pwa-neutral-active); transition-duration: 0ms; }
 /* 底色画在伪元素上的入口：菜单项、模型标签与移动标题区的导航入口。 */
+.pwa-ui-scope .pwa-root .pwa-composer-panel-item[data-pwa-pressed]:not(:disabled)::before,
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item][data-pwa-pressed]:not(:disabled):not([data-disabled])::before,
 .pwa-ui-scope .pwa-root .pwa-composer-model[data-pwa-pressed]:not(:disabled)::before,
 .pwa-ui-scope .pwa-root .pwa-session-trigger[data-pwa-pressed] .pwa-session-trigger-icon::before { background: var(--pwa-neutral-active); transition-duration: 0ms; }
-.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-settings-choice, .pwa-settings-row-button, .pwa-command-row, .pwa-command-back, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-queued-messages-toggle, .pwa-attachment-open)[data-pwa-press-release],
+.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-settings-choice, .pwa-settings-row-button, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-queued-messages-toggle, .pwa-attachment-open)[data-pwa-press-release],
 .pwa-ui-scope .pwa-root .pwa-peer-card:has(> .pwa-computer-select[data-pwa-press-release]),
+.pwa-ui-scope .pwa-root .pwa-composer-panel-item[data-pwa-press-release]::before,
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item][data-pwa-press-release]::before,
 .pwa-ui-scope .pwa-root .pwa-composer-model[data-pwa-press-release]::before,
 .pwa-ui-scope .pwa-root .pwa-session-trigger[data-pwa-press-release] .pwa-session-trigger-icon::before { transition: background-color var(--pwa-duration-press-out) var(--pwa-ease-standard); }
@@ -75,6 +77,7 @@
   position: relative;
   isolation: isolate;
   min-height: var(--pwa-hit-target);
+  border-radius: var(--pwa-radius-md);
   background: transparent;
   outline-offset: calc(-1 * var(--pwa-menu-visual-inset));
 }
