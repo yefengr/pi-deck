@@ -18,7 +18,7 @@ async function choose(state: GalleryState) {
   await expect.poll(() => document.querySelector(".pwa-ui-states")?.getAttribute("data-state")).toBe(state);
 }
 async function openTool() {
-  // 运行中的过程组默认展开；已停止的先展开。
+  // 默认收起的过程组先展开，再操作明细。
   for (const head of document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head[aria-expanded='false']")) await userEvent.click(head);
   await userEvent.click(document.querySelector<HTMLButtonElement>(".pwa-tool-card .pwa-tool-action")!);
   await expect.poll(() => document.querySelector(".pwa-tool-reader-scroll")).not.toBeNull();

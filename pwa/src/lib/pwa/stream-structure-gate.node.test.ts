@@ -3,7 +3,7 @@ import { StreamDisplayBuffer } from "./stream-display-buffer";
 import { STRUCTURE_BULK_LIMIT, STRUCTURE_GAP_MS, STRUCTURE_MAX_LAG_MS, TOOL_MIN_RUNNING_MS } from "./stream-structure-gate";
 import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
 import type { TimelinePartialView, TimelinePending, TimelineViewItem } from "./timeline-runtime";
-import { PWA_MOTION_FALLBACK_MS } from "@/lib/ui/motion-duration";
+import { projectTimeline } from "./timeline-presentation";
 
 const scope = { session_id: "s", leaf_id: "l" } as const;
 
@@ -77,10 +77,13 @@ test("a following row waits until the text before it has been revealed", () => {
 test("a gated text lane does not consume its text before it is shown", () => {
   const buffer = watching();
   const body = "queued text that must start from the first graphemes once shown";
-  buffer.ingest([user("g"), tool("a", "g"), text("m1", "g", body)]);
-  // 门控期间推进的时间不能提前放出排队正文。
-  const shown = buffer.advance(STRUCTURE_GAP_MS).items.find(item => item.kind === "partial" && item.partial.kind === "assistant");
-  expect(shown?.kind === "partial" && "delta" in shown.partial ? shown.partial.delta?.length : 0).toBeLessThan(body.length / 2);
+  expect(ids(buffer.ingest([user("g"), tool("a", "g"), text("m1", "g", body)]).items)).toEqual(["user-g", "tool:a"]);
+  // 门控期间推进的时间不能提前放出排队正文；在结构间隔到点后从起步字素继续。
+  expect(reply(buffer.advance(STRUCTURE_GAP_MS - 1).items)).toBeUndefined();
+  expect(reply(buffer.advance(1).items)?.partial).toMatchObject({ delta: "qu" });
+  const next = reply(buffer.advance(16).items)?.partial;
+  expect(next).toMatchObject({ delta: expect.stringMatching(/^que/) });
+  expect(next).not.toMatchObject({ delta: body });
 });
 
 test("run_end waits for every row and tool hold of its turn", () => {
@@ -156,8 +159,6 @@ test("a message expected to queue does not flush the running reply", () => {
   expect(reply?.kind === "partial" && "delta" in reply.partial ? reply.partial.delta?.length : 0).toBeLessThan(long.length);
 });
 
-const SETTLE_MS = PWA_MOTION_FALLBACK_MS["--pwa-duration-collapse-settle"];
-
 function thinking(id: string, group: string, delta: string): TimelineViewItem {
   const partial: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: group, partial_id: `${id}:thinking:0`, kind: "thinking", status: "delta", delta };
   return { kind: "partial", partial, createdAt: 1 };
@@ -167,88 +168,72 @@ function reply(items: readonly TimelineViewItem[]): TimelinePartialView | undefi
   return items.find((item): item is TimelinePartialView => item.kind === "partial" && item.partial.kind === "assistant");
 }
 
-/** 逐帧推进到正文结束等待，返回等待期间经过的时长与结束后的第一份正文。 */
-function untilRevealed(buffer: StreamDisplayBuffer): { waited: number; view: TimelinePartialView | undefined } {
-  let waited = 0;
-  let view = reply(buffer.snapshot());
-  while (view?.awaitingSettle && waited < SETTLE_MS * 4) {
-    waited += 16;
-    view = reply(buffer.advance(16).items);
-  }
-  return { waited, view };
-}
-
-test("text right after a process row waits for the group to collapse, then reveals from the first grapheme", () => {
+test("text starts with intact graphemes as soon as the preceding formal tool result is shown", () => {
   const buffer = watching();
-  buffer.ingest([user("g"), toolDone("a", "g")]);
-  buffer.advance(STRUCTURE_GAP_MS);
-  buffer.ingest([user("g"), toolDone("a", "g"), text("m1", "g", "Hello world, this is the reply")]);
-  const waiting = reply(buffer.advance(STRUCTURE_GAP_MS).items);
-  // 等待期间正文已到达但不显示文字，投影带等待标记供过程组先收起。
-  expect(waiting).toMatchObject({ awaitingSettle: true });
-  expect(waiting?.partial).toMatchObject({ delta: "" });
-  expect(buffer.hasPending()).toBe(true);
-  const { waited, view } = untilRevealed(buffer);
-  expect(waited).toBeGreaterThanOrEqual(SETTLE_MS - 16);
-  expect(waited).toBeLessThanOrEqual(SETTLE_MS + 16);
-  expect(view?.awaitingSettle).toBeUndefined();
-  // 等待标记与首批字素在同一快照交接，正文不会短暂消失。
-  expect(view?.partial).toMatchObject({ delta: "He" });
+  buffer.ingest([user("g"), tool("a", "g")]);
+  const start = "e\u0301👩‍💻";
+  const items = [user("g"), toolDone("a", "g"), text("m1", "g", `${start} and the rest of the reply`)];
+  expect(ids(buffer.ingest(items).items)).toEqual(["user-g", "tool:a"]);
+  expect(ids(buffer.advance(TOOL_MIN_RUNNING_MS - 1).items)).toEqual(["user-g", "tool:a"]);
+  const released = buffer.advance(1);
+  expect(ids(released.items)).toEqual(["user-g", "event-a", "m1:assistant:0"]);
+  expect(reply(released.items)?.partial).toMatchObject({ delta: start });
+  expect(released.hasPending).toBe(true);
 });
 
-test("text after a thinking block of the same message also waits", () => {
+test("text after a thinking block of the same message starts at the structure gap", () => {
   const buffer = watching();
-  buffer.ingest([user("g"), thinking("m1", "g", "plan")]);
-  for (let frame = 0; frame < 20; frame += 1) buffer.advance(16);
-  buffer.ingest([user("g"), thinking("m1", "g", "plan"), text("m1", "g", "Answer")]);
-  let view = reply(buffer.snapshot());
-  for (let frame = 0; frame < 20 && !view?.awaitingSettle; frame += 1) view = reply(buffer.advance(16).items);
-  expect(view).toMatchObject({ awaitingSettle: true });
+  const plan = thinking("m1", "g", "Plan");
+  buffer.ingest([user("g"), plan, text("m1", "g", "Answer")]);
+  const before = buffer.advance(STRUCTURE_GAP_MS - 1).items;
+  expect(before.at(-1)).toMatchObject({ kind: "partial", partial: { kind: "thinking", delta: "Plan" } });
+  expect(reply(before)).toBeUndefined();
+  expect(reply(buffer.advance(1).items)?.partial).toMatchObject({ delta: "An" });
 });
 
-test("text that opens a turn or follows other text does not wait", () => {
+test("text that opens a turn or follows other text starts with the same initial graphemes", () => {
   const buffer = watching();
-  buffer.ingest([user("g"), text("m1", "g", "First reply")]);
-  const first = reply(buffer.advance(16).items);
-  expect(first?.awaitingSettle).toBeUndefined();
-  expect(first?.partial).not.toMatchObject({ delta: "" });
+  const first = buffer.ingest([user("g"), text("m1", "g", "First reply")]);
+  expect(reply(first.items)?.partial).toMatchObject({ delta: "Fi" });
+  buffer.advance(STRUCTURE_GAP_MS * 2);
+  const next = buffer.ingest([user("g"), text("m1", "g", "First reply"), text("m2", "g", "Second reply")]);
+  expect(next.items.at(-1)).toMatchObject({ kind: "partial", partial: { partial_id: "m2:assistant:0", delta: "Se" } });
 });
 
-test("leading whitespace does not start the wait; the first visible character does", () => {
+test("leading whitespace does not create a presentation row; the first visible character does", () => {
   const buffer = watching();
-  buffer.ingest([user("g"), toolDone("a", "g")]);
-  buffer.advance(STRUCTURE_GAP_MS);
-  buffer.ingest([user("g"), toolDone("a", "g"), text("m1", "g", "\n")]);
-  for (let frame = 0; frame < 10; frame += 1) expect(reply(buffer.advance(16).items)?.awaitingSettle).toBeUndefined();
-  buffer.ingest([user("g"), toolDone("a", "g"), text("m1", "g", "\nVisible")]);
-  expect(reply(buffer.advance(16).items)).toMatchObject({ awaitingSettle: true });
-  // 等待结束时越过前导空白，首个可见字随交接一起出现。
-  expect(untilRevealed(buffer).view?.partial).toMatchObject({ delta: "\nVi" });
+  const preceding = [user("g"), toolDone("a", "g")];
+  buffer.ingest([...preceding, text("m1", "g", "\n")]);
+  const blank = buffer.advance(STRUCTURE_GAP_MS).items;
+  expect(reply(blank)?.partial).toMatchObject({ delta: "\n" });
+  expect(projectTimeline(blank).entries.map(entry => entry.kind)).toEqual(["record", "tool"]);
+  buffer.ingest([...preceding, text("m1", "g", "\nVisible")]);
+  const visible = buffer.advance(16).items;
+  expect(reply(visible)?.partial).toMatchObject({ delta: "\nV" });
+  expect(projectTimeline(visible).entries.at(-1)).toMatchObject({ kind: "text", text: "\nV" });
 });
 
-test("run_end waits until the settled text has been revealed", () => {
+test("run_end waits until the text after a tool has been revealed and the structure gap has elapsed", () => {
   const buffer = watching();
-  buffer.ingest([user("g"), toolDone("a", "g")]);
-  buffer.advance(STRUCTURE_GAP_MS);
-  buffer.ingest([user("g"), toolDone("a", "g"), text("m1", "g", "Done")]);
-  buffer.advance(STRUCTURE_GAP_MS);
-  const ended = buffer.ingest([user("g"), toolDone("a", "g"), text("m1", "g", "Done"), runEnd("g")]);
-  expect(ids(ended.items)).not.toContain("end-g");
-  let items = ended.items;
-  for (let frame = 0; frame < 80 && !ids(items).includes("end-g"); frame += 1) items = buffer.advance(16).items;
-  expect(reply(items)?.partial).toMatchObject({ delta: "Done" });
-  expect(ids(items)).toContain("end-g");
+  const items = [user("g"), toolDone("a", "g"), text("m1", "g", "Done"), runEnd("g")];
+  buffer.ingest(items);
+  const initial = buffer.advance(STRUCTURE_GAP_MS).items;
+  expect(reply(initial)?.partial).toMatchObject({ delta: "Do" });
+  expect(ids(initial)).not.toContain("end-g");
+  const beforeEnd = buffer.advance(STRUCTURE_GAP_MS - 1).items;
+  expect(reply(beforeEnd)?.partial).toMatchObject({ delta: "Done" });
+  expect(ids(beforeEnd)).not.toContain("end-g");
+  expect(ids(buffer.advance(1).items)).toEqual(["user-g", "event-a", "m1:assistant:0", "end-g"]);
 });
 
-test("reset and foreground flush reveal waiting text at once", () => {
+test.each(["reset", "flush"] as const)("%s reveals all text behind a queued process row at once", action => {
   const buffer = watching();
-  buffer.ingest([user("g"), toolDone("a", "g")]);
-  buffer.advance(STRUCTURE_GAP_MS);
-  buffer.ingest([user("g"), toolDone("a", "g"), text("m1", "g", "Hello")]);
-  expect(reply(buffer.advance(STRUCTURE_GAP_MS).items)).toMatchObject({ awaitingSettle: true });
-  const flushed = reply(buffer.flush().items);
-  expect(flushed?.awaitingSettle).toBeUndefined();
-  expect(flushed?.partial).toMatchObject({ delta: "Hello" });
+  const items = [user("g"), toolDone("a", "g"), text("m1", "g", "Hello")];
+  expect(reply(buffer.ingest(items).items)).toBeUndefined();
+  const shown = action === "reset" ? buffer.reset(items) : buffer.flush();
+  expect(ids(shown.items)).toEqual(["user-g", "event-a", "m1:assistant:0"]);
+  expect(reply(shown.items)?.partial).toMatchObject({ delta: "Hello" });
+  expect(shown.hasPending).toBe(false);
 });
 
 function assistant(id: string, group: string, body: string): TimelineViewItem {

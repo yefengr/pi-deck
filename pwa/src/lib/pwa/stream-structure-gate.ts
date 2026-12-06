@@ -47,10 +47,6 @@ export class StreamStructureGate {
   /** 最近一次放出 run_end 的时刻：其后 STRUCTURE_GAP_MS 内仍算交接，下一轮与出队不与完成时间同帧出现。 */
   private runEndAt = -Infinity;
 
-  now(): number {
-    return this.clock;
-  }
-
   tick(elapsedMs: number): void {
     this.clock += Math.max(0, elapsedMs);
   }

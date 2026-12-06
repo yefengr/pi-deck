@@ -69,7 +69,7 @@ export function processGroups(entries: readonly PresentationEntry[], breakKeys: 
   });
 }
 
-/** 最近一次手动操作优先；默认展开与阅读保护均不写入本表。 */
+/** 最近一次手动操作优先；默认状态与阅读保护均不写入本表。 */
 export function processExpansion(entries: readonly ProcessEntry[], choices: ReadonlyMap<string, ProcessExpansion>): ProcessExpansion | undefined {
   let latest: ProcessExpansion | undefined;
   for (const entry of entries) {

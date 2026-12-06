@@ -19,12 +19,12 @@ type ProcessPresentationOptions = {
 const sameKeys = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
-/** 组之后紧接同一轮的 Pi 正文（已显示文字，或已到达、正在等待本组收起）：思考与工具告一段落，组让位给正文。 */
+/** 组之后紧接同一轮已经显示的 Pi 正文：思考与工具告一段落，组让位给正文。 */
 function followedByText(group: ProcessGroup, entries: readonly PresentationEntry[]): boolean {
   const last = group.entries.at(-1)!;
   const index = entries.findIndex(entry => entry.key === last.key);
   const next = index < 0 ? undefined : entries[index + 1];
-  return next?.kind === "text" && next.groupId === group.groupId && (next.awaitingSettle === true || next.text.trim() !== "");
+  return next?.kind === "text" && next.groupId === group.groupId;
 }
 
 /** 组件尚未上报可见性前，按组头与明细会实际绘制的运行图标估计。 */
@@ -35,7 +35,7 @@ function renderedRunningKeys(group: ProcessGroup, state: ProcessGroupState): rea
 }
 
 /**
- * 过程组的展示状态：手动选择按成员记录，默认展开与阅读保护不写入选择；
+ * 过程组的展示状态：手动选择按成员记录，默认折叠与阅读保护不写入选择；
  * 已建立的展开状态在无新输入时保持，避免短暂离线反复开合；组后出现正文时让位收起。
  * 同时报告视口内是否有当前轮正在转动的工具图标，供 Working 判断界面是否仍有可见动作。
  */
@@ -73,7 +73,7 @@ export function useProcessPresentation({ groups, entries, activity, observed, co
       return entry?.kind === "tool" && activity.currentIndicator(entry);
     });
   });
-  // 只有手动展开申请阅读锁；运行中默认展开不暂停跟随。
+  // 只有手动展开申请阅读锁；运行中默认不暂停跟随。
   const readingInline = groups.some(group => processExpansion(group.entries, choices)?.expanded === true);
 
   const chooseGroup = useCallback((groupKey: string, expanded: boolean) => {

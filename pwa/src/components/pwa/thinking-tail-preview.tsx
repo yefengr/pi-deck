@@ -38,7 +38,8 @@ export function ThinkingTailPreview({ text }: { text: string }) {
     const node = root.current;
     const line = node?.firstElementChild;
     if (!node || !(line instanceof HTMLElement)) return;
-    node.toggleAttribute("data-overflow", line.offsetWidth > node.clientWidth);
+    const paddingLeft = Number.parseFloat(getComputedStyle(node).paddingLeft) || 0;
+    node.toggleAttribute("data-overflow", line.offsetWidth > node.clientWidth - paddingLeft + 1);
   });
   const start = Math.max(thinkingPreviewStart(text), text.length - TAIL_CHARS);
   // 标题行按全文定位后整段跳过；淡入片段可能切开标题行，不能在片段内各自匹配。

@@ -564,8 +564,9 @@ test("borrowed tail stays put while a process group enters above the activity sl
     const tool: TimelineViewItem = { kind: "partial", createdAt: 1, partial: {
       protocol_version: 2, type: "timeline_partial", session_id: "send-session", leaf_id: "leaf", group_id: "old", partial_id: "tool", kind: "tool", tool_call_id: "read", tool: "read", args: { path: "note.txt" }, status: "running",
     } };
-    // 运行中的过程组默认展开，新增在活动区上方；活动区保留，新内容出现时 Working 隐藏。
+    // 运行中的过程组默认收起，在活动区上方新增一行；新内容出现时 Working 隐藏。
     h.work(true, [history, thinking]);
+    expect(h.list.querySelector(".pwa-process-head")?.getAttribute("aria-expanded")).toBe("false");
     const slot = h.list.querySelector<HTMLElement>(":scope > .pwa-turn-activity")!;
     expect(slot).not.toBeNull();
     expect(h.list.querySelector(".pwa-turn-activity[data-working]")).toBeNull();
@@ -578,7 +579,7 @@ test("borrowed tail stays put while a process group enters above the activity sl
     expect(gap(h.list)).toBeGreaterThanOrEqual(borrowed - 1);
     const groupGap = gap(h.list);
     expect(h.viewport().followingOutput).toBe(true);
-    // 同组思考与工具等高互换：思考标题在组头、预览入口与工具行同为 44px；不再移动，也不重新补齐借用的留白。
+    // 思考与工具在同一个等高组头内互换；不再移动，也不重新补齐借用的留白。
     for (const item of [tool, thinking]) {
       h.work(true, [history, item]);
       expect(h.list.querySelector(":scope > .pwa-turn-activity")).toBe(slot);

@@ -193,10 +193,10 @@ test("flow preserves thinking, tool expansion, reader and draft through formal l
   const composer = input();
   await userEvent.fill(composer, "连续推进不丢失");
   await choose("flow");
-  // 运行中的过程组默认展开；先收起再展开，记录一次手动选择。
+  // 运行中的过程组默认收起；显式展开后，手动选择应贯穿后续流程。
   const toolGroup = group();
-  expect(toolGroup.getAttribute("aria-expanded")).toBe("true");
-  await userEvent.click(toolGroup);
+  expect(toolGroup.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
   await userEvent.click(toolGroup);
   expect(toolGroup.getAttribute("aria-expanded")).toBe("true");
   await next(1);
@@ -238,6 +238,7 @@ test("flow preserves thinking, tool expansion, reader and draft through formal l
 test("auto-advance lets the tool reader stay open through output growth, the formal result handoff and the source change", async () => {
   await render(<UiStateGalleryPage />);
   await choose("flow");
+  await userEvent.click(group());
   await page.getByRole("button", { name: "自动推进", exact: true }).click();
   const step = () => document.querySelector("[data-flow-step]")?.getAttribute("data-flow-step");
   const timeout = FLOW_AUTO_STEP_MS * 3;

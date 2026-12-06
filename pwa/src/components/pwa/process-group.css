@@ -71,7 +71,8 @@
 /* 预览作为阅读入口：整块可点，命中高度与明细行一致，反馈与思考行一致。 */
 .pwa-root .pwa-process-group .pwa-thinking-tail-action {
   box-sizing: border-box;
-  display: block;
+  display: flex;
+  align-items: center;
   width: 100%;
   min-height: var(--pwa-button-height);
   padding: 0;
@@ -82,6 +83,7 @@
   cursor: pointer;
   transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard);
 }
+.pwa-root .pwa-process-group .pwa-thinking-tail-action .pwa-thinking-tail-collapse { width: 100%; min-width: 0; }
 @media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-tail-action:hover { background: var(--pwa-hover); } }
 @media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-tail-action:active { background: var(--pwa-hover); } }
 .pwa-root .pwa-process-group .pwa-thinking-tail-action:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
@@ -110,7 +112,7 @@
   grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr);
   align-items: center;
   gap: var(--pwa-space-xs);
-  padding: 4px 6px 4px 0;
+  padding: 4px 0;
   border: 0;
   border-radius: var(--pwa-radius-md);
   color: var(--pwa-secondary);
@@ -126,18 +128,23 @@
 
 /*
  * 运行中思考的尾部预览：与标题同左缘（正文字号槽＋间隔），单行；放得下时左对齐，放不下时从左侧溢出、最新内容贴右，
- * 溢出时左缘渐隐（data-overflow 由组件测量）。末尾伪元素只吸收剩余空间：有余量时把文字留在左侧，溢出时宽度为 0。
+ * 溢出时在左侧图标列区间渐隐（data-overflow 由组件测量）；末尾伪元素只吸收未溢出时的剩余空间。
  */
 .pwa-root .pwa-process-group .pwa-thinking-tail {
   box-sizing: border-box;
+  width: 100%;
   height: calc(var(--pwa-text-list) * var(--pwa-leading-ui));
-  margin: 0 0 4px calc(var(--pwa-text-body) + var(--pwa-space-xs));
+  margin: 0;
+  padding-left: calc(var(--pwa-text-body) + var(--pwa-space-xs));
   overflow: hidden;
   display: flex;
   justify-content: flex-end;
   color: var(--pwa-secondary);
   font: var(--pwa-weight-regular) var(--pwa-text-list)/var(--pwa-leading-ui) var(--pwa-font-ui);
 }
+.pwa-root .pwa-process-group .pwa-thinking-process-row:not([data-heading-in-head]) .pwa-thinking-tail { margin-bottom: var(--pwa-space-2xs); }
 .pwa-root .pwa-process-group .pwa-thinking-tail::after { content: ""; flex: 1 0 0; }
-.pwa-root .pwa-process-group .pwa-thinking-tail[data-overflow] { mask-image: linear-gradient(to right, transparent, black 2em); }
+.pwa-root .pwa-process-group .pwa-thinking-tail[data-overflow] {
+  mask-image: linear-gradient(to right, transparent, black calc(var(--pwa-text-body) + var(--pwa-space-xs)));
+}
 .pwa-root .pwa-process-group .pwa-thinking-tail > p { flex: none; margin: 0; white-space: pre; }

@@ -81,8 +81,7 @@ export type TimelinePending = {
   requestId: string;
   messageId?: string;
 };
-/** awaitingSettle：正文已到、正在等待前面的过程组自动收起，尚未显示文字（只出现在显示快照中）。 */
-export type TimelinePartialView = { kind: "partial"; partial: TimelinePartial; createdAt: number; thinkingTextEpoch?: object; awaitingSettle?: true };
+export type TimelinePartialView = { kind: "partial"; partial: TimelinePartial; createdAt: number; thinkingTextEpoch?: object };
 export type TimelineViewItem = { kind: "event"; event: TimelineEvent } | TimelinePending | TimelinePartialView;
 /** 本端撤回的排队消息：取消已被权威快照确认，文字与图片可放回输入区。 */
 export type QueuedCancellation = { clientRequestId: string; text: string; images?: UserMessageImages; attachments?: AttachmentDescriptor[] };

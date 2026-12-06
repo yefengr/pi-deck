@@ -10,8 +10,8 @@ import { PWA_SCENES, scenePixelSize } from "./scene-manifest";
 const sceneDirectory = fileURLToPath(new URL("./", import.meta.url));
 
 describe("截图清单", () => {
-  test("99 张图恰好存在，索引与生成结果相同", () => {
-    expect(PWA_SCENES).toHaveLength(99);
+  test("103 张图恰好存在，索引与生成结果相同", () => {
+    expect(PWA_SCENES).toHaveLength(103);
     checkScenes();
   });
 
@@ -43,7 +43,7 @@ describe("截图清单", () => {
       mkdirSync(destination);
       writeFileSync(join(destination, "README.md"), "保留现有索引");
       writeFileSync(join(destination, "old.png"), "保留旧图");
-      expect(() => commitSceneStaging(stage, destination)).toThrow(/缺少 99 项/);
+      expect(() => commitSceneStaging(stage, destination)).toThrow(`缺少 ${PWA_SCENES.length} 项`);
       expect(readdirSync(stage)).toEqual([]);
       expect(readFileSync(join(destination, "old.png"), "utf8")).toBe("保留旧图");
       expect(readFileSync(join(destination, "README.md"), "utf8")).toBe("保留现有索引");

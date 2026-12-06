@@ -10,8 +10,11 @@ const notice = () => reader()?.querySelector(".pwa-tool-notice")?.textContent ??
 const output = () => reader()?.querySelector(".pwa-reader-log, .pwa-reader-source-text")?.textContent ?? "";
 const historyOpen = () => Boolean(history.state?.piDeckToolReader);
 const reply = (mode: GalleryDetailsReply) => page.getByLabelText("详情返回方式", { exact: true }).selectOptions(mode);
-async function openTool(index: number) {
+async function expandToolGroups() {
   for (const head of document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head[aria-expanded='false']")) await userEvent.click(head);
+}
+async function openTool(index: number) {
+  await expandToolGroups();
   await userEvent.click(document.querySelectorAll<HTMLButtonElement>(".pwa-tool-card .pwa-tool-action")[index]!);
   await expect.poll(reader).not.toBeNull();
 }
@@ -33,6 +36,9 @@ test("summary tool rows load details on demand through the production controller
   const t = getMessages().tools;
   await render(<UiStateGalleryPage />);
   await page.getByLabelText("演示状态", { exact: true }).selectOptions("tool-details");
+  await expect.poll(() => document.querySelector(".pwa-process-head")?.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
+  await expandToolGroups();
   await expect.poll(() => document.querySelectorAll(".pwa-tool-card").length).toBe(3);
 
   await reply("loading");
@@ -88,6 +94,7 @@ test("a running tool's preview is replaced in place by its formal result while t
   // 切走再返回即重放：时间线回到运行中，缓存也一并清空，再次打开重新请求详情。
   await page.getByLabelText("演示状态", { exact: true }).selectOptions("tools");
   await page.getByLabelText("演示状态", { exact: true }).selectOptions("tool-details");
+  await expandToolGroups();
   await expect.poll(() => document.querySelectorAll(".pwa-tool-card[data-tool-status='complete']").length).toBe(2);
   await reply("loading");
   await openTool(2);

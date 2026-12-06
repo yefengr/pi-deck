@@ -9,7 +9,7 @@ export type GalleryState = "thinking" | "tools" | "tool-types" | "tool-details" 
   | "uploading" | "pending" | "history" | "summaries" | "delivery" | "flow";
 export const GALLERY_STATES: { id: GalleryState; label: string; note: string }[] = [
   { id: "thinking", label: "运行中 · 思考", note: "展开查看思考正文；运行状态仅由本页控件改变。" },
-  { id: "tools", label: "运行中 · 工具", note: "运行中的过程组默认展开，点击工具行查看真实详情。" },
+  { id: "tools", label: "运行中 · 工具", note: "运行中的过程组默认折叠。点击组头展开，再点击工具行查看真实详情。" },
   { id: "tool-types", label: "已完成 · 工具类型", note: "展开过程组查看读取、运行、搜索、修改、写入五类图标与修改的增删行数；只有修改的组，组头显示该类图标。" },
   { id: "tool-details", label: "工具详情 · 按需加载", note: "工具行只带摘要，打开后才请求详情；打开前选好返回方式，查看加载中、运行预览、完整详情、失败重试与离线不可用。" },
   { id: "failure", label: "失败与重试", note: "附件可原位重试；工具重试会替换本页演示结果。" },

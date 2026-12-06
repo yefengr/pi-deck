@@ -24,6 +24,15 @@ function renderList(items: Parameters<typeof MessageList>[0]["items"], overrides
   );
 }
 
+function processHeads(html: string): string[] {
+  return html.match(/<button class="pwa-process-head [^"]*"[^>]*>.*?<\/button>/gs) ?? [];
+}
+
+function renderRunningThinkingDetails(text: string): string {
+  const entry = { kind: "thinking" as const, key: "thinking", groupId: "group-1", text, streaming: true };
+  return renderToStaticMarkup(<PwaUiProvider><ThinkingProcessRow entry={entry} status="running" headingInHead onRead={() => {}} /></PwaUiProvider>);
+}
+
 const toolEvent: Extract<TimelineEvent, { kind: "tool" }> = {
   event_id: "event-1",
   session_id: "session-1",
@@ -174,34 +183,41 @@ test("summarizes running tools in the group header without mounting raw args", (
     { kind: "partial", createdAt: 0, partial: running("grep", "search-1", { pattern: "ToolCard", path: "src" }) },
   ], { running: true });
 
-  // 运行中的组默认展开，明细行只显示工具名与命令／路径摘要。
-  expect(html.match(/class="pwa-process-group /g)).toHaveLength(3);
-  expect(html).toContain("src/components/pwa/message-list.tsx");
-  expect(html).toContain('aria-label="read: Running"');
-  expect(html).toContain('aria-label="bash: Running"');
-  expect(html).toContain('aria-label="grep: Running"');
-  expect(html).toContain("pnpm   test");
-  expect(html).toContain("ToolCard");
+  const heads = processHeads(html);
+  expect(heads).toHaveLength(3);
+  for (const head of heads) {
+    expect(head).toContain('aria-expanded="false"');
+    expect(head).toMatch(/pwa-process-status-running[^>]*><svg[^>]*pwa-spin/);
+  }
+  expect(heads[0]).toContain("src/components/pwa/message-list.tsx");
+  expect(heads[1]).toContain("pnpm   test");
+  expect(heads[2]).toContain("ToolCard");
+  expect(html).not.toContain("pwa-process-details");
   expect(html).not.toContain("&quot;path&quot;");
   expect(html).not.toContain("&quot;command&quot;");
 });
 
-test("keeps streaming Thinking content out of the timeline and exposes its Reader entry", () => {
+test("keeps streaming Thinking in the collapsed header and exposes the Reader through the detail preview", () => {
+  const text = "Inspecting the request.\nFull reasoning stays collapsed.";
   const partial: TimelinePartial = {
     protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
-    group_id: "group-1", partial_id: "thinking", kind: "thinking", status: "delta", delta: "Inspecting the request.\nFull reasoning stays collapsed.",
+    group_id: "group-1", partial_id: "thinking", kind: "thinking", status: "delta", delta: text,
   };
   const html = renderList([{ kind: "partial", createdAt: 0, partial }], { running: true });
 
-  expect(html).toContain('<span class="pwa-process-thinking-heading" title="Inspecting the request.">Inspecting the request.</span>');
-  expect(html.lastIndexOf("pwa-process-status-running")).toBeLessThan(html.indexOf('title="Inspecting the request."'));
-  // 运行中只在两行尾部预览中显示最新正文，对读屏隐藏；全文仍从阅读器查看。
-  const tail = html.indexOf('<div class="pwa-thinking-tail" aria-hidden="true">');
-  expect(tail).toBeGreaterThan(-1);
-  expect(html.indexOf("Full reasoning stays collapsed.")).toBeGreaterThan(tail);
+  const [head] = processHeads(html);
+  expect(head).toContain('aria-expanded="false"');
+  expect(head).toMatch(/pwa-process-status-running[^>]*><svg[^>]*lucide-lightbulb/);
+  expect(head).toContain('<span class="pwa-process-thinking-heading" title="Inspecting the request.">Inspecting the request.</span>');
+  expect(html).not.toContain("pwa-process-details");
+  expect(html).not.toContain("Full reasoning stays collapsed.");
   expect(html).not.toContain("pwa-tool-code");
-  // 标题已并入组头，运行中的阅读入口是尾部预览本身。
-  const row = html.match(/<button class="pwa-thinking-tail-action"[^>]*>/)?.[0] ?? "";
+  // 展开后的明细只显示对读屏隐藏的尾部预览；预览按钮是全文阅读入口，不是另一层折叠。
+  const details = renderRunningThinkingDetails(text);
+  const tail = details.indexOf('<div class="pwa-thinking-tail" aria-hidden="true">');
+  expect(tail).toBeGreaterThan(-1);
+  expect(details.indexOf("Full reasoning stays collapsed.")).toBeGreaterThan(tail);
+  const row = details.match(/<button class="pwa-thinking-tail-action"[^>]*>/)?.[0] ?? "";
   expect(row).toContain('aria-label="Read thinking"');
   expect(row).toContain('aria-haspopup="dialog"');
   expect(row).not.toContain("aria-expanded=");
@@ -326,12 +342,12 @@ describe("turn presentation", () => {
   });
 
   test.each([
-    { label: "idle", running: false, expanded: false },
-    { label: "history", running: true, isLive: false, expanded: false },
-    { label: "later formal run", running: true, later: "formal", expanded: false },
-    // 后续轮的 partial 只是残留，本轮仍在运行，过程组保持默认展开。
-    { label: "later partial run", running: true, later: "partial", expanded: true },
-  ])("groups tools but does not finish the turn without run_end ($label)", ({ running, isLive, later, expanded }) => {
+    { label: "idle", running: false, active: false },
+    { label: "history", running: true, isLive: false, active: false },
+    { label: "later formal run", running: true, later: "formal", active: false },
+    // 后续轮的 partial 只是残留，本轮仍在运行，过程组也仍默认收起。
+    { label: "later partial run", running: true, later: "partial", active: true },
+  ])("groups tools but does not finish the turn without run_end ($label)", ({ running, isLive, later, active }) => {
     const items: Parameters<typeof MessageList>[0]["items"] = events(
       user("u1", "group-1", 1), toolEvent,
       { ...toolEvent, event_id: "tool-2", tool_call_id: "tool-2", timestamp: 2 },
@@ -342,9 +358,12 @@ describe("turn presentation", () => {
     } });
     const html = renderList(items, { hasEarlier: false, running, isLive });
     expect(html).not.toContain("pwa-turn-meta");
-    expect(html.match(/class="pwa-process-group /g)).toHaveLength(1);
-    expect(html).toContain(`aria-expanded="${expanded}"`);
-    expect(html.match(/View read tool details/g)?.length ?? 0).toBe(expanded ? 2 : 0);
+    const heads = processHeads(html);
+    expect(heads).toHaveLength(1);
+    expect(heads[0]).toContain('aria-expanded="false"');
+    expect(heads[0]).toContain('aria-label="Expand Used tools 2 times"');
+    expect(html).not.toContain("pwa-process-details");
+    expect(/<article class="pwa-process-group [^>]*data-viewport-live="true"/.test(html)).toBe(active);
   });
 
   test("the turn activity slot stays at the end after local notices and process groups never host Working", () => {
@@ -379,8 +398,11 @@ describe("turn presentation", () => {
     expect(slot(renderList([...events(user("u1", "g1", 1)), { kind: "partial", createdAt: 2, partial: thinking }], live))).toBe(true);
     const tool: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "tool:t1", kind: "tool", tool_call_id: "t1", tool: "bash", args: { command: "pnpm test" }, status: "running" };
     const mixed = renderList([...events(user("u1", "g1", 1), { ...toolEvent, group_id: "g1" }), { kind: "partial", createdAt: 2, partial: tool }], live);
-    expect(mixed).toContain("pwa-tool-spinner");
-    expect(mixed).toContain('aria-label="bash: Running"');
+    const [head] = processHeads(mixed);
+    expect(head).toContain('aria-expanded="false"');
+    expect(head).toMatch(/pwa-process-status-running[^>]*><svg[^>]*pwa-spin/);
+    expect(head).toContain("pnpm test");
+    expect(mixed).not.toContain('data-working="true"');
     expect(slot(mixed)).toBe(true);
     // 旧轮残留不影响新轮；本轮结束呈现、Pi 空闲或断线时收起。
     const residuals = [{ kind: "partial" as const, createdAt: 2, partial: thinking }, { kind: "partial" as const, createdAt: 2, partial: tool }];
@@ -396,8 +418,10 @@ describe("turn presentation", () => {
     const live = { hasEarlier: false, running: true };
     const preparing: TimelinePartial = { protocol_version: 2, type: "timeline_partial", ...scope, group_id: "g1", partial_id: "tool:t1", kind: "tool", tool_call_id: "t1", tool: "bash", args: { command: "pnpm" }, status: "preparing" };
     const html = renderList([...events(user("u1", "g1", 1)), { kind: "partial", createdAt: 2, partial: preparing }], live);
-    expect(html).toContain("pwa-tool-status-preparing");
-    expect(html).toContain('aria-label="bash: Preparing"');
+    const [head] = processHeads(html);
+    expect(head).toContain('aria-expanded="false"');
+    expect(head).toMatch(/pwa-process-status-running pwa-process-status-preparing[^>]*><svg[^>]*pwa-spin/);
+    expect(head).toContain(">pnpm<");
     expect(html).toContain('data-viewport-live="true"');
   });
 });
@@ -417,11 +441,15 @@ test.each([
     group_id: "group-1", partial_id: "thinking", kind: "thinking", status: "delta", delta: text,
   };
   const html = renderList([{ kind: "partial", createdAt: 0, partial }], { running: true });
-  expect(html).toContain(`<span class="pwa-process-thinking-heading" title="${title}">${title}</span>`);
-  expect(html).toContain("data-heading-in-head");
-  expect(html.includes('aria-haspopup="dialog"')).toBe(preview);
-  expect(html.includes('aria-label="Read thinking"')).toBe(preview);
-  expect(html.includes("pwa-thinking-process-row-static")).toBe(false);
+  const [head] = processHeads(html);
+  expect(head).toContain('aria-expanded="false"');
+  expect(head).toContain(`<span class="pwa-process-thinking-heading" title="${title}">${title}</span>`);
+  expect(html).not.toContain("pwa-process-details");
+  const details = renderRunningThinkingDetails(text);
+  expect(details).toContain("data-heading-in-head");
+  expect(details.includes('aria-haspopup="dialog"')).toBe(preview);
+  expect(details.includes('aria-label="Read thinking"')).toBe(preview);
+  expect(details).not.toContain("pwa-thinking-process-row-static");
 });
 
 test.each([
