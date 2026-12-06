@@ -33,7 +33,7 @@ export class TimelineHistoryPager {
     if (invalidRequest) return [invalidRequest];
     const snapshot = this.captureSnapshot();
     if (!snapshot) return [this.protocolError(request, 'reset_required', 'session has no current snapshot head')];
-    const initialScopeMismatch = this.snapshotInvalidReason(snapshot, request.leafId);
+    const initialScopeMismatch = this.requestScopeInvalidReason(snapshot, request.leafId);
     if (initialScopeMismatch) return [this.reset(request, initialScopeMismatch)];
     let records: EventRecord[];
     try {
@@ -41,7 +41,7 @@ export class TimelineHistoryPager {
     } catch {
       return [this.protocolError(request, 'internal_error', 'history recovery failed')];
     }
-    const changed = this.snapshotInvalidReason(snapshot, request.leafId);
+    const changed = this.snapshotInvalidReason(snapshot);
     if (changed) return [this.reset(request, changed)];
     const headSeq = records.length;
     const before = request.before ?? headSeq + 1;
@@ -75,9 +75,14 @@ export class TimelineHistoryPager {
     return { sessionId, leafId, branchEntryIds: branch.map((entry) => entry.id) };
   }
 
-  private snapshotInvalidReason(snapshot: Snapshot, requestedLeafId: string | null): 'session_replaced' | 'branch_changed' | null {
+  private requestScopeInvalidReason(snapshot: Snapshot, requestedLeafId: string | null): 'session_replaced' | 'branch_changed' | null {
     if (this.sessionManager.getSessionId() !== snapshot.sessionId) return 'session_replaced';
-    if (requestedLeafId !== snapshot.leafId) return 'branch_changed';
+    return requestedLeafId === null || requestedLeafId === snapshot.leafId || snapshot.branchEntryIds.includes(requestedLeafId)
+      ? null : 'branch_changed';
+  }
+
+  private snapshotInvalidReason(snapshot: Snapshot): 'session_replaced' | 'branch_changed' | null {
+    if (this.sessionManager.getSessionId() !== snapshot.sessionId) return 'session_replaced';
     const currentLeafId = this.sessionManager.getLeafId() ?? null;
     if (currentLeafId !== snapshot.leafId) return 'branch_changed';
     const currentIds = this.sessionManager.getBranch().map((entry) => entry.id);
@@ -94,6 +99,7 @@ export class TimelineHistoryPager {
       const parsed = TimelineEventSchema.safeParse(rawEvent);
       if (!parsed.success || parsed.data.event_seq === undefined) throw new Error('recovery returned an unsequenced timeline event');
       const event = parsed.data as TimelineEvent & { event_seq: number };
+      // 内层事件保留冻结快照叶；即使请求引用同分支祖先，也不能混入别的快照或并发写入。
       if (event.session_id !== snapshot.sessionId || event.leaf_id !== snapshot.leafId) throw new Error('recovery returned an event outside the snapshot scope');
       if (eventIds.has(event.event_id) || sequences.has(event.event_seq)) throw new Error('recovery returned duplicate timeline identity');
       eventIds.add(event.event_id);
@@ -162,7 +168,8 @@ export class TimelineHistoryPager {
 
   private makeChunk(request: HistorySyncRequest, snapshot: Snapshot, payload: Payload, final: boolean, nextBefore: number | undefined, chunkIndex = 0): ServerFrame {
     const tail = final ? nextBefore === undefined ? { final_chunk: true as const, eos: true as const } : { final_chunk: true as const, eos: false as const, next_before: nextBefore } : { final_chunk: false as const };
-    return { protocol_version: PROTOCOL_VERSION, type: 'session_history_chunk', target_channel_id: request.targetChannelId, in_reply_to: request.requestId, session_id: snapshot.sessionId, leaf_id: snapshot.leafId, chunk_index: chunkIndex, events: payload.events, fragments: payload.fragments, ...tail } as ServerFrame;
+    // 外层回显请求叶以兼容客户端的请求作用域校验；分片及预算测量共用此信封，内层仍是快照叶。
+    return { protocol_version: PROTOCOL_VERSION, type: 'session_history_chunk', target_channel_id: request.targetChannelId, in_reply_to: request.requestId, session_id: snapshot.sessionId, leaf_id: request.leafId, chunk_index: chunkIndex, events: payload.events, fragments: payload.fragments, ...tail } as ServerFrame;
   }
 
   private nonFinalFrameBytes(request: HistorySyncRequest, snapshot: Snapshot, payload: Payload): number {

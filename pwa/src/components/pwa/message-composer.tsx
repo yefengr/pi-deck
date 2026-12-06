@@ -88,7 +88,7 @@ function SendStopIcons({ showStop, stopping }: { showStop: boolean; stopping: bo
 
 export function MessageComposer({ enterSends, topTray, ...props }: MessageComposerProps & { enterSends?: boolean }) {
   return <ComposerOverlayProvider scopeKey={props.menuScopeKey}><TopTrayContext.Provider value={topTray}>
-    {enterSends === undefined ? <PersistedMessageComposer key={props.menuScopeKey} {...props} /> : <MessageComposerContent key={props.menuScopeKey} {...props} enterSends={enterSends} />}
+    {enterSends === undefined ? <PersistedMessageComposer {...props} /> : <MessageComposerContent {...props} enterSends={enterSends} />}
   </TopTrayContext.Provider></ComposerOverlayProvider>;
 }
 const PersistedMessageComposer = memo(function PersistedMessageComposer(props: ComposerContentProps) {
@@ -124,7 +124,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const commandOriginRef = useRef<"trigger" | "textarea">("trigger");
   const insertedCommandRef = useRef<string | null>(null);
   const composingRef = useRef(false);
-  const sendPendingRef = useRef(false);
+  const sendPendingRef = useRef<object | null>(null);
   const cancelKeyboardDismissRef = useRef<() => void>(() => {});
   const guardAction = useComposerActionGuard(menuScopeKey);
   const pendingActionRef = useRef<(() => void) | null>(null);
@@ -135,6 +135,12 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const setClosingMode = (mode: "idle" | "dismiss" | "commit", kind: "commands" | "model" | null = null) => setCloseState({ scopeKey: menuScopeKey, mode, kind });
   const [modelView, setModelView] = useState<ComposerModelSettingsView>("settings");
   const [commandOrigin, setCommandOrigin] = useState<"trigger" | "textarea">("trigger");
+  const [stateScope, setStateScope] = useState(menuScopeKey);
+  if (stateScope !== menuScopeKey) {
+    setStateScope(menuScopeKey);
+    setModelView("settings");
+    setCommandOrigin("trigger");
+  }
   const isOnline = online && !readOnly;
   const active = inlineKind(opened);
   const newSessionPending = commandPendingAction === "session_new";
@@ -190,7 +196,14 @@ const MessageComposerContent = memo(function MessageComposerContent({
   useLayoutEffect(() => {
     pendingActionRef.current = null;
     commitPendingRef.current = false;
+    commandOriginRef.current = "trigger";
+    focusIntentRef.current = null;
+    originRef.current = null;
+    insertedCommandRef.current = null;
+    composingRef.current = false;
+    sendPendingRef.current = null;
     cancelFocus();
+    cancelKeyboardDismissRef.current();
     return () => { pendingActionRef.current = null; commitPendingRef.current = false; cancelFocus(); cancelKeyboardDismissRef.current(); };
     // 代次改变只作废，不消费旧目标动作。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -235,7 +248,8 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit()) return;
-    sendPendingRef.current = true;
+    const submission = {};
+    sendPendingRef.current = submission;
     const accepted = guardAction(() => {
       forceClose();
       cancelKeyboardDismissRef.current();
@@ -244,7 +258,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     try {
       // void 保留旧消费者的行为；应用入口返回显式 false 拒绝，不能拿表单门禁冒充接管。
       if (await onSend() !== false) accepted();
-    } finally { sendPendingRef.current = false; }
+    } finally { if (sendPendingRef.current === submission) sendPendingRef.current = null; }
   };
   const keepComposerFocus = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (document.activeElement === textareaRef.current) event.preventDefault();

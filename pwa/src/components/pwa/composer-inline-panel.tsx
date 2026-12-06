@@ -53,8 +53,10 @@ export function composerPanelAvailableHeight(card: HTMLElement): number {
   const panel = slot?.querySelector<HTMLElement>(".pwa-composer-inline-panel");
   const decoration = panel ? (() => {
     const computed = getComputedStyle(panel);
+    const clip = panel.parentElement!;
+    const clipStyle = getComputedStyle(clip);
     return number(computed, "padding-top") + number(computed, "padding-bottom")
-      + number(computed, "border-bottom-width") + number(computed, "margin-bottom");
+      + number(clipStyle, "border-bottom-width") + number(clipStyle, "margin-bottom");
   })() : number(style, "--pwa-space-xs") * 2 + number(style, "--pwa-hairline");
   const anchor = rect.bottom - fixedHeight;
   if (rect.bottom > bottom || anchor - trayHeight < top || rect.bottom - fixedHeight < top) return 0;
@@ -83,8 +85,12 @@ export function focusComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
 function revealComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
   const bounds = scroll.getBoundingClientRect();
   const row = item.getBoundingClientRect();
+  const sticky = scroll.querySelector<HTMLElement>(".pwa-command-subview-header, .pwa-command-back");
+  if (sticky?.contains(item)) return;
+  const stickyHeight = sticky && getComputedStyle(sticky).position === "sticky" ? sticky.getBoundingClientRect().height : 0;
+  const top = bounds.top + stickyHeight;
   const bottom = bounds.bottom - number(getComputedStyle(scroll), "padding-bottom");
-  if (row.top < bounds.top) scroll.scrollTop -= bounds.top - row.top;
+  if (row.top < top) scroll.scrollTop -= top - row.top;
   else if (row.bottom > bottom) scroll.scrollTop += row.bottom - bottom;
 }
 
@@ -117,6 +123,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
   const scrollRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const animationRef = useRef<Animation | null>(null);
+  const resizeRef = useRef<(() => void) | null>(null);
   const current = useRef({ onDismiss, onExited, onActiveChange, opened });
   useLayoutEffect(() => { current.current = { onDismiss, onExited, onActiveChange, opened }; });
   const exitDuration = usePwaMotionDuration("--pwa-duration-collapse-out");
@@ -272,22 +279,21 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
     let stable = false;
     let disposed = false;
     let frame: number;
-    let height = panel.getBoundingClientRect().height;
+    const naturalHeight = () => panel.getBoundingClientRect().height + number(getComputedStyle(clip), "border-bottom-width");
+    let height = naturalHeight();
     // starting-style 需等绘制才建立 CSS transition；先让外层独占展开，反向重开也等待它结束。
     frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         const opening = slot.getAnimations().filter(animation => animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows");
         void Promise.allSettled(opening.map(animation => animation.finished)).then(() => {
           if (disposed) return;
-          height = panel.getBoundingClientRect().height;
+          height = naturalHeight();
           stable = true;
         });
       });
     });
-    let resizeFrame: number | null = null;
     const resize = () => {
-      resizeFrame = null;
-      const next = panel.getBoundingClientRect().height;
+      const next = naturalHeight();
       if (height === next) return;
       const from = animationRef.current?.playState === "running" ? clip.getBoundingClientRect().height : height;
       animationRef.current?.cancel();
@@ -295,18 +301,20 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
       if (!stable || pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
       animationRef.current = clip.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: resizeDuration, easing: pwaContentEasing(clip) });
     };
-    // 在下一帧写动画，避免观察回调内改变祖先高度再次触发同轮布局通知。
-    const observer = new ResizeObserver(() => { if (resizeFrame === null) resizeFrame = requestAnimationFrame(resize); });
+    // React 提交与异步内容变高都在绘制前启动；只观察自然内容，并按目标高度去重，避免祖先补间递归。
+    resizeRef.current = resize;
+    const observer = new ResizeObserver(resize);
     observer.observe(panel);
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
-      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+      resizeRef.current = null;
       observer.disconnect();
       animationRef.current?.cancel();
       animationRef.current = null;
     };
   }, [isOpen, resizeDuration]);
+  useLayoutEffect(() => { resizeRef.current?.(); });
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!opened || !scroll) return;

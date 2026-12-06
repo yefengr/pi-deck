@@ -95,8 +95,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     const runEnds = () => received("timeline_event").filter((frame) => (frame?.event as { kind?: string })?.kind === "run_end");
     await expect.poll(() => runEnds().length).toBeGreaterThan(0);
     await online.hover();
-    await online.getByTestId("chat-session-menu").click();
-    await page.getByRole("menuitem", { name: /停止/ }).click();
+    await online.getByRole("button", { name: "停止实例", exact: true }).click();
     const stopped = sessionRows(nav, "stopped");
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
     await expect(stopped).toHaveCount(1);
@@ -223,8 +222,7 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队�
     const original = (await world.cli("ps"))[0];
     const online = sessionRows(nav, "online");
     await online.hover();
-    await online.getByTestId("chat-session-menu").click();
-    await page.getByRole("menuitem", { name: /停止/ }).click();
+    await online.getByRole("button", { name: "停止实例", exact: true }).click();
     const stopped = sessionRows(nav, "stopped");
     await expect(stopped).toHaveCount(1);
     await selectSession(stopped);

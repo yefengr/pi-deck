@@ -84,7 +84,7 @@ test('按 80 条正式事件分页，不受 group 边界影响', () => {
   assert.partialDeepStrictEqual(finalChunk(second), { eos: true });
 });
 
-test('精确数字区间可重复读取，追加后快照变化要求 reset', () => {
+test('精确数字区间可重复读取，同分支前移后仍接受较早的非空祖先', () => {
   const session = SessionManager.inMemory(process.cwd());
   const recovered = events(83, session);
   const pager = new TimelineHistoryPager(session, () => recovered);
@@ -97,14 +97,60 @@ test('精确数字区间可重复读取，追加后快照变化要求 reset', ()
   const appended = userEvent(session, 84, 'group-later');
   marker(session, appended.group_id);
   recovered.push(appended);
-  const [reset] = pager.sync({ ...range, requestId: 'range-after-append' });
-  assert.deepEqual(decodeServerFrameV2(encodeServerFrameV2(reset)), {
-    protocol_version: 2,
-    type: 'reset',
-    target_channel_id: range.targetChannelId,
-    session_id: session.getSessionId(),
-    reason: 'branch_changed',
-    leaf_id: session.getLeafId(),
+  const snapshotLeaf = session.getLeafId();
+  recovered.forEach((event) => { event.leaf_id = snapshotLeaf; });
+  assert.notEqual(range.leafId, snapshotLeaf);
+  const frames = pager.sync({ ...range, requestId: 'range-after-append' });
+  assert.deepEqual(frameEvents(frames).map((event) => event.event_seq), expected);
+  assert.ok(frameEvents(frames).every((event) => event.leaf_id === snapshotLeaf));
+  for (const frame of frames) {
+    assert.partialDeepStrictEqual(decodeServerFrameV2(encodeServerFrameV2(frame)), {
+      type: 'session_history_chunk',
+      leaf_id: range.leafId,
+    });
+  }
+});
+
+test('空叶请求允许同分支线性追加，外层回显 null 而事件使用当前快照叶', () => {
+  const session = SessionManager.inMemory(process.cwd());
+  const pending = request(session);
+  const recovered = events(1, session);
+  assert.equal(pending.leafId, null);
+  assert.notEqual(session.getLeafId(), null);
+  const pager = new TimelineHistoryPager(session, () => recovered);
+  const frames = pager.sync(pending);
+  assert.deepEqual(frameEvents(frames), recovered);
+  assert.partialDeepStrictEqual(decodeServerFrameV2(encodeServerFrameV2(finalChunk(frames))), {
+    type: 'session_history_chunk', leaf_id: null, eos: true,
+  });
+  assert.ok(frameEvents(frames).every((event) => event.leaf_id === session.getLeafId()));
+});
+
+test('请求叶不在当前分支时仍 reset，且不执行历史恢复', () => {
+  const session = SessionManager.inMemory(process.cwd());
+  marker(session, 'root');
+  const root = session.getLeafId();
+  marker(session, 'old-branch');
+  const pending = request(session);
+  session.branch(root);
+  marker(session, 'new-branch');
+  assert.ok(!session.getBranch().some((entry) => entry.id === pending.leafId));
+  const pager = new TimelineHistoryPager(session, () => assert.fail('跨分支请求不能恢复历史'));
+  assert.partialDeepStrictEqual(pager.sync(pending)[0], {
+    type: 'reset', reason: 'branch_changed', leaf_id: session.getLeafId(),
+  });
+});
+
+test('初始作用域检查发现 session 替换时直接 reset', () => {
+  let reads = 0;
+  const session = {
+    getSessionId: () => reads++ === 0 ? 'session-old' : 'session-new',
+    getLeafId: () => null,
+    getBranch: () => [],
+  };
+  const pager = new TimelineHistoryPager(session, () => assert.fail('会话替换后不能恢复历史'));
+  assert.partialDeepStrictEqual(pager.sync({ requestId: 'initial-replacement', targetChannelId: 'channel-1', leafId: null, before: null })[0], {
+    type: 'reset', reason: 'session_replaced', session_id: 'session-new', leaf_id: null,
   });
 });
 
@@ -140,6 +186,7 @@ test('非连续、重复与越界恢复一律 fail closed', () => {
     [base],
     [{ ...base, event_seq: 1 }, { ...base, event_seq: 2 }],
     [{ ...base, event_seq: 1, session_id: 'other-session' }],
+    [{ ...base, event_seq: 1, leaf_id: null }],
   ];
   for (const [index, recovered] of cases.entries()) {
     const pager = new TimelineHistoryPager(session, () => recovered);
@@ -147,7 +194,7 @@ test('非连续、重复与越界恢复一律 fail closed', () => {
   }
 });
 
-test('恢复期间 generation 或 branch 变化时隔离响应', () => {
+test('恢复期间线性追加或分支切换时仍隔离冻结快照', () => {
   const generationSession = SessionManager.inMemory(process.cwd());
   const generationEvents = events(1, generationSession);
   const generationLeaf = generationSession.getLeafId() ?? null;
@@ -163,12 +210,29 @@ test('恢复期间 generation 或 branch 变化时隔离响应', () => {
   });
 
   const branchSession = SessionManager.inMemory(process.cwd());
-  const branchEvents = events(1, branchSession);
+  const branchEvents = events(2, branchSession);
+  const ancestor = branchSession.getBranch()[0].id;
   const branchPager = new TimelineHistoryPager(branchSession, () => {
-    marker(branchSession, 'group-later');
+    branchSession.branch(ancestor);
+    marker(branchSession, 'new-branch');
     return branchEvents;
   });
   assert.partialDeepStrictEqual(branchPager.sync(request(branchSession, { requestId: 'branch' }))[0], { type: 'reset', reason: 'branch_changed' });
+});
+
+test('恢复期间叶未变但分支条目变化时仍 reset', () => {
+  let ids = ['ancestor', 'leaf'];
+  const session = {
+    getSessionId: () => 'session',
+    getLeafId: () => 'leaf',
+    getBranch: () => ids.map((id) => ({ id })),
+  };
+  const recovered = userEvent(session, 1, 'group');
+  const pager = new TimelineHistoryPager(session, () => {
+    ids = ['other-ancestor', 'leaf'];
+    return [recovered];
+  });
+  assert.partialDeepStrictEqual(pager.sync(request(session))[0], { type: 'reset', reason: 'branch_changed', leaf_id: 'leaf' });
 });
 
 test('恢复过程中替换 session 时 reset 到新 session 与 generation', () => {
@@ -195,25 +259,32 @@ test('恢复过程中替换 session 时 reset 到新 session 与 generation', ()
   });
 });
 
-test('大事件在协议字节预算内分片，重组后的内容不丢失', () => {
-  const session = SessionManager.inMemory(process.cwd());
-  marker(session, 'large-group');
-  const largeEvent = userEvent(session, 1, 'large-group', 'x'.repeat(700 * 1024));
-  const pager = new TimelineHistoryPager(session, () => [largeEvent]);
-  const frames = pager.sync(request(session, { requestId: 'large' }));
-  const fragments = frames.flatMap((frame) => (frame.type === 'session_history_chunk' ? frame.fragments : []));
-  assert.ok(frames.length > 1);
-  assert.ok(fragments.length > 10);
-  assert.deepEqual(fragments.map((fragment) => fragment.index), [...Array(fragments.length).keys()]);
-  assert.equal(fragments.at(-1)?.final, true);
-  const parts = fragments.map(({ data_base64 }) => Buffer.from(data_base64, 'base64'));
-  assert.ok(parts.every((part) => part.length <= MAX_FRAGMENT_DECODE_BYTES));
-  assert.deepEqual(JSON.parse(Buffer.concat(parts).toString('utf8')), largeEvent);
-  for (const frame of frames) {
-    const encoded = encodeServerFrameV2(frame);
-    assert.deepEqual(decodeServerFrameV2(encoded), frame);
-    assert.ok(encoded.byteLength <= MAX_HISTORY_CHUNK_BYTES);
-  }
+test('当前叶、空叶和祖先请求的大事件均按回显作用域分片且不丢失内容', async (t) => {
+  for (const scope of ['current', 'empty', 'ancestor']) await t.test(scope, () => {
+    const session = SessionManager.inMemory(process.cwd());
+    marker(session, 'ancestor');
+    const ancestor = session.getLeafId();
+    marker(session, 'large-group');
+    const leafId = scope === 'empty' ? null : scope === 'ancestor' ? ancestor : session.getLeafId();
+    const largeEvent = userEvent(session, 1, 'large-group', 'x'.repeat(700 * 1024));
+    const pager = new TimelineHistoryPager(session, () => [largeEvent]);
+    const frames = pager.sync(request(session, { requestId: 'large', leafId }));
+    const fragments = frames.flatMap((frame) => (frame.type === 'session_history_chunk' ? frame.fragments : []));
+    assert.ok(frames.length > 1);
+    assert.ok(fragments.length > 10);
+    assert.deepEqual(fragments.map((fragment) => fragment.index), [...Array(fragments.length).keys()]);
+    assert.equal(fragments.at(-1)?.final, true);
+    const parts = fragments.map(({ data_base64 }) => Buffer.from(data_base64, 'base64'));
+    assert.ok(parts.every((part) => part.length <= MAX_FRAGMENT_DECODE_BYTES));
+    assert.deepEqual(JSON.parse(Buffer.concat(parts).toString('utf8')), largeEvent);
+    for (const frame of frames) {
+      assert.equal(frame.type, 'session_history_chunk');
+      assert.equal(frame.leaf_id, leafId);
+      const encoded = encodeServerFrameV2(frame);
+      assert.deepEqual(decodeServerFrameV2(encoded), frame);
+      assert.ok(encoded.byteLength <= MAX_HISTORY_CHUNK_BYTES);
+    }
+  });
 });
 
 test('80 条区间超过 32 MiB 时返回连续后缀并能继续取前缀', { timeout: 30_000 }, () => {

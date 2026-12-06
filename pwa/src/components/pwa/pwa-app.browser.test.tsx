@@ -1089,7 +1089,7 @@ test.each(["ready", "wrong session", "runtime replaced", "disconnect"] as const)
   } finally { await screen.unmount(); }
 });
 
-test.each(["success", "sync failure", "session reset"] as const)("a first message with no presets waits for history synchronization (%s)", async mode => {
+test.each(["success", "sync failure", "branch reset", "session replaced", "session replaced reset", "conflict reset", "invalid cursor reset", "rehello wrong session", "rehello runtime replaced", "rehello disconnect"] as const)("a first message with no presets waits for history synchronization (%s)", async mode => {
   harness.launchCatalogFailure = true;
   const screen = await mountNewWorkspace();
   try {
@@ -1110,25 +1110,46 @@ test.each(["success", "sync failure", "session reset"] as const)("a first messag
     const models = modelLists(channel).at(-1)!;
     replyModels(channel, models.id, ALPHA, "medium");
     expect(messages()).toHaveLength(0);
-    if (mode === "session reset") resetSession(channel);
-    else if (mode === "sync failure") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId,
+    const rehello = mode === "branch reset" || mode.startsWith("rehello");
+    const terminalReset = mode === "session replaced reset" ? "session_replaced" : mode === "conflict reset" ? "conflict" : mode === "invalid cursor reset" ? "invalid_cursor" : null;
+    if (rehello || terminalReset || mode === "session replaced") {
+      if (mode === "session replaced") channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
+      else if (terminalReset) channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: terminalReset });
+      else resetSession(channel);
+      await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
+      expect(channel.closed).toBe(true);
+      const replacement = harness.channels[1];
+      expect(replacement.frames.some(frame => frame.type === "session_hello")).toBe(true);
+      if (mode === "rehello disconnect") harness.relays[0].emit("state", "closed");
+      else if (mode === "rehello runtime replaced") {
+        const changed = discovery(true);
+        changed.endpoints[0].runtime_instance_id = crypto.randomUUID();
+        harness.relays[0].emit("control", changed);
+      } else readySession(replacement, true, mode === "rehello wrong session" ? crypto.randomUUID() : SESSION);
+      if (mode === "branch reset") {
+        await vi.waitFor(() => expect(replacement.frames.filter(frame => frame.type === "user_message")).toHaveLength(1));
+        expect(replacement.frames.find(frame => frame.type === "user_message")).toMatchObject({ text, session_id: SESSION });
+        expect(document.body.textContent).not.toContain("The first message was not sent.");
+      }
+    } else if (mode === "sync failure") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId,
       in_reply_to: sync.id, code: "internal_error", message: "Could not synchronize" });
     else channel.emit({ protocol_version: 2, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
       session_id: SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
       events: [{ event_id: "existing-record", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "existing-run",
         kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing record" }] }] });
+    const succeeded = mode === "success" || mode === "branch reset";
     if (mode === "success") {
       await vi.waitFor(() => expect(messages()).toHaveLength(1));
       expect(messages()[0]).toMatchObject({ text });
       await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
       replyModels(channel, models.id, ALPHA, "medium");
       expect(messages()).toHaveLength(1);
-    } else {
+    } else if (!succeeded) {
       await expect.element(screen.getByText("The first message was not sent. Your draft and attachments are kept.", { exact: true })).toBeVisible();
       expect(messages()).toHaveLength(0);
     }
     await screen.getByTestId("chat-new").click();
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(mode === "success" ? "" : text);
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(succeeded ? "" : text);
   } finally { await screen.unmount(); }
 });
 
@@ -1224,6 +1245,35 @@ test("launch override for thinking only requires the exact live model identity b
     expect(launchHandoffFrames(channel)).toHaveLength(0);
     replyModels(channel, readback.id, { ...ALPHA, provider: "other-provider" }, "medium", ["off", "medium", "high"]);
     await expectOverrideDraftRetained(screen, channel, 0);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["confirmed", "different"] as const)("branch rehello reads back in-flight launch overrides without repeating a write (%s)", async mode => {
+  const screen = await mountNewWorkspace();
+  try {
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await chooseHighThinking(screen);
+    const channel = await prepareOverrideSession(screen);
+    await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
+    replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium", ["off", "medium", "high"]);
+    await vi.waitFor(() => expect(launchWrites(channel).map(frame => frame.type)).toEqual(["thinking_set"]));
+    resetSession(channel);
+    await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
+    const replacement = harness.channels[1];
+    readySession(replacement, true);
+    await vi.waitFor(() => expect(thinkingLevelsProbe(replacement)).toBeDefined());
+    acknowledgeThinkingLevels(replacement, thinkingLevelsProbe(replacement).id);
+    await vi.waitFor(() => expect(replacement.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
+    replyAttachmentCapabilities(replacement);
+    await vi.waitFor(() => expect(modelLists(replacement)).toHaveLength(1));
+    replyModels(replacement, modelLists(replacement)[0].id, ALPHA, mode === "confirmed" ? "high" : "medium", ["off", "medium", "high"]);
+    if (mode === "confirmed") {
+      await completeLaunchUploads(replacement);
+      expect(replacement.frames.filter(frame => frame.type === "user_message")).toHaveLength(1);
+      expect(document.body.textContent).not.toContain("The first message was not sent.");
+    } else await expectOverrideDraftRetained(screen, replacement, 0);
+    expect(launchWrites(replacement)).toHaveLength(0);
+    expect(launchWrites(channel)).toHaveLength(1);
   } finally { await screen.unmount(); }
 });
 

@@ -36,6 +36,13 @@ export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disa
   const middlewares = useFloatingSafeMiddlewares();
   const exitAction = useMenuExitAction();
   const [opened, setOpened] = useState(false);
+  if (actions.length === 1) {
+    const { kind, run } = actions[0];
+    return <ActionIcon className={className} type="button" aria-label={t.chat[kind]} title={t.chat[kind]}
+      data-testid={rowMenu ? "chat-session-menu" : undefined} disabled={disabled} onClick={run}>
+      {kind === "stop" ? <Square size={16} /> : <RotateCcw size={16} />}
+    </ActionIcon>;
+  }
   return <Menu opened={opened} onChange={(next) => {
     if (!next || !exitAction.hasPending()) setOpened(next);
   }} onExitTransitionEnd={exitAction.finish} position="bottom-end" returnFocus withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-device-menu)" transitionProps={transitionProps} middlewares={middlewares}>

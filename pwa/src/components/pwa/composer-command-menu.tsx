@@ -139,8 +139,10 @@ export function ComposerModelSettingsMenuPanel({
   const actionDisabled = !isOnline || pendingAction !== null;
   const currentModelLabel = currentModel ? modelLabel(currentModel) : currentModelFallback || c.currentModelUnavailable;
   if (view === "models") return <div ref={panelRef} className="pwa-command-menu-panel" role="group" aria-label={c.changeModel}>
-    <ComposerPanelItem className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} onClick={() => changeView("models", onBack)}>{t.common.back}</ComposerPanelItem>
-    <div className="pwa-command-menu-heading">{c.changeModel}</div>
+    <div className="pwa-command-subview-header">
+      <ComposerPanelItem className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} onClick={() => changeView("models", onBack)}>{t.common.back}</ComposerPanelItem>
+      <div className="pwa-command-menu-heading">{c.changeModel}</div>
+    </div>
     {loadingVisible ? <p className="pwa-command-empty pwa-operation-list-status" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.operationFeedback.modelsLoading}</p> : null}
     {modelsStatus === "error" && !loadingVisible ? <><p className="pwa-command-empty" role="status">{t.operationFeedback.modelsError}</p><ComposerPanelItem className="pwa-command-row" leftSection={<RefreshCw size={16} />} disabled={actionDisabled || !onRetryModels} onClick={onRetryModels}>{t.common.retry}</ComposerPanelItem></> : null}
     {models.length ? models.map((model) => {
@@ -154,8 +156,10 @@ export function ComposerModelSettingsMenuPanel({
   if (view === "thinking") {
     const levels = availableThinkingLevels === undefined ? COMPOSER_THINKING_LEVELS : availableThinkingLevels;
     return <div ref={panelRef} className="pwa-command-menu-panel" role="group" aria-label={c.thinkingLevel}>
-      <ComposerPanelItem className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} onClick={() => changeView("thinking", onBack)}>{t.common.back}</ComposerPanelItem>
-      <div className="pwa-command-menu-heading">{c.thinkingLevel}</div>
+      <div className="pwa-command-subview-header">
+        <ComposerPanelItem className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} onClick={() => changeView("thinking", onBack)}>{t.common.back}</ComposerPanelItem>
+        <div className="pwa-command-menu-heading">{c.thinkingLevel}</div>
+      </div>
       {levels?.length ? levels.map((level) => {
         const selected = thinking === level;
         return <ComposerPanelItem className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} aria-pressed={selected} key={level} disabled={actionDisabled} leftSection={<Gauge size={16} />} rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={c.currentThinkingLevel} /> : null} onClick={() => onSetThinking(level)}>

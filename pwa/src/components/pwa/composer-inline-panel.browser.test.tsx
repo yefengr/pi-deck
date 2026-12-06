@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
@@ -8,11 +8,11 @@ import { ComposerPanelItem } from "./composer-menu-state";
 import { MessageComposer } from "./message-composer";
 
 const noop = () => {};
-function AttachmentEntry() {
+function AttachmentEntry(props: Partial<ComponentProps<typeof MessageComposer>> = {}) {
   return <div style={{ position: "fixed", inset: "auto 0 0" }}><MessageComposer enterSends attachments={[]} canAttach sendingAttachments={false}
     isOnline isWorking={false} stopping={false} draft="" onDraftChange={noop} onSend={noop} onStop={noop} onAddFiles={noop}
     onRemoveAttachment={noop} onRetryAttachment={noop} commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null}
-    commandThinking={null} commandPendingAction={null} onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop} />
+    commandThinking={null} commandPendingAction={null} onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop} {...props} />
   </div>;
 }
 
@@ -99,10 +99,31 @@ test("initial expansion owns height; only settled view and async content changes
     click(screen, "extra");
     await expect.poll(() => animate.mock.calls.length).toBe(1);
     await Promise.allSettled(clip.getAnimations().map(animation => animation.finished));
+    const before = clip.getBoundingClientRect().height;
     click(screen, "view");
-    await expect.poll(() => animate.mock.calls.length).toBe(2);
+    // flushSync 提交结束即已补间，不能等 ResizeObserver 的下一帧再拉回旧高度。
+    expect(animate).toHaveBeenCalledTimes(2);
+    expect(clip.getBoundingClientRect().height).toBeCloseTo(before, 0);
+    const resize = clip.getAnimations()[0];
+    resize.pause();
+    const keys = (resize.effect as KeyframeEffect).getKeyframes();
+    expect(Number.parseFloat(String(keys[0].height))).toBeCloseTo(before);
+    expect(Number.parseFloat(String(keys[1].height))).toBeLessThan(before);
+    const panel = clip.firstElementChild as HTMLElement;
+    expect(getComputedStyle(panel).borderBottomWidth).toBe("0px");
+    expect(getComputedStyle(clip).borderBottomWidth).toBe("1px");
+    const duration = Number(resize.effect!.getTiming().duration);
+    let previous = before;
+    for (const fraction of [0.1, 0.4, 0.8, 1]) {
+      resize.currentTime = duration * fraction;
+      const height = clip.getBoundingClientRect().height;
+      expect(height).toBeLessThanOrEqual(previous + 0.1);
+      expect(clip.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(panel.getBoundingClientRect().bottom);
+      previous = height;
+    }
+    resize.play();
     click(screen, "toggle");
-    expect(clip.getAnimations().filter(animation => animation.playState === "running")).toHaveLength(0);
+    expect(clip.getAnimations().filter(animation => !(animation instanceof CSSTransition) && animation.playState === "running")).toHaveLength(0);
     click(screen, "toggle");
     await settled(slot);
     expect(clip.style.height).toBe("");
@@ -132,6 +153,56 @@ test("reduced motion cancels an in-flight resize and closes without a retained h
     await screen.unmount();
     await cdp().send("Emulation.setEmulatedMedia", { features: [] });
   }
+});
+
+test.each([1280, 390])("thinking keeps Back and its title pinned and the bottom selection clear at %ipx, including keyboard wrap", async width => {
+  await page.viewport(width, 900);
+  const screen = await renderPwa(<AttachmentEntry commandThinking="xhigh" commandAvailableThinkingLevels={["off", "low", "medium", "high", "xhigh"]} />);
+  try {
+    await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
+    await settled(document.querySelector<HTMLElement>(".pwa-composer-panel-slot")!);
+    await screen.getByRole("button", { name: /Thinking level/ }).click();
+    const scroll = document.querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll")!;
+    const back = screen.getByRole("button", { name: "Back", exact: true }).element();
+    const header = scroll.querySelector<HTMLElement>(".pwa-command-subview-header")!;
+    const heading = header.querySelector<HTMLElement>(".pwa-command-menu-heading")!;
+    const last = scroll.querySelector<HTMLElement>("[data-selected]")!;
+    expect(heading.textContent).toBe("Thinking level");
+    expect(last.textContent).toBe("xhigh");
+    const expectHeaderVisible = () => {
+      const bounds = scroll.getBoundingClientRect();
+      const pinned = header.getBoundingClientRect();
+      const button = back.getBoundingClientRect();
+      const title = heading.getBoundingClientRect();
+      expect(pinned.top).toBeCloseTo(bounds.top);
+      expect(button.top).toBeGreaterThanOrEqual(pinned.top);
+      expect(button.height).toBeGreaterThanOrEqual(44);
+      expect(title.top).toBeGreaterThanOrEqual(button.bottom);
+      expect(title.height).toBeGreaterThan(0);
+      expect(title.bottom).toBeLessThanOrEqual(pinned.bottom);
+      expect(pinned.bottom).toBeLessThanOrEqual(bounds.bottom);
+    };
+    const expectVisible = (item: HTMLElement) => {
+      expectHeaderVisible();
+      const row = item.getBoundingClientRect();
+      const paddingBottom = Number.parseFloat(getComputedStyle(scroll).paddingBottom);
+      expect(row.top).toBeGreaterThanOrEqual(header.getBoundingClientRect().bottom);
+      expect(row.bottom).toBeLessThanOrEqual(scroll.getBoundingClientRect().bottom - paddingBottom + 1);
+    };
+    await expect.poll(() => scroll.scrollTop).toBeGreaterThan(0);
+    expectVisible(last);
+    expect(document.activeElement).toBe(back);
+    await userEvent.keyboard("{ArrowDown}");
+    const first = screen.getByRole("button", { name: "off", exact: true }).element() as HTMLElement;
+    expect(document.activeElement).toBe(first);
+    expectVisible(first);
+    await userEvent.keyboard("{End}");
+    expect(document.activeElement).toBe(last);
+    expectVisible(last);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(back);
+    expectHeaderVisible();
+  } finally { await screen.unmount(); await page.viewport(1280, 900); }
 });
 
 test("view changes reveal the selected row without moving page or focus, and leave bottom padding", async () => {
