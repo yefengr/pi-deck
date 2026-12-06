@@ -234,6 +234,11 @@ test('动态 provider、扩展和包只返回可确认目录，默认模型与�
     { projectSettings: { packages: ['npm:fixture'] } },
     { auth: { openrouter: apiKey() } },
     { auth: { radius: oauth() } },
+    { auth: { 'openai-codex': oauth({ expires: Date.now() - 1 }) } },
+    {
+      auth: { 'openai-codex': oauth({ expires: Date.now() - 1 }) },
+      globalSettings: { defaultProvider: 'openai-codex', defaultModel: 'gpt-5.4' },
+    },
   ]) {
     const result = await load({ ...options, env: { OPENAI_API_KEY: 'snapshot-key' } });
     assert.ok(only(result, 'openai').length > 0);

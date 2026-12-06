@@ -169,6 +169,8 @@ function filterStaticCredentials(auth: z.infer<typeof authSchema>, configs: Reco
     }
     if (stored?.type === 'oauth') {
       if (stored.access && stored.expires > Date.now()) credentials.set(provider, structuredClone(stored));
+      // 冷路径不刷新到期或缺少 access 的 OAuth token；无法确认 Worker 启动后是否仍会选中它，禁止猜测替代默认模型。
+      else uncertain = true;
       continue;
     }
     const key = staticConfigValue(stored ? stored.key : configured, env);
