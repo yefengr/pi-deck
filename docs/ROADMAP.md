@@ -3,7 +3,7 @@
 本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-05（基线：`main` `c3f4484` / Host `0.3.0` / PWA `0.0.47` / Pi SDK `1.7.0`）
+> 更新日期：2026-12-06（基线：`main` `bb3ca82` / Host `0.3.0` / PWA `0.0.47` / Pi SDK `1.7.0`）
 
 ## 已完成基线里程碑
 
@@ -34,7 +34,8 @@
 | 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
 | --- | --- | --- | --- | --- | --- |
 | W1 | PWA | 会话优先工作区重构（打开即会话、跨电脑聚合） | P1 | 进行中 | [20261204-chat-first-workspace.md](plans/active/20261204-chat-first-workspace.md) |
-| W2 | PWA | 过程组默认折叠与思考尾部预览边距对齐 | P1 | 已完成 | [归档方案](plans/completed/20261205-process-group-window-and-thinking-tail-alignment.md) |
+| W2 | PWA | 过程组默认折叠与思考尾部预览边距对齐 | P1 | 已完成 | [归档方案](plans/completed/20261205-process-group-window-and-thinking-tail-alignment.md) · [PR #12](https://github.com/yefengr/pi-deck/pull/12) |
+| W3 | PWA / Host | 新会话输入框顶托盘、同构工具栏与只读启动目录 | P1 | 已完成 | [归档方案](plans/completed/20261205-new-session-composer-tray.md) · [PR #13](https://github.com/yefengr/pi-deck/pull/13) |
 
 ## 状态流转约定
 

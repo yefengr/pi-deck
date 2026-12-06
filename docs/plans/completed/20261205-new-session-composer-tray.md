@@ -1,10 +1,10 @@
 # 新会话输入框顶托盘与同构工具栏方案
 
-> **适用阶段**：PR #11 合并后单开独立任务分阶段执行。
+> **状态**：已完成归档（合并于 [PR #13](https://github.com/yefengr/pi-deck/pull/13) / `main` `bb3ca82`）。
 >
 > **目标范围**：重构 PWA「开始新会话」页面的目标选择位置与输入栏形态（复用正式会话 `MessageComposer` 同构工具栏与叠层顶托盘），并在 Control v1 与 Host 侧新增单一冷路径只读配置查询；**不修改 Relay、外层协议、Session v2 协议或 `start_slot` 契约，不保留旧 Host 兼容分支**。
 >
-> **视觉评审效果稿**：[`docs/prototypes/20261205-new-session-composer-tray/page.html`](../../prototypes/20261205-new-session-composer-tray/page.html)（含桌面/390px 移动及浅色/深色关键场景截图）。
+> **正式验收截图**：临时评审原型已随功能合并清理，正式界面基线见 [`docs/assets/pwa-scenes/README.md`](../../assets/pwa-scenes/README.md)。
 
 ---
 
