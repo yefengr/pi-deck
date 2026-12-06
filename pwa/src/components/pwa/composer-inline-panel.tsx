@@ -29,8 +29,8 @@ type Props = {
 
 export const ComposerPanelFrozenContext = createContext(false);
 type Snapshot = { kind: InlinePanelKind; label: string; children: ReactNode };
-const MAX_PANEL_HEIGHT = 240;
-const VIEWPORT_FRACTION = 0.32;
+const MAX_PANEL_HEIGHT = 288;
+const VIEWPORT_FRACTION = 0.36;
 const FALLBACK_HIT_TARGET = 44;
 const number = (style: CSSStyleDeclaration, name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
 
@@ -68,16 +68,24 @@ export function composerPanelAvailableHeight(card: HTMLElement): number {
   probe.remove();
   const available = Math.floor(Math.min(MAX_PANEL_HEIGHT, VIEWPORT_FRACTION * dvh, anchor - trayHeight - top - decoration));
   const hitTarget = number(style, "--pwa-hit-target") || FALLBACK_HIT_TARGET;
-  return available >= hitTarget ? available : 0;
+  const scroll = panel?.querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll");
+  // 滚区内留白包含在 border-box 限高中，不再当作外层装饰重复扣除。
+  const scrollPadding = scroll ? number(getComputedStyle(scroll), "padding-bottom") : number(style, "--pwa-space-xs");
+  return available >= hitTarget + scrollPadding ? available : 0;
 }
 
 /** 聚焦只滚自己的滚区，不让裁切层或主工作区被浏览器连带滚动。 */
 export function focusComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
   item.focus({ preventScroll: true });
+  revealComposerPanelItem(scroll, item);
+}
+
+function revealComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
   const bounds = scroll.getBoundingClientRect();
   const row = item.getBoundingClientRect();
+  const bottom = bounds.bottom - number(getComputedStyle(scroll), "padding-bottom");
   if (row.top < bounds.top) scroll.scrollTop -= bounds.top - row.top;
-  else if (row.bottom > bounds.bottom) scroll.scrollTop += row.bottom - bounds.bottom;
+  else if (row.bottom > bottom) scroll.scrollTop += row.bottom - bottom;
 }
 
 function panelItems(scroll: HTMLElement | null) {
@@ -258,25 +266,53 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
   useLayoutEffect(() => {
     const clip = clipRef.current;
     const panel = clip?.firstElementChild as HTMLElement | null;
-    if (!clip || !panel || !isOpen) return;
-    if (pwaMotionShiftDisabled(clip)) animationRef.current?.cancel();
+    const slot = slotRef.current;
+    if (!clip || !panel || !slot || !isOpen) return;
+    animationRef.current?.cancel();
+    let stable = false;
+    let disposed = false;
+    let frame: number;
     let height = panel.getBoundingClientRect().height;
-    const observer = new ResizeObserver(() => {
+    // starting-style 需等绘制才建立 CSS transition；先让外层独占展开，反向重开也等待它结束。
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const opening = slot.getAnimations().filter(animation => animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows");
+        void Promise.allSettled(opening.map(animation => animation.finished)).then(() => {
+          if (disposed) return;
+          height = panel.getBoundingClientRect().height;
+          stable = true;
+        });
+      });
+    });
+    let resizeFrame: number | null = null;
+    const resize = () => {
+      resizeFrame = null;
       const next = panel.getBoundingClientRect().height;
       if (height === next) return;
       const from = animationRef.current?.playState === "running" ? clip.getBoundingClientRect().height : height;
       animationRef.current?.cancel();
       height = next;
-      if (pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
+      if (!stable || pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
       animationRef.current = clip.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: resizeDuration, easing: pwaContentEasing(clip) });
-    });
+    };
+    // 在下一帧写动画，避免观察回调内改变祖先高度再次触发同轮布局通知。
+    const observer = new ResizeObserver(() => { if (resizeFrame === null) resizeFrame = requestAnimationFrame(resize); });
     observer.observe(panel);
-    return () => observer.disconnect();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+      observer.disconnect();
+      animationRef.current?.cancel();
+      animationRef.current = null;
+    };
   }, [isOpen, resizeDuration]);
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!opened || !scroll) return;
-    scroll.scrollTop = 0;
+    const selected = scroll.querySelector<HTMLElement>("[data-selected]");
+    if (selected) revealComposerPanelItem(scroll, selected);
+    else scroll.scrollTop = 0;
     if (!pwaMotionShiftDisabled(scroll)) scroll.firstElementChild?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: viewDuration, easing: pwaContentEasing(scroll) });
   }, [opened, viewKey, viewDuration]);
 

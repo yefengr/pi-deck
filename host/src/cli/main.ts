@@ -54,7 +54,6 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
   const url = relayUrl(rawUrl);
   const proxy = readRelayProxy(store.root);
   let stopping = false;
-  // SDK 仅在常驻 Daemon 装配；本机状态/授权等短命 CLI 不承担整套 SDK 的导入成本。
   const { ProjectLaunchInspector } = await import('../daemon/project-launch-inspect.js');
   const env = workerEnvironment(store.root, agentDir);
   const bindings = new ProjectLaunchBindings(store);
@@ -77,10 +76,10 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
     const stop = () => {
       if (stopping) return;
       stopping = true;
-      projectLaunch.close();
+      const closeLaunch = projectLaunch.close();
       bindings.close();
       link.close();
-      void Promise.all([service.close(), supervisor.shutdown()]).then(() => done(), fail);
+      void Promise.all([closeLaunch, service.close(), supervisor.shutdown()]).then(() => done(), fail);
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);

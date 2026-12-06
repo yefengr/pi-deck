@@ -1,34 +1,25 @@
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   CONTROL_VERSION, MAX_LAUNCH_COMMANDS, controlResponseFitsRelayFrame,
   type ControlRequest, type ControlResponse, type LaunchWireCommand, type LaunchWireModel,
 } from '@pi-deck/protocol/control';
-import type { ThinkingLevel } from '@pi-deck/protocol/session';
+import type { LaunchCatalog } from '../launch-inspect-ipc.js';
 import { ProjectLaunchBindings, type ProjectLaunchBinding } from './project-launch-bindings.js';
-import { scanLaunchCommands } from './project-launch-commands.js';
-import { LaunchDirectory } from './project-launch-files.js';
-import { loadLaunchModels } from './project-launch-models.js';
+import type { LaunchDirectory } from './project-launch-files.js';
+import { inspectInWorker } from './project-launch-child.js';
 import { DeckError } from './store.js';
+import { resolveWorkerEntry } from './supervisor-process.js';
 
 const CACHE_TTL_MS = 30_000;
-const JSON_LIMIT = 2 * 1024 * 1024;
 const CURSOR = /^([a-f0-9]{64}):([1-9][0-9]*)$/;
 
 type LaunchRequest = Extract<ControlRequest, {
   type: 'inspect_project_launch' | 'list_project_models' | 'list_project_commands';
 }>;
 
-export type LaunchCatalog = {
-  models: LaunchWireModel[];
-  default_model?: LaunchWireModel;
-  thinking_level?: ThinkingLevel;
-  commands: LaunchWireCommand[];
-  truncated: boolean;
-};
-
 type Snapshot = { binding: ProjectLaunchBinding; catalog: LaunchCatalog; revision: string; expiresAt: number };
+type Collection = { binding: ProjectLaunchBinding; abort: AbortController; promise: Promise<Snapshot> };
 export type ProjectLaunchOptions = {
   bindings: ProjectLaunchBindings;
   agentDir: string;
@@ -36,37 +27,23 @@ export type ProjectLaunchOptions = {
   available?: (projectId: string) => boolean;
   ttlMs?: number;
   now?: () => number;
+  workerEntry?: string | URL;
+  timeoutMs?: number;
   loadCatalog?: (project: LaunchDirectory) => Promise<LaunchCatalog>;
 };
 
-function optionalRoot(path: string): LaunchDirectory | undefined {
-  try { lstatSync(path); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw new DeckError('project_unavailable');
-  }
-  return LaunchDirectory.open(path);
-}
-
-function hasExtensions(directory: LaunchDirectory | undefined): boolean {
-  const extensions = directory?.directory('extensions');
-  if (!extensions) return false;
-  try { return extensions.entries(1).names.length > 0; } finally { extensions.close(); }
-}
-
-function json(directory: LaunchDirectory | undefined, name: string, privateFile = false): unknown {
-  const value = directory?.read(name, JSON_LIMIT, privateFile);
-  if (value === undefined) return undefined;
-  try { return JSON.parse(value); } catch { throw new DeckError('runtime_error'); }
-}
-
-/** 三个只读请求共享一条内存冷路径；缓存和 inflight 均绑定授权代次。 */
+/** 三个只读请求共享子进程快照；缓存和 inflight 均绑定授权代次。 */
 export class ProjectLaunchInspector {
   private readonly cache = new Map<string, Snapshot>();
-  private readonly inflight = new Map<string, { binding: ProjectLaunchBinding; promise: Promise<Snapshot> }>();
+  private readonly inflight = new Map<string, Collection>();
+  private readonly collections = new Set<Collection>();
   private readonly env: Readonly<NodeJS.ProcessEnv>;
+  private readonly workerEntry: string;
+  private readonly agentDir: string;
   private readonly now: () => number;
   private rejectedModels = 0;
   private readonly unsubscribe: () => void;
+  private closed = false;
 
   get diagnostics(): Readonly<{ rejectedModels: number; cacheEntries: number; inflightEntries: number }> {
     return { rejectedModels: this.rejectedModels, cacheEntries: this.cache.size, inflightEntries: this.inflight.size };
@@ -74,17 +51,24 @@ export class ProjectLaunchInspector {
 
   constructor(private readonly options: ProjectLaunchOptions) {
     this.env = Object.freeze({ ...options.env });
+    this.workerEntry = resolveWorkerEntry(options.workerEntry);
+    this.agentDir = resolve(options.agentDir);
     this.now = options.now ?? Date.now;
     this.unsubscribe = options.bindings.onChange((projectId) => {
       this.cache.delete(projectId);
+      this.inflight.get(projectId)?.abort.abort(new DeckError('project_unavailable'));
       this.inflight.delete(projectId);
     });
   }
 
-  close(): void {
+  async close(): Promise<void> {
+    this.closed = true;
     this.unsubscribe();
     this.cache.clear();
     this.inflight.clear();
+    const closing = [...this.collections];
+    for (const entry of closing) entry.abort.abort(new DeckError('shutting_down'));
+    await Promise.allSettled(closing.map(({ promise }) => promise));
   }
 
   async execute(request: LaunchRequest): Promise<ControlResponse> {
@@ -148,11 +132,13 @@ export class ProjectLaunchInspector {
   }
 
   private check(projectId: string, binding: ProjectLaunchBinding): void {
+    if (this.closed) throw new DeckError('shutting_down');
     if (this.options.available && !this.options.available(projectId)) throw new DeckError('project_unavailable');
     this.options.bindings.check(projectId, binding);
   }
 
   private async snapshot(projectId: string): Promise<Snapshot> {
+    if (this.closed) throw new DeckError('shutting_down');
     for (const [id, snapshot] of this.cache) if (snapshot.expiresAt <= this.now()) this.cache.delete(id);
     const { binding, directory } = this.options.bindings.require(projectId);
     directory.close();
@@ -168,22 +154,28 @@ export class ProjectLaunchInspector {
       this.check(projectId, binding);
       return snapshot;
     }
-    const promise = this.collect(projectId, binding);
-    const entry = { binding, promise };
+    const abort = new AbortController();
+    const promise = this.collect(projectId, binding, abort.signal);
+    const entry = { binding, promise, abort };
     this.inflight.set(projectId, entry);
+    this.collections.add(entry);
     try {
       const snapshot = await promise;
       this.check(projectId, binding);
       return snapshot;
     } finally {
       if (this.inflight.get(projectId) === entry) this.inflight.delete(projectId);
+      this.collections.delete(entry);
     }
   }
 
-  private async collect(projectId: string, binding: ProjectLaunchBinding): Promise<Snapshot> {
+  private async collect(projectId: string, binding: ProjectLaunchBinding, signal: AbortSignal): Promise<Snapshot> {
     const { directory } = this.options.bindings.require(projectId, binding);
     try {
-      const loaded = await (this.options.loadCatalog?.(directory) ?? this.load(directory));
+      const loaded = await (this.options.loadCatalog?.(directory) ?? inspectInWorker({
+        entry: this.workerEntry, agentDir: this.agentDir, binding, env: this.env, signal, timeoutMs: this.options.timeoutMs,
+      }));
+      signal.throwIfAborted();
       directory.check();
       this.check(projectId, binding);
       const catalog = structuredClone(loaded);
@@ -194,23 +186,4 @@ export class ProjectLaunchInspector {
     } finally { directory.close(); }
   }
 
-  private async load(project: LaunchDirectory): Promise<LaunchCatalog> {
-    const agent = optionalRoot(resolve(this.options.agentDir));
-    const home = this.env.HOME ? optionalRoot(resolve(this.env.HOME)) : undefined;
-    let projectConfig: LaunchDirectory | undefined;
-    try {
-      projectConfig = project.directory('.pi');
-      const models = await loadLaunchModels({
-        globalSettings: json(agent, 'settings.json'), projectSettings: json(projectConfig, 'settings.json'),
-        auth: json(agent, 'auth.json', true), models: json(agent, 'models.json'), env: this.env,
-        unsafeProviderRegistration: hasExtensions(agent) || hasExtensions(projectConfig),
-      });
-      const commands = scanLaunchCommands({ project, agent, home, settings: models.settings });
-      agent?.check();
-      home?.check();
-      projectConfig?.check();
-      const { settings: _settings, ...catalog } = models;
-      return { ...catalog, ...commands };
-    } finally { projectConfig?.close(); home?.close(); agent?.close(); }
-  }
 }

@@ -58,7 +58,7 @@ function prepareConsumer(directory, archive) {
 const options = parseOptions(process.argv.slice(2));
 const pnpmArgs = options.storeDir === undefined ? [] : ['--store-dir', options.storeDir];
 
-test('packed host runs the CLI and a real SDK worker outside the repository', { timeout: TIMEOUT }, async (t) => {
+test('packed host runs cold launch queries and a real SDK session outside the repository', { timeout: TIMEOUT }, async (t) => {
   const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-packed-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -149,8 +149,22 @@ test('packed host runs the CLI and a real SDK worker outside the repository', { 
   assert.equal(doctor.sh_ok, true);
   assert.equal(doctor.auth_file_configured, true);
 
+  const prompts = join(f.project, '.pi', 'prompts');
+  mkdirSync(prompts, { recursive: true });
+  writeFileSync(join(prompts, 'packed-launch.md'), 'private fixture body');
   await f.host();
-  const talk = await pairAndTalk(f, f.server.port);
+  const talk = await pairAndTalk(f, f.server.port, { beforeStart: async (request) => {
+    const [launch, models, commands] = await Promise.all([
+      request('inspect_project_launch'), request('list_project_models'), request('list_project_commands'),
+    ]);
+    assert.equal(launch.default_model?.id, 'synthetic-1');
+    assert.equal(launch.has_commands, true);
+    assert.deepEqual(models.items.map(({ id }) => id), ['synthetic-1', 'synthetic-2', 'synthetic-thinking']);
+    assert.deepEqual(commands, { commands: [{ name: 'packed-launch', source: 'prompt' }], truncated: false });
+    assert.deepEqual(f.state().slots, []);
+    assert.equal(existsSync(join(f.agentDir, 'sessions')), false, 'cold query must not create sessions');
+    assert.equal(f.inputs.length, 0, 'cold query must not contact the model');
+  } });
   assert.ok(talk.slot.runtime_instance_id, 'a real SDK Worker must start');
   assert.equal(f.inputs.length, 1, 'the fixture model must receive exactly one turn');
   if (options.launchAgent) {

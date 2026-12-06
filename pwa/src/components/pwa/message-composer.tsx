@@ -1,6 +1,7 @@
 import { createContext, memo, useContext, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FocusEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import { ActionIcon, FileButton, Textarea, UnstyledButton } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import { ArrowUp, ChevronDown, LoaderCircle, Plus, Slash, Square } from "lucide-react";
 import type { ComposerAttachmentItem } from "./attachment-cards";
 import { ComposerAttachmentTiles } from "./composer-attachment-tiles";
@@ -105,6 +106,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   menuScopeKey, onNewSession, onCompactSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
 }: ComposerContentProps & { enterSends: boolean }) {
   const { t } = useI18n();
+  const desktop = useMediaQuery(DESKTOP_LAYOUT_QUERY, undefined, { getInitialValueInEffect: false });
   const { opened, openedRef, setOpened, providerId, commitPending: commitPendingRef } = useComposerOverlay();
   const panelId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -201,7 +203,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   });
   useLayoutEffect(() => {
     if (!active && closingMode !== "commit") return;
-    if (!isOnline || launchPending || newSessionPending || (active === "commands" && !commandsEnabled) || (active === "model" && !modelSettingsEnabled) || (active === "attachment" && addDisabled)) {
+    if (!isOnline || launchPending || newSessionPending || (active === "commands" && !commandsEnabled) || (active === "model" && !modelSettingsEnabled) || (active === "attachment" && (addDisabled || desktop))) {
       pendingActionRef.current = null;
       // 门禁失效须在绘制前清空 DOM 和同步锁，不能延后到下一帧。
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -209,7 +211,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     }
     // 门禁失效时跳过退场，不保留离线副本。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOnline, launchPending, newSessionPending, commandsEnabled, modelSettingsEnabled, active, addDisabled]);
+  }, [isOnline, launchPending, newSessionPending, commandsEnabled, modelSettingsEnabled, active, addDisabled, desktop]);
   useLayoutEffect(() => {
     if (!active || !focusIntentRef.current) return;
     if (panelRef.current?.focusItem(focusIntentRef.current === "last")) focusIntentRef.current = null;
@@ -300,6 +302,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     event.preventDefault(); event.currentTarget.form?.requestSubmit();
   };
   const triggerKey = (kind: InlinePanelKind, event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (kind === "attachment" && window.matchMedia(DESKTOP_LAYOUT_QUERY).matches) return;
     if (ignoreShortcutEvent(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
     event.preventDefault();
     if (openedRef.current === kind) panelRef.current?.focusItem(event.key === "ArrowUp");
@@ -321,7 +324,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     <div ref={cardRef} className="pwa-composer-card">
       <ComposerInlinePanel key={menuScopeKey} ref={panelRef} opened={active} providerId={providerId} id={panelId} label={label} scopeKey={menuScopeKey}
         slashTyped={commandOrigin === "textarea"} viewKey={active === "model" ? modelView : active ?? undefined} skipExit={opened === "computer" || opened === "project"} onDismiss={dismiss} onExited={finishExit} onActiveChange={onInlinePanelActiveChange}>
-        {active === "attachment" ? <ComposerAttachmentPanel disabled={addDisabled} onChooseFiles={() => chooseFiles()} onUseCamera={() => chooseFiles(true)} />
+        {active === "attachment" && !desktop ? <ComposerAttachmentPanel disabled={addDisabled} onChooseFiles={() => chooseFiles()} onUseCamera={() => chooseFiles(true)} />
           : active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !launchPending && commandsEnabled} isWorking={isWorking} pendingAction={commandPendingAction}
             commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
             prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onNewSession={() => commitCommand(onNewSession)} onCompactSession={() => commitCommand(onCompactSession)} />
@@ -348,8 +351,14 @@ const MessageComposerContent = memo(function MessageComposerContent({
         }}>{({ onClick }) => <button ref={fileChooserRef} type="button" hidden onClick={onClick} />}</FileButton>
         <div className="pwa-composer-tools">
           <ActionIcon ref={imageTriggerRef} className="pwa-composer-icon" type="button" disabled={addDisabled} data-composer-overlay-trigger={providerId}
-            aria-expanded={active === "attachment"} aria-controls={controls} aria-label={t.attachments.add} title={t.attachments.add}
-            onClick={event => openPanel("attachment", event.detail === 0)} onKeyDown={event => triggerKey("attachment", event)}><Plus size={20} /></ActionIcon>
+            aria-expanded={desktop ? undefined : active === "attachment"} aria-controls={desktop ? undefined : controls} aria-label={t.attachments.add} title={t.attachments.add}
+            onClick={event => {
+              if (!window.matchMedia(DESKTOP_LAYOUT_QUERY).matches) { openPanel("attachment", event.detail === 0); return; }
+              if (addDisabled || commitPendingRef.current) return;
+              setOpened(null);
+              forceClose();
+              fileChooserRef.current?.click();
+            }} onKeyDown={event => triggerKey("attachment", event)}><Plus size={20} /></ActionIcon>
           <ActionIcon ref={commandTriggerRef} className="pwa-composer-icon" type="button" disabled={!isOnline || newSessionPending || launchPending || !commandsEnabled} data-composer-overlay-trigger={providerId}
             aria-expanded={active === "commands"} aria-controls={controls} aria-label={t.commands.piCommands} title={t.commands.piCommands}
             onClick={event => openPanel("commands", event.detail === 0)} onKeyDown={event => triggerKey("commands", event)}><Slash size={20} /></ActionIcon>

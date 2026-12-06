@@ -8,6 +8,8 @@ import { bindRuntime, createRuntime, MissingCredentials, planSession, type Worke
 import { decodeSession, executeSession, sessionError, unsupportedUiNotice } from './session.js';
 import { WorkerConversation } from './conversation.js';
 import { PushQueue } from './push-queue.js';
+import { LAUNCH_INSPECT_ARG } from '../launch-inspect-ipc.js';
+import { startLaunchInspect } from './launch-inspect.js';
 
 const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
@@ -316,8 +318,12 @@ class Worker {
 }
 
 if (!process.send || !process.connected) process.exit(1);
-const worker = new Worker();
-process.on('message', (msg) => worker.message(msg));
-process.once('disconnect', () => { void worker.stop(); });
-process.once('SIGTERM', () => { void worker.stop(); });
-process.once('SIGINT', () => { void worker.stop(); });
+if (process.argv[2] === LAUNCH_INSPECT_ARG) {
+  startLaunchInspect();
+} else {
+  const worker = new Worker();
+  process.on('message', (msg) => worker.message(msg));
+  process.once('disconnect', () => { void worker.stop(); });
+  process.once('SIGTERM', () => { void worker.stop(); });
+  process.once('SIGINT', () => { void worker.stop(); });
+}

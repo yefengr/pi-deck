@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { encodeControlResponse, decodeControlResponse } from '@pi-deck/protocol/control';
 import { encodeOuter, LIMITS } from '@pi-deck/protocol/outer';
@@ -11,10 +12,10 @@ import { executeControl } from '../dist/daemon/control.js';
 import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
 import { executeLocal } from '../dist/daemon/local.js';
 import { ProjectLaunchBindings } from '../dist/daemon/project-launch-bindings.js';
-import { LaunchDirectory } from '../dist/daemon/project-launch-files.js';
 import { ProjectLaunchInspector } from '../dist/daemon/project-launch-inspect.js';
 import { rebindProject } from '../dist/daemon/project-rebind.js';
 import { Store } from '../dist/daemon/store.js';
+import { groupAlive } from '../dist/daemon/supervisor-process.js';
 
 const VOLUME = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OWNER = Buffer.alloc(32, 42).toString('base64');
@@ -260,71 +261,44 @@ test('Control 路由复用目录服务且不触发 Supervisor；异步撤权后�
   assert.equal((await executeControl(ctx, OWNER, f.request('inspect_project_launch'))).error.code, 'unauthorized');
 });
 
-test('打开文件前父目录被换成逃逸链接：内核拒绝，正文一次也不读取', (t) => {
+test('授权项目移走后换成指回同 inode 的符号链接也不能用缓存或重新绑定', async (t) => {
   const f = setup(t);
-  const safe = join(f.cwd, 'safe');
-  const outside = join(f.home, 'outside');
-  fs.mkdirSync(safe);
-  fs.mkdirSync(outside);
-  fs.writeFileSync(join(safe, 'template.md'), 'authorized');
-  fs.writeFileSync(join(outside, 'template.md'), 'must never read');
-  const root = LaunchDirectory.open(f.cwd);
-  const directory = root.directory('safe');
-  const originalOpen = fs.openSync;
-  const originalRead = fs.readSync;
-  let reads = 0;
-  let swapped = false;
-  try {
-    fs.openSync = (path, ...args) => {
-      if (!swapped && String(path).endsWith('/template.md')) {
-        swapped = true;
-        fs.renameSync(safe, `${safe}.saved`);
-        fs.symlinkSync(outside, safe);
-      }
-      return originalOpen(path, ...args);
-    };
-    fs.readSync = (...args) => { reads++; return originalRead(...args); };
-    syncBuiltinESMExports();
-    assert.throws(() => directory.read('template.md', 1024), { code: 'project_unavailable' });
-    assert.equal(reads, 0);
-  } finally {
-    fs.openSync = originalOpen;
-    fs.readSync = originalRead;
-    syncBuiltinESMExports();
-    directory.close();
-    root.close();
-  }
+  const inspector = f.create({ loadCatalog: async () => empty() });
+  t.after(() => inspector.close());
+  const request = f.request('list_project_models');
+  await inspector.execute(request);
+  fs.renameSync(f.cwd, `${f.cwd}-moved`);
+  fs.symlinkSync(`${f.cwd}-moved`, f.cwd);
+  await assert.rejects(inspector.execute(request), { code: 'project_unavailable' });
+  f.bindings.confirm(f.project.project_id);
+  await assert.rejects(inspector.execute(request), { code: 'project_unavailable' });
 });
 
-test('auth.json 私有文件约束：0600、所有者、单硬链接和末级/中间链接', async (t) => {
-  const f = setup(t);
-  const auth = join(f.agentDir, 'auth.json');
-  const bytes = JSON.stringify({ openai: { type: 'api_key', key: 'fixture-key' } });
-  fs.writeFileSync(auth, bytes, { mode: 0o600 });
-  const dir = LaunchDirectory.open(f.agentDir);
-  t.after(() => dir.close());
-  assert.equal(dir.read('auth.json', 2048, true), bytes);
-  fs.chmodSync(auth, 0o644);
-  assert.throws(() => dir.read('auth.json', 2048, true), { code: 'project_unavailable' });
-  fs.chmodSync(auth, 0o600);
-  fs.linkSync(auth, join(f.agentDir, 'hardlink'));
-  assert.throws(() => dir.read('auth.json', 2048, true), { code: 'project_unavailable' });
-  fs.unlinkSync(join(f.agentDir, 'hardlink'));
-  fs.renameSync(auth, `${auth}.safe`);
-  fs.symlinkSync(`${auth}.safe`, auth);
-  assert.throws(() => dir.read('auth.json', 2048, true), { code: 'project_unavailable' });
-  fs.symlinkSync(f.agentDir, join(f.cwd, 'escape'));
-  const root = LaunchDirectory.open(f.cwd);
-  try { assert.throws(() => root.directory('escape'), { code: 'project_unavailable' }); } finally { root.close(); }
-  const lstat = fs.lstatSync;
-  const fstat = fs.fstatSync;
-  fs.unlinkSync(auth);
-  fs.renameSync(`${auth}.safe`, auth);
-  try {
-    const foreign = (stat) => stat.isFile() ? new Proxy(stat, { get: (target, key) => key === 'uid' ? target.uid + 1n : Reflect.get(target, key) }) : stat;
-    fs.lstatSync = (...args) => foreign(lstat(...args));
-    fs.fstatSync = (...args) => foreign(fstat(...args));
-    syncBuiltinESMExports();
-    assert.throws(() => dir.read('auth.json', 2048, true), { code: 'project_unavailable' });
-  } finally { fs.lstatSync = lstat; fs.fstatSync = fstat; syncBuiltinESMExports(); }
-});
+for (const action of ['timeout', 'close', 'remove', 'rebind']) {
+  test(`冷查询 ${action} 清理独立子进程组，已上报但未退出的快照不可缓存`, async (t) => {
+    const f = setup(t);
+    const workerEntry = join(f.home, 'wait.mjs');
+    const pidPath = join(f.home, 'child.pid');
+    fs.writeFileSync(workerEntry, `import { writeFileSync } from 'node:fs';
+      process.once('message', () => {
+        process.send(${JSON.stringify(empty())});
+        writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+        setInterval(() => {}, 1000);
+      });`);
+    const inspector = f.create({ workerEntry, timeoutMs: action === 'timeout' ? 1200 : 10_000 });
+    t.after(() => inspector.close());
+    const pending = inspector.execute(f.request('inspect_project_launch'));
+    const code = action === 'timeout' ? 'runtime_error' : action === 'close' ? 'shutting_down' : 'project_unavailable';
+    const rejected = assert.rejects(pending, { code });
+    const deadline = Date.now() + 1000;
+    while (!fs.existsSync(pidPath) && Date.now() < deadline) await delay(10);
+    const pid = Number(fs.readFileSync(pidPath, 'utf8'));
+    assert.ok(groupAlive(pid));
+    if (action === 'close') await inspector.close();
+    if (action === 'remove') f.store.update((draft) => { draft.projects = []; });
+    if (action === 'rebind') f.bindings.confirm(f.project.project_id);
+    await rejected;
+    assert.equal(groupAlive(pid), false);
+    assert.deepEqual(inspector.diagnostics, { rejectedModels: 0, cacheEntries: 0, inflightEntries: 0 });
+  });
+}

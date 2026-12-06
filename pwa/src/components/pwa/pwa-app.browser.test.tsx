@@ -44,6 +44,7 @@ type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; 
 const harness = vi.hoisted(() => ({
   relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false,
   secondProjects: "empty" as "empty" | "loading" | "error", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
+  launchCatalogFailure: false,
 }));
 
 function replyControl(relay: TestRelay, route: OwnerRoute, response: ControlResponse) {
@@ -103,7 +104,9 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           response = { ...head, type: "list_projects_result", result: { items, ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
         } else if (request.type === "inspect_project_launch") {
           const model = request.project_id === OTHER_PROJECT ? GAMMA_LAUNCH : ALPHA_LAUNCH;
-          response = { ...head, type: "inspect_project_launch_result", result: { default_model: model, thinking_level: model.thinking_level, has_commands: true } };
+          response = harness.launchCatalogFailure
+            ? { ...head, type: "inspect_project_launch_result", status: "error", error: { code: "runtime_error" } }
+            : { ...head, type: "inspect_project_launch_result", result: { default_model: model, thinking_level: model.thinking_level, has_commands: true } };
         } else if (request.type === "list_project_models") {
           if (harness.deferModelPages) return;
           response = { ...head, type: "list_project_models_result", result: { items: [ALPHA_LAUNCH, BETA_LAUNCH, GAMMA_LAUNCH] } };
@@ -147,7 +150,7 @@ beforeEach(async () => {
   window.localStorage.removeItem("pi-deck-workspace-project");
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
-  harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false;
+  harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
@@ -1052,6 +1055,80 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
     }
     expect(starts()).toHaveLength(1);
     expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["ready", "wrong session", "runtime replaced", "disconnect"] as const)("a launch without catalog or overrides never silently loses its first draft (%s)", async mode => {
+  harness.launchCatalogFailure = true;
+  const screen = await mountNewWorkspace();
+  try {
+    const text = "你好";
+    await screen.getByTestId("chat-first-input").fill(text);
+    await screen.getByTestId("chat-first-send").click();
+    harness.slots = [slot];
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    if (mode === "disconnect") harness.relays[0].emit("state", "closed");
+    else readySession(channel, true, mode === "wrong session" ? crypto.randomUUID() : SESSION);
+    if (mode === "runtime replaced") {
+      const changed = discovery(true);
+      changed.endpoints[0].runtime_instance_id = crypto.randomUUID();
+      harness.relays[0].emit("control", changed);
+    }
+    const messages = () => channel.frames.filter(frame => frame.type === "user_message");
+    if (mode === "ready") {
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      expect(messages()[0]).toMatchObject({ text });
+      expect(channel.frames.some(frame => frame.type === "model_set" || frame.type === "thinking_set")).toBe(false);
+    } else {
+      await expect.poll(() => document.body.textContent).toContain("The first message was not sent. Your draft and attachments are kept.");
+      expect(messages()).toHaveLength(0);
+    }
+    await screen.getByTestId("chat-new").click();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(mode === "ready" ? "" : text);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["success", "sync failure", "session reset"] as const)("a first message with no presets waits for history synchronization (%s)", async mode => {
+  harness.launchCatalogFailure = true;
+  const screen = await mountNewWorkspace();
+  try {
+    const text = "First message after sync";
+    await screen.getByTestId("chat-first-input").fill(text);
+    await screen.getByTestId("chat-first-send").click();
+    harness.slots = [slot];
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    const hello = channel.frames.find(frame => frame.type === "session_hello")!;
+    channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
+      session_id: SESSION, leaf_id: null, head_seq: 1, self_sender_ref: "self", tool_details: 1 });
+    await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "session_sync")).toBe(true));
+    const sync = channel.frames.find(frame => frame.type === "session_sync")!;
+    const messages = () => channel.frames.filter(frame => frame.type === "user_message");
+    expect(messages()).toHaveLength(0);
+    await expect.element(screen.getByRole("button", { name: "Pi commands", exact: true })).toBeDisabled();
+    const models = modelLists(channel).at(-1)!;
+    replyModels(channel, models.id, ALPHA, "medium");
+    expect(messages()).toHaveLength(0);
+    if (mode === "session reset") resetSession(channel);
+    else if (mode === "sync failure") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId,
+      in_reply_to: sync.id, code: "internal_error", message: "Could not synchronize" });
+    else channel.emit({ protocol_version: 2, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
+      session_id: SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
+      events: [{ event_id: "existing-record", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "existing-run",
+        kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing record" }] }] });
+    if (mode === "success") {
+      await vi.waitFor(() => expect(messages()).toHaveLength(1));
+      expect(messages()[0]).toMatchObject({ text });
+      await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
+      replyModels(channel, models.id, ALPHA, "medium");
+      expect(messages()).toHaveLength(1);
+    } else {
+      await expect.element(screen.getByText("The first message was not sent. Your draft and attachments are kept.", { exact: true })).toBeVisible();
+      expect(messages()).toHaveLength(0);
+    }
+    await screen.getByTestId("chat-new").click();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(mode === "success" ? "" : text);
   } finally { await screen.unmount(); }
 });
 

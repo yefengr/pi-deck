@@ -31,7 +31,17 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     const name = "deck-attachment-fixture.txt";
     const content = Buffer.from("附件原件字节\nDeck synthetic file\n");
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "attachment_capabilities")).toBe(true);
-    await page.locator("input[type=file][multiple]").setInputFiles({ name, mimeType: "text/plain", buffer: content });
+    await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
+    const commands = page.getByRole("region", { name: "Pi 命令", exact: true });
+    await expect(commands).toBeVisible();
+    const add = page.getByRole("button", { name: "添加附件", exact: true });
+    await expect(add).not.toHaveAttribute("aria-expanded");
+    await expect(add).not.toHaveAttribute("aria-controls");
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), add.click()]);
+    await expect(commands).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "使用相机", exact: true })).toHaveCount(0);
+    expect(chooser.isMultiple()).toBe(true);
+    await chooser.setFiles({ name, mimeType: "text/plain", buffer: content });
     await composer.fill("带附件的正式消息");
     await send.click();
     const card = page.locator(".pwa-message-list").getByRole("group", { name, exact: true });
@@ -45,5 +55,15 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     expect(readFileSync(await download.path())).toEqual(content);
     expect(world.inputs).toHaveLength(inputBaseline + 1);
     expect(world.inputs[inputBaseline].text).toContain("带附件的正式消息");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await add.click();
+    await expect(page.getByRole("button", { name: "选择文件", exact: true })).toBeVisible();
+    const camera = page.getByRole("button", { name: "使用相机", exact: true });
+    await expect(camera).toBeVisible();
+    const [capture] = await Promise.all([page.waitForEvent("filechooser"), camera.click()]);
+    expect(capture.isMultiple()).toBe(false);
+    await capture.setFiles([]);
+    await expect(page.getByRole("region", { name: "添加附件", exact: true })).toHaveCount(0);
   } finally { await context.close(); await world.cleanup(); }
 });

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
 import { Client, control, eventually, pair, session, sessionFrame, subscribe } from '../fixture.mjs';
 
-export async function pairAndTalk(f, port) {
+export async function pairAndTalk(f, port, { beforeStart } = {}) {
   await eventually(async () => (await f.cli('status')).relay_online, 15_000);
   const project = await f.cli('project', 'add', f.project);
   const owner = await Client.connect(port, 'owner');
@@ -13,7 +13,9 @@ export async function pairAndTalk(f, port) {
     assert.equal(state.online, true);
     assert.equal(state.control_runtime_id, generation);
     assert.equal(state.endpoints.length, 0);
-    const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
+    const request = (type) => control(owner, f, generation, type, { project_id: project.project_id });
+    await beforeStart?.(request);
+    const { slot } = await request('start_slot');
     assert.ok(slot?.runtime_instance_id, 'real SDK Worker must start');
     await talkOnSlot(owner, f, slot);
     assert.equal(f.inputs.length, 1);
