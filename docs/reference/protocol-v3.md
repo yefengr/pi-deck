@@ -83,12 +83,25 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | --- | --- | --- |
 | `list_projects` | `cursor?` | `{items:[{project_id,name}],next_cursor?}` |
 | `list_slots` | `cursor?` | `{items:[Slot],next_cursor?}` |
+| `inspect_project_launch` | `project_id` | `{default_model?:LaunchWireModel,thinking_level?:ThinkingLevel,has_commands:boolean}` |
+| `list_project_models` | `project_id,cursor?` | `{items:LaunchWireModel[],next_cursor?}` |
+| `list_project_commands` | `project_id` | `{commands:LaunchWireCommand[],truncated:boolean}` |
 | `start_slot` | `project_id` | `{operation:'start_slot',slot:Slot}` |
 | `get_operation_result` | `target_request_id` | `{operation:'start_slot'\|'resume_slot',slot:Slot}` |
 | `stop_slot` | `slot_id,runtime_instance_id` | `Slot` |
 | `resume_slot` | `slot_id,session_id` | `{operation:'resume_slot',slot:Slot}` |
 
-`Slot {slot_id,project_id,session_id,state,runtime_instance_id?}`。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。每页最多 32 项，按小写 UUID 升序；游标是上一页最后一项 UUID，项目/槽位清单变化导致该项消失时返回 `invalid_cursor`，客户端从第一页重取。不能从远端传入本机路径、命令或环境参数。
+`Slot {slot_id,project_id,session_id,state,runtime_instance_id?}`。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。项目与槽位每页最多 32 项，按小写 UUID 升序；游标是上一页最后一项 UUID，项目/槽位清单变化导致该项消失时返回 `invalid_cursor`，客户端从第一页重取。不能从远端传入本机路径、命令或环境参数。
+
+启动查询仍用 `control_version:1`，不修改 `start_slot`。三个新增请求及其 `_result` 成功／失败变体均拒绝未知字段，沿用共用请求、响应头和错误码。
+
+- `LaunchWireModel` 为 `{id,name,provider,reasoning,context_window,vision,available_thinking_levels,thinking_level}`。`id`、`name` 最多 256 个 UTF-16 码元，`provider` 最多 128 个；`id`、`provider` 非空。三者拒绝 C0／DEL／C1 控制字符和本机绝对路径，保留正常的 `provider/model` 身份。`reasoning`、`context_window`、`vision` 与 Session `WireModel` 相同，分别为布尔值、有限非负整数、布尔值。
+- `ThinkingLevel` 沿用 Session 的 `off|minimal|low|medium|high|xhigh|max`。`available_thinking_levels` 非空且无重复；模型的 `thinking_level` 是基准档位，必须属于该数组。检查结果的 `default_model` 和 `thinking_level` 均可省略，不以假模型填补未配置值。
+- 模型列表的 `cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` token，不是项目／槽位的 UUID 游标。schema 允许最多 4096 项，不采用固定 32 项页；实际页长还须满足完整 Relay 下行帧预算。
+- `LaunchWireCommand` 为 `{name,source}`；`name` 沿用 Session `commandName` 安全规则并进一步拒绝本机路径（非空、最多 128 个 UTF-16 码元，拒绝 `/`、`\`、空白和 C0／DEL／C1），`source` 仅限 `skill|prompt`。`commands` 最多 `MAX_LAUNCH_COMMANDS=256` 项，`truncated` 必填。
+- 共享 helper `controlResponseFitsRelayFrame(response:ControlResponse):boolean` 先使用 Control codec，再以 `encodeOuter('relayToOwner')` 编码真实完整信封，计入 UTF-8、JSON 转义和 Base64 膨胀。预留最大合法路由字段：两个 44 字符 identity、36 字符控制运行代 UUID、96 字符 `route_id` 与 `delivery_id`。只有完整 UTF-8 帧严格小于 `LIMITS.controlDownBytes`（64 KiB）才返回 `true`；schema 或大小校验失败返回 `false`。
+
+三个启动查询共享按项目、授权代次隔离的 30 秒内存快照与并发去重，不提前启动 Worker、创建会话或执行扩展。请求期只读取已授权目录，复核本次启动确认的目录身份，扫描结束及缓存返回前再次核验；失效返回 `project_unavailable`。模型页按完整帧真实字节动态装页，不截短 `provider`／`id`；单条不可投影项跳过并计入本机内存诊断。目录变化使模型游标失效时返回 `invalid_cursor`，客户端从首页重取。命令超过字节、256 条或受限扫描预算时 `truncated:true`，仅列出静态 Skill／Prompt；依赖命令型凭据、远端个性化目录或扩展 Provider 的默认值保持未确认。
 
 错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`capacity`、`runtime_error`、`missing_credentials`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
 

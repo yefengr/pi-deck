@@ -2,12 +2,14 @@ import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, type C
 import { DeckError, type Store } from './store.js';
 import type { Supervisor } from './supervisor.js';
 import { slotSummary } from './supervisor-journal.js';
+import type { ProjectLaunchInspector } from './project-launch-inspect.js';
 
 export interface ControlContext {
   store: Store;
   supervisor: Supervisor;
   unavailableProjects: ReadonlySet<string>;
   accepting: () => boolean;
+  projectLaunch?: ProjectLaunchInspector;
 }
 
 function page<T>(records: T[], id: (item: T) => string, cursor?: string) {
@@ -31,6 +33,16 @@ export async function executeControl(ctx: ControlContext, owner: string, request
         return { ...ok, type: 'list_projects_result', result: page(store.state.projects.map(({ project_id, name }) => ({ project_id, name })), (item) => item.project_id, request.cursor) };
       case 'list_slots':
         return { ...ok, type: 'list_slots_result', result: page(store.state.slots.map(slotSummary), (item) => item.slot_id, request.cursor) };
+      case 'inspect_project_launch':
+      case 'list_project_models':
+      case 'list_project_commands': {
+        if (!ctx.projectLaunch || ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
+        const response = await ctx.projectLaunch.execute(request);
+        if (!ctx.accepting()) throw new DeckError('shutting_down');
+        if (!store.state.owners.some((record) => record.publicKey === owner)) throw new DeckError('unauthorized');
+        if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
+        return response;
+      }
       case 'start_slot': {
         if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
         const result = await supervisor.start(owner, request);

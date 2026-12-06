@@ -7,6 +7,7 @@ import {
   STATE_FILE,
   STATE_MAX_BYTES,
   asDeckError,
+  type Project,
   type State,
 } from "./store-types.js";
 import {
@@ -55,6 +56,7 @@ export class Store {
   private readonly lock: LockHandle;
   private closed = false;
   private poisoned = false;
+  private readonly projectListeners = new Set<(previous: readonly Project[], current: readonly Project[]) => void>();
 
   private constructor(root: string, state: State, privateKey: KeyObject, lock: LockHandle) {
     this.root = root;
@@ -83,6 +85,12 @@ export class Store {
     } catch (error) {
       throw asDeckError(error, "io_error");
     }
+  }
+
+  /** 授权变更在持久化成功后同步通知内存目录绑定；不参与状态事务。 */
+  onProjectsChanged(listener: (previous: readonly Project[], current: readonly Project[]) => void): () => void {
+    this.projectListeners.add(listener);
+    return () => { this.projectListeners.delete(listener); };
   }
 
   update<T>(change: (draft: State) => T): T {
@@ -145,13 +153,18 @@ export class Store {
       throw asDeckError(error, "io_error");
     }
 
+    const previousProjects = this._state.projects;
     this._state = deepFreeze(next);
+    if (JSON.stringify(previousProjects) !== JSON.stringify(next.projects)) {
+      for (const listener of this.projectListeners) listener(previousProjects, this._state.projects);
+    }
     return result;
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.projectListeners.clear();
     releaseLock(this.lock);
   }
 
