@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { Button, Modal } from "@mantine/core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
+import { finishCssTransitions } from "@/test/browser/motion";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
 import { setLanguagePreference } from "@/lib/i18n";
@@ -99,11 +100,34 @@ async function harness(options: Partial<Config> = {}) {
 }
 
 // 运行中的思考标题在组头，入口是尾部预览；结束后回到明细行。两者共用同一可访问名称。
-const thoughtButton = () => document.querySelector<HTMLButtonElement>(".pwa-process-entry button[aria-label='Read thinking']")!;
+const thoughtButton = () => document.querySelector<HTMLButtonElement>(".pwa-process-entry button[aria-label='Read thinking']");
 const groupHeads = () => [...document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head")];
-async function openThought() {
+function groupHeadFor(trigger: HTMLButtonElement) {
+  return trigger.closest(".pwa-process-group")!.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
+}
+async function expandGroup(head: HTMLButtonElement) {
+  if (head.getAttribute("aria-expanded") === "false") await userEvent.click(head);
+  await expect.poll(() => head.closest(".pwa-process-group")?.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
+  await finishCssTransitions();
+}
+async function prepareThought() {
+  const current = thoughtButton();
+  const head = current ? groupHeadFor(current) : groupHeads().find(button => button.querySelector(".pwa-process-thinking-heading"));
+  expect(head).toBeDefined();
+  await expandGroup(head!);
   const trigger = thoughtButton();
   expect(trigger).not.toBeNull();
+  return trigger!;
+}
+function collapseBehindReader(trigger: HTMLButtonElement) {
+  const head = groupHeadFor(trigger);
+  expect(head.getAttribute("aria-expanded")).toBe("true");
+  // 遮罩会拦住指针；直接调用真实组头按钮，单独释放手动展开的锁，不触碰 Reader。
+  flushSync(() => head.click());
+  expect(head.getAttribute("aria-expanded")).toBe("false");
+}
+async function openThought() {
+  const trigger = await prepareThought();
   trigger.focus();
   await userEvent.click(trigger);
   await expect.poll(thinkingDialog).not.toBeNull();
@@ -116,15 +140,8 @@ async function closeThought() {
   await expect.poll(thinkingDialog).toBeNull();
   await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
 }
-/** 已结束的过程组默认收起；手动展开即一次阅读选择。 */
 async function expandTools() {
-  for (const toggle of document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head[aria-expanded='false']")) await userEvent.click(toggle);
-}
-/** 运行中默认展开不产生选择；需要手动展开时先收起再展开，记录一次用户操作。 */
-async function chooseExpanded(head: HTMLButtonElement) {
-  if (head.getAttribute("aria-expanded") === "true") await userEvent.click(head);
-  await userEvent.click(head);
-  await expect.poll(() => head.getAttribute("aria-expanded")).toBe("true");
+  for (const head of groupHeads()) await expandGroup(head);
 }
 const toolButton = () => document.querySelector<HTMLButtonElement>(".pwa-tool-card .pwa-tool-action")!;
 const fileButton = () => document.querySelector<HTMLButtonElement>('.pwa-published-file .pwa-published-actions button[aria-label="View"]')!;
@@ -134,8 +151,8 @@ const gapToBottom = (scroll: HTMLElement) => Math.abs(scroll.scrollHeight - scro
 test.each([1280, 402, 320])("real Thinking entry opens a single scrollable Reader and returns focus at %ipx", async width => {
   await page.viewport(width, 844);
   const text = `## Original heading\n\n${"Original model paragraph.\n\n".repeat(160)}FINAL THINKING LINE`;
-  // 本轮仍在运行时过程组默认展开，不产生手动阅读选择。
   const view = await harness({ items: [formalThought(text)] });
+  expect(groupHeads()[0]!.getAttribute("aria-expanded")).toBe("false");
   const trigger = await openThought();
   const dialog = thinkingDialog()!;
   expect(Math.round(dialog.getBoundingClientRect().width)).toBe(width >= 768 ? 720 : width);
@@ -158,7 +175,9 @@ test.each([1280, 402, 320])("real Thinking entry opens a single scrollable Reade
   expect(dialog.querySelectorAll(".pwa-long-text, .pwa-long-text-toggle")).toHaveLength(0);
   await closeThought();
   expect(document.activeElement).toBe(trigger);
-  expect(view.reading.mock.calls.at(-1)?.[0]).toBe(false);
+  expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
+  await userEvent.click(groupHeadFor(trigger));
+  await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
 });
 
 test("streaming follows only at the bottom; returning upward never scrolls the main timeline", async () => {
@@ -252,8 +271,10 @@ test("copy uses the complete raw Thinking text rather than the rendered or trunc
 
 test("the reading hold survives closing animation, then releases only after the actual Dialog is removed", async () => {
   const view = await harness();
-  await openThought();
+  const trigger = await openThought();
+  collapseBehindReader(trigger);
   const dialog = thinkingDialog()!;
+  expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
   flushSync(() => dialog.querySelector<HTMLButtonElement>(".pwa-tool-reader-close")!.click());
   expect(thinkingDialog()).toBe(dialog);
   expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
@@ -263,12 +284,15 @@ test("the reading hold survives closing animation, then releases only after the 
 
 test("closing a Reader does not release another manually expanded group", async () => {
   const view = await harness({ items: [tool(), body("Separate the process groups."), thought("**Reader content**\nIndependent text.")] });
-  await chooseExpanded(groupHeads()[0]!);
+  const independentGroup = groupHeads()[0]!;
+  await expandGroup(independentGroup);
   await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(true);
-  await openThought();
+  const trigger = await openThought();
+  collapseBehindReader(trigger);
   await closeThought();
+  expect(independentGroup.getAttribute("aria-expanded")).toBe("true");
   expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
-  await userEvent.click(groupHeads()[0]!);
+  await userEvent.click(independentGroup);
   await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
 });
 
@@ -294,7 +318,8 @@ test("removing the source entry closes its Reader, clears history and releases t
 
 test("invalidating before the opening frame cannot leave a history record, pending open or reading hold", async () => {
   const view = await harness();
-  thoughtButton().click();
+  const trigger = await prepareThought();
+  trigger.click();
   view.update({ items: [] });
   await expect.poll(() => document.querySelector(".pwa-chat-empty")).not.toBeNull();
   await expect.poll(thinkingDialog).toBeNull();
@@ -351,10 +376,11 @@ test("file selection excludes Thinking until close and its Reader pin is actuall
   const view = await harness({ items: [publication, thought("**Thinking after file**\nText.")] });
   await expect.poll(() => view.pin.mock.calls.length - view.unpin.mock.calls.length).toBe(1);
   const baselinePins = view.pin.mock.calls.length - view.unpin.mock.calls.length;
+  const trigger = await prepareThought();
   await userEvent.click(fileButton());
   await expect.poll(fileDialog).not.toBeNull();
   await expect.poll(() => history.state?.piDeckFileReader).toBe(true);
-  thoughtButton().click();
+  trigger.click();
   expect(thinkingDialog()).toBeNull();
   expect(allReaders()).toHaveLength(1);
   expect(view.pin.mock.calls.length - view.unpin.mock.calls.length).toBe(baselinePins + 1);
@@ -368,7 +394,8 @@ test("file selection excludes Thinking until close and its Reader pin is actuall
 test.each(["no-preference", "reduce"])("top Modal owns Escape; the next Escape closes only Thinking (%s)", async motion => {
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const view = await harness();
-  await openThought();
+  const trigger = await openThought();
+  collapseBehindReader(trigger);
   view.setTop(true);
   await expect.element(page.getByRole("dialog", { name: "Top reader confirmation" })).toBeVisible();
   await userEvent.keyboard("{Escape}");
@@ -405,8 +432,10 @@ test("clicking the desktop scrim closes only Thinking, clears history and return
   await userEvent.click(scrim, { position: { x: Math.round(dialogLeft / 2), y: 400 } });
   await expect.poll(thinkingDialog).toBeNull();
   await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
-  await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
   expect(document.activeElement).toBe(trigger);
+  expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
+  await userEvent.click(groupHeadFor(trigger));
+  await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
 });
 
 test("mobile right-swipe on the Thinking body closes the Reader through the real exit", async () => {
@@ -420,8 +449,10 @@ test("mobile right-swipe on the Thinking body closes the Reader through the real
     await touchDrag(touchOrigin(scroll, 80, 32), 200, 0);
     await expect.poll(thinkingDialog).toBeNull();
     await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
-    await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
     expect(document.activeElement).toBe(trigger);
+    expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
+    await userEvent.click(groupHeadFor(trigger));
+    await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
   } finally {
     await resetTouch();
   }
@@ -462,8 +493,10 @@ test("an invalid tool trigger returns focus to its still-visible group head", as
 test("a file acquire finishing after a newer Thinking selection has fully closed does not open", async () => {
   const view = await harness({ items: [publication, thought("**Chosen Thinking**\nChosen text.")], fileReady: false });
   await userEvent.click(fileButton());
-  await openThought();
+  const trigger = await openThought();
+  collapseBehindReader(trigger);
   await closeThought();
+  await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
   const readingCalls = view.reading.mock.calls.length;
   const fileReadingCalls = view.fileReading.mock.calls.length;
   view.completeFile();

@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { TimelineRuntime, type TimelineScope, type TimelineViewItem } from "./timeline-runtime";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
+import { STRUCTURE_GAP_MS } from "./stream-structure-gate";
 import { projectTimeline, type PresentationSnapshot } from "./timeline-presentation";
 import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
 
@@ -26,7 +27,7 @@ function setup() {
   const render = (items: TimelineViewItem[]) => { view = projectTimeline(items, view); return view; };
   return { runtime, buffer, view: () => view,
     ingest: (items: TimelineViewItem[]) => render(buffer.ingest(items).items),
-    tick: () => render(buffer.advance().items),
+    tick: (elapsedMs?: number) => render(buffer.advance(elapsedMs).items),
     /** 推进到显示追上权威快照：新行按间隔排队，工具保持最短运行展示。 */
     settle: () => { while (buffer.hasPending()) render(buffer.advance().items); return view; },
   };
@@ -37,12 +38,11 @@ test("same-run replies never hide earlier messages or restart after catching up"
   const h = setup();
   h.ingest(h.runtime.commit(answer("A", 1)).items);
   h.ingest(h.runtime.commit(completedTool("tool", 2)).items);
-  h.ingest(h.runtime.receive(partial("B", "After the tool")).items);
-  // 接在工具后的正文先以等待项出现，让过程组先收起；收起结束后从少量字素起步，不一次铺满。
-  while (labels(h.view()).length < 3) h.tick();
-  expect(labels(h.view())).toEqual(["A", "tool", ""]);
-  while (labels(h.view())[2] === "") h.tick();
-  expect(labels(h.view())[2]).toBe("Af");
+  const queued = h.ingest(h.runtime.receive(partial("B", "After the tool")).items);
+  // 先保留正式工具结果与已有正文；结构间隔一到，随后正文立即从首批字素起步。
+  expect(labels(queued)).toEqual(["A", "tool"]);
+  expect(labels(h.tick(STRUCTURE_GAP_MS - 1))).toEqual(["A", "tool"]);
+  expect(labels(h.tick(1))).toEqual(["A", "tool", "Af"]);
   while (h.buffer.hasPending()) h.tick();
   expect(labels(h.view())).toEqual(["A", "tool", "After the tool"]);
   h.ingest(h.runtime.receive(partial("B", " continued")).items);

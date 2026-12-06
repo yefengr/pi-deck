@@ -41,7 +41,7 @@ function runEndItem(): TimelineViewItem {
 function partialItem(partial: TimelinePartial): TimelineViewItem { return { kind: "partial", createdAt: 0, partial }; }
 function toolButton(index = 0): HTMLButtonElement { return document.querySelectorAll<HTMLButtonElement>(".pwa-tool-card .pwa-tool-action")[index]!; }
 function groupButton(index = 0): HTMLButtonElement { return document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head")[index]!; }
-/** 已停止的过程组默认收起；需要操作明细行时先展开所有收起的组。 */
+/** 过程组默认收起；需要操作明细行时先展开。 */
 async function expandToolGroups() {
   for (const toggle of document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head[aria-expanded='false']")) await userEvent.click(toggle);
 }
@@ -52,17 +52,19 @@ async function closeReader(key: "escape" | "history" = "escape") {
   await expect.poll(() => document.querySelector(".pwa-tool-reader")).toBeNull();
   await expect.poll(() => window.history.state?.piDeckToolReader === true).toBe(false);
 }
-/** 思考明细行的标题；运行中的过程组默认展开，标题与阅读入口都在明细行。 */
-// 每条思考按明细顺序的标题：运行中标题已并入组头的条目取所在组头的标题。
-const rowHeadings = () => [...document.querySelectorAll<HTMLElement>(".pwa-thinking-process-row")].flatMap(row => {
-  const heading = row.hasAttribute("data-heading-in-head")
-    ? row.closest(".pwa-process-group")?.querySelector<HTMLElement>(".pwa-process-head .pwa-process-thinking-heading")
-    : row.querySelector<HTMLElement>(".pwa-process-thinking-heading");
-  return heading ? [heading] : [];
+/** 按组内顺序读取实际展示的标题；默认收起时只查组头。 */
+const rowHeadings = () => [...document.querySelectorAll<HTMLElement>(".pwa-process-group")].flatMap(group => {
+  const head = group.querySelector<HTMLElement>(".pwa-process-head .pwa-process-thinking-heading");
+  const rows = [...group.querySelectorAll<HTMLElement>(".pwa-thinking-process-row")];
+  if (rows.length === 0) return head ? [head] : [];
+  return rows.flatMap(row => {
+    const heading = row.hasAttribute("data-heading-in-head") ? head : row.querySelector<HTMLElement>(".pwa-process-thinking-heading");
+    return heading ? [heading] : [];
+  });
 });
 const rowHeading = (index = 0) => rowHeadings()[index] ?? null;
 const listText = () => document.querySelector(".pwa-message-list")?.textContent ?? "";
-/** 时间线中除思考尾部预览外的文字：预览只显示末尾两行，其余正文仍只经 Reader 阅读。 */
+/** 时间线中除思考尾部预览外的文字：预览只显示单行尾部，其余正文仍只经 Reader 阅读。 */
 const listTextOutsidePreview = () => {
   const list = document.querySelector(".pwa-message-list")?.cloneNode(true) as HTMLElement | undefined;
   list?.querySelectorAll(".pwa-thinking-tail").forEach(preview => preview.remove());
@@ -178,7 +180,7 @@ test("paced thinking parses only new characters through the real presentation an
     while (buffer.hasPending()) await update(buffer.advance().items);
     expect(scanned).toBe(target.length);
     expect(rowHeading()?.getAttribute("title")).toBe("Latest title");
-    // 思考正文只经 Reader 阅读，时间线除两行尾部预览外不铺开。
+    // 思考正文只经 Reader 阅读，默认折叠的组头不会铺开正文。
     expect(listTextOutsidePreview()).not.toContain("x".repeat(64));
     await update(buffer.snapshot());
     expect(scanned).toBe(target.length);
@@ -309,20 +311,22 @@ test.each([1280, 390])("Working appears only after the page stays still and neve
   expect(workingShown()).toBeNull();
   await expect.element(screen.getByText("Inspecting the request.")).toBeVisible();
   expect(document.querySelector(".pwa-process-head .pwa-process-status-running")).not.toBeNull();
-  // 只有首行摘要、尚无预览时，标题全文已在组头，本行不占位；结束后标题回到本行并提供阅读入口。
-  expect(document.querySelector(".pwa-thinking-process-row[data-heading-in-head]:empty")).not.toBeNull();
+  // 默认收起时思考只占组头，不挂载预览与明细。
+  expect(groupButton().getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
   // 思考灯泡是静态图标；内容停滞后仍由 Working 兜底，且不挂到组头。
   await expect.poll(workingShown).not.toBeNull();
   expect(headWorking()).toBeNull();
   await update([question, thought, partialItem(toolPartial)]);
-  expect(document.querySelector(".pwa-process-details .pwa-tool-spinner")).not.toBeNull();
   expect(document.querySelectorAll(".pwa-process-group")).toHaveLength(1);
-  await expect.element(screen.getByRole("status", { name: "read: Running" })).toBeVisible();
-  // 视口内转动的工具图标算持续动作，Working 一直不出现。
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
+  expect(groupButton().querySelector(".pwa-process-status-running > .pwa-spin")).not.toBeNull();
+  // 默认收起时由组头图标报告可见性，不误触发 Working。
   await pastIdle();
   expect(workingShown()).toBeNull();
   await userEvent.click(groupButton());
-  expect(groupButton().querySelector(".pwa-process-status-running > .pwa-spin")).not.toBeNull();
+  expect(document.querySelector(".pwa-process-details .pwa-tool-spinner")).not.toBeNull();
+  await expect.element(screen.getByRole("status", { name: "read: Running" })).toBeVisible();
   await pastIdle();
   expect(workingShown()).toBeNull();
   await userEvent.click(groupButton());
@@ -346,9 +350,9 @@ test.each([1280, 390])("Working stays hidden while a member still runs, even aft
   await pastIdle();
   expect(workingShown()).toBeNull();
   await update([finish("a"), run("b")]);
-  // 手动收起后组头显示仍有效的成员，不排队补播已完成调用。
-  await userEvent.click(groupButton());
-  await expect.poll(() => document.querySelector(".pwa-process-details")).toBeNull();
+  // 默认收起的组头显示仍有效的成员，不排队补播已完成调用。
+  expect(groupButton().getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
   expect(groupButton().querySelector(".pwa-tool-target")?.textContent).toBe("b.ts");
   const spinner = groupButton().querySelector(".pwa-process-status-running > .pwa-spin");
   expect(spinner).not.toBeNull();
@@ -497,6 +501,9 @@ test.each([1280, 390])("streaming thinking advances only to complete headings be
   expect(getComputedStyle(heading).fontStyle).toBe("italic");
   // 正文只在两行尾部预览中出现，标题行不重复。
   expect(listTextOutsidePreview()).not.toContain("B.");
+  expect(document.querySelector(".pwa-thinking-tail")).toBeNull();
+  await userEvent.click(groupButton());
+  expect(document.querySelector(".pwa-thinking-tail")?.textContent).toContain("B.");
   expect(document.querySelector(".pwa-thinking-tail")?.textContent).not.toContain("Second step");
   expect(heading.textContent).not.toContain("Thinking…");
 });
@@ -647,7 +654,7 @@ test.each([1280, 390])("streaming titles update in place without announcing ever
   const { update } = await liveList([before], { running: true });
   await update([before, partialItem(thinking)]);
   const group = document.querySelector<HTMLElement>(".pwa-process-group")!;
-  // 空文本时是静态行；出现可读正文后切换为阅读入口，此后标题原位更新。
+  // 组默认收起，组头标题从空占位过渡到原位更新。
   await update([before, partialItem({ ...thinking, delta: "I" })]);
   const heading = rowHeading()!;
   // 标题增量不进入 live region；可访问名称由入口按钮与组头提供。
@@ -688,7 +695,9 @@ test.each([1280, 390])("streaming thinking uses a first-line summary and a runni
   await update([partialItem({ ...thinking, delta: text })]);
   await expect.element(screen.getByText("检查 工具 分组")).toBeVisible();
   expect(rowHeading()?.getAttribute("title")).toBe("检查 工具 分组");
-  // 后续正文只出现在对读屏隐藏的两行尾部预览中，不进入标题。
+  // 手动展开后，后续正文只出现在对读屏隐藏的单行尾部预览中，不进入标题。
+  expect(document.querySelector(".pwa-thinking-tail")).toBeNull();
+  await userEvent.click(groupButton());
   expect(listTextOutsidePreview()).not.toContain("后续原文不应显示在标题中。");
   expect(document.querySelector(".pwa-thinking-tail")?.textContent).toContain("后续原文不应显示在标题中。");
   // 标题在组头时，尾部预览本身是阅读入口。
@@ -710,10 +719,9 @@ test.each([1280, 390])("a long live thinking heading stays on one line beside a 
     for (const theme of ["light", "dark"]) {
       document.documentElement.setAttribute("data-mantine-color-scheme", theme);
       await update(items(partialItem(longThinking)));
-      // 手动收起当前组，组头显示当前思考标题。
+      // 默认收起的当前组在组头显示思考标题。
       const toggle = groupButton(1);
-      if (toggle.getAttribute("aria-expanded") === "true") await userEvent.click(toggle);
-      await expect.poll(() => toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
       // 箭头旋转结束后再量几何，不受折叠时长取值影响。
       await Promise.all(toggle.getAnimations({ subtree: true }).map(animation => animation.finished));
       const title = toggle.querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
@@ -781,30 +789,32 @@ test.each([1280, 390])("manual process choices survive live updates, the formal 
   await page.viewport(width, 844);
   const reading: boolean[] = [];
   const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**First step**\nInspecting the request." };
-  const { screen, update } = await liveList([partialItem(thinking)], { running: true, onReadingChange: value => reading.push(value) });
+  const onReadingChange = (value: boolean) => { reading.push(value); };
+  const { screen, update } = await liveList([partialItem(thinking)], { running: true, onReadingChange });
   await expect.element(screen.getByText("First step")).toBeVisible();
   const toggle = groupButton();
-  // 运行中默认展开，不写手动选择，也不申请阅读锁。
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  // 运行中默认收起，不挂载明细，也不申请阅读锁。
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
   expect(reading.at(-1) ?? false).toBe(false);
   toggle.focus();
   await userEvent.keyboard("{Enter}");
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  const text = `${thinking.delta}\n\n**Second step**\nAdditional live reasoning.`;
-  // 手动收起后新增内容不能强制展开；收起的组头显示当前思考标题。
-  await update([partialItem({ ...thinking, delta: text })]);
-  expect(groupButton()).toBe(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  await expect.poll(() => toggle.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Second step");
-  expect(reading.at(-1) ?? false).toBe(false);
-  const completed: TimelineEvent = { ...assistantEvent, blocks: [{ type: "thinking", text }, { type: "text", text: "The final answer." }] };
-  await update([eventItem(completed)]);
-  expect(groupButton()).toBe(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
-  await expect.element(screen.getByText("The final answer.")).toBeVisible();
-  // 再次手动展开即阅读意图：正式 run_end 不能把它收起。
-  await userEvent.keyboard("{Enter}");
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(reading.at(-1)).toBe(true);
+  const text = `${thinking.delta}\n\n**Second step**\nAdditional live reasoning.`;
+  const active = partialItem({ ...thinking, delta: text });
+  await update([active]);
+  expect(groupButton()).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  await expect.poll(() => toggle.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Second step");
+  // 短暂断线、恢复在线及后续正文都不覆盖手动选择。
+  await update([active], { running: false, isLive: false, onReadingChange });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  const completed: TimelineEvent = { ...assistantEvent, blocks: [{ type: "thinking", text }, { type: "text", text: "The final answer." }] };
+  await update([eventItem(completed)], { running: true, isLive: true, onReadingChange });
+  expect(groupButton()).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  await expect.element(screen.getByText("The final answer.")).toBeVisible();
   expect(reading.at(-1)).toBe(true);
   await update([eventItem(completed), runEndItem()]);
   expect(groupButton()).toBe(toggle);
@@ -1162,18 +1172,20 @@ test("tools join a live group from the first call and an open reader keeps its g
   const reading: boolean[] = [];
   const { screen, update } = await liveList([eventItem(first)], { running: true, onReadingChange: value => reading.push(value) });
   const group = document.querySelector(".pwa-process-group")!;
-  // 运行中的组从第一条起即默认展开，不申请阅读锁。
-  expect(groupButton().getAttribute("aria-expanded")).toBe("true");
+  // 运行中的组从第一条起即默认收起，不申请阅读锁。
+  expect(groupButton().getAttribute("aria-expanded")).toBe("false");
   expect(reading.at(-1) ?? false).toBe(false);
   await update([eventItem(first), eventItem(second), partialItem(running)]);
   expect(document.querySelector(".pwa-process-group")).toBe(group);
+  expect(group.querySelector(".pwa-process-details")).toBeNull();
+  await userEvent.click(groupButton());
   expect(document.querySelectorAll(".pwa-process-group .pwa-tool-card")).toHaveLength(3);
   expect(groupButton().getAttribute("aria-label")).toBe("Collapse Read 3 files");
   const origin = toolButton();
   await userEvent.click(origin);
   await expect.element(screen.getByText("First output")).toBeVisible();
   expect(reading.at(-1)).toBe(true);
-  // 阅读器打开期间收到 run_end：组暂缓自动收起，原入口保持有效。
+  // 阅读器打开期间收到 run_end：手动展开仍生效，原入口保持有效。
   await update([eventItem(first), eventItem(second), eventItem({ ...toolEvent, event_id: "third", tool_call_id: "third", args: { path: "c.ts" }, result: "Third output" }), runEndItem()]);
   expect(document.querySelector(".pwa-process-group")).toBe(group);
   expect(groupButton().getAttribute("aria-expanded")).toBe("true");
@@ -1181,16 +1193,14 @@ test("tools join a live group from the first call and an open reader keeps its g
   await expect.element(screen.getByText("First output")).toBeVisible();
   expect(reading.at(-1)).toBe(true);
   await closeReader("history");
-  // 焦点回到明细入口后，明细焦点继续保护该组不被收起；默认展开不再持有阅读锁。
+  // 焦点回到明细入口；即便焦点离开，手动展开仍保留阅读锁。
   await expect.poll(() => document.activeElement).toBe(origin);
-  expect(groupButton().getAttribute("aria-expanded")).toBe("true");
-  await expect.poll(() => reading.at(-1)).toBe(false);
-  // 焦点离开明细后按正式结束收起。
   groupButton().focus();
-  await expect.poll(() => groupButton().getAttribute("aria-expanded")).toBe("false");
-  // 已结束的组手动展开照旧暂停自动跟随。
-  await userEvent.click(groupButton());
+  expect(groupButton().getAttribute("aria-expanded")).toBe("true");
   expect(reading.at(-1)).toBe(true);
+  await userEvent.click(groupButton());
+  expect(groupButton().getAttribute("aria-expanded")).toBe("false");
+  expect(reading.at(-1)).toBe(false);
 });
 
 test.each([390, 1280].flatMap(width => ["light", "dark"].map(scheme => ({ width, scheme }))))("process group text stays neutral while the left status slot carries the real state at $width in $scheme", async ({ width, scheme }) => {
@@ -1206,9 +1216,8 @@ test.each([390, 1280].flatMap(width => ["light", "dark"].map(scheme => ({ width,
     document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
     await update([reply, eventItem(earlierFailure), partialItem(running)]);
     const group = groupButton();
-    // 手动收起后组头显示当前调用。
-    await userEvent.click(group);
-    await expect.poll(() => group.getAttribute("aria-expanded")).toBe("false");
+    // 默认收起的组头显示当前调用。
+    expect(group.getAttribute("aria-expanded")).toBe("false");
     const tokenColor = (token: string) => {
       const probe = document.createElement("span");
       probe.style.color = `var(${token})`;

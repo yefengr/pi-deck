@@ -38,24 +38,32 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(process).toHaveCount(0);
     await expect(queue).toHaveCount(0);
   });
-  await step("发送消息，过程组随工具运行自动展开", async () => {
+  await step("发送消息，折叠的过程组实时显示运行工具", async () => {
     await send(CONVERSATION_QUESTION);
     await expect(messageList.locator(".pwa-message.user:not(.pending)")).toContainText(CONVERSATION_QUESTION);
-    await expect(processHead).toHaveAttribute("aria-expanded", "true");
-    await expect(process.locator('.pwa-tool-card[data-tool-status="running"]').getByRole("button", { name: DEMO_TOOL_PATH })).toBeVisible();
+    await expect(processHead).toHaveAttribute("aria-expanded", "false");
+    await expect(processHead).toContainText(DEMO_TOOL_PATH);
+    await expect(process.locator(".pwa-process-details")).toHaveCount(0);
     await expect(reply).toHaveCount(0);
     await expect(stop).toBeEnabled();
   });
-  await step("开始流式回复，过程组自动收起", async () => {
-    await page.evaluate(() => window.__pwaRecording.advanceConversation());
-    await expect(processHead).toHaveAttribute("aria-expanded", "false");
-    await expect(process.locator(".pwa-process-details")).toHaveCount(0);
-    await expect(reply.getByText(CONVERSATION_REPLY_CHUNKS[0], { exact: true })).toBeVisible();
+  await step("手动展开过程组，查看运行工具明细", async () => {
+    await action(processHead);
+    await expect(processHead).toHaveAttribute("aria-expanded", "true");
+    await expect(process.locator('.pwa-tool-card[data-tool-status="running"]').getByRole("button", { name: DEMO_TOOL_PATH })).toBeVisible();
   });
-  await step("同一条回复继续增长，本轮仍在运行", async () => {
+  await step("开始流式回复，过程组保持手动展开", async () => {
+    await page.evaluate(() => window.__pwaRecording.advanceConversation());
+    await expect(reply.getByText(CONVERSATION_REPLY_CHUNKS[0], { exact: true })).toBeVisible();
+    await expect(processHead).toHaveAttribute("aria-expanded", "true");
+  });
+  await step("同一条回复继续增长，手动收起过程组", async () => {
     await expect(reply).toHaveCount(1);
     await expect(reply.getByText(CONVERSATION_REPLY_CHUNKS[1].trim(), { exact: true })).toBeVisible();
+    await expect(processHead).toHaveAttribute("aria-expanded", "true");
+    await action(processHead);
     await expect(processHead).toHaveAttribute("aria-expanded", "false");
+    await expect(process.locator(".pwa-process-details")).toHaveCount(0);
     await expect(stop).toBeEnabled();
   });
   for (const [index, text] of CONVERSATION_FOLLOWUPS.entries()) {

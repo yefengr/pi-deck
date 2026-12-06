@@ -1,11 +1,21 @@
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelinePending, TimelineViewItem } from "@/lib/pwa/timeline-runtime";
+import { timelineToolKey } from "@/lib/pwa/timeline-presentation";
 import { MessageList } from "./message-list";
+
+const protection = vi.hoisted(() => ({ readerEntryKey: undefined as string | undefined }));
+vi.mock("./use-process-presentation", async importOriginal => {
+  const actual = await importOriginal<typeof import("./use-process-presentation")>();
+  return { ...actual, useProcessPresentation: (options: Parameters<typeof actual.useProcessPresentation>[0]) => {
+    // 注入非手动的 Reader 保护输入；保留真实状态推导与组件动画。
+    return actual.useProcessPresentation({ ...options, readerEntryKey: protection.readerEntryKey ?? options.readerEntryKey });
+  } };
+});
 
 type ListProps = Parameters<typeof MessageList>[0];
 const base = { session_id: "session-1", leaf_id: "leaf-1", group_id: "group-1" };
@@ -23,7 +33,10 @@ function contentTop(element: Element): number {
   return Math.round(element.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop);
 }
 
-beforeEach(async () => { await page.viewport(1280, 900); });
+beforeEach(async () => {
+  protection.readerEntryKey = undefined;
+  await page.viewport(1280, 900);
+});
 
 async function liveList(initial: TimelineViewItem[], overrides: Partial<ListProps> = {}) {
   let setItems!: (items: TimelineViewItem[]) => void;
@@ -81,9 +94,11 @@ test("S1: the empty hint fades out in place before the first bubble enters, with
   await screen.unmount();
 });
 
-test("S2: a reply that ends a running group waits for the automatic collapse before it appears", async () => {
+test("S2: a new reply delays its entrance when a protected group actually collapses", async () => {
+  protection.readerEntryKey = timelineToolKey({ ...base, tool_call_id: "tool-1" });
   const { screen, update } = await liveList([toolRunning], { running: true });
   expect(document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("true");
+  protection.readerEntryKey = undefined;
   update([toolDone, reply("reply-1", "After the tools.")]);
   expect(document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("false");
   expect(document.querySelector<HTMLElement>(".pwa-process-details")?.dataset.exit).toBe("settle");
@@ -99,33 +114,38 @@ test("S2: a reply that ends a running group waits for the automatic collapse bef
   await screen.unmount();
 });
 
-test("S2b: a reply the display queue holds back collapses the group first, then appears without another delay", async () => {
-  const replyPartial = (delta: string, awaitingSettle?: true): TimelineViewItem => ({ kind: "partial", createdAt: 2, ...(awaitingSettle ? { awaitingSettle } : {}), partial: {
+test("S2b: a default-collapsed group does not animate out or delay the first streamed text", async () => {
+  const replyPartial = (delta: string): TimelineViewItem => ({ kind: "partial", createdAt: 2, partial: {
     protocol_version: 2, type: "timeline_partial", ...base, kind: "assistant", partial_id: "reply-1:assistant:0", status: "delta", delta,
   } satisfies TimelinePartial });
   const { screen, update } = await liveList([toolRunning], { running: true });
-  expect(document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("true");
-  // 正文已到、正在等待：组以自动收起播放，正文还不占行。
-  update([toolDone, replyPartial("", true)]);
-  expect(document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("false");
-  expect(document.querySelector<HTMLElement>(".pwa-process-details")?.dataset.exit).toBe("settle");
+  const head = document.querySelector("button.pwa-process-head")!;
+  expect(head.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
+  // 空白不占正文行；首批可见字素到达后按普通入场节奏显示。
+  update([toolDone, replyPartial("\n")]);
   expect(document.querySelector(".pwa-message.assistant")).toBeNull();
-  // 等待结束后正文出现：组保持收起，正文只淡入，不再叠加收起延迟。
-  update([toolDone, replyPartial("Af")]);
-  expect(document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("false");
-  const row = document.querySelector<HTMLElement>(".pwa-message.assistant")!;
+  update([toolDone, replyPartial("\nAf")]);
+  expect(head.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector(".pwa-process-details")).toBeNull();
+  const row = document.querySelector<HTMLElement>(".pwa-message.assistant.partial")!;
+  expect(row.textContent).toContain("Af");
   expect(row.classList.contains("pwa-row-enter")).toBe(true);
   expect(row.classList.contains("pwa-enter-after-settle")).toBe(false);
+  expect(getComputedStyle(row).animationDelay).toBe("0s");
   await screen.unmount();
 });
 
-test("S3: the completion time fades in after a group without reply settles, and loaded turns do not replay", async () => {
+test.each([false, true])("S3: completion only waits for a real collapse (initially protected: %s), and loaded turns do not replay", async protectedReading => {
+  if (protectedReading) protection.readerEntryKey = timelineToolKey({ ...base, tool_call_id: "tool-1" });
   const { screen, update } = await liveList([toolRunning], { running: true });
+  expect(document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe(String(protectedReading));
+  protection.readerEntryKey = undefined;
   update([toolDone, runEnd], { running: false });
-  await expect.poll(() => document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("false");
   const meta = document.querySelector<HTMLElement>(".pwa-turn-meta")!;
   expect(meta.classList.contains("pwa-turn-meta-in")).toBe(true);
-  expect(meta.classList.contains("pwa-enter-after-settle")).toBe(true);
+  expect(meta.classList.contains("pwa-enter-after-settle")).toBe(protectedReading);
   await screen.unmount();
 
   const loaded = await liveList([toolDone, runEnd]);

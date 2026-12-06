@@ -5,7 +5,7 @@ import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
-  API, API_SESSION, HISTORY_REPLY, HISTORY_TITLE, LIVE_MARKER, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
+  API, API_SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
   defaultSession, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite, fastConnectionHints,
   loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, request, requestAttachmentBegin,
 } from "./session-fixtures";
@@ -192,6 +192,46 @@ sceneTest(DESKTOP, "switches to an online session, streams new output, then disp
   await expect.element(queue.getByText("检查 CSV 单元格中的逗号与换行。", { exact: true })).toBeVisible();
   await expect.element(queue.getByRole("button", { name: /^撤回编辑/ }).first()).toBeEnabled();
   await captureScene("desktop-queued-messages");
+});
+
+async function openRunningProcess(layout: SceneLayout) {
+  await openLogin(layout, { dark: layout === MOBILE });
+  if (layout === MOBILE) await page.getByRole("button", { name: "打开导航", exact: true }).click();
+  const channel = await pickSession(API);
+  await ready(channel, orderConversation(), API_SESSION);
+  await expect.element(page.getByText(RUN_MARKER, { exact: true })).toBeVisible();
+  const scope = { protocol_version: 2, type: "timeline_partial", session_id: API_SESSION, leaf_id: LEAF, group_id: "reply-turn" } as const;
+  channel.emit({ ...scope, partial_id: "process-read", kind: "tool", tool_call_id: "process-read", tool: "read", status: "running", args: { path: "src/orders/export.ts" } });
+  channel.emit({ ...scope, partial_id: "process-command", kind: "tool", tool_call_id: "process-command", tool: "bash", status: "running", args: { command: "pnpm test orders-export" } });
+  await expect.poll(() => document.querySelector(".pwa-process-head")?.textContent).toContain("pnpm test orders-export");
+  const head = document.querySelector<HTMLButtonElement>(".pwa-process-head")!;
+  expect(head.getAttribute("aria-expanded")).toBe("false");
+  expect(head.textContent).toContain("+1");
+  return async () => {
+    channel.emit({ ...scope, partial_id: "orders-process:thinking:0", kind: "thinking", status: "delta", delta: "**核对导出的边界条件**\n先核对分页边界和带换行的字段，再检查生成的 CSV 末尾没有重复记录。" });
+    await expect.poll(() => head.textContent).toContain("核对导出的边界条件");
+    await userEvent.click(head);
+    if (layout === DESKTOP) await userEvent.unhover(head);
+    head.blur();
+    await expect.poll(() => head.getAttribute("aria-expanded")).toBe("true");
+    await expect.poll(() => document.querySelector(".pwa-thinking-tail")?.textContent).toContain("没有重复记录");
+  };
+}
+
+sceneTest(DESKTOP, "running process defaults to one row and expands with a thinking preview on desktop", async () => {
+  const expandThinking = await openRunningProcess(DESKTOP);
+  await captureScene("desktop-running-process-collapsed");
+  await expandThinking();
+  await expect.poll(() => document.querySelector(".pwa-thinking-tail")?.hasAttribute("data-overflow")).toBe(false);
+  await captureScene("desktop-running-thinking-expanded", { settleSelector: ".pwa-process-details" });
+});
+
+sceneTest(MOBILE, "running process defaults to one row and expands with a thinking preview on mobile", async () => {
+  const expandThinking = await openRunningProcess(MOBILE);
+  await captureScene("mobile-running-process-collapsed");
+  await expandThinking();
+  await expect.poll(() => document.querySelector(".pwa-thinking-tail")?.hasAttribute("data-overflow")).toBe(true);
+  await captureScene("mobile-running-thinking-expanded", { settleSelector: ".pwa-process-details" });
 });
 
 sceneTest(DESKTOP, "drops the Relay while retaining the timeline and draft", async () => {

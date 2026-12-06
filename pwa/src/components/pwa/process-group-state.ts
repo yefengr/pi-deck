@@ -28,8 +28,8 @@ type ProcessContext = {
 };
 
 /**
- * 展开优先级：手动 > 阅读保护 > 后续正文让位 > 本轮结束 > 运行展开 > 保持 > 历史收起。
- * 后续正文出现时组内仍有进行中的成员则暂不收起，等其全部结束。
+ * 展开优先级：手动 > 阅读保护 > 后续正文让位 > 本轮结束 > 运行默认收起 > 保持 > 历史收起。
+ * 默认收起明细，由组头实时显示当前活动与分类摘要。
  */
 function expansionState(group: ProcessGroup, context: ProcessContext, running: boolean, settled: boolean): Pick<ProcessGroupState, "expanded" | "expansionSource"> {
   const manual = processExpansion(group.entries, context.choices);
@@ -37,7 +37,7 @@ function expansionState(group: ProcessGroup, context: ProcessContext, running: b
   if (context.protectedReading) return { expanded: true, expansionSource: "protected" };
   if (context.supersededByText && settled) return { expanded: false, expansionSource: "superseded" };
   if (context.completion !== undefined) return { expanded: false, expansionSource: "completed" };
-  if (running) return { expanded: true, expansionSource: "running" };
+  if (running) return { expanded: false, expansionSource: "running" };
   if (context.previousExpanded !== undefined) return { expanded: context.previousExpanded, expansionSource: "retained" };
   return { expanded: false, expansionSource: "history" };
 }

@@ -1,14 +1,17 @@
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { pinMechanismMotion, unpinMechanismMotion } from "@/test/browser/motion";
 import { useTimelineViewport, type TimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { MessageList } from "./message-list";
+import { processGroupState } from "./process-group-state";
 import { PwaStatusError } from "./pwa-app-actions";
 import { useMainNoticesSpace } from "./use-main-notices-space";
+
+vi.mock(import("./process-group-state"), { spy: true });
 
 const scope = { session_id: "viewport-session", leaf_id: "generation" };
 const paragraphs = (prefix: string, count = 18) => Array.from({ length: count }, (_, index) => `${prefix} paragraph ${index}: content that stays available while reading.`).join("\n\n");
@@ -65,6 +68,7 @@ const offset = (element: Element, list: Element) => element.getBoundingClientRec
 // 跟随与折叠按固定时钟逐帧采样，固定机制时钟。
 beforeEach(pinMechanismMotion);
 afterEach(async () => {
+  vi.mocked(processGroupState).mockReset();
   unpinMechanismMotion();
   await cdp().send("Emulation.setEmulatedMedia", { features: [] });
   await page.viewport(1280, 900);
@@ -441,11 +445,9 @@ test.each(activityCases)("expanding a live tool group preserves reading until La
   const { screen, list, update, readAt, viewport } = await renderTimeline([history, tool("a")]);
   try {
     const group = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
-    // 运行中的组默认展开且不暂停跟随；先手动收起，再验证一次手动展开的阅读语义。
-    expect(group.getAttribute("aria-expanded")).toBe("true");
-    flushSync(() => group.click());
-    await settleLayout();
+    // 默认收起不暂停跟随；手动展开后才进入阅读保持。
     expect(group.getAttribute("aria-expanded")).toBe("false");
+    expect(viewport().followingOutput).toBe(true);
     const top = Math.round(offset(group, list));
     const scrollTop = Math.round(list.scrollTop);
     const samples = await sampleActivityLayout(list, () => flushSync(() => group.click()));
@@ -687,7 +689,17 @@ test("the first row covered by a floating local error scrolls out below the card
   } finally { await screen.unmount(); }
 });
 
-/** 同轮的长过程组：16 个已完成工具在运行中默认展开，超过一屏；正式 run_end 到达时自动收起并出现完成时间。 */
+// 默认组不会收起第二次；视口兜底测试从一个受阅读保护、非手动展开的组开始。
+async function renderProtectedTimeline(items: TimelineViewItem[]) {
+  const actual = await vi.importActual<typeof import("./process-group-state")>("./process-group-state");
+  vi.mocked(processGroupState).mockImplementation((group, context) => {
+    const running = group.entries.some(entry => entry.kind === "tool" && entry.value.status === "running");
+    const protectedReading = context.protectedReading || (context.completion === undefined && (!context.supersededByText || running));
+    return actual.processGroupState(group, { ...context, protectedReading });
+  });
+  return renderTimeline(items);
+}
+
 /**
  * 收起场景按 44px 明细行设计：组的总高度决定是否需要滚动、组头是否越出顶边。
  * 纯细指针下明细行为 36（DESIGN「按钮尺寸」），按实际行高补足成员数，保持组的总高度不随指针类型变化。
@@ -748,7 +760,7 @@ test.each(activityCases)("a long group collapsing at run_end while following mov
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const run = collapsingRun();
-  const { screen, list, update, viewport } = await renderTimeline(run.running);
+  const { screen, list, update, viewport } = await renderProtectedTimeline(run.running);
   try {
     const head = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
     expect(head.getAttribute("aria-expanded")).toBe("true");
@@ -773,7 +785,7 @@ test.each(activityCases)("reading below a collapsing group keeps the anchor in e
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const run = collapsingRun({ reply: true, runningLast: true });
-  const { screen, list, update, readAt, viewport } = await renderTimeline(run.running);
+  const { screen, list, update, readAt, viewport } = await renderProtectedTimeline(run.running);
   try {
     expect(list.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("true");
     const anchor = screen.getByText("Reply paragraph 12: content that stays available while reading.").element();
@@ -790,7 +802,7 @@ test.each(activityCases)("an unreachable reading position moves once in one dire
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const run = collapsingRun();
-  const { screen, list, update, readAt, viewport } = await renderTimeline(run.running);
+  const { screen, list, update, readAt, viewport } = await renderProtectedTimeline(run.running);
   try {
     const anchor = screen.getByText("Earlier paragraph 25: content that stays available while reading.").element();
     await readAt(anchor);
@@ -808,7 +820,7 @@ test.each(activityCases)("an anchor inside collapsing details falls back to the 
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const run = collapsingRun();
-  const { screen, list, update, readAt, viewport } = await renderTimeline(run.running);
+  const { screen, list, update, readAt, viewport } = await renderProtectedTimeline(run.running);
   try {
     // 选组内靠前的成员，保证各宽度下都离底部足够远，确实处于回看状态。
     const member = list.querySelector<HTMLElement>(".pwa-process-group .pwa-tool-card")!;
@@ -862,7 +874,7 @@ function shortRun() {
 
 test("a following collapse keeps the group head in place while the space waits for the reply, then returns it smoothly when the turn ends", async () => {
   const run = shortRun();
-  const { screen, list, update } = await renderTimeline(run.running);
+  const { screen, list, update } = await renderProtectedTimeline(run.running);
   try {
     // 前提：跟随在底部且有少量滚动，收起后内容不足一屏。
     expect(list.scrollTop).toBeGreaterThan(20);
@@ -887,7 +899,7 @@ test("a following collapse keeps the group head in place while the space waits f
 test("in a long conversation the hidden group head slides into view with the collapse and the reply fills the space below", async () => {
   await page.viewport(390, 844);
   const run = collapsingRun({ runningLast: true });
-  const { screen, list, update, viewport } = await renderTimeline(run.running);
+  const { screen, list, update, viewport } = await renderProtectedTimeline(run.running);
   try {
     expect(bottomGap(list)).toBeLessThanOrEqual(1);
     const headButton = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
@@ -913,7 +925,7 @@ test("in a long conversation the hidden group head slides into view with the col
 test("a following collapse of a group taller than the screen brings its head back into view in one continuous motion", async () => {
   await page.viewport(390, 844);
   const run = collapsingRun({ runningLast: true, toolCount: 40 });
-  const { screen, list, update, viewport } = await renderTimeline(run.running);
+  const { screen, list, update, viewport } = await renderProtectedTimeline(run.running);
   try {
     expect(bottomGap(list)).toBeLessThanOrEqual(1);
     const headButton = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;

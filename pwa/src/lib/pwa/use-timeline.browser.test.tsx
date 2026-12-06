@@ -152,6 +152,9 @@ test.each([1280, 390])("same-run tool/reply cycles preserve DOM order and readin
     // 只数列表的顶层行；过程组内的工具明细不是独立消息行。
     const rows = () => [...list.querySelectorAll(":scope > article")];
     const original = rows();
+    const processHead = list.querySelector("button.pwa-process-head")!;
+    expect(processHead.getAttribute("aria-expanded")).toBe("false");
+    expect(list.querySelector(".pwa-process-details")).toBeNull();
     const minimumTailSpace = 8;
     const expectVisibleWithClearance = (element: Element) => {
       const box = element.getBoundingClientRect();
@@ -193,8 +196,15 @@ test.each([1280, 390])("same-run tool/reply cycles preserve DOM order and readin
     expect(list.style.paddingBottom).toBe("");
     expect(api.followingOutput).toBe(true);
     receive(text("B", "After tools. ".repeat(25)));
+    // 工具结果和结构间隔都已呈现：正文同步出首批字素，过程组不播放无谓的收起。
+    const firstText = list.querySelector<HTMLElement>("article.partial")!;
+    expect(firstText.textContent).toContain("Af");
+    expect(firstText.textContent).not.toContain("After tools.");
+    expect(firstText.classList.contains("pwa-enter-after-settle")).toBe(false);
+    expect(processHead.getAttribute("aria-expanded")).toBe("false");
+    expect(list.querySelector(".pwa-process-details")).toBeNull();
     // 两条工具从第一条起即在同一个过程组内：正文、过程组、正文。
-    await expect.poll(() => rows().length).toBe(3);
+    expect(rows()).toHaveLength(3);
     await expect.poll(() => list.querySelector("article.partial")?.textContent?.includes("After tools. ".repeat(25).trim())).toBe(true);
     await settleScroll();
     const reply = list.querySelector<HTMLElement>("article.partial")!;
@@ -253,28 +263,38 @@ test.each(["missing run_end", "run_end", "run_end with residual partial"] as con
     const list = api.messageListRef.current!;
     const groups = () => list.querySelectorAll(".pwa-process-group");
     const cards = () => list.querySelectorAll(".pwa-process-group .pwa-tool-card");
-    const headWorking = () => list.querySelector(".pwa-process-head .pwa-process-working");
+    const head = () => list.querySelector<HTMLButtonElement>("button.pwa-process-head");
+    const headWorking = () => head()?.querySelector(".pwa-process-working");
     const workingShown = () => list.querySelector(".pwa-turn-activity[data-working]");
     receive(partial("first"));
-    await expect.poll(() => cards().length).toBe(1);
+    await expect.poll(() => head()?.textContent).toContain("first.ts");
+    expect(head()?.getAttribute("aria-expanded")).toBe("false");
+    expect(list.querySelector(".pwa-process-details")).toBeNull();
     receive(partial("second"));
-    // 并行工具从第一条起进入同一组；运行中默认展开，明细按开始顺序排列，不排队轮播。
-    await expect.poll(() => cards().length).toBe(2);
+    // 并行工具从第一条起进入同一组；组头显示最新工具，保留其他运行工具的计数。
+    await expect.poll(() => head()?.querySelector(".pwa-process-more")?.textContent).toBe("+1");
+    expect(head()?.textContent).toContain("second.ts");
+    expect(head()?.getAttribute("aria-expanded")).toBe("false");
     expect(groups()).toHaveLength(1);
-    expect([...cards()].map(card => card.querySelector(".pwa-tool-action-copy")?.textContent)).toEqual(["Readfirst.ts", "Readsecond.ts"]);
-    // 转动的工具图标可见时不显示 Working。
+    expect(cards()).toHaveLength(0);
+    // 组头的运行图标可见时不显示 Working。
     expect(workingShown()).toBeNull();
     expect(headWorking()).toBeNull();
+    await expect.element(screen.getByRole("button", { name: "Expand Read 2 files" })).toBeVisible();
+    await screen.getByRole("button", { name: "Expand Read 2 files" }).click();
+    // 手动展开后明细仍按开始顺序排列，后续正文和正式结束保持手动选择。
+    await expect.poll(() => cards().length).toBe(2);
+    expect([...cards()].map(card => card.querySelector(".pwa-tool-action-copy")?.textContent)).toEqual(["Readfirst.ts", "Readsecond.ts"]);
 
     formal(done("first", 1));
     await expect.poll(() => api.items.some(item => item.kind === "event" && item.event.event_id === "event:first")).toBe(true);
     expect(headWorking()).toBeNull();
     formal(done("second", 2));
-    // 工具全部结束、Pi 仍 working：界面静止后在末尾活动区兜底；没有 run_end 不收起、不补完成时间。
+    // 工具全部结束、Pi 仍 working：界面静止后在末尾活动区兜底；没有 run_end 不补完成时间。
     await expect.poll(() => workingShown()?.textContent).toBe("Working…");
     expect(headWorking()).toBeNull();
     expect(groups()).toHaveLength(1);
-    expect(list.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("true");
+    expect(head()?.getAttribute("aria-expanded")).toBe("true");
     expect(list.querySelector(".pwa-turn-meta")).toBeNull();
 
     if (mode === "run_end with residual partial") {
@@ -289,16 +309,16 @@ test.each(["missing run_end", "run_end", "run_end with residual partial"] as con
       formal({ ...base, event_id: "run-end", event_seq: 3, timestamp, kind: "run_end", status: "complete" });
       await expect.poll(() => list.querySelector(".pwa-turn-meta time")?.getAttribute("datetime")).toBe(new Date(timestamp).toISOString());
       await expect.poll(() => vi.mocked(mergeTimelineEvents).mock.calls.some(([, values]) => values.some(event => event.kind === "run_end"))).toBe(true);
-      // run_end 呈现后即使 working 尚未更新也收起活动区；未手动选择的组随正式结束收起。
+      // run_end 呈现后即使 working 尚未更新也收起活动区；过程组继续尊重手动展开。
       expect(list.querySelector(".pwa-turn-activity")).toBeNull();
       expect(headWorking()).toBeNull();
-      await expect.element(screen.getByRole("button", { name: "Expand Read 2 files" })).toBeVisible();
     } else {
       expect(headWorking()).toBeNull();
       expect(workingShown()).not.toBeNull();
-      expect(list.querySelector("button.pwa-process-head")?.getAttribute("aria-expanded")).toBe("true");
     }
     expect(groups()).toHaveLength(1);
+    expect(head()?.getAttribute("aria-expanded")).toBe("true");
+    expect(cards()).toHaveLength(2);
     if (mode === "run_end") expect(api.items.some(item => item.kind === "partial")).toBe(false);
     if (mode === "run_end with residual partial") expect(api.items.some(item => item.kind === "partial" && item.partial.partial_id === "unfinished:assistant:0")).toBe(true);
     expect(api.messageListRef.current).toBe(list);

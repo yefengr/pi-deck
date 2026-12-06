@@ -72,7 +72,7 @@ function sameItem(a: TimelineViewItem, b: TimelineViewItem): boolean {
       && a.insertionNoticeDismissed === b.insertionNoticeDismissed
       && a.images === b.images;
   }
-  if (a.kind === "partial" && b.kind === "partial") return (a.partial.kind === "tool" || b.partial.kind === "tool" ? a.partial === b.partial : partialText(a.partial) === partialText(b.partial)) && a.awaitingSettle === b.awaitingSettle;
+  if (a.kind === "partial" && b.kind === "partial") return a.partial.kind === "tool" || b.partial.kind === "tool" ? a.partial === b.partial : partialText(a.partial) === partialText(b.partial);
   return false;
 }
 

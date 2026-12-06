@@ -106,17 +106,19 @@ test.each(cases)("a painted spinner keeps Working hidden through collapse frames
   const update = await renderTimeline([running("a"), running("b")], { width: "100vw", height: "100vh" });
   update([running("a"), completed("b")]);
   const toggle = () => head().click();
-  // 运行中的组默认展开；手动收起与再展开期间组头始终承担当前成员的运行提示。
-  expect(head().getAttribute("aria-expanded")).toBe("true");
-  expect(snapshot()).toMatchObject({ spinner: true, working: false });
+  // 运行中的组默认收起；手动展开与收起期间组头始终承担当前成员的运行提示。
+  expect(head().getAttribute("aria-expanded")).toBe("false");
+  expect(snapshot()).toMatchObject({ spinner: true, working: false, details: false });
   const icon = headIcon();
-  const exiting = await sampleTransition(toggle);
-  expect(exiting.at(-1)?.details).toBe(false);
   const entering = await sampleTransition(toggle);
   expect(entering.at(-1)).toMatchObject({ spinner: true, working: false, details: true });
-  for (const frame of [...exiting, ...entering]) expect(frame).toMatchObject({ spinner: true, working: false });
+  const exiting = await sampleTransition(toggle);
+  expect(exiting.at(-1)?.details).toBe(false);
+  const reversing = await sampleTransition(toggle, true);
+  expect(head().getAttribute("aria-expanded")).toBe("true");
+  expect(reversing.at(-1)?.details).toBe(true);
+  for (const frame of [...entering, ...exiting, ...reversing]) expect(frame).toMatchObject({ spinner: true, working: false });
   expect(headIcon()).toBe(icon);
-  await sampleTransition(toggle, true);
   // 全部工具结束但本轮未收到 run_end：静止后在末尾活动区兜底，组头不承载，也不伪造结束。
   const finished = await sampleTransition(() => update([completed("a"), completed("b")]));
   expect(finished.at(-1)).toMatchObject({ spinner: false });
@@ -139,9 +141,9 @@ test.each(cases)("a running heading keeps its status icon and layout while membe
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const update = await renderTimeline([running("a")]);
-  // 手动收起后组头只占一行，成员增减不改变高度。
-  flushSync(() => head().click());
-  await expect.poll(() => document.querySelector(".pwa-process-details")).toBeNull();
+  // 默认收起时组头只占一行，成员增减不改变高度。
+  expect(head().getAttribute("aria-expanded")).toBe("false");
+  expect(snapshot().details).toBe(false);
   const spinner = headIcon()!;
   const spin = spinner.getAnimations()[0]!;
   const before = snapshot();
@@ -170,8 +172,8 @@ test.each(cases)("a hidden member indicator no longer suppresses Working at $wid
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const update = await renderTimeline([running("a")]);
-  flushSync(() => head().click());
-  await expect.poll(() => document.querySelector(".pwa-process-details")).toBeNull();
+  expect(head().getAttribute("aria-expanded")).toBe("false");
+  expect(snapshot().details).toBe(false);
   const status = headIcon()!.parentElement!;
   status.style.opacity = "0";
   update([running("a"), running("b")]);
@@ -187,8 +189,8 @@ test.each(cases)("completed to running heading suppresses Working immediately at
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const update = await renderTimeline([running("a")]);
-  flushSync(() => head().click());
-  await expect.poll(() => document.querySelector(".pwa-process-details")).toBeNull();
+  expect(head().getAttribute("aria-expanded")).toBe("false");
+  expect(snapshot().details).toBe(false);
   const runningBottom = snapshot().bottom;
   update([completed("a")]);
   expect(snapshot()).toMatchObject({ spinner: false, bottom: runningBottom });

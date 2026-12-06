@@ -5,7 +5,7 @@ import { en } from "@/lib/i18n/messages/en";
 import { zh } from "@/lib/i18n/messages/zh";
 import { processGroups, withProcessExpansion, type ProcessEntry, type ProcessExpansion, type ProcessGroup } from "./process-groups";
 import { observeProcessEntries, timelineActivity } from "./timeline-activity";
-import { processGroupState, processGroupSummary, type ProcessStatus } from "./process-group-state";
+import { isSettleCollapse, processGroupState, processGroupSummary, type ProcessStatus } from "./process-group-state";
 
 const scope = { session_id: "s", leaf_id: "l", group_id: "g" };
 const tool = (key: string, terminal?: "complete" | "error" | "interrupted", name = "bash", args: NonNullable<Extract<ToolEntry["value"], { args?: unknown }>["args"]> = { command: key }): ToolEntry => ({ kind: "tool", key, value: terminal === undefined ? {
@@ -28,10 +28,11 @@ function state(g: ProcessGroup, options: Options = {}) {
 }
 
 describe("process group state transitions", () => {
-  test("S01 initial running group is expanded synchronously without writing choices", () => {
+  test.each([tool("a"), thought("t")])("S01 a running $kind group starts collapsed without writing choices", entry => {
     const choices = new Map<string, ProcessExpansion>();
-    const a = tool("a");
-    expect(state(group(a), { choices })).toMatchObject({ expanded: true, expansionSource: "running", status: "running", activeEntry: a });
+    const initial = state(group(entry), { choices });
+    expect(initial).toMatchObject({ expanded: false, expansionSource: "running", status: "running", activeEntry: entry });
+    expect(isSettleCollapse(initial)).toBe(false);
     expect(choices.size).toBe(0);
   });
 
@@ -42,22 +43,23 @@ describe("process group state transitions", () => {
     expect([...choices]).toEqual([["a", { expanded: false, order: 1 }]]);
   });
 
-  test("S03 all tools complete without run_end does not close a running group", () => {
+  test("S03 all tools complete without run_end keeps the default collapse and the running state", () => {
     const g = group(tool("a", "complete"), tool("b", "complete"));
     const current = state(g);
-    expect(current).toMatchObject({ expanded: true, expansionSource: "running", status: "running", activeEntry: null });
+    expect(current).toMatchObject({ expanded: false, expansionSource: "running", status: "running", activeEntry: null });
     expect([...current.entryStatuses.values()]).toEqual(["complete", "complete"]);
     expect(state(g, { running: false, previousExpanded: true })).toMatchObject({ expanded: true, expansionSource: "retained", status: "unknown" });
   });
 
-  test("S03 same-turn body after settled members collapses the group without completing it", () => {
+  test("S03 same-turn body after settled members marks the group superseded without completing it", () => {
     const g = group(tool("a", "complete"));
-    expect(state(g, { entries: [...g.entries, body], previousExpanded: true, supersededByText: true })).toMatchObject({ expanded: false, status: "running", expansionSource: "superseded" });
-    // 组内仍有进行中的成员时等其结束；手动展开与阅读保护优先于让位。
+    const superseded = state(g, { entries: [...g.entries, body], previousExpanded: true, supersededByText: true });
+    expect(superseded).toMatchObject({ expanded: false, status: "running", expansionSource: "superseded" });
+    expect(isSettleCollapse(superseded)).toBe(true);
+    // 仍有进行中的成员时维持运行默认收起；阅读保护优先于让位。
     const running = group(tool("a", "complete"), tool("b"));
-    expect(state(running, { entries: [...running.entries, body], previousExpanded: true, supersededByText: true })).toMatchObject({ expanded: true, expansionSource: "running" });
+    expect(state(running, { entries: [...running.entries, body], supersededByText: true })).toMatchObject({ expanded: false, expansionSource: "running" });
     expect(state(g, { supersededByText: true, protectedReading: true })).toMatchObject({ expanded: true, expansionSource: "protected" });
-    expect(state(g, { supersededByText: true, choices: withProcessExpansion(new Map(), ["a"], true) })).toMatchObject({ expanded: true, expansionSource: "manual" });
   });
 
   test("S04 completion and repeated completion are idempotent", () => {
@@ -67,10 +69,15 @@ describe("process group state transitions", () => {
     expect(state(g, { completion: { ...end }, previousExpanded: first.expanded })).toEqual(first);
   });
 
-  test("S05 manual expansion survives completion", () => {
-    const g = group(tool("a", "complete"));
+  test("S05 manual expansion survives following body, completion and disconnect", () => {
+    const running = group(tool("a"));
+    const settled = group(tool("a", "complete"));
     const choices = withProcessExpansion(new Map(), ["a"], true);
-    expect(state(g, { completion: end, choices })).toMatchObject({ expanded: true, expansionSource: "manual" });
+    const latest = { entries: [...settled.entries, body], supersededByText: true, choices };
+    for (const current of [state(running, { choices }), state(running, { choices, live: false }), state(settled, latest), state(settled, { ...latest, completion: end })]) {
+      expect(current).toMatchObject({ expanded: true, expansionSource: "manual" });
+      expect(isSettleCollapse(current)).toBe(false);
+    }
   });
 
   test("S06 history starts collapsed, both with and without explicit end", () => {
@@ -89,7 +96,7 @@ describe("process group state transitions", () => {
     expect(offline).toMatchObject({ expanded: true, expansionSource: "retained", status: "unknown", activeEntry: null });
     expect(state(g, { live: false, previousExpanded: false })).toMatchObject({ expanded: false, expansionSource: "retained" });
     expect(state(g, { running: false, previousExpanded: true })).toMatchObject({ expanded: true, status: "unknown" });
-    expect(state(g, { previousExpanded: offline.expanded, choices })).toMatchObject({ expanded: true, status: "running" });
+    expect(state(g, { previousExpanded: offline.expanded, choices })).toMatchObject({ expanded: false, expansionSource: "running", status: "running" });
     expect(choices.size).toBe(0);
   });
 
@@ -165,7 +172,9 @@ describe("process group state transitions", () => {
   test("R04 reader/focus protection defers collapse only until released, manual choice remains first", () => {
     const g = group(tool("a", "complete"));
     expect(state(g, { completion: end, protectedReading: true })).toMatchObject({ expanded: true, expansionSource: "protected" });
-    expect(state(g, { completion: end, protectedReading: false, previousExpanded: true })).toMatchObject({ expanded: false, expansionSource: "completed" });
+    const released = state(g, { completion: end, protectedReading: false, previousExpanded: true });
+    expect(released).toMatchObject({ expanded: false, expansionSource: "completed" });
+    expect(isSettleCollapse(released)).toBe(true);
     expect(state(g, { completion: end, protectedReading: true, choices: withProcessExpansion(new Map(), ["a"], false) })).toMatchObject({ expanded: false, expansionSource: "manual" });
     expect(state(g, { completion: end, protectedReading: false, choices: withProcessExpansion(new Map(), ["a"], true) })).toMatchObject({ expanded: true, expansionSource: "manual" });
   });
