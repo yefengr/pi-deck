@@ -8,6 +8,7 @@ import type { ControlFrame, ControlOutbound, RelayClientState } from "@/lib/pi-d
 import { validateDefaultRelayUrl } from "@/lib/pwa/runtime-config";
 import { ConversationReplies } from "./conversation-replies";
 import { DEMO_COMPUTER, DEMO_CONTROL_ID, DEMO_DEVICE_ID, DEMO_ENDPOINT, DEMO_PROJECT, DEMO_SLOT } from "./demo-data";
+import { replyWithLaunchCatalog } from "./launch-catalog-fixture";
 import {
   COMPANION_CONTROL_ID, COMPANION_DEVICE_ID, COMPANION_ENDPOINT, COMPANION_LEAF_ID, COMPANION_PROJECT,
   COMPANION_SESSION_ID, COMPANION_SLOT, COMPANION_TIMELINE, getRecordingScenario, RECORDING_PAIR_CODE,
@@ -40,7 +41,7 @@ function controlReply(request: ControlRequest, device: RecordingDevice, showSess
   const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
   if (request.type === "list_projects") return { ...header, type: "list_projects_result", result: { items: [device.project] } };
   if (request.type === "list_slots") return { ...header, type: "list_slots_result", result: { items: showSession ? [device.slot] : [] } };
-  return undefined;
+  return replyWithLaunchCatalog(request, [device.project.project_id]);
 }
 
 /** 只替换 Relay I/O：真实应用控制通道及 PeerChannel 继续收发正式 wire payload。 */

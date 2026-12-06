@@ -259,6 +259,25 @@ test("keeps model pagination and retries inside the opened model chooser", async
   } finally { await screen.unmount(); }
 });
 
+test("a first message cannot submit the previous preset while the model menu is closing", async () => {
+  const select = vi.fn();
+  const send = vi.fn();
+  const screen = await renderPwa(<ContractComposer overrides={{ newSession: true, draft: "First", onSetModel: select, onSend: send }} />);
+  try {
+    await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
+    await screen.getByRole("menuitem", { name: /Change model/ }).click();
+    const choice = screen.getByRole("menuitem", { name: new RegExp(model.name) }).element() as HTMLButtonElement;
+    const input = screen.getByTestId("chat-first-input").element() as HTMLTextAreaElement;
+    flushSync(() => choice.click());
+    expect(select).not.toHaveBeenCalled();
+    input.form!.requestSubmit();
+    expect(send).not.toHaveBeenCalled();
+    await expect.poll(() => select.mock.calls.length).toBe(1);
+    await screen.getByTestId("chat-first-send").click();
+    expect(send).toHaveBeenCalledOnce();
+  } finally { await screen.unmount(); }
+});
+
 test("launch pending blocks native submit and attachment mutations until handoff settles", async () => {
   const send = vi.fn();
   const remove = vi.fn();

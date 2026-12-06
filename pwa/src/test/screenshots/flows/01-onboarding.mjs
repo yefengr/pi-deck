@@ -1,5 +1,6 @@
 import { expect } from "playwright/test";
 import { DEMO_COMPUTER, DEMO_PROJECT } from "../shared/demo-data.ts";
+import { DEMO_LAUNCH_MODEL } from "../shared/launch-catalog-fixture.ts";
 import { RECORDING_BAD_PAIR_CODE, RECORDING_PAIR_CODE } from "../shared/recording-scenario.ts";
 
 const IPHONE_USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -88,13 +89,22 @@ export async function runOnboarding({ page, url, layout, step }) {
     await expect(main.getByTestId("chat-target-project")).toHaveText(DEMO_PROJECT.name);
     await expect(main.getByTestId("chat-first-input")).toBeEditable();
     await expect(main.getByTestId("chat-first-send")).toBeDisabled();
+    const { name, thinking_level } = DEMO_LAUNCH_MODEL;
+    const modelChip = main.getByRole("button", { name: `模型与思考设置，当前 ${name}，思考级别 ${thinking_level}`, exact: true });
+    await expect(modelChip.getByText(name, { exact: true })).toBeVisible();
+    const thinking = modelChip.getByText(`· ${thinking_level}`, { exact: true });
+    if (mobile) await expect(thinking).toBeHidden();
+    else await expect(thinking).toBeVisible();
     await expect(page).toHaveURL(url);
     const protocol = await audit();
     expect(protocol.control).toMatchObject({ requests: { resolve_pairing_code: 2, pair_request: 1 }, responses: { pairing_target: 2, pair_ok: 1 } });
     expect(protocol.control.requests.list_projects).toBeGreaterThan(0);
     expect(protocol.control.responses.device_state).toBeGreaterThan(0);
     expect(protocol.control.responses.list_projects_result).toBeGreaterThan(0);
+    expect(protocol.control.requests.inspect_project_launch).toBeGreaterThan(0);
+    expect(protocol.control.responses.inspect_project_launch_result).toBeGreaterThan(0);
     expect(protocol.control.requests.start_slot).toBeUndefined();
+    expect(protocol.control.requests.resume_slot).toBeUndefined();
     expect(protocol.session.requests).toEqual({});
     expect(protocol.errors).toEqual([]);
   });

@@ -58,6 +58,7 @@ export class ControlClientError extends Error {
 export class ControlResponseError extends ControlClientError {}
 
 type ResponseType = ControlResponse["type"];
+type OkResult<T extends ResponseType> = Extract<ControlResponse, { type: T; status: "ok" }>["result"];
 
 type PendingRequest = {
   readonly requestId: string;
@@ -146,6 +147,52 @@ export class ControlClient {
       "list_projects_result",
     );
     if (response.status === "error") throw new ControlResponseError(response.error.code, "list_projects failed");
+    return response.result;
+  }
+
+  async inspectProjectLaunch(projectId: string): Promise<OkResult<"inspect_project_launch_result">> {
+    const response = await this.send(
+      {
+        type: "inspect_project_launch",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        project_id: assertUuid(projectId, "projectId"),
+      },
+      "inspect_project_launch_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "inspect_project_launch failed");
+    return response.result;
+  }
+
+  async listProjectModels(projectId: string, cursor?: string): Promise<OkResult<"list_project_models_result">> {
+    const response = await this.send(
+      {
+        type: "list_project_models",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        project_id: assertUuid(projectId, "projectId"),
+        ...(cursor === undefined ? {} : { cursor: assertToken(cursor, "cursor") }),
+      },
+      "list_project_models_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "list_project_models failed");
+    return response.result;
+  }
+
+  async listProjectCommands(projectId: string): Promise<OkResult<"list_project_commands_result">> {
+    const response = await this.send(
+      {
+        type: "list_project_commands",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        project_id: assertUuid(projectId, "projectId"),
+      },
+      "list_project_commands_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "list_project_commands failed");
     return response.result;
   }
 

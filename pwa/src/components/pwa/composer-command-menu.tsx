@@ -104,7 +104,7 @@ export type ComposerModelSettingsMenuPanelProps = {
   onRetryModels?: () => void;
   currentModel: WireModel | null;
   currentModelFallback: string | null;
-  thinking: ThinkingLevel;
+  thinking: ThinkingLevel | null;
   availableThinkingLevels?: readonly ThinkingLevel[] | null;
   onSetModel: (model: WireModel) => void;
   onSetThinking: (level: ThinkingLevel) => void;
@@ -229,7 +229,7 @@ export function ComposerModelSettingsMenuPanel({
       <span className="pwa-command-copy"><span>{c.changeModel}</span><small>{currentModelLabel}</small></span>
     </Menu.Item>
     <Menu.Item className="pwa-command-row" data-command-view="thinking" disabled={actionDisabled} leftSection={<Gauge size={16} />} rightSection={<ChevronRight className="pwa-command-chevron" size={16} />} closeMenuOnClick={false} onClick={() => changeView("settings", onOpenThinking)}>
-      <span className="pwa-command-copy"><span>{c.thinkingLevel}</span><small>{c.thinkingLevelValue(thinking)}</small></span>
+      <span className="pwa-command-copy"><span>{c.thinkingLevel}</span><small>{thinking === null ? c.thinkingLevelsUnconfirmed : c.thinkingLevelValue(thinking)}</small></span>
     </Menu.Item>
   </div>;
 }

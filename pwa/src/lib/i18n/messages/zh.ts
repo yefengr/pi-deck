@@ -160,7 +160,6 @@ export const zh: Messages = {
     chooseComputer: "选择电脑",
     chooseProject: "选择项目",
     projectsError: "项目加载失败。",
-    launchFailed: "首条消息尚未发送，草稿和附件已保留。",
     projectsLoading: "正在加载项目…",
     noProjects: "没有可用的项目",
     firstMessage: "发送第一条消息…",
@@ -345,6 +344,7 @@ export const zh: Messages = {
   },
   commands: {
     currentModelUnavailable: "当前模型不可用",
+    launchModelLoading: "读取模型…",
     modelSettings: "模型与思考",
     changeModel: "切换模型",
     currentModel: "当前模型",

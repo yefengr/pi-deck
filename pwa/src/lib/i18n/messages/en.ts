@@ -157,7 +157,6 @@ export const en = {
     chooseComputer: "Choose a computer",
     chooseProject: "Choose a project",
     projectsError: "Could not load projects.",
-    launchFailed: "The first message was not sent. Your draft and attachments are kept.",
     projectsLoading: "Loading projects…",
     noProjects: "No available projects",
     firstMessage: "Send your first message…",
@@ -342,6 +341,7 @@ export const en = {
   },
   commands: {
     currentModelUnavailable: "Current model unavailable",
+    launchModelLoading: "Reading model…",
     modelSettings: "Model and thinking",
     changeModel: "Change model",
     currentModel: "Current model",

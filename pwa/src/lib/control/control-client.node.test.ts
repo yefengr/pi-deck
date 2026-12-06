@@ -4,10 +4,11 @@ import {
   decodeControlRequest,
   encodeControlResponse,
 } from "@pi-deck/protocol/control";
-import type { ControlRequest, ControlResponse, SlotSummary } from "@pi-deck/protocol/control";
+import type { ControlRequest, ControlResponse, LaunchWireModel, SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import {
   ControlClient,
+  ControlResponseError,
   DEFAULT_CONTROL_TIMEOUT_MS,
   MAX_PENDING_CONTROL_REQUESTS,
   type ControlTransport,
@@ -260,6 +261,64 @@ describe("ControlClient", () => {
       ),
     );
     await expect(queryPromise).resolves.toEqual({ operation: "start_slot", slot: RUNNING_SLOT });
+  });
+
+  test("round trips the three launch catalog requests on the existing control channel", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const model: LaunchWireModel = {
+      provider: "provider", id: "group/model", name: "Model", reasoning: true, context_window: 16_384, vision: false,
+      available_thinking_levels: ["off", "medium"], thinking_level: "medium",
+    };
+    const nextCursor = "catalog_v1:2-snapshot";
+    const metadata = { default_model: model, thinking_level: "medium" as const, has_commands: true };
+    const inspect = client.inspectProjectLaunch(PROJECT_ID);
+    const modelPage = client.listProjectModels(PROJECT_ID);
+    const commands = client.listProjectCommands(PROJECT_ID);
+    const [inspectRequest, modelsRequest, commandsRequest] = transport.sent.map((route) => decodeControlRequest(route.ct));
+    const common = { channel_id: client.channelId, control_version: CONTROL_VERSION, project_id: PROJECT_ID };
+    expect(inspectRequest).toMatchObject({ ...common, type: "inspect_project_launch" });
+    expect(modelsRequest).toMatchObject({ ...common, type: "list_project_models" });
+    expect(modelsRequest).not.toHaveProperty("cursor");
+    expect(commandsRequest).toMatchObject({ ...common, type: "list_project_commands" });
+    expect(new Set([inspectRequest.request_id, modelsRequest.request_id, commandsRequest.request_id]).size).toBe(3);
+
+    const reply = { control_version: CONTROL_VERSION, target_channel_id: client.channelId, status: "ok" as const };
+    transport.emitRoute(routeFor(encodeControlResponse({
+      ...reply, type: "list_project_commands_result", in_reply_to: commandsRequest.request_id,
+      result: { commands: [{ name: "review", source: "skill" }], truncated: true },
+    })));
+    transport.emitRoute(routeFor(encodeControlResponse({
+      ...reply, type: "list_project_models_result", in_reply_to: modelsRequest.request_id,
+      result: { items: [model], next_cursor: nextCursor },
+    })));
+    transport.emitRoute(routeFor(encodeControlResponse({
+      ...reply, type: "inspect_project_launch_result", in_reply_to: inspectRequest.request_id, result: metadata,
+    })));
+    await expect(inspect).resolves.toEqual(metadata);
+    await expect(modelPage).resolves.toEqual({ items: [model], next_cursor: nextCursor });
+    await expect(commands).resolves.toEqual({ commands: [{ name: "review", source: "skill" }], truncated: true });
+
+    const nextPage = client.listProjectModels(PROJECT_ID, nextCursor);
+    const nextRequest = lastRequest(transport);
+    expect(nextRequest).toMatchObject({ ...common, type: "list_project_models", cursor: nextCursor });
+    transport.emitRoute(routeFor(encodeControlResponse({
+      ...reply, type: "list_project_models_result", in_reply_to: nextRequest.request_id,
+      status: "error", error: { code: "invalid_cursor" },
+    })));
+    await expect(nextPage).rejects.toBeInstanceOf(ControlResponseError);
+    await expect(nextPage).rejects.toMatchObject({ code: "invalid_cursor" });
+    expect(transport.sent).toHaveLength(4);
+  });
+
+  test("rejects malformed launch ids and model cursor tokens before routing", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    await expect(client.inspectProjectLaunch("bad-project")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.listProjectModels("bad-project")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.listProjectCommands("bad-project")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.listProjectModels(PROJECT_ID, "bad cursor")).rejects.toMatchObject({ code: "invalid" });
+    expect(transport.sent).toHaveLength(0);
   });
 
   test("keeps two channels of the same owner isolated", async () => {

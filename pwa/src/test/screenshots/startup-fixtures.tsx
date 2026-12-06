@@ -10,6 +10,7 @@ import { clearPwaData, openPwaDatabase } from "@/lib/pwa/db";
 import { DEFAULT_RELAY_META_NAME } from "@/lib/pwa/runtime-config";
 import { resetTextSizeStateForTest } from "@/lib/ui/text-size";
 import { renderScene } from "./scenes";
+import { replyWithLaunchCatalog } from "./shared/launch-catalog-fixture";
 
 const mock = vi.hoisted(() => ({ resolveCode: undefined as ((accepted: boolean) => void) | undefined, routedActions: [] as string[] }));
 const DEMO_DEVICE = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
@@ -66,7 +67,11 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           mock.routedActions.push(request.type);
           const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
           if (request.type === "list_projects") this.reply(route, encodeControlResponse({ ...header, type: "list_projects_result", result: { items: [PROJECT] } }));
-          if (request.type === "list_slots") this.reply(route, encodeControlResponse({ ...header, type: "list_slots_result", result: { items: [] } }));
+          else if (request.type === "list_slots") this.reply(route, encodeControlResponse({ ...header, type: "list_slots_result", result: { items: [] } }));
+          else {
+            const response = replyWithLaunchCatalog(request, [PROJECT.project_id]);
+            if (response) this.reply(route, encodeControlResponse(response));
+          }
         }
       });
       return true;

@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **105 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **107 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -22,7 +22,8 @@
 
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
-| 新会话 | [顶托盘与电脑菜单](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机顶托盘与项目菜单](devices/mobile-new-session-target.png) |
+| 新会话 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
+| 新会话项目目录 | [项目模型列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
 | 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [查询待确认操作](devices/desktop-pending-operations.png) · [会话操作菜单](devices/desktop-session-actions-menu.png) | [在线与离线会话](devices/mobile-cross-device-navigation.png) |
 | 电脑管理 | [已配对电脑面板](devices/desktop-computer-management.png) · [重命名电脑](devices/desktop-rename-computer.png) | [已配对电脑管理](devices/mobile-computer-management.png) · [电脑操作菜单](devices/mobile-computer-actions-menu.png) · [删除配对确认](devices/mobile-remove-pairing-confirm.png) |

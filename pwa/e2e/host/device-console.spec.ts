@@ -1,10 +1,11 @@
 import { test, expect } from "playwright/test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
-  composer, desktopNavigation, finishPairing, inner, lostStartTimeout, observeWire, pairPage, prepareContext,
-  renewSession, reply, seedReadOnlyHistory, selectSession, sessionRows, startLiveSession, startWorld, submitFirstMessage,
+  composer, desktopNavigation, finishPairing, firstMessageInput, firstMessageSend, inner, lostStartTimeout, observeWire, pairPage,
+  prepareContext, renewSession, reply, seedReadOnlyHistory, selectSession, sessionRows, startLiveSession, startWorld, submitFirstMessage,
+  type Wire,
 } from "./fixture";
 
 const LOST_DRAFT = "真实本机正式消息";
@@ -27,8 +28,8 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     const sent = (type: string) => wire.sent.map(inner).filter((frame) => frame?.type === type);
     const received = (type: string) => wire.received.map(inner).filter((frame) => frame?.type === type);
     await expect(page.getByTestId("chat-target-project")).toContainText(project.name);
-    await expect(page.getByRole("button", { name: "Pi 命令", exact: true })).toBeDisabled();
-    await expect(page.locator(".pwa-composer-model")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Pi 命令", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: /^模型与思考设置.*Synthetic 1/ })).toBeEnabled();
     await submitFirstMessage(page, LOST_DRAFT, true);
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(1);
     await expect.poll(() => received("start_slot_result").some((frame) => frame?.status === "ok")).toBe(true);
@@ -297,14 +298,38 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
   } finally { await context.close(); await world.cleanup(); }
 });
 
-test("同一 Relay 聚合两台真实 Host 的会话，双托盘选择第二台并正确投递", async ({ browser }) => {
+function recordRouteOrder(wire: { sent: Wire[]; received: Wire[] }) {
+  const routes: { direction: "sent" | "received"; route: Wire; payload: Record<string, unknown> }[] = [];
+  // 两个现成数组分别记录收发；在同一回调里记下跨方向顺序，不改动任何帧或转发。
+  for (const direction of ["sent", "received"] as const) {
+    const frames = wire[direction];
+    const push = frames.push.bind(frames);
+    frames.push = (...added) => {
+      for (const route of added) {
+        const payload = inner(route);
+        if (payload) routes.push({ direction, route, payload });
+      }
+      return push(...added);
+    };
+  }
+  return routes;
+}
+
+test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考后投递含附件的首条消息", async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
   try {
     const peerHostname = "deck-browser-peer";
     const peer = await world.createPeer(peerHostname);
     const peerDirectory = join(peer.scratch, "second-project");
-    mkdirSync(peerDirectory);
+    const templateName = "second-host-prompt";
+    const templateBody = "第二台电脑独有的提示模板";
+    const promptDirectory = join(peerDirectory, ".pi", "prompts");
+    mkdirSync(promptDirectory, { recursive: true });
+    writeFileSync(join(promptDirectory, `${templateName}.md`), `${templateBody}\n$ARGUMENTS\n`);
+    const peerSettings = join(peer.agentDir, "settings.json");
+    // 冷目录的默认档位是 medium；给第二台独立设为 low，确保用户选择 medium 确实产生覆盖。
+    writeFileSync(peerSettings, JSON.stringify({ ...JSON.parse(readFileSync(peerSettings, "utf8")), defaultThinkingLevel: "low" }));
     const firstProject = await world.cli("project", "add", world.project);
     const secondProject = await peer.cli("project", "add", peerDirectory);
     await Promise.all([world.host(), peer.host(world.server!.port)]);
@@ -316,8 +341,10 @@ test("同一 Relay 聚合两台真实 Host 的会话，双托盘选择第二台�
     const nav = desktopNavigation(page);
     const online = sessionRows(nav, "online");
     const firstPrompt = "第一台电脑上的独立消息";
-    const secondPrompt = "第二台电脑上的独立消息";
+    const secondText = "第二台电脑上的独立消息";
+    const secondPrompt = `/${templateName} ${secondText}`;
     await startLiveSession(page, wire, firstPrompt);
+    const routes = recordRouteOrder(wire);
 
     const computers = nav.getByRole("button", { name: /^已配对电脑/ });
     await computers.click();
@@ -338,25 +365,116 @@ test("同一 Relay 聚合两台真实 Host 的会话，双托盘选择第二台�
     const secondChoice = page.getByTestId("chat-project").filter({ hasText: secondProject.name });
     await secondChoice.click();
     await expect(projectTarget).toContainText(secondProject.name);
+
+    const modelChip = page.getByRole("button", { name: /^模型与思考设置/ });
+    await expect(modelChip).toHaveAccessibleName(/Synthetic 1.*思考级别 off$/);
+    await modelChip.click();
+    await page.getByRole("menuitem", { name: /^切换模型/ }).click();
+    await page.getByRole("menuitem", { name: /\bsynthetic-thinking\b/ }).click();
+    await expect(modelChip).toHaveAccessibleName(/Synthetic reasoning.*思考级别 low$/);
+    await modelChip.click();
+    await page.getByRole("menuitem", { name: /^思考级别/ }).click();
+    await page.getByRole("group", { name: "思考级别", exact: true }).getByRole("menuitem", { name: "medium", exact: true }).click();
+    await expect(modelChip).toHaveAccessibleName(/Synthetic reasoning.*思考级别 medium$/);
+
+    await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
+    await page.getByRole("group", { name: "提示模板", exact: true }).getByRole("menuitem", { name: `/${templateName}`, exact: true }).click();
+    const input = firstMessageInput(page);
+    await expect(input).toHaveValue(`/${templateName} `);
+    await input.press("End");
+    await page.keyboard.insertText(secondText);
+    await expect(input).toHaveValue(secondPrompt);
+
+    const fileName = "second-host-attachment.txt";
+    const content = Buffer.from("第二台电脑的附件原件\n");
+    await page.locator("input[type=file][multiple]").setInputFiles({ name: fileName, mimeType: "text/plain", buffer: content });
+    await expect(page.getByRole("group", { name: fileName, exact: true })).toBeVisible();
+
+    for (const type of ["inspect_project_launch", "list_project_models", "list_project_commands"]) {
+      const request = routes.find(({ direction, route, payload }) => direction === "sent" && route.device_id === peer.device &&
+        route.purpose === "control" && payload.type === type && payload.project_id === secondProject.project_id);
+      expect(request, type).toBeDefined();
+      expect(routes).toContainEqual(expect.objectContaining({ direction: "received",
+        route: expect.objectContaining({ device_id: peer.device, purpose: "control", target: request?.route.target }),
+        payload: expect.objectContaining({ type: `${type}_result`, status: "ok", in_reply_to: request?.payload.request_id,
+          target_channel_id: request?.payload.channel_id }),
+      }));
+    }
     expect(await world.cli("ps")).toHaveLength(1);
     expect(await peer.cli("ps")).toHaveLength(0);
-    await startLiveSession(page, wire, secondPrompt);
+    expect(peer.inputs).toHaveLength(0);
+    expect(routes.filter(({ route, payload }) => route.device_id === peer.device &&
+      (route.purpose === "session" || payload.type === "start_slot"))).toEqual([]);
+
+    await firstMessageSend(page).click();
+    await expect(reply(page)).toBeVisible();
+    await expect(composer(page)).toBeEnabled();
+    const peerSlots = await peer.cli("ps");
+    expect(peerSlots).toHaveLength(1);
+    expect(peerSlots[0]).toMatchObject({ project_id: secondProject.project_id });
+    assertPeerLaunchHandoff(routes, peer.device, peerSlots[0], secondPrompt, fileName, content);
 
     await expect(online).toHaveCount(2);
     const firstRow = online.filter({ hasText: `deck-browser-host · ${firstProject.name}` });
     const secondRow = online.filter({ hasText: `${peerHostname} · ${secondProject.name}` });
     const timeline = page.locator(".pwa-message-list");
+    const attachment = timeline.getByRole("group", { name: fileName, exact: true });
     await selectSession(firstRow);
     await expect(timeline.getByText(firstPrompt, { exact: true })).toBeVisible();
     await expect(timeline.getByText(secondPrompt, { exact: true })).toHaveCount(0);
+    await expect(attachment).toHaveCount(0);
     await selectSession(secondRow);
     await expect(timeline.getByText(secondPrompt, { exact: true })).toBeVisible();
+    await expect(attachment).toBeVisible();
     await expect(timeline.getByText(firstPrompt, { exact: true })).toHaveCount(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "user_message").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
     expect(world.inputs).toHaveLength(1);
     expect(peer.inputs).toHaveLength(1);
     expect(world.inputs[0].text).toContain(firstPrompt);
-    expect(peer.inputs[0].text).toContain(secondPrompt);
+    expect(world.inputs[0].text).not.toContain(secondText);
+    expect(peer.inputs[0].text).toContain(templateBody);
+    expect(peer.inputs[0].text).toContain(secondText);
+    expect(peer.inputs[0].text).toContain(fileName);
+    expect(peer.inputs[0].text).not.toContain(firstPrompt);
   } finally { await context.close(); await world.cleanup(); }
 });
+
+function assertPeerLaunchHandoff(routes: ReturnType<typeof recordRouteOrder>, deviceId: string,
+  slot: { slot_id: string; session_id: string; runtime_instance_id: string }, text: string, fileName: string, content: Buffer) {
+  const routeScope = { device_id: deviceId, purpose: "session",
+    target: { kind: "session", endpoint_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id } };
+  const ready = routes.find(({ direction, route, payload }) => direction === "received" && route.device_id === deviceId &&
+    payload.type === "session_ready" && payload.session_id === slot.session_id);
+  expect(ready?.route).toMatchObject(routeScope);
+  const scope = { session_id: slot.session_id, channel_id: ready?.payload.target_channel_id, leaf_id: ready?.payload.leaf_id };
+  const replyScope = { target_channel_id: scope.channel_id };
+  const capabilities = routes.find(({ direction, route, payload }) => direction === "received" && route.device_id === deviceId &&
+    payload.type === "attachment_capabilities" && payload.session_id === scope.session_id && payload.target_channel_id === scope.channel_id);
+  expect(capabilities?.route).toMatchObject(routeScope);
+  const uploadScope = { upload_scope: capabilities?.payload.upload_scope, session_id: scope.session_id };
+  const attachment = { file_name: fileName, mime_type: "text/plain", byte_length: content.byteLength,
+    sha256: createHash("sha256").update(content).digest("hex") };
+  const model = { provider: "fixture", id: "synthetic-thinking" };
+  const handoff = routes.filter(({ payload }) =>
+    ["model_set", "thinking_set", "attachment_begin", "attachment_finish", "user_message"].includes(String(payload.type)) ||
+    (payload.type === "action_ok" && ["model_set", "thinking_set"].includes(String(payload.action))) ||
+    (payload.type === "attachment_state" && payload.status === "complete"));
+  expect(handoff).toMatchObject([
+    { direction: "sent", route: routeScope, payload: { ...scope, type: "model_set", provider: model.provider, model_id: model.id, model_thinking_levels: 1 } },
+    { direction: "received", route: routeScope, payload: { ...replyScope, type: "action_ok", action: "model_set", model } },
+    { direction: "sent", route: routeScope, payload: { ...scope, type: "thinking_set", level: "medium" } },
+    { direction: "received", route: routeScope, payload: { ...replyScope, type: "action_ok", action: "thinking_set", thinking_level: "medium" } },
+    { direction: "sent", route: routeScope, payload: { ...uploadScope, channel_id: scope.channel_id, type: "attachment_begin", ...attachment } },
+    { direction: "sent", route: routeScope, payload: { ...uploadScope, channel_id: scope.channel_id, type: "attachment_finish" } },
+    { direction: "received", route: routeScope, payload: { ...uploadScope, ...replyScope, type: "attachment_state", status: "complete", attachment } },
+    { direction: "sent", route: routeScope, payload: { ...scope, type: "user_message", text } },
+  ]);
+  const [modelSet, modelOk, thinkingSet, thinkingOk, begin, finish, complete, message] = handoff.map(({ payload }) => payload);
+  expect(modelOk.in_reply_to).toBe(modelSet.id);
+  expect(thinkingOk.in_reply_to).toBe(thinkingSet.id);
+  expect(finish.upload_id).toBe(begin.upload_id);
+  expect(complete.upload_id).toBe(begin.upload_id);
+  expect(complete.in_reply_to).toBe(finish.id);
+  expect(message.attachment_ids).toEqual([(complete.attachment as { attachment_id: string }).attachment_id]);
+}

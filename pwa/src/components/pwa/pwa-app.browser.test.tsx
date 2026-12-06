@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import { MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
@@ -27,6 +27,11 @@ const SESSION = "66666666-6666-4666-8666-666666666666";
 const RUNTIME = "77777777-7777-4777-8777-777777777777";
 const ALPHA: WireModel = { provider: "local", id: "alpha", name: "Alpha", reasoning: true, context_window: 1000, vision: false };
 const BETA: WireModel = { ...ALPHA, id: "beta", name: "Beta", reasoning: false };
+const ALPHA_LAUNCH: LaunchWireModel = { ...ALPHA, thinking_level: "medium", available_thinking_levels: ["off", "medium", "high"] };
+const BETA_LAUNCH: LaunchWireModel = { ...BETA, thinking_level: "off", available_thinking_levels: ["off"] };
+const GAMMA: WireModel = { ...ALPHA, id: "gamma", name: "Gamma" };
+const GAMMA_LAUNCH: LaunchWireModel = { ...GAMMA, thinking_level: "medium", available_thinking_levels: ["off", "medium", "high"] };
+const OTHER_PROJECT = "99999999-9999-4999-8999-999999999999";
 const slot: SlotSummary = { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "ready", runtime_instance_id: RUNTIME };
 type Listener = (value: unknown) => void;
 type TestRelay = {
@@ -36,7 +41,10 @@ type TestRelay = {
   close: () => void;
 };
 type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
-const harness = vi.hoisted(() => ({ relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, secondProjects: "empty" as "empty" | "loading" | "error" }));
+const harness = vi.hoisted(() => ({
+  relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false,
+  secondProjects: "empty" as "empty" | "loading" | "error", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
+}));
 
 function replyControl(relay: TestRelay, route: OwnerRoute, response: ControlResponse) {
   const reply: RouteToOwner = { ...route, target_owner_id: relay.ownerId, delivery_id: `delivery_${crypto.randomUUID()}`, ct: encodeControlResponse(response) };
@@ -89,8 +97,20 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           response = harness.secondProjects === "error"
             ? { ...head, status: "error", type: "list_projects_result", error: { code: "project_unavailable" } }
             : { ...head, type: "list_projects_result", result: { items: [] } };
-        } else if (request.type === "list_projects") response = { ...head, type: "list_projects_result", result: { items: [{ project_id: PROJECT, name: "Demo" }], ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
-        else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
+        } else if (request.type === "list_projects") {
+          const items = [{ project_id: PROJECT, name: "Demo" }];
+          if (harness.extraProject) items.push({ project_id: OTHER_PROJECT, name: "Other project" });
+          response = { ...head, type: "list_projects_result", result: { items, ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
+        } else if (request.type === "inspect_project_launch") {
+          const model = request.project_id === OTHER_PROJECT ? GAMMA_LAUNCH : ALPHA_LAUNCH;
+          response = { ...head, type: "inspect_project_launch_result", result: { default_model: model, thinking_level: model.thinking_level, has_commands: true } };
+        } else if (request.type === "list_project_models") {
+          if (harness.deferModelPages) return;
+          response = { ...head, type: "list_project_models_result", result: { items: [ALPHA_LAUNCH, BETA_LAUNCH, GAMMA_LAUNCH] } };
+        } else if (request.type === "list_project_commands") {
+          if (harness.deferLaunchCommands) return;
+          response = { ...head, type: "list_project_commands_result", result: { commands: [], truncated: false } };
+        } else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
         else if (request.type === "stop_slot") response = { ...head, type: "stop_slot_result", result: { ...slot, state: "stopped" } };
         else if (request.type === "start_slot" && harness.deferStart) return;
         else response = { ...head, type: `${request.type}_result`, result: { operation: request.type === "resume_slot" ? "resume_slot" : "start_slot", slot } } as ControlResponse;
@@ -127,6 +147,7 @@ beforeEach(async () => {
   window.localStorage.removeItem("pi-deck-workspace-project");
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
+  harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false;
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
@@ -158,6 +179,18 @@ async function mountNewWorkspace() {
 }
 function controlTraffic(relay = harness.relays[0]) {
   return relay.routes.filter((route) => route.purpose === "control").map((route) => ({ route, request: decodeControlRequest(route.ct) }));
+}
+type ControlTicket = ReturnType<typeof controlTraffic>[number];
+async function waitForControl(match: (ticket: ControlTicket) => boolean) {
+  let ticket: ControlTicket | undefined;
+  await vi.waitFor(() => { ticket = controlTraffic().find(match); expect(ticket).toBeDefined(); });
+  return ticket!;
+}
+function replyModelPage({ route, request }: ControlTicket, items: LaunchWireModel[] | null, next_cursor?: string) {
+  const head = { control_version: 1 as const, type: "list_project_models_result" as const, target_channel_id: request.channel_id, in_reply_to: request.request_id };
+  replyControl(harness.relays[0], route, items
+    ? { ...head, status: "ok", result: { items, ...(next_cursor ? { next_cursor } : {}) } }
+    : { ...head, status: "error", error: { code: "invalid_cursor" } });
 }
 function addColdFiles(files: readonly File[]) {
   const input = document.querySelector<HTMLInputElement>(".pwa-image-input[multiple]")!;
@@ -277,6 +310,20 @@ function modelSettings(screen: Awaited<ReturnType<typeof renderPwa>>) {
 async function showThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await modelSettings(screen).click();
   await screen.getByRole("menuitem", { name: /^Thinking level/ }).click();
+}
+async function expectLaunchPreset(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel, thinking: ThinkingLevel) {
+  await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", `Model and thinking settings, current ${model.name}, thinking level ${thinking}`);
+}
+async function showLaunchModels(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  await modelSettings(screen).click();
+  await screen.getByRole("menuitem", { name: /^Change model/ }).click();
+}
+function launchModelChoice(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel) {
+  return screen.getByRole("menuitem").filter({ hasText: `${model.provider} / ${model.name}` });
+}
+async function chooseHighThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  await showThinking(screen);
+  await screen.getByRole("menuitem", { name: "high", exact: true }).click();
 }
 
 test.each(["silent", "protocol_error", "plain_pong"])("a %s legacy probe keeps model discovery and actions usable without opt-in", async (result) => {
@@ -805,6 +852,110 @@ test("the target menu paginates projects and choosing one does not start a worke
   } finally { await screen.unmount(); }
 });
 
+test("launch catalog appends model pages and replaces them after invalid_cursor", async () => {
+  harness.deferModelPages = true;
+  const screen = await mountNewWorkspace();
+  try {
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await showLaunchModels(screen);
+    const first = await waitForControl(({ request }) => request.type === "list_project_models" && !request.cursor);
+    expect(first.request).toMatchObject({ project_id: PROJECT });
+    const more = screen.getByRole("menuitem", { name: "Load more models", exact: true });
+    const alpha = launchModelChoice(screen, ALPHA);
+    const beta = launchModelChoice(screen, BETA);
+    replyModelPage(first, [ALPHA_LAUNCH], "models-two");
+    await expect.element(alpha).toBeVisible();
+    await more.click();
+    const second = await waitForControl(({ request }) => request.type === "list_project_models" && request.cursor === "models-two");
+    replyModelPage(second, [BETA_LAUNCH], "models-three");
+    await expect.element(beta).toBeVisible();
+    await expect.element(alpha).toBeVisible();
+    await more.click();
+    const expired = await waitForControl(({ request }) => request.type === "list_project_models" && request.cursor === "models-three");
+    replyModelPage(expired, null);
+    const refresh = await waitForControl(({ request }) => request.type === "list_project_models" && !request.cursor && request.request_id !== first.request.request_id);
+    replyModelPage(refresh, [ALPHA_LAUNCH, GAMMA_LAUNCH]);
+    await expect.element(launchModelChoice(screen, GAMMA)).toBeVisible();
+    await expect.element(alpha).toBeVisible();
+    await expect.element(beta).not.toBeInTheDocument();
+    await expect.element(more).not.toBeInTheDocument();
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test("launch catalog trims thinking for a changed model and restores a different project's default without clearing the draft", async () => {
+  harness.extraProject = true;
+  const screen = await mountNewWorkspace();
+  try {
+    const input = screen.getByTestId("chat-first-input");
+    await input.fill("Keep this draft on project change");
+    addColdFiles([new File(["original"], "original.txt", { type: "text/plain" })]);
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await chooseHighThinking(screen);
+    await expectLaunchPreset(screen, ALPHA, "high");
+    await showLaunchModels(screen);
+    await launchModelChoice(screen, BETA).click();
+    await expectLaunchPreset(screen, BETA, "off");
+    await showThinking(screen);
+    const levels = screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("menuitem");
+    await expect.element(levels.filter({ hasText: /^off$/ })).toHaveAttribute("data-selected", "true");
+    await expect.element(levels.filter({ hasText: /^high$/ })).not.toBeInTheDocument();
+    await screen.getByTestId("chat-target-project").click();
+    await screen.getByTestId("chat-project").filter({ hasText: "Other project" }).click();
+    await expectLaunchPreset(screen, GAMMA, "medium");
+    await expect.element(input).toHaveValue("Keep this draft on project change");
+    await expect.element(screen.getByRole("button", { name: "Remove original.txt", exact: true })).toBeVisible();
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("launch catalog resets overrides and drops a late model page from a replaced control runtime", async () => {
+  harness.deferModelPages = true;
+  const screen = await mountNewWorkspace();
+  try {
+    const relay = harness.relays[0];
+    const replacement = "88888888-8888-4888-8888-888888888888";
+    const more = screen.getByRole("menuitem", { name: "Load more models", exact: true });
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await chooseHighThinking(screen);
+    await expectLaunchPreset(screen, ALPHA, "high");
+    await showLaunchModels(screen);
+    const first = await waitForControl(({ request }) => request.type === "list_project_models" && !request.cursor);
+    replyModelPage(first, [ALPHA_LAUNCH], "models-old");
+    await more.click();
+    const late = await waitForControl(({ request }) => request.type === "list_project_models" && request.cursor === "models-old");
+    relay.emit("control", discovery(false, replacement));
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await showLaunchModels(screen);
+    const fresh = await waitForControl(({ route, request }) => route.target.kind === "control" && route.target.control_runtime_id === replacement
+      && request.type === "list_project_models" && !request.cursor);
+    replyModelPage(fresh, [ALPHA_LAUNCH, GAMMA_LAUNCH]);
+    const gamma = launchModelChoice(screen, GAMMA);
+    await expect.element(gamma).toBeVisible();
+    replyModelPage(late, [BETA_LAUNCH], "ignored-cursor");
+    await expect.element(gamma).toBeVisible();
+    await expect.element(launchModelChoice(screen, BETA)).not.toBeInTheDocument();
+    await expect.element(more).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test("launch catalog slash menu displays the project's commands, not live built-ins", async () => {
+  harness.deferLaunchCommands = true;
+  const screen = await mountNewWorkspace();
+  try {
+    await screen.getByRole("button", { name: "Pi commands", exact: true }).click();
+    await expect.element(screen.getByText("Loading commands…", { exact: true })).toBeVisible();
+    const { route, request } = await waitForControl(({ request }) => request.type === "list_project_commands");
+    expect(request).toMatchObject({ project_id: PROJECT });
+    replyControl(harness.relays[0], route, { control_version: 1, type: "list_project_commands_result", target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { commands: [{ name: "skill:review", source: "skill" }], truncated: true } });
+    await expect.element(screen.getByRole("menuitem", { name: "/skill:review", exact: true })).toBeEnabled();
+    await expect.element(screen.getByText("Only part of the command list is shown.", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("menuitem", { name: /^\/(new|compact)\b/ })).not.toBeInTheDocument();
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
 test.each(["empty", "loading", "error"] as const)("explicit computer B with %s projects keeps the shared draft and cannot send to computer A", async (mode) => {
   harness.slots = [];
   harness.secondProjects = mode;
@@ -941,6 +1092,127 @@ test("new-session input is read-only when all paired computers are offline", asy
   } finally { await screen.unmount(); }
 });
 
+const OVERRIDE_DRAFT = "  First draft with overrides\n ";
+
+function launchWrites(channel: TestChannel) {
+  return channel.frames.filter((frame) => frame.type === "model_set" || frame.type === "thinking_set");
+}
+function launchHandoffFrames(channel: TestChannel) {
+  return channel.frames.filter((frame) => frame.type === "user_message"
+    || (frame.type.startsWith("attachment_") && frame.type !== "attachment_capabilities_request"));
+}
+async function prepareOverrideSession(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  const channel = await beginColdLaunch(screen, OVERRIDE_DRAFT);
+  readySession(channel, true);
+  await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
+  replyAttachmentCapabilities(channel);
+  await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
+  await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
+  expect(modelLists(channel)).toHaveLength(0);
+  expect(launchWrites(channel)).toHaveLength(0);
+  expect(launchHandoffFrames(channel)).toHaveLength(0);
+  const probe = thinkingLevelsProbe(channel);
+  expect(probe).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
+  acknowledgeThinkingLevels(channel, probe.id);
+  return channel;
+}
+async function expectOverrideDraftRetained(screen: Awaited<ReturnType<typeof renderPwa>>, channel: TestChannel, expectedWrites: number) {
+  const statusText = () => document.querySelector(".pwa-status-error")?.textContent;
+  await expect.poll(statusText).toBeTruthy();
+  const feedback = statusText();
+  const liveInput = screen.getByPlaceholder("Message your agent…");
+  await expect.element(liveInput).not.toHaveAttribute("readonly");
+  await expect.element(liveInput).toHaveValue("");
+  expect(launchHandoffFrames(channel)).toHaveLength(0);
+  expect(launchWrites(channel)).toHaveLength(expectedWrites);
+  await screen.getByTestId("chat-new").click();
+  await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(OVERRIDE_DRAFT);
+  await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeEnabled();
+  expect(feedback).toBe("The first message was not sent. Your draft and attachments are kept.");
+}
+
+test("launch override for thinking only requires the exact live model identity before any mutation", async () => {
+  const screen = await mountNewWorkspace();
+  try {
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await chooseHighThinking(screen);
+    await expectLaunchPreset(screen, ALPHA, "high");
+    const channel = await prepareOverrideSession(screen);
+    await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
+    const [readback] = modelLists(channel);
+    expect(readback).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
+    expect(launchWrites(channel)).toHaveLength(0);
+    expect(launchHandoffFrames(channel)).toHaveLength(0);
+    replyModels(channel, readback.id, { ...ALPHA, provider: "other-provider" }, "medium", ["off", "medium", "high"]);
+    await expectOverrideDraftRetained(screen, channel, 0);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["success", "wrong model provider", "wrong thinking level"] as const)("launch override waits for matching model then thinking receipts (%s)", async (mode) => {
+  const screen = await mountNewWorkspace();
+  try {
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await showLaunchModels(screen);
+    await launchModelChoice(screen, GAMMA).click();
+    await expectLaunchPreset(screen, GAMMA, "medium");
+    await chooseHighThinking(screen);
+    await expectLaunchPreset(screen, GAMMA, "high");
+    const channel = await prepareOverrideSession(screen);
+    await vi.waitFor(() => expect(launchWrites(channel).map(({ type }) => type)).toEqual(["model_set"]));
+    const [modelChange] = launchWrites(channel);
+    expect(modelChange).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, provider: GAMMA.provider, model_id: GAMMA.id,
+      model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
+    expect(modelLists(channel)).toHaveLength(0);
+    expect(launchHandoffFrames(channel)).toHaveLength(0);
+    const head = { protocol_version: 2 as const, type: "action_ok" as const, target_channel_id: channel.channelId };
+    const modelReceipt = { ...head, in_reply_to: modelChange.id, action: "model_set" as const, thinking_level: "medium" as const,
+      model: { ...GAMMA, name: "Gamma from Worker" }, available_thinking_levels: GAMMA_LAUNCH.available_thinking_levels };
+    channel.emit({ ...modelReceipt, in_reply_to: "unrelated-model-action" });
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
+    expect(launchWrites(channel)).toHaveLength(1);
+    expect(launchHandoffFrames(channel)).toHaveLength(0);
+    channel.emit(mode === "wrong model provider" ? { ...modelReceipt, model: { ...GAMMA, provider: "other-provider" } } : modelReceipt);
+    if (mode === "wrong model provider") {
+      await expectOverrideDraftRetained(screen, channel, 1);
+      return;
+    }
+
+    await vi.waitFor(() => expect(launchWrites(channel).map(({ type }) => type)).toEqual(["model_set", "thinking_set"]));
+    const [, thinkingChange] = launchWrites(channel);
+    expect(thinkingChange).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, level: "high" });
+    expect(thinkingChange).not.toHaveProperty("model_thinking_levels");
+    expect(launchHandoffFrames(channel)).toHaveLength(0);
+    channel.emit({ ...head, in_reply_to: thinkingChange.id, action: "thinking_set", thinking_level: mode === "wrong thinking level" ? "medium" : "high" });
+    if (mode === "wrong thinking level") {
+      await expectOverrideDraftRetained(screen, channel, 2);
+      return;
+    }
+
+    await vi.waitFor(() => expect(launchHandoffFrames(channel).map(({ type }) => type)).toEqual(["attachment_status_request", "attachment_status_request"]));
+    const liveInput = screen.getByPlaceholder("Message your agent…");
+    await expect.element(liveInput).toHaveAttribute("readonly");
+    await expect.element(liveInput).toHaveValue(OVERRIDE_DRAFT);
+    await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
+    const remove = screen.getByRole("button", { name: "Cancel one.txt", exact: true });
+    await expect.element(remove).toBeDisabled();
+    (liveInput.element() as HTMLTextAreaElement).form!.requestSubmit();
+    (remove.element() as HTMLButtonElement).click();
+    addColdFiles([new File(["unwanted"], "extra.txt", { type: "text/plain" })]);
+    expect(launchHandoffFrames(channel).map(({ type }) => type)).toEqual(["attachment_status_request", "attachment_status_request"]);
+    const uploaded = await completeLaunchUploads(channel);
+    expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
+    expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
+    expect(modelLists(channel)).toHaveLength(0);
+    await expect.element(liveInput).not.toHaveAttribute("readonly");
+    await screen.getByTestId("chat-new").click();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
+    await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
 test("cold uploads outlive the control handshake budget while each upload request stays responsive", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async () => {
   const screen = await mountNewWorkspace();
   try {
@@ -1014,6 +1286,7 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
       await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
       await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
       await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).not.toBeInTheDocument();
+      await expect.element(screen.getByRole("button", { name: "Retry one.txt", exact: true })).not.toBeInTheDocument();
     }
     await screen.getByTestId("chat-new").click();
     await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("  Whole batch\n ");

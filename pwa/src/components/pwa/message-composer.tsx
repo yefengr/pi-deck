@@ -47,7 +47,7 @@ type MessageComposerProps = {
   commandModelsStatus?: ModelListStatus;
   commandCurrentModel: WireModel | null;
   commandCurrentModelFallback: string | null;
-  commandThinking: ThinkingLevel;
+  commandThinking: ThinkingLevel | null;
   commandAvailableThinkingLevels?: readonly ThinkingLevel[] | null;
   commandPendingAction: ComposerCommandAction | null;
   commands?: readonly WireCommand[];
@@ -312,13 +312,17 @@ const MessageComposerContent = memo(function MessageComposerContent({
   // 运行中有草稿时显示发送，消息进入 Extension 队列；草稿为空才把按钮让给停止。
   const showStop = isOnline && isWorking && !hasMessage;
   const addDisabled = readOnly || !canAttach || sendingAttachments || newSessionPending || launchPending;
+  // 新会话选项在菜单退场时提交；先锁住发送，不能用尚未更新的预设启动。
+  const sendDisabled = launchPending || (newSession && modelExitPending) || !sendReady || !isOnline
+    || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach);
+  const canSubmit = () => !sendDisabled && !sendPendingRef.current && !(newSession && modelAction.hasPending());
   // 操作状态是当前最具体、最短命的一行，压过附件与连接提示；它结束后约束提示自动恢复。
   // 断线的短暂抖动不提示：连接提示由应用层在断线 3 秒后才给出，期间发送按钮仍按 isOnline 不可用。
   const hint = operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false } : connectionHint);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (sendPendingRef.current || launchPending || !sendReady || !isOnline || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach)) return;
+    if (!canSubmit()) return;
     sendPendingRef.current = true;
     try {
       await onSend();
@@ -412,7 +416,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
       || hasKeyboardOverlay(document, commandMenuOpenRef.current ? commandDropdownRef.current : null)) return;
     const plainEnter = !event.metaKey && !event.ctrlKey;
     if (!(plainEnter ? enterSends : isPrimaryModifier(nativeEvent))) return;
-    if (sendPendingRef.current || launchPending || !sendReady || !isOnline || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach)) return;
+    if (!canSubmit()) return;
     // 菜单项的 Enter 只由菜单处理；输入框沿用表单的发送就绪检查。
     event.preventDefault();
     if (commandMenuOpenRef.current) setCommandMenuOpened(false);
@@ -468,9 +472,9 @@ const MessageComposerContent = memo(function MessageComposerContent({
   };
 
   const modelName = commandCurrentModel?.name ?? commandCurrentModelFallback;
-  const showThinking = !newSession || (modelSettingsEnabled && commandCurrentModel !== null && commandAvailableThinkingLevels !== null);
-  const modelChipLabel = showThinking
-    ? t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, commandThinking)
+  const shownThinking = !newSession || (modelSettingsEnabled && commandCurrentModel !== null && commandAvailableThinkingLevels !== null) ? commandThinking : null;
+  const modelChipLabel = shownThinking !== null
+    ? t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, shownThinking)
     : `${t.commands.modelSettings}, ${modelName ?? t.commands.currentModelUnavailable}`;
 
   const finishCommandExit = () => {
@@ -560,7 +564,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
               <Menu.Target>
                 <UnstyledButton ref={modelTriggerRef} className="pwa-composer-model" onKeyDown={handleModelTriggerKeyDown} disabled={!isOnline || newSessionPending || launchPending || !modelSettingsEnabled} aria-busy={modelPending || undefined} aria-label={modelChipLabel} title={modelChipLabel}>
                   <span className="pwa-composer-model-name">{modelName ?? t.commands.modelSettings}</span>
-                  {showThinking ? <span className="pwa-composer-model-thinking" aria-hidden="true"> · {commandThinking}</span> : null}
+                  {shownThinking !== null ? <span className="pwa-composer-model-thinking" aria-hidden="true"> · {shownThinking}</span> : null}
                   {modelPending ? <LoaderCircle className="pwa-spin pwa-operation-model-pending" size={16} aria-label={t.operationFeedback.modelPending} /> : <ChevronDown size={16} aria-hidden="true" />}
                 </UnstyledButton>
               </Menu.Target>
@@ -583,7 +587,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
                 />
               </Menu.Dropdown>
             </Menu>
-            {showStop ? <ActionIcon className="pwa-composer-stop" variant="filled" type="button" onClick={onStop} disabled={stopping || newSessionPending || launchPending} aria-label={stopping ? t.composer.stoppingTask : t.composer.stopTask} title={stopping ? t.composer.stoppingTask : t.composer.stopTask}><SendStopIcons showStop stopping={stopping} /></ActionIcon> : <ActionIcon className="pwa-composer-send" variant="filled" type="submit" data-testid={newSession ? "chat-first-send" : undefined} onMouseDown={keepComposerFocus} disabled={launchPending || !sendReady || !isOnline || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach)} aria-label={t.composer.send} title={t.composer.send}><SendStopIcons showStop={false} stopping={false} /></ActionIcon>}
+            {showStop ? <ActionIcon className="pwa-composer-stop" variant="filled" type="button" onClick={onStop} disabled={stopping || newSessionPending || launchPending} aria-label={stopping ? t.composer.stoppingTask : t.composer.stopTask} title={stopping ? t.composer.stoppingTask : t.composer.stopTask}><SendStopIcons showStop stopping={stopping} /></ActionIcon> : <ActionIcon className="pwa-composer-send" variant="filled" type="submit" data-testid={newSession ? "chat-first-send" : undefined} onMouseDown={keepComposerFocus} disabled={sendDisabled} aria-label={t.composer.send} title={t.composer.send}><SendStopIcons showStop={false} stopping={false} /></ActionIcon>}
           </div>
         </div>
       </div>
