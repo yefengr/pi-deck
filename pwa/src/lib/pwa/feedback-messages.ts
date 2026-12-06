@@ -1,6 +1,7 @@
 import type { Locale } from "@/lib/i18n";
 
 export type FeedbackSource = "general" | "history" | "timeline" | "pairing" | "image" | "message-send" | "protocol" | "local-history";
+export const LAUNCH_FAILED_FEEDBACK = "The first message was not sent. Your draft and attachments are kept.";
 
 const fallbackMessages: Record<FeedbackSource, string> = {
   general: "Something went wrong. Try again.",
@@ -71,6 +72,7 @@ const safeMessages = new Set([
   "Could not complete this action. Try again.",
   "Reselect some attachments before taking them into a new session.",
   "Could not start a fresh session. Check the connection and try again.",
+  LAUNCH_FAILED_FEEDBACK,
   "Could not delete pairing. Try again.",
   "Could not clear local data. Try again.",
 ]);
@@ -143,6 +145,7 @@ const zhFeedback: Record<string, string> = {
   "Could not complete this action. Try again.": "无法完成此操作，请重试。",
   "Reselect some attachments before taking them into a new session.": "部分附件需要重新选择后才能带入新会话。",
   "Could not start a fresh session. Check the connection and try again.": "无法开始新会话，请检查连接后重试。",
+  [LAUNCH_FAILED_FEEDBACK]: "首条消息尚未发送，草稿和附件已保留。",
   "Could not delete pairing. Try again.": "无法删除配对，请重试。",
   "Could not clear local data. Try again.": "无法清除本地数据，请重试。",
 };

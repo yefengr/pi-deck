@@ -6,6 +6,7 @@ import { makePwaDeviceId, openPwaDatabase, type PwaDeviceRecord } from "@/lib/pw
 import { DEFAULT_RELAY_META_NAME } from "@/lib/pwa/runtime-config";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { DEMO_BASE_MS } from "./shared/demo-data";
+import { replyWithLaunchCatalog } from "./shared/launch-catalog-fixture";
 
 const RELAY_URL = "http://127.0.0.1:8787";
 const CONTROL_RUNTIME = "dc02f351-d63b-4f07-a4b4-0521c09cee00";
@@ -26,8 +27,11 @@ export const DEMO_MAC = computer("Demo Mac", 1);
 export const STUDIO_MAC = computer("Studio Mac", 2);
 export const TRAVEL_MAC = computer("Travel Mac", 3);
 export const DEMO_PROJECT = PROJECT.name;
+export const DEMO_PROJECT_ID = PROJECT.project_id;
 export const EXTRA_PROJECT = MORE_PROJECTS[0].name;
+export const EXTRA_PROJECT_ID = MORE_PROJECTS[0].project_id;
 export const STUDIO_PROJECT_NAME = STUDIO_PROJECT.name;
+export const STUDIO_PROJECT_ID = STUDIO_PROJECT.project_id;
 export const OFFLINE_TITLE = "整理出差计划";
 export const OFFLINE_REPLY = "行程和会议资料已归档，可以在离线时继续查看这段记录。";
 
@@ -179,6 +183,11 @@ export class DeviceSceneRelay {
       }
       case "get_operation_result":
         return { ...head, type: "get_operation_result_result", status: "error", error: { code: "not_found" } };
+      default: {
+        const projects = !primary ? [STUDIO_PROJECT] : this.options.projects === "paged" ? [PROJECT, ...MORE_PROJECTS]
+          : this.options.projects ? [] : [PROJECT];
+        return replyWithLaunchCatalog(request, projects.map(({ project_id }) => project_id));
+      }
     }
   }
 }

@@ -55,20 +55,27 @@
 .pwa-root .pwa-chat-new-content { display: grid; justify-items: center; gap: var(--pwa-space-sm); width: 100%; max-width: var(--pwa-reading-width); }
 .pwa-root .pwa-chat-new-content h1 { margin: 0; color: var(--pwa-ink); font-size: var(--pwa-text-page); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-title); }
 .pwa-root .pwa-chat-new-content p { margin: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); }
-.pwa-root .pwa-chat-target { display: inline-flex; align-items: center; justify-content: center; gap: var(--pwa-space-xs); max-width: 100%; min-height: var(--pwa-hit-target); padding: 0 var(--pwa-space-md); border-radius: var(--pwa-radius-pill); background: var(--pwa-tonal); color: var(--pwa-ink); font-size: max(16px, var(--pwa-text-list)); font-weight: var(--pwa-weight-strong); }
-.pwa-root .pwa-chat-target > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pwa-root .pwa-chat-target > svg { flex: 0 0 auto; }
-.pwa-root .pwa-chat-target > .pwa-chat-target-arrow { width: 14px; height: 14px; color: var(--pwa-secondary); }
-.pwa-root .pwa-chat-target[aria-expanded="true"], .pwa-root .pwa-chat-target:active { background: var(--pwa-tonal-active); }
-@media (hover: hover) { .pwa-root .pwa-chat-target:not([aria-expanded="true"]):hover { background: var(--pwa-tonal-hover); } }
-.pwa-root .pwa-chat-target-panel { width: min(360px, calc(100vw - var(--pwa-space-md) - var(--pwa-safe-left) - var(--pwa-safe-right))); max-height: min(360px, var(--pwa-chat-project-available-height, 100dvh)); overflow: auto; overscroll-behavior: contain; }
-.pwa-root .pwa-chat-target-panel .mantine-Menu-itemLabel { white-space: normal; overflow-wrap: anywhere; }
-.pwa-root .pwa-chat-projects + .pwa-chat-projects { margin-top: var(--pwa-space-2xs); padding-top: var(--pwa-space-2xs); border-top: var(--pwa-hairline) solid var(--pwa-separator); }
-.pwa-root .pwa-chat-project-group { display: grid; align-items: baseline; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--pwa-space-xs); padding: var(--pwa-space-2xs) var(--pwa-space-menu-pad) 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); overflow-wrap: anywhere; }
-.pwa-root .pwa-chat-project-group > svg { align-self: center; }
-/* 子项跟电脑名称对齐：组头侧内边距、1em 行内图标和间隔。保留完整命中区。 */
-.pwa-root .pwa-chat-projects > :is(button, .mantine-Menu-label:not(.pwa-chat-project-group)) { padding-block: var(--pwa-space-2xs); padding-inline-start: calc(var(--pwa-space-menu-pad) + var(--pwa-text-meta) + var(--pwa-space-xs)); }
-.pwa-root .pwa-chat-project-check { color: var(--pwa-accent); }
+/* 与排队抽屉共用背托几何；遮在卡片后方的圆角高度不计入可见插槽。 */
+.pwa-root .pwa-chat-target-tray-slot { --pwa-composer-grow-in: var(--pwa-duration-drawer); --pwa-composer-grow-out: var(--pwa-duration-drawer-out); }
+.pwa-root .pwa-chat-target-tray { position: relative; min-width: 0; overflow: hidden; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-xl); background: var(--pwa-panel); }
+.pwa-root .pwa-composer > .pwa-chat-target-tray-slot > .pwa-chat-target-tray { align-self: start; margin: 0 var(--pwa-space-xs) calc(-1 * var(--pwa-radius-composer)); padding-bottom: var(--pwa-radius-composer); }
+.pwa-root .pwa-chat-target-triggers { display: flex; align-items: center; gap: var(--pwa-space-2xs); min-width: 0; min-height: var(--pwa-hit-target); padding-inline: var(--pwa-space-xs); }
+.pwa-root .pwa-chat-target-trigger { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--pwa-space-xs); min-width: 0; min-height: var(--pwa-hit-target); padding: 0 var(--pwa-space-xs); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
+/* 与模型标签一样仅内缩反馈底色，点击区与键盘焦点轮廓仍属于整个触发器。 */
+.pwa-root .pwa-chat-target-trigger::before { content: ""; position: absolute; z-index: -1; inset: var(--pwa-space-status) 0; border-radius: var(--pwa-radius-md); pointer-events: none; }
+.pwa-root .pwa-chat-target-computer { flex: 0 1 auto; max-width: 45%; }
+.pwa-root .pwa-chat-target-project { flex: 1 1 0; min-width: 0; }
+.pwa-root .pwa-chat-target-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-chat-target-trigger > svg { flex: 0 0 auto; }
+.pwa-root .pwa-chat-target-trigger > svg:not(.pwa-chat-target-chevron) { width: 16px; height: 16px; }
+.pwa-root .pwa-chat-target-chevron { width: 14px; height: 14px; color: var(--pwa-secondary); }
+.pwa-root .pwa-chat-target-trigger[aria-expanded="true"]::before, .pwa-root .pwa-chat-target-trigger:active:not(:disabled)::before { background: var(--pwa-tonal-active); }
+.pwa-root .pwa-chat-target-trigger:disabled { color: var(--pwa-secondary); cursor: default; }
+.pwa-root .pwa-chat-target-trigger:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
+@media (hover: hover) { .pwa-root .pwa-chat-target-trigger:not([aria-expanded="true"]):hover:not(:active):not(:disabled)::before { background: var(--pwa-hover); } }
+.pwa-root .pwa-chat-target-menu { width: min(360px, calc(100vw - var(--pwa-space-md) - var(--pwa-safe-left) - var(--pwa-safe-right))); max-height: min(360px, var(--pwa-chat-target-available-height, 100dvh)); overflow: auto; overscroll-behavior: contain; }
+.pwa-root .pwa-chat-target-menu .mantine-Menu-itemLabel { white-space: normal; overflow-wrap: anywhere; }
+.pwa-root .pwa-chat-target-check { color: var(--pwa-accent); }
 .pwa-root .pwa-chat-launch-main { display: flex; align-items: flex-end; gap: var(--pwa-space-2xs); }
 .pwa-root .pwa-chat-launch-main > .pwa-composer-send { flex: none; }
 .pwa-root .pwa-chat-launch-notice { display: flex; align-items: center; min-width: 0; gap: var(--pwa-space-xs); padding-inline: var(--pwa-space-sm) 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }

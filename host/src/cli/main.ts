@@ -10,6 +10,7 @@ import {
   installService, serviceStatus, startService, stopService, uninstallService, type ServiceTarget,
 } from '../daemon/macos-service.js';
 import { rebindProject } from '../daemon/project-rebind.js';
+import { ProjectLaunchBindings } from '../daemon/project-launch-bindings.js';
 import { RelayLink, relayUrl } from '../daemon/relay.js';
 import { DeckError, Store } from '../daemon/store.js';
 import { Supervisor } from '../daemon/supervisor.js';
@@ -53,20 +54,31 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
   const url = relayUrl(rawUrl);
   const proxy = readRelayProxy(store.root);
   let stopping = false;
+  // SDK 仅在常驻 Daemon 装配；本机状态/授权等短命 CLI 不承担整套 SDK 的导入成本。
+  const { ProjectLaunchInspector } = await import('../daemon/project-launch-inspect.js');
+  const env = workerEnvironment(store.root, agentDir);
+  const bindings = new ProjectLaunchBindings(store);
+  const unavailableProjects = new Set<string>();
+  const projectLaunch = new ProjectLaunchInspector({
+    bindings, agentDir, env, available: (projectId) => !unavailableProjects.has(projectId),
+  });
   const supervisor = new Supervisor(store, {
-    agentDir, env: workerEnvironment(store.root, agentDir),
+    agentDir, env,
     onEndpoint: () => link.syncEndpoints(),
     onSessionPush: (slotId, runtimeId, ownerId, ct) => link.pushSession(slotId, runtimeId, ownerId, ct),
     validateStart: (slots) => link.validateCapacity(slots),
     onError: () => process.stderr.write('{"event":"worker_lifecycle_error"}\n'),
   });
-  const ctx = { store, supervisor, agentDir, unavailableProjects: new Set<string>(), accepting: () => !stopping };
+  const ctx = { store, supervisor, agentDir, projectLaunch, projectLaunchBindings: bindings,
+    unavailableProjects, accepting: () => !stopping };
   const link: RelayLink = new RelayLink(url, ctx, proxy);
   const service = await serveLocal(store.root, (cmd) => executeLocal(ctx, cmd, link));
   await new Promise<void>((done, fail) => {
     const stop = () => {
       if (stopping) return;
       stopping = true;
+      projectLaunch.close();
+      bindings.close();
       link.close();
       void Promise.all([service.close(), supervisor.shutdown()]).then(() => done(), fail);
     };

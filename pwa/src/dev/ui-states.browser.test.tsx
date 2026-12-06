@@ -247,7 +247,7 @@ test("main region renders the real empty, startup and notice components for ever
   await page.getByLabelText("展示区域", { exact: true }).selectOptions("main");
   const scenes: [string, string][] = [
     ["first-run-prompt", ".pwa-workspace-state"], ["first-run-ios", ".pwa-workspace-state"], ["first-run-mac", ".pwa-workspace-state"],
-    ["choose-pi", ".pwa-card-row"], ["relay-reconnecting", ".pwa-workspace-state-busy"], ["relay-retry", ".pwa-workspace-state .pwa-button"],
+    ["new-session", ".pwa-chat-target-tray"], ["relay-reconnecting", ".pwa-workspace-state-busy"], ["relay-retry", ".pwa-workspace-state .pwa-button"],
     ["network", ".pwa-workspace-state"], ["startup-loading", ".pwa-loading"], ["startup-error", ".pwa-startup-card"],
     ["status-error", ".pwa-main-notices .pwa-status-error"], ["exited", ".pwa-composer textarea[disabled], .pwa-composer textarea[readonly]"], ["browser-notice", ".pwa-runtime-notice"],
   ];
@@ -260,6 +260,32 @@ test("main region renders the real empty, startup and notice components for ever
   await expect.element(page.getByRole("button", { name: "Install app" })).toBeVisible();
   await page.getByRole("button", { name: "Use in browser for now" }).click();
   await expect.poll(() => document.querySelector(".pwa-workspace-state .pwa-command-block")).not.toBeNull();
+});
+
+test("new-session gallery uses the shared Composer, preserves cold files across targets and releases local previews", async () => {
+  await page.viewport(390, 844);
+  const create = vi.spyOn(URL, "createObjectURL");
+  const revoke = vi.spyOn(URL, "revokeObjectURL");
+  const screen = await render(<UiStateGalleryPage />);
+  await page.getByLabelText("展示区域", { exact: true }).selectOptions("main");
+  await page.getByLabelText("主区状态", { exact: true }).selectOptions("new-session");
+  const textarea = page.getByTestId("chat-first-input");
+  await expect.element(page.getByRole("button", { name: "Pi commands", exact: true })).toBeDisabled();
+  await expect.element(page.getByTestId("chat-first-send")).toBeDisabled();
+  const files = new DataTransfer();
+  files.items.add(new File(["local preview"], "sketch.png", { type: "image/png" }));
+  textarea.element().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: files }));
+  await expect.poll(() => document.querySelectorAll(".pwa-attachment-tile:not([inert])").length).toBe(1);
+  await expect.element(page.getByTestId("chat-first-send")).toBeEnabled();
+  await textarea.fill("本地共享草稿");
+  await page.getByTestId("chat-target-project").click();
+  await page.getByTestId("chat-project").filter({ hasText: "设计文档" }).click();
+  await expect.element(textarea).toHaveValue("本地共享草稿");
+  expect(document.querySelectorAll(".pwa-attachment-tile:not([inert])")).toHaveLength(1);
+  const coldPreviews = create.mock.calls.flatMap(([blob], index) => blob instanceof File && blob.name === "sketch.png" ? [create.mock.results[index].value] : []);
+  expect(coldPreviews).toHaveLength(1);
+  await screen.unmount();
+  expect(revoke.mock.calls.map(([url]) => url)).toContain(coldPreviews[0]);
 });
 
 test("the actual gallery text size ignores the stored preference and follows only the memory selection", async () => {

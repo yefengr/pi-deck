@@ -1,8 +1,9 @@
 import { ActionIcon, Button, Menu, Textarea, UnstyledButton } from "@mantine/core";
-import { ArrowUp, Check, ChevronDown, Computer, LoaderCircle } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, Computer, Folder, LoaderCircle } from "lucide-react";
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectSummary } from "@pi-deck/protocol/control";
 import { BrandMark } from "@/components/pwa/brand-mark";
+import { useComposerOverlay } from "@/components/pwa/composer-overlay";
 import { usePwaMenuTransition } from "@/components/pwa/use-pwa-motion";
 import { useI18n } from "@/lib/i18n";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
@@ -12,7 +13,7 @@ import { DESKTOP_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { displayDevice } from "./workspace-device-control";
 import "./chat-workspace.css";
 
-export type NewSessionTarget = { deviceId: string; projectId: string };
+export type NewSessionTarget = { deviceId: string; projectId: string | null };
 
 export type NewSessionDevice = {
   device: PwaDeviceRecord;
@@ -31,61 +32,87 @@ type NewSessionWorkspaceProps = {
   onManage?: () => void;
 };
 
-function ProjectTargetMenu({ target, devices, onSelect, onMore }: Omit<NewSessionWorkspaceProps, "onManage">) {
+export function resolveNewSessionTarget(preference: NewSessionTarget | null, devices: readonly NewSessionDevice[]): NewSessionTarget | null {
+  const online = devices.filter((entry) => entry.online);
+  const selected = preference
+    ? devices.find(({ device }) => device.deviceId === preference.deviceId)
+    : online.find((entry) => entry.projects.length > 0) ?? online[0];
+  if (!selected) return null;
+  const project = selected.projects.find((entry) => entry.project_id === preference?.projectId) ?? selected.projects[0];
+  return { deviceId: selected.device.deviceId, projectId: project?.project_id ?? null };
+}
+
+type TargetSelectionTrayProps = Omit<NewSessionWorkspaceProps, "onManage"> & { disabled?: boolean };
+
+export function TargetSelectionTray({ target, devices, onSelect, onMore, disabled = false }: TargetSelectionTrayProps) {
   const { t } = useI18n();
+  const { opened, setOpened } = useComposerOverlay();
   const floatingMiddlewares = useFloatingSafeMiddlewares();
   const transitionProps = usePwaMenuTransition();
   const selected = devices.find(({ device }) => device.deviceId === target?.deviceId);
   const project = selected?.projects.find(({ project_id }) => project_id === target?.projectId);
-  const label = selected && project ? `${displayDevice(selected.device)} · ${project.name}` : t.chat.chooseTarget;
-
-  return <Menu position="bottom" middlewares={{ ...floatingMiddlewares, size: {
-    padding: floatingMiddlewares.shift.padding,
-    apply: ({ availableHeight, elements }) => elements.floating.style.setProperty("--pwa-chat-project-available-height", `${Math.max(0, availableHeight)}px`),
-  } }} preventPositionChangeWhenVisible={false} withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-device-panel)" transitionProps={transitionProps} returnFocus>
-    <Menu.Target>
-      <UnstyledButton type="button" className="pwa-chat-target" title={label} data-testid="chat-target">
-        <Computer size={16} aria-hidden="true" /><span>{label}</span><ChevronDown className="pwa-chat-target-arrow" size={16} aria-hidden="true" />
-      </UnstyledButton>
-    </Menu.Target>
-    <Menu.Dropdown className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-panel" data-mantine-stop-propagation="true" onKeyDown={(event) => {
-      if (event.key === "Escape") event.stopPropagation();
-    }}>
-      {devices.map(({ device, online, projects, loading, error, more }) => {
-        const name = displayDevice(device);
-        return <div key={device.deviceId} className="pwa-chat-projects" role="group" aria-label={name}>
-          <Menu.Label className="pwa-chat-project-group"><Computer size={16} aria-hidden="true" /><span>{name}</span>{!online ? <span>{t.devices.status.offline}</span> : null}</Menu.Label>
-          {projects.map((entry) => {
-            const current = device.deviceId === target?.deviceId && entry.project_id === target.projectId;
-            return <Menu.Item key={entry.project_id} data-testid="chat-project" aria-label={`${name} · ${entry.name}`} disabled={!online || Boolean(error)} rightSection={current ? <Check className="pwa-chat-project-check" size={16} aria-hidden="true" /> : undefined} onClick={() => onSelect({ deviceId: device.deviceId, projectId: entry.project_id })}>{entry.name}</Menu.Item>;
-          })}
-          {online && loading ? <Menu.Label role="status">{t.chat.projectsLoading}</Menu.Label> : null}
-          {online && error ? <Menu.Label role="status">{error}</Menu.Label> : null}
-          {online && !loading && !error && !more && projects.length === 0 ? <Menu.Label>{t.chat.noProjects}</Menu.Label> : null}
-          {online && more ? <Menu.Item data-testid="chat-more-projects" closeMenuOnClick={false} disabled={loading} onClick={() => onMore(device.deviceId)}>{t.chat.moreProjects}</Menu.Item> : null}
-        </div>;
-      })}
-    </Menu.Dropdown>
-  </Menu>;
+  const computerLabel = selected ? displayDevice(selected.device) : t.chat.chooseComputer;
+  const projectLabel = selected?.loading ? t.chat.projectsLoading : selected?.error ? t.chat.projectsError : project?.name ?? (selected ? t.chat.noProjects : t.chat.chooseProject);
+  const menuProps = {
+    position: "top-start" as const,
+    middlewares: { ...floatingMiddlewares, flip: false, size: {
+      padding: floatingMiddlewares.shift.padding,
+      apply: ({ availableHeight, elements }: { availableHeight: number; elements: { floating: HTMLElement } }) => elements.floating.style.setProperty("--pwa-chat-target-available-height", `${Math.max(0, availableHeight)}px`),
+    } },
+    withinPortal: true,
+    floatingStrategy: "fixed" as const,
+    portalProps: { target: ".pwa-root" },
+    transitionProps,
+    returnFocus: true,
+  };
+  const close = (kind: "computer" | "project", next: boolean) => {
+    if (next) setOpened(kind);
+    else if (opened === kind) setOpened(null);
+  };
+  const stopEscape = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") event.stopPropagation();
+  };
+  return <div className="pwa-composer-grow pwa-chat-target-tray-slot"><div className="pwa-chat-target-tray">
+    <div className="pwa-chat-target-triggers">
+      <Menu {...menuProps} zIndex="var(--pwa-z-device-panel)" opened={opened === "computer"} onChange={(next) => close("computer", next)}>
+        <Menu.Target>
+          <UnstyledButton type="button" className="pwa-chat-target-trigger pwa-chat-target-computer" title={computerLabel} data-testid="chat-target-computer" disabled={disabled}>
+            <Computer size={16} aria-hidden="true" /><span>{computerLabel}</span><ChevronDown className="pwa-chat-target-chevron" size={16} aria-hidden="true" />
+          </UnstyledButton>
+        </Menu.Target>
+        <Menu.Dropdown inert={opened !== "computer"} aria-hidden={opened !== "computer"} className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true" onKeyDown={stopEscape}>
+          {devices.map(({ device, online, projects }) => <Menu.Item key={device.deviceId} data-testid="chat-computer" disabled={!online} aria-label={displayDevice(device)} rightSection={!online ? <span>{t.devices.status.offline}</span> : device.deviceId === target?.deviceId ? <Check className="pwa-chat-target-check" size={16} aria-hidden="true" /> : undefined} onClick={() => onSelect({ deviceId: device.deviceId, projectId: projects[0]?.project_id ?? null })}>{displayDevice(device)}</Menu.Item>)}
+        </Menu.Dropdown>
+      </Menu>
+      <Menu {...menuProps} zIndex="var(--pwa-z-device-panel)" opened={opened === "project"} onChange={(next) => close("project", next)}>
+        <Menu.Target>
+          <UnstyledButton type="button" className="pwa-chat-target-trigger pwa-chat-target-project" title={projectLabel} data-testid="chat-target-project" disabled={disabled || !selected}>
+            <Folder size={16} aria-hidden="true" /><span>{projectLabel}</span><ChevronDown className="pwa-chat-target-chevron" size={16} aria-hidden="true" />
+          </UnstyledButton>
+        </Menu.Target>
+        <Menu.Dropdown inert={opened !== "project"} aria-hidden={opened !== "project"} className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true" onKeyDown={stopEscape}>
+          {selected?.projects.map((entry) => <Menu.Item key={entry.project_id} data-testid="chat-project" disabled={!selected.online || Boolean(selected.error)} rightSection={entry.project_id === target?.projectId ? <Check className="pwa-chat-target-check" size={16} aria-hidden="true" /> : undefined} onClick={() => onSelect({ deviceId: selected.device.deviceId, projectId: entry.project_id })}>{entry.name}</Menu.Item>)}
+          {selected?.loading ? <Menu.Label role="status">{t.chat.projectsLoading}</Menu.Label> : null}
+          {selected?.error ? <Menu.Label role="status">{t.chat.projectsError}</Menu.Label> : null}
+          {selected && !selected.loading && !selected.error && !selected.more && selected.projects.length === 0 ? <Menu.Label>{t.chat.noProjects}</Menu.Label> : null}
+          {selected?.more ? <Menu.Item data-testid="chat-more-projects" closeMenuOnClick={false} disabled={selected.loading || !selected.online} onClick={() => onMore(selected.device.deviceId)}>{t.chat.moreProjects}</Menu.Item> : null}
+        </Menu.Dropdown>
+      </Menu>
+    </div>
+  </div></div>;
 }
 
-export function NewSessionWorkspace({ target, devices, onSelect, onMore, onManage }: NewSessionWorkspaceProps) {
+export function NewSessionWorkspace({ devices, onManage }: NewSessionWorkspaceProps) {
   const { t } = useI18n();
-  const online = devices.filter((entry) => entry.online);
-  const hasProjects = online.some((entry) => entry.projects.length > 0);
-  const loading = online.some((entry) => entry.loading);
-  const error = online.find((entry) => entry.error)?.error;
+  const hasOnline = devices.some((entry) => entry.online);
   return <div className="pwa-chat-new-workspace">
     <div className="pwa-chat-new-content">
       <BrandMark size={36} className="pwa-brand-mark pwa-chat-new-mark" />
-      <h1>{online.length ? t.chat.startNew : t.chat.noOnlineComputers}</h1>
-      {online.length ? <>
-        <ProjectTargetMenu target={target} devices={devices} onSelect={onSelect} onMore={onMore} />
-        {!hasProjects ? <p role="status">{loading ? t.chat.projectsLoading : error ?? t.chat.noProjects}</p> : null}
-      </> : <>
+      <h1>{hasOnline ? t.chat.startNew : t.chat.noOnlineComputers}</h1>
+      {!hasOnline ? <>
         <p>{t.chat.noOnlineNote}</p>
         {onManage ? <Button variant="default" type="button" onClick={onManage}>{t.chat.manageComputers}</Button> : null}
-      </>}
+      </> : null}
     </div>
   </div>;
 }

@@ -62,7 +62,6 @@ const DEDICATED_RADII = new Map([
     "app/globals.css | .pwa-ui-scope .pwa-button.pwa-latest-button",
     "app/workspace-navigation.css | .pwa-root .pwa-presence-label, .pwa-root .pwa-current-label",
     "app/session-status.css | .pwa-root .pwa-session-status-level",
-    "components/pwa/chat-workspace.css | .pwa-root .pwa-chat-target",
   ]],
 ]);
 /** 边框与轮廓宽度只用细线。 */
@@ -339,6 +338,27 @@ describe("CSS static guard", () => {
         expect(all.some((entry) => `${entry.file} | ${entry.selector}` === selector && entry.property === "border-radius" && entry.value === value), `${value} ${selector}`).toBe(true);
       }
     }
+  });
+
+  test("new-session target tray reuses queued-panel geometry and removes the grouped target capsule", () => {
+    const file = "components/pwa/chat-workspace.css";
+    const value = (selector: string, property: string) => all.find((entry) => entry.file === file && entry.selector === selector && entry.property === property)?.value;
+    const panel = ".pwa-root .pwa-chat-target-tray";
+    expect(value(panel, "background")).toBe("var(--pwa-panel)");
+    expect(value(panel, "border")).toBe("var(--pwa-hairline) solid var(--pwa-edge)");
+    expect(value(panel, "border-radius")).toBe("var(--pwa-radius-xl)");
+    const overlap = ".pwa-root .pwa-composer > .pwa-chat-target-tray-slot > .pwa-chat-target-tray";
+    expect(value(overlap, "margin")).toBe("0 var(--pwa-space-xs) calc(-1 * var(--pwa-radius-composer))");
+    expect(value(overlap, "padding-bottom")).toBe("var(--pwa-radius-composer)");
+    expect(value(".pwa-root .pwa-chat-target-computer", "flex")).toBe("0 1 auto");
+    expect(value(".pwa-root .pwa-chat-target-computer", "max-width")).toBe("45%");
+    expect(value(".pwa-root .pwa-chat-target-project", "flex")).toBe("1 1 0");
+    expect(value(".pwa-root .pwa-chat-target-project", "min-width")).toBe("0");
+    expect(value(".pwa-root .pwa-chat-target-trigger", "min-height")).toBe("var(--pwa-hit-target)");
+    expect(value(".pwa-root .pwa-chat-target-menu", "max-height")).toContain("var(--pwa-chat-target-available-height");
+    expect(value(".pwa-root .pwa-chat-target-menu", "overflow")).toBe("auto");
+    const retiredSelector = /\.pwa-chat-(?:target(?:-arrow|-panel)?|projects|project-group|project-check)(?![\w-])/;
+    expect(all.filter((entry) => entry.file === file && retiredSelector.test(entry.selector))).toEqual([]);
   });
 
   test("button and inline action radii switch with the pointer type only in the theme and control density rules", () => {

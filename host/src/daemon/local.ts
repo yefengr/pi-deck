@@ -5,6 +5,7 @@ import { sanitizeDisplayName } from './display-name.js';
 import { doctor } from './environment.js';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import type { RelayLink } from './relay.js';
+import type { ProjectLaunchBindings } from './project-launch-bindings.js';
 import { DeckError, type Project, type Slot, type Store } from './store.js';
 import { LIVE_STATES, slotSummary } from './supervisor-journal.js';
 import { readDirectoryIdentity } from './supervisor-paths.js';
@@ -36,6 +37,7 @@ type LocalContext = {
   agentDir: string;
   accepting: () => boolean;
   persistentIdentities?: PersistentIdentities;
+  projectLaunchBindings?: ProjectLaunchBindings;
 };
 
 function mayHaveWriter(slot: Slot): boolean {
@@ -78,7 +80,12 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       return { acl_revision };
     }
     case 'project-list': return store.state.projects.map(({ project_id, name, cwd }) => ({ project_id, name, cwd }));
-    case 'project-add': return addProject(store, cmd.path, ctx.persistentIdentities);
+    case 'project-add': {
+      const result = addProject(store, cmd.path, ctx.persistentIdentities);
+      // 重复添加也代表本机重新确认授权，可能没有触发 Store 的项目字段变更。
+      ctx.projectLaunchBindings?.ensure(result.project_id);
+      return result;
+    }
     case 'project-remove': {
       if (!store.state.projects.some((project) => project.project_id === cmd.id)) throw new DeckError('not_found');
       if (!supervisor) {

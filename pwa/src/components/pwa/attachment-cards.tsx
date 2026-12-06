@@ -10,6 +10,8 @@ export type ComposerAttachmentItem = {
   fileName: string;
   byteLength: number;
   preview?: AttachmentPreview;
+  /** 本页冷草稿拥有的本地图片 URL；不参与上传描述或持久化。 */
+  previewUrl?: string;
   status: "draft" | "preparing" | "uploading" | "paused" | "complete" | "failed";
   receivedBytes?: number;
   errorText?: string;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, readStoredDrafts, resetDraftStorageForTest, writeStoredDrafts } from "./draft-storage";
+import { clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, readStoredDrafts, readStoredDraftMetadata, resetDraftStorageForTest, writeStoredDrafts } from "./draft-storage";
 
 const key = (device: string, session = "session-1") => JSON.stringify([device, "endpoint", "runtime", session]);
 
@@ -56,6 +56,18 @@ test("clearing removes stored drafts and blocks later writes until the page relo
   expect(readStoredDrafts(1)).toEqual({});
   writeStoredDrafts({ [key("a")]: "secret" }, 2);
   expect(readStoredDrafts(3)).toEqual({});
+});
+
+test("legacy source metadata survives text edits and reload, then clears with the shared draft", () => {
+  const shared = JSON.stringify(["new-session"]);
+  const source = JSON.stringify(["a", "new", "p"]);
+  writeStoredDrafts({ [shared]: "restored", [source]: "original" }, 1000, { [shared]: { sourceLegacyKey: source } });
+  expect(readStoredDraftMetadata(1001)).toEqual({ [shared]: { sourceLegacyKey: source } });
+  writeStoredDrafts({ [shared]: "edited", [source]: "original" }, 2000);
+  expect(readStoredDraftMetadata(2001)[shared]?.sourceLegacyKey).toBe(source);
+  writeStoredDrafts({ [shared]: "" }, 3000, {});
+  expect(readStoredDraftMetadata(3001)).toEqual({});
+  expect(readStoredDrafts(3001)).toEqual({});
 });
 
 test("draft keys are matched to their computer by device id only", () => {

@@ -50,6 +50,11 @@ test("a failed tile offers retry and exposes the short reason to assistive techn
   expect(markup([{ ...file, status: "failed" }], false)).not.toContain("<button");
 });
 
+test("cold draft previews use local blob URLs, never remote URLs", () => {
+  expect(markup([{ ...file, previewUrl: "blob:local-cold-draft" }])).toContain('src="blob:local-cold-draft"');
+  expect(markup([{ ...file, previewUrl: "https://untrusted.example/image.png" }])).not.toContain("<img");
+});
+
 test("only a valid preview becomes the tile image; long or missing extensions are omitted", () => {
   const invalid = markup([{ ...file, preview: { mime_type: "image/jpeg", data: "YQ==", byte_length: 2, width: 1, height: 1 } }]);
   expect(invalid).not.toContain("<img");

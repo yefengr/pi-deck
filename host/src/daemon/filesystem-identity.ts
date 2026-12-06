@@ -73,6 +73,20 @@ function checkedStat(target: string, runtimeIdentity: string, kind: EntryKind, c
 export class PersistentIdentities {
   constructor(private readonly findVolume: VolumeLookup = findMacVolume) {}
 
+  /** 仅用于一次同步启动批次；同设备复用卷核验，逐项目的 inode/出生时间仍独立核对。 */
+  withVolumeCache(): PersistentIdentities {
+    const volumes = new Map<bigint, string>();
+    return new PersistentIdentities((target) => {
+      const { dev } = lstatSync(target, { bigint: true });
+      const cached = volumes.get(dev);
+      if (cached !== undefined) return cached;
+      const volume = readVolume(this.findVolume, target);
+      // 不缓存失败，避免一个无权限目录让同卷其余已登记项目永久失效。
+      if (volume !== undefined) volumes.set(dev, volume);
+      return volume;
+    });
+  }
+
   read(target: string, runtimeIdentity: string, kind: EntryKind, code: string): PersistentIdentity | undefined {
     // 不允许末尾斜杠或 “/.” 让 lstat 解析掉末端的符号链接。
     if (!isAbsolute(target) || resolve(target) !== target) throw new DeckError(code);

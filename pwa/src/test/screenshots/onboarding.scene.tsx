@@ -65,7 +65,9 @@ sceneTest("desktop", "配对成功后进入新会话，不启动 Worker", async 
   const { chat, composer } = getMessages();
   const main = screen.getByRole("main");
   await expect.element(main.getByRole("heading", { level: 1, name: chat.startNew, exact: true })).toBeVisible();
-  await expect.element(main.getByRole("button", { name: DEMO_PAIRING_TARGET, exact: true })).toBeVisible();
+  await expect.element(main.getByTestId("chat-target-computer")).toHaveTextContent(DEMO_PAIRED_HOST);
+  await expect.element(main.getByTestId("chat-target-project")).toBeVisible();
+  expect([main.getByTestId("chat-target-computer").element().textContent, main.getByTestId("chat-target-project").element().textContent].join(" · ")).toBe(DEMO_PAIRING_TARGET);
   await expect.element(main.getByPlaceholder(chat.firstMessage)).not.toHaveAttribute("readonly");
   await expect.element(main.getByRole("button", { name: composer.send, exact: true })).toBeDisabled();
   const online = screen.getByRole("region", { name: chat.onlineSessions, exact: true });

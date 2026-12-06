@@ -1,12 +1,13 @@
 import {
-  ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES,
-  attachmentDescriptorSchema, attachmentFileNameSchema,
+  ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_MESSAGE_BYTES,
+  attachmentDescriptorSchema,
   type AttachmentDescriptor,
 } from "@pi-deck/protocol/session";
 import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
 import type { TimelineScope } from "./timeline-runtime";
 import type { SubmitOutcome } from "./message-submission";
 import type { AttachmentCapability, AttachmentUploadProgress } from "./attachment-upload-types";
+import { validateAttachmentFiles } from "./cold-attachment-draft";
 
 export type AttachmentUploadPort = {
   connect(scope: TimelineScope, send: (frame: ClientFrame) => boolean): void;
@@ -56,6 +57,7 @@ type DraftEntry = AttachmentDraftItem & {
 };
 type Batch = { id: string; text: string; context: AttachmentSendContext; committing: boolean };
 export type IdleAttachmentDraft = { target: string; revision: number };
+export type AttachmentImportReceipt = { target: string; uploadScope: string; itemIds: readonly string[]; token: string };
 type TargetDraft = {
   revision: number;
   key: string;
@@ -64,6 +66,7 @@ type TargetDraft = {
   capability: AttachmentCapability;
   items: Map<string, DraftEntry>;
   batch?: Batch;
+  imported?: AttachmentImportReceipt;
   issue?: AttachmentComposerIssue;
 };
 type ComposerOptions = {
@@ -170,12 +173,8 @@ export class AttachmentComposer {
 
   addFiles(files: readonly File[]): AttachmentComposerIssue | null {
     const draft = this.current;
-    if (!draft || draft.batch || !this.connected || draft.capability.status !== "supported") return "unsupported";
-    const total = [...draft.items.values()].reduce((sum, item) => sum + item.byteLength, 0);
-    const issue = draft.items.size + files.length > ATTACHMENT_MAX_COUNT ? "too_many"
-      : files.some((file) => file.size > ATTACHMENT_MAX_FILE_BYTES) ? "too_large"
-        : total + files.reduce((sum, file) => sum + file.size, 0) > ATTACHMENT_MAX_MESSAGE_BYTES ? "total_too_large"
-          : files.some((file) => !attachmentFileNameSchema.safeParse(file.name).success) ? "invalid_file" : null;
+    if (!draft || draft.batch || draft.imported || !this.connected || draft.capability.status !== "supported") return "unsupported";
+    const issue = validateAttachmentFiles(files, [...draft.items.values()]);
     if (issue) { draft.issue = issue; this.options.onChange(); return issue; }
     draft.revision++;
     for (const file of files) {
@@ -188,9 +187,39 @@ export class AttachmentComposer {
     return null;
   }
 
+  /** 冷稿交接必须整批导入空目标，receipt 只拥有这次导入的条目。 */
+  importEmptyDraft(files: readonly File[], target: string, uploadScope: string): AttachmentImportReceipt | null {
+    const draft = this.current;
+    if (!draft || draft.key !== target || draft.items.size || draft.batch || draft.imported || !files.length ||
+        draft.capability.status !== "supported" || draft.capability.uploadScope !== uploadScope) return null;
+    if (this.addFiles(files)) return null;
+    const receipt = { target, uploadScope, itemIds: [...draft.items.keys()], token: crypto.randomUUID() };
+    draft.imported = receipt;
+    return receipt;
+  }
+
+  ownsImport(receipt: AttachmentImportReceipt): boolean {
+    const draft = this.current;
+    return !!draft && draft.imported === receipt && draft.key === receipt.target && this.connected &&
+      draft.capability.status === "supported" && draft.capability.uploadScope === receipt.uploadScope &&
+      draft.items.size === receipt.itemIds.length && receipt.itemIds.every((id) => draft.items.has(id));
+  }
+
+  /** 先停批次，再仅撤回 receipt 对应的条目；切页后也不会删另一目标的草稿。 */
+  rollbackImport(receipt: AttachmentImportReceipt): boolean {
+    const draft = this.drafts.get(receipt.target);
+    if (!draft || draft.imported !== receipt || draft.batch?.committing) return false;
+    this.stop(draft, true);
+    for (const id of receipt.itemIds) draft.items.delete(id);
+    draft.imported = undefined;
+    draft.revision++;
+    if (draft === this.current) this.options.onChange();
+    return true;
+  }
+
   restoreAttachments(attachments: readonly AttachmentDescriptor[]): boolean {
     const draft = this.current;
-    if (!draft || draft.batch || draft.capability.status !== "supported") return false;
+    if (!draft || draft.batch || draft.imported || draft.capability.status !== "supported") return false;
     if (draft.items.size + attachments.length > ATTACHMENT_MAX_COUNT ||
         [...draft.items.values()].reduce((sum, item) => sum + item.byteLength, 0) +
         attachments.reduce((sum, item) => sum + item.byte_length, 0) > ATTACHMENT_MAX_MESSAGE_BYTES ||
@@ -225,7 +254,7 @@ export class AttachmentComposer {
   remove(id: string): void {
     const draft = this.current;
     const item = draft?.items.get(id);
-    if (!draft || !item || draft.batch?.committing) return;
+    if (!draft || !item || draft.imported || draft.batch?.committing) return;
     draft.revision++;
     item.revision++;
     draft.items.delete(id);
@@ -239,7 +268,7 @@ export class AttachmentComposer {
   retry(id: string): void {
     const draft = this.current;
     const item = draft?.items.get(id);
-    if (!draft?.batch || draft.batch.committing || !item || item.status !== "failed" || !item.file) return;
+    if (!draft?.batch || draft.imported || draft.batch.committing || !item || item.status !== "failed" || !item.file) return;
     if (["integrity_mismatch", "cancelled", "aborted"].includes(item.errorCode ?? "")) {
       if (item.uploadId) void draft.client.cancel(item.uploadId).catch(() => undefined);
       item.uploadId = crypto.randomUUID();
@@ -336,6 +365,7 @@ export class AttachmentComposer {
       if (accepted) {
         for (const item of draft.items.values()) if (item.uploadId) draft.client.release(item.uploadId);
         draft.items.clear();
+        draft.imported = undefined;
         draft.issue = undefined;
       } else {
         for (const item of draft.items.values()) item.status = "draft";

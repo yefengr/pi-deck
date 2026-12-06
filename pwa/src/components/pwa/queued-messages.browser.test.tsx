@@ -72,7 +72,7 @@ function QueueComposerHarness({ items }: { items: QueuedMessageView[] }) {
       onSetModel={() => {}}
       onSetThinking={() => {}}
       onCommandsOpen={() => {}}
-      queuedMessages={<QueuedMessages items={items} isOnline onInsert={() => {}} onCancel={() => {}} onDismissNotice={() => {}} />}
+      topTray={<QueuedMessages items={items} isOnline onInsert={() => {}} onCancel={() => {}} onDismissNotice={() => {}} />}
     />
   </div>;
 }
