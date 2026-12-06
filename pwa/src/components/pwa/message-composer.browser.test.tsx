@@ -188,6 +188,8 @@ function ContractComposer({ overrides = {} }: { overrides?: Partial<ComponentPro
   </>;
 }
 
+beforeEach(async () => { await page.viewport(1280, 900); });
+
 test.each([1280, 390])("shares five mutually exclusive overlays with the inline panel inside the card at %ipx", async width => {
   await page.viewport(width, 900);
   const screen = await renderPwa(<ContractComposer />);
@@ -198,7 +200,8 @@ test.each([1280, 390])("shares five mutually exclusive overlays with the inline 
     await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).toBeVisible();
     await screen.getByRole("button", { name: "Add attachments", exact: true }).click();
     await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
+    if (width < 768) await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
+    else await expect.element(screen.getByRole("button", { name: "Use camera" })).not.toBeInTheDocument();
     await slash.click();
     const commandMenu = screen.getByRole("region", { name: "Pi commands", exact: true });
     const tray = screen.getByTestId("contract-tray").element();
@@ -547,10 +550,10 @@ describe("desktop composer sending shortcuts", () => {
     expect(onNewSession).toHaveBeenCalledOnce();
   });
 
-  test.each(["attachments", "model"] as const)("blocks background Enter while the %s menu is visible", async menu => {
+  test("blocks background Enter while the model menu is visible", async () => {
     let sends = 0;
     const screen = await renderPwa(<ComposerHarness initialDraft="Ready" onSend={() => { sends += 1; }} />);
-    const trigger = screen.getByRole("button", { name: menu === "attachments" ? "Add attachments" : /^Model and thinking settings, current/ });
+    const trigger = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
     await trigger.click();
     await expect.element(screen.getByRole("region")).toBeVisible();
     const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
@@ -863,6 +866,7 @@ test("keeps slash menu typing, button entry, model settings actions and image me
   await expect.element(screen.getByRole("region", { name: "Pi commands" })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();
+  await page.viewport(390, 844);
   const image = screen.getByRole("button", { name: "Add attachments" });
   image.element().focus();
   await image.click();
@@ -890,7 +894,8 @@ test("does not open commands for pasted slash or when offline", async () => {
   expect(opens).toBe(0);
 });
 
-test("portals mutually exclusive image and Pi command menus, then returns focus after closing", async () => {
+test("keeps mobile attachments and Pi command panels mutually exclusive, then returns focus after closing", async () => {
+  await page.viewport(390, 844);
   const screen = await renderPwa(<ComposerHarness />);
   const imageTrigger = screen.getByRole("button", { name: "Add attachments" });
   const commandTrigger = screen.getByRole("button", { name: "Pi commands" });
@@ -926,6 +931,7 @@ test("portals mutually exclusive image and Pi command menus, then returns focus 
 });
 
 test("keeps both menu switch directions stable and does not steal valid outside focus", async () => {
+  await page.viewport(390, 844);
   const screen = await renderPwa(<ComposerHarness />);
   const image = screen.getByRole("button", { name: "Add attachments" });
   const commands = screen.getByRole("button", { name: "Pi commands" });
@@ -1002,6 +1008,7 @@ test("navigates slash command keys and the model settings subviews without reque
 });
 
 test("uses 16px action text in composer menus and keeps the current model and thinking level marked", async () => {
+  await page.viewport(390, 844);
   const other: WireModel = { ...model, id: "other-model", name: "Other Model" };
   const screen = await renderPwa(<ComposerHarness commandModels={[model, other]} />);
   const probe = document.createElement("span");
@@ -1090,7 +1097,7 @@ test.each([[1280, 900], [390, 844], [390, 500], [756, 413]])("keeps the Composer
     expect(dropdown.scrollHeight).toBeGreaterThan(dropdown.clientHeight);
     expect(getComputedStyle(dropdown).overflowY).toBe("auto");
     expect(getComputedStyle(dropdown).zIndex).toBe("auto");
-    expect(dropdown.clientHeight).toBeLessThanOrEqual(Math.min(240, height * 0.32));
+    expect(dropdown.clientHeight).toBeLessThanOrEqual(Math.min(288, height * 0.36));
     for (const item of dropdown.querySelectorAll<HTMLElement>('[data-composer-panel-item]')) {
       expect(Math.round(item.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     }
@@ -1175,6 +1182,7 @@ test("accepts dragged files on the composer, leaves text drags native and blocks
 });
 
 test("passes all selected, pasted and camera files without converting their originals", async () => {
+  await page.viewport(390, 844);
   const attachments: File[][] = [];
   const screen = await renderPwa(<ComposerHarness onAddFiles={files => attachments.push(files)} />);
   const [imageInput, cameraInput] = getImageInputs();
@@ -1261,6 +1269,11 @@ test.each([1280, 390])("keeps the file input mounted after menu close and resets
     const openChooser = async () => {
       trigger.element().focus();
       await trigger.click();
+      if (width >= 768) {
+        expect(document.querySelector(".pwa-composer-panel-slot")).toBeNull();
+        expect(imageInput.isConnected).toBe(true);
+        return;
+      }
       const choose = screen.getByRole("button", { name: "Choose files", exact: true });
       // 等非零入场和初始 FocusTrap placeholder 稳定，再模拟用户选择。
       await expect.poll(() => getComputedStyle(choose.element().closest('.pwa-composer-panel-slot')!).opacity).toBe("1");

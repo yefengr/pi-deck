@@ -238,7 +238,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [storeLaunch]);
   const failLaunch = useCallback(() => { setError(LAUNCH_FAILED_FEEDBACK); cancelLaunch(); }, [cancelLaunch]);
   const interruptLaunch = useCallback(() => {
-    if (launchRef.current?.configExchange) failLaunch();
+    const attempt = launchRef.current;
+    // 配置覆盖不是消息所有权门槛；未接管的纯文字与附件也必须明确报告中断。
+    if (attempt && (attempt.text.trim() || attempt.files.length)) failLaunch();
     else cancelLaunch();
   }, [cancelLaunch, failLaunch]);
   const [modelFeedback, setModelFeedback] = useState<string | null>(null);
@@ -1427,7 +1429,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const attempt = launchRef.current;
     if (settingsRoute.open) cancelLaunch();
     else if (catchupFailed || (attempt?.slot && (!onlineDevices.has(attempt.deviceId)
-      || (activeEndpoint && activeEndpoint.runtimeInstanceId !== attempt.slot.runtime_instance_id)))) interruptLaunch();
+      || (activeEndpoint?.deviceId === attempt.deviceId && activeEndpoint.endpointId === attempt.slot.slot_id
+        && activeEndpoint.runtimeInstanceId !== attempt.slot.runtime_instance_id)))) interruptLaunch();
   }, [activeEndpoint, cancelLaunch, catchupFailed, interruptLaunch, launchAttempt, onlineDevices, settingsRoute.open]);
   const confirmLaunchOverrides = useCallback((attempt: LaunchAttempt, scope: TimelineScope, channel: PeerChannel): boolean => {
     const exchange = attempt.configExchange;
@@ -1493,7 +1496,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     if (submitPlainMessage(attempt.text, sessionDraftKey) === "handled") completeLaunchRef.current(attempt);
     else failLaunch();
-  }, [activeEndpoint, attachmentComposer, attachments.snapshot, coldAttachments, confirmLaunchOverrides, connection, failLaunch, getCurrentLiveScope, liveSession, modelConfiguration, sendReady, setDraftFor, settingsRoute.open, storeLaunch, submitPlainMessage, timelineRuntimeRef, toolDetailsSupported]);
+  }, [activeEndpoint, attachmentComposer, attachments.snapshot, coldAttachments, confirmLaunchOverrides, connection, draftKey, failLaunch, getCurrentLiveScope, launchAttempt, liveSession, modelConfiguration, sendReady, setDraftFor, settingsRoute.open, storeLaunch, submitPlainMessage, timelineRuntimeRef, toolDetailsSupported]);
   // 查询超时后的自动重查到期时由定时器递增，重新运行下方的自动查询。
   const [deliveryRetryTick, setDeliveryRetryTick] = useState(0);
   const checkDeliveryStatus = useCallback((clientRequestId: string) => {

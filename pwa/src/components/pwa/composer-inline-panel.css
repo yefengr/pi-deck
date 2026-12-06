@@ -2,7 +2,7 @@
 .pwa-composer-inline-panel-clip { min-height: 0; overflow: hidden; margin: 0; padding: 0; border: 0; }
 .pwa-composer-inline-panel { padding: var(--pwa-space-xs) var(--pwa-space-xs) 0; margin-bottom: var(--pwa-space-xs); border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 1; transition: opacity var(--pwa-duration-toast) var(--pwa-ease-content); }
 .pwa-composer-panel-slot[data-presence="leaving"] .pwa-composer-inline-panel { opacity: 0; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
-.pwa-composer-inline-panel-scroll { max-height: min(240px, 32dvh, var(--pwa-composer-panel-max-height, 240px)); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.pwa-composer-inline-panel-scroll { max-height: min(288px, 36dvh, var(--pwa-composer-panel-max-height, 288px)); padding-bottom: var(--pwa-space-xs); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .pwa-chat-footer[data-own-send] .pwa-composer-panel-slot { display: none; }
 .pwa-composer-panel-item { position: relative; isolation: isolate; width: 100%; min-width: 0; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: var(--pwa-space-xs); padding: var(--pwa-menu-row-padding) var(--pwa-space-menu-pad); border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; cursor: pointer; outline-offset: calc(-1 * var(--pwa-menu-visual-inset)); }
 .pwa-composer-panel-item::before { content: ""; position: absolute; z-index: -1; inset: var(--pwa-menu-visual-inset) 0; border-radius: inherit; background: transparent; pointer-events: none; }

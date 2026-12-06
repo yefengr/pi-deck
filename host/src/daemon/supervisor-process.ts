@@ -23,8 +23,8 @@ export type TerminationOutcome = {
   disposedSeen: boolean;
 };
 
-export function spawnWorker(entry: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
-  return fork(entry, [], {
+export function spawnWorker(entry: string, cwd: string, env: NodeJS.ProcessEnv, args: string[] = []): ChildProcess {
+  return fork(entry, args, {
     cwd,
     env,
     execArgv: [],

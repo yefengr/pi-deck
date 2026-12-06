@@ -66,11 +66,12 @@ export class ProjectLaunchBindings {
       const current = readDirectoryIdentity(project.cwd, 'project_unavailable');
       if (current.path !== project.cwd || current.ino !== project.ino ||
           (!project.persistentIdentity && current.dev !== project.dev)) return;
+      // 与 SlotJournal 保持一致：旧登记在 raw dev:ino 相同时可读；只有已有持久身份才允许跨启动 dev 漂移。
       const persistent = identities.read(current.path, `${current.dev}:${current.ino}`, 'directory', 'project_unavailable');
       if (project.persistentIdentity && !samePersistentIdentity(project.persistentIdentity, persistent)) return;
       const root = LaunchDirectory.open(current.path);
       try {
-        if (root.identity.dev !== current.dev || root.identity.ino !== current.ino) return;
+        if (root.path !== current.path || root.identity.dev !== current.dev || root.identity.ino !== current.ino) return;
         this.bindings.set(projectId, Object.freeze({
           projectId, canonicalPath: current.path, dev: current.dev, ino: current.ino,
           generation: Symbol(projectId), registration: registration(project),
@@ -86,7 +87,7 @@ export class ProjectLaunchBindings {
       throw new DeckError('project_unavailable');
     }
     const directory = LaunchDirectory.open(binding.canonicalPath);
-    if (directory.identity.dev !== binding.dev || directory.identity.ino !== binding.ino) {
+    if (directory.path !== binding.canonicalPath || directory.identity.dev !== binding.dev || directory.identity.ino !== binding.ino) {
       directory.close();
       throw new DeckError('project_unavailable');
     }

@@ -317,14 +317,17 @@ sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own
   await captureScene("desktop-compact-in-progress");
 });
 
-sceneTest(DESKTOP, "opens the inline attachment panel and model picker on desktop", async () => {
-  await openLogin(DESKTOP);
+sceneTest(MOBILE, "opens the inline attachment panel on mobile", async () => {
+  await openLogin(MOBILE);
   await page.getByRole("button", { name: "添加附件", exact: true }).click();
   const attachPanel = page.getByRole("region", { name: "添加附件", exact: true });
   await expect.element(attachPanel.getByRole("button", { name: "选择文件", exact: true })).toBeVisible();
   await expect.element(attachPanel.getByRole("button", { name: "使用相机", exact: true })).toBeVisible();
-  await captureScene("desktop-attachment-panel", { settleSelector: '[data-composer-inline-panel="open"]' });
+  await captureScene("mobile-attachment-panel", { settleSelector: '[data-composer-inline-panel="open"]' });
+});
 
+sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
+  await openLogin(DESKTOP);
   await openModelView(/^切换模型/);
   const models = page.getByRole("group", { name: "切换模型", exact: true });
   await expect.element(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
