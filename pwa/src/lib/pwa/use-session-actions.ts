@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import { actionReply, observeNewSession, OPERATION_CONFIRMATION_TIMEOUT_MS, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+import { actionReply, newSessionIsReady, observeNewSession, OPERATION_CONFIRMATION_TIMEOUT_MS, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+
+export type DisconnectActionsOptions = { preserveSessionNew?: boolean };
 
 /** 复用调用方的 request id 与连接作用域；ref 是同步门禁，state 只负责呈现。 */
 export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAction, sessionId: string) => void) {
@@ -23,7 +25,8 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
     const next = actionReply(previous, frame);
     if (previous !== next) {
       setPendingAction(next);
-      if (previous?.action === "session_new" && next === null && frame.type === "action_ok" && frame.action === "session_new") onReadyRef.current?.(previous, frame.session_id);
+      if (previous && next === null && frame.type === "action_ok" && frame.action === "session_new"
+        && newSessionIsReady({ ...previous, targetSessionId: frame.session_id })) onReadyRef.current?.(previous, frame.session_id);
     }
   }, [setPendingAction]);
   const observeSession = useCallback((sessionId: string, dataReady: boolean) => {
@@ -33,9 +36,11 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
     setPendingAction(next);
     if (next === null) onReadyRef.current?.(previous, sessionId);
   }, [setPendingAction]);
-  const disconnectActions = useCallback(() => {
+  const disconnectActions = useCallback((options?: DisconnectActionsOptions) => {
     const pending = pendingActionRef.current;
-    if (pending && pending.phase !== "unknown") setPendingAction({ ...pending, phase: "unknown" });
+    if (pending && pending.phase !== "unknown" && !(options?.preserveSessionNew && pending.action === "session_new")) {
+      setPendingAction({ ...pending, phase: "unknown" });
+    }
     const stop = stopRequestRef.current;
     if (stop && !stop.unknown) setStopRequest({ ...stop, unknown: true });
   }, [setPendingAction, setStopRequest]);

@@ -29,8 +29,9 @@ export function migrateProvisionalDraft(
 
 export function handoffDraftText(
   drafts: Readonly<Record<string, string>>, handoff: SessionDraftHandoff, targetKey: string, sourceVersion: number,
+  targetVersion?: { current: number; expected: number },
 ): Readonly<Record<string, string>> | null {
-  if (handoff.sourceKey === targetKey || handoff.version !== sourceVersion ||
+  if ((targetVersion && targetVersion.current !== targetVersion.expected) || handoff.sourceKey === targetKey || handoff.version !== sourceVersion ||
       (drafts[handoff.sourceKey] ?? "") !== handoff.text || (drafts[targetKey] ?? "") !== "") return null;
   const next = { ...drafts, [targetKey]: handoff.text };
   delete next[handoff.sourceKey];

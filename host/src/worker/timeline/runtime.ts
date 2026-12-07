@@ -515,7 +515,7 @@ export class TimelineRuntime {
           event = this.toTimelineEvent(entry, marker, this.correlationFromMarker(marker), sessionManager, recoveryTools.get(entry.id), attachmentMessages.get(marker.event_id));
         }
       } else if (entry.type !== "message") {
-        event = systemTimelineEvent(entry, sessionManager, this.timestamp(entry.timestamp), TIMELINE_MARKER, files.get(entry.id));
+        event = systemTimelineEvent(entry, sessionManager, this.timestamp(entry.timestamp), files.get(entry.id));
       }
       if (event) recovered.push({ event, branchPosition: files.get(entry.id)?.branchPosition ?? branchPosition });
     }

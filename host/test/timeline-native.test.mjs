@@ -7,7 +7,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
+import { systemTimelineEvent } from '../dist/worker/timeline/system_event.js';
 
 const check = (label, condition, detail) => assert.ok(condition, detail === undefined ? label : `${label}: ${detail}`);
 
@@ -69,11 +72,11 @@ async function buildNativeFixture(SessionManager, workDir, sessionDir) {
   const sourcePath = join(workDir, "成果.txt");
   const hiddenSourcePath = join(workDir, "unconfirmed.txt");
 
-  const userMarkerId = manager.appendCustomEntry("pi-reach:timeline-v2", markerUser("group-main", "owner-a"));
+  const userMarkerId = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser("group-main", "owner-a"));
   const userMessageId = manager.appendMessage(messageUser("历史第一条", 101));
-  const assistantMarkerId = manager.appendCustomEntry("pi-reach:timeline-v2", markerAssistant("group-main"));
+  const assistantMarkerId = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerAssistant("group-main"));
   const assistantMessageId = manager.appendMessage(messageAssistant("历史回答", 102));
-  const runEndId = manager.appendCustomEntry("pi-reach:timeline-v2", markerRunEnd("group-main", "complete"));
+  const runEndId = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerRunEnd("group-main", "complete"));
   const compactionId = manager.appendCompaction("合成压缩摘要", userMessageId, 1234, { source: "history-probe" }, false);
   const mainLeafAfterCompaction = manager.getLeafId();
 
@@ -96,19 +99,20 @@ async function buildNativeFixture(SessionManager, workDir, sessionDir) {
       sha256: "a".repeat(64),
     }],
   };
-  const attachmentMetadataId = manager.appendCustomEntry("pi-reach:attachments-v1", attachmentMetadata);
-  const attachmentMarkerId = manager.appendCustomEntry("pi-reach:timeline-v2", markerUser("group-attachment", "owner-a"));
+  const attachmentMetadataId = manager.appendCustomEntry(ATTACHMENT_METADATA_TYPE, attachmentMetadata);
+  const attachmentMarkerId = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser("group-attachment", "owner-a"));
   const attachmentMessageId = manager.appendMessage(messageUser("原始附件正文", 301));
-  const attachmentBindingId = manager.appendCustomEntry("pi-reach:attachment-message-v1", {
+  const attachmentBindingId = manager.appendCustomEntry(ATTACHMENT_MESSAGE_TYPE, {
     version: 1,
     client_request_id: "request-attachment-1",
     sender_ref: "owner-a",
     message_id: attachmentMarkerId,
   });
 
-  const publishMarkerId = manager.appendCustomEntry("pi-reach:timeline-v2", markerAssistant("group-publish"));
+  const publishMarkerId = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerAssistant("group-publish"));
+  manager.appendCustomEntry("pi-reach:timeline-v2", markerAssistant("third-party"));
   const publishAssistantMessageId = manager.appendMessage(messageAssistantPublish(sourcePath, 401));
-  const publicationCustomId = manager.appendCustomEntry("pi-reach:published-file-v1", {
+  const publicationCustomId = manager.appendCustomEntry(PUBLISHED_FILE_TYPE, {
     source_path: sourcePath,
     file_name: "成果.txt",
     mime_type: "text/plain",
@@ -119,7 +123,7 @@ async function buildNativeFixture(SessionManager, workDir, sessionDir) {
   const publicationResultId = manager.appendMessage(messageToolResult(publicationCustomId, 402));
 
   // 第二条发布 custom 没有成功的原生 toolResult，不能出现在正式事件中。
-  const unconfirmedPublicationId = manager.appendCustomEntry("pi-reach:published-file-v1", {
+  const unconfirmedPublicationId = manager.appendCustomEntry(PUBLISHED_FILE_TYPE, {
     source_path: hiddenSourcePath,
     file_name: "unconfirmed.txt",
     mime_type: "text/plain",
@@ -185,9 +189,11 @@ function assertFormalEvents(label, events, fixture) {
     && attached.group_id === "group-attachment");
   check(`${label}: attachment display replaces original text`, attached.blocks.some((block) => block.text.includes("附件图.png"))
     && !json(attached).includes("原始附件正文"));
+  const tool = events.find((event) => event.event_id === fixture.ids.publicationResultId);
+  assert.deepEqual(tool?.tool_ref, { call_entry_id: fixture.ids.publishMarkerId, tool_call_id: 'call-pub-confirmed' });
   const publication = events.find((event) => event.event_id === fixture.ids.publicationCustomId);
   check(`${label}: confirmed publication visible`, publication?.kind === "custom"
-    && publication.payload.custom_type === "pi-reach:published-file-v1"
+    && publication.payload.custom_type === PUBLISHED_FILE_TYPE
     && publication.payload.data.file_name === "成果.txt" && publication.group_id === "group-publish");
   check(`${label}: publication source path hidden`, !json(publication).includes("source_path") && !json(events).includes(fixture.sourcePath));
   check(`${label}: unconfirmed publication hidden`, !ids.includes(fixture.ids.unconfirmedPublicationId) && !json(events).includes("unconfirmed"));
@@ -197,6 +203,54 @@ function assertFormalEvents(label, events, fixture) {
     [fixture.ids.userMarkerId, fixture.ids.runEndId, fixture.ids.compactionId, fixture.ids.attachmentMarkerId,
       fixture.ids.publicationCustomId].every((id) => ids.includes(id)));
 }
+
+test('第三方 user、assistant 和 run_end 标记不劫持对话 ID 或产生重复事件', () => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const pushed = [];
+  const timeline = new TimelineRuntime({ onPublished: (event) => pushed.push(event) });
+  const user = messageUser('真实用户消息', 101);
+  const assistant = messageAssistant('真实助手回复', 102);
+
+  const userStart = timeline.onMessageStart(user, manager);
+  manager.appendCustomEntry('pi-reach:timeline-v2', markerUser('third-party', 'other-owner'));
+  manager.appendMessage(user);
+  timeline.onMessageEnd(user, manager);
+  const assistantStart = timeline.onMessageStart(assistant, manager);
+  manager.appendCustomEntry('pi-reach:timeline-v2', markerAssistant('third-party'));
+  manager.appendMessage(assistant);
+  timeline.onMessageEnd(assistant, manager);
+  manager.appendCustomEntry('pi-reach:timeline-v2', markerRunEnd('third-party', 'error'));
+  timeline.onAgentEnd([user, assistant]);
+  const runEndId = manager.getLeafId();
+  timeline.onTurnEnd(manager);
+
+  const recovered = new TimelineRuntime().recover(manager);
+  assert.deepEqual(recovered.map(({ kind, event_id, group_id, event_seq }) => [kind, event_id, group_id, event_seq]), [
+    ['user', userStart.eventId, userStart.groupId, 1],
+    ['assistant', assistantStart.eventId, userStart.groupId, 2],
+    ['run_end', runEndId, userStart.groupId, 3],
+  ]);
+  assert.equal(recovered[2].status, 'complete');
+  assert.deepEqual(pushed, recovered);
+});
+
+test('系统事件不投影旧前缀的附件元信息、附件绑定或发布文件', () => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const attachment = { version: 1, client_request_id: 'request-1', sender_ref: 'owner-a' };
+  const metadata = { file_name: 'old.txt', mime_type: 'text/plain', byte_length: 0, tool_call_id: 'call-old' };
+  const entries = [
+    ['pi-reach:attachments-v1', { ...attachment, text: '旧附件', attachments: [
+      { attachment_id: 'old-image', file_name: 'old.png', mime_type: 'image/png', byte_length: 1, sha256: 'a'.repeat(64) },
+    ] }],
+    ['pi-reach:attachment-message-v1', { ...attachment, message_id: 'old-message' }],
+    ['pi-reach:published-file-v1', { ...metadata, source_path: '/fixture/old.txt' }],
+  ];
+  for (const [type, data] of entries) {
+    const id = manager.appendCustomEntry(type, data);
+    assert.equal(systemTimelineEvent(manager.getEntry(id), manager, 0), null, type);
+  }
+  assert.deepEqual(new TimelineRuntime().recover(manager), []);
+});
 
 test('Skill 展开的开始和原生历史共享安全投影，不改变原生消息内容', async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), 'deck-native-skills-'));

@@ -7,7 +7,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
-const TIMELINE_MARKER = 'pi-reach:timeline-v2';
+const TIMELINE_MARKER = 'pi-deck:timeline-v2';
 const extension = `export default (pi) => {
   pi.on('input', (event) => {
     if (event.text === 'transform fixture') return { action: 'transform', text: 'transformed fixture' };

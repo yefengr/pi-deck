@@ -19,6 +19,12 @@ test.each([
   expect(handoffDraftText(drafts, handoff, target, version)).toBeNull();
 });
 
+test("the destination can be empty and still have been edited after its baseline", () => {
+  const original = { source: "unsent", target: "" };
+  expect(handoffDraftText(original, handoff, "target", 4, { current: 2, expected: 1 })).toBeNull();
+  expect(handoffDraftText(original, handoff, "target", 4, { current: 2, expected: 2 })).toEqual({ target: "unsent" });
+});
+
 test("duplicate handoff cannot resurrect the original text", () => {
   const first = handoffDraftText({ source: "unsent" }, handoff, "target", 4)!;
   expect(handoffDraftText({ ...first, target: "new editing" }, handoff, "target", 4)).toBeNull();

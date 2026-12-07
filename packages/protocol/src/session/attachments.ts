@@ -17,9 +17,9 @@ export const ATTACHMENT_PREVIEW_MAX_BYTES = 32 * 1024;
 export const ATTACHMENT_PREVIEW_MAX_DIMENSION = 320;
 
 /** custom_type used by the display-only attachment metadata custom event payload. */
-export const ATTACHMENT_METADATA_TYPE = "pi-reach:attachments-v1" as const;
+export const ATTACHMENT_METADATA_TYPE = "pi-deck:attachments-v1" as const;
 /** custom_type used by the branch-anchored metadata/message binding custom event payload. */
-export const ATTACHMENT_MESSAGE_TYPE = "pi-reach:attachment-message-v1" as const;
+export const ATTACHMENT_MESSAGE_TYPE = "pi-deck:attachment-message-v1" as const;
 
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const BINARY_STRING_CHUNK = 8192;

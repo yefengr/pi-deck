@@ -14,9 +14,6 @@ import { leftQueueIntoTimeline, queuedMessageSnapshot } from "@/lib/pwa/queued-m
 import { useTimelineEarlier } from "@/lib/pwa/use-timeline-earlier";
 import type { ClientFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
-import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
-
-export type TimelineReconnectPhase = "fade-out" | "hidden" | "fade-in" | null;
 
 type MutableRef<T> = { current: T };
 type CatchupRange = { start: number; end: number };
@@ -41,10 +38,6 @@ type UseTimelineOptions = {
 
 /** 只读历史的本地读取：events 是本地保存的全部正式记录，供附件推算与缺口标记。 */
 export type TimelineHistoryState = { status: "loading" | "ready" | "error"; events: readonly TimelineEvent[] };
-
-function reducedMotion(): boolean {
-  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
 
 function sameFormalEvents(left: readonly TimelineEvent[], right: readonly TimelineEvent[]): boolean {
   if (left.length !== right.length) return false;
@@ -72,7 +65,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const [items, setItems] = useState<TimelineViewItem[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<number>();
   const [history, setHistory] = useState<TimelineHistoryState | null>(null);
-  const [reconnectPhase, setReconnectPhase] = useState<TimelineReconnectPhase>(null);
   const [catchupFailed, setCatchupFailed] = useState(false);
   const [catchingUp, setCatchingUp] = useState(false);
   // 接在本地预览之后的补齐只追加最新记录，不在顶部显示「正在加载记录」，避免内容上下跳动。
@@ -85,7 +77,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   // 在线会话的 Relay 加载器，另需接收历史分页帧；只读历史的分页器只经 earlier 持有。
   const historyLoaderRef = useRef<TimelineHistoryLoader | null>(null);
   const fragmentAssemblerRef = useRef<TimelineEventFragmentAssembler | null>(null);
-  const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const publishedQueueRef = useRef<ReadonlySet<string>>(new Set());
   const committedQueueRef = useRef<ReadonlySet<string>>(new Set());
   const reportQueueCommit = useCallback((ids: ReadonlySet<string>) => { committedQueueRef.current = ids; }, []);
@@ -165,11 +156,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     renderChange(displayChange, resetDisplay);
   }, [channelRef, observeDelivery, renderChange, reportHistoryFailure]);
 
-  const clearTransitionTimer = useCallback(() => {
-    if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);
-    transitionTimerRef.current = null;
-  }, []);
-
   const disposeLoader = useCallback(() => {
     // 暂存页已由 loader 持久化；换会话或断线后由新连接重新计算范围，不再前插到新视图。
     releaseEarlier();
@@ -204,19 +190,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       renderChange(change, true);
       setLastSyncedAt(Date.now());
       onHistoryChangedRef.current?.();
-      if (reducedMotion()) {
-        setReconnectPhase(null);
-        return true;
-      }
-      transitionTimerRef.current = setTimeout(() => {
-        if (generation !== contextGenerationRef.current) return;
-        setReconnectPhase("fade-in");
-        // 消息区重连淡入沿用 --pwa-duration-fade（见 timeline-reconnect.css）。
-        transitionTimerRef.current = setTimeout(() => {
-          if (generation === contextGenerationRef.current) setReconnectPhase(null);
-          transitionTimerRef.current = null;
-        }, readPwaMotionDuration("--pwa-duration-fade"));
-      }, 0);
       return true;
     }
     return false;
@@ -232,7 +205,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const generation = ++contextGenerationRef.current;
     clearRecoveryFailure?.();
     streamDisplay.cancel();
-    clearTransitionTimer();
     disposeLoader();
     branchCheckPreparingRef.current = generation;
     const releaseBranchCheckPreparation = () => {
@@ -250,7 +222,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     setCatchupFailed(false);
     setEarlierFailed(false);
     setCatchingUp(false);
-    setReconnectPhase(null);
 
     const forceAuthoritativeReplacement = forceAuthoritativeReplacementRef.current;
     forceAuthoritativeReplacementRef.current = false;
@@ -409,7 +380,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     // 暂存期间保持旧投影可见；失败时保留暂存门禁，重试成功后再提交。
     void loadPreparedRange();
     return prepared.plan;
-  }, [applyTimelineChange, attachEarlier, clearRecoveryFailure, clearTransitionTimer, disposeLoader, earlierHandlers, finishReplacement, renderChange, reportHistoryFailure, reportRecoveryFailure, runBranchCheck, setEarlierFailed, streamDisplay]);
+  }, [applyTimelineChange, attachEarlier, clearRecoveryFailure, disposeLoader, earlierHandlers, finishReplacement, renderChange, reportHistoryFailure, reportRecoveryFailure, runBranchCheck, setEarlierFailed, streamDisplay]);
 
   const retryCatchup = useCallback(async (): Promise<boolean> => {
     const failed = failedCatchupRef.current;
@@ -458,7 +429,6 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     contextGenerationRef.current += 1;
     clearRecoveryFailure?.();
     persistenceEpochRef.current = beginTimelinePersistenceEpoch(runtimeRef.current);
-    clearTransitionTimer();
     disposeLoader();
     replacementGateRef.current = false;
     deferredChangeRef.current = null;
@@ -469,11 +439,10 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     // loader 已销毁，旧的失败无法再重试；重连后按新连接的结果判断。
     setEarlierFailed(false);
     setCatchingUp(false);
-    setReconnectPhase(null);
     fragmentAssemblerRef.current?.reset();
     fragmentAssemblerRef.current = null;
     applyTimelineChange(runtimeRef.current.markDisconnected(), true);
-  }, [applyTimelineChange, clearRecoveryFailure, clearTransitionTimer, disposeLoader, setEarlierFailed]);
+  }, [applyTimelineChange, clearRecoveryFailure, disposeLoader, setEarlierFailed]);
 
   /** 离开只读历史：撤下投影与分页器。在线会话的 disconnect 不处理历史，见上。 */
   const closeHistory = useCallback(() => {
@@ -566,11 +535,10 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   useEffect(() => () => {
     previewTokenRef.current += 1;
     contextGenerationRef.current += 1;
-    clearTransitionTimer();
     streamDisplay.cancel();
     branchCheckPreparingRef.current = null;
     earlierSourceRef.current?.dispose();
-  }, [clearTransitionTimer, earlierSourceRef, streamDisplay]);
+  }, [earlierSourceRef, streamDisplay]);
 
   return {
     items,
@@ -579,13 +547,13 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     queueSnapshotReady,
     lastSyncedAt,
     setLastSyncedAt,
-    hasEarlier: earlier.hasEarlier || earlier.holding || catchupFailed || (catchingUp && !quietCatchup),
+    hasEarlier: earlier.hasEarlier || earlier.holding || catchupFailed,
+    catchupLoading: catchingUp && !quietCatchup,
     loadingEarlier: earlier.busy || (catchingUp && !quietCatchup),
     loadEarlierFailed: earlier.failed || catchupFailed,
     history,
     openHistory,
     historyShownCount,
-    reconnectPhase,
     catchupFailed,
     catchingUp,
     runtimeRef,

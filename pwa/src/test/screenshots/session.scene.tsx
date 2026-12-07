@@ -7,7 +7,7 @@ import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
   API, API_SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
   defaultSession, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite, fastConnectionHints,
-  loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, request, requestAttachmentBegin,
+  loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, replaceDefaultSession, request, requestAttachmentBegin,
 } from "./session-fixtures";
 
 const DESKTOP = "desktop";
@@ -66,6 +66,74 @@ sceneTest(MOBILE, "空热会话在窄屏沿用新会话空态", async () => {
   await expect.element(input()).toBeEnabled();
   await expect.element(page.getByTestId("chat-target-project")).not.toBeInTheDocument();
   await captureScene("mobile-empty-session");
+});
+
+const REPLACEMENT_SESSION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+async function startSessionReplacement(layout: SceneLayout) {
+  const { channel } = await openLogin(layout);
+  await commandButton().click();
+  await page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: /^\/new/ }).click();
+  const confirm = page.getByRole("dialog", { name: "开始新会话？", exact: true });
+  await confirm.getByRole("button", { name: "开始新会话", exact: true }).click();
+  const creation = await request(channel, "session_new");
+  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId,
+    in_reply_to: creation.id, action: "session_new", session_id: REPLACEMENT_SESSION });
+  await replaceDefaultSession(channel);
+  await expect.element(confirm).not.toBeInTheDocument();
+  await expect.element(liveReply()).toBeVisible();
+  await expect.element(page.getByText(getMessages().operationFeedback.creatingSession, { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /模型与思考设置，当前 Atlas Pro/ })).toBeDisabled();
+}
+
+sceneTest(DESKTOP, "桌面 /new 保活期间沿用单一进度与旧对话", async () => {
+  await startSessionReplacement(DESKTOP);
+  await captureScene("desktop-new-session-in-progress");
+});
+sceneTest(MOBILE, "窄屏 /new 保活期间沿用单一进度与旧对话", async () => {
+  await startSessionReplacement(MOBILE);
+  await captureScene("mobile-new-session-in-progress");
+});
+
+async function openRemoteEmptySession(layout: SceneLayout) {
+  const { channel } = await openLogin(layout);
+  await ready(await replaceDefaultSession(channel, REPLACEMENT_SESSION), [], REPLACEMENT_SESSION);
+  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+  await expect.element(page.getByText(getMessages().workspace.sessionSwitched, { exact: true })).toBeVisible();
+  const list = document.querySelector(".pwa-message-list")!;
+  expect(list.scrollHeight).toBe(list.clientHeight);
+}
+
+sceneTest(DESKTOP, "桌面 Pi 端切换提示不挤出空态滚动", async () => {
+  await openRemoteEmptySession(DESKTOP);
+  await captureScene("desktop-remote-empty-session");
+});
+sceneTest(MOBILE, "窄屏 Pi 端切换提示不挤出空态滚动", async () => {
+  await openRemoteEmptySession(MOBILE);
+  await captureScene("mobile-remote-empty-session");
+});
+
+async function startResumingSession(layout: SceneLayout) {
+  await openLogin(layout, { offlineSlot: "stopped", holdResume: true });
+  if (layout === MOBILE) {
+    await page.getByRole("button", { name: "打开导航", exact: true }).click();
+    await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  } else await offlineEntry(STOPPED_TITLE).click();
+  await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
+  await input().fill("恢复后继续核对并发请求。");
+  await page.getByTestId("chat-resume").click();
+  await expect.element(page.getByText(getMessages().chat.resumingNotice, { exact: true })).toBeVisible();
+  await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+  expect(document.querySelector(".pwa-title-bar .pwa-chat-title-status")).toBeNull();
+}
+
+sceneTest(DESKTOP, "桌面恢复在途仅显示等待进度", async () => {
+  await startResumingSession(DESKTOP);
+  await captureScene("desktop-resuming-session");
+});
+sceneTest(MOBILE, "窄屏恢复在途仅显示等待进度", async () => {
+  await startResumingSession(MOBILE);
+  await captureScene("mobile-resuming-session");
 });
 
 sceneTest(DESKTOP, "desktop conversation and sidebar history", async () => {

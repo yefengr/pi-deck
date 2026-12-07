@@ -103,6 +103,9 @@
  * 外边距可穿过它，后续内容与提示移除后的位置一致，移除时不跳动。
  */
 .pwa-chat-empty-slot { display: grid; place-items: center; height: 100%; }
+.pwa-message-list[data-empty-live] { display: flex; flex-direction: column; }
+.pwa-message-list[data-empty-live] > .pwa-chat-empty-slot { flex: 1 1 0; min-height: 0; height: auto; }
+.pwa-message-list[data-empty-live] > :not(.pwa-chat-empty-slot) { flex: 0 0 auto; }
 .pwa-chat-empty-slot > .pwa-chat-new-content { transition: opacity var(--pwa-duration-empty-out) var(--pwa-ease-exit); }
 .pwa-message-list[data-empty-leaving] { position: relative; }
 .pwa-chat-empty-slot[data-leaving] { display: block; height: 0; }

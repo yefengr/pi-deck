@@ -280,6 +280,7 @@ export class TimelineViewportCoordinator<C, A> {
       this.mode = "activity";
     }
     this.publish("details");
+    if (!reading && this.canReclaimShortList()) this.process("details");
     if ((!reading && this.following) || hold !== null) this.schedule();
   }
 
@@ -329,6 +330,7 @@ export class TimelineViewportCoordinator<C, A> {
   }
 
   output(key: string): void {
+    if (this.layout && this.canReclaimShortList()) this.reclaimShortList(this.layout.measure());
     if (!this.following || this.paused) {
       this.unread.add(key);
       this.publish("output");
@@ -406,8 +408,10 @@ export class TimelineViewportCoordinator<C, A> {
       return;
     }
     if (!this.following) {
-      const bottom = layout.measure().bottom;
-      // 原生滚动条不保证有前置输入事件；只接受真实向下到达底部，不把收缩钳制或上边界回弹当成返回。
+      const geometry = layout.measure();
+      if (nearBottom && this.canReclaimShortList() && this.reclaimShortList(geometry)) return;
+      const bottom = geometry.bottom;
+      // 原生滚动条不保证有前置输入事件；有滚动空间时只接受真实向下到达底部。
       // 协调器写入、锚点恢复的 receipt 与前插保护已在上方消费。
       if (nearBottom && bottom - current <= EPSILON && Math.min(current, bottom) > Math.max(0, previousTop)) {
         this.resumeFollowing("scroll");
@@ -504,7 +508,12 @@ export class TimelineViewportCoordinator<C, A> {
 
   /** added 是 Working 提交时的净占高；0 表示状态行移除或未测量。 */
   notify(reason: "commit" | "geometry" | "activity" | "resize", hasContent = true, added = 0): void {
-    if (!hasContent) { this.ready = false; return; }
+    if (!hasContent) {
+      this.ready = false;
+      const layout = this.layout;
+      if (reason === "commit" && layout && this.canReclaimShortList() && layout.top() <= EPSILON) this.reclaimShortList(layout.measure());
+      return;
+    }
     if (reason === "activity") {
       // 活动区撤下：本轮不再有输出填入收起让出的空白，收起保持改为结束后平滑收回。
       if (added <= 0) { this.holdMotion?.release(); this.userHold?.release(); }
@@ -633,6 +642,18 @@ export class TimelineViewportCoordinator<C, A> {
     }
   }
 
+  private canReclaimShortList(): boolean {
+    return !this.following && !this.paused && !this.pendingAnchor && !this.prependPending && !this.holdMotion
+      && !this.userHold && !this.sendHold && !this.userInput.blocked(this.scheduler.now());
+  }
+
+  private reclaimShortList(geometry: ViewportGeometry): boolean {
+    if (this.naturalBottom(geometry) > EPSILON) return false;
+    this.resumeFollowing("scroll");
+    this.ready = true;
+    return true;
+  }
+
   private naturalBottom(geometry: ViewportGeometry): number {
     return Math.max(0, geometry.bottom - geometry.compensation);
   }
@@ -664,6 +685,12 @@ export class TimelineViewportCoordinator<C, A> {
         return;
       }
     }
+    // 非跟随的普通 geometry 通知不测高度；只在内容提交或退出详情时重新核对。
+    let shortGeometry: ViewportGeometry | undefined;
+    if ((reason === "commit" || reason === "details") && this.canReclaimShortList() && layout.top() <= EPSILON) {
+      const measured = layout.measure();
+      if (this.reclaimShortList(measured)) shortGeometry = measured;
+    }
     if (!this.following || this.paused) {
       this.trimPausedHold(frameTime);
       this.keepReadingAnchor(layout);
@@ -677,7 +704,7 @@ export class TimelineViewportCoordinator<C, A> {
       this.latest();
       return;
     }
-    let geometry = layout.measure();
+    let geometry = shortGeometry ?? layout.measure();
     this.lastBottom = geometry.bottom;
     const viewportChanged = Math.abs(geometry.height - geometry.bottom - this.lastViewport) > EPSILON;
     this.lastViewport = geometry.height - geometry.bottom;

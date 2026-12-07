@@ -1,7 +1,7 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ToolRef, ToolSummary } from "@pi-deck/protocol/session";
 import type { JsonValue, TimelineEvent, TimelinePartial } from "@pi-deck/protocol/session";
-import { MarkerSchemaV2 } from "./marker.js";
+import { MarkerSchemaV2, TIMELINE_MARKER_NAME } from "./marker.js";
 import { toolSummary } from "./tool_summary.js";
 
 export type ToolCallDetails = Readonly<{ tool: string; summary: ToolSummary; toolRef: ToolRef }>;
@@ -40,7 +40,7 @@ export function assistantCallEntries(branch: readonly SessionEntry[]): Map<strin
   let markerId: string | undefined;
   for (const entry of branch) {
     if (entry.type === "custom") {
-      if (entry.customType === "pi-reach:timeline-v2") {
+      if (entry.customType === TIMELINE_MARKER_NAME) {
         const marker = MarkerSchemaV2.safeParse(entry.data);
         markerId = marker.success && marker.data.kind === "assistant" ? entry.id : undefined;
       }

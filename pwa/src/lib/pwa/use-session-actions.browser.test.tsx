@@ -37,6 +37,45 @@ test.each(["result-first", "ready-first", "data-first"])("new-session success ca
 });
 
 
+test("a third-session receipt clears the request without invoking the handoff", async () => {
+  let actions!: Actions;
+  const onReady = vi.fn();
+  const screen = await renderPwa(<Harness expose={value => { actions = value; }} onReady={onReady} />);
+  try {
+    actions.setPendingAction({ id: "new", sessionId: "source", action: "session_new", phase: "pending", startedAt: Date.now() });
+    actions.observeSession("visible", true);
+    actions.disconnectActions();
+    actions.receiveAction({ protocol_version: 2, type: "action_ok", target_channel_id: "channel", in_reply_to: "new", action: "session_new", session_id: "third" });
+    expect(actions.pendingActionRef.current).toBeNull();
+    expect(onReady).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); }
+});
+
+test("replacement keeps one creation hint and the original deadline; other actions and stops still go unknown", async () => {
+  let actions!: Actions;
+  const screen = await renderPwa(<Harness expose={value => { actions = value; }} />);
+  const hint = screen.getByText("Creating a new session…", { exact: true });
+  try {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    actions.setPendingAction({ id: "new", sessionId: "source", action: "session_new", phase: "pending", startedAt });
+    actions.setStopRequest({ id: "stop", sessionId: "source", leafId: null, groupId: "group", startedAt, unknown: false });
+    await expect.element(hint).toBeVisible();
+    await vi.advanceTimersByTimeAsync(OPERATION_CONFIRMATION_TIMEOUT_MS - 500);
+    actions.receiveAction({ protocol_version: 2, type: "action_ok", target_channel_id: "channel", in_reply_to: "new", action: "session_new", session_id: "target" });
+    actions.disconnectActions({ preserveSessionNew: true });
+    expect(actions.stopRequestRef.current?.unknown).toBe(true);
+    expect(actions.pendingActionRef.current).toMatchObject({ phase: "accepted", startedAt });
+    actions.setStopRequest(null);
+    await expect.element(hint).toBeVisible();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect.element(screen.getByTestId("action")).toHaveTextContent("unknown");
+    actions.setPendingAction({ id: "compact", sessionId: "source", action: "session_compact", phase: "pending", startedAt: Date.now() });
+    actions.disconnectActions({ preserveSessionNew: true });
+    expect(actions.pendingActionRef.current?.phase).toBe("unknown");
+  } finally { vi.useRealTimers(); await screen.unmount(); }
+});
+
 test("timeout preserves unknown action and stop targets; it never invents failure or clears their lock", async () => {
   let actions!: Actions;
   const screen = await renderPwa(<Harness expose={(value) => { actions = value; }} />);

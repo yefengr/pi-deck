@@ -5,7 +5,7 @@ import type { OperationHint } from "@/lib/pwa/operation-feedback";
 import { hideDuringOwnSend, presenceProps, usePresence } from "./use-presence";
 
 function sameHint(a: OperationHint, b: OperationHint): boolean {
-  return a.text === b.text && a.tone === b.tone && a.busy === b.busy
+  return a.text === b.text && a.tone === b.tone && a.busy === b.busy && a.exitImmediately === b.exitImmediately
     && a.action?.label === b.action?.label && a.action?.disabled === b.action?.disabled && a.action?.onAction === b.action?.onAction;
 }
 
@@ -20,7 +20,8 @@ export function ComposerHint({ hint, instant = false }: { hint: OperationHint | 
   // 离开时长与包裹层收拢一致；本端发送过渡期间不保留淡出副本，避免过渡先结束时副本重新占位。
   const presence = usePresence(hint, sameHint, { exit: "--pwa-duration-collapse-out", skipExit: () => hideDuringOwnSend(slotRef.current) });
   const shown = presence.rendered;
-  if (!shown) return null;
+  // 同步结束与发送解锁同帧提交，不能让淡出副本继续显示相反的状态。
+  if (!shown || (presence.leaving && shown.exitImmediately)) return null;
   return <div ref={slotRef} className="pwa-composer-grow pwa-composer-hint-slot" data-instant={instant || undefined} {...presenceProps(presence)}><p className={presence.leaving ? "pwa-composer-hint-line pwa-presence" : "pwa-composer-hint pwa-composer-hint-line pwa-presence"}
     role={presence.leaving ? undefined : "status"} data-tone={shown.tone} {...presenceProps(presence)}>
     {shown.busy ? <LoaderCircle className="pwa-spin" size={16} aria-hidden="true" /> : null}

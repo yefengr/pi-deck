@@ -61,10 +61,22 @@ test.each([1280, 390])("S1: empty hint stays in place; bubble and Working enter 
   const settledTop = contentTop(hint);
   const animate = vi.spyOn(Element.prototype, "animate");
   try {
+    const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+    const slot = list.querySelector<HTMLElement>(".pwa-chat-empty-slot")!;
+    const notice = list.querySelector<HTMLElement>(".pwa-timeline-notice")!;
+    const listRect = list.getBoundingClientRect();
+    const slotRect = slot.getBoundingClientRect();
+    const noticeRect = notice.getBoundingClientRect();
+    const hintRect = hint.getBoundingClientRect();
+    expect(list.scrollHeight).toBe(list.clientHeight);
+    expect(noticeRect.top).toBeGreaterThanOrEqual(listRect.top);
+    expect(noticeRect.bottom).toBeLessThanOrEqual(slotRect.top);
+    expect(Math.abs((hintRect.top + hintRect.bottom) / 2 - (slotRect.top + slotRect.bottom) / 2)).toBeLessThanOrEqual(1);
+    expect(getComputedStyle(list).display).toBe("flex");
     update([pending("first")], { immediateWorking: true, topNotice: "Pi switched to a new session" });
+    expect(getComputedStyle(list).display).toBe("block");
     expect(contentTop(hint)).toBe(settledTop);
     expect(getComputedStyle(hint).transitionDuration).toBe("0.2s");
-    const slot = document.querySelector<HTMLElement>(".pwa-chat-empty-slot")!;
     expect(slot.inert).toBe(true);
     expect(slot.getBoundingClientRect().height).toBe(0);
     const row = document.querySelector<HTMLElement>(".pwa-user-row")!;

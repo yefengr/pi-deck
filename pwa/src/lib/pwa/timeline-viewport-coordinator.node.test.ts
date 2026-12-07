@@ -1271,6 +1271,23 @@ describe("TimelineViewportCoordinator", () => {
     expect(expired.layout.top()).toBe(0);
   });
 
+  test.each(["commit", "scroll", "output", "details"] as const)("a short list reclaims follow on %s without unread output", (reason) => {
+    const f = fixture(undefined, () => false);
+    f.core.userRead();
+    f.core.output("while long");
+    if (reason === "details") f.core.details(true);
+    const measures = f.measures;
+    f.setBottom(0);
+    f.core.notify("geometry");
+    expect(f.measures).toBe(measures);
+    expect(f.core.state).toMatchObject({ following: false, unread: 1 });
+    if (reason === "commit") f.core.notify("commit");
+    if (reason === "scroll") f.core.scroll(true);
+    if (reason === "output") f.core.output("while short");
+    if (reason === "details") f.core.details(false);
+    expect(f.core.state).toMatchObject({ following: true, unread: 0 });
+  });
+
   test("filling a list shorter than one screen keeps following and lands at the new bottom", () => {
     const f = fixture();
     f.setBottom(0);

@@ -78,6 +78,8 @@ const harness = vi.hoisted(() => ({
   offlineSlot: undefined as SessionWorkspaceOptions["offlineSlot"],
   context: undefined as SessionWorkspaceOptions["context"],
   holdStop: false,
+  holdResume: false,
+  replacedSessionId: undefined as string | undefined,
 }));
 
 vi.mock("@/lib/pi-deck/relay-client", () => ({
@@ -107,12 +109,13 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
     sendRoute(route: OwnerRoute) {
       if (this.state !== "open" || route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
-      if (request.type === "stop_slot" && harness.holdStop) return true;
+      if (request.type === "stop_slot" && harness.holdStop || request.type === "resume_slot" && harness.holdResume) return true;
+      const slots = harness.replacedSessionId ? [{ ...SLOTS[0], session_id: harness.replacedSessionId }, SLOTS[1]] : SLOTS;
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const response: ControlResponse | null = request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
-          items: harness.offlineSlot ? [...SLOTS, { ...OFFLINE_SLOT, state: harness.offlineSlot }] : SLOTS,
+          items: harness.offlineSlot ? [...slots, { ...OFFLINE_SLOT, state: harness.offlineSlot }] : slots,
         } } : null;
       if (!response) return false;
       queueMicrotask(() => this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response) }));
@@ -190,6 +193,8 @@ beforeEach(() => {
   harness.offlineSlot = undefined;
   harness.context = undefined;
   harness.holdStop = false;
+  harness.holdResume = false;
+  harness.replacedSessionId = undefined;
 });
 afterEach(() => {
   metadata.remove();
@@ -277,6 +282,7 @@ type SessionWorkspaceOptions = {
   modelOutcome?: typeof harness.modelOutcome;
   resumeDraft?: string;
   holdStop?: boolean;
+  holdResume?: boolean;
 };
 
 export async function mountSessionWorkspace(layout: SceneLayout, options: SessionWorkspaceOptions = {}) {
@@ -286,6 +292,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   harness.offlineSlot = options.offlineSlot;
   harness.context = options.context;
   harness.holdStop = options.holdStop ?? false;
+  harness.holdResume = options.holdResume ?? false;
   await seedWorkspace(options);
   if (options.resumeDraft !== undefined) {
     writeStoredDrafts({ [JSON.stringify([DEVICE, "resume", SHOP.endpoint_id, SESSION])]: options.resumeDraft });
@@ -315,6 +322,13 @@ async function waitForChannel(endpoint: typeof SHOP, count: number): Promise<Dem
 
 export function defaultSession() {
   return waitForChannel(SHOP, 1);
+}
+
+export function replaceDefaultSession(channel: DemoChannel, nextSessionId?: string) {
+  const count = harness.channels.length;
+  harness.replacedSessionId = nextSessionId;
+  channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: LEAF, reason: "session_replaced" });
+  return waitForChannel(SHOP, count + 1);
 }
 
 export function onlineSession(endpoint: typeof SHOP, container: Pick<typeof page, "getByRole"> = page) {

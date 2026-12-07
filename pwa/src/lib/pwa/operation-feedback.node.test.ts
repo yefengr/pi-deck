@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { actionReply, currentRunGroup, observeNewSession, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+import { actionReply, currentRunGroup, newSessionBlocksChat, observeNewSession, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 import type { TimelineViewItem } from "./timeline-runtime";
 
 const fresh = (): PendingSessionAction => ({ id: "request", sessionId: "source", action: "session_new", phase: "pending", startedAt: 1, projection: [] });
@@ -18,9 +18,23 @@ test.each(["result-first", "ready-first"])("new session joins target ready, data
   expect(pending).toBeNull();
 });
 
-test("unrelated ready cannot confirm creation even with first-page data", () => {
+test("a late receipt for a third session clears pending without replacing the ready session", () => {
   const pending = observeNewSession(fresh(), "other", true);
-  expect(actionReply(pending, result)).toMatchObject({ targetSessionId: "target", readySessionId: "other" });
+  expect(actionReply(pending, result)).toBeNull();
+});
+
+test("ready without data invalidates data from another session, not data already verified here", () => {
+  const pending = observeNewSession(fresh(), "other", true);
+  expect(observeNewSession(pending, "other", false)).toMatchObject({ dataSessionId: "other" });
+  expect(observeNewSession(pending, "target", false)).toMatchObject({ readySessionId: "target", dataSessionId: undefined });
+});
+
+test("unknown creation only unlocks chat in a different, verified session", () => {
+  const unknown = { ...fresh(), phase: "unknown" as const };
+  expect(newSessionBlocksChat(unknown, null)).toBe(true);
+  expect(newSessionBlocksChat(unknown, "source")).toBe(true);
+  expect(newSessionBlocksChat(unknown, "target")).toBe(false);
+  expect(newSessionBlocksChat(fresh(), "target")).toBe(true);
 });
 
 test("creation confirmation alone does not imply that target data is ready", () => {

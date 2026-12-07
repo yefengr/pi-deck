@@ -13,7 +13,6 @@ export const en = {
   },
   operationFeedback: {
     creatingSession: "Creating a new session…",
-    openingSession: "Opening the new session…",
     compacting: "Compacting context…",
     compactIncomplete: "No compaction summary was created. You can continue the conversation.",
     compactCancelled: "Compaction cancelled",
@@ -154,6 +153,7 @@ export const en = {
     noProjects: "No available projects",
     firstMessage: "Send your first message…",
     resumeNotice: "Instance stopped · Send a message to resume",
+    resumingNotice: "Resuming session…",
     resumeDraftAvailable: "Unsent draft from before resuming",
     retrieveDraft: "Retrieve draft",
   },

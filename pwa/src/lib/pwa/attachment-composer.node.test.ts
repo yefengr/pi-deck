@@ -113,6 +113,28 @@ describe("session attachment message intent", () => {
     expect(composer.snapshot().items).toEqual([]);
   });
 
+  test("an upload in a previously empty target advances its scoped baseline even after it becomes empty again", async () => {
+    const { composer, clients } = setup();
+    const targetScope = { ...scope, sessionId: "target" };
+    composer.addFiles([file("source")]);
+    const captured = composer.captureIdleDraft();
+    if (!captured || captured === "missing-files") throw new Error("Expected source draft");
+    const revision = composer.revisionForScope(targetScope);
+    expect(revision).toBe(0);
+    composer.connect(targetScope, () => true);
+    composer.addFiles([file("target")]);
+    expect(composer.start("upload", context)).toBe(true);
+    await clients[1].finish("target");
+    expect(composer.snapshot().items).toHaveLength(0);
+    composer.connect(scope, () => true);
+    const targetRevision = composer.revisionForScope(targetScope);
+    expect(targetRevision).toBeGreaterThan(revision);
+    composer.connect(targetScope, () => true);
+    expect(composer.handoffIdleDraft(captured, { scope: targetScope, revision })).toBe(false);
+    composer.connect(scope, () => true);
+    expect(composer.snapshot().items[0].fileName).toBe("source");
+  });
+
   test("descriptor-only and mixed drafts fail preflight without dropping either original", () => {
     const { composer } = setup();
     composer.addFiles([file("local")]);

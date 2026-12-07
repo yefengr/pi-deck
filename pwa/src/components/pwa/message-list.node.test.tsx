@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { createRef } from "react";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
@@ -272,8 +273,8 @@ test("summary and provider-error rows expose only safe reader entries", () => {
 describe("attachment history presentation", () => {
   const attachment = { attachment_id: "file", file_name: "notes.txt", mime_type: "text/plain", byte_length: 1024, sha256: "a".repeat(64) };
   const user: Extract<TimelineEvent, { kind: "user" }> = { event_id: "message", message_id: "message", group_id: "group", session_id: "session-1", leaf_id: "user-leaf", timestamp: 2, kind: "user", blocks: [{ type: "text", text: "Server fallback notes.txt" }], sender_ref: "owner", origin: "pwa", delivery: "normal", status: "committed" };
-  const metadata: TimelineEvent = { ...customEvent, event_id: "metadata", leaf_id: "metadata-leaf", payload: { custom_type: "pi-reach:attachments-v1", data: { version: 1, client_request_id: "request", sender_ref: "owner", text: "Original text", attachments: [attachment] } } };
-  const binding: TimelineEvent = { ...customEvent, event_id: "binding", leaf_id: "binding-leaf", payload: { custom_type: "pi-reach:attachment-message-v1", data: { version: 1, client_request_id: "request", sender_ref: "owner", message_id: "message" } } };
+  const metadata: TimelineEvent = { ...customEvent, event_id: "metadata", leaf_id: "metadata-leaf", payload: { custom_type: ATTACHMENT_METADATA_TYPE, data: { version: 1, client_request_id: "request", sender_ref: "owner", text: "Original text", attachments: [attachment] } } };
+  const binding: TimelineEvent = { ...customEvent, event_id: "binding", leaf_id: "binding-leaf", payload: { custom_type: ATTACHMENT_MESSAGE_TYPE, data: { version: 1, client_request_id: "request", sender_ref: "owner", message_id: "message" } } };
   const items = (...events: TimelineEvent[]) => events.map(event => ({ kind: "event" as const, event }));
 
   test("uses metadata before custom filtering and across ordinary leaf changes", () => {
@@ -282,7 +283,7 @@ describe("attachment history presentation", () => {
     expect(html).toContain("notes.txt");
     expect(html).toContain("pwa-attachment-card");
     expect(html).not.toContain("Server fallback");
-    expect(html).not.toContain("pi-reach:attachments");
+    expect(html).not.toContain(ATTACHMENT_METADATA_TYPE);
     expect(html).not.toContain("pwa-attachment-actions button");
     expect(html).not.toContain('aria-label="Remove');
   });
