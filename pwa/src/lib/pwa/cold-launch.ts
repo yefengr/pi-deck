@@ -1,0 +1,44 @@
+import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { LaunchConfiguration } from "./launch-configuration";
+import type { TimelinePending } from "./timeline-runtime";
+import type { UnifiedSession } from "./unified-sessions";
+
+export type ColdLaunch = {
+  key: string;
+  createdAt: number;
+  projectId: string;
+  projectName: string;
+  deviceName: string;
+  configuration: LaunchConfiguration;
+  thinking: ThinkingLevel | null;
+  phase: "launching" | "failed" | "unconfirmed";
+  /** 仅直接回包可解除启动阶段的未决标记；查账不接管消息。 */
+  unsettledRequest?: { id: string | null };
+};
+
+export function coldLaunchMessage(cold: ColdLaunch, text: string): TimelinePending {
+  return {
+    kind: "pending", id: `pending:${cold.key}`, clientRequestId: cold.key, requestId: cold.key,
+    text: text.trim(), createdAt: cold.createdAt,
+    delivery: cold.phase === "launching" ? "pending" : cold.phase === "failed" ? "failed" : "unknown_delivery",
+    ...(cold.phase === "failed" ? { deliveryFailure: { code: "unavailable", retryable: true } } : {}),
+  };
+}
+
+/** 只有直接回包建立槽位身份后才去重；发现先到时不按项目名隐藏任何真实行。 */
+export function coldLaunchNavigation(rows: UnifiedSession[], deviceId: string, cold: ColdLaunch, slot?: SlotSummary) {
+  const matches = (row: UnifiedSession) => slot !== undefined && row.deviceId === deviceId && row.endpointId === slot.slot_id
+    && (row.slot?.runtime_instance_id ?? row.endpoint?.runtime_instance_id) === slot.runtime_instance_id
+    && (row.sessionId === undefined || row.sessionId === slot.session_id);
+  const real = rows.find(matches);
+  if (real) return {
+    selectedKey: real.key,
+    online: rows.filter((row) => row === real || !matches(row)).map((row) => row === real
+      ? { ...row, projectName: row.projectName ?? cold.projectName, working: true } : row),
+  };
+  const key = `launch:${cold.key}`;
+  const row: UnifiedSession = { key, deviceId, projectId: cold.projectId, title: cold.projectName, projectName: cold.projectName,
+    liveness: "online", canResume: false, canStop: false, working: true, completedUnseen: false, hasLocalHistory: false };
+  return { selectedKey: key, online: [row, ...rows] };
+}

@@ -52,7 +52,7 @@ export function TargetSelectionTray({ target, devices, onSelect, onMore, disable
   const selected = devices.find(({ device }) => device.deviceId === target?.deviceId);
   const project = selected?.projects.find(({ project_id }) => project_id === target?.projectId);
   const computerLabel = selected ? displayDevice(selected.device) : t.chat.chooseComputer;
-  const projectLabel = selected?.loading ? t.chat.projectsLoading : selected?.error ? t.chat.projectsError : project?.name ?? (selected ? t.chat.noProjects : t.chat.chooseProject);
+  const projectLabel = project?.name ?? (selected?.loading ? t.chat.projectsLoading : selected?.error ? t.chat.projectsError : selected ? t.chat.noProjects : t.chat.chooseProject);
   const menuProps = {
     position: "top-start" as const,
     middlewares: { ...floatingMiddlewares, flip: false, size: {

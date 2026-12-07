@@ -338,8 +338,8 @@ test("launch pending blocks native submit and attachment mutations until handoff
     await expect.element(action).toBeDisabled();
     await expect.element(action).toHaveAttribute("aria-busy", "true");
     await expect.element(action).toHaveAccessibleName("Starting session and sending message…");
-    const spinner = action.element().querySelector("svg.lucide-loader-circle.pwa-spin");
-    expect(spinner?.getAttribute("width")).toBe("20");
+    expect(action.element().querySelector("svg.lucide-arrow-up")?.getAttribute("width")).toBe("20");
+    expect(action.element().querySelector(".pwa-spin")).toBeNull();
     expect(input.form!.querySelector(".pwa-composer-hint-line")).toBeNull();
     expect(input.readOnly).toBe(true);
     input.form!.requestSubmit();
@@ -1473,7 +1473,8 @@ test("updates Stop and Send client state through working, stopping, image sendin
   const stopping = screen.getByRole("button", { name: "Stopping current task" });
   await expect.element(stopping).toBeDisabled();
   await expect.element(stopping).toHaveAttribute("aria-busy", "true");
-  expect(stopping.element().querySelector("svg.lucide-loader-circle.pwa-spin")?.getAttribute("width")).toBe("20");
+  expect(stopping.element().querySelector("svg.lucide-square")?.getAttribute("width")).toBe("16");
+  expect(stopping.element().querySelector(".pwa-spin")).toBeNull();
   expect(document.querySelector(".pwa-composer-hint-line")).toBeNull();
 
   screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));

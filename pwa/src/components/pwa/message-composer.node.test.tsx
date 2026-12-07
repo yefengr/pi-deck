@@ -70,7 +70,8 @@ test("launch pending locks editing, sending, attachment mutations and command/mo
   expect(html.match(/<textarea[^>]*>/)?.[0]).toContain('readOnly=""');
   const send = button(html, "Starting session and sending message…");
   expect(send).toMatch(/aria-busy="true"/);
-  expect(send).toMatch(/lucide-loader-circle[^"\n]* pwa-spin/);
+  expect(send).toContain("lucide-arrow-up");
+  expect(send).not.toContain("pwa-spin");
   expect(html).not.toContain("pwa-composer-hint-line");
   for (const label of ["Starting session and sending message…", "Add attachments", "Remove notes.txt", "Retry notes.txt", "Pi commands", "Model and thinking settings, current Current model unavailable, thinking level off"]) {
     expect(button(html, label), label).toContain('disabled=""');
@@ -142,7 +143,8 @@ test.each([
 test("shows one disabled pending Stop", () => {
   const html = renderComposer({ isWorking: true, stopping: true });
   expect(button(html, "Stopping current task")).toContain('disabled=""');
-  expect(button(html, "Stopping current task")).toContain("pwa-spin");
+  expect(button(html, "Stopping current task")).toContain("lucide-square");
+  expect(button(html, "Stopping current task")).not.toContain("pwa-spin");
   expect(html).not.toContain('aria-label="Send message"');
 });
 

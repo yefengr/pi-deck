@@ -11,7 +11,10 @@ import { SentAttachmentCards } from "./sent-attachment-cards";
 import { EmptyHintExitContext } from "./empty-hint-exit";
 
 type UserEvent = Extract<TimelineEvent, { kind: "user" }>;
+export type ColdMessagePresentation = { clientRequestId: string; files: readonly File[]; unconfirmed: boolean };
+
 type Props = {
+  cold?: ColdMessagePresentation;
   value: TimelinePending | UserEvent;
   metadata?: AttachmentMetadata;
   entering: boolean;
@@ -30,7 +33,7 @@ function failureReason(reasons: Messages["timeline"]["deliveryFailed"], code: st
 }
 
 /** pending 与正式记录共用同一节点；确认只替换内容与状态，不重启动效。 */
-export function UserMessage({ value, metadata, entering, timelineKey, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, onReadFile }: Props) {
+export function UserMessage({ value, metadata, entering, timelineKey, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, onReadFile, cold }: Props) {
   const { t, format } = useI18n();
   // 入场资格仅在气泡创建时确定，离线／重连不能撤下再添加动画 class。
   const [animateEntrance] = useState(entering);
@@ -49,7 +52,7 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
     : cancelled ? t.timeline.cancelledKept
       : failure ? failure.code === "invalid_target" && pending?.attachments?.length
         ? t.timeline.deliveryAttachmentUnavailable : failureReason(t.timeline.deliveryFailed, failure.code)
-        : unknown ? t.timeline.deliveryUnknown : queued ? t.timeline.queued : null;
+        : unknown ? cold?.unconfirmed ? t.timeline.launchUnconfirmed : t.timeline.deliveryUnknown : queued ? t.timeline.queued : null;
   const querying = pending?.statusQuery !== undefined;
   // 旧扩展无法回答查询，核对说明取代无效点击；离线时说明恢复连接后可核对。
   const unsupported = unknown && pending?.statusQueryUnsupported === true;
@@ -57,6 +60,7 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
   const offlineUnknown = !scopeInvalid && unknown && !unsupported && !canCheckStatus;
   const retryable = !scopeInvalid && failure?.retryable === true && onRetryFailed !== undefined;
   const attachments = pending?.attachments ?? metadata?.attachments;
+  const localItems = cold?.files.map((file, index) => ({ id: `${cold.clientRequestId}:${index}`, fileName: file.name, byteLength: file.size, status: "draft" as const }));
   const text = pending?.text ?? metadata?.text;
   const label = event?.origin === "extension" ? t.timeline.srRemote : t.timeline.srYou;
   return <div className={`pwa-user-row${pending ? " pwa-pending" : ""}`} data-viewport-row={timelineKey}>
@@ -68,7 +72,7 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
           {text ? <p>{text}</p> : null}
           {pending?.images?.map((image, index) => <img className="pwa-message-image" key={index} src={`data:${image.mime};base64,${image.data}`} alt={t.timeline.attachmentAlt(index + 1)} />)}
           {attachments?.length ? event && onReadFile ? <SentAttachmentCards attachments={attachments} onRead={onReadFile} />
-            : <AttachmentCards items={readonlyAttachmentItems(attachments)} /> : null}
+            : <AttachmentCards items={readonlyAttachmentItems(attachments)} /> : localItems?.length ? <AttachmentCards items={localItems} /> : null}
         </> : event?.blocks.map((block, index) => block.type === "text" ? <p key={index}>{block.text}</p> : "omitted" in block ? <div className="pwa-image-omitted" key={index}>{t.timeline.imageOmitted(block.mime_type, format.number(block.byte_length))}</div> : <img className="pwa-message-image" key={index} src={`data:${block.mime_type};base64,${block.data}`} alt={t.timeline.attachmentAlt(index + 1)} />)}
       </div>
     </article>

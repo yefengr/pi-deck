@@ -61,7 +61,7 @@ export type RelaySceneOptions = {
   projects?: "empty" | "paged" | "loading";
   slots?: readonly SlotSummary[];
   studioSlots?: readonly SlotSummary[];
-  start?: "rejected" | "unconfirmed";
+  start?: "waiting" | "rejected" | "unconfirmed";
   allOffline?: boolean;
 };
 export type DeviceSceneHistory = "offline" | "session-actions";
@@ -162,6 +162,7 @@ export class DeviceSceneRelay {
         if (primary && this.options.projects === "loading") return;
         return { ...ok, type: "list_slots_result", result: { items: primary ? this.slots : [...(this.options.studioSlots ?? [])] } };
       case "start_slot": {
+        if (this.options.start === "waiting") return;
         if (this.options.start === "rejected") return { ...head, type: "start_slot_result", status: "error", error: { code: "missing_credentials" } };
         const slot = this.updateSlot({ slot_id: STARTED_ID, project_id: request.project_id, session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee06", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee07", state: "ready" });
         return { ...ok, type: "start_slot_result", result: { operation: request.type, slot } };

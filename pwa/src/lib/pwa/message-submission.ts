@@ -33,6 +33,8 @@ export function attachmentRetryDecision(input: {
 export function submitMessage(input: {
   text: string;
   attachments?: readonly AttachmentDescriptor[];
+  /** 乐观首发沿用气泡身份，仍由运行时分配实际发送请求 ID。 */
+  clientRequestId?: string;
   scope: TimelineScope | null;
   channel: PeerChannel | null;
   online: boolean;
@@ -60,9 +62,10 @@ export function submitMessage(input: {
   const capture = following ? input.capture() : null;
   let prepared;
   try {
+    const requestIds = input.clientRequestId ? { clientRequestId: input.clientRequestId, requestId: crypto.randomUUID() } : undefined;
     prepared = input.attachments?.length
-      ? runtime.sendUserWithAttachments(input.text, input.attachments, undefined, { queueExpected: input.queueExpected })
-      : runtime.sendUser(input.text, undefined, undefined, { queueExpected: input.queueExpected });
+      ? runtime.sendUserWithAttachments(input.text, input.attachments, requestIds, { queueExpected: input.queueExpected })
+      : runtime.sendUser(input.text, undefined, requestIds, { queueExpected: input.queueExpected });
   } catch (error) {
     input.onPrepareError?.(error);
     return "not-handled";

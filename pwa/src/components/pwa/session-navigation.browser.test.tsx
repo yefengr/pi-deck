@@ -397,6 +397,17 @@ test("switching to an online computer without projects emits a locked null proje
   } finally { await screen.unmount(); }
 });
 
+test("the selected project stays visible while its project list is refreshing", async () => {
+  const screen = await renderPwa(<ComposerHarness devices={[{ ...targetDevices[0], loading: true }]} onEvent={noop} />);
+  try {
+    const project = screen.getByTestId("chat-target-project");
+    await expect.element(project).toHaveTextContent("Project A");
+    await project.click();
+    await expect.element(screen.getByRole("menu").getByText("Loading projects…", { exact: true })).toBeVisible();
+    await expect.element(project).toHaveTextContent("Project A");
+  } finally { await screen.unmount(); }
+});
+
 test.each([
   { loading: true, error: undefined, label: "Loading projects…" },
   { loading: false, error: "/private/host/path: raw failure", label: "Could not load projects." },

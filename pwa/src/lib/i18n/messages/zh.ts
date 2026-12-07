@@ -532,6 +532,7 @@ export const zh: Messages = {
     deliveryUnknown: "尚未确认",
     deliveryCheck: "核对状态",
     deliveryRetry: "重试发送",
+    launchUnconfirmed: "启动结果尚未确认",
     deliveryUnsupported: "更新 Pi 扩展后可核对",
     deliveryOffline: "连接恢复后可核对",
     deliveryTargetUnavailable: "原目标已不可用，内容仅供复制",

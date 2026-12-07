@@ -77,10 +77,10 @@ function inlineKind(value: ComposerOverlay): InlinePanelKind | null {
   return value === "commands" || value === "model" ? value : null;
 }
 
-function SendStopIcons({ showStop = false, busy = false }: { showStop?: boolean; busy?: boolean }) {
+function SendStopIcons({ showStop = false }: { showStop?: boolean }) {
   return <span className="pwa-composer-action-icons" data-stop={showStop || undefined} aria-hidden="true">
-    <span className="pwa-composer-action-send">{!showStop && busy ? <LoaderCircle className="pwa-spin" size={20} /> : <ArrowUp size={20} />}</span>
-    <span className="pwa-composer-action-stop">{showStop && busy ? <LoaderCircle className="pwa-spin" size={20} /> : <Square size={16} fill="currentColor" />}</span>
+    <span className="pwa-composer-action-send"><ArrowUp size={20} /></span>
+    <span className="pwa-composer-action-stop"><Square size={16} fill="currentColor" /></span>
   </span>;
 }
 
@@ -378,8 +378,8 @@ const MessageComposerContent = memo(function MessageComposerContent({
             {shownThinking !== null ? <span className="pwa-composer-model-thinking" aria-hidden="true"> · {shownThinking}</span> : null}
             {modelPending ? <LoaderCircle className="pwa-spin pwa-operation-model-pending" size={16} aria-label={t.operationFeedback.modelPending} /> : null}
           </UnstyledButton>
-          {showStop ? <ActionIcon className="pwa-composer-stop" variant="filled" type="button" onClick={onStop} disabled={stopping || newSessionPending} aria-label={stopLabel} title={stopLabel} aria-busy={stopping || undefined}><SendStopIcons showStop busy={stopping} /></ActionIcon>
-            : <ActionIcon className="pwa-composer-send" variant="filled" type="submit" data-testid={newSession ? "chat-first-send" : undefined} onMouseDown={keepComposerFocus} disabled={sendDisabled} aria-label={sendLabel} title={sendLabel} aria-busy={launchPending || undefined}><SendStopIcons busy={launchPending} /></ActionIcon>}
+          {showStop ? <ActionIcon className="pwa-composer-stop" variant="filled" type="button" onClick={onStop} disabled={stopping || newSessionPending} aria-label={stopLabel} title={stopLabel} aria-busy={stopping || undefined}><SendStopIcons showStop /></ActionIcon>
+            : <ActionIcon className="pwa-composer-send" variant="filled" type="submit" data-testid={newSession ? "chat-first-send" : undefined} onMouseDown={keepComposerFocus} disabled={sendDisabled} aria-label={sendLabel} title={sendLabel} aria-busy={launchPending || undefined}><SendStopIcons /></ActionIcon>}
         </div>
       </div>
     </div>
