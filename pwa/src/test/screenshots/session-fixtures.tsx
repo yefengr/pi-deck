@@ -77,6 +77,7 @@ const harness = vi.hoisted(() => ({
   modelOutcome: "ready" as "ready" | "loading" | "error",
   offlineSlot: undefined as SessionWorkspaceOptions["offlineSlot"],
   context: undefined as SessionWorkspaceOptions["context"],
+  holdStop: false,
 }));
 
 vi.mock("@/lib/pi-deck/relay-client", () => ({
@@ -106,6 +107,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
     sendRoute(route: OwnerRoute) {
       if (this.state !== "open" || route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
+      if (request.type === "stop_slot" && harness.holdStop) return true;
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const response: ControlResponse | null = request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
@@ -187,6 +189,7 @@ beforeEach(() => {
   harness.modelOutcome = "ready";
   harness.offlineSlot = undefined;
   harness.context = undefined;
+  harness.holdStop = false;
 });
 afterEach(() => {
   metadata.remove();
@@ -273,6 +276,7 @@ type SessionWorkspaceOptions = {
   history?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
   resumeDraft?: string;
+  holdStop?: boolean;
 };
 
 export async function mountSessionWorkspace(layout: SceneLayout, options: SessionWorkspaceOptions = {}) {
@@ -281,6 +285,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   harness.modelOutcome = options.modelOutcome ?? "ready";
   harness.offlineSlot = options.offlineSlot;
   harness.context = options.context;
+  harness.holdStop = options.holdStop ?? false;
   await seedWorkspace(options);
   if (options.resumeDraft !== undefined) {
     writeStoredDrafts({ [JSON.stringify([DEVICE, "resume", SHOP.endpoint_id, SESSION])]: options.resumeDraft });

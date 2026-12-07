@@ -25,12 +25,6 @@
 .pwa-enter-after-settle { animation-delay: var(--pwa-duration-collapse-settle); animation-fill-mode: backwards; }
 /* 本端气泡只淡入，位移由同一时钟的跟随滚动承担，不叠加第二种位移。 */
 .pwa-user-message-in { animation: pwa-row-enter var(--pwa-duration-message-in) var(--pwa-ease-content); }
-/* 空会话的第一条消息没有跟随滚动：等空态提示淡出（fade）后再从下方上移并淡入，期间保持起始帧。 */
-.pwa-user-message-in.pwa-user-message-after-empty { animation-name: pwa-user-message-in; animation-delay: var(--pwa-duration-fade); animation-fill-mode: backwards; }
-@keyframes pwa-user-message-in {
-  from { opacity: 0; transform: translateY(calc(var(--pwa-message-shift) * var(--pwa-motion-shift))); }
-  to { opacity: 1; transform: translateY(0); }
-}
 .pwa-delivery-status { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 0 4px; margin: 4px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
 /* 明确失败沿用状态色语义；文字本身已说明原因，不靠颜色单独传递状态。 */
 .pwa-delivery-status[data-delivery="failed"] { color: var(--pwa-error); }
@@ -108,15 +102,14 @@
  * 首条消息出现后空态提示原位淡出：提示改为绝对定位，外层容器高度为零且没有文档流内容，
  * 外边距可穿过它，后续内容与提示移除后的位置一致，移除时不跳动。
  */
-.pwa-chat-empty-slot[data-leaving] { position: relative; height: 0; }
-.pwa-chat-empty-slot[data-leaving] > .pwa-chat-empty { position: absolute; top: 0; inset-inline: 0; opacity: 0; }
-/* 穿过后容器位于前一行下外边距之后，提示不再与它合并：按前一行的下外边距（提示行 16、更早记录 12）扣回，保持原位。 */
-.pwa-timeline-notice + .pwa-chat-empty-slot[data-leaving] > .pwa-chat-empty { margin-top: calc(48px - 16px); }
-.pwa-earlier + .pwa-chat-empty-slot[data-leaving] > .pwa-chat-empty { margin-top: calc(48px - 12px); }
-.pwa-chat-empty { transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); display: grid; gap: 4px; margin: 48px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); text-align: center; }
+.pwa-chat-empty-slot { display: grid; place-items: center; height: 100%; }
+.pwa-chat-empty-slot > .pwa-chat-new-content { transition: opacity var(--pwa-duration-empty-out) var(--pwa-ease-exit); }
+.pwa-message-list[data-empty-leaving] { position: relative; }
+.pwa-chat-empty-slot[data-leaving] { display: block; height: 0; }
+.pwa-chat-empty-slot[data-leaving] > .pwa-chat-new-content { position: absolute; top: var(--pwa-empty-center, 0px); inset-inline: 0; margin-inline: auto; transform: translateY(-50%); opacity: 0; }
+.pwa-message-list[data-empty-leaving] > :not(.pwa-chat-empty-slot, .pwa-earlier, .pwa-timeline-notice:not(.pwa-timeline-gap)) { visibility: hidden; }
+.pwa-chat-empty { display: grid; margin: 48px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); text-align: center; }
 .pwa-chat-empty p { margin: 0; }
-/* 新会话的上下文：目录 · 模型 · 思考级别，发送前确认对象。 */
-.pwa-chat-empty .pwa-chat-empty-context { font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); overflow-wrap: anywhere; }
 .pwa-timeline-notice { margin: 0 0 16px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); text-align: center; }
 /* 时间线中间的未保存区间：与相邻消息拉开同样的间距。 */
 .pwa-timeline-notice.pwa-timeline-gap { margin: 16px 0; }

@@ -36,6 +36,7 @@ type UseTimelineOptions = {
   reportHistoryFailure: (message: string) => void;
   reportRecoveryFailure?: (message: string) => void;
   clearRecoveryFailure?: () => void;
+  observeDelivery?: (change: TimelineRuntimeChange, scope: TimelineScope | null) => void;
 };
 
 /** 只读历史的本地读取：events 是本地保存的全部正式记录，供附件推算与缺口标记。 */
@@ -67,7 +68,7 @@ function recentContiguousEvents(events: readonly TimelineEvent[]): TimelineEvent
  * 在线会话与只读历史共用的时间线：同一个运行时投影、向前翻页与视口协调。
  * 在线会话经 Relay 握手与补齐；只读历史只读本地记录，不连接、不能发送。
  */
-export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFailure = reportHistoryFailure, clearRecoveryFailure }: UseTimelineOptions) {
+export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFailure = reportHistoryFailure, clearRecoveryFailure, observeDelivery }: UseTimelineOptions) {
   const [items, setItems] = useState<TimelineViewItem[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<number>();
   const [history, setHistory] = useState<TimelineHistoryState | null>(null);
@@ -154,6 +155,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
 
   const applyTimelineChange = useCallback((change: TimelineRuntimeChange, resetDisplay = false) => {
     if (change.pendingCapacityExceeded) reportHistoryFailure("Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.");
+    observeDelivery?.(change, runtimeRef.current.currentScope);
     for (const frame of change.observed) channelRef.current?.send(frame);
     const displayChange = change.observed.length === 0 ? change : { ...change, observed: [] };
     if (replacementGateRef.current) {
@@ -161,7 +163,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       return;
     }
     renderChange(displayChange, resetDisplay);
-  }, [channelRef, renderChange, reportHistoryFailure]);
+  }, [channelRef, observeDelivery, renderChange, reportHistoryFailure]);
 
   const clearTransitionTimer = useCallback(() => {
     if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);

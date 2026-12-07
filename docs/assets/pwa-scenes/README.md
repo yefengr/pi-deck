@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **113 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **116 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -25,7 +25,7 @@
 | 新会话 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
 | 新会话项目目录 | [项目模型列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
-| 首条消息 | [立即显示气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
+| 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
 | 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [单图标会话操作](devices/desktop-session-actions-menu.png) | [在线与离线会话](devices/mobile-cross-device-navigation.png) |
 | 电脑管理 | [已配对电脑面板](devices/desktop-computer-management.png) · [重命名电脑](devices/desktop-rename-computer.png) | [已配对电脑管理](devices/mobile-computer-management.png) · [电脑操作菜单](devices/mobile-computer-actions-menu.png) · [删除配对确认](devices/mobile-remove-pairing-confirm.png) |
 
@@ -33,11 +33,12 @@
 
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
-| 进入会话 | [加载骨架](session/desktop-session-loading.png) · [已连接的空时间线](session/desktop-empty-session.png) · [完整对话与右侧状态卡](session/desktop-conversation.png) · [桌面深色对话](session/desktop-conversation-dark.png) | [实时会话（深色）](session/mobile-conversation-dark.png) · [会话状态抽屉](session/mobile-session-status.png) |
+| 进入会话 | [加载骨架](session/desktop-session-loading.png) · [空热会话复用新会话空态](session/desktop-empty-session.png) · [完整对话与右侧状态卡](session/desktop-conversation.png) · [桌面深色对话](session/desktop-conversation-dark.png) | [空热会话复用新会话空态](session/mobile-empty-session.png) · [实时会话（深色）](session/mobile-conversation-dark.png) · [会话状态抽屉](session/mobile-session-status.png) |
 | 会话状态与反馈 | [上下文占用告警](session/desktop-context-warning.png) · [会话内局部错误](session/desktop-local-status-error.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
 | 运行、排队与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [排队消息与操作](session/desktop-queued-messages.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
 | 运行中的过程组 | [默认折叠与并行工具](session/desktop-running-process-collapsed.png) · [手动展开思考预览](session/desktop-running-thinking-expanded.png) | [默认折叠与并行工具](session/mobile-running-process-collapsed.png) · [手动展开与左缘渐隐](session/mobile-running-thinking-expanded.png) |
 | 断线、历史与恢复 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) · [电脑离线时阅读本地记录](session/desktop-offline-session-reading.png) · [恢复已停止的会话](session/desktop-stopped-resumable.png) · [本地暂无历史缓存](session/desktop-offline-no-cache.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |
+| 停止实例在途 | [保留对话、暂禁恢复](session/desktop-stopping-instance.png) | [隐藏会话状态入口](session/mobile-stopping-instance.png) |
 | 恢复会话后的未发送草稿 | [取回后在输入框继续编辑](session/desktop-retrieved-resume-draft.png) | [显示「取回草稿」入口](session/mobile-retrieve-resume-draft.png) |
 | 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [新会话确认](session/desktop-new-session-confirmation.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [附件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
 | 模型与思考 | [桌面模型列表](session/desktop-model-picker.png) · [思考列表底部与吸顶返回](session/desktop-thinking-levels.png) | [模型列表](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考级别](session/mobile-thinking-levels.png) |

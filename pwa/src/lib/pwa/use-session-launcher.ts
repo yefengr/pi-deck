@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { controlErrorCodeSchema, type ControlErrorCode, type OperationResult, type SlotSummary } from "@pi-deck/protocol/control";
 import { ControlClientError, ControlResponseError, type ControlClient } from "../control/control-client";
 import { OperationLedger, type OperationLedgerInput, type PendingOperation } from "../control/operation-ledger";
+import { isStoppedResult } from "./session-stop-projection";
 
 export type SessionControlErrorCode = ControlErrorCode | "transport" | "local" | "unknown";
 
@@ -10,6 +11,7 @@ export type UseSessionLauncherOptions = {
   deviceIds: readonly string[];
   getControlClient: (deviceId: string) => ControlClient | null;
   refresh: (deviceId: string) => Promise<void>;
+  beginStop?: (deviceId: string, client: ControlClient, slot: SlotSummary) => ((result: SlotSummary | null) => void) | null;
   onError: (code: SessionControlErrorCode) => void;
   onSettledFailure?: (deviceId: string, requestId: string) => void;
 };
@@ -265,23 +267,26 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     if (!runtime || !isSendable(slot)) return;
     const binding = bind(deviceId);
     if (!binding) return;
-    const finish = track(binding, `stop:${deviceId}:${slot.slot_id}`);
+    const active = currentOptions(binding);
+    if (!active) return;
+    const finish = track(binding, JSON.stringify(["stop", deviceId, slot.slot_id, runtime, slot.session_id]));
     if (!finish) return;
+    const project = active.beginStop?.(deviceId, binding.client, slot);
+    if (project === null) { finish(); return; }
+    let settled: SlotSummary | null = null;
     try {
       const result = await binding.client.stopSlot(slot.slot_id, runtime);
-      const active = currentOptions(binding);
-      if (!active) return;
-      if (result.slot_id !== slot.slot_id || result.session_id !== slot.session_id || (result.runtime_instance_id && result.runtime_instance_id !== runtime)) {
-        active.onError("unknown");
-        return;
-      }
-      refresh(binding);
+      const latest = currentOptions(binding);
+      if (!latest) return;
+      if (isStoppedResult(slot, result)) settled = result;
+      else latest.onError("unknown");
     } catch (reason) {
-      const active = currentOptions(binding);
-      if (!active) return;
-      if (reason instanceof ControlResponseError) refresh(binding);
-      active.onError(errorCode(reason));
-    } finally { finish(); }
+      currentOptions(binding)?.onError(errorCode(reason));
+    } finally {
+      project?.(settled);
+      refresh(binding, true);
+      finish();
+    }
   }, [bind, currentOptions, refresh, track]);
 
   return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, stop };

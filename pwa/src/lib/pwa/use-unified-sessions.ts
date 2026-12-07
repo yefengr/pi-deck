@@ -3,6 +3,7 @@ import { controlErrorCodeSchema, type ControlErrorCode, type ProjectSummary, typ
 import { ControlClient, ControlClientError, ControlResponseError, type ControlTransport } from "../control/control-client";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import type { TimelineSessionSummary } from "./timeline-store";
+import { SessionStopProjection, matchesStopTarget, type StopTarget } from "./session-stop-projection";
 import {
   buildUnifiedSessions,
   type PairedSessionDevice,
@@ -41,6 +42,8 @@ export type UnifiedSessions = UnifiedSessionGroups & {
   loadMoreProjects: (deviceId: string) => Promise<void>;
   /** 写操作复用当前读通道；换代、离线或撤销配对后不得借旧通道操作。 */
   getControlClient: (deviceId: string) => ControlClient | null;
+  beginStop: (deviceId: string, client: ControlClient, slot: SlotSummary) => ((result: SlotSummary | null) => void) | null;
+  blocksSessionWrites: (target: StopTarget) => boolean;
 };
 
 type Page<T> = { items: T[]; next_cursor?: string };
@@ -48,6 +51,7 @@ type ReadTask = { first: boolean; sent: boolean; promise: Promise<void> };
 type Pager<T> = {
   read: (cursor?: string) => Promise<Page<T>>;
   itemId: (item: T) => string;
+  beginPage?: () => (page: T[], append: boolean) => T[];
   items: T[];
   cursor?: string;
   error: UnifiedSessionReadError | null;
@@ -62,6 +66,7 @@ type DeviceReader = {
   readonly runtimeId: string;
   readonly slots: Pager<SlotSummary>;
   readonly projects: Pager<ProjectSummary>;
+  readonly stops: SessionStopProjection;
   endpointSet: string;
   closed: boolean;
 };
@@ -93,14 +98,15 @@ function closeReader(reader: DeviceReader): void {
   reader.client.close();
 }
 
-function snapshot({ relay, runtimeId, slots, projects }: DeviceReader): ReaderSnapshot {
+function snapshot({ relay, runtimeId, slots, projects, stops }: DeviceReader): ReaderSnapshot {
   const slotsLoading = Boolean(slots.task || slots.queuedRefresh);
   const projectsLoading = Boolean(projects.task || projects.queuedRefresh);
   const loading = slotsLoading || projectsLoading;
   const error = slots.error ?? projects.error;
   return { relay, state: {
-    controlRuntimeId: runtimeId, controlReady: slots.loaded && projects.loaded && !loading && error === null,
-    slots: slots.items, projects: projects.items, loading, error, slotsLoading, projectsLoading,
+    controlRuntimeId: runtimeId, controlReady: slots.loaded && projects.loaded && error === null,
+    slots: slots.items, projects: projects.items, pendingStops: stops.pendingSlots, stoppedRuntimes: stops.residualRuntimes,
+    loading, error, slotsLoading, projectsLoading,
     slotCursor: slots.cursor, projectCursor: projects.cursor, slotError: slots.error, projectError: projects.error,
   } };
 }
@@ -132,9 +138,10 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
       if (!isCurrent()) return;
       task.sent = true;
       try {
+        const merge = pager.beginPage?.();
         const { page, append } = await readPage(pager.read, cursor);
         if (!isCurrent()) return;
-        pager.items = [...new Map([...(append ? pager.items : []), ...page.items].map((item) => [pager.itemId(item), item])).values()];
+        pager.items = merge ? merge(page.items, append) : [...new Map([...(append ? pager.items : []), ...page.items].map((item) => [pager.itemId(item), item])).values()];
         pager.cursor = page.next_cursor;
         pager.loaded = true;
         pager.error = null;
@@ -186,6 +193,7 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, c
       const endpointSet = endpointSetKey(device);
       const reader = readers.current.get(id);
       if (reader) {
+        if (reader.stops.observeDiscovery(device)) publish();
         if (reader.endpointSet === endpointSet) continue;
         reader.endpointSet = endpointSet;
         void refreshReader(reader, publish);
@@ -193,9 +201,13 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, c
       }
       const client = new ControlClient({ relay: transport, deviceId: id, controlRuntimeId: device.controlRuntimeId });
       const next: DeviceReader = {
-        relay: transport, client, runtimeId: device.controlRuntimeId, endpointSet, closed: false,
+        relay: transport, client, runtimeId: device.controlRuntimeId, endpointSet, closed: false, stops: new SessionStopProjection(),
         slots: makePager((cursor) => client.listSlots(cursor), (item) => item.slot_id),
         projects: makePager((cursor) => client.listProjects(cursor), (item) => item.project_id),
+      };
+      next.slots.beginPage = () => {
+        const before = next.stops.epoch;
+        return (items, append) => next.stops.mergePage(before, next.slots.items, items, append);
       };
       readers.current.set(id, next);
       void refreshReader(next, publish);
@@ -224,6 +236,30 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, c
     const discovered = current.onlineDevices.get(deviceId);
     if (discovered?.deviceId !== deviceId || discovered.controlRuntimeId !== reader.runtimeId) return null;
     return current.devices.some((device) => device.deviceId === deviceId) ? reader.client : null;
+  }, []);
+  const beginStop: UnifiedSessions["beginStop"] = useCallback((deviceId, client, slot) => {
+    const reader = readers.current.get(deviceId);
+    if (!reader || getControlClient(deviceId) !== client || reader.client !== client) return null;
+    if (!reader.slots.loaded || !reader.projects.loaded || reader.slots.error || reader.projects.error) return null;
+    const current = reader.slots.items.find((item) => item.slot_id === slot.slot_id);
+    if (!current || current.session_id !== slot.session_id || current.project_id !== slot.project_id || current.runtime_instance_id !== slot.runtime_instance_id
+      || (current.state !== "running" && current.state !== "ready")) return null;
+    const token = reader.stops.begin(slot);
+    if (!token) return null;
+    publish();
+    return (result) => {
+      if (reader.closed || readers.current.get(deviceId) !== reader) return;
+      const discovery = targets.current.onlineDevices.get(deviceId);
+      reader.slots.items = reader.stops.finish(slot, token, result, reader.slots.items, discovery);
+      publish();
+    };
+  }, [getControlClient, publish]);
+  const blocksSessionWrites = useCallback((target: StopTarget) => {
+    const reader = readers.current.get(target.deviceId);
+    if (!reader || reader.closed) return false;
+    return reader.stops.residualRuntimes.get(target.endpointId) === target.runtimeInstanceId || reader.stops.pendingSlots.some((slot) =>
+      slot.runtime_instance_id && matchesStopTarget({ deviceId: target.deviceId, endpointId: slot.slot_id,
+        runtimeInstanceId: slot.runtime_instance_id, sessionId: slot.session_id }, target));
   }, []);
   const refresh = useCallback(async (deviceId?: string) => {
     if (deviceId === undefined) {
@@ -259,5 +295,5 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, c
   }, [devices, discovery, relay, snapshots]);
   const groups = useMemo(() => buildUnifiedSessions({ devices, reads: deviceReads, onlineDevices: discovery, histories, completedEndpoints }),
     [devices, deviceReads, discovery, histories, completedEndpoints]);
-  return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient };
+  return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient, beginStop, blocksSessionWrites };
 }

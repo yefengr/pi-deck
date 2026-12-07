@@ -102,19 +102,20 @@ export function TargetSelectionTray({ target, devices, onSelect, onMore, disable
   </div></div>;
 }
 
-export function NewSessionWorkspace({ devices, onManage }: NewSessionWorkspaceProps) {
+export function SessionEmptyContent({ offline = false, onManage }: { offline?: boolean; onManage?: () => void }) {
   const { t } = useI18n();
-  const hasOnline = devices.some((entry) => entry.online);
-  return <div className="pwa-chat-new-workspace">
-    <div className="pwa-chat-new-content">
-      <BrandMark size={36} className="pwa-brand-mark pwa-chat-new-mark" />
-      <h1>{hasOnline ? t.chat.startNew : t.chat.noOnlineComputers}</h1>
-      {!hasOnline ? <>
-        <p>{t.chat.noOnlineNote}</p>
-        {onManage ? <Button variant="default" type="button" onClick={onManage}>{t.chat.manageComputers}</Button> : null}
-      </> : null}
-    </div>
+  return <div className="pwa-chat-new-content">
+    <BrandMark size={36} className="pwa-brand-mark pwa-chat-new-mark" />
+    <h1>{offline ? t.chat.noOnlineComputers : t.chat.startNew}</h1>
+    {offline ? <>
+      <p>{t.chat.noOnlineNote}</p>
+      {onManage ? <Button variant="default" type="button" onClick={onManage}>{t.chat.manageComputers}</Button> : null}
+    </> : null}
   </div>;
+}
+
+export function NewSessionWorkspace({ devices, onManage }: NewSessionWorkspaceProps) {
+  return <div className="pwa-chat-new-workspace"><SessionEmptyContent offline={!devices.some((entry) => entry.online)} onManage={onManage} /></div>;
 }
 
 type LaunchComposerProps = {
@@ -122,17 +123,18 @@ type LaunchComposerProps = {
   onDraftChange: (draft: string) => void;
   onSend: () => void;
   disabled: boolean;
+  actionsDisabled?: boolean;
   busy: boolean;
   notice?: ReactNode;
   onResume?: () => void;
   newSession?: boolean;
 };
 
-export function LaunchComposer({ draft, onDraftChange, onSend, disabled, busy, notice, onResume, newSession = false }: LaunchComposerProps) {
+export function LaunchComposer({ draft, onDraftChange, onSend, disabled, actionsDisabled = false, busy, notice, onResume, newSession = false }: LaunchComposerProps) {
   const { t } = useI18n();
   const [enterSends] = useEnterSends();
   const composing = useRef(false);
-  const canSend = !disabled && !busy && draft.trim().length > 0;
+  const canSend = !disabled && !actionsDisabled && !busy && draft.trim().length > 0;
   const placeholder = newSession ? t.chat.firstMessage : disabled ? t.composer.readOnlyPlaceholder : t.composer.placeholder;
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const nativeEvent = event.nativeEvent;
@@ -150,7 +152,7 @@ export function LaunchComposer({ draft, onDraftChange, onSend, disabled, busy, n
       {notice || onResume || busy ? <div className="pwa-chat-launch-notice">
         {busy ? <LoaderCircle size={16} className="pwa-spin" aria-hidden="true" /> : null}
         <span role="status">{notice ?? (onResume ? t.chat.resumeNotice : null)}</span>
-        {onResume ? <Button className="pwa-chat-resume" data-testid="chat-resume" variant="transparent" type="button" onClick={onResume} disabled={disabled || busy}>{t.chat.resume}</Button> : null}
+        {onResume ? <Button className="pwa-chat-resume" data-testid="chat-resume" variant="transparent" type="button" onClick={onResume} disabled={disabled || actionsDisabled || busy}>{t.chat.resume}</Button> : null}
       </div> : null}
       <div className="pwa-chat-launch-main">
         <Textarea data-testid="chat-first-input" className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} value={draft} placeholder={placeholder} aria-label={placeholder} readOnly={disabled || busy} onChange={(event) => onDraftChange(event.currentTarget.value)} onKeyDown={handleKeyDown} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} autosize minRows={1} maxRows={6} />

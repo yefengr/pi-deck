@@ -6,7 +6,7 @@ import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "../control/control-client";
 import type { PendingOperation } from "../control/operation-ledger";
-import { useSessionLauncher, type SessionLauncher } from "./use-session-launcher";
+import { useSessionLauncher, type SessionLauncher, type UseSessionLauncherOptions } from "./use-session-launcher";
 import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";
 
 const identity = (n: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(n)));
@@ -76,6 +76,7 @@ type HarnessOptions = {
   ownerId: string | null;
   devices: readonly { deviceId: string }[];
   discovered: readonly DiscoveredDevice[];
+  beginStop?: UseSessionLauncherOptions["beginStop"];
 };
 type HarnessResult = { launcher: SessionLauncher; reader: UnifiedSessions };
 
@@ -85,10 +86,10 @@ async function mount(options: Partial<HarnessOptions> = {}) {
   const relay = new ProbeRelay();
   let props: HarnessOptions = { relay, ownerId: OWNER, devices: DEVICES, discovered: [discovery()], ...options };
   let latest!: HarnessResult;
-  function Harness({ relay, ownerId, devices, discovered }: HarnessOptions) {
+  function Harness({ relay, ownerId, devices, discovered, beginStop }: HarnessOptions) {
     const reader = useUnifiedSessions({ relay, devices, onlineDevices: new Map(discovered.map((item) => [item.deviceId, item])), histories: HISTORIES });
     const launcher = useSessionLauncher({ ownerId, deviceIds: devices.map((device) => device.deviceId), getControlClient: reader.getControlClient,
-      refresh: reader.refresh, onError, onSettledFailure });
+      refresh: reader.refresh, beginStop, onError, onSettledFailure });
     useLayoutEffect(() => { latest = { launcher, reader }; }, [launcher, reader]);
     return null;
   }
@@ -274,6 +275,26 @@ test("drops late direct results across discovery and Relay changes without clear
   expect(pending()).toHaveLength(1);
   await vi.waitFor(() => expect(relay.requests("get_operation_result")).toHaveLength(2));
   expect(relay.requests("start_slot")).toHaveLength(2);
+});
+
+test.each(["wrong project", "wrong state", "timeout"] as const)("a stop %s rolls back once and starts only a read refresh", async (mode) => {
+  const project = vi.fn();
+  const app = await mount({ beginStop: () => project });
+  const { relay } = app;
+  await vi.waitFor(() => expect(app.get().reader.deviceReads.get(DEVICE)?.controlReady).toBe(true));
+  const reads = relay.requests("list_slots").length;
+  if (mode === "timeout") vi.useFakeTimers();
+  try {
+    const stopping = app.get().launcher.stop(DEVICE, READY);
+    const [sent] = relay.requests("stop_slot");
+    if (mode === "timeout") await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
+    else relay.reply(sent, { type: "stop_slot_result", status: "ok", result: mode === "wrong state" ? READY : { ...STOPPED, project_id: OTHER_PROJECT } });
+    await stopping;
+    expect(project.mock.calls).toEqual([[null]]);
+    expect(app.onError.mock.calls).toEqual([[mode === "timeout" ? "transport" : "unknown"]]);
+    await vi.waitFor(() => expect(relay.requests("list_slots")).toHaveLength(reads + 1));
+    expect(relay.requests("stop_slot")).toHaveLength(1);
+  } finally { vi.useRealTimers(); await app.unmount(); }
 });
 
 test("checks resume identity, gates unsafe state and stop runtime, and settles a known journal failure", async () => {

@@ -90,6 +90,8 @@ describe("timelineActivity", () => {
     // 当前轮已有输出，仍持续显示 Working。
     expect(timelineActivity(list, true, true, () => false).working).toBe(true);
     // 新发送的消息开始新的一轮：已结束的旧轮不影响 Working。
+    const direct: TimelineViewItem = { ...queued, queueInFlight: true };
+    expect(timelineActivity(entries([text("a"), direct]), true, true, group => group === "g1").working).toBe(true);
     const fresh: TimelineViewItem = { ...queued, queued: undefined, delivery: "pending" };
     const sent = timelineActivity(entries([text("a"), fresh]), true, true, group => group === "g1");
     expect(sent.working).toBe(true);

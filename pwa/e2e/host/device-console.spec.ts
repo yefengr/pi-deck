@@ -235,6 +235,84 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队�
   } finally { await Promise.all(contexts.map((context) => context.close())); await world.cleanup(); }
 });
 
+test("真实 Host：冷启动首条直接在途，顶栏停止即时保留对话并在确认后恢复", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
+  try {
+    await world.cli("project", "add", world.project);
+    await world.host(); await world.online(); await prepareContext(context, world);
+    const page = await context.newPage();
+    const wire = await observeWire(page, world, { holdStopResult: true });
+    await pairPage(page, world, wire);
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+    expect(await world.cli("ps")).toHaveLength(0);
+    await main.evaluate((node) => {
+      const initial = node.querySelector(".pwa-chat-empty-slot");
+      const phases: string[] = [];
+      const watch = new MutationObserver(() => {
+        const slot = node.querySelector(".pwa-chat-empty-slot");
+        const phase = !slot ? "gone" : slot !== initial ? "remounted" : slot.hasAttribute("data-leaving") ? "leaving" : "initial";
+        if (phases.at(-1) !== phase) phases.push(phase);
+        if (node.textContent?.includes("向 Pi 发送消息开始。") || node.querySelector(".pwa-chat-empty:not(.pwa-chat-empty-slot *)")) {
+          node.setAttribute("data-test-unexpected-empty", "true");
+        }
+        node.setAttribute("data-test-empty-phases", phases.filter((value) => value !== "initial").join(","));
+      });
+      watch.observe(node, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-leaving"] });
+    });
+    const prompt = "空闲首条直接进入在途";
+    await startLiveSession(page, wire, prompt);
+    const received = (type: string) => wire.received.map(inner).filter((frame) => frame?.type === type);
+    const sent = (type: string) => wire.sent.map(inner).filter((frame) => frame?.type === type);
+    expect(sent("start_slot")).toHaveLength(1);
+    expect(sent("user_message")).toEqual([expect.objectContaining({ text: prompt })]);
+    const clientId = sent("user_message")[0]!.client_request_id;
+    const snapshots = () => received("queued_message_state").map((frame) => frame?.items as { id: unknown; editable: boolean }[]);
+    await expect.poll(() => snapshots().at(-1)).toEqual([]);
+    expect(snapshots().flat().filter((item) => item.id === clientId).map((item) => item.editable)).toEqual([false]);
+    await expect(main).toHaveAttribute("data-test-empty-phases", "leaving,gone");
+    expect(await main.getAttribute("data-test-unexpected-empty")).toBeNull();
+    const original = (await world.cli("ps"))[0];
+
+    await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
+    const topbar = main.locator(".pwa-title-bar");
+    const status = topbar.getByRole("button", { name: "会话状态", exact: true });
+    await expect(status).toBeVisible();
+    await main.evaluate((node) => {
+      const watch = new MutationObserver(() => {
+        if (node.textContent?.includes("状态未更新") || node.querySelector('[placeholder="无法发送消息"]')) {
+          node.setAttribute("data-test-stop-flash", "true");
+        }
+      });
+      watch.observe(node, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["placeholder"] });
+    });
+    await topbar.getByRole("button", { name: "停止实例", exact: true }).click();
+    await expect(topbar.locator(".pwa-title-bar-heading").getByText("已停止", { exact: true })).toBeVisible();
+    await expect(status).toHaveCount(0);
+    await expect(page.getByTestId("chat-resume")).toBeDisabled();
+    await expect(firstMessageInput(page)).toHaveAttribute("placeholder", "向 Pi 发送消息…");
+    await expect(reply(page)).toBeVisible();
+    expect(sent("stop_slot")).toEqual([expect.objectContaining({ slot_id: original.slot_id, runtime_instance_id: original.runtime_instance_id })]);
+    await expect.poll(() => received("stop_slot_result")).toEqual([expect.objectContaining({ status: "ok" })]);
+    await expect(page.getByTestId("chat-resume")).toBeDisabled();
+    wire.releaseStopResult();
+    await expect(page.getByTestId("chat-resume")).toBeEnabled();
+    await expect(status).toHaveCount(0);
+    expect(await main.getAttribute("data-test-stop-flash")).toBeNull();
+    await page.getByTestId("chat-resume").click();
+    await expect(composer(page)).toBeEditable();
+    await expect(reply(page)).toBeVisible();
+    const followup = "恢复后继续原会话";
+    await composer(page).fill(followup);
+    await main.locator(".pwa-composer-send").click();
+    await expect(reply(page)).toHaveCount(2);
+    expect(sent("resume_slot")).toEqual([expect.objectContaining({ slot_id: original.slot_id, session_id: original.session_id })]);
+    expect(sent("user_message").map((frame) => frame?.text)).toEqual([prompt, followup]);
+    expect(world.inputs).toHaveLength(2);
+  } finally { await context.close(); await world.cleanup(); }
+});
+
 test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦点/Escape", async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });

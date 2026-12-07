@@ -17,6 +17,8 @@ export type UnifiedSession = {
   liveness: SessionLiveness;
   canResume: boolean;
   canStop: boolean;
+  stopPending?: boolean;
+  stopRuntimeId?: string;
   working: boolean;
   completedUnseen: boolean;
   updatedAt?: number;
@@ -35,6 +37,8 @@ export type UnifiedSessionDeviceRead = {
   readonly controlReady: boolean;
   readonly slots: readonly SlotSummary[];
   readonly projects: readonly ProjectSummary[];
+  readonly pendingStops?: readonly SlotSummary[];
+  readonly stoppedRuntimes?: ReadonlyMap<string, string>;
 };
 
 /** 外层键必须是 wire deviceId；现有仅含 endpointId 的完成信号不能直接传入。 */
@@ -79,32 +83,40 @@ function addDeviceSessions(
   histories: Map<string, TimelineSessionSummary>,
   completed: ReadonlySet<string> | undefined,
 ): void {
-  const endpoints = new Map(discovery?.endpoints.map((endpoint) => [endpoint.endpoint_id, endpoint]));
+  const endpoints = new Map(discovery?.endpoints.filter((endpoint) => read?.stoppedRuntimes?.get(endpoint.endpoint_id) !== endpoint.runtime_instance_id)
+    .map((endpoint) => [endpoint.endpoint_id, endpoint]));
   const projects = new Map(read?.projects.map((project) => [project.project_id, project.name]));
   const controlReady = Boolean(discovery && read?.controlReady);
-  for (const slot of read?.slots ?? []) {
+  const pending = new Map(read?.pendingStops?.map((slot) => [slot.slot_id, slot]));
+  const slots = new Map([...pending, ...(read?.slots ?? []).map((slot) => [slot.slot_id, slot] as const)]);
+  for (const slot of slots.values()) {
     const key = sessionKey(deviceId, slot.slot_id, slot.session_id);
     const history = histories.get(key);
     histories.delete(key);
     const discovered = endpoints.get(slot.slot_id);
-    const endpoint = discovered && discovered.runtime_instance_id === slot.runtime_instance_id ? discovered : undefined;
-    if (endpoint) endpoints.delete(slot.slot_id);
+    const attempt = pending.get(slot.slot_id);
+    const stopPending = Boolean(attempt && discovery && slot.session_id === attempt.session_id && slot.project_id === attempt.project_id
+      && (slot.runtime_instance_id === undefined || slot.runtime_instance_id === attempt.runtime_instance_id)
+      && (!discovered || discovered.runtime_instance_id === attempt.runtime_instance_id));
+    const endpoint = !stopPending && discovered && discovered.runtime_instance_id === slot.runtime_instance_id ? discovered : undefined;
+    if (endpoint || stopPending) endpoints.delete(slot.slot_id);
     const live = slot.state === "ready" || slot.state === "running";
     const transition = slot.state === "starting" || slot.state === "stopping";
     const resumable = slot.state === "stopped" || slot.state === "failed" || slot.state === "crashed";
-    const working = Boolean(discovery && (transition || endpoint?.metadata.working));
+    const working = Boolean(!stopPending && discovery && (transition || endpoint?.metadata.working));
     const projectName = projects.get(slot.project_id);
-    const liveness: SessionLiveness = !discovery ? "device_offline"
+    const liveness: SessionLiveness = stopPending ? "stopped" : !discovery ? "device_offline"
       : slot.state === "unknown" ? "unknown"
       : transition || live && endpoint ? "online"
       : resumable && !discovered ? "stopped" : "unverified";
-    const group = discovery && (live || transition) ? groups.online : groups.offline;
+    const group = !stopPending && discovery && (live || transition) ? groups.online : groups.offline;
     group.push({
       key, deviceId, slotId: slot.slot_id, endpointId: slot.slot_id, projectId: slot.project_id, projectName,
       sessionId: slot.session_id, title: history?.name?.trim() || fallbackTitle(slot.session_id, projectName ?? endpoint?.metadata.name),
       liveness, working, completedUnseen: Boolean(endpoint && !working && completed?.has(endpoint.endpoint_id)),
-      canResume: controlReady && resumable && !discovered,
-      canStop: controlReady && live && endpoint !== undefined,
+      canResume: !stopPending && controlReady && resumable && !discovered,
+      canStop: !stopPending && controlReady && live && endpoint !== undefined,
+      ...(stopPending && { stopPending, stopRuntimeId: attempt?.runtime_instance_id }),
       updatedAt: history?.updatedAt, hasLocalHistory: history !== undefined, slot, history, endpoint,
     });
   }

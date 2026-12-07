@@ -42,7 +42,7 @@ type TestRelay = {
 };
 type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
 const harness = vi.hoisted(() => ({
-  relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false,
+  relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, deferStop: false,
   secondProjects: "empty" as "empty" | "loading" | "error", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
   launchCatalogFailure: false, deferOperationQuery: false,
 }));
@@ -114,7 +114,10 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           if (harness.deferLaunchCommands) return;
           response = { ...head, type: "list_project_commands_result", result: { commands: [], truncated: false } };
         } else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
-        else if (request.type === "stop_slot") response = { ...head, type: "stop_slot_result", result: { ...slot, state: "stopped" } };
+        else if (request.type === "stop_slot") {
+          if (harness.deferStop) return;
+          response = { ...head, type: "stop_slot_result", result: { slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" } };
+        }
         else if (request.type === "start_slot" && harness.deferStart) return;
         else if (request.type === "get_operation_result" && harness.deferOperationQuery) return;
         else response = { ...head, type: `${request.type}_result`, result: { operation: request.type === "resume_slot" ? "resume_slot" : "start_slot", slot } } as ControlResponse;
@@ -132,10 +135,10 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
     frames: ClientFrame[] = [];
     closed = false;
     private receive: (frame: ServerFrame) => void;
-    constructor(options: { channelId: string; onFrame: (frame: ServerFrame) => void }) {
+    constructor(private readonly options: { channelId: string; onFrame: (frame: ServerFrame) => void; canSend?: (frame: ClientFrame) => boolean }) {
       this.channelId = options.channelId; this.receive = options.onFrame; harness.channels.push(this);
     }
-    send(frame: ClientFrame) { if (this.closed) return false; this.frames.push(frame); return true; }
+    send(frame: ClientFrame) { if (this.closed || this.options.canSend?.(frame) === false) return false; this.frames.push(frame); return true; }
     emit(frame: ServerFrame) { this.receive(frame); }
     close() { this.closed = true; }
   },
@@ -152,7 +155,7 @@ beforeEach(async () => {
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
   harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
-  harness.deferOperationQuery = false;
+  harness.deferOperationQuery = false; harness.deferStop = false;
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
@@ -269,6 +272,69 @@ async function enterSession(advanced = false) {
   await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
   return { screen, channel };
 }
+test("hot first send shows Working with a late association, then drops it on verified displayed output", async () => {
+  const { screen, channel } = await enterSession();
+  try {
+    await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
+    await screen.getByPlaceholder("Message your agent…").fill("First hot message");
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    const sent = channel.frames.find((frame) => frame.type === "user_message")!;
+    const emit = (event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) => channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: event.leaf_id, event });
+    const scope = { session_id: SESSION, leaf_id: null, group_id: "our-run", timestamp: 1 };
+    emit({ ...scope, event_id: "committed-user", message_id: "committed-user", event_seq: 1, kind: "user", origin: "pwa", sender_ref: "self", delivery: "normal", status: "committed", blocks: [{ type: "text", text: "First hot message" }] });
+    emit({ ...scope, event_id: "committed-reply", event_seq: 2, kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Early answer, late association" }] });
+    const working = () => document.querySelector(".pwa-turn-activity[data-working]");
+    await expect.element(screen.getByText("Early answer, late association", { exact: true })).toBeVisible();
+    expect(working()).not.toBeNull();
+    expect(document.querySelector(".pwa-composer-stop")).toBeNull();
+    channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+      session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, message_id: "committed-user", group_id: "our-run", status: "committed" });
+    await expect.poll(working).toBeNull();
+    await expect.element(screen.getByText("First hot message", { exact: true })).toBeVisible();
+    expect(document.querySelectorAll(".pwa-message.user")).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["success before handshake", "failure with live draft"] as const)("optimistic instance stop projects a stable disabled recovery composer (%s)", async (mode) => {
+  harness.deferStop = true;
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(true);
+    const channel = await waitForHello();
+    if (mode === "failure with live draft") {
+      readySession(channel, false);
+      await screen.getByPlaceholder("Message your agent…").fill("Keep this online draft");
+    }
+    const list = document.querySelector(".pwa-message-list");
+    const status = screen.getByRole("button", { name: "Session status", exact: true });
+    await expect.element(status).toBeVisible();
+    await screen.getByTestId("chat-session-row").getByRole("button", { name: "Stop instance", exact: true }).click();
+    expect(status.query()).toBeNull();
+    const { route, request } = await waitForControl(({ request }) => request.type === "stop_slot");
+    const row = screen.getByTestId("chat-session-row");
+    await expect.element(row).toHaveAttribute("data-liveness", "stopped");
+    await expect.element(row.getByRole("button", { name: "Resume session" })).toBeDisabled();
+    await expect.element(screen.getByTestId("chat-resume")).toBeDisabled();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("placeholder", "Message your agent…");
+    expect(document.querySelector(".pwa-message-list")).toBe(list);
+    const head = { type: "stop_slot_result" as const, control_version: 1 as const, target_channel_id: request.channel_id, in_reply_to: request.request_id };
+    if (mode === "failure with live draft") {
+      replyControl(harness.relays[0], route, { ...head, status: "error", error: { code: "runtime_error" } });
+      await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("Keep this online draft");
+      await expect.element(row).toHaveAttribute("data-liveness", "online");
+      expect(channel.closed).toBe(false);
+    } else {
+      const stopped = { slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" as const };
+      harness.slots = [stopped];
+      replyControl(harness.relays[0], route, { ...head, status: "ok", result: stopped });
+      await expect.element(screen.getByTestId("chat-resume")).toBeEnabled();
+      expect(document.querySelector(".pwa-message-list")).toBe(list);
+      expect(row.all()).toHaveLength(1);
+      await vi.waitFor(() => expect(channel.closed).toBe(true));
+    }
+  } finally { await screen.unmount(); }
+});
+
 function resetSession(channel: TestChannel) {
   channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
 }
@@ -1264,15 +1330,18 @@ test("the first send immediately opens the conversation and keeps its bubble mou
   const partialViews: string[] = [];
   const main = document.querySelector<HTMLElement>(".pwa-main")!;
   const observer = new MutationObserver(() => {
-    if (main.querySelector(".pwa-message-list") && !main.querySelector(".pwa-message.user")?.textContent?.includes(text)) partialViews.push(main.textContent ?? "");
+    if (!main.querySelector(".pwa-chat-target-tray") && main.querySelector(".pwa-message-list")
+      && !main.querySelector(".pwa-message.user")?.textContent?.includes(text)) partialViews.push(main.textContent ?? "");
   });
   try {
     const input = screen.getByTestId("chat-first-input");
     const send = screen.getByTestId("chat-first-send");
     await expectLaunchPreset(screen, ALPHA, "medium");
     await input.fill(text);
+    const list = main.querySelector(".pwa-message-list");
     observer.observe(main, { childList: true, subtree: true });
     await send.click();
+    expect(main.querySelector(".pwa-message-list")).toBe(list);
     const expectLaunching = async () => {
       await expect.element(screen.getByRole("heading", { name: "Demo", exact: true })).toBeVisible();
       await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("");
@@ -1314,6 +1383,8 @@ test("the first send immediately opens the conversation and keeps its bubble mou
     await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
     expect(main.querySelector(".pwa-message.user")).toBe(bubble);
     expect(partialViews).toEqual([]);
+    expect(main.querySelector('.pwa-turn-activity[data-working="true"]')).not.toBeNull();
+    expect(main.querySelector(".pwa-composer-stop")).toBeNull();
     expect(main.hasAttribute("data-chat-status-card")).toBe(true);
     expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text, session_id: SESSION })]);
     const [models] = modelLists(channel);

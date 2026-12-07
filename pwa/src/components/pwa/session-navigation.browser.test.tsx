@@ -82,6 +82,24 @@ function expectNewButtonAlignment(button: Element) {
   expect(buttonBox.right - labelBox.right).toBeGreaterThan(labelBox.left - buttonBox.left);
 }
 
+test("a focused stop row remains keyboard-openable after moving offline; resume stays disabled", async () => {
+  await page.viewport(1280, 900);
+  const events: string[] = [];
+  const props = navigation((event) => events.push(event));
+  const view = (chat: NonNullable<WorkspaceNavigationProps["chat"]>) => <PwaUiProvider><div className="pwa-root"><DesktopSidebar {...props} chat={chat} /></div></PwaUiProvider>;
+  const screen = await render(view(props.chat!));
+  try {
+    const row = screen.getByTestId("chat-session-row").filter({ hasText: online.title });
+    row.getByRole("button", { name: "Stop instance" }).element().focus();
+    await screen.rerender(view({ ...props.chat!, online: [], offline: [{ ...online, liveness: "stopped", canStop: false, stopPending: true }] }));
+    await expect.element(row.getByRole("button", { name: "Resume session" })).toBeDisabled();
+    await expect.element(row.getByRole("button", { name: online.title })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(events).toContain("select:live");
+    expect(events).not.toContain("resume:live");
+  } finally { await screen.unmount(); }
+});
+
 test("desktop chat renders unified rows and routes only authorized actions", async () => {
   await page.viewport(1280, 900);
   const events: string[] = [];

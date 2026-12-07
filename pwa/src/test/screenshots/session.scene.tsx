@@ -54,9 +54,18 @@ sceneTest(DESKTOP, "initialization and empty conversation", async () => {
   await captureScene("desktop-session-loading");
 
   await ready(channel);
-  await expect.element(page.getByText("向 Pi 发送消息开始。", { exact: true })).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /模型与思考设置，当前 Atlas Pro/ })).toBeVisible();
   await captureScene("desktop-empty-session");
+});
+
+sceneTest(MOBILE, "空热会话在窄屏沿用新会话空态", async () => {
+  await mountSessionWorkspace(MOBILE, { history: false });
+  await ready(await defaultSession());
+  await expect.element(page.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
+  await expect.element(input()).toBeEnabled();
+  await expect.element(page.getByTestId("chat-target-project")).not.toBeInTheDocument();
+  await captureScene("mobile-empty-session");
 });
 
 sceneTest(DESKTOP, "desktop conversation and sidebar history", async () => {
@@ -162,6 +171,28 @@ sceneTest(DESKTOP, "reads the saved conversation of a stopped resumable slot", a
   await expect.element(page.getByTestId("chat-resume")).toBeEnabled();
   await expect.element(input()).not.toHaveAttribute("readonly");
   await captureScene("desktop-stopped-resumable");
+});
+
+async function stopInstanceBeforeResult(layout: SceneLayout) {
+  await openLogin(layout, { holdStop: true });
+  if (layout === DESKTOP) await page.getByRole("button", { name: getMessages().navigation.collapseSidebar, exact: true }).click();
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: getMessages().chat.stop, exact: true }).click();
+  await expect.element(page.getByTestId("chat-resume")).toBeDisabled();
+  await expect.element(page.getByTestId("chat-first-send")).toBeDisabled();
+  await expect.element(input()).toBeVisible();
+  await expect.element(main.getByRole("button", { name: getMessages().sessionStatus.title, exact: true })).not.toBeInTheDocument();
+  await expect.element(liveReply()).toBeVisible();
+}
+
+sceneTest(DESKTOP, "停止实例在途时保留对话，确认前暂禁恢复", async () => {
+  await stopInstanceBeforeResult(DESKTOP);
+  await captureScene("desktop-stopping-instance");
+});
+
+sceneTest(MOBILE, "手机停止实例在途时保留对话并隐藏会话状态入口", async () => {
+  await stopInstanceBeforeResult(MOBILE);
+  await captureScene("mobile-stopping-instance");
 });
 
 sceneTest(DESKTOP, "shows a read-only empty view for an unconfirmed slot without cached history", async () => {

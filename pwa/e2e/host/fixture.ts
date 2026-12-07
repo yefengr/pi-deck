@@ -43,11 +43,13 @@ export async function prepareContext(context: BrowserContext, world: World) {
     await route.fulfill({ response, body: html });
   });
 }
-export async function observeWire(page: Page, world: World, options: { loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean } = {}) {
+export async function observeWire(page: Page, world: World, options: { loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean; holdStopResult?: boolean } = {}) {
   const sent: Wire[] = []; const received: Wire[] = [];
   let dropped = false;
   let holdFirstSessionReady = options.holdFirstSessionReady;
+  let holdStopResult = options.holdStopResult;
   let releaseSessionReady: (() => void) | undefined;
+  let releaseStopResult: (() => void) | undefined;
   let disconnect: (() => void) | undefined;
   await page.routeWebSocket(`${world.relayUrl}/**`, (socket) => {
     const server = socket.connectToServer();
@@ -65,9 +67,14 @@ export async function observeWire(page: Page, world: World, options: { loseFirst
         dropped = true;
         return;
       }
-      if (holdFirstSessionReady && inner(frame)?.type === "session_ready") {
+      if (holdFirstSessionReady && payload?.type === "session_ready") {
         holdFirstSessionReady = false;
         releaseSessionReady = () => socket.send(message);
+        return;
+      }
+      if (holdStopResult && payload?.type === "stop_slot_result") {
+        holdStopResult = false;
+        releaseStopResult = () => socket.send(message);
         return;
       }
       socket.send(message);
@@ -80,6 +87,11 @@ export async function observeWire(page: Page, world: World, options: { loseFirst
     if (!releaseSessionReady) throw new Error("expected a held session_ready first");
     const release = releaseSessionReady;
     releaseSessionReady = undefined;
+    release();
+  }, releaseStopResult: () => {
+    if (!releaseStopResult) throw new Error("expected a held stop_slot_result first");
+    const release = releaseStopResult;
+    releaseStopResult = undefined;
     release();
   } };
 }
