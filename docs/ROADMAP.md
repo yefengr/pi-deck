@@ -3,7 +3,7 @@
 本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-06（基线：Host `0.4.1` / PWA `0.0.49` / Pi SDK `1.7.0`）
+> 更新日期：2026-12-07（基线：Host `0.4.2` / PWA `0.0.53` / Pi SDK `1.7.0`）
 
 ## 已完成基线里程碑
 
@@ -27,7 +27,7 @@
 | B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |
 | B2 | 阶段 B | 阻塞式扩展交互弹窗（`select` / `confirm` / `input` / `editor`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B2） |
 | C1 | 阶段 C | 会话树查看、分支切换与分叉（`/tree`、`/fork`、`/clone`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C1） |
-| C2 | 阶段 C | 浏览与接管终端既有 Pi 会话（`/resume`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C2） |
+| C2 | 阶段 C | 零 Worker 只读历史与接管终端既有 Pi 会话（`/resume`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C2） |
 
 ## 后续已确认事项（PWA 工作区重构）
 
@@ -37,6 +37,7 @@
 | W2 | PWA | 过程组默认折叠与思考尾部预览边距对齐 | P1 | 已完成 | [归档方案](plans/completed/20261205-process-group-window-and-thinking-tail-alignment.md) · [PR #12](https://github.com/yefengr/pi-deck/pull/12) |
 | W3 | PWA / Host | 新会话输入框顶托盘、同构工具栏与只读启动目录 | P1 | 已完成 | [归档方案](plans/completed/20261205-new-session-composer-tray.md) · [PR #13](https://github.com/yefengr/pi-deck/pull/13) |
 | W4 | PWA | 输入框内嵌统一面板（`/` 命令、模型与思考、`+` 附件） | P1 | 已完成 | [归档方案](plans/completed/20261206-composer-inline-panel.md) · [PR #15](https://github.com/yefengr/pi-deck/pull/15) |
+| W5 | PWA | 本地会话缓存（IndexedDB）容量上限与 LRU 淘汰 | P1 | 待开始 | [20261207-pwa-session-cache-lru.md](plans/active/20261207-pwa-session-cache-lru.md) |
 
 ## 状态流转约定
 

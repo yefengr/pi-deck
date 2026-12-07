@@ -116,18 +116,18 @@
   - [ ] 多分支原生会话中可准确展示树结构并来回切换分支，切换后历史消息、上下文统计与新发消息均落在新分支上。
   - [ ] `/fork` 与 `/clone` 完成后新旧历史互不污染；未获得 Host 租约时绝不写入未租用文件。
 
-### C2. 浏览与接管终端既有 Pi 会话（`/resume`）
+### C2. 零 Worker 只读历史与接管终端既有 Pi 会话（`/resume`）
 
-- **目标**：在设备控制台按已授权项目查看本机终端 Pi 留下的历史原生会话，并可选择接管为受管槽位继续对话。
+- **目标**：通过 Control v1 分页只读查看已停止受管槽位和授权项目下终端 Pi 留下的原生会话，不启动 Pi Worker。新设备配对、本地缓存清空或被 LRU 淘汰后仍可向在线 Host 回读；PWA IndexedDB 只作离线镜像与同步加速。需要继续对话时，再显式恢复原槽位或把终端会话接管为受管槽位。
 - **涉及模块**：
-  - `packages/protocol/src/control/`：新增分页接口 `list_project_sessions`（入参 `project_id`、`cursor?`，返回只读摘要：`session_id`、名称/首条预览、更新时间、是否已绑定槽位；**绝不返回本机绝对路径**）；新增 `attach_session` 或扩展 `start_slot` 支持按 `session_id` 接管。
-  - `host/src/daemon/control.ts`、`supervisor.ts`、`store.ts`：通过 `SessionManager.list(cwd)` 扫描授权项目的原生会话；建立 `project_id + session_id -> sessionPath` 服务端映射与文件身份（`dev/ino`）核验；接管前校验该文件未被其他槽位租用，并在 UI 提示不要与终端 Pi 同时写入。
-  - `pwa/src/components/pwa/device-console.tsx`：在项目操作下增加「历史会话」入口，支持浏览并启动接管。
+  - `packages/protocol/src/control/`：新增 `list_project_sessions`（`project_id`、可选游标；返回 `session_id`、名称/首条预览、更新时间、是否已绑定槽位），以及只读历史接口（如 `read_session_history`，按 `project_id + session_id` 或 `slot_id + session_id`、游标与字节预算分页返回脱敏时间线）。新增 `attach_session` 或扩展 `start_slot` 支持按 `session_id` 接管；不接受任意路径，不返回宿主机绝对路径。
+  - `host/src/daemon/control.ts`、`supervisor.ts`、`store.ts` 及只读投影辅助：通过 `SessionManager.list(cwd)` 扫描授权项目，维护服务端 `project_id + session_id → sessionPath` 映射；由授权项目或匹配的槽位查找原生文件，核验 `realpath` 归属与 `dev/ino`。只读解析 `.jsonl` 并投影为与 Session v2 对齐的时间线，不写入、不加写锁，也不获取写租约；接管仍须经 Host 租约防止重复绑定，并在界面提示勿与终端 Pi 同时写入。
+  - `pwa/`：复用[会话优先工作区](20261204-chat-first-workspace.md)的「离线会话」入口查看已停止槽位，有缓存可直接看，缺失时只读回拉并按需缓存。终端历史在同一工作区按授权项目浏览和接管，具体入口留到 C2 实施时确定，不复建设备控制台。
 - **实施步骤**：
-  1. 设计控制域分页列表与接管请求协议，确保外部永远只见 `session_id` 而不可传入任意路径。
-  2. 在 Host 实现原生会话扫描、摘要脱敏、路径真实性校验（`realpath` 归属目标项目）及防重复绑定锁。
-  3. 在 PWA 设备控制台接入项目历史会话列表与接管操作（沿用 `get_operation_result` 幂等查询，不自动重发）。
-  4. 补充跨项目越权、重复接管、文件被删或权限异常等安全回归测试。
+  1. 先定义列表、历史分页与接管契约，协商新能力；分页按完整 Relay 下行帧的实际字节预算校验，旧 Host 保留本地回看与显式恢复。
+  2. 实现授权扫描、摘要与正文投影脱敏、文件归属及身份核验，并在接管前落实防重复绑定租约。
+  3. 接入工作区只读查看与显式恢复/接管。接管结果不明时，沿用同一认证 Owner 与原 `request_id` 的 `get_operation_result` 幂等查询，不自动重发。
+  4. 补齐分页、脱敏、跨项目越权、槽位/会话不匹配、重复接管、文件删除或权限异常回归。
 - **验收标准**：
-  - [ ] 终端 Pi 在授权项目创建的会话可在 PWA 控制台看到并接管，接管后完整加载原生历史并可继续对话。
-  - [ ] 构造非本项目 `session_id` 或重复接管活跃会话的请求均被 Host 拒绝；响应中不出现宿主机路径。
+  - [ ] 新设备或本地缓存缺失时，打开已停止槽位即可分页读回历史；浏览授权项目的终端历史同样不启动 Worker、不改原生文件。两类会话分别显式恢复或接管后可完整加载原生历史并继续对话。
+  - [ ] 历史分页遵守完整 Relay 帧预算、不泄露宿主机绝对路径；Host 拒绝跨项目或槽位不匹配请求，以及已被其他槽位租用的重复接管。
