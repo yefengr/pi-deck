@@ -1,10 +1,10 @@
 import { constants, lstatSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
+import { TIMELINE_MARKER_NAME } from './timeline/marker.js';
 
 const MAX_HEADER_BYTES = 64 * 1024;
 const MAX_PROOF_TAIL_BYTES = 8 * 1024 * 1024;
 
-const TIMELINE_MARKER = 'pi-reach:timeline-v2';
 type NativeRecord = { type?: string; customType?: string; id?: string; parentId?: string | null; message?: { role?: string } };
 
 function record(line: string): NativeRecord | undefined {
@@ -28,10 +28,10 @@ function readAt(fd: number, length: number, position: number): Buffer {
 export function confirmsNativeUser(manager: SessionManager, message: object, markerId: string): boolean {
   const path = manager.getSessionFile();
   const branch = manager.getBranch();
-  const index = branch.findIndex((entry) => entry.id === markerId && entry.type === 'custom' && entry.customType === TIMELINE_MARKER);
+  const index = branch.findIndex((entry) => entry.id === markerId && entry.type === 'custom' && entry.customType === TIMELINE_MARKER_NAME);
   if (!path || index < 0) return false;
   // 与恢复投影一致：只跨过透明 custom，禁止文本、时间戳或角色近似匹配。
-  const entry = branch.slice(index + 1).find((item) => item.type !== 'custom' || item.customType === TIMELINE_MARKER);
+  const entry = branch.slice(index + 1).find((item) => item.type !== 'custom' || item.customType === TIMELINE_MARKER_NAME);
   if (entry?.type !== 'message' || entry.message.role !== 'user' || entry.message !== message) return false;
   let fd: number | undefined;
   try {
@@ -55,7 +55,7 @@ export function confirmsNativeUser(manager: SessionManager, message: object, mar
     }
     const user = byId.get(entry.id);
     const marker = byId.get(markerId);
-    if (user?.type !== 'message' || user.message?.role !== 'user' || marker?.type !== 'custom' || marker.customType !== TIMELINE_MARKER) return false;
+    if (user?.type !== 'message' || user.message?.role !== 'user' || marker?.type !== 'custom' || marker.customType !== TIMELINE_MARKER_NAME) return false;
     const expected = branch.slice(index, branch.findIndex((item) => item.id === entry.id) + 1);
     if (expected.some((item, i) => byId.get(item.id)?.parentId !== (i === 0 ? item.parentId : expected[i - 1]!.id))) return false;
     const after = lstatSync(path);

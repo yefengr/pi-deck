@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { PUBLISHED_FILE_TYPE } from "@pi-deck/protocol/session";
 import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { projectTimeline, type PresentationEntry, type PresentationSnapshot } from "@/lib/pwa/timeline-presentation";
@@ -38,7 +39,7 @@ const user: TimelineViewItem = {
 };
 const file: TimelineViewItem = {
   kind: "event", event: { ...scope, event_id: "file", group_id: "g1", timestamp: 2, kind: "custom", truncated: false,
-    payload: { custom_type: "pi-reach:published-file-v1",
+    payload: { custom_type: PUBLISHED_FILE_TYPE,
       data: { file_name: "report.txt", mime_type: "text/plain", byte_length: 3, tool_call_id: "call" } } },
 };
 const summary: TimelineViewItem = {

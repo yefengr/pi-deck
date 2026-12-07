@@ -15,7 +15,6 @@ export const zh: Messages = {
   },
   operationFeedback: {
     creatingSession: "正在新建会话…",
-    openingSession: "正在打开新会话…",
     compacting: "正在压缩上下文…",
     compactIncomplete: "未生成压缩摘要，可以继续对话。",
     compactCancelled: "已取消压缩",
@@ -157,6 +156,7 @@ export const zh: Messages = {
     noProjects: "没有可用的项目",
     firstMessage: "发送第一条消息…",
     resumeNotice: "实例已停止 · 发送消息自动恢复",
+    resumingNotice: "正在恢复会话…",
     resumeDraftAvailable: "恢复前还有一份未发送的草稿",
     retrieveDraft: "取回草稿",
   },

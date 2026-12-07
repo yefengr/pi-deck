@@ -8,7 +8,7 @@ import { buttonHeight } from "@/test/browser/button-height";
 import { MessageList } from "./message-list";
 import { toolHeaderSummary, toolInlineText } from "./tool-presentation";
 import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
-import { PUBLISHED_FILE_TYPE } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from "@pi-deck/protocol/session";
 import { TimelineRuntime, type TimelinePending, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
@@ -405,8 +405,8 @@ test.each([1280, 390])("the activity slot ignores old ended and idle residuals a
 
 test("supplements a readonly historical user row when metadata arrives after the message", async () => {
   const user: TimelineEvent = { event_id: "message", message_id: "message", group_id: "group", session_id: "session-1", leaf_id: "user-leaf", timestamp: 2, kind: "user", blocks: [{ type: "text", text: "Server fallback notes.txt" }], sender_ref: "owner", origin: "pwa", delivery: "normal", status: "committed" };
-  const metadata: TimelineEvent = { event_id: "metadata", session_id: "session-1", leaf_id: "metadata-leaf", timestamp: 1, kind: "custom", truncated: false, payload: { custom_type: "pi-reach:attachments-v1", data: { version: 1, client_request_id: "request", sender_ref: "owner", text: "Original text", attachments: [{ attachment_id: "file", file_name: "notes.txt", mime_type: "text/plain", byte_length: 1024, sha256: "a".repeat(64) }] } } };
-  const binding: TimelineEvent = { ...metadata, event_id: "binding", leaf_id: "binding-leaf", payload: { custom_type: "pi-reach:attachment-message-v1", data: { version: 1, client_request_id: "request", sender_ref: "owner", message_id: "message" } } };
+  const metadata: TimelineEvent = { event_id: "metadata", session_id: "session-1", leaf_id: "metadata-leaf", timestamp: 1, kind: "custom", truncated: false, payload: { custom_type: ATTACHMENT_METADATA_TYPE, data: { version: 1, client_request_id: "request", sender_ref: "owner", text: "Original text", attachments: [{ attachment_id: "file", file_name: "notes.txt", mime_type: "text/plain", byte_length: 1024, sha256: "a".repeat(64) }] } } };
+  const binding: TimelineEvent = { ...metadata, event_id: "binding", leaf_id: "binding-leaf", payload: { custom_type: ATTACHMENT_MESSAGE_TYPE, data: { version: 1, client_request_id: "request", sender_ref: "owner", message_id: "message" } } };
   const { screen, update } = await liveList([eventItem(user)], { isLive: false });
   await expect.element(screen.getByText("Server fallback notes.txt")).toBeVisible();
   await update([eventItem(metadata), eventItem(binding), eventItem(user)]);

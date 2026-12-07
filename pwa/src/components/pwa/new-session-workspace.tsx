@@ -152,7 +152,7 @@ export function LaunchComposer({ draft, onDraftChange, onSend, disabled, actions
       {notice || onResume || busy ? <div className="pwa-chat-launch-notice">
         {busy ? <LoaderCircle size={16} className="pwa-spin" aria-hidden="true" /> : null}
         <span role="status">{notice ?? (onResume ? t.chat.resumeNotice : null)}</span>
-        {onResume ? <Button className="pwa-chat-resume" data-testid="chat-resume" variant="transparent" type="button" onClick={onResume} disabled={disabled || actionsDisabled || busy}>{t.chat.resume}</Button> : null}
+        {onResume && !busy ? <Button className="pwa-chat-resume" data-testid="chat-resume" variant="transparent" type="button" onClick={onResume} disabled={disabled || actionsDisabled}>{t.chat.resume}</Button> : null}
       </div> : null}
       <div className="pwa-chat-launch-main">
         <Textarea data-testid="chat-first-input" className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} value={draft} placeholder={placeholder} aria-label={placeholder} readOnly={disabled || busy} onChange={(event) => onDraftChange(event.currentTarget.value)} onKeyDown={handleKeyDown} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} autosize minRows={1} maxRows={6} />

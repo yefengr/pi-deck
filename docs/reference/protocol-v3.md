@@ -109,8 +109,9 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 
 ## 6. 受管会话内层
 
-会话继续使用 [v2 编解码](../../packages/protocol/src/session/) 与原生 `pi-reach:*` 历史标记。生产 PWA 在 `session_hello` 请求 `tool_details:1`；只有当前目标的匹配 `session_ready` 回显该能力，才开启正式历史、实时输出及相关会话操作。旧 Worker 不回显，界面保持最小会话。
+会话继续使用 [v2 编解码](../../packages/protocol/src/session/)。生产 PWA 在 `session_hello` 请求 `tool_details:1`；只有当前目标的匹配 `session_ready` 回显该能力，才开启正式历史、实时输出及相关会话操作。旧 Worker 不回显，界面保持最小会话。
 
+- Host 用 `pi-deck:timeline-v2` 标记原生对话。系统事件的白名单只包含 Pi 原生 `compaction`、`branch_summary`，以及 Deck 自有 `pi-deck:attachments-v1`、`pi-deck:attachment-message-v1` 和已确认的 `pi-deck:published-file-v1`。其他扩展的私有 `custom` 不投影、不占 `head_seq`，也不实时推送。旧前缀不再识别；Host 与 PWA 需同步升级才能识别新前缀的附件与发布文件。
 - `session_ready` 中的 `head_seq` 是当前原生分支的最后一个正式序号；`session_sync` 按排他 `before` 向前分页（默认 80、最多 160），分片长事件后以 `final_chunk:true` 结束。分支或快照冲突返回目标通道 `reset`，不带 `in_reply_to`；PWA 清理该通道的同步状态并重新握手，不能拿流式临时内容替代正式记录。
 - 业务回执与外层接纳独立。投递先持久化 Owner、请求 ID 与内容指纹，再回 `received`；`committed` 需有当前分支的原生用户记录证据；`handled` 仅表示已注册扩展命令本身已处理且没有对应的原生用户记录，不搭载 `message_id`／`group_id`，也不代表它启动的任务完成。两种终态均可用原请求 ID 查询；无法证明时返回 `unknown_delivery`，查询回执不重新执行原请求。每个原生会话保留最多 2048 个请求、4 MiB 私有投递日志，不删除幂等记录腾位。满额或日志不可用时拒绝新投递，用户可新建会话继续。
 - 历史分片和文件仍受 §3 约束。Host 按端点和流量等级限制入站 IPC（4 MiB／32 项）；应答分片单帧内层不超过 1 MiB，需等该帧的发送结果后继续。正常回复、正式推送和私有队列绑定已认证 Owner、当前运行代和相应会话／通道；页面不能把其他通道的回包当作自己的业务结果。

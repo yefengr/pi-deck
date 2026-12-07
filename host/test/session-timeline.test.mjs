@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY } from '@pi-deck/protocol/session';
+import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
@@ -76,7 +76,12 @@ async function submit(owner, f, slot, request) {
   return inner(await owner.next((packet) => inner(packet)?.in_reply_to === request.id, 8000));
 }
 
-test('Worker 会话集成：空叶 ready 后异步追加 custom，旧空叶 sync 不 reset', async (t) => {
+const linearAttachmentMetadata = {
+  version: 1, client_request_id: 'history-linear-request', sender_ref: 'fixture-owner', text: 'history fixture',
+  attachments: [{ attachment_id: 'history-linear-image', file_name: 'fixture.png', mime_type: 'image/png', byte_length: 1, sha256: 'a'.repeat(64) }],
+};
+
+test('Worker 会话集成：空叶 ready 后异步追加附件记录，旧空叶 sync 不 reset', async (t) => {
   const manager = SessionManager.inMemory(process.cwd());
   const slot = { session_id: manager.getSessionId() };
   const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id });
@@ -89,7 +94,7 @@ test('Worker 会话集成：空叶 ready 后异步追加 custom，旧空叶 sync
   assert.equal(ready.head_seq, 0);
 
   await new Promise((done) => setImmediate(done));
-  const entryId = manager.appendCustomEntry('history-linear-fixture', { source: 'deferred' });
+  const entryId = manager.appendCustomEntry(ATTACHMENT_METADATA_TYPE, linearAttachmentMetadata);
   const request = sessionFrame(slot, 'session_sync', { leaf_id: ready.leaf_id, before: null });
   assert.equal(await handle(request), undefined);
   assert.equal(history.length, 1);
@@ -99,7 +104,38 @@ test('Worker 会话集成：空叶 ready 后异步追加 custom，旧空叶 sync
   });
 });
 
-test('真实 Worker：ready 后异步追加 custom，旧祖先 sync 仍成功且不 reset', async (t) => {
+test('仅含第三方 custom 的会话没有时间线事件，异步推进叶后仍能同步空历史', async (t) => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const startLeaf = manager.appendCustomEntry('provider-manager.selection', { provider: 'fixture' });
+  const slot = { session_id: manager.getSessionId() };
+  const pushes = [];
+  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id }, undefined,
+    async (_owner, frame) => { pushes.push(frame); return true; });
+  t.after(() => conversation.dispose());
+  const history = [];
+  const handle = (frame) => conversation.handle(frame, 'owner', async (outgoing) => { history.push(outgoing); return true; });
+  const hello = () => handle(sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const ready = await hello();
+  assert.partialDeepStrictEqual(ready, { type: 'session_ready', leaf_id: startLeaf, head_seq: 0 });
+
+  await new Promise((done) => setImmediate(done));
+  const entryId = manager.appendCustomEntry('pi-reach:timeline-v2', { version: 2, kind: 'run_end', group_id: 'third-party', status: 'complete' });
+  assert.equal(manager.getEntry(entryId).parentId, startLeaf);
+  conversation.onEvent({ type: 'entry_appended', entry: manager.getEntry(entryId) });
+  const request = sessionFrame(slot, 'session_sync', { leaf_id: ready.leaf_id, before: null });
+  assert.equal(await handle(request), undefined);
+  assert.equal(history.length, 1);
+  assert.partialDeepStrictEqual(history[0], {
+    type: 'session_history_chunk', leaf_id: startLeaf, in_reply_to: request.id, final_chunk: true, eos: true,
+  });
+  assert.deepEqual(history[0].events, []);
+  assert.deepEqual(history[0].fragments, []);
+  assert.partialDeepStrictEqual(await hello(), { type: 'session_ready', leaf_id: entryId, head_seq: 0 });
+  assert.deepEqual(conversation.timeline.getPublishedEvents(), []);
+  assert.equal(pushes.some(({ type }) => type === 'timeline_event' || type === 'timeline_event_fragment' || type === 'reset'), false);
+});
+
+test('真实 Worker：ready 后异步追加附件记录，旧祖先 sync 仍成功且不 reset', async (t) => {
   const deferred = `import { existsSync } from 'node:fs'; import { join } from 'node:path';
     export default (pi) => {
       pi.on('session_start', () => {
@@ -107,7 +143,10 @@ test('真实 Worker：ready 后异步追加 custom，旧祖先 sync 仍成功且
           const release = join(process.env.PI_CODING_AGENT_DIR, 'append-history-entry');
           const until = Date.now() + 30_000;
           while (!existsSync(release) && Date.now() < until) await new Promise(r => setTimeout(r, 10));
-          if (existsSync(release)) pi.appendEntry('history-linear-fixture', { source: 'deferred' });
+          if (existsSync(release)) {
+            pi.appendEntry('provider-manager.selection', { provider: 'fixture' });
+            pi.appendEntry(${JSON.stringify(ATTACHMENT_METADATA_TYPE)}, ${JSON.stringify(linearAttachmentMetadata)});
+          }
         })();
       });
     };`;
@@ -120,8 +159,10 @@ test('真实 Worker：ready 后异步追加 custom，旧祖先 sync 仍成功且
 
   writeFileSync(join(f.agentDir, 'append-history-entry'), 'release');
   const appended = await waitPush(owner, (frame) => frame.type === 'timeline_event'
-    && frame.event.kind === 'custom' && frame.event.payload.custom_type === 'history-linear-fixture');
+    && frame.event.kind === 'custom' && frame.event.payload.custom_type === ATTACHMENT_METADATA_TYPE);
   assert.notEqual(appended.event.leaf_id, ready.leaf_id);
+  assert.equal(appended.event.event_seq, 1);
+  assert.equal(owner.frames.map(inner).some((frame) => frame?.type === 'timeline_event'), false);
   const request = sessionFrame(slot, 'session_sync', { leaf_id: ready.leaf_id, before: null });
   assert.equal(await session(owner, f, slot, request, { awaitResult: false }), 'accepted');
   const history = await waitPush(owner, (frame) => frame.type === 'reset' || frame.in_reply_to === request.id);
@@ -309,7 +350,7 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工�
   assert.equal(result.status, 'committed');
   const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === result.group_id);
   const { events } = await readHistory(owner, f, slot, end.leaf_id);
-  const publication = events.find((event) => event.kind === 'custom' && event.payload.custom_type === 'pi-reach:published-file-v1');
+  const publication = events.find((event) => event.kind === 'custom' && event.payload.custom_type === PUBLISHED_FILE_TYPE);
   assert.ok(publication);
   assert.equal(publication.payload.data.file_name, 'phase3-sample.txt');
   assert.ok(!JSON.stringify(events).includes(actualPath));

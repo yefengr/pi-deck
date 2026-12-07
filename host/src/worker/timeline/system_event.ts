@@ -1,13 +1,12 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
-import { TimelineEventSchema, type TimelineEvent } from "@pi-deck/protocol/session";
+import { ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE, PUBLISHED_FILE_TYPE, TimelineEventSchema, type TimelineEvent } from "@pi-deck/protocol/session";
 import { jsonValue } from "./tool_lifecycle.js";
-import { PUBLISHED_FILE_TYPE } from "@pi-deck/protocol/session";
 import type { ConfirmedPublication } from "../files/publications.js";
 
 type SessionEntry = ReturnType<SessionManager["getBranch"]>[number];
 
-/** 系统记录的实时和历史投影共用同一入口。 */
-export function systemTimelineEvent(entry: SessionEntry, manager: SessionManager, timestamp: number, markerType: string, publication?: ConfirmedPublication): TimelineEvent | null {
+/** 实时和历史都只投影原生结构条目与 Deck 自己的 custom，不暴露扩展私有记录。 */
+export function systemTimelineEvent(entry: SessionEntry, manager: SessionManager, timestamp: number, publication?: ConfirmedPublication): TimelineEvent | null {
   const base = {
     event_id: entry.id,
     session_id: manager.getSessionId(),
@@ -44,7 +43,7 @@ export function systemTimelineEvent(entry: SessionEntry, manager: SessionManager
       ...(publication.groupId ? { group_id: publication.groupId } : {}),
       payload: { custom_type: PUBLISHED_FILE_TYPE, data: publication.metadata },
     };
-  } else if (entry.type === "custom" && entry.customType !== markerType) {
+  } else if (entry.type === "custom" && (entry.customType === ATTACHMENT_METADATA_TYPE || entry.customType === ATTACHMENT_MESSAGE_TYPE)) {
     candidate = {
       ...base, kind: "custom",
       payload: { custom_type: entry.customType, ...(entry.data === undefined ? {} : { data: jsonValue(entry.data) }) },

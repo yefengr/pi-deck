@@ -293,6 +293,35 @@ test("manual scroll ownership: a moved position returns to bottom without a prec
   } finally { await screen.unmount(); }
 });
 
+test.each(["commit", "output", "close details"] as const)("a list that shrinks to one screen resumes following on %s", async reason => {
+  const { screen, list, viewport, setItems } = await renderViewport();
+  try {
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 300 },
+      scrollTop: { configurable: true, writable: true, value: 700 },
+    });
+    viewport().captureOwnSend();
+    flushSync(() => { list.scrollTop = 400; viewport().handleScroll(false); });
+    expect(viewport().followingOutput).toBe(false);
+    if (reason === "close details") viewport().setReadingDetails(true);
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 300 });
+    list.scrollTop = 0;
+    flushSync(() => list.dispatchEvent(new Event("pwa:timeline-geometry")));
+    expect(viewport().followingOutput).toBe(false);
+    if (reason === "close details") {
+      flushSync(() => viewport().receiveRealtimeOutput("while reading details"));
+      expect(viewport().unreadOutput).toBe(1);
+    }
+    flushSync(() => {
+      if (reason === "commit") setItems([renderedTimelineItem]);
+      if (reason === "output") viewport().receiveRealtimeOutput("new short output");
+      if (reason === "close details") viewport().setReadingDetails(false);
+    });
+    expect(viewport().followingOutput).toBe(true);
+    expect(viewport().unreadOutput).toBe(0);
+  } finally { await screen.unmount(); }
+});
+
 test("follows realtime output at the bottom without unread output", async () => {
   const { screen, scrollTo, viewport } = await renderViewport();
   try {

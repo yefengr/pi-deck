@@ -48,7 +48,7 @@ function expectCode(action: () => unknown, code: DecodeError["code"]): void {
 
 describe("published file metadata", () => {
   test("pins the shared file limits and custom type", () => {
-    expect(PUBLISHED_FILE_TYPE).toBe("pi-reach:published-file-v1");
+    expect(PUBLISHED_FILE_TYPE).toBe("pi-deck:published-file-v1");
     expect(FILE_MAX_BYTES).toBe(50 * 1024 * 1024);
     expect(FILE_CHUNK_BYTES).toBe(64 * 1024);
     expect(FILE_AUTO_IMAGE_BYTES).toBe(10 * 1024 * 1024);
@@ -79,7 +79,9 @@ describe("published file metadata", () => {
     const payload = { custom_type: PUBLISHED_FILE_TYPE, data: metadata };
     expect(publishedFilePayloadSchema.parse(payload)).toEqual(payload);
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE, data: { ...metadata, source_path: "/tmp/report.txt" } }).success).toBe(false);
-    expect(publishedFilePayloadSchema.safeParse({ custom_type: "pi-reach:other-v1", data: metadata }).success).toBe(false);
+    for (const custom_type of ["pi-deck:other-v1", "pi-reach:published-file-v1"]) {
+      expect(publishedFilePayloadSchema.safeParse({ custom_type, data: metadata }).success).toBe(false);
+    }
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE }).success).toBe(false);
     expect(publishedFilePayloadSchema.safeParse({ ...payload, group_id: "group-1" }).success).toBe(false);
   });
@@ -109,17 +111,8 @@ describe("published file metadata", () => {
     });
     expect(publishedFileFromEvent(assistant)).toBeNull();
 
-    const otherCustom = parseTimelineEventV2({
-      event_id: "event-3",
-      session_id: "session-1",
-      leaf_id: "generation-1",
-      timestamp: 2,
-      group_id: "group-1",
-      kind: "custom",
-      payload: { custom_type: "pi-reach:other-v1", data: metadata },
-      truncated: false,
-    });
-    expect(publishedFileFromEvent(otherCustom)).toBeNull();
+    const oldPublication = parseTimelineEventV2({ ...event, payload: { custom_type: "pi-reach:published-file-v1", data: metadata } });
+    expect(publishedFileFromEvent(oldPublication)).toBeNull();
 
     const leakedPath = parseTimelineEventV2({
       event_id: "event-4",

@@ -33,7 +33,7 @@ function Harness({ recovery = false }: { recovery?: boolean }) {
   const channelRef = useRef<PeerChannel | null>(null);
   const timeline = useTimeline({ channelRef, reportHistoryFailure: report, ...(recovery ? { reportRecoveryFailure: recoveryReport, clearRecoveryFailure: recoveryClear } : {}) });
   useLayoutEffect(() => { api = timeline; });
-  return <PwaUiProvider><div className="pwa-root"><div style={{ display: "flex", flexDirection: "column", height: 400 }}><MessageList items={timeline.items} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} onLoadEarlier={timeline.loadEarlier} loadEarlierFailed={timeline.loadEarlierFailed} autoLoadEarlier={!timeline.followingOutput} listRef={timeline.messageListRef} bottomSentinelRef={timeline.bottomSentinelRef} onScroll={timeline.handleScroll} reconnectPhase={timeline.reconnectPhase} running={piRunning} /></div></div></PwaUiProvider>;
+  return <PwaUiProvider><div className="pwa-root"><div style={{ display: "flex", flexDirection: "column", height: 400 }}><MessageList items={timeline.items} hasEarlier={timeline.hasEarlier} catchupLoading={timeline.catchupLoading} loadingEarlier={timeline.loadingEarlier} onLoadEarlier={timeline.loadEarlier} loadEarlierFailed={timeline.loadEarlierFailed} autoLoadEarlier={!timeline.followingOutput} listRef={timeline.messageListRef} bottomSentinelRef={timeline.bottomSentinelRef} onScroll={timeline.handleScroll} running={piRunning} /></div></div></PwaUiProvider>;
 }
 function events(start: number, end: number, target = scope): TimelineEvent[] {
   return Array.from({ length: end - start + 1 }, (_, index) => {
@@ -368,7 +368,7 @@ test.each([0, 30, 31])("reconnect gap %i retains or replaces the view and merges
     const first = gap === 30 ? 6 : 7;
     expect(frames[0]).toMatchObject({ type: "session_sync", before: 6 + gap, limit: 30 });
     reply(frames, events(first, 5 + gap));
-    await expect.poll(() => api.reconnectPhase).toBe(null);
+    await expect.poll(() => api.catchingUp).toBe(false);
     await expect.poll(sequences).toEqual(Array.from({ length: gap === 30 ? 36 : 31 }, (_, index) => (gap === 30 ? 1 : 7) + index));
     expect(document.querySelector(".pwa-message-list")).toBe(list);
     expect(api.catchupFailed).toBe(false);
@@ -523,7 +523,7 @@ test("scope replacement starts from authoritative history and reduced motion ski
     await expect.poll(() => current.length).toBe(1);
     reply(current, events(1, 2, nextScope), nextScope);
     await expect.poll(() => sequences().length).toBe(2);
-    expect(api.reconnectPhase).toBe(null);
+    expect(api.catchingUp).toBe(false);
     expect(api.items.every((item) => item.kind !== "event" || item.event.session_id === "new-session")).toBe(true);
   } finally { await screen.unmount(); }
 });

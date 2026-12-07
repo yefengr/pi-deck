@@ -3,7 +3,7 @@ import { idSchema, strictObject } from "./schema.js";
 import type { TimelineEvent } from "./schema.js";
 
 /** custom_type of the published-file metadata custom event payload. */
-export const PUBLISHED_FILE_TYPE = "pi-reach:published-file-v1" as const;
+export const PUBLISHED_FILE_TYPE = "pi-deck:published-file-v1" as const;
 /** Hard ceiling for one published file's original bytes; also the total transfer size. */
 export const FILE_MAX_BYTES = 50 * 1024 * 1024;
 /** Decoded bytes carried by one read chunk. */

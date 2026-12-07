@@ -149,11 +149,17 @@ export class AttachmentComposer {
     return { target: draft.key, revision: draft.revision };
   }
 
+  revisionForScope(scope: TimelineScope): number {
+    return this.drafts.get(attachmentTargetKey(scope))?.revision ?? 0;
+  }
+
   /** 仅新建确认成功后显式调用；原件及预览 ID 搬移，上传租约与批次始终重建。 */
-  handoffIdleDraft(captured: IdleAttachmentDraft): boolean {
+  handoffIdleDraft(captured: IdleAttachmentDraft, expectedTarget?: { scope: TimelineScope; revision?: number }): boolean {
     const source = this.drafts.get(captured.target);
     const target = this.current;
     if (!source || !target || source === target || source.batch || target.batch || target.items.size ||
+        (expectedTarget && (target.key !== attachmentTargetKey(expectedTarget.scope) ||
+          (expectedTarget.revision !== undefined && target.revision !== expectedTarget.revision))) ||
         source.revision !== captured.revision || source.scope.deviceId !== target.scope.deviceId ||
         source.scope.endpointId !== target.scope.endpointId || source.scope.runtimeInstanceId !== target.scope.runtimeInstanceId ||
         [...source.items.values()].some((item) => !item.file)) return false;

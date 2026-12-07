@@ -7,7 +7,7 @@ import {
   validateEncodedSizeV2,
 } from "@pi-deck/protocol/session";
 
-export const TIMELINE_MARKER_NAME = "pi-reach:timeline-v2" as const;
+export const TIMELINE_MARKER_NAME = "pi-deck:timeline-v2" as const;
 
 const markerSystemKind = z.enum(["compaction", "branch_summary", "custom"]);
 const markerGroupedBase = { version: z.literal(2), group_id: idSchema };

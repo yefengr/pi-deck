@@ -7,7 +7,6 @@ import "./timeline-reconnect.css";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { useI18n } from "@/lib/i18n";
-import type { TimelineReconnectPhase } from "@/lib/pwa/use-timeline";
 import { runCompletions } from "@/lib/pwa/run-completion";
 import { attachmentMessageKey, projectAttachmentMetadata, type TimelineAttachmentProjection } from "@/lib/pwa/timeline-attachments";
 import { publishedFileFromEvent, type AttachmentMetadata } from "@pi-deck/protocol/session";
@@ -33,6 +32,7 @@ type MessageListProps = {
   coldMessage?: ColdMessagePresentation;
   immediateWorking?: boolean;
   hasEarlier: boolean;
+  catchupLoading?: boolean;
   loadingEarlier?: boolean;
   onLoadEarlier?: () => void;
   /** 上次向前加载失败：停止自动加载，改为显示重试，避免失败后连续重试。 */
@@ -53,7 +53,6 @@ type MessageListProps = {
   /** 当前源会话断线仍可显示已获取内容；只读历史不借用远程缓存。 */
   fileSourceCurrent?: boolean;
   onReadingChange?: (reading: boolean) => void;
-  reconnectPhase?: TimelineReconnectPhase;
   /** 时间线开头居中的一行说明，如「Pi 已切换到新会话」。 */
   topNotice?: string | null;
   /** 打开会话、尚无内容时为 true；列表保持挂载，骨架行按 skeletonVisible 显示。 */
@@ -115,12 +114,13 @@ function renderItem(item: TimelineViewItem, onRetryFailed: MessageListProps["onR
 }
 
 /** 顶部的更早记录入口：加载中显示动画，失败显示重试，离线只读说明；空闲时保留按钮供键盘和无法自动触发时使用。 */
-function EarlierRecords({ loading, failed, offline, onLoad }: { loading: boolean; failed: boolean; offline: boolean; onLoad: () => void }) {
+function EarlierRecords({ loading, failed, offline, reserveSpace, onLoad }: { loading: boolean; failed: boolean; offline: boolean; reserveSpace: boolean; onLoad: () => void }) {
   const { t } = useI18n();
   const loaderVisible = useDelayedVisibility(loading);
   // 离线时重试无法生效，连接说明优先于失败状态。
   if (offline) return <p className="pwa-earlier">{t.timeline.earlierOffline}</p>;
   if (failed && !loading) return <div className="pwa-earlier" role="status"><span>{t.timeline.loadEarlierFailed}</span><Button className="pwa-earlier-button" variant="transparent" size="compact-sm" type="button" onClick={onLoad} aria-label={t.timeline.retryEarlier}>{t.common.retry}</Button></div>;
+  if (!reserveSpace && !loaderVisible) return <span className="pwa-sr-only" role="status">{t.timeline.loadingRecords}</span>;
   if (loading || loaderVisible) return <div className="pwa-earlier" aria-busy="true">
     <span className="pwa-sr-only" role="status">{t.timeline.loadingRecords}</span>
     {loaderVisible ? <span className="pwa-earlier-loading" aria-hidden="true"><LoaderCircle className="pwa-spin" size={16} />{t.timeline.loadingRecords}</span> : null}
@@ -128,7 +128,7 @@ function EarlierRecords({ loading, failed, offline, onLoad }: { loading: boolean
   return <div className="pwa-earlier"><Button variant="default" className="pwa-earlier-button" type="button" onClick={onLoad}>{t.timeline.loadMore}</Button></div>;
 }
 
-export function MessageList({ items, sourceKey, timelineKey, coldMessage, immediateWorking, hasEarlier, loadingEarlier = false, onLoadEarlier, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems = items, onReadingChange, reconnectPhase = null, topNotice = null, loading = false, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
+export function MessageList({ items, sourceKey, timelineKey, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems = items, onReadingChange, topNotice = null, loading = false, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
   const { t } = useI18n();
   // 必须读取完整集合，不能在隐藏 custom 后丢失历史附件关联。
   const attachmentProjection = useMemo(() => projectAttachmentMetadata(projectionItems), [projectionItems]);
@@ -162,12 +162,13 @@ export function MessageList({ items, sourceKey, timelineKey, coldMessage, immedi
     contentVersion: items,
     onLoad: () => onLoadEarlier?.(),
   });
-  return <div className="pwa-message-list" data-empty-leaving={leaving || undefined} data-reconnect-phase={reconnectPhase ?? undefined} data-scroll-hold={loadingEarlier ? "true" : undefined} ref={listRef} tabIndex={-1} onScroll={(event) => {
+  return <div className="pwa-message-list" data-empty-leaving={leaving || undefined} data-empty-live={shownHint === "live" && !leaving ? "" : undefined} data-scroll-hold={loadingEarlier ? "true" : undefined} ref={listRef} tabIndex={-1} onScroll={(event) => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
     onScroll(scrollHeight - scrollTop - clientHeight <= 1);
     checkAutoLoad();
   }}>
-    {showEarlier ? <EarlierRecords loading={loadingEarlier} failed={loadEarlierFailed} offline={earlierOffline} onLoad={() => onLoadEarlier?.()} /> : null}
+    {showEarlier || catchupLoading ? <EarlierRecords reserveSpace={showEarlier} loading={loadingEarlier || catchupLoading}
+      failed={showEarlier && loadEarlierFailed} offline={showEarlier && earlierOffline} onLoad={() => onLoadEarlier?.()} /> : null}
     {topNotice ? <p className="pwa-timeline-notice" role="status">{topNotice}</p> : null}
     {loadingEmpty ? <div className="pwa-skeleton-rows" aria-busy="true"><span className="pwa-sr-only" role="status">{t.workspace.loading}</span>{skeletonVisible ? <><span className="pwa-skeleton pwa-skeleton-user" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line pwa-skeleton-short" aria-hidden="true" /></> : null}</div> : <>{shownHint === "live" ? <div ref={slotRef} className="pwa-chat-empty-slot" data-leaving={leaving ? "" : undefined} inert={leaving || undefined} aria-hidden={leaving || undefined}><SessionEmptyContent /></div> : shownHint === "history" ? <div className="pwa-chat-empty"><p>{t.timeline.emptyHistory}</p></div> : null}<EmptyHintExitContext.Provider value={leaving}>{visibleItems.length === 0 ? <>{gaps.atEnd ? <GapNotice /> : null}{notices.map((notice) => <CompactionNoticeRow key={notice.id} notice={notice} />)}{liveCompacting ? <CompactionStatus /> : null}</> : <ConversationTimeline key={timelineKey ?? sourceKey} sourceKey={sourceKey} immediateWorking={immediateWorking} items={visibleItems} live={isLive} enterInitialPending={leaving} gapBefore={gaps.before} gapAtEnd={gaps.atEnd} completions={completions} running={liveRunning} compacting={liveCompacting} notices={notices} listRef={listRef} onReadingChange={onReadingChange} renderRecord={(item, onRead, userMessageIn, timelineKey) => renderItem(item, isLive ? onRetryFailed : undefined, isLive ? onCheckStatus : undefined, isLive ? onCancelQueued : undefined, canCheckStatus && isLive, attachmentProjection, fileSourceCurrent, onRead, userMessageIn, timelineKey, coldMessage)} />}</EmptyHintExitContext.Provider></>}
     <div ref={bottomSentinelRef} aria-hidden="true" className="pwa-bottom-sentinel" />
