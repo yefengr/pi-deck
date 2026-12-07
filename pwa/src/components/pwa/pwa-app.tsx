@@ -107,7 +107,7 @@ type LaunchConfigExchange = {
 };
 type LaunchAttempt = {
   deviceId: string; draftKey: string; text: string; draftVersion: number; files: readonly File[];
-  cold?: ColdLaunch; slot?: SlotSummary; handoff?: LaunchHandoff; configExchange?: LaunchConfigExchange;
+  cold?: ColdLaunch; coldVersion?: number; slot?: SlotSummary; handoff?: LaunchHandoff; configExchange?: LaunchConfigExchange;
 };
 type OwnedLaunch = { cold: ColdLaunch; deviceId: string; slot: SlotSummary; fallback: Pick<LaunchAttempt, "text" | "files"> | null; working: boolean };
 const WORKSPACE_SESSION_SETTING = "workspace_session";
@@ -164,6 +164,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const draftMetadataRef = useRef(draftMetadata);
   useDraftPersistence(drafts, draftMetadata);
   const coldAttachments = useColdAttachmentDraft(t.attachments);
+  const { clear: clearColdAttachments, getVersion: getColdAttachmentVersion } = coldAttachments;
   const draftsRef = useRef(drafts);
   const draftVersionsRef = useRef(new Map<string, number>());
   useLayoutEffect(() => { draftsRef.current = drafts; }, [drafts]);
@@ -243,7 +244,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     rollbackLaunchRef.current(attempt);
     if (attempt.cold && attempt.slot) closeUncommittedLaunchRef.current();
   }, [storeLaunch]);
-  const failLaunch = useCallback(() => {
+  const failLaunch = useCallback(({ settled = false }: { settled?: boolean } = {}) => {
     const attempt = launchRef.current;
     if (!attempt) return;
     const cold = attempt.cold;
@@ -252,12 +253,19 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       setError(LAUNCH_FAILED_FEEDBACK);
       return;
     }
-    if (cold.phase !== "launching") return;
+    if (cold.phase !== "launching" && !(settled && cold.phase === "unconfirmed")) return;
     rollbackLaunchRef.current(attempt);
     if (attempt.slot) closeUncommittedLaunchRef.current();
+    const unsettledRequest = settled ? undefined : cold.unsettledRequest;
     storeLaunch({ ...attempt, slot: undefined, handoff: undefined, configExchange: undefined,
-      cold: { ...cold, phase: cold.unsettledRequest?.id ? "unconfirmed" : "failed" } });
+      cold: { ...cold, unsettledRequest, phase: unsettledRequest?.id ? "unconfirmed" : "failed" } });
   }, [cancelLaunch, storeLaunch]);
+  const handleSettledLaunchFailure = useCallback((deviceId: string, requestId: string) => {
+    const attempt = launchRef.current;
+    if (attempt?.deviceId !== deviceId || attempt.cold?.unsettledRequest?.id !== requestId) return;
+    // 若查账比 executeLaunch 先返回，替换 attempt 也会让尚未收口的启动退出。
+    failLaunch({ settled: true });
+  }, [failLaunch]);
   const interruptLaunch = useCallback(() => {
     const attempt = launchRef.current;
     // 配置覆盖不是消息所有权门槛；未接管的纯文字与附件也必须明确报告中断。
@@ -461,12 +469,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
           fallback: { text: attempt.text, files: attempt.files }, working: true });
         if (attempt.configExchange) setLaunchPreset((current) => ({ key: current.key, overrides: {} }));
         saveWorkspaceSession(workspaceSessionKey(attempt.deviceId, attempt.slot.slot_id, attempt.slot.session_id));
-      } else if ((draftVersionsRef.current.get(attempt.draftKey) ?? 0) === attempt.draftVersion) {
-        setDraftFor(attempt.draftKey, "");
       }
+      if ((draftVersionsRef.current.get(attempt.draftKey) ?? 0) === attempt.draftVersion) setDraftFor(attempt.draftKey, "");
+      if (attempt.draftKey === NEW_SESSION_DRAFT_KEY && getColdAttachmentVersion() === attempt.coldVersion) clearColdAttachments();
       storeLaunch(null);
     };
-  }, [attachmentComposer, saveWorkspaceSession, setDraftFor, storeLaunch]);
+  }, [attachmentComposer, clearColdAttachments, getColdAttachmentVersion, saveWorkspaceSession, setDraftFor, storeLaunch]);
   // 时间线和视口会频繁发布快照；附件门禁回调保持稳定，避免无关更新重渲染受控输入框。
   const { addFiles: addSessionFiles, remove: removeSessionFile, retry: retrySessionFile } = attachments;
   const addAttachmentFiles = useCallback((files: readonly File[]) => { if (!launchRef.current) addSessionFiles(files); }, [addSessionFiles]);
@@ -743,7 +751,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const { online: onlineSessions, offline: offlineSessions, refresh: refreshSlots, deviceReads, getControlClient } = unified;
   const deviceIds = useMemo(() => devices.map((device) => device.deviceId), [devices]);
   const reportControlError = useCallback((code: keyof ReturnType<typeof getMessages>["controlErrors"]) => setError(getMessages().controlErrors[code]), []);
-  const launcher = useSessionLauncher({ ownerId: wireOwnerId, deviceIds, getControlClient, refresh: refreshSlots, onError: reportControlError });
+  const launcher = useSessionLauncher({ ownerId: wireOwnerId, deviceIds, getControlClient, refresh: refreshSlots,
+    onError: reportControlError, onSettledFailure: handleSettledLaunchFailure });
   const { rememberSessionDetails, invalidateSessionDetails } = useHistorySessionDetails({ endpoint: activeEndpoint, runtimeRef: timelineRuntimeRef, channelRef, helloRequestRef, onSaved: refreshHistory, onError: reportHistoryFailure, replacingSession: pendingAction?.action === "session_new" });
   // 切回看过的会话时恢复离开时的阅读位置；另写入 sessionStorage，页面被系统回收重载后仍能回到原处。首次打开停在底部最新内容。
   // 两种会话都按「跟随最新」或「屏幕顶部那一行」保存；历史另记已展开的条数，切回时先展开到同一范围再按行定位。
@@ -1453,11 +1462,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     storeLaunch(attempt.text.trim() || attempt.files.length ? { ...attempt, slot: result } : null);
     openLiveEndpoint(attempt.deviceId, result.slot_id);
   };
-  const startColdLaunch = (deviceId: string, text: string, files: readonly File[], intent: ColdLaunch) => {
+  const startColdLaunch = (deviceId: string, intent: ColdLaunch,
+    { text, files, draftVersion, coldVersion }: Pick<LaunchAttempt, "text" | "files" | "draftVersion" | "coldVersion">) => {
     const unsettledRequest = { id: null as string | null };
     const overrides = intent.configuration.overrides;
     const firstStep = overrides.model ? "model_set" : overrides.thinkingLevel !== undefined ? "list_models" : null;
-    const attempt: LaunchAttempt = { deviceId, text, files, draftKey: NEW_SESSION_DRAFT_KEY, draftVersion: 0,
+    const attempt: LaunchAttempt = { deviceId, text, files, draftKey: NEW_SESSION_DRAFT_KEY, draftVersion, coldVersion,
       cold: { ...intent, phase: "launching", unsettledRequest }, ...(firstStep ? { configExchange: { step: firstStep } } : {}) };
     void executeLaunch(attempt, () => launcher.start(deviceId, intent.projectId, (requestId) => { unsettledRequest.id = requestId; }));
   };
@@ -1465,7 +1475,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const attempt = launchRef.current;
     if (!attempt?.cold) { retryFailed(requestId); return; }
     if (attempt.cold.key !== requestId || attempt.cold.phase !== "failed") return;
-    startColdLaunch(attempt.deviceId, attempt.text, attempt.files, attempt.cold);
+    startColdLaunch(attempt.deviceId, attempt.cold, attempt);
   };
   const checkColdLaunch = (requestId: string) => {
     const attempt = launchRef.current;
@@ -2116,9 +2126,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         if (!project || (!text.trim() && !files.length)) return false;
         const intent: ColdLaunch = { key: id(), createdAt: Date.now(), projectId: project.project_id, projectName: project.name,
           deviceName: displayDevice(targetDevice.device), configuration: { expectedModel: launchModel, overrides: launchOverrides }, thinking: launchThinking, phase: "launching" };
-        setDraftFor(newDraftKey, "");
-        coldAttachments.clear();
-        startColdLaunch(targetDevice.device.deviceId, text, files, intent);
+        startColdLaunch(targetDevice.device.deviceId, intent, { text, files,
+          draftVersion: draftVersionsRef.current.get(newDraftKey) ?? 0, coldVersion: getColdAttachmentVersion() });
         return true;
       }} />}
   />;
