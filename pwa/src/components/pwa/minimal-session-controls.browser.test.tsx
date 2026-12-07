@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { setLanguagePreference } from "@/lib/i18n";
 import { renderPwa } from "@/test/browser/render";
@@ -6,6 +6,7 @@ import { PwaUiProvider } from "./pwa-ui-provider";
 import { MinimalSessionControls } from "./minimal-session-controls";
 
 beforeEach(() => setLanguagePreference("zh"));
+afterEach(() => setLanguagePreference("system"));
 
 const defaults = { online: true, currentModel: null, modelPending: null, modelFeedback: null, pingState: "idle" as const, onSetModel: () => true, onPing: () => undefined };
 
