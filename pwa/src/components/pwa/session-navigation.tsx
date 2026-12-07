@@ -1,7 +1,6 @@
 import { ActionIcon, Button, Menu, UnstyledButton } from "@mantine/core";
-import { ChevronDown, Ellipsis, History, MessagesSquare, Plus, RefreshCw, RotateCcw, Square } from "lucide-react";
+import { Ellipsis, History, MessagesSquare, Plus, RefreshCw, RotateCcw, Square } from "lucide-react";
 import { useState } from "react";
-import type { PendingOperation } from "@/lib/control/operation-ledger";
 import { getMessages, useI18n } from "@/lib/i18n";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
@@ -15,8 +14,6 @@ export type ChatNavigation = {
   online: readonly UnifiedSession[];
   offline: readonly UnifiedSession[];
   selectedKey: string | null;
-  pending: readonly PendingOperation[];
-  queryableDevices: ReadonlySet<string>;
   moreSlots: readonly string[];
   busy: boolean;
   onNew: () => void;
@@ -24,7 +21,6 @@ export type ChatNavigation = {
   onSelect: (row: UnifiedSession) => void;
   onStop: (row: UnifiedSession) => void;
   onResume: (row: UnifiedSession) => void;
-  onQuery: (entry: PendingOperation) => void;
   onMoreSlots: (deviceId: string) => void;
 };
 
@@ -79,21 +75,6 @@ function pairedDeviceName(devices: readonly PwaDeviceRecord[], deviceId: string)
   return device ? displayDevice(device) : getMessages().devices.fallbackName(deviceId.slice(0, 8));
 }
 
-function PendingOperations({ chat, devices }: { chat: ChatNavigation; devices: readonly PwaDeviceRecord[] }) {
-  const { t } = useI18n();
-  if (!chat.pending.length) return null;
-  return <details className="pwa-chat-pending">
-    <summary data-testid="chat-pending">{t.chat.pending(chat.pending.length)} <ChevronDown size={16} aria-hidden="true" /></summary>
-    <p>{t.chat.pendingNote}</p>
-    <ul>
-      {chat.pending.map((entry) => <li key={`${entry.deviceId}:${entry.requestId}`}>
-        <span>{entry.operation === "start_slot" ? t.chat.pendingStart : t.chat.pendingResume}<small>{pairedDeviceName(devices, entry.deviceId)}</small></span>
-        <Button type="button" variant="transparent" data-testid="chat-query" disabled={chat.busy || !chat.queryableDevices.has(entry.deviceId)} onClick={() => chat.onQuery(entry)}>{t.chat.query}</Button>
-      </li>)}
-    </ul>
-  </details>;
-}
-
 export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavigation; devices: readonly PwaDeviceRecord[]; idPrefix: string }) {
   const { t } = useI18n();
   // 未配对时不展示新会话入口和空会话分组，与旧导航空态一致。
@@ -103,7 +84,6 @@ export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavig
       <Button className="pwa-chat-new-button" variant="default" justify="flex-start" type="button" data-testid="chat-new" leftSection={<Plus size={16} />} onClick={chat.onNew}>{t.chat.newSession}</Button>
       <ActionIcon className="pwa-chat-refresh" type="button" data-testid="chat-refresh" aria-label={t.chat.refresh} title={t.chat.refresh} onClick={chat.onRefresh} disabled={chat.busy}><RefreshCw size={20} /></ActionIcon>
     </div>
-    <PendingOperations chat={chat} devices={devices} />
     {(["online", "offline"] as const).map((group) => {
       const items = chat[group];
       const online = group === "online";

@@ -4,6 +4,8 @@ import { render } from "vitest-browser-react";
 import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import { DEFAULT_CONTROL_TIMEOUT_MS } from "../control/control-client";
+import type { PendingOperation } from "../control/operation-ledger";
 import { useSessionLauncher, type SessionLauncher } from "./use-session-launcher";
 import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";
 
@@ -101,6 +103,12 @@ async function mount(options: Partial<HarnessOptions> = {}) {
   };
 }
 
+const legacyKey = "pi-deck-control-operations";
+function pending(): PendingOperation[] {
+  const raw = window.sessionStorage.getItem(`${legacyKey}:${OWNER}`);
+  return raw ? JSON.parse(raw).operations : [];
+}
+
 beforeEach(() => { window.sessionStorage.clear(); });
 
 test("uses the existing reader channel, admits a same-tick start once, and does not wait for list refresh", async () => {
@@ -123,7 +131,7 @@ test("uses the existing reader channel, admits a same-tick start once, and does 
 
   const result = { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: READY } } as const;
   relay.reply(first, result, { target_owner_id: SECOND_OWNER });
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(2));
+  expect(pending()).toHaveLength(2);
   relay.readSlots = null;
   relay.reply(first, result);
   relay.reply(otherComputer, result);
@@ -131,61 +139,89 @@ test("uses the existing reader channel, admits a same-tick start once, and does 
   await expect(parallel).resolves.toEqual(READY);
   await vi.waitFor(() => {
     expect(app.get().launcher.busy).toBe(false);
-    expect(app.get().launcher.pending).toHaveLength(0);
+    expect(pending()).toHaveLength(0);
     expect(app.get().reader.deviceReads.get(DEVICE)?.slotsLoading).toBe(true);
   });
   expect(app.get().reader.getControlClient).toBe(getClient);
   expect(getClient(DEVICE)).toBe(client);
 });
 
-test("refresh, offline, and owner switches preserve only the correct owner's original intent for read-only query", async () => {
+test("reload and reconnect silently check the original Owner's request once per channel, without a new start", async () => {
   const initial = await mount();
   const start = initial.get().launcher.start(DEVICE, PROJECT);
   const [original] = initial.relay.requests("start_slot");
-  const legacyKey = "pi-deck-control-operations";
   window.sessionStorage.setItem(legacyKey, "legacy storage is not part of the owner ledger");
-  await vi.waitFor(() => expect(initial.get().launcher.pending).toHaveLength(1));
-  const [saved] = initial.get().launcher.pending;
+  const [saved] = pending();
+  expect(saved.requestId).toBe(original.request.request_id);
   await initial.unmount();
   await expect(start).resolves.toBeNull();
 
   const app = await mount({ relay: null, discovered: [] });
-  await vi.waitFor(() => expect(app.get().launcher.pending).toEqual([saved]));
+  expect(pending()).toEqual([saved]);
   expect(app.get().reader.getControlClient(DEVICE)).toBeNull();
-  await app.get().launcher.query(saved);
   expect(app.relay.sent).toHaveLength(0);
   const otherRelay = new ProbeRelay(SECOND_OWNER);
   await app.update({ ownerId: SECOND_OWNER, relay: otherRelay, discovered: [discovery()] });
-  await app.get().launcher.query(saved);
-  expect(app.get().launcher.pending).toEqual([]);
   expect(otherRelay.requests("get_operation_result")).toHaveLength(0);
 
   const relay = app.relay;
   await app.update({ ownerId: OWNER, relay, discovered: [discovery()] });
-  await vi.waitFor(() => expect(app.get().launcher.pending).toEqual([saved]));
-  const duplicate = app.get().launcher.start(DEVICE, PROJECT);
-  const [query] = relay.requests("get_operation_result");
+  const queries = () => relay.requests("get_operation_result");
+  await vi.waitFor(() => expect(queries()).toHaveLength(1));
+  const [query] = queries();
   expect(query.request).toMatchObject({ target_request_id: original.request.request_id });
   expect(query.request.channel_id).not.toBe(original.request.channel_id);
+  expect(app.get().launcher.busy).toBe(false);
+  await expect(app.get().launcher.start(DEVICE, PROJECT)).resolves.toBeNull();
   relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "not_found" } });
-  await expect(duplicate).resolves.toBeNull();
-  expect(app.onError).toHaveBeenLastCalledWith("not_found");
-  const denied = app.get().launcher.query(saved);
-  relay.reply(relay.requests("get_operation_result")[1], { type: "get_operation_result_result", status: "error", error: { code: "unauthorized" } });
-  await expect(denied).resolves.toBeUndefined();
-  expect(app.onError).toHaveBeenLastCalledWith("unauthorized");
-  expect(app.get().launcher.pending).toEqual([saved]);
+  await app.get().reader.refresh(DEVICE);
+  await app.update({ discovered: [discovery()] });
+  expect(queries()).toHaveLength(1);
+  expect(pending()).toEqual([saved]);
+  expect(app.onError).not.toHaveBeenCalled();
 
+  const duplicate = app.get().launcher.start(DEVICE, PROJECT);
+  relay.reply(queries()[1], { type: "get_operation_result_result", status: "error", error: { code: "unauthorized" } });
+  await expect(duplicate).resolves.toBeNull();
+  expect(app.onError).toHaveBeenLastCalledWith("unauthorized");
+  expect(pending()).toEqual([saved]);
+
+  relay.setState("closed");
+  relay.setState("open");
+  await vi.waitFor(() => expect(queries()).toHaveLength(3));
+  const reconnectQuery = queries()[2];
+  expect(reconnectQuery.request).toMatchObject({ target_request_id: saved.requestId });
+  expect(reconnectQuery.request.channel_id).not.toBe(query.request.channel_id);
   relay.readSlots = [STOPPED];
-  const settling = app.get().launcher.query(saved);
-  relay.reply(relay.requests("get_operation_result")[2], { type: "get_operation_result_result", status: "ok", result: { operation: "start_slot", slot: READY } });
-  await expect(settling).resolves.toBeUndefined();
+  relay.reply(reconnectQuery, { type: "get_operation_result_result", status: "ok", result: { operation: "start_slot", slot: READY } });
   await vi.waitFor(() => {
-    expect(app.get().launcher.pending).toEqual([]);
+    expect(pending()).toEqual([]);
     expect(app.get().reader.deviceReads.get(DEVICE)?.slots).toEqual([STOPPED]);
   });
   expect(relay.requests("start_slot")).toHaveLength(0);
   expect(window.sessionStorage.getItem(legacyKey)).toBe("legacy storage is not part of the owner ledger");
+});
+
+test("a lost result on an open channel is checked once after its direct request times out", async () => {
+  const app = await mount();
+  const { relay } = app;
+  vi.useFakeTimers();
+  try {
+    const start = app.get().launcher.start(DEVICE, PROJECT);
+    const [original] = relay.requests("start_slot");
+    expect(relay.requests("get_operation_result")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
+    await expect(start).resolves.toBeNull();
+    const [query] = relay.requests("get_operation_result");
+    expect(query.request).toMatchObject({ target_request_id: original.request.request_id });
+    relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "runtime_error" } });
+    await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
+    expect(relay.requests("start_slot")).toHaveLength(1);
+    expect(relay.requests("get_operation_result")).toHaveLength(1);
+    expect(pending()).toEqual([]);
+    expect(relay.requests("list_slots")).toHaveLength(2);
+    expect(app.onError.mock.calls).toEqual([["transport"]]);
+  } finally { vi.useRealTimers(); }
 });
 
 test("drops late direct results across discovery and Relay changes without clearing the ledger", async () => {
@@ -201,15 +237,13 @@ test("drops late direct results across discovery and Relay changes without clear
   expect(getter(DEVICE)).not.toBe(firstClient);
   relay.reply(original, success);
   await expect(starting).resolves.toBeNull();
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(1));
-
-  const repeat = app.get().launcher.start(DEVICE, PROJECT);
+  expect(pending()).toHaveLength(1);
+  await vi.waitFor(() => expect(relay.requests("get_operation_result")).toHaveLength(1));
   const [query] = relay.requests("get_operation_result");
   expect(query.route.target).toEqual({ kind: "control", control_runtime_id: REPLACEMENT_CONTROL });
   expect(query.request).toMatchObject({ target_request_id: original.request.request_id });
   relay.reply(query, { type: "get_operation_result_result", status: "ok", result: { operation: "start_slot", slot: READY } });
-  await expect(repeat).resolves.toBeNull();
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(0));
+  await vi.waitFor(() => expect(pending()).toHaveLength(0));
 
   const next = app.get().launcher.start(DEVICE, PROJECT);
   relay.reply(relay.requests("start_slot")[1], success);
@@ -218,7 +252,8 @@ test("drops late direct results across discovery and Relay changes without clear
   expect(getter(DEVICE)).toBeNull();
   relay.setState("open");
   await expect(next).resolves.toBeNull();
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(1));
+  expect(pending()).toHaveLength(1);
+  await vi.waitFor(() => expect(relay.requests("get_operation_result")).toHaveLength(2));
   expect(relay.requests("start_slot")).toHaveLength(2);
 });
 
@@ -240,7 +275,7 @@ test("checks resume identity, gates unsafe state and stop runtime, and settles a
   relay.reply(first, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, session_id: OTHER_SESSION } } });
   await expect(resuming).resolves.toBeNull();
   expect(app.onError).toHaveBeenLastCalledWith("unknown");
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(1));
+  expect(pending()).toHaveLength(1);
 
   const querying = launcher.resume(DEVICE, STOPPED);
   const [query] = relay.requests("get_operation_result");
@@ -248,7 +283,7 @@ test("checks resume identity, gates unsafe state and stop runtime, and settles a
   relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "slot_unknown" } });
   await expect(querying).resolves.toBeNull();
   expect(app.onError).toHaveBeenLastCalledWith("slot_unknown");
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(0));
+  expect(pending()).toHaveLength(0);
 
   const retry = launcher.resume(DEVICE, STOPPED);
   relay.reply(relay.requests("resume_slot")[1], { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
@@ -275,7 +310,7 @@ test("a Control v1 query settles a resumed slot even if its current session chan
   relay.reply(query, { type: "get_operation_result_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, session_id: OTHER_SESSION } } });
   await expect(lookup).resolves.toBeNull();
   expect(relay.requests("resume_slot")).toHaveLength(1);
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(0));
+  expect(pending()).toHaveLength(0);
 });
 
 test("keeps mismatched project and unconfirmed rejection, settles a matched result with no usable runtime without handing it off", async () => {
@@ -290,13 +325,13 @@ test("keeps mismatched project and unconfirmed rejection, settles a matched resu
   const rejected = app.get().launcher.start(DEVICE, OTHER_PROJECT);
   relay.reply(relay.requests("start_slot")[1], { type: "start_slot_result", status: "error", error: { code: "unauthorized" } });
   await expect(rejected).resolves.toBeNull();
-  await vi.waitFor(() => expect(app.get().launcher.pending).toHaveLength(2));
+  expect(pending()).toHaveLength(2);
   expect(app.onError).toHaveBeenLastCalledWith("unauthorized");
 
   const settling = app.get().launcher.resume(DEVICE, STOPPED);
   relay.reply(relay.requests("resume_slot")[0], { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, runtime_instance_id: undefined } } });
   await expect(settling).resolves.toBeNull();
-  await vi.waitFor(() => expect(app.get().launcher.pending.map((entry) => entry.operation)).toEqual(["start_slot", "start_slot"]));
+  expect(pending().map((entry) => entry.operation)).toEqual(["start_slot", "start_slot"]);
 });
 
 test.each(["owner", "pairing"] as const)("a result cannot cross %s changes", async (mode) => {
@@ -304,15 +339,15 @@ test.each(["owner", "pairing"] as const)("a result cannot cross %s changes", asy
   const originalRelay = app.relay;
   const start = app.get().launcher.start(DEVICE, PROJECT);
   const [original] = originalRelay.requests("start_slot");
-  const [saved] = await vi.waitFor(() => {
-    expect(app.get().launcher.pending).toHaveLength(1);
-    return app.get().launcher.pending;
-  });
+  const [saved] = pending();
+  expect(saved.requestId).toBe(original.request.request_id);
   if (mode === "owner") await app.update({ ownerId: SECOND_OWNER, relay: new ProbeRelay(SECOND_OWNER) });
   else await app.update({ devices: DEVICES.filter(({ deviceId }) => deviceId !== DEVICE) });
   originalRelay.reply(original, { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: READY } });
   await expect(start).resolves.toBeNull();
-  expect(app.get().launcher.pending).toEqual([]);
+  expect(pending()).toEqual([saved]);
+  expect(originalRelay.requests("get_operation_result")).toHaveLength(0);
   await app.update({ ownerId: OWNER, relay: originalRelay, devices: DEVICES });
-  await vi.waitFor(() => expect(app.get().launcher.pending).toEqual([saved]));
+  await vi.waitFor(() => expect(originalRelay.requests("get_operation_result")).toHaveLength(1));
+  expect(originalRelay.requests("get_operation_result")[0].request).toMatchObject({ target_request_id: saved.requestId });
 });

@@ -92,6 +92,15 @@ test("requires a matched runtime for stopping and leaves unmatched discoveries u
   expect(newGeneration.offline.every((row) => row.liveness === "history_only")).toBe(true);
 });
 
+test("uses a trimmed name and keeps the short ID only when there is no usable name", () => {
+  const named = endpoint("named");
+  named.metadata.name = "  Named Pi  ";
+  const blank = endpoint("blank-12345");
+  blank.metadata.name = "  ";
+  const list = build({ onlineDevices: new Map([[DEVICE, found([named, blank])]]) });
+  expect(list.online.map(({ title }) => title)).toEqual(["blank-12", "Named Pi"]);
+});
+
 test("orders completion, working, then idle by local activity and stable key, not discovery time", () => {
   const slots = [slot("running", "working"), slot("ready", "done"), slot("ready", "idle-old"), slot("ready", "idle-new"), slot("ready", "a"), slot("ready", "b")];
   const list = build({
@@ -107,7 +116,7 @@ test("orders completion, working, then idle by local activity and stable key, no
     `${DEVICE}:done`, `${OTHER}:done`, `${DEVICE}:working`, `${DEVICE}:idle-new`, `${DEVICE}:idle-old`, `${DEVICE}:a`, `${DEVICE}:b`,
   ]);
   expect(list.online.filter((row) => row.completedUnseen).map((row) => row.key)).toEqual([`${DEVICE}\0done\0${SESSION}`]);
-  expect(list.online[0]).toMatchObject({ title: "Demo sess-000", updatedAt: undefined });
-  expect(list.online[1].title).toBe("Discovered Pi done");
+  expect(list.online[0]).toMatchObject({ title: "Demo", updatedAt: undefined });
+  expect(list.online[1].title).toBe("Discovered Pi");
   expect(list.online[1].updatedAt).toBeUndefined();
 });

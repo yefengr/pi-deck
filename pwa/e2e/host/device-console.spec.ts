@@ -36,15 +36,11 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     const starts = sent("start_slot");
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatchObject({ control_version: 1, project_id: project.project_id });
-    await nav.getByTestId("chat-pending").click();
-    const query = page.getByTestId("chat-query");
-    await expect(query).toBeEnabled({ timeout: lostStartTimeout });
-    expect(sent("get_operation_result")).toHaveLength(0);
-    await query.click();
-    await expect.poll(() => sent("get_operation_result").length).toBe(1);
+    await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
+    await expect.poll(() => sent("get_operation_result").length, { timeout: lostStartTimeout }).toBe(1);
     await expect.poll(() => received("get_operation_result_result").map((frame) => ({ status: frame?.status, error: frame?.error, requestId: frame?.in_reply_to })))
       .toContainEqual(expect.objectContaining({ status: "ok", requestId: sent("get_operation_result")[0]?.request_id }));
-    await expect(nav.getByTestId("chat-pending")).toHaveCount(0);
+    await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
     await expect(online).toHaveCount(1);
     await expect(page.getByTestId("chat-first-input")).toHaveValue(LOST_DRAFT);
     expect(sent("get_operation_result")).toEqual([expect.objectContaining({ control_version: 1, target_request_id: starts[0]?.request_id })]);
@@ -109,7 +105,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     expect(resumed.runtime_instance_id).not.toBe(first.runtime_instance_id);
     expect(sent("resume_slot")).toEqual([expect.objectContaining({ slot_id: first.slot_id, session_id: first.session_id })]);
     await expect(online).toHaveCount(1);
-    await expect(nav.getByTestId("chat-pending")).toHaveCount(0);
+    await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
     await expect(composer(page)).toBeEnabled();
     await expect.poll(() => received("session_history_chunk").some((frame) => frame?.session_id === resumed.session_id)).toBe(true);
     await expect(reply(page)).toBeVisible();

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { controlErrorCodeSchema, type ControlErrorCode, type OperationResult, type SlotSummary } from "@pi-deck/protocol/control";
 import { ControlClientError, ControlResponseError, type ControlClient } from "../control/control-client";
 import { OperationLedger, type OperationLedgerInput, type PendingOperation } from "../control/operation-ledger";
@@ -14,22 +14,20 @@ export type UseSessionLauncherOptions = {
 };
 
 export type SessionLauncher = {
-  pending: PendingOperation[];
   busy: boolean;
   start: (deviceId: string, projectId: string) => Promise<SlotSummary | null>;
   resume: (deviceId: string, slot: SlotSummary) => Promise<SlotSummary | null>;
   stop: (deviceId: string, slot: SlotSummary) => Promise<void>;
-  query: (entry: PendingOperation) => Promise<void>;
 };
 
 type OwnerScope = {
   ownerId: string;
   ledger: OperationLedger;
-  flights: Map<string, Binding>;
+  flights: Map<string, { binding: Binding; foreground: boolean }>;
+  checkedChannels: Map<string, Binding>;
 };
 type ActiveScope = { scope: OwnerScope; options: UseSessionLauncherOptions; access: ReadonlyMap<string, symbol> };
 type Binding = { scope: OwnerScope; deviceId: string; access: symbol; client: ControlClient };
-type PendingView = { ownerId: string; entries: PendingOperation[] };
 
 /** Control v1 查账先查 Owner 和槽位（对应 unauthorized/not_found）；这三种失败由 Host 的操作记录返回。 */
 const SETTLED_RESPONSE_ERRORS: ReadonlySet<string> = new Set(["runtime_error", "missing_credentials", "slot_unknown"]);
@@ -58,28 +56,26 @@ function matchesResult(entry: PendingOperation, result: OperationResult, query =
     : slot.slot_id === entry.slotId && (query || slot.session_id === entry.sessionId);
 }
 
-function sameEntry(expected: PendingOperation, actual: PendingOperation): boolean {
-  return expected.deviceId === actual.deviceId && expected.requestId === actual.requestId && expected.operation === actual.operation
-    && expected.projectId === actual.projectId && expected.slotId === actual.slotId && expected.sessionId === actual.sessionId;
-}
-
 function isSendable(slot: SlotSummary): boolean {
   return Boolean(slot.runtime_instance_id && (slot.state === "ready" || slot.state === "running"));
 }
 
 /** 只管理控制意图，不预写列表，也不接管会话选择、握手或消息。 */
 export function useSessionLauncher(options: UseSessionLauncherOptions): SessionLauncher {
-  const { ownerId, deviceIds } = options;
+  const { ownerId } = options;
   const current = useRef<ActiveScope | null>(null);
-  const [pendingView, setPendingView] = useState<PendingView | null>(null);
   const [busyOwner, setBusyOwner] = useState<string | null>(null);
 
-  const publishPending = useCallback((scope: OwnerScope) => {
+  const currentOptions = useCallback(({ scope, deviceId, access, client }: Binding): UseSessionLauncherOptions | null => {
     const active = current.current;
-    if (active?.scope !== scope) return;
-    const entries = [...active.access.keys()].flatMap((id) => scope.ledger.list(id));
-    setPendingView({ ownerId: scope.ownerId, entries });
+    if (scope !== active?.scope || active.access.get(deviceId) !== access) return null;
+    return active.options.getControlClient(deviceId) === client ? active.options : null;
   }, []);
+  const publishBusy = useCallback((scope: OwnerScope) => {
+    if (current.current?.scope !== scope) return;
+    const busy = [...scope.flights.values()].some(({ binding, foreground }) => foreground && currentOptions(binding));
+    setBusyOwner(busy ? scope.ownerId : null);
+  }, [currentOptions]);
 
   useLayoutEffect(() => () => { current.current = null; }, []);
   useLayoutEffect(() => {
@@ -89,7 +85,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       return;
     }
     const scope: OwnerScope = prior?.scope.ownerId === options.ownerId ? prior.scope : {
-      ownerId: options.ownerId, ledger: ownerLedger(options.ownerId), flights: new Map(),
+      ownerId: options.ownerId, ledger: ownerLedger(options.ownerId), flights: new Map(), checkedChannels: new Map(),
     };
     const devices = new Set(options.deviceIds);
     const priorAccess = scope === prior?.scope ? prior.access : undefined;
@@ -102,11 +98,9 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     current.current = { scope, options, access };
     queueMicrotask(() => {
       if (current.current?.scope !== scope || current.current.access !== access) return;
-      setBusyOwner([...scope.flights.values()].some((flight) => access.get(flight.deviceId) === flight.access) ? scope.ownerId : null);
-      try { publishPending(scope); }
-      catch (reason) { current.current.options.onError(errorCode(reason)); }
+      publishBusy(scope);
     });
-  }, [options, publishPending]);
+  }, [options, publishBusy]);
 
   const bind = useCallback((deviceId: string): Binding | null => {
     const active = current.current;
@@ -115,38 +109,30 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     const client = access ? active.options.getControlClient(deviceId) : null;
     return access && client ? { scope: active.scope, deviceId, access, client } : null;
   }, []);
-  const currentOptions = useCallback(({ scope, deviceId, access, client }: Binding): UseSessionLauncherOptions | null => {
-    const active = current.current;
-    if (scope !== active?.scope || active.access.get(deviceId) !== access) return null;
-    return active.options.getControlClient(deviceId) === client ? active.options : null;
-  }, []);
-
-  const track = useCallback((binding: Binding, key: string): (() => void) | null => {
+  const track = useCallback((binding: Binding, key: string, foreground = true): (() => void) | null => {
     const { scope } = binding;
     const existing = scope.flights.get(key);
-    if (existing && currentOptions(existing)) return null;
-    scope.flights.set(key, binding);
-    setBusyOwner(scope.ownerId);
+    if (existing && currentOptions(existing.binding)) return null;
+    const flight = { binding, foreground };
+    scope.flights.set(key, flight);
+    if (foreground || existing?.foreground) publishBusy(scope);
     return () => {
-      if (scope.flights.get(key) !== binding) return;
+      if (scope.flights.get(key) !== flight) return;
       scope.flights.delete(key);
-      if (scope === current.current?.scope) {
-        setBusyOwner([...scope.flights.values()].some((flight) => currentOptions(flight)) ? scope.ownerId : null);
-      }
+      if (foreground) publishBusy(scope);
     };
-  }, [currentOptions]);
+  }, [currentOptions, publishBusy]);
 
-  const refresh = useCallback((binding: Binding) => {
+  const refresh = useCallback((binding: Binding, silent = false) => {
     // 列表补查与直接成功后的握手并行；补查失败不能吃掉已收到的直接结果。
     void Promise.resolve().then(() => currentOptions(binding)?.refresh(binding.deviceId)).catch((reason: unknown) => {
-      currentOptions(binding)?.onError(errorCode(reason));
+      if (!silent) currentOptions(binding)?.onError(errorCode(reason));
     });
   }, [currentOptions]);
-  const settle = useCallback((binding: Binding, entry: PendingOperation) => {
+  const settle = useCallback((binding: Binding, entry: PendingOperation, silent = false) => {
     binding.scope.ledger.settle(entry.requestId);
-    publishPending(binding.scope);
-    refresh(binding);
-  }, [publishPending, refresh]);
+    refresh(binding, silent);
+  }, [refresh]);
   const handleFailure = useCallback((binding: Binding, reason: unknown, entry: PendingOperation, direct: boolean) => {
     const active = currentOptions(binding);
     if (!active) return;
@@ -159,27 +145,52 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     } catch (localReason) { active.onError(errorCode(localReason)); }
   }, [currentOptions, refresh, settle]);
 
-  const queryBound = useCallback(async (binding: Binding, entry: PendingOperation): Promise<void> => {
-    const finish = track(binding, entry.requestId);
+  const queryBound = useCallback(async (binding: Binding, entry: PendingOperation, silent = false): Promise<void> => {
+    if (!currentOptions(binding)) return;
+    const finish = track(binding, entry.requestId, !silent);
     if (!finish) return;
     try {
       const result = await binding.client.getOperationResult(entry.requestId);
       const active = currentOptions(binding);
       if (!active) return;
-      if (matchesResult(entry, result, true)) settle(binding, entry);
-      else active.onError("unknown");
-    } catch (reason) { handleFailure(binding, reason, entry, false); }
-    finally { finish(); }
+      if (matchesResult(entry, result, true)) settle(binding, entry, silent);
+      else if (!silent) active.onError("unknown");
+    } catch (reason) {
+      if (!silent) handleFailure(binding, reason, entry, false);
+      else if (currentOptions(binding) && reason instanceof ControlResponseError && SETTLED_RESPONSE_ERRORS.has(reason.code)) {
+        try { settle(binding, entry, true); } catch { /* 保留台账，后台不打断用户。 */ }
+      }
+    } finally { finish(); }
   }, [currentOptions, handleFailure, settle, track]);
 
-  const query = useCallback(async (entry: PendingOperation): Promise<void> => {
-    const binding = bind(entry.deviceId);
-    if (!binding) return;
+  const checkChannel = useCallback(async (binding: Binding) => {
+    const { scope, deviceId } = binding;
     try {
-      const saved = binding.scope.ledger.list(entry.deviceId).find((item) => sameEntry(item, entry));
-      if (saved) await queryBound(binding, saved);
-    } catch (reason) { currentOptions(binding)?.onError(errorCode(reason)); }
-  }, [bind, currentOptions, queryBound]);
+      // 同一通道只扫一次，避免 not_found 或刷新列表触发循环；逐笔查询不挤占控制窗口。
+      const entries = scope.ledger.list(deviceId);
+      for (const entry of entries) {
+        if (!currentOptions(binding)) return;
+        if (!scope.ledger.list(deviceId).some((saved) => saved.requestId === entry.requestId)) continue;
+        await queryBound(binding, entry, true);
+      }
+    } catch { /* 存储损坏时留在原地，显式提交仍会报告错误。 */ }
+  }, [currentOptions, queryBound]);
+
+  useEffect(() => {
+    const active = current.current;
+    if (!active) return;
+    const { access, scope } = active;
+    for (const [id, binding] of scope.checkedChannels) {
+      if (!currentOptions(binding)) scope.checkedChannels.delete(id);
+    }
+    for (const id of access.keys()) {
+      if (scope.checkedChannels.has(id)) continue;
+      const binding = bind(id);
+      if (!binding) continue;
+      scope.checkedChannels.set(id, binding);
+      void checkChannel(binding);
+    }
+  });
 
   const mutate = useCallback(async (intent: OperationLedgerInput): Promise<SlotSummary | null> => {
     const binding = bind(intent.deviceId);
@@ -190,9 +201,9 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
         await queryBound(binding, entry);
         return null;
       }
-      publishPending(binding.scope);
       const finish = track(binding, entry.requestId);
       if (!finish) return null;
+      let timedOut = false;
       try {
         const result = entry.operation === "start_slot"
           ? await binding.client.startSlot(entry.projectId!, entry.requestId)
@@ -205,11 +216,17 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
         }
         settle(binding, entry);
         return isSendable(result.slot) ? result.slot : null;
-      } catch (reason) { handleFailure(binding, reason, entry, true); }
-      finally { finish(); }
+      } catch (reason) {
+        timedOut = reason instanceof ControlClientError && reason.code === "timeout";
+        handleFailure(binding, reason, entry, true);
+      } finally {
+        finish();
+        // 丢回包但通道仍在：直接等待结束后也只补查一次原请求。
+        if (timedOut) void queryBound(binding, entry, true);
+      }
     } catch (reason) { currentOptions(binding)?.onError(errorCode(reason)); }
     return null;
-  }, [bind, currentOptions, handleFailure, publishPending, queryBound, settle, track]);
+  }, [bind, currentOptions, handleFailure, queryBound, settle, track]);
 
   const start = useCallback((deviceId: string, projectId: string) => mutate({ deviceId, operation: "start_slot", projectId }), [mutate]);
   const resume = useCallback((deviceId: string, slot: SlotSummary) => {
@@ -241,6 +258,5 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     } finally { finish(); }
   }, [bind, currentOptions, refresh, track]);
 
-  const pending = pendingView?.ownerId === ownerId ? pendingView.entries.filter((entry) => deviceIds.includes(entry.deviceId)) : [];
-  return { pending, busy: ownerId !== null && busyOwner === ownerId, start, resume, stop, query };
+  return { busy: ownerId !== null && busyOwner === ownerId, start, resume, stop };
 }

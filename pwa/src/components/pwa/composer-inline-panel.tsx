@@ -5,7 +5,7 @@ import { COMPOSER_INLINE_DISMISS_EVENT } from "./use-outside-tap-guard";
 import type { ComposerOverlay } from "./composer-overlay";
 import "./composer-inline-panel.css";
 
-export type InlinePanelKind = Exclude<ComposerOverlay, "computer" | "project" | null>;
+export type InlinePanelKind = Extract<ComposerOverlay, "commands" | "model">;
 export type ComposerInlinePanelHandle = {
   forceClose: () => void;
   focusItem: (last?: boolean) => boolean;

@@ -22,17 +22,6 @@
 .pwa-root .pwa-chat-nav-more { display: grid; justify-items: start; min-width: 0; }
 .pwa-root .pwa-chat-nav-more .pwa-button { max-width: 100%; }
 .pwa-root .pwa-chat-nav-more .mantine-Button-label { display: block; overflow: hidden; text-overflow: ellipsis; }
-.pwa-root .pwa-chat-pending { margin: 0 0 var(--pwa-space-xs); border-radius: var(--pwa-radius-md); background: var(--pwa-tonal); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
-.pwa-root .pwa-chat-pending > :is(summary, p, ul) { padding-inline: var(--pwa-space-sm); }
-.pwa-root .pwa-chat-pending summary { display: flex; align-items: center; justify-content: space-between; min-height: var(--pwa-hit-target); padding-block: var(--pwa-space-2xs); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); cursor: pointer; }
-.pwa-root .pwa-chat-pending summary::-webkit-details-marker { display: none; }
-.pwa-root .pwa-chat-pending[open] summary > svg { transform: rotate(180deg); }
-.pwa-root .pwa-chat-pending p { margin: 0 0 var(--pwa-space-2xs); }
-.pwa-root .pwa-chat-pending ul { display: grid; gap: var(--pwa-space-2xs); margin: 0; padding-block: 0 var(--pwa-space-sm); list-style: none; }
-.pwa-root .pwa-chat-pending li { display: flex; align-items: center; justify-content: space-between; gap: var(--pwa-space-2xs); }
-.pwa-root .pwa-chat-pending li > span { min-width: 0; overflow-wrap: anywhere; }
-.pwa-root .pwa-chat-pending li small { display: block; font-size: inherit; }
-.pwa-root .pwa-chat-pending .pwa-button { min-height: var(--pwa-hit-target); }
 
 /* 管理入口是计数，不代表当前电脑；点只出现在面板行内。 */
 .pwa-root .pwa-button.pwa-chat-manage-trigger { flex: 1; min-width: 0; min-height: var(--pwa-hit-target); height: auto; padding: var(--pwa-space-2xs) var(--pwa-space-xs); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); }
@@ -90,9 +79,6 @@
 .pwa-root[data-chat-workspace][data-sidebar-collapsed] .pwa-title-bar { padding-left: calc(var(--pwa-space-sm) + 2 * var(--pwa-hit-target) + var(--pwa-main-safe-left)); }
 .pwa-ui-scope .pwa-root:not([data-sidebar-collapsed]) .pwa-chat-top-menu { display: none; }
 .pwa-root .pwa-main[data-chat-status-card] { --pwa-chat-status-reserve: calc(var(--pwa-status-card-width) + var(--pwa-status-card-inset) + var(--pwa-status-card-gap)); }
-.pwa-root .pwa-main[data-chat-status-card] .pwa-workspace-body { padding-right: calc(var(--pwa-main-safe-right) + var(--pwa-chat-status-reserve)); }
-.pwa-root .pwa-main[data-chat-status-card] .pwa-main-notices { right: var(--pwa-chat-status-reserve); }
-.pwa-root .pwa-main[data-chat-status-card] > .pwa-session-status-card:not([data-presence="leaving"]) { opacity: 1; visibility: visible; pointer-events: auto; }
 
 @media (any-pointer: coarse), (hover: none), (max-width: 767.98px) {
   .pwa-ui-scope .pwa-root .pwa-chat-row-menu { display: none; }

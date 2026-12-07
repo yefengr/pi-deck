@@ -44,7 +44,7 @@ type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; 
 const harness = vi.hoisted(() => ({
   relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false,
   secondProjects: "empty" as "empty" | "loading" | "error", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
-  launchCatalogFailure: false,
+  launchCatalogFailure: false, deferOperationQuery: false,
 }));
 
 function replyControl(relay: TestRelay, route: OwnerRoute, response: ControlResponse) {
@@ -116,6 +116,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         } else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
         else if (request.type === "stop_slot") response = { ...head, type: "stop_slot_result", result: { ...slot, state: "stopped" } };
         else if (request.type === "start_slot" && harness.deferStart) return;
+        else if (request.type === "get_operation_result" && harness.deferOperationQuery) return;
         else response = { ...head, type: `${request.type}_result`, result: { operation: request.type === "resume_slot" ? "resume_slot" : "start_slot", slot } } as ControlResponse;
         replyControl(this, route, response);
       });
@@ -151,6 +152,7 @@ beforeEach(async () => {
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
   harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
+  harness.deferOperationQuery = false;
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
@@ -689,7 +691,7 @@ test("endpoint removal never opens another session implicitly", async () => {
     const relay = harness.relays[0];
     const otherSlot = "88888888-8888-4888-8888-888888888888";
     const otherRuntime = "99999999-9999-4999-8999-999999999999";
-    const otherSession = screen.getByRole("button", { name: /^Other session / });
+    const otherSession = screen.getByRole("button", { name: "Other session", exact: true });
     const addOther = () => relay.emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL, endpoint: { endpoint_id: otherSlot, runtime_instance_id: otherRuntime, metadata: { name: "Other session" } } });
     addOther();
     await expect.element(otherSession).toBeVisible();
@@ -1003,6 +1005,45 @@ test.each(["empty", "loading", "error"] as const)("explicit computer B with %s p
   } finally { await screen.unmount(); }
 });
 
+test("automatically reconciles a lost launch after the control channel changes without opening the session", async () => {
+  harness.deferStart = true;
+  harness.deferOperationQuery = true;
+  const screen = await mountNewWorkspace();
+  try {
+    const relay = harness.relays[0];
+    const input = screen.getByTestId("chat-first-input");
+    const send = screen.getByTestId("chat-first-send");
+    const draft = "Keep the first draft here";
+    await input.fill(draft);
+    const card = input.element().closest(".pwa-composer-card")!;
+    const height = card.getBoundingClientRect().height;
+    await send.click();
+    const original = await waitForControl(({ request }) => request.type === "start_slot");
+    await expect.element(send).toHaveAttribute("aria-busy", "true");
+    expect(card.getBoundingClientRect().height).toBeCloseTo(height);
+    expect(card.querySelector(".pwa-composer-hint-line")).toBeNull();
+    await expect.element(screen.getByText(/Pending operations/)).not.toBeInTheDocument();
+    expect(controlTraffic().filter(({ request }) => request.type === "get_operation_result")).toHaveLength(0);
+
+    relay.emit("control", discovery(true, crypto.randomUUID()));
+    const { route, request } = await waitForControl(({ request }) => request.type === "get_operation_result");
+    expect(request).toMatchObject({ target_request_id: original.request.request_id });
+    expect(request.channel_id).not.toBe(original.request.channel_id);
+    await expect.element(input).not.toHaveAttribute("readonly");
+    expect(harness.channels).toHaveLength(0);
+    const row = screen.getByTestId("chat-session-row");
+    await expect.element(row).toHaveAttribute("data-liveness", "unverified");
+    harness.slots = [slot];
+    replyControl(relay, route, { type: "get_operation_result_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
+    await expect.element(row).toHaveAttribute("data-liveness", "online");
+    await expect.element(input).toHaveValue(draft);
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().filter(({ request }) => ["start_slot", "get_operation_result"].includes(request.type))).toHaveLength(2);
+    await expect.element(screen.getByText(/Pending operations/)).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
 test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a matching start and worker handshake may hand off the first message (%s)", async (mode) => {
   harness.deferStart = true;
   const screen = await mountNewWorkspace();
@@ -1033,10 +1074,11 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
       const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
       channel.emit({ protocol_version: 2, type: "protocol_error", code: "internal_error", message: "Handshake failed", in_reply_to: hello.id, target_channel_id: channel.channelId });
       readySession(channel, true);
-      await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
-      expect(messages()).toHaveLength(0);
-      await screen.getByTestId("chat-new").click();
+      await expect.element(screen.getByText("The first message was not sent. Your draft and attachments are kept.", { exact: true })).toBeVisible();
       await expect.element(input).toHaveValue(draft);
+      await expect.element(input).not.toHaveAttribute("readonly");
+      expect(channel.closed).toBe(true);
+      expect(messages()).toHaveLength(0);
     } else if (mode === "leave") {
       await screen.getByTestId("chat-new").click();
       await waitForNewTarget(screen);
@@ -1056,6 +1098,63 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
     expect(starts()).toHaveLength(1);
     expect(harness.channels).toHaveLength(1);
   } finally { await screen.unmount(); }
+});
+
+test("the first send keeps the cold Composer until sync, then mounts the live timeline with its user bubble before model readback", async () => {
+  await page.viewport(1600, 900);
+  const screen = await mountNewWorkspace();
+  const text = "First message from the cold Composer";
+  const partialViews: string[] = [];
+  const main = document.querySelector<HTMLElement>(".pwa-main")!;
+  const observer = new MutationObserver(() => {
+    if (main.querySelector(".pwa-message-list") && !main.querySelector(".pwa-message.user")?.textContent?.includes(text)) partialViews.push(main.textContent ?? "");
+  });
+  try {
+    const input = screen.getByTestId("chat-first-input");
+    const send = screen.getByTestId("chat-first-send");
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await input.fill(text);
+    const card = main.querySelector<HTMLElement>(".pwa-composer-card")!;
+    const before = card.getBoundingClientRect().height;
+    observer.observe(main, { childList: true, subtree: true });
+    await send.click();
+    harness.slots = [slot];
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    const expectColdWorkspace = async () => {
+      await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
+      await expect.element(input).toHaveValue(text);
+      await expectLaunchPreset(screen, ALPHA, "medium");
+      await expect.element(send).toBeDisabled();
+      await expect.element(send).toHaveAttribute("aria-busy", "true");
+      expect(main.querySelector(".pwa-composer-card")).toBe(card);
+      expect(card.getBoundingClientRect().height).toBe(before);
+      expect(main.querySelector(".pwa-title-bar-name, .pwa-session-status-card, .pwa-message-list")).toBeNull();
+      expect(main.textContent).not.toMatch(/Send a message to Pi to begin|Syncing records| · off/);
+      expect(channel.frames.filter(frame => frame.type === "user_message")).toHaveLength(0);
+    };
+    await expectColdWorkspace();
+    const hello = channel.frames.find(frame => frame.type === "session_hello")!;
+    channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
+      session_id: SESSION, leaf_id: null, head_seq: 1, self_sender_ref: "self", tool_details: 1 });
+    await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "session_sync")).toBe(true));
+    const sync = channel.frames.find(frame => frame.type === "session_sync")!;
+    await expectColdWorkspace();
+    channel.emit({ protocol_version: 2, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
+      session_id: SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
+      events: [{ event_id: "existing-record", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "existing-run",
+        kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing record" }] }] });
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    expect(main.querySelector(".pwa-message.user")?.textContent).toContain(text);
+    expect(partialViews).toEqual([]);
+    expect(main.hasAttribute("data-chat-status-card")).toBe(true);
+    expect(main.querySelector(".pwa-composer-model-thinking")).toBeNull();
+    expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text, session_id: SESSION })]);
+    const [models] = modelLists(channel);
+    replyModels(channel, models.id, ALPHA, "high");
+    await expectLaunchPreset(screen, ALPHA, "high");
+  } finally { observer.disconnect(); await screen.unmount(); }
 });
 
 test.each(["ready", "wrong session", "runtime replaced", "disconnect"] as const)("a launch without catalog or overrides never silently loses its first draft (%s)", async mode => {
@@ -1112,10 +1211,13 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
     expect(messages()).toHaveLength(0);
     const rehello = mode === "branch reset" || mode.startsWith("rehello");
     const terminalReset = mode === "session replaced reset" ? "session_replaced" : mode === "conflict reset" ? "conflict" : mode === "invalid cursor reset" ? "invalid_cursor" : null;
-    if (rehello || terminalReset || mode === "session replaced") {
+    if (mode === "session replaced" || terminalReset) {
       if (mode === "session replaced") channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
       else if (terminalReset) channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: terminalReset });
-      else resetSession(channel);
+      await vi.waitFor(() => expect(channel.closed).toBe(true));
+      expect(harness.channels).toHaveLength(1);
+    } else if (rehello) {
+      resetSession(channel);
       await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
       expect(channel.closed).toBe(true);
       const replacement = harness.channels[1];
@@ -1148,7 +1250,7 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
       await expect.element(screen.getByText("The first message was not sent. Your draft and attachments are kept.", { exact: true })).toBeVisible();
       expect(messages()).toHaveLength(0);
     }
-    await screen.getByTestId("chat-new").click();
+    if (succeeded) await screen.getByTestId("chat-new").click();
     await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(succeeded ? "" : text);
   } finally { await screen.unmount(); }
 });
@@ -1204,8 +1306,8 @@ async function prepareOverrideSession(screen: Awaited<ReturnType<typeof renderPw
   readySession(channel, true);
   await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
   replyAttachmentCapabilities(channel);
-  await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
-  await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
+  await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("readonly");
+  await expect.element(screen.getByRole("button", { name: "Starting session and sending message…", exact: true })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
   expect(modelLists(channel)).toHaveLength(0);
   expect(launchWrites(channel)).toHaveLength(0);
@@ -1219,12 +1321,10 @@ async function expectOverrideDraftRetained(screen: Awaited<ReturnType<typeof ren
   const statusText = () => document.querySelector(".pwa-status-error")?.textContent;
   await expect.poll(statusText).toBeTruthy();
   const feedback = statusText();
-  const liveInput = screen.getByPlaceholder("Message your agent…");
-  await expect.element(liveInput).not.toHaveAttribute("readonly");
-  await expect.element(liveInput).toHaveValue("");
+  await expect.element(screen.getByTestId("chat-first-input")).not.toHaveAttribute("readonly");
+  await expect.element(screen.getByPlaceholder("Message your agent…")).not.toBeInTheDocument();
   expect(launchHandoffFrames(channel)).toHaveLength(0);
   expect(launchWrites(channel)).toHaveLength(expectedWrites);
-  await screen.getByTestId("chat-new").click();
   await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(OVERRIDE_DRAFT);
   await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeEnabled();
@@ -1297,7 +1397,8 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
     const modelReceipt = { ...head, in_reply_to: modelChange.id, action: "model_set" as const, thinking_level: "medium" as const,
       model: { ...GAMMA, name: "Gamma from Worker" }, available_thinking_levels: GAMMA_LAUNCH.available_thinking_levels };
     channel.emit({ ...modelReceipt, in_reply_to: "unrelated-model-action" });
-    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("readonly");
+    await expectLaunchPreset(screen, GAMMA, "high");
     expect(launchWrites(channel)).toHaveLength(1);
     expect(launchHandoffFrames(channel)).toHaveLength(0);
     channel.emit(mode === "wrong model provider" ? { ...modelReceipt, model: { ...GAMMA, provider: "other-provider" } } : modelReceipt);
@@ -1371,7 +1472,8 @@ test("cold first-message attachments wait for capability and transfer once befor
     const channel = await beginColdLaunch(screen);
     readySession(channel, true);
     await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
-    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("readonly");
+    await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeDisabled();
     expect(channel.frames.some((frame) => frame.type === "user_message" || frame.type === "attachment_begin")).toBe(false);
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBe("  Whole batch\n "));
     replyAttachmentCapabilities(channel);
@@ -1409,13 +1511,14 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
           in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "no_space", retryable: false });
       }
     }
-    if (mode !== "cancel") {
+    if (mode === "upload failure") {
       await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
       await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
       await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).not.toBeInTheDocument();
       await expect.element(screen.getByRole("button", { name: "Retry one.txt", exact: true })).not.toBeInTheDocument();
     }
-    await screen.getByTestId("chat-new").click();
+    if (mode === "cancel" || mode === "upload failure") await screen.getByTestId("chat-new").click();
+    else await expect.element(screen.getByTestId("chat-first-input")).not.toHaveAttribute("readonly");
     await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("  Whole batch\n ");
     await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
@@ -1451,7 +1554,7 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
   const screen = await renderPwa(<PwaApp />);
   try {
     await discoverDevice(false);
-    await screen.getByRole("button", { name: `Demo ${SESSION.slice(0, 8)}`, exact: true }).click();
+    await screen.getByTestId("chat-session-row").getByRole("button", { name: "Demo", exact: true }).click();
     const draft = "Keep the original recovery draft\nWith a second line";
     const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
     const liveKey = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);

@@ -48,6 +48,7 @@ test("timeout preserves unknown action and stop targets; it never invents failur
     expect(actions.stopRequestRef.current?.groupId).toBe("group");
     await expect.element(screen.getByTestId("action")).toHaveTextContent("pending");
     await expect.element(screen.getByTestId("stop")).toHaveTextContent("waiting");
+    await expect.element(screen.getByText("Requesting stop…", { exact: true })).not.toBeInTheDocument();
     await vi.advanceTimersByTimeAsync(OPERATION_CONFIRMATION_TIMEOUT_MS);
     await expect.element(screen.getByTestId("action")).toHaveTextContent("unknown");
     await expect.element(screen.getByTestId("stop")).toHaveTextContent("unknown");

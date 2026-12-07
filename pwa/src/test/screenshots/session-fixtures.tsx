@@ -45,7 +45,7 @@ const OFFLINE_SLOT: SlotSummary = {
 };
 export const STOPPED_TITLE = "检查会话锁释放路径";
 export const STOPPED_REPLY = "已核对所有提前返回分支，锁都在 finally 中释放。";
-export const NO_CACHE_TITLE = `${PROJECTS[0].name} ${OFFLINE_SLOT.session_id.slice(0, 8)}`;
+export const NO_CACHE_TITLE = PROJECTS[0].name;
 export const LEAF = "leaf-demo";
 const SENDER = "demo-sender";
 const MINUTE = 60_000;
@@ -316,7 +316,7 @@ export function onlineSession(endpoint: typeof SHOP, container: Pick<typeof page
   const slot = SLOTS.find(({ slot_id }) => slot_id === endpoint.endpoint_id)!;
   const project = PROJECTS.find(({ project_id }) => project_id === slot.project_id)!;
   const online = container.getByRole("region", { name: getMessages().chat.onlineSessions, exact: true });
-  return online.getByRole("button", { name: `${project.name} ${slot.session_id.slice(0, 8)}`, exact: true });
+  return online.getByRole("button", { name: project.name, exact: true }).or(online.getByRole("button", { name: endpoint.metadata.name, exact: true }));
 }
 
 export async function pickSession(endpoint: typeof SHOP) {

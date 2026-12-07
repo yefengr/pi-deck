@@ -16,7 +16,7 @@ function AttachmentEntry(props: Partial<ComponentProps<typeof MessageComposer>> 
   </div>;
 }
 
-test("desktop + opens the native chooser directly, closes another panel, and follows the live breakpoint", async () => {
+test("+ keeps its native chooser behavior across the live layout breakpoint", async () => {
   await page.viewport(1280, 900);
   const screen = await renderPwa(<AttachmentEntry />);
   try {
@@ -40,17 +40,10 @@ test("desktop + opens the native chooser directly, closes another panel, and fol
     await expect.element(screen.getByRole("button", { name: "Use camera", exact: true })).not.toBeInTheDocument();
 
     await page.viewport(767, 900);
-    await expect.element(add).toHaveAttribute("aria-expanded", "false");
     await add.click();
-    await expect.element(screen.getByRole("button", { name: "Choose files", exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Use camera", exact: true })).toBeVisible();
-    expect(choices).toBe(2);
-    await screen.getByRole("button", { name: "Choose files", exact: true }).click();
     expect(choices).toBe(3);
-    await add.click();
-    await expect.element(screen.getByRole("button", { name: "Use camera", exact: true })).toBeVisible();
-    await page.viewport(768, 900);
-    await expect.poll(() => document.querySelector(".pwa-composer-panel-slot")).toBeNull();
+    expect(document.querySelector(".pwa-composer-panel-slot")).toBeNull();
+    expect(document.querySelector('input[type="file"][multiple]')).toBe(files);
     expect(add.element().hasAttribute("aria-expanded")).toBe(false);
     expect(add.element().hasAttribute("aria-controls")).toBe(false);
   } finally { await screen.unmount(); await page.viewport(1280, 900); }
