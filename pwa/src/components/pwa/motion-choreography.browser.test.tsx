@@ -54,43 +54,46 @@ async function liveList(initial: TimelineViewItem[], overrides: Partial<ListProp
   return { screen, update: (items: TimelineViewItem[], props?: Partial<ListProps>) => flushSync(() => { setItems(items); if (props) setProps(props); }) };
 }
 
-test("S1: the empty hint fades out in place before the first bubble enters, without moving the new content", async () => {
-  // 上方有带外边距的提示行时，离开状态截断外边距也不能让提示下移。
-  const { screen, update } = await liveList([], { emptyContext: "pi-deck · model", topNotice: "Pi switched to a new session" });
-  expect(document.querySelector(".pwa-chat-empty-slot[data-leaving]")).toBeNull();
-  update([pending("first")]);
-  // 原位：离开中的位置等于同一时刻去掉离开标记与补偿后的自然位置。
-  const hint = document.querySelector<HTMLElement>(".pwa-chat-empty")!;
-  const leavingTop = contentTop(hint);
-  const compensation = hint.style.translate;
-  hint.parentElement!.removeAttribute("data-leaving");
-  hint.style.translate = "";
+test.each([1280, 390])("S1: empty hint stays in place; bubble and Working enter together at %ipx", async width => {
+  await page.viewport(width, 900);
+  const { screen, update } = await liveList([], { topNotice: "Pi switched to a new session" });
+  const hint = document.querySelector<HTMLElement>(".pwa-chat-new-content")!;
   const settledTop = contentTop(hint);
-  hint.parentElement!.setAttribute("data-leaving", "");
-  hint.style.translate = compensation;
-  expect(leavingTop).toBe(settledTop);
-  const slot = document.querySelector<HTMLElement>(".pwa-chat-empty-slot")!;
-  expect(slot.hasAttribute("data-leaving")).toBe(true);
-  expect(slot.inert).toBe(true);
-  expect(slot.getAttribute("aria-hidden")).toBe("true");
-  expect(Math.round(slot.getBoundingClientRect().height)).toBe(0);
-  const bubble = document.querySelector<HTMLElement>(".pwa-message.user")!;
-  expect(bubble.classList.contains("pwa-user-message-in")).toBe(true);
-  expect(bubble.classList.contains("pwa-user-message-after-empty")).toBe(true);
-  // 空会话的第一条消息没有跟随滚动，保留上移；之后的气泡只淡入。
-  expect(getComputedStyle(bubble).animationName).toBe("pwa-user-message-in");
-  expect(getComputedStyle(bubble).animationDelay).toBe(getComputedStyle(document.documentElement).getPropertyValue("--pwa-duration-fade").trim().replace(/^(\d+)ms$/, (_, ms: string) => `${Number(ms) / 1000}s`));
-  // 气泡本身在做位移动画，量外层行的布局位置。
-  const row = bubble.closest<HTMLElement>(".pwa-user-row")!;
-  const rowTop = contentTop(row);
+  const animate = vi.spyOn(Element.prototype, "animate");
+  try {
+    update([pending("first")], { immediateWorking: true, topNotice: "Pi switched to a new session" });
+    expect(contentTop(hint)).toBe(settledTop);
+    expect(getComputedStyle(hint).transitionDuration).toBe("0.2s");
+    const slot = document.querySelector<HTMLElement>(".pwa-chat-empty-slot")!;
+    expect(slot.inert).toBe(true);
+    expect(slot.getBoundingClientRect().height).toBe(0);
+    const row = document.querySelector<HTMLElement>(".pwa-user-row")!;
+    const working = document.querySelector<HTMLElement>(".pwa-turn-activity[data-working]")!;
+    expect(getComputedStyle(row).visibility).toBe("hidden");
+    expect(getComputedStyle(working).visibility).toBe("hidden");
+    const rowTop = contentTop(row);
+    await expect.poll(() => document.querySelector(".pwa-chat-empty-slot")).toBeNull();
+    expect(contentTop(row)).toBe(rowTop);
+    expect(getComputedStyle(row).visibility).toBe("visible");
+    expect(getComputedStyle(working).visibility).toBe("visible");
+    const firstFrame = animate.mock.contexts.indexOf(row);
+    expect(firstFrame).toBeGreaterThanOrEqual(0);
+    expect(animate.mock.contexts[firstFrame + 1]).toBe(working);
+    expect(animate.mock.calls[firstFrame]).toEqual(animate.mock.calls[firstFrame + 1]);
+    update([pending("first"), pending("second")]);
+    expect(getComputedStyle(document.querySelectorAll<HTMLElement>(".pwa-message.user")[1]!).animationName).toBe("pwa-row-enter");
+  } finally { animate.mockRestore(); await screen.unmount(); }
+});
+
+test("S1b: a known first reply enters with the bubble instead of replaying Working", async () => {
+  const { screen, update } = await liveList([]);
+  update([pending("first")], { immediateWorking: true });
+  update([pending("first"), reply("reply-1", "Fast output")], { running: true, immediateWorking: false });
+  const output = document.querySelector<HTMLElement>(".pwa-message.assistant")!;
+  expect(getComputedStyle(output).visibility).toBe("hidden");
   await expect.poll(() => document.querySelector(".pwa-chat-empty-slot")).toBeNull();
-  // 提示移除时新内容不跳动；之后的气泡按普通节奏进入。
-  expect(contentTop(row)).toBe(rowTop);
-  update([pending("first"), pending("second")]);
-  const second = document.querySelectorAll<HTMLElement>(".pwa-message.user")[1]!;
-  expect(second.classList.contains("pwa-user-message-in")).toBe(true);
-  expect(second.classList.contains("pwa-user-message-after-empty")).toBe(false);
-  expect(getComputedStyle(second).animationName).toBe("pwa-row-enter");
+  expect(getComputedStyle(output).visibility).toBe("visible");
+  expect(document.querySelector(".pwa-turn-activity[data-working]")).toBeNull();
   await screen.unmount();
 });
 

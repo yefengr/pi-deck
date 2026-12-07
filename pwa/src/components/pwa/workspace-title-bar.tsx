@@ -16,7 +16,7 @@ export type WorkspaceTitleBarProps = {
   prefix?: string | null;
   status?: ReactNode;
   statusLabel?: string;
-  sessionAction?: { kind: "stop" | "resume"; run: () => void };
+  sessionAction?: { kind: "stop" | "resume"; run: () => void; disabled?: boolean };
   chatMode?: boolean;
   /** 移动端菜单图标右上角的后台完成提醒圆点。 */
   navigationNotice?: boolean;

@@ -39,7 +39,7 @@ test("empty and delayed loading use the production list and retain the same draf
   const composer = input();
   await userEvent.fill(composer, "加载前的草稿");
   await choose("empty");
-  expect(document.querySelector(".pwa-chat-empty-context")?.textContent).toContain("pi-deck");
+  await expect.element(page.getByRole("heading", { name: "Start a new session" })).toBeVisible();
   expect(input()).toBe(composer);
   await choose("loading");
   expect(document.querySelector(".pwa-chat-empty")).toBeNull();

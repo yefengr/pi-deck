@@ -74,6 +74,7 @@ test("pages independently and refreshes just the requested computer", async () =
   const refreshing = app.state().refresh(b);
   await vi.waitFor(() => expect(relay.requests).toHaveLength(7));
   expect(relay.requests.slice(5).map((sent) => sent.route.device_id)).toEqual([b, b]);
+  await vi.waitFor(() => expect(app.state().deviceReads.get(b)).toMatchObject({ controlReady: true, slotsLoading: true, projectsLoading: true }));
   for (const sent of relay.requests.slice(5)) relay.reply(sent, "failure");
   await refreshing;
   await vi.waitFor(() => {
@@ -103,6 +104,38 @@ test("keeps one follow-up refresh and honors continuation during an in-flight fi
   await vi.waitFor(() => {
     expect(app.state().deviceReads.get(a)?.loading).toBe(false);
     expect(app.state().offline.map((row) => row.slotId)).toEqual([uuid(71), uuid(72)]);
+  });
+});
+
+test("a paged optimistic stop is not removed by a first-page refresh or reversed by a pre-ack read", async () => {
+  const relay = new LoopbackControl();
+  const running: SlotSummary = { ...stopped(50), state: "running", runtime_instance_id: second };
+  const device = { ...discovery(a, first), endpoints: [{ endpoint_id: running.slot_id, runtime_instance_id: second, metadata: { name: "Session" } }] };
+  const app = await mount(relay, [device]);
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+  for (const sent of relay.requests) relay.reply(sent, { items: [stopped(40)], next_cursor: uuid(40) });
+  await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.controlReady).toBe(true));
+  const more = app.state().loadMoreSlots(a);
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(3));
+  relay.reply(relay.requests[2], { items: [running] });
+  await more;
+  const pending = app.state().beginStop(a, app.state().getControlClient(a)!, running)!;
+  expect(pending).not.toBeNull();
+  const refresh = app.state().refresh(a);
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(5));
+  for (const sent of relay.requests.slice(3)) relay.reply(sent, { items: [stopped(40)] });
+  await refresh;
+  const read = app.state().refresh(a);
+  await vi.waitFor(() => {
+    expect(relay.requests).toHaveLength(7);
+    expect(app.state().offline.find((row) => row.slotId === running.slot_id)).toMatchObject({ liveness: "stopped", stopPending: true, canResume: false });
+  });
+  pending(stopped(50));
+  for (const sent of relay.requests.slice(5)) relay.reply(sent, { items: [running] });
+  await read;
+  await vi.waitFor(() => {
+    expect(app.state().online).toEqual([]);
+    expect(app.state().offline.find((row) => row.slotId === running.slot_id)).toMatchObject({ liveness: "stopped", canResume: true });
   });
 });
 

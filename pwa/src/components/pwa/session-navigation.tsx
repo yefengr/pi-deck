@@ -1,6 +1,6 @@
 import { ActionIcon, Button, Menu, UnstyledButton } from "@mantine/core";
 import { Ellipsis, History, MessagesSquare, Plus, RefreshCw, RotateCcw, Square } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import { getMessages, useI18n } from "@/lib/i18n";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
@@ -24,7 +24,7 @@ export type ChatNavigation = {
   onMoreSlots: (deviceId: string) => void;
 };
 
-type SessionAction = { kind: "stop" | "resume"; run: () => void };
+type SessionAction = { kind: "stop" | "resume"; run: () => void; disabled?: boolean };
 
 export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disabled = false }: { actions: readonly SessionAction[]; className: string; rowMenu?: boolean; disabled?: boolean }) {
   const { t } = useI18n();
@@ -33,9 +33,10 @@ export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disa
   const exitAction = useMenuExitAction();
   const [opened, setOpened] = useState(false);
   if (actions.length === 1) {
-    const { kind, run } = actions[0];
+    const action = actions[0];
+    const { kind, run } = action;
     return <ActionIcon className={className} type="button" aria-label={t.chat[kind]} title={t.chat[kind]}
-      data-testid={rowMenu ? "chat-session-menu" : undefined} disabled={disabled} onClick={run}>
+      data-testid={rowMenu ? "chat-session-menu" : undefined} disabled={disabled || action.disabled} onClick={run}>
       {kind === "stop" ? <Square size={16} /> : <RotateCcw size={16} />}
     </ActionIcon>;
   }
@@ -46,7 +47,7 @@ export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disa
     <Menu.Dropdown className="pwa-peer-menu-panel pwa-menu-motion" inert={!opened || disabled} data-mantine-stop-propagation="true" onKeyDown={(event) => {
       if (event.key === "Escape") event.stopPropagation();
     }}>
-      {actions.map(({ kind, run }) => <Menu.Item key={kind} closeMenuOnClick={false} color={kind === "stop" ? "var(--pwa-error)" : undefined} leftSection={kind === "stop" ? <Square size={16} /> : <RotateCcw size={16} />} onClick={() => {
+      {actions.map(({ kind, run, disabled: actionDisabled }) => <Menu.Item key={kind} disabled={actionDisabled} closeMenuOnClick={false} color={kind === "stop" ? "var(--pwa-error)" : undefined} leftSection={kind === "stop" ? <Square size={16} /> : <RotateCcw size={16} />} onClick={() => {
         exitAction.queue(run);
         setOpened(false);
       }}>{t.chat[kind]}</Menu.Item>)}
@@ -54,14 +55,14 @@ export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disa
   </Menu>;
 }
 
-function ChatSessionRow({ row, deviceName, chat }: { row: UnifiedSession; deviceName: string; chat: ChatNavigation }) {
+function ChatSessionRow({ row, deviceName, chat, rowRef, onRowFocus }: { row: UnifiedSession; deviceName: string; chat: ChatNavigation; rowRef: Ref<HTMLDivElement>; onRowFocus: (key: string, element: HTMLElement) => void }) {
   const { t } = useI18n();
   const selected = row.key === chat.selectedKey;
   const detail = row.projectName ? `${deviceName} · ${row.projectName}` : deviceName;
   const actions: SessionAction[] = [];
   if (row.canStop) actions.push({ kind: "stop", run: () => chat.onStop(row) });
-  if (row.canResume) actions.push({ kind: "resume", run: () => chat.onResume(row) });
-  return <div className="pwa-chat-session-row" data-testid="chat-session-row" data-liveness={row.liveness} data-current={selected || undefined}>
+  if (row.canResume || row.stopPending) actions.push({ kind: "resume", run: () => chat.onResume(row), disabled: row.stopPending });
+  return <div ref={rowRef} onFocusCapture={(event) => onRowFocus(row.key, event.target)} className="pwa-chat-session-row" data-testid="chat-session-row" data-liveness={row.liveness} data-current={selected || undefined}>
     <UnstyledButton className="pwa-chat-session-select" type="button" aria-label={row.title} aria-description={detail} aria-current={selected ? "true" : undefined} title={row.title} onClick={() => { if (!selected) chat.onSelect(row); }}>
       <span className="pwa-chat-session-copy"><strong>{row.title}</strong><span title={detail}>{detail}</span></span>
       {row.working ? <RunningIndicator size="compact" label={t.actions.running} /> : !selected && row.completedUnseen ? <span className="pwa-notice-dot" role="img" aria-label={t.navigation.newReply} title={t.navigation.newReply} /> : null}
@@ -77,6 +78,14 @@ function pairedDeviceName(devices: readonly PwaDeviceRecord[], deviceId: string)
 
 export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavigation; devices: readonly PwaDeviceRecord[]; idPrefix: string }) {
   const { t } = useI18n();
+  const nodes = useRef(new Map<string, HTMLDivElement>());
+  const focus = useRef<{ key: string; element: HTMLElement } | null>(null);
+  useLayoutEffect(() => {
+    const previous = focus.current;
+    if (!previous || previous.element.isConnected || document.activeElement !== document.body) return;
+    // 同一行换组会由 React 重新放入列表；键盘焦点交给仍可操作的阅读入口。
+    nodes.current.get(previous.key)?.querySelector<HTMLButtonElement>(".pwa-chat-session-select")?.focus({ preventScroll: true });
+  }, [chat.online, chat.offline]);
   // 未配对时不展示新会话入口和空会话分组，与旧导航空态一致。
   if (devices.length === 0) return null;
   return <>
@@ -91,7 +100,9 @@ export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavig
       return <section key={group} className="pwa-nav-section pwa-chat-nav-group" aria-labelledby={id}>
         <h2 className="pwa-nav-section-heading" id={id}>{online ? <MessagesSquare size={16} /> : <History size={16} />}{online ? t.chat.onlineSessions : t.chat.offlineSessions}</h2>
         {!items.length ? <p className="pwa-nav-empty">{online ? t.chat.noOnlineSessions : t.chat.noOfflineSessions}</p> : null}
-        {items.map((row) => <ChatSessionRow key={row.key} row={row} deviceName={pairedDeviceName(devices, row.deviceId)} chat={chat} />)}
+        {items.map((row) => <ChatSessionRow key={row.key} row={row} deviceName={pairedDeviceName(devices, row.deviceId)} chat={chat}
+          rowRef={(node) => { if (node) { nodes.current.set(row.key, node); return () => { if (nodes.current.get(row.key) === node) nodes.current.delete(row.key); }; } }}
+          onRowFocus={(key, element) => { focus.current = { key, element }; }} />)}
       </section>;
     })}
     {chat.moreSlots.length ? <div className="pwa-chat-nav-more">

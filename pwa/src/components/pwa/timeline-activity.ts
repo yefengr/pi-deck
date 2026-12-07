@@ -1,4 +1,6 @@
 import { entryGroupId, isPiOutputEntry, type PresentationEntry } from "@/lib/pwa/timeline-presentation";
+import { isQueuedMessage } from "@/lib/pwa/queued-message-display";
+import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
 import type { ProcessEntry } from "./process-groups";
 import { toolStatus, type ToolStatus, type ToolValue } from "./tool-presentation";
 
@@ -32,16 +34,20 @@ export function isPartialEntry(entry: PresentationEntry): boolean {
  */
 export function timelineActivity(entries: readonly PresentationEntry[], live: boolean, running: boolean, runEnded: (groupId: string) => boolean, idlePartials: ReadonlySet<string> = new Set()): TimelineActivity {
   const formal = entries.findLast(entry => !isPartialEntry(entry) && entryGroupId(entry) !== undefined);
-  const turnGroup = formal === undefined ? undefined : entryGroupId(formal);
+  const formalGroup = formal === undefined ? undefined : entryGroupId(formal);
   const settled = entries.findLast(entry => !isPartialEntry(entry));
-  const freshSend = settled?.kind === "record" && settled.item.kind === "pending" && settled.item.queued !== true;
+  const pending = settled?.kind === "record" && settled.item.kind === "pending" ? settled.item : undefined;
+  const inQueue: (item: TimelinePending) => boolean = isQueuedMessage;
+  const freshSend = pending && !pending.scopeInvalid && pending.delivery !== "failed" && pending.delivery !== "unknown_delivery"
+    && pending.delivery !== "cancelled" && !inQueue(pending);
+  const turnGroup = (freshSend ? pending.groupId : undefined) ?? formalGroup;
   const residual = (entry: PresentationEntry) => {
     const groupId = entryGroupId(entry);
     if (!isPartialEntry(entry) || groupId === undefined) return false;
     return runEnded(groupId) || (turnGroup !== undefined && groupId !== turnGroup) || (freshSend && idlePartials.has(entry.key));
   };
   const current = entries.filter(entry => !residual(entry));
-  const turn = freshSend ? undefined : turnGroup;
+  const turn = freshSend ? pending.groupId : turnGroup;
   const runActive = live && running && !(turn !== undefined && runEnded(turn));
   const outputting = (entry: PresentationEntry) => entry.kind === "tool"
     ? effectiveToolStatus(entry.value, live) === "running"

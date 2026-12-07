@@ -231,8 +231,9 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   });
   // 活动区跟随本轮运行：开始运行起保留（出现时机与发送过渡、留白优先规则衔接），本轮结束呈现
   // （显示已追上的 run_end）、Pi 空闲或离线时收起；Working 是其中的空窗兜底。
-  const slotPresent = !compacting && activity.working;
-  const workingVisible = useIdleWorking(view.entries, slotPresent, toolMotionVisible);
+  const slotPresent = !compacting && (activity.working || live && immediateWorking);
+  // 立即态不预跑防抖。关联与首包同时可展示的提交，由这里启动新的空窗。
+  const workingVisible = useIdleWorking(view.entries, slotPresent && !immediateWorking, toolMotionVisible);
   const entered = useEnteredKeys(view.entries, live);
   const settlingTurns = useSettlingTurns(view.entries, groups, states);
   // 挂载时已有的完成时间（初次载入、重新挂载）不播放入场。

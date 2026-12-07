@@ -225,7 +225,6 @@ export const en = {
     choosePiTitle: (count: number) => `${count} Pi online`,
     chooseComputerTitle: "Choose a computer",
     chooseComputerBody: "Select a paired computer from the navigation.",
-    newSessionHint: "Send a message to Pi to begin.",
     loading: "Loading…",
     readOnlyNote: "This is a session saved in this browser. It's read-only.",
   },

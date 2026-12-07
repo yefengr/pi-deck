@@ -32,7 +32,7 @@ export async function runConversation({ page, url, layout, step }) {
     await page.goto(url);
     const title = mobile ? main.locator(".pwa-session-trigger") : main.getByRole("heading", { level: 1 });
     await expect(title).toContainText(DEMO_TITLE);
-    await expect(main.getByText("向 Pi 发送消息开始。", { exact: true })).toBeVisible();
+    await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
     await expect(main.getByRole("button", { name: "Pi 命令", exact: true })).toBeEnabled();
     await expect(composer).toBeEditable();
     await expect(process).toHaveCount(0);

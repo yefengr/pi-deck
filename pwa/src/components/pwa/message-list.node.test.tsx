@@ -228,7 +228,7 @@ test("does not render run_end markers as timeline rows", () => {
   const html = renderList([{ kind: "event", event: toolEvent }, { kind: "event", event: runEnd }]);
   expect(html).not.toContain("run_end");
   expect(html).not.toContain("System");
-  expect(renderList([{ kind: "event", event: runEnd }])).toContain("Send a message to Pi to begin.");
+  expect(renderList([{ kind: "event", event: runEnd }])).toContain("Start a new session");
 });
 
 const customEvent: TimelineEvent = { event_id: "custom-1", session_id: "session-1", leaf_id: "history-1", timestamp: 1, kind: "custom", payload: { notice: true }, truncated: false };
@@ -242,7 +242,7 @@ test("hides extension custom events without rendering their raw payload", () => 
 
 test("falls back to the empty state when a list only holds hidden custom events", () => {
   const html = renderList([{ kind: "event", event: customEvent }], { hasEarlier: false });
-  expect(html).toContain("Send a message to Pi to begin.");
+  expect(html).toContain("Start a new session");
   expect(html).not.toContain("notice");
   expect(html).not.toContain("System");
 });

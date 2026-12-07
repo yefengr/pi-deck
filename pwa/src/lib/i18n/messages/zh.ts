@@ -228,7 +228,6 @@ export const zh: Messages = {
     choosePiTitle: (count) => `有 ${count} 个在线的 Pi`,
     chooseComputerTitle: "选择电脑",
     chooseComputerBody: "从导航中选择一台已配对的电脑。",
-    newSessionHint: "向 Pi 发送消息开始。",
     loading: "正在加载…",
     readOnlyNote: "这是本地保存的历史记录，只能阅读",
   },

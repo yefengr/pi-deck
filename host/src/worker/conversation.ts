@@ -104,7 +104,8 @@ export class WorkerConversation {
   get leaf(): string | null { return this.timeline.leafId; }
   canPublish(): boolean { return this.attempt !== undefined && !this.isCancelling; }
   get isCancelling(): boolean { return this.attempt?.cancelled === true || this.commandRun.isCancelling; }
-  private get isIdle(): boolean { return !this.closed && !this.run && !this.session.isStreaming && !this.session.isCompacting; }
+  private get canStartTurn(): boolean { return !this.closed && !this.run && !this.session.isStreaming && !this.session.isCompacting; }
+  private get isIdle(): boolean { return this.canStartTurn && !this.inFlight; }
   get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
 
   replacementNotice(): () => void {
@@ -189,6 +190,7 @@ export class WorkerConversation {
         } else {
           if (attempt) attempt.retryEnd = undefined;
           this.timeline.onAgentEnd(event.messages);
+          setImmediate(() => this.schedule());
         }
         this.statusService.changed();
         break;
@@ -209,9 +211,11 @@ export class WorkerConversation {
       }
       case 'agent_settled': {
         const attempt = this.ordinaryAttempt();
-        if (!attempt) break;
-        this.retry.clear();
-        this.finishRetry(attempt, event.aborted);
+        if (attempt) {
+          this.retry.clear();
+          this.finishRetry(attempt, event.aborted);
+        }
+        setImmediate(() => this.schedule());
         break;
       }
       case 'compaction_start':
@@ -316,6 +320,7 @@ export class WorkerConversation {
 
   async dispose(): Promise<void> {
     this.closed = true; this.cancel(); this.liveOutput.stop(); this.queue.length = 0;
+    if (!this.run) this.inFlight = undefined;
     this.statusService.dispose(); this.details.dispose(); this.retry.dispose(); this.channels.clear(); this.steered.clear();
     await this.run;
     await this.resources.dispose();
@@ -326,6 +331,12 @@ export class WorkerConversation {
     for (let index = this.queue.length - 1; index >= 0; index--) if (this.queue[index]?.owner === owner) {
       const [item] = this.queue.splice(index, 1);
       this.receipts.cancel(owner, item!.frame.client_request_id);
+    }
+    const reservation = this.inFlight;
+    const revokedReservation = !this.run && reservation?.owner === owner;
+    if (revokedReservation) {
+      this.receipts.cancel(owner, reservation.frame.client_request_id);
+      this.inFlight = undefined;
     }
     if (this.attempt?.owner === owner) {
       this.attempt.cancelled = true;
@@ -339,6 +350,7 @@ export class WorkerConversation {
       this.timeline.unbindSteerMessage(record.message); this.steered.delete(token);
     }
     this.queueChanged();
+    if (revokedReservation) setImmediate(() => this.schedule());
     void this.resources.revoke(owner).catch(() => undefined);
   }
 
@@ -443,7 +455,15 @@ export class WorkerConversation {
     }
     const item = { frame, owner, bytes, created: Date.now() };
     if (insert) void this.insert(item, frame.id);
-    else { this.queue.push(item); this.queueChanged(); setImmediate(() => this.schedule()); }
+    else if (this.isIdle && this.queue.length === 0) {
+      this.inFlight = item;
+      this.queueChanged();
+      setImmediate(() => this.startInFlight(item));
+    } else {
+      this.queue.push(item);
+      this.queueChanged();
+      setImmediate(() => this.schedule());
+    }
     return { ...this.statusBase(frame), status: 'received' };
   }
 
@@ -521,11 +541,18 @@ export class WorkerConversation {
   }
 
   private schedule(): void {
-    if (!this.isIdle) return;
+    if (!this.canStartTurn) return;
+    if (this.inFlight) { this.startInFlight(this.inFlight); return; }
     const item = this.queue.shift();
     if (!item) return;
     this.inFlight = item;
     this.queueChanged();
+    this.startInFlight(item);
+  }
+
+  private startInFlight(item: Queued): void {
+    // 已公开的预约不退回可编辑队列；若 SDK 抢先忙起来，由结束事件重新唤醒。
+    if (this.inFlight !== item || !this.canStartTurn) return;
     this.run = this.permitTurn(item.owner, () => this.prompt(item)).then((allowed) => {
       if (!allowed && !this.closed) {
         const cancelled = this.receipts.cancel(item.owner, item.frame.client_request_id);

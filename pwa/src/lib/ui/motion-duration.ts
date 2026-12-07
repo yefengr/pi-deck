@@ -22,6 +22,7 @@ export const PWA_MOTION_FALLBACK_MS = {
   "--pwa-duration-toast": 400,
   "--pwa-duration-toast-out": 200,
   "--pwa-duration-fade": 120,
+  "--pwa-duration-empty-out": 200,
   "--pwa-duration-message-in": 400,
   "--pwa-duration-scroll-latest": 400,
   "--pwa-duration-reorder": 280,

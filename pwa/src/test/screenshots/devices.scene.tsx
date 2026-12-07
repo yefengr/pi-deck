@@ -114,7 +114,7 @@ async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOption
   const main = page.getByRole("main");
   await expect.element(main.getByText(text, { exact: true })).toBeVisible();
   await expect.element(main.getByPlaceholder(copy.composer.placeholder)).toHaveValue("");
-  await expect.element(main.getByText(copy.workspace.newSessionHint, { exact: true })).not.toBeInTheDocument();
+  await expect.element(main.getByRole("heading", { name: copy.chat.startNew, exact: true })).not.toBeInTheDocument();
   await expect.element(main.getByTestId("chat-target-project")).not.toBeInTheDocument();
   expect(relay.requests.filter(({ type }) => type === "start_slot")).toHaveLength(1);
   return main;

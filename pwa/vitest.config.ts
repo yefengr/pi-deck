@@ -1,9 +1,39 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 const src = fileURLToPath(new URL("./src", import.meta.url));
+const TOUCH_EMULATION_PATTERN = /\b(?:enableTouch|resetTouch|setTouchEmulationEnabled)\b/;
+const DESKTOP_HOVER_ASSERTION_PATTERN = /\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)/;
+
+function browserPointerTier(spec: TestSpecification): number {
+  if (!spec.project.config.browser?.enabled) return 0;
+  let source = "";
+  try { source = readFileSync(spec.moduleId, "utf8"); } catch { return 0; }
+  if (!TOUCH_EMULATION_PATTERN.test(source)) return 0;
+  return DESKTOP_HOVER_ASSERTION_PATTERN.test(source) ? 1 : 2;
+}
+
+/**
+ * Linux headless Chromium 在调用 Emulation.setTouchEmulationEnabled 后，即使关闭触控模拟也会永久丢失
+ * Playwright 启动参数注入的 fine pointer / hover 能力；同一共享页面内先跑不切换触控模拟的用例。
+ */
+class PointerSafeBrowserSequencer extends BaseSequencer {
+  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const sorted = await super.sort(files);
+    const projectOrder = new Map<string, number>();
+    for (const spec of sorted) {
+      if (!projectOrder.has(spec.project.name)) projectOrder.set(spec.project.name, projectOrder.size);
+    }
+    return sorted
+      .map((spec, index) => ({ spec, index, project: projectOrder.get(spec.project.name) ?? 0, tier: browserPointerTier(spec) }))
+      .sort((a, b) => (a.project - b.project) || (a.tier - b.tier) || (a.index - b.index))
+      .map(({ spec }) => spec);
+  }
+}
 
 export default defineConfig({
   plugins: [react()],
@@ -15,6 +45,9 @@ export default defineConfig({
   },
   test: {
     passWithNoTests: true,
+    sequence: {
+      sequencer: PointerSafeBrowserSequencer,
+    },
     projects: [
       {
         extends: true,

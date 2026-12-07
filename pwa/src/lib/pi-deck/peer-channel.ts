@@ -12,6 +12,7 @@ export interface PeerChannelOptions {
   endpoint: EndpointRouteIdentity;
   channelId?: string;
   onFrame?: (frame: ServerFrame) => void;
+  canSend?: (frame: ClientFrame) => boolean;
   onMalformed?: (reason: string) => void;
 }
 
@@ -41,7 +42,7 @@ export class PeerChannel {
   get endpoint(): EndpointRouteIdentity { return this.options.endpoint; }
   get closed(): boolean { return this.hasClosed; }
   send(frame: ClientFrame, trafficClass: PeerTrafficClass = "normal"): boolean {
-    if (this.hasClosed) return false;
+    if (this.hasClosed || this.options.canSend?.(frame) === false) return false;
     try {
       const ct = encodeBase64(encodeClientFrameV2(frame), "standard");
       const route: OwnerRoute = {

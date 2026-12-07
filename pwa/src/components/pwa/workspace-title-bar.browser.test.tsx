@@ -93,6 +93,13 @@ test("shows only the session name in h1 and the project as a second line without
   await expect.element(screen.getByRole("button", { name: "Refresh app", exact: true })).not.toBeInTheDocument();
 });
 
+test("shows the stopped title and preserves the disabled resume affordance while stop is pending", async () => {
+  await page.viewport(1280, 844);
+  const screen = await renderBar({ sessionAction: { ...sessionAction, disabled: true }, statusLabel: "Stopped" });
+  await expect.element(screen.getByRole("button", { name: "Resume session" })).toBeDisabled();
+  expect(document.querySelector(".pwa-chat-title-status")?.textContent).toBe("Stopped");
+});
+
 test("ellipsizes both lines at the 768px desktop edge without pushing the actions", async () => {
   await page.viewport(768, 900);
   const screen = await renderBar({ title: LONG_TITLE, prefix: LONG_PROJECT, sessionAction });

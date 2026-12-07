@@ -61,6 +61,8 @@ import { handoffScopeMatches, launchDraftCanRollback, launchScopeMatches, type L
 import { confirmedLaunchConfig, launchConfigFrame, sameLaunchModel, type LaunchConfigStep, type LaunchOverrides } from "@/lib/pwa/launch-configuration";
 import { useDraftPersistence } from "@/lib/pwa/use-draft-persistence";
 import { useTimeline } from "@/lib/pwa/use-timeline";
+import { useFirstOutput, useWaitingForFirstOutput } from "@/lib/pwa/use-first-output";
+import type { StopTarget } from "@/lib/pwa/session-stop-projection";
 import { useHistorySessionList } from "@/lib/pwa/use-history-session-list";
 import { useHistorySessionDetails } from "@/lib/pwa/use-history-session-details";
 import { historySessionTitle } from "@/lib/pwa/history-preview";
@@ -109,7 +111,7 @@ type LaunchAttempt = {
   deviceId: string; draftKey: string; text: string; draftVersion: number; files: readonly File[];
   cold?: ColdLaunch; coldVersion?: number; slot?: SlotSummary; handoff?: LaunchHandoff; configExchange?: LaunchConfigExchange;
 };
-type OwnedLaunch = { cold: ColdLaunch; deviceId: string; slot: SlotSummary; fallback: Pick<LaunchAttempt, "text" | "files"> | null; working: boolean };
+type OwnedLaunch = { cold: ColdLaunch; deviceId: string; slot: SlotSummary; fallback: Pick<LaunchAttempt, "text" | "files"> | null; messageId?: string };
 const WORKSPACE_SESSION_SETTING = "workspace_session";
 const WORKSPACE_PROJECT_STORAGE = "pi-deck-workspace-project";
 function workspaceSessionKey(deviceId: string, endpointId: string, sessionId = ""): string {
@@ -218,6 +220,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [startupState, setStartupState] = useState<StartupState>("loading"); const [startupError, setStartupError] = useState<StartupError | null>(null);
   const [selectedHistory, setSelectedHistory] = useState<TimelineSessionSummary | null>(null);
   const [liveTarget, setLiveTarget] = useState<LiveTarget | null>(null);
+  const [liveStopTarget, setLiveStopTarget] = useState<StopTarget | null>(null);
   const [offlineKey, setOfflineKey] = useState<string | null>(null);
   const [offlineFallback, setOfflineFallback] = useState<UnifiedSession | null>(null);
   const [startupSessionKey, setStartupSessionKey] = useState<string | null>(null);
@@ -336,6 +339,17 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   // 由运行时确认的排队消息撤回，交给当前输入区回填；帧处理回调经 ref 取最新的草稿与附件。
   const restoreQueuedRef = useRef<(cancellations: readonly QueuedCancellation[]) => boolean>(() => false);
   const deliveryQueriesRef = useRef<{ channel: PeerChannel | null; sessionId: string | null; checked: Map<string, string> }>({ channel: null, sessionId: null, checked: new Map() });
+  const { wait: firstOutput, begin: beginFirstOutput, observe: observeFirstOutput, end: endFirstOutput } = useFirstOutput();
+  const observeDelivery = useCallback<typeof observeFirstOutput>((change, scope) => {
+    observeFirstOutput(change, scope);
+    if (!scope || !change.handledCommand && !change.observedSends?.length) return;
+    setOwnedLaunch((previous) => {
+      if (!previous?.fallback || !launchScopeMatches(scope, previous.deviceId, previous.slot)) return previous;
+      if (change.handledCommand === previous.cold.key) return { ...previous, fallback: null };
+      const observed = change.observedSends?.find((send) => send.clientRequestId === previous.cold.key);
+      return observed ? { ...previous, messageId: observed.messageId } : previous;
+    });
+  }, [observeFirstOutput]);
   const {
     items: timelineItems,
     queueSnapshotReady,
@@ -382,9 +396,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     reportHistoryFailure,
     reportRecoveryFailure,
     clearRecoveryFailure,
+    observeDelivery,
   });
   const sendReady = !catchingUp && !catchupFailed && !reconnectPhase;
   const sendReadyRef = useRef(sendReady);
+  const blocksWritesRef = useRef<(target: StopTarget) => boolean>(() => false);
   useLayoutEffect(() => { sendReadyRef.current = sendReady; });
   const timelineItemsRef = useRef(timelineItems);
   useLayoutEffect(() => { timelineItemsRef.current = timelineItems; }, [timelineItems]);
@@ -429,7 +445,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const attachmentLeasesRef = useRef(new Map<string, AttachmentLease>());
   const attachments = useAttachmentComposer((message) => {
     const scope = timelineRuntimeRef.current.currentScope;
-    if (!sendReadyRef.current || timelineRuntimeRef.current.replacing || !scope || attachmentTargetKey(scope) !== message.target || draftKeyRef.current !== message.context.draftKey) return "not-handled";
+    if (!sendReadyRef.current || timelineRuntimeRef.current.replacing || !scope || blocksWritesRef.current(scope) || attachmentTargetKey(scope) !== message.target || draftKeyRef.current !== message.context.draftKey) return "not-handled";
     const attempt = launchRef.current;
     if (attempt && (!attempt.handoff?.receipt || !handoffScopeMatches(attempt.handoff, scope) ||
         attempt.handoff.receipt.target !== message.target || attempt.handoff.receipt.uploadScope !== message.uploadScope ||
@@ -440,7 +456,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       online: connectionRef.current === "online", historyOpen: selectedHistoryRef.current !== null,
       newSessionPending: pendingActionRef.current?.action === "session_new", runtime: timelineRuntimeRef.current,
       queueExpected: !attempt?.cold && piWorkingRef.current, following: followingNow,
-      capture: captureOwnSend, follow: followOwnSend, apply: applyTimelineChange,
+      capture: captureOwnSend, follow: followOwnSend, apply: applyTimelineChange, onSent: beginFirstOutput,
       onPrepareError: (error) => reportSessionFailure(error instanceof PendingCapacityError ? error.message
         : error && typeof error === "object" && "invalidPayload" in error
           ? "This message is too large or invalid to send. Shorten it and try again."
@@ -466,7 +482,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (launchRef.current !== attempt) return;
       if (attempt.cold && attempt.slot) {
         setOwnedLaunch({ cold: attempt.cold, deviceId: attempt.deviceId, slot: attempt.slot,
-          fallback: { text: attempt.text, files: attempt.files }, working: true });
+          fallback: { text: attempt.text, files: attempt.files } });
         if (attempt.configExchange) setLaunchPreset((current) => ({ key: current.key, overrides: {} }));
         saveWorkspaceSession(workspaceSessionKey(attempt.deviceId, attempt.slot.slot_id, attempt.slot.session_id));
       }
@@ -486,7 +502,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const scope = runtime.currentScope;
     const channel = channelRef.current;
     const context = channelContextRef.current;
-    if (!scope || !channel || channel.closed || context?.channel !== channel || connectionRef.current !== "online" || selectedHistoryRef.current !== null) return;
+    if (!scope || blocksWritesRef.current(scope) || !channel || channel.closed || context?.channel !== channel || connectionRef.current !== "online" || selectedHistoryRef.current !== null) return;
     if (scope.channelId !== channel.channelId || scope.deviceId !== context.deviceId || scope.endpointId !== context.endpointId || scope.runtimeInstanceId !== context.runtimeInstanceId) return;
     const snapshot = attachmentComposer.snapshot();
     // 初始能力发现不发送消息；只有同目标的原批次可能在 connect 中同步交接，必须等待恢复提交。
@@ -500,6 +516,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
 
   const resetWorkspaceSelection = useCallback(() => {
     setLiveTarget(null);
+    setLiveStopTarget(null);
     setOwnedLaunch(null);
     setOfflineKey(null);
     setOfflineFallback(null);
@@ -595,9 +612,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [attachmentComposer, timelineRuntimeRef]);
   const activeThinking = reportedThinking ?? safeThinkingLevel(displayEndpoint?.thinking);
   const sessionDeviceId = liveViewActive ? activeDevice?.deviceId ?? null : null;
-  const sessionEndpointId = liveViewActive ? activeEndpoint?.endpointId ?? null : null;
-  const sessionRuntimeInstanceId = liveViewActive ? activeEndpoint?.runtimeInstanceId ?? null : null;
-  const sessionOnline = liveViewActive && activeEndpoint?.online === true;
   const pairingPresence = useMemo(() => derivePairingPresence(devices, endpoints, new Set(onlineDevices.keys())), [devices, endpoints, onlineDevices]);
   useEffect(() => {
     relaySelectionRef.current = {
@@ -607,6 +621,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [activeDevice?.deviceId, activeEndpoint?.endpointId, liveEndpointSnapshot?.endpointId]);
 
   const clearSessionConnection = useCallback(() => {
+    endFirstOutput();
     sessionStatusController.disconnect();
     toolDetailsController.disconnect();
     toolDetailsSupportedRef.current = false;
@@ -636,7 +651,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setExtensionVersion(null);
     disconnectTimeline();
     attachmentComposer.disconnect();
-  }, [attachmentComposer, clearAgentRetry, clearCommandCatalog, clearModelThinkingLevels, disconnectActions, disconnectTimeline, fileController, filesReadyRef, operationNotifications, sessionStatusController, toolDetailsController]);
+  }, [attachmentComposer, clearAgentRetry, clearCommandCatalog, clearModelThinkingLevels, disconnectActions, disconnectTimeline, endFirstOutput, fileController, filesReadyRef, operationNotifications, sessionStatusController, setNegotiatedToolDetails, toolDetailsController]);
   useLayoutEffect(() => {
     closeUncommittedLaunchRef.current = () => { clearSessionConnection(); resetWorkspaceSelection(); };
   }, [clearSessionConnection, resetWorkspaceSelection]);
@@ -705,13 +720,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     finishRetry();
     setConnection(onlineRef.current ? "offline" : "no_network");
   }, [clearSessionConnection, finishRetry, interruptLaunch, onlineRef]);
+  const retryTargetDeviceId = activeDevice?.deviceId ?? null;
+  const retryTargetEndpointId = activeEndpoint?.endpointId ?? null;
   const retryCurrentSession = useCallback(() => {
     if (retryPendingRef.current || connection === "connecting") return;
     if (!onlineRef.current) { finishRetry(); setConnectionFeedback("network"); setConnection("no_network"); return; }
     setError(null);
     retryPendingRef.current = true;
-    retryDeviceIdRef.current = activeDevice?.deviceId ?? null;
-    retryEndpointIdRef.current = activeEndpoint?.endpointId ?? liveEndpointSnapshot?.endpointId ?? null;
+    retryDeviceIdRef.current = retryTargetDeviceId;
+    retryEndpointIdRef.current = retryTargetEndpointId ?? liveEndpointSnapshot?.endpointId ?? null;
     setRetryPending(true);
     sessionRecoveryStateRef.current.userRecover();
     clearSessionConnection();
@@ -722,12 +739,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       reconnectRelayNow();
       return;
     }
-    if (!activeEndpoint) {
+    if (!retryTargetEndpointId) {
       if (!resubscribeRelay()) { finishRetry(); setConnection("offline"); }
       return;
     }
     setSessionRestartToken((token) => token + 1);
-  }, [activeDevice?.deviceId, activeEndpoint, clearSessionConnection, connection, finishRetry, liveEndpointSnapshot?.endpointId, onlineRef, reconnectRelayNow, relayRef, resubscribeRelay, setError]);
+  }, [clearSessionConnection, connection, finishRetry, liveEndpointSnapshot?.endpointId, onlineRef, reconnectRelayNow, relayRef, resubscribeRelay, retryTargetDeviceId, retryTargetEndpointId, setError]);
   const { historySessions, historyListStatus, refreshHistory } = useHistorySessionList({
     deviceId: null,
     allDevices: true,
@@ -748,10 +765,19 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [endpoints, completedEndpointIds]);
   const wireOwnerId = identity ? publicKeyToRelayId(identity.publicKey) : null;
   const unified = useUnifiedSessions({ relay: controlRelay?.ownerId === wireOwnerId ? controlRelay : null, devices, onlineDevices, histories: historySessions, completedEndpoints: groupedCompletions });
-  const { online: onlineSessions, offline: offlineSessions, refresh: refreshSlots, deviceReads, getControlClient } = unified;
+  const { online: onlineSessions, offline: offlineSessions, refresh: refreshSlots, deviceReads, getControlClient, beginStop, blocksSessionWrites } = unified;
+  useLayoutEffect(() => { blocksWritesRef.current = blocksSessionWrites; }, [blocksSessionWrites]);
+  const stoppedEndpoint = activeEndpoint && deviceReads.get(activeEndpoint.deviceId)?.stoppedRuntimes?.get(activeEndpoint.endpointId) === activeEndpoint.runtimeInstanceId;
+  const connectionEndpoint = stoppedEndpoint ? null : activeEndpoint;
+  const sessionEndpointId = liveViewActive ? connectionEndpoint?.endpointId ?? null : null;
+  const sessionRuntimeInstanceId = liveViewActive ? connectionEndpoint?.runtimeInstanceId ?? null : null;
+  const sessionOnline = liveViewActive && connectionEndpoint?.online === true;
+  const pendingStops = sessionDeviceId ? deviceReads.get(sessionDeviceId)?.pendingStops : undefined;
+  const stoppingLiveChannel = pendingStops?.some((slot) => slot.slot_id === sessionEndpointId && slot.runtime_instance_id === sessionRuntimeInstanceId
+    && (!liveSession || liveSession.runtimeInstanceId !== sessionRuntimeInstanceId || liveSession.sessionId === slot.session_id)) === true;
   const deviceIds = useMemo(() => devices.map((device) => device.deviceId), [devices]);
   const reportControlError = useCallback((code: keyof ReturnType<typeof getMessages>["controlErrors"]) => setError(getMessages().controlErrors[code]), []);
-  const launcher = useSessionLauncher({ ownerId: wireOwnerId, deviceIds, getControlClient, refresh: refreshSlots,
+  const launcher = useSessionLauncher({ ownerId: wireOwnerId, deviceIds, getControlClient, refresh: refreshSlots, beginStop,
     onError: reportControlError, onSettledFailure: handleSettledLaunchFailure });
   const { rememberSessionDetails, invalidateSessionDetails } = useHistorySessionDetails({ endpoint: activeEndpoint, runtimeRef: timelineRuntimeRef, channelRef, helloRequestRef, onSaved: refreshHistory, onError: reportHistoryFailure, replacingSession: pendingAction?.action === "session_new" });
   // 切回看过的会话时恢复离开时的阅读位置；另写入 sessionStorage，页面被系统回收重载后仍能回到原处。首次打开停在底部最新内容。
@@ -1243,10 +1269,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       },
       receiveRealtimeOutput, setError: reportSessionFailure, setLastSyncedAt, onHistoryChanged: refreshHistory,
     });
-  }, [sessionStatusController, toolDetailsController, attachmentComposer, clearCommandCatalog, clearModelThinkingLevels, commitModelConfiguration, connectReadyAttachments, fileController, filesReadyRef, applyTimelineChange, confirmConfiguration, disconnectSession, finishRetry, fragmentAssemblerRef, handleActionReply, historyLoaderRef, interruptLaunch, invalidateTimelineScope, observeSession, operationNotifications, pendingActionRef, probeModelThinkingLevels, receiveAgentRetry, receiveLaunchConfiguration, receiveModelThinkingLevels, receiveRealtimeOutput, refreshHistory, refreshSlots, relayRef, rememberSessionDetails, reportSessionFailure, resetActions, restartSession, saveWorkspaceSession, sendExtensionInfoRequest, sendModelsRequest, setLastSyncedAt, setPendingAction, setStopRequest, startLive, stopRequestRef, subscribeAgentRetry, timelineRuntimeRef]);
+  }, [sessionStatusController, toolDetailsController, attachmentComposer, clearCommandCatalog, clearModelThinkingLevels, commitModelConfiguration, connectReadyAttachments, fileController, filesReadyRef, applyTimelineChange, confirmConfiguration, disconnectSession, finishRetry, fragmentAssemblerRef, handleActionReply, historyLoaderRef, interruptLaunch, invalidateTimelineScope, observeSession, operationNotifications, pendingActionRef, probeModelThinkingLevels, receiveAgentRetry, receiveLaunchConfiguration, receiveModelThinkingLevels, receiveRealtimeOutput, refreshHistory, refreshSlots, relayRef, rememberSessionDetails, reportSessionFailure, resetActions, restartSession, saveWorkspaceSession, sendExtensionInfoRequest, sendModelsRequest, setLastSyncedAt, setNegotiatedToolDetails, setPendingAction, setStopRequest, startLive, stopRequestRef, subscribeAgentRetry, timelineRuntimeRef]);
 
   // bridge、草稿范围与就绪 refs 均已在前面的 layout effects 更新，允许能力回调同步完成原批次交接。
-  useLayoutEffect(() => { connectReadyAttachments(); }, [connectReadyAttachments, sendReady, connection, liveSession]);
+  useLayoutEffect(() => { if (!stoppingLiveChannel) connectReadyAttachments(); }, [connectReadyAttachments, sendReady, connection, liveSession, stoppingLiveChannel]);
 
   useEffect(() => {
     if (!modelsRequestId) return;
@@ -1347,7 +1373,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       const generation = connectionGenerationRef.current;
       const contextBase = { generation, deviceId: sessionDeviceId, endpointId: sessionEndpointId, runtimeInstanceId: sessionRuntimeInstanceId, relay };
       let channel: PeerChannel | null = null;
-      channel = new PeerChannel({ relay, endpoint: contextBase, channelId: sessionChannelIdRef.current, onFrame: (frame) => {
+      channel = new PeerChannel({ relay, endpoint: contextBase, channelId: sessionChannelIdRef.current,
+        canSend: (frame) => !blocksWritesRef.current({ ...contextBase, sessionId: "session_id" in frame ? frame.session_id : undefined })
+          || frame.type === "session_hello" || frame.type === "session_sync" || frame.type === "user_message_observed"
+          || frame.type === "file_close" || frame.type === "tool_details_close",
+        onFrame: (frame) => {
         if (channel) handleServerFrame(frame, { ...contextBase, channel });
       }, onMalformed: reportProtocolFailure });
       channelRef.current = channel;
@@ -1382,7 +1412,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       operationNotifications.notify(getMessages().minimalSession.unavailable, { kind: "info" });
       return false;
     }
-    if (launchRef.current || !scope || !channel || channel.closed || connectionRef.current !== "online" || selectedHistoryRef.current || pendingActionRef.current) return false;
+    if (launchRef.current || !scope || blocksWritesRef.current(scope) || !channel || channel.closed || connectionRef.current !== "online" || selectedHistoryRef.current || pendingActionRef.current) return false;
     if (request.action === "session_new") setError(null);
     const requestId = id();
     const base = { protocol_version: 2 as const, id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId };
@@ -1417,10 +1447,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
 
   const submitPlainMessage = useCallback((text: string, sourceDraftKey: string, clientRequestId?: string) => {
     let prepareReported = false;
-    const outcome = submitMessage({ text, clientRequestId, scope: timelineRuntimeRef.current.currentScope, channel: channelRef.current, online: connectionRef.current === "online",
+    const scope = timelineRuntimeRef.current.currentScope;
+    if (scope && blocksWritesRef.current(scope)) return "not-handled";
+    const outcome = submitMessage({ text, clientRequestId, scope, channel: channelRef.current, online: connectionRef.current === "online",
       historyOpen: selectedHistoryRef.current !== null, newSessionPending: pendingActionRef.current?.action === "session_new",
       runtime: timelineRuntimeRef.current, queueExpected: !clientRequestId && piWorkingRef.current, following: followingNow,
-      capture: captureOwnSend, follow: followOwnSend, apply: applyTimelineChange,
+      capture: captureOwnSend, follow: followOwnSend, apply: applyTimelineChange, onSent: beginFirstOutput,
       onPrepareError: (error) => { prepareReported = true; reportSessionFailure(error instanceof PendingCapacityError ? error.message
         : error && typeof error === "object" && "invalidPayload" in error
           ? "This message is too large or invalid to send. Shorten it and try again."
@@ -1428,12 +1460,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (outcome === "handled") setDraftFor(sourceDraftKey, "");
     else if (!prepareReported) reportSessionFailure("Could not send this message. Try again.", "message-send");
     return outcome;
-  }, [applyTimelineChange, captureOwnSend, followOwnSend, followingNow, pendingActionRef, reportSessionFailure, setDraftFor, timelineRuntimeRef]);
+  }, [applyTimelineChange, beginFirstOutput, captureOwnSend, followOwnSend, followingNow, pendingActionRef, reportSessionFailure, setDraftFor, timelineRuntimeRef]);
 
   const sendMessage = useCallback((): boolean => {
     const scope = timelineRuntimeRef.current.currentScope; const channel = channelRef.current; const text = draft.trim();
     if (launchRef.current || !sendReadyRef.current || timelineRuntimeRef.current.replacing) return false;
-    if ((!text && attachmentComposer.snapshot().items.length === 0) || !scope || !channel || connectionRef.current !== "online" || selectedHistoryRef.current !== null || channel.closed || attachmentComposer.snapshot().active || pendingActionRef.current?.action === "session_new") return false;
+    if ((!text && attachmentComposer.snapshot().items.length === 0) || !scope || blocksWritesRef.current(scope) || !channel || connectionRef.current !== "online" || selectedHistoryRef.current !== null || channel.closed || attachmentComposer.snapshot().active || pendingActionRef.current?.action === "session_new") return false;
     setError(null);
     if (attachmentComposer.snapshot().items.length) {
       attachmentComposer.connect(scope, (frame) => channel.send(frame));
@@ -1582,7 +1614,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const runtime = timelineRuntimeRef.current;
     const scope = runtime.currentScope;
     const channel = channelRef.current;
-    if (launchRef.current || !scope || !channel || channel.closed || connectionRef.current !== "online" || selectedHistoryRef.current || pendingActionRef.current?.action === "session_new") return;
+    if (launchRef.current || !scope || blocksWritesRef.current(scope) || !channel || channel.closed || connectionRef.current !== "online" || selectedHistoryRef.current || pendingActionRef.current?.action === "session_new") return;
     const pending = runtime.findPendingOrUnknown(clientRequestId);
     if (!pending || pending.delivery !== "failed" || !pending.deliveryFailure?.retryable) return;
     if (pending.attachments?.length) {
@@ -1598,7 +1630,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (!retry) return;
     applyTimelineChange(retry.change);
     if (!channel.send(retry.frame)) applyTimelineChange(runtime.markDeliveryFailed(clientRequestId, "transport_unavailable", true));
-  }, [applyTimelineChange, attachmentComposer, pendingActionRef, timelineRuntimeRef]);
+    else if (!piWorkingRef.current) {
+      const sent = runtime.findPendingOrUnknown(clientRequestId);
+      if (sent?.requestId === retry.frame.id) beginFirstOutput(scope, sent);
+    }
+  }, [applyTimelineChange, attachmentComposer, beginFirstOutput, pendingActionRef, timelineRuntimeRef]);
   useEffect(() => {
     const channel = channelRef.current;
     const runtime = timelineRuntimeRef.current;
@@ -1645,7 +1681,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [connection, loadEarlierTimeline, loadingEarlier]);
   const stopCurrentTask = useCallback(() => {
     const scope = timelineRuntimeRef.current.currentScope; const channel = channelRef.current;
-    if (!scope || !channel || stopRequestRef.current || connectionRef.current !== "online") return;
+    if (!scope || blocksWritesRef.current(scope) || !channel || stopRequestRef.current || connectionRef.current !== "online") return;
     // 以权威条目确定当前轮：显示队列交接期间，显示快照可能仍停在上一轮。
     const groupId = currentRunGroup(timelineRuntimeRef.current.currentItems());
     if (!groupId || timelineRuntimeRef.current.formalEvents().some((event) => event.kind === "run_end" && event.group_id === groupId)) return;
@@ -1759,6 +1795,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const { requestConfirmation, closeBackgroundOverlay, finishConfirmationTransition } = useConfirmationOverlay(setConfirmAction, setConfirmError, confirmPendingRef);
   const confirmRequestedAction = useCallback(async () => {
     if (!confirmAction || confirmPendingRef.current) return;
+    const scope = timelineRuntimeRef.current.currentScope;
+    if (confirmAction.kind === "new-session" && scope && blocksWritesRef.current(scope)) return;
     let draftHandoff: SessionDraftHandoff | undefined;
     if (confirmAction.kind === "new-session") {
       // 必须在取消批次之前分类；上传中的文字与 File 始终留在原会话。
@@ -1776,7 +1814,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       else { fileController.reset(); filesReadyRef.current = false; }
     }
     await runConfirmAction(confirmAction, { startNewSession: () => sendCommandAction({ action: "session_new" }, draftHandoff), removePairing, invalidateConnection: clearSessionConnection, clearLocalData, reload: reloadWorkspace }, { pendingRef: confirmPendingRef, setPending: setConfirmPending, setError: setConfirmError, onSuccess: () => setConfirmAction(null) });
-  }, [attachmentComposer, fileController, filesReadyRef, clearLocalData, clearSessionConnection, confirmAction, isActiveDevice, removePairing, sendCommandAction]);
+  }, [attachmentComposer, fileController, filesReadyRef, clearLocalData, clearSessionConnection, confirmAction, isActiveDevice, removePairing, sendCommandAction, timelineRuntimeRef]);
   const navigate = (next: () => void) => {
     // 真正切换时新内容在同一次提交中换上；需要确认时在确认框下方恢复原会话。
     switchOut.settle();
@@ -1786,16 +1824,22 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (uploads || files) requestConfirmation({ kind: "leave-attachments", next: switchTarget, uploads, files });
     else switchTarget();
   };
-  const selectedLiveKey = liveTarget ? workspaceSessionKey(liveTarget.deviceId, liveTarget.endpointId, liveSession?.sessionId) : null;
+  const liveIdentity = activeEndpoint ?? liveSession ?? liveStopTarget ?? liveEndpointSnapshot;
+  const verifiedLiveSessionId = liveSession?.runtimeInstanceId === liveIdentity?.runtimeInstanceId ? liveSession?.sessionId : undefined;
+  const stoppedLiveSessionId = verifiedLiveSessionId ?? (liveStopTarget?.runtimeInstanceId === liveIdentity?.runtimeInstanceId ? liveStopTarget?.sessionId : undefined);
+  const matchingLiveRow = liveViewActive && liveIdentity?.deviceId === liveTarget.deviceId && liveIdentity.endpointId === liveTarget.endpointId
+    ? offlineSessions.find((row) => row.deviceId === liveIdentity.deviceId && row.endpointId === liveIdentity.endpointId
+      && (row.stopPending ? row.stopRuntimeId === liveIdentity.runtimeInstanceId && (!verifiedLiveSessionId || row.sessionId === verifiedLiveSessionId)
+        : (stoppedEndpoint || !activeEndpoint) && row.slot && !row.slot.runtime_instance_id && row.sessionId === stoppedLiveSessionId)) : undefined;
+  const selectedLiveKey = liveTarget ? matchingLiveRow?.key ?? workspaceSessionKey(liveTarget.deviceId, liveTarget.endpointId, liveSession?.sessionId) : null;
   const selectedViewKey = offlineKey ?? selectedLiveKey;
-  // Relay/网络暂断时保留当前实例的输入草稿及重连提示；只有发现端点真正丢失、且无断线快照才换成历史视图。
-  const detachedLive = liveViewActive && !displayEndpoint && liveSession !== null && connection !== "retrying";
   const selectedRow = [...onlineSessions, ...offlineSessions].find((row) => row.key === selectedViewKey)
-    ?? onlineSessions.find((row) => row.endpoint && row.sessionId === undefined && row.deviceId === liveTarget?.deviceId
-      && row.endpointId === liveTarget.endpointId && row.endpoint.runtime_instance_id === liveSession?.runtimeInstanceId);
-  const offlineRow = offlineKey || exitedDisplay || detachedLive
-    ? offlineSessions.find((row) => row.key === selectedViewKey) ?? offlineFallback
-    : null;
+    ?? onlineSessions.find((row) => row.endpoint && row.deviceId === liveTarget?.deviceId && row.endpointId === liveTarget.endpointId
+      && row.endpoint.runtime_instance_id === liveIdentity?.runtimeInstanceId && (!verifiedLiveSessionId || !row.sessionId || row.sessionId === verifiedLiveSessionId));
+  // 在途外观不提前撤连接；断线/权威停止后仍沿用已核对的时间线身份。
+  const stopPending = Boolean(matchingLiveRow?.stopPending || offlineKey && selectedRow?.stopPending);
+  const detachedLive = liveViewActive && (stoppedEndpoint || !displayEndpoint && (liveSession !== null || matchingLiveRow !== undefined) && connection !== "retrying");
+  const offlineRow = offlineKey || exitedDisplay || detachedLive || stopPending ? matchingLiveRow ?? offlineSessions.find((row) => row.key === selectedViewKey) ?? offlineFallback : null;
   const leaveLaunch = () => { startupSelectionPending.current = false; cancelLaunch(); };
   const newWorkspace = () => {
     leaveLaunch();
@@ -1805,13 +1849,17 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       resetWorkspaceSelection();
     });
   };
+  const freshSelection = !coldLaunch && !liveTarget && !offlineKey && !selectedHistory;
   const selectRow = (row: UnifiedSession) => {
     if (selectedViewKey === row.key && (selectedHistory || liveTarget)) { switchOut.settle(); return; }
     leaveLaunch();
-    switchOut.run(() => navigate(() => {
+    const open = () => navigate(() => {
       if (row.endpoint) openLiveEndpoint(row.deviceId, row.endpoint.endpoint_id);
       else openOfflineRow(row);
-    }));
+    });
+    // 新会话欢迎页复用列表节点，但它不是一段需要切走的旧历史。
+    if (freshSelection) open();
+    else switchOut.run(open);
   };
   const launchNavigation = coldLaunch?.phase === "launching" && launchAttempt
     ? coldLaunchNavigation(onlineSessions, launchAttempt.deviceId, coldLaunch, launchAttempt.slot) : null;
@@ -1873,7 +1921,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [coldAttachments, liveTarget, offlineKey, selectedHistory, target]);
   const resumeRow = (row: UnifiedSession, withMessage = false) => {
     const slot = row.slot;
-    if (!slot || !row.canResume || !offlineSessions.some((candidate) => candidate.key === row.key && candidate.canResume)) return;
+    if (!slot || row.stopPending || !row.canResume || !offlineSessions.some((candidate) => candidate.key === row.key && candidate.canResume && !candidate.stopPending)) return;
     const run = () => {
       if (launchRef.current) return;
       const key = resumeDraftKey(row);
@@ -1886,7 +1934,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     else run();
   };
   const stopRow = (row: UnifiedSession) => {
-    if (row.slot && row.canStop && onlineSessions.some((candidate) => candidate.key === row.key && candidate.canStop)) void launcher.stop(row.deviceId, row.slot);
+    const runtime = row.slot?.runtime_instance_id;
+    if (!row.slot || !runtime || !row.canStop || !onlineSessions.some((candidate) => candidate.key === row.key && candidate.canStop)) return;
+    if (liveViewActive && liveIdentity?.deviceId === row.deviceId && liveIdentity.endpointId === row.endpointId
+      && liveIdentity.runtimeInstanceId === runtime && (!verifiedLiveSessionId || verifiedLiveSessionId === row.sessionId)) {
+      setLiveStopTarget({ deviceId: row.deviceId, endpointId: liveIdentity.endpointId, runtimeInstanceId: runtime, sessionId: row.sessionId });
+    }
+    void launcher.stop(row.deviceId, row.slot);
   };
   const controlNotice = (row?: UnifiedSession | null) => row?.liveness === "unknown" ? t.chat.unknown
     : row?.liveness === "device_offline" ? t.chat.offline
@@ -1924,11 +1978,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(retryFrame); observer.disconnect(); };
   }, [focusEmptySession]);
   // 未打开会话时的等待用主区骨架屏；已打开会话时骨架行显示在消息列表内，列表保持挂载以免打断滚动锚点。
-  const mainLoading = liveViewActive && !displayEndpoint && !detachedLive;
+  const mainLoading = liveViewActive && !displayEndpoint && !detachedLive && !stopPending;
   const skeletonVisible = useDelayedVisibility(mainLoading);
   const sessionSkeletonVisible = useDelayedVisibility(sessionLoading);
   // 未打开会话时（没有在线 Pi、等待选择或等待快照），标题区与连接提示条只反映 Relay 与网络；没有可连接的 Pi 不是连接故障。
-  const liveSessionShown = !coldLaunch && selectedHistory === null && Boolean(activeDevice && displayEndpoint);
+  const liveSessionShown = !coldLaunch && selectedHistory === null && !stopPending && !detachedLive && Boolean(activeDevice && displayEndpoint);
   const displayConnection = liveSessionShown ? connection : relayStatus;
   const rawConnectionIssue: ConnectionIssueKind | null = selectedHistory !== null || exitedDisplay !== null
     ? null
@@ -1960,16 +2014,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const currentOwnedLaunch = !selectedHistory && ownedLaunch && liveSession?.deviceId === ownedLaunch.deviceId
     && liveSession.endpointId === ownedLaunch.slot.slot_id && liveSession.runtimeInstanceId === ownedLaunch.slot.runtime_instance_id
     && liveSession.sessionId === ownedLaunch.slot.session_id ? ownedLaunch : null;
-  const launchedPending = currentOwnedLaunch && timelineItems.find((item) => item.kind === "pending" && item.clientRequestId === currentOwnedLaunch.cold.key);
-  const releaseLaunchFallback = Boolean(launchedPending);
-  const releaseLaunchWorking = connection !== "online" || newSessionPending || timelineItems.some((item) => item.kind === "partial" ||
-    item.kind === "event" && (item.event.kind === "assistant" || item.event.kind === "tool" || item.event.kind === "run_end"))
-    || (launchedPending?.kind === "pending" && (launchedPending.delivery === "failed" || launchedPending.delivery === "unknown_delivery" || isQueuedMessage(launchedPending)));
-  // 同一轮渲染中放下已被正式时间线接管的占位，避免随后清空或重连时又把占位补回来。
-  if (currentOwnedLaunch && (currentOwnedLaunch.fallback && releaseLaunchFallback || currentOwnedLaunch.working && releaseLaunchWorking)) {
-    setOwnedLaunch({ ...currentOwnedLaunch, fallback: releaseLaunchFallback ? null : currentOwnedLaunch.fallback,
-      working: currentOwnedLaunch.working && !releaseLaunchWorking });
-  }
+  const releaseLaunchFallback = currentOwnedLaunch && timelineItems.some((item) => item.kind === "pending"
+    ? item.clientRequestId === currentOwnedLaunch.cold.key
+    : item.kind === "event" && item.event.kind === "user" && item.event.message_id === currentOwnedLaunch.messageId);
+  if (currentOwnedLaunch?.fallback && releaseLaunchFallback) setOwnedLaunch({ ...currentOwnedLaunch, fallback: null });
+  const waitScope = connection === "online" && !newSessionPending && !selectedHistory && !stopPending && liveViewActive && liveSession
+    && liveSession.runtimeInstanceId === sessionRuntimeInstanceId ? { ...liveSession, channelId: liveSession.channel.channelId } : null;
+  const waitingForOutput = useWaitingForFirstOutput(firstOutput, waitScope, timelineItems, endFirstOutput);
   const compactingNow = displayEndpoint !== null && exitedDisplay === null
     && (compactionActivity?.status === "running" || (pendingAction?.action === "session_compact" && pendingAction.phase !== "unknown"));
   // 压缩已经在消息末尾（进行中或终态）时，不再用「请求未确认」占用输入区提示，避免同一件事出现两处。
@@ -2022,7 +2073,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     onSwitchIntent: (target) => {
       if (!switchesTo(target)) return;
       leaveLaunch();
-      switchOut.begin();
+      if (!freshSelection) switchOut.begin();
     },
     onRename: (device) => { setRenameFocusOrigin(focusedElement()); setRenameDevice(device); },
     onRemove: (device) => requestConfirmation({ kind: "remove-pairing", label: displayDevice(device), device }),
@@ -2037,12 +2088,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const computerName = activeDevice ? displayDevice(activeDevice) : t.navigation.fallbackLabel;
   const activeTitle = selectedRow?.title ?? (selectedHistory ? historySessionTitle(selectedHistory) : displayEndpoint ? displayPi(displayEndpoint) : offlineRow?.title);
   const titleContext = activeDevice ? [computerName, selectedRow?.projectName ?? offlineRow?.projectName ?? cwdName(displayEndpoint?.cwd)].filter(Boolean).join(" · ") : null;
-  const rowAction = offlineRow?.canResume && selectedRow?.canResume ? { kind: "resume" as const, run: () => resumeRow(offlineRow) }
+  const rowAction = offlineRow && (offlineRow.stopPending || offlineRow.canResume && selectedRow?.canResume)
+    ? { kind: "resume" as const, run: () => resumeRow(offlineRow), disabled: offlineRow.stopPending }
     : selectedRow?.canStop ? { kind: "stop" as const, run: () => stopRow(selectedRow) } : undefined;
   const titleBar: PwaWorkspaceTitleBar = coldLaunch ? { title: coldLaunch.projectName, prefix: `${coldLaunch.deviceName} · ${coldLaunch.projectName}`,
     showTitle: true, navigationNotice: completedEndpointIds.size > 0 } : {
     title: activeTitle ?? "Pi Deck", prefix: titleContext, showTitle: Boolean(activeTitle),
-    statusLabel: offlineKey || exitedDisplay || detachedLive ? controlNotice(offlineRow ?? selectedRow) : undefined,
+    statusLabel: offlineKey || exitedDisplay || detachedLive || stopPending ? controlNotice(offlineRow ?? selectedRow) : undefined,
     sessionAction: rowAction, navigationNotice: completedEndpointIds.size > 0,
   };
   const connectionHintView = connectionHint(connectionIssue, connectionStage, displayConnection === "connecting" || displayConnection === "retrying", {
@@ -2061,12 +2113,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     text: connectionHintView.text, tone: "neutral", busy: connectionHintView.busy,
     action: connectionHintView.retry ? { label: t.connection.retryNow, onAction: retryCurrentSession, disabled: retryDisabled } : undefined,
   } : null;
-  // 新会话无消息时显示目录 · 模型 · 思考级别，发送前就能确认对象；缺哪项省略哪项。
-  const emptySessionContext = displayEndpoint
-    ? [cwdName(displayEndpoint.cwd), currentModel?.name ?? displayEndpoint.model ?? null, activeThinking !== null ? t.commands.thinkingLevelValue(activeThinking) : null].filter(Boolean).join(" · ") || null
-    : null;
   // 时间线展示状态（展开选择、阅读器选择）只属于同一真实会话；会话尚未确认属于当前 Pi 时不沿用旧来源。
-  const liveSourceKey = liveSession && displayEndpoint && liveSession.deviceId === displayEndpoint.deviceId && liveSession.endpointId === displayEndpoint.endpointId
+  const liveSourceKey = liveSession && liveViewActive && liveSession.deviceId === liveTarget.deviceId && liveSession.endpointId === liveTarget.endpointId
+    && (!connectionEndpoint || liveSession.runtimeInstanceId === connectionEndpoint.runtimeInstanceId)
     ? JSON.stringify(["live", liveSession.deviceId, liveSession.endpointId, liveSession.sessionId]) : undefined;
   const fallbackLaunch = currentOwnedLaunch?.fallback && !releaseLaunchFallback ? currentOwnedLaunch : null;
   const projectedLaunch = coldLaunch ?? fallbackLaunch?.cold;
@@ -2074,21 +2123,24 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const optimisticMessage = projectedLaunch && launchPayload ? coldLaunchMessage(projectedLaunch, launchPayload.text) : null;
   const liveItems = coldLaunch && optimisticMessage ? [optimisticMessage] : visibleTimelineItems.filter((item): boolean => !isQueuedMessage(item));
   if (!coldLaunch && optimisticMessage) liveItems.push(optimisticMessage);
-  const launchWorking = coldLaunch?.phase === "launching" || Boolean(currentOwnedLaunch?.working && !releaseLaunchWorking);
+  const immediateWorking = !stopPending && (coldLaunch?.phase === "launching" || waitingForOutput);
+  const hasOnlineComputer = targets.some((entry) => entry.online);
+  const freshWithComputer = hasOnlineComputer && !liveViewActive && !offlineKey && !selectedHistory;
   const liveTimeline = <MessageList sourceKey={liveSourceKey} timelineKey={coldLaunch?.key ?? currentOwnedLaunch?.cold.key} items={liveItems}
     coldMessage={projectedLaunch && launchPayload ? { clientRequestId: projectedLaunch.key, files: launchPayload.files, unconfirmed: projectedLaunch.phase === "unconfirmed" } : undefined}
     hasEarlier={!coldLaunch && !newSessionPending && hasEarlier} loadingEarlier={!coldLaunch && !newSessionPending && loadingEarlier} onLoadEarlier={loadEarlier}
     loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!followingOutput} listRef={messageListRef} bottomSentinelRef={bottomSentinelRef} onScroll={handleScroll}
-    isLive={Boolean(coldLaunch) || connection === "online" && !newSessionPending} fileSourceCurrent={!coldLaunch && !newSessionPending} emptyContext={emptySessionContext}
-    immediateWorking={launchWorking} running={launchWorking || !coldLaunch && !newSessionPending && (displayEndpoint?.working === true || timelineDisplayPending)}
+    isLive={freshWithComputer || Boolean(coldLaunch) || connection === "online" && !newSessionPending && !stopPending && !detachedLive}
+    fileSourceCurrent={!coldLaunch && !newSessionPending}
+    immediateWorking={immediateWorking} running={!coldLaunch && !stopPending && !newSessionPending && (displayEndpoint?.working === true || timelineDisplayPending)}
     compacting={!coldLaunch && compactingNow} notices={coldLaunch ? undefined : compactionNotices} onReadingChange={onToolReading}
     reconnectPhase={coldLaunch || newSessionPending ? null : reconnectPhase} loading={!coldLaunch && !newSessionPending && (sessionLoading || sessionSkeletonVisible)}
     skeletonVisible={!coldLaunch && !newSessionPending && sessionSkeletonVisible} topNotice={!coldLaunch && !newSessionPending && sessionSwitched ? t.workspace.sessionSwitched : null}
     onRetryFailed={retryMessage} onCheckStatus={coldLaunch ? checkColdLaunch : toolDetailsSupported ? checkDeliveryStatus : undefined} />;
-  const recoveryComposer = offlineRow?.canResume ? <LaunchComposer
+  const recoveryComposer = offlineRow && (offlineRow.canResume || offlineRow.stopPending) ? <LaunchComposer
     draft={drafts[resumeDraftKey(offlineRow)] ?? ""} onDraftChange={(value) => setDraftFor(resumeDraftKey(offlineRow), value)}
     onSend={() => resumeRow(offlineRow, true)} onResume={() => resumeRow(offlineRow)}
-    disabled={Boolean(launchAttempt)} busy={Boolean(launchAttempt)} notice={t.chat.resumeNotice}
+    disabled={false} actionsDisabled={offlineRow.stopPending} busy={Boolean(launchAttempt)} notice={t.chat.resumeNotice}
   /> : offlineRow ? <ReadOnlyComposer notice={controlNotice(offlineRow)} modelName={selectedHistory?.model ?? null} thinking={safeThinkingLevel(selectedHistory?.thinking)} /> : null;
   const selectNewTarget = (next: NewSessionTarget) => {
     startupSelectionPending.current = false;
@@ -2101,10 +2153,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setProjectPreference({ deviceId: next.deviceId, projectId });
   };
   const freshWorkspace = <TimelineWorkspace
-    timeline={<NewSessionWorkspace target={target} devices={targets} onSelect={selectNewTarget} onMore={(deviceId) => { void unified.loadMoreProjects(deviceId); }} onManage={manageComputers} />}
-    footer={<MessageComposer newSession readOnly={!targets.some((entry) => entry.online)} hideBuiltins commandsEnabled={canLaunchTarget} modelSettingsEnabled={canLaunchTarget}
+    timeline={hasOnlineComputer ? liveTimeline : <NewSessionWorkspace target={target} devices={targets} onSelect={selectNewTarget} onMore={(deviceId) => { void unified.loadMoreProjects(deviceId); }} onManage={manageComputers} />}
+    footer={<MessageComposer newSession readOnly={!hasOnlineComputer} hideBuiltins commandsEnabled={canLaunchTarget} modelSettingsEnabled={canLaunchTarget}
       menuScopeKey={JSON.stringify([target, launchCatalog.selectionSeq])} launchPending={Boolean(launchAttempt) || launcher.busy}
-      topTray={targets.some((entry) => entry.online) ? <TargetSelectionTray target={target} devices={targets} onSelect={selectNewTarget}
+      topTray={hasOnlineComputer ? <TargetSelectionTray target={target} devices={targets} onSelect={selectNewTarget}
         onMore={(deviceId) => { void unified.loadMoreProjects(deviceId); }} disabled={Boolean(launchAttempt) || launcher.busy} /> : null}
       draft={drafts[newDraftKey] ?? ""} onDraftChange={(value) => { if (!launchRef.current) setDraftFor(newDraftKey, value); }}
       attachments={coldAttachments.items} attachmentNotice={coldAttachments.notice} canAttach={canLaunchTarget && !launchAttempt && !launcher.busy} sendingAttachments={false}
@@ -2135,8 +2187,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const modelFallback = displayEndpoint?.model ?? currentOwnedLaunch?.cold.configuration.expectedModel?.name ?? null;
   const mainContent = selectedHistory
     ? <HistoryConversation sourceKey={JSON.stringify(["history", selectedHistory.id])} onReadingChange={onToolReading} items={timelineItems} savedEvents={timelineHistory?.events ?? NO_EVENTS} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} loadEarlierFailed={loadEarlierFailed} onLoadEarlier={loadEarlierTimeline} loading={timelineHistory?.status === "loading"} viewport={{ messageListRef, bottomSentinelRef, handleScroll, followingOutput, latestEntryVisible, showLatest }} modelName={selectedHistory.model ?? null} thinking={safeThinkingLevel(selectedHistory.thinking)} footer={recoveryComposer ?? undefined} />
-    : (offlineKey && offlineRow) || exitedDisplay || detachedLive
-      ? <TimelineWorkspace timeline={exitedDisplay || detachedLive ? liveTimeline : <p className="pwa-chat-empty">{t.chat.noCache}</p>} footer={recoveryComposer ?? <ReadOnlyComposer notice={t.chat.unavailable} modelName={currentModel?.name ?? null} thinking={activeThinking} />} />
+    : (offlineKey && offlineRow) || exitedDisplay || detachedLive || stopPending
+      ? <TimelineWorkspace timeline={liveViewActive ? liveTimeline : <p className="pwa-chat-empty">{t.chat.noCache}</p>} footer={recoveryComposer ?? <ReadOnlyComposer notice={t.chat.unavailable} modelName={currentModel?.name ?? null} thinking={activeThinking} />} />
       : coldLaunch || activeDevice && displayEndpoint
       ? <TimelineWorkspace timeline={liveTimeline} footer={<>
         {!coldLaunch ? <PwaMessageActions inlinePanelActive={inlinePanel.scopeKey === draftKey && inlinePanel.active} show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} /> : null}
@@ -2156,14 +2208,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         : skeletonVisible || mainLoading
         ? <WorkspaceSkeleton visible={skeletonVisible} />
         : devices.length === 0 ? <UnpairedWorkspace onPair={openPairing} /> : freshWorkspace;
-  const sessionStatus = !coldLaunch && (selectedHistory || activeDevice && displayEndpoint)
+  const sessionStatus = !coldLaunch && (selectedHistory || !stopPending && !detachedLive && activeDevice && displayEndpoint)
     ? { view: selectedHistory || exitedDisplay ? { kind: "offline" as const } : sessionStatusView, title: titleBar.title, deviceName: computerName, cwd: selectedHistory ? selectedRow?.projectName : displayEndpoint?.cwd }
     : undefined;
   const toolDetailsScope = identity && (selectedHistory ?? liveSession) ? { ownerId: toStoredKey(identity.publicKey), deviceId: (selectedHistory ?? liveSession)!.deviceId, endpointId: (selectedHistory ?? liveSession)!.endpointId, sessionId: (selectedHistory ?? liveSession)!.sessionId } : null;
-  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: selectedHistory ? JSON.stringify(["history", selectedHistory.id]) : liveSourceKey, online: selectedHistory === null && connection === "online" && !newSessionPending && toolDetailsSupported, connection: () => {
+  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: selectedHistory ? JSON.stringify(["history", selectedHistory.id]) : liveSourceKey, online: selectedHistory === null && connection === "online" && !stopPending && !newSessionPending && toolDetailsSupported, connection: () => {
     const scope = timelineRuntimeRef.current.currentScope;
     const channel = channelRef.current;
-    if (selectedHistoryRef.current !== null || connectionRef.current !== "online" || !toolDetailsSupportedRef.current || !scope || !channel || channel.closed || timelineRuntimeRef.current.replacing || channel.channelId !== scope.channelId) return null;
+    if (selectedHistoryRef.current !== null || connectionRef.current !== "online" || !toolDetailsSupportedRef.current || !scope || blocksWritesRef.current(scope) || !channel || channel.closed || timelineRuntimeRef.current.replacing || channel.channelId !== scope.channelId) return null;
     return { channelId: scope.channelId, sessionId: scope.sessionId, leafId: scope.leafId, runtimeInstanceId: scope.runtimeInstanceId, send: frame => sessionStatusController.send(frame, channel, request => channel.send(request)) };
   } }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout sessionStatus={sessionStatus} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <SettingsPage viewportDiagnostics viewportDiagnosticsOnline={sessionOnline && selectedHistory === null} onShowShortcuts={onShowShortcuts} relayUrl={relayUrl} defaultRelayUrl={defaultRelayUrl} relayVersion={relayVersion} relayStatus={relayStatus} extensionVersion={extensionVersion} extensionStatus={connection} extensionTarget={sessionOnline && activeDevice && activeEndpoint ? `${displayDevice(activeDevice)} · ${displayPi(activeEndpoint)}` : null} onSave={saveRelayUrl} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => requestConfirmation({ kind: "clear-local-data" })} onResetSettings={(reset) => requestConfirmation({ kind: "reset-settings", reset: () => { reset(); operationNotifications.notify(getMessages().settings.restoredDefaults); } })} />} overlays={<>{renameDevice ? <RenamePairingDialog device={renameDevice} onSave={(nickname) => saveDeviceNickname(renameDevice, nickname)} onClose={() => setRenameDevice(null)} focusOrigin={renameFocusOrigin} focusFallbackSelectors={[".pwa-session-sheet .pwa-navigation-close", ".pwa-session-trigger"]} /> : null}
     <PairingDialog opened={pairing.state !== "idle"} connecting={pairing.state === "pairing"} error={pairing.error} onSubmit={(code) => { void pairing.pairFromCode(code); }} onClearError={pairing.clearError} onClose={pairing.close} focusOrigin={pairingFocusOrigin} focusFallbackSelectors={[".pwa-session-trigger"]} />

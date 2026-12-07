@@ -29,7 +29,6 @@ function GalleryTimeline({ state, sourceKey, conversation, running, completedToo
     {state === "failure" ? <div className="pwa-ui-states-actions"><Button variant="default" disabled={retried} onClick={() => setRetried(true)}>演示工具重试</Button></div> : null}
     <MessageList sourceKey={sourceKey} items={items} hasEarlier={false} running={running} isLive={conversation.online}
       loading={conversation.loading} skeletonVisible={conversation.skeletonVisible}
-      emptyContext={state === "empty" ? "pi-deck · 内存演示模型 · medium" : null}
       onRetryFailed={conversation.retryFailed} onCheckStatus={conversation.checkStatus} onCancelQueued={conversation.cancelQueued}
       listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef}
       onScroll={viewport.handleScroll} onReadingChange={viewport.setReadingDetails} />

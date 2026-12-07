@@ -80,7 +80,9 @@ export type TimelinePending = {
   lastEvidenceAt?: number;
   requestId: string;
   messageId?: string;
+  groupId?: string;
 };
+export type ObservedSend = { scope: TimelineScope; clientRequestId: string; requestId: string; messageId: string; groupId: string };
 export type TimelinePartialView = { kind: "partial"; partial: TimelinePartial; createdAt: number; thinkingTextEpoch?: object };
 export type TimelineViewItem = { kind: "event"; event: TimelineEvent } | TimelinePending | TimelinePartialView;
 /** 本端撤回的排队消息：取消已被权威快照确认，文字与图片可放回输入区。 */
@@ -89,6 +91,7 @@ export type TimelineRuntimeChange = {
   items: TimelineViewItem[];
   committed: TimelineEvent[];
   observed: ClientFrame[];
+  observedSends?: ObservedSend[];
   unknown: TimelinePending[];
   pendingCapacityExceeded?: boolean;
   newLiveEvent?: boolean;
@@ -210,7 +213,7 @@ export class TimelineRuntime {
   private unknown: Pending[] = [];
   private queuedSnapshotId: string | null = null;
   private readonly queuedSnapshotItems = new Map<string, QueueItem>();
-  private readonly observedQueue: ClientFrame[] = [];
+  private readonly observedQueue: { frame: ClientFrame; send: ObservedSend }[] = [];
   private rejectedQueuedSnapshotId: string | null = null;
   private queuedSnapshotNextChunk = 0;
   private queueSnapshotComplete = false;
@@ -762,6 +765,7 @@ export class TimelineRuntime {
         delete pending.statusQueryUnsupported;
         this.clearInsertionNotice(pending);
         pending.messageId = frame.message.id;
+        pending.groupId = frame.message.group_id;
         pending.queued = false;
         pending.cancelable = false;
         this.reconcileUserMessage(frame.message.id);
@@ -839,7 +843,10 @@ export class TimelineRuntime {
     } else if (pending.requestId !== frame.in_reply_to && (handled || pending.queuedActionRequestId !== frame.in_reply_to)) return this.change();
     // 正式关联优先，较早查询与迟到的接收/拒绝都不能使已启动消息回退。
     if (pending.messageId || pending.delivery === "committed") {
-      if (frame.status === "committed" && hasMessage && pending.messageId === frame.message_id) pending.delivery = "committed";
+      if (hasMessage && "message_id" in frame && pending.messageId === frame.message_id) {
+        if (frame.status === "committed") pending.delivery = "committed";
+        pending.groupId ??= frame.group_id;
+      }
       return this.change();
     }
     // 取消已由 Pi 确认，迟到的查询或投递回执不能把它改回未知或在途。
@@ -891,6 +898,7 @@ export class TimelineRuntime {
       delete pending.statusQuery;
       this.clearInsertionNotice(pending);
       pending.messageId = frame.message_id;
+      pending.groupId = frame.group_id;
       pending.queued = false;
       pending.cancelable = false;
       this.reconcileUserMessage(frame.message_id);
@@ -1133,7 +1141,10 @@ export class TimelineRuntime {
     for (const [, pending] of matches) {
       this.deletePending(pending);
       this.unknown = this.unknown.filter((candidate) => candidate !== pending);
-      if (this.scope) this.observedQueue.push({ protocol_version: 2, type: "user_message_observed", id: randomId(), channel_id: this.scope.channelId, session_id: this.scope.sessionId, leaf_id: this.scope.leafId, client_request_id: pending.clientRequestId, message_id: formal.message_id, status: "committed" });
+      if (this.scope) this.observedQueue.push({
+        frame: { protocol_version: 2, type: "user_message_observed", id: randomId(), channel_id: this.scope.channelId, session_id: this.scope.sessionId, leaf_id: this.scope.leafId, client_request_id: pending.clientRequestId, message_id: formal.message_id, status: "committed" },
+        send: { scope: this.scope, clientRequestId: pending.clientRequestId, requestId: pending.requestId, messageId: formal.message_id, groupId: formal.group_id },
+      });
     }
   }
   /** 连接或投影边界：未确认内容一律移入 unknown 保留；明确失败与已确认取消是终态，不降级为未知。 */
@@ -1169,10 +1180,12 @@ export class TimelineRuntime {
   private change(result: { committed?: TimelineEvent[]; newLiveEvent?: boolean; tipAdvanced?: boolean } = {}): TimelineRuntimeChange {
     const attachmentCapacityExceeded = this.reconcileAttachmentMetadata();
     const items = this.currentItems();
+    const observed = this.replacement ? [] : this.observedQueue.splice(0);
     return {
       items,
       committed: result.committed ?? [],
-      observed: this.replacement ? [] : this.observedQueue.splice(0),
+      observed: observed.map((entry) => entry.frame),
+      ...(observed.length && { observedSends: observed.map((entry) => entry.send) }),
       unknown: this.replacement ? [] : [...this.unknown],
       ...(attachmentCapacityExceeded ? { pendingCapacityExceeded: true } : {}),
       ...(result.newLiveEvent ? { newLiveEvent: true } : {}),

@@ -246,12 +246,19 @@ test('真实 Worker 在模型完成前确认落盘，等待消息出队后保留
     leaf_id: ready.leaf_id, client_request_id: message.client_request_id,
   }));
   const isQueued = (frame) => frame?.type === 'queued_message_state' && frame.items.some((item) => item.id === queued.client_request_id);
+  await waitPush(owner, (frame) => frame.type === 'queued_message_state' && frame.items.length === 0); // 握手快照
   assert.equal((await session(owner, f, slot, active)).status, 'received');
   const firstModel = await eventually(() => f.inputs[0]?.release && f.inputs[0]);
   try {
     const first = await receipt(active);
     assert.equal(first.status, 'committed');
     assert.equal(firstModel.outputClosed, false);
+    const snapshots = [];
+    do {
+      const { items } = await waitPush(owner, (frame) => frame.type === 'queued_message_state');
+      snapshots.push(items.map((item) => [item.id, item.editable]));
+    } while (snapshots.at(-1).length);
+    assert.deepEqual(snapshots, [[[active.client_request_id, false]], []]);
     const queried = await query(active);
     assert.equal(queried.status, 'committed');
     assert.equal(queried.message_id, first.message_id);

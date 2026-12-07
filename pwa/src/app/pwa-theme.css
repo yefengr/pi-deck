@@ -357,6 +357,7 @@
   /* 只用于 Toast 离开；toast 同时是浮动入口与局部提示的出现时长，不随之改变。 */
   --pwa-duration-toast-out: var(--pwa-tier-leave);
   --pwa-duration-fade: var(--pwa-tier-quick);
+  --pwa-duration-empty-out: var(--pwa-tier-leave);
   --pwa-duration-message-in: var(--pwa-tier-appear);
   /* 「最新」的逐帧滚动，与发送跟随同长。 */
   --pwa-duration-scroll-latest: var(--pwa-tier-appear);

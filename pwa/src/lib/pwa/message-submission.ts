@@ -1,7 +1,7 @@
 import type { AttachmentDescriptor } from "../pi-deck/protocol-v2/schema";
 import { encodeClientFrameV2 } from "../pi-deck/protocol-v2";
 import type { PeerChannel } from "../pi-deck/peer-channel";
-import { type TimelineRuntime, type TimelineRuntimeChange, type TimelineScope } from "./timeline-runtime";
+import { type TimelinePending, type TimelineRuntime, type TimelineRuntimeChange, type TimelineScope } from "./timeline-runtime";
 import type { OwnSendCapture } from "./use-timeline-viewport";
 import type { AttachmentCapability } from "./attachment-upload-types";
 
@@ -48,6 +48,7 @@ export function submitMessage(input: {
   capture: () => OwnSendCapture | null;
   follow: (capture: OwnSendCapture | null) => void;
   apply: (change: TimelineRuntimeChange) => void;
+  onSent?: (scope: TimelineScope, pending: TimelinePending) => void;
   /** 建立消息前的同步失败由调用方转成输入区错误；不得把它当成已接管。 */
   onPrepareError?: (error: unknown) => void;
 }): SubmitOutcome {
@@ -84,6 +85,8 @@ export function submitMessage(input: {
     input.apply(runtime.markDeliveryFailed(prepared.frame.client_request_id, "transport_unavailable", true));
     return "handled";
   }
+  const pending = runtime.findPendingOrUnknown(prepared.frame.client_request_id);
+  if (!input.queueExpected && pending?.requestId === prepared.frame.id) input.onSent?.(scope, pending);
   if (following && input.following?.() !== false) input.follow(capture);
   return "handled";
 }
