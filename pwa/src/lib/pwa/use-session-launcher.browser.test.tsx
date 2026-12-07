@@ -81,12 +81,14 @@ type HarnessResult = { launcher: SessionLauncher; reader: UnifiedSessions };
 
 async function mount(options: Partial<HarnessOptions> = {}) {
   const onError = vi.fn();
+  const onSettledFailure = vi.fn<(deviceId: string, requestId: string) => PendingOperation[]>(pending);
   const relay = new ProbeRelay();
   let props: HarnessOptions = { relay, ownerId: OWNER, devices: DEVICES, discovered: [discovery()], ...options };
   let latest!: HarnessResult;
   function Harness({ relay, ownerId, devices, discovered }: HarnessOptions) {
     const reader = useUnifiedSessions({ relay, devices, onlineDevices: new Map(discovered.map((item) => [item.deviceId, item])), histories: HISTORIES });
-    const launcher = useSessionLauncher({ ownerId, deviceIds: devices.map((device) => device.deviceId), getControlClient: reader.getControlClient, refresh: reader.refresh, onError });
+    const launcher = useSessionLauncher({ ownerId, deviceIds: devices.map((device) => device.deviceId), getControlClient: reader.getControlClient,
+      refresh: reader.refresh, onError, onSettledFailure });
     useLayoutEffect(() => { latest = { launcher, reader }; }, [launcher, reader]);
     return null;
   }
@@ -94,6 +96,7 @@ async function mount(options: Partial<HarnessOptions> = {}) {
   return {
     relay: props.relay ?? relay,
     onError,
+    onSettledFailure,
     get: () => latest,
     unmount: () => screen.unmount(),
     update: async (next: Partial<HarnessOptions>) => {
@@ -199,28 +202,44 @@ test("reload and reconnect silently check the original Owner's request once per 
     expect(app.get().reader.deviceReads.get(DEVICE)?.slots).toEqual([STOPPED]);
   });
   expect(relay.requests("start_slot")).toHaveLength(0);
+  expect(app.onSettledFailure).not.toHaveBeenCalled();
   expect(window.sessionStorage.getItem(legacyKey)).toBe("legacy storage is not part of the owner ledger");
 });
 
-test("a lost result on an open channel is checked once after its direct request times out", async () => {
+test.each(["automatic", "manual"] as const)("reports a settled start failure after timeout and %s reconciliation", async (mode) => {
   const app = await mount();
   const { relay } = app;
   vi.useFakeTimers();
   try {
-    const start = app.get().launcher.start(DEVICE, PROJECT);
+    const onUnsettled = vi.fn();
+    const start = app.get().launcher.start(DEVICE, PROJECT, onUnsettled);
     const [original] = relay.requests("start_slot");
     expect(relay.requests("get_operation_result")).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
     await expect(start).resolves.toBeNull();
     const [query] = relay.requests("get_operation_result");
-    expect(query.request).toMatchObject({ target_request_id: original.request.request_id });
-    relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "runtime_error" } });
+    const originalId = original.request.request_id;
+    expect(onUnsettled.mock.calls).toEqual([[originalId]]);
+    expect(query.request).toMatchObject({ target_request_id: originalId });
+    if (mode === "manual") {
+      relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "not_found" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app.onSettledFailure).not.toHaveBeenCalled();
+      expect(pending()).toEqual([expect.objectContaining({ requestId: originalId })]);
+      const check = app.get().launcher.checkStart(DEVICE, originalId);
+      const manual = relay.requests("get_operation_result")[1];
+      expect(manual.request).toMatchObject({ target_request_id: originalId });
+      relay.reply(manual, { type: "get_operation_result_result", status: "error", error: { code: "missing_credentials" } });
+      await check;
+    } else relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "runtime_error" } });
     await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
     expect(relay.requests("start_slot")).toHaveLength(1);
-    expect(relay.requests("get_operation_result")).toHaveLength(1);
+    expect(relay.requests("get_operation_result")).toHaveLength(mode === "manual" ? 2 : 1);
     expect(pending()).toEqual([]);
     expect(relay.requests("list_slots")).toHaveLength(2);
-    expect(app.onError.mock.calls).toEqual([["transport"]]);
+    expect(app.onSettledFailure.mock.calls).toEqual([[DEVICE, originalId]]);
+    expect(app.onSettledFailure).toHaveReturnedWith([]);
+    expect(app.onError).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
 
@@ -283,6 +302,8 @@ test("checks resume identity, gates unsafe state and stop runtime, and settles a
   relay.reply(query, { type: "get_operation_result_result", status: "error", error: { code: "slot_unknown" } });
   await expect(querying).resolves.toBeNull();
   expect(app.onError).toHaveBeenLastCalledWith("slot_unknown");
+  expect(app.onSettledFailure.mock.calls).toEqual([[DEVICE, first.request.request_id]]);
+  expect(app.onSettledFailure).toHaveReturnedWith([]);
   expect(pending()).toHaveLength(0);
 
   const retry = launcher.resume(DEVICE, STOPPED);

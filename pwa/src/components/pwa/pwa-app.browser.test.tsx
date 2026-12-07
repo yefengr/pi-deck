@@ -1061,12 +1061,75 @@ test.each(["control channel changed", "start timed out"] as const)("a lost launc
   } finally { await screen.unmount(); }
 });
 
-test.each(["retry", "new session"] as const)("a settled start failure stays in place until the user chooses %s", async (action) => {
+test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled start failure from %s reconciliation allows an explicit in-place retry", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+  harness.deferStart = true;
+  harness.deferOperationQuery = true;
+  const screen = await mountNewWorkspace();
+  const relay = harness.relays[0];
+  const text = "Retry after confirming the start failed";
+  const starts = () => controlTraffic().filter(({ request }) => request.type === "start_slot");
+  const queries = () => controlTraffic().filter(({ request }) => request.type === "get_operation_result");
+  const check = screen.getByRole("button", { name: "Check status", exact: true });
+  try {
+    await screen.getByTestId("chat-first-input").fill(text);
+    await screen.getByTestId("chat-first-send").click();
+    const original = await waitForControl(({ request }) => request.type === "start_slot");
+    if (mode === "resubmitted draft") {
+      replyControl(relay, original.route, { type: "start_slot_result", control_version: 1, target_channel_id: original.request.channel_id,
+        in_reply_to: original.request.request_id, status: "error", error: { code: "not_found" } });
+      await expect.element(check).toBeEnabled();
+      await screen.getByTestId("chat-new").click();
+      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(text);
+      await screen.getByTestId("chat-first-send").click();
+    } else {
+      await expect.poll(() => queries().length, { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 5_000 }).toBe(1);
+      await expect.element(screen.getByText("Session start has not been confirmed", { exact: true })).toBeVisible();
+      await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
+    }
+    await vi.waitFor(() => expect(queries()).toHaveLength(1));
+    if (mode === "manual") {
+      const [auto] = queries();
+      replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: 1, target_channel_id: auto.request.channel_id,
+        in_reply_to: auto.request.request_id, status: "error", error: { code: "not_found" } });
+      await check.click();
+      await vi.waitFor(() => expect(queries()).toHaveLength(2));
+    }
+    const { route, request } = queries().at(-1)!;
+    expect(request).toMatchObject({ target_request_id: original.request.request_id });
+    const bubble = document.querySelector(".pwa-message.user");
+    replyControl(relay, route, { type: "get_operation_result_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "error", error: { code: mode === "automatic" ? "runtime_error" : "missing_credentials" } });
+    await expectColdFailure(screen, text);
+    await expect.element(check).not.toBeInTheDocument();
+    expect(starts()).toHaveLength(1);
+    expect(harness.channels).toHaveLength(0);
+
+    const retry = screen.getByRole("button", RETRY_SEND);
+    expect(retry.element().querySelector("svg.lucide-refresh-cw")).not.toBeNull();
+    harness.deferStart = false;
+    harness.slots = [slot];
+    await retry.click();
+    relay.emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await vi.waitFor(() => expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text })]));
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1].request.request_id).not.toBe(original.request.request_id);
+    expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["retry", "new session", "settings"] as const)("a settled start failure stays in place until the user chooses %s", async (action) => {
   harness.deferStart = true;
   const screen = await mountNewWorkspace();
   const text = "Retry this original message";
   try {
     await screen.getByTestId("chat-first-input").fill(text);
+    const removeFile = screen.getByRole("button", { name: "Remove original.txt", exact: true });
+    if (action !== "retry") {
+      addColdFiles([new File(["original"], "original.txt", { type: "text/plain" })]);
+      await expect.element(removeFile).toBeVisible();
+    }
     await screen.getByTestId("chat-first-send").click();
     const original = await waitForControl(({ request }) => request.type === "start_slot");
     const bubble = document.querySelector(".pwa-message.user");
@@ -1076,12 +1139,18 @@ test.each(["retry", "new session"] as const)("a settled start failure stays in p
     await expect.element(screen.getByTestId("chat-session-row")).not.toBeInTheDocument();
     const retry = screen.getByRole("button", RETRY_SEND);
     expect(retry.element().querySelector("svg.lucide-refresh-cw")).not.toBeNull();
-    if (action === "new session") {
-      await screen.getByTestId("chat-new").click();
+    if (action !== "retry") {
+      if (action === "settings") {
+        await screen.getByRole("button", { name: "Open settings", exact: true }).click();
+        await expect.element(screen.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+        await screen.getByRole("button", { name: "Back to workspace", exact: true }).click();
+      } else await screen.getByTestId("chat-new").click();
       await waitForNewTarget(screen);
-      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
-      await expect.element(screen.getByText(text, { exact: true })).not.toBeInTheDocument();
+      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(text);
+      await expect.element(removeFile).toBeVisible();
+      expect(document.querySelector(".pwa-message.user")).toBeNull();
       expect(controlTraffic().filter(({ request }) => request.type === "start_slot")).toHaveLength(1);
+      expect(harness.channels).toHaveLength(0);
       return;
     }
     harness.deferStart = false;
@@ -1115,6 +1184,10 @@ test("switching to another online session drops the optimistic launch and ignore
     await expect.element(screen.getByRole("button", { name: "Another session", exact: true })).toHaveAttribute("aria-current", "true");
     expect(harness.channels).toHaveLength(1);
     expect(channel.frames.some(frame => frame.type === "user_message")).toBe(false);
+    await screen.getByTestId("chat-new").click();
+    await waitForNewTarget(screen);
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(text);
+    expect(controlTraffic().filter(({ request }) => request.type === "start_slot")).toHaveLength(1);
   } finally { await screen.unmount(); }
 });
 
@@ -1165,7 +1238,7 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
       await screen.getByTestId("chat-new").click();
       await waitForNewTarget(screen);
       readySession(channel, true);
-      await expect.element(input).toHaveValue("");
+      await expect.element(input).toHaveValue(draft);
       expect(channel.closed).toBe(true);
       expect(messages()).toHaveLength(0);
     } else {
@@ -1276,7 +1349,7 @@ test.each(["ready", "wrong session", "runtime replaced", "disconnect"] as const)
       expect(messages()).toHaveLength(0);
     }
     await screen.getByTestId("chat-new").click();
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(mode === "ready" ? "" : text);
   } finally { await screen.unmount(); }
 });
 
@@ -1343,7 +1416,7 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
       expect(messages()).toHaveLength(0);
     }
     await screen.getByTestId("chat-new").click();
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(succeeded ? "" : text);
   } finally { await screen.unmount(); }
 });
 
@@ -1609,7 +1682,7 @@ test("cold first-message attachments stay in the same bubble while the empty com
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveAttribute("readonly");
     await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
     expect(channel.frames.some((frame) => frame.type === "user_message" || frame.type === "attachment_begin")).toBe(false);
-    await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
+    await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBe("  Whole batch\n "));
     const bubble = document.querySelector(".pwa-message.user");
     replyAttachmentCapabilities(channel);
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
@@ -1626,6 +1699,7 @@ test("cold first-message attachments stay in the same bubble while the empty com
     await screen.getByTestId("chat-new").click();
     await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
     await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
@@ -1649,8 +1723,10 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
     }
     if (mode === "cancel") {
       await screen.getByTestId("chat-new").click();
-      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
-      await expect.element(screen.getByText("Whole batch", { exact: true })).not.toBeInTheDocument();
+      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("  Whole batch\n ");
+      await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
+      expect(document.querySelector(".pwa-message.user")).toBeNull();
     } else {
       await expectColdFailure(screen, "Whole batch");
       await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();

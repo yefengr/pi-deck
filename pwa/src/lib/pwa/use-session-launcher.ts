@@ -11,6 +11,7 @@ export type UseSessionLauncherOptions = {
   getControlClient: (deviceId: string) => ControlClient | null;
   refresh: (deviceId: string) => Promise<void>;
   onError: (code: SessionControlErrorCode) => void;
+  onSettledFailure?: (deviceId: string, requestId: string) => void;
 };
 
 export type SessionLauncher = {
@@ -134,13 +135,13 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     binding.scope.ledger.settle(entry.requestId);
     refresh(binding, silent);
   }, [refresh]);
-  const handleFailure = useCallback((binding: Binding, reason: unknown, entry: PendingOperation, direct: boolean) => {
+  const handleDirectFailure = useCallback((binding: Binding, reason: unknown, entry: PendingOperation) => {
     const active = currentOptions(binding);
     if (!active) return;
     try {
       if (reason instanceof ControlResponseError) {
         if (SETTLED_RESPONSE_ERRORS.has(reason.code)) settle(binding, entry);
-        else if (direct) refresh(binding);
+        else refresh(binding);
       }
       active.onError(errorCode(reason));
     } catch (localReason) { active.onError(errorCode(localReason)); }
@@ -157,12 +158,19 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       if (matchesResult(entry, result, true)) settle(binding, entry, silent);
       else if (!silent) active.onError("unknown");
     } catch (reason) {
-      if (!silent) handleFailure(binding, reason, entry, false);
-      else if (currentOptions(binding) && reason instanceof ControlResponseError && SETTLED_RESPONSE_ERRORS.has(reason.code)) {
-        try { settle(binding, entry, true); } catch { /* 保留台账，后台不打断用户。 */ }
+      const active = currentOptions(binding);
+      if (!active) return;
+      try {
+        if (reason instanceof ControlResponseError && SETTLED_RESPONSE_ERRORS.has(reason.code)) {
+          settle(binding, entry, silent);
+          active.onSettledFailure?.(binding.deviceId, entry.requestId);
+        }
+        if (!silent) active.onError(errorCode(reason));
+      } catch (localReason) {
+        if (!silent) active.onError(errorCode(localReason));
       }
     } finally { finish(); }
-  }, [currentOptions, handleFailure, settle, track]);
+  }, [currentOptions, settle, track]);
 
   const checkChannel = useCallback(async (binding: Binding) => {
     const { scope, deviceId } = binding;
@@ -221,7 +229,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
         return isSendable(result.slot) ? result.slot : null;
       } catch (reason) {
         timedOut = reason instanceof ControlClientError && reason.code === "timeout";
-        if (!onUnsettled) handleFailure(binding, reason, entry, true);
+        if (!onUnsettled) handleDirectFailure(binding, reason, entry);
         else if (currentOptions(binding) && reason instanceof ControlResponseError) {
           if (SETTLED_RESPONSE_ERRORS.has(reason.code)) {
             settle(binding, entry, true);
@@ -235,7 +243,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       }
     } catch (reason) { if (!onUnsettled) currentOptions(binding)?.onError(errorCode(reason)); }
     return null;
-  }, [bind, currentOptions, handleFailure, queryBound, refresh, settle, track]);
+  }, [bind, currentOptions, handleDirectFailure, queryBound, refresh, settle, track]);
 
   const start = useCallback((deviceId: string, projectId: string, onUnsettled?: (requestId: string | null) => void) =>
     mutate({ deviceId, operation: "start_slot", projectId }, onUnsettled), [mutate]);

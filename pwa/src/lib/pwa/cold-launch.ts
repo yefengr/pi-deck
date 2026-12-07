@@ -13,7 +13,7 @@ export type ColdLaunch = {
   configuration: LaunchConfiguration;
   thinking: ThinkingLevel | null;
   phase: "launching" | "failed" | "unconfirmed";
-  /** 仅直接回包可解除启动阶段的未决标记；查账不接管消息。 */
+  /** 查账确认失败可解除未决标记，但只有匹配的直接成功才允许交接消息。 */
   unsettledRequest?: { id: string | null };
 };
 
