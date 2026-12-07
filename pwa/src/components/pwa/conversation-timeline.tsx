@@ -36,6 +36,8 @@ type ConversationTimelineProps = {
   completions?: ReadonlyMap<string, RunCompletion>;
   /** 在线 Pi 正在运行（working）：本轮没有具体运行指示时显示「Working…」。 */
   running?: boolean;
+  /** 乐观首发没有既有输出，可以直接显示 Working。 */
+  immediateWorking?: boolean;
   /** 压缩上下文进行中：本轮没有具体运行指示时在末尾显示压缩状态。 */
   compacting?: boolean;
   /** 压缩终态提示，按 afterSeq 插在对应记录之后。 */
@@ -205,7 +207,7 @@ function useIdlePartials(entries: readonly PresentationEntry[], idle: boolean): 
   return keys;
 }
 
-export function ConversationTimeline({ sourceKey, items, live, completions, running = false, compacting = false, notices = NO_NOTICES, listRef, onReadingChange, renderRecord, enterInitialPending = false, gapBefore = NO_GAPS, gapAtEnd = false }: ConversationTimelineProps) {
+export function ConversationTimeline({ sourceKey, items, live, completions, running = false, compacting = false, notices = NO_NOTICES, immediateWorking = false, listRef, onReadingChange, renderRecord, enterInitialPending = false, gapBefore = NO_GAPS, gapAtEnd = false }: ConversationTimelineProps) {
   const { changeSelection, acceptsSelection } = useReaderIntent();
   const process = useReaderSelection<ProcessReaderSelection>();
   const summary = useReaderSelection<{ key: string; sessionId: string; trigger: HTMLButtonElement }>();
@@ -421,7 +423,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   return <>
     {rows}
     {gapAtEnd || projectedGapAtEnd ? <GapNotice /> : null}
-    {compacting ? <CompactionStatus /> : slotPresent ? <TurnActivitySlot working={workingVisible} /> : null}
+    {compacting ? <CompactionStatus /> : slotPresent ? <TurnActivitySlot working={immediateWorking || workingVisible} /> : null}
     {reader && readerEntry?.kind === "tool" ? <ToolReader key={reader.generation} sourceKey={sourceKey} value={readerEntry.value}
       status={effectiveProcessStatus(readerEntry, view.entries, activity) as Exclude<ReturnType<typeof effectiveProcessStatus>, "neutral">}
       opened={reader.opened} onClose={() => process.close(reader.token)} onExitTransitionEnd={() => finishReader(reader.token, reader.selection)} /> : null}

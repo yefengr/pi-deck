@@ -15,7 +15,8 @@ export type UseSessionLauncherOptions = {
 
 export type SessionLauncher = {
   busy: boolean;
-  start: (deviceId: string, projectId: string) => Promise<SlotSummary | null>;
+  start: (deviceId: string, projectId: string, onUnsettled?: (requestId: string | null) => void) => Promise<SlotSummary | null>;
+  checkStart: (deviceId: string, requestId: string) => Promise<void>;
   resume: (deviceId: string, slot: SlotSummary) => Promise<SlotSummary | null>;
   stop: (deviceId: string, slot: SlotSummary) => Promise<void>;
 };
@@ -192,13 +193,14 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     }
   });
 
-  const mutate = useCallback(async (intent: OperationLedgerInput): Promise<SlotSummary | null> => {
+  const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: (requestId: string | null) => void): Promise<SlotSummary | null> => {
     const binding = bind(intent.deviceId);
     if (!binding) return null;
     try {
       const { entry, fresh } = binding.scope.ledger.begin(intent);
+      onUnsettled?.(entry.requestId);
       if (!fresh) {
-        await queryBound(binding, entry);
+        await queryBound(binding, entry, Boolean(onUnsettled));
         return null;
       }
       const finish = track(binding, entry.requestId);
@@ -211,24 +213,40 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
         const active = currentOptions(binding);
         if (!active) return null;
         if (!matchesResult(entry, result)) {
-          active.onError("unknown");
+          if (!onUnsettled) active.onError("unknown");
           return null;
         }
-        settle(binding, entry);
+        settle(binding, entry, Boolean(onUnsettled));
+        onUnsettled?.(null);
         return isSendable(result.slot) ? result.slot : null;
       } catch (reason) {
         timedOut = reason instanceof ControlClientError && reason.code === "timeout";
-        handleFailure(binding, reason, entry, true);
+        if (!onUnsettled) handleFailure(binding, reason, entry, true);
+        else if (currentOptions(binding) && reason instanceof ControlResponseError) {
+          if (SETTLED_RESPONSE_ERRORS.has(reason.code)) {
+            settle(binding, entry, true);
+            onUnsettled(null);
+          } else refresh(binding, true);
+        }
       } finally {
         finish();
         // 丢回包但通道仍在：直接等待结束后也只补查一次原请求。
         if (timedOut) void queryBound(binding, entry, true);
       }
-    } catch (reason) { currentOptions(binding)?.onError(errorCode(reason)); }
+    } catch (reason) { if (!onUnsettled) currentOptions(binding)?.onError(errorCode(reason)); }
     return null;
-  }, [bind, currentOptions, handleFailure, queryBound, settle, track]);
+  }, [bind, currentOptions, handleFailure, queryBound, refresh, settle, track]);
 
-  const start = useCallback((deviceId: string, projectId: string) => mutate({ deviceId, operation: "start_slot", projectId }), [mutate]);
+  const start = useCallback((deviceId: string, projectId: string, onUnsettled?: (requestId: string | null) => void) =>
+    mutate({ deviceId, operation: "start_slot", projectId }, onUnsettled), [mutate]);
+  const checkStart = useCallback(async (deviceId: string, requestId: string) => {
+    const binding = bind(deviceId);
+    if (!binding) return;
+    try {
+      const entry = binding.scope.ledger.list(deviceId).find((saved) => saved.operation === "start_slot" && saved.requestId === requestId);
+      if (entry) await queryBound(binding, entry, true);
+    } catch { /* 只读核对失败不改变未知态或清除台账。 */ }
+  }, [bind, queryBound]);
   const resume = useCallback((deviceId: string, slot: SlotSummary) => {
     // 运行代只用于正在运行的槽位；恢复请求核对停止态、slot 和 session。
     if (slot.state !== "stopped" && slot.state !== "failed" && slot.state !== "crashed") return Promise.resolve(null);
@@ -258,5 +276,5 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     } finally { finish(); }
   }, [bind, currentOptions, refresh, track]);
 
-  return { busy: ownerId !== null && busyOwner === ownerId, start, resume, stop };
+  return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, stop };
 }

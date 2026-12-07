@@ -101,6 +101,48 @@ sceneTest("mobile", "移动端新会话可选择在线目标，离线电脑不�
   await captureScene("mobile-new-session-target", { settleSelector: ".pwa-chat-target-panel:not([inert])" });
 });
 
+async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOptions["start"]) {
+  const relay = await mountApp(layout, { start });
+  relay.publishDiscovery();
+  await page.getByTestId("chat-target-computer").click();
+  await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
+  await expect.element(page.getByTestId("chat-target-project")).toHaveTextContent(DEMO_PROJECT);
+  await expectLaunchModel(layout, relay, DEMO_PROJECT_ID);
+  const text = "请检查组件目录，列出需要补充的交互状态。";
+  await page.getByTestId("chat-first-input").fill(text);
+  await page.getByTestId("chat-first-send").click();
+  const main = page.getByRole("main");
+  await expect.element(main.getByText(text, { exact: true })).toBeVisible();
+  await expect.element(main.getByPlaceholder(copy.composer.placeholder)).toHaveValue("");
+  await expect.element(main.getByText(copy.workspace.newSessionHint, { exact: true })).not.toBeInTheDocument();
+  await expect.element(main.getByTestId("chat-target-project")).not.toBeInTheDocument();
+  expect(relay.requests.filter(({ type }) => type === "start_slot")).toHaveLength(1);
+  return main;
+}
+
+sceneTest("desktop", "首发立即显示气泡、Working 和选中的临时在线会话", async () => {
+  const main = await sendDemoFirstMessage("desktop", "waiting");
+  await expect.element(main.getByText(copy.timeline.working, { exact: true })).toBeVisible();
+  const online = desktopNavigation().getByRole("region", { name: copy.chat.onlineSessions });
+  await expect.element(online.getByRole("button", { name: DEMO_PROJECT, exact: true })).toHaveAttribute("aria-current", "true");
+  await captureScene("desktop-first-message-launching");
+});
+
+sceneTest("mobile", "首发明确失败后在原气泡下显示重试", async () => {
+  const main = await sendDemoFirstMessage("mobile", "rejected");
+  await expect.element(main.getByText(copy.timeline.deliveryFailed.unavailable, { exact: true })).toBeVisible();
+  await expect.element(main.getByRole("button", { name: copy.timeline.deliveryRetry, exact: true })).toBeEnabled();
+  await captureScene("mobile-first-message-failed");
+});
+
+sceneTest("mobile", "首发启动结果未知时，在原气泡下只提供核对", async () => {
+  const main = await sendDemoFirstMessage("mobile", "unconfirmed");
+  await expect.element(main.getByText(copy.timeline.launchUnconfirmed, { exact: true })).toBeVisible();
+  await expect.element(main.getByRole("button", { name: copy.timeline.deliveryCheck, exact: true })).toBeEnabled();
+  await expect.element(main.getByRole("button", { name: copy.timeline.deliveryRetry, exact: true })).not.toBeInTheDocument();
+  await captureScene("mobile-first-message-unconfirmed");
+});
+
 sceneTest("desktop", "新会话的模型面板从所选项目读取模型并内嵌在输入卡顶部", async () => {
   const relay = await mountApp("desktop");
   relay.publishDiscovery();

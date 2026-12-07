@@ -247,12 +247,12 @@ async function completeLaunchUploads(channel: TestChannel) {
   });
   return [...descriptors.values()];
 }
-async function waitForHello() {
+async function waitForHello(index = 0) {
   await vi.waitFor(() => {
-    expect(harness.channels).toHaveLength(1);
-    expect(harness.channels[0].frames.some((frame) => frame.type === "session_hello")).toBe(true);
+    expect(harness.channels).toHaveLength(index + 1);
+    expect(harness.channels[index].frames.some((frame) => frame.type === "session_hello")).toBe(true);
   });
-  return harness.channels[0];
+  return harness.channels[index];
 }
 function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION, replyTo?: string) {
   const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
@@ -1005,7 +1005,20 @@ test.each(["empty", "loading", "error"] as const)("explicit computer B with %s p
   } finally { await screen.unmount(); }
 });
 
-test("automatically reconciles a lost launch after the control channel changes without opening the session", async () => {
+const LIVE_INPUT = "Message your agent…";
+const LAUNCH_FAILURE = "Sending is currently unavailable";
+const RETRY_SEND = { name: "Retry send", exact: true };
+
+async function expectColdFailure(screen: Awaited<ReturnType<typeof renderPwa>>, text: string) {
+  await expect.element(screen.getByText(LAUNCH_FAILURE, { exact: true })).toBeVisible();
+  await expect.element(screen.getByText(text.trim(), { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", RETRY_SEND)).toBeEnabled();
+  await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("");
+  expect(document.querySelector(".pwa-turn-activity")).toBeNull();
+  expect(document.querySelector('[data-testid="chat-session-row"] [aria-current="true"]')).toBeNull();
+}
+
+test.each(["control channel changed", "start timed out"] as const)("a lost launch is only reconciled by original request (%s)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
   harness.deferStart = true;
   harness.deferOperationQuery = true;
   const screen = await mountNewWorkspace();
@@ -1015,32 +1028,93 @@ test("automatically reconciles a lost launch after the control channel changes w
     const send = screen.getByTestId("chat-first-send");
     const draft = "Keep the first draft here";
     await input.fill(draft);
-    const card = input.element().closest(".pwa-composer-card")!;
-    const height = card.getBoundingClientRect().height;
     await send.click();
     const original = await waitForControl(({ request }) => request.type === "start_slot");
-    await expect.element(send).toHaveAttribute("aria-busy", "true");
-    expect(card.getBoundingClientRect().height).toBeCloseTo(height);
-    expect(card.querySelector(".pwa-composer-hint-line")).toBeNull();
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("");
+    await expect.element(screen.getByText(draft, { exact: true })).toBeVisible();
+    expect(document.querySelector(".pwa-composer-hint-line")).toBeNull();
     await expect.element(screen.getByText(/Pending operations/)).not.toBeInTheDocument();
     expect(controlTraffic().filter(({ request }) => request.type === "get_operation_result")).toHaveLength(0);
 
-    relay.emit("control", discovery(true, crypto.randomUUID()));
+    if (mode === "control channel changed") relay.emit("control", discovery(true, crypto.randomUUID()));
+    await expect.poll(() => controlTraffic().some(({ request }) => request.type === "get_operation_result"), { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 5_000 }).toBe(true);
     const { route, request } = await waitForControl(({ request }) => request.type === "get_operation_result");
     expect(request).toMatchObject({ target_request_id: original.request.request_id });
-    expect(request.channel_id).not.toBe(original.request.channel_id);
-    await expect.element(input).not.toHaveAttribute("readonly");
+    if (mode === "control channel changed") expect(request.channel_id).not.toBe(original.request.channel_id);
+    else expect(request.channel_id).toBe(original.request.channel_id);
+    await expect.element(screen.getByText("Session start has not been confirmed", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
     expect(harness.channels).toHaveLength(0);
     const row = screen.getByTestId("chat-session-row");
-    await expect.element(row).toHaveAttribute("data-liveness", "unverified");
+    if (mode === "control channel changed") await expect.element(row).toHaveAttribute("data-liveness", "unverified");
+    else await expect.element(row).not.toBeInTheDocument();
     harness.slots = [slot];
     replyControl(relay, route, { type: "get_operation_result_result", control_version: 1, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
-    await expect.element(row).toHaveAttribute("data-liveness", "online");
-    await expect.element(input).toHaveValue(draft);
+    await expect.element(row).toHaveAttribute("data-liveness", mode === "control channel changed" ? "online" : "unverified");
+    await expect.element(screen.getByRole("button", { name: "Check status", exact: true })).toBeEnabled();
+    await screen.getByRole("button", { name: "Check status", exact: true }).click();
+    await expect.element(screen.getByText(draft, { exact: true })).toBeVisible();
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().filter(({ request }) => ["start_slot", "get_operation_result"].includes(request.type))).toHaveLength(2);
     await expect.element(screen.getByText(/Pending operations/)).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test.each(["retry", "new session"] as const)("a settled start failure stays in place until the user chooses %s", async (action) => {
+  harness.deferStart = true;
+  const screen = await mountNewWorkspace();
+  const text = "Retry this original message";
+  try {
+    await screen.getByTestId("chat-first-input").fill(text);
+    await screen.getByTestId("chat-first-send").click();
+    const original = await waitForControl(({ request }) => request.type === "start_slot");
+    const bubble = document.querySelector(".pwa-message.user");
+    replyControl(harness.relays[0], original.route, { type: "start_slot_result", control_version: 1,
+      target_channel_id: original.request.channel_id, in_reply_to: original.request.request_id, status: "error", error: { code: "runtime_error" } });
+    await expectColdFailure(screen, text);
+    await expect.element(screen.getByTestId("chat-session-row")).not.toBeInTheDocument();
+    const retry = screen.getByRole("button", RETRY_SEND);
+    expect(retry.element().querySelector("svg.lucide-refresh-cw")).not.toBeNull();
+    if (action === "new session") {
+      await screen.getByTestId("chat-new").click();
+      await waitForNewTarget(screen);
+      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
+      await expect.element(screen.getByText(text, { exact: true })).not.toBeInTheDocument();
+      expect(controlTraffic().filter(({ request }) => request.type === "start_slot")).toHaveLength(1);
+      return;
+    }
+    harness.deferStart = false;
+    harness.slots = [slot];
+    await screen.getByRole("button", RETRY_SEND).click();
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await vi.waitFor(() => expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text })]));
+    expect(controlTraffic().filter(({ request }) => request.type === "start_slot")).toHaveLength(2);
+    expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+  } finally { await screen.unmount(); }
+});
+
+test("switching to another online session drops the optimistic launch and ignores its late result", async () => {
+  harness.deferStart = true;
+  const screen = await mountNewWorkspace();
+  const text = "Do not send after switching";
+  try {
+    await screen.getByTestId("chat-first-input").fill(text);
+    await screen.getByTestId("chat-first-send").click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "start_slot");
+    const relay = harness.relays[0];
+    relay.emit("control", { ...discovery(), endpoints: [{ endpoint_id: crypto.randomUUID(), runtime_instance_id: crypto.randomUUID(), metadata: { name: "Another session" } }] });
+    await screen.getByRole("button", { name: "Another session", exact: true }).click();
+    const channel = await waitForHello();
+    readySession(channel, true, crypto.randomUUID());
+    await expect.element(screen.getByText(text, { exact: true })).not.toBeInTheDocument();
+    replyControl(relay, route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
+    await expect.element(screen.getByRole("button", { name: "Another session", exact: true })).toHaveAttribute("aria-current", "true");
+    expect(harness.channels).toHaveLength(1);
+    expect(channel.frames.some(frame => frame.type === "user_message")).toBe(false);
   } finally { await screen.unmount(); }
 });
 
@@ -1062,28 +1136,36 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
     replyControl(relay, route, { ...success, in_reply_to: crypto.randomUUID() });
     harness.slots = [slot];
     relay.emit("control", discovery(true));
-    await expect.element(screen.getByTestId("chat-session-row")).toBeVisible();
-    await expect.element(input).toHaveValue(draft);
+    await expect.poll(() => screen.getByTestId("chat-session-row").all().length).toBe(2);
+    await expect.element(screen.getByText(draft.trim(), { exact: true })).toBeVisible();
     expect(harness.channels).toHaveLength(0);
 
     replyControl(relay, route, success);
     const channel = await waitForHello();
+    await expect.element(screen.getByTestId("chat-session-row")).toBeVisible();
+    expect(screen.getByTestId("chat-session-row").all()).toHaveLength(1);
+    expect(document.querySelector('[data-testid="chat-session-row"] [aria-current="true"]')).not.toBeNull();
     const messages = () => channel.frames.filter((frame) => frame.type === "user_message");
     expect(messages()).toHaveLength(0);
     if (mode === "handshake failure") {
       const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
       channel.emit({ protocol_version: 2, type: "protocol_error", code: "internal_error", message: "Handshake failed", in_reply_to: hello.id, target_channel_id: channel.channelId });
       readySession(channel, true);
-      await expect.element(screen.getByText("The first message was not sent. Your draft and attachments are kept.", { exact: true })).toBeVisible();
-      await expect.element(input).toHaveValue(draft);
-      await expect.element(input).not.toHaveAttribute("readonly");
+      await expectColdFailure(screen, draft);
       expect(channel.closed).toBe(true);
       expect(messages()).toHaveLength(0);
+      const bubble = document.querySelector(".pwa-message.user");
+      harness.deferStart = false;
+      await screen.getByRole("button", RETRY_SEND).click();
+      const restarted = await waitForHello(1);
+      readySession(restarted, true);
+      await vi.waitFor(() => expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: draft })]));
+      expect(document.querySelector(".pwa-message.user")).toBe(bubble);
     } else if (mode === "leave") {
       await screen.getByTestId("chat-new").click();
       await waitForNewTarget(screen);
       readySession(channel, true);
-      await expect.element(input).toHaveValue(draft);
+      await expect.element(input).toHaveValue("");
       expect(channel.closed).toBe(true);
       expect(messages()).toHaveLength(0);
     } else {
@@ -1095,12 +1177,14 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
       await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
       expect(messages()).toHaveLength(1);
     }
-    expect(starts()).toHaveLength(1);
-    expect(harness.channels).toHaveLength(1);
+    const launchCount = mode === "handshake failure" ? 2 : 1;
+    expect(starts()).toHaveLength(launchCount);
+    expect(harness.channels).toHaveLength(launchCount);
   } finally { await screen.unmount(); }
 });
 
-test("the first send keeps the cold Composer until sync, then mounts the live timeline with its user bubble before model readback", async () => {
+test("the first send immediately opens the conversation and keeps its bubble mounted through sync and pending handoff", async () => {
+  harness.deferStart = true;
   await page.viewport(1600, 900);
   const screen = await mountNewWorkspace();
   const text = "First message from the cold Composer";
@@ -1114,42 +1198,50 @@ test("the first send keeps the cold Composer until sync, then mounts the live ti
     const send = screen.getByTestId("chat-first-send");
     await expectLaunchPreset(screen, ALPHA, "medium");
     await input.fill(text);
-    const card = main.querySelector<HTMLElement>(".pwa-composer-card")!;
-    const before = card.getBoundingClientRect().height;
     observer.observe(main, { childList: true, subtree: true });
     await send.click();
-    harness.slots = [slot];
-    harness.relays[0].emit("control", discovery(true));
-    const channel = await waitForHello();
-    const expectColdWorkspace = async () => {
-      await expect.element(screen.getByRole("heading", { name: "Start a new session", exact: true })).toBeVisible();
-      await expect.element(input).toHaveValue(text);
+    const expectLaunching = async () => {
+      await expect.element(screen.getByRole("heading", { name: "Demo", exact: true })).toBeVisible();
+      await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("");
+      await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
       await expectLaunchPreset(screen, ALPHA, "medium");
-      await expect.element(send).toBeDisabled();
-      await expect.element(send).toHaveAttribute("aria-busy", "true");
-      expect(main.querySelector(".pwa-composer-card")).toBe(card);
-      expect(card.getBoundingClientRect().height).toBe(before);
-      expect(main.querySelector(".pwa-title-bar-name, .pwa-session-status-card, .pwa-message-list")).toBeNull();
+      await expect.element(screen.getByRole("button", { name: "Starting session and sending message…", exact: true })).toBeDisabled();
+      expect(main.querySelector(".pwa-title-bar-project")?.textContent).toBe("test-host · Demo");
+      expect(main.querySelector('.pwa-turn-activity[data-working="true"]')).not.toBeNull();
+      expect(main.querySelector(".pwa-chat-target-tray, .pwa-chat-empty-slot, .pwa-composer-hint-line")).toBeNull();
       expect(main.textContent).not.toMatch(/Send a message to Pi to begin|Syncing records| · off/);
-      expect(channel.frames.filter(frame => frame.type === "user_message")).toHaveLength(0);
     };
-    await expectColdWorkspace();
+    await expectLaunching();
+    const bubble = main.querySelector(".pwa-message.user");
+    const row = screen.getByTestId("chat-session-row");
+    await expect.element(row.getByRole("button", { name: "Demo" })).toHaveAttribute("aria-current", "true");
+    expect(row.element().querySelector(".pwa-chat-row-menu")).toBeNull();
+    const { route, request } = await waitForControl(({ request }) => request.type === "start_slot");
+    expect(harness.channels).toHaveLength(0);
+    harness.slots = [slot];
+    const relay = harness.relays[0];
+    relay.emit("control", discovery(true));
+    replyControl(relay, route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
+    const channel = await waitForHello();
     const hello = channel.frames.find(frame => frame.type === "session_hello")!;
     channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
       session_id: SESSION, leaf_id: null, head_seq: 1, self_sender_ref: "self", tool_details: 1 });
     await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "session_sync")).toBe(true));
     const sync = channel.frames.find(frame => frame.type === "session_sync")!;
-    await expectColdWorkspace();
+    await expectLaunching();
+    expect(channel.frames.filter(frame => frame.type === "user_message")).toHaveLength(0);
     channel.emit({ protocol_version: 2, type: "session_history_chunk", target_channel_id: channel.channelId, in_reply_to: sync.id,
       session_id: SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
       events: [{ event_id: "existing-record", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "existing-run",
         kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing record" }] }] });
-    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
+    const activeComposer = screen.getByPlaceholder(LIVE_INPUT);
+    await expect.element(activeComposer).not.toHaveAttribute("readonly");
+    await expect.element(activeComposer).toHaveValue("");
     await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
-    expect(main.querySelector(".pwa-message.user")?.textContent).toContain(text);
+    expect(main.querySelector(".pwa-message.user")).toBe(bubble);
     expect(partialViews).toEqual([]);
     expect(main.hasAttribute("data-chat-status-card")).toBe(true);
-    expect(main.querySelector(".pwa-composer-model-thinking")).toBeNull();
     expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text, session_id: SESSION })]);
     const [models] = modelLists(channel);
     replyModels(channel, models.id, ALPHA, "high");
@@ -1180,11 +1272,11 @@ test.each(["ready", "wrong session", "runtime replaced", "disconnect"] as const)
       expect(messages()[0]).toMatchObject({ text });
       expect(channel.frames.some(frame => frame.type === "model_set" || frame.type === "thinking_set")).toBe(false);
     } else {
-      await expect.poll(() => document.body.textContent).toContain("The first message was not sent. Your draft and attachments are kept.");
+      await expectColdFailure(screen, text);
       expect(messages()).toHaveLength(0);
     }
     await screen.getByTestId("chat-new").click();
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(mode === "ready" ? "" : text);
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
   } finally { await screen.unmount(); }
 });
 
@@ -1231,7 +1323,7 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
       if (mode === "branch reset") {
         await vi.waitFor(() => expect(replacement.frames.filter(frame => frame.type === "user_message")).toHaveLength(1));
         expect(replacement.frames.find(frame => frame.type === "user_message")).toMatchObject({ text, session_id: SESSION });
-        expect(document.body.textContent).not.toContain("The first message was not sent.");
+        expect(document.body.textContent).not.toContain(LAUNCH_FAILURE);
       }
     } else if (mode === "sync failure") channel.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: channel.channelId,
       in_reply_to: sync.id, code: "internal_error", message: "Could not synchronize" });
@@ -1247,11 +1339,11 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
       replyModels(channel, models.id, ALPHA, "medium");
       expect(messages()).toHaveLength(1);
     } else if (!succeeded) {
-      await expect.element(screen.getByText("The first message was not sent. Your draft and attachments are kept.", { exact: true })).toBeVisible();
+      await expectColdFailure(screen, text);
       expect(messages()).toHaveLength(0);
     }
-    if (succeeded) await screen.getByTestId("chat-new").click();
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(succeeded ? "" : text);
+    await screen.getByTestId("chat-new").click();
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
   } finally { await screen.unmount(); }
 });
 
@@ -1306,7 +1398,7 @@ async function prepareOverrideSession(screen: Awaited<ReturnType<typeof renderPw
   readySession(channel, true);
   await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
   replyAttachmentCapabilities(channel);
-  await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("readonly");
+  await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveAttribute("readonly");
   await expect.element(screen.getByRole("button", { name: "Starting session and sending message…", exact: true })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
   expect(modelLists(channel)).toHaveLength(0);
@@ -1318,17 +1410,12 @@ async function prepareOverrideSession(screen: Awaited<ReturnType<typeof renderPw
   return channel;
 }
 async function expectOverrideDraftRetained(screen: Awaited<ReturnType<typeof renderPwa>>, channel: TestChannel, expectedWrites: number) {
-  const statusText = () => document.querySelector(".pwa-status-error")?.textContent;
-  await expect.poll(statusText).toBeTruthy();
-  const feedback = statusText();
-  await expect.element(screen.getByTestId("chat-first-input")).not.toHaveAttribute("readonly");
-  await expect.element(screen.getByPlaceholder("Message your agent…")).not.toBeInTheDocument();
+  await expectColdFailure(screen, OVERRIDE_DRAFT);
   expect(launchHandoffFrames(channel)).toHaveLength(0);
   expect(launchWrites(channel)).toHaveLength(expectedWrites);
-  await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(OVERRIDE_DRAFT);
-  await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeEnabled();
-  await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeEnabled();
-  expect(feedback).toBe("The first message was not sent. Your draft and attachments are kept.");
+  await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("group", { name: "two.txt", exact: true })).toBeVisible();
+  expect(channel.closed).toBe(true);
 }
 
 test("launch override for thinking only requires the exact live model identity before any mutation", async () => {
@@ -1345,6 +1432,27 @@ test("launch override for thinking only requires the exact live model identity b
     expect(launchHandoffFrames(channel)).toHaveLength(0);
     replyModels(channel, readback.id, { ...ALPHA, provider: "other-provider" }, "medium", ["off", "medium", "high"]);
     await expectOverrideDraftRetained(screen, channel, 0);
+    const bubble = document.querySelector(".pwa-message.user");
+    await screen.getByRole("button", RETRY_SEND).click();
+    const restarted = await waitForHello(1);
+    const starts = controlTraffic().filter(({ request }) => request.type === "start_slot");
+    expect(starts.map(({ route, request }) => [route.device_id, "project_id" in request && request.project_id])).toEqual([[DEVICE, PROJECT], [DEVICE, PROJECT]]);
+    expect(starts[0].request.request_id).not.toBe(starts[1].request.request_id);
+    await expectLaunchPreset(screen, ALPHA, "high");
+    readySession(restarted, true);
+    await vi.waitFor(() => expect(restarted.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
+    replyAttachmentCapabilities(restarted);
+    acknowledgeThinkingLevels(restarted, thinkingLevelsProbe(restarted).id);
+    await vi.waitFor(() => expect(modelLists(restarted)).toHaveLength(1));
+    replyModels(restarted, modelLists(restarted)[0].id, ALPHA, "medium", ["off", "medium", "high"]);
+    await vi.waitFor(() => expect(launchWrites(restarted)).toHaveLength(1));
+    const [thinking] = launchWrites(restarted);
+    expect(thinking).toMatchObject({ type: "thinking_set", level: "high" });
+    restarted.emit({ protocol_version: 2, type: "action_ok", target_channel_id: restarted.channelId, in_reply_to: thinking.id, action: "thinking_set", thinking_level: "high" });
+    const uploaded = await completeLaunchUploads(restarted);
+    expect(uploaded.map(item => item.file_name)).toEqual(["one.txt", "two.txt"]);
+    expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(item => item.attachment_id) })]);
+    expect(document.querySelector(".pwa-message.user")).toBe(bubble);
   } finally { await screen.unmount(); }
 });
 
@@ -1370,7 +1478,7 @@ test.each(["confirmed", "different"] as const)("branch rehello reads back in-fli
     if (mode === "confirmed") {
       await completeLaunchUploads(replacement);
       expect(replacement.frames.filter(frame => frame.type === "user_message")).toHaveLength(1);
-      expect(document.body.textContent).not.toContain("The first message was not sent.");
+      expect(document.body.textContent).not.toContain(LAUNCH_FAILURE);
     } else await expectOverrideDraftRetained(screen, replacement, 0);
     expect(launchWrites(replacement)).toHaveLength(0);
     expect(launchWrites(channel)).toHaveLength(1);
@@ -1397,7 +1505,7 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
     const modelReceipt = { ...head, in_reply_to: modelChange.id, action: "model_set" as const, thinking_level: "medium" as const,
       model: { ...GAMMA, name: "Gamma from Worker" }, available_thinking_levels: GAMMA_LAUNCH.available_thinking_levels };
     channel.emit({ ...modelReceipt, in_reply_to: "unrelated-model-action" });
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("readonly");
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveAttribute("readonly");
     await expectLaunchPreset(screen, GAMMA, "high");
     expect(launchWrites(channel)).toHaveLength(1);
     expect(launchHandoffFrames(channel)).toHaveLength(0);
@@ -1415,18 +1523,43 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
     channel.emit({ ...head, in_reply_to: thinkingChange.id, action: "thinking_set", thinking_level: mode === "wrong thinking level" ? "medium" : "high" });
     if (mode === "wrong thinking level") {
       await expectOverrideDraftRetained(screen, channel, 2);
+      const bubble = document.querySelector(".pwa-message.user");
+      await screen.getByRole("button", RETRY_SEND).click();
+      const restarted = await waitForHello(1);
+      readySession(restarted, true);
+      await vi.waitFor(() => expect(restarted.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
+      replyAttachmentCapabilities(restarted);
+      acknowledgeThinkingLevels(restarted, thinkingLevelsProbe(restarted).id);
+      await vi.waitFor(() => expect(launchWrites(restarted)).toHaveLength(1));
+      const [retryModel] = launchWrites(restarted);
+      expect(retryModel).toMatchObject({ type: "model_set", provider: GAMMA.provider, model_id: GAMMA.id });
+      const retryHead = { ...head, target_channel_id: restarted.channelId };
+      restarted.emit({ ...modelReceipt, ...retryHead, in_reply_to: retryModel.id });
+      await vi.waitFor(() => expect(launchWrites(restarted)).toHaveLength(2));
+      const [, retryThinking] = launchWrites(restarted);
+      expect(retryThinking).toMatchObject({ type: "thinking_set", level: "high" });
+      restarted.emit({ ...retryHead, in_reply_to: retryThinking.id, action: "thinking_set", thinking_level: "high" });
+      const uploaded = await completeLaunchUploads(restarted);
+      expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
+      expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) })]);
+      const starts = controlTraffic().filter(({ request }) => request.type === "start_slot");
+      expect(starts).toHaveLength(2);
+      for (const start of starts) {
+        expect(start.route.device_id).toBe(DEVICE);
+        expect(start.request).toMatchObject({ project_id: PROJECT });
+      }
+      expect(document.querySelector(".pwa-message.user")).toBe(bubble);
       return;
     }
 
     await vi.waitFor(() => expect(launchHandoffFrames(channel).map(({ type }) => type)).toEqual(["attachment_status_request", "attachment_status_request"]));
     const liveInput = screen.getByPlaceholder("Message your agent…");
     await expect.element(liveInput).toHaveAttribute("readonly");
-    await expect.element(liveInput).toHaveValue(OVERRIDE_DRAFT);
+    await expect.element(liveInput).toHaveValue("");
+    await expect.element(screen.getByText(OVERRIDE_DRAFT.trim(), { exact: true })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
-    const remove = screen.getByRole("button", { name: "Cancel one.txt", exact: true });
-    await expect.element(remove).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).not.toBeInTheDocument();
     (liveInput.element() as HTMLTextAreaElement).form!.requestSubmit();
-    (remove.element() as HTMLButtonElement).click();
     addColdFiles([new File(["unwanted"], "extra.txt", { type: "text/plain" })]);
     expect(launchHandoffFrames(channel).map(({ type }) => type)).toEqual(["attachment_status_request", "attachment_status_request"]);
     const uploaded = await completeLaunchUploads(channel);
@@ -1466,24 +1599,27 @@ test("cold uploads outlive the control handshake budget while each upload reques
   } finally { await screen.unmount(); }
 });
 
-test("cold first-message attachments wait for capability and transfer once before clearing the shared source", async () => {
+test("cold first-message attachments stay in the same bubble while the empty composer waits for upload capability", async () => {
   const screen = await mountNewWorkspace();
   try {
     const channel = await beginColdLaunch(screen);
     readySession(channel, true);
     await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("readonly");
-    await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeDisabled();
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("");
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveAttribute("readonly");
+    await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
     expect(channel.frames.some((frame) => frame.type === "user_message" || frame.type === "attachment_begin")).toBe(false);
-    await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBe("  Whole batch\n "));
+    await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
+    const bubble = document.querySelector(".pwa-message.user");
     replyAttachmentCapabilities(channel);
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
-    await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).toBeDisabled();
+    await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
     const uploaded = await completeLaunchUploads(channel);
     const messages = channel.frames.filter((frame) => frame.type === "user_message");
     expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
     expect(messages[0]).toMatchObject({ text: "  Whole batch\n ", attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
-    await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
+    expect(document.querySelector(".pwa-message.user")).toBe(bubble);
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
     readySession(channel, true);
     expect(channel.frames.filter((frame) => frame.type === "user_message")).toHaveLength(1);
@@ -1493,7 +1629,7 @@ test("cold first-message attachments wait for capability and transfer once befor
   } finally { await screen.unmount(); }
 });
 
-test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as const)("cold launch %s retains the whole source and rolls back only its live import", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as const)("cold launch %s rolls back only its live import",  { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
   const screen = await mountNewWorkspace();
   try {
     const channel = await beginColdLaunch(screen);
@@ -1511,19 +1647,27 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
           in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "no_space", retryable: false });
       }
     }
-    if (mode === "upload failure") {
-      await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
-      await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("");
-      await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).not.toBeInTheDocument();
-      await expect.element(screen.getByRole("button", { name: "Retry one.txt", exact: true })).not.toBeInTheDocument();
+    if (mode === "cancel") {
+      await screen.getByTestId("chat-new").click();
+      await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
+      await expect.element(screen.getByText("Whole batch", { exact: true })).not.toBeInTheDocument();
+    } else {
+      await expectColdFailure(screen, "Whole batch");
+      await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
+      await expect.element(screen.getByRole("group", { name: "two.txt", exact: true })).toBeVisible();
     }
-    if (mode === "cancel" || mode === "upload failure") await screen.getByTestId("chat-new").click();
-    else await expect.element(screen.getByTestId("chat-first-input")).not.toHaveAttribute("readonly");
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("  Whole batch\n ");
-    await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
     expect(channel.frames.some((frame) => frame.type === "user_message")).toBe(false);
     if (mode !== "unsupported" && mode !== "capability timeout") expect(channel.frames.some((frame) => frame.type === "attachment_cancel")).toBe(true);
+    if (mode === "upload failure") {
+      await screen.getByRole("button", RETRY_SEND).click();
+      const restarted = await waitForHello(1);
+      readySession(restarted, true);
+      await vi.waitFor(() => expect(restarted.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
+      replyAttachmentCapabilities(restarted);
+      const uploaded = await completeLaunchUploads(restarted);
+      expect(uploaded.map(item => item.file_name)).toEqual(["one.txt", "two.txt"]);
+      expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: "  Whole batch\n ", attachment_ids: uploaded.map(item => item.attachment_id) })]);
+    }
   } finally { await screen.unmount(); }
 });
 

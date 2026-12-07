@@ -195,6 +195,19 @@ sceneTest(DESKTOP, "switches to an online session, streams new output, then disp
   await captureScene("desktop-queued-messages");
 });
 
+sceneTest(DESKTOP, "stopping a running task disables the square button without replacing its icon", async () => {
+  await openLogin();
+  const channel = await pickSession(API);
+  await ready(channel, orderConversation(), API_SESSION);
+  await expect.element(page.getByText(RUN_MARKER, { exact: true })).toBeVisible();
+  await stopButton().click();
+  const stopping = page.getByRole("button", { name: getMessages().composer.stoppingTask, exact: true });
+  await expect.element(stopping).toBeDisabled();
+  expect(stopping.element().querySelector("svg.lucide-square")).not.toBeNull();
+  expect(stopping.element().querySelector(".pwa-spin")).toBeNull();
+  await captureScene("desktop-stopping-task");
+});
+
 async function openRunningProcess(layout: SceneLayout) {
   await openLogin(layout, { dark: layout === MOBILE });
   if (layout === MOBILE) await page.getByRole("button", { name: "打开导航", exact: true }).click();

@@ -42,7 +42,9 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
       .toContainEqual(expect.objectContaining({ status: "ok", requestId: sent("get_operation_result")[0]?.request_id }));
     await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
     await expect(online).toHaveCount(1);
-    await expect(page.getByTestId("chat-first-input")).toHaveValue(LOST_DRAFT);
+    const pendingRow = page.locator(".pwa-message-list .pwa-user-row").filter({ has: page.getByText(LOST_DRAFT, { exact: true }) });
+    await expect(pendingRow.getByRole("article").getByText(LOST_DRAFT, { exact: true })).toBeVisible();
+    await expect(pendingRow.getByRole("status").getByText("启动结果尚未确认", { exact: true })).toBeVisible();
     expect(sent("get_operation_result")).toEqual([expect.objectContaining({ control_version: 1, target_request_id: starts[0]?.request_id })]);
     expect(sent("start_slot")).toHaveLength(1);
     expect(sent("session_hello")).toHaveLength(0);
@@ -401,6 +403,10 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
       (route.purpose === "session" || payload.type === "start_slot"))).toEqual([]);
 
     await firstMessageSend(page).click();
+    await expect(page.locator(".pwa-message-list").getByText(secondPrompt, { exact: true })).toBeVisible();
+    await expect(page.locator(".pwa-message-list").getByRole("group", { name: fileName, exact: true })).toBeVisible();
+    await expect(page.getByTestId("chat-target-project")).toHaveCount(0);
+    await expect(composer(page)).toHaveValue("");
     await expect(reply(page)).toBeVisible();
     await expect(composer(page)).toBeEnabled();
     const peerSlots = await peer.cli("ps");
