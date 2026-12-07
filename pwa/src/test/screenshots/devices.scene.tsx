@@ -214,40 +214,6 @@ sceneTest("desktop", "收起侧栏后左上角并排保留展开和新会话按�
   noStartOrResume(relay);
 });
 
-sceneTest("desktop", "待确认操作展开后可查询原请求，不重发启动", async () => {
-  const relay = await mountApp("desktop", { start: "unconfirmed" });
-  relay.publishDiscovery();
-  const computer = page.getByTestId("chat-target-computer");
-  await computer.click();
-  await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
-  await expect.element(page.getByTestId("chat-target-project")).toHaveTextContent(DEMO_PROJECT);
-  await page.getByTestId("chat-first-input").fill("请检查工作区的组件状态。");
-  await page.getByTestId("chat-first-send").click();
-  const dismissFeedback = page.getByRole("main").getByRole("button", { name: copy.common.dismiss, exact: true });
-  await dismissFeedback.click();
-  await expect.element(dismissFeedback).not.toBeInTheDocument();
-  const starts = () => relay.requests.filter(({ type }) => type === "start_slot");
-  expect(starts()).toHaveLength(1);
-
-  const navigation = desktopNavigation();
-  const pending = navigation.getByTestId("chat-pending");
-  await expect.element(pending).toHaveTextContent(copy.chat.pending(1));
-  await pending.click();
-  await expect.element(navigation.getByText(copy.chat.pendingNote, { exact: true })).toBeVisible();
-  await expect.element(navigation.getByText(copy.chat.pendingStart, { exact: false })).toBeVisible();
-  await expect.element(navigation.getByText(DEMO_MAC.nickname!, { exact: true })).toBeVisible();
-  const query = navigation.getByRole("button", { name: copy.chat.query, exact: true });
-  await expect.element(query).toBeEnabled();
-  await captureScene("desktop-pending-operations");
-  await query.click();
-  await expect.element(dismissFeedback).toBeVisible();
-  expect(relay.requests.filter(({ type }) => type === "get_operation_result")).toEqual([
-    expect.objectContaining({ target_request_id: starts()[0].request_id }),
-  ]);
-  expect(starts()).toHaveLength(1);
-  await expect.element(pending).toHaveTextContent(copy.chat.pending(1));
-});
-
 sceneTest("desktop", "会话行单操作直接显示停止或恢复图标", async () => {
   const relay = await mountApp("desktop", { slots: [RUNNING, STOPPED] }, "session-actions");
   const navigation = desktopNavigation();

@@ -36,11 +36,10 @@ function navigation(onEvent: (name: string) => void): WorkspaceNavigationProps {
     onSwitchIntent: (target) => { if (target.kind === "chat") onEvent(`intend:${target.key ?? "new"}`); },
     chat: {
       online: [online], offline: [offline, unknown], selectedKey: unknown.key, busy: false,
-      pending: [{ deviceId: device.deviceId, operation: "start_slot", requestId: "pending-operation" }],
-      queryableDevices: new Set([device.deviceId]), moreSlots: [travel.deviceId],
+      moreSlots: [travel.deviceId],
       onNew: () => onEvent("new"), onRefresh: () => onEvent("refresh"), onSelect: (row) => onEvent(`select:${row.key}`),
       onStop: (row) => onEvent(`stop:${row.key}`), onResume: (row) => onEvent(`resume:${row.key}`),
-      onQuery: (entry) => onEvent(`query:${entry.requestId}`), onMoreSlots: (id) => onEvent(`more:${id}`),
+      onMoreSlots: (id) => onEvent(`more:${id}`),
     },
   };
 }
@@ -112,22 +111,10 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     await expect.element(uncertain.getByRole("button", { name: unknown.title })).toHaveAttribute("aria-current", "true");
     await screen.getByTestId("chat-refresh").click();
     await screen.getByTestId("chat-more-slots").click();
-    const summary = screen.getByTestId("chat-pending");
-    await summary.click();
-    const card = summary.element().parentElement!;
-    const note = screen.getByText("Check the result without sending the same request again.", { exact: true }).element();
-    const row = card.querySelector("li")!;
-    const cardBox = card.getBoundingClientRect();
-    const title = document.createRange();
-    title.selectNodeContents(summary.element().firstChild!);
-    const inset = title.getBoundingClientRect().left - cardBox.left;
-    expect(Math.round(inset)).toBe(parseFloat(getComputedStyle(card).getPropertyValue("--pwa-space-sm")));
-    expect(Math.abs(row.getBoundingClientRect().left - cardBox.left - inset)).toBeLessThanOrEqual(1);
-    expect(parseFloat(getComputedStyle(note).paddingLeft)).toBeCloseTo(inset);
-    expect(row.getBoundingClientRect().top).toBeGreaterThan(note.getBoundingClientRect().bottom);
-    expect(Math.abs(cardBox.bottom - row.getBoundingClientRect().bottom - inset)).toBeLessThanOrEqual(1);
-    await screen.getByTestId("chat-query").click();
-    expect(events).toEqual(["stop:live", "resume:saved", "refresh", "more:travel", "query:pending-operation"]);
+    expect(events).toEqual(["stop:live", "resume:saved", "refresh", "more:travel"]);
+    expect(screen.getByTestId("chat-new").element().parentElement?.nextElementSibling).toBe(
+      screen.getByRole("heading", { name: "Online sessions" }).element().parentElement,
+    );
   } finally { await screen.unmount(); }
 });
 
@@ -491,7 +478,7 @@ test("chat status drawer and card are complementary across 1280px, and the colla
 function UnpairedChatHarness({ onEvent }: { onEvent: (name: string) => void }) {
   const { route, openSettings, closeSettings } = useSettingsRoute();
   const base = navigation(onEvent);
-  const unpaired: WorkspaceNavigationProps = { ...base, devices: [], pairingPresence: {}, chat: { ...base.chat!, online: [], offline: [], selectedKey: null, pending: [], moreSlots: [] } };
+  const unpaired: WorkspaceNavigationProps = { ...base, devices: [], pairingPresence: {}, chat: { ...base.chat!, online: [], offline: [], selectedKey: null, moreSlots: [] } };
   return <PwaWorkspaceLayout navigation={unpaired} titleBar={{ title: "Pi Deck", showTitle: false }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
 }
 

@@ -68,10 +68,10 @@ export function UiStateNavigation({ enabled, settingsOpen, nicknames, children, 
     onPair: () => onOpenSurface("pairing"), onSettings: () => { setSheetOpen(false); onOpenSurface("settings"); },
     onRename: device => onOpenSurface("rename", device), onRemove: setRemoveDevice,
     chat: {
-      ...groups, selectedKey: selected?.key ?? null, pending: [], queryableDevices: new Set(), moreSlots: [], busy: false,
+      ...groups, selectedKey: selected?.key ?? null, moreSlots: [], busy: false,
       onNew: openNew, onRefresh: () => setNotice("已演示刷新，未连接远程服务。"),
       onSelect: (row) => { setScene("paired"); setSelectedKey(row.key); onSceneChange(row.history ? "history" : row.working ? "tools" : "tool-types"); },
-      onStop: () => {}, onResume: () => {}, onQuery: () => {}, onMoreSlots: () => {},
+      onStop: () => {}, onResume: () => {}, onMoreSlots: () => {},
     },
   };
   return <div className="pwa-ui-states-frame" data-navigation={enabled || undefined} data-collapsed={collapsed || undefined}>

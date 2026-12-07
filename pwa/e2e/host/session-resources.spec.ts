@@ -57,13 +57,10 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     expect(world.inputs[inputBaseline].text).toContain("带附件的正式消息");
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await add.click();
-    await expect(page.getByRole("button", { name: "选择文件", exact: true })).toBeVisible();
-    const camera = page.getByRole("button", { name: "使用相机", exact: true });
-    await expect(camera).toBeVisible();
-    const [capture] = await Promise.all([page.waitForEvent("filechooser"), camera.click()]);
-    expect(capture.isMultiple()).toBe(false);
-    await capture.setFiles([]);
+    const [mobileChooser] = await Promise.all([page.waitForEvent("filechooser"), add.click()]);
+    expect(mobileChooser.isMultiple()).toBe(true);
+    expect(await mobileChooser.element().getAttribute("capture")).toBeNull();
+    await mobileChooser.setFiles([]);
     await expect(page.getByRole("region", { name: "添加附件", exact: true })).toHaveCount(0);
   } finally { await context.close(); await world.cleanup(); }
 });

@@ -48,7 +48,7 @@ type HistoryConversationProps = {
   viewport: Pick<TimelineViewport, "messageListRef" | "bottomSentinelRef" | "handleScroll" | "followingOutput" | "latestEntryVisible" | "showLatest">;
   /** 该 Pi 最后已知的模型与思考级别，只读输入区按在线样式显示。 */
   modelName: string | null;
-  thinking: ThinkingLevel;
+  thinking: ThinkingLevel | null;
   footer?: ReactNode;
 };
 

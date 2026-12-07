@@ -7,12 +7,9 @@ import { renderPwa } from "@/test/browser/render";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { ComposerHint } from "./composer-hint";
 import { MessageList } from "./message-list";
-import { ComposerAttachmentPanel, ReadOnlyComposer } from "./message-composer";
+import { ComposerPanelItem } from "./composer-menu-state";
+import { ReadOnlyComposer } from "./message-composer";
 import "./tool-reader.css";
-
-function AttachmentMenuFixture() {
-  return <div className="pwa-composer-inline-panel"><ComposerAttachmentPanel disabled={false} onChooseFiles={() => {}} onUseCamera={() => {}} /></div>;
-}
 
 const sizes = ["standard", "large", "xlarge"] as const;
 const cases = [false, true].flatMap(touch => sizes.map(size => ({ touch, size })));
@@ -61,12 +58,12 @@ test.each(cases)("inline icons follow their own text at $size, touch=$touch", as
     <Button className="pwa-settings-back" leftSection={<Check size={16} />}><span className="pwa-settings-back-label">Back</span></Button>
     <ActionIcon data-testid="close-button" aria-label="Close fixture"><X size={20} /></ActionIcon>
     <span className="pwa-attachment-tile-badge"><X size={16} /></span>
-    <AttachmentMenuFixture />
+    <div className="pwa-composer-inline-panel"><ComposerPanelItem leftSection={<Bot size={16} />}>Model</ComposerPanelItem></div>
   </div>);
 
   sameSize(".pwa-turn-copy .pwa-copy-icon-copy", ".pwa-turn-meta time");
   sameSize(".pwa-turn-copy .pwa-copy-icon-check", ".pwa-turn-meta time");
-  sameSize(".pwa-composer-model svg", ".pwa-composer-model-name");
+  expect(element(".pwa-composer-model").querySelector("svg")).toBeNull();
   sameSize(".pwa-composer-hint .pwa-spin", ".pwa-composer-hint:has(.pwa-spin) > span");
   sameSize(".pwa-nav-section-heading svg", ".pwa-nav-section-heading span");
   sameSize(".pwa-tool-reader-status svg", ".pwa-tool-reader-status span");

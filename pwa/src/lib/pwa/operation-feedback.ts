@@ -34,14 +34,11 @@ type OperationHintMessages = {
   creatingSession: string; openingSession: string; compacting: string;
   compactCancelled: string; compactFailed: string; unknown: string;
   newUnknown: string; configUnknown: string; stopUnknown: string;
-  requestingStop: string; stopAccepted: string;
 };
 
 /** 新建、停止与配置确认的提示；压缩由时间线负责，不在这里出现。 */
 export function operationHint(pending: PendingSessionAction | null, stop: PendingStop | null, messages: OperationHintMessages): OperationHint | null {
-  if (stop) return stop.unknown
-    ? { text: messages.stopUnknown, tone: "neutral", busy: false }
-    : { text: stop.accepted ? messages.stopAccepted : messages.requestingStop, tone: "running", busy: true };
+  if (stop?.unknown) return { text: messages.stopUnknown, tone: "neutral", busy: false };
   if (!pending) return null;
   if (pending.action === "session_new") return pending.phase === "unknown"
     ? { text: messages.newUnknown, tone: "neutral", busy: false }

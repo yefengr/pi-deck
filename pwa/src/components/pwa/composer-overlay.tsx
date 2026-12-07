@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 
-export type ComposerOverlay = "computer" | "project" | "attachment" | "commands" | "model" | null;
+export type ComposerOverlay = "computer" | "project" | "commands" | "model" | null;
 type ComposerOverlayState = {
   opened: ComposerOverlay;
   openedRef: MutableRefObject<ComposerOverlay>;

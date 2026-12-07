@@ -56,10 +56,6 @@ export const STARTED_PI = "组件目录检查";
 export const RESUMED_PI = "界面回归检查";
 export const RUNNING_PI = "控件状态检查";
 
-export function slotName(slotId: string) {
-  return `${PROJECT.name} ${slotId.slice(0, 8)}`;
-}
-
 type Listener = (value: unknown) => void;
 export type RelaySceneOptions = {
   projects?: "empty" | "paged" | "loading";

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ComposerAttachmentPanel, MessageComposer } from "./message-composer";
+import { MessageComposer } from "./message-composer";
 import { PwaUiProvider } from "./pwa-ui-provider";
 
 const commonProps = {
@@ -19,7 +19,7 @@ function button(html: string, label: string) {
 }
 const attachment = { id: "file", fileName: "notes.txt", byteLength: 1024, status: "draft" as const };
 
-test("renders Mantine textarea, attachment menu and a disabled empty Send", () => {
+test("renders Mantine textarea, a native multi-file input and a disabled empty Send", () => {
   const html = renderComposer();
   expect(html).toContain('rows="1"');
   expect(html).toContain('placeholder="Message your agent…"');
@@ -30,8 +30,10 @@ test("renders Mantine textarea, attachment menu and a disabled empty Send", () =
   expect(html).not.toContain("pwa-composer-menu-panel");
   // 提示插槽常驻以过渡高度，没有提示时不渲染提示行本身。
   expect(html).not.toContain("pwa-composer-hint-line");
-  expect(html).toContain('multiple=""');
-  expect(html).toContain('accept="image/*"');
+  const fileInputs = html.match(/<input\b[^>]*type="file"[^>]*>/g);
+  expect(fileInputs).toHaveLength(1);
+  expect(fileInputs?.[0]).toContain('multiple=""');
+  expect(fileInputs?.[0]).not.toMatch(/\b(?:accept|capture)=/);
 });
 
 test("history recovery disables Send without locking the draft or Stop", () => {
@@ -56,7 +58,8 @@ test.each([false, true])("new-session model placeholders do not imply a confirme
   const html = renderComposer({ newSession: true, modelSettingsEnabled, commandCurrentModelFallback: "—" });
   expect(html).not.toContain("pwa-composer-model-thinking");
   expect(html).not.toContain("thinking level off");
-  expect(button(html, "Model and thinking, —")).toContain('title="Model and thinking, —"');
+  const label = "Model and thinking settings, current —";
+  expect(button(html, label)).toContain(`title="${label}"`);
   const ready = renderComposer({ newSession: true, commandCurrentModel: { id: "model", name: "Confirmed", provider: "test", reasoning: true, context_window: 1, vision: false }, commandAvailableThinkingLevels: ["off"] });
   expect(ready).toContain("pwa-composer-model-thinking");
   expect(ready).toContain("thinking level off");
@@ -65,7 +68,11 @@ test.each([false, true])("new-session model placeholders do not imply a confirme
 test("launch pending locks editing, sending, attachment mutations and command/model entrances", () => {
   const html = renderComposer({ launchPending: true, draft: "First", attachments: [{ ...attachment, status: "failed" }] });
   expect(html.match(/<textarea[^>]*>/)?.[0]).toContain('readOnly=""');
-  for (const label of ["Send message", "Add attachments", "Remove notes.txt", "Retry notes.txt", "Pi commands", "Model and thinking settings, current Current model unavailable, thinking level off"]) {
+  const send = button(html, "Starting session and sending message…");
+  expect(send).toMatch(/aria-busy="true"/);
+  expect(send).toMatch(/lucide-loader-circle[^"\n]* pwa-spin/);
+  expect(html).not.toContain("pwa-composer-hint-line");
+  for (const label of ["Starting session and sending message…", "Add attachments", "Remove notes.txt", "Retry notes.txt", "Pi commands", "Model and thinking settings, current Current model unavailable, thinking level off"]) {
     expect(button(html, label), label).toContain('disabled=""');
   }
 });
@@ -78,12 +85,10 @@ test("command and model settings can be disabled independently of draft and send
   expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('readOnly=""');
 });
 
-test("renders native attachment panel buttons without a Portal menu", () => {
-  const html = renderToStaticMarkup(<PwaUiProvider><ComposerAttachmentPanel disabled={false} onChooseFiles={() => {}} onUseCamera={() => {}} /></PwaUiProvider>);
-  expect(html).toContain("Choose files");
-  expect(html).toContain("Use camera");
-  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
-  expect(html).not.toContain('role="menuitem"');
+test("model label shows an icon only while configuration is pending", () => {
+  const label = "Model and thinking settings, current Current model unavailable, thinking level off";
+  expect(button(renderComposer(), label)).not.toContain("<svg");
+  expect(button(renderComposer({ commandPendingAction: "model_set" }), label)).toMatch(/lucide-loader-circle[^"\n]* pwa-spin pwa-operation-model-pending/);
 });
 
 const reconnectingHint = { text: "Reconnecting…", tone: "neutral" as const, busy: true };
@@ -155,4 +160,11 @@ test("always renders the model and thinking chip, falling back to the settings l
 
   const known = renderComposer({ commandCurrentModel: { id: "claude-sonnet-4", name: "Claude Sonnet 4", provider: "anthropic", reasoning: true, context_window: 200000, vision: true } });
   expect(button(known, "Model and thinking settings, current Claude Sonnet 4, thinking level off")).toContain("Claude Sonnet 4");
+});
+
+test("keeps the live model settings label without claiming an unknown thinking level", () => {
+  const label = "Model and thinking settings, current Atlas Pro";
+  const chip = button(renderComposer({ commandCurrentModelFallback: "Atlas Pro", commandThinking: null }), label);
+  expect(chip).toContain(`title="${label}"`);
+  expect(chip).not.toContain("pwa-composer-model-thinking");
 });

@@ -194,6 +194,19 @@ test.each([[1280, 900], [390, 520]])("keeps the slash menu inside the changing c
     await userEvent.keyboard("{Escape}");
     await expect.element(panel).not.toBeInTheDocument();
     await expect.element(trigger).toHaveFocus();
+    await settle();
+    await trigger.click();
+    await expect.element(panel).toBeVisible();
+    const files = card.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    const visiblePanelsAtChooser: number[] = [];
+    files.addEventListener("click", (event) => {
+      event.preventDefault();
+      visiblePanelsAtChooser.push(card.querySelector(".pwa-composer-panel-slot")?.getClientRects().length ?? 0);
+    }, { once: true });
+    await screen.getByRole("button", { name: "Add attachments", exact: true }).click();
+    expect(visiblePanelsAtChooser).toEqual([0]);
+    expect(card.querySelector(".pwa-composer-panel-slot")).toBeNull();
+    expect(window.scrollY).toBe(0);
   } finally {
     document.documentElement.style.removeProperty("--pwa-safe-top");
     await view.screen.unmount();

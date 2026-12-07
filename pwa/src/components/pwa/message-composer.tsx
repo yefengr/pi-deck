@@ -1,8 +1,7 @@
 import { createContext, memo, useContext, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FocusEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { WireCommand } from "@pi-deck/protocol/session";
-import { ActionIcon, FileButton, Textarea, UnstyledButton } from "@mantine/core";
-import { useMediaQuery } from "@mantine/hooks";
-import { ArrowUp, ChevronDown, LoaderCircle, Plus, Slash, Square } from "lucide-react";
+import { ActionIcon, Textarea, UnstyledButton } from "@mantine/core";
+import { ArrowUp, LoaderCircle, Plus, Slash, Square } from "lucide-react";
 import type { ComposerAttachmentItem } from "./attachment-cards";
 import { ComposerAttachmentTiles } from "./composer-attachment-tiles";
 import { ComposerHint } from "./composer-hint";
@@ -13,11 +12,10 @@ import { useComposerAutosize } from "./use-composer-autosize";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import type { OperationHint } from "@/lib/pwa/operation-feedback";
 import { useI18n } from "@/lib/i18n";
-import { ComposerAttachmentPanel, hasValidPageFocus, scheduleFocusReturn } from "./composer-menu-state";
-export { ComposerAttachmentPanel } from "./composer-menu-state";
+import { hasValidPageFocus, scheduleFocusReturn } from "./composer-menu-state";
 export { ReadOnlyComposer } from "./composer-read-only-state";
 import { hasKeyboardOverlay, ignoreShortcutEvent, isPrimaryModifier, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
-import { DESKTOP_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
+import { DESKTOP_LAYOUT_QUERY, FINE_POINTER_QUERY } from "@/lib/ui/viewport-queries";
 import { dismissKeyboardAfterSend } from "@/lib/pwa/dismiss-keyboard-after-send";
 import { OWN_SEND_START_EVENT } from "@/lib/pwa/chat-footer-space";
 import { slashCommandPrefix } from "@/lib/pwa/composer-slash-commands";
@@ -76,13 +74,13 @@ type ComposerContentProps = Omit<MessageComposerProps, "topTray">;
 const TopTrayContext = createContext<ReactNode>(null);
 function ComposerTopTray() { return useContext(TopTrayContext); }
 function inlineKind(value: ComposerOverlay): InlinePanelKind | null {
-  return value === "attachment" || value === "commands" || value === "model" ? value : null;
+  return value === "commands" || value === "model" ? value : null;
 }
 
-function SendStopIcons({ showStop, stopping }: { showStop: boolean; stopping: boolean }) {
+function SendStopIcons({ showStop = false, busy = false }: { showStop?: boolean; busy?: boolean }) {
   return <span className="pwa-composer-action-icons" data-stop={showStop || undefined} aria-hidden="true">
-    <span className="pwa-composer-action-send"><ArrowUp size={20} /></span>
-    <span className="pwa-composer-action-stop">{stopping ? <LoaderCircle className="pwa-spin" size={20} /> : <Square size={16} fill="currentColor" />}</span>
+    <span className="pwa-composer-action-send">{!showStop && busy ? <LoaderCircle className="pwa-spin" size={20} /> : <ArrowUp size={20} />}</span>
+    <span className="pwa-composer-action-stop">{showStop && busy ? <LoaderCircle className="pwa-spin" size={20} /> : <Square size={16} fill="currentColor" />}</span>
   </span>;
 }
 
@@ -106,16 +104,12 @@ const MessageComposerContent = memo(function MessageComposerContent({
   menuScopeKey, onNewSession, onCompactSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
 }: ComposerContentProps & { enterSends: boolean }) {
   const { t } = useI18n();
-  const desktop = useMediaQuery(DESKTOP_LAYOUT_QUERY, undefined, { getInitialValueInEffect: false });
   const { opened, openedRef, setOpened, providerId, commitPending: commitPendingRef } = useComposerOverlay();
   const panelId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<ComposerInlinePanelHandle>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const fileChooserRef = useRef<HTMLButtonElement>(null);
-  const resetRef = useRef<(() => void) | null>(null);
-  const imageTriggerRef = useRef<HTMLButtonElement>(null);
+  const fileChooserRef = useRef<HTMLInputElement>(null);
   const commandTriggerRef = useRef<HTMLButtonElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const focusFrameRef = useRef<number | null>(null);
@@ -169,12 +163,12 @@ const MessageComposerContent = memo(function MessageComposerContent({
   };
   const openPanel = (kind: InlinePanelKind, keyboard = false, origin: "trigger" | "textarea" = "trigger", last = false) => {
     if (commitPendingRef.current || launchPending || newSessionPending) return;
-    if (kind === "attachment" ? addDisabled : !isOnline || !(kind === "commands" ? commandsEnabled : modelSettingsEnabled)) return;
+    if (!isOnline || !(kind === "commands" ? commandsEnabled : modelSettingsEnabled)) return;
     if (openedRef.current === kind) { dismiss(); return; }
     if (!cardRef.current || !composerPanelAvailableHeight(cardRef.current)) return;
     cancelFocus();
     setClosingMode("idle");
-    originRef.current = kind === "attachment" ? imageTriggerRef.current : kind === "model" ? modelTriggerRef.current : origin === "textarea" ? textareaRef.current : commandTriggerRef.current;
+    originRef.current = kind === "model" ? modelTriggerRef.current : origin === "textarea" ? textareaRef.current : commandTriggerRef.current;
     focusIntentRef.current = keyboard ? last ? "last" : "first" : null;
     if (kind === "commands") { commandOriginRef.current = origin; setCommandOrigin(origin); onCommandMenuOpen?.(); }
     if (kind === "model") { setModelView("settings"); onCommandsOpen(); }
@@ -216,7 +210,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   });
   useLayoutEffect(() => {
     if (!active && closingMode !== "commit") return;
-    if (!isOnline || launchPending || newSessionPending || (active === "commands" && !commandsEnabled) || (active === "model" && !modelSettingsEnabled) || (active === "attachment" && (addDisabled || desktop))) {
+    if (!isOnline || launchPending || newSessionPending || (active === "commands" && !commandsEnabled) || (active === "model" && !modelSettingsEnabled)) {
       pendingActionRef.current = null;
       // 门禁失效须在绘制前清空 DOM 和同步锁，不能延后到下一帧。
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -224,7 +218,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     }
     // 门禁失效时跳过退场，不保留离线副本。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOnline, launchPending, newSessionPending, commandsEnabled, modelSettingsEnabled, active, addDisabled, desktop]);
+  }, [isOnline, launchPending, newSessionPending, commandsEnabled, modelSettingsEnabled, active]);
   useLayoutEffect(() => {
     if (!active || !focusIntentRef.current) return;
     if (panelRef.current?.focusItem(focusIntentRef.current === "last")) focusIntentRef.current = null;
@@ -240,7 +234,9 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const hasMessage = Boolean(draft.trim() || attachments.length);
   const modelExitPending = closingMode === "commit" && commitKind === "model";
   const modelPending = modelExitPending || commandPendingAction === "model_set" || commandPendingAction === "thinking_set";
-  const showStop = isOnline && isWorking && !hasMessage;
+  const showStop = !launchPending && isOnline && isWorking && !hasMessage;
+  const sendLabel = launchPending ? t.composer.launchingMessage : t.composer.send;
+  const stopLabel = stopping ? t.composer.stoppingTask : t.composer.stopTask;
   const sendDisabled = launchPending || (newSession && modelExitPending) || !sendReady || !isOnline
     || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach);
   const canSubmit = () => !sendDisabled && !sendPendingRef.current && !(newSession && commitPendingRef.current);
@@ -269,11 +265,14 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (!files.length || addDisabled) return;
     event.preventDefault(); onAddFiles(files);
   };
-  const chooseFiles = (camera = false) => {
-    if (addDisabled) return;
-    // 隐藏 input 常驻工具栏，先在当前手势栈同步调用原生 chooser，再退场。
-    if (camera) cameraInputRef.current?.click(); else fileChooserRef.current?.click();
-    dismiss();
+  const chooseFiles = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (addDisabled || commitPendingRef.current) return;
+    cancelFocus();
+    originRef.current = event.currentTarget;
+    setOpened(null);
+    forceClose();
+    // iOS 原生菜单需要当前用户手势；先关掉内嵌面板，再在同一调用栈打开。
+    fileChooserRef.current?.click();
   };
   const typedMenuOpen = () => openedRef.current === "commands" && commandOriginRef.current === "textarea";
   const isEditingPrefix = (textarea: HTMLTextAreaElement) => slashCommandPrefix(textarea.value) !== null
@@ -297,9 +296,14 @@ const MessageComposerContent = memo(function MessageComposerContent({
   };
   const insertCommand = (name: string) => {
     const textarea = textareaRef.current;
-    if (!textarea || openedRef.current !== "commands" || !canInsertCommand || (typedMenuOpen() ? !isEditingPrefix(textarea) : textarea.value !== "")) return;
+    const typed = typedMenuOpen();
+    if (!textarea || openedRef.current !== "commands" || !canInsertCommand || (typed ? !isEditingPrefix(textarea) : textarea.value !== "")) return;
+    const keepEditing = typed || (window.matchMedia(DESKTOP_LAYOUT_QUERY).matches && window.matchMedia(FINE_POINTER_QUERY).matches);
     const next = `/${name} `;
-    insertedCommandRef.current = next; onDraftChange(next); textarea.focus({ preventScroll: true }); dismiss();
+    if (keepEditing) insertedCommandRef.current = next;
+    onDraftChange(next);
+    if (keepEditing) textarea.focus({ preventScroll: true });
+    dismiss();
   };
   const handleTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     const native = event.nativeEvent;
@@ -309,14 +313,13 @@ const MessageComposerContent = memo(function MessageComposerContent({
       return;
     }
     if (event.key !== "Enter" || !window.matchMedia(DESKTOP_LAYOUT_QUERY).matches || event.altKey || event.shiftKey
-      || openedRef.current === "attachment" || openedRef.current === "model"
+      || openedRef.current === "model"
       || hasKeyboardOverlay(document, openedRef.current === "commands" ? panelRef.current?.element() : null)) return;
     const plainEnter = !event.metaKey && !event.ctrlKey;
     if (!(plainEnter ? enterSends : isPrimaryModifier(native)) || !canSubmit()) return;
     event.preventDefault(); event.currentTarget.form?.requestSubmit();
   };
   const triggerKey = (kind: InlinePanelKind, event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (kind === "attachment" && window.matchMedia(DESKTOP_LAYOUT_QUERY).matches) return;
     if (ignoreShortcutEvent(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
     event.preventDefault();
     if (openedRef.current === kind) panelRef.current?.focusItem(event.key === "ArrowUp");
@@ -328,9 +331,8 @@ const MessageComposerContent = memo(function MessageComposerContent({
   };
   const modelName = commandCurrentModel?.name ?? commandCurrentModelFallback;
   const shownThinking = !newSession || (modelSettingsEnabled && commandCurrentModel !== null && commandAvailableThinkingLevels !== null) ? commandThinking : null;
-  const modelChipLabel = shownThinking !== null ? t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, shownThinking)
-    : `${t.commands.modelSettings}, ${modelName ?? t.commands.currentModelUnavailable}`;
-  const label = active === "attachment" ? t.attachments.add : active === "commands" ? t.commands.piCommands : t.commands.modelSettings;
+  const modelChipLabel = t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, shownThinking);
+  const label = active === "commands" ? t.commands.piCommands : t.commands.modelSettings;
   const controls = active || closingMode !== "idle" ? panelId : undefined;
 
   return <form className="pwa-composer" onSubmit={handleSubmit} data-file-drag={fileDrop.active || undefined} {...fileDrop.handlers}>
@@ -338,8 +340,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     <div ref={cardRef} className="pwa-composer-card">
       <ComposerInlinePanel key={menuScopeKey} ref={panelRef} opened={active} providerId={providerId} id={panelId} label={label} scopeKey={menuScopeKey}
         slashTyped={commandOrigin === "textarea"} viewKey={active === "model" ? modelView : active ?? undefined} skipExit={opened === "computer" || opened === "project"} onDismiss={dismiss} onExited={finishExit} onActiveChange={onInlinePanelActiveChange}>
-        {active === "attachment" && !desktop ? <ComposerAttachmentPanel disabled={addDisabled} onChooseFiles={() => chooseFiles()} onUseCamera={() => chooseFiles(true)} />
-          : active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !launchPending && commandsEnabled} isWorking={isWorking} pendingAction={commandPendingAction}
+        {active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !launchPending && commandsEnabled} isWorking={isWorking} pendingAction={commandPendingAction}
             commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
             prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onNewSession={() => commitCommand(onNewSession)} onCompactSession={() => commitCommand(onCompactSession)} />
           : <ComposerModelSettingsMenuPanel view={modelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")} onOpenThinking={() => setModelView("thinking")}
@@ -357,22 +358,14 @@ const MessageComposerContent = memo(function MessageComposerContent({
         onPaste={handlePaste} data-testid={newSession ? "chat-first-input" : undefined} placeholder={newSession ? t.chat.firstMessage : t.composer.placeholder}
         readOnly={readOnly || sendingAttachments || newSessionPending || launchPending} rows={1} />
       <div className="pwa-composer-footer">
-        <input ref={cameraInputRef} className="pwa-image-input" type="file" accept="image/*" capture="environment" disabled={addDisabled} onChange={event => {
-          const file = event.currentTarget.files?.[0]; if (file && !addDisabled) onAddFiles([file]); event.currentTarget.value = "";
+        <input ref={fileChooserRef} className="pwa-image-input" type="file" multiple disabled={addDisabled} onChange={event => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = "";
+          if (files.length && !addDisabled) onAddFiles(files);
         }} />
-        <FileButton multiple disabled={addDisabled} inputProps={{ className: "pwa-image-input" }} resetRef={resetRef} onChange={files => {
-          if (files.length && !addDisabled) onAddFiles(files); resetRef.current?.();
-        }}>{({ onClick }) => <button ref={fileChooserRef} type="button" hidden onClick={onClick} />}</FileButton>
         <div className="pwa-composer-tools">
-          <ActionIcon ref={imageTriggerRef} className="pwa-composer-icon" type="button" disabled={addDisabled} data-composer-overlay-trigger={providerId}
-            aria-expanded={desktop ? undefined : active === "attachment"} aria-controls={desktop ? undefined : controls} aria-label={t.attachments.add} title={t.attachments.add}
-            onClick={event => {
-              if (!window.matchMedia(DESKTOP_LAYOUT_QUERY).matches) { openPanel("attachment", event.detail === 0); return; }
-              if (addDisabled || commitPendingRef.current) return;
-              setOpened(null);
-              forceClose();
-              fileChooserRef.current?.click();
-            }} onKeyDown={event => triggerKey("attachment", event)}><Plus size={20} /></ActionIcon>
+          <ActionIcon className="pwa-composer-icon" type="button" disabled={addDisabled} data-composer-overlay-trigger={providerId}
+            aria-label={t.attachments.add} title={t.attachments.add} onClick={chooseFiles}><Plus size={20} /></ActionIcon>
           <ActionIcon ref={commandTriggerRef} className="pwa-composer-icon" type="button" disabled={!isOnline || newSessionPending || launchPending || !commandsEnabled} data-composer-overlay-trigger={providerId}
             aria-expanded={active === "commands"} aria-controls={controls} aria-label={t.commands.piCommands} title={t.commands.piCommands}
             onClick={event => openPanel("commands", event.detail === 0)} onKeyDown={event => triggerKey("commands", event)}><Slash size={20} /></ActionIcon>
@@ -383,10 +376,10 @@ const MessageComposerContent = memo(function MessageComposerContent({
             onClick={event => openPanel("model", event.detail === 0)} onKeyDown={event => triggerKey("model", event)}>
             <span className="pwa-composer-model-name">{modelName ?? t.commands.modelSettings}</span>
             {shownThinking !== null ? <span className="pwa-composer-model-thinking" aria-hidden="true"> · {shownThinking}</span> : null}
-            {modelPending ? <LoaderCircle className="pwa-spin pwa-operation-model-pending" size={16} aria-label={t.operationFeedback.modelPending} /> : <ChevronDown size={16} aria-hidden="true" />}
+            {modelPending ? <LoaderCircle className="pwa-spin pwa-operation-model-pending" size={16} aria-label={t.operationFeedback.modelPending} /> : null}
           </UnstyledButton>
-          {showStop ? <ActionIcon className="pwa-composer-stop" variant="filled" type="button" onClick={onStop} disabled={stopping || newSessionPending || launchPending} aria-label={stopping ? t.composer.stoppingTask : t.composer.stopTask} title={stopping ? t.composer.stoppingTask : t.composer.stopTask}><SendStopIcons showStop stopping={stopping} /></ActionIcon>
-            : <ActionIcon className="pwa-composer-send" variant="filled" type="submit" data-testid={newSession ? "chat-first-send" : undefined} onMouseDown={keepComposerFocus} disabled={sendDisabled} aria-label={t.composer.send} title={t.composer.send}><SendStopIcons showStop={false} stopping={false} /></ActionIcon>}
+          {showStop ? <ActionIcon className="pwa-composer-stop" variant="filled" type="button" onClick={onStop} disabled={stopping || newSessionPending} aria-label={stopLabel} title={stopLabel} aria-busy={stopping || undefined}><SendStopIcons showStop busy={stopping} /></ActionIcon>
+            : <ActionIcon className="pwa-composer-send" variant="filled" type="submit" data-testid={newSession ? "chat-first-send" : undefined} onMouseDown={keepComposerFocus} disabled={sendDisabled} aria-label={sendLabel} title={sendLabel} aria-busy={launchPending || undefined}><SendStopIcons busy={launchPending} /></ActionIcon>}
         </div>
       </div>
     </div>

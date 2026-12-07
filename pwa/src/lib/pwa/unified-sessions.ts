@@ -55,8 +55,7 @@ function sessionKey(deviceId: string, endpointId: string, sessionId = ""): strin
 }
 
 function fallbackTitle(id: string, name?: string): string {
-  const shortId = id.slice(0, SHORT_ID_LENGTH);
-  return name ? `${name} ${shortId}` : shortId;
+  return name?.trim() || id.slice(0, SHORT_ID_LENGTH);
 }
 
 function compareByTimeAndKey(a: UnifiedSession, b: UnifiedSession): number {

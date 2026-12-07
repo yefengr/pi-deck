@@ -23,6 +23,8 @@ test("the model chip describes the shared model and thinking settings in both la
   expect(zh.commands.modelSettings).toBe("模型与思考");
   expect(en.commands.modelChipLabel("Example model", "high")).toBe("Model and thinking settings, current Example model, thinking level high");
   expect(zh.commands.modelChipLabel("示例模型", "high")).toBe("模型与思考设置，当前 示例模型，思考级别 high");
+  expect(en.commands.modelChipLabel("Example model", null)).toBe("Model and thinking settings, current Example model");
+  expect(zh.commands.modelChipLabel("示例模型", null)).toBe("模型与思考设置，当前 示例模型");
 });
 
 test("registered conversation terms stay English in both interface languages", () => {

@@ -321,15 +321,6 @@ sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own
   await captureScene("desktop-compact-in-progress");
 });
 
-sceneTest(MOBILE, "opens the inline attachment panel on mobile", async () => {
-  await openLogin(MOBILE);
-  await page.getByRole("button", { name: "添加附件", exact: true }).click();
-  const attachPanel = page.getByRole("region", { name: "添加附件", exact: true });
-  await expect.element(attachPanel.getByRole("button", { name: "选择文件", exact: true })).toBeVisible();
-  await expect.element(attachPanel.getByRole("button", { name: "使用相机", exact: true })).toBeVisible();
-  await captureScene("mobile-attachment-panel", { settleSelector: '[data-composer-inline-panel="open"]' });
-});
-
 sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
   await openLogin(DESKTOP);
   await openModelView(/^切换模型/);

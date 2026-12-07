@@ -6,7 +6,7 @@ import { Drawer, Menu, Modal } from "@mantine/core";
 import { useComposerOverlay } from "./composer-overlay";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import { ENTER_SENDS_STORAGE_KEY, isAppleKeyboard, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { MOBILE_LAYOUT_QUERY, TOUCH_INPUT_QUERY } from "@/lib/ui/viewport-queries";
 import { PwaUiProvider } from "./pwa-ui-provider";
@@ -190,7 +190,7 @@ function ContractComposer({ overrides = {} }: { overrides?: Partial<ComponentPro
 
 beforeEach(async () => { await page.viewport(1280, 900); });
 
-test.each([1280, 390])("shares five mutually exclusive overlays with the inline panel inside the card at %ipx", async width => {
+test.each([1280, 390])("shares four mutually exclusive overlays with the inline panel inside the card at %ipx", async width => {
   await page.viewport(width, 900);
   const screen = await renderPwa(<ContractComposer />);
   try {
@@ -200,8 +200,7 @@ test.each([1280, 390])("shares five mutually exclusive overlays with the inline 
     await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).toBeVisible();
     await screen.getByRole("button", { name: "Add attachments", exact: true }).click();
     await expect.element(screen.getByRole("menuitem", { name: "computer choice" })).not.toBeInTheDocument();
-    if (width < 768) await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
-    else await expect.element(screen.getByRole("button", { name: "Use camera" })).not.toBeInTheDocument();
+    expect(document.querySelector(".pwa-composer-panel-slot")).toBeNull();
     await slash.click();
     const commandMenu = screen.getByRole("region", { name: "Pi commands", exact: true });
     const tray = screen.getByTestId("contract-tray").element();
@@ -335,6 +334,13 @@ test("launch pending blocks native submit and attachment mutations until handoff
   const screen = await renderPwa(<ContractComposer overrides={{ launchPending: true, draft: "First", newSession: true, attachments: [{ id: "failed", fileName: "notes.txt", byteLength: 1, status: "failed" }], onSend: send, onRemoveAttachment: remove, onRetryAttachment: retry }} />);
   try {
     const input = screen.getByTestId("chat-first-input").element() as HTMLTextAreaElement;
+    const action = screen.getByTestId("chat-first-send");
+    await expect.element(action).toBeDisabled();
+    await expect.element(action).toHaveAttribute("aria-busy", "true");
+    await expect.element(action).toHaveAccessibleName("Starting session and sending message…");
+    const spinner = action.element().querySelector("svg.lucide-loader-circle.pwa-spin");
+    expect(spinner?.getAttribute("width")).toBe("20");
+    expect(input.form!.querySelector(".pwa-composer-hint-line")).toBeNull();
     expect(input.readOnly).toBe(true);
     input.form!.requestSubmit();
     (screen.getByRole("button", { name: "Remove notes.txt" }).element() as HTMLButtonElement).click();
@@ -753,14 +759,10 @@ test("Send and Stop cross-fade in one icon slot on every swap, not only the firs
   await screen.unmount();
 });
 
-function getImageInputs(): [HTMLInputElement, HTMLInputElement] {
-  const inputs = [...document.querySelectorAll<HTMLInputElement>("input.pwa-image-input")];
-  expect(inputs).toHaveLength(2);
-  const imageInput = inputs.find((input) => !input.hasAttribute("capture"));
-  const cameraInput = inputs.find((input) => input.getAttribute("capture") === "environment");
-  expect(imageInput).toBeDefined();
-  expect(cameraInput).toBeDefined();
-  return [imageInput!, cameraInput!];
+function getFileInput(): HTMLInputElement {
+  const inputs = document.querySelectorAll<HTMLInputElement>('input[type="file"]');
+  expect(inputs).toHaveLength(1);
+  return inputs[0];
 }
 
 function closePopoverFromOutside() {
@@ -875,7 +877,7 @@ test.each(["text", "attachment"])("button menu disables dynamic insertion with a
   if (existing === "attachment") await expect.element(screen.getByRole("button", { name: "Remove Queued image" })).toBeVisible();
 });
 
-test("keeps slash menu typing, button entry, model settings actions and image menu focus isolated", async () => {
+test("keeps slash menu typing, button entry and model settings actions isolated", async () => {
   let opens = 0;
   let thinking: ThinkingLevel | null = null;
   const screen = await renderPwa(<ComposerHarness onCommandsOpen={() => { opens += 1; }} onSetThinking={(value) => { thinking = value; }} />);
@@ -910,13 +912,7 @@ test("keeps slash menu typing, button entry, model settings actions and image me
   await expect.element(screen.getByRole("region", { name: "Pi commands" })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();
-  await page.viewport(390, 844);
-  const image = screen.getByRole("button", { name: "Add attachments" });
-  image.element().focus();
-  await image.click();
-  await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(image).toHaveFocus();
+
 });
 
 test("does not open commands for pasted slash or when offline", async () => {
@@ -938,43 +934,57 @@ test("does not open commands for pasted slash or when offline", async () => {
   expect(opens).toBe(0);
 });
 
-test("keeps mobile attachments and Pi command panels mutually exclusive, then returns focus after closing", async () => {
+test.each([
+  { width: 390, touch: true, typed: false, keepsFocus: false },
+  { width: 1280, touch: true, typed: false, keepsFocus: false },
+  { width: 390, touch: true, typed: true, keepsFocus: true },
+  { width: 1280, touch: false, typed: false, keepsFocus: true },
+])("skill insertion at $width px (touch=$touch, typed=$typed) keeps the right focus", async ({ width, touch, typed, keepsFocus }) => {
+  await page.viewport(width, 900);
+  await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: touch });
+  const screen = await renderPwa(<ComposerHarness commands={commands} />);
+  const textbox = screen.getByRole("textbox");
+  const input = textbox.element() as HTMLTextAreaElement;
+  const focus = vi.spyOn(input, "focus");
+  try {
+    if (typed) {
+      input.focus();
+      await userEvent.keyboard("/");
+    } else await screen.getByRole("button", { name: "Pi commands", exact: true }).click();
+    focus.mockClear();
+    await screen.getByRole("button", { name: "/skill:FrontEnd", exact: true }).click();
+    await expect.element(textbox).toHaveValue("/skill:FrontEnd ");
+    await expect.poll(() => document.querySelector(".pwa-composer-panel-slot")).toBeNull();
+    if (keepsFocus) {
+      await expect.element(textbox).toHaveFocus();
+      expect(input.selectionStart).toBe(input.value.length);
+      expect(input.selectionEnd).toBe(input.value.length);
+    } else {
+      await expect.element(textbox).not.toHaveFocus();
+      expect(focus).not.toHaveBeenCalled();
+    }
+  } finally {
+    focus.mockRestore();
+    await screen.unmount();
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  }
+});
+
+test("returns focus to the narrow command trigger when dismissed without another focus target", async () => {
   await page.viewport(390, 844);
   const screen = await renderPwa(<ComposerHarness />);
-  const imageTrigger = screen.getByRole("button", { name: "Add attachments" });
-  const commandTrigger = screen.getByRole("button", { name: "Pi commands" });
-
-  imageTrigger.element().focus();
-  await expect.element(imageTrigger).toHaveFocus();
-  await imageTrigger.click();
-  const chooseImage = screen.getByRole("button", { name: "Choose files" });
-  await expect.element(chooseImage).toBeVisible();
-  expect(chooseImage.element().closest(".pwa-root")).not.toBeNull();
-  chooseImage.element().focus();
-  await expect.element(chooseImage).toHaveFocus();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(chooseImage).not.toBeInTheDocument();
-  await expect.element(imageTrigger).toHaveFocus();
-
-  await imageTrigger.click();
-  await expect.element(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
-  commandTrigger.element().focus();
-  await commandTrigger.click();
-  await expect.element(screen.getByRole("button", { name: "Choose files" })).not.toBeInTheDocument();
-  const commandsMenu = screen.getByRole("region", { name: "Pi commands" });
-  await expect.element(commandsMenu).toBeVisible();
-  expect(commandsMenu.element().closest(".pwa-root")).not.toBeNull();
-  await settleOverlayFocus();
-  await expect.element(commandTrigger).toHaveFocus();
+  const trigger = screen.getByRole("button", { name: "Pi commands", exact: true });
+  await trigger.click();
   const newCommand = screen.getByRole("button", { name: /\/new/ });
+  await expect.element(newCommand).toBeVisible();
   newCommand.element().focus();
   await expect.element(newCommand).toHaveFocus();
   closePopoverFromOutside();
-  await expect.element(commandsMenu).not.toBeInTheDocument();
-  await expect.element(commandTrigger).toHaveFocus();
+  await expect.element(newCommand).not.toBeInTheDocument();
+  await expect.element(trigger).toHaveFocus();
 });
 
-test("keeps both menu switch directions stable and does not steal valid outside focus", async () => {
+test("reopens commands after committing and opening the system chooser, without stealing outside focus", async () => {
   await page.viewport(390, 844);
   const screen = await renderPwa(<ComposerHarness />);
   const image = screen.getByRole("button", { name: "Add attachments" });
@@ -989,14 +999,12 @@ test("keeps both menu switch directions stable and does not steal valid outside 
     await image.click();
     await settleOverlayFocus();
     await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
-    const chooseImage = screen.getByRole("button", { name: "Choose files" });
-    await expect.element(chooseImage).toBeVisible();
     await expect.element(image).toHaveFocus();
     commands.element().focus();
     await commands.click();
     await settleOverlayFocus();
     await expect.element(commands).toHaveFocus();
-    await expect.element(chooseImage).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("region", { name: "Pi commands" })).toBeVisible();
     const outside = screen.getByRole("button", { name: "Outside composer" });
     await outside.click();
     await settleOverlayFocus();
@@ -1054,7 +1062,7 @@ test("navigates slash command keys and the model settings subviews without reque
 test("uses 16px action text in composer menus and keeps the current model and thinking level marked", async () => {
   await page.viewport(390, 844);
   const other: WireModel = { ...model, id: "other-model", name: "Other Model" };
-  const screen = await renderPwa(<ComposerHarness commandModels={[model, other]} />);
+  const screen = await renderPwa(<ComposerHarness commandModels={[model, other]} commands={commands} />);
   const probe = document.createElement("span");
   // 当前项用中性 selected 底与 ink 文字，不用主色。
   probe.style.color = "var(--pwa-ink)";
@@ -1063,10 +1071,10 @@ test("uses 16px action text in composer menus and keeps the current model and th
   const ink = getComputedStyle(probe).color;
   const selectedBackground = getComputedStyle(probe).backgroundColor;
 
-  await screen.getByRole("button", { name: "Add attachments" }).click();
-  const choose = screen.getByRole("button", { name: "Choose files" });
-  await expect.element(choose).toBeVisible();
-  expect(getComputedStyle(choose.element()).fontSize).toBe("16px");
+  await screen.getByRole("button", { name: "Pi commands", exact: true }).click();
+  const skill = screen.getByRole("button", { name: "/skill:FrontEnd", exact: true });
+  await expect.element(skill).toBeVisible();
+  expect(getComputedStyle(skill.element()).fontSize).toBe("16px");
   await userEvent.keyboard("{Escape}");
 
   await screen.getByRole("button", { name: /^Model and thinking settings, current/ }).click();
@@ -1225,32 +1233,14 @@ test("accepts dragged files on the composer, leaves text drags native and blocks
   }
 });
 
-test("passes all selected, pasted and camera files without converting their originals", async () => {
+test("passes selected originals and pasted files without converting them", async () => {
   await page.viewport(390, 844);
   const attachments: File[][] = [];
   const screen = await renderPwa(<ComposerHarness onAddFiles={files => attachments.push(files)} />);
-  const [imageInput, cameraInput] = getImageInputs();
-  const imageTrigger = screen.getByRole("button", { name: "Add attachments" });
-
+  const imageInput = getFileInput();
   expect(imageInput.accept).toBe("");
   expect(imageInput.multiple).toBe(true);
-  expect(cameraInput.accept).toBe("image/*");
-  expect(cameraInput.getAttribute("capture")).toBe("environment");
-
-  let imageClicks = 0;
-  let cameraClicks = 0;
-  imageInput.addEventListener("click", () => { imageClicks += 1; });
-  cameraInput.addEventListener("click", () => { cameraClicks += 1; });
-
-  await imageTrigger.click();
-  await screen.getByRole("button", { name: "Choose files" }).click();
-  expect(imageClicks).toBe(1);
-  expect(cameraClicks).toBe(0);
-
-  await imageTrigger.click();
-  await screen.getByRole("button", { name: "Use camera" }).click();
-  expect(imageClicks).toBe(1);
-  expect(cameraClicks).toBe(1);
+  expect(imageInput.hasAttribute("capture")).toBe(false);
 
   const textarea = screen.getByRole("textbox").element() as HTMLTextAreaElement;
   const imageFile = new File(["image"], "clipboard.webp", { type: "image/webp" });
@@ -1281,18 +1271,15 @@ test("passes all selected, pasted and camera files without converting their orig
   const selected = new DataTransfer();
   selected.items.add(imageFile);
   selected.items.add(textFile);
+  const captured = new File(["camera original"], "camera.heic", { type: "image/heic" });
+  selected.items.add(captured);
   imageInput.files = selected.files;
   imageInput.dispatchEvent(new Event("change", { bubbles: true }));
-  expect(attachments[2]).toEqual([imageFile, textFile]);
+  expect(attachments[2]).toHaveLength(3);
   expect(attachments[2][0]).toBe(imageFile);
   expect(attachments[2][1]).toBe(textFile);
-  const captured = new File(["camera original"], "camera.heic", { type: "image/heic" });
-  const cameraFiles = new DataTransfer();
-  cameraFiles.items.add(captured);
-  cameraInput.files = cameraFiles.files;
-  cameraInput.dispatchEvent(new Event("change", { bubbles: true }));
-  expect(attachments[3][0]).toBe(captured);
-  expect(cameraInput.value).toBe("");
+  expect(attachments[2][2]).toBe(captured);
+  expect(imageInput.value).toBe("");
 });
 
 test.each([1280, 390])("keeps the file input mounted after menu close and resets repeated selections at %ipx", async (width) => {
@@ -1300,7 +1287,7 @@ test.each([1280, 390])("keeps the file input mounted after menu close and resets
   const attachments: File[][] = [];
   const screen = await renderPwa(<ComposerHarness onAddFiles={files => attachments.push(files)} />);
   try {
-    const [imageInput, cameraInput] = getImageInputs();
+    const imageInput = getFileInput();
     const trigger = screen.getByRole("button", { name: "Add attachments" });
     let chooserOpens = 0;
     imageInput.addEventListener("click", (event) => {
@@ -1313,21 +1300,9 @@ test.each([1280, 390])("keeps the file input mounted after menu close and resets
     const openChooser = async () => {
       trigger.element().focus();
       await trigger.click();
-      if (width >= 768) {
-        expect(document.querySelector(".pwa-composer-panel-slot")).toBeNull();
-        expect(imageInput.isConnected).toBe(true);
-        return;
-      }
-      const choose = screen.getByRole("button", { name: "Choose files", exact: true });
-      // 等非零入场和初始 FocusTrap placeholder 稳定，再模拟用户选择。
-      await expect.poll(() => getComputedStyle(choose.element().closest('.pwa-composer-panel-slot')!).opacity).toBe("1");
-      choose.element().focus();
-      await expect.element(choose).toHaveFocus();
-      await userEvent.keyboard("{Enter}");
-      await expect.element(choose).not.toBeInTheDocument();
+      expect(document.querySelector(".pwa-composer-panel-slot")).toBeNull();
       await expect.element(trigger).toHaveFocus();
-      expect(imageInput.isConnected).toBe(true);
-      expect(getImageInputs()[0]).toBe(imageInput);
+      expect(getFileInput()).toBe(imageInput);
     };
 
     await openChooser();
@@ -1348,7 +1323,6 @@ test.each([1280, 390])("keeps the file input mounted after menu close and resets
       expect(attachments[selection][0]).toBe(file);
       expect(imageInput.value).toBe("");
       expect(imageInput.files).toHaveLength(0);
-      expect(cameraInput.files).toHaveLength(0);
       await screen.getByRole("button", { name: "Remove chosen.webp" }).click();
     }
     expect(chooserOpens).toBe(3);
@@ -1496,7 +1470,11 @@ test("updates Stop and Send client state through working, stopping, image sendin
 
   await userEvent.clear(textarea);
   screen.getByTestId("composer-set-stopping").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  await expect.element(screen.getByRole("button", { name: "Stopping current task" })).toBeDisabled();
+  const stopping = screen.getByRole("button", { name: "Stopping current task" });
+  await expect.element(stopping).toBeDisabled();
+  await expect.element(stopping).toHaveAttribute("aria-busy", "true");
+  expect(stopping.element().querySelector("svg.lucide-loader-circle.pwa-spin")?.getAttribute("width")).toBe("20");
+  expect(document.querySelector(".pwa-composer-hint-line")).toBeNull();
 
   screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   screen.getByTestId("composer-set-sending-image").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));

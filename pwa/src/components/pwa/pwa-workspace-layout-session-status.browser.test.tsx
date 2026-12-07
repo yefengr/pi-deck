@@ -30,9 +30,10 @@ function StatusPreferenceToggle() {
   return <button type="button" onClick={() => setShow((value) => !value)}>Toggle session status card</button>;
 }
 
-function Layout({ overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false }: { overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean }) {
+function Layout({ overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, chatMode = false }: { overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; chatMode?: boolean }) {
   const settings = useSettingsRoute();
-  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView } : undefined} navigation={{ devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: true }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
+  const chat = chatMode ? { online: [], offline: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {}, onMoreSlots() {} } : undefined;
+  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: true }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
     {/* 与正式会话共用消息内边距、浮动 footer、Composer 卡片和 Latest，不给夹具另造居中规则。 */}
     <div className="pwa-message-list"><div data-reading-content>Conversation{togglePreference ? <StatusPreferenceToggle /> : null}</div></div>
     <div className="pwa-chat-footer">
@@ -378,34 +379,51 @@ test("all view kinds keep the same card shell and lane while stale live values d
   } finally { observer.disconnect(); }
 });
 
-test("placeholder kind changes use fade timing and clip only safe outgoing text to the new content", async () => {
+test.each([
+  ["loading", "offline", "Getting status…", "Status is unavailable for offline sessions."],
+  ["offline", "loading", "Status is unavailable for offline sessions.", "Getting status…"],
+] as const)("replaces %s with %s in the same card slot without drawing the outgoing copy", async (from, to, oldText, newText) => {
   await page.viewport(1600, 900);
   const fixture = (statusView: SessionStatusView) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout statusView={statusView} /></PwaAppShell></PwaUiProvider>;
-  const screen = await render(fixture(view));
+  const screen = await render(fixture({ kind: from }));
   await expectLane(true);
-  const root = layoutElement(".pwa-root");
-  root.style.setProperty("--pwa-duration-fade", "1s");
-  root.style.setProperty("--pwa-duration-toast", "2s");
-  await screen.rerender(fixture({ kind: "loading" }));
-  const loading = layoutElement('.pwa-session-status-kind[data-kind="loading"]');
-  expect(getComputedStyle(loading).transitionDuration).toBe("1s");
-  expect(layoutElement(".pwa-session-status-card").textContent).not.toContain("42.0%");
-  await expect.poll(() => loading.getAnimations().length).toBeGreaterThan(0);
-  await expect.poll(() => getComputedStyle(loading).opacity).toBe("1");
-  await screen.rerender(fixture({ kind: "offline" }));
-  expect(loading.dataset.presence).toBe("leaving");
-  expect(loading.inert).toBe(true);
-  expect(loading.getAttribute("aria-hidden")).toBe("true");
-  expect(getComputedStyle(loading).position).toBe("absolute");
-  expect(getComputedStyle(loading.parentElement!).overflow).toBe("hidden");
-  expect(Math.round(loading.getBoundingClientRect().height)).toBe(Math.round(loading.parentElement!.getBoundingClientRect().height));
-  const offline = layoutElement('.pwa-session-status-kind[data-kind="offline"]');
-  expect(offline.hasAttribute("data-presence")).toBe(false);
-  expect(offline.querySelector('[role="status"]')?.textContent?.length).toBeGreaterThan(0);
-  expect(getComputedStyle(offline).transitionDuration).toBe("1s");
-  await expect.poll(() => offline.getAnimations().length).toBeGreaterThan(0);
-  await expect.poll(() => document.querySelector('.pwa-session-status-kind[data-kind="loading"]'), { timeout: 5000 }).toBeNull();
+  layoutElement(".pwa-root").style.setProperty("--pwa-duration-fade", "1s");
+  const card = layoutElement(".pwa-session-status-card");
+  const note = card.querySelector('[role="status"]');
+  expect(note?.textContent).toBe(oldText);
+  await screen.rerender(fixture({ kind: to }));
+  expect(card.querySelectorAll('[role="status"]')).toHaveLength(1);
+  expect(card.querySelector('[role="status"]')).toBe(note);
+  expect(note?.textContent).toBe(newText);
+  expect(card.textContent).not.toContain(oldText);
   await expectLane(true);
+});
+
+test("the chat status card fades in while the desktop reading lane makes room", async () => {
+  await page.viewport(1600, 900);
+  const fixture = (available: boolean) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout chatMode statusAvailable={available} /></PwaAppShell></PwaUiProvider>;
+  const screen = await render(fixture(false));
+  const main = layoutElement(".pwa-main");
+  const body = layoutElement(".pwa-workspace-body");
+  const notices = layoutElement(".pwa-main-notices");
+  const from = parseFloat(getComputedStyle(body).paddingRight);
+  layoutElement(".pwa-root").style.setProperty("--pwa-sidebar-motion", "1s");
+  await screen.rerender(fixture(true));
+  expect(main.hasAttribute("data-chat-status-card")).toBe(true);
+  const card = layoutElement(".pwa-session-status-card");
+  const transition = (element: HTMLElement, property: string) => element.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === property);
+  const motion = [transition(body, "padding-right"), transition(notices, "right"), transition(card, "opacity")];
+  expect(motion.map(animation => animation?.effect?.getTiming().duration)).toEqual([1000, 1000, 1000]);
+  for (const animation of motion) animation!.currentTime = 500;
+  const during = parseFloat(getComputedStyle(body).paddingRight);
+  const opacity = parseFloat(getComputedStyle(card).opacity);
+  expect(during).toBeGreaterThan(from);
+  expect(during).toBeLessThan(from + 272);
+  expect(opacity).toBeGreaterThan(0);
+  expect(opacity).toBeLessThan(1);
+  for (const animation of motion) animation!.finish();
+  expect(parseFloat(getComputedStyle(body).paddingRight)).toBe(from + 272);
+  expect(Math.round(card.getBoundingClientRect().left - layoutElement(".pwa-message-list").getBoundingClientRect().right)).toBe(12);
 });
 
 test("mobile left-swipe preview rolls back without history, then commits and closes by system Back", async () => {

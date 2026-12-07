@@ -82,7 +82,7 @@ export async function runWorkspace({ page, url, layout, step }) {
   const navigationToggle = main.getByRole("button", { name: "打开导航", exact: true });
   const sheet = page.locator(".pwa-session-sheet");
   const online = navigation.getByRole("region", { name: "在线会话", exact: true });
-  // 尚未打开的会话可能显示项目名加短 ID；按电脑与项目定位，不把该回退当成缓存标题。
+  // 尚未打开的会话可能仅显示项目名；按电脑与项目定位，不把回退文案当成缓存标题。
   const companionRow = online.getByTestId("chat-session-row").filter({ hasText: companionTarget });
   const target = main.getByTestId("chat-target-computer");
   const projectTarget = main.getByTestId("chat-target-project");
