@@ -50,9 +50,10 @@ type QueuedMessagesPanelProps = {
   onError: (message: string) => void;
   /** React 提交后的排队成员快照，使用原始 pending.id，包含折叠项。 */
   onCommit?: (ids: ReadonlySet<string>) => void;
+  onActiveChange?: (active: boolean) => void;
 };
 
-export function QueuedMessagesPanel({ items, isOnline, isWorking = false, runtimeRef, channelRef, applyChange, onError, onCommit }: QueuedMessagesPanelProps) {
+export function QueuedMessagesPanel({ items, isOnline, isWorking = false, runtimeRef, channelRef, applyChange, onError, onCommit, onActiveChange }: QueuedMessagesPanelProps) {
   const q = useI18n().t.queued;
   const queued = items.filter(isQueuedMessage).filter((item) => !item.insertionNoticeDismissed);
   // 在渲染时复制 ID，提交时不再读取可能已被 Runtime 原位修改的对象。
@@ -98,6 +99,7 @@ export function QueuedMessagesPanel({ items, isOnline, isWorking = false, runtim
   return <QueuedMessages
     items={queued.map((item) => queuedMessageView(item, q))}
     isOnline={isOnline}
+    onActiveChange={onActiveChange}
     onInsert={(requestId) => act(requestId, "insert")}
     onCancel={(requestId) => act(requestId, "cancel")}
     onDismissNotice={(requestId) => applyChange(runtimeRef.current.dismissQueuedInsertionNotice(requestId))}

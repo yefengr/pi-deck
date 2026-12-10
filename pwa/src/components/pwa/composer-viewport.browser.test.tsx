@@ -63,7 +63,7 @@ async function renderWorkspace(initialDraft = "", withQueue = false) {
             commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
             commands={withQueue ? longCommandList : undefined}
             onNewSession={() => {}} onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
-            topTray={withQueue ? <QueuedMessages items={Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }))} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
+            queuedDrawer={withQueue ? <QueuedMessages items={Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }))} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
           /></div>
         </main>
       </div>
@@ -161,6 +161,7 @@ test.each([[1280, 900], [390, 520]])("keeps the slash menu inside the changing c
   try {
     const { screen, input, list } = view;
     const card = input.closest<HTMLElement>(".pwa-composer-card")!;
+    await screen.getByTestId("queued-messages-toggle").click();
     const queue = screen.getByRole("region", { name: "Queued messages" }).element();
     const trigger = screen.getByRole("button", { name: "Pi commands" });
     await finishCssTransitions();

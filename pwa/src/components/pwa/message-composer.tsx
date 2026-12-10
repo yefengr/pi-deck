@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FocusEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createContext, Fragment, memo, useContext, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FocusEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import { ActionIcon, Textarea, UnstyledButton } from "@mantine/core";
 import { ArrowUp, LoaderCircle, Plus, Slash, Square } from "lucide-react";
@@ -72,11 +72,16 @@ type MessageComposerProps = {
   onCommandsOpen: () => void;
   onInlinePanelActiveChange?: (active: boolean) => void;
   topTray?: ReactNode;
+  queuedDrawer?: ReactNode;
 };
 
-type ComposerContentProps = Omit<MessageComposerProps, "topTray">;
+type ComposerContentProps = Omit<MessageComposerProps, "topTray" | "queuedDrawer">;
 const TopTrayContext = createContext<ReactNode>(null);
+const QueuedDrawerContext = createContext<ReactNode>(null);
 function ComposerTopTray() { return useContext(TopTrayContext); }
+function ComposerQueuedDrawer({ scopeKey }: { scopeKey?: string }) {
+  return <Fragment key={scopeKey}>{useContext(QueuedDrawerContext)}</Fragment>;
+}
 function inlineKind(value: ComposerOverlay): InlinePanelKind | null {
   return value === "commands" || value === "model" ? value : null;
 }
@@ -88,10 +93,10 @@ function SendStopIcons({ showStop = false }: { showStop?: boolean }) {
   </span>;
 }
 
-export function MessageComposer({ enterSends, topTray, ...props }: MessageComposerProps & { enterSends?: boolean }) {
-  return <ComposerOverlayProvider scopeKey={props.menuScopeKey}><TopTrayContext.Provider value={topTray}>
+export function MessageComposer({ enterSends, topTray, queuedDrawer, ...props }: MessageComposerProps & { enterSends?: boolean }) {
+  return <ComposerOverlayProvider scopeKey={props.menuScopeKey}><TopTrayContext.Provider value={topTray}><QueuedDrawerContext.Provider value={queuedDrawer}>
     {enterSends === undefined ? <PersistedMessageComposer {...props} /> : <MessageComposerContent {...props} enterSends={enterSends} />}
-  </TopTrayContext.Provider></ComposerOverlayProvider>;
+  </QueuedDrawerContext.Provider></TopTrayContext.Provider></ComposerOverlayProvider>;
 }
 const PersistedMessageComposer = memo(function PersistedMessageComposer(props: ComposerContentProps) {
   const [enterSends] = useEnterSends();
@@ -378,6 +383,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
             aria-expanded={active === "commands"} aria-controls={controls} aria-label={t.commands.piCommands} title={t.commands.piCommands}
             onClick={event => openPanel("commands", event.detail === 0)} onKeyDown={event => triggerKey("commands", event)}><Slash size={20} /></ActionIcon>
         </div>
+        <ComposerQueuedDrawer scopeKey={menuScopeKey} />
         <div className="pwa-composer-actions">
           <UnstyledButton ref={modelTriggerRef} className="pwa-composer-model" type="button" disabled={!isOnline || newSessionCommandLocked || launchPending || !modelSettingsEnabled}
             data-composer-overlay-trigger={providerId} aria-expanded={active === "model"} aria-controls={controls} aria-busy={modelPending || undefined} aria-label={modelChipLabel} title={modelChipLabel}

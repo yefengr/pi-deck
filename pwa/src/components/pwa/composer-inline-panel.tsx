@@ -34,15 +34,19 @@ const VIEWPORT_FRACTION = 0.36;
 const FALLBACK_HIT_TARGET = 44;
 const number = (style: CSSStyleDeclaration, name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
 
-/** 所有锚点都用绘制坐标；卡片中的临时高度先扣掉，固定装饰只在此扣一次。 */
-export function composerPanelAvailableHeight(card: HTMLElement): number {
+export const COMPOSER_COLUMN_SELECTOR = ".pwa-workspace-column, .pwa-workspace-body";
+export function composerViewportBounds(card: HTMLElement) {
   const viewport = window.visualViewport;
   const viewportTop = viewport?.offsetTop ?? 0;
   const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
-  const column = card.closest(".pwa-workspace-column, .pwa-workspace-body")?.getBoundingClientRect();
-  const safeTop = number(getComputedStyle(document.documentElement), "--pwa-safe-top");
-  const top = Math.max(column?.top ?? (viewportTop + safeTop), viewportTop + safeTop);
-  const bottom = Math.min(column?.bottom ?? viewportBottom, viewportBottom);
+  const column = card.closest(COMPOSER_COLUMN_SELECTOR)?.getBoundingClientRect();
+  const safeTop = viewportTop + number(getComputedStyle(document.documentElement), "--pwa-safe-top");
+  return { top: Math.max(column?.top ?? safeTop, safeTop), bottom: Math.min(column?.bottom ?? viewportBottom, viewportBottom) };
+}
+
+/** 所有锚点都用绘制坐标；卡片中的临时高度先扣掉，固定装饰只在此扣一次。 */
+export function composerPanelAvailableHeight(card: HTMLElement): number {
+  const { top, bottom } = composerViewportBounds(card);
   const rect = card.getBoundingClientRect();
   const slot = card.querySelector<HTMLElement>(".pwa-composer-panel-slot");
   const slotHeight = slot?.getBoundingClientRect().height ?? 0;
@@ -234,7 +238,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
     };
     measure();
     const observer = new ResizeObserver(scheduleMeasure);
-    const targets = [card.closest(".pwa-workspace-column, .pwa-workspace-body"), card, card.parentElement];
+    const targets = [card.closest(COMPOSER_COLUMN_SELECTOR), card, card.parentElement];
     targets.forEach(target => { if (target) observer.observe(target); });
     const mutation = new MutationObserver(scheduleMeasure);
     mutation.observe(document.documentElement, { attributes: true, attributeFilter: ["data-soft-keyboard"] });

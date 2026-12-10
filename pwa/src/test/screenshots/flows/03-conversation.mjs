@@ -15,8 +15,8 @@ export async function runConversation({ page, url, layout, step }) {
   const reply = messageList.locator(".pwa-message.assistant.partial");
   const stop = main.getByRole("button", { name: "停止当前任务", exact: true });
   const queue = main.getByRole("region", { name: "排队的消息", exact: true });
-  const queueToggle = queue.getByRole("button", { name: /^排队的消息\s*2 条排队消息$/ });
-  const queueBody = queue.locator(".pwa-queued-messages-body");
+  const queueToggle = (count) => main.getByRole("button", { name: new RegExp(`^排队\\s*${count}\\s*条`) });
+  const scrollGeometry = () => messageList.evaluate(({ clientHeight, scrollHeight, scrollTop }) => ({ clientHeight, scrollHeight, scrollTop }));
   const withdraw = (text) => queue.getByRole("article").filter({ has: page.getByText(text, { exact: true }) })
     .getByRole("button", { name: /^撤回编辑/ });
   const commands = page.getByRole("region", { name: "Pi 命令", exact: true });
@@ -81,24 +81,29 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(stop).toBeEnabled();
   });
   for (const [index, text] of CONVERSATION_FOLLOWUPS.entries()) {
-    await step(`运行中发送第 ${index + 1} 条消息，等待正式排队`, async () => {
+    await step(`运行中发送第 ${index + 1} 条消息，抽屉保持收起`, async () => {
       await send(text);
-      await expect(queue.getByText(text, { exact: true })).toBeVisible();
-      await expect(withdraw(text)).toBeEnabled();
+      await expect(queueToggle(index + 1)).toHaveAttribute("aria-expanded", "false");
+      await expect(queue).toHaveCount(0);
       await expect(messageList.getByText(text, { exact: true })).toHaveCount(0);
     });
   }
-  await step("折叠排队抽屉，保留两条消息的计数", async () => {
-    await expect(queueToggle).toHaveAttribute("aria-expanded", "true");
-    await action(queueToggle);
-    await expect(queueToggle).toHaveAttribute("aria-expanded", "false");
-    await expect(queueBody.locator(".pwa-queued-messages-body-inner")).toHaveAttribute("inert", "");
-    await expect.poll(() => queueBody.evaluate((element) => element.getBoundingClientRect().height)).toBe(0);
-  });
-  await step("重新展开排队抽屉", async () => {
-    await action(queueToggle);
-    await expect(queueToggle).toHaveAttribute("aria-expanded", "true");
+  let beforeQueueOpen;
+  await step("展开排队抽屉，聊天滚动不动", async () => {
+    beforeQueueOpen = await scrollGeometry();
+    await action(queueToggle(2));
+    await expect(queueToggle(2)).toHaveAttribute("aria-expanded", "true");
     for (const text of CONVERSATION_FOLLOWUPS) await expect(withdraw(text)).toBeInViewport();
+    expect(await scrollGeometry()).toEqual(beforeQueueOpen);
+  });
+  await step("收起并重新展开，聊天仍停在原处", async () => {
+    await action(queueToggle(2));
+    await expect(queueToggle(2)).toHaveAttribute("aria-expanded", "false");
+    await expect(queue).toHaveCount(0);
+    expect(await scrollGeometry()).toEqual(beforeQueueOpen);
+    await action(queueToggle(2));
+    await expect(queueToggle(2)).toHaveAttribute("aria-expanded", "true");
+    await expect(withdraw(CONVERSATION_FOLLOWUPS[1])).toBeInViewport();
   });
   await step("撤回第二条排队消息，原文回填输入框", async () => {
     const [kept, withdrawn] = CONVERSATION_FOLLOWUPS;
@@ -106,7 +111,9 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(composer).toHaveValue(withdrawn);
     await expect(queue.getByText(withdrawn, { exact: true })).toHaveCount(0);
     await expect(withdraw(kept)).toBeEnabled();
-    await expect(queueToggle).toHaveCount(0);
+    await expect(queueToggle(1)).toHaveAttribute("aria-expanded", "true");
+    await action(queueToggle(1));
+    await expect(queueToggle(1)).toHaveAttribute("aria-expanded", "false");
   });
   await step("清空回填草稿，键入 / 打开 Pi 命令菜单", async () => {
     await composer.fill("");

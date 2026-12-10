@@ -107,7 +107,7 @@ export function UiStateWorkspace({ state }: { state: GalleryState }) {
       {state === "history" ? <GalleryHistory items={conversation.items} /> : <GalleryTimeline key={`${state}:${epoch}`} state={state} sourceKey={sourceKey} conversation={conversation}
         running={running} completedTools={toolDetails.completed} />}
       <div className="pwa-chat-footer" ref={initializeAssets} hidden={state === "history"} inert={state === "history"} style={state === "history" ? { display: "none" } : undefined}>
-        <MessageComposer enterSends={true} topTray={queued.length ? <QueuedMessages items={queued.map(item => queuedMessageView(item, t.queued))} isOnline={conversation.online}
+        <MessageComposer enterSends={true} menuScopeKey={sourceKey} queuedDrawer={queued.length ? <QueuedMessages items={queued.map(item => queuedMessageView(item, t.queued))} isOnline={conversation.online}
           onInsert={() => setResult("已演示插入排队消息；未发送到 Pi。")} onCancel={conversation.cancelQueued} onDismissNotice={() => setNoticeDismissed(true)} /> : undefined}
           draft={draft} onDraftChange={setDraft} attachmentNotice={conversation.online ? result : null}
           connectionHint={conversation.online ? null : state === "offline"

@@ -1,9 +1,10 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Component, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ActionIcon, UnstyledButton } from "@mantine/core";
 import { useI18n, type Messages } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 import { detachInPlace, useLeavingItems, withLeavingItems } from "./use-leaving-items";
 import { FLIP_KEY_ATTRIBUTE, useFlipLayout } from "./use-flip-layout";
+import { COMPOSER_COLUMN_SELECTOR, composerViewportBounds } from "./composer-inline-panel";
 import { ArrowUp, ChevronDown, CircleAlert, Clock, LoaderCircle, Paperclip, Pencil, X } from "lucide-react";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 
@@ -34,6 +35,7 @@ type QueuedMessagesProps = {
   onInsert: (id: string) => void;
   onCancel: (id: string) => void;
   onDismissNotice?: (id: string) => void;
+  onActiveChange?: (active: boolean) => void;
 };
 
 function queuedMessageDescription(item: QueuedMessageView, index: number, t: Messages["queued"]) {
@@ -93,57 +95,119 @@ function QueuedMessageRow({ item, index, numbered, isOnline, onInsert, onCancel,
   </article>;
 }
 
-/**
- * 排队消息抽屉：收在输入框卡片后方，出现时从卡片背后滑出，清空时滑回卡片背后再移除（高度一次到位）；同一面板内每条一行（序号、状态、单行正文、附件计数、操作），列表固定最大高度并在内部滚动。
- * 两条以上时首行为标题、计数与箭头组成的折叠按钮，折叠整段列表，按 0fr↔1fr 过渡高度；折叠期间列表 inert，
- * 有需要关注的条目（如插入未确认）时标题行显示告警图标。只有可操作的条目显示插入与撤回，未确认提示只保留关闭。
- */
-export function QueuedMessages({ items: current, isOnline, onInsert, onCancel, onDismissNotice }: QueuedMessagesProps) {
-  const { t } = useI18n();
-  const q = t.queued;
-  const [collapsed, setCollapsed] = useState(false);
-  const bodyId = useId();
-  const sectionRef = useRef<HTMLElement>(null);
-  // 清空后保留最后一批条目，随包裹层收拢沉回卡片背后（drawer-out）再移除；离开期间 inert，不可操作也不被播报。
-  const presence = usePresence(current.length ? current : null, Object.is, { exit: "--pwa-duration-drawer-out" });
-  const leavingRows = useLeavingItems(current);
-  // 撤回或投递一条时其余行与抽屉上沿平滑补位；抽屉贴着卡片向上长，上沿随之过渡。
+type DrawerRefs = {
+  trigger: RefObject<HTMLButtonElement | null>;
+  region: RefObject<HTMLDivElement | null>;
+};
+
+// 在 DOM 更新前取焦点：清空会卸下入口，撤回也可能卸下当前行的按钮。
+class QueueFocusReturn extends Component<DrawerRefs> {
+  getSnapshotBeforeUpdate() {
+    const { trigger, region } = this.props;
+    const active = document.activeElement;
+    if (active !== trigger.current && !region.current?.contains(active)) return null;
+    return { active, toolbar: trigger.current?.closest(".pwa-composer-footer") };
+  }
+  componentDidUpdate(_previous: DrawerRefs, _state: unknown, snapshot: ReturnType<QueueFocusReturn["getSnapshotBeforeUpdate"]>) {
+    const active = snapshot?.active;
+    if (!active || (active.isConnected && !active.closest("[inert], :disabled"))) return;
+    const { toolbar } = snapshot;
+    // 清空后优先回到相邻的命令入口，不误把焦点交给原生附件选择。
+    const fallback = toolbar?.querySelector<HTMLButtonElement>(".pwa-composer-tools button[aria-expanded]:not(:disabled)")
+      ?? toolbar?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    (this.props.trigger.current ?? fallback)?.focus({ preventScroll: true });
+  }
+  render() { return null; }
+}
+
+function useQueueViewportBudget(regionRef: DrawerRefs["region"], visible: boolean) {
+  useLayoutEffect(() => {
+    const region = regionRef.current;
+    const card = region?.closest<HTMLElement>(".pwa-composer-card");
+    if (!visible || !region || !card) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const { top } = composerViewportBounds(card);
+      const height = Math.max(0, Math.floor(card.getBoundingClientRect().top - top));
+      const value = `${height}px`;
+      if (region.style.getPropertyValue("--pwa-queued-available-height") !== value) {
+        region.style.setProperty("--pwa-queued-available-height", value);
+      }
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    measure();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(card);
+    const column = card.closest(COMPOSER_COLUMN_SELECTOR);
+    if (column) observer.observe(column);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [regionRef, visible]);
+}
+
+function QueuedMessageList({ items, leaving, ...actions }: Omit<QueuedMessagesProps, "onActiveChange"> & { leaving: boolean }) {
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const leavingRows = useLeavingItems(items);
   const flip = useFlipLayout(sectionRef, { edge: true });
-  const items = presence.rendered ?? [];
-  const present = items.length > 0;
-  // 抽屉在场之后才让新行单独淡入；与抽屉同时出现的行随抽屉滑出，不叠加第二层淡入。
-  // 先读一次几何，让初始行在没有标记时完成首次样式计算，再加标记，@starting-style 不会作用于它们。
+  // 首批行随抽屉滑出，之后加入的行才单独淡入。
   useLayoutEffect(() => {
     const section = sectionRef.current;
-    if (!present || !section || section.hasAttribute("data-entered")) return;
-    section.getBoundingClientRect();
-    section.setAttribute("data-entered", "");
-  }, [present]);
-  if (items.length === 0) return null;
-  const numbered = items.length > 1;
-  // 只有一条时没有标题行，也就不提供折叠。
-  const folded = numbered && collapsed;
-  const attention = items.some((item) => item.attention);
-  const rowProps = { numbered, isOnline, onInsert, onCancel, onDismissNotice };
-
-  return <div className="pwa-composer-grow pwa-queued-messages-slot" {...presenceProps(presence)}><section ref={sectionRef} className="pwa-queued-messages" aria-label={q.title} {...presenceProps(presence)}>
+    section?.getBoundingClientRect();
+    section?.setAttribute("data-entered", "");
+  }, []);
+  return <div ref={sectionRef} className="pwa-queued-messages" data-presence={leaving ? "leaving" : undefined}>
     {flip}
-    {numbered ? <h2 className="pwa-queued-messages-header" {...{ [FLIP_KEY_ATTRIBUTE]: "header" }}>
-      <UnstyledButton className="pwa-queued-messages-toggle" type="button" aria-expanded={!folded} aria-controls={bodyId} onClick={() => setCollapsed((current) => !current)}>
-        <span className="pwa-queued-messages-title">{q.title}</span>
-        {folded && attention ? <CircleAlert className="pwa-queued-messages-attention" size={16} aria-hidden="true" /> : null}
-        <span className="pwa-queued-messages-count" aria-hidden="true">{items.length}</span>
-        <span className="pwa-sr-only">{q.count(items.length)}</span>
-        <ChevronDown className="pwa-queued-messages-chevron" size={16} aria-hidden="true" />
-      </UnstyledButton>
-    </h2> : null}
-    <div id={bodyId} className="pwa-queued-messages-body" data-open={folded ? undefined : ""}>
-      <div className="pwa-queued-messages-body-inner" inert={folded ? true : undefined}>
-        <div className="pwa-queued-message-list">
-          {withLeavingItems(items, presence.leaving ? [] : leavingRows).map(({ item, index, leaving }) =>
-            <QueuedMessageRow key={item.id} item={item} index={index} leaving={leaving} {...rowProps} />)}
-        </div>
-      </div>
+    <div className="pwa-queued-message-list">
+      {withLeavingItems(items, leaving ? [] : leavingRows).map(({ item, index, leaving }) =>
+        <QueuedMessageRow key={item.id} item={item} index={index} leaving={leaving} numbered={items.length > 1} {...actions} />)}
     </div>
-  </section></div>;
+  </div>;
+}
+
+/** 工具栏入口不占额外一行；抽屉只覆盖上方对话，从不参与 Composer 高度测量。 */
+export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMessagesProps) {
+  const q = useI18n().t.queued;
+  const [opened, setOpened] = useState(false);
+  const nonempty = items.length > 0;
+  if (!nonempty && opened) setOpened(false);
+  const expanded = nonempty && opened;
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const region = useRef<HTMLDivElement>(null);
+  const presence = usePresence(expanded ? items : null, Object.is, { exit: "--pwa-duration-drawer-out" });
+  const visible = presence.rendered !== null;
+  useQueueViewportBudget(region, visible);
+  useLayoutEffect(() => {
+    if (!visible || !onActiveChange) return;
+    onActiveChange(true);
+    return () => onActiveChange(false);
+  }, [visible, onActiveChange]);
+  const attention = items.some((item) => item.attention);
+  const count = q.count(items.length);
+
+  return <>
+    <QueueFocusReturn trigger={trigger} region={region} />
+    {nonempty ? <UnstyledButton ref={trigger} className="pwa-queued-messages-toggle" data-testid="queued-messages-toggle" type="button"
+      aria-expanded={expanded} aria-controls={id} aria-label={count} aria-description={attention ? q.needsAttention : undefined}
+      onMouseDown={event => { if (document.activeElement?.matches(".pwa-composer-input") && event.currentTarget.closest(".pwa-composer-card")?.contains(document.activeElement)) event.preventDefault(); }}
+      onClick={() => setOpened(!expanded)}>
+      <span className="pwa-queued-messages-title">{count}</span>
+      {attention ? <CircleAlert className="pwa-queued-messages-attention" size={16} aria-hidden="true" /> : null}
+      <ChevronDown className="pwa-queued-messages-chevron" size={16} aria-hidden="true" />
+    </UnstyledButton> : null}
+    {nonempty || presence.rendered ? <div ref={region} id={id} className="pwa-composer-grow pwa-queued-messages-slot" role="region" aria-label={q.title}
+      hidden={!presence.rendered} inert={!expanded} {...presenceProps(presence)}>
+      {presence.rendered ? <QueuedMessageList items={presence.rendered} leaving={presence.leaving} {...actions} /> : null}
+    </div> : null}
+  </>;
 }

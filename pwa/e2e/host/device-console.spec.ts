@@ -194,7 +194,8 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队�
     await expect(observerSend).toBeEnabled();
     await expect(queued).toHaveValue(queuedDraft);
     await observerSend.click();
-    const queue = observer.locator(".pwa-queued-messages");
+    const queue = observer.getByRole("region", { name: "排队的消息" });
+    await observer.getByTestId("queued-messages-toggle").click();
     await expect(queue.getByText(queuedDraft)).toBeVisible();
     await expect(page.getByText(queuedDraft)).toHaveCount(0);
     await queue.getByRole("button", { name: /撤回编辑/ }).click();

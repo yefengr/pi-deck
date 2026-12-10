@@ -1112,7 +1112,7 @@ async function runtimeHarness({ width = 390 } = {}) {
     viewport = useTimelineViewport(items);
     return <div className="pwa-app-shell"><main className="pwa-main" style={{ display: "flex", flexDirection: "column", width: "100vw", height: 650, flex: "none" }}>
       <MessageList items={items.filter((item) => !isQueuedMessage(item))} isLive hasEarlier={false} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} onRetryFailed={noop} onCheckStatus={noop} />
-      <div className="pwa-chat-footer"><MessageComposer {...composer} topTray={<QueuedMessagesPanel items={items} isOnline runtimeRef={{ current: runtime }} channelRef={emptyChannel} applyChange={(change) => setItems(change.items)} onError={noop} />} /></div>
+      <div className="pwa-chat-footer"><MessageComposer {...composer} queuedDrawer={<QueuedMessagesPanel items={items} isOnline runtimeRef={{ current: runtime }} channelRef={emptyChannel} applyChange={(change) => setItems(change.items)} onError={noop} />} /></div>
     </main></div>;
   }
   const screen = await renderPwa(<Harness />);
@@ -1182,12 +1182,16 @@ test("an editable queue item enters the conversation once it starts draining", a
   const h = await runtimeHarness();
   try {
     h.receive(queueSnapshot("queued-one", "Queued original", true));
-    await frames();
-    expect(document.querySelector(".pwa-queued-messages")).not.toBeNull();
+    const trigger = h.screen.getByTestId("queued-messages-toggle");
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    await trigger.click();
+    await expect.element(h.screen.getByRole("region", { name: "Queued messages" }).getByText("Queued original")).toBeVisible();
     expect(h.list.textContent).not.toContain("Queued original");
     h.receive(queueSnapshot("queued-one", "Queued original", false));
     await frames();
-    // 抽屉清空后先滑回卡片背后（drawer-out）再移除，离开期间 inert、对读屏隐藏。
+    // 入口立即卸下，已经打开的抽屉才有退出副本。
+    await expect.element(trigger).not.toBeInTheDocument();
+    expect(document.querySelector(".pwa-queued-messages-slot")?.hasAttribute("inert")).toBe(true);
     expect(document.querySelector(".pwa-queued-messages")?.getAttribute("data-presence")).toBe("leaving");
     await expect.poll(() => document.querySelector(".pwa-queued-messages")).toBeNull();
     expect(h.list.textContent).toContain("Queued original");
