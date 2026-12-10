@@ -398,7 +398,7 @@
   /* 密度按输入能力而非视口宽度决定；混合设备保持可触控。 */
   --pwa-menu-row-padding: 6px;
   --pwa-navigation-row-padding: 6px;
-  --pwa-menu-visual-inset: 0px;
+  --pwa-menu-visual-inset: 2px;
   /* 切换会话后新内容与流式新文字的淡入。 */
   --pwa-duration-content: var(--pwa-tier-fade-in);
   /* 无限循环：旋转一圈、骨架呼吸一个周期，配 linear；减少动态效果时循环直接暂停，不替换时长。 */

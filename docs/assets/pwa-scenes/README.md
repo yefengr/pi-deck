@@ -26,9 +26,9 @@
 | 新会话项目目录 | [项目模型列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
 | 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
-| 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [在线会话操作菜单](devices/desktop-session-actions-menu.png) | [在线与离线会话](devices/mobile-cross-device-navigation.png) |
+| 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [在线会话操作菜单与外焦点框](devices/desktop-session-actions-menu.png) | [在线与离线会话](devices/mobile-cross-device-navigation.png) |
 | 会话命名 | [重命名在线会话](devices/desktop-rename-session.png) | [重命名在线会话](devices/mobile-rename-session.png) |
-| 电脑管理 | [已配对电脑面板](devices/desktop-computer-management.png) · [重命名电脑](devices/desktop-rename-computer.png) | [已配对电脑管理](devices/mobile-computer-management.png) · [电脑操作菜单](devices/mobile-computer-actions-menu.png) · [删除配对确认](devices/mobile-remove-pairing-confirm.png) |
+| 电脑管理 | [已配对电脑面板](devices/desktop-computer-management.png) · [重命名电脑](devices/desktop-rename-computer.png) | [已配对电脑管理](devices/mobile-computer-management.png) · [电脑操作菜单与外焦点框](devices/mobile-computer-actions-menu.png) · [删除配对确认](devices/mobile-remove-pairing-confirm.png) |
 
 ## 3. 会话交互、命令与历史
 
@@ -41,7 +41,7 @@
 | 多轮对话 | [三轮对话与展开的工具组（大字号）](session/desktop-multi-turn-spacing.png) | [窄屏三轮对话（深色）](session/mobile-multi-turn-spacing.png) |
 | 会话换代 | [正在新建，旧对话保留至交接](session/desktop-new-session-in-progress.png) · [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [正在新建](session/mobile-new-session-in-progress.png) · [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
 | 会话状态与反馈 | [上下文占用告警](session/desktop-context-warning.png) · [会话内局部错误](session/desktop-local-status-error.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
-| 运行、排队与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [排队消息与操作](session/desktop-queued-messages.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
+| 运行、排队与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [排队消息、折叠焦点与操作](session/desktop-queued-messages.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
 | 过程组焦点 | [工具明细的完整外焦点框](session/desktop-process-detail-focus.png) | [窄屏工具明细的完整外焦点框](session/mobile-process-detail-focus.png) |
 | 运行中的过程组 | [默认折叠与并行工具](session/desktop-running-process-collapsed.png) · [手动展开思考预览](session/desktop-running-thinking-expanded.png) | [默认折叠与并行工具](session/mobile-running-process-collapsed.png) · [手动展开与左缘渐隐](session/mobile-running-thinking-expanded.png) |
 | 断线、历史与恢复 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) · [电脑离线时阅读本地记录](session/desktop-offline-session-reading.png) · [恢复已停止的会话](session/desktop-stopped-resumable.png) · [本地暂无历史缓存](session/desktop-offline-no-cache.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |
@@ -50,7 +50,7 @@
 | 恢复会话后的未发送草稿 | [取回后在输入框继续编辑](session/desktop-retrieved-resume-draft.png) | [显示「取回草稿」入口](session/mobile-retrieve-resume-draft.png) |
 | 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [新会话确认](session/desktop-new-session-confirmation.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [附件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
 | 会话热重载 | [重载中保留草稿](session/desktop-session-reload-pending.png) | [重载中保留草稿](session/mobile-session-reload-pending.png) |
-| 模型与思考 | [桌面模型列表](session/desktop-model-picker.png) · [思考列表底部与吸顶返回](session/desktop-thinking-levels.png) | [模型列表（大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考级别（大字号）](session/mobile-thinking-levels.png) |
+| 模型与思考 | [模型行距与外焦点框](session/desktop-model-picker.png) · [思考列表底部与吸顶返回](session/desktop-thinking-levels.png) | [模型行距与外焦点框（大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考级别（大字号）](session/mobile-thinking-levels.png) |
 
 ## 4. 阅读器与文件
 
@@ -66,7 +66,7 @@
 
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
-| 设置首屏 | [外观、字体大小与工作区](settings/desktop-appearance-and-workspace.png) | [深色外观与字体](settings/mobile-appearance-dark.png) · [大字号排版](settings/mobile-text-size-large.png) · [设置中的安装引导](settings/mobile-install-guide.png) |
+| 设置首屏 | [外观选项焦点、字号与工作区](settings/desktop-appearance-and-workspace.png) | [深色外观选项焦点与字号](settings/mobile-appearance-dark.png) · [大字号排版](settings/mobile-text-size-large.png) · [设置中的安装引导](settings/mobile-install-guide.png) |
 | 语言、键盘与连接 | [语言、键盘与 Relay](settings/desktop-language-keyboard-and-connection.png) · [切换到英文](settings/desktop-language-english.png) · [Relay 设置已保存](settings/desktop-relay-saved.png) | [工作区、语言与键盘](settings/mobile-workspace-language-and-keyboard.png) · [Relay 与浏览器数据](settings/mobile-relay-and-browser-data.png) |
 | 浏览器数据、诊断与版本 | [浏览器数据、滚动诊断与关于](settings/desktop-data-diagnostics-and-about.png) · [恢复默认设置确认](settings/desktop-reset-defaults-confirm.png) | [滚动诊断与关于](settings/mobile-diagnostics-and-about.png) · [清除本地数据确认](settings/mobile-clear-browser-data-confirm.png) |
 | 键盘快捷键 | [桌面帮助弹窗](settings/desktop-keyboard-shortcuts.png) | [窄屏帮助弹窗](settings/mobile-keyboard-shortcuts.png) |

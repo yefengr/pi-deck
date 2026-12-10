@@ -90,8 +90,9 @@ function revealComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
   const stickyHeight = sticky && getComputedStyle(sticky).position === "sticky" ? sticky.getBoundingClientRect().height : 0;
   const top = bounds.top + stickyHeight;
   const bottom = bounds.bottom - number(getComputedStyle(scroll), "padding-bottom");
-  if (row.top < top) scroll.scrollTop -= top - row.top;
-  else if (row.bottom > bottom) scroll.scrollTop += row.bottom - bottom;
+  // 轮廓落在完整行内；向上取整，避免分数像素下被粘性标题或滚区截边。
+  if (row.top < top) scroll.scrollTop -= Math.ceil(top - row.top);
+  else if (row.bottom > bottom) scroll.scrollTop += Math.ceil(row.bottom - bottom);
 }
 
 function panelItems(scroll: HTMLElement | null) {
@@ -330,7 +331,9 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
     data-composer-inline-panel={opened ? "open" : undefined} data-composer-overlay-scope={providerId}
     data-composer-slash-typed={opened === "commands" && slashTyped ? "true" : undefined}>
     <div ref={clipRef} className="pwa-composer-inline-panel-clip"><div className="pwa-composer-inline-panel">
-      <div ref={scrollRef} className="pwa-composer-inline-panel-scroll" onKeyDown={event => {
+      <div ref={scrollRef} className="pwa-composer-inline-panel-scroll" onFocus={event => {
+        if (event.target.matches("[data-composer-panel-item]:focus-visible")) revealComposerPanelItem(event.currentTarget, event.target);
+      }} onKeyDown={event => {
         if (ignoreShortcutEvent(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         const scroll = event.currentTarget;

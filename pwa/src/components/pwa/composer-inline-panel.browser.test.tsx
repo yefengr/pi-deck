@@ -183,14 +183,23 @@ test.each([1280, 390])("thinking keeps Back and its title pinned and the bottom 
       const paddingBottom = Number.parseFloat(getComputedStyle(scroll).paddingBottom);
       expect(row.top).toBeGreaterThanOrEqual(header.getBoundingClientRect().bottom);
       expect(row.bottom).toBeLessThanOrEqual(scroll.getBoundingClientRect().bottom - paddingBottom + 1);
+      if (item.matches(":focus-visible")) {
+        const visual = getComputedStyle(item, "::before");
+        const outline = Number.parseFloat(visual.outlineWidth);
+        expect(outline).toBe(2);
+        expect(row.top + Number.parseFloat(visual.top) - outline).toBeGreaterThanOrEqual(header.getBoundingClientRect().bottom);
+        expect(row.bottom - Number.parseFloat(visual.bottom) + outline).toBeLessThanOrEqual(scroll.getBoundingClientRect().bottom);
+      }
     };
     await expect.poll(() => scroll.scrollTop).toBeGreaterThan(0);
     expectVisible(last);
     expect(document.activeElement).toBe(back);
-    await userEvent.keyboard("{ArrowDown}");
+    await userEvent.keyboard("{Tab}");
     const first = screen.getByRole("button", { name: "off", exact: true }).element() as HTMLElement;
     expect(document.activeElement).toBe(first);
     expectVisible(first);
+    const second = screen.getByRole("button", { name: "low", exact: true }).element() as HTMLElement;
+    expect(second.getBoundingClientRect().top - first.getBoundingClientRect().bottom).toBeCloseTo(0);
     await userEvent.keyboard("{End}");
     expect(document.activeElement).toBe(last);
     expectVisible(last);
@@ -206,7 +215,8 @@ test("same-name models show the full provider and ID and stay distinct by keyboa
   const current: WireModel = { name: "Model Pro", provider: "demo", id: "model-pro", reasoning: true, context_window: 10_000, vision: false };
   const other = { ...current, provider: "local-research", id: "long-capability-identifier-for-local-equivalent-model-pro" };
   const onSetModel = vi.fn();
-  const screen = await renderPwa(<AttachmentEntry commandModels={[current, other]} commandCurrentModel={current} onSetModel={onSetModel} />);
+  const screen = await renderPwa(<AttachmentEntry commandModels={[current, other]} commandCurrentModel={current} onSetModel={onSetModel}
+    commandModelsHasMore onMoreModels={noop} />);
   try {
     const chip = screen.getByRole("button", { name: /^Model and thinking settings/ });
     chip.element().focus();
@@ -222,9 +232,14 @@ test("same-name models show the full provider and ID and stay distinct by keyboa
     await expect.element(models.getByRole("button", { name: "Back", exact: true })).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(selected).toHaveFocus();
-    await userEvent.keyboard("{End}");
+    const heading = models.element().querySelector(".pwa-command-subview-header")!;
+    expect(selected.element().getBoundingClientRect().top - heading.getBoundingClientRect().bottom).toBeCloseTo(0);
+    await userEvent.keyboard("{ArrowDown}");
     await expect.element(alternative).toHaveFocus();
     const row = alternative.element() as HTMLElement;
+    const more = models.getByRole("button", { name: "Load more models", exact: true }).element();
+    expect(row.getBoundingClientRect().top - selected.element().getBoundingClientRect().bottom).toBeCloseTo(4);
+    expect(more.getBoundingClientRect().top - row.getBoundingClientRect().bottom).toBeCloseTo(0);
     const copy = row.querySelector(".pwa-command-copy")!;
     const name = copy.querySelector("span")!;
     const details = copy.querySelector("small")!;

@@ -321,6 +321,11 @@ sceneTest(DESKTOP, "switches to an online session, streams new output, then disp
   const queue = page.getByRole("region", { name: "排队的消息", exact: true });
   await expect.element(queue.getByText("检查 CSV 单元格中的逗号与换行。", { exact: true })).toBeVisible();
   await expect.element(queue.getByRole("button", { name: /^撤回编辑/ }).first()).toBeEnabled();
+  const header = queue.getByRole("button", { name: /^排队的消息/ });
+  await userEvent.keyboard("{Tab}");
+  (header.element() as HTMLButtonElement).focus({ preventScroll: true });
+  await expect.element(header).toHaveFocus();
+  expect(getComputedStyle(header.element(), "::after").outlineWidth).toBe("2px");
   await captureScene("desktop-queued-messages");
 });
 
@@ -465,6 +470,18 @@ sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own
   await captureScene("desktop-compact-in-progress");
 });
 
+async function focusModelOption() {
+  const candidate = await page.getByRole("button", { name: /^Atlas Fast/ }).findElement() as HTMLButtonElement;
+  await userEvent.keyboard("{Tab}");
+  candidate.focus({ preventScroll: true });
+  expect(candidate.matches(":focus-visible")).toBe(true);
+  const visual = getComputedStyle(candidate, "::before");
+  expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset]).toEqual(["solid", "2px", "0px"]);
+  const { top, bottom } = candidate.getBoundingClientRect();
+  expect(top - candidate.previousElementSibling!.getBoundingClientRect().bottom).toBe(4);
+  expect(candidate.nextElementSibling!.getBoundingClientRect().top - bottom).toBe(4);
+}
+
 sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
   await openLogin(DESKTOP);
   await openModelView(/^切换模型/);
@@ -472,6 +489,7 @@ sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
   const selected = models.getByRole("button", { name: /^Atlas Pro/ });
   await expect.element(selected).toHaveAttribute("data-selected", "true");
   await expect.element(selected.getByText("demo · atlas-pro", { exact: true })).toBeVisible();
+  await focusModelOption();
   await captureScene("desktop-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
   await closeOverlay();
   await openModelView(/^思考级别/);
@@ -522,6 +540,7 @@ sceneTest(MOBILE, "shows available models and only the negotiated thinking level
   const models = page.getByRole("group", { name: "切换模型", exact: true });
   await expect.element(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
   await expect.element(models.getByRole("button", { name: /^Cedar Code/ }).getByText("local · cedar-code", { exact: true })).toBeVisible();
+  await focusModelOption();
   await captureScene("mobile-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
 
   await closeOverlay();

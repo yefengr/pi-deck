@@ -28,5 +28,5 @@
 .pwa-root .pwa-reader-toc-item[data-level="1"] { color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-reader-toc-item[data-level="2"] { padding-inline-start: 24px; }
 .pwa-root .pwa-reader-toc-item[data-level="3"] { padding-inline-start: 32px; }
-.pwa-root .pwa-reader-toc-item[data-reader-current="true"] { color: var(--pwa-ink); background: var(--pwa-selected); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-reader-toc-item[data-reader-current="true"] { color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-reader-toc-notice { flex-shrink: 0; padding: 8px 12px 12px; border-top: var(--pwa-hairline) solid var(--pwa-separator); white-space: normal; overflow-wrap: anywhere; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }

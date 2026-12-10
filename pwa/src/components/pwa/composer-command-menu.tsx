@@ -149,7 +149,7 @@ export function ComposerModelSettingsMenuPanel({
   const loadingVisible = frozen ? lastLoading : loading;
   const actionDisabled = !isOnline || pendingAction !== null;
   const currentModelLabel = currentModel ? modelLabel(currentModel) : currentModelFallback || c.currentModelUnavailable;
-  if (view === "models") return <div ref={panelRef} className="pwa-command-menu-panel" role="group" aria-label={c.changeModel}>
+  if (view === "models") return <div ref={panelRef} className="pwa-command-menu-panel pwa-composer-model-options" role="group" aria-label={c.changeModel}>
     <div className="pwa-command-subview-header">
       <ComposerPanelItem className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} onClick={() => changeView("models", onBack)}>{t.common.back}</ComposerPanelItem>
       <div className="pwa-command-menu-heading">{c.changeModel}</div>

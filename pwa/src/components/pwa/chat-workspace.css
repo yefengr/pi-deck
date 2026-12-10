@@ -71,7 +71,8 @@
 .pwa-root .pwa-chat-target-chevron { width: 14px; height: 14px; color: var(--pwa-secondary); }
 .pwa-root .pwa-chat-target-trigger[aria-expanded="true"]::before, .pwa-root .pwa-chat-target-trigger:active:not(:disabled)::before { background: var(--pwa-tonal-active); }
 .pwa-root .pwa-chat-target-trigger:disabled { color: var(--pwa-secondary); cursor: default; }
-.pwa-root .pwa-chat-target-trigger:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
+.pwa-ui-scope .pwa-chat-target-trigger:focus-visible { outline: none; }
+.pwa-root .pwa-chat-target-trigger:focus-visible::before { outline: 2px solid var(--pwa-accent); }
 @media (hover: hover) { .pwa-root .pwa-chat-target-trigger:not([aria-expanded="true"]):hover:not(:active):not(:disabled)::before { background: var(--pwa-hover); } }
 .pwa-root .pwa-chat-target-menu { width: min(360px, calc(100vw - var(--pwa-space-md) - var(--pwa-safe-left) - var(--pwa-safe-right))); max-height: min(360px, var(--pwa-chat-target-available-height, 100dvh)); overflow: auto; overscroll-behavior: contain; }
 .pwa-root .pwa-chat-target-menu .mantine-Menu-itemLabel { white-space: normal; overflow-wrap: anywhere; }

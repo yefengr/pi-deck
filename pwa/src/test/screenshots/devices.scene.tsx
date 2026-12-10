@@ -273,8 +273,10 @@ sceneTest("desktop", "在线会话菜单提供重命名与停止，已停止行�
   await expect.poll(() => getComputedStyle(trigger.element()).opacity).toBe("1");
   await trigger.click();
   const menu = page.getByRole("menu");
-  await expect.element(menu.getByRole("menuitem", { name: copy.chat.renameSession, exact: true })).toBeVisible();
+  const rename = menu.getByRole("menuitem", { name: copy.chat.renameSession, exact: true });
+  await expect.element(rename).toBeVisible();
   await expect.element(menu.getByRole("menuitem", { name: copy.chat.stop, exact: true })).toBeVisible();
+  await focusMenuOption(rename.element());
   noStartOrResume(relay);
   expect(relay.requests.some(({ type }) => type === "stop_slot")).toBe(false);
   await captureScene("desktop-session-actions-menu", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
@@ -348,6 +350,14 @@ sceneTest("mobile", "移动端从导航底部打开已配对电脑管理", async
   await captureScene("mobile-computer-management", { settleSelector: ".pwa-device-drawer" });
 });
 
+async function focusMenuOption(item: Element) {
+  await userEvent.keyboard("{Home}");
+  (item as HTMLElement).focus({ preventScroll: true });
+  expect(item.matches(":focus-visible")).toBe(true);
+  const visual = getComputedStyle(item, "::before");
+  expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset]).toEqual(["solid", "2px", "0px"]);
+}
+
 sceneTest("mobile", "移动电脑行菜单提供针对该电脑的重命名与删除配对", async () => {
   const relay = await mountApp("mobile");
   relay.publishDiscovery();
@@ -356,9 +366,11 @@ sceneTest("mobile", "移动电脑行菜单提供针对该电脑的重命名与�
   const trigger = panel.getByRole("button", { name: copy.devices.actionsFor(computer), exact: true });
   await trigger.click();
   const menu = page.getByRole("menu");
-  await expect.element(menu.getByRole("menuitem", { name: copy.devices.renameLabel(computer), exact: true })).toBeVisible();
+  const rename = menu.getByRole("menuitem", { name: copy.devices.renameLabel(computer), exact: true });
+  await expect.element(rename).toBeVisible();
   await expect.element(menu.getByRole("menuitem", { name: copy.devices.removeLabel(computer), exact: true })).toBeVisible();
   await expect.element(panel).toBeVisible();
+  await focusMenuOption(rename.element());
   await captureScene("mobile-computer-actions-menu", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
 });
 

@@ -86,7 +86,7 @@ test("forwards the raw relay value and prevents duplicate saves until its deferr
   await expect.poll(() => savedValues).toEqual([rawValue, rawValue]);
 });
 
-test.each([1280, 390])("shows keyboard focus on Save settings without doubling the radio row outline at %ipx", async width => {
+test.each([1280, 390])("draws settings focus outside the visual surface without clipping or doubling at %ipx", async width => {
   await page.viewport(width, 844);
   const screen = await renderPwa(<SettingsHarness />);
   screen.getByRole("textbox", { name: "Relay URL", exact: true }).element().focus();
@@ -102,8 +102,21 @@ test.each([1280, 390])("shows keyboard focus on Save settings without doubling t
   expect(document.activeElement).toBe(radio);
   expect(radio.matches(":focus-visible")).toBe(true);
   expect(getComputedStyle(radio).outlineStyle).toBe("none");
-  const row = getComputedStyle(radio.closest(".pwa-settings-choice")!);
-  expect([row.outlineStyle, row.outlineWidth, row.outlineOffset]).toEqual(["solid", "2px", "-2px"]);
+  const shortcuts = screen.getByRole("button", { name: "Keyboard shortcuts" }).element() as HTMLButtonElement;
+  for (const [target, row] of [[radio, radio.closest(".pwa-settings-choice")!], [shortcuts, shortcuts]] as const) {
+    target.focus();
+    expect(target.matches(":focus-visible")).toBe(true);
+    expect(getComputedStyle(row).outlineStyle).toBe("none");
+    const visual = getComputedStyle(row, "::after");
+    expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset]).toEqual(["solid", "2px", "0px"]);
+    expect([visual.top, visual.right, visual.bottom, visual.left]).toEqual(["4px", "4px", "4px", "4px"]);
+    expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(getComputedStyle(row.closest(".pwa-settings-group")!).overflow).toBe("hidden");
+  }
+  const toggle = document.querySelector<HTMLInputElement>(".pwa-settings-switch input")!;
+  toggle.focus();
+  const track = getComputedStyle(toggle.nextElementSibling!);
+  expect([track.outlineStyle, track.outlineWidth, track.outlineOffset]).toEqual(["solid", "2px", "0px"]);
 });
 
 test("routes back, reset and clear to the parent while staying on the page", async () => {

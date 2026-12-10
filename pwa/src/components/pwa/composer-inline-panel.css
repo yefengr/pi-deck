@@ -5,12 +5,14 @@
 .pwa-composer-inline-panel-scroll { max-height: min(288px, 36dvh, var(--pwa-composer-panel-max-height, 288px)); padding-bottom: var(--pwa-space-xs); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .pwa-chat-footer[data-own-send] .pwa-composer-panel-slot { display: none; }
 .pwa-composer-panel-item { position: relative; isolation: isolate; width: 100%; min-width: 0; min-height: var(--pwa-hit-target); display: flex; align-items: center; gap: var(--pwa-space-xs); padding: var(--pwa-menu-row-padding) var(--pwa-space-menu-pad); border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: left; cursor: pointer; }
-.pwa-composer-panel-item::before { content: ""; position: absolute; z-index: -1; inset: var(--pwa-menu-visual-inset) 0; border-radius: inherit; background: transparent; pointer-events: none; }
+.pwa-composer-panel-item::before { content: ""; position: absolute; z-index: -1; inset: var(--pwa-menu-visual-inset); border-radius: inherit; background: transparent; pointer-events: none; }
 .pwa-ui-scope .pwa-composer-panel-item:focus-visible { outline: none; }
-.pwa-composer-panel-item:focus-visible:not(:disabled)::before { background: var(--pwa-hover); box-shadow: inset 0 0 0 2px var(--pwa-accent); }
+.pwa-composer-panel-item:focus-visible:not(:disabled)::before { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
+.pwa-composer-panel-item:where(:focus-visible:not(:disabled))::before { background: var(--pwa-hover); }
 .pwa-composer-panel-item[data-selected]::before { background: var(--pwa-selected); }
 .pwa-composer-panel-item:disabled { color: var(--pwa-secondary); cursor: default; }
 .pwa-composer-panel-item > svg { flex: 0 0 auto; width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); }
+.pwa-composer-model-options > .pwa-command-choice + .pwa-command-choice { margin-block-start: var(--pwa-space-2xs); }
 .pwa-composer-inline-panel .pwa-command-copy > span,
 .pwa-composer-inline-panel .pwa-command-copy small { white-space: normal; overflow-wrap: anywhere; }
 @media (hover: hover) {

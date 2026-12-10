@@ -98,7 +98,8 @@ test("suppresses the entry ring only while the last known input is an ordinary t
   const { trigger, icon } = await setup();
   await focusTriggerByKeyboard(trigger);
   expect(trigger.matches(":focus-visible")).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("solid");
+  const ring = () => getComputedStyle(icon, "::before");
+  expect([ring().outlineStyle, ring().outlineWidth, ring().outlineOffset]).toEqual(["solid", "2px", "0px"]);
 
   // Chromium 的触摸判定不会复现设备上程序化回焦继承 :focus-visible 的差异，
   // 因此在真实键盘焦点上叠加触摸输入标记，验证局部抑制规则本身；标记由真实事件写入。
@@ -106,11 +107,11 @@ test("suppresses the entry ring only while the last known input is an ordinary t
   pointer(trigger, "pointerup", 40, 24, { pointerType: "touch" });
   expect(document.activeElement).toBe(trigger);
   expect(trigger.matches(":focus-visible")).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("none");
+  expect(ring().outlineStyle).toBe("none");
 
   // 鼠标按下清除标记，原生规则恢复：不是触摸关闭就一直隐藏圆圈。
   pointer(trigger, "pointerdown", 40, 24, { pointerType: "mouse", pointerId: 2 });
-  await expect.poll(() => getComputedStyle(icon).outlineStyle).toBe("solid");
+  await expect.poll(() => ring().outlineStyle).toBe("solid");
   expect(trigger.hasAttribute("data-navigation-touch")).toBe(false);
 });
 
@@ -121,7 +122,7 @@ test("returns DOM focus after a touch close without leaving the entry ring", asy
   // 真实回焦仍落在入口；只隐藏圆圈，不改变焦点交接。
   expect(document.activeElement).toBe(trigger);
   expect(trigger.hasAttribute("data-navigation-touch")).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("none");
+  expect(getComputedStyle(icon, "::before").outlineStyle).toBe("none");
   expect(Math.round(trigger.getBoundingClientRect().height)).toBe(44);
   await page.screenshot({ path: "../../../../.pi/tmp/navigation-focus/touch.png" });
 });
@@ -135,8 +136,8 @@ test("keeps the entry ring when a keyboard closes the drawer after a touch open"
   await expect.poll(() => document.activeElement === trigger).toBe(true);
   expect(trigger.hasAttribute("data-navigation-touch")).toBe(false);
   expect(trigger.matches(":focus-visible")).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("solid");
-  expect(getComputedStyle(icon).outlineWidth).toBe("2px");
+  const visual = getComputedStyle(icon, "::before");
+  expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset, visual.top]).toEqual(["solid", "2px", "0px", "4px"]);
   await page.screenshot({ path: "../../../../.pi/tmp/navigation-focus/keyboard.png" });
 });
 
@@ -153,7 +154,7 @@ test("restores the native ring after a virtual click without a pointer count", a
   await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
   await expect.poll(() => document.querySelector(".pwa-session-sheet") === null).toBe(true);
   await expect.poll(() => document.activeElement === trigger).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("solid");
+  expect(getComputedStyle(icon, "::before").outlineStyle).toBe("solid");
 });
 
 test("does not leave a stale touch marker across repeated touch open and close cycles", async () => {
@@ -162,7 +163,7 @@ test("does not leave a stale touch marker across repeated touch open and close c
     await openByTouch(screen, trigger);
     await closeByTouch(trigger);
     expect(document.activeElement).toBe(trigger);
-    expect(getComputedStyle(icon).outlineStyle).toBe("none");
+    expect(getComputedStyle(icon, "::before").outlineStyle).toBe("none");
     expect(trigger.hasAttribute("data-navigation-touch")).toBe(true);
   }
   // 之后键盘接管：标记清除，不残留抑制状态。
@@ -176,7 +177,7 @@ test("keeps composer focus when the touch lands outside the navigation entry", a
   await touchTap(touchOrigin(draft));
   await expect.poll(() => document.activeElement).toBe(draft);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  expect(getComputedStyle(icon).outlineStyle).toBe("none");
+  expect(getComputedStyle(icon, "::before").outlineStyle).toBe("none");
 });
 
 test("returns focus after the drawer close control is touched", async () => {
@@ -188,7 +189,7 @@ test("returns focus after the drawer close control is touched", async () => {
   await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
   await expect.poll(() => document.querySelector(".pwa-session-sheet") === null).toBe(true);
   await expect.poll(() => document.activeElement === trigger).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("none");
+  expect(getComputedStyle(icon, "::before").outlineStyle).toBe("none");
 });
 
 /** 分步推进真实渲染时间，让滑动的速度采样看到与设备接近的间隔。 */
@@ -212,7 +213,7 @@ test("closes the drawer when a left swipe crosses half of the sheet", async () =
   await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
   await expect.poll(() => document.querySelector(".pwa-session-sheet") === null).toBe(true);
   await expect.poll(() => document.activeElement === trigger).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("none");
+  expect(getComputedStyle(icon, "::before").outlineStyle).toBe("none");
 });
 
 test("selects another endpoint from the drawer and restores entry focus", async () => {
@@ -235,7 +236,7 @@ test("selects another endpoint from the drawer and restores entry focus", async 
   await expect.poll(() => events).toEqual(["other"]);
   await expect.poll(() => document.querySelector(".pwa-session-sheet") === null).toBe(true);
   await expect.poll(() => document.activeElement === trigger).toBe(true);
-  expect(getComputedStyle(icon).outlineStyle).toBe("none");
+  expect(getComputedStyle(icon, "::before").outlineStyle).toBe("none");
 });
 
 test("keeps the native entry ring in forced colors mode", async () => {
@@ -247,8 +248,8 @@ test("keeps the native entry ring in forced colors mode", async () => {
   expect(trigger.hasAttribute("data-navigation-touch")).toBe(true);
   try {
     await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
-    await expect.poll(() => getComputedStyle(icon).outlineStyle).toBe("solid");
-    expect(getComputedStyle(icon).outlineWidth).toBe("2px");
+    await expect.poll(() => getComputedStyle(icon, "::before").outlineStyle).toBe("solid");
+    expect(getComputedStyle(icon, "::before").outlineWidth).toBe("2px");
   } finally {
     await cdp().send("Emulation.setEmulatedMedia", { features: [] });
   }
