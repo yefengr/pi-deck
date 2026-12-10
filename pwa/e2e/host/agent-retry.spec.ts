@@ -46,7 +46,8 @@ test("真实 Host：Relay 重连恢复正在等待的重试，取消后保留队
     expect(Number(restored?.remaining_ms)).toBeLessThan(Number(original?.remaining_ms));
 
     await input.fill(QUEUED_MESSAGE); await send.click();
-    await expect(page.locator(".pwa-queued-messages").getByText(QUEUED_MESSAGE)).toBeVisible();
+    await page.getByTestId("queued-messages-toggle").click();
+    await expect(page.getByRole("region", { name: "排队的消息" }).getByText(QUEUED_MESSAGE)).toBeVisible();
     await cancel.click();
     await expect.poll(() => wire.received.map(inner).some((frame) => frame?.type === "retry_cancel_result" && frame.result === "accepted" && frame.retry_id === original?.retry_id)).toBe(true);
     await expect(cancel).toHaveCount(0);

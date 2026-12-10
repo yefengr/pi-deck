@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **138 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **141 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -41,7 +41,8 @@
 | 多轮对话 | [三轮对话与展开的工具组（大字号）](session/desktop-multi-turn-spacing.png) | [窄屏三轮对话（深色）](session/mobile-multi-turn-spacing.png) |
 | 会话换代 | [正在新建，旧对话保留至交接](session/desktop-new-session-in-progress.png) · [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [正在新建](session/mobile-new-session-in-progress.png) · [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
 | 会话状态与反馈 | [上下文占用告警](session/desktop-context-warning.png) · [会话内局部错误](session/desktop-local-status-error.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
-| 运行、排队与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [排队消息、折叠焦点与操作](session/desktop-queued-messages.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
+| 运行与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
+| 排队抽屉 | [默认收起，只显示工具栏入口](session/desktop-queued-messages-collapsed.png) · [展开排队明细，入口保留焦点](session/desktop-queued-messages.png) | [触屏工具栏中的排队条数](session/mobile-queued-messages-collapsed.png) · [窄屏展开，多条消息与操作](session/mobile-queued-messages.png) |
 | 过程组焦点 | [工具明细的完整外焦点框](session/desktop-process-detail-focus.png) | [窄屏工具明细的完整外焦点框](session/mobile-process-detail-focus.png) |
 | 运行中的过程组 | [默认折叠与并行工具](session/desktop-running-process-collapsed.png) · [手动展开思考预览](session/desktop-running-thinking-expanded.png) | [默认折叠与并行工具](session/mobile-running-process-collapsed.png) · [手动展开与左缘渐隐](session/mobile-running-thinking-expanded.png) |
 | 断线、历史与恢复 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) · [电脑离线时阅读本地记录](session/desktop-offline-session-reading.png) · [恢复已停止的会话](session/desktop-stopped-resumable.png) · [本地暂无历史缓存](session/desktop-offline-no-cache.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |

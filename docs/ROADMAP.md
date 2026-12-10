@@ -3,7 +3,7 @@
 本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-10（仓库基线：Host `0.5.0` / PWA `0.0.58` / Pi SDK `1.7.0`）
+> 更新日期：2026-12-10（仓库基线：Host `0.5.0` / PWA `0.0.60` / Pi SDK `1.7.0`）
 
 ## 已完成基线里程碑
 
@@ -39,6 +39,7 @@
 | W4 | PWA | 输入框内嵌统一面板（`/` 命令、模型与思考、`+` 附件） | P1 | 已完成 | [归档方案](plans/completed/20261206-composer-inline-panel.md) · [PR #15](https://github.com/yefengr/pi-deck/pull/15) |
 | W5 | PWA | 本地会话缓存（IndexedDB）容量上限与 LRU 淘汰 | P1 | 待开始 | [20261207-pwa-session-cache-lru.md](plans/active/20261207-pwa-session-cache-lru.md) |
 | W6 | PWA | 会话界面视觉优化与侧栏状态圆点对齐 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-session-visual-refinement.md) |
+| W7 | PWA | 排队抽屉折叠与聊天滚动解耦 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-queued-drawer.md) |
 
 ## 状态流转约定
 

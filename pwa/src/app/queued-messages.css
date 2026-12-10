@@ -8,34 +8,31 @@
   background: var(--pwa-panel);
 }
 
-.pwa-queued-messages-header {
-  min-width: 0;
-  margin: 0;
-  font: inherit;
-}
-
-/* 标题行整行为折叠按钮：标题、计数与箭头，44 点击区；折叠的是下方整段列表。 */
+/* 工具栏里的计数入口与现有控件同高；窄屏优先收窄模型名，不换行。 */
 .pwa-ui-scope .pwa-queued-messages-toggle {
   position: relative;
   isolation: isolate;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
+  flex: 0 1 auto;
+  gap: var(--pwa-space-2xs);
+  min-width: var(--pwa-hit-target);
   min-height: var(--pwa-hit-target);
-  padding: 0 12px;
+  padding: 0 var(--pwa-space-xs);
   color: var(--pwa-ink);
-  text-align: left;
+  cursor: pointer;
 }
+.pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-tools { flex: 0 0 auto; }
+.pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-model { flex: 0 1 auto; }
 
-/* 抽屉仍裁切内容；底色与外框都在 44px 的完整命中区内。 */
+/* 底色与外框都在完整命中区内。 */
 .pwa-queued-messages-toggle::after {
   content: "";
   position: absolute;
   z-index: -1;
   inset: var(--pwa-space-2xs);
   border-radius: var(--pwa-radius-lg);
+  background: var(--pwa-tonal);
   pointer-events: none;
 }
 
@@ -43,7 +40,7 @@
   .pwa-queued-messages-toggle:hover::after { background: var(--pwa-hover); }
 }
 
-.pwa-queued-messages-toggle:active::after { background: var(--pwa-hover); }
+.pwa-queued-messages-toggle:is(:active, [aria-expanded="true"])::after { background: var(--pwa-hover); }
 .pwa-ui-scope .pwa-queued-messages-toggle:focus-visible { outline: none; }
 .pwa-queued-messages-toggle:focus-visible::after { outline: 2px solid var(--pwa-accent); }
 
@@ -72,51 +69,29 @@
   transition-duration: var(--pwa-duration-collapse-in);
 }
 
-.pwa-queued-messages-count {
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  min-width: 24px;
-  height: 24px;
-  padding: 0 6px;
-  border: var(--pwa-hairline) solid var(--pwa-edge);
-  border-radius: var(--pwa-radius-md);
-  color: var(--pwa-secondary);
-  background: var(--pwa-panel);
-  font-size: var(--pwa-text-meta);
-  font-weight: var(--pwa-weight-strong);
-  line-height: var(--pwa-leading-ui);
-}
-
-/*
- * 在 Composer 中收在输入框卡片后方：左右各内缩 8，下沿以一个 Composer 圆角高度压在卡片之后；
- * 卡片层级更高，聚焦边框不覆盖抽屉。被压住的部分只是底衬，内容区在其上方滚动。
- */
-/* 输入区内的抽屉放在高度包裹层内：包裹层只给出已露出的高度，抽屉不随之拉伸，超出部分压在不透明的卡片之后；单独渲染时（如样式测试）不压入卡片。 */
+/* 只裁切露出部分。包裹层向上增高时，面板从卡片上沿滑出；退场期间让指针穿过。 */
 .pwa-queued-messages-slot {
   --pwa-composer-grow-in: var(--pwa-duration-drawer);
   --pwa-composer-grow-out: var(--pwa-duration-drawer-out);
+  overflow: clip;
 }
-
-.pwa-composer > .pwa-queued-messages-slot > .pwa-queued-messages {
+.pwa-queued-messages-slot[hidden] { display: none; }
+.pwa-composer-footer > .pwa-queued-messages-slot {
+  position: absolute;
+  inset-inline: calc(var(--pwa-space-xs) - var(--pwa-hairline));
+  bottom: 100%;
+}
+.pwa-queued-messages-slot[inert] { pointer-events: none; }
+.pwa-queued-messages-slot > .pwa-queued-messages {
   align-self: start;
-  margin: 0 8px calc(-1 * var(--pwa-radius-composer));
-  padding-bottom: var(--pwa-radius-composer);
   transition: opacity var(--pwa-duration-drawer) var(--pwa-ease-content);
 }
-
-/*
- * 进出（DESIGN「输入区内的增减」）：包裹层高度从 0 伸展，抽屉上沿随之升起，未露出的部分仍在卡片背后，
- * 看上去是从卡片背后向上滑出，同时淡入；清空时包裹层收回，抽屉沉回卡片背后并淡出，结束后移除。
- * 输入区浮在列表之上，高度变化不再改变列表高度，停在底部时列表随之逐帧贴底。
- */
-@starting-style {
-  .pwa-composer > .pwa-queued-messages-slot > .pwa-queued-messages {
-    opacity: 0;
-  }
+.pwa-composer-footer > .pwa-queued-messages-slot > .pwa-queued-messages {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
-
-.pwa-composer > .pwa-queued-messages-slot > .pwa-queued-messages[data-presence="leaving"] {
+@starting-style { .pwa-queued-messages-slot > .pwa-queued-messages { opacity: 0; } }
+.pwa-queued-messages-slot > .pwa-queued-messages[data-presence="leaving"] {
   opacity: 0;
   transition-duration: var(--pwa-duration-drawer-out);
 }
@@ -143,12 +118,12 @@
   transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit);
 }
 
-/* 列表固定最大高度，超出后在抽屉内滚动；标题行不随列表滚动。 */
+/* 保留列表限高；短屏及键盘打开时也不超过卡片到工作区上沿的净空。 */
 .pwa-queued-message-list {
-  /* 离开的行脱离布局后以列表为包含块，仍受折叠区与滚动区裁切。 */
+  /* 离开的行脱离布局后以列表为包含块，仍受滚动区裁切。 */
   position: relative;
   display: grid;
-  max-height: min(236px, 30dvh);
+  max-height: min(236px, 30dvh, max(0px, calc(var(--pwa-queued-available-height, 236px) - 2 * var(--pwa-hairline))));
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -167,8 +142,7 @@
 }
 
 /* 行间分隔左右各缩进 12（与行左内边距一致），不碰列表外框；绘制在伪元素上，行高不变。 */
-.pwa-queued-message + .pwa-queued-message::before,
-.pwa-queued-messages-header + .pwa-queued-messages-body .pwa-queued-message:first-child::before {
+.pwa-queued-message + .pwa-queued-message::before {
   content: "";
   position: absolute;
   top: 0;
@@ -239,32 +213,6 @@
 .pwa-queued-message[data-attention] .pwa-queued-message-notice,
 .pwa-queued-message-status[data-pending] svg {
   color: var(--pwa-running);
-}
-
-/* 整段列表折叠：行高 0fr ↔ 1fr，内容淡化并位移 collapse-shift；展开 collapse-in、收起 collapse-out（DESIGN「输入区内的增减」）。 */
-.pwa-queued-messages-body {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows var(--pwa-duration-collapse-out) var(--pwa-ease-content);
-}
-
-.pwa-queued-messages-body[data-open] {
-  grid-template-rows: 1fr;
-  transition-duration: var(--pwa-duration-collapse-in);
-}
-
-.pwa-queued-messages-body-inner {
-  min-height: 0;
-  overflow: hidden;
-  opacity: 0;
-  transform: translateY(calc(-1 * var(--pwa-collapse-shift) * var(--pwa-motion-shift)));
-  transition: opacity var(--pwa-duration-collapse-out) var(--pwa-ease-content), transform var(--pwa-duration-collapse-out) var(--pwa-ease-content);
-}
-
-.pwa-queued-messages-body[data-open] > .pwa-queued-messages-body-inner {
-  opacity: 1;
-  transform: none;
-  transition-duration: var(--pwa-duration-collapse-in);
 }
 
 .pwa-queued-message-attachments {

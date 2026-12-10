@@ -1,6 +1,9 @@
 # PWA 自动化截图与交互录屏机制方案
 
 > 创建日期：2026-12-05（基线：`main` @ `5edd831` / PWA `0.0.47`）
+>
+> 归档：静态场景清单、重拍守卫、4 条双端录屏及后续界面一致性修复已由 [PR #11](https://github.com/yefengr/pi-deck/pull/11) 合入。本文保留历史方案；场景数量和当前运行命令以截图索引为准。
+>
 > 相关真源：[docs/DESIGN.md](../../DESIGN.md) · [docs/assets/pwa-scenes/README.md](../../assets/pwa-scenes/README.md) · [pwa/AGENTS.md](../../../pwa/AGENTS.md)
 
 ## 1. 目标与结论

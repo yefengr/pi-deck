@@ -645,6 +645,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const onInlinePanelActiveChange = useCallback((active: boolean) => {
     setInlinePanel(previous => !active && previous.scopeKey !== draftKey ? previous : { scopeKey: draftKey, active });
   }, [draftKey]);
+  const [activeQueueScope, setActiveQueueScope] = useState<string | null>(null);
+  const onQueuedDrawerActiveChange = useCallback((active: boolean) => {
+    setActiveQueueScope(previous => active ? draftKey : previous === draftKey ? null : previous);
+  }, [draftKey]);
   useLayoutEffect(() => { if (draftKeyRef.current !== draftKey) { draftVersionRef.current += 1; draftKeyRef.current = draftKey; } }, [draftKey]);
   const piWorking = displayEndpoint?.working === true;
   useLayoutEffect(() => { piWorkingRef.current = piWorking; }, [piWorking]);
@@ -2582,10 +2586,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       ? <TimelineWorkspace timeline={liveViewActive ? liveTimeline : <p ref={attachStandaloneTimeline} className="pwa-chat-empty">{t.chat.noCache}</p>} footer={recoveryComposer ?? <ReadOnlyComposer notice={t.chat.unavailable} modelName={currentModel?.name ?? null} thinking={activeThinking} />} />
       : coldLaunch || activeDevice && displayEndpoint
       ? <TimelineWorkspace timeline={liveTimeline} footer={<>
-        {!coldLaunch ? <PwaMessageActions inlinePanelActive={inlinePanel.scopeKey === draftKey && inlinePanel.active} show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} /> : null}
+        {!coldLaunch ? <PwaMessageActions inlinePanelActive={(inlinePanel.scopeKey === draftKey && inlinePanel.active) || activeQueueScope === draftKey} show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} /> : null}
         {!coldLaunch && showMinimalSessionControls ? <MinimalSessionControls key={liveSourceKey} online currentModel={currentModel} modelPending={pendingAction?.action === "model_set" ? pendingAction.phase : null} modelFeedback={modelFeedback} pingState={pingState} onSetModel={(provider, modelId) => sendCommandAction({ action: "model_set", provider, modelId })} onPing={sendPing} /> : null}
         <MessageComposer onInlinePanelActiveChange={onInlinePanelActiveChange} launchPending={Boolean(launchAttempt && (!coldLaunch || coldLaunch.phase === "launching"))} readOnly={Boolean(coldLaunch)} menuScopeKey={draftKey}
-          topTray={!coldLaunch && toolDetailsSupported ? <QueuedMessagesPanel items={visibleTimelineItems} onCommit={reportQueueCommit} isOnline={connection === "online" && !newSessionPending && !reloadBlocksChat(pendingAction)} isWorking={piWorking} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null}
+          queuedDrawer={!coldLaunch && toolDetailsSupported ? <QueuedMessagesPanel items={visibleTimelineItems} onCommit={reportQueueCommit} onActiveChange={onQueuedDrawerActiveChange} isOnline={connection === "online" && !newSessionPending && !reloadBlocksChat(pendingAction)} isWorking={piWorking} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null}
           attachments={coldLaunch ? [] : attachments.items} canAttach={canAttach} sendingAttachments={!coldLaunch && attachments.snapshot.active}
           attachmentNotice={coldLaunch ? null : attachments.notice} operationHint={coldLaunch || showReloadConnectionHint ? null : operationNotice ?? composerRetryHint ?? composerRecoveryHint ?? resumeDraftHint}
           connectionHint={coldLaunch ? null : composerConnectionHint} sendReady={!switching && !coldLaunch && sendReady} isOnline={!coldLaunch && connection === "online"} isWorking={!coldLaunch && piWorking}

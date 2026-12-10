@@ -518,7 +518,8 @@ export const en = {
   },
   queued: {
     title: "Queued messages",
-    count: (count: number) => `${count} queued messages`,
+    count: (count: number) => count === 1 ? "1 queued message" : `${count} queued messages`,
+    needsAttention: "Needs attention",
     description: (index: number, text: string) => (text ? `queued message ${index}: ${text}` : `queued message ${index}`),
     imageAlt: (index: number, image: number) => `Queued message ${index} image ${image}`,
     insertLabel: (description: string) => `Insert into conversation — ${description}`,

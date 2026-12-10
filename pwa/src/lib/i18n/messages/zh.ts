@@ -521,7 +521,8 @@ export const zh: Messages = {
   },
   queued: {
     title: "排队的消息",
-    count: (count) => `${count} 条排队消息`,
+    count: (count) => `排队 ${count} 条`,
+    needsAttention: "有条目需要关注",
     description: (index, text) => (text ? `第 ${index} 条排队消息：${text}` : `第 ${index} 条排队消息`),
     imageAlt: (index, image) => `第 ${index} 条排队消息的第 ${image} 张图片`,
     insertLabel: (description) => `插入到会话——${description}`,

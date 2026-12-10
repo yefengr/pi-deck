@@ -33,6 +33,7 @@ test.each(["light", "dark"])("status colors follow shared semantics in %s", asyn
       { id: "queued", text: "queued", status: "Queued", canManage: true },
     ]} />
   </>);
+  await screen.getByTestId("queued-messages-toggle").click();
   const secondary = tokenColor("--pwa-secondary");
   const running = tokenColor("--pwa-running");
   const error = tokenColor("--pwa-error");
