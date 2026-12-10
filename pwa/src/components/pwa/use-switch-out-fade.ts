@@ -1,41 +1,79 @@
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { pwaContentEasing, usePwaMotionDuration } from "./use-pwa-motion";
+import { CONTENT_ENTER_OPACITY } from "./use-timeline-enter-fade";
 
 /** 切换在导航退出动画结束后执行；超过这段余量仍未切换，视为关闭被拒绝或手势回弹。 */
 const SWITCH_FALLBACK_MS = 1000;
+
+type PendingSwitch = { mode: "drawer" | "out"; animation: Animation | null; next?: () => void };
 
 /**
  * 切换电脑、Pi 或历史时旧会话先淡出，再换上新内容，桌面与移动端遵循同一节奏。
  * 移动导航随抽屉退出以同一时长与曲线淡出（begin）；没有导航退出的入口先以 switch-out 淡出再切换（run）。
  * 目标真正切换时由调用方在同一次提交中撤销淡出；没有切换（拒绝关闭、回弹、待确认）时恢复原状。
  */
-export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>) {
+export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbackRef?: RefObject<HTMLElement | null>) {
   const drawerDuration = usePwaMotionDuration("--pwa-duration-drawer-out");
   const fadeDuration = usePwaMotionDuration("--pwa-duration-switch-out");
-  const animationRef = useRef<Animation | null>(null);
+  const restoreDuration = usePwaMotionDuration("--pwa-duration-fade");
+  const pendingRef = useRef<PendingSwitch | null>(null);
+  const restoreRef = useRef<Animation | null>(null);
   const timerRef = useRef<number | null>(null);
-  const settle = useCallback(() => {
+  const [switching, setSwitching] = useState(false);
+  // 用户提交可能和选行发生在同一次 DOM 提交前，不能只依赖渲染状态。
+  const isSwitchPending = useCallback(() => pendingRef.current !== null, []);
+  const clear = useCallback(() => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = null;
-    animationRef.current?.cancel();
-    animationRef.current = null;
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    pending?.animation?.cancel();
+    restoreRef.current?.cancel();
+    restoreRef.current = null;
   }, []);
-  const fadeOut = useCallback((duration: number): Animation | null => {
+  const settle = useCallback(() => {
+    clear();
+    setSwitching(false);
+  }, [clear]);
+  const restore = useCallback(() => {
+    const pending = pendingRef.current;
+    if (!pending) return;
+    const list = listRef.current ?? fallbackRef?.current;
+    if (!list || (pending.animation?.effect as KeyframeEffect | null)?.target !== list) { settle(); return; }
+    const opacity = Number(getComputedStyle(list).opacity);
     settle();
-    const list = listRef.current;
+    if (opacity < 1) restoreRef.current = list.animate([{ opacity }, { opacity: 1 }], { duration: restoreDuration, easing: pwaContentEasing(list) });
+  }, [fallbackRef, listRef, restoreDuration, settle]);
+  const fadeOut = useCallback((duration: number): Animation | null => {
+    const list = listRef.current ?? fallbackRef?.current;
     if (!list || typeof list.animate !== "function") return null;
-    const animation = list.animate([{ opacity: getComputedStyle(list).opacity }, { opacity: 0 }], { duration, easing: pwaContentEasing(list), fill: "forwards" });
-    animationRef.current = animation;
-    return animation;
-  }, [listRef, settle]);
+    const opacity = Number(getComputedStyle(list).opacity);
+    restoreRef.current?.cancel();
+    restoreRef.current = null;
+    // 与新内容用同一交接位；未完成的入场从当前画面退场，不回跳到全亮。
+    return list.animate([{ opacity }, { opacity: Math.min(opacity, CONTENT_ENTER_OPACITY) }], { duration, easing: pwaContentEasing(list), fill: "forwards" });
+  }, [fallbackRef, listRef]);
   const begin = useCallback(() => {
-    if (!fadeOut(drawerDuration)) return;
-    timerRef.current = window.setTimeout(settle, drawerDuration + SWITCH_FALLBACK_MS);
-  }, [drawerDuration, fadeOut, settle]);
+    const current = pendingRef.current;
+    if (current?.mode === "drawer") return;
+    // 导航接手时撤回桌面目标，保留已经开始的淡出；没有 WAAPI，抽屉仍会延后切换。
+    const pending: PendingSwitch = { mode: "drawer", animation: current?.animation ?? fadeOut(drawerDuration) };
+    pendingRef.current = pending;
+    setSwitching(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      if (pendingRef.current === pending) restore();
+    }, drawerDuration + SWITCH_FALLBACK_MS);
+  }, [drawerDuration, fadeOut, restore]);
   const run = useCallback((next: () => void) => {
-    // 已随导航退出淡出，或没有可淡出的内容时直接切换。
-    if (animationRef.current) {
+    const current = pendingRef.current;
+    if (current && (current.mode === "drawer" || !current.next)) {
       next();
+      return;
+    }
+    if (current) {
+      // 快速改选只换交接动作，不提前提交，也不重开时钟。
+      current.next = next;
       return;
     }
     const animation = fadeOut(fadeDuration);
@@ -43,9 +81,22 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>) {
       next();
       return;
     }
-    // 淡出期间又选了别的目标时，旧淡出被撤销，finished 拒绝，原目标不再执行。
-    animation.finished.then(() => { if (animationRef.current === animation) next(); }, () => undefined);
-  }, [fadeDuration, fadeOut]);
-  useEffect(() => settle, [settle]);
-  return { begin, run, settle };
+    const pending: PendingSwitch = { mode: "out", animation, next };
+    pendingRef.current = pending;
+    setSwitching(true);
+    animation.finished.then(() => {
+      if (pendingRef.current !== pending) return;
+      const commit = pending.next;
+      pending.next = undefined;
+      // 目标通常在下一次布局提交收尾。未提交时也要恢复，不把后续选择挂在已完成的动画上。
+      timerRef.current = window.setTimeout(() => {
+        if (pendingRef.current === pending) restore();
+      }, fadeDuration);
+      commit?.();
+    }, () => {
+      if (pendingRef.current === pending) settle();
+    });
+  }, [fadeDuration, fadeOut, restore, settle]);
+  useEffect(() => clear, [clear]);
+  return { begin, run, settle, restore, switching, isSwitchPending };
 }

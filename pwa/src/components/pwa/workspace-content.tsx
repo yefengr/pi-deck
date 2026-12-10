@@ -3,6 +3,7 @@ import { CopyCommand, PAIR_COMMAND } from "@/components/pwa/copy-command";
 import { Button } from "@mantine/core";
 import { ChevronRight, CloudOff, Computer, Download, History, Link2, LoaderCircle, Radio, WifiOff } from "lucide-react";
 import { BrandMark } from "@/components/pwa/brand-mark";
+import { OnboardingStepTransition, type OnboardingStepTransitionHandle } from "@/components/pwa/onboarding-step-transition";
 import { InstallSteps, useInstallCopy, usePwaInstall, type InstallOffer } from "@/components/pwa/pwa-install";
 import type { ConnectionHintStage, ConnectionIssueKind } from "@/lib/pwa/connection-hint";
 import { OnlinePiRow } from "@/components/pwa/workspace-view";
@@ -18,6 +19,7 @@ import type { TimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import type { PwaEndpointRecord } from "@/lib/pwa/db";
 import { useI18n } from "@/lib/i18n";
 import { useDelayedVisibility } from "./use-delayed-visibility";
+import type { TimelineEntry } from "./use-timeline-enter-fade";
 
 export { useDelayedVisibility };
 
@@ -33,6 +35,7 @@ export function TimelineWorkspace({ timeline, footer }: { timeline: ReactNode; f
 type HistoryConversationProps = {
   /** 只读历史的真实来源；切换历史时清理上一份展示与阅读器选择。 */
   sourceKey: string;
+  entry?: TimelineEntry;
   /** 手动展开或阅读器打开期间暂停跟随，与在线会话共用阅读锁。 */
   onReadingChange?: (reading: boolean) => void;
   /** 当前已展开的记录（运行时只读投影）。 */
@@ -56,14 +59,14 @@ type HistoryConversationProps = {
  * 只读历史：与在线会话同一个时间线组件与视口，向前翻页、阅读位置与「最新」的行为一致；
  * 只换底部为只读输入区，并标出未保存在此浏览器的区间。
  */
-export function HistoryConversation({ sourceKey, onReadingChange, items, savedEvents, hasEarlier, loadingEarlier, loadEarlierFailed, onLoadEarlier, loading, viewport, modelName, thinking, footer }: HistoryConversationProps) {
+export function HistoryConversation({ sourceKey, entry, onReadingChange, items, savedEvents, hasEarlier, loadingEarlier, loadEarlierFailed, onLoadEarlier, loading, viewport, modelName, thinking, footer }: HistoryConversationProps) {
   const { t } = useI18n();
   const projection = useMemo(() => savedEvents.map((event): TimelineViewItem => ({ kind: "event", event })), [savedEvents]);
   const { gapBefore, missingStart } = useMemo(() => savedRangeGaps(savedEvents), [savedEvents]);
   const skeletonVisible = useDelayedVisibility(loading);
   const following = viewport.followingOutput;
   return <TimelineWorkspace
-    timeline={<MessageList sourceKey={sourceKey} onReadingChange={onReadingChange} items={items} projectionItems={projection} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />}
+    timeline={<MessageList sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />}
     footer={<>
       <PwaMessageActions show={viewport.latestEntryVisible} showRetry={false} showLatest={viewport.latestEntryVisible} unreadOutput={0} onRetry={() => {}} onLatest={viewport.showLatest} />
       {footer === undefined ? <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} /> : footer}
@@ -71,28 +74,29 @@ export function HistoryConversation({ sourceKey, onReadingChange, items, savedEv
   />;
 }
 
-type WorkspaceEmptyStateProps = {
+type WorkspaceStateBodyProps = {
   icon: ReactNode;
   title: string;
   children?: ReactNode;
   detail?: ReactNode;
   action?: ReactNode;
-  /** 首次使用流程的步骤进度，位于图标上方。 */
-  progress?: ReactNode;
   /** 流程换步时把焦点交给新标题，读屏从标题开始读新的一步。 */
   headingRef?: Ref<HTMLHeadingElement>;
 };
 
-/** 主区空状态：阅读列中部偏上，图标、标题、一行说明，最多一个操作。 */
-function WorkspaceEmptyState({ icon, title, children, detail, action, progress, headingRef }: WorkspaceEmptyStateProps) {
-  return <div className={progress ? "pwa-workspace-state pwa-onboarding" : "pwa-workspace-state"}>
-    {progress}
+function WorkspaceStateBody({ icon, title, children, detail, action, headingRef }: WorkspaceStateBodyProps) {
+  return <>
     <span className="pwa-workspace-state-icon" aria-hidden="true">{icon}</span>
     <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h2>
     {children ? <p>{children}</p> : null}
     {detail}
     {action}
-  </div>;
+  </>;
+}
+
+/** 主区空状态：阅读列中部偏上，图标、标题、一行说明，最多一个操作。 */
+function WorkspaceEmptyState(props: WorkspaceStateBodyProps) {
+  return <div className="pwa-workspace-state"><WorkspaceStateBody {...props} /></div>;
 }
 
 /**
@@ -104,6 +108,7 @@ export function UnpairedWorkspace({ onPair }: { onPair: () => void }) {
   const { offer, deferred, setDeferred, install } = usePwaInstall();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const pairRef = useRef<HTMLButtonElement>(null);
+  const transitionRef = useRef<OnboardingStepTransitionHandle>(null);
   // 换步或安装完成后，被点按的按钮随旧的一步卸载：换步时焦点交给新标题，安装后交给「开始配对」。
   const focusAfterChangeRef = useRef<"heading" | "pair" | null>(null);
   useEffect(() => {
@@ -113,28 +118,38 @@ export function UnpairedWorkspace({ onPair }: { onPair: () => void }) {
     if (target === "pair") pairRef.current?.focus();
   }, [offer, deferred]);
 
-  if (offer && !deferred) return <InstallStep
-    offer={offer}
-    headingRef={headingRef}
-    onInstall={() => { focusAfterChangeRef.current = "pair"; void install(); }}
-    onContinue={() => { focusAfterChangeRef.current = "heading"; setDeferred(true); }}
-  />;
-
-  const n = t.install;
   const pairButton = <Button ref={pairRef} type="button" onClick={onPair}>{t.workspace.startPairing}</Button>;
-  return <WorkspaceEmptyState
-    icon={<Link2 size={24} />}
-    title={offer ? n.pairTitle : t.workspace.unpairedTitle}
-    detail={<CopyCommand command={PAIR_COMMAND} />}
-    action={offer
-      ? <div className="pwa-onboarding-actions">
-        {pairButton}
-        <Button type="button" variant="transparent" onClick={() => { focusAfterChangeRef.current = "heading"; setDeferred(false); }}>{n.backToInstall}</Button>
-      </div>
-      : pairButton}
-    progress={offer ? <OnboardingProgress step={2} /> : undefined}
-    headingRef={offer ? headingRef : undefined}
-  >{t.workspace.unpairedBody}</WorkspaceEmptyState>;
+  const pairBody = {
+    icon: <Link2 size={24} />,
+    detail: <CopyCommand command={PAIR_COMMAND} />,
+    children: t.workspace.unpairedBody,
+  };
+  if (!offer) return <WorkspaceEmptyState {...pairBody} title={t.workspace.unpairedTitle} action={pairButton} />;
+
+  const changeStep = (nextDeferred: boolean) => {
+    transitionRef.current?.capture();
+    focusAfterChangeRef.current = "heading";
+    setDeferred(nextDeferred);
+  };
+  const step = deferred ? 2 : 1;
+  return <div className="pwa-workspace-state pwa-onboarding">
+    <OnboardingProgress step={step} />
+    <OnboardingStepTransition ref={transitionRef} step={step} offer={offer}>
+      {deferred ? <WorkspaceStateBody {...pairBody}
+        title={t.install.pairTitle}
+        headingRef={headingRef}
+        action={<div className="pwa-onboarding-actions">
+          {pairButton}
+          <Button type="button" variant="transparent" onClick={() => changeStep(false)}>{t.install.backToInstall}</Button>
+        </div>}
+      /> : <InstallStep
+        offer={offer}
+        headingRef={headingRef}
+        onInstall={() => { focusAfterChangeRef.current = "pair"; void install(); }}
+        onContinue={() => changeStep(true)}
+      />}
+    </OnboardingStepTransition>
+  </div>;
 }
 
 const ONBOARDING_STEPS = 2;
@@ -153,7 +168,7 @@ function OnboardingProgress({ step }: { step: number }) {
 function InstallStep({ offer, headingRef, onInstall, onContinue }: { offer: InstallOffer; headingRef: Ref<HTMLHeadingElement>; onInstall: () => void; onContinue: () => void }) {
   const n = useI18n().t.install;
   const { title, lead } = useInstallCopy(offer);
-  return <WorkspaceEmptyState
+  return <WorkspaceStateBody
     icon={<span className="pwa-onboarding-mark"><BrandMark size={24} /></span>}
     title={title}
     detail={<InstallSteps offer={offer} thenPair />}
@@ -161,9 +176,8 @@ function InstallStep({ offer, headingRef, onInstall, onContinue }: { offer: Inst
       {offer === "prompt" ? <Button type="button" leftSection={<Download size={16} />} onClick={onInstall}>{n.install}</Button> : null}
       <Button type="button" variant="transparent" onClick={onContinue}>{n.useInBrowser}</Button>
     </div>}
-    progress={<OnboardingProgress step={1} />}
     headingRef={headingRef}
-  >{lead}</WorkspaceEmptyState>;
+  >{lead}</WorkspaceStateBody>;
 }
 
 export function NoPiWorkspace({ onViewHistory }: { onViewHistory?: () => void }) {

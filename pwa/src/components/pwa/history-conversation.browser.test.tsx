@@ -241,9 +241,14 @@ test("shows a loading state instead of the empty hint until saved records are re
     resolve(savedRecords(30));
     await expect.poll(() => renderedRecords().length).toBe(30);
 
-    vi.mocked(loadTimeline).mockResolvedValueOnce([]);
-    flushSync(() => { void api.openHistory({ ...target, sessionId: "empty" }); });
-    await expect.element(screen.getByText("No records to display.", { exact: true })).toBeVisible();
+    const animate = vi.spyOn(HTMLElement.prototype, "animate");
+    try {
+      vi.mocked(loadTimeline).mockResolvedValueOnce([]);
+      flushSync(() => { void api.openHistory({ ...target, sessionId: "empty" }); });
+      await expect.element(screen.getByText("No records to display.", { exact: true })).toBeVisible();
+      const fades = animate.mock.calls.filter((_, index) => animate.mock.contexts[index] === list());
+      expect(fades.map(([frames]) => frames)).toEqual([[{ opacity: 0.32 }, { opacity: 1 }]]);
+    } finally { animate.mockRestore(); }
   } finally { await screen.unmount(); }
 });
 

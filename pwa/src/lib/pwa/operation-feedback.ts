@@ -31,7 +31,15 @@ export type CompactionNotice = { id: string; sessionId: string; afterSeq: number
 /** 输入区提示行的文字操作（如连接问题的「立即重试」）。 */
 export type OperationHintAction = { label: string; onAction: () => void; disabled?: boolean };
 /** 输入区提示行：进行中的操作只由旋转图标表达，文字保持中性色。 */
-export type OperationHint = { text: string; tone: "running" | "neutral"; busy: boolean; exitImmediately?: boolean; action?: OperationHintAction };
+export type OperationHint = {
+  text: string;
+  tone: "running" | "neutral";
+  busy: boolean;
+  /** 同一语义状态共用键：不含翻译、计数或回调。 */
+  transitionKey?: string;
+  exitImmediately?: boolean;
+  action?: OperationHintAction;
+};
 type OperationHintMessages = {
   creatingSession: string; compacting: string;
   compactCancelled: string; compactFailed: string; unknown: string;
@@ -40,14 +48,14 @@ type OperationHintMessages = {
 
 /** 新建、停止与配置确认的提示；压缩由时间线负责，不在这里出现。 */
 export function operationHint(pending: PendingSessionAction | null, stop: PendingStop | null, messages: OperationHintMessages): OperationHint | null {
-  if (pending?.action === "session_new" && pending.phase !== "unknown") return { text: messages.creatingSession, tone: "running", busy: true };
-  if (stop?.unknown) return { text: messages.stopUnknown, tone: "neutral", busy: false };
+  if (pending?.action === "session_new" && pending.phase !== "unknown") return { text: messages.creatingSession, tone: "running", busy: true, transitionKey: "operation:new-pending" };
+  if (stop?.unknown) return { text: messages.stopUnknown, tone: "neutral", busy: false, transitionKey: "operation:stop-unknown" };
   if (!pending) return null;
-  if (pending.action === "session_new") return { text: messages.newUnknown, tone: "neutral", busy: false };
+  if (pending.action === "session_new") return { text: messages.newUnknown, tone: "neutral", busy: false, transitionKey: "operation:new-unknown" };
   if (pending.action === "session_compact") return pending.phase === "unknown"
-    ? { text: messages.unknown, tone: "neutral", busy: false } : null;
+    ? { text: messages.unknown, tone: "neutral", busy: false, transitionKey: "operation:compact-unknown" } : null;
   if ((pending.action === "model_set" || pending.action === "thinking_set") && pending.phase === "unknown") {
-    return { text: messages.configUnknown, tone: "neutral", busy: false };
+    return { text: messages.configUnknown, tone: "neutral", busy: false, transitionKey: "operation:config-unknown" };
   }
   return null;
 }

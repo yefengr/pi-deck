@@ -106,7 +106,7 @@ function TurnActivitySlot({ working }: { working: boolean }) {
 /** 压缩进行中沿用 Working 行的高度与字号，避免与终态切换时跳动。 */
 export function CompactionStatus() {
   const { t } = useI18n();
-  return <p className="pwa-thinking-status pwa-compaction-status" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.operationFeedback.compacting}</p>;
+  return <p className="pwa-thinking-status pwa-compaction-status" role="status"><span className="pwa-activity-visual"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.operationFeedback.compacting}</span></p>;
 }
 
 /** 压缩终态是本地提示，不是会话记录；文案按当前语言渲染，切换语言即时生效。 */
@@ -114,7 +114,7 @@ export function CompactionNoticeRow({ notice }: { notice: CompactionNotice }) {
   const { t } = useI18n();
   const text = notice.kind === "failed" ? t.operationFeedback.compactFailed
     : notice.kind === "cancelled" ? t.operationFeedback.compactCancelled : t.operationFeedback.unknown;
-  return <p className={`pwa-compaction-notice${notice.kind === "failed" ? " is-error" : ""}`} role="status">{text}</p>;
+  return <p className={`pwa-compaction-notice${notice.kind === "failed" ? " is-error" : ""}`} role="status" data-compaction-id={notice.id}><span className="pwa-compaction-result">{text}</span></p>;
 }
 
 export function GapNotice() {

@@ -130,7 +130,8 @@ export function useAgentRetry(id: () => string, getCancelScope: (channel: Channe
   if (view && view.seconds > 0) {
     const { waiting, seconds, cancel: phase } = view;
     const feedback = phase === "forbidden" ? messages.forbidden : phase === "unconfirmed" ? messages.unconfirmed : null;
-    hint = { text: feedback ?? messages.waiting(waiting.attempt, waiting.max_attempts, seconds), tone: feedback ? "neutral" : "running", busy: !feedback,
+    const transitionKey = phase ? `agent-retry:cancel-${phase}` : waiting.can_cancel ? "agent-retry:cancelable" : "agent-retry:waiting";
+    hint = { text: feedback ?? messages.waiting(waiting.attempt, waiting.max_attempts, seconds), tone: feedback ? "neutral" : "running", busy: !feedback, transitionKey,
       action: waiting.can_cancel && (!phase || phase === "pending") ? { label: messages.cancel, onAction: cancel, disabled: phase === "pending" } : undefined };
   }
   return { clear, subscribe, receive, hint };

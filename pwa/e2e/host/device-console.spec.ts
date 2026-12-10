@@ -224,9 +224,15 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队�
     const stopped = sessionRows(nav, "stopped");
     await expect(stopped).toHaveCount(1);
     await selectSession(stopped);
+    await expect(stopped.locator(".pwa-chat-session-select")).toHaveAttribute("aria-current", "true");
     const resumedPrompt = "恢复原会话后的首条消息";
     await submitFirstMessage(page, resumedPrompt);
     await expect.poll(() => senderMessages().map((message) => message?.text)).toEqual([firstPrompt, resumedPrompt]);
+    const controlRequests = wire.sent.filter((frame) => frame.purpose === "control").map(inner);
+    expect(controlRequests.filter((frame) => frame?.type === "resume_slot")).toEqual([
+      expect.objectContaining({ slot_id: original.slot_id, session_id: original.session_id }),
+    ]);
+    expect(controlRequests.filter((frame) => frame?.type === "start_slot")).toHaveLength(1);
     await expect(reply(page)).toHaveCount(3);
     const resumed = (await world.cli("ps"))[0];
     expect(resumed).toMatchObject({ slot_id: original.slot_id, session_id: original.session_id });

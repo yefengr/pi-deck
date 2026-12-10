@@ -1,5 +1,5 @@
 import type { ClientFrame, SequencedTimelineEvent, ServerFrame, WireModel } from "@pi-deck/protocol/session";
-import { CONVERSATION_REPLY_CHUNKS } from "./conversation-data";
+import { CONVERSATION_REPLY_CHUNKS, CONVERSATION_THINKING_TITLE } from "./conversation-data";
 import { DEMO_BASE_MS, DEMO_GROUP, DEMO_LEAF_ID, DEMO_SENDER, DEMO_SESSION_ID, DEMO_TOOL, DEMO_TOOL_PATH } from "./demo-data";
 import { SessionReplies } from "./session-replies";
 
@@ -13,12 +13,15 @@ const MORE_MODELS: WireModel[] = [
 ];
 const STREAM_CHUNK_DELAY_MS = 1_200;
 const FIRST_USER_ID = "recording-conversation-user";
+const THINKING_ID = "recording-conversation-think";
+const THINKING_TEXT = `**${CONVERSATION_THINKING_TITLE}**\n先看侧栏与移动导航是否共用同一个会话恢复入口。`;
 const ASSISTANT_PARTIAL_ID = "recording-conversation-answer:assistant:0";
 
 type Effects = { setWorking(working: boolean): void; publish(frame: ServerFrame): void };
 type Message = Extract<ClientFrame, { type: "user_message" }>;
 type ClearQueue = Extract<ClientFrame, { type: "queued_message_clear" }>;
 type QueueSnapshot = Extract<ServerFrame, { type: "queued_message_state" }>;
+type CompactionStatus = Extract<ServerFrame, { type: "compaction_activity" }>["status"];
 
 const direct = (frame: ClientFrame) => ({ protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id });
 
@@ -28,7 +31,7 @@ export class ConversationReplies extends SessionReplies {
   private readonly queue = new Map<string, QueueSnapshot["items"][number]>();
   private snapshotVersion = 0;
   private channelId?: string;
-  private phase: "idle" | "tool" | "stream" = "idle";
+  private phase: "idle" | "waiting" | "thinking" | "tool" | "stream" | "final-reply" | "ended" | "compaction-failing" | "compaction-failed" | "compaction-cancelling" | "done" = "idle";
   private streamTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly effects: Effects) {
@@ -56,11 +59,50 @@ export class ConversationReplies extends SessionReplies {
     }
   }
 
-  advanceStream(): void {
-    if (this.phase !== "tool" || !this.channelId) return;
+  /** 由录屏节点释放真实协议帧，每个状态都可见，不依赖机器速度猜测首包延迟。 */
+  advance(): void {
+    if (!this.channelId) throw new Error("录屏会话尚未握手");
+    if (this.phase === "waiting") {
+      this.phase = "thinking";
+      this.effects.publish({ ...SCOPE, group_id: DEMO_GROUP, type: "timeline_partial", partial_id: `${THINKING_ID}:thinking:0`,
+        kind: "thinking", status: "delta", delta: THINKING_TEXT });
+    } else if (this.phase === "thinking") {
+      this.phase = "tool";
+      this.effects.publish(this.record({ ...TURN, kind: "assistant", event_id: THINKING_ID, event_seq: 2,
+        status: "complete", timestamp: DEMO_BASE_MS + 2_000, blocks: [{ type: "thinking", text: THINKING_TEXT }] }));
+      this.effects.publish({ ...SCOPE, ...TOOL, group_id: DEMO_GROUP, type: "timeline_partial", partial_id: "recording-navigation-read:live",
+        kind: "tool", status: "running" });
+    } else if (this.phase === "tool") {
+      this.advanceStream();
+    } else if (this.phase === "stream") {
+      this.phase = "final-reply";
+      this.effects.publish(this.record({ ...TURN, kind: "assistant", event_id: "recording-conversation-answer", event_seq: 4,
+        status: "complete", timestamp: DEMO_BASE_MS + 4_000, blocks: [{ type: "text", text: CONVERSATION_REPLY_CHUNKS.join("") }] }));
+    } else if (this.phase === "final-reply") {
+      this.phase = "ended";
+      this.effects.publish(this.record({ ...TURN, kind: "run_end", event_id: "recording-conversation-end", event_seq: 5,
+        status: "complete", timestamp: DEMO_BASE_MS + 5_000 }));
+      this.effects.setWorking(false);
+    } else if (this.phase === "ended" || this.phase === "compaction-failed") {
+      this.phase = this.phase === "ended" ? "compaction-failing" : "compaction-cancelling";
+      this.publishCompaction("running");
+    } else if (this.phase === "compaction-failing" || this.phase === "compaction-cancelling") {
+      const failed = this.phase === "compaction-failing";
+      this.phase = failed ? "compaction-failed" : "done";
+      this.publishCompaction(failed ? "failed" : "cancelled");
+    } else {
+      throw new Error(`录屏会话无法从 ${this.phase} 继续`);
+    }
+  }
+
+  private publishCompaction(status: CompactionStatus): void {
+    this.effects.publish({ ...SCOPE, type: "compaction_activity", reason: "threshold", status });
+  }
+
+  private advanceStream(): void {
     this.phase = "stream";
-    this.effects.publish(this.record({ ...TURN, ...TOOL, kind: "tool", event_id: "recording-navigation-read", event_seq: 2,
-      status: "complete", timestamp: DEMO_BASE_MS + 2_000 }));
+    this.effects.publish(this.record({ ...TURN, ...TOOL, kind: "tool", event_id: "recording-navigation-read", event_seq: 3,
+      status: "complete", timestamp: DEMO_BASE_MS + 3_000 }));
     const partial = (delta: string): ServerFrame => ({ ...SCOPE, group_id: DEMO_GROUP, type: "timeline_partial",
       kind: "assistant", partial_id: ASSISTANT_PARTIAL_ID, status: "delta", delta });
     this.effects.publish(partial(CONVERSATION_REPLY_CHUNKS[0]));
@@ -88,7 +130,7 @@ export class ConversationReplies extends SessionReplies {
         editable: true, insertable: true, created_at: DEMO_BASE_MS + this.snapshotVersion * 1_000 });
       return [{ ...receipt, status: "accepted" }, this.queueSnapshot()];
     }
-    this.phase = "tool";
+    this.phase = "waiting";
     this.effects.setWorking(true);
     const user = { group_id: DEMO_GROUP, blocks: [{ type: "text" as const, text: frame.text }], origin: "pwa" as const,
       sender_ref: DEMO_SENDER, delivery: "normal" as const };
@@ -97,8 +139,6 @@ export class ConversationReplies extends SessionReplies {
       { ...receipt, status: "committed", message_id: FIRST_USER_ID, group_id: DEMO_GROUP },
       this.record({ ...TURN, ...user, kind: "user", event_id: FIRST_USER_ID, message_id: FIRST_USER_ID, event_seq: 1,
         status: "committed", timestamp: DEMO_BASE_MS + 1_000 }),
-      { ...SCOPE, ...TOOL, group_id: DEMO_GROUP, type: "timeline_partial", partial_id: "recording-navigation-read:live",
-        kind: "tool", status: "running" },
     ];
   }
 

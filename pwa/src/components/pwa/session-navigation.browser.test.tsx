@@ -37,7 +37,7 @@ function navigation(onEvent: (name: string) => void): WorkspaceNavigationProps {
     chat: {
       online: [online], offline: [offline, unknown], selectedKey: unknown.key, busy: false,
       moreSlots: [travel.deviceId],
-      onNew: () => onEvent("new"), onRefresh: () => onEvent("refresh"), onSelect: (row) => onEvent(`select:${row.key}`),
+      onNew: () => onEvent("new"), onRefresh: () => onEvent("refresh"), onSelect: (row) => onEvent(`select:${row.key}`), onReselect: () => onEvent("reselect"),
       onStop: (row) => onEvent(`stop:${row.key}`), onResume: (row) => onEvent(`resume:${row.key}`),
       onMoreSlots: (id) => onEvent(`more:${id}`),
     },
@@ -126,10 +126,12 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     expect(events).toEqual(["stop:live", "resume:saved"]);
     const uncertain = screen.getByTestId("chat-session-row").filter({ hasText: unknown.title });
     await expect.element(uncertain.getByTestId("chat-session-menu")).not.toBeInTheDocument();
-    await expect.element(uncertain.getByRole("button", { name: unknown.title })).toHaveAttribute("aria-current", "true");
+    const current = uncertain.getByRole("button", { name: unknown.title });
+    await current.click();
+    await expect.element(current).toHaveAttribute("aria-current", "true");
     await screen.getByTestId("chat-refresh").click();
     await screen.getByTestId("chat-more-slots").click();
-    expect(events).toEqual(["stop:live", "resume:saved", "refresh", "more:travel"]);
+    expect(events).toEqual(["stop:live", "resume:saved", "reselect", "refresh", "more:travel"]);
     expect(screen.getByTestId("chat-new").element().parentElement?.nextElementSibling).toBe(
       screen.getByRole("heading", { name: "Online sessions" }).element().parentElement,
     );
@@ -161,6 +163,20 @@ function SheetHarness({ onEvent }: { onEvent: (event: string) => void }) {
     <SessionSheet {...navigation(onEvent)} onClose={() => setOpened(false)} opened={opened} focusOrigin={origin} />
   </>;
 }
+
+test("reselecting the current session keeps the navigation drawer open", async () => {
+  await page.viewport(390, 800);
+  const events: string[] = [];
+  const screen = await renderPwa(<SheetHarness onEvent={(event) => events.push(event)} />);
+  try {
+    await screen.getByRole("button", { name: "Open chat navigation" }).click();
+    const current = screen.getByRole("button", { name: unknown.title });
+    await current.click();
+    await expect.element(current).toHaveAttribute("aria-current", "true");
+    expect(events).toEqual(["reselect"]);
+    await expect.element(screen.getByTestId("chat-new")).toBeVisible();
+  } finally { await screen.unmount(); }
+});
 
 test("touch navigation keeps the new-session icon and label left-aligned", async () => {
   await page.viewport(390, 800);

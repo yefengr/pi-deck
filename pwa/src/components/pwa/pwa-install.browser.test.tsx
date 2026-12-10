@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
@@ -139,8 +140,13 @@ test("keeps the single pairing state when Pi Deck cannot be installed from this 
   await expect.element(screen.getByRole("button", { name: "Start pairing" })).toHaveAttribute("data-variant", "filled");
 });
 
-test("walks an iPhone user through installing and pairing as two separate steps", async () => {
-  const screen = await renderPwa(<DeferrableInstall offer="ios" />);
+test.each([1280, 390])("hands off the iPhone install and pairing steps at %ipx", async (width) => {
+  await page.viewport(width, 844);
+  const screen = await renderPwa(<div className="pwa-main"><DeferrableInstall offer="ios" /></div>);
+  const state = document.querySelector<HTMLElement>(".pwa-onboarding")!;
+  const progress = state.querySelector(".pwa-onboarding-progress")!;
+  const progressTop = progress.getBoundingClientRect().top;
+  expect(state.querySelector(".pwa-onboarding-step")!.getAnimations()).toHaveLength(0);
 
   const installHeading = screen.getByRole("heading", { name: "Add to Home Screen" });
   await expect.element(installHeading).toBeVisible();
@@ -156,6 +162,9 @@ test("walks an iPhone user through installing and pairing as two separate steps"
   const pairHeading = screen.getByRole("heading", { name: "Pair a computer" });
   await expect.element(pairHeading).toHaveFocus();
   await expect.element(screen.getByText("Step 2 of 2")).toBeVisible();
+  expect(state.querySelector(".pwa-onboarding-progress")).toBe(progress);
+  expect(progress.getBoundingClientRect().top).toBe(progressTop);
+  expect(state.scrollWidth).toBeLessThanOrEqual(state.clientWidth);
   await expect.element(screen.getByText("pi-deck pair")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Start pairing" })).toHaveAttribute("data-variant", "filled");
   await expect.element(screen.getByRole("heading", { name: "Add to Home Screen" })).not.toBeInTheDocument();
@@ -163,6 +172,55 @@ test("walks an iPhone user through installing and pairing as two separate steps"
   await screen.getByRole("button", { name: "Back to install steps" }).click();
   await expect.element(screen.getByRole("heading", { name: "Add to Home Screen" })).toHaveFocus();
   await expect.element(screen.getByRole("button", { name: "Start pairing" })).not.toBeInTheDocument();
+});
+
+test("reverses an in-flight step fade from both displayed opacities without leaving an actionable copy", async () => {
+  const screen = await renderPwa(<DeferrableInstall offer="prompt" />);
+  const stage = document.querySelector<HTMLElement>(".pwa-onboarding-stage")!;
+  const leaving = stage.querySelector<HTMLElement>(".pwa-onboarding-leaving")!;
+  const activeStep = () => stage.querySelector<HTMLElement>(":scope > .pwa-onboarding-step")!;
+  const animations = () => [activeStep(), leaving.firstElementChild!].map((layer) => layer.getAnimations()[0]!);
+  const opacity = (layer: Element) => Number(getComputedStyle(layer).opacity);
+  const clickNow = (name: string) => flushSync(() => (screen.getByRole("button", { name }).element() as HTMLButtonElement).click());
+  const pauseAt = (fraction: number) => {
+    const both = animations();
+    for (const animation of both) {
+      animation.pause();
+      animation.currentTime = Number(animation.effect!.getTiming().duration) * fraction;
+    }
+    return both;
+  };
+
+  screen.getByRole("button", { name: "Use in browser for now" }).element().id = "install-action";
+  clickNow("Use in browser for now");
+  expect(document.activeElement).toBe(activeStep().querySelector("h2"));
+  expect(leaving.inert).toBe(true);
+  expect(leaving.getAttribute("aria-hidden")).toBe("true");
+  expect(getComputedStyle(leaving).pointerEvents).toBe("none");
+  expect(leaving.querySelector("[id]")).toBeNull();
+  leaving.querySelector("button")!.focus();
+  expect(document.activeElement).toBe(activeStep().querySelector("h2"));
+  expect(screen.getByRole("button", { name: "Use in browser for now" }).query()).toBeNull();
+
+  const first = pauseAt(0.35);
+  const beforeReverse = [opacity(activeStep()), opacity(leaving.firstElementChild!)];
+  expect(beforeReverse.every((value) => value > 0 && value < 1)).toBe(true);
+  clickNow("Back to install steps");
+  expect(document.activeElement).toBe(activeStep().querySelector("h2"));
+  expect(first.map((animation) => animation.playState)).toEqual(["idle", "idle"]);
+  const second = pauseAt(0);
+  expect(opacity(activeStep())).toBeCloseTo(beforeReverse[1]!, 4);
+  expect(opacity(leaving.firstElementChild!)).toBeCloseTo(beforeReverse[0]!, 4);
+  expect(leaving.childElementCount).toBe(1);
+
+  clickNow("Use in browser for now");
+  expect(second.map((animation) => animation.playState)).toEqual(["idle", "idle"]);
+  expect(leaving.childElementCount).toBe(1);
+  expect(screen.getByText("Step 2 of 2").element()).toBeInTheDocument();
+  expect(document.activeElement).toBe(activeStep().querySelector("h2"));
+  for (const animation of animations()) animation.finish();
+  await expect.poll(() => leaving.childElementCount).toBe(0);
+  expect(opacity(activeStep())).toBe(1);
 });
 
 test("hands focus to pairing after the install prompt removes the install step", async () => {
@@ -176,6 +234,7 @@ test("hands focus to pairing after the install prompt removes the install step",
   await install.click();
   await expect.element(screen.getByRole("heading", { name: "No computers paired yet" })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Start pairing" })).toHaveFocus();
+  expect(document.querySelector(".pwa-onboarding-stage")).toBeNull();
 });
 
 test("fits the install step and its actions inside a 390px phone width", async () => {

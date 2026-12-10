@@ -126,7 +126,7 @@ test.each(cases)("a painted spinner keeps Working hidden through collapse frames
   expect(head().querySelector(".pwa-process-working")).toBeNull();
   const previous = [completed("a"), completed("b"), running("c")];
   update(previous);
-  expect(snapshot()).toMatchObject({ spinner: true, working: false });
+  await expect.poll(snapshot).toMatchObject({ spinner: true, working: false });
   const next: TimelineEvent = { ...scope, group_id: "next", event_id: "next-user", message_id: "next-user", timestamp: 2, kind: "user", status: "committed", origin: "pwa", sender_ref: "me", delivery: "normal", blocks: [{ type: "text", text: "Next turn" }] };
   update([...previous, { kind: "event", event: next }]);
   // 旧轮过程组的转动图标不能压制新轮的末尾兜底。
@@ -193,8 +193,14 @@ test.each(cases)("completed to running heading suppresses Working immediately at
   expect(snapshot().details).toBe(false);
   const runningBottom = snapshot().bottom;
   update([completed("a")]);
+  const oldIcon = head().querySelector(".pwa-process-head-outgoing svg");
+  expect(oldIcon).toHaveClass("lucide-loader-circle");
+  expect(oldIcon).not.toHaveClass("pwa-spin");
+  expect(oldIcon?.closest("[inert]")?.getAttribute("aria-hidden")).toBe("true");
   expect(snapshot()).toMatchObject({ spinner: false, bottom: runningBottom });
   await workingAfterIdle();
   const frames = await sampleTransition(() => update([completed("a"), ...["b", "c", "d", "e"].map(running)]));
-  for (const frame of frames) expect(frame).toMatchObject({ spinner: true, working: false, bottom: runningBottom });
+  for (const frame of frames) expect(frame).toMatchObject({ working: false, bottom: runningBottom });
+  // 起始帧允许新图标透明；一旦绘出，它就接管可见运行提示。
+  expect(frames.at(-1)).toMatchObject({ spinner: true });
 });

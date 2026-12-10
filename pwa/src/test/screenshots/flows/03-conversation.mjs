@@ -1,5 +1,5 @@
 import { expect } from "playwright/test";
-import { CONVERSATION_FOLLOWUPS, CONVERSATION_QUESTION, CONVERSATION_REPLY_CHUNKS } from "../shared/conversation-data.ts";
+import { CONVERSATION_FOLLOWUPS, CONVERSATION_QUESTION, CONVERSATION_REPLY_CHUNKS, CONVERSATION_THINKING_TITLE } from "../shared/conversation-data.ts";
 import { DEMO_TITLE, DEMO_TOOL_PATH } from "../shared/demo-data.ts";
 
 export async function runConversation({ page, url, layout, step }) {
@@ -10,6 +10,8 @@ export async function runConversation({ page, url, layout, step }) {
   const messageList = main.locator(".pwa-message-list");
   const process = messageList.locator(".pwa-process-group");
   const processHead = process.locator(".pwa-process-head");
+  const working = messageList.locator(".pwa-turn-activity[data-working]");
+  const advanceOutput = () => page.evaluate(() => window.__pwaRecording.advanceConversation());
   const reply = messageList.locator(".pwa-message.assistant.partial");
   const stop = main.getByRole("button", { name: "停止当前任务", exact: true });
   const queue = main.getByRole("region", { name: "排队的消息", exact: true });
@@ -30,7 +32,7 @@ export async function runConversation({ page, url, layout, step }) {
 
   await step("打开在线空会话", async () => {
     await page.goto(url);
-    const title = mobile ? main.locator(".pwa-session-trigger") : main.getByRole("heading", { level: 1 });
+    const title = mobile ? main.locator(".pwa-session-trigger") : main.locator(".pwa-title-bar").getByRole("heading", { level: 1 });
     await expect(title).toContainText(DEMO_TITLE);
     await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
     await expect(main.getByRole("button", { name: "Pi 命令", exact: true })).toBeEnabled();
@@ -38,11 +40,23 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(process).toHaveCount(0);
     await expect(queue).toHaveCount(0);
   });
-  await step("发送消息，折叠的过程组实时显示运行工具", async () => {
+  await step("发送第一条消息，等待首包时显示 Working", async () => {
     await send(CONVERSATION_QUESTION);
     await expect(messageList.locator(".pwa-message.user:not(.pending)")).toContainText(CONVERSATION_QUESTION);
+    await expect(working).toBeVisible();
+    await expect(process).toHaveCount(0);
+  });
+  await step("首包显示思考，交接自 Working", async () => {
+    await advanceOutput();
+    await expect(processHead).toHaveAttribute("aria-expanded", "false");
+    await expect(processHead).toContainText(CONVERSATION_THINKING_TITLE);
+  });
+  await step("思考接到工具，过程组保持折叠", async () => {
+    await advanceOutput();
+    await expect(process).toHaveCount(1);
     await expect(processHead).toHaveAttribute("aria-expanded", "false");
     await expect(processHead).toContainText(DEMO_TOOL_PATH);
+    await expect(working).toHaveCount(0);
     await expect(process.locator(".pwa-process-details")).toHaveCount(0);
     await expect(reply).toHaveCount(0);
     await expect(stop).toBeEnabled();
@@ -53,7 +67,7 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(process.locator('.pwa-tool-card[data-tool-status="running"]').getByRole("button", { name: DEMO_TOOL_PATH })).toBeVisible();
   });
   await step("开始流式回复，过程组保持手动展开", async () => {
-    await page.evaluate(() => window.__pwaRecording.advanceConversation());
+    await advanceOutput();
     await expect(reply.getByText(CONVERSATION_REPLY_CHUNKS[0], { exact: true })).toBeVisible();
     await expect(processHead).toHaveAttribute("aria-expanded", "true");
   });
@@ -116,10 +130,37 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(modelSettings).toHaveCount(0);
   });
 
+  await step("正文定稿，等待轮次结束前显示 Working", async () => {
+    await page.keyboard.press("Escape");
+    await expect(models).toHaveCount(0);
+    await advanceOutput();
+    await expect(reply).toHaveCount(0);
+    await expect(working).toBeVisible();
+    await expect(messageList.locator(".pwa-turn-meta")).toHaveCount(0);
+  });
+  await step("实际轮次结束，Working 交接到完成时间", async () => {
+    await advanceOutput();
+    await expect(messageList.locator(".pwa-turn-meta time")).toBeVisible();
+    await expect(working).toHaveCount(0);
+  });
+  const compacting = messageList.locator(".pwa-compaction-status");
+  const compactionNotice = messageList.locator(".pwa-compaction-notice");
+  for (const [outcome, notice] of [["失败", "未能压缩上下文。"], ["取消", "已取消压缩"]]) {
+    await step(`开始压缩上下文，等待${outcome}结果`, async () => {
+      await advanceOutput();
+      await expect(compacting).toBeInViewport();
+    });
+    await step(`压缩${outcome}，显示真实终态`, async () => {
+      await advanceOutput();
+      await expect(compactionNotice.filter({ hasText: notice })).toBeInViewport();
+      await expect(compacting).toHaveCount(0);
+    });
+  }
+
   const protocol = await audit();
   expect(protocol.session.requests).toMatchObject({ user_message: 3, queued_message_clear: 1 });
   for (const type of ["session_hello", "list_commands", "list_models"]) expect(protocol.session.requests[type]).toBeGreaterThan(0);
-  expect(protocol.session.responses).toMatchObject({ user_message_started: 1, timeline_event: 2, timeline_partial: 3 });
+  expect(protocol.session.responses).toMatchObject({ user_message_started: 1, timeline_event: 5, timeline_partial: 4, compaction_activity: 4 });
   for (const type of ["session_ready", "models_list", "commands_list"]) expect(protocol.session.responses[type]).toBeGreaterThan(0);
   expect(protocol.session.responses.queued_message_state).toBeGreaterThanOrEqual(4);
   expect(protocol.session.responses.user_message_status).toBeGreaterThanOrEqual(4);

@@ -243,7 +243,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const sendDisabled = launchPending || (newSession && modelExitPending) || !sendReady || !isOnline
     || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach);
   const canSubmit = () => !sendDisabled && !sendPendingRef.current && !(newSession && commitPendingRef.current);
-  const hint = operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false } : connectionHint);
+  const hint = operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false, transitionKey: "attachment-notice" } : connectionHint);
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit()) return;
@@ -353,7 +353,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
             currentModel={commandCurrentModel} currentModelFallback={commandCurrentModelFallback} thinking={commandThinking} availableThinkingLevels={commandAvailableThinkingLevels}
             onSetModel={model => commit("model", () => onSetModel(model))} onSetThinking={level => commit("model", () => onSetThinking(level))} />}
       </ComposerInlinePanel>
-      <ComposerHint hint={hint} />
+      <ComposerHint hint={hint} focusFallbackRef={textareaRef} />
       <ComposerAttachmentTiles items={attachments} disabled={launchPending || newSessionPending} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
       <Textarea ref={textareaRef} className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} data-composer-overlay-scope={providerId}
         resize="none" value={draft} onChange={handleDraftChange} onKeyDown={handleTextareaKeyDown} onBlur={handleTextareaBlur}

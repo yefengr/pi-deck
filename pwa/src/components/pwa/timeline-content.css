@@ -20,9 +20,9 @@
 .pwa-row-enter { animation: pwa-row-enter var(--pwa-duration-message-in) var(--pwa-ease-content); }
 @keyframes pwa-row-enter { from { opacity: 0; } to { opacity: 1; } }
 /* 在线会话新结束一轮时完成时间淡入，只改透明度、不改高度。 */
-.pwa-turn-meta-in { animation: pwa-row-enter var(--pwa-duration-content) var(--pwa-ease-content); }
+.pwa-turn-meta-in > :not(.pwa-activity-retiring) { animation: pwa-row-enter var(--pwa-duration-content) var(--pwa-ease-content); }
 /* 编排：前一过程组自动收起时，同一提交里新进入的正文与完成时间等收起结束再出现，期间保持起始帧。 */
-.pwa-enter-after-settle { animation-delay: var(--pwa-duration-collapse-settle); animation-fill-mode: backwards; }
+.pwa-enter-after-settle, .pwa-turn-meta-in.pwa-enter-after-settle > :not(.pwa-activity-retiring) { animation-delay: var(--pwa-duration-collapse-settle); animation-fill-mode: backwards; }
 /* 本端气泡只淡入，位移由同一时钟的跟随滚动承担，不叠加第二种位移。 */
 .pwa-user-message-in { animation: pwa-row-enter var(--pwa-duration-message-in) var(--pwa-ease-content); }
 .pwa-delivery-status { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 0 4px; margin: 4px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
@@ -39,9 +39,10 @@
 .pwa-turn-status-error { color: var(--pwa-error); }
 /* 与过程组组头保持相同的字号、字重、高度和外边距；运行色与左侧图标一致，保持正体，不与思考标题共用斜体。 */
 .pwa-thinking-status { box-sizing: border-box; display: flex; align-items: center; gap: var(--pwa-space-status); min-height: var(--pwa-hit-target); margin: 6px 0; color: var(--pwa-running); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
-.pwa-thinking-status > svg { color: var(--pwa-running); }
+.pwa-activity-visual, .pwa-turn-activity-working { display: inline-flex; align-items: center; gap: var(--pwa-space-status); }
+.pwa-activity-visual > svg { color: var(--pwa-running); }
 /* 本轮活动区：沿用 Working 行的高度与外边距，Working 只在界面没有可见动作时淡入；显隐只改透明度，不改变列表高度。 */
-.pwa-turn-activity-working { display: inline-flex; align-items: center; gap: var(--pwa-space-status); opacity: 0; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-turn-activity-working { opacity: 0; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
 .pwa-turn-activity[data-working] .pwa-turn-activity-working { opacity: 1; }
 /* 图标固定 16px 方槽，槽与文字由活动区整行居中；旋转只作用在槽内的 svg，不移动文字或行高。 */
 .pwa-working-icon { box-sizing: border-box; display: inline-grid; place-items: center; flex: 0 0 auto; width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); }
@@ -50,6 +51,9 @@
 /* 压缩终态是本地提示，不是会话记录；固定 44px 行高，与进行中行切换时不跳动。 */
 .pwa-compaction-notice { box-sizing: border-box; display: flex; align-items: center; min-height: var(--pwa-hit-target); margin: 6px 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-ui); }
 .pwa-compaction-notice.is-error { color: var(--pwa-error); }
+/* 当前终态决定行高；旧状态只在该行内退场，不能留下额外的底部占位。 */
+.pwa-turn-meta, .pwa-compaction-notice { position: relative; }
+.pwa-activity-retiring { position: absolute; inset: 0; overflow: clip; pointer-events: none; opacity: 1; transition: none; color: var(--pwa-running); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
 
 /* Markdown：标题分三级，一、二级大于正文并收紧行高，其余与正文同号加粗；链接常显下划线；代码块与工具输出同底。 */
 .pwa-markdown { min-width: 0; overflow-wrap: anywhere; }

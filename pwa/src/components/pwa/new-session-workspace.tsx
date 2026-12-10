@@ -1,6 +1,6 @@
 import { ActionIcon, Button, Menu, Textarea, UnstyledButton } from "@mantine/core";
 import { ArrowUp, Check, ChevronDown, Computer, Folder, LoaderCircle } from "lucide-react";
-import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import type { ProjectSummary } from "@pi-deck/protocol/control";
 import { BrandMark } from "@/components/pwa/brand-mark";
 import { useComposerOverlay } from "@/components/pwa/composer-overlay";
@@ -30,6 +30,7 @@ type NewSessionWorkspaceProps = {
   onSelect: (target: NewSessionTarget) => void;
   onMore: (deviceId: string) => void;
   onManage?: () => void;
+  contentRef?: Ref<HTMLDivElement>;
 };
 
 export function resolveNewSessionTarget(preference: NewSessionTarget | null, devices: readonly NewSessionDevice[]): NewSessionTarget | null {
@@ -42,7 +43,7 @@ export function resolveNewSessionTarget(preference: NewSessionTarget | null, dev
   return { deviceId: selected.device.deviceId, projectId: project?.project_id ?? null };
 }
 
-type TargetSelectionTrayProps = Omit<NewSessionWorkspaceProps, "onManage"> & { disabled?: boolean };
+type TargetSelectionTrayProps = Omit<NewSessionWorkspaceProps, "onManage" | "contentRef"> & { disabled?: boolean };
 
 export function TargetSelectionTray({ target, devices, onSelect, onMore, disabled = false }: TargetSelectionTrayProps) {
   const { t } = useI18n();
@@ -114,8 +115,8 @@ export function SessionEmptyContent({ offline = false, onManage }: { offline?: b
   </div>;
 }
 
-export function NewSessionWorkspace({ devices, onManage }: NewSessionWorkspaceProps) {
-  return <div className="pwa-chat-new-workspace"><SessionEmptyContent offline={!devices.some((entry) => entry.online)} onManage={onManage} /></div>;
+export function NewSessionWorkspace({ devices, onManage, contentRef }: NewSessionWorkspaceProps) {
+  return <div ref={contentRef} className="pwa-chat-new-workspace"><SessionEmptyContent offline={!devices.some((entry) => entry.online)} onManage={onManage} /></div>;
 }
 
 type LaunchComposerProps = {

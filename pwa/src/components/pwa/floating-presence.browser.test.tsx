@@ -95,10 +95,10 @@ test("Retry enters on its own without replaying Latest", async () => {
 
 let setHint!: (hint: OperationHint | null) => void;
 const RETRYING_HINT: OperationHint = { text: "Can't reach Relay. Retrying automatically…", tone: "neutral", busy: true, action: { label: "Retry now", onAction: () => {} } };
-function ConnectionHint() {
-  const [hint, setState] = useState<OperationHint | null>(RETRYING_HINT);
+function ConnectionHint({ initial = RETRYING_HINT, instant = false }: { initial?: OperationHint; instant?: boolean }) {
+  const [hint, setState] = useState<OperationHint | null>(initial);
   useLayoutEffect(() => { setHint = setState; }, []);
-  return <div className="pwa-root"><div className="pwa-composer-card"><ComposerHint hint={hint} /></div></div>;
+  return <div className="pwa-root"><div className="pwa-composer-card"><ComposerHint hint={hint} instant={instant} /></div></div>;
 }
 
 // 连接问题已移入输入框提示行（ADR-20261105）：恢复后提示行收拢并淡出，期间保留断线时的文字与操作外观，但不可再操作。
@@ -114,6 +114,121 @@ test("the connection hint keeps its reconnecting text while it collapses after r
     expect(line.closest<HTMLElement>(".pwa-composer-hint-slot")!.inert).toBe(true);
     expect(line.querySelector(".pwa-composer-hint-action")).toBeNull();
     await expect.poll(() => document.querySelector(".pwa-composer-hint-line"), { timeout: 2000 }).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+const liveHint = () => document.querySelector<HTMLElement>(".pwa-composer-hint")!;
+const retiringHints = () => Array.from(document.querySelectorAll<HTMLElement>(".pwa-composer-hint-visual"));
+const hintPart = (row: Element, part: "text" | "icon" | "action") => row.querySelector(`[data-hint-part="${part}"]`)!;
+function pauseFadesAt(row: Element, fraction: number) {
+  for (const animation of row.getAnimations({ subtree: true })) {
+    if (!(animation.effect instanceof KeyframeEffect) || !animation.effect.getKeyframes().some(frame => "opacity" in frame)) continue;
+    animation.pause();
+    animation.currentTime = fadeMs() * fraction;
+  }
+}
+
+test.each(["no-preference", "reduce"])("replaces the hint on the same line with an inert visual-only copy (%s)", async preference => {
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: preference }] });
+  const retry = vi.fn();
+  const initial = { ...RETRYING_HINT, transitionKey: "connection:auto-retry", action: { label: "Retry now", onAction: retry } };
+  const screen = await renderPwa(<ConnectionHint initial={initial} />);
+  try {
+    const line = liveHint();
+    await expect.poll(() => opacity(line)).toBe(1);
+    const height = line.closest(".pwa-composer-card")!.getBoundingClientRect().height;
+    flushSync(() => setHint({ text: "Waiting for network", tone: "neutral", busy: false, transitionKey: "connection:network" }));
+    expect(liveHint()).toBe(line);
+    expect(screen.getByRole("status").element().textContent).toBe("Waiting for network");
+    expect(line.closest(".pwa-composer-card")!.getBoundingClientRect().height).toBe(height);
+    const [retiring] = retiringHints();
+    const layer = retiring.parentElement!;
+    expect(layer.inert).toBe(true);
+    expect(layer.getAttribute("aria-hidden")).toBe("true");
+    expect(retiring.querySelector("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry now" }).query()).toBeNull();
+    const oldAction = hintPart(retiring, "action");
+    expect(oldAction.textContent).toBe("Retry now");
+    expect(hitsInside(oldAction)).toBe(false);
+    expect(retry).not.toHaveBeenCalled();
+    await frame();
+    expect(opacity(hintPart(line, "text"))).toBeLessThan(1);
+    expect(opacity(hintPart(retiring, "icon"))).toBeGreaterThan(0);
+    expect(opacity(oldAction)).toBe(opacity(hintPart(retiring, "text")));
+    expect(getComputedStyle(hintPart(line, "text")).transform).toBe("none");
+    await expect.poll(retiringHints).toEqual([]);
+    expect(opacity(hintPart(line, "text"))).toBe(1);
+    expect(line.closest(".pwa-composer-card")!.getBoundingClientRect().height).toBe(height);
+  } finally { await screen.unmount(); }
+});
+
+test.each([undefined, "agent-retry:cancelable"])("updates a countdown and its live callback without replaying a state (%s)", async transitionKey => {
+  const oldCallback = vi.fn();
+  const currentCallback = vi.fn();
+  const initial = { ...RETRYING_HINT, text: "Retry in 3s", transitionKey, action: { label: "Retry now", onAction: oldCallback } };
+  const screen = await renderPwa(<ConnectionHint initial={initial} />);
+  try {
+    const line = liveHint();
+    const button = screen.getByRole("button", { name: "Retry now" });
+    const element = button.element();
+    (element as HTMLElement).focus();
+    const text = hintPart(line, "text");
+    flushSync(() => setHint({ ...initial, text: "Retry in 2s", action: { label: "Retry now", onAction: currentCallback } }));
+    expect(retiringHints()).toEqual([]);
+    expect(hintPart(line, "text")).toBe(text);
+    expect(text.textContent).toBe("Retry in 2s");
+    expect(text.getAnimations()).toEqual([]);
+    expect(button.element()).toBe(element);
+    expect(document.activeElement).toBe(element);
+    await button.click();
+    expect(oldCallback).not.toHaveBeenCalled();
+    expect(currentCallback).toHaveBeenCalledOnce();
+  } finally { await screen.unmount(); }
+});
+
+test("rapid replacement picks up the current opacity and removes stale visuals before collapsing", async () => {
+  const initial = { ...RETRYING_HINT, transitionKey: "connection:auto-retry" };
+  const offline = { text: "Waiting for network", tone: "neutral", busy: false, transitionKey: "connection:network" } as const;
+  const screen = await renderPwa(<ConnectionHint initial={initial} />);
+  try {
+    const line = liveHint();
+    await expect.poll(() => opacity(line)).toBe(1);
+    flushSync(() => setHint(offline));
+    const [old] = retiringHints();
+    pauseFadesAt(old, 0.25);
+    pauseFadesAt(line, 0.25);
+    const oldOpacity = opacity(hintPart(old, "text"));
+    expect(oldOpacity).toBeGreaterThan(0);
+    expect(oldOpacity).toBeLessThan(1);
+    flushSync(() => setHint(initial));
+    expect(old.isConnected).toBe(false);
+    expect(opacity(hintPart(line, "text"))).toBeCloseTo(oldOpacity, 2);
+    for (const [index, text] of ["Checking", "Disconnected", "Reconnecting", "Retry available"].entries()) {
+      pauseFadesAt(line, 0.25);
+      flushSync(() => setHint({ ...offline, text, transitionKey: `test-state:${index}` }));
+      expect(retiringHints().length).toBeLessThanOrEqual(2);
+    }
+    expect(screen.getByRole("status").element().textContent).toBe("Retry available");
+    pauseFadesAt(line, 0.25);
+    const currentOpacity = opacity(hintPart(line, "text"));
+    flushSync(() => setHint(null));
+    expect(retiringHints()).toEqual([]);
+    expect(screen.getByRole("status").query()).toBeNull();
+    expect(hintPart(line, "text").textContent).toBe("Retry available");
+    expect(opacity(hintPart(line, "text"))).toBeCloseTo(currentOpacity, 2);
+    await expect.poll(() => line.isConnected).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("a fixed hint skips replacements even when its semantic state changes", async () => {
+  const screen = await renderPwa(<ConnectionHint instant />);
+  try {
+    const line = liveHint();
+    flushSync(() => setHint({ text: "Read only", tone: "neutral", busy: false, transitionKey: "read-only" }));
+    expect(screen.getByRole("status").element()).toBe(line);
+    expect(line.textContent).toBe("Read only");
+    expect(retiringHints()).toEqual([]);
+    expect(hintPart(line, "text").getAnimations()).toEqual([]);
   } finally { await screen.unmount(); }
 });
 

@@ -1676,6 +1676,70 @@ test("operation hint owns the single in-card notice line with a text-sized spinn
   } finally { await screen.unmount(); }
 });
 
+test("keeps the hint height, updates valid actions, and returns only invalidated action focus to the draft", async () => {
+  await page.viewport(390, 844);
+  const first = vi.fn();
+  const last = vi.fn();
+  const automatic: OperationHint = { text: "Retrying automatically", busy: true, tone: "neutral", transitionKey: "connection:auto-retry", action: { label: "Retry now", onAction: first } };
+  const manual: OperationHint = { ...automatic, text: "Connection unavailable", busy: false, transitionKey: "connection:manual-retry", action: { label: "Retry now", onAction: last } };
+  const view = (hint: OperationHint | null) => <ComposerHarness operationHint={hint} attachmentNotice="Uploads paused" />;
+  const screen = await renderPwa(view(automatic));
+  try {
+    await finishCssTransitions();
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+    const height = card.getBoundingClientRect().height;
+    const retry = screen.getByRole("button", { name: "Retry now" });
+    const button = retry.element() as HTMLButtonElement;
+    const input = screen.getByRole("textbox").element();
+    const box = button.getBoundingClientRect();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    for (const y of [box.top + 1, box.bottom - 1]) {
+      expect(button.contains(document.elementFromPoint(box.left + box.width / 2, y))).toBe(true);
+    }
+    button.focus();
+    const rerender = (hint: OperationHint | null) => screen.rerender(<PwaUiProvider><div className="pwa-root">{view(hint)}</div></PwaUiProvider>);
+    await rerender(manual);
+    expect(retry.element()).toBe(button);
+    expect(document.activeElement).toBe(button);
+    expect(card.getBoundingClientRect().height).toBe(height);
+    await retry.click();
+    expect(first).not.toHaveBeenCalled();
+    expect(last).toHaveBeenCalledOnce();
+    await rerender(null);
+    expect(retry.query()).toBeNull();
+    expect(screen.getByRole("status").element().textContent).toBe("Uploads paused");
+    expect(document.activeElement).not.toBe(input);
+    expect(card.getBoundingClientRect().height).toBe(height);
+
+    await rerender(manual);
+    await userEvent.keyboard("{Tab}");
+    retry.element().focus();
+    expect(retry.element().matches(":focus-visible")).toBe(true);
+    await rerender(null);
+    expect(document.activeElement).toBe(input);
+
+    const outside = screen.getByRole("button", { name: "Outside composer" }).element() as HTMLButtonElement;
+    outside.focus();
+    await rerender(manual);
+    await rerender({ ...manual, action: { ...manual.action!, disabled: true } });
+    expect(document.activeElement).toBe(outside);
+  } finally { await screen.unmount(); }
+});
+
+test("returns focused action to the draft even when the hint exits immediately", async () => {
+  const hint: OperationHint = { text: "Restoring", tone: "running", busy: true, exitImmediately: true, action: { label: "Cancel", onAction: () => {} } };
+  const screen = await renderPwa(<ComposerHarness operationHint={hint} />);
+  try {
+    const button = screen.getByRole("button", { name: "Cancel", exact: true }).element() as HTMLButtonElement;
+    await userEvent.keyboard("{Tab}");
+    button.focus();
+    expect(button.matches(":focus-visible")).toBe(true);
+    await screen.rerender(<PwaUiProvider><div className="pwa-root"><ComposerHarness /></div></PwaUiProvider>);
+    expect(document.querySelector(".pwa-composer-hint-slot")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("textbox").element());
+  } finally { await screen.unmount(); }
+});
+
 test("the in-card hint fades in and out, keeping its height until the fade ends and staying silent while it leaves", async () => {
   await page.viewport(390, 844);
   const hint = { text: "Creating a new session…", tone: "running" as const, busy: true };
