@@ -131,7 +131,7 @@ REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self
 
 1. **冻结候选。** 同一版本运行 `pnpm verify`、全量本地浏览器套件、仓库外 Host 安装和双容器冒烟。保存 Git SHA、两张镜像的 OCI 摘要及 Host tarball 的 SHA-256、验证结果和上一可回滚版本。Docker 本地 image ID 不是仓库 OCI 摘要；后者在获授权上传到选定 registry 后记录。
 2. **先到 staging。** 使用独立的 HTTPS PWA 域名、WSS Relay 域名和测试 Host 数据/Pi profile。先确认 Relay `/health` 与 WSS，再部署 PWA，确认注入的是 staging Relay；最后用候选 tarball 启动 Host，验证零 Worker 配对和一轮会话。把 macOS 与 iOS 真机结果附到候选记录，再申请生产审批。
-3. **生产审批后晋升同一候选。** 不重新构建镜像。检查新 Relay 与当前生产 Host、PWA 的协议兼容性后，按 Relay → PWA → Host 顺序推进。若不能滚动兼容，先准备并行端点和迁移窗口，不直接替换现网。上线后检查实际生效的 HTTPS/WSS、重连与基础会话。Host 候选 tarball 可先行部署验收；公开 npm 版本走下文的独立发版流程，待审上传使用发布脚本自身打包并验收的同一份 tarball。
+3. **生产审批后晋升同一候选。** 不重新构建镜像。以 staging 验收的配套版本为准；可以分步替换时按 Relay → PWA → Host 顺序推进，不能混跑时提前备齐受影响组件，在同一维护窗口内切换，需要时准备并行端点，不单独替换会打断现网的组件。上线后检查实际生效的 HTTPS/WSS、重连与基础会话。Host 候选 tarball 可先行部署验收；公开 npm 版本走下文的独立发版流程，待审上传使用发布脚本自身打包并验收的同一份 tarball。
 
 ### GitHub Actions 审批演练
 
@@ -175,7 +175,7 @@ bash host/scripts/publish-npm.sh --prefetch
 ### 日常发版与补建
 
 1. 升高 `host/package.json` 的版本并合入 `main`。[Host npm](../.github/workflows/release-host.yml) 只在版本变更且 npm 上尚无该版本时提交待审；也可在 Actions 里选择 `main` 手动运行（不比较旧版本，仍检查 npm）。待审提交成功后，独立作业在触发的提交上打注解标签 `host-vX.Y.Z`。
-2. 如涉及协议变更，先部署并验证 **Relay → PWA**，确认新旧版本兼容，再到 npmjs.com 的 **Staged Packages** 核对并用 2FA 批准。待审上传和 Git 标签都不等于 npm 已上线。
+2. 如涉及协议变更，先在 staging 验证配套的 Relay、PWA 与 Host，再按上文确定生产切换窗口；不能混跑时，受影响版本备齐前不分开替换生产服务。到 npmjs.com 的 **Staged Packages** 核对并用 2FA 批准。待审上传和 Git 标签都不等于 npm 已上线。
 3. [Host GitHub Release](../.github/workflows/release-host-github.yml) 按 UTC 每小时第 7 和 37 分钟检查 `main` 的 Host 版本，实际执行时间以 GitHub 调度为准。版本在 npm 上线且标签已存在时才创建 Release，当前版本标记为 **Latest**。若 `main` 已升到新版本，手动在 `main` 运行此工作流并填 `version` 补建历史版本，不会把旧版本设为 Latest。
 
 **A1 发布例外（PWA `0.0.46` / Host `0.2.0`）：** Relay 不变，PWA 与 Host 必须按配套版本切换，不支持新旧端混跑或降级。Host 升级后，浏览器和已安装的 PWA 须刷新到新版，原有配对与会话保留。切换步骤见 [A1 归档方案](plans/completed/20261203-a1-commands-and-compact.md#4-验收与同版切换)。
