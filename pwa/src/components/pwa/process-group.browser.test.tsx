@@ -383,7 +383,7 @@ test("completed rows show neutral type icons, failures stay red and a finished g
   expect(getComputedStyle(slot()).color).toBe(tokenColor("--pwa-secondary"));
 });
 
-test("only commands and file paths use the code size in process headings and details", async () => {
+test("commands and file paths use the body size in process headings and details", async () => {
   type CompletedTool = Extract<ToolEntry["value"], { status: "complete" }>;
   const completed = (name: string, args: CompletedTool["args"], result: CompletedTool["result"] = "ok"): ToolEntry => ({ kind: "tool", key: name, value: {
     ...scope, kind: "tool", event_id: name, timestamp: 1, tool_call_id: name, tool: name, args, truncated: false, status: "complete", result,
@@ -393,25 +393,24 @@ test("only commands and file paths use the code size in process headings and det
     completed("edit", { path: "check.ts" }, { details: { patch: "--- a/check.ts\n+++ b/check.ts\n@@ -1 +1 @@\n-old\n+new\n" } }),
     completed("grep", { pattern: "needle" }), completed("custom", { arg: true }), tool("check")];
   const view = await harness({ entries });
-  const style = getComputedStyle(view.root());
-  const bodySize = style.getPropertyValue("--pwa-text-body").trim();
-  const codeSize = style.getPropertyValue("--pwa-text-code").trim();
+  const bodySize = getComputedStyle(view.root()).getPropertyValue("--pwa-text-body").trim();
   const font = (node: Element, selector: string) => getComputedStyle(node.querySelector(selector)!).fontSize;
   const heading = currentCopy(view.head());
   expect(font(heading, "strong")).toBe(bodySize);
-  expect(font(heading, ".pwa-tool-target")).toBe(codeSize);
+  expect(font(heading, ".pwa-tool-target")).toBe(bodySize);
   view.update({ entries: [...entries.slice(1, -1), tool("check", "complete"), { ...read, value: {
     ...scope, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: "read", tool_call_id: "read", tool: "read", args: { path: "src/check.ts", offset: 2, limit: 3 }, status: "running",
   } }] });
-  expect(font(heading, ".pwa-tool-context")).toBe(codeSize);
-  expect(font(heading, ".pwa-tool-target")).toBe(codeSize);
+  expect(font(heading, ".pwa-tool-context")).toBe(bodySize);
+  expect(font(heading, ".pwa-tool-target")).toBe(bodySize);
   expect(font(heading, ".pwa-tool-range")).toBe(bodySize);
   await openDetails(view);
   const [edit, search, generic, command, reading] = view.root().querySelectorAll(".pwa-tool-action-copy");
-  for (const row of [edit!, search!, generic!, command!, reading!]) expect(font(row, "strong")).toBe(bodySize);
-  for (const row of [edit!, command!, reading!]) expect(font(row, ".pwa-tool-target")).toBe(codeSize);
-  for (const row of [search!, generic!]) expect(font(row, ".pwa-tool-target")).toBe(bodySize);
-  expect(font(reading!, ".pwa-tool-context")).toBe(codeSize);
+  for (const row of [edit!, search!, generic!, command!, reading!]) {
+    expect(font(row, "strong")).toBe(bodySize);
+    expect(font(row, ".pwa-tool-target")).toBe(bodySize);
+  }
+  expect(font(reading!, ".pwa-tool-context")).toBe(bodySize);
   expect(font(reading!, ".pwa-tool-range")).toBe(bodySize);
   expect(font(edit!, ".pwa-tool-diff")).toBe(bodySize);
   expect(font(heading, ".pwa-process-summary")).toBe(bodySize);

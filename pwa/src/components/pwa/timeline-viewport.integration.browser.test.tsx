@@ -178,11 +178,10 @@ test.each([1280, 390])("Thinking pauses following without showing Latest until n
     const top = offset(row, list);
     const buttonTop = offset(trigger, list);
     const scrollTop = list.scrollTop;
-    const openSpace = Number.parseFloat(getComputedStyle(row).getPropertyValue("--pwa-space-2xs"));
     const expectReadingAnchor = () => {
       expect(list.scrollTop).toBe(scrollTop);
       expect(offset(row, list)).toBeCloseTo(top, 0);
-      expect(offset(trigger, list)).toBeCloseTo(buttonTop + openSpace, 0);
+      expect(offset(trigger, list)).toBeCloseTo(buttonTop, 0);
     };
     await screen.getByRole("button", { name: "Expand Thinking" }).click();
     await settleLayout();
@@ -461,11 +460,10 @@ test.each(activityCases)("expanding a live tool group preserves reading until La
     const top = offset(row, list);
     const buttonTop = offset(group, list);
     const scrollTop = list.scrollTop;
-    const openSpace = Number.parseFloat(getComputedStyle(row).getPropertyValue("--pwa-space-2xs"));
     const expectReadingAnchor = () => {
       expect(list.scrollTop).toBe(scrollTop);
       expect(offset(row, list)).toBeCloseTo(top, 0);
-      expect(offset(group, list)).toBeCloseTo(buttonTop + openSpace, 0);
+      expect(offset(group, list)).toBeCloseTo(buttonTop, 0);
     };
     const samples = await sampleActivityLayout(list, () => flushSync(() => group.click()));
     for (const sample of samples) expect(sample.scrollTop).toBe(Math.round(scrollTop));
