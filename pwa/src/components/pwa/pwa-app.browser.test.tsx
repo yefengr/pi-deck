@@ -547,7 +547,8 @@ test("hot first send shows Working with a late association, then drops it on ver
     channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
       session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, message_id: "committed-user", group_id: "our-run", status: "committed" });
     await expect.poll(working).toBeNull();
-    await expect.element(screen.getByRole("heading", { name: "First hot message", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Demo", exact: true })).toBeVisible();
+    await expect.element(screen.getByTestId("chat-session-row").getByRole("button", { name: "First hot message", exact: true })).toBeVisible();
     const messages = document.querySelectorAll(".pwa-message.user");
     expect(messages).toHaveLength(1);
     expect(messages[0]).toHaveTextContent("First hot message");
@@ -1316,7 +1317,7 @@ test.each(["slow", "fast"] as const)("switching between loading sessions gives B
     harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
       endpoint: { endpoint_id: crypto.randomUUID(), runtime_instance_id: crypto.randomUUID(), metadata: { name: nextName } } });
     await expect.element(nextRow).toBeVisible();
-    await expect.element(screen.getByRole("heading", { name: "Test session", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Demo", exact: true })).toBeVisible();
     await expect.poll(skeletonRows).toBe(3);
     const list = document.querySelector(".pwa-message-list")!;
 
