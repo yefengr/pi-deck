@@ -203,9 +203,6 @@
   --pwa-error-line: color-mix(in srgb, var(--pwa-error) 40%, var(--pwa-line));
   /* 色调危险入口的悬停底：错误轻底再混入 4% 错误色，浅色错误色文字约 4.6:1，再加深即低于 4.5:1。 */
   --pwa-error-wash-hover: color-mix(in srgb, var(--pwa-error) 4%, var(--pwa-error-wash));
-  /* Diff 整行比符号槽更淡，符号槽继续用原状态轻底。 */
-  --pwa-diff-add-wash: color-mix(in srgb, var(--pwa-complete-wash) 40%, transparent);
-  --pwa-diff-remove-wash: color-mix(in srgb, var(--pwa-error-wash) 40%, transparent);
 
   /* 元素透明度（DESIGN「透明度」）：动效端点只用 0 与 1，中间值只取这里的具名 token，均落在透明度刻度上。 */
   /* 发送／停止按钮禁用；其余禁用态改用 disabled-bg 与 secondary，不靠透明度。 */
