@@ -12,9 +12,9 @@
 每个切片开工与收口须遵守：
 
 1. **先契约后实现**：先更新 `packages/protocol/` 与 [Protocol v3](../../reference/protocol-v3.md)，运行 `pnpm --filter @pi-deck/protocol build` 并补齐编解码/预算单测。
-2. **前向与后向兼容**：新增能力通过握手能力位或可选字段协商；PWA 面对旧 Host/Worker 优雅降级，不伪造成功或假数据。
+2. **遵循 [开发原则](../../../AGENTS.md#开发原则)**：先核对锁定版本的 Pi SDK 与 Pi TUI，已有能力和默认语义直接复用；新切片按受影响组件的配套版本验收，不新增旧版混跑方案。
 3. **三层自动化验收**：Protocol 契约测试 + Host Node 集成测试（临时 HOME/loopback 假模型）+ PWA 组件与真实 Host E2E 测试。
-4. **验证与发布顺序**：日常改动跑 `pnpm verify:macos:pr`，改动布局/动效/运行时/依赖跑 `pnpm verify:macos`；涉及协议变更时按 **Relay → PWA → Host（npm）** 顺序发布（见 [DEPLOYMENT](../../DEPLOYMENT.md)）。
+4. **验证与发布**：日常改动跑 `pnpm verify:macos:pr`，改动布局/动效/运行时/依赖跑 `pnpm verify:macos`；涉及协议变更时按 [DEPLOYMENT](../../DEPLOYMENT.md#候选staging-与生产晋升) 核对配套版本及切换顺序。
 
 ---
 
@@ -26,7 +26,7 @@
 
 ### A2. 模型可用思考级别约束与自动重试可见性
 
-先交付 A2.1，再单独实施 A2.2。保持新旧端兼容，不沿用 A1 的配套版本切换例外。
+A2.1 先于 A2.2 交付。下文保留 A2 当时采用的新旧端混跑策略，不作为后续切片的要求。
 
 #### A2.1 当前模型的思考档位
 
@@ -42,19 +42,20 @@
 
 ### A3. 会话命名（`/name`）与热重载（`/reload`）
 
-- **目标**：支持修改会话显示名并在设备控制台/侧边栏展示；支持空闲时重载扩展、Skills、Prompts 与 `AGENTS.md`。
-- **涉及模块**：
-  - `packages/protocol/src/control/` & `session/`：`SlotSummary` 增加可选 `session_name?: string`；Session 域增加 `session_name_set` 与 `session_reload` 操作（沿用 `action_ok` / `action_error` 模式，并在状态或独立事件中同步名称变更）。
-  - `host/src/worker/conversation.ts`、`host/src/worker/main.ts`、`host/src/daemon/store*.ts`：调用 `session.setSessionName(name)` 并监听 `session_info_changed` 同步到 Host 状态（受 `displayNameSchema` 清洗约束）；空闲且无排队消息时调用 `session.reload()` 并广播资源刷新通知。
-  - `pwa/src/components/pwa/device-console.tsx`、`composer-command-menu.tsx`、侧边栏组件：优先展示会话名（无名称时回退 `项目名 + 短 ID`）；提供重命名与 `/reload` 入口。
-- **实施步骤**：
-  1. 定义名称长度/字符集校验规则（复用展示文字限制，禁控制字符与路径分隔符）并更新协议。
-  2. 在 Worker 与 Daemon 之间同步 `session_name`（仅元数据，不泄露正文）；实现空闲门禁下的 `session.reload()`（忙时拒绝并返回明确提示）。
-  3. 在 PWA 接入重命名交互、名称展示回退逻辑，以及 `/reload` 后自动重新拉取命令列表与状态。
-  4. 补充 Host 集成测试（含热重载后新 Skill 生效、修改名称重启后持久保留）与 PWA 组件测试。
-- **验收标准**：
-  - [ ] 修改会话名后，当前会话页与设备控制台列表同步更新，Worker 停止并恢复后名称仍保留。
-  - [ ] `/reload` 在运行中安全拒绝；空闲执行成功后无需重启 Worker 即可识别新增的 Skill / `AGENTS.md`。
+先交付 A3.1，再交付 A3.2。两段分别冻结协议契约，再做 Host 和 PWA；按配套版本验收，不增加旧版本探针或降级分支。Deck 只适配远程访问和界面，命名与重载由 Pi SDK 实现。
+
+#### A3.1 会话命名
+
+- **入口与默认语义**：只允许为在线受管会话改名。侧栏会话行菜单与 `/name <名称>` 走同一操作。单输 `/name` 显示当前名称，无名则提示用法，不清空名称。这些命令不发给模型，也不写成普通对话消息。
+- **写入**：在授权的当前会话内调用 `session.setSessionName()`，从 SDK 读回实际名称，并在 `session_info_changed` 后同步到当前会话和侧栏。不另存一套名称真源；还未写入首条对话消息时，沿用 Pi 延迟落盘，不把内存名提示为已持久保存。协议层沿用名称的展示安全与帧预算限制。
+- **读取**：`list_slots` 随受管槽位返回 `session_name`。在线名称来自当前 Worker；已停止会话只从 Host 已授权、校验归属的原生文件只读取得名称，复用 SDK 解析和读取逻辑，不启动 Worker，不用可能写入或迁移原件的打开方式，不返回原件路径或正文。Host 在线时以 Host 返回的名称为准，不以旧浏览器缓存覆盖；Host 不在线时可用已有缓存。无名时优先使用已加载的首条用户消息，其次用项目名或短 ID，不为标题单独拉取历史。
+- **验收**：菜单和命令均可改名，无参 `/name` 不写文件；名称变更不引起换会话或误判分支切换。用已持久化的会话改名，验证停止 Worker 后，无缓存浏览器打开侧栏仍能看到同名，且 Worker 不被启动；恢复后名称保持。停止、未知或仅缓存的会话不开放改名。
+
+#### A3.2 会话热重载
+
+- **入口与门禁**：`/reload` 作为会话控制请求提交，不发给模型。只允许在已授权的在线受管会话空闲且远程队列为空时执行；在 Host 侧串行处理，重载期间不接受新投递或并发重载。忙碌、压缩或排队时明确拒绝，不清队列。
+- **执行与反馈**：直接调用 `session.reload()`，由 Pi 重载扩展、Skills、Prompts 和项目上下文（含 `AGENTS.md`）。成功后刷新 Deck 的命令列表与会话状态；保留会话、历史和草稿，不重启 Worker。不复刻 TUI 专用键位、主题加载或界面逻辑。失败明确反馈，不静默重启或声称自动回滚。
+- **验收**：在同一个 Worker 和会话内重载后，新 Skill 或项目指令生效；用真实 Host 测试覆盖忙时/排队拒绝、重载并发投递、失败反馈及草稿和历史保留。
 
 ---
 
@@ -122,9 +123,9 @@
 - **涉及模块**：
   - `packages/protocol/src/control/`：新增 `list_project_sessions`（`project_id`、可选游标；返回 `session_id`、名称/首条预览、更新时间、是否已绑定槽位），以及只读历史接口（如 `read_session_history`，按 `project_id + session_id` 或 `slot_id + session_id`、游标与字节预算分页返回脱敏时间线）。新增 `attach_session` 或扩展 `start_slot` 支持按 `session_id` 接管；不接受任意路径，不返回宿主机绝对路径。
   - `host/src/daemon/control.ts`、`supervisor.ts`、`store.ts` 及只读投影辅助：通过 `SessionManager.list(cwd)` 扫描授权项目，维护服务端 `project_id + session_id → sessionPath` 映射；由授权项目或匹配的槽位查找原生文件，核验 `realpath` 归属与 `dev/ino`。只读解析 `.jsonl` 并投影为与 Session v2 对齐的时间线，不写入、不加写锁，也不获取写租约；接管仍须经 Host 租约防止重复绑定，并在界面提示勿与终端 Pi 同时写入。
-  - `pwa/`：复用[会话优先工作区](20261204-chat-first-workspace.md)的「离线会话」入口查看已停止槽位，有缓存可直接看，缺失时只读回拉并按需缓存。终端历史在同一工作区按授权项目浏览和接管，具体入口留到 C2 实施时确定，不复建设备控制台。
+  - `pwa/`：复用[会话优先工作区](../completed/20261204-chat-first-workspace.md)的「离线会话」入口查看已停止槽位，有缓存可直接看，缺失时只读回拉并按需缓存。终端历史在同一工作区按授权项目浏览和接管，具体入口留到 C2 实施时确定，不复建设备控制台。
 - **实施步骤**：
-  1. 先定义列表、历史分页与接管契约，协商新能力；分页按完整 Relay 下行帧的实际字节预算校验，旧 Host 保留本地回看与显式恢复。
+  1. 先定义列表、历史分页与接管契约，按受影响组件的配套版本验收；分页按完整 Relay 下行帧的实际字节预算校验。
   2. 实现授权扫描、摘要与正文投影脱敏、文件归属及身份核验，并在接管前落实防重复绑定租约。
   3. 接入工作区只读查看与显式恢复/接管。接管结果不明时，沿用同一认证 Owner 与原 `request_id` 的 `get_operation_result` 幂等查询，不自动重发。
   4. 补齐分页、脱敏、跨项目越权、槽位/会话不匹配、重复接管、文件删除或权限异常回归。
