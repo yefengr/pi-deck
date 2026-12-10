@@ -1083,9 +1083,10 @@ test.each([1280, 390])("hands off the old session to a ready draft at %ipx witho
       return nativeAnimate.call(this, frames, options);
     });
     clickNew();
-    expect(onOldTitle()).toBe(true);
-    expect(old.query()).not.toBeNull();
+    // 发现数据仍可刷新标题；消息列表和通道才是此刻的会话身份。
+    expect(old.query()?.closest(".pwa-message-list")).toBe(sourceList);
     expect(channel.closed).toBe(false);
+    expect(draft.query()).toBeNull();
     expect(getFades()[0]![1]).toMatchObject({ duration: readPwaMotionDuration(width === 390 ? "--pwa-duration-drawer-out" : "--pwa-duration-switch-out") });
     await expect.element(draft).toBeVisible();
     expect(onOldTitle()).toBe(false);
@@ -2260,6 +2261,55 @@ test("shared legacy-source metadata survives reload and is deleted together only
       expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined();
       expect(readStoredDrafts()[other]).toBe("other");
     });
+  } finally { await screen.unmount(); }
+});
+
+test.each([1280, 390])("a stopped session selection blocks the outgoing new composer before recovery takes over at %ipx", async (width) => {
+  await page.viewport(width, 844);
+  harness.deferResume = true;
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
+  const screen = await renderPwa(<PwaApp />);
+  const input = screen.getByTestId("chat-first-input");
+  const send = screen.getByTestId("chat-first-send");
+  const target = screen.getByTestId("chat-session-row").getByRole("button", { name: "Demo", exact: true });
+  const requests = () => controlTraffic().map(({ request }) => request).filter(({ type }) => type === "start_slot" || type === "resume_slot");
+  try {
+    await discoverDevice(false);
+    await waitForNewTarget(screen);
+    await input.fill("Keep this in the new draft");
+    await expect.element(send).toBeEnabled();
+    const oldInput = input.element();
+    const oldSend = send.element() as HTMLButtonElement;
+    const sourceList = document.querySelector(".pwa-message-list")!;
+    if (width === 390) {
+      // 缺少 WAAPI 时抽屉仍然会先退出，旧表单一样不能提交。
+      Object.defineProperty(sourceList, "animate", { value: undefined });
+      (document.querySelector(".pwa-session-trigger") as HTMLButtonElement).click();
+    }
+    await expect.element(target).toBeVisible();
+    const targetButton = target.element() as HTMLButtonElement;
+    let outgoing: Animation | undefined;
+    flushSync(() => {
+      targetButton.click();
+      if (width === 1280) {
+        outgoing = sourceList.getAnimations().at(-1)!;
+        outgoing.pause();
+      }
+      // 同一个 React 提交前，旧发送按钮还没被禁用。
+      oldSend.click();
+    });
+    expect(requests()).toEqual([]);
+    expect(input.element()).toBe(oldInput);
+    expect(targetButton.getAttribute("aria-current")).not.toBe("true");
+    expect(oldSend.disabled).toBe(true);
+    outgoing?.finish();
+    await expect.element(screen.getByTestId("chat-resume")).toBeEnabled();
+    if (width === 1280) await expect.element(target).toHaveAttribute("aria-current", "true");
+    await expect.element(input).toHaveValue("");
+    await input.fill("Send to the stopped session");
+    await send.click();
+    await waitForControl(({ request }) => request.type === "resume_slot");
+    expect(requests()).toEqual([expect.objectContaining({ type: "resume_slot", slot_id: SLOT, session_id: SESSION })]);
   } finally { await screen.unmount(); }
 });
 

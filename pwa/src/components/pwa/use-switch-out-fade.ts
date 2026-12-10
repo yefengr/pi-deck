@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { pwaContentEasing, usePwaMotionDuration } from "./use-pwa-motion";
 import { CONTENT_ENTER_OPACITY } from "./use-timeline-enter-fade";
 
 /** 切换在导航退出动画结束后执行；超过这段余量仍未切换，视为关闭被拒绝或手势回弹。 */
 const SWITCH_FALLBACK_MS = 1000;
 
-type PendingSwitch = { mode: "drawer" | "out"; animation: Animation; next?: () => void };
+type PendingSwitch = { mode: "drawer" | "out"; animation: Animation | null; next?: () => void };
 
 /**
  * 切换电脑、Pi 或历史时旧会话先淡出，再换上新内容，桌面与移动端遵循同一节奏。
@@ -19,19 +19,27 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbac
   const pendingRef = useRef<PendingSwitch | null>(null);
   const restoreRef = useRef<Animation | null>(null);
   const timerRef = useRef<number | null>(null);
-  const settle = useCallback(() => {
+  const [switching, setSwitching] = useState(false);
+  // 用户提交可能和选行发生在同一次 DOM 提交前，不能只依赖渲染状态。
+  const isSwitchPending = useCallback(() => pendingRef.current !== null, []);
+  const clear = useCallback(() => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = null;
-    pendingRef.current?.animation.cancel();
+    const pending = pendingRef.current;
     pendingRef.current = null;
+    pending?.animation?.cancel();
     restoreRef.current?.cancel();
     restoreRef.current = null;
   }, []);
+  const settle = useCallback(() => {
+    clear();
+    setSwitching(false);
+  }, [clear]);
   const restore = useCallback(() => {
     const pending = pendingRef.current;
     if (!pending) return;
     const list = listRef.current ?? fallbackRef?.current;
-    if (!list || (pending.animation.effect as KeyframeEffect | null)?.target !== list) { settle(); return; }
+    if (!list || (pending.animation?.effect as KeyframeEffect | null)?.target !== list) { settle(); return; }
     const opacity = Number(getComputedStyle(list).opacity);
     settle();
     if (opacity < 1) restoreRef.current = list.animate([{ opacity }, { opacity: 1 }], { duration: restoreDuration, easing: pwaContentEasing(list) });
@@ -48,12 +56,14 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbac
   const begin = useCallback(() => {
     const current = pendingRef.current;
     if (current?.mode === "drawer") return;
-    const animation = current?.animation ?? fadeOut(drawerDuration);
-    if (!animation) return;
-    // 导航接手交接时撤回桌面目标，保留已经开始的淡出。
-    pendingRef.current = { mode: "drawer", animation };
+    // 导航接手时撤回桌面目标，保留已经开始的淡出；没有 WAAPI，抽屉仍会延后切换。
+    const pending: PendingSwitch = { mode: "drawer", animation: current?.animation ?? fadeOut(drawerDuration) };
+    pendingRef.current = pending;
+    setSwitching(true);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(restore, drawerDuration + SWITCH_FALLBACK_MS);
+    timerRef.current = window.setTimeout(() => {
+      if (pendingRef.current === pending) restore();
+    }, drawerDuration + SWITCH_FALLBACK_MS);
   }, [drawerDuration, fadeOut, restore]);
   const run = useCallback((next: () => void) => {
     const current = pendingRef.current;
@@ -73,15 +83,20 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbac
     }
     const pending: PendingSwitch = { mode: "out", animation, next };
     pendingRef.current = pending;
+    setSwitching(true);
     animation.finished.then(() => {
       if (pendingRef.current !== pending) return;
       const commit = pending.next;
       pending.next = undefined;
       // 目标通常在下一次布局提交收尾。未提交时也要恢复，不把后续选择挂在已完成的动画上。
-      timerRef.current = window.setTimeout(restore, fadeDuration);
+      timerRef.current = window.setTimeout(() => {
+        if (pendingRef.current === pending) restore();
+      }, fadeDuration);
       commit?.();
-    }, () => undefined);
-  }, [fadeDuration, fadeOut, restore]);
-  useEffect(() => settle, [settle]);
-  return { begin, run, settle, restore };
+    }, () => {
+      if (pendingRef.current === pending) settle();
+    });
+  }, [fadeDuration, fadeOut, restore, settle]);
+  useEffect(() => clear, [clear]);
+  return { begin, run, settle, restore, switching, isSwitchPending };
 }

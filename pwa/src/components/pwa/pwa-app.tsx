@@ -467,7 +467,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
 
   const standaloneTimelineRef = useRef<HTMLElement | null>(null);
   const attachStandaloneTimeline = useCallback((node: HTMLElement | null) => { standaloneTimelineRef.current = node; }, []);
-  const { begin: beginSwitchOut, run: runSwitchOut, settle: settleSwitchOut, restore: restoreSwitchOut } = useSwitchOutFade(messageListRef, standaloneTimelineRef);
+  const { begin: beginSwitchOut, run: runSwitchOut, settle: settleSwitchOut, restore: restoreSwitchOut, switching, isSwitchPending } = useSwitchOutFade(messageListRef, standaloneTimelineRef);
   const [timelineEntryGeneration, setTimelineEntryGeneration] = useState(0);
   const advanceTimelineEntry = useCallback(() => setTimelineEntryGeneration((current) => current + 1), []);
   const timelineEntry = useWorkspaceTimelineEntry(timelineEntryGeneration);
@@ -1552,7 +1552,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
 
   const sendMessage = useCallback((): boolean => {
     const scope = timelineRuntimeRef.current.currentScope; const channel = channelRef.current; const text = draft.trim();
-    if (launchRef.current || !sendReadyRef.current || timelineRuntimeRef.current.replacing) return false;
+    if (isSwitchPending() || launchRef.current || !sendReadyRef.current || timelineRuntimeRef.current.replacing) return false;
     if ((!text && attachmentComposer.snapshot().items.length === 0) || !scope || blocksWritesRef.current(scope) || !channel || connectionRef.current !== "online" || selectedHistoryRef.current !== null || channel.closed || attachmentComposer.snapshot().active || newSessionBlocksChat(pendingActionRef.current, scope.sessionId)) return false;
     setError(null);
     if (attachmentComposer.snapshot().items.length) {
@@ -1570,7 +1570,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       return sendCommandAction({ action: "session_compact", ...compact, draft: { key: draftKey, version: draftVersionsRef.current.get(draftKey) ?? 0, connectionGeneration: connectionGenerationRef.current } });
     }
     return submitPlainMessage(text, draftKey) === "handled";
-  }, [attachmentComposer, draft, draftKey, operationNotifications, pendingActionRef, sendCommandAction, submitPlainMessage, timelineRuntimeRef]);
+  }, [attachmentComposer, draft, draftKey, isSwitchPending, operationNotifications, pendingActionRef, sendCommandAction, submitPlainMessage, timelineRuntimeRef]);
 
   const executeLaunch = async (attempt: LaunchAttempt, execute: () => Promise<SlotSummary | null>) => {
     startupSelectionPending.current = false;
@@ -2274,8 +2274,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     onRetryFailed={retryMessage} onCheckStatus={coldLaunch ? checkColdLaunch : toolDetailsSupported ? checkDeliveryStatus : undefined} />;
   const recoveryComposer = offlineRow && (offlineRow.canResume || offlineRow.stopPending) ? <LaunchComposer
     draft={drafts[resumeDraftKey(offlineRow)] ?? ""} onDraftChange={(value) => setDraftFor(resumeDraftKey(offlineRow), value)}
-    onSend={() => resumeRow(offlineRow, true)} onResume={() => resumeRow(offlineRow)}
-    disabled={false} actionsDisabled={offlineRow.stopPending} busy={resumingTarget} notice={resumingTarget ? t.chat.resumingNotice : t.chat.resumeNotice}
+    onSend={() => { if (!isSwitchPending()) resumeRow(offlineRow, true); }}
+    onResume={() => { if (!isSwitchPending()) resumeRow(offlineRow); }}
+    disabled={false} actionsDisabled={switching || offlineRow.stopPending} busy={resumingTarget} notice={resumingTarget ? t.chat.resumingNotice : t.chat.resumeNotice}
   /> : offlineRow ? <ReadOnlyComposer notice={controlNotice(offlineRow)} modelName={selectedHistory?.model ?? null} thinking={safeThinkingLevel(selectedHistory?.thinking)} /> : null;
   const selectNewTarget = (next: NewSessionTarget) => {
     startupSelectionPending.current = false;
@@ -2295,7 +2296,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         onMore={(deviceId) => { void unified.loadMoreProjects(deviceId); }} disabled={Boolean(launchAttempt) || launcher.busy} /> : null}
       draft={drafts[newDraftKey] ?? ""} onDraftChange={(value) => { if (!launchRef.current) setDraftFor(newDraftKey, value); }}
       attachments={coldAttachments.items} attachmentNotice={coldAttachments.notice} canAttach={canLaunchTarget && !launchAttempt && !launcher.busy} sendingAttachments={false}
-      isOnline={canLaunchTarget} sendReady={canLaunchTarget && !launcher.busy} isWorking={false} stopping={false}
+      isOnline={canLaunchTarget} sendReady={!switching && canLaunchTarget && !launcher.busy} isWorking={false} stopping={false}
       onAddFiles={(files) => { if (canLaunchTarget && !launchRef.current && !launcher.busy) coldAttachments.addFiles(files); }}
       onRemoveAttachment={(id) => { if (!launchRef.current && !launcher.busy) coldAttachments.remove(id); }} onRetryAttachment={() => {}}
       commandModels={launchCatalog.models} commandModelsStatus={launchCatalog.modelsStatus === "ready" ? "success" : launchCatalog.modelsStatus}
@@ -2306,7 +2307,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       commandsTruncated={launchCatalog.commandsTruncated} onCommandMenuOpen={launchCatalog.openCommands} onRetryCommands={launchCatalog.retryCommands}
       onStop={() => {}} onNewSession={() => {}} onCompactSession={() => {}} onSetModel={setLaunchModel} onSetThinking={setLaunchThinking} onCommandsOpen={launchCatalog.openModels}
       onSend={() => {
-        if (!targetDevice || !canLaunchTarget || launcher.busy || launchRef.current) return false;
+        if (isSwitchPending() || !targetDevice || !canLaunchTarget || launcher.busy || launchRef.current) return false;
         const project = targetDevice.projects.find((entry) => entry.project_id === target?.projectId);
         const text = draftsRef.current[newDraftKey] ?? "";
         const files = coldAttachments.getFiles();
@@ -2338,7 +2339,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
           topTray={!coldLaunch && toolDetailsSupported ? <QueuedMessagesPanel items={visibleTimelineItems} onCommit={reportQueueCommit} isOnline={connection === "online" && !newSessionPending} isWorking={piWorking} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null}
           attachments={coldLaunch ? [] : attachments.items} canAttach={canAttach} sendingAttachments={!coldLaunch && attachments.snapshot.active}
           attachmentNotice={coldLaunch ? null : attachments.notice} operationHint={coldLaunch ? null : operationNotice ?? composerRetryHint ?? composerRecoveryHint ?? resumeDraftHint}
-          connectionHint={coldLaunch ? null : composerConnectionHint} sendReady={!coldLaunch && sendReady} isOnline={!coldLaunch && connection === "online"} isWorking={!coldLaunch && piWorking}
+          connectionHint={coldLaunch ? null : composerConnectionHint} sendReady={!switching && !coldLaunch && sendReady} isOnline={!coldLaunch && connection === "online"} isWorking={!coldLaunch && piWorking}
           stopping={stopRequest !== null} draft={coldLaunch ? "" : draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask}
           onAddFiles={addAttachmentFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} commandModels={models} commandModelsStatus={modelsStatus}
           commandCurrentModel={coldLaunch ? composerLaunchModel : currentModel} commandCurrentModelFallback={coldLaunch ? null : modelFallback}

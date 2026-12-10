@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderPwa } from "@/test/browser/render";
 import { useSwitchOutFade } from "./use-switch-out-fade";
@@ -21,13 +22,17 @@ test("restores the old content when no switch follows the navigation exit", asyn
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { screen, fade, target } = await renderFade();
   try {
-    fade().begin();
+    flushSync(() => fade().begin());
+    expect(fade().switching).toBe(true);
+    expect(fade().isSwitchPending()).toBe(true);
     expect(target.getAnimations()).toHaveLength(1);
     const outgoing = target.getAnimations()[0]!;
     expect((outgoing.effect as KeyframeEffect).getKeyframes().at(-1)?.opacity).toBe(String(CONTENT_ENTER_OPACITY));
     // 拒绝关闭、回弹或没有真正切换时，从当前透明度恢复，不先闪成全亮。
     outgoing.finish();
-    vi.advanceTimersByTime(2000);
+    flushSync(() => vi.advanceTimersByTime(2000));
+    expect(fade().switching).toBe(false);
+    expect(fade().isSwitchPending()).toBe(false);
     const recovery = target.getAnimations()[0]!;
     expect(recovery).not.toBe(outgoing);
     expect((recovery.effect as KeyframeEffect).getKeyframes().map(frame => frame.opacity)).toEqual([String(CONTENT_ENTER_OPACITY), "1"]);
@@ -76,9 +81,44 @@ test("an entry without a navigation exit fades out first, while a navigation fad
     fade().run(() => switched.push("cancelled"));
     const rejected = target.getAnimations()[0]!.finished;
     fade().settle();
+    fade().run(() => switched.push("latest"));
     await expect(rejected).rejects.toMatchObject({ name: "AbortError" });
+    expect(fade().isSwitchPending()).toBe(true);
     expect(switched).toEqual(["desktop", "mobile", "second"]);
+    target.getAnimations()[0]!.finish();
+    await expect.poll(() => switched).toEqual(["desktop", "mobile", "second", "latest"]);
+    fade().settle();
     expect(target.getAnimations()).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test("without WAAPI only the drawer delay holds the pending switch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { screen, fade, target } = await renderFade();
+  try {
+    Object.defineProperty(target, "animate", { value: undefined });
+    const desktop = vi.fn();
+    fade().run(desktop);
+    expect(desktop).toHaveBeenCalledOnce();
+    expect(fade().isSwitchPending()).toBe(false);
+
+    flushSync(() => {
+      fade().begin();
+      expect(fade().isSwitchPending()).toBe(true);
+    });
+    expect(fade().switching).toBe(true);
+    const mobile = vi.fn();
+    fade().run(mobile);
+    expect(mobile).toHaveBeenCalledOnce();
+    expect(fade().isSwitchPending()).toBe(true);
+    flushSync(() => fade().settle());
+    expect(fade().switching).toBe(false);
+    expect(fade().isSwitchPending()).toBe(false);
+
+    flushSync(() => fade().begin());
+    flushSync(() => vi.advanceTimersByTime(2000));
+    expect(fade().switching).toBe(false);
+    expect(fade().isSwitchPending()).toBe(false);
   } finally { await screen.unmount(); }
 });
 
