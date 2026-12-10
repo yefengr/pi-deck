@@ -87,7 +87,7 @@ test("keeps command title and localized detail action without echoing the call i
   expect(html).toContain('<strong class="pwa-tool-verb" title="bash">Run</strong>');
   // 无法分类的工具保留原始工具名，不当作动词处理。
   expect(renderCard(<ToolCard value={{ ...base, tool: "deploy", args: { target: "prod" }, status: "complete", result: "ok" }} onRead={() => {}} />)).toContain('<strong title="deploy">deploy</strong>');
-  expect(html).toContain('<span class="pwa-tool-target" title="pnpm --filter pwa test:unit" data-tool-code="">pnpm --filter pwa test:unit</span>');
+  expect(html).toContain('<span class="pwa-tool-target" title="pnpm --filter pwa test:unit">pnpm --filter pwa test:unit</span>');
   expect(html).not.toContain("$ pnpm");
   expect(html).not.toContain("3 passed");
   expect(en.tools.viewDetails("bash")).toBe("View bash tool details");

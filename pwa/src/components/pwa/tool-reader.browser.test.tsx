@@ -390,7 +390,7 @@ test("Edit hides hunk headers visually, preserves gaps and copies the full retur
   } finally { copied.mockRestore(); await screen.unmount(); }
 });
 
-test.each(["patch", "native"] as const)("Edit keeps aligned columns and highlights the sign over the row in %s differences", async format => {
+test.each(["patch", "native"] as const)("Edit keeps aligned columns and colors the full changed rows in %s differences", async format => {
   await page.viewport(320, 740);
   const source = format === "patch" ? "--- a/a.ts\n+++ b/a.ts\n@@ -999,2 +1000,2 @@\n-before\n+after\n same" : "-999 before\n+1000 after\n 1000 same";
   const current: ToolValue = { ...base, tool: "edit", args: { path: "a.ts" }, result: { content: [], details: { [format === "patch" ? "patch" : "diff"]: source } } };
@@ -414,15 +414,13 @@ test.each(["patch", "native"] as const)("Edit keeps aligned columns and highligh
       root.setAttribute("data-mantine-color-scheme", scheme);
       for (const [index, token] of ["error", "complete"].entries()) {
         const sign = getComputedStyle(signs[index]!);
-        const wash = `var(--pwa-${token}-wash)`;
         probe.style.color = `var(--pwa-${token})`;
-        probe.style.backgroundColor = wash;
+        probe.style.backgroundColor = `var(--pwa-${token}-wash)`;
         expect(sign.color).toBe(getComputedStyle(probe).color);
-        expect(sign.backgroundColor).toBe(getComputedStyle(probe).backgroundColor);
-        probe.style.backgroundColor = `color-mix(in srgb, ${wash} 40%, transparent)`;
         expect(getComputedStyle(rows[index]!).backgroundColor).toBe(getComputedStyle(probe).backgroundColor);
       }
-      expect(getComputedStyle(signs[2]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      for (const sign of signs) expect(getComputedStyle(sign).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(getComputedStyle(rows[2]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
       expect(scroll.scrollWidth).toBe(scroll.clientWidth);
     }
   } finally {

@@ -1633,7 +1633,7 @@ test("streaming reply fades in only newly shown text and keeps each fade's start
   } finally { await screen.unmount(); }
 });
 
-test.each([1280, 390])("turn and process spacing only grows at the intended boundaries at %ipx", async width => {
+test.each([1280, 390])("turn boundaries and process groups keep regular spacing at %ipx", async width => {
   await page.viewport(width, 844);
   const turn = (index: number) => {
     const id = `turn-${index}`;
@@ -1656,31 +1656,36 @@ test.each([1280, 390])("turn and process spacing only grows at the intended boun
     const metas = () => rows(".pwa-turn-meta");
     const [user1, user2, user3] = rows(".pwa-user-row");
     const [reply1, reply2, reply3] = rows(".pwa-message.assistant");
-    const [group] = rows(".pwa-process-group");
     const gap = (before: Element, after: Element) => Math.round(after.getBoundingClientRect().top - before.getBoundingClientRect().bottom);
     const head = groupButton();
-    const nextSpace = Number.parseFloat(getComputedStyle(list).getPropertyValue("--pwa-space-2xs"));
-    const original = 12;
+    const group = head.closest(".pwa-process-group")!;
+    const regularGap = 12;
     const firstMeta = metas()[0]!;
     expect(metas()).toHaveLength(1);
     expect(firstMeta.nextElementSibling).toBe(user2);
-    expect(gap(firstMeta, user2!)).toBe(original + nextSpace);
-    expect(gap(user2!, reply2!)).toBe(original);
-    expect(gap(reply2!, user3!)).toBe(original);
-    expect(gap(user3!, reply3!)).toBe(original);
+    expect(gap(firstMeta, user2!)).toBe(regularGap);
+    expect(gap(user2!, reply2!)).toBe(regularGap);
+    expect(gap(reply2!, user3!)).toBe(regularGap);
+    expect(gap(user3!, reply3!)).toBe(regularGap);
     const activity = rows(".pwa-turn-activity")[0]!;
-    expect(gap(reply3!, activity)).toBe(original);
+    expect(gap(reply3!, activity)).toBe(regularGap);
 
-    expect(gap(user1!, head)).toBe(original);
-    expect(gap(head, reply1!)).toBe(original);
+    const closedHeight = group.getBoundingClientRect().height;
+    expect(gap(user1!, head)).toBe(regularGap);
+    expect(gap(head, reply1!)).toBe(regularGap);
     await userEvent.click(head);
-    const details = group!.querySelector(".pwa-process-details")!;
-    await expect.poll(() => gap(user1!, head)).toBe(original + nextSpace);
-    await expect.poll(() => gap(details, reply1!)).toBe(original + nextSpace);
+    await expect.poll(() => group.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
+    const details = group.querySelector(".pwa-process-details")!;
+    await Promise.allSettled(group.getAnimations({ subtree: true }).filter(animation =>
+      Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map(animation => animation.finished));
+    expect(group.getBoundingClientRect().height).toBeGreaterThan(closedHeight);
+    expect(gap(user1!, head)).toBe(regularGap);
+    expect(gap(details, reply1!)).toBe(regularGap);
     await userEvent.click(head);
-    await expect.poll(() => group!.querySelector(".pwa-process-details")).toBeNull();
-    expect(gap(user1!, head)).toBe(original);
-    expect(gap(head, reply1!)).toBe(original);
+    await expect.poll(() => group.querySelector(".pwa-process-details")).toBeNull();
+    expect(group.getBoundingClientRect().height).toBe(closedHeight);
+    expect(gap(user1!, head)).toBe(regularGap);
+    expect(gap(head, reply1!)).toBe(regularGap);
 
     const ended = [...beforeNextTurn, second.end, third.user, third.reply];
     const notice = { id: "between-turns", sessionId: "session-1", afterSeq: 23, kind: "failed" as const };
@@ -1689,12 +1694,12 @@ test.each([1280, 390])("turn and process spacing only grows at the intended boun
     const secondMeta = metas()[1]!;
     const noticeRow = rows(".pwa-compaction-notice")[0]!;
     expect(secondMeta.nextElementSibling).toBe(noticeRow);
-    expect(gap(secondMeta, noticeRow)).toBe(original);
-    expect(gap(noticeRow, user3!)).toBe(original);
+    expect(gap(secondMeta, noticeRow)).toBe(regularGap);
+    expect(gap(noticeRow, user3!)).toBe(regularGap);
     await update(ended, { running: true });
     expect(secondMeta.nextElementSibling).toBe(user3);
-    expect(gap(secondMeta, user3!)).toBe(original + nextSpace);
-    expect(gap(reply3!, activity)).toBe(original);
+    expect(gap(secondMeta, user3!)).toBe(regularGap);
+    expect(gap(reply3!, activity)).toBe(regularGap);
   } finally { await screen.unmount(); }
 });
 
