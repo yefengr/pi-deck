@@ -1095,6 +1095,55 @@ test.each([1280, 390])("reply and process groups align without inline details in
   }
 });
 
+const PROCESS_FOCUS_OUTSET = 2;
+test.each([{ width: 1280, touch: false }, { width: 390, touch: true }])("process details leave room for full keyboard focus outlines at $width px", async ({ width, touch }) => {
+  await page.viewport(width, 844);
+  if (touch) await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  try {
+    const earlier: TimelineEvent = { ...assistantEvent, event_id: "earlier-thinking", blocks: [{ type: "thinking", text: "**Earlier thought**\nDetails." }] };
+    const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**Current thought**\nLatest details." };
+    await liveList([eventItem(earlier), eventItem(toolEvent), partialItem(thinking)], { running: true, isLive: true });
+    const head = groupButton();
+    const group = head.closest(".pwa-process-group")!;
+    const closedHeight = group.getBoundingClientRect().height;
+    head.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => group.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
+    await Promise.allSettled(group.getAnimations({ subtree: true }).filter(animation =>
+      Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map(animation => animation.finished));
+    const clip = group.querySelector(".pwa-process-details > .pwa-collapse-inner")!;
+    expect(getComputedStyle(clip).overflow).toBe("hidden");
+    const actions = [...clip.querySelectorAll("button")];
+    const selectors = [".pwa-thinking-process-row-action", ".pwa-tool-action", ".pwa-thinking-tail-action"];
+    expect(actions).toHaveLength(selectors.length);
+    for (const [index, action] of actions.entries()) {
+      expect(action.matches(selectors[index]!)).toBe(true);
+      await userEvent.tab();
+      expect(document.activeElement).toBe(action);
+      expect(action.matches(":focus-visible")).toBe(true);
+      const style = getComputedStyle(action);
+      expect(style.outlineStyle).toBe("solid");
+      expect(style.outlineWidth).toBe(`${PROCESS_FOCUS_OUTSET}px`);
+      expect(style.outlineOffset).toBe("0px");
+      const bounds = action.getBoundingClientRect();
+      const clipping = clip.getBoundingClientRect();
+      const heading = head.getBoundingClientRect();
+      expect(bounds.left).toBe(heading.left);
+      expect(bounds.right).toBe(heading.right);
+      for (const clearance of [bounds.left - clipping.left, clipping.right - bounds.right, bounds.top - clipping.top, clipping.bottom - bounds.bottom]) {
+        expect(clearance).toBeGreaterThanOrEqual(PROCESS_FOCUS_OUTSET);
+      }
+    }
+    head.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => group.querySelector(".pwa-process-details")).toBeNull();
+    expect(group.getBoundingClientRect().height).toBe(closedHeight);
+    expect(document.activeElement).toBe(head);
+  } finally {
+    if (touch) await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  }
+});
+
 test.each([1280, 390])("completed process groups summarize calls with a right chevron and clickable title-only children in both themes at %ipx", async width => {
   await page.viewport(width, 844);
   const calls: Extract<TimelineEvent, { kind: "tool" }>[] = [
@@ -1116,11 +1165,11 @@ test.each([1280, 390])("completed process groups summarize calls with a right ch
   group.focus();
   await userEvent.keyboard("{Enter}");
   await expect.poll(() => document.querySelectorAll(".pwa-process-group .pwa-tool-card").length).toBe(calls.length);
-  // 工具组与思考都靠排版区分层级，不使用引用竖线或额外缩进。
+  // 裁切壳只外扩焦点框的宽度；下方仍检查按钮无额外缩进，且不使用引用竖线。
   const detailsInner = document.querySelector<HTMLElement>(".pwa-process-details > .pwa-collapse-inner")!;
   expect(getComputedStyle(detailsInner).borderLeftWidth).toBe("0px");
   expect(getComputedStyle(detailsInner).paddingLeft).toBe("0px");
-  await expect.poll(() => Math.round(detailsInner.getBoundingClientRect().left)).toBe(Math.round(group.getBoundingClientRect().left));
+  expect(detailsInner.getBoundingClientRect().left).toBe(group.getBoundingClientRect().left - PROCESS_FOCUS_OUTSET);
   try {
     for (const theme of ["light", "dark"]) {
       document.documentElement.setAttribute("data-mantine-color-scheme", theme);
@@ -1581,6 +1630,71 @@ test("streaming reply fades in only newly shown text and keeps each fade's start
     await update([eventItem(formal)]);
     await expect.poll(() => document.querySelector(".pwa-message.assistant.partial")).toBeNull();
     expect([...row().querySelectorAll(".pwa-markdown > p")].map(node => node.textContent)).toEqual(["First paragraph. More text", "Second"]);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1280, 390])("turn and process spacing only grows at the intended boundaries at %ipx", async width => {
+  await page.viewport(width, 844);
+  const turn = (index: number) => {
+    const id = `turn-${index}`;
+    const start = index * 10;
+    const shared = { session_id: "session-1", leaf_id: "history-1", group_id: id, timestamp: start };
+    const user = eventItem({ ...shared, event_id: `user-${id}`, event_seq: start, message_id: `user-${id}`, kind: "user",
+      origin: "pwa", sender_ref: "self", status: "committed", delivery: "normal", blocks: [{ type: "text", text: `Question ${index}` }] });
+    const reply = eventItem({ ...shared, event_id: `reply-${id}`, event_seq: start + 2, kind: "assistant", status: "complete", blocks: [{ type: "text", text: `Reply ${index}` }] });
+    const end = eventItem({ ...shared, event_id: `end-${id}`, event_seq: start + 3, kind: "run_end", status: "complete" });
+    return { user, reply, end };
+  };
+  const [first, second, third] = [turn(1), turn(2), turn(3)];
+  const call = eventItem({ ...toolEvent, group_id: "turn-1", event_seq: 11, args: { path: "src/check.ts" } });
+  const beforeNextTurn = [first.user, call, first.reply, first.end, second.user, second.reply];
+  const items = [...beforeNextTurn, third.user, third.reply];
+  const { screen, update } = await liveList(items, { running: true });
+  try {
+    const list = document.querySelector(".pwa-message-list")!;
+    const rows = (selector: string) => [...list.querySelectorAll(`:scope > ${selector}`)];
+    const metas = () => rows(".pwa-turn-meta");
+    const [user1, user2, user3] = rows(".pwa-user-row");
+    const [reply1, reply2, reply3] = rows(".pwa-message.assistant");
+    const [group] = rows(".pwa-process-group");
+    const gap = (before: Element, after: Element) => Math.round(after.getBoundingClientRect().top - before.getBoundingClientRect().bottom);
+    const head = groupButton();
+    const nextSpace = Number.parseFloat(getComputedStyle(list).getPropertyValue("--pwa-space-2xs"));
+    const original = 12;
+    const firstMeta = metas()[0]!;
+    expect(metas()).toHaveLength(1);
+    expect(firstMeta.nextElementSibling).toBe(user2);
+    expect(gap(firstMeta, user2!)).toBe(original + nextSpace);
+    expect(gap(user2!, reply2!)).toBe(original);
+    expect(gap(reply2!, user3!)).toBe(original);
+    expect(gap(user3!, reply3!)).toBe(original);
+    const activity = rows(".pwa-turn-activity")[0]!;
+    expect(gap(reply3!, activity)).toBe(original);
+
+    expect(gap(user1!, head)).toBe(original);
+    expect(gap(head, reply1!)).toBe(original);
+    await userEvent.click(head);
+    const details = group!.querySelector(".pwa-process-details")!;
+    await expect.poll(() => gap(user1!, head)).toBe(original + nextSpace);
+    await expect.poll(() => gap(details, reply1!)).toBe(original + nextSpace);
+    await userEvent.click(head);
+    await expect.poll(() => group!.querySelector(".pwa-process-details")).toBeNull();
+    expect(gap(user1!, head)).toBe(original);
+    expect(gap(head, reply1!)).toBe(original);
+
+    const ended = [...beforeNextTurn, second.end, third.user, third.reply];
+    const notice = { id: "between-turns", sessionId: "session-1", afterSeq: 23, kind: "failed" as const };
+    await update(ended, { running: true, notices: [notice] });
+    expect(metas()).toHaveLength(2);
+    const secondMeta = metas()[1]!;
+    const noticeRow = rows(".pwa-compaction-notice")[0]!;
+    expect(secondMeta.nextElementSibling).toBe(noticeRow);
+    expect(gap(secondMeta, noticeRow)).toBe(original);
+    expect(gap(noticeRow, user3!)).toBe(original);
+    await update(ended, { running: true });
+    expect(secondMeta.nextElementSibling).toBe(user3);
+    expect(gap(secondMeta, user3!)).toBe(original + nextSpace);
+    expect(gap(reply3!, activity)).toBe(original);
   } finally { await screen.unmount(); }
 });
 

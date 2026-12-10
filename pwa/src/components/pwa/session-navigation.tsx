@@ -67,7 +67,8 @@ export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disa
 function ChatSessionRow({ row, deviceName, chat, rowRef, onRowFocus }: { row: UnifiedSession; deviceName: string; chat: ChatNavigation; rowRef: Ref<HTMLDivElement>; onRowFocus: (key: string, element: HTMLElement) => void }) {
   const { t } = useI18n();
   const selected = row.key === chat.selectedKey;
-  const detail = row.projectName ? `${deviceName} · ${row.projectName}` : deviceName;
+  const normalizedProjectName = row.projectName?.trim();
+  const detail = normalizedProjectName && normalizedProjectName !== row.title.trim() ? `${deviceName} · ${row.projectName}` : deviceName;
   const actions: SessionAction[] = [];
   if (chat.onRename && chat.canRename?.(row)) actions.push({ kind: "renameSession", run: (origin) => chat.onRename?.(row, origin) });
   if (row.canStop) actions.push({ kind: "stop", run: () => chat.onStop(row) });
@@ -75,7 +76,9 @@ function ChatSessionRow({ row, deviceName, chat, rowRef, onRowFocus }: { row: Un
   return <div ref={rowRef} onFocusCapture={(event) => onRowFocus(row.key, event.target)} className="pwa-chat-session-row" data-testid="chat-session-row" data-liveness={row.liveness} data-current={selected || undefined}>
     <UnstyledButton className="pwa-chat-session-select" type="button" aria-label={row.title} aria-description={detail} aria-current={selected ? "true" : undefined} title={row.title} onClick={() => { if (selected) chat.onReselect?.(); else chat.onSelect(row); }}>
       <span className="pwa-chat-session-copy"><strong>{row.title}</strong><span title={detail}>{detail}</span></span>
-      {row.working ? <RunningIndicator size="compact" label={t.actions.running} /> : !selected && row.completedUnseen ? <span className="pwa-notice-dot" role="img" aria-label={t.navigation.newReply} title={t.navigation.newReply} /> : null}
+      {row.working || !selected && row.completedUnseen ? <span className="pwa-chat-session-status">
+        {row.working ? <RunningIndicator size="compact" label={t.actions.running} /> : <span className="pwa-notice-dot" role="img" aria-label={t.navigation.newReply} title={t.navigation.newReply} />}
+      </span> : null}
     </UnstyledButton>
     {actions.length ? <WorkspaceSessionMenu actions={actions} className="pwa-chat-row-menu" rowMenu disabled={chat.busy} /> : null}
   </div>;

@@ -1350,7 +1350,7 @@ test("navigates model and thinking settings, reports opens once, and closes afte
   await screen.getByRole("button", { name: /Change model/ }).click();
   const modelGroup = screen.getByRole("group", { name: "Change model" });
   await expect.element(modelGroup).toBeVisible();
-  await screen.getByRole("button", { name: /anthropic \/ Claude Sonnet 4/ }).click();
+  await modelGroup.getByRole("button", { name: /^Claude Sonnet 4 anthropic · claude-sonnet-4/ }).click();
   await expect.poll(() => selectedModels).toEqual([model]);
   await expect.element(modelGroup).not.toBeInTheDocument();
   await expect.element(chip).toHaveFocus();
@@ -1591,7 +1591,7 @@ test.each([[1280, 900], [390, 844]])("shows the current model beside Send and op
     await page.screenshot({ path: `../../../.vitest/screenshots/menu-settings-root-${width}x${height}.png` });
     await screen.getByRole("button", { name: /Change model/ }).click();
     await expect.element(screen.getByRole("group", { name: "Change model" })).toBeVisible();
-    await screen.getByRole("button", { name: /anthropic \/ Other Model/ }).click();
+    await screen.getByRole("button", { name: /^Other Model anthropic · / }).click();
     await expect.poll(() => modelChoices).toBe(1);
     await expect.element(screen.getByRole("group", { name: "Change model" })).not.toBeInTheDocument();
     await expect.element(chip).toHaveFocus();

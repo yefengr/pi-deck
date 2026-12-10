@@ -159,7 +159,7 @@ export function ComposerModelSettingsMenuPanel({
     {models.length ? models.map((model) => {
       const selected = currentModel?.provider === model.provider && currentModel.id === model.id;
       return <ComposerPanelItem className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} aria-pressed={selected} key={`${model.provider}:${model.id}`} disabled={actionDisabled} leftSection={<Cpu size={16} />} rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={c.currentModel} /> : null} onClick={() => onSetModel(model)}>
-        <span className="pwa-command-copy"><span>{modelLabel(model)}</span><small>{model.id}</small></span>
+        <span className="pwa-command-copy"><span>{model.name.trim() || model.id}</span><small>{model.provider} · {model.id}</small></span>
       </ComposerPanelItem>;
     }) : modelsStatus === "success" && !loadingVisible ? <p className="pwa-command-empty">{c.noModels}</p> : null}
     {modelsHasMore ? <ComposerPanelItem className="pwa-command-row" disabled={actionDisabled || modelsStatus === "loading" || !onMoreModels} onClick={onMoreModels}>{c.moreModels}</ComposerPanelItem> : null}

@@ -28,8 +28,8 @@
 .pwa-ui-scope .pwa-icon-button.pwa-attachment-tile-retry::before { inset: calc((100% - var(--pwa-hit-target)) / 2 + 4px); }
 /* 触屏也保持 20px 图标和原线宽；扩大的是按钮而非图标。 */
 .pwa-attachment-tile-retry .lucide { --pwa-icon-control: 20px; --pwa-icon-control-stroke: 1.8; }
-/* 移除角标：视觉 20 的 ink 圆，命中区 44，中心落在方块右上角附近；始终显示，不依赖悬停。 */
-.pwa-ui-scope .pwa-attachment-tile-remove { position: absolute; top: calc(-1 * var(--pwa-attachment-remove-overhang)); right: calc(-1 * var(--pwa-attachment-remove-overhang)); z-index: 1; width: var(--pwa-hit-target); min-width: var(--pwa-hit-target); height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); border: 0; border-radius: 50%; background: transparent; color: var(--pwa-bg); }
+/* 移除角标保持 20px 外观和 44px 命中区；内侧细线让浅色或深色图片上的轮廓都清楚。 */
+.pwa-ui-scope .pwa-attachment-tile-remove { position: absolute; top: calc(-1 * var(--pwa-attachment-remove-overhang)); right: calc(-1 * var(--pwa-attachment-remove-overhang)); z-index: 1; width: var(--pwa-hit-target); min-width: var(--pwa-hit-target); height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); border: 0; border-radius: 50%; background: transparent; }
 .pwa-ui-scope .pwa-attachment-tile-remove:disabled { background: transparent; }
-.pwa-attachment-tile-badge { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--pwa-ink); box-shadow: 0 0 0 2px var(--pwa-surface); }
+.pwa-attachment-tile-badge { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--pwa-surface); color: var(--pwa-secondary); box-shadow: inset 0 0 0 var(--pwa-hairline) var(--pwa-control-line); }
 .pwa-ui-scope .pwa-attachment-tile-remove:disabled .pwa-attachment-tile-badge { opacity: var(--pwa-opacity-disabled); }

@@ -143,7 +143,7 @@ test("renders the settings root with only the model and thinking entries", () =>
 
   expect(html).toMatch(/role="group" aria-label="Model and thinking"/);
   expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
-  expect(html).toMatch(/>Change model</);
+  expect(html).toContain("<span>Change model</span><small>anthropic / Claude Sonnet 4</small>");
   expect(html).toMatch(/>Thinking level</);
   expect(html).not.toMatch(/\/new/);
   expect(html).not.toMatch(/\/compact/);
@@ -165,15 +165,16 @@ test("disables every settings entry offline or when another action is pending", 
   }
 });
 
-test("renders the model chooser with provider, name, and current model", () => {
-  const html = renderSettings("models");
+test("renders the model name above its provider and ID, marking only the current model", () => {
+  const html = renderSettings("models", { models: [model, { ...model, provider: "local", id: "local-sonnet" }, { ...model, name: " ", id: "untitled" }] });
 
   expect(html).toMatch(/role="group" aria-label="Change model"/);
   expect(html).toMatch(/data-composer-panel-item="true"/);
-  expect(html).toContain('aria-pressed="true"');
+  expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
   expect(html).toMatch(/Back/);
-  expect(html).toMatch(/Change model/);
-  expect(html).toMatch(/anthropic \/ Claude Sonnet 4/);
+  expect(html).toContain("<span>Claude Sonnet 4</span><small>anthropic · claude-sonnet-4</small>");
+  expect(html).toContain("<span>Claude Sonnet 4</span><small>local · local-sonnet</small>");
+  expect(html).toContain("<span>untitled</span><small>anthropic · untitled</small>");
   expect(html).toMatch(/aria-label="Current model"/);
 });
 

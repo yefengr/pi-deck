@@ -3,6 +3,8 @@ import { flushSync } from "react-dom";
 import { expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
+import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
+import type { WireModel } from "@/lib/pi-deck/types";
 import { ComposerInlinePanel } from "./composer-inline-panel";
 import { ComposerPanelItem } from "./composer-menu-state";
 import { MessageComposer } from "./message-composer";
@@ -196,6 +198,50 @@ test.each([1280, 390])("thinking keeps Back and its title pinned and the bottom 
     expect(document.activeElement).toBe(back);
     expectHeaderVisible();
   } finally { await screen.unmount(); await page.viewport(1280, 900); }
+});
+
+test("same-name models show the full provider and ID and stay distinct by keyboard at narrow extra-large text", async () => {
+  await page.viewport(320, 844);
+  setTextSize("xlarge");
+  const current: WireModel = { name: "Model Pro", provider: "demo", id: "model-pro", reasoning: true, context_window: 10_000, vision: false };
+  const other = { ...current, provider: "local-research", id: "long-capability-identifier-for-local-equivalent-model-pro" };
+  const onSetModel = vi.fn();
+  const screen = await renderPwa(<AttachmentEntry commandModels={[current, other]} commandCurrentModel={current} onSetModel={onSetModel} />);
+  try {
+    const chip = screen.getByRole("button", { name: /^Model and thinking settings/ });
+    chip.element().focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(screen.getByRole("button", { name: /^Change model demo \/ Model Pro$/ })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    const models = screen.getByRole("group", { name: "Change model", exact: true });
+    const selected = models.getByRole("button", { name: /^Model Pro demo · model-pro/ });
+    const alternative = models.getByRole("button", { name: `Model Pro ${other.provider} · ${other.id}`, exact: true });
+    await expect.element(selected).toHaveAttribute("aria-pressed", "true");
+    await expect.element(selected.getByLabelText("Current model")).toBeVisible();
+    await expect.element(alternative).toHaveAttribute("aria-pressed", "false");
+    await expect.element(models.getByRole("button", { name: "Back", exact: true })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(selected).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    await expect.element(alternative).toHaveFocus();
+    const row = alternative.element() as HTMLElement;
+    const copy = row.querySelector(".pwa-command-copy")!;
+    const name = copy.querySelector("span")!;
+    const details = copy.querySelector("small")!;
+    const secondary = getComputedStyle(details);
+    expect(Number.parseFloat(getComputedStyle(name).fontSize)).toBeGreaterThan(Number.parseFloat(secondary.fontSize));
+    expect(name.getBoundingClientRect().bottom).toBeLessThan(details.getBoundingClientRect().top);
+    expect(details.clientHeight).toBeGreaterThan(Number.parseFloat(secondary.lineHeight));
+    expect(details.scrollWidth).toBe(details.clientWidth);
+    expect(row.scrollWidth).toBe(row.clientWidth);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => onSetModel.mock.calls).toEqual([[other]]);
+  } finally {
+    await screen.unmount();
+    localStorage.removeItem(TEXT_SIZE_STORAGE_KEY);
+    resetTextSizeStateForTest();
+    await page.viewport(1280, 900);
+  }
 });
 
 test("view changes reveal the selected row without moving page or focus, and leave bottom padding", async () => {

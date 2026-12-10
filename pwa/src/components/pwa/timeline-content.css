@@ -12,7 +12,9 @@
 .pwa-assistant-blocks { display: grid; gap: 12px; }
 
 /* 待发送消息与正式记录同样式；仅异常投递状态在气泡下方占一行 12px 文字。 */
-.pwa-user-row { position: relative; min-width: 0; margin: 12px 0; }
+.pwa-user-row { position: relative; min-width: 0; margin: var(--pwa-space-sm) 0; }
+/* 只有正式完成时间直接接到下一条用户消息时才多留一档；相邻两行的外边距仍折叠。 */
+.pwa-turn-meta + .pwa-user-row { margin-top: calc(var(--pwa-space-sm) + var(--pwa-space-2xs)); }
 /* 入场位移只在气泡自身的静态框内绘制，不侵入下方状态行或改变滚动几何。 */
 .pwa-user-bubble-frame { display: flow-root; width: fit-content; max-width: 80%; margin-left: auto; overflow: clip; border-radius: var(--pwa-radius-bubble); }
 .pwa-user-bubble-frame > .pwa-message.user { width: auto; max-width: none; margin: 0; }

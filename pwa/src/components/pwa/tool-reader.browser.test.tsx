@@ -389,21 +389,46 @@ test("Edit hides hunk headers visually, preserves gaps and copies the full retur
   } finally { copied.mockRestore(); await screen.unmount(); }
 });
 
-test.each(["patch", "native"] as const)("Edit keeps its content columns aligned across line-number widths in %s differences", async format => {
+test.each(["patch", "native"] as const)("Edit keeps aligned columns and highlights the sign over the row in %s differences", async format => {
   await page.viewport(320, 740);
   const source = format === "patch" ? "--- a/a.ts\n+++ b/a.ts\n@@ -999,2 +1000,2 @@\n-before\n+after\n same" : "-999 before\n+1000 after\n 1000 same";
   const current: ToolValue = { ...base, tool: "edit", args: { path: "a.ts" }, result: { content: [], details: { [format === "patch" ? "patch" : "diff"]: source } } };
   const screen = await renderPwa(<ToolReader value={current} opened onClose={() => {}} />);
+  const root = document.documentElement;
+  const previousScheme = root.getAttribute("data-mantine-color-scheme");
   try {
-    await expect.element(screen.getByRole("region", { name: "Unified diff: old and new line numbers" })).toBeVisible();
-    const rows = [...document.querySelectorAll<HTMLElement>(".pwa-reader-diff-row")];
+    const region = screen.getByRole("region", { name: "Unified diff: old and new line numbers" });
+    await expect.element(region).toBeVisible();
+    const rows = [...region.element().querySelectorAll<HTMLElement>(".pwa-reader-diff-row")];
     expect(rows).toHaveLength(3);
     for (const selector of [".pwa-reader-diff-text", ".pwa-reader-diff-sign"]) {
       expect(new Set(rows.map(row => Math.round(row.querySelector(selector)!.getBoundingClientRect().left))).size).toBe(1);
     }
+    const signs = rows.map(row => row.querySelector<HTMLElement>(".pwa-reader-diff-sign")!);
+    expect(signs.map(sign => sign.textContent?.trim())).toEqual(["−", "+", ""]);
     const scroll = document.querySelector<HTMLElement>(".pwa-tool-reader-scroll")!;
-    expect(scroll.scrollWidth).toBe(scroll.clientWidth);
-  } finally { await screen.unmount(); }
+    const probe = document.createElement("span");
+    scroll.append(probe);
+    for (const scheme of ["light", "dark"]) {
+      root.setAttribute("data-mantine-color-scheme", scheme);
+      for (const [index, token] of ["error", "complete"].entries()) {
+        const sign = getComputedStyle(signs[index]!);
+        const wash = `var(--pwa-${token}-wash)`;
+        probe.style.color = `var(--pwa-${token})`;
+        probe.style.backgroundColor = wash;
+        expect(sign.color).toBe(getComputedStyle(probe).color);
+        expect(sign.backgroundColor).toBe(getComputedStyle(probe).backgroundColor);
+        probe.style.backgroundColor = `color-mix(in srgb, ${wash} 40%, transparent)`;
+        expect(getComputedStyle(rows[index]!).backgroundColor).toBe(getComputedStyle(probe).backgroundColor);
+      }
+      expect(getComputedStyle(signs[2]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(scroll.scrollWidth).toBe(scroll.clientWidth);
+    }
+  } finally {
+    if (previousScheme === null) root.removeAttribute("data-mantine-color-scheme");
+    else root.setAttribute("data-mantine-color-scheme", previousScheme);
+    await screen.unmount();
+  }
 });
 
 test("unknown tools keep real results without exposing their arguments", async () => {

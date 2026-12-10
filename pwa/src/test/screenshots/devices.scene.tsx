@@ -12,8 +12,6 @@ import { DEMO_LAUNCH_ALTERNATIVE, DEMO_LAUNCH_MODEL, DEMO_LAUNCH_PROMPT, DEMO_LA
 vi.mock("@/lib/pi-deck/relay-client", async () => ({ RelayClient: (await import("./devices-fixtures")).DeviceSceneRelay }));
 
 const copy = messagesFor("zh-CN");
-const demoTarget = `${DEMO_MAC.nickname} · ${DEMO_PROJECT}`;
-const studioTarget = `${STUDIO_MAC.nickname} · ${STUDIO_PROJECT_NAME}`;
 const noStartOrResume = (relay: DeviceSceneRelay) => expect(relay.requests.filter(({ type }) => type === "start_slot" || type === "resume_slot")).toHaveLength(0);
 
 async function expectLaunchModel(layout: SceneLayout, relay: DeviceSceneRelay, projectId: string) {
@@ -319,10 +317,11 @@ sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线�
   const drawer = await openMobileNavigation();
   const online = drawer.getByRole("region", { name: copy.chat.onlineSessions });
   const offline = drawer.getByRole("region", { name: copy.chat.offlineSessions });
-  const demoRow = online.getByTestId("chat-session-row").filter({ hasText: demoTarget });
-  const studioRow = online.getByTestId("chat-session-row").filter({ hasText: studioTarget });
-  await expect.element(demoRow).toHaveAttribute("data-liveness", "online");
-  await expect.element(studioRow).toHaveAttribute("data-liveness", "online");
+  for (const [project, computer] of [[DEMO_PROJECT, DEMO_MAC.nickname!], [STUDIO_PROJECT_NAME, STUDIO_MAC.nickname!]]) {
+    const row = online.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: project, exact: true }) });
+    await expect.element(row).toHaveAttribute("data-liveness", "online");
+    await expect.element(row.getByRole("button", { name: project, exact: true })).toHaveAttribute("aria-description", computer);
+  }
   await expect.element(offline.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "stopped");
   await captureScene("mobile-cross-device-navigation", { settleSelector: ".pwa-session-sheet" });
 });

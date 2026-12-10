@@ -469,7 +469,9 @@ sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
   await openLogin(DESKTOP);
   await openModelView(/^切换模型/);
   const models = page.getByRole("group", { name: "切换模型", exact: true });
-  await expect.element(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+  const selected = models.getByRole("button", { name: /^Atlas Pro/ });
+  await expect.element(selected).toHaveAttribute("data-selected", "true");
+  await expect.element(selected.getByText("demo · atlas-pro", { exact: true })).toBeVisible();
   await captureScene("desktop-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
   await closeOverlay();
   await openModelView(/^思考级别/);
@@ -514,12 +516,12 @@ sceneTest(MOBILE, "窄屏重载会话资源时保留草稿", async () => {
   await captureScene("mobile-session-reload-pending");
 });
 
-sceneTest(MOBILE, "shows available models and only the negotiated thinking levels", async () => {
-  const { channel } = await openLogin(MOBILE);
+sceneTest(MOBILE, "shows available models and only the negotiated thinking levels at large text size", async () => {
+  const { channel } = await openLogin(MOBILE, { largeText: true });
   await openModelView(/^切换模型/);
   const models = page.getByRole("group", { name: "切换模型", exact: true });
-  await expect.element(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-  await expect.element(models.getByRole("button", { name: /local \/ Cedar Code/ })).toBeVisible();
+  await expect.element(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+  await expect.element(models.getByRole("button", { name: /^Cedar Code/ }).getByText("local · cedar-code", { exact: true })).toBeVisible();
   await captureScene("mobile-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
 
   await closeOverlay();

@@ -6,10 +6,13 @@
 .pwa-root .pwa-reader-view-switch { display: flex; flex: none; }
 .pwa-root .pwa-reader-view-switch .pwa-button { min-width: var(--pwa-hit-target); min-height: var(--pwa-hit-target); padding: 0 8px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--pwa-secondary); background: transparent; font-size: inherit; font-weight: var(--pwa-weight-regular); }
 .pwa-root .pwa-reader-view-switch .pwa-button[aria-pressed="true"] { border-bottom-color: var(--pwa-ink); color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
-.pwa-root .pwa-file-markdown h1 { margin: 24px 0 12px; font-size: var(--pwa-text-page); line-height: var(--pwa-leading-title); }
-.pwa-root .pwa-file-markdown h2 { margin: 24px 0 8px; font-size: var(--pwa-text-heading); line-height: var(--pwa-leading-title); }
-.pwa-root .pwa-file-markdown h3 { margin: 16px 0 8px; font-size: var(--pwa-text-body); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-file-markdown h1 { margin: var(--pwa-space-xl) 0 var(--pwa-space-sm); font-size: var(--pwa-text-page); line-height: var(--pwa-leading-title); }
+.pwa-root .pwa-file-markdown h2 { margin: var(--pwa-space-xl) 0 var(--pwa-space-xs); font-size: var(--pwa-text-heading); line-height: var(--pwa-leading-title); }
+.pwa-root .pwa-file-markdown h3 { margin: var(--pwa-space-lg) 0 var(--pwa-space-xs); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-file-markdown :is(h4, h5, h6) { margin-top: var(--pwa-space-lg); }
 .pwa-root .pwa-file-markdown > :first-child { margin-top: 0; }
+.pwa-root .pwa-file-markdown p + :is(.pwa-code-block, .pwa-markdown-table),
+.pwa-root .pwa-file-markdown :is(.pwa-code-block, .pwa-markdown-table) + p { margin-top: var(--pwa-space-sm); }
 /* 工具与文件正文共享预览样式，不依赖文件阅读器的样式是否已被加载。 */
 .pwa-root .pwa-file-markdown .pwa-code-block pre { box-sizing: border-box; max-width: 100%; margin: 0; padding: 4px 12px 12px; overflow-x: auto; border-radius: 0; color: inherit; background: transparent; font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); }
 .pwa-root .pwa-file-markdown .pwa-code-block pre code { padding: 0; color: inherit; background: transparent; font: inherit; white-space: pre; overflow-wrap: normal; }

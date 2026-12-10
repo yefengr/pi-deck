@@ -11,7 +11,6 @@
 - **快捷 `!` / `!!` 用户 Shell 命令**：Worker 接入 `session.executeBash` 与 `abortBash()`，时间线扩展投影 `bashExecution` 记录（带流式输出与字节上限），PWA 输入区提供 `!` / `!!` 提示与独立停止按钮。
 - **`/export` 会话导出（HTML / JSONL）**：Worker 调用 `session.exportToHtml()` / `exportToJsonl()` 生成到受管临时导出区，直接复用既有 `file_open` / `file_read` 链路推送到浏览器/iOS 下载保存。
 - **运行时设置与已加载资源面板**：暴露 `autoCompaction`、`autoRetry`、`steeringMode` / `followUpMode` 运行时开关；在会话状态抽屉增加只读「已加载资源」页签，展示当前 Worker 的扩展、Skills、MCP 工具和启动诊断摘要（不暴露绝对路径）。
-- **侧栏会话行状态圆点对齐**：在线列表混排「运行中」与「有新回复」时，运行点使用 16 px 容器居中，新回复点直接占 6 px，两种圆点的圆心不在同一列。统一行尾状态占位，保留现有颜色、语义和行操作位置；后续验收桌面侧栏与窄屏抽屉中两种状态混排、长标题和行操作的对齐。
 - **排队消息原位编辑与附件插入评估**：评估是否补齐 `queued_message_set` 处理，以及带附件消息的 `steer` 插入支持。
 - **GitHub Actions 托管审批演练启用**：在确认托管平台与审批策略后，按 [DEPLOYMENT](DEPLOYMENT.md#github-actions-审批演练) 配置 `pi-deck-staging` / `pi-deck-production` Environments。
 

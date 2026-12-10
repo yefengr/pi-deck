@@ -580,6 +580,9 @@ body:has(.pwa-root) { overflow: hidden; }
  * Toast 圆角，只给错误图标着色，正文中性色；文字换行时圆角改为 16。与 Toast 同时出现时错误在上、Toast 在下。
  */
 .pwa-status-error { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; width: min(400px, calc(100% - 2 * var(--pwa-gutter))); min-height: var(--pwa-hit-target); margin: 8px auto 0; padding: 0 0 0 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-toast); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+@media not all and (max-width: 767.98px) {
+  .pwa-main-notices > .pwa-status-error { width: fit-content; max-width: min(400px, calc(100% - 2 * var(--pwa-gutter))); }
+}
 .pwa-status-error[data-multiline] { border-radius: var(--pwa-radius-xl); }
 .pwa-status-error-icon { flex: 0 0 auto; color: var(--pwa-error); }
 .pwa-status-error > span { flex: 1 1 auto; min-width: 0; max-height: min(14dvh, 100px); padding-block: 10px; overflow-y: auto; overflow-wrap: anywhere; }

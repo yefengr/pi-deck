@@ -1,0 +1,141 @@
+import { expect } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
+import { getMessages } from "@/lib/i18n";
+import { captureScene, sceneTest, type SceneLayout } from "./scenes";
+import { createDemoImage } from "./shared/demo-data";
+import { API, SHOP, UNNAMED_PROJECT, defaultSession, loginConversation, mountSessionWorkspace, onlineSession, publishWorking, ready, unnamedConversation, visualReviewConversation } from "./session-fixtures";
+
+async function showStatusDots(layout: SceneLayout) {
+  const { relay } = await mountSessionWorkspace(layout, { history: false, unnamed: true, dark: layout === "mobile" });
+  await ready(await defaultSession(), unnamedConversation());
+  const { actions, navigation } = getMessages();
+  const container = layout === "desktop" ? page.getByRole("complementary", { name: navigation.workspaceNavigation }) : page.getByRole("dialog");
+  if (layout === "mobile") await page.getByRole("button", { name: navigation.open, exact: true }).click();
+  await expect.element(onlineSession(API, container).getByRole("img", { name: actions.running, exact: true })).toBeVisible();
+  publishWorking(relay, SHOP, true);
+  publishWorking(relay, API, false);
+  const status = container.getByRole("img", { name: navigation.newReply, exact: true });
+  await expect.element(status).toBeVisible();
+  const running = container.getByRole("img", { name: actions.running, exact: true });
+  await expect.element(running).toBeVisible();
+  const center = (element: Element) => {
+    const { left, width } = element.getBoundingClientRect();
+    return left + width / 2;
+  };
+  expect(center(status.element())).toBeCloseTo(center(running.element()));
+}
+
+sceneTest("desktop", "桌面导航的运行中与有新回复圆点对齐", async () => {
+  await showStatusDots("desktop");
+  await captureScene("desktop-session-status-dots");
+});
+
+sceneTest("mobile", "触屏导航的状态圆点与长标题", async () => {
+  await showStatusDots("mobile");
+  await captureScene("mobile-session-status-dots", { settleSelector: ".pwa-session-sheet" });
+});
+
+async function showKeyboardFocus(button: HTMLButtonElement, clip: HTMLElement) {
+  // Tab 建立键盘焦点模式；直接定位目标，不让会话列表的动态排序影响截图。
+  await userEvent.keyboard("{Tab}");
+  button.scrollIntoView({ block: "nearest", inline: "nearest" });
+  button.focus({ preventScroll: true });
+  expect(button.matches(":focus-visible")).toBe(true);
+  const style = getComputedStyle(button);
+  const ring = parseFloat(style.outlineWidth);
+  const rect = button.getBoundingClientRect();
+  const bounds = clip.getBoundingClientRect();
+  expect([style.outlineStyle, ring, style.outlineOffset]).toEqual(["solid", 2, "0px"]);
+  const minSpace = Math.min(rect.left - bounds.left, bounds.left + clip.clientWidth - rect.right, rect.top - bounds.top, bounds.top + clip.clientHeight - rect.bottom);
+  expect(minSpace).toBeGreaterThanOrEqual(ring - 0.25);
+}
+
+async function showNavigationFocus(layout: SceneLayout) {
+  await mountSessionWorkspace(layout, { history: false, unnamed: true, dark: layout === "mobile" });
+  await ready(await defaultSession());
+  const { navigation } = getMessages();
+  const container = layout === "desktop" ? page.getByRole("complementary", { name: navigation.workspaceNavigation }) : page.getByRole("dialog");
+  if (layout === "mobile") await page.getByRole("button", { name: navigation.open, exact: true }).click();
+  const current = container.getByRole("button", { name: UNNAMED_PROJECT, exact: true });
+  await expect.element(current).toHaveAttribute("aria-current", "true");
+  await expect.element(current).toHaveAttribute("aria-description", "工作电脑");
+  const other = onlineSession(API, container);
+  await expect.element(other).toBeVisible();
+  const button = other.element() as HTMLButtonElement;
+  const clip = button.closest<HTMLElement>(".pwa-navigation-scroll")!;
+  const rows = [...clip.querySelectorAll(".pwa-chat-nav-group .pwa-chat-session-row")];
+  expect(rows[1]!.getBoundingClientRect().top - rows[0]!.getBoundingClientRect().bottom).toBe(4);
+  await showKeyboardFocus(button, clip);
+  await expect.element(current).toHaveAttribute("aria-current", "true");
+}
+
+sceneTest("desktop", "相邻会话保留间距，桌面键盘焦点不裁边", async () => {
+  await showNavigationFocus("desktop");
+  await captureScene("desktop-session-navigation-focus");
+});
+
+sceneTest("mobile", "触屏抽屉沿用相同会话行和外焦点框", async () => {
+  await showNavigationFocus("mobile");
+  await captureScene("mobile-session-navigation-focus", { settleSelector: ".pwa-session-sheet" });
+});
+
+async function showThreeTurns(layout: SceneLayout) {
+  await mountSessionWorkspace(layout, { dark: layout === "mobile", largeText: layout === "desktop" });
+  await ready(await defaultSession(), visualReviewConversation());
+  const timeline = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  await expect.poll(() => timeline.querySelectorAll(".pwa-turn-meta").length).toBe(3);
+  const head = timeline.querySelector<HTMLButtonElement>(".pwa-process-head")!;
+  await page.elementLocator(head).click();
+  await expect.element(page.elementLocator(head)).toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText("pnpm test session", { exact: true })).toBeVisible();
+}
+
+sceneTest("desktop", "桌面三轮会话保留同轮排版并展开工具", async () => {
+  await showThreeTurns("desktop");
+  await captureScene("desktop-multi-turn-spacing");
+});
+
+sceneTest("mobile", "窄屏深色会话的轮次间距与工具明细", async () => {
+  await showThreeTurns("mobile");
+  await captureScene("mobile-multi-turn-spacing");
+});
+
+async function showProcessFocus(layout: SceneLayout) {
+  await showThreeTurns(layout);
+  const button = document.querySelectorAll<HTMLButtonElement>(".pwa-process-details .pwa-tool-action")[1]!;
+  await showKeyboardFocus(button, button.closest<HTMLElement>(".pwa-process-details > .pwa-collapse-inner")!);
+}
+
+sceneTest("desktop", "桌面过程组的工具行焦点框不裁边", async () => {
+  await showProcessFocus("desktop");
+  await captureScene("desktop-process-detail-focus");
+});
+
+sceneTest("mobile", "窄屏过程组的工具行焦点框不裁边", async () => {
+  await showProcessFocus("mobile");
+  await captureScene("mobile-process-detail-focus");
+});
+
+sceneTest("desktop", "深色大字号会话里的图片和文档草稿都有移除入口", async () => {
+  await mountSessionWorkspace("desktop", { dark: true, largeText: true });
+  expect(document.documentElement.dataset.pwaTextSize).toBe("large");
+  await ready(await defaultSession(), loginConversation());
+  const { bytes } = await createDemoImage();
+  const image = "布局检查.png";
+  const notes = "回归说明.md";
+  const input = page.getByPlaceholder(getMessages().composer.placeholder);
+  const data = new DataTransfer();
+  data.items.add(new File([bytes], image, { type: "image/png" }));
+  data.items.add(new File([GALLERY_DOCUMENT], notes, { type: "text/markdown" }));
+  await input.fill("请对照截图和说明检查回归。");
+  input.element().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+  await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-attachment-tile-image")?.naturalWidth ?? 0).toBeGreaterThan(0);
+  for (const file of [image, notes]) {
+    const remove = page.getByRole("button", { name: getMessages().attachments.remove(file), exact: true });
+    await expect.element(remove).toBeVisible();
+    const box = remove.element().getBoundingClientRect();
+    expect([box.width, box.height]).toEqual([44, 44]);
+  }
+  await captureScene("desktop-attachment-preview");
+});

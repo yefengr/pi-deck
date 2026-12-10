@@ -125,8 +125,8 @@ export async function runConversation({ page, url, layout, step }) {
   });
   await step("进入切换模型二级页", async () => {
     await action(modelSettings.getByRole("button", { name: /^切换模型/ }));
-    await expect(models.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-    await expect(models.getByRole("button", { name: /local \/ Cedar Code/ })).toBeEnabled();
+    await expect(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+    await expect(models.getByRole("button", { name: /^Cedar Code/ })).toBeEnabled();
     await expect(modelSettings).toHaveCount(0);
   });
 

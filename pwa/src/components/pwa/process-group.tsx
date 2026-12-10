@@ -298,7 +298,7 @@ function ProcessGroupHead({ group, state, summary, thinkingInHead, detailsId, se
 const asToolStatus = (status: ProcessStatus): ToolStatus => status === "neutral" ? "unknown" : status;
 
 /**
- * 过程组：固定左侧状态槽、同字号、单层总折叠与相邻明细短竖线。
+ * 过程组：固定左侧状态槽、单层总折叠与相邻明细短竖线。
  * 展开、业务状态与阅读意图均由父级模型提供，组件只负责呈现、焦点范围通知和真实图标可见性观察。
  */
 export function ProcessGroup({ group, state, enteredKeys, onToggle, onRead, onFocusWithinChange, onRunningToolsChange, onPresentationChange }: ProcessGroupProps) {
