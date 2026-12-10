@@ -31,24 +31,42 @@ test("shows saved history without treating a cached Pi as online", async ({ page
   await savedSession.getByRole("button", { name: workspace.historyFallbackTitle, exact: true }).click();
 
   const main = page.getByRole("main");
-  if (mobile) {
-    await expect(navigation).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Open navigation" })).toContainText(workspace.historyPreview);
-  }
-  // 桌面在标题区显示会话名，移动端在顶栏导航入口；输入区保留在线样式，但禁用并提示电脑离线。
-  if (!mobile) await expect(main.getByRole("heading", { level: 1, name: workspace.historyPreview })).toBeVisible();
-  await expect(main.locator(".pwa-message-list").getByText(workspace.historyPreview, { exact: true })).toBeVisible();
+  const message = main.locator(".pwa-message-list").getByText(workspace.historyPreview, { exact: true });
+  const sidebarPreview = history.getByRole("button", { name: workspace.historyPreview, exact: true });
+  const expectTopTitle = async () => {
+    // 没有明确名称或项目时，桌面和手机的顶栏都保持短 ID，不使用正文。
+    if (mobile) {
+      await expect(navigation).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Open navigation" }).locator(".pwa-session-trigger-title")).toHaveText(workspace.historyFallbackTitle);
+    } else {
+      await expect(main.getByRole("heading", { level: 1, name: workspace.historyFallbackTitle, exact: true })).toBeVisible();
+    }
+  };
+  await expectTopTitle();
+  await expect(message).toBeVisible();
   await expect(main.getByRole("status").filter({ hasText: "Computer offline" })).toBeVisible();
   await expect(main.getByRole("textbox")).toBeDisabled();
   await expect(main.getByRole("button", { name: "Send message" })).toBeDisabled();
   await expect(main.getByRole("button", { name: "Pi commands" })).toBeDisabled();
 
+  if (mobile) await openNavigation(page);
+  await expect(sidebarPreview).toHaveAttribute("aria-current", "true");
+  await navigation.getByTestId("chat-new").click();
+  await expect(message).toHaveCount(0);
+  if (mobile) await openNavigation(page);
+  await expect(sidebarPreview).toBeVisible();
+  await sidebarPreview.click();
+  await expect(message).toBeVisible();
+
   // 重新打开时即使网络不可用，也恢复上次阅读的本地会话，不尝试启动 Worker。
   await page.context().setOffline(true);
   try {
     await page.reload();
-    await expect(main.locator(".pwa-message-list").getByText(workspace.historyPreview, { exact: true })).toBeVisible();
+    await expect(message).toBeVisible();
     await expect(main.getByRole("textbox")).toBeDisabled();
+    await expectTopTitle();
+    if (mobile) await openNavigation(page);
+    await expect(sidebarPreview).toHaveAttribute("aria-current", "true");
   } finally {
     await page.context().setOffline(false);
   }

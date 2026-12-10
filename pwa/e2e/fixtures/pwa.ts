@@ -7,7 +7,7 @@ const FIXTURE_RELAY_URL = "http://127.0.0.1:9";
 const FIXTURE_DEVICE_ID = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const FIXTURE_ENDPOINT_ID = "e2e-old-process";
 const FIXTURE_DEVICE_NAME = "E2E Pi";
-const FIXTURE_HISTORY_PREVIEW = "Saved E2E conversation";
+const FIXTURE_HISTORY_PREVIEW = "Review the saved conversation. Keep this second sentence in the sidebar label.";
 
 type FixtureDevice = {
   id: string;

@@ -3,6 +3,7 @@ import { preserveToolInline } from "./tool-details-inline";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { getPwaDatabase, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
 import { compareSavedTimelineEvents } from "./timeline-order";
+import { deriveFirstUserPreview } from "./session-first-user-preview";
 
 /** Runtime identity deliberately does not participate in persistent history keys. */
 export type TimelineScope = {
@@ -18,6 +19,7 @@ export type TimelineSessionSummary = TimelineScope & {
   updatedAt: number;
   eventCount: number;
   preview: string;
+  firstUserPreview?: string;
   name?: string;
   model?: string;
   thinking?: string;
@@ -26,6 +28,8 @@ export type TimelineSessionSummary = TimelineScope & {
 /** 会话在线时从 Pi 状态记下的信息；摘要按记录重建时原样保留。 */
 export type TimelineSessionDetails = Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking">;
 const SESSION_DETAIL_KEYS = ["name", "model", "thinking"] as const;
+const FIRST_USER_PREFIX_READ_LIMIT = 32;
+type FirstUserPreviewFields = Pick<PwaTimelineSessionRecord, "firstUserPreview" | "firstUserPreviewState">;
 
 type ScopedTimelineEvent = { event: TimelineEvent; timestamp: number };
 
@@ -173,9 +177,36 @@ async function clearScopeInTransaction(scope: TimelineScope): Promise<void> {
   ]);
 }
 
-export async function loadTimeline(scope: TimelineScope): Promise<TimelineEvent[]> {
-  const records = await recordsForScope(scope);
-  return selectPersistableTimelineEvents(scope, records.map((record) => record.event));
+export async function loadTimeline(scope: TimelineScope, onFirstUserPreviewChanged?: () => void): Promise<TimelineEvent[]> {
+  const read = async () => selectPersistableTimelineEvents(scope, (await recordsForScope(scope)).map((record) => record.event));
+  if (!onFirstUserPreviewChanged) return read();
+  const db = getPwaDatabase();
+  let loaded: TimelineEvent[] | undefined;
+  let changed = false;
+  try {
+    await db.transaction("rw", [db.events, db.sessions], async () => {
+      const events = loaded = await read();
+      if (events[0]?.event_seq !== 1) return;
+      const session = await db.sessions.get(makeTimelineScopeId(scope));
+      if (!session || session.firstUserPreviewState?.settled) return;
+      const previous = session.firstUserPreviewState;
+      if (previous && previous.throughSeq < FIRST_USER_PREFIX_READ_LIMIT && events.length <= FIRST_USER_PREFIX_READ_LIMIT) return;
+      // 旧摘要或超过写入读取预算的开头，在正常打开时用已读事件补齐。
+      const preview = deriveFirstUserPreview(events);
+      changed = session.firstUserPreview !== preview.firstUserPreview;
+      if (!changed && previous?.throughSeq === preview.firstUserPreviewState.throughSeq
+        && previous.settled === preview.firstUserPreviewState.settled) return;
+      const next = { ...session, ...preview };
+      if (!preview.firstUserPreview) delete next.firstUserPreview;
+      await db.sessions.put(next);
+    });
+  } catch (error) {
+    // 摘要补齐失败时，已经读到的对话仍然可以打开。
+    if (!loaded) throw error;
+    return loaded;
+  }
+  if (changed) onFirstUserPreviewChanged();
+  return loaded!;
 }
 
 export async function listTimelineSessions(deviceId?: string): Promise<TimelineSessionSummary[]> {
@@ -195,6 +226,7 @@ export async function listTimelineSessions(deviceId?: string): Promise<TimelineS
       updatedAt: record.updatedAt,
       eventCount: record.eventCount,
       preview: record.preview,
+      ...(record.firstUserPreview ? { firstUserPreview: record.firstUserPreview } : {}),
       ...savedSessionDetails(record),
     }))
     .sort((left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id));
@@ -207,6 +239,41 @@ function savedSessionDetails(record: TimelineSessionDetails | undefined): Timeli
     if (value !== undefined) details[key] = value;
   }
   return details;
+}
+
+function firstUserFields(record: PwaTimelineSessionRecord | undefined): FirstUserPreviewFields {
+  return {
+    ...(record?.firstUserPreview ? { firstUserPreview: record.firstUserPreview } : {}),
+    ...(record?.firstUserPreviewState ? { firstUserPreviewState: record.firstUserPreviewState } : {}),
+  };
+}
+
+function firstUserFieldsFromRecords(records: readonly PwaTimelineEventRecord[]): FirstUserPreviewFields {
+  return deriveFirstUserPreview(records.map((record) => record.event).sort(compareSavedTimelineEvents));
+}
+
+async function readFirstUserPrefix(scope: TimelineScope, knownThroughSeq = 0): Promise<FirstUserPreviewFields> {
+  // 改到已知标题的依据时，至少要重新读到原依据；普通尾部不会走到这里。
+  const limit = Math.max(FIRST_USER_PREFIX_READ_LIMIT, knownThroughSeq);
+  const records = await getPwaDatabase().events.where("[deviceId+endpointId+sessionId+eventSeq]")
+    .between([...scopeWhere(scope), 1], [...scopeWhere(scope), limit], true, true)
+    .limit(limit).toArray();
+  return deriveFirstUserPreview(records.map((record) => record.event));
+}
+
+function firstUserPrefixAffected(
+  session: PwaTimelineSessionRecord | undefined,
+  writes: readonly PwaTimelineEventRecord[],
+  previous: ReadonlyMap<string, PwaTimelineEventRecord>,
+): boolean {
+  const state = session?.firstUserPreviewState;
+  // 旧摘要不随普通尾部增量回填；写到开头或正常打开时才补齐。
+  const affectedThrough = state ? state.throughSeq + (!state.settled && state.throughSeq < FIRST_USER_PREFIX_READ_LIMIT ? 1 : 0) : 1;
+  return writes.some((record) => {
+    const prior = previous.get(record.eventId);
+    return (recordSequence(record) ?? Infinity) <= affectedThrough
+      || (prior !== undefined && (recordSequence(prior) ?? Infinity) <= affectedThrough);
+  });
 }
 
 function summarizeSession(
@@ -230,6 +297,7 @@ function summarizeSession(
     updatedAt: last?.timestamp ?? existing?.updatedAt ?? Date.now(),
     eventCount: records.length > 0 || !preserveEmptySummary ? records.length : existing?.eventCount ?? 0,
     preview: previewRecord ? timelineEventPreview(previewRecord.event) : existing?.preview ?? "Saved conversation",
+    ...(preserveEmptySummary ? firstUserFields(existing) : firstUserFieldsFromRecords(records)),
     ...(previewRecord
       ? { previewEventId: previewRecord.eventId }
       : preserveEmptySummary && existing?.previewEventId ? { previewEventId: existing.previewEventId } : {}),
@@ -255,6 +323,7 @@ async function summarizeStoredSession(
   scope: TimelineScope,
   eventCount: number,
   existing: PwaTimelineSessionRecord | undefined,
+  firstUser: FirstUserPreviewFields,
 ): Promise<PwaTimelineSessionRecord> {
   const db = getPwaDatabase();
   const range = scopeTimeRange(scope);
@@ -284,6 +353,7 @@ async function summarizeStoredSession(
     updatedAt: last.timestamp,
     eventCount,
     preview: previewRecord ? timelineEventPreview(previewRecord.event) : "Saved conversation",
+    ...firstUser,
     ...(previewRecord ? { previewEventId: previewRecord.eventId } : {}),
     firstEventId: first.eventId,
     lastEventId: last.eventId,
@@ -334,14 +404,18 @@ export async function mergeTimelineEvents(scope: TimelineScope, events: readonly
     if (conflict) throw new TimelineStoreConflictError("Local timeline contains a conflicting event sequence.");
     const writes = mergeTimelineRecords(existing, incoming);
     if (writes.length === 0) return;
-    const existingById = new Set(existing.map((record) => record.eventId));
+    const existingById = new Map(existing.map((record) => [record.eventId, record]));
     const addedCount = writes.filter((record) => !existingById.has(record.eventId)).length;
     await db.events.bulkPut(writes);
     const existingSession = await db.sessions.get(makeTimelineScopeId(scope));
     const eventCount = existingSession
       ? existingSession.eventCount + addedCount
       : await db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).count();
-    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession));
+    const firstUser = eventCount === writes.length ? firstUserFieldsFromRecords(writes)
+      : firstUserPrefixAffected(existingSession, writes, existingById)
+        ? await readFirstUserPrefix(scope, existingSession?.firstUserPreview ? existingSession.firstUserPreviewState?.throughSeq : undefined)
+        : firstUserFields(existingSession);
+    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession, firstUser));
   });
 }
 
@@ -363,7 +437,9 @@ export async function discardTimelineEventsAfter(scope: TimelineScope, headSeq: 
     if (removed === 0) return;
     const existingSession = await db.sessions.get(makeTimelineScopeId(scope));
     const eventCount = await db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).count();
-    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession));
+    const firstUser = headSeq < (existingSession?.firstUserPreviewState?.throughSeq ?? 0)
+      ? await readFirstUserPrefix(scope, existingSession?.firstUserPreview ? headSeq : undefined) : firstUserFields(existingSession);
+    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession, firstUser));
   });
 }
 

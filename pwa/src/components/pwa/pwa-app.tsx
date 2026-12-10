@@ -38,7 +38,6 @@ import { reloadWorkspace, useSettingsRoute } from "@/lib/pwa/settings-route";
 import { cwdName, displayDevice, type ConnectionViewState, type NavigationSwitchTarget, type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
 import { useSwitchOutFade } from "@/components/pwa/use-switch-out-fade";
 import { useWorkspaceTimelineEntry } from "@/components/pwa/use-timeline-enter-fade";
-import { displayPi } from "@/components/pwa/session-title";
 import { PwaWorkspaceLayout } from "@/components/pwa/pwa-workspace-layout";
 import { PwaOperationNotifications, PwaToastProvider, useToast } from "@/components/pwa/pwa-operation-notifications";
 import { ConnectionIssueWorkspace, HistoryConversation, TimelineWorkspace, UnpairedWorkspace, useDelayedVisibility, WorkspaceSkeleton } from "@/components/pwa/workspace-content";
@@ -67,13 +66,12 @@ import { useFirstOutput, useWaitingForFirstOutput } from "@/lib/pwa/use-first-ou
 import type { StopTarget } from "@/lib/pwa/session-stop-projection";
 import { useHistorySessionList } from "@/lib/pwa/use-history-session-list";
 import { useHistorySessionDetails } from "@/lib/pwa/use-history-session-details";
-import { historyPreviewText } from "@/lib/pwa/history-preview";
 import { matchesSessionNameScope, readSessionNameBroadcast, requestSessionName, sessionNameEndpointKey, type SessionNameScope, type SessionNameTarget } from "@/lib/pwa/session-name-action";
 import { useRelayConnection } from "@/lib/pwa/use-relay-connection";
 import { attachmentTargetKey } from "@/lib/pwa/attachment-composer";
 import { useAttachmentComposer } from "@/lib/pwa/use-attachment-composer";
 import type { TimelineSessionSummary } from "@/lib/pwa/timeline-store";
-import { timelineEventPreview } from "@/lib/pwa/db";
+import { displayPi } from "@/components/pwa/session-title";
 import { receiveTimelineFrame } from "@/lib/pwa/timeline-frame-handler";
 import { ReconnectState } from "@/lib/pwa/reconnect-state";
 import { actionErrorFeedback, actionSendFailureFeedback, createOperationNotificationController } from "@/lib/pwa/operation-notifications";
@@ -979,11 +977,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setSelectedHistory(history);
     setHistoryError(null);
     clearSessionConnection();
-    void openTimelineHistory({ deviceId: history.deviceId, endpointId: history.endpointId, sessionId: history.sessionId }, restore?.shown).then((status) => {
+    void openTimelineHistory({ deviceId: history.deviceId, endpointId: history.endpointId, sessionId: history.sessionId }, restore?.shown, refreshHistory).then((status) => {
       if (status === "error" && token === historyLoadTokenRef.current) setHistoryError("Could not read the saved conversation.");
     });
     restoreSessionPosition(restore?.position ?? null);
-  }, [advanceTimelineEntry, sessionStatusController, clearSessionConnection, openTimelineHistory, operationNotifications, rememberSessionPosition, resetActions, restoreSessionPosition, saveWorkspaceSession, sessionPositions]);
+  }, [advanceTimelineEntry, sessionStatusController, clearSessionConnection, openTimelineHistory, operationNotifications, refreshHistory, rememberSessionPosition, resetActions, restoreSessionPosition, saveWorkspaceSession, sessionPositions]);
   const openLiveEndpoint = useCallback((deviceId: string, endpointId: string, { keepOptimisticTimeline = false } = {}) => {
     if (liveTarget?.deviceId === deviceId && liveTarget.endpointId === endpointId && !exitedEndpoint) return;
     if (!keepOptimisticTimeline) advanceTimelineEntry();
@@ -2420,20 +2418,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const rowObservation = (row: UnifiedSession) => row.endpoint && row.sessionId ? currentNameObservation({ deviceId: row.deviceId,
     endpointId: row.endpoint.endpoint_id, runtimeInstanceId: row.endpoint.runtime_instance_id, sessionId: row.sessionId }) : undefined;
   const liveObservation = shownLiveSession && !detachedLive && !stopPending ? currentNameObservation(shownLiveSession) : undefined;
-  const loadedTitleKey = selectedHistory ? workspaceSessionKey(selectedHistory.deviceId, selectedHistory.endpointId, selectedHistory.sessionId)
-    : shownLiveSession ? workspaceSessionKey(shownLiveSession.deviceId, shownLiveSession.endpointId, shownLiveSession.sessionId) : null;
-  const firstLiveUser = shownLiveSession && !hasEarlier && !catchingUp && !newSessionPending
-    ? timelineItems.find((item) => item.kind === "event" && item.event.kind === "user" && item.event.session_id === shownLiveSession.sessionId) : undefined;
-  const cachedTitleEvents = selectedHistory && timelineHistory?.status === "ready" && timelineHistory.events[0]?.event_seq === 1
-    ? timelineHistory.events : undefined;
-  const firstUserEvent = selectedHistory ? cachedTitleEvents?.find((event) => event.kind === "user")
-    : firstLiveUser?.kind === "event" ? firstLiveUser.event : undefined;
-  const firstUserPreview = firstUserEvent ? timelineEventPreview(firstUserEvent) : "";
-  const firstUserTitle = firstUserPreview ? historyPreviewText(firstUserPreview) : undefined;
   const displaySessionRow = (row: UnifiedSession): UnifiedSession => {
     const observation = rowObservation(row);
-    const sessionName = observation ? observation.name : row.sessionName;
-    const title = sessionName || (row.key === loadedTitleKey && firstUserTitle) || row.fallbackTitle || row.title;
+    if (!observation) return row;
+    const sessionName = observation.name;
+    const title = sessionName || row.history?.firstUserPreview || row.fallbackTitle || row.title;
     return title === row.title && sessionName === row.sessionName ? row : { ...row, title, sessionName };
   };
   const navigation: WorkspaceNavigationProps = {
@@ -2460,9 +2449,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     },
   };
   const computerName = activeDevice ? displayDevice(activeDevice) : t.navigation.fallbackLabel;
-  const activeTitle = selectedRow ? displaySessionRow(selectedRow).title : offlineRow ? displaySessionRow(offlineRow).title
-    : liveObservation?.name || firstUserTitle || (selectedHistory ? selectedHistory.name?.trim() || selectedHistory.sessionId.slice(0, 8)
-      : displayEndpoint ? displayPi(displayEndpoint) : undefined);
+  const titleRow = selectedRow ?? offlineRow;
+  const titleRowObservation = titleRow ? rowObservation(titleRow) : undefined;
+  const activeTitle = titleRow ? (titleRowObservation ? titleRowObservation.name : titleRow.sessionName) || titleRow.fallbackTitle
+    : liveObservation?.name || (selectedHistory ? selectedHistory.name?.trim() || selectedHistory.sessionId.slice(0, 8)
+      : runtimeRow?.fallbackTitle || (displayEndpoint ? displayEndpoint.name?.trim() || displayEndpoint.endpointId.slice(0, 8) : undefined));
   const titleContext = activeDevice ? [computerName, selectedRow?.projectName ?? runtimeRow?.projectName ?? offlineRow?.projectName ?? cwdName(displayEndpoint?.cwd)].filter(Boolean).join(" · ") : null;
   const rowAction = resumingTarget ? undefined : offlineRow && (offlineRow.stopPending || offlineRow.canResume && selectedRow?.canResume)
     ? { kind: "resume" as const, run: () => resumeRow(offlineRow), disabled: offlineRow.stopPending }

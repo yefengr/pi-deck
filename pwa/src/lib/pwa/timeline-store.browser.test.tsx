@@ -78,6 +78,63 @@ test("orders sequenced formal events independently of reversed timestamps", asyn
   expect(await loadTimeline(scope)).toEqual([first, second]);
 });
 
+test("keeps first user preview independent from name, latest preview and cached selection", async () => {
+  const first = { ...userEvent("first", "g1", 1), event_seq: 1 };
+  const latest = { ...userEvent("latest", "g2", 2), event_seq: 2 };
+  await mergeTimelineEvents(scope, [first]);
+  await mergeTimelineEvents(scope, [latest]);
+  await saveTimelineSessionName(scope, "Explicit title");
+  await saveTimelineSessionDetails(scope, { model: "Model" });
+  getPwaDatabase().close();
+  await openPwaDatabase();
+  expect((await listTimelineSessions())[0]).toMatchObject({ name: "Explicit title", model: "Model", firstUserPreview: "first", preview: "latest" });
+  await saveTimelineSessionName(scope, undefined);
+  expect((await listTimelineSessions())[0]).not.toHaveProperty("name");
+  expect((await listTimelineSessions())[0]).toMatchObject({ firstUserPreview: "first", preview: "latest" });
+});
+
+test("recomputes when an early gap is filled, and discards a title after branch replacement", async () => {
+  const late = { ...userEvent("late", "g2", 3), event_seq: 3 };
+  const start = { ...userEvent("start", "g1", 1), event_seq: 1, blocks: [] };
+  const gap = { ...userEvent("now first", "g2", 2), event_seq: 2 };
+  await mergeTimelineEvents(scope, [late]);
+  await mergeTimelineEvents(scope, [start]);
+  expect((await listTimelineSessions())[0]).not.toHaveProperty("firstUserPreview");
+  await mergeTimelineEvents(scope, [gap]);
+  expect((await listTimelineSessions())[0]).toMatchObject({ firstUserPreview: "now first", preview: "late" });
+  await replaceTimelineEvents(scope, [{ ...late, event_id: "new-branch-tail" }]);
+  expect((await listTimelineSessions())[0]).not.toHaveProperty("firstUserPreview");
+  await mergeTimelineEvents(scope, [{ ...gap, event_id: "new-first", event_seq: 1 }]);
+  expect((await listTimelineSessions())[0]).toHaveProperty("firstUserPreview", "now first");
+  await clearScope(scope);
+  expect(await listTimelineSessions()).toEqual([]);
+});
+
+test("does not rescan a long unlabelled prefix on ordinary tail writes; regular history read can complete it", async () => {
+  const db = getPwaDatabase();
+  await mergeTimelineEvents(scope, Array.from({ length: 32 }, (_, index) => ({
+    ...customEvent(`custom-${index + 1}`, index + 1, {}), event_seq: index + 1,
+  })));
+  const where = vi.spyOn(db.events, "where");
+  try {
+    await mergeTimelineEvents(scope, [{ ...userEvent("first readable after budget", "group", 33), event_seq: 33 }]);
+    // 序号索引只用于冲突核对，不再查询开头范围。
+    expect(where.mock.calls.filter(([index]) => String(index) === "[deviceId+endpointId+sessionId+eventSeq]")).toHaveLength(1);
+    expect((await listTimelineSessions())[0]).not.toHaveProperty("firstUserPreview");
+  } finally {
+    where.mockRestore();
+  }
+  const notify = vi.fn();
+  expect(await loadTimeline(scope, notify)).toHaveLength(33);
+  expect(notify).toHaveBeenCalledOnce();
+  expect((await listTimelineSessions())[0]).toHaveProperty("firstUserPreview", "first readable after budget");
+
+  await mergeTimelineEvents(scope, [{ ...customEvent("custom-1", 1, {}), event_seq: 1 }]);
+  expect((await listTimelineSessions())[0]).toHaveProperty("firstUserPreview", "first readable after budget");
+  await discardTimelineEventsAfter(scope, 32);
+  expect((await listTimelineSessions())[0]).not.toHaveProperty("firstUserPreview");
+});
+
 test("falls back to timestamp and event id when sequence numbers are missing", () => {
   const first = userEvent("a", "group-a", 100);
   const second = userEvent("b", "group-b", 100);
@@ -138,9 +195,8 @@ test("updates a saved name without changing event-derived metadata", async () =>
   await mergeTimelineEvents(scope, [userEvent("first", "group", 10)]);
   const beforeRename = (await listTimelineSessions(scope.deviceId))[0]!;
 
-  await saveTimelineSessionName(scope, "  First local title  ");
-  await saveTimelineSessionName(scope, "Updated local title");
-  await saveTimelineSessionName(scope, "   ");
+  await saveTimelineSessionName(scope, "First local title");
+  await saveTimelineSessionName(scope, "  Updated local title  ");
   const afterRename = (await listTimelineSessions(scope.deviceId))[0]!;
   expect(afterRename).toMatchObject({
     name: "Updated local title",
@@ -525,6 +581,19 @@ function bindingEvent(eventId: string, timestamp: number, clientRequestId: strin
 function attachmentUserEvent(messageId: string, leafId: string, timestamp: number): UserTimelineEvent {
   return { event_id: messageId, message_id: messageId, session_id: scope.sessionId, leaf_id: leafId, timestamp, group_id: "group", kind: "user", blocks: [{ type: "text", text: messageId }], origin: "pwa", delivery: "normal", status: "committed", sender_ref: "owner" };
 }
+
+test("persists only trustworthy attachment body and invalidates it if the binding is discarded", async () => {
+  const sidecar = { ...metadataEvent("meta", 1, attachmentMetadata("req", "Keep draft.txt", "file")), event_seq: 1 };
+  const projected = { ...attachmentUserEvent("msg", scope.leafId!, 2), event_seq: 2,
+    blocks: [{ type: "text" as const, text: "Keep draft.txt\nfile.png" }] };
+  const binding = { ...bindingEvent("bind", 3, "req", "msg"), event_seq: 3 };
+  await mergeTimelineEvents(scope, [sidecar, projected]);
+  expect((await listTimelineSessions())[0]).not.toHaveProperty("firstUserPreview");
+  await mergeTimelineEvents(scope, [binding]);
+  expect((await listTimelineSessions())[0]).toMatchObject({ firstUserPreview: "Keep draft.txt", preview: "Keep draft.txt file.png" });
+  await discardTimelineEventsAfter(scope, 2);
+  expect((await listTimelineSessions())[0]).not.toHaveProperty("firstUserPreview");
+});
 
 test("roundtrips attachment metadata and bindings across leaves and pages into projected messages", async () => {
   const firstLeaf = { ...scope, leafId: "first-leaf" };

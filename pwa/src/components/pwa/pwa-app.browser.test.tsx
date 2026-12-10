@@ -600,17 +600,26 @@ test.each(["success before handshake", "failure with live draft"] as const)("opt
   } finally { await screen.unmount(); }
 });
 
-test("only the verified online row offers rename, without replacing the top-bar stop action", async () => {
-  const { screen } = await enterSession();
+test("only the verified online row offers rename and its first prompt stays out of the top bar and name field", async () => {
+  const { screen, channel } = await enterSession();
   try {
+    const firstPrompt = "Review the example. Keep the entire user message in the sidebar label.";
+    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null,
+      event: { session_id: SESSION, leaf_id: null, event_id: "initial-prompt", event_seq: 1, group_id: "initial-group",
+        timestamp: Date.now(), kind: "user", message_id: "initial-prompt", origin: "extension", delivery: "normal", status: "committed",
+        blocks: [{ type: "text", text: firstPrompt }] } });
     const unmanaged = "Unmanaged runtime";
     harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
       endpoint: { endpoint_id: crypto.randomUUID(), runtime_instance_id: crypto.randomUUID(), metadata: { name: unmanaged } } });
     const row = (title: string) => screen.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: title, exact: true }) });
     await expect.element(row(unmanaged)).toHaveAttribute("data-liveness", "unverified");
     await expect.element(row(unmanaged).getByTestId("chat-session-menu")).not.toBeInTheDocument();
+    await expect.element(row(firstPrompt)).toBeVisible();
+    const top = document.querySelector(".pwa-title-bar-heading")!;
+    expect(top.textContent).toContain("Demo");
+    expect(top.textContent).not.toContain(firstPrompt);
     expect(document.querySelector('.pwa-chat-top-menu[aria-label="Stop instance"]')).not.toBeNull();
-    const trigger = row("Demo").getByRole("button", { name: "Session actions", exact: true });
+    const trigger = row(firstPrompt).getByRole("button", { name: "Session actions", exact: true });
     await trigger.click();
     await expect.element(screen.getByRole("menuitem", { name: "Stop instance", exact: true })).toBeVisible();
     await screen.getByRole("menuitem", { name: "Rename session", exact: true }).click();
@@ -643,6 +652,7 @@ test("/name reports usage or the confirmed name without sending a user message",
     naming.emit({ protocol_version: 2, type: "action_ok", target_channel_id: naming.channelId, in_reply_to: request.id,
       action: "session_name_set", session_id: SESSION, session_name: "Project review" });
     await expect.element(screen.getByRole("heading", { name: "Project review", exact: true })).toBeVisible();
+    await expect.element(screen.getByTestId("chat-session-row").getByRole("button", { name: "Project review", exact: true })).toBeVisible();
     await expect.element(input).toHaveValue("");
     await submit("/name");
     await expect.element(screen.getByText("Session name: Project review", { exact: true })).toBeVisible();

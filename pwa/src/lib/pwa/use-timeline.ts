@@ -270,7 +270,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       // Branch replacement must persist one complete staged projection before exposing it.
       load: async (target) => {
         await localAhead;
-        return prepared.plan.mode === "replace" && replacementRequiresReplaceRef.current ? [] : loadTimeline(target);
+        return prepared.plan.mode === "replace" && replacementRequiresReplaceRef.current ? [] : loadTimeline(target, onHistoryChanged);
       },
       persist: async (target, events) => {
         if (generation !== contextGenerationRef.current || runtimeRef.current.replacing) return;
@@ -496,7 +496,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
    * shown 为切回时离开前已展开的条数，阅读位置由调用方随后经 restoreSessionPosition 按行恢复。
    * 读取结束后给出结果；期间又切走时为 null。
    */
-  const openHistory = useCallback((target: TimelinePreviewTarget, shown = TIMELINE_RECENT_LIMIT): Promise<"ready" | "error" | null> => {
+  const openHistory = useCallback((target: TimelinePreviewTarget, shown = TIMELINE_RECENT_LIMIT, onHistoryChanged?: () => void): Promise<"ready" | "error" | null> => {
     const token = ++previewTokenRef.current;
     disconnect();
     const generation = ++contextGenerationRef.current;
@@ -508,7 +508,9 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     applyTimelineChange(runtimeRef.current.showReadOnly([]), true);
     setHistory({ status: "loading", events: [] });
     const current = () => token === previewTokenRef.current && generation === contextGenerationRef.current;
-    return loadTimeline({ ...target, leafId: null }).then((events) => {
+    const scope = { ...target, leafId: null };
+    const load = onHistoryChanged ? loadTimeline(scope, onHistoryChanged) : loadTimeline(scope);
+    return load.then((events) => {
       if (!current()) return null;
       const pager = new TimelineLocalPager({
         events,
