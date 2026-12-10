@@ -81,7 +81,8 @@
 .pwa-root .pwa-main[data-chat-status-card] { --pwa-chat-status-reserve: calc(var(--pwa-status-card-width) + var(--pwa-status-card-inset) + var(--pwa-status-card-gap)); }
 
 @media (any-pointer: coarse), (hover: none), (max-width: 767.98px) {
-  .pwa-ui-scope .pwa-root .pwa-chat-row-menu { display: none; }
+  .pwa-ui-scope .pwa-root .pwa-chat-row-menu:not([aria-haspopup="menu"]) { display: none; }
+  .pwa-ui-scope .pwa-root .pwa-chat-row-menu[aria-haspopup="menu"] { opacity: 1; }
   .pwa-ui-scope .pwa-root:not([data-sidebar-collapsed]) .pwa-chat-top-menu { display: inline-flex; }
 }
 @media (pointer: coarse) {

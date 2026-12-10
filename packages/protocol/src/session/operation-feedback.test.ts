@@ -17,7 +17,9 @@ describe("operation feedback strict contract", () => {
     { action: "thinking_set", thinking_level: "off" },
     { action: "thinking_set", thinking_level: "max" },
     { action: "session_new", session_id: "new-session" },
+    { action: "session_name_set", session_id: "session", session_name: "项目周报" },
     ...["accepted", "completed", "cancelled"].map((phase) => ({ action: "session_compact", phase })),
+    ...["accepted", "completed"].map((phase) => ({ action: "session_reload", session_id: "session", phase })),
   ])("validates action-specific success $action $phase", (fields) => {
     const frame = { ...direct, type: "action_ok", ...fields };
     expect(decodeServerFrameV2(frame)).toEqual(frame);
@@ -28,6 +30,41 @@ describe("operation feedback strict contract", () => {
     }
     expect(() => decodeServerFrameV2({ ...frame, extra: true })).toThrow();
     expect(() => decodeServerFrameV2({ ...direct, type: "action_ok", action: fields.action })).toThrow();
+  });
+  test("rename requires the current channel and accepts only display-safe names", () => {
+    const frame = { ...request, type: "session_name_set", session_name: "项目周报" };
+    expect(decodeClientFrameV2(frame)).toEqual(frame);
+    for (const session_name of ["", "  ", "line\nbreak", "/Users/example", "长".repeat(33)]) {
+      expect(() => decodeClientFrameV2({ ...frame, session_name })).toThrow();
+    }
+    expect(() => decodeClientFrameV2({ ...frame, leaf_id: undefined })).toThrow();
+    expect(() => decodeClientFrameV2({ ...frame, source_path: "/tmp/example" })).toThrow();
+    expect(decodeServerFrameV2({ ...direct, type: "action_error", action: "session_name_set", error: "Rename failed" }))
+      .toHaveProperty("action", "session_name_set");
+  });
+  test("name snapshots and broadcasts carry only display metadata for this session", () => {
+    const ready = { ...direct, type: "session_ready", session_id: "session", leaf_id: null, head_seq: 0, self_sender_ref: "self" };
+    const changed = { protocol_version: 2, type: "session_name_changed", session_id: "session", leaf_id: "leaf" };
+    expect(serverFrameTypes.has("session_name_changed")).toBe(true);
+    for (const frame of [ready, changed]) {
+      expect(decodeServerFrameV2(frame)).toEqual(frame);
+      expect(decodeServerFrameV2({ ...frame, session_name: "项目周报" })).toHaveProperty("session_name", "项目周报");
+      expect(() => decodeServerFrameV2({ ...frame, session_name: "/Users/example" })).toThrow();
+    }
+    expect(() => decodeServerFrameV2({ ...changed, target_channel_id: "channel" })).toThrow();
+    expect(() => decodeClientFrameV2(changed)).toThrow();
+  });
+  test("reload accepts no parameters and broadcasts only that the existing session has reloaded", () => {
+    const reload = { ...request, type: "session_reload" };
+    expect(decodeClientFrameV2(reload)).toEqual(reload);
+    expect(() => decodeClientFrameV2({ ...reload, args: "anything" })).toThrow();
+    expect(() => decodeClientFrameV2({ ...reload, leaf_id: undefined })).toThrow();
+    const reloaded = { protocol_version: 2, type: "session_reloaded", session_id: "session", leaf_id: null };
+    expect(serverFrameTypes.has("session_reloaded")).toBe(true);
+    expect(decodeServerFrameV2(reloaded)).toEqual(reloaded);
+    expect(() => decodeServerFrameV2({ ...reloaded, target_channel_id: "channel" })).toThrow();
+    expect(() => decodeServerFrameV2({ ...reloaded, path: "/private/config" })).toThrow();
+    expect(() => decodeServerFrameV2({ ...direct, type: "action_ok", action: "session_reload", session_id: "session", phase: "cancelled" })).toThrow();
   });
   test("models list always carries actual thinking level", () => {
     const frame = { ...direct, type: "models_list", models: [model] };

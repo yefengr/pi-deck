@@ -87,6 +87,7 @@ export const slotSummarySchema = z
     session_id: uuidSchema,
     state: slotStateSchema,
     runtime_instance_id: uuidSchema.optional(),
+    session_name: displayNameSchema.optional(),
   })
   .superRefine((slot, ctx) => {
     if (slot.runtime_instance_id !== undefined && !RUNTIME_STATES.includes(slot.state)) {

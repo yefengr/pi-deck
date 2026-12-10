@@ -188,4 +188,5 @@ export async function seedReadOnlyHistory(page: Page, deviceId: string, slotId: 
       tx.oncomplete = () => { db.close(); resolve(); }; tx.onerror = () => reject(tx.error);
     });
   }, { deviceId, slotId, event });
+  return event.session_id;
 }

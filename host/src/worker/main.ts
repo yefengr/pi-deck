@@ -7,6 +7,7 @@ import { SESSION_BYTES, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { bindRuntime, createRuntime, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError, unsupportedUiNotice } from './session.js';
 import { WorkerConversation } from './conversation.js';
+import { readSessionName } from './session-name.js';
 import { PushQueue } from './push-queue.js';
 import { LAUNCH_INSPECT_ARG } from '../launch-inspect-ipc.js';
 import { startLaunchInspect } from './launch-inspect.js';
@@ -136,7 +137,9 @@ class Worker {
     if (this.stopping) return;
     if (!this.runtime.session.model) throw new MissingCredentials();
     this.ready = true;
-    await this.send({ type: 'ready', sessionId: this.runtime.session.sessionId, sessionPath: path });
+    const sessionName = readSessionName(this.runtime.session);
+    await this.send({ type: 'ready', sessionId: this.runtime.session.sessionId, sessionPath: path,
+      ...(sessionName === undefined ? {} : { sessionName }) });
   }
 
   private async execute(active: Active): Promise<void> {
@@ -179,7 +182,13 @@ class Worker {
     }
     this.conversation = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
       (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
-      (owner, execute) => this.runTurn(owner, execute));
+      (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name));
+  }
+
+  private projectSessionName(sessionId: string, sessionName: string | undefined): void {
+    if (this.ready && !this.stopping) {
+      void this.send({ type: 'session_name', sessionId, ...(sessionName === undefined ? {} : { sessionName }) });
+    }
   }
 
   private async runTurn(owner: string, execute: () => Promise<void>): Promise<boolean> {
@@ -212,6 +221,7 @@ class Worker {
       const result = await runtime.newSession();
       if (result.cancelled) return error;
       if (!runtime.session.model) throw new MissingCredentials();
+      this.projectSessionName(runtime.session.sessionId, readSessionName(runtime.session));
       return { type: 'action_ok', protocol_version: 2, in_reply_to: frame.id, target_channel_id: frame.channel_id,
         action: 'session_new', session_id: runtime.session.sessionId };
     } catch {

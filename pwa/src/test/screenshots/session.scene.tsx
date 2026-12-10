@@ -413,6 +413,8 @@ sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own
   const menu = page.getByRole("region", { name: "Pi 命令", exact: true });
   await expect.element(menu.getByRole("button", { name: "/skill:review", exact: true })).toBeVisible();
   await expect.element(menu.getByRole("button", { name: /^\/compact/ })).toBeEnabled();
+  await expect.element(menu.getByRole("button", { name: /^\/name/ })).toBeEnabled();
+  await expect.element(menu.getByRole("button", { name: /^\/reload/ })).toBeEnabled();
   await userEvent.keyboard("{ArrowDown}");
   const skill = menu.getByRole("button", { name: "/skill:review", exact: true });
   (skill.element() as HTMLElement).focus();
@@ -451,7 +453,35 @@ sceneTest(MOBILE, "shows inline slash commands on mobile", async () => {
   await commandButton().click();
   const menu = page.getByRole("region", { name: "Pi 命令", exact: true });
   await expect.element(menu.getByRole("button", { name: "/skill:review", exact: true })).toBeVisible();
+  await expect.element(menu.getByRole("button", { name: /^\/name/ })).toBeEnabled();
+  await expect.element(menu.getByRole("button", { name: /^\/reload/ })).toBeEnabled();
   await captureScene("mobile-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
+});
+
+async function showReloadProgress(layout: SceneLayout) {
+  const { channel } = await openLogin(layout);
+  const draft = "等重载完，再继续检查并发回归。";
+  await input().fill(draft);
+  await commandButton().click();
+  const menu = page.getByRole("region", { name: "Pi 命令", exact: true });
+  await menu.getByRole("button", { name: /^\/reload/ }).click();
+  const reload = await request(channel, "session_reload");
+  channel.emit({ protocol_version: 2, type: "action_ok", action: "session_reload", phase: "accepted", session_id: reload.session_id,
+    in_reply_to: reload.id, target_channel_id: channel.channelId });
+  await expect.element(page.getByText(/^正在重载/)).toBeVisible();
+  await expect.element(input()).toHaveValue(draft);
+  await expect.element(page.getByRole("button", { name: "发送消息", exact: true })).toBeDisabled();
+  await expect.element(stopButton()).not.toBeInTheDocument();
+}
+
+sceneTest(DESKTOP, "桌面重载会话资源时保留草稿", async () => {
+  await showReloadProgress(DESKTOP);
+  await captureScene("desktop-session-reload-pending");
+});
+
+sceneTest(MOBILE, "窄屏重载会话资源时保留草稿", async () => {
+  await showReloadProgress(MOBILE);
+  await captureScene("mobile-session-reload-pending");
 });
 
 sceneTest(MOBILE, "shows available models and only the negotiated thinking levels", async () => {

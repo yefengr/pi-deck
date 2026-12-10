@@ -21,25 +21,46 @@ function page<T>(records: T[], id: (item: T) => string, cursor?: string) {
   return { items, ...(until < records.length ? { next_cursor: id(items.at(-1)!) } : {}) };
 }
 
+function assertControlOwner(ctx: ControlContext, owner: string): void {
+  if (!ctx.accepting()) throw new DeckError('shutting_down');
+  if (!ctx.store.state.owners.some((record) => record.publicKey === owner)) throw new DeckError('unauthorized');
+}
+
+async function listSlots(ctx: ControlContext, owner: string, cursor?: string) {
+  const result = page([...ctx.store.state.slots], (slot) => slot.slot_id, cursor);
+  const names = await ctx.supervisor.slotSessionNames(result.items, (slot) => ctx.accepting() &&
+    !ctx.unavailableProjects.has(slot.project_id) && ctx.store.state.owners.some((record) => record.publicKey === owner));
+  assertControlOwner(ctx, owner);
+  const { slots } = ctx.store.state;
+  return { ...result, items: result.items.map((slot) => {
+    const summary = slotSummary(slot);
+    const name = names.get(slot.slot_id);
+    if (name === undefined || ctx.unavailableProjects.has(slot.project_id)) return summary;
+    const current = slots.find((item) => item.slot_id === slot.slot_id);
+    if (!current || current.state === 'unknown' || current.session_id !== slot.session_id || current.project_id !== slot.project_id ||
+        current.runtime_instance_id !== slot.runtime_instance_id || current.sessionPath !== slot.sessionPath ||
+        current.fileIdentity !== slot.fileIdentity) return summary;
+    return { ...summary, session_name: name };
+  }) };
+}
+
 export async function executeControl(ctx: ControlContext, owner: string, request: ControlRequest): Promise<ControlResponse> {
   const { store, supervisor } = ctx;
   const common = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id };
   const ok = { ...common, status: 'ok' as const };
   try {
-    if (!ctx.accepting()) throw new DeckError('shutting_down');
-    if (!store.state.owners.some((record) => record.publicKey === owner)) throw new DeckError('unauthorized');
+    assertControlOwner(ctx, owner);
     switch (request.type) {
       case 'list_projects':
         return { ...ok, type: 'list_projects_result', result: page(store.state.projects.map(({ project_id, name }) => ({ project_id, name })), (item) => item.project_id, request.cursor) };
       case 'list_slots':
-        return { ...ok, type: 'list_slots_result', result: page(store.state.slots.map(slotSummary), (item) => item.slot_id, request.cursor) };
+        return { ...ok, type: 'list_slots_result', result: await listSlots(ctx, owner, request.cursor) };
       case 'inspect_project_launch':
       case 'list_project_models':
       case 'list_project_commands': {
         if (!ctx.projectLaunch || ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
         const response = await ctx.projectLaunch.execute(request);
-        if (!ctx.accepting()) throw new DeckError('shutting_down');
-        if (!store.state.owners.some((record) => record.publicKey === owner)) throw new DeckError('unauthorized');
+        assertControlOwner(ctx, owner);
         if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
         return response;
       }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { lstatSync, type BigIntStats } from 'node:fs';
 import type { ControlRequest, OperationResult, SlotSummary } from '@pi-deck/protocol/control';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import type { PersistentIdentity } from './store-types.js';
@@ -32,6 +33,15 @@ export type StartPlan = {
   seedFileIdentity?: PersistentIdentity;
 };
 
+export type SlotNameReadPlan = {
+  sessionId: string;
+  path: string;
+  fileIdentity: string;
+  fileBirthtimeNs: bigint;
+  cwd: string;
+  directory: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>;
+};
+
 /** 槽位、启动意图与写锁的持久状态。 */
 export class SlotJournal {
   constructor(
@@ -53,16 +63,13 @@ export class SlotJournal {
     };
   }
 
-  prepareResume(request: Extract<StartRequest, { type: 'resume_slot' }>): StartPlan {
+  prepareResume(request: Pick<Extract<StartRequest, { type: 'resume_slot' }>, 'slot_id' | 'session_id'>): StartPlan {
     const slot = this.requireSlot(request.slot_id);
     if (slot.state === 'unknown') throw new DeckError('slot_unknown');
     if (LIVE_STATES.has(slot.state)) throw new DeckError('slot_active');
     if (request.session_id !== slot.session_id) throw new DeckError('stale');
     if (!slot.sessionPath) throw new DeckError('slot_unknown');
-    const project = this.store.state.projects.find(
-      (candidate) => candidate.project_id === slot.project_id,
-    );
-    if (!project) throw new DeckError('project_unavailable');
+    const project = this.requireSlotProject(slot);
     const seedProjectIdentity = this.checkProjectIdentity(project);
     const file = canonicalizeSessionFile(slot.sessionPath, this.sessionsRoot, 'stale');
     if (file.path !== slot.sessionPath) throw new DeckError('stale');
@@ -81,6 +88,30 @@ export class SlotJournal {
       ...(file.identity !== undefined ? { sessionPath: file.path, fileIdentity: file.identity } : {}),
       ...(seedFileIdentity !== undefined ? { seedFileIdentity } : {}),
     };
+  }
+
+  prepareNameReadPlans(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Map<Slot, SlotNameReadPlan> {
+    const plans = new Map<Slot, SlotNameReadPlan>();
+    // 只在同步预检阶段复用成功的查卷结果，异步扫描不持有卷缓存。
+    const reader = new SlotJournal(this.store, this.sessionsRoot, this.identities.withVolumeCache());
+    for (const slot of slots) {
+      if (!slot.sessionPath || slot.state === 'unknown' || LIVE_STATES.has(slot.state) || !canRead(slot)) continue;
+      try {
+        const plan = reader.prepareResume(slot);
+        if (!plan.sessionPath || !plan.fileIdentity) continue;
+        const file = lstatSync(plan.sessionPath, { bigint: true });
+        const directory = lstatSync(plan.project.cwd, { bigint: true });
+        const fileBirthtime = (slot.persistentFileIdentity ?? plan.seedFileIdentity)?.birthtimeNs;
+        const projectBirthtime = (plan.project.persistentIdentity ?? plan.seedProjectIdentity)?.birthtimeNs;
+        if (!file.isFile() || `${file.dev}:${file.ino}` !== plan.fileIdentity ||
+            (fileBirthtime !== undefined && String(file.birthtimeNs) !== fileBirthtime) ||
+            !directory.isDirectory() || String(directory.ino) !== plan.project.ino ||
+            (projectBirthtime === undefined ? String(directory.dev) !== plan.project.dev : String(directory.birthtimeNs) !== projectBirthtime)) continue;
+        plans.set(slot, { sessionId: plan.sessionId, path: plan.sessionPath, fileIdentity: plan.fileIdentity,
+          fileBirthtimeNs: file.birthtimeNs, cwd: plan.project.cwd, directory });
+      } catch { /* 单个槽位未能证明只读资格，照常返回其公开状态。 */ }
+    }
+    return plans;
   }
 
   private checkSessionIdentity(slot: Slot, file: SessionFile): PersistentIdentity | undefined {
@@ -206,6 +237,12 @@ export class SlotJournal {
     }
     const slot = this.requireSlot(operation.slotId);
     return { operation: operation.operation, slot: slotSummary(slot) };
+  }
+
+  private requireSlotProject(slot: Slot): Project {
+    const project = this.store.state.projects.find((candidate) => candidate.project_id === slot.project_id);
+    if (!project) throw new DeckError('project_unavailable');
+    return project;
   }
 
   private checkProjectIdentity(project: Project): PersistentIdentity | undefined {

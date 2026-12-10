@@ -56,7 +56,12 @@ type FixtureTimelineRecord = {
 };
 
 type FixtureSetting = { key: string; value: string };
-export type SeededWorkspace = { deviceId: string; deviceRecordId: string; historyPreview: string };
+export type SeededWorkspace = {
+  deviceId: string;
+  deviceRecordId: string;
+  historyFallbackTitle: string;
+  historyPreview: string;
+};
 type PwaFixture = { open: () => Promise<void>; seedWorkspace: () => Promise<SeededWorkspace> };
 
 function fixtureWorkspace(): {
@@ -152,7 +157,12 @@ function fixtureWorkspace(): {
       { key: "active_device", value: deviceRecordId },
       { key: `active_endpoint:${deviceRecordId}`, value: FIXTURE_ENDPOINT_ID },
     ],
-    seeded: { deviceId: FIXTURE_DEVICE_ID, deviceRecordId, historyPreview: FIXTURE_HISTORY_PREVIEW },
+    seeded: {
+      deviceId: FIXTURE_DEVICE_ID,
+      deviceRecordId,
+      historyFallbackTitle: sessionId.slice(0, 8),
+      historyPreview: FIXTURE_HISTORY_PREVIEW,
+    },
   };
 }
 

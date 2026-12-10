@@ -10,6 +10,7 @@ import {
   encodeControlResponse,
   launchWireCommandSchema,
   launchWireModelSchema,
+  MAX_CONTROL_PAGE_ITEMS,
   MAX_LAUNCH_COMMANDS,
   type ControlRequest,
   type ControlResponse,
@@ -51,6 +52,21 @@ const route = (reply: ControlResponse): RouteToOwner => ({
   ct: encodeControlResponse(reply),
   target_owner_id: identity,
   delivery_id: "d".repeat(96),
+});
+
+test("slot names are display-safe and a full page stays within the Relay frame budget", () => {
+  const result = (session_name: string) => ({
+    ...responseHead, type: "list_slots_result", result: { items: Array.from({ length: MAX_CONTROL_PAGE_ITEMS }, (_, index) => ({
+      slot_id: `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`, project_id: uuid, session_id: uuid,
+      state: "running" as const, runtime_instance_id: uuid, session_name,
+    })), next_cursor: uuid },
+  } as const);
+  const named = result('"'.repeat(96));
+  expect(controlResponseFitsRelayFrame(named)).toBe(true);
+  expect(decodeControlResponse(encodeControlResponse(named))).toEqual(named);
+  for (const invalid of ["", "/tmp/file", "换\n行", "字".repeat(33)]) {
+    expect(controlResponseFitsRelayFrame(result(invalid))).toBe(false);
+  }
 });
 
 // 同一个合法页面仅改变名称，便于定位真实 Base64 + 完整信封预算的边界。

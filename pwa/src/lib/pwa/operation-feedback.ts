@@ -2,9 +2,9 @@ import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { SessionDraftHandoff } from "./session-draft-handoff";
 import type { TimelineViewItem } from "./timeline-runtime";
 
-export type OperationAction = "session_new" | "session_compact" | "model_set" | "thinking_set";
+export type OperationAction = "session_new" | "session_compact" | "session_reload" | "model_set" | "thinking_set";
 export const OPERATION_CONFIRMATION_TIMEOUT_MS = 30_000;
-export type CompactDraft = { key: string; version: number; connectionGeneration: number };
+export type SubmittedCommandDraft = { key: string; version: number; connectionGeneration: number };
 export type PendingSessionAction = {
   id: string;
   sessionId: string;
@@ -19,7 +19,9 @@ export type PendingSessionAction = {
   /** 首次看到未确认的新会话时拍下版本；重新握手不能覆盖。 */
   draftBaselines?: ReadonlyMap<string, { textVersion: number; attachmentTarget: string; attachmentRevision: number }>;
   /** 只有手打 /compact 会根据关联终态结算草稿。 */
-  compactDraft?: CompactDraft;
+  compactDraft?: SubmittedCommandDraft;
+  /** 重载回执仅在发起时的连接代次有效，菜单操作不提交草稿。 */
+  reloadRequest?: { connectionGeneration: number; draft?: SubmittedCommandDraft };
   /** 仅 /new 交接期间保留当前可见投影，不作为其他会话的缓存。 */
   projection?: TimelineViewItem[];
 };
@@ -44,9 +46,10 @@ type OperationHintMessages = {
   creatingSession: string; compacting: string;
   compactCancelled: string; compactFailed: string; unknown: string;
   newUnknown: string; configUnknown: string; stopUnknown: string;
+  reloadingSession: string; reloadUnknown: string;
 };
 
-/** 新建、停止与配置确认的提示；压缩由时间线负责，不在这里出现。 */
+/** 新建、重载、停止与配置确认的提示；进行中的压缩由时间线负责。 */
 export function operationHint(pending: PendingSessionAction | null, stop: PendingStop | null, messages: OperationHintMessages): OperationHint | null {
   if (pending?.action === "session_new" && pending.phase !== "unknown") return { text: messages.creatingSession, tone: "running", busy: true, transitionKey: "operation:new-pending" };
   if (stop?.unknown) return { text: messages.stopUnknown, tone: "neutral", busy: false, transitionKey: "operation:stop-unknown" };
@@ -54,6 +57,9 @@ export function operationHint(pending: PendingSessionAction | null, stop: Pendin
   if (pending.action === "session_new") return { text: messages.newUnknown, tone: "neutral", busy: false, transitionKey: "operation:new-unknown" };
   if (pending.action === "session_compact") return pending.phase === "unknown"
     ? { text: messages.unknown, tone: "neutral", busy: false, transitionKey: "operation:compact-unknown" } : null;
+  if (pending.action === "session_reload") return pending.phase === "unknown"
+    ? { text: messages.reloadUnknown, tone: "neutral", busy: false, transitionKey: "operation:reload-unknown" }
+    : { text: messages.reloadingSession, tone: "running", busy: true, transitionKey: "operation:reload-pending" };
   if ((pending.action === "model_set" || pending.action === "thinking_set") && pending.phase === "unknown") {
     return { text: messages.configUnknown, tone: "neutral", busy: false, transitionKey: "operation:config-unknown" };
   }
@@ -68,7 +74,9 @@ export function compactionTerminalKind(activity: CompactionActivity | null): Com
 
 export function actionReply(pending: PendingSessionAction | null, frame: Extract<ServerFrame, { type: "action_ok" | "action_error" }>): PendingSessionAction | null {
   if (!pending || frame.in_reply_to !== pending.id || frame.action !== pending.action) return pending;
+  if (pending.action === "session_reload" && (pending.phase === "unknown" || (frame.type === "action_ok" && frame.action === "session_reload" && frame.session_id !== pending.sessionId))) return pending;
   if (frame.type === "action_error") return null;
+  if (frame.action === "session_reload") return frame.phase === "accepted" ? { ...pending, phase: "accepted" } : null;
   if (frame.action === "session_compact") return frame.phase === "accepted" ? { ...pending, phase: "accepted" } : null;
   if (frame.action !== "session_new") return null;
   if (pending.readySessionId !== undefined && pending.readySessionId !== pending.sessionId && pending.readySessionId !== frame.session_id) return null;
@@ -91,6 +99,15 @@ export function observeNewSession(pending: PendingSessionAction | null, sessionI
 export function newSessionBlocksChat(pending: PendingSessionAction | null, currentSessionId?: string | null): boolean {
   if (pending?.action !== "session_new") return false;
   return pending.phase !== "unknown" || !currentSessionId || currentSessionId === pending.sessionId;
+}
+
+export function reloadBlocksChat(pending: PendingSessionAction | null): boolean {
+  return pending?.action === "session_reload" && pending.phase !== "unknown";
+}
+
+/** 重载结果未知只保留提示，不占用后续会话操作。 */
+export function blockingSessionAction(pending: PendingSessionAction | null): OperationAction | null {
+  return pending?.action === "session_reload" && pending.phase === "unknown" ? null : pending?.action ?? null;
 }
 
 /** 停止只针对当前末轮；排队消息及已正式结束的轮次不能成为停止目标。 */

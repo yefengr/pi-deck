@@ -155,12 +155,17 @@ test("multiple session actions keep the menu, Escape focus return and exit hando
   } finally { await screen.unmount(); }
 });
 
-function SheetHarness({ onEvent }: { onEvent: (event: string) => void }) {
+function SheetHarness({ onEvent, renameAvailable = false }: { onEvent: (event: string) => void; renameAvailable?: boolean }) {
   const [opened, setOpened] = useState(false);
   const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
+  const props = navigation(onEvent);
+  if (renameAvailable) {
+    props.chat!.canRename = (row) => row === online;
+    props.chat!.onRename = (row, origin) => onEvent(`rename:${row.key}:${origin?.getAttribute("aria-label")}`);
+  }
   return <>
     <button type="button" onClick={(event) => { setOrigin(event.currentTarget); setOpened(true); }}>Open chat navigation</button>
-    <SessionSheet {...navigation(onEvent)} onClose={() => setOpened(false)} opened={opened} focusOrigin={origin} />
+    <SessionSheet {...props} onClose={() => setOpened(false)} opened={opened} focusOrigin={origin} />
   </>;
 }
 
@@ -193,6 +198,31 @@ test("touch navigation keeps the new-session icon and label left-aligned", async
     await expect.poll(() => new DOMMatrix(getComputedStyle(drawer).transform).m41).toBe(0);
     await touchTap(touchOrigin(button.element()));
     await expect.poll(() => events).toEqual(["intend:new", "new"]);
+  } finally {
+    await screen.unmount();
+    await resetTouch();
+  }
+});
+
+test("touch shows the online action menu before hover and routes rename with its trigger", async () => {
+  await page.viewport(390, 800);
+  await enableTouch();
+  const events: string[] = [];
+  const screen = await renderPwa(<SheetHarness renameAvailable onEvent={(event) => events.push(event)} />);
+  try {
+    expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
+    await touchTap(touchOrigin(screen.getByRole("button", { name: "Open chat navigation" }).element()));
+    const trigger = screen.getByRole("button", { name: "Session actions" });
+    await expect.element(trigger).toBeVisible();
+    const drawer = trigger.element().closest('[role="dialog"]')!;
+    await expect.poll(() => new DOMMatrix(getComputedStyle(drawer).transform).m41).toBe(0);
+    expect(getComputedStyle(trigger.element()).opacity).toBe("1");
+    await touchTap(touchOrigin(trigger.element()));
+    await expect.element(screen.getByRole("menuitem", { name: "Stop instance" })).toBeVisible();
+    const rename = screen.getByRole("menuitem", { name: "Rename session" });
+    await expect.element(rename).toBeVisible();
+    await touchTap(touchOrigin(rename.element()));
+    await expect.poll(() => events).toEqual(["rename:live:Session actions"]);
   } finally {
     await screen.unmount();
     await resetTouch();

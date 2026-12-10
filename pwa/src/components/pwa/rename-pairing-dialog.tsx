@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Group, Modal, Stack, Text, TextInput } from "@mantine/core";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import { displayDevice } from "@/components/pwa/workspace-view";
@@ -16,8 +16,25 @@ function suggestedName(device: PwaDeviceRecord): string {
   return device.nickname || device.hostname || "";
 }
 
-export function RenamePairingDialog({ device, onSave, onClose, focusOrigin = null, focusFallbackSelectors = [] }: RenamePairingDialogProps) {
-  const [value, setValue] = useState(() => suggestedName(device));
+export function RenamePairingDialog({ device, ...props }: RenamePairingDialogProps) {
+  const { t } = useI18n();
+  return <RenameDialog {...props} initialName={suggestedName(device)} title={t.rename.title} label={t.rename.label} maxLength={80}
+    description={<>{t.rename.descriptionBefore}<Text component="strong">{displayDevice(device)}</Text>{t.rename.descriptionAfter}</>} saveFailed={t.rename.saveFailed} />;
+}
+
+type RenameDialogProps = Omit<RenamePairingDialogProps, "device"> & {
+  initialName: string;
+  title: string;
+  description: ReactNode;
+  label: string;
+  saveFailed: string;
+  invalidName?: string;
+  maxLength?: number;
+  validate?: (value: string) => boolean;
+};
+
+export function RenameDialog({ initialName, title, description, label, saveFailed, maxLength, validate, invalidName, onSave, onClose, focusOrigin = null, focusFallbackSelectors = [] }: RenameDialogProps) {
+  const [value, setValue] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const { t } = useI18n();
   const [saveError, setSaveError] = useState(false);
@@ -63,15 +80,16 @@ export function RenamePairingDialog({ device, onSave, onClose, focusOrigin = nul
     onClose();
   };
 
-  const nickname = value.trim();
+  const name = value.trim();
+  const valid = name.length > 0 && (!validate || validate(name));
   const submit = async () => {
-    if (!nickname || savingRef.current) return;
+    if (!valid || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     setSaveError(false);
     let saved = false;
     try {
-      await onSave(nickname);
+      await onSave(name);
       saved = true;
     } catch {
       if (mountedRef.current) setSaveError(true);
@@ -86,7 +104,7 @@ export function RenamePairingDialog({ device, onSave, onClose, focusOrigin = nul
     opened
     zIndex="var(--pwa-z-modal)"
     onClose={restoreFocusAndClose}
-    title={<span id="pwa-rename-title" className="pwa-rename-title">{t.rename.title}</span>}
+    title={<span id="pwa-rename-title" className="pwa-rename-title">{title}</span>}
     aria-labelledby="pwa-rename-title"
     aria-describedby="pwa-rename-description"
     centered
@@ -100,25 +118,26 @@ export function RenamePairingDialog({ device, onSave, onClose, focusOrigin = nul
     styles={{ body: { padding: 0 } }}
   >
     <Stack gap={0}>
-      <Text component="p" id="pwa-rename-description" className="pwa-rename-description">{t.rename.descriptionBefore}<Text component="strong">{displayDevice(device)}</Text>{t.rename.descriptionAfter}</Text>
+      <Text component="p" id="pwa-rename-description" className="pwa-rename-description">{description}</Text>
       <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <TextInput
           className="pwa-input pwa-rename-field"
           id="pwa-rename-input"
-          label={t.rename.label}
+          label={label}
           value={value}
-          onChange={(event) => setValue(event.target.value)}
-          maxLength={80}
+          onChange={(event) => { setValue(event.target.value); setSaveError(false); }}
+          maxLength={maxLength}
+          error={name && !valid ? invalidName : undefined}
           autoCapitalize="words"
           autoCorrect="off"
           spellCheck={false}
           data-autofocus
           disabled={saving}
         />
-        {saveError ? <Text component="p" className="pwa-error" role="alert">{t.rename.saveFailed}</Text> : null}
+        {saveError ? <Text component="p" className="pwa-error" role="alert">{saveFailed}</Text> : null}
         <Group className="pwa-rename-actions" justify="flex-end" gap="xs">
           <Button variant="default" type="button" onClick={restoreFocusAndClose} disabled={saving}>{t.common.cancel}</Button>
-          <Button type="submit" disabled={!nickname || saving}>{saving ? t.rename.saving : t.rename.save}</Button>
+          <Button type="submit" disabled={!valid || saving}>{saving ? t.rename.saving : t.rename.save}</Button>
         </Group>
       </form>
     </Stack>

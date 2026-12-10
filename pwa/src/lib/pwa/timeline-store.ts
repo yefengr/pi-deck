@@ -291,8 +291,18 @@ async function summarizeStoredSession(
   };
 }
 
-export async function saveTimelineSessionName(scope: TimelineScope, name: string): Promise<void> {
-  await saveTimelineSessionDetails(scope, { name });
+export async function saveTimelineSessionName(scope: TimelineScope, name: string | undefined): Promise<void> {
+  const db = getPwaDatabase();
+  const id = makeTimelineScopeId(scope);
+  const next = name?.trim() || undefined;
+  await db.transaction("rw", db.sessions, async () => {
+    const existing = await db.sessions.get(id);
+    if (existing?.name === next) return;
+    const record = existing ?? summarizeSession(scope, [], undefined);
+    if (next === undefined) delete record.name;
+    else record.name = next;
+    await db.sessions.put(record);
+  });
 }
 
 /** 合并保存会话名称、模型与思考级别；空值不覆盖已保存的内容。 */

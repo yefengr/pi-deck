@@ -1,5 +1,5 @@
 import { ActionIcon, Button, Menu, UnstyledButton } from "@mantine/core";
-import { Ellipsis, History, MessagesSquare, Plus, RefreshCw, RotateCcw, Square } from "lucide-react";
+import { Ellipsis, History, MessagesSquare, Pencil, Plus, RefreshCw, RotateCcw, Square } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import { getMessages, useI18n } from "@/lib/i18n";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
@@ -21,11 +21,14 @@ export type ChatNavigation = {
   onSelect: (row: UnifiedSession) => void;
   onReselect?: () => void;
   onStop: (row: UnifiedSession) => void;
+  canRename?: (row: UnifiedSession) => boolean;
+  onRename?: (row: UnifiedSession, focusOrigin: HTMLElement | null) => void;
   onResume: (row: UnifiedSession) => void;
   onMoreSlots: (deviceId: string) => void;
 };
 
-type SessionAction = { kind: "stop" | "resume"; run: () => void; disabled?: boolean };
+type SessionAction = { kind: "stop" | "resume" | "renameSession"; run: (focusOrigin: HTMLElement | null) => void; disabled?: boolean };
+const actionIcons = { stop: Square, resume: RotateCcw, renameSession: Pencil };
 
 export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disabled = false }: { actions: readonly SessionAction[]; className: string; rowMenu?: boolean; disabled?: boolean }) {
   const { t } = useI18n();
@@ -33,25 +36,30 @@ export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disa
   const middlewares = useFloatingSafeMiddlewares();
   const exitAction = useMenuExitAction();
   const [opened, setOpened] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   if (actions.length === 1) {
-    const action = actions[0];
-    const { kind, run } = action;
+    const { kind, run, disabled: actionDisabled } = actions[0];
+    const Icon = actionIcons[kind];
     return <ActionIcon className={className} type="button" aria-label={t.chat[kind]} title={t.chat[kind]}
-      data-testid={rowMenu ? "chat-session-menu" : undefined} disabled={disabled || action.disabled} onClick={run}>
-      {kind === "stop" ? <Square size={16} /> : <RotateCcw size={16} />}
+      data-testid={rowMenu ? "chat-session-menu" : undefined} disabled={disabled || actionDisabled} onClick={(event) => run(event.currentTarget)}>
+      <Icon size={16} />
     </ActionIcon>;
   }
   return <Menu opened={opened} onChange={(next) => {
     if (!next || !exitAction.hasPending()) setOpened(next);
   }} onExitTransitionEnd={exitAction.finish} position="bottom-end" returnFocus withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-device-menu)" transitionProps={transitionProps} middlewares={middlewares}>
-    <Menu.Target><ActionIcon className={className} type="button" aria-label={t.chat.sessionActions} title={t.chat.sessionActions} data-testid={rowMenu ? "chat-session-menu" : undefined} data-chat-opened={opened || undefined} disabled={disabled}><Ellipsis size={20} /></ActionIcon></Menu.Target>
+    <Menu.Target><ActionIcon ref={triggerRef} className={className} type="button" aria-label={t.chat.sessionActions} title={t.chat.sessionActions} data-testid={rowMenu ? "chat-session-menu" : undefined} data-chat-opened={opened || undefined} disabled={disabled}><Ellipsis size={20} /></ActionIcon></Menu.Target>
     <Menu.Dropdown className="pwa-peer-menu-panel pwa-menu-motion" inert={!opened || disabled} data-mantine-stop-propagation="true" onKeyDown={(event) => {
       if (event.key === "Escape") event.stopPropagation();
     }}>
-      {actions.map(({ kind, run, disabled: actionDisabled }) => <Menu.Item key={kind} disabled={actionDisabled} closeMenuOnClick={false} color={kind === "stop" ? "var(--pwa-error)" : undefined} leftSection={kind === "stop" ? <Square size={16} /> : <RotateCcw size={16} />} onClick={() => {
-        exitAction.queue(run);
-        setOpened(false);
-      }}>{t.chat[kind]}</Menu.Item>)}
+      {actions.map(({ kind, run, disabled: actionDisabled }) => {
+        const Icon = actionIcons[kind];
+        return <Menu.Item key={kind} disabled={actionDisabled} closeMenuOnClick={false} color={kind === "stop" ? "var(--pwa-error)" : undefined} leftSection={<Icon size={16} />} onClick={() => {
+          const origin = triggerRef.current;
+          exitAction.queue(() => run(origin));
+          setOpened(false);
+        }}>{t.chat[kind]}</Menu.Item>;
+      })}
     </Menu.Dropdown>
   </Menu>;
 }
@@ -61,6 +69,7 @@ function ChatSessionRow({ row, deviceName, chat, rowRef, onRowFocus }: { row: Un
   const selected = row.key === chat.selectedKey;
   const detail = row.projectName ? `${deviceName} · ${row.projectName}` : deviceName;
   const actions: SessionAction[] = [];
+  if (chat.onRename && chat.canRename?.(row)) actions.push({ kind: "renameSession", run: (origin) => chat.onRename?.(row, origin) });
   if (row.canStop) actions.push({ kind: "stop", run: () => chat.onStop(row) });
   if (row.canResume || row.stopPending) actions.push({ kind: "resume", run: () => chat.onResume(row), disabled: row.stopPending });
   return <div ref={rowRef} onFocusCapture={(event) => onRowFocus(row.key, event.target)} className="pwa-chat-session-row" data-testid="chat-session-row" data-liveness={row.liveness} data-current={selected || undefined}>

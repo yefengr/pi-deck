@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import type { OperationResult, SlotSummary } from '@pi-deck/protocol/control';
 
 import { decodeSession } from '../worker/session.js';
-import type { PersistentIdentities } from './filesystem-identity.js';
+import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
+import { readSlotSessionName } from './slot-session-name.js';
 import { DeckError, type Operation, type Slot, type Store } from './store.js';
 import {
   canonicalizeDirectory,
@@ -46,6 +47,8 @@ export type SupervisorOptions = {
   persistentIdentities?: PersistentIdentities;
 };
 
+type ReadyMessage = Extract<WorkerMessage, { type: 'ready' }>;
+
 type Runtime = {
   slotId: string;
   runtimeId: string;
@@ -65,7 +68,8 @@ type Runtime = {
   failedCode?: WorkerFailureCode;
   abortReason?: Error;
   plan: Deferred<{ sessionPath: string }>;
-  ready: Deferred<{ sessionId?: string; sessionPath?: string }>;
+  ready: Deferred<ReadyMessage>;
+  sessionName?: { sessionId: string; name: string };
   /** 每个 runtime 同时只允许一个 push 在途，与 task 输出独立。 */
   push?: { id: string; ownerId: string };
 };
@@ -74,6 +78,7 @@ const TASK_STATES: ReadonlySet<Slot['state']> = new Set(['ready', 'running']);
 const DEFAULT_STARTUP_TIMEOUT_MS = 20_000;
 const DEFAULT_STOP_TIMEOUT_MS = 5_000;
 const REVOKE_STOP_MS = 2_000;
+const SLOT_NAME_PAGE_TIMEOUT_MS = 4_000;
 const HOST_IPC_BYTES_PER_CLASS = 32 * 1024 * 1024;
 const HOST_IPC_TASKS_PER_CLASS = 512;
 
@@ -163,6 +168,34 @@ export class Supervisor {
     const operation = this.journal.findOperation(ownerId, requestId);
     if (!operation) throw new DeckError('not_found');
     return this.journal.operationResult(operation);
+  }
+
+  async slotSessionNames(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    const deadline = performance.now() + SLOT_NAME_PAGE_TIMEOUT_MS;
+    const plans = this.journal.prepareNameReadPlans(slots, (slot) => performance.now() < deadline && canRead(slot));
+    for (const [slot, plan] of plans) {
+      if (performance.now() >= deadline) break;
+      const name = await readSlotSessionName(plan, () => canRead(slot) && this.slotReadCurrent(slot), deadline);
+      if (name !== undefined && canRead(slot) && this.slotReadCurrent(slot)) names.set(slot.slot_id, name);
+    }
+    // 原件扫描期间可能收到 Worker 改名；先读完原件，再取线上快照。
+    for (const slot of slots) {
+      if (!LIVE_STATES.has(slot.state) || !canRead(slot)) continue;
+      const runtime = this.runtimes.get(slot.slot_id);
+      if (!runtime || runtime.runtimeId !== slot.runtime_instance_id || this.currentRuntimeSlot(runtime)?.session_id !== slot.session_id ||
+          runtime.sessionName?.sessionId !== slot.session_id) continue;
+      names.set(slot.slot_id, runtime.sessionName.name);
+    }
+    return names;
+  }
+
+  private slotReadCurrent(slot: Slot): boolean {
+    const current = this.store.state.slots.find((candidate) => candidate.slot_id === slot.slot_id);
+    return !this.shuttingDown && current !== undefined && current.state === slot.state && current.session_id === slot.session_id &&
+      current.project_id === slot.project_id && current.sessionPath === slot.sessionPath && current.fileIdentity === slot.fileIdentity &&
+      ((current.persistentFileIdentity === undefined && slot.persistentFileIdentity === undefined) ||
+        samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity));
   }
 
   async stop(slotId: string, runtimeId?: string): Promise<SlotSummary> {
@@ -405,6 +438,9 @@ export class Supervisor {
     }
     const ready = await withTimeout(runtime.ready.promise, this.startupTimeoutMs);
     this.verifyReady(plan, claim, ready);
+    if (ready.sessionId === plan.sessionId && ready.sessionName !== undefined) {
+      runtime.sessionName = { sessionId: ready.sessionId, name: ready.sessionName };
+    }
     return claim;
   }
 
@@ -425,7 +461,7 @@ export class Supervisor {
   private verifyReady(
     plan: StartPlan,
     claim: SessionFile,
-    ready: { sessionId?: string; sessionPath?: string },
+    ready: ReadyMessage,
   ): void {
     if (ready.sessionId !== undefined && ready.sessionId !== plan.sessionId) {
       throw new DeckError('runtime_error');
@@ -515,7 +551,12 @@ export class Supervisor {
         runtime.plan.resolve({ sessionPath: message.sessionPath });
         break;
       case 'ready':
-        runtime.ready.resolve({ sessionId: message.sessionId, sessionPath: message.sessionPath });
+        runtime.ready.resolve(message);
+        break;
+      case 'session_name':
+        if (this.currentRuntimeSlot(runtime)?.session_id === message.sessionId) {
+          runtime.sessionName = message.sessionName === undefined ? undefined : { sessionId: message.sessionId, name: message.sessionName };
+        }
         break;
       case 'failed':
         runtime.failedCode = message.code;
@@ -617,6 +658,7 @@ export class Supervisor {
       message.sessionId,
       message.sessionPath,
     );
+    runtime.sessionName = undefined;
     this.emitEndpoint(runtime.slotId);
     return true;
   }
@@ -696,10 +738,12 @@ export class Supervisor {
     this.sendPushAck(runtime, message.id, accepted && this.journal.isOwnerAllowed(message.ownerId));
   }
 
-  private pushRuntimeCurrent(runtime: Runtime): boolean {
-    if (this.shuttingDown || this.runtimes.get(runtime.slotId) !== runtime || runtime.phase !== 'ready') return false;
+  private pushRuntimeCurrent(runtime: Runtime): boolean { return this.currentRuntimeSlot(runtime) !== undefined; }
+
+  private currentRuntimeSlot(runtime: Runtime): Slot | undefined {
+    if (this.shuttingDown || this.runtimes.get(runtime.slotId) !== runtime || runtime.phase !== 'ready') return;
     const slot = this.store.state.slots.find((candidate) => candidate.slot_id === runtime.slotId);
-    return slot?.runtime_instance_id === runtime.runtimeId && TASK_STATES.has(slot.state);
+    return slot?.runtime_instance_id === runtime.runtimeId && TASK_STATES.has(slot.state) ? slot : undefined;
   }
 
   private sendPushAck(runtime: Runtime, id: string, accepted: boolean): void {

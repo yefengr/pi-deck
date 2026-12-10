@@ -25,10 +25,10 @@ test("shows saved history without treating a cached Pi as online", async ({ page
 
   await expect(navigation.getByText("Stale cached Pi", { exact: true })).toHaveCount(0);
   const history = navigation.getByRole("region", { name: "Offline sessions" });
-  const savedSession = history.getByTestId("chat-session-row").filter({ hasText: workspace.historyPreview });
+  const savedSession = history.getByTestId("chat-session-row").filter({ hasText: workspace.historyFallbackTitle });
   await expect(savedSession).toHaveAttribute("data-liveness", "device_offline");
   await expect(savedSession.getByText("E2E Pi", { exact: true })).toBeVisible();
-  await savedSession.getByRole("button", { name: workspace.historyPreview, exact: true }).click();
+  await savedSession.getByRole("button", { name: workspace.historyFallbackTitle, exact: true }).click();
 
   const main = page.getByRole("main");
   if (mobile) {
@@ -73,7 +73,7 @@ test("cancels and confirms clear-local-data in an isolated seeded workspace", as
     : page.getByRole("complementary", { name: "Workspace navigation" });
   await expect(navigation.getByText("E2E Pi", { exact: true })).toBeVisible();
   const history = navigation.getByRole("region", { name: "Offline sessions" });
-  await expect(history.getByRole("button", { name: workspace.historyPreview, exact: true })).toBeVisible();
+  await expect(history.getByRole("button", { name: workspace.historyFallbackTitle, exact: true })).toBeVisible();
   if (mobile) {
     await navigation.getByRole("button", { name: "Close navigation" }).click();
     await expect(navigation).toHaveCount(0);
@@ -86,5 +86,6 @@ test("cancels and confirms clear-local-data in an isolated seeded workspace", as
   await navigationEvent;
   await expect(page.getByRole("heading", { name: "No computers paired yet" })).toBeVisible();
   await expect(page.getByText("E2E Pi", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(workspace.historyFallbackTitle, { exact: true })).toHaveCount(0);
   await expect(page.getByText(workspace.historyPreview, { exact: true })).toHaveCount(0);
 });

@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
 import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import { MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import { MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { OwnerKeyPair } from "@/lib/pi-deck/types";
@@ -547,8 +547,10 @@ test("hot first send shows Working with a late association, then drops it on ver
     channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
       session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, message_id: "committed-user", group_id: "our-run", status: "committed" });
     await expect.poll(working).toBeNull();
-    await expect.element(screen.getByText("First hot message", { exact: true })).toBeVisible();
-    expect(document.querySelectorAll(".pwa-message.user")).toHaveLength(1);
+    await expect.element(screen.getByRole("heading", { name: "First hot message", exact: true })).toBeVisible();
+    const messages = document.querySelectorAll(".pwa-message.user");
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toHaveTextContent("First hot message");
   } finally { await screen.unmount(); }
 });
 
@@ -565,8 +567,14 @@ test.each(["success before handshake", "failure with live draft"] as const)("opt
     const list = document.querySelector(".pwa-message-list");
     const status = screen.getByRole("button", { name: "Session status", exact: true });
     await expect.element(status).toBeVisible();
-    await screen.getByTestId("chat-session-row").getByRole("button", { name: "Stop instance", exact: true }).click();
-    expect(status.query()).toBeNull();
+    const onlineRow = screen.getByTestId("chat-session-row");
+    if (mode === "success before handshake") {
+      await onlineRow.getByRole("button", { name: "Stop instance", exact: true }).click();
+    } else {
+      await onlineRow.getByRole("button", { name: "Session actions", exact: true }).click();
+      await screen.getByRole("menuitem", { name: "Stop instance", exact: true }).click();
+    }
+    await expect.element(status).not.toBeInTheDocument();
     const { route, request } = await waitForControl(({ request }) => request.type === "stop_slot");
     const row = screen.getByTestId("chat-session-row");
     await expect.element(row).toHaveAttribute("data-liveness", "stopped");
@@ -589,6 +597,59 @@ test.each(["success before handshake", "failure with live draft"] as const)("opt
       expect(row.all()).toHaveLength(1);
       await vi.waitFor(() => expect(channel.closed).toBe(true));
     }
+  } finally { await screen.unmount(); }
+});
+
+test("only the verified online row offers rename, without replacing the top-bar stop action", async () => {
+  const { screen } = await enterSession();
+  try {
+    const unmanaged = "Unmanaged runtime";
+    harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
+      endpoint: { endpoint_id: crypto.randomUUID(), runtime_instance_id: crypto.randomUUID(), metadata: { name: unmanaged } } });
+    const row = (title: string) => screen.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: title, exact: true }) });
+    await expect.element(row(unmanaged)).toHaveAttribute("data-liveness", "unverified");
+    await expect.element(row(unmanaged).getByTestId("chat-session-menu")).not.toBeInTheDocument();
+    expect(document.querySelector('.pwa-chat-top-menu[aria-label="Stop instance"]')).not.toBeNull();
+    const trigger = row("Demo").getByRole("button", { name: "Session actions", exact: true });
+    await trigger.click();
+    await expect.element(screen.getByRole("menuitem", { name: "Stop instance", exact: true })).toBeVisible();
+    await screen.getByRole("menuitem", { name: "Rename session", exact: true }).click();
+    const dialog = screen.getByRole("dialog", { name: "Rename session", exact: true });
+    await expect.element(dialog.getByRole("textbox", { name: "Session name", exact: true })).toHaveValue("");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+    expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("/name reports usage or the confirmed name without sending a user message", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    const submit = async (draft: string) => { await input.fill(draft); await send.click(); };
+    await submit("/name");
+    await expect.element(screen.getByText("Use /name <name> to rename this session.", { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("");
+    expect(harness.channels).toHaveLength(1);
+    await submit("/name   Project review  ");
+    const naming = await waitForHello(1);
+    expect(naming.channelId).not.toBe(channel.channelId);
+    readySession(naming, true);
+    const request = naming.frames.find((frame) => frame.type === "session_name_set")!;
+    expect(request).toMatchObject({ session_id: SESSION, session_name: "Project review" });
+    await expect.element(input).toHaveValue("/name   Project review  ");
+    naming.emit({ protocol_version: 2, type: "action_ok", target_channel_id: naming.channelId, in_reply_to: request.id,
+      action: "session_name_set", session_id: SESSION, session_name: "Project review" });
+    await expect.element(screen.getByRole("heading", { name: "Project review", exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("");
+    await submit("/name");
+    await expect.element(screen.getByText("Session name: Project review", { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("");
+    expect(harness.channels).toHaveLength(2);
+    expect(harness.channels.flatMap((peer) => peer.frames).filter((frame) => frame.type === "user_message")).toEqual([]);
+    expect(channel.closed).toBe(false);
   } finally { await screen.unmount(); }
 });
 
@@ -619,6 +680,12 @@ function replyCompact(channel: TestChannel, requestId: string, phase: "accepted"
   channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_compact", phase });
 }
 
+function reloadRequests(channel: TestChannel) {
+  return channel.frames.filter((frame) => frame.type === "session_reload");
+}
+function replyReload(channel: TestChannel, requestId: string, phase: "accepted" | "completed", sessionId = SESSION) {
+  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: requestId, action: "session_reload", phase, session_id: sessionId });
+}
 function modelLists(channel: TestChannel) {
   return channel.frames.filter((frame) => frame.type === "list_models");
 }
@@ -790,7 +857,7 @@ test("matches command discovery to the ready session and ignores stale requests 
       kind: "user", event_id: "user-event", event_seq: 1, message_id: "user-event", group_id: "group", session_id: SESSION, leaf_id: leaf, timestamp: 2,
       blocks: [{ type: "text", text: "A new live event" }], origin: "extension", delivery: "normal", status: "committed",
     } });
-    await expect.element(screen.getByText("A new live event", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("article").getByText("A new live event", { exact: true })).toBeVisible();
     expect(channel.frames.filter((frame) => frame.type === "list_commands")).toHaveLength(1);
     replyCommands(channel, query.id, "skill:before-reset");
     await expect.element(item("/skill:before-reset")).toBeVisible();
@@ -814,6 +881,112 @@ test("matches command discovery to the ready session and ignores stale requests 
     await expect.element(item("/skill:after-error")).not.toBeInTheDocument();
     expect(document.querySelector(".pwa-status-error")).toBeNull();
     expect(harness.channels).toHaveLength(2);
+  } finally { await screen.unmount(); }
+});
+
+test("reload keeps a typed draft editable and clears only its unchanged version on matching completion", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    await input.fill("/reload extra");
+    await send.click();
+    await expect.element(screen.getByText("Use /reload without arguments.")).toBeVisible();
+    expect(reloadRequests(channel)).toHaveLength(0);
+    await input.fill("/reload");
+    await send.click();
+    const [request] = reloadRequests(channel);
+    expect(request).toEqual({ protocol_version: 2, type: "session_reload", id: request.id, channel_id: channel.channelId, session_id: SESSION, leaf_id: null });
+    replyReload(channel, request.id, "accepted");
+    replyReload(channel, request.id, "completed", "wrong-session");
+    await expect.element(screen.getByText("Reloading session resources…")).toBeVisible();
+    await expect.element(send).toBeDisabled();
+    await expect.element(input).toHaveValue("/reload");
+    await input.fill("edit during reload");
+    await input.fill("/reload");
+    replyReload(channel, request.id, "completed");
+    await expect.element(screen.getByText("Session resources reloaded", { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("/reload");
+    await send.click();
+    const second = reloadRequests(channel)[1];
+    replyReload(channel, request.id, "completed");
+    await expect.element(input).toHaveValue("/reload");
+    replyReload(channel, second.id, "completed");
+    await expect.element(input).toHaveValue("");
+    expect(channel.frames.filter((frame) => frame.type === "user_message")).toHaveLength(0);
+    await input.fill("/reload-other");
+    await send.click();
+    expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ text: "/reload-other" });
+  } finally { await screen.unmount(); }
+});
+
+test("reload broadcasts replace command discovery, while busy menu replies preserve the draft and skip refresh", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const queries = () => channel.frames.filter((frame) => frame.type === "list_commands");
+    const broadcast = (session_id = SESSION) => channel.emit({ protocol_version: 2, type: "session_reloaded", session_id, leaf_id: null });
+    const trigger = screen.getByRole("button", { name: "Pi commands", exact: true });
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    const reload = screen.getByRole("button", { name: "/reload Reload session resources", exact: true });
+    const list = document.querySelector(".pwa-message-list");
+    const historyRequests = channel.frames.filter((frame) => frame.type === "session_sync").length;
+    const [initial] = queries();
+    broadcast("wrong-session");
+    expect(queries()).toHaveLength(1);
+    broadcast();
+    const latest = queries()[1];
+    expect(latest).toMatchObject({ session_id: SESSION, channel_id: channel.channelId });
+    expect(latest.id).not.toBe(initial.id);
+    replyCommands(channel, initial.id, "skill:stale");
+    replyCommands(channel, latest.id, "skill:fresh");
+    await input.fill("unrelated draft");
+    await trigger.click();
+    await expect.element(screen.getByRole("button", { name: "/skill:fresh", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "/skill:stale", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Session resources reloaded", { exact: true })).not.toBeInTheDocument();
+    await reload.click();
+    await vi.waitFor(() => expect(reloadRequests(channel)).toHaveLength(1));
+    const [request] = reloadRequests(channel);
+    channel.emit({ protocol_version: 2, type: "action_error", action: "session_reload", target_channel_id: channel.channelId, in_reply_to: request.id, error: SESSION_RELOAD_BUSY });
+    await expect.element(screen.getByText("The session is busy. Try /reload once it is idle.")).toBeVisible();
+    await expect.element(input).toHaveValue("unrelated draft");
+    expect(queries()).toHaveLength(2);
+    await input.fill("/reload");
+    await send.click();
+    const second = reloadRequests(channel)[1];
+    channel.emit({ protocol_version: 2, type: "action_error", action: "session_reload", target_channel_id: channel.channelId, in_reply_to: second.id, error: SESSION_RELOAD_FAILED });
+    await expect.element(screen.getByText("Could not reload session resources. Try again.")).toBeVisible();
+    await expect.element(input).toHaveValue("/reload");
+    expect(queries()).toHaveLength(3);
+    expect(document.querySelector(".pwa-message-list")).toBe(list);
+    expect(channel.frames.filter((frame) => frame.type === "session_sync")).toHaveLength(historyRequests);
+    expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("reload stays unknown after reconnect, allowing chat without accepting stale success or retrying", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    await input.fill("/reload");
+    await send.click();
+    const [request] = reloadRequests(channel);
+    replyReload(channel, request.id, "accepted");
+    resetSession(channel);
+    const replacement = await waitForHello(1);
+    readySession(replacement, true);
+    await expect.element(screen.getByText("Session reload result not confirmed.")).toBeVisible();
+    await expect.element(input).toHaveValue("/reload");
+    replyReload(channel, request.id, "completed");
+    replyReload(replacement, request.id, "completed");
+    await expect.element(input).toHaveValue("/reload");
+    await expect.element(screen.getByText("Session resources reloaded", { exact: true })).not.toBeInTheDocument();
+    await input.fill("send after reconnect");
+    await send.click();
+    expect(replacement.frames.find((frame) => frame.type === "user_message")).toMatchObject({ text: "send after reconnect" });
+    expect(reloadRequests(replacement)).toHaveLength(0);
   } finally { await screen.unmount(); }
 });
 
@@ -843,7 +1016,7 @@ test("correlates retry snapshots and cancellation, reads the latest leaf, and wa
       kind: "user", event_id: "retry-user-event", event_seq: 1, message_id: "retry-user-event", group_id: "retry-group", session_id: SESSION, leaf_id: leaf, timestamp: 2,
       blocks: [{ type: "text", text: "Append while waiting" }], origin: "extension", delivery: "normal", status: "committed",
     } });
-    await expect.element(screen.getByText("Append while waiting", { exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("article").getByText("Append while waiting", { exact: true })).toBeVisible();
     expect(retrySubscriptions(channel)).toHaveLength(1);
     await expect.element(waiting).toBeVisible();
     const button = cancel.element() as HTMLButtonElement;
@@ -2376,7 +2549,7 @@ test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the rec
 });
 
 test("resume shows the exact cached model and thinking only on the button until a matching reply", async () => {
-  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Prior recovery" }];
   for (const [sessionId, name, model, thinking] of [[SESSION, "Prior recovery", "Historic Alpha", "high"], [NEW_SESSION, "Another history", "Unrelated model", "max"]]) {
     const scope = { deviceId: DEVICE, endpointId: SLOT, sessionId, leafId: null };
     await mergeTimelineEvents(scope, [{ session_id: sessionId, leaf_id: null, event_id: "cached-reply", event_seq: 1, group_id: "cached-turn",
