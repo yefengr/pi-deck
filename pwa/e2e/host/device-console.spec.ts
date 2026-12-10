@@ -503,10 +503,16 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(online).toHaveCount(2);
     const firstRow = online.filter({ hasText: `deck-browser-host · ${firstProject.name}` });
     const secondRow = online.filter({ hasText: `${peerHostname} · ${secondProject.name}` });
+    const secondPreview = secondRow.getByRole("button", { name: secondPrompt, exact: true });
+    const heading = page.getByRole("heading", { level: 1, name: secondProject.name, exact: true });
+    await expect(secondPreview).toHaveAttribute("aria-current", "true");
+    await expect(heading).toBeVisible();
     const timeline = page.locator(".pwa-message-list");
     const attachment = timeline.getByRole("group", { name: fileName, exact: true });
     await selectSession(firstRow);
     await expect(timeline.getByText(firstPrompt, { exact: true })).toBeVisible();
+    await expect(secondPreview).toBeVisible();
+    await expect(secondPreview).not.toHaveAttribute("aria-current", "true");
     await expect(timeline.getByText(secondPrompt, { exact: true })).toHaveCount(0);
     await expect(attachment).toHaveCount(0);
     await selectSession(secondRow);

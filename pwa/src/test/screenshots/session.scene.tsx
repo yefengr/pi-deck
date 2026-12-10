@@ -6,8 +6,9 @@ import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
   API, API_SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
-  defaultSession, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite, fastConnectionHints,
-  loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, replaceDefaultSession, request, requestAttachmentBegin,
+  UNNAMED_PROJECT, UNNAMED_QUESTION, defaultSession, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite,
+  fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready,
+  replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation,
 } from "./session-fixtures";
 
 const DESKTOP = "desktop";
@@ -66,6 +67,35 @@ sceneTest(MOBILE, "空热会话在窄屏沿用新会话空态", async () => {
   await expect.element(input()).toBeEnabled();
   await expect.element(page.getByTestId("chat-target-project")).not.toBeInTheDocument();
   await captureScene("mobile-empty-session");
+});
+
+async function openUnnamedSession(layout: SceneLayout) {
+  await mountSessionWorkspace(layout, { unnamed: true, history: false });
+  await ready(await defaultSession(), unnamedConversation());
+  const messages = getMessages();
+  if (layout === DESKTOP) await expect.element(page.getByRole("heading", { level: 1, name: UNNAMED_PROJECT, exact: true })).toBeVisible();
+  else {
+    const trigger = page.getByRole("button", { name: messages.navigation.open, exact: true });
+    await expect.element(trigger).toHaveAttribute("title", UNNAMED_PROJECT);
+    await trigger.click();
+  }
+  const navigation = layout === DESKTOP ? page.getByRole("complementary", { name: messages.navigation.workspaceNavigation }) : page.getByRole("dialog");
+  const preview = navigation.getByRole("region", { name: messages.chat.onlineSessions, exact: true })
+    .getByRole("button", { name: UNNAMED_QUESTION, exact: true });
+  await expect.element(preview).toHaveAttribute("aria-current", "true");
+  const label = preview.element().querySelector(".pwa-chat-session-copy > strong")!;
+  expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
+  expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+}
+
+sceneTest(DESKTOP, "桌面未命名会话的顶栏显示项目名，侧栏省略首条正文", async () => {
+  await openUnnamedSession(DESKTOP);
+  await captureScene("desktop-unnamed-session");
+});
+
+sceneTest(MOBILE, "窄屏未命名会话的顶栏显示项目名，导航省略首条正文", async () => {
+  await openUnnamedSession(MOBILE);
+  await captureScene("mobile-unnamed-session-navigation", { settleSelector: ".pwa-session-sheet" });
 });
 
 const REPLACEMENT_SESSION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

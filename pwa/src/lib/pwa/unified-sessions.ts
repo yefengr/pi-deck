@@ -113,10 +113,10 @@ function addDeviceSessions(
       : resumable && !discovered ? "stopped" : "unverified";
     const group = !stopPending && discovery && (live || transition) ? groups.online : groups.offline;
     const sessionName = (discovery ? slot.session_name : history?.name ?? slot.session_name)?.trim() || undefined;
-    const defaultTitle = fallbackTitle(slot.session_id, projectName ?? endpoint?.metadata.name);
+    const defaultTitle = fallbackTitle(slot.session_id, projectName?.trim() || endpoint?.metadata.name);
     group.push({
       key, deviceId, slotId: slot.slot_id, endpointId: slot.slot_id, projectId: slot.project_id, projectName,
-      sessionId: slot.session_id, sessionName, title: sessionName || defaultTitle, fallbackTitle: defaultTitle,
+      sessionId: slot.session_id, sessionName, title: sessionName || history?.firstUserPreview || defaultTitle, fallbackTitle: defaultTitle,
       liveness, working, completedUnseen: Boolean(endpoint && !working && completed?.has(endpoint.endpoint_id)),
       canResume: !stopPending && controlReady && resumable && !discovered,
       canStop: !stopPending && controlReady && live && endpoint !== undefined,
@@ -128,17 +128,20 @@ function addDeviceSessions(
   for (const endpoint of endpoints.values()) {
     const endpointId = endpoint.endpoint_id;
     const working = endpoint.metadata.working === true;
+    const defaultTitle = fallbackTitle(endpointId, endpoint.metadata.name);
     groups.online.push({
       key: sessionKey(deviceId, endpointId), deviceId, endpointId, endpoint,
-      title: fallbackTitle(endpointId, endpoint.metadata.name), liveness: "unverified", working,
+      title: defaultTitle, fallbackTitle: defaultTitle, liveness: "unverified", working,
       completedUnseen: !working && (completed?.has(endpointId) ?? false),
       canResume: false, canStop: false, hasLocalHistory: false,
     });
   }
   for (const [key, history] of histories) {
+    const sessionName = history.name?.trim() || undefined;
+    const defaultTitle = fallbackTitle(history.sessionId);
     groups.offline.push({
       key, deviceId, endpointId: history.endpointId, sessionId: history.sessionId, history,
-      sessionName: history.name?.trim() || undefined, title: fallbackTitle(history.sessionId, history.name), fallbackTitle: fallbackTitle(history.sessionId),
+      sessionName, title: sessionName || history.firstUserPreview || defaultTitle, fallbackTitle: defaultTitle,
       liveness: discovery ? "history_only" : "device_offline", working: false, completedUnseen: false,
       canResume: false, canStop: false, updatedAt: history.updatedAt, hasLocalHistory: true,
     });

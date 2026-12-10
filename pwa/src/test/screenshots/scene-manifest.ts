@@ -39,6 +39,7 @@ export const PWA_SCENE_GROUPS = [
   ),
   group("session", "会话交互、命令与历史",
     row("进入会话", scene("desktop-session-loading", "加载骨架"), scene("desktop-empty-session", "空热会话复用新会话空态"), scene("desktop-conversation", "完整对话与右侧状态卡"), scene("desktop-conversation-dark", "桌面深色对话"), scene("mobile-empty-session", "空热会话复用新会话空态"), scene("mobile-conversation-dark", "实时会话（深色）"), scene("mobile-session-status", "会话状态抽屉")),
+    row("未命名会话", scene("desktop-unnamed-session", "项目顶栏与首条消息侧栏预览"), scene("mobile-unnamed-session-navigation", "窄屏导航中的首条消息预览")),
     row("会话换代", scene("desktop-new-session-in-progress", "正在新建，旧对话保留至交接"), scene("desktop-remote-empty-session", "Pi 端切换到空会话"), scene("mobile-new-session-in-progress", "正在新建"), scene("mobile-remote-empty-session", "切换提示不撑开空态")),
     row("会话状态与反馈", scene("desktop-context-warning", "上下文占用告警"), scene("desktop-local-status-error", "会话内局部错误"), scene("mobile-agent-auto-retry", "自动重试倒计时")),
     row("运行、排队与投递", scene("desktop-switch-to-running-pi", "切入正在运行的 Pi"), scene("desktop-streaming-reply", "流式回复"), scene("desktop-queued-messages", "排队消息与操作"), scene("desktop-message-delivery-status", "投递未确认与发送失败"), scene("desktop-stopping-task", "停止中，方块按钮禁用"), scene("desktop-floating-latest", "回看时出现最新输出入口")),

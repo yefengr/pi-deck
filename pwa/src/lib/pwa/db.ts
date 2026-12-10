@@ -78,6 +78,9 @@ export type PwaTimelineSessionRecord = {
   updatedAt: number;
   eventCount: number;
   preview: string;
+  /** 与名称和最新消息预览独立；仅由本地已确认的正式开头推算。 */
+  firstUserPreview?: string;
+  firstUserPreviewState?: { throughSeq: number; settled: boolean };
   previewEventId?: string;
   firstEventId?: string;
   lastEventId?: string;

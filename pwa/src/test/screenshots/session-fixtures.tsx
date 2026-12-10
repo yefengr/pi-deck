@@ -54,6 +54,8 @@ const defaultConnectionTiming = { ...CONNECTION_HINT_TIMING };
 export const HISTORY_TITLE = "给 README 补充自托管说明";
 export const HISTORY_REPLY = "已补充自托管步骤，重新部署时可沿用现有数据卷。";
 export const LIVE_MARKER = "登录超时已修复。";
+export const UNNAMED_QUESTION = "看一下本周的开发进度，再确认下周需要提前准备的事项和两个待讨论的部署问题。";
+export const UNNAMED_PROJECT = PROJECTS[0].name;
 export const RUN_MARKER = "导出链路已经拆分成分页读取和文件写入两步。";
 export const STREAM_MARKER = "正在把订单明细逐批写入 CSV，避免一次性读入内存。";
 const MODELS: WireModel[] = [
@@ -79,6 +81,7 @@ const harness = vi.hoisted(() => ({
   context: undefined as SessionWorkspaceOptions["context"],
   holdStop: false,
   holdResume: false,
+  unnamed: false,
   replacedSessionId: undefined as string | undefined,
 }));
 
@@ -110,7 +113,8 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       if (this.state !== "open" || route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
       if (request.type === "stop_slot" && harness.holdStop || request.type === "resume_slot" && harness.holdResume) return true;
-      const slots = harness.replacedSessionId ? [{ ...SLOTS[0], session_id: harness.replacedSessionId, session_name: undefined }, SLOTS[1]] : SLOTS;
+      const slots = harness.replacedSessionId || harness.unnamed
+        ? [{ ...SLOTS[0], session_id: harness.replacedSessionId ?? SESSION, session_name: undefined }, SLOTS[1]] : SLOTS;
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const response: ControlResponse | null = request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
@@ -218,6 +222,10 @@ export function loginConversation() {
   return turn(SESSION, DEMO_BASE_MS - 5 * MINUTE, "登录接口偶尔会超时，帮我查一下原因并修复。", `${LIVE_MARKER}\n\n**原因**：刷新令牌时会等待会话锁，另一个请求长时间持锁就会拖到网关超时。\n\n**改动**：给 \`refreshSession\` 的锁等待加上 2 秒上限。超时后返回 \`409\`，让客户端重试。\n\n**验证**：\`pnpm test session\` 12 项全部通过，包括新增的并发刷新用例。`);
 }
 
+export function unnamedConversation() {
+  return turn(SESSION, DEMO_BASE_MS - 5 * MINUTE, UNNAMED_QUESTION, "本周已完成登录超时修复和回归验证。下周先核对预发环境和回滚方案。");
+}
+
 export function loginConversationWithFollowups() {
   const followups = [
     ["也看一下网关超时日志的分布。", "超时主要出现在刷新令牌的请求上，同一用户的并发请求更容易碰到锁等待。\n\n已按请求 ID 对齐网关和服务端日志。"],
@@ -284,6 +292,7 @@ type SessionWorkspaceOptions = {
   resumeDraft?: string;
   holdStop?: boolean;
   holdResume?: boolean;
+  unnamed?: boolean;
 };
 
 export async function mountSessionWorkspace(layout: SceneLayout, options: SessionWorkspaceOptions = {}) {
@@ -294,6 +303,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   harness.context = options.context;
   harness.holdStop = options.holdStop ?? false;
   harness.holdResume = options.holdResume ?? false;
+  harness.unnamed = options.unnamed ?? false;
   await seedWorkspace(options);
   if (options.resumeDraft !== undefined) {
     writeStoredDrafts({ [JSON.stringify([DEVICE, "resume", SHOP.endpoint_id, SESSION])]: options.resumeDraft });
@@ -355,7 +365,7 @@ export async function ready(channel: DemoChannel, events: SequencedTimelineEvent
   const hello = await request(channel, "session_hello");
   const leaf_id = events.length ? LEAF : null;
   const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: sessionId, leaf_id };
-  const name = SLOTS.find((slot) => slot.session_id === sessionId)?.session_name;
+  const name = harness.unnamed && sessionId === SESSION ? undefined : SLOTS.find((slot) => slot.session_id === sessionId)?.session_name;
   channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: events.at(-1)?.event_seq ?? 0, self_sender_ref: SENDER, tool_details: 1,
     ...(name === undefined ? {} : { session_name: name }) });
   if (events.length) {

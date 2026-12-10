@@ -164,14 +164,19 @@ function containsMeaningfulText(value: string): boolean {
 }
 
 // 仅覆盖摘要需要的 Markdown 结构，不尝试实现完整 CommonMark 解析。
-export function historyPreviewText(value: string): string {
+export function cleanHistoryPreviewText(value: string): string {
   const protectedValue = protectCode(value);
   const cleaned = restoreCode(
     stripPairedMarkers(stripBlockPrefixes(replaceLinks(protectedValue.text))),
     protectedValue.codes,
   ).replace(/\s+/g, " ").trim();
   const hasCodeText = protectedValue.codes.some((code) => code.trim().length > 0);
-  return cleaned && cleaned !== STORED_FALLBACK_PREVIEW && (containsMeaningfulText(cleaned) || hasCodeText) ? cleaned : getMessages().workspace.savedConversation;
+  return containsMeaningfulText(cleaned) || hasCodeText ? cleaned : "";
+}
+
+export function historyPreviewText(value: string): string {
+  const cleaned = cleanHistoryPreviewText(value);
+  return cleaned && cleaned !== STORED_FALLBACK_PREVIEW ? cleaned : getMessages().workspace.savedConversation;
 }
 
 export function historySessionTitle(value: { name?: string; preview: string }): string {
