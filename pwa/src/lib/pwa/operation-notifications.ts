@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { createNotificationsStore, type NotificationData, type NotificationsStore } from "@mantine/notifications";
 import { CircleAlert, CircleCheck, Info } from "lucide-react";
 import { getMessages } from "@/lib/i18n";
+import type { OperationAction } from "./operation-feedback";
 
 export const OPERATION_NOTIFICATION_ID = "pwa-operation-feedback";
 /** 不带操作的成功／普通提示显示时长；悬停或聚焦时暂停计时。 */
@@ -11,7 +12,6 @@ export type ToastKind = "success" | "info";
 export type ToastOptions = { kind?: ToastKind; sessionScoped?: boolean; action?: { label: string; onClick: () => void; disabled?: boolean }; onDismiss?: () => void };
 type PauseReason = "hover" | "focus" | "drag";
 
-export type OperationAction = "session_new" | "session_compact" | "model_set" | "thinking_set";
 export type OperationFeedback =
   | "registry-save"
   | "preference-save"

@@ -1,6 +1,7 @@
+import { MAX_DISPLAY_NAME_BYTES } from "@pi-deck/protocol/outer";
 import { MAX_COMPACT_INSTRUCTIONS_CHARS } from "@pi-deck/protocol/session";
 import { expect, test } from "vitest";
-import { parseCompactCommand, slashCommandPrefix } from "./composer-slash-commands";
+import { parseCompactCommand, parseSessionNameCommand, parseSessionReloadCommand, slashCommandPrefix } from "./composer-slash-commands";
 
 test("reads one whole slash token without treating trailing text as an editable prefix", () => {
   expect(slashCommandPrefix("/")).toBe("");
@@ -17,10 +18,33 @@ test("reserves only the exact lowercase /compact name with a whitespace delimite
   expect(parseCompactCommand("/compact\n  Keep logs\tand IDs\nLeave notes  ")).toEqual({ instructions: "Keep logs\tand IDs\nLeave notes" });
 });
 
+test("reserves standalone /reload and rejects arguments without matching other command names", () => {
+  for (const text of ["/reload-other", "/reloader", "/reload:more", "/RELOAD", "look at /reload"]) expect(parseSessionReloadCommand(text)).toBeNull();
+  for (const text of ["/reload", "  /reload \t\n"]) expect(parseSessionReloadCommand(text)).toBe("reload");
+  for (const text of ["/reload extra", "/reload\textra", "/reload\nextra"]) expect(parseSessionReloadCommand(text)).toBe("usage");
+});
+
 test("checks trimmed compact instructions using the shared UTF-16 and control-character limits", () => {
   const limit = "🙂".repeat(MAX_COMPACT_INSTRUCTIONS_CHARS / 2);
   expect(parseCompactCommand(`/compact ${limit}  `)).toEqual({ instructions: limit });
   expect(parseCompactCommand(`/compact ${limit}!`)).toBe("invalid");
   expect(parseCompactCommand("/compact before\x00after")).toBe("invalid");
   expect(parseCompactCommand("/compact before\x85after")).toBe("invalid");
+});
+
+test("matches Pi TUI's exact /name token or a literal space followed by arguments", () => {
+  for (const text of ["/names", "/NAME", "/name:more", "/name\tother", "/name\nother", " /name", "hello /name"]) {
+    expect(parseSessionNameCommand(text)).toBeNull();
+  }
+  expect(parseSessionNameCommand("/name")).toBe("usage");
+  expect(parseSessionNameCommand("/name \t\n")).toBe("usage");
+  expect(parseSessionNameCommand("/name   Roadmap  复盘  ")).toEqual({ name: "Roadmap  复盘" });
+});
+
+test("validates /name using the shared display-name byte and character limits", () => {
+  const limit = "好".repeat(Math.floor(MAX_DISPLAY_NAME_BYTES / 3)) + "a".repeat(MAX_DISPLAY_NAME_BYTES % 3);
+  expect(parseSessionNameCommand(`/name ${limit}`)).toEqual({ name: limit });
+  for (const invalid of [`${limit}a`, "bad\x00name", "bad\nname", "/private/path", "bad\\name"]) {
+    expect(parseSessionNameCommand(`/name ${invalid}`)).toBe("invalid");
+  }
 });

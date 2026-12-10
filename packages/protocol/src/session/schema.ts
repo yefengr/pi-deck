@@ -360,7 +360,7 @@ export const HistoryFragmentSchema = historyFragmentSchema;
 
 export const thinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 export type ThinkingLevel = z.infer<typeof thinkingLevelSchema>;
-export const actionNameSchema = z.enum(["session_new", "session_compact", "model_set", "thinking_set"]);
+export const actionNameSchema = z.enum(["session_new", "session_compact", "session_name_set", "session_reload", "model_set", "thinking_set"]);
 export const byeReasonSchema = z.enum(["peer_stop", "session_replaced", "shutdown"]);
 export const wireImageSchema = strictObject({
   data: z.string().min(1).max(MAX_WINDOW_BYTES),
@@ -389,7 +389,7 @@ export const harnessSchema = strictObject({ name: idSchema, version: idSchema })
 
 export const CLIENT_FRAME_TYPES = [
   "session_hello", "user_message", "user_message_status_request", "user_message_observed", "session_sync", "ping", "cancel",
-  "session_new", "session_compact", "model_set", "thinking_set", "list_models", "list_commands", "queued_message_set",
+  "session_new", "session_compact", "session_name_set", "session_reload", "model_set", "thinking_set", "list_models", "list_commands", "queued_message_set",
   "queued_message_clear", "queued_message_steer", "approve_tool", "extension_info_request",
   "attachment_capabilities_request", "attachment_begin", "attachment_chunk", "attachment_finish", "attachment_status_request", "attachment_cancel", "attachment_discard",
   "file_open", "file_attachment_open", "file_read", "file_close",
@@ -398,7 +398,7 @@ export const CLIENT_FRAME_TYPES = [
 export const SERVER_FRAME_TYPES = [
   "session_ready", "user_message_started", "user_message_status", "timeline_event",
   "timeline_partial", "timeline_event_fragment", "session_history_chunk", "protocol_error", "reset", "pong",
-  "cancelled", "action_ok", "action_error", "compaction_activity", "models_list", "commands_list", "queued_message_state", "bye",
+  "cancelled", "action_ok", "action_error", "compaction_activity", "session_name_changed", "session_reloaded", "models_list", "commands_list", "queued_message_state", "bye",
   "extension_info",
   "attachment_capabilities", "attachment_state", "attachment_error", "attachment_discarded",
   "file_opened", "file_chunk", "file_closed", "file_error",

@@ -1,14 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
-import { type AttachmentMetadata, type ClientFrame, MODEL_THINKING_LEVELS_CAPABILITY, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
+import { type AttachmentMetadata, type ClientFrame, MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
 import { AgentRetry } from './agent-retry.js';
-import { getExtensionCommand, listCommands } from './commands.js';
+import { getExtensionCommand, isSessionReloadCommand, listCommands } from './commands.js';
 import { ExtensionCommandRun, type CommandDisposition } from './extension-command-run.js';
 import { confirmsNativeUser } from './native-receipt.js';
 import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
 import { sessionError, unsupportedUiNotice } from './session.js';
+import { isSessionNameCommand, readSessionName, renameSession } from './session-name.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
+import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
 import { isAttachmentFrame, isFileFrame, SessionResources } from './session-resources.js';
 import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
@@ -57,6 +59,7 @@ export class WorkerConversation {
   private inFlight?: Queued;
   private readonly compactionScope = new AsyncLocalStorage<ManualCompaction>();
   private manualCompaction?: ManualCompaction;
+  private reloadTask?: SessionReloadTask;
   private run?: Promise<void>;
   private closed = false;
   private readonly history: TimelineHistoryPager;
@@ -70,7 +73,7 @@ export class WorkerConversation {
     private readonly push: (owner: string, frame: ServerFrame) => Promise<boolean> = async () => false,
     dataRoot?: string, private readonly permitTurn: (owner: string, execute: () => Promise<void>) => Promise<boolean> = async (_owner, execute) => {
       await execute(); return true;
-    }) {
+    }, private readonly projectSessionName: (sessionId: string, name: string | undefined) => void = () => {}) {
     this.receipts = new DeliveryJournal(dataRoot, session.sessionId);
     this.commandRun = new ExtensionCommandRun(session);
     this.liveOutput = this.createLiveOutput();
@@ -104,7 +107,7 @@ export class WorkerConversation {
   get leaf(): string | null { return this.timeline.leafId; }
   canPublish(): boolean { return this.attempt !== undefined && !this.isCancelling; }
   get isCancelling(): boolean { return this.attempt?.cancelled === true || this.commandRun.isCancelling; }
-  private get canStartTurn(): boolean { return !this.closed && !this.run && !this.session.isStreaming && !this.session.isCompacting; }
+  private get canStartTurn(): boolean { return !this.closed && !this.run && !this.reloadTask && !this.session.isStreaming && !this.session.isCompacting; }
   private get isIdle(): boolean { return this.canStartTurn && !this.inFlight; }
   get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
 
@@ -121,10 +124,11 @@ export class WorkerConversation {
     this.didObserveInput = true;
   }
 
-  noteStatus(payload: unknown): void { if (this.statusExtensions.update(payload)) this.statusService.changed(); }
+  noteStatus(payload: unknown): void { if (this.statusExtensions.update(payload) && !this.reloadTask) this.statusService.changed(); }
   modelChanged(): void { this.statusService.changed(); }
 
   unsupportedInteraction(): boolean {
+    if (this.reloadTask?.noteFailure()) return true;
     const attempt = this.attempt;
     if (this.commandRun.unsupportedInteraction(() => {
       if (attempt && !this.closed && !attempt.cancelled) void this.push(attempt.owner, unsupportedUiNotice(attempt.item.frame));
@@ -145,6 +149,7 @@ export class WorkerConversation {
   }
 
   noteError(error: ExtensionError): void {
+    if (this.reloadTask?.noteFailure()) return;
     this.commandRun.noteError(error);
     const current = this.attempt;
     if (current && error.event === 'command' && this.timeline.currentCorrelation() === current.correlation) current.commandError = true;
@@ -235,6 +240,14 @@ export class WorkerConversation {
         setImmediate(() => this.schedule());
         break;
       }
+      case 'session_info_changed': {
+        const sessionId = this.session.sessionId;
+        const name = readSessionName(this.session);
+        this.projectSessionName(sessionId, name);
+        void this.broadcast({ type: 'session_name_changed', protocol_version: 2, session_id: sessionId, leaf_id: this.leaf,
+          ...(name === undefined ? {} : { session_name: name }) });
+        break;
+      }
       case 'thinking_level_changed': this.statusService.changed(); break;
       case 'tool_execution_start': this.timeline.onToolExecutionStart(event, manager); break;
       case 'tool_execution_update': this.timeline.onToolExecutionUpdate(event, manager); break;
@@ -267,13 +280,28 @@ export class WorkerConversation {
       const advanced = this.channels.get(frame.channel_id)!.advanced;
       const events = advanced ? this.timeline.recover(this.session.sessionManager) : [];
       if (advanced) { this.requestScope.hello(frame.channel_id); setImmediate(() => this.pushQueue(owner)); }
+      const name = readSessionName(this.session);
       return { ...direct, type: 'session_ready', session_id: this.session.sessionId, leaf_id: advanced ? this.leaf : null,
-        head_seq: events.length, self_sender_ref: senderRef(owner), ...(advanced ? { tool_details: TOOL_DETAILS_CAPABILITY } : {}) };
+        head_seq: events.length, self_sender_ref: senderRef(owner), ...(advanced ? { tool_details: TOOL_DETAILS_CAPABILITY } : {}),
+        ...(name === undefined ? {} : { session_name: name }) };
     }
     const channel = this.channel(frame.channel_id);
     if (!channel || channel.owner !== owner) return sessionError(frame, 'invalid_channel', '会话通道不可用');
     channel.seen = Date.now();
-    if (!channel.advanced) return;
+    // /name 是 Deck 的控制操作，不能作为普通消息进入投递或计入回执。
+    if (frame.type === 'user_message' && isSessionNameCommand(frame.text)) {
+      return sessionError(frame, 'unsupported_type', '请使用会话重命名操作');
+    }
+    if (frame.type === 'user_message' && isSessionReloadCommand(frame.text)) {
+      return sessionError(frame, 'unsupported_type', '请使用不带参数的会话重载操作');
+    }
+    if (!channel.advanced) {
+      if (this.reloadTask && frame.session_id === this.session.sessionId && 'leaf_id' in frame && frame.leaf_id === null) {
+        if (frame.type === 'user_message') return this.reloadDeliveryRejected(frame, null);
+        if (frame.type === 'model_set') return sessionError(frame, 'unsupported_type', SESSION_RELOAD_BUSY);
+      }
+      return;
+    }
     if (frame.session_id !== this.session.sessionId) return sessionError(frame, 'invalid_leaf', '会话已变更');
     if (frame.type === 'session_sync') {
       const frames = this.history.sync({ requestId: frame.id, targetChannelId: frame.channel_id,
@@ -290,6 +318,9 @@ export class WorkerConversation {
       return { ...direct, type: 'pong', ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
         ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
     }
+    if (frame.type === 'session_reload') return this.startReload(frame, owner);
+    if (this.reloadTask && (frame.type === 'list_commands' || frame.type === 'list_models' || frame.type === 'model_set'
+      || frame.type === 'thinking_set' || frame.type === 'session_name_set')) return sessionError(frame, 'unsupported_type', SESSION_RELOAD_BUSY);
     if (frame.type === 'list_commands') return { ...direct, type: 'commands_list', ...listCommands(this.session) };
     if (frame.type === 'user_message_status_request') return this.status(frame, this.knownReceipt(owner, frame.client_request_id));
     if (frame.type === 'session_status_subscribe') { this.statusBinding.subscribe(frame); return; }
@@ -302,6 +333,7 @@ export class WorkerConversation {
     if (frame.type === 'tool_details_open') return this.details.open(frame, emit);
     if (frame.type === 'tool_details_close') { this.details.close(frame.channel_id, frame.subscription_id); return; }
     if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
+    if (frame.type === 'session_name_set') return renameSession(this.session, frame);
     if (frame.type === 'cancel') {
       if (this.attempt?.owner !== owner || this.timeline.currentGroupId !== frame.group_id) return sessionError(frame, 'invalid_message', '当前任务不可停止');
       this.commandRun.cancel();
@@ -359,6 +391,7 @@ export class WorkerConversation {
     this.retry.clear();
     this.commandRun.cancel();
     this.cancelCompaction();
+    if (this.reloadTask) this.reloadTask.cancelled = true;
   }
 
   private cancelCompaction(): void {
@@ -375,6 +408,7 @@ export class WorkerConversation {
   }
 
   private closeChannel(id: string): void {
+    if (this.reloadTask?.request.channel_id === id) this.reloadTask.cancelled = true;
     this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.details.closeChannel(id); this.retry.close(id);
   }
 
@@ -437,11 +471,18 @@ export class WorkerConversation {
     this.liveOutput.timeline(event);
   }
 
+  private reloadDeliveryRejected(frame: UserMessage, leaf = this.leaf): Receipt {
+    return { ...this.statusBase(frame), leaf_id: leaf, status: 'rejected', code: 'unavailable', retryable: true };
+  }
+
   private offer(frame: UserMessage, owner: string): ServerFrame {
-    if (frame.images?.length || (frame.attachment_ids?.length && frame.streaming_behavior)) return sessionError(frame, 'unsupported_type', '该消息类型不可插入运行中任务');
+    if (frame.images?.length || (frame.attachment_ids?.length && frame.streaming_behavior)) {
+      return this.reloadTask ? this.reloadDeliveryRejected(frame) : sessionError(frame, 'unsupported_type', '该消息类型不可插入运行中任务');
+    }
     const fingerprint = createHash('sha256').update(JSON.stringify([frame.text, frame.attachment_ids ?? [], frame.streaming_behavior])).digest('hex');
     const previous = this.knownReceipt(owner, frame.client_request_id);
     if (previous) return previous.fingerprint === fingerprint ? this.status(frame, previous) : sessionError(frame, 'invalid_message', '投递标识冲突');
+    if (this.reloadTask) return this.reloadDeliveryRejected(frame);
     const insert = this.attempt?.owner === owner && frame.streaming_behavior === 'steer';
     if (insert && getExtensionCommand(this.session, frame.text)) return sessionError(frame, 'unsupported_type', '扩展命令不能插入运行中任务');
     if (insert && this.extensionRunCannotAcceptSteer()) return sessionError(frame, 'unsupported_type', '当前没有可插入的运行任务');
@@ -569,6 +610,29 @@ export class WorkerConversation {
     if (this.inFlight !== item) return;
     this.inFlight = undefined;
     this.queueChanged();
+  }
+
+  private startReload(frame: ReloadRequest, owner: string): ServerFrame {
+    const task = new SessionReloadTask(frame, owner);
+    if (!this.canReplace || sdkReloadBusy(this.session)) return task.reply(SESSION_RELOAD_BUSY);
+    this.reloadTask = task;
+    this.run = task.run(this.session, this.permitTurn, () => this.reloadIsCurrent(task), () => this.statusExtensions.clear()).then((outcome) => {
+      this.reloadTask = undefined;
+      this.run = undefined;
+      if (this.reloadIsCurrent(task)) void this.push(owner, task.reply(outcome));
+      if (!this.closed && outcome === 'completed' && this.session.sessionId === frame.session_id) {
+        // SDK 已改动当前会话时，结果与发起请求的通道寿命无关。
+        void this.broadcast({ type: 'session_reloaded', protocol_version: 2, session_id: frame.session_id, leaf_id: this.leaf });
+      }
+      if (!this.closed) this.statusService.changed();
+      this.schedule();
+    });
+    return task.reply('accepted');
+  }
+
+  private reloadIsCurrent({ request, owner, cancelled }: SessionReloadTask): boolean {
+    return !this.closed && !cancelled && this.isAdvanced(request.channel_id, owner)
+      && !this.requestScope.invalidReason(request.channel_id, { sessionId: request.session_id, leafId: request.leaf_id });
   }
 
   private startCompaction(frame: ManualCompaction['request'], owner: string): ServerFrame {

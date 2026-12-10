@@ -3,7 +3,7 @@
 // 由监督器按保守路径断开对应子进程。会话正文（ct）不写入任何日志或 stdout。
 
 import type { ChildProcess } from 'node:child_process';
-import { identitySchema } from '@pi-deck/protocol/outer';
+import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
 import { z } from 'zod';
 
 export type TrafficClass = 'normal' | 'bulk';
@@ -38,6 +38,13 @@ const readySchema = z.strictObject({
   type: z.literal('ready'),
   sessionId: tokenSchema.optional(),
   sessionPath: sessionPathSchema.optional(),
+  sessionName: displayNameSchema.optional(),
+});
+
+const sessionNameSchema = z.strictObject({
+  type: z.literal('session_name'),
+  sessionId: tokenSchema,
+  sessionName: displayNameSchema.optional(),
 });
 
 const failedSchema = z.strictObject({
@@ -103,6 +110,7 @@ const turnDoneSchema = z.strictObject({
 const workerMessageSchema = z.union([
   planSchema,
   readySchema,
+  sessionNameSchema,
   failedSchema,
   resultSchema,
   outputSchema,

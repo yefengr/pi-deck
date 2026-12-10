@@ -14,6 +14,8 @@ export type UnifiedSession = {
   slotId?: string;
   sessionId?: string;
   title: string;
+  sessionName?: string;
+  fallbackTitle?: string;
   liveness: SessionLiveness;
   canResume: boolean;
   canStop: boolean;
@@ -110,9 +112,11 @@ function addDeviceSessions(
       : transition || live && endpoint ? "online"
       : resumable && !discovered ? "stopped" : "unverified";
     const group = !stopPending && discovery && (live || transition) ? groups.online : groups.offline;
+    const sessionName = (discovery ? slot.session_name : history?.name ?? slot.session_name)?.trim() || undefined;
+    const defaultTitle = fallbackTitle(slot.session_id, projectName ?? endpoint?.metadata.name);
     group.push({
       key, deviceId, slotId: slot.slot_id, endpointId: slot.slot_id, projectId: slot.project_id, projectName,
-      sessionId: slot.session_id, title: history?.name?.trim() || fallbackTitle(slot.session_id, projectName ?? endpoint?.metadata.name),
+      sessionId: slot.session_id, sessionName, title: sessionName || defaultTitle, fallbackTitle: defaultTitle,
       liveness, working, completedUnseen: Boolean(endpoint && !working && completed?.has(endpoint.endpoint_id)),
       canResume: !stopPending && controlReady && resumable && !discovered,
       canStop: !stopPending && controlReady && live && endpoint !== undefined,
@@ -134,7 +138,7 @@ function addDeviceSessions(
   for (const [key, history] of histories) {
     groups.offline.push({
       key, deviceId, endpointId: history.endpointId, sessionId: history.sessionId, history,
-      title: history.name?.trim() || history.preview.trim() || fallbackTitle(history.sessionId),
+      sessionName: history.name?.trim() || undefined, title: fallbackTitle(history.sessionId, history.name), fallbackTitle: fallbackTitle(history.sessionId),
       liveness: discovery ? "history_only" : "device_offline", working: false, completedUnseen: false,
       canResume: false, canStop: false, updatedAt: history.updatedAt, hasLocalHistory: true,
     });

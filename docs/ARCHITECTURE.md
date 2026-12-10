@@ -42,7 +42,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 1. Host 启动后以设备 Ed25519 身份连接 Relay，上报 `device_snapshot`（含 `control_runtime_id`、`acl_revision`、已授权 Owner 列表与当前在线端点）。此时无需启动任何 Worker。
 2. 电脑通过 `pi-deck pair` 生成短时效配对码；PWA 发送 Control v1 `pair_request`，验证通过后 Host 原子写入 Owner 公钥并向 Relay 推送 `acl_update`。
 3. PWA 复用在线设备发现，按「设备 + 控制代次」维护控制连接，从 `list_slots` 读取每台在线电脑的会话并按设备游标续页。上线、换代、端点变化、前台恢复、操作结算或手动刷新可更新列表；单台读取失败不阻塞其他电脑，不用端点消失推断槽位已停。本端发 `stop_slot` 后只对目标运行代乐观投影已停止画面，暂不授权恢复或发送；匹配槽位、会话与项目且无运行代的 `stopped` 成功回执才结算本次操作。权威状态来自 Host 的控制回执与列表，较早读取或旧代回执不能覆盖已确认的新状态。
-4. 侧栏把控制槽位、Relay 端点和 IndexedDB 历史合为在线／离线两组。历史仅在设备、端点（槽位）与 `session_id` 均匹配时归并；仅缓存或未核对的历史只读，不能证明在线或授权。控制连接不发送 `session_hello`，Session v2 通道只针对当前打开的实时会话建立。
+4. 侧栏把控制槽位、Relay 端点和 IndexedDB 历史合为在线／离线两组。历史仅在设备、端点（槽位）与 `session_id` 均匹配时归并；仅缓存或未核对的历史只读，不能证明在线或授权。控制连接不发送 `session_hello`；除了当前打开的实时会话，侧栏也可通过短时 Session v2 通道对已确认在线的受管会话发起改名，不切换当前阅读目标。
 5. 首次配对进入「新会话」。输入框上沿顶托盘按设备读取 `list_projects`，选定「电脑 + 项目」后通过 Control v1 查询 `inspect_project_launch`、`list_project_models` 与 `list_project_commands`。冷查询仅面向已配对 Owner 及经 `ProjectLaunchBindings` 核验的已授权项目：Host 经现有 Worker 打包入口派生短生命周期子进程，调用 Pi SDK 解析模型（含 `enabledModels` 和扩展注册的 provider）及静态 `skill` / `prompt` 命令，以授权代次绑定缓存，并按完整 Relay 帧真实字节预算动态分页/截断。SDK 侧不创建或写入会话、配置与锁目录，不写 Jiti 磁盘缓存；`PI_OFFLINE=1` 禁止自动装包，并跳过依赖 `npmCommand` 探测的历史全局 npm 包，不执行命令型凭据，不派发 `session_start`。扩展加载（包括已安装包和符号链接目录）与 `start_slot` 共享本机用户信任边界，不沙箱化扩展自身行为。提交第一条消息（文字或冷草稿附件，可选预设模型/思考）才冻结目标与内容，并在现有操作台账登记后发 `start_slot`。已确认可恢复的离线槽位使用原 `slot_id + session_id` 调用 `resume_slot`；只有已知可停止且运行代匹配的槽位才可发 `stop_slot`。
 
 ### 3.2 受管 Worker 与原生会话租约
@@ -50,6 +50,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 1. 每个受管槽位（`slot_id`）对应一个独立的 Node 子进程 Worker，装配 Pi SDK `1.7.0`（`createAgentSessionRuntime` + `createAgentSessionServices`），共享终端 Pi 的 `~/.pi/agent` 配置与原生会话目录。
 2. **原生文件租约**：Worker 规划原生路径后须经 Daemon 授予租约才允许读写；执行 `session_new` 更换原生会话时须走 `replace_plan` / `replace_grant` 租约切换。
 3. **异常保守原则**：停止 Worker 时等待 SDK `dispose()` 并校验子进程与进程组退出；若无法证明旧写入者已安全退出，槽位保持 `unknown`，不自动恢复、不认领、不强杀任意同用户进程。
+4. **名称以原生会话为准**：Worker 在同一租约内调用 Pi 的 `setSessionName()`，把当前名称同步为在线元数据。`list_slots` 读取已停止槽位的合法原生名称不获取写租约、不启动 Worker；浏览器缓存不作为在线名称的真源。空会话的名称沿用 Pi 的延迟落盘语义。
 
 ### 3.3 实时会话与精确投递证明
 
@@ -58,6 +59,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 3. **控制结果与投递回执分离**：启动／恢复结果未知时不自动重发，只由同一设备和认证 Owner 使用原请求 ID 查询 `get_operation_result`。查询只结算并刷新列表，所附槽位不是操作完成快照，也不是投递凭据。收到 `user_message` 后，Host 先写入私有 `DeliveryJournal`；仅在观察到公开 SDK 事件对应的原生用户记录落地后才返回 `committed`。无法证明时保守报告 `unknown_delivery`，日志满额或损坏时拒绝新投递而不淘汰既有幂等记录。
 4. **空闲直投与真实排队**：Worker 空闲且等待队列为空时，普通 `user_message` 直接预约 `inFlight`，只向发起 Owner 广播一次 `editable: false` 的在途快照，不先显示为可编辑队列项。真实忙队列仍按 FIFO 从 `editable: true` 进入 `false`、再从快照清除；快照不是投递确认。
 5. **扩展兜底与多 Owner 隔离**：各 Owner 的排队消息、撤回编辑和私有回执彼此隔离；当前无界面 Worker 通过 `safeUi()` 安全取消未接入远程交互的扩展弹窗并通知发起方（详见 [路线图](ROADMAP.md) 阶段 B）。
+6. **原地热重载**：Host 用现有 Owner 授权和独占执行门禁，在同一 Worker、会话与租约内调用 Pi SDK 重载资源。重载期间不接纳新消息，查询与状态订阅保留；成功后由当前会话刷新命令列表与状态，不重同步历史。
 
 ---
 

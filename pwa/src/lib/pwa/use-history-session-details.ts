@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import { getPwaDatabase, makePwaDeviceId, type PwaEndpointRecord } from "./db";
 import type { TimelineRuntime, TimelineScope } from "./timeline-runtime";
-import { makeTimelineScopeId, saveTimelineSessionDetails, type TimelineSessionDetails } from "./timeline-store";
+import { makeTimelineScopeId, saveTimelineSessionDetails, saveTimelineSessionName, type TimelineScope as PersistedTimelineScope, type TimelineSessionDetails } from "./timeline-store";
 
 type MutableRef<T> = { current: T };
 type Options = {
@@ -16,13 +16,12 @@ type Options = {
 };
 
 function endpointSessionDetails(endpoint: PwaEndpointRecord): TimelineSessionDetails {
-  const name = endpoint.name?.trim();
   const model = endpoint.model?.trim();
   const thinking = endpoint.thinking?.trim();
-  return { ...(name ? { name } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
+  return { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
 }
 
-/** 名称、模型与思考级别只绑定已握手的会话，离线缓存和历史阅读不能重新绑定 endpoint；Pi 每次报告变化时写入一次。 */
+/** 发现元数据只提供诊断信息，真正的会话名只接受会话或控制层报告。 */
 export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, helloRequestRef, onSaved, onError, replacingSession }: Options) {
   const endpointRef = useRef(endpoint);
   const callbacksRef = useRef({ onSaved, onError });
@@ -66,6 +65,21 @@ export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, hel
     if (scope && !replacingSession) rememberSessionDetails(scope);
   }, [endpoint, runtimeRef, rememberSessionDetails, replacingSession]);
 
+  const rememberSessionName = useCallback((scope: PersistedTimelineScope, name: string | undefined, isCurrent: () => boolean) => {
+    const epoch = epochRef.current;
+    pendingRef.current = pendingRef.current.then(async () => {
+      if (epoch !== epochRef.current || !isCurrent()) return;
+      const db = getPwaDatabase();
+      await db.transaction("rw", [db.devices, db.sessions], async () => {
+        if (!await db.devices.get(makePwaDeviceId(scope.deviceId)) || !isCurrent()) return;
+        await saveTimelineSessionName(scope, name);
+      });
+      if (epoch === epochRef.current) await callbacksRef.current.onSaved();
+    }).catch(() => {
+      if (epoch === epochRef.current) callbacksRef.current.onError("Could not update local history.");
+    });
+  }, []);
+
   const invalidateSessionDetails = useCallback(async () => {
     epochRef.current += 1;
     scheduledDetailsRef.current.clear();
@@ -74,5 +88,5 @@ export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, hel
 
   useEffect(() => () => { epochRef.current += 1; }, []);
 
-  return { rememberSessionDetails, invalidateSessionDetails };
+  return { rememberSessionDetails, rememberSessionName, invalidateSessionDetails };
 }

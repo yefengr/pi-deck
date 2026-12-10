@@ -73,7 +73,7 @@ function checkedStat(target: string, runtimeIdentity: string, kind: EntryKind, c
 export class PersistentIdentities {
   constructor(private readonly findVolume: VolumeLookup = findMacVolume) {}
 
-  /** 仅用于一次同步启动批次；同设备复用卷核验，逐项目的 inode/出生时间仍独立核对。 */
+  /** 仅用于一次同步核验批次；同设备复用卷核验，逐文件/目录的 inode 与出生时间仍独立核对。 */
   withVolumeCache(): PersistentIdentities {
     const volumes = new Map<bigint, string>();
     return new PersistentIdentities((target) => {

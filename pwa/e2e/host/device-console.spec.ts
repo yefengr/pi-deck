@@ -93,7 +93,8 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     const runEnds = () => received("timeline_event").filter((frame) => (frame?.event as { kind?: string })?.kind === "run_end");
     await expect.poll(() => runEnds().length).toBeGreaterThan(0);
     await online.hover();
-    await online.getByRole("button", { name: "停止实例", exact: true }).click();
+    await online.getByRole("button", { name: "会话操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
     const stopped = sessionRows(nav, "stopped");
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
     await expect(stopped).toHaveCount(1);
@@ -144,9 +145,9 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     expect(errors).toEqual([]);
     await page.screenshot({ path: "test-results/host/desktop.png", fullPage: true });
     const helloBeforeHistory = sent("session_hello").length;
-    await seedReadOnlyHistory(page, world.device, first.slot_id);
+    const localOnly = await seedReadOnlyHistory(page, world.device, first.slot_id);
     await page.reload();
-    await selectSession(sessionRows(nav, "device_offline").filter({ hasText: "本地只读回归样本" }));
+    await selectSession(sessionRows(nav, "device_offline").filter({ has: page.getByRole("button", { name: localOnly.slice(0, 8), exact: true }) }));
     await expect(page.locator(".pwa-message-list").getByText("本地只读回归样本", { exact: true })).toBeVisible();
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
     expect(sent("session_hello")).toHaveLength(helloBeforeHistory);
@@ -220,7 +221,8 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队�
     const original = (await world.cli("ps"))[0];
     const online = sessionRows(nav, "online");
     await online.hover();
-    await online.getByRole("button", { name: "停止实例", exact: true }).click();
+    await online.getByRole("button", { name: "会话操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
     const stopped = sessionRows(nav, "stopped");
     await expect(stopped).toHaveCount(1);
     await selectSession(stopped);

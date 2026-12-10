@@ -53,8 +53,22 @@ test("pairs history only by wire device, slot and session, without exposing unpa
   });
   expect(list.online).toEqual([]);
   expect(list.offline.map((row) => row.history)).toEqual([oldSession, otherSlot, anotherDevice, exact]);
-  expect(list.offline.slice(0, 3).every((row) => row.liveness === "history_only" && !row.canResume && !row.slot && row.title === "Local preview")).toBe(true);
-  expect(list.offline[3]).toMatchObject({ key: `${DEVICE}\0${SLOT}\0${SESSION}`, title: "Local title", history: exact, slot: stopped, canResume: true, liveness: "stopped" });
+  expect(list.offline.slice(0, 3).every((row) => row.liveness === "history_only" && !row.canResume && !row.slot)).toBe(true);
+  expect(list.offline.slice(0, 3).map((row) => row.title)).toEqual([oldSession, otherSlot, anotherDevice].map(({ sessionId }) => sessionId.slice(0, 8)));
+  expect(list.offline[3]).toMatchObject({ key: `${DEVICE}\0${SLOT}\0${SESSION}`, title: "Demo", sessionName: undefined, history: exact, slot: stopped, canResume: true, liveness: "stopped" });
+});
+
+test.each(["ready", "stopped"] as const)("uses the control name (including absence) for a %s slot, and cache only while disconnected", (state) => {
+  const local = history(DEVICE, SLOT, SESSION, 8, "  Cached label  ");
+  const serverSlot = { ...slot(state), session_name: "Host label" };
+  const live = state === "ready";
+  const onlineDevices = new Map([[DEVICE, found(live ? [endpoint()] : [])]]);
+  const current = (summary: SlotSummary) => build({ reads: new Map([[DEVICE, read([summary])]]), histories: [local], onlineDevices });
+  const group = live ? "online" : "offline";
+  expect(current(serverSlot)[group][0]).toMatchObject({ sessionName: "Host label", title: "Host label", canStop: live, canResume: !live });
+  expect(current(slot(state))[group][0]).toMatchObject({ sessionName: undefined, title: "Demo", history: local });
+  const offline = build({ reads: new Map([[DEVICE, read([serverSlot])]]), histories: [local] });
+  expect(offline.offline[0]).toMatchObject({ sessionName: "Cached label", title: "Cached label", liveness: "device_offline", canStop: false, canResume: false });
 });
 
 test("keeps failed, crashed and stopped slots actionable only with successful control, never unknown or offline", () => {

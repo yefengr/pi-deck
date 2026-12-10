@@ -36,8 +36,8 @@ const PROJECTS: ProjectSummary[] = [
   { project_id: "99999999-9999-4999-8999-999999999999", name: "订单 API" },
 ];
 const SLOTS: SlotSummary[] = [
-  { slot_id: SHOP.endpoint_id, project_id: PROJECTS[0].project_id, session_id: SESSION, runtime_instance_id: SHOP.runtime_instance_id, state: "ready" },
-  { slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, runtime_instance_id: API.runtime_instance_id, state: "running" },
+  { slot_id: SHOP.endpoint_id, project_id: PROJECTS[0].project_id, session_id: SESSION, runtime_instance_id: SHOP.runtime_instance_id, state: "ready", session_name: SHOP.metadata.name },
+  { slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, runtime_instance_id: API.runtime_instance_id, state: "running", session_name: API.metadata.name },
 ];
 const OFFLINE_SLOT: SlotSummary = {
   slot_id: "bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbbb", project_id: PROJECTS[0].project_id,
@@ -110,12 +110,13 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       if (this.state !== "open" || route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
       if (request.type === "stop_slot" && harness.holdStop || request.type === "resume_slot" && harness.holdResume) return true;
-      const slots = harness.replacedSessionId ? [{ ...SLOTS[0], session_id: harness.replacedSessionId }, SLOTS[1]] : SLOTS;
+      const slots = harness.replacedSessionId ? [{ ...SLOTS[0], session_id: harness.replacedSessionId, session_name: undefined }, SLOTS[1]] : SLOTS;
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const response: ControlResponse | null = request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
-          items: harness.offlineSlot ? [...slots, { ...OFFLINE_SLOT, state: harness.offlineSlot }] : slots,
+          items: harness.offlineSlot ? [...slots, { ...OFFLINE_SLOT, state: harness.offlineSlot,
+            ...(harness.offlineSlot === "stopped" ? { session_name: STOPPED_TITLE } : {}) }] : slots,
         } } : null;
       if (!response) return false;
       queueMicrotask(() => this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response) }));
@@ -354,7 +355,9 @@ export async function ready(channel: DemoChannel, events: SequencedTimelineEvent
   const hello = await request(channel, "session_hello");
   const leaf_id = events.length ? LEAF : null;
   const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: sessionId, leaf_id };
-  channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: events.at(-1)?.event_seq ?? 0, self_sender_ref: SENDER, tool_details: 1 });
+  const name = SLOTS.find((slot) => slot.session_id === sessionId)?.session_name;
+  channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: events.at(-1)?.event_seq ?? 0, self_sender_ref: SENDER, tool_details: 1,
+    ...(name === undefined ? {} : { session_name: name }) });
   if (events.length) {
     const sync = await request(channel, "session_sync");
     channel.emit({ ...envelope, type: "session_history_chunk", in_reply_to: sync.id, chunk_index: 0, events, fragments: [], final_chunk: true, eos: true });

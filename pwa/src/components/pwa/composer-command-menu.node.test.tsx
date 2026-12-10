@@ -49,7 +49,7 @@ function renderSettings(view: ComposerModelSettingsMenuPanelProps["view"], overr
   return renderToStaticMarkup(<PwaUiProvider><ComposerModelSettingsMenuPanel {...settingsProps} {...overrides} view={view} /></PwaUiProvider>);
 }
 
-test("renders only the new and compact Pi commands in the slash menu", () => {
+test("keeps new and compact as the default Pi commands in shared slash menu fixtures", () => {
   const html = renderSession();
 
   expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
@@ -58,10 +58,38 @@ test("renders only the new and compact Pi commands in the slash menu", () => {
   expect(html).toMatch(/New session/);
   expect(html).toMatch(/\/compact/);
   expect(html).toMatch(/Compact context/);
+  expect(html).not.toMatch(/\/name/);
   expect(html).not.toMatch(/\/model/);
   expect(html).not.toMatch(/\/thinking/);
   expect(html).not.toMatch(/Change model/);
   expect(html).not.toMatch(/Thinking level/);
+});
+
+test("reserves /name for the live built-in instead of presenting a duplicate discovered command", () => {
+  const commands: WireCommand[] = [{ name: "name", source: "extension" }];
+  expect(renderSession({ commands, prefix: "na" })).toContain("No matching commands.");
+  const options = { commands, prefix: "nAm", showSessionNameCommand: true, canInsert: true, onSelect: () => {} };
+  const html = renderSession(options);
+  expect(html.match(/<code>\/name<\/code>/g)).toHaveLength(1);
+  expect(html).toContain('aria-label="Built-in commands"');
+  expect(html).toContain("Rename session");
+  expect(html).not.toContain('disabled=""');
+  expect(renderSession({ ...options, isOnline: false })).toContain('disabled=""');
+});
+
+test("shows /reload only as an online managed built-in and disables it while busy", () => {
+  const commands: WireCommand[] = [{ name: "reload", source: "extension" }, { name: "reload-other", source: "extension" }];
+  const options = { commands, prefix: "ReL", canInsert: true, onSelect: () => {}, onReloadSession: () => {} };
+  const html = renderSession(options);
+  expect(html.match(/<code>\/reload<\/code>/g)).toHaveLength(1);
+  expect(html).toContain("Reload session resources");
+  expect(html).not.toContain('disabled=""');
+  for (const override of [{ hideBuiltins: true }, { isOnline: false }, { onReloadSession: undefined }]) {
+    expect(renderSession({ ...options, ...override })).not.toContain("Reload session resources");
+  }
+  for (const override of [{ isWorking: true }, { pendingAction: "session_reload" as const }]) {
+    expect(renderSession({ ...options, ...override })).toContain('disabled=""');
+  }
 });
 
 test("groups discovered commands by source, preserves spelling and reports truncation", () => {

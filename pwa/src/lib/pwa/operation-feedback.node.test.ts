@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { actionReply, currentRunGroup, newSessionBlocksChat, observeNewSession, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+import { actionReply, blockingSessionAction, currentRunGroup, newSessionBlocksChat, observeNewSession, reloadBlocksChat, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 import type { TimelineViewItem } from "./timeline-runtime";
 
 const fresh = (): PendingSessionAction => ({ id: "request", sessionId: "source", action: "session_new", phase: "pending", startedAt: 1, projection: [] });
@@ -56,6 +56,23 @@ test("accepted compact stays pending until its own final result", () => {
   expect(actionReply(waiting, { ...accepted, in_reply_to: "old", phase: "completed" })).toBe(waiting);
   expect(actionReply(waiting, { ...accepted, phase: "completed" })).toBeNull();
   expect(actionReply(waiting, { ...accepted, phase: "cancelled" })).toBeNull();
+});
+
+test("reload finishes only for the pending session and its unknown state releases gates without accepting late replies", () => {
+  const pending: PendingSessionAction = { ...fresh(), action: "session_reload" };
+  const accepted = { ...result, action: "session_reload" as const, session_id: pending.sessionId, phase: "accepted" as const };
+  const completed = { ...accepted, phase: "completed" as const };
+  const waiting = actionReply(pending, accepted)!;
+  expect(waiting.phase).toBe("accepted");
+  expect(reloadBlocksChat(waiting)).toBe(true);
+  expect(blockingSessionAction(waiting)).toBe("session_reload");
+  expect(actionReply(waiting, { ...completed, session_id: "other" })).toBe(waiting);
+  expect(actionReply(waiting, completed)).toBeNull();
+  const unknown = { ...waiting, phase: "unknown" as const };
+  expect(reloadBlocksChat(unknown)).toBe(false);
+  expect(blockingSessionAction(unknown)).toBeNull();
+  expect(actionReply(unknown, accepted)).toBe(unknown);
+  expect(actionReply(unknown, completed)).toBe(unknown);
 });
 
 test("correlated errors settle unknown operations, without inventing rollback state", () => {

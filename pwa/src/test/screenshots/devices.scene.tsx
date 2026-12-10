@@ -256,8 +256,8 @@ sceneTest("desktop", "收起侧栏后左上角并排保留展开和新会话按�
   noStartOrResume(relay);
 });
 
-sceneTest("desktop", "会话行单操作直接显示停止或恢复图标", async () => {
-  const relay = await mountApp("desktop", { slots: [RUNNING, STOPPED] }, "session-actions");
+sceneTest("desktop", "在线会话菜单提供重命名与停止，已停止行保留直接恢复图标", async () => {
+  const relay = await mountApp("desktop", { slots: [{ ...RUNNING, session_name: RUNNING_PI }, { ...STOPPED, session_name: RESUMED_PI }] });
   const navigation = desktopNavigation();
   await navigation.getByTestId("chat-new").click();
   relay.publishDiscovery();
@@ -268,15 +268,46 @@ sceneTest("desktop", "会话行单操作直接显示停止或恢复图标", asyn
 
   const restoreTrigger = stopped.getByRole("button", { name: copy.chat.resume, exact: true });
   await expect.element(restoreTrigger).toHaveAttribute("title", copy.chat.resume);
-  const stop = online.getByRole("button", { name: copy.chat.stop, exact: true });
+  const trigger = online.getByRole("button", { name: copy.chat.sessionActions, exact: true });
   await userEvent.keyboard("{Tab}");
-  stop.element().focus();
-  await expect.element(stop).toHaveFocus();
-  await expect.poll(() => getComputedStyle(stop.element()).opacity).toBe("1");
-  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  trigger.element().focus();
+  await expect.element(trigger).toHaveFocus();
+  await expect.poll(() => getComputedStyle(trigger.element()).opacity).toBe("1");
+  await trigger.click();
+  const menu = page.getByRole("menu");
+  await expect.element(menu.getByRole("menuitem", { name: copy.chat.renameSession, exact: true })).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: copy.chat.stop, exact: true })).toBeVisible();
   noStartOrResume(relay);
   expect(relay.requests.some(({ type }) => type === "stop_slot")).toBe(false);
-  await captureScene("desktop-session-actions-menu");
+  await captureScene("desktop-session-actions-menu", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
+});
+
+async function openSessionRename(layout: SceneLayout) {
+  const relay = await mountApp(layout, { slots: [{ ...RUNNING, session_name: RUNNING_PI }, STOPPED] });
+  const initialNavigation = layout === "mobile" ? await openMobileNavigation() : desktopNavigation();
+  await initialNavigation.getByTestId("chat-new").click();
+  if (layout === "mobile") await expect.element(initialNavigation).not.toBeInTheDocument();
+  relay.publishDiscovery();
+  const navigation = layout === "mobile" ? await openMobileNavigation() : desktopNavigation();
+  const row = navigation.getByTestId("chat-session-row").filter({ hasText: RUNNING_PI });
+  const trigger = row.getByRole("button", { name: copy.chat.sessionActions, exact: true });
+  await expect.element(trigger).toBeVisible();
+  await trigger.click();
+  await page.getByRole("menuitem", { name: copy.chat.renameSession, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: copy.chat.renameSession, exact: true });
+  await expect.element(dialog.getByRole("textbox")).toHaveValue(RUNNING_PI);
+  noStartOrResume(relay);
+  return dialog;
+}
+
+sceneTest("desktop", "桌面会话重命名对话框读取 Pi 名称", async () => {
+  await openSessionRename("desktop");
+  await captureScene("desktop-rename-session", { settleSelector: ".pwa-rename-dialog" });
+});
+
+sceneTest("mobile", "手机导航中的会话重命名对话框", async () => {
+  await openSessionRename("mobile");
+  await captureScene("mobile-rename-session", { settleSelector: ".pwa-rename-dialog" });
 });
 
 sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线会话与已停止会话", async () => {

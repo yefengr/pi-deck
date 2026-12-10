@@ -49,6 +49,7 @@ type MessageComposerProps = {
   commandPendingAction: ComposerCommandAction | null;
   sessionNewBlocksChat?: boolean;
   commands?: readonly WireCommand[];
+  showSessionNameCommand?: boolean;
   commandsTruncated?: boolean;
   commandsStatus?: ModelListStatus;
   onRetryCommands?: () => void;
@@ -65,6 +66,7 @@ type MessageComposerProps = {
   menuScopeKey?: string;
   onNewSession: () => void;
   onCompactSession: () => void;
+  onReloadSession?: () => void;
   onSetModel: (model: WireModel) => void;
   onSetThinking: (level: ThinkingLevel) => void;
   onCommandsOpen: () => void;
@@ -101,9 +103,9 @@ const MessageComposerContent = memo(function MessageComposerContent({
   isOnline: online, sendReady = true, isWorking, stopping, draft, onDraftChange, onSend, onStop, onAddFiles,
   onRemoveAttachment, onRetryAttachment, commandModels, commandModelsStatus, commandCurrentModel, commandCurrentModelFallback,
   commandButtonPresentation, commandThinking, commandAvailableThinkingLevels, commandPendingAction, sessionNewBlocksChat, commands, commandsTruncated, commandsStatus,
-  onRetryCommands, onCommandMenuOpen, commandModelsHasMore, onMoreModels, onRetryModels, commandsEnabled = true,
+  onRetryCommands, onCommandMenuOpen, showSessionNameCommand, commandModelsHasMore, onMoreModels, onRetryModels, commandsEnabled = true,
   modelSettingsEnabled = true, newSession = false, hideBuiltins = newSession, launchPending = false, readOnly = false,
-  menuScopeKey, onNewSession, onCompactSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
+  menuScopeKey, onNewSession, onCompactSession, onReloadSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
 }: ComposerContentProps & { enterSends: boolean }) {
   const { t } = useI18n();
   const { opened, openedRef, setOpened, providerId, commitPending: commitPendingRef } = useComposerOverlay();
@@ -237,11 +239,12 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const hasMessage = Boolean(draft.trim() || attachments.length);
   const modelExitPending = closingMode === "commit" && commitKind === "model";
   const modelPending = modelExitPending || commandPendingAction === "model_set" || commandPendingAction === "thinking_set";
-  const showStop = !launchPending && !newSessionPending && isOnline && isWorking && !hasMessage;
+  const reloadPending = commandPendingAction === "session_reload";
+  const showStop = !launchPending && !newSessionPending && !reloadPending && isOnline && isWorking && !hasMessage;
   const sendLabel = launchPending ? t.composer.launchingMessage : t.composer.send;
   const stopLabel = stopping ? t.composer.stoppingTask : t.composer.stopTask;
   const sendDisabled = launchPending || (newSession && modelExitPending) || !sendReady || !isOnline
-    || sendingAttachments || newSessionPending || !hasMessage || (attachments.length > 0 && !canAttach);
+    || sendingAttachments || newSessionPending || reloadPending || !hasMessage || (attachments.length > 0 && !canAttach);
   const canSubmit = () => !sendDisabled && !sendPendingRef.current && !(newSession && commitPendingRef.current);
   const hint = operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false, transitionKey: "attachment-notice" } : connectionHint);
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -345,8 +348,9 @@ const MessageComposerContent = memo(function MessageComposerContent({
       <ComposerInlinePanel key={menuScopeKey} ref={panelRef} opened={active} providerId={providerId} id={panelId} label={label} scopeKey={menuScopeKey}
         slashTyped={commandOrigin === "textarea"} viewKey={active === "model" ? modelView : active ?? undefined} skipExit={opened === "computer" || opened === "project"} onDismiss={dismiss} onExited={finishExit} onActiveChange={onInlinePanelActiveChange}>
         {active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !launchPending && commandsEnabled} isWorking={isWorking} pendingAction={commandPendingAction}
-            commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
-            prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onNewSession={() => commitCommand(onNewSession)} onCompactSession={() => commitCommand(onCompactSession)} />
+            commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} showSessionNameCommand={showSessionNameCommand} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
+            prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onNewSession={() => commitCommand(onNewSession)} onCompactSession={() => commitCommand(onCompactSession)}
+            onReloadSession={onReloadSession ? () => commit("commands", onReloadSession) : undefined} />
           : <ComposerModelSettingsMenuPanel view={modelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")} onOpenThinking={() => setModelView("thinking")}
             isOnline={isOnline && !launchPending && modelSettingsEnabled} pendingAction={commandPendingAction} models={commandModels} modelsStatus={commandModelsStatus}
             modelsHasMore={commandModelsHasMore} onMoreModels={onMoreModels ?? onCommandsOpen} onRetryModels={onRetryModels ?? onCommandsOpen}
