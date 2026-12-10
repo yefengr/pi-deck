@@ -1,0 +1,15 @@
+.pwa-composer-hint-slot { position: relative; }
+
+/* 按钮保留完整点击区，计入 Flex 行高的尺寸只等于一行文字。 */
+.pwa-root .pwa-composer-hint-slot .pwa-composer-hint-action {
+  margin-block: min(0px, calc((1lh - var(--pwa-hit-target)) / 2));
+}
+.pwa-root .pwa-composer-hint-slot > .pwa-composer-hint-line:has(> .pwa-composer-hint-action) {
+  overflow-clip-margin: var(--pwa-space-sm);
+}
+
+/* 退场视觉沿用同一行的排版，但不参与尺寸、命中与读屏。 */
+.pwa-composer-hint-visuals, .pwa-composer-hint-visual { position: absolute; inset: 0; pointer-events: none; }
+.pwa-composer-hint-visual .pwa-spin { animation: none; }
+.pwa-composer-hint-visual .pwa-composer-hint-action { display: inline-flex; align-items: center; }
+.pwa-root .pwa-composer-hint-visual .pwa-composer-hint-action[data-disabled] { color: var(--pwa-secondary); }

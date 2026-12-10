@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { Button } from "@mantine/core";
 import { LoaderCircle } from "lucide-react";
 import { CompactionNoticeRow, CompactionStatus, ConversationTimeline, GapNotice } from "./conversation-timeline";
-import { useTimelineEnterFade } from "./use-timeline-enter-fade";
+import { TimelineStatusHandoff } from "./timeline-status-handoff";
+import { useTimelineEnterFade, type TimelineEntry } from "./use-timeline-enter-fade";
 import "./timeline-reconnect.css";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -27,6 +28,8 @@ type MessageListProps = {
   items: TimelineViewItem[];
   /** 调用方提供的真实 viewer 来源；未提供时保留既有实例行为。 */
   sourceKey?: string;
+  /** 工作区切换的视觉代次，不参与时间线或阅读器的来源判定。 */
+  entry?: TimelineEntry;
   /** 冷启动与接管后的同一会话共享渲染节点，但工具仍使用真实来源。 */
   timelineKey?: string;
   coldMessage?: ColdMessagePresentation;
@@ -57,6 +60,8 @@ type MessageListProps = {
   topNotice?: string | null;
   /** 打开会话、尚无内容时为 true；列表保持挂载，骨架行按 skeletonVisible 显示。 */
   loading?: boolean;
+  /** 已确认的在线空态可以先接入，写入能力仍按 isLive 与原有门槛决定。 */
+  liveEmpty?: boolean;
   /** 更早的记录已在本地（只读历史），不依赖实时连接即可展开。 */
   earlierLocal?: boolean;
   /** 附件投影读取的完整集合；只读历史分页只限制渲染的记录，附件元数据可能落在窗口之外。默认等于 items。 */
@@ -128,14 +133,21 @@ function EarlierRecords({ loading, failed, offline, reserveSpace, onLoad }: { lo
   return <div className="pwa-earlier"><Button variant="default" className="pwa-earlier-button" type="button" onClick={onLoad}>{t.timeline.loadMore}</Button></div>;
 }
 
-export function MessageList({ items, sourceKey, timelineKey, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems = items, onReadingChange, topNotice = null, loading = false, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
+export function MessageList({ items, sourceKey, entry, timelineKey, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems = items, onReadingChange, topNotice = null, loading = false, liveEmpty = isLive, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
   const { t } = useI18n();
   // 必须读取完整集合，不能在隐藏 custom 后丢失历史附件关联。
   const attachmentProjection = useMemo(() => projectAttachmentMetadata(projectionItems), [projectionItems]);
   const visibleItems = items.filter(isVisibleItem);
   const loadingEmpty = visibleItems.length === 0 && loading;
-  const emptyHint = visibleItems.length === 0 && !loadingEmpty ? isLive ? "live" : "history" : null;
-  const { leaving, shownHint, slotRef } = useEmptyHintExit(emptyHint, visibleItems.length > 0, listRef);
+  const emptyHint = visibleItems.length === 0 && !loadingEmpty ? liveEmpty ? "live" : "history" : null;
+  const [emptyGeneration, setEmptyGeneration] = useState(entry?.generation);
+  if (emptyHint === "live" && emptyGeneration !== entry?.generation) setEmptyGeneration(entry?.generation);
+  // 切换到另一会话的正文不是本会话首发，不保留旧空态或执行它的退场回调。
+  const sameEmpty = emptyGeneration === entry?.generation;
+  const emptyExit = useEmptyHintExit(emptyHint, sameEmpty && visibleItems.length > 0, listRef);
+  const { slotRef } = emptyExit;
+  const leaving = sameEmpty && emptyExit.leaving;
+  const shownHint = leaving ? emptyExit.shownHint : emptyHint;
   const gaps = useMemo(() => visibleGaps(items, gapBefore), [items, gapBefore]);
   const liveRunning = isLive && running;
   const liveCompacting = isLive && compacting;
@@ -149,7 +161,7 @@ export function MessageList({ items, sourceKey, timelineKey, coldMessage, immedi
     const list = listRef.current;
     return list ? observeKeyboardDismissOnLookBack(list) : undefined;
   }, [listRef]);
-  useTimelineEnterFade(listRef, visibleItems.length === 0, loading);
+  useTimelineEnterFade(listRef, visibleItems.length === 0, loading, entry);
   const completions = useMemo(() => runCompletions(
     items.flatMap((item) => item.kind === "event" ? [item.event] : []),
   ), [items]);
@@ -172,5 +184,6 @@ export function MessageList({ items, sourceKey, timelineKey, coldMessage, immedi
     {topNotice ? <p className="pwa-timeline-notice" role="status">{topNotice}</p> : null}
     {loadingEmpty ? <div className="pwa-skeleton-rows" aria-busy="true"><span className="pwa-sr-only" role="status">{t.workspace.loading}</span>{skeletonVisible ? <><span className="pwa-skeleton pwa-skeleton-user" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line pwa-skeleton-short" aria-hidden="true" /></> : null}</div> : <>{shownHint === "live" ? <div ref={slotRef} className="pwa-chat-empty-slot" data-leaving={leaving ? "" : undefined} inert={leaving || undefined} aria-hidden={leaving || undefined}><SessionEmptyContent /></div> : shownHint === "history" ? <div className="pwa-chat-empty"><p>{t.timeline.emptyHistory}</p></div> : null}<EmptyHintExitContext.Provider value={leaving}>{visibleItems.length === 0 ? <>{gaps.atEnd ? <GapNotice /> : null}{notices.map((notice) => <CompactionNoticeRow key={notice.id} notice={notice} />)}{liveCompacting ? <CompactionStatus /> : null}</> : <ConversationTimeline key={timelineKey ?? sourceKey} sourceKey={sourceKey} immediateWorking={immediateWorking} items={visibleItems} live={isLive} enterInitialPending={leaving} gapBefore={gaps.before} gapAtEnd={gaps.atEnd} completions={completions} running={liveRunning} compacting={liveCompacting} notices={notices} listRef={listRef} onReadingChange={onReadingChange} renderRecord={(item, onRead, userMessageIn, timelineKey) => renderItem(item, isLive ? onRetryFailed : undefined, isLive ? onCheckStatus : undefined, isLive ? onCancelQueued : undefined, canCheckStatus && isLive, attachmentProjection, fileSourceCurrent, onRead, userMessageIn, timelineKey, coldMessage)} />}</EmptyHintExitContext.Provider></>}
     <div ref={bottomSentinelRef} aria-hidden="true" className="pwa-bottom-sentinel" />
+    <TimelineStatusHandoff key={timelineKey ?? sourceKey} listRef={listRef} compacting={liveCompacting} running={liveRunning} notices={notices} completions={completions} />
   </div>;
 }

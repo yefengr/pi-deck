@@ -56,12 +56,19 @@ export async function runOnboarding({ page, url, layout, step }) {
     }
     await expect.poll(async () => (await audit()).control.responses.relay_info ?? 0).toBeGreaterThan(0);
   });
-  await step("先在浏览器中使用，切换到配对步骤", async () => {
+  const goToPairing = async () => {
     await action(main.getByRole("button", { name: "先在浏览器中使用", exact: true }));
     await expect(main.getByText("第 2 步，共 2 步", { exact: true })).toBeVisible();
     await expect(pairHeading).toBeVisible();
     await expect(pairHeading).toBeFocused();
+  };
+  await step("先在浏览器中使用，切换到配对步骤", goToPairing);
+  await step("返回安装步骤，标题接管焦点", async () => {
+    await action(main.getByRole("button", { name: "返回安装步骤", exact: true }));
+    await expect(main.getByText("第 1 步，共 2 步", { exact: true })).toBeVisible();
+    await expect(main.getByRole("heading", { name: installName, exact: true })).toBeFocused();
   });
+  await step("再次切到配对，不改变首次使用进度的位置", goToPairing);
   await step("打开配对弹窗并进入配对码输入", async () => {
     await action(main.getByRole("button", { name: "开始配对", exact: true }));
     await expect(pairDialog).toBeVisible();

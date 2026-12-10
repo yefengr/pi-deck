@@ -19,6 +19,7 @@ export type ChatNavigation = {
   onNew: () => void;
   onRefresh: () => void;
   onSelect: (row: UnifiedSession) => void;
+  onReselect?: () => void;
   onStop: (row: UnifiedSession) => void;
   onResume: (row: UnifiedSession) => void;
   onMoreSlots: (deviceId: string) => void;
@@ -63,7 +64,7 @@ function ChatSessionRow({ row, deviceName, chat, rowRef, onRowFocus }: { row: Un
   if (row.canStop) actions.push({ kind: "stop", run: () => chat.onStop(row) });
   if (row.canResume || row.stopPending) actions.push({ kind: "resume", run: () => chat.onResume(row), disabled: row.stopPending });
   return <div ref={rowRef} onFocusCapture={(event) => onRowFocus(row.key, event.target)} className="pwa-chat-session-row" data-testid="chat-session-row" data-liveness={row.liveness} data-current={selected || undefined}>
-    <UnstyledButton className="pwa-chat-session-select" type="button" aria-label={row.title} aria-description={detail} aria-current={selected ? "true" : undefined} title={row.title} onClick={() => { if (!selected) chat.onSelect(row); }}>
+    <UnstyledButton className="pwa-chat-session-select" type="button" aria-label={row.title} aria-description={detail} aria-current={selected ? "true" : undefined} title={row.title} onClick={() => { if (selected) chat.onReselect?.(); else chat.onSelect(row); }}>
       <span className="pwa-chat-session-copy"><strong>{row.title}</strong><span title={detail}>{detail}</span></span>
       {row.working ? <RunningIndicator size="compact" label={t.actions.running} /> : !selected && row.completedUnseen ? <span className="pwa-notice-dot" role="img" aria-label={t.navigation.newReply} title={t.navigation.newReply} /> : null}
     </UnstyledButton>

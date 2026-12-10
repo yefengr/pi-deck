@@ -12,6 +12,7 @@ import { ProcessGroup as ProcessGroupView } from "./process-group";
 import { processGroups, withProcessExpansion, type ProcessExpansion, type ProcessGroup } from "./process-groups";
 import { processGroupState, type ProcessGroupState } from "./process-group-state";
 import { observeProcessEntries, timelineActivity } from "./timeline-activity";
+import { THINKING_SUMMARY_WINDOW_MS } from "./use-thinking-heading";
 
 // 隔离的合成展示数据，不连接真实会话，也不写入历史或运行状态。
 const scope = { session_id: "process-fixture", leaf_id: "leaf", group_id: "run" };
@@ -97,6 +98,10 @@ async function openDetails(view: Awaited<ReturnType<typeof harness>>) {
 }
 const rect = (node: Element) => node.getBoundingClientRect();
 const round = (value: number) => Math.round(value);
+const currentCopy = (head: HTMLElement) => head.querySelector<HTMLElement>(".pwa-process-head-slot > .pwa-process-copy")!;
+const currentStatus = (head: HTMLElement) => head.querySelector<HTMLElement>(".pwa-process-head-slot > .pwa-process-status-slot")!;
+const outgoing = (node: HTMLElement) => node.nextElementSibling!.firstElementChild as HTMLElement | null;
+const opacity = (node: Element) => Number(getComputedStyle(node).opacity);
 const expectAligned = (actual: number, expected: number) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
 /** 折叠箭头的 16 图标框越出组头右缘 5，使向右的字形贴齐阅读列右缘（DESIGN「间距」）。 */
 const CHEVRON_OUTSET = 5;
@@ -126,15 +131,89 @@ test("collapsed header switches immediately to the latest still-running item and
   expect(view.head().textContent).toContain("+1");
   await expect.element(page.getByRole("status", { name: "1 other running tools" })).toBeVisible();
   view.update({ entries: [tool("first"), tool("second", "complete")] });
-  expect(view.head().textContent).toContain("pnpm first");
-  expect(view.head().textContent).not.toContain("pnpm second");
-  expect(view.head().textContent).not.toContain("+0");
-  // 正文接续时由组头直接切到分类摘要，原本收起的组不经历一次收起过渡。
+  const copy = currentCopy(view.head());
+  expect(copy.textContent).toContain("pnpm first");
+  expect(copy.textContent).not.toContain("pnpm second");
+  expect(copy.textContent).not.toContain("+0");
+  const leaving = outgoing(copy)!;
+  expect(leaving.textContent).toContain("pnpm second");
+  expect(leaving.closest("[inert]")?.getAttribute("aria-hidden")).toBe("true");
+  expect(view.head().querySelectorAll("[role='status']")).toHaveLength(0);
+  // 正文接续时最新摘要立即接管，原本收起的组不经历一次高度收起过渡。
   view.update({ entries: [tool("first", "complete"), tool("second", "complete"), body], supersededByText: true });
-  expect(view.head().textContent).toContain(en.tools.groupCommand(2));
-  expect(view.head().textContent).not.toContain(en.timeline.working);
-  expect(view.head().textContent).not.toMatch(/pnpm (first|second)/);
+  expect(copy.textContent).toContain(en.tools.groupCommand(2));
+  expect(copy.textContent).not.toContain(en.timeline.working);
+  expect(copy.textContent).not.toMatch(/pnpm (first|second)/);
   expect(view.root().querySelector(".pwa-process-details")).toBeNull();
+  await finish(view.head());
+  expect(outgoing(copy)).toBeNull();
+});
+
+test.each(["no-preference", "reduce"])("only changed heading layers crossfade on the same clock in %s motion", async motion => {
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
+  const view = await harness({ entries: [thinking()] });
+  const head = view.head();
+  head.focus();
+  const copy = currentCopy(head);
+  const status = currentStatus(head);
+  const bounds = rect(head);
+  view.update({ entries: [thinking(), tool("check")] });
+  const oldStatus = outgoing(status)!;
+  const oldCopy = outgoing(copy)!;
+  expect(oldStatus.querySelector(".lucide-lightbulb")).not.toBeNull();
+  expect(status.querySelector(".pwa-spin")).not.toBeNull();
+  expect(oldCopy.textContent).toBe("Reviewing Pi Deck");
+  expect(copy.textContent).toContain("pnpm check");
+  expect(document.activeElement).toBe(head);
+  expect(rect(head).toJSON()).toEqual(bounds.toJSON());
+  const tracks = [status, oldStatus, copy, oldCopy].map(node => node.getAnimations()[0]!);
+  const duration = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pwa-duration-fade"));
+  expect(tracks.map(track => track.effect?.getTiming().duration)).toEqual(Array(4).fill(duration));
+  for (const [index, track] of tracks.entries()) {
+    const effect = track.effect as KeyframeEffect;
+    expect(effect.getTiming().easing).toBe(getComputedStyle(head).getPropertyValue("--pwa-ease-standard").trim());
+    expect(effect.getKeyframes().map(frame => frame.opacity)).toEqual(index % 2 === 0 ? ["0", "1"] : ["1", "0"]);
+    track.finish();
+  }
+  await expect.poll(() => [outgoing(copy), outgoing(status)]).toEqual([null, null]);
+});
+
+test("rapid retargeting keeps the most visible exit and reverses from the current opacity without replay", async () => {
+  const view = await harness({ entries: [tool("first")] });
+  const copy = currentCopy(view.head());
+  const status = currentStatus(view.head());
+  const spinner = status.querySelector("svg")!;
+  view.update({ entries: [tool("first"), tool("second")] });
+  for (const node of [copy, outgoing(copy)!]) {
+    const animation = node.getAnimations()[0]!;
+    animation.pause();
+    animation.currentTime = Number(animation.effect?.getTiming().duration) * 0.1;
+  }
+  const firstOpacity = opacity(outgoing(copy)!);
+  expect(firstOpacity).toBeGreaterThan(opacity(copy));
+
+  view.update({ entries: [tool("first"), tool("second"), tool("third")] });
+  expect(outgoing(copy)?.textContent).toContain("pnpm first");
+  expect(view.head().textContent).not.toContain("pnpm second");
+  expect(copy.textContent).toContain("pnpm third");
+  expect(opacity(outgoing(copy)!)).toBeCloseTo(firstOpacity, 3);
+  const currentOpacity = opacity(copy);
+  view.update({ entries: [tool("first"), tool("second", "complete"), tool("third", "complete")] });
+  expect(copy.textContent).toContain("pnpm first");
+  expect(outgoing(copy)?.textContent).toContain("pnpm third");
+  expect(opacity(copy)).toBeCloseTo(firstOpacity, 3);
+  expect(opacity(outgoing(copy)!)).toBeCloseTo(currentOpacity, 3);
+  expect(status.querySelector("svg")).toBe(spinner);
+  expect(status.getAnimations()).toHaveLength(0);
+  expect(outgoing(status)).toBeNull();
+
+  await finish(view.head());
+  const command = copy.querySelector(".pwa-tool-target");
+  view.update({ entries: [tool("first", undefined, "pnpm updated"), tool("second", "complete"), tool("third", "complete")] });
+  expect(copy.querySelector(".pwa-tool-target")).toBe(command);
+  expect(command?.textContent).toBe("pnpm updated");
+  expect(copy.getAnimations()).toHaveLength(0);
+  expect(outgoing(copy)).toBeNull();
 });
 
 test("a current Thinking header counts every parallel running tool and does not restart title motion", async () => {
@@ -377,8 +456,8 @@ test("a running Thinking title moves into the expanded head; its row keeps only 
   // 思考结束、本轮仍在运行：组头回到分类摘要，标题回到本行并淡入，预览收起。
   view.update({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nFirst detail line.\nSecond detail line.", false)] });
   expect(view.head().getAttribute("aria-expanded")).toBe("true");
-  expect(view.head().textContent).not.toContain("Reviewing Pi Deck");
-  expect(view.head().textContent).toContain(en.tools.groupCommand(1));
+  expect(currentCopy(view.head()).textContent).not.toContain("Reviewing Pi Deck");
+  expect(currentCopy(view.head()).textContent).toContain(en.tools.groupCommand(1));
   expect(row().hasAttribute("data-heading-in-head")).toBe(false);
   const action = row().querySelector<HTMLElement>(".pwa-thinking-process-row-action")!;
   expect(action.textContent).toContain("Reviewing Pi Deck");
@@ -499,8 +578,8 @@ test("a new Thinking in a group with tools takes over the head only once it has 
   const entry = () => view.root().querySelector<HTMLElement>(".pwa-process-entry:has(> .pwa-thinking-process-row)")!;
   expect(getComputedStyle(entry()).display).toBe("none");
   view.update({ entries: [tool("check", "complete"), thinking("**Round two**\nDetails.")] });
-  expect(view.head().textContent).toContain("Round two");
-  expect(view.head().textContent).not.toContain(en.tools.groupCommand(1));
+  expect(currentCopy(view.head()).textContent).toContain("Round two");
+  expect(currentCopy(view.head()).textContent).not.toContain(en.tools.groupCommand(1));
   // 收起后同样不以占位替换摘要。
   view.update({ entries: [tool("check", "complete"), thinking("**Round two**\nDetails.", false), tool("next"), thinking("", true)].map((entry, index) => index === 3 ? { ...entry, key: "thought-2" } : entry) });
   await page.elementLocator(view.head()).click();
@@ -546,18 +625,32 @@ test("a protected Thinking-only group keeps its last title and settles when prot
   await expect.poll(() => view.root().querySelector(".pwa-process-details")).toBeNull();
 });
 
-test("an automatic collapse after reading protection holds the head copy until the height settles", async () => {
-  const view = await harness({ entries: [tool("check", "complete"), thinking()], protectedReading: true });
+test("an automatic collapse holds the whole heading until the height settles, then takes the latest visual", async () => {
+  const view = await harness({ entries: [tool("check", "complete"), thinking("Reviewing Pi Deck\nDetails.")], protectedReading: true });
+  const copy = currentCopy(view.head());
+  const status = currentStatus(view.head());
   expect(view.head().getAttribute("aria-expanded")).toBe("true");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
-  view.update({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nDetails.", false)], ended: true, protectedReading: false });
+  expect(copy.textContent).toBe("Reviewing Pi Deck");
+  view.update({ entries: [tool("check", "complete"), thinking("Pending summary\nDetails.")] });
+  const finishedThinking = thinking("**New formal title**\nDetails.", false);
+  view.update({ entries: [tool("check", "complete"), finishedThinking], ended: true, protectedReading: false });
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(copy.textContent).toBe("Reviewing Pi Deck");
+  expect(status.classList.contains("pwa-process-status-running")).toBe(true);
+  expect(outgoing(status)).toBeNull();
   // 退出中的明细保持收起前的样子：标题仍在组头，不在淡出内容里重新出现。
   const details = view.root().querySelector<HTMLElement>(".pwa-process-details")!;
   expect(details.querySelector(".pwa-thinking-process-row[data-heading-in-head]")).not.toBeNull();
   expect(details.querySelector(".pwa-thinking-process-row-action")).toBeNull();
-  await expect.poll(() => view.head().textContent).toContain(en.tools.groupCommand(1));
+  view.update({ entries: [tool("check", "complete"), finishedThinking, tool("extra", "complete")] });
+  await new Promise(resolve => setTimeout(resolve, THINKING_SUMMARY_WINDOW_MS));
+  expect(details.isConnected).toBe(true);
+  expect(copy.textContent).toBe("Reviewing Pi Deck");
+  await expect.poll(() => view.root().querySelector(".pwa-process-details")).toBeNull();
+  await expect.poll(() => copy.textContent).toBe(en.tools.groupCommand(2));
+  expect(status.querySelector(".lucide-terminal")).not.toBeNull();
+  expect(view.head().textContent).not.toContain(en.tools.groupCommand(1));
+  await finish(view.head());
   expect(view.head().textContent).not.toContain("Reviewing Pi Deck");
 });
 

@@ -29,7 +29,7 @@ export function recordingSnapshot() {
 }
 
 export function advanceRecordingConversation(): void {
-  if (!activeConversation) throw new Error("尚无录屏会话可释放流式回包");
+  if (!activeConversation) throw new Error("尚无录屏会话可释放下一段输出");
   activeConversation();
 }
 
@@ -156,7 +156,7 @@ export class MemoryRelayClient {
 
   private advanceConversation(): void {
     if (!this.conversationRoute || !this.conversation || this.state !== "open") throw new Error("录屏会话尚未握手");
-    this.conversation.advanceStream();
+    this.conversation.advance();
   }
 
   private primaryEndpoint() {

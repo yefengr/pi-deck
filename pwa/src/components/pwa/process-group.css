@@ -8,9 +8,10 @@
   font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
 }
 .pwa-root .pwa-process-group .pwa-process-head:has(.pwa-process-alert) { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr) auto auto; }
+/* 只有当前层决定槽位几何；退场副本原位叠放，不撑高按钮，也不拦截指针。 */
+.pwa-root .pwa-process-group .pwa-process-head-slot { position: relative; min-width: 0; display: grid; }
+.pwa-root .pwa-process-group .pwa-process-head-outgoing { position: absolute; inset: 0; display: grid; min-width: 0; pointer-events: none; }
 .pwa-root .pwa-process-group .pwa-process-copy { min-width: 0; display: flex; align-items: center; gap: var(--pwa-space-xs); overflow: hidden; white-space: nowrap; }
-/* 当前活动换人时文案淡入；组头高度不变。 */
-.pwa-root .pwa-process-group .pwa-process-copy-swap { animation: pwa-row-enter var(--pwa-duration-fade) var(--pwa-ease-standard); }
 .pwa-root .pwa-process-group .pwa-process-summary,
 .pwa-root .pwa-process-group .pwa-process-thinking-heading {
   min-width: 0;

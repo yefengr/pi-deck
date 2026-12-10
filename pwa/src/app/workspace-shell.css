@@ -283,6 +283,11 @@
 .pwa-root .pwa-onboarding-dots > span { width: 6px; height: 6px; border-radius: 50%; background: var(--pwa-line); }
 .pwa-root .pwa-onboarding-dots > span[data-reached] { background: var(--pwa-accent); }
 .pwa-root .pwa-onboarding-mark { display: grid; color: var(--pwa-ink); }
+/* 真实步骤决定布局，退场副本原位覆盖；两层在反选前后保持相同的绘制顺序。 */
+.pwa-root .pwa-onboarding-stage { position: relative; isolation: isolate; width: 100%; min-width: 0; }
+.pwa-root .pwa-onboarding-step { position: relative; display: grid; justify-items: center; }
+.pwa-root .pwa-onboarding-leaving { position: absolute; inset: 0 0 auto; z-index: -1; pointer-events: none; }
+.pwa-root .pwa-onboarding-stage[data-step="1"] > .pwa-onboarding-leaving { z-index: 1; }
 /* 换步后焦点落在标题上，与设置页标题一致：指针操作不显示轮廓，键盘操作显示。 */
 .pwa-root .pwa-onboarding h2:focus { outline: none; }
 .pwa-root .pwa-onboarding h2:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 2px; border-radius: var(--pwa-radius-xs); }

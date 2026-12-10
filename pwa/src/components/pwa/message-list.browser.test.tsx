@@ -492,8 +492,9 @@ test.each([1280, 390])("streaming thinking advances only to complete headings be
   const row = heading.closest<HTMLElement>(".pwa-process-head")!;
   expect(heading.getAttribute("title")).toBe("Second step");
   // 固定 16px 状态槽在前，标题紧随其后；运行状态只由图标表达。
-  const slot = row.firstElementChild as HTMLElement;
-  expect(slot.matches(".pwa-process-status-slot.pwa-process-status-running")).toBe(true);
+  const slot = row.querySelector<HTMLElement>(".pwa-process-status-slot.pwa-process-status-running");
+  expect(slot).not.toBeNull();
+  if (!slot) throw new Error("Expected the live running status slot");
   expect(Math.round(slot.getBoundingClientRect().width)).toBe(16);
   expect(Math.round(slot.getBoundingClientRect().left)).toBe(Math.round(row.getBoundingClientRect().left));
   expect(slot.querySelector("svg")?.getAttribute("width")).toBe("16");
@@ -1483,6 +1484,51 @@ test("running compaction row follows the last record", async () => {
     const message = [...document.querySelectorAll<HTMLElement>(".pwa-message")].find(item => item.textContent?.includes("Ready"))!;
     expect(row.textContent).toContain("Compacting context…");
     expect(message.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  } finally { await screen.unmount(); }
+});
+
+test.each([false, true])("compaction crossfades in its slot without a stale status (reduced motion: %s)", async reduce => {
+  if (reduce) await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const first = eventItem({ ...assistantEvent, event_seq: 1 });
+  const { update, screen } = await liveList([first], { compacting: true });
+  try {
+    const before = document.querySelector(".pwa-compaction-status")!.getBoundingClientRect();
+    const notice = { id: "compact-failed", sessionId: "session-1", afterSeq: 1, kind: "failed" as const };
+    await update([first], { notices: [notice] });
+    const row = document.querySelector<HTMLElement>(".pwa-compaction-notice")!;
+    const exit = row.querySelector<HTMLElement>(".pwa-activity-retiring")!;
+    expect(exit.inert).toBe(true);
+    expect(exit.getAttribute("aria-hidden")).toBe("true");
+    expect(exit.querySelector(".pwa-spin")).toBeNull();
+    expect(exit.getAnimations()[0]?.effect?.getTiming().duration).toBe(readPwaMotionDuration("--pwa-duration-fade"));
+    expect(row.querySelector(".pwa-compaction-result")?.textContent).toBe("Could not compact context.");
+    expect(document.querySelector(".pwa-compaction-status")).toBeNull();
+    expect(row.getBoundingClientRect().top).toBe(before.top);
+    expect(row.getBoundingClientRect().height).toBe(before.height);
+    // 新一轮压缩不排队播放上一次的旧旋转图标，真实终态仍锚在原记录之后。
+    await update([first], { notices: [notice], compacting: true });
+    expect(row.querySelector(".pwa-activity-retiring")).toBeNull();
+    expect(row.querySelector(".pwa-compaction-result")?.getAnimations()).toHaveLength(0);
+  } finally {
+    await screen.unmount();
+    if (reduce) await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  }
+});
+
+test.each([true, false])("a visible Working only hands off in place (completion has copy: %s)", async withCopy => {
+  const output = withCopy ? eventItem({ ...assistantEvent, blocks: [{ type: "text", text: "Done" }] }) : eventItem(toolEvent);
+  const { update, screen } = await liveList([output], { running: true });
+  try {
+    const visual = () => workingShown()?.querySelector<HTMLElement>(".pwa-turn-activity-working");
+    await expect.poll(() => visual() && getComputedStyle(visual()!).opacity).toBe("1");
+    await update([output, runEndItem()], { running: false });
+    expect(activitySlot()).toBeNull();
+    const meta = document.querySelector(".pwa-turn-meta")!;
+    expect(meta.querySelector("time")).not.toBeNull();
+    const retiring = () => meta.querySelector(".pwa-activity-retiring[inert][aria-hidden='true']");
+    if (withCopy) expect(retiring()?.textContent).toBe("Working…");
+    else expect(retiring()).toBeNull();
+    await expect.poll(retiring).toBeNull();
   } finally { await screen.unmount(); }
 });
 

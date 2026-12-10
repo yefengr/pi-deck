@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Profiler } from "react";
+import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
 import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
@@ -16,6 +18,8 @@ import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, type AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
 import { renderPwa } from "@/test/browser/render";
+import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
+import { CONTENT_ENTER_OPACITY } from "./use-timeline-enter-fade";
 import { PwaApp } from "./pwa-app";
 
 const DEVICE = btoa(String.fromCharCode(...new Uint8Array(32).fill(1)));
@@ -301,6 +305,30 @@ function sendAssistantRecord(channel: TestChannel, session_id: string, text: str
   } });
 }
 
+test("a leave-upload confirmation cannot switch away from a replacement session", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    replyAttachmentCapabilities(channel);
+    await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeEnabled();
+    addColdFiles([new File(["original"], "scope.txt", { type: "text/plain" })]);
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect.poll(() => channel.frames.some(({ type }) => type === "attachment_status_request" || type === "attachment_begin")).toBe(true);
+    await screen.getByTestId("chat-new").click();
+    const dialog = screen.getByRole("dialog", { name: "Stop sending attachments?", exact: true });
+    await expect.element(dialog).toBeVisible();
+
+    replaceSession(channel);
+    const replacement = await waitForHello(1);
+    readySession(replacement, true, NEW_SESSION);
+    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Stop and switch", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
+    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
+    expect(replacement.frames.some(({ type }) => type === "attachment_cancel")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
 test.each(["successful bye", "successful reset", "network offline", "conflict", "source still ready"] as const)("new-session progress and invalidation: %s", async (mode) => {
   const { screen, channel } = await enterSession(true);
   const progress = screen.getByText("Creating a new session…", { exact: true });
@@ -472,6 +500,33 @@ test("a late matching /new receipt clears the switch notice before data, then se
     newSessionReceipt(replacement, request.id);
     await expect.element(input).toHaveValue("Handoff waits for B data");
   } finally { await screen.unmount(); }
+});
+
+test("a ready /new replacement enters once without waiting for an old view fade or replaying on its receipt", async () => {
+  const { screen, channel } = await enterSession(true);
+  const animate = vi.spyOn(HTMLElement.prototype, "animate");
+  const getFades = () => animate.mock.calls.filter((_, index) => (animate.mock.contexts[index] as Element).matches(".pwa-message-list"));
+  const old = screen.getByText("Old session before ready replacement", { exact: true });
+  const empty = screen.getByRole("heading", { name: "Start a new session", exact: true });
+  const notice = screen.getByText(REMOTE_SWITCH, { exact: true });
+  try {
+    sendAssistantRecord(channel, SESSION, "Old session before ready replacement");
+    await expect.element(old).toBeVisible();
+    const request = await requestNewSession(screen, channel);
+    replaceSession(channel);
+    const replacement = await waitForHello(1);
+    animate.mockClear();
+    flushSync(() => readySession(replacement, true, NEW_SESSION));
+    expect(old.query()).toBeNull();
+    expect(document.querySelector(".pwa-skeleton-rows")).toBeNull();
+    expect(empty.query()).not.toBeNull();
+    await expect.element(empty).toBeVisible();
+    expect(getFades().map(([frames]) => frames)).toEqual([[{ opacity: CONTENT_ENTER_OPACITY }, { opacity: 1 }]]);
+    await expect.element(notice).toBeVisible();
+    newSessionReceipt(replacement, request.id);
+    await expect.element(notice).not.toBeInTheDocument();
+    expect(getFades()).toHaveLength(1);
+  } finally { animate.mockRestore(); await screen.unmount(); }
 });
 
 test("hot first send shows Working with a late association, then drops it on verified displayed output", async () => {
@@ -898,6 +953,49 @@ test("settles a typed compact draft only on a matching completion and preserves 
   } finally { await screen.unmount(); }
 });
 
+test("hands off compaction failure in the same commit and retains its timeline anchor", async () => {
+  const runningText = "Compacting context…";
+  const failureText = "Could not compact context.";
+  const commits: { running: boolean; failed: boolean }[] = [];
+  const screen = await renderPwa(<Profiler id="compaction-handoff" onRender={() => {
+    // 终态行内可能短暂保留 aria-hidden 的退场画面，提交检查只读实际的状态文案。
+    const running = document.querySelector(".pwa-compaction-status[role=status]");
+    const result = document.querySelector(".pwa-compaction-notice[role=status] > .pwa-compaction-result");
+    commits.push({ running: running?.textContent === runningText, failed: result?.textContent === failureText });
+  }}><PwaApp /></Profiler>);
+  try {
+    await discoverDevice(true);
+    const channel = await waitForHello();
+    readySession(channel, true);
+    sendAssistantRecord(channel, SESSION, "Before compaction");
+    const before = screen.getByText("Before compaction", { exact: true });
+    await expect.element(before).toBeVisible();
+    const activity = { protocol_version: 2, type: "compaction_activity", session_id: SESSION, leaf_id: null, reason: "threshold" } as const;
+    const running = screen.getByText(runningText, { exact: true });
+    const failed = screen.getByText(failureText, { exact: true });
+    channel.emit({ ...activity, status: "running" });
+    await expect.element(running).toBeVisible();
+    expect(commits).toContainEqual({ running: true, failed: false });
+
+    commits.length = 0;
+    flushSync(() => channel.emit({ ...activity, status: "failed" }));
+    await expect.element(failed).toBeVisible();
+    expect(document.querySelector(".pwa-compaction-status")).toBeNull();
+    expect(commits.find((commit) => !commit.running)).toEqual({ running: false, failed: true });
+
+    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
+      event_id: "later-answer", event_seq: 2, session_id: SESSION, leaf_id: null, timestamp: 2, group_id: "later-run",
+      kind: "assistant", status: "complete", blocks: [{ type: "text", text: "After compaction" }],
+    } });
+    flushSync(() => channel.emit({ ...activity, status: "failed" }));
+    const after = screen.getByText("After compaction", { exact: true });
+    await expect.element(after).toBeVisible();
+    await expect.element(failed).toBeVisible();
+    expect(before.element().compareDocumentPosition(failed.element())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(failed.element().compareDocumentPosition(after.element())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  } finally { await screen.unmount(); }
+});
+
 test("a compact completion delivered after reconnect releases the pending action but cannot clear its draft", async () => {
   const { screen, channel } = await enterSession(true);
   try {
@@ -936,6 +1034,70 @@ test.each([1280, 390])("a device with no slots opens a new draft without startin
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   } finally { await screen.unmount(); }
+});
+
+test.each([1280, 390])("hands off the old session to a ready draft at %ipx without a loading frame", async (width) => {
+  await page.viewport(width, 844);
+  const { screen, channel } = await enterSession();
+  const nativeAnimate = HTMLElement.prototype.animate;
+  const animate = vi.spyOn(HTMLElement.prototype, "animate");
+  const getFades = () => animate.mock.calls.filter((_, index) => (animate.mock.contexts[index] as Element).matches(".pwa-message-list"));
+  const old = screen.getByText("Preserve this conversation until handoff", { exact: true });
+  const draft = screen.getByRole("heading", { name: "Start a new session", exact: true });
+  const newButton = screen.getByTestId("chat-new");
+  const title = () => document.querySelector(width === 390 ? ".pwa-session-trigger-title" : ".pwa-title-bar-heading")?.textContent;
+  try {
+    sendAssistantRecord(channel, SESSION, "Preserve this conversation until handoff");
+    await expect.element(old).toBeVisible();
+    if (width === 390) (document.querySelector(".pwa-session-trigger") as HTMLButtonElement).click();
+    await expect.element(newButton).toBeVisible();
+    const sourceTitle = title();
+    const sourceList = old.element().closest(".pwa-message-list")!;
+    const onOldTitle = (): boolean => title() === sourceTitle;
+    const clickNew = () => flushSync(() => (newButton.element() as HTMLButtonElement).click());
+    animate.mockClear();
+    if (width === 1280) {
+      // 当前行的重选只取消待定动作：保留标题、通道和同一个列表。
+      clickNew();
+      const outgoing = sourceList.getAnimations().at(-1)!;
+      const cancelled = outgoing.finished.catch((error: DOMException) => error.name);
+      outgoing.pause();
+      outgoing.currentTime = readPwaMotionDuration("--pwa-duration-switch-out") / 2;
+      const currentRow = document.querySelector<HTMLButtonElement>('.pwa-chat-session-select[aria-current="true"]')!;
+      flushSync(() => currentRow.click());
+      expect(await cancelled).toBe("AbortError");
+      expect(onOldTitle()).toBe(true);
+      expect(channel.closed).toBe(false);
+      expect(old.element().closest(".pwa-message-list")).toBe(sourceList);
+      expect(getFades()).toHaveLength(2);
+      const recovery = sourceList.getAnimations().at(-1)!;
+      expect((recovery.effect as KeyframeEffect).getKeyframes().at(-1)?.opacity).toBe("1");
+      recovery.finish();
+      animate.mockClear();
+    }
+    const handoffs: unknown[] = [];
+    animate.mockImplementation(function (this: HTMLElement, frames, options) {
+      if (this.matches(".pwa-message-list") && Array.isArray(frames) && frames[0]?.opacity === CONTENT_ENTER_OPACITY && frames.at(-1)?.opacity === 1) {
+        handoffs.push({ old: Boolean(old.query()), oldTitle: onOldTitle(), draft: Boolean(draft.query()), loading: Boolean(this.querySelector(".pwa-skeleton-rows")) });
+      }
+      return nativeAnimate.call(this, frames, options);
+    });
+    clickNew();
+    expect(onOldTitle()).toBe(true);
+    expect(old.query()).not.toBeNull();
+    expect(channel.closed).toBe(false);
+    expect(getFades()[0]![1]).toMatchObject({ duration: readPwaMotionDuration(width === 390 ? "--pwa-duration-drawer-out" : "--pwa-duration-switch-out") });
+    await expect.element(draft).toBeVisible();
+    expect(onOldTitle()).toBe(false);
+    expect(old.query()).toBeNull();
+    expect(document.querySelector(".pwa-skeleton-rows")).toBeNull();
+    expect(handoffs).toEqual([{ old: false, oldTitle: false, draft: true, loading: false }]);
+    expect(getFades().map(([frames]) => frames)).toEqual([
+      expect.arrayContaining([{ opacity: CONTENT_ENTER_OPACITY }]), [{ opacity: CONTENT_ENTER_OPACITY }, { opacity: 1 }],
+    ]);
+    expect(harness.channels).toHaveLength(1);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+  } finally { animate.mockRestore(); await screen.unmount(); }
 });
 
 test("auto-enters the only online session, then stays in a new draft without starting a worker", async () => {
@@ -1530,6 +1692,7 @@ test("the first send immediately opens the conversation and keeps its bubble mou
   const screen = await mountNewWorkspace();
   const text = "First message from the cold Composer";
   const partialViews: string[] = [];
+  const animate = vi.spyOn(HTMLElement.prototype, "animate");
   const main = document.querySelector<HTMLElement>(".pwa-main")!;
   const observer = new MutationObserver(() => {
     if (!main.querySelector(".pwa-chat-target-tray") && main.querySelector(".pwa-message-list")
@@ -1584,6 +1747,8 @@ test("the first send immediately opens the conversation and keeps its bubble mou
     await expect.element(activeComposer).toHaveValue("");
     await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
     expect(main.querySelector(".pwa-message.user")).toBe(bubble);
+    expect(main.querySelector(".pwa-message-list")).toBe(list);
+    expect(animate.mock.contexts).not.toContain(list);
     expect(partialViews).toEqual([]);
     expect(main.querySelector('.pwa-turn-activity[data-working="true"]')).not.toBeNull();
     expect(main.querySelector(".pwa-composer-stop")).toBeNull();
@@ -1592,7 +1757,7 @@ test("the first send immediately opens the conversation and keeps its bubble mou
     const [models] = modelLists(channel);
     replyModels(channel, models.id, ALPHA, "high");
     await expectLaunchPreset(screen, ALPHA, "high");
-  } finally { observer.disconnect(); await screen.unmount(); }
+  } finally { animate.mockRestore(); observer.disconnect(); await screen.unmount(); }
 });
 
 test.each(["ready", "wrong session", "runtime replaced", "disconnect"] as const)("a launch without catalog or overrides never silently loses its first draft (%s)", async mode => {
@@ -2062,12 +2227,18 @@ test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the rec
   const draft = "Keep the text for this stopped session";
   try {
     await discoverDevice(false);
-    await target.getByRole("button", { name: "Demo", exact: true }).click();
+    const targetButton = target.getByRole("button", { name: "Demo", exact: true });
+    await targetButton.click();
+    await expect.element(targetButton).toHaveAttribute("aria-current", "true");
     await input.fill(draft);
     await expect.element(resume).toBeEnabled();
     expect(badge()?.textContent).toBe("Stopped");
     expect(topResume()).not.toBeNull();
-    if (mode === "sidebar") await other.getByRole("button", { name: "Other project", exact: true }).click();
+    if (mode === "sidebar") {
+      const otherButton = other.getByRole("button", { name: "Other project", exact: true });
+      await otherButton.click();
+      await expect.element(otherButton).toHaveAttribute("aria-current", "true");
+    }
     if (mode === "sidebar") await target.getByRole("button", { name: "Resume session", exact: true }).click();
     else if (mode === "send draft") await screen.getByTestId("chat-first-send").click();
     else await resume.click();
@@ -2091,7 +2262,8 @@ test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the rec
       in_reply_to: request.request_id, status: "error", error: { code: "runtime_error" } });
     await expect.element(waiting).not.toBeInTheDocument();
     await expect.element(resume).toBeEnabled();
-    if (mode === "leave target") await target.getByRole("button", { name: "Demo", exact: true }).click();
+    if (mode === "leave target") await targetButton.click();
+    await expect.element(targetButton).toHaveAttribute("aria-current", "true");
     await expect.element(input).toHaveValue(draft);
     expect(badge()?.textContent).toBe("Stopped");
   } finally { await screen.unmount(); }
@@ -2177,7 +2349,9 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
   const screen = await renderPwa(<PwaApp />);
   try {
     await discoverDevice(false);
-    await screen.getByTestId("chat-session-row").getByRole("button", { name: "Demo", exact: true }).click();
+    const targetButton = screen.getByTestId("chat-session-row").getByRole("button", { name: "Demo", exact: true });
+    await targetButton.click();
+    await expect.element(targetButton).toHaveAttribute("aria-current", "true");
     const draft = "Keep the original recovery draft\nWith a second line";
     const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
     const liveKey = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
