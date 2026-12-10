@@ -75,9 +75,11 @@ async function assertQueueOnlyChanges(h: HandoffHarness) {
     await trigger.click();
     await expect.element(drawer).toBeVisible();
     await finishCssTransitions();
+    const button = trigger.element();
     h.receive(queue(0, "clear"));
     measure();
-    await expect.element(trigger).not.toBeInTheDocument();
+    expect(button).toHaveAttribute("inert");
+    expect(h.screen.getByRole("button", { name: "8 queued messages" }).query()).toBeNull();
     h.receive(queue(1, "new"));
     measure();
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");

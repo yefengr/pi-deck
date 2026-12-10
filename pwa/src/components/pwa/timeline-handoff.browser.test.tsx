@@ -53,8 +53,8 @@ function recordHandoff(h: HandoffHarness) {
     header: Math.round(h.header.getBoundingClientRect().top), input: Math.round(h.input.getBoundingClientRect().top),
     footer: Math.round(h.footer.getBoundingClientRect().height),
     partial: h.timeline().items.some(item => item.kind === "partial"),
-    // 工具栏入口反映已提交的排队成员数，不依赖抽屉是否展开。
-    queued: document.querySelector('[data-testid="queued-messages-toggle"]') !== null,
+    // 工具栏只统计当前可交互的入口，不计淡出的副本，也不依赖抽屉是否展开。
+    queued: document.querySelector('[data-testid="queued-messages-toggle"]:not([inert])') !== null,
     meta: h.list.querySelector(".pwa-turn-meta") !== null,
   });
   type Geometry = ReturnType<typeof geometry>;
@@ -524,8 +524,8 @@ test("a queue drained in the background does not replay a send transition on ret
     flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
     for (let time = FORMAL_AT_MS + FRAME_MS; time <= SETTLED_AT_MS; time += FRAME_MS) clock.step(time);
     await assertSettled(h, clock, event);
-    // 未展开的队列清空后，入口立即移除，不重播抽屉或发送过渡。
-    await expect.element(h.screen.getByTestId("queued-messages-toggle")).not.toBeInTheDocument();
+    // 未展开的队列清空后没有可用入口，不重播抽屉或发送过渡。
+    expect(recording.geometry().queued).toBe(false);
     expect(document.querySelector(".pwa-queued-messages")).toBeNull();
     expect(h.list.textContent).toContain("The queued follow-up");
     expect(send).not.toHaveBeenCalled();

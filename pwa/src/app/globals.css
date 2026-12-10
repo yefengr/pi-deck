@@ -227,7 +227,7 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-chat-footer > .pwa-composer { pointer-events: none; }
 .pwa-composer > * { pointer-events: auto; }
 /*
- * 输入区内的增减（DESIGN「动效」）：提示行与附件行的高度随进出过渡；排队抽屉也复用此过渡，但不占高度。
+ * 输入区内的增减（DESIGN「动效」）：提示行与附件行的高度随进出过渡；排队抽屉另在卡片背后滑动，不占高度。
  * 包裹层以 grid 行高 1fr ↔ 0fr 伸缩：出现由 @starting-style 从 0 起，离开（data-presence="leaving"）收回到 0；
  * 子项 min-height 为 0 才能被收拢。时长由各包裹层的 --pwa-composer-grow-in／out 指定，默认沿用折叠。
  * 减少动态效果时全局规则取消尺寸过渡，只剩透明度淡化。
@@ -297,6 +297,8 @@ body:has(.pwa-root) { overflow: hidden; }
 
 .pwa-composer { box-sizing: border-box; flex: 0 0 auto; width: 100%; min-width: 0; margin: 0; padding: var(--pwa-space-composer) max(var(--pwa-main-inset-end), calc((100% - var(--pwa-reading-width)) / 2)) var(--pwa-main-bottom-gap) max(var(--pwa-main-inset-start), calc((100% - var(--pwa-reading-width)) / 2)); container: pwa-composer / inline-size; }
 .pwa-image-input { display: none; }
+.pwa-composer-card-stack { position: relative; pointer-events: none; }
+.pwa-composer-card-stack > .pwa-composer-card { pointer-events: auto; }
 .pwa-composer-card { position: relative; z-index: 1; min-width: 0; padding: var(--pwa-space-composer) 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-composer); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-composer); transition: border-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
 .pwa-composer-card:focus-within { border-color: var(--pwa-accent); }
 /* 拖着文件经过可添加附件的输入区时，外框与聚焦同样改为强调色，表示松手即加入附件。 */
@@ -316,16 +318,20 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-composer-tools,
 .pwa-composer-actions { display: flex; align-items: center; min-width: 0; gap: 6px; }
 .pwa-composer-actions { flex: 1 1 auto; justify-content: flex-end; }
-/* 模型标签：发送按钮左侧的文字按钮，显示当前模型与思考级别；视觉高 32、点击区 44，手机只显示模型名。 */
-.pwa-ui-scope .pwa-composer-model { position: relative; isolation: isolate; min-width: 0; max-width: 240px; min-height: var(--pwa-hit-target); display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: var(--pwa-radius-md); color: var(--pwa-secondary); font: var(--pwa-weight-strong) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); white-space: nowrap; cursor: pointer; }
-.pwa-ui-scope .pwa-composer-model::before { content: ""; position: absolute; z-index: -1; inset: 6px 0; border-radius: var(--pwa-chip-radius); background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
-@media (hover: hover) { .pwa-ui-scope .pwa-composer-model:hover:not(:disabled)::before { background: var(--pwa-hover); } }
-@media (hover: hover) { .pwa-ui-scope .pwa-composer-model:active:not(:disabled)::before { background: var(--pwa-neutral-active); } }
-@media (hover: hover) { .pwa-ui-scope .pwa-composer-model:hover:not(:disabled) { color: var(--pwa-ink); } }
-.pwa-ui-scope .pwa-composer-model:focus-visible { outline: none; }
-.pwa-ui-scope .pwa-composer-model:focus-visible::before { outline: 2px solid var(--pwa-accent); }
+/* 模型（含只读）和排队标签共享文字、焦点框及按压底色；视觉高 32、点击区高 44。 */
+.pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle) { position: relative; isolation: isolate; min-height: var(--pwa-hit-target); display: inline-flex; align-items: center; gap: var(--pwa-space-2xs); padding: 0 var(--pwa-space-xs); border-radius: var(--pwa-radius-md); color: var(--pwa-secondary); font: var(--pwa-weight-strong) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); white-space: nowrap; cursor: pointer; }
+.pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle)::before { content: ""; position: absolute; z-index: -1; inset: var(--pwa-space-status) 0; border-radius: var(--pwa-chip-radius); background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+@media (hover: hover) {
+  .pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle):hover:not(:disabled)::before { background: var(--pwa-hover); }
+  .pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle):active:not(:disabled)::before { background: var(--pwa-neutral-active); }
+  .pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle):hover:not(:disabled) { color: var(--pwa-ink); }
+}
+.pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle):focus-visible { outline: none; }
+.pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle):focus-visible::before { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
 .pwa-ui-scope .pwa-composer-model:disabled { cursor: default; }
-.pwa-ui-scope .pwa-composer-model > svg { flex: 0 0 auto; }
+.pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle) > svg { flex: 0 0 auto; }
+/* 发送按钮左侧的模型标签可收窄，名称过长时省略。 */
+.pwa-ui-scope .pwa-composer-model { min-width: 0; max-width: 240px; }
 .pwa-composer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pwa-composer-model-thinking { flex: 0 0 auto; }
 /* 420px 以下的输入容器先让出次级思考说明；不因桌面视口宽就挤压窄面板。 */

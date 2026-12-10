@@ -8,6 +8,7 @@ import { ComposerHint } from "./composer-hint";
 import { ComposerCommandMenu, ComposerModelSettingsMenuPanel, type ComposerCommandAction, type ComposerModelSettingsView, type ModelListStatus } from "./composer-command-menu";
 import { ComposerInlinePanel, composerPanelAvailableHeight, type ComposerInlinePanelHandle, type InlinePanelKind } from "./composer-inline-panel";
 import { ComposerOverlayProvider, useComposerActionGuard, useComposerOverlay, type ComposerOverlay } from "./composer-overlay";
+import { ComposerQueueLayerContext } from "./composer-queue-layer";
 import { useComposerAutosize } from "./use-composer-autosize";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import type { OperationHint } from "@/lib/pwa/operation-feedback";
@@ -81,6 +82,12 @@ const QueuedDrawerContext = createContext<ReactNode>(null);
 function ComposerTopTray() { return useContext(TopTrayContext); }
 function ComposerQueuedDrawer({ scopeKey }: { scopeKey?: string }) {
   return <Fragment key={scopeKey}>{useContext(QueuedDrawerContext)}</Fragment>;
+}
+function ComposerCardStack({ children }: { children: ReactNode }) {
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null);
+  return <ComposerQueueLayerContext.Provider value={layer}>
+    <div className="pwa-composer-card-stack" ref={setLayer}>{children}</div>
+  </ComposerQueueLayerContext.Provider>;
 }
 function inlineKind(value: ComposerOverlay): InlinePanelKind | null {
   return value === "commands" || value === "model" ? value : null;
@@ -349,7 +356,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
 
   return <form className="pwa-composer" onSubmit={handleSubmit} data-file-drag={fileDrop.active || undefined} {...fileDrop.handlers}>
     <ComposerTopTray />
-    <div ref={cardRef} className="pwa-composer-card">
+    <ComposerCardStack><div ref={cardRef} className="pwa-composer-card">
       <ComposerInlinePanel key={menuScopeKey} ref={panelRef} opened={active} providerId={providerId} id={panelId} label={label} scopeKey={menuScopeKey}
         slashTyped={commandOrigin === "textarea"} viewKey={active === "model" ? modelView : active ?? undefined} skipExit={opened === "computer" || opened === "project"} onDismiss={dismiss} onExited={finishExit} onActiveChange={onInlinePanelActiveChange}>
         {active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !launchPending && commandsEnabled} isWorking={isWorking} pendingAction={commandPendingAction}
@@ -396,6 +403,6 @@ const MessageComposerContent = memo(function MessageComposerContent({
             : <ActionIcon className="pwa-composer-send" variant="filled" type="submit" data-testid={newSession ? "chat-first-send" : undefined} onMouseDown={keepComposerFocus} disabled={sendDisabled} aria-label={sendLabel} title={sendLabel} aria-busy={launchPending || undefined}><SendStopIcons /></ActionIcon>}
         </div>
       </div>
-    </div>
+    </div></ComposerCardStack>
   </form>;
 });
