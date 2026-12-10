@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
@@ -13,6 +13,7 @@ import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
 import { makePwaDeviceId, openPwaDatabase } from "@/lib/pwa/db";
 import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
+import { previewTextSize, resetTextSizeStateForTest } from "@/lib/ui/text-size";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { prepareScene, renderScene, type SceneLayout } from "./scenes";
@@ -255,6 +256,19 @@ export async function failNextLocalTimelineWrite() {
   vi.spyOn(db.events, "bulkPut").mockRejectedValueOnce(new DOMException("Demo workspace is out of space", "QuotaExceededError"));
 }
 
+export function visualReviewConversation(): SequencedTimelineEvent[] {
+  const first = turn(SESSION, DEMO_BASE_MS, "先确认登录超时的原因。", "并发刷新会等待同一把会话锁。");
+  const toolScope = { kind: "tool", session_id: SESSION, leaf_id: LEAF, timestamp: DEMO_BASE_MS + 1000,
+    status: "complete", group_id: "reply-turn", truncated: false } as const;
+  return [first[0]!,
+    { ...toolScope, event_id: "review-read", event_seq: 2, tool_call_id: "review-read", tool: "read", args: { path: "src/session/refresh.ts" }, result: "refreshSession" },
+    { ...toolScope, event_id: "review-run", event_seq: 3, tool_call_id: "review-run", tool: "bash", args: { command: "pnpm test session" }, result: "12 passed" },
+    ...first.slice(1).map(event => ({ ...event, event_seq: event.event_seq + 2 })),
+    ...turn(SESSION, DEMO_BASE_MS + MINUTE, "超时后业务要怎么处理？", "返回 409，只重试幂等请求。", true, 5),
+    ...turn(SESSION, DEMO_BASE_MS + 2 * MINUTE, "最后确认回归结果。", "12 项用例全部通过。", true, 8),
+  ];
+}
+
 export function orderConversation() {
   return turn(API_SESSION, DEMO_BASE_MS - 2 * MINUTE, "把订单导出改成分批写入，先验证内存占用。", RUN_MARKER, false);
 }
@@ -285,6 +299,7 @@ async function saveHistory(sessionId: string, timestamp: number, question: strin
 type SessionWorkspaceOptions = {
   context?: SessionStatus["context"];
   dark?: boolean;
+  largeText?: boolean;
   offline?: boolean;
   offlineSlot?: "stopped" | "unknown";
   history?: boolean;
@@ -297,6 +312,10 @@ type SessionWorkspaceOptions = {
 
 export async function mountSessionWorkspace(layout: SceneLayout, options: SessionWorkspaceOptions = {}) {
   await prepareScene(layout, { appearance: options.dark ? "dark" : "light" });
+  if (options.largeText) {
+    previewTextSize("large");
+    onTestFinished(resetTextSizeStateForTest);
+  }
   if (options.offline) vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
   harness.modelOutcome = options.modelOutcome ?? "ready";
   harness.offlineSlot = options.offlineSlot;
@@ -320,6 +339,12 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
 
 export function emitDiscovery(relay: DemoRelay) {
   const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, endpoints: [SHOP, API] };
+  relay.emit("control", frame);
+}
+
+export function publishWorking(relay: DemoRelay, endpoint: typeof SHOP, working: boolean) {
+  const frame: ControlFrame = { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
+    endpoint: { ...endpoint, metadata: { ...endpoint.metadata, working } } };
   relay.emit("control", frame);
 }
 

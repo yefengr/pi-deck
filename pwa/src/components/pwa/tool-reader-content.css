@@ -28,10 +28,10 @@
 .pwa-root .pwa-reader-line-number { color: var(--pwa-secondary); text-align: right; font-variant-numeric: tabular-nums; user-select: none; }
 .pwa-root .pwa-reader-diff-sign { text-align: center; user-select: none; }
 .pwa-root .pwa-reader-diff-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.pwa-root .pwa-reader-diff-add { background: var(--pwa-complete-wash); }
-.pwa-root .pwa-reader-diff-remove { background: var(--pwa-error-wash); }
-.pwa-root .pwa-reader-diff-add .pwa-reader-diff-sign { color: var(--pwa-complete); }
-.pwa-root .pwa-reader-diff-remove .pwa-reader-diff-sign { color: var(--pwa-error); }
+.pwa-root .pwa-reader-diff-add { background: var(--pwa-diff-add-wash); }
+.pwa-root .pwa-reader-diff-remove { background: var(--pwa-diff-remove-wash); }
+.pwa-root .pwa-reader-diff-add .pwa-reader-diff-sign { background: var(--pwa-complete-wash); color: var(--pwa-complete); }
+.pwa-root .pwa-reader-diff-remove .pwa-reader-diff-sign { background: var(--pwa-error-wash); color: var(--pwa-error); }
 .pwa-root .pwa-reader-diff-omission { padding: 4px 8px; color: var(--pwa-secondary); font: var(--pwa-weight-regular) var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); }
 @media (max-width: 767.98px) {
   .pwa-root .pwa-reader-diff-head { display: block; }

@@ -362,7 +362,8 @@ test("queued rows share one panel with dividers and keep the message text at the
   }
 });
 
-test("lists every queued message without a show-more row and folds the whole list from the header", async () => {
+test.each([1280, 390])("focuses and folds all queued messages from an unclipped header at %ipx", async width => {
+  await page.viewport(width, 844);
   const items = Array.from({ length: 5 }, (_, index) => queuedItem({ id: `queued-${index + 1}`, text: `Folded message ${index + 1}` }));
   items[3] = { ...items[3]!, attention: true, status: "Unconfirmed", notice: "May still be processed; dismissing won't withdraw it.", dismissible: true, canManage: false };
   const screen = await renderPwa(<QueuedMessages items={items} isOnline onInsert={() => {}} onCancel={() => {}} />);
@@ -381,7 +382,16 @@ test("lists every queued message without a show-more row and folds the whole lis
     expect(open).toBeGreaterThan(0);
     expect(document.querySelector(".pwa-queued-messages-attention")).toBeNull();
 
-    await toggle.click();
+    await userEvent.tab();
+    const button = toggle.element() as HTMLButtonElement;
+    button.focus();
+    await expect.element(toggle).toHaveFocus();
+    const visual = getComputedStyle(button, "::after");
+    expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset]).toEqual(["solid", "2px", "0px"]);
+    expect([visual.top, visual.right, visual.bottom, visual.left]).toEqual(["4px", "4px", "4px", "4px"]);
+    expect(getComputedStyle(button.closest(".pwa-queued-messages")!).overflow).toBe("hidden");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(toggle).toHaveFocus();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     expect(reachable()).toHaveLength(0);
     await expect.poll(() => Math.round(body.getBoundingClientRect().height)).toBe(0);

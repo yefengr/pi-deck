@@ -150,13 +150,16 @@ scene("mobile", "tool-search-and-results", { items: mixedTools }, async () => {
   await visible(".pwa-reader-block", "tool-card.tsx:16");
 }, () => captureScene("mobile-tool-search-and-results"));
 
-scene("desktop", "tool-diff-reader", { items: [assistantText("项目恢复逻辑已调整，离线历史继续保留只读入口。"),
-  toolResult("edit", { path: "src/workspace/navigation.ts" }, "Successfully replaced 1 block(s) in src/workspace/navigation.ts.", { patch: navigationDiff })] }, async () => {
+const diffItems = [assistantText("项目恢复逻辑已调整，离线历史继续保留只读入口。"),
+  toolResult("edit", { path: "src/workspace/navigation.ts" }, "Successfully replaced 1 block(s) in src/workspace/navigation.ts.", { patch: navigationDiff })];
+async function inspectDiff(layout: SceneLayout) {
   await openTool();
-  await reader("desktop", `${getMessages().tools.actionEdit} src/workspace/navigation.ts`);
+  await reader(layout, `${getMessages().tools.actionEdit} src/workspace/navigation.ts`);
   await visible(`${TOOL_BODY} .pwa-reader-diff-row.pwa-reader-diff-add`, "离线历史保持只读");
   await visible(`${TOOL_BODY} .pwa-reader-diff-row.pwa-reader-diff-remove`, '"hidden"');
-}, () => captureScene("desktop-tool-diff-reader"));
+}
+scene("desktop", "tool-diff-reader", { items: diffItems }, () => inspectDiff("desktop"), () => captureScene("desktop-tool-diff-reader"));
+scene("mobile", "tool-diff-reader", { items: diffItems }, () => inspectDiff("mobile"), () => captureScene("mobile-tool-diff-reader"));
 
 scene("mobile", "thinking-reader", { items: thoughtItems }, async () => {
   await expandGroups();

@@ -50,7 +50,7 @@ test.each(["light", "dark"] as const)("distinguishes a static running dot from a
   const saved = localStorage.getItem(APPEARANCE_STORAGE_KEY);
   localStorage.setItem(APPEARANCE_STORAGE_KEY, appearance);
   const props = navigation(noop);
-  props.chat!.online = [{ ...online, working: true }, { ...online, key: "unseen", completedUnseen: true }];
+  props.chat!.online = [{ ...online, working: true }, { ...online, key: "unseen", canStop: false, completedUnseen: true }];
   const screen = await renderPwa(<>
     <DesktopSidebar {...props} />
     <span data-testid="running-color" style={{ color: "var(--pwa-running)" }} />
@@ -63,12 +63,18 @@ test.each(["light", "dark"] as const)("distinguishes a static running dot from a
     expect(getComputedStyle(dot).backgroundColor).toBe(running);
     expect(getComputedStyle(reply).backgroundColor).not.toBe(running);
     expect(dot.getAnimations()).toHaveLength(0);
+    expect(centerX(dot)).toBeCloseTo(centerX(reply));
   } finally {
     await screen.unmount();
     if (saved === null) localStorage.removeItem(APPEARANCE_STORAGE_KEY);
     else localStorage.setItem(APPEARANCE_STORAGE_KEY, saved);
   }
 });
+
+function centerX(element: Element) {
+  const box = element.getBoundingClientRect();
+  return box.left + box.width / 2;
+}
 
 function expectNewButtonAlignment(button: Element) {
   const buttonBox = button.getBoundingClientRect();
@@ -202,6 +208,25 @@ test("touch navigation keeps the new-session icon and label left-aligned", async
     await screen.unmount();
     await resetTouch();
   }
+});
+
+test("touch aligns running and new-reply dots even when only one row has a visible menu", async () => {
+  await page.viewport(390, 800);
+  await enableTouch();
+  const props = navigation(noop);
+  const first = { ...online, title: "A long running session title that must still truncate at the status column", working: true };
+  props.chat!.online = [first, { ...online, key: "unseen", title: "New reply", completedUnseen: true }];
+  props.chat!.canRename = (row) => row === first;
+  props.chat!.onRename = noop;
+  const screen = await renderPwa(<SessionSheet {...props} opened onClose={noop} />);
+  try {
+    await expect.element(screen.getByRole("button", { name: "Session actions", exact: true })).toBeVisible();
+    const dot = document.querySelector(".pwa-chat-session-row .pwa-running-indicator-dot")!;
+    const reply = document.querySelector(".pwa-chat-session-row .pwa-notice-dot")!;
+    const title = document.querySelector(".pwa-chat-session-copy > strong")!;
+    expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
+    expect(centerX(dot)).toBeCloseTo(centerX(reply));
+  } finally { await screen.unmount(); await resetTouch(); }
 });
 
 test("touch shows the online action menu before hover and routes rename with its trigger", async () => {
@@ -522,10 +547,89 @@ test("the independent recovery composer retains resume and text-send behavior", 
   } finally { await screen.unmount(); }
 });
 
-function StatusHarness() {
+function StatusHarness({ navigationProps = navigation(noop) }: { navigationProps?: WorkspaceNavigationProps }) {
   const { route, openSettings, closeSettings } = useSettingsRoute();
-  return <PwaWorkspaceLayout navigation={navigation(noop)} titleBar={{ title: online.title, showTitle: true }} sessionStatus={{ title: online.title, view: { kind: "offline" } }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
+  return <PwaWorkspaceLayout navigation={navigationProps} titleBar={{ title: online.title, showTitle: true }} sessionStatus={{ title: online.title, view: { kind: "offline" } }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
 }
+
+function expectNavigationFocusFits(button: Element) {
+  const scroll = button.closest<HTMLElement>(".pwa-navigation-scroll")!;
+  const clip = scroll.getBoundingClientRect();
+  const box = button.getBoundingClientRect();
+  const style = getComputedStyle(button);
+  const outline = parseFloat(style.outlineWidth);
+  expect(style.outlineStyle).toBe("solid");
+  expect(outline).toBe(2);
+  expect(style.outlineOffset).toBe("0px");
+  expect(box.left - outline).toBeGreaterThanOrEqual(clip.left);
+  expect(box.right + outline).toBeLessThanOrEqual(clip.right - (scroll.offsetWidth - scroll.clientWidth));
+}
+
+test.each([1440, 390])("%ipx chat navigation keeps full focus rings, row spacing and distinct project labels", async (width) => {
+  const mobile = width === 390;
+  await page.viewport(width, 800);
+  if (mobile) await enableTouch();
+  const groups = [
+    { name: "Online sessions", rows: [
+      { row: { ...online, title: "  Project A  ", projectName: "\tProject A ", canStop: false }, detail: "Office Mac" },
+      { row: { ...online, key: "case", title: "project a" }, detail: "Office Mac · Project A" },
+    ] },
+    { name: "Offline sessions", rows: [
+      { row: { ...offline, title: "Project A follow-up" }, detail: "Travel Mac · Project A" },
+      { row: { ...unknown, projectName: undefined }, detail: "Travel Mac" },
+    ] },
+  ];
+  const props = navigation(noop);
+  props.chat!.online = groups[0].rows.map(({ row }) => row);
+  props.chat!.offline = groups[1].rows.map(({ row }) => row);
+  const screen = await render(<PwaUiProvider><StatusHarness navigationProps={props} /></PwaUiProvider>);
+  try {
+    const panel = mobile ? screen.getByRole("dialog", { name: /Pi Deck.*Workspace/ }) : screen.getByRole("complementary", { name: "Workspace navigation" });
+    if (mobile) {
+      expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
+      await touchTap(touchOrigin(screen.getByRole("button", { name: "Open navigation" }).element()));
+      await expect.element(panel).toBeVisible();
+      await expect.poll(() => new DOMMatrix(getComputedStyle(panel.element()).transform).m41).toBe(0);
+    }
+    const newButton = panel.getByTestId("chat-new");
+    const refresh = panel.getByTestId("chat-refresh");
+    const firstRow = panel.getByRole("button", { name: "Project A", exact: true });
+    refresh.element().focus();
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    await expect.element(newButton).toHaveFocus();
+    expectNavigationFocusFits(newButton.element());
+    await userEvent.keyboard("{Tab}{Tab}");
+    await expect.element(firstRow).toHaveFocus();
+    expectNavigationFocusFits(firstRow.element());
+
+    const panelBox = panel.element().getBoundingClientRect();
+    expect(newButton.element().getBoundingClientRect().left - panelBox.left).toBeCloseTo(8);
+    const firstBox = firstRow.element().getBoundingClientRect();
+    expect(firstBox.left - panelBox.left).toBeCloseTo(8);
+    expect(panelBox.right - firstBox.right).toBeCloseTo(8);
+    expect(firstBox.height).toBeGreaterThanOrEqual(44);
+
+    for (const { name, rows } of groups) {
+      const section = panel.getByRole("region", { name });
+      const [first, second] = section.getByTestId("chat-session-row").all().map((row) => row.element().getBoundingClientRect());
+      expect(first.top).toBeCloseTo(section.getByRole("heading").element().getBoundingClientRect().bottom);
+      expect(second.top - first.bottom).toBeCloseTo(4);
+      expect(second.bottom).toBeCloseTo(section.element().getBoundingClientRect().bottom);
+      for (const { row, detail } of rows) {
+        const button = section.getByRole("button", { name: row.title.trim(), exact: true }).element();
+        const subtitle = button.querySelector(".pwa-chat-session-copy > span")!;
+        expect(button.querySelector("strong")!.textContent).toBe(row.title);
+        expect(button.getAttribute("title")).toBe(row.title);
+        expect(button.getAttribute("aria-description")).toBe(detail);
+        expect(subtitle.getAttribute("title")).toBe(detail);
+        expect(subtitle.textContent).toBe(detail);
+      }
+    }
+  } finally {
+    await screen.unmount();
+    if (mobile) await resetTouch();
+  }
+});
 
 test("chat status drawer and card are complementary across 1280px, and the collapsed sidebar keeps new session", async () => {
   await page.viewport(1280, 900);

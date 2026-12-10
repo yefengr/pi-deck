@@ -43,9 +43,13 @@ export function ToolCallCopy({ value }: { value: ToolValue }) {
   const { t } = useI18n();
   const copy = toolCallCopy(value);
   const stats = toolDiffStats(value);
+  const code = copy.kind === "command" || copy.kind === "read" || copy.kind === "edit" || copy.kind === "write" ? "" : undefined;
   return <>
     <strong className={copy.kind === "generic" ? undefined : "pwa-tool-verb"} title={value.tool}>{copy.label}</strong>
-    {copy.context ? <span className="pwa-tool-path" title={copy.title}><span className="pwa-tool-context"><span className="pwa-tool-context-path">{copy.context}</span></span><span className="pwa-tool-target">{copy.target}</span></span> : copy.target ? <span className="pwa-tool-target" title={copy.title}>{copy.target}</span> : null}
+    {copy.context ? <span className="pwa-tool-path" title={copy.title}>
+      <span className="pwa-tool-context" data-tool-code={code}><span className="pwa-tool-context-path">{copy.context}</span></span>
+      <span className="pwa-tool-target" data-tool-code={code}>{copy.target}</span>
+    </span> : copy.target ? <span className="pwa-tool-target" title={copy.title} data-tool-code={code}>{copy.target}</span> : null}
     {copy.range ? <span className="pwa-tool-range">· {copy.range}</span> : null}
     {stats ? <span className="pwa-tool-diff" title={t.tools.diffStats(stats.added, stats.removed)}>
       <span className="pwa-tool-diff-add">+{stats.added}</span>

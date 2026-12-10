@@ -174,16 +174,25 @@ test.each([1280, 390])("Thinking pauses following without showing Latest until n
   const { screen, list, update, viewport } = await renderTimeline([history, partial("thinking", "Initial thought", "thinking")]);
   try {
     const trigger = screen.getByRole("button", { name: "Expand Thinking" }).element();
-    const top = offset(trigger, list);
+    const row = trigger.closest("[data-viewport-row]")!;
+    const top = offset(row, list);
+    const buttonTop = offset(trigger, list);
+    const scrollTop = list.scrollTop;
+    const openSpace = Number.parseFloat(getComputedStyle(row).getPropertyValue("--pwa-space-2xs"));
+    const expectReadingAnchor = () => {
+      expect(list.scrollTop).toBe(scrollTop);
+      expect(offset(row, list)).toBeCloseTo(top, 0);
+      expect(offset(trigger, list)).toBeCloseTo(buttonTop + openSpace, 0);
+    };
     await screen.getByRole("button", { name: "Expand Thinking" }).click();
     await settleLayout();
     expect(viewport().followingOutput).toBe(true);
     expect(viewport().unreadOutput).toBe(0);
-    expect(offset(trigger, list)).toBeCloseTo(top, 0);
+    expectReadingAnchor();
     update([history, partial("thinking", paragraphs("Thinking", 12), "thinking"), answer("later", "New output while thinking is open.")]);
     await settleLayout();
     expect(viewport().unreadOutput).toBeGreaterThan(0);
-    expect(offset(trigger, list)).toBeCloseTo(top, 0);
+    expectReadingAnchor();
     await screen.getByRole("button", { name: "Latest output" }).click();
     await expect.poll(() => bottomGap(list)).toBeLessThanOrEqual(1);
     expect(viewport().followingOutput).toBe(true);
@@ -448,11 +457,19 @@ test.each(activityCases)("expanding a live tool group preserves reading until La
     // 默认收起不暂停跟随；手动展开后才进入阅读保持。
     expect(group.getAttribute("aria-expanded")).toBe("false");
     expect(viewport().followingOutput).toBe(true);
-    const top = Math.round(offset(group, list));
-    const scrollTop = Math.round(list.scrollTop);
+    const row = group.closest("[data-viewport-row]")!;
+    const top = offset(row, list);
+    const buttonTop = offset(group, list);
+    const scrollTop = list.scrollTop;
+    const openSpace = Number.parseFloat(getComputedStyle(row).getPropertyValue("--pwa-space-2xs"));
+    const expectReadingAnchor = () => {
+      expect(list.scrollTop).toBe(scrollTop);
+      expect(offset(row, list)).toBeCloseTo(top, 0);
+      expect(offset(group, list)).toBeCloseTo(buttonTop + openSpace, 0);
+    };
     const samples = await sampleActivityLayout(list, () => flushSync(() => group.click()));
-    for (const sample of samples) expect(sample.scrollTop).toBe(scrollTop);
-    expect(Math.round(offset(group, list))).toBe(top);
+    for (const sample of samples) expect(sample.scrollTop).toBe(Math.round(scrollTop));
+    expectReadingAnchor();
     expect(group.getAttribute("aria-expanded")).toBe("true");
     expect(viewport().unreadOutput).toBe(0);
     for (const items of [
@@ -461,8 +478,7 @@ test.each(activityCases)("expanding a live tool group preserves reading until La
     ]) {
       update(items);
       await settleLayout();
-      expect(Math.round(offset(group, list))).toBe(top);
-      expect(Math.round(list.scrollTop)).toBe(scrollTop);
+      expectReadingAnchor();
       expect(group.getAttribute("aria-expanded")).toBe("true");
     }
     expect(viewport().unreadOutput).toBeGreaterThan(0);

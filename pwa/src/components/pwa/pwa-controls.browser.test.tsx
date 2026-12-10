@@ -33,7 +33,7 @@ afterEach(async () => {
 
 const focusCases = [1280, 390].flatMap(width => (["light", "dark"] as const).map(appearance => ({ width, appearance })));
 
-test.each(focusCases)("keeps shared keyboard focus visible and specialized offsets intact at $width px in $appearance", async ({ width, appearance }) => {
+test.each(focusCases)("draws one outer keyboard outline around each visual control at $width px in $appearance", async ({ width, appearance }) => {
   await page.viewport(width, 900);
   localStorage.setItem(APPEARANCE_STORAGE_KEY, appearance);
   const screen = await renderPwa(<div data-testid="focus-controls" style={{ color: "var(--pwa-accent)" }}>
@@ -52,18 +52,24 @@ test.each(focusCases)("keeps shared keyboard focus visible and specialized offse
   const accent = getComputedStyle(screen.getByTestId("focus-controls").element()).color;
   screen.getByRole("button", { name: "Focus start", exact: true }).element().focus();
   const targets = [
-    ...["Primary focus", "Secondary focus", "Text focus", "Danger focus", "Unstyled focus"].map(name => [screen.getByRole("button", { name, exact: true }), "0px"] as const),
-    [screen.getByRole("link", { name: "Link focus", exact: true }), "0px"],
-    [screen.getByRole("button", { name: "Icon focus", exact: true }), "-4px"],
-    [screen.getByRole("button", { name: "Model focus", exact: true }), "-6px"],
-    [screen.getByRole("textbox", { name: "Input focus", exact: true }), "0px"],
+    ...["Primary focus", "Secondary focus", "Text focus", "Danger focus", "Unstyled focus"].map(name => [screen.getByRole("button", { name, exact: true })] as const),
+    [screen.getByRole("link", { name: "Link focus", exact: true })],
+    [screen.getByRole("button", { name: "Icon focus", exact: true }), "::after", "4px"],
+    [screen.getByRole("button", { name: "Model focus", exact: true }), "::before", "6px"],
+    [screen.getByRole("textbox", { name: "Input focus", exact: true })],
   ] as const;
-  for (const [target, offset] of targets) {
+  for (const [target, pseudo, visualInset] of targets) {
     await userEvent.tab();
     await expect.element(target).toHaveFocus();
-    expect(target.element().matches(":focus-visible")).toBe(true);
-    const style = getComputedStyle(target.element());
-    expect([style.outlineStyle, style.outlineWidth, style.outlineColor, style.outlineOffset]).toEqual(["solid", "2px", accent, offset]);
+    const element = target.element();
+    expect(element.matches(":focus-visible")).toBe(true);
+    const style = getComputedStyle(element, pseudo);
+    expect([style.outlineStyle, style.outlineWidth, style.outlineColor, style.outlineOffset]).toEqual(["solid", "2px", accent, "0px"]);
+    if (pseudo) {
+      expect(getComputedStyle(element).outlineStyle).toBe("none");
+      expect([style.top, style.bottom]).toEqual([visualInset, visualInset]);
+      expect(element.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    }
   }
 });
 
@@ -104,6 +110,7 @@ test("presses only internal Button and ActionIcon layers while target geometry s
     expect(matrix(target).m11).toBe(1);
     if (label === "Icon fixture") {
       expect(matrix(target, "::before").m11).toBeCloseTo(0.97, 2);
+      expect(matrix(target, "::after").m11).toBe(1);
       expect(before[2]).toBeGreaterThanOrEqual(44);
       expect(before[3]).toBeGreaterThanOrEqual(44);
     }
@@ -191,19 +198,20 @@ test.each(["touch", "pen"] as const)("%s press state clears on cancel, leave, a 
 
 test("rows show the pressed fill after a delay, drop it once the finger slides, and flash it for a quick tap", async () => {
   const screen = await renderPwa(<div style={{ width: 280 }}>
-    <button type="button" className="pwa-settings-row-button" style={{ width: "100%", minHeight: 44 }}>Row fixture</button>
+    <button type="button" className="pwa-settings-row pwa-settings-row-button">Row fixture</button>
   </div>);
   const row = screen.getByRole("button", { name: "Row fixture" }).element() as HTMLButtonElement;
   const bounds = row.getBoundingClientRect();
   const dispatch = (type: string, dx = 0, dy = 0) => row.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "touch", isPrimary: true, button: 0, clientX: bounds.left + 20 + dx, clientY: bounds.top + 20 + dy }));
   const pressed = () => row.hasAttribute("data-pwa-pressed");
-  const resting = getComputedStyle(row).backgroundColor;
+  const fill = () => getComputedStyle(row, "::after").backgroundColor;
+  const resting = fill();
 
   // 按住：延迟结束后才出现，松手即撤销。
   dispatch("pointerdown");
   expect(pressed()).toBe(false);
   await expect.poll(pressed).toBe(true);
-  await expect.poll(() => getComputedStyle(row).backgroundColor).not.toBe(resting);
+  await expect.poll(fill).not.toBe(resting);
   dispatch("pointerup");
   expect(pressed()).toBe(false);
 
@@ -426,7 +434,10 @@ test("fine and coarse input change visual density without overlapping 44px menu 
   await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await expect.poll(() => matchMedia("(any-pointer: coarse)").matches).toBe(true);
   await expect.poll(() => getComputedStyle(navigation).paddingTop).toBe("6px");
-  expect(Math.round(parseFloat(getComputedStyle(row, "::before").height))).toBe(44);
+  expect(Math.round(row.getBoundingClientRect().height)).toBe(44);
+  expect(Math.round(parseFloat(getComputedStyle(row, "::before").height))).toBe(40);
+  const bounds = row.getBoundingClientRect();
+  expect(document.elementFromPoint(bounds.left + 8, bounds.top + 1)?.closest("[data-menu-item]")).toBe(row);
   if (fine) expect(Math.round(navigation.getBoundingClientRect().height)).toBeGreaterThan(fineHeight);
   expect(Math.round(description.getBoundingClientRect().bottom)).toBeLessThanOrEqual(Math.round(navigation.getBoundingClientRect().bottom));
   expect(getComputedStyle(navigation).minHeight).toBe("44px");

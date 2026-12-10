@@ -55,6 +55,7 @@
   line-height: var(--pwa-leading-ui);
 }
 .pwa-settings-switch .mantine-Switch-track { border-color: var(--pwa-control-line); }
+.pwa-settings-switch .mantine-Switch-input:focus-visible + .mantine-Switch-track { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
 .pwa-settings-switch .mantine-Switch-description {
   color: var(--pwa-secondary);
   font-size: var(--pwa-text-meta);

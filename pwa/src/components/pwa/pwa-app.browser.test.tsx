@@ -724,8 +724,10 @@ async function showLaunchModels(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await modelSettings(screen).click();
   await screen.getByRole("button", { name: /^Change model/ }).click();
 }
-function launchModelChoice(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel) {
-  return screen.getByRole("button").filter({ hasText: `${model.provider} / ${model.name}` });
+function modelChoice(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel) {
+  const label = `${model.name} ${model.provider} · ${model.id}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return screen.getByRole("group", { name: "Change model", exact: true })
+    .getByRole("button", { name: new RegExp(`^${label}(?: Current model)?$`) });
 }
 async function chooseHighThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await showThinking(screen);
@@ -751,7 +753,7 @@ test.each(["silent", "protocol_error", "plain_pong"])("a %s legacy probe keeps m
     await expect.element(modelSettings(screen)).toHaveFocus();
     await modelSettings(screen).click();
     await screen.getByRole("button", { name: /^Change model/ }).click();
-    await screen.getByRole("button", { name: /local \/ Beta/ }).click();
+    await modelChoice(screen, BETA).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
     expect(change).toMatchObject({ provider: "local", model_id: BETA.id });
@@ -795,7 +797,7 @@ test("a correlated thinking probe enables the real ordered choices and preserves
     await screen.getByRole("button", { name: "Back", exact: true }).click();
     await screen.getByRole("button", { name: /^Change model/ }).click();
     const beforeSwitch = modelLists(channel).at(-1)!;
-    await screen.getByRole("button", { name: /local \/ Beta/ }).click();
+    await modelChoice(screen, BETA).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toMatchObject({ model_id: BETA.id, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY }));
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
     channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: change.id, action: "model_set", model: BETA, thinking_level: "off", available_thinking_levels: [] });
@@ -814,7 +816,7 @@ test("defers probe refresh during a legacy model change and discards it across a
     replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium");
     await modelSettings(screen).click();
     await screen.getByRole("button", { name: /^Change model/ }).click();
-    await screen.getByRole("button", { name: /local \/ Beta/ }).click();
+    await modelChoice(screen, BETA).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
     expect(change).not.toHaveProperty("model_thinking_levels");
@@ -1537,8 +1539,8 @@ test("launch catalog appends model pages and replaces them after invalid_cursor"
     const first = await waitForControl(({ request }) => request.type === "list_project_models" && !request.cursor);
     expect(first.request).toMatchObject({ project_id: PROJECT });
     const more = screen.getByRole("button", { name: "Load more models", exact: true });
-    const alpha = launchModelChoice(screen, ALPHA);
-    const beta = launchModelChoice(screen, BETA);
+    const alpha = modelChoice(screen, ALPHA);
+    const beta = modelChoice(screen, BETA);
     replyModelPage(first, [ALPHA_LAUNCH], "models-two");
     await expect.element(alpha).toBeVisible();
     await more.click();
@@ -1551,7 +1553,7 @@ test("launch catalog appends model pages and replaces them after invalid_cursor"
     replyModelPage(expired, null);
     const refresh = await waitForControl(({ request }) => request.type === "list_project_models" && !request.cursor && request.request_id !== first.request.request_id);
     replyModelPage(refresh, [ALPHA_LAUNCH, GAMMA_LAUNCH]);
-    await expect.element(launchModelChoice(screen, GAMMA)).toBeVisible();
+    await expect.element(modelChoice(screen, GAMMA)).toBeVisible();
     await expect.element(alpha).toBeVisible();
     await expect.element(beta).not.toBeInTheDocument();
     await expect.element(more).not.toBeInTheDocument();
@@ -1570,7 +1572,7 @@ test("launch catalog trims thinking for a changed model and restores a different
     await chooseHighThinking(screen);
     await expectLaunchPreset(screen, ALPHA, "high");
     await showLaunchModels(screen);
-    await launchModelChoice(screen, BETA).click();
+    await modelChoice(screen, BETA).click();
     await expectLaunchPreset(screen, BETA, "off");
     await showThinking(screen);
     const levels = screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button");
@@ -1606,11 +1608,11 @@ test("launch catalog resets overrides and drops a late model page from a replace
     const fresh = await waitForControl(({ route, request }) => route.target.kind === "control" && route.target.control_runtime_id === replacement
       && request.type === "list_project_models" && !request.cursor);
     replyModelPage(fresh, [ALPHA_LAUNCH, GAMMA_LAUNCH]);
-    const gamma = launchModelChoice(screen, GAMMA);
+    const gamma = modelChoice(screen, GAMMA);
     await expect.element(gamma).toBeVisible();
     replyModelPage(late, [BETA_LAUNCH], "ignored-cursor");
     await expect.element(gamma).toBeVisible();
-    await expect.element(launchModelChoice(screen, BETA)).not.toBeInTheDocument();
+    await expect.element(modelChoice(screen, BETA)).not.toBeInTheDocument();
     await expect.element(more).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
@@ -2242,7 +2244,7 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
   try {
     await expectLaunchPreset(screen, ALPHA, "medium");
     await showLaunchModels(screen);
-    await launchModelChoice(screen, GAMMA).click();
+    await modelChoice(screen, GAMMA).click();
     await expectLaunchPreset(screen, GAMMA, "medium");
     await chooseHighThinking(screen);
     await expectLaunchPreset(screen, GAMMA, "high");

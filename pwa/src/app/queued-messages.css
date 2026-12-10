@@ -16,6 +16,8 @@
 
 /* 标题行整行为折叠按钮：标题、计数与箭头，44 点击区；折叠的是下方整段列表。 */
 .pwa-ui-scope .pwa-queued-messages-toggle {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -27,16 +29,23 @@
   text-align: left;
 }
 
+/* 抽屉仍裁切内容；底色与外框都在 44px 的完整命中区内。 */
+.pwa-queued-messages-toggle::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: var(--pwa-space-2xs);
+  border-radius: var(--pwa-radius-lg);
+  pointer-events: none;
+}
+
 @media (hover: hover) {
-  .pwa-ui-scope .pwa-queued-messages-toggle:hover { background: var(--pwa-hover); }
+  .pwa-queued-messages-toggle:hover::after { background: var(--pwa-hover); }
 }
 
-.pwa-ui-scope .pwa-queued-messages-toggle:active { background: var(--pwa-hover); }
-
-.pwa-ui-scope .pwa-queued-messages-toggle:focus-visible {
-  outline: 2px solid var(--pwa-accent);
-  outline-offset: -2px;
-}
+.pwa-queued-messages-toggle:active::after { background: var(--pwa-hover); }
+.pwa-ui-scope .pwa-queued-messages-toggle:focus-visible { outline: none; }
+.pwa-queued-messages-toggle:focus-visible::after { outline: 2px solid var(--pwa-accent); }
 
 .pwa-queued-messages-title {
   flex: 1 1 auto;

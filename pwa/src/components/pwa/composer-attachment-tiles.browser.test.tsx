@@ -39,6 +39,56 @@ test("keeps every tile on one scrolling row without folding, so each remove stay
   }
 });
 
+test("file and image remove badges use neutral theme colors without shrinking their keyboard targets", async () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 32;
+  const drawing = canvas.getContext("2d")!;
+  drawing.fillStyle = "white";
+  drawing.fillRect(0, 0, 32, 32);
+  drawing.fillStyle = "black";
+  drawing.fillRect(16, 0, 16, 32);
+  const data = canvas.toDataURL("image/jpeg").split(",")[1]!;
+  const image = { ...file, id: "image", fileName: "preview.jpg", preview: { mime_type: "image/jpeg" as const, data, byte_length: atob(data).length, width: 32, height: 32 } };
+  const onRemove = vi.fn();
+  const screen = await renderPwa(<Card><ComposerAttachmentTiles items={[file, image]} onRemove={onRemove} /></Card>);
+  const root = document.documentElement;
+  const previousScheme = root.getAttribute("data-mantine-color-scheme");
+  try {
+    const buttons = [screen.getByRole("button", { name: "Remove notes.txt", exact: true }), screen.getByRole("button", { name: "Remove preview.jpg", exact: true })];
+    await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-attachment-tile-image")?.naturalWidth).toBe(32);
+    const probe = document.createElement("span");
+    probe.style.color = "var(--pwa-secondary)";
+    probe.style.backgroundColor = "var(--pwa-surface)";
+    probe.style.outlineColor = "var(--pwa-accent)";
+    buttons[0]!.element().parentElement!.append(probe);
+    for (const scheme of ["light", "dark"]) {
+      root.setAttribute("data-mantine-color-scheme", scheme);
+      const palette = getComputedStyle(probe);
+      for (const button of buttons) {
+        const badge = button.element().querySelector(".pwa-attachment-tile-badge")!;
+        const box = button.element().getBoundingClientRect();
+        const visual = badge.getBoundingClientRect();
+        expect([box.width, box.height, visual.width, visual.height]).toEqual([44, 44, 20, 20]);
+        expect(getComputedStyle(badge).backgroundColor).toBe(palette.backgroundColor);
+        expect(getComputedStyle(badge.querySelector("svg")!).color).toBe(palette.color);
+        expect(getComputedStyle(badge).boxShadow).toContain("inset");
+      }
+    }
+    await userEvent.keyboard("{Tab}");
+    await expect.element(buttons[0]!).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(buttons[1]!).toHaveFocus();
+    const focus = getComputedStyle(buttons[1]!.element());
+    expect([focus.outlineStyle, focus.outlineWidth, focus.outlineColor]).toEqual(["solid", "2px", getComputedStyle(probe).outlineColor]);
+    await userEvent.keyboard("{Enter}");
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith("image");
+  } finally {
+    if (previousScheme === null) root.removeAttribute("data-mantine-color-scheme");
+    else root.setAttribute("data-mantine-color-scheme", previousScheme);
+    await screen.unmount();
+  }
+});
+
 test("gives the file name and status as a native hint without a custom tooltip", async () => {
   const screen = await renderPwa(<Card><ComposerAttachmentTiles items={[file, { ...file, id: "paused", fileName: "paused.bin", status: "paused", receivedBytes: 1024 }]} onRemove={() => {}} /></Card>);
   try {

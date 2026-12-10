@@ -33,7 +33,7 @@ function StatusPreferenceToggle() {
 function Layout({ overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, chatMode = false }: { overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; chatMode?: boolean }) {
   const settings = useSettingsRoute();
   const chat = chatMode ? { online: [], offline: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {}, onMoreSlots() {} } : undefined;
-  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: true }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
+  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: true, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
     {/* 与正式会话共用消息内边距、浮动 footer、Composer 卡片和 Latest，不给夹具另造居中规则。 */}
     <div className="pwa-message-list"><div data-reading-content>Conversation{togglePreference ? <StatusPreferenceToggle /> : null}</div></div>
     <div className="pwa-chat-footer">
@@ -412,8 +412,9 @@ test("the chat status card fades in while the desktop reading lane makes room", 
   expect(main.hasAttribute("data-chat-status-card")).toBe(true);
   const card = layoutElement(".pwa-session-status-card");
   const transition = (element: HTMLElement, property: string) => element.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === property);
-  const motion = [transition(body, "padding-right"), transition(notices, "right"), transition(card, "opacity")];
-  expect(motion.map(animation => animation?.effect?.getTiming().duration)).toEqual([1000, 1000, 1000]);
+  const title = layoutElement(".pwa-title-bar");
+  const motion = [transition(body, "padding-right"), transition(notices, "right"), transition(card, "opacity"), transition(title, "padding-left")];
+  expect(motion.map(animation => animation?.effect?.getTiming().duration)).toEqual([1000, 1000, 1000, 1000]);
   for (const animation of motion) animation!.currentTime = 500;
   const during = parseFloat(getComputedStyle(body).paddingRight);
   const opacity = parseFloat(getComputedStyle(card).opacity);
@@ -424,6 +425,27 @@ test("the chat status card fades in while the desktop reading lane makes room", 
   for (const animation of motion) animation!.finish();
   expect(parseFloat(getComputedStyle(body).paddingRight)).toBe(from + 272);
   expect(Math.round(card.getBoundingClientRect().left - layoutElement(".pwa-message-list").getBoundingClientRect().right)).toBe(12);
+});
+
+test("desktop chat heading follows the reading lane as sidebar and status card visibility change", async () => {
+  await page.viewport(1600, 900);
+  const screen = await renderLayout({ chatMode: true, togglePreference: true });
+  const start = (selector: string) => layoutElement(selector).getBoundingClientRect().left;
+  const expectAligned = async () => {
+    await expect.poll(() => Math.max(...[".pwa-title-bar-name", ".pwa-title-bar-heading .pwa-title-bar-project", ".pwa-composer-card"]
+      .map(selector => Math.abs(start(selector) - start("[data-reading-content]"))))).toBeLessThan(1);
+  };
+  await expectAligned();
+  const stickyRight = layoutElement(".pwa-title-bar-actions").getBoundingClientRect().right;
+  await screen.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+  await expectAligned();
+  await screen.getByRole("button", { name: "Toggle session status card", exact: true }).click();
+  await expect.poll(() => layoutElement(".pwa-main").hasAttribute("data-chat-status-card")).toBe(false);
+  await expectAligned();
+  expect(layoutElement(".pwa-title-bar-actions").getBoundingClientRect().right).toBeCloseTo(stickyRight);
+  await screen.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+  await expect.poll(() => layoutElement(".pwa-root").hasAttribute("data-sidebar-collapsed")).toBe(false);
+  await expectAligned();
 });
 
 test("mobile left-swipe preview rolls back without history, then commits and closes by system Back", async () => {

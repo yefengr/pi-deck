@@ -31,9 +31,20 @@ async function scrollSettingsSection(layout: SceneLayout, heading: string) {
   }).toBe(true);
 }
 
+async function showAppearanceFocus() {
+  const appearance = page.getByRole("region", { name: "外观", exact: true });
+  const radio = await appearance.getByRole("radio").first().findElement() as HTMLInputElement;
+  await userEvent.keyboard("{Tab}");
+  radio.focus({ preventScroll: true });
+  expect(radio.matches(":focus-visible")).toBe(true);
+  const visual = getComputedStyle(radio.closest(".pwa-settings-choice")!, "::after");
+  expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset]).toEqual(["solid", "2px", "0px"]);
+}
+
 sceneTest("desktop", "桌面设置：从外观到关于，并查看键盘快捷键", async () => {
   const screen = await openSettings("desktop");
   await expect.element(screen.getByRole("region", { name: "外观" })).toBeVisible();
+  await showAppearanceFocus();
   await captureScene("desktop-appearance-and-workspace");
   await scrollSettingsSection("desktop", "语言");
   await captureScene("desktop-language-keyboard-and-connection");
@@ -49,6 +60,7 @@ sceneTest("desktop", "桌面设置：从外观到关于，并查看键盘快捷�
 sceneTest("mobile", "移动设置：深色首屏、键盘与 Relay、浏览器数据", async () => {
   const screen = await openSettings("mobile", { appearance: "dark" });
   await expect.element(screen.getByRole("region", { name: "字体大小" })).toBeVisible();
+  await showAppearanceFocus();
   await captureScene("mobile-appearance-dark");
   await scrollSettingsSection("mobile", "工作区");
   await captureScene("mobile-workspace-language-and-keyboard");

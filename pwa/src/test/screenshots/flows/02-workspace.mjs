@@ -1,9 +1,9 @@
 import { expect } from "playwright/test";
 import { DEMO_COMPUTER, DEMO_PROJECT, DEMO_TITLE } from "../shared/demo-data.ts";
 import { DEMO_LAUNCH_ALTERNATIVE, DEMO_LAUNCH_MODEL, DEMO_LAUNCH_PROMPT, DEMO_LAUNCH_SKILL } from "../shared/launch-catalog-fixture.ts";
-import { COMPANION_COMPUTER, COMPANION_PROJECT_NAME, COMPANION_REPLY, COMPANION_TITLE } from "../shared/recording-scenario.ts";
+import { COMPANION_COMPUTER, COMPANION_PROJECT_NAME, COMPANION_REPLY } from "../shared/recording-scenario.ts";
 
-const companionTarget = `${COMPANION_COMPUTER} · ${COMPANION_PROJECT_NAME}`;
+const sessionSelect = ".pwa-chat-session-select";
 const renamedComputer = "开发工作站";
 
 function expectNoWorkerRequests({ control: { requests } }) {
@@ -21,7 +21,7 @@ async function checkComputerManagement({ page, mobile, navigation, openNavigatio
   const demoRow = navigation.getByTestId("chat-session-row").filter({ hasText: DEMO_TITLE });
   const expectRenamedRow = async () => {
     await expect(demoRow).toHaveAttribute("data-liveness", "online");
-    await expect(demoRow).toContainText(`${renamedComputer} · ${DEMO_PROJECT.name}`);
+    await expect(demoRow.locator(".pwa-chat-session-copy > span")).toContainText(renamedComputer);
   };
   const openManagement = async (computer) => {
     await expect(entry).toContainText("2/2 台在线");
@@ -82,8 +82,8 @@ export async function runWorkspace({ page, url, layout, step }) {
   const navigationToggle = main.getByRole("button", { name: "打开导航", exact: true });
   const sheet = page.locator(".pwa-session-sheet");
   const online = navigation.getByRole("region", { name: "在线会话", exact: true });
-  // 尚未打开的会话可能仅显示项目名；按电脑与项目定位，不把回退文案当成缓存标题。
-  const companionRow = online.getByTestId("chat-session-row").filter({ hasText: companionTarget });
+  // 每台电脑在此场景各有一条在线会话；主标题变化不影响按电脑定位。
+  const companionRow = online.getByTestId("chat-session-row").filter({ has: page.locator(`${sessionSelect}[aria-description^="${COMPANION_COMPUTER}"]`) });
   const target = main.getByTestId("chat-target-computer");
   const projectTarget = main.getByTestId("chat-target-project");
   const send = main.getByTestId("chat-first-send");
@@ -92,7 +92,7 @@ export async function runWorkspace({ page, url, layout, step }) {
   const audit = () => page.evaluate(() => window.__pwaRecording.snapshot());
   const inspectionCount = async () => (await audit()).control.responses.inspect_project_launch_result ?? 0;
   const readyCount = async () => (await audit()).session.responses.session_ready ?? 0;
-  const sessionButton = (title) => online.getByRole("button", { name: title, exact: true });
+  const demoSession = online.locator(`${sessionSelect}[aria-description^="${DEMO_COMPUTER}"]`);
   const assertLive = async (title) => {
     if (mobile) await expect(main.locator(".pwa-session-trigger-title")).toHaveText(title);
     else await expect(main.getByRole("heading", { name: title, exact: true })).toBeVisible();
@@ -108,11 +108,11 @@ export async function runWorkspace({ page, url, layout, step }) {
     await page.goto(url);
     await assertLive(DEMO_TITLE);
     await expect.poll(readyCount).toBeGreaterThan(0);
-    if (!mobile) await expect(sessionButton(DEMO_TITLE)).toHaveAttribute("aria-current", "true");
+    if (!mobile) await expect(demoSession).toHaveAttribute("aria-current", "true");
   });
   if (mobile) await step("打开移动导航，找到当前会话和新会话入口", async () => {
     await openNavigation();
-    await expect(sessionButton(DEMO_TITLE)).toHaveAttribute("aria-current", "true");
+    await expect(demoSession).toHaveAttribute("aria-current", "true");
     await expect(navigation.getByTestId("chat-new")).toBeVisible();
   });
   await step("打开新会话，不发送消息", async () => {
@@ -156,8 +156,8 @@ export async function runWorkspace({ page, url, layout, step }) {
     const settings = page.getByRole("region", { name: "模型与思考", exact: true });
     await action(modelChip(DEMO_LAUNCH_MODEL));
     await action(settings.getByRole("button", { name: /^切换模型/ }));
-    await expect(settings.getByRole("button", { name: /demo \/ Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-    await action(settings.getByRole("button", { name: /local \/ Cedar Code/ }));
+    await expect(settings.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+    await action(settings.getByRole("button", { name: /^Cedar Code/ }));
     await action(modelChip(DEMO_LAUNCH_ALTERNATIVE));
     await action(settings.getByRole("button", { name: /^思考级别/ }));
     const levels = settings.getByRole("group", { name: "思考级别", exact: true });
@@ -214,9 +214,10 @@ export async function runWorkspace({ page, url, layout, step }) {
   await step("切换到设计电脑的在线会话，等待新握手和正文", async () => {
     await expect(companionRow).toHaveAttribute("data-liveness", "online");
     const before = await readyCount();
-    await action(companionRow.locator(".pwa-chat-session-select"));
+    await action(companionRow.locator(sessionSelect));
     if (mobile) await expect(sheet).toHaveCount(0);
-    await assertLive(COMPANION_TITLE);
+    // 未命名会话的顶栏回退到项目名，首条正文不是顶栏标题。
+    await assertLive(COMPANION_PROJECT_NAME);
     await expect(main.locator(".pwa-message.assistant").getByText(COMPANION_REPLY, { exact: true })).toBeVisible();
     await expect.poll(readyCount).toBeGreaterThan(before);
   });

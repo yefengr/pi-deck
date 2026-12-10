@@ -7,6 +7,7 @@ import { FileTextContent, type DocumentHeading } from "./file-text-content";
 import { ReaderDocument } from "./reader-document";
 import { ReaderToc } from "./reader-toc";
 import { ReaderShell } from "./reader-shell";
+import { MarkdownContent } from "./timeline-content";
 import "./published-files.css";
 
 const markdown = '# Same\n\n## Same\n\n```md\n# fake\n```\n\nSetext\n---\n\n### **Strong** `code` [link](https://example.test)\n\n#### excluded';
@@ -153,6 +154,35 @@ test.each([320, 1280])("file metadata shares one toolbar with preview actions at
   } finally {
     await screen.unmount();
     await page.viewport(1280, 900);
+  }
+});
+
+test.each([288, 680])("document Markdown opens up section and embedded block spacing without changing chat at %ipx", async width => {
+  const text = ["# Title", "Opening paragraph", "# Section", "Section paragraph", "## Topic", "Topic paragraph",
+    "### Detail", "Detail paragraph", "#### Note", "Before code", "```ts\nconst value = 1;\n```", "Between blocks",
+    "| Column |\n| --- |\n| Cell |", "After table"].join("\n\n");
+  const screen = await renderPwa(<div style={{ width }}><ReaderDocument text={text} markdown /><MarkdownContent text={text} /></div>);
+  try {
+    const reader = document.querySelector<HTMLElement>(".pwa-file-markdown")!;
+    const chat = document.querySelector<HTMLElement>(".pwa-markdown:not(.pwa-file-markdown)")!;
+    const gap = (before: Element, after: Element) => Math.round(after.getBoundingClientRect().top - before.getBoundingClientRect().bottom);
+    for (const [body, above, below, around] of [[reader, [32, 32, 24, 24], [12, 12, 8, 8, 8], 12], [chat, [16, 16, 16, 16], [8, 8, 8, 8, 8], 8]] as const) {
+      const headings = [...body.querySelectorAll(":scope > :is(h1, h2, h3, h4)")];
+      expect(headings).toHaveLength(5);
+      expect(getComputedStyle(headings[0]!).marginTop).toBe("0px");
+      expect(headings.slice(1).map(heading => gap(heading.previousElementSibling!, heading))).toEqual(above);
+      expect(headings.map(heading => gap(heading, heading.nextElementSibling!))).toEqual(below);
+      const blocks = body.querySelectorAll(":scope > :is(.pwa-code-block, .pwa-markdown-table)");
+      expect(blocks).toHaveLength(2);
+      for (const block of blocks) {
+        expect(gap(block.previousElementSibling!, block)).toBe(around);
+        expect(gap(block, block.nextElementSibling!)).toBe(around);
+      }
+      expect(body.clientWidth).toBe(width);
+      expect(body.scrollWidth).toBe(body.clientWidth);
+    }
+  } finally {
+    await screen.unmount();
   }
 });
 

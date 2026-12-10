@@ -23,15 +23,17 @@
 /* 行类按下态（触屏）：usePwaPressFeedback 延迟标记 data-pwa-pressed，滚动起手不闪；底色统一为 neutral-active，
    盖过 hover 与 selected。延迟结束即直接显示、不再淡入；松开后标记 data-pwa-press-release，以 press-out 淡出。
    有真实悬停的设备仍用各自的 :active 规则。 */
-.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-settings-choice, .pwa-settings-row-button, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-queued-messages-toggle, .pwa-attachment-open)[data-pwa-pressed]:not(:disabled):not([data-disabled]),
+.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-attachment-open)[data-pwa-pressed]:not(:disabled):not([data-disabled]),
 .pwa-ui-scope .pwa-root .pwa-peer-card:has(> .pwa-computer-select[data-pwa-pressed]) { background: var(--pwa-neutral-active); transition-duration: 0ms; }
-/* 底色画在伪元素上的入口：菜单项、模型标签与移动标题区的导航入口。 */
+/* 底色画在伪元素上的入口：设置与队列行、菜单项、模型标签与移动标题区的导航入口。 */
+.pwa-ui-scope .pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button, .pwa-queued-messages-toggle)[data-pwa-pressed]:not(:disabled):not([data-disabled])::after,
 .pwa-ui-scope .pwa-root .pwa-composer-panel-item[data-pwa-pressed]:not(:disabled)::before,
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item][data-pwa-pressed]:not(:disabled):not([data-disabled])::before,
 .pwa-ui-scope .pwa-root .pwa-composer-model[data-pwa-pressed]:not(:disabled)::before,
 .pwa-ui-scope .pwa-root .pwa-session-trigger[data-pwa-pressed] .pwa-session-trigger-icon::before { background: var(--pwa-neutral-active); transition-duration: 0ms; }
-.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-settings-choice, .pwa-settings-row-button, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-queued-messages-toggle, .pwa-attachment-open)[data-pwa-press-release],
+.pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-timeline-toggle, .pwa-thinking-tail-action, .pwa-thinking-process-row-action, .pwa-attachment-open)[data-pwa-press-release],
 .pwa-ui-scope .pwa-root .pwa-peer-card:has(> .pwa-computer-select[data-pwa-press-release]),
+.pwa-ui-scope .pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button, .pwa-queued-messages-toggle)[data-pwa-press-release]::after,
 .pwa-ui-scope .pwa-root .pwa-composer-panel-item[data-pwa-press-release]::before,
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item][data-pwa-press-release]::before,
 .pwa-ui-scope .pwa-root .pwa-composer-model[data-pwa-press-release]::before,
@@ -71,7 +73,7 @@
 .pwa-ui-scope .mantine-Switch-thumb { transition: inset-inline-start var(--pwa-duration-toggle) var(--pwa-ease-content); }
 .pwa-ui-scope .mantine-Switch-track { transition: background-color var(--pwa-duration-toggle-track) var(--pwa-ease-standard), border-color var(--pwa-duration-toggle-track) var(--pwa-ease-standard); }
 
-/* 视觉底与完整命中区分离：细指针单行可画成40高，目标仍至少44且不相互覆盖。
+/* 视觉底与完整命中区分离；给外侧焦点轮廓留足空间，避免被菜单滚区裁掉。
    双行或完整长名称按内容撑高，不能为了紧凑裁掉文字。 */
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item] {
   position: relative;
@@ -84,24 +86,23 @@
   content: "";
   position: absolute;
   z-index: -1;
-  inset: var(--pwa-menu-visual-inset) 0;
+  inset: var(--pwa-menu-visual-inset);
   border-radius: inherit;
   background: transparent;
   pointer-events: none;
 }
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item]:focus-visible { outline: none; }
-.pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item]:focus-visible::before { box-shadow: inset 0 0 0 2px var(--pwa-accent); }
+.pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item]:focus-visible:where(:not(:disabled):not([data-disabled]))::before { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item]:where(:focus-visible, [data-hovered]):where(:not(:disabled):not([data-disabled]))::before { background: var(--pwa-hover); }
 @media (hover: hover) {
   .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item]:where(:hover):where(:not(:disabled):not([data-disabled]))::before { background: var(--pwa-hover); }
 }
-.pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item][data-selected]::before { background: var(--pwa-selected); }
+.pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item]:is([data-selected], [data-reader-current="true"])::before { background: var(--pwa-selected); }
 
 @media (hover: hover) and (pointer: fine) {
   :root {
     --pwa-menu-row-padding: 4px;
     --pwa-navigation-row-padding: 4px;
-    --pwa-menu-visual-inset: 2px;
     --pwa-button-height: 36px;
     --pwa-button-radius: var(--pwa-radius-md);
     --pwa-chip-radius: var(--pwa-radius-md);
@@ -112,7 +113,6 @@
   :root {
     --pwa-menu-row-padding: 6px;
     --pwa-navigation-row-padding: 6px;
-    --pwa-menu-visual-inset: 0px;
     --pwa-button-height: var(--pwa-hit-target);
     --pwa-button-radius: var(--pwa-radius-toast);
     --pwa-chip-radius: var(--pwa-radius-pill);

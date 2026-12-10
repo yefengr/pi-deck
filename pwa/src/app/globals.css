@@ -173,7 +173,9 @@ body:has(.pwa-root) { overflow: hidden; }
   background: transparent;
   transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard), border-color var(--pwa-duration-fade) var(--pwa-ease-standard);
 }
-.pwa-ui-scope .pwa-icon-button:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -4px; }
+/* 焦点描在视觉圆外，独立于按压缩放的底色层。 */
+.pwa-ui-scope .pwa-icon-button:focus-visible { outline: none; }
+.pwa-ui-scope .pwa-icon-button:focus-visible::after { content: ""; position: absolute; inset: 4px; border-radius: inherit; outline: 2px solid var(--pwa-accent); pointer-events: none; }
 @media (hover: hover) { .pwa-ui-scope .pwa-icon-button:hover:not(:disabled):not([data-disabled]) { color: var(--pwa-ink); background: transparent; } }
 @media (hover: hover) { .pwa-ui-scope .pwa-icon-button:hover:not(:disabled):not([data-disabled])::before { background: var(--pwa-hover); } }
 .pwa-ui-scope .pwa-icon-button:active:not(:disabled):not([data-disabled])::before { background: var(--pwa-neutral-active); }
@@ -321,7 +323,8 @@ body:has(.pwa-root) { overflow: hidden; }
 @media (hover: hover) { .pwa-ui-scope .pwa-composer-model:hover:not(:disabled)::before { background: var(--pwa-hover); } }
 @media (hover: hover) { .pwa-ui-scope .pwa-composer-model:active:not(:disabled)::before { background: var(--pwa-neutral-active); } }
 @media (hover: hover) { .pwa-ui-scope .pwa-composer-model:hover:not(:disabled) { color: var(--pwa-ink); } }
-.pwa-ui-scope .pwa-composer-model:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -6px; }
+.pwa-ui-scope .pwa-composer-model:focus-visible { outline: none; }
+.pwa-ui-scope .pwa-composer-model:focus-visible::before { outline: 2px solid var(--pwa-accent); }
 .pwa-ui-scope .pwa-composer-model:disabled { cursor: default; }
 .pwa-ui-scope .pwa-composer-model > svg { flex: 0 0 auto; }
 .pwa-composer-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -400,10 +403,17 @@ body:has(.pwa-root) { overflow: hidden; }
 /* 带行首图标的单选行，分隔线从文字起（内边距 16＋图标 20＋间隔 10），图标读作一列；右端仍内缩 16。 */
 .pwa-root .pwa-settings-choice + .pwa-settings-choice::before { left: 46px; }
 /* 单选行：行首图标、主副文字，选中项行尾为 accent 对勾；原生 radio 只在视觉上隐藏，读屏、方向键与表单语义不变，键盘聚焦时整行显示焦点轮廓。 */
-.pwa-root .pwa-settings-choice { display: block; cursor: pointer; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
-@media (hover: hover) { .pwa-root .pwa-settings-choice:hover { background: var(--pwa-hover); } }
-@media (hover: hover) { .pwa-root .pwa-settings-choice:active { background: var(--pwa-neutral-active); } }
-.pwa-root .pwa-settings-choice:has(.mantine-Radio-radio:focus-visible) { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
+.pwa-root .pwa-settings-choice { display: block; cursor: pointer; }
+/* 给分组裁切内的状态底留出外框空间，整行仍可点击，分隔线由 ::before 独立绘制。 */
+.pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button) { isolation: isolate; }
+.pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button)::after { content: ""; position: absolute; z-index: -1; inset: var(--pwa-space-2xs); border-radius: var(--pwa-radius-lg); pointer-events: none; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+@media (hover: hover) {
+  .pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button):hover::after { background: var(--pwa-hover); }
+  .pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button):active::after { background: var(--pwa-neutral-active); }
+}
+.pwa-ui-scope .pwa-settings-row-button:focus-visible { outline: none; }
+.pwa-root .pwa-settings-choice:has(.mantine-Radio-radio:focus-visible)::after,
+.pwa-root .pwa-settings-row-button:focus-visible::after { outline: 2px solid var(--pwa-accent); }
 .pwa-root .pwa-settings-choice .mantine-Radio-body { display: flex; align-items: center; gap: 10px; }
 .pwa-root .pwa-settings-choice .mantine-Radio-inner { position: absolute; inset: 0; width: auto; height: auto; opacity: 0; }
 .pwa-root .pwa-settings-choice .mantine-Radio-radio { width: 100%; height: 100%; margin: 0; border-radius: 0; cursor: pointer; }
@@ -422,10 +432,7 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-settings-choice-text strong { font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
 .pwa-settings-choice-text small { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
 /* 跳转行：整行是按钮，右侧为 secondary 箭头。 */
-.pwa-root .pwa-settings-row-button { text-align: left; cursor: pointer; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
-@media (hover: hover) { .pwa-root .pwa-settings-row-button:hover { background: var(--pwa-hover); } }
-@media (hover: hover) { .pwa-root .pwa-settings-row-button:active { background: var(--pwa-neutral-active); } }
-.pwa-root .pwa-settings-row-button:focus-visible { outline-offset: -2px; }
+.pwa-root .pwa-settings-row-button { text-align: left; cursor: pointer; }
 .pwa-root .pwa-settings-row-label { min-width: 0; flex: 1; }
 .pwa-root .pwa-settings-row-chevron { flex: 0 0 auto; color: var(--pwa-secondary); }
 /* 操作分组：内边距 16，按钮纵向排列、相距 8（相邻独立按钮）。 */
@@ -580,6 +587,9 @@ body:has(.pwa-root) { overflow: hidden; }
  * Toast 圆角，只给错误图标着色，正文中性色；文字换行时圆角改为 16。与 Toast 同时出现时错误在上、Toast 在下。
  */
 .pwa-status-error { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; width: min(400px, calc(100% - 2 * var(--pwa-gutter))); min-height: var(--pwa-hit-target); margin: 8px auto 0; padding: 0 0 0 12px; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-toast); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-float); font: var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+@media not all and (max-width: 767.98px) {
+  .pwa-main-notices > .pwa-status-error { width: fit-content; max-width: min(400px, calc(100% - 2 * var(--pwa-gutter))); }
+}
 .pwa-status-error[data-multiline] { border-radius: var(--pwa-radius-xl); }
 .pwa-status-error-icon { flex: 0 0 auto; color: var(--pwa-error); }
 .pwa-status-error > span { flex: 1 1 auto; min-width: 0; max-height: min(14dvh, 100px); padding-block: 10px; overflow-y: auto; overflow-wrap: anywhere; }
@@ -618,10 +628,11 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-operation-notifications .pwa-toast-error .pwa-toast-icon { color: var(--pwa-error); }
 .pwa-operation-notifications .pwa-operation-notification-message { color: inherit; font: inherit; overflow-wrap: anywhere; }
 .pwa-operation-notifications .pwa-toast-content { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-/* 操作按钮点击区 44，视觉底色仍为 36 高：底色画在上下各内缩 4 的伪元素上，焦点轮廓同样内缩。 */
+/* 操作按钮点击区 44，视觉底色仍为 36 高，焦点描在底色外沿。 */
 .pwa-operation-notifications .pwa-toast-action { position: relative; isolation: isolate; flex: 0 0 auto; white-space: nowrap; min-height: var(--pwa-hit-target); padding: 0 8px; border: 0; border-radius: var(--pwa-radius-md); color: var(--pwa-accent); background: transparent; font: inherit; font-weight: var(--pwa-weight-strong); cursor: pointer; }
 .pwa-operation-notifications .pwa-toast-action::before { content: ""; position: absolute; z-index: -1; inset: 4px 0; border-radius: var(--pwa-chip-radius); background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
-.pwa-operation-notifications .pwa-toast-action:focus-visible { outline-offset: -4px; }
+.pwa-ui-scope .pwa-operation-notifications .pwa-toast-action:focus-visible { outline: none; }
+.pwa-operation-notifications .pwa-toast-action:focus-visible::before { outline: 2px solid var(--pwa-accent); }
 @media (hover: hover) { .pwa-operation-notifications .pwa-toast-action:hover::before { background: var(--pwa-hover); } }
 .pwa-operation-notifications .pwa-operation-notification-close { flex: 0 0 var(--pwa-hit-target); width: var(--pwa-hit-target); min-width: var(--pwa-hit-target); height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); color: var(--pwa-secondary); }
 

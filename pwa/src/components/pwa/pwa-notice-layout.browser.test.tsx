@@ -59,6 +59,33 @@ test("prefers the Composer when dismissing the runtime notice without a prior fo
   }
 });
 
+test.each([1280, 390])("centers the local error and preserves its dismiss target at %dpx", async width => {
+  await page.viewport(width, 844);
+  const box = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+  const fixture = (message: string) => <PwaUiProvider><div className="pwa-root"><main className="pwa-main">
+    <div className="pwa-main-notices"><PwaStatusError message={message} onDismiss={() => {}} /></div>
+  </main></div></PwaUiProvider>;
+  const screen = await render(fixture("Could not update local history."));
+  try {
+    const selector = ".pwa-status-error";
+    const short = box(selector);
+    const lane = box(".pwa-main-notices");
+    expect(Math.abs((short.left - lane.left) - (lane.right - short.right))).toBeLessThan(1);
+    const dismiss = box(".pwa-status-error-dismiss");
+    expect([dismiss.width, dismiss.height]).toEqual([44, 44]);
+    await screen.rerender(fixture("Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller."));
+    await expect.poll(() => document.querySelector(selector)?.hasAttribute("data-multiline")).toBe(true);
+    const long = box(selector);
+    if (width >= 768) {
+      expect(short.width).toBeLessThan(long.width);
+      expect(long.width).toBe(400);
+    } else {
+      expect(long.width).toBe(short.width);
+      expect(long.width).toBe(width - 32);
+    }
+  } finally { await screen.unmount(); }
+});
+
 // 软键盘交给浏览器：只有布局视口真实缩小（resizes-content、横屏、矮窗口）时，应用才需容纳在更矮的高度内。
 const viewports = [
   { width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 390, height: 500 },

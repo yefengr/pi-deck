@@ -105,7 +105,7 @@ export function TargetSelectionTray({ target, devices, onSelect, onMore, disable
 
 export function SessionEmptyContent({ offline = false, onManage }: { offline?: boolean; onManage?: () => void }) {
   const { t } = useI18n();
-  return <div className="pwa-chat-new-content">
+  return <div className="pwa-chat-new-content" data-offline={offline || undefined}>
     <BrandMark size={36} className="pwa-brand-mark pwa-chat-new-mark" />
     <h1>{offline ? t.chat.noOnlineComputers : t.chat.startNew}</h1>
     {offline ? <>

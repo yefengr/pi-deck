@@ -1,6 +1,11 @@
-/* 过程组：固定左状态槽、同字号单行省略，以及只出现在相邻明细之间的短竖线。
+/* 过程组：固定左状态槽、单行省略，以及只出现在相邻明细之间的短竖线。
    所有规则都限定在 .pwa-root .pwa-process-group 内，不影响时间线外复用的工具行样式。 */
 .pwa-root .pwa-process-group { min-width: 0; }
+/* 用组两端的透明留白叠在原外边距上，避免被相邻消息的较大外边距折叠掉；收起后不保留过渡。 */
+.pwa-root .pwa-process-group:has(> .pwa-process-details) { transition-property: padding-top, padding-bottom; transition-duration: var(--pwa-duration-collapse-out); transition-timing-function: var(--pwa-ease-content); }
+.pwa-root .pwa-process-group:has(> .pwa-process-details[data-open]) { padding-block: var(--pwa-space-2xs); transition-duration: var(--pwa-duration-collapse-in); }
+/* 上侧留白随视口带回时钟，底部留白随明细收拢。 */
+.pwa-root .pwa-process-group:has(> .pwa-process-details[data-exit="settle"]) { transition-duration: var(--pwa-duration-collapse-settle); transition-timing-function: var(--pwa-ease-content), var(--pwa-ease-settle); }
 
 /* 组头复用折叠按钮的 44px 点击区、悬停与焦点；无提示时保持三列，箭头始终贴右。 */
 .pwa-root .pwa-process-group .pwa-process-head {
@@ -22,8 +27,9 @@
 }
 .pwa-root .pwa-process-group .pwa-process-summary { color: var(--pwa-secondary); }
 .pwa-root .pwa-process-group .pwa-process-copy strong { min-width: 0; max-width: 45%; flex: 0 1 auto; overflow: hidden; color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); text-overflow: ellipsis; white-space: nowrap; }
-/* 组头与明细同字号：对象、目录与增删行数都用正文字号的等宽字体。 */
+/* 组头与明细采用同一层级：只将命令与文件路径缩到代码字号，搜索、通用参数、范围和计数保持原字号。 */
 .pwa-root .pwa-process-group :is(.pwa-tool-target, .pwa-tool-context, .pwa-tool-range, .pwa-tool-diff) { font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-mono); }
+.pwa-root .pwa-process-group [data-tool-code] { font-size: var(--pwa-text-code); }
 /* 思考标题保持斜体与中性色，运行状态只由状态槽表达。 */
 .pwa-root .pwa-process-group .pwa-process-thinking-heading { color: var(--pwa-secondary); font-style: italic; }
 .pwa-root .pwa-process-group .pwa-process-more { flex: none; color: var(--pwa-secondary); font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
@@ -46,8 +52,10 @@
 
 /* 明细：行紧邻排列、行间不留空隙，子行不再叠加时间线外边距。
    行高与常规按钮同一判定：纯细指针且可悬停时为 36，存在粗指针或不可悬停时保持 44 点击区；组头始终 44。 */
-.pwa-root .pwa-process-group .pwa-process-details { min-width: 0; }
-.pwa-root .pwa-process-group .pwa-process-entries { min-width: 0; display: grid; gap: 0; }
+/* 扩开横向裁切边界给外焦点框留空间，等量补回内边距，保持行宽与文字对齐。
+   上下留白放在被裁切的内容里，不阻碍折叠网格收至 0。 */
+.pwa-root .pwa-process-group .pwa-process-details { min-width: 0; margin-inline: calc(-1 * var(--pwa-space-pair)); }
+.pwa-root .pwa-process-group .pwa-process-entries { min-width: 0; display: grid; gap: 0; padding: var(--pwa-space-pair); isolation: isolate; }
 .pwa-root .pwa-process-group .pwa-process-entry { position: relative; min-width: 0; }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-timeline-row { margin: 0; }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { min-height: var(--pwa-button-height); font-size: var(--pwa-text-body); }
@@ -65,6 +73,9 @@
   background: var(--pwa-line);
   pointer-events: none;
 }
+/* 外焦点框盖在本行连接线上；仅抬起焦点行，避免下一个兄弟的连接线再盖住下边框。 */
+.pwa-root .pwa-process-group .pwa-process-entry :is(.pwa-tool-action, .pwa-thinking-process-row-action, .pwa-thinking-tail-action):focus-visible { position: relative; }
+.pwa-root .pwa-process-group .pwa-process-entry:has(:is(.pwa-tool-action, .pwa-thinking-process-row-action, .pwa-thinking-tail-action):focus-visible) { z-index: 1; }
 
 /* 标题已并入组头的运行中思考：本行只有尾部预览，不再连接上一行的图标列；预览尚未出现时整行不占位。 */
 .pwa-root .pwa-process-group .pwa-process-entry:has(> .pwa-thinking-process-row[data-heading-in-head])::before { content: none; }

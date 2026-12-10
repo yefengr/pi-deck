@@ -149,7 +149,7 @@ export function ComposerModelSettingsMenuPanel({
   const loadingVisible = frozen ? lastLoading : loading;
   const actionDisabled = !isOnline || pendingAction !== null;
   const currentModelLabel = currentModel ? modelLabel(currentModel) : currentModelFallback || c.currentModelUnavailable;
-  if (view === "models") return <div ref={panelRef} className="pwa-command-menu-panel" role="group" aria-label={c.changeModel}>
+  if (view === "models") return <div ref={panelRef} className="pwa-command-menu-panel pwa-composer-model-options" role="group" aria-label={c.changeModel}>
     <div className="pwa-command-subview-header">
       <ComposerPanelItem className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} onClick={() => changeView("models", onBack)}>{t.common.back}</ComposerPanelItem>
       <div className="pwa-command-menu-heading">{c.changeModel}</div>
@@ -159,7 +159,7 @@ export function ComposerModelSettingsMenuPanel({
     {models.length ? models.map((model) => {
       const selected = currentModel?.provider === model.provider && currentModel.id === model.id;
       return <ComposerPanelItem className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} aria-pressed={selected} key={`${model.provider}:${model.id}`} disabled={actionDisabled} leftSection={<Cpu size={16} />} rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={c.currentModel} /> : null} onClick={() => onSetModel(model)}>
-        <span className="pwa-command-copy"><span>{modelLabel(model)}</span><small>{model.id}</small></span>
+        <span className="pwa-command-copy"><span>{model.name.trim() || model.id}</span><small>{model.provider} · {model.id}</small></span>
       </ComposerPanelItem>;
     }) : modelsStatus === "success" && !loadingVisible ? <p className="pwa-command-empty">{c.noModels}</p> : null}
     {modelsHasMore ? <ComposerPanelItem className="pwa-command-row" disabled={actionDisabled || modelsStatus === "loading" || !onMoreModels} onClick={onMoreModels}>{c.moreModels}</ComposerPanelItem> : null}
