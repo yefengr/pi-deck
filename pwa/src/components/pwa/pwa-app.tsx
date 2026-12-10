@@ -2103,11 +2103,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   // 未打开会话时的等待用主区骨架屏；已打开会话时骨架行显示在消息列表内，列表保持挂载以免打断滚动锚点。
   const mainLoading = liveViewActive && !displayEndpoint && !detachedLive && !stopPending;
   const skeletonVisible = useDelayedVisibility(mainLoading);
-  const delayedSessionSkeleton = useDelayedVisibility(sessionLoading);
-  const [skeletonView, setSkeletonView] = useState({ visible: false, generation: timelineEntryGeneration });
-  if (skeletonView.visible !== delayedSessionSkeleton) setSkeletonView({ visible: delayedSessionSkeleton, generation: timelineEntryGeneration });
-  // 最短展示期只属于等过的会话，不挡住换代后已经就绪的空内容。
-  const sessionSkeletonVisible = delayedSessionSkeleton && skeletonView.generation === timelineEntryGeneration;
+  // 加载延迟与最短展示期只属于当前会话，不延续到接管的新会话。
+  const sessionSkeletonVisible = useDelayedVisibility(sessionLoading, undefined, undefined, timelineEntryGeneration);
   // 未打开会话时（没有在线 Pi、等待选择或等待快照），标题区与连接提示条只反映 Relay 与网络；没有可连接的 Pi 不是连接故障。
   const liveSessionShown = !coldLaunch && selectedHistory === null && !stopPending && !detachedLive && Boolean(activeDevice && displayEndpoint);
   const recoveryFailed = catchupFailed && !catchingUp;

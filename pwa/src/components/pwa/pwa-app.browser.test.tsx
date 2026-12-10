@@ -1115,6 +1115,62 @@ test("auto-enters the only online session, then stays in a new draft without sta
   } finally { await screen.unmount(); }
 });
 
+test.each(["slow", "fast"] as const)("switching between loading sessions gives B its own skeleton timing (%s)", async (mode) => {
+  const screen = await renderPwa(<PwaApp />);
+  const nextName = "Other session";
+  const nextRow = screen.getByRole("button", { name: nextName, exact: true });
+  const nextTitle = screen.getByRole("heading", { name: nextName, exact: true });
+  const empty = screen.getByRole("heading", { name: "Start a new session", exact: true });
+  const skeletonRows = () => [...document.querySelectorAll(".pwa-skeleton-rows .pwa-skeleton")].filter(row => {
+    const { width, height } = row.getBoundingClientRect();
+    return width > 0 && height > 0;
+  }).length;
+  const advance = (ms: number) => flushSync(() => vi.advanceTimersByTime(ms));
+  try {
+    await discoverDevice(true);
+    const channel = await waitForHello();
+    harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
+      endpoint: { endpoint_id: crypto.randomUUID(), runtime_instance_id: crypto.randomUUID(), metadata: { name: nextName } } });
+    await expect.element(nextRow).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Test session", exact: true })).toBeVisible();
+    await expect.poll(skeletonRows).toBe(3);
+    const list = document.querySelector(".pwa-message-list")!;
+
+    // 先观察到 A 的真实骨架，再固定 B 的计时；把真实退场动画推进到接管帧。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    flushSync(() => (nextRow.element() as HTMLButtonElement).click());
+    const outgoing = list.getAnimations().at(-1)!;
+    outgoing.finish();
+    // Vitest 的轮询也会推进假时钟，等待握手时不消耗 B 的 300ms。
+    await expect.poll(() => harness.channels[1]?.frames.some(frame => frame.type === "session_hello"), { interval: 0 }).toBe(true);
+    expect(channel.closed).toBe(true);
+    const nextChannel = harness.channels[1];
+    expect(nextTitle.query()).not.toBeNull();
+    expect(document.querySelector(".pwa-message-list")).toBe(list);
+    expect(list.querySelector(".pwa-skeleton-rows")).not.toBeNull();
+    expect(skeletonRows()).toBe(0);
+
+    advance(mode === "slow" ? 299 : 100);
+    expect(skeletonRows()).toBe(0);
+    if (mode === "slow") {
+      advance(1);
+      expect(skeletonRows(), "B has its own visible skeleton after 300 ms").toBe(3);
+    }
+    flushSync(() => readySession(nextChannel, true, NEW_SESSION));
+    if (mode === "slow") {
+      advance(499);
+      expect(skeletonRows()).toBe(3);
+      expect(empty.query()).toBeNull();
+      advance(1);
+    } else {
+      expect(empty.query()).not.toBeNull();
+      advance(500);
+    }
+    expect(skeletonRows()).toBe(0);
+    expect(empty.query()).not.toBeNull();
+  } finally { vi.useRealTimers(); await screen.unmount(); }
+});
+
 test("endpoint removal never opens another session implicitly", async () => {
   const { screen, channel } = await enterSession();
   try {
