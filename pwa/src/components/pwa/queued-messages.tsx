@@ -1,11 +1,13 @@
-import { Component, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Component, useContext, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { ActionIcon, UnstyledButton } from "@mantine/core";
 import { useI18n, type Messages } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 import { detachInPlace, useLeavingItems, withLeavingItems } from "./use-leaving-items";
 import { FLIP_KEY_ATTRIBUTE, useFlipLayout } from "./use-flip-layout";
 import { COMPOSER_COLUMN_SELECTOR, composerViewportBounds } from "./composer-inline-panel";
-import { ArrowUp, ChevronDown, CircleAlert, Clock, LoaderCircle, Paperclip, Pencil, X } from "lucide-react";
+import { ComposerQueueLayerContext } from "./composer-queue-layer";
+import { ArrowUp, CircleAlert, Clock, LoaderCircle, Paperclip, Pencil, X } from "lucide-react";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 
 
@@ -100,7 +102,7 @@ type DrawerRefs = {
   region: RefObject<HTMLDivElement | null>;
 };
 
-// 在 DOM 更新前取焦点：清空会卸下入口，撤回也可能卸下当前行的按钮。
+// 在 DOM 更新前取焦点：清空后入口不再可用，撤回也可能卸下当前行的按钮。
 class QueueFocusReturn extends Component<DrawerRefs> {
   getSnapshotBeforeUpdate() {
     const { trigger, region } = this.props;
@@ -111,19 +113,24 @@ class QueueFocusReturn extends Component<DrawerRefs> {
   componentDidUpdate(_previous: DrawerRefs, _state: unknown, snapshot: ReturnType<QueueFocusReturn["getSnapshotBeforeUpdate"]>) {
     const active = snapshot?.active;
     if (!active || (active.isConnected && !active.closest("[inert], :disabled"))) return;
+    const trigger = this.props.trigger.current;
+    if (trigger && !trigger.closest("[inert], :disabled")) {
+      trigger.focus({ preventScroll: true });
+      return;
+    }
     const { toolbar } = snapshot;
     // 清空后优先回到相邻的命令入口，不误把焦点交给原生附件选择。
     const fallback = toolbar?.querySelector<HTMLButtonElement>(".pwa-composer-tools button[aria-expanded]:not(:disabled)")
-      ?? toolbar?.querySelector<HTMLButtonElement>("button:not(:disabled)");
-    (this.props.trigger.current ?? fallback)?.focus({ preventScroll: true });
+      ?? toolbar?.querySelector<HTMLButtonElement>("button:not(:disabled, [inert])");
+    fallback?.focus({ preventScroll: true });
   }
   render() { return null; }
 }
 
-function useQueueViewportBudget(regionRef: DrawerRefs["region"], visible: boolean) {
+function useQueueViewportBudget(triggerRef: DrawerRefs["trigger"], regionRef: DrawerRefs["region"], visible: boolean) {
   useLayoutEffect(() => {
     const region = regionRef.current;
-    const card = region?.closest<HTMLElement>(".pwa-composer-card");
+    const card = triggerRef.current?.closest<HTMLElement>(".pwa-composer-card");
     if (!visible || !region || !card) return;
     let frame = 0;
     const measure = () => {
@@ -152,7 +159,7 @@ function useQueueViewportBudget(regionRef: DrawerRefs["region"], visible: boolea
       viewport?.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
     };
-  }, [regionRef, visible]);
+  }, [triggerRef, regionRef, visible]);
 }
 
 function QueuedMessageList({ items, leaving, ...actions }: Omit<QueuedMessagesProps, "onActiveChange"> & { leaving: boolean }) {
@@ -177,6 +184,7 @@ function QueuedMessageList({ items, leaving, ...actions }: Omit<QueuedMessagesPr
 /** 工具栏入口不占额外一行；抽屉只覆盖上方对话，从不参与 Composer 高度测量。 */
 export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMessagesProps) {
   const q = useI18n().t.queued;
+  const layer = useContext(ComposerQueueLayerContext);
   const [opened, setOpened] = useState(false);
   const nonempty = items.length > 0;
   if (!nonempty && opened) setOpened(false);
@@ -186,28 +194,32 @@ export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMess
   const region = useRef<HTMLDivElement>(null);
   const presence = usePresence(expanded ? items : null, Object.is, { exit: "--pwa-duration-drawer-out" });
   const visible = presence.rendered !== null;
-  useQueueViewportBudget(region, visible);
+  useQueueViewportBudget(trigger, region, visible);
   useLayoutEffect(() => {
     if (!visible || !onActiveChange) return;
     onActiveChange(true);
     return () => onActiveChange(false);
   }, [visible, onActiveChange]);
-  const attention = items.some((item) => item.attention);
-  const count = q.count(items.length);
+  // 计数清零时保留最后一份显示内容与占位，淡完再让同排控件补位。
+  const triggerPresence = usePresence(nonempty ? {
+    count: items.length, label: q.count(items.length), attention: items.some((item) => item.attention),
+  } : null, (left, right) => left.count === right.count && left.label === right.label && left.attention === right.attention);
+  const triggerView = triggerPresence.rendered;
+  const drawer = nonempty || visible ? <div ref={region} id={id} className="pwa-queued-messages-slot" role="region" aria-label={q.title}
+    hidden={!visible} inert={!expanded} {...presenceProps(presence)}>
+    {presence.rendered ? <QueuedMessageList items={presence.rendered} leaving={presence.leaving} {...actions} /> : null}
+  </div> : null;
 
   return <>
     <QueueFocusReturn trigger={trigger} region={region} />
-    {nonempty ? <UnstyledButton ref={trigger} className="pwa-queued-messages-toggle" data-testid="queued-messages-toggle" type="button"
-      aria-expanded={expanded} aria-controls={id} aria-label={count} aria-description={attention ? q.needsAttention : undefined}
+    {triggerView ? <UnstyledButton ref={trigger} className="pwa-queued-messages-toggle pwa-presence" data-testid="queued-messages-toggle" type="button"
+      aria-expanded={expanded} aria-controls={id} aria-label={triggerView.label} aria-description={triggerView.attention ? q.needsAttention : undefined} {...presenceProps(triggerPresence)}
       onMouseDown={event => { if (document.activeElement?.matches(".pwa-composer-input") && event.currentTarget.closest(".pwa-composer-card")?.contains(document.activeElement)) event.preventDefault(); }}
-      onClick={() => setOpened(!expanded)}>
-      <span className="pwa-queued-messages-title">{count}</span>
-      {attention ? <CircleAlert className="pwa-queued-messages-attention" size={16} aria-hidden="true" /> : null}
-      <ChevronDown className="pwa-queued-messages-chevron" size={16} aria-hidden="true" />
+      onClick={nonempty ? () => setOpened(!expanded) : undefined}>
+      <span className="pwa-queued-messages-title" aria-hidden="true">{triggerView.label}</span>
+      <span className="pwa-queued-messages-count" aria-hidden="true">{triggerView.count}</span>
+      {triggerView.attention ? <CircleAlert className="pwa-queued-messages-attention" size={16} aria-hidden="true" /> : null}
     </UnstyledButton> : null}
-    {nonempty || presence.rendered ? <div ref={region} id={id} className="pwa-composer-grow pwa-queued-messages-slot" role="region" aria-label={q.title}
-      hidden={!presence.rendered} inert={!expanded} {...presenceProps(presence)}>
-      {presence.rendered ? <QueuedMessageList items={presence.rendered} leaving={presence.leaving} {...actions} /> : null}
-    </div> : null}
+    {layer === undefined ? drawer : layer && drawer ? createPortal(drawer, layer) : null}
   </>;
 }

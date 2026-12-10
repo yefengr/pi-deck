@@ -325,7 +325,7 @@ sceneTest(DESKTOP, "switches to an online session, streams new output, then disp
   await userEvent.keyboard("{Enter}");
   await expectOpenQueue(toggle);
   await expect.element(toggle).toHaveFocus();
-  expect(getComputedStyle(toggle.element(), "::after").outlineWidth).toBe("2px");
+  expect(toggle.element().matches(":focus-visible")).toBe(true);
   await captureScene("desktop-queued-messages");
 });
 
@@ -346,7 +346,7 @@ async function expectOpenQueue(toggle: Awaited<ReturnType<typeof showCollapsedQu
 }
 
 sceneTest(MOBILE, "the queue occupies no chat space until explicitly opened on touch", async () => {
-  await openLogin(MOBILE);
+  await openLogin(MOBILE, { dark: true });
   await page.getByRole("button", { name: "打开导航", exact: true }).click();
   const channel = await pickSession(API);
   await ready(channel, orderConversation(), API_SESSION);

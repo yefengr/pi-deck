@@ -2,8 +2,10 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { finishCssTransitions } from "@/test/browser/motion";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
+import { setLanguagePreference } from "@/lib/i18n";
+import { getLanguageState } from "@/lib/i18n/locale";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { PwaMessageActions } from "./pwa-app-actions";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
@@ -46,10 +48,12 @@ function queuedItem(overrides: Partial<QueuedMessageView> = {}): QueuedMessageVi
   };
 }
 
-function QueueComposerHarness({ items, scope, onLatest, onRetry }: { items: QueuedMessageView[]; scope?: string; onLatest?: () => void; onRetry?: () => void }) {
+function QueueComposerHarness({ items, scope, onLatest, onRetry, composerWidth, modelName, onCancel }: {
+  items: QueuedMessageView[]; scope?: string; onLatest?: () => void; onRetry?: () => void; composerWidth?: number; modelName?: string; onCancel?: (id: string) => void;
+}) {
   const [draft, setDraft] = useState("Keep the composer ready");
   const [queueVisible, setQueueVisible] = useState(false);
-  return <div className={onLatest ? "pwa-chat-footer" : undefined} style={{ position: "fixed", right: 0, bottom: 0, left: 0 }}>
+  return <div className={onLatest ? "pwa-chat-footer" : undefined} style={{ position: "fixed", right: 0, bottom: 0, left: 0, width: composerWidth }}>
     {onLatest && onRetry ? <PwaMessageActions show showLatest showRetry unreadOutput={0} onLatest={onLatest} onRetry={onRetry} inlinePanelActive={queueVisible} /> : null}
     <MessageComposer
       attachments={[]}
@@ -67,7 +71,7 @@ function QueueComposerHarness({ items, scope, onLatest, onRetry }: { items: Queu
       onRetryAttachment={() => {}}
       commandModels={[]}
       commandCurrentModel={null}
-      commandCurrentModelFallback={null}
+      commandCurrentModelFallback={modelName ?? null}
       commandThinking="off"
       commandPendingAction={null}
       onNewSession={() => {}}
@@ -76,9 +80,35 @@ function QueueComposerHarness({ items, scope, onLatest, onRetry }: { items: Queu
       onSetThinking={() => {}}
       onCommandsOpen={() => {}}
       menuScopeKey={scope}
-      queuedDrawer={<QueuedMessages items={items} isOnline onActiveChange={onLatest ? setQueueVisible : undefined} onInsert={() => {}} onCancel={() => {}} onDismissNotice={() => {}} />}
+      queuedDrawer={<QueuedMessages items={items} isOnline onActiveChange={onLatest ? setQueueVisible : undefined} onInsert={() => {}} onCancel={onCancel ?? (() => {})} onDismissNotice={() => {}} />}
     />
   </div>;
+}
+
+async function renderChangingQueueComposer() {
+  let setItems!: (items: QueuedMessageView[]) => void;
+  function Harness() {
+    const [items, updateItems] = useState<QueuedMessageView[]>([]);
+    useLayoutEffect(() => { setItems = updateItems; }, []);
+    return <QueueComposerHarness items={items} modelName="GPT-6.2 Sol — A very long model display name" />;
+  }
+  const screen = await renderPwa(<Harness />);
+  return { screen, update: (items: QueuedMessageView[]) => flushSync(() => setItems(items)) };
+}
+
+const queuePanel = () => document.querySelector<HTMLElement>(".pwa-queued-messages")!;
+
+function seek(transition: CSSTransition, fraction: number) {
+  transition.currentTime = Number(transition.effect!.getComputedTiming().endTime) * fraction;
+}
+
+function pauseQueueTransition(panel: HTMLElement, property: "transform" | "opacity", fraction: number) {
+  const transition = panel.getAnimations().find((animation): animation is CSSTransition =>
+    animation instanceof CSSTransition && animation.transitionProperty === property);
+  expect(transition, `queue transition for ${property}`).toBeDefined();
+  transition!.pause();
+  seek(transition!, fraction);
+  return transition!;
 }
 
 afterEach(async () => { await page.viewport(1280, 900); });
@@ -374,6 +404,47 @@ test("queued rows share one panel with dividers and keep the message text at the
   }
 });
 
+test.each([
+  { width: 390, expected: "12" },
+  { width: 1280, composerWidth: 420, expected: "12" },
+  { width: 1280, expected: "排队 12 条" },
+])("keeps the complete queue label at $width with composerWidth=$composerWidth", async ({ width, composerWidth, expected }) => {
+  await page.viewport(width, 844);
+  const language = getLanguageState().preference;
+  setLanguagePreference("zh");
+  const items = Array.from({ length: 12 }, (_, index) => queuedItem({ id: String(index), attention: index === 0 }));
+  const screen = await renderPwa(<QueueComposerHarness items={items} composerWidth={composerWidth} modelName="GPT-6.2 Sol — A very long model display name" />);
+  try {
+    const toggle = screen.getByRole("button", { name: "排队 12 条", exact: true });
+    const button = toggle.element();
+    await expect.element(toggle).toHaveAccessibleDescription("有条目需要关注");
+    const labels = [...button.querySelectorAll("span")].filter(label => label.getBoundingClientRect().width > 0);
+    expect(labels.map(label => label.textContent)).toEqual([expected]);
+    const [label] = labels;
+    const range = document.createRange();
+    range.selectNodeContents(label!);
+    const text = range.getBoundingClientRect();
+    const box = button.getBoundingClientRect();
+    const [alert] = button.querySelectorAll("svg");
+    expect(button.querySelectorAll("svg")).toHaveLength(1);
+    expect(alert?.classList.contains("lucide-circle-alert")).toBe(true);
+    expect(alert!.getBoundingClientRect().left).toBeGreaterThanOrEqual(text.right);
+    expect(alert!.getBoundingClientRect().right).toBeLessThanOrEqual(box.right);
+    expect(text.left).toBeGreaterThanOrEqual(box.left);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    const model = document.querySelector<HTMLElement>(".pwa-composer-model-name")!;
+    expect(model.scrollWidth).toBeGreaterThan(model.clientWidth);
+    expect(box.right).toBeLessThan(model.getBoundingClientRect().left);
+    const queueStyle = getComputedStyle(button);
+    const modelStyle = getComputedStyle(model.parentElement!);
+    expect([queueStyle.font, queueStyle.color, queueStyle.whiteSpace]).toEqual([modelStyle.font, modelStyle.color, "nowrap"]);
+  } finally {
+    await screen.unmount();
+    setLanguagePreference(language);
+  }
+});
+
 test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with %i items via keyboard and click", async (width, count) => {
   await page.viewport(width, 844);
   const items = Array.from({ length: count }, (_, index) => queuedItem({ id: `queued-${index + 1}`, text: `Queued message ${index + 1}` }));
@@ -398,9 +469,10 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
     await userEvent.tab();
     button.focus();
     await expect.element(toggle).toHaveFocus();
-    const visual = getComputedStyle(button, "::after");
+    const visual = getComputedStyle(button, "::before");
     expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset]).toEqual(["solid", "2px", "0px"]);
-    expect([visual.top, visual.right, visual.bottom, visual.left]).toEqual(["4px", "4px", "4px", "4px"]);
+    const modelVisual = getComputedStyle(document.querySelector(".pwa-composer-model")!, "::before");
+    expect([visual.top, visual.right, visual.bottom, visual.left]).toEqual([modelVisual.top, modelVisual.right, modelVisual.bottom, modelVisual.left]);
     await userEvent.keyboard("{Enter}");
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     await expect.element(drawer).toBeVisible();
@@ -419,26 +491,230 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
   }
 });
 
-test("anchors the queue drawer on the Composer card, inset on both sides", async () => {
+test("overlaps the rounded queue panel behind the focused Composer without covering the last action", async () => {
   await page.viewport(390, 844);
-  const screen = await renderPwa(<QueueComposerHarness items={[queuedItem({ waiting: true })]} />);
+  const onCancel = vi.fn();
+  const screen = await renderPwa(<QueueComposerHarness items={[queuedItem({ waiting: true }), queuedItem({ id: "last" })]} onCancel={onCancel} />);
   try {
     await screen.getByTestId("queued-messages-toggle").click();
-    const element = document.querySelector<HTMLElement>(".pwa-queued-messages")!;
-    // 出现时包裹层从 0 伸展，抽屉从卡片背后升起；等过渡结束再量静止几何。
-    expect(getComputedStyle(element.parentElement!).transitionProperty).toContain("grid-template-rows");
     await finishCssTransitions();
-    const drawer = element.getBoundingClientRect();
-    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!.getBoundingClientRect();
-    // 绝对定位的露出区贴着卡片上沿，左右各内缩 8；卡片自己的点击保持不变。
-    expect(getComputedStyle(element.parentElement!).position).toBe("absolute");
-    expect(drawer.bottom).toBeLessThanOrEqual(card.top + 1);
-    expect(Math.round(drawer.left - card.left)).toBe(8);
-    expect(Math.round(card.right - drawer.right)).toBe(8);
-    const hit = document.elementFromPoint(card.left + card.width / 2, card.top + 8);
-    expect(hit?.closest(".pwa-composer-card")).not.toBeNull();
+    const panel = queuePanel();
+    const slot = panel.parentElement!;
+    const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    input.focus();
+    expect(card.matches(":focus-within")).toBe(true);
+    expect(card.nextElementSibling).toBe(slot);
+    expect(slot.closest("form")).toBe(card.closest("form"));
+    expect(getComputedStyle(slot).position).toBe("absolute");
+    const drawer = panel.getBoundingClientRect();
+    const surface = card.getBoundingClientRect();
+    const radius = parseFloat(getComputedStyle(card).borderTopLeftRadius);
+    expect(drawer.bottom - surface.top).toBeCloseTo(radius);
+    expect(getComputedStyle(panel).borderRadius).toBe("16px");
+    expect(Math.round(drawer.left - surface.left)).toBe(8);
+    expect(Math.round(surface.right - drawer.right)).toBe(8);
+    const action = screen.getByRole("button", { name: /Edit queued message 2:/ });
+    const last = action.element().getBoundingClientRect();
+    expect(last.bottom).toBeLessThan(surface.top);
+    expect(action.element().contains(document.elementFromPoint(last.left + last.width / 2, last.top + last.height / 2))).toBe(true);
+    const hit = document.elementFromPoint(surface.left + surface.width / 2, surface.top + 8);
+    expect(hit?.closest(".pwa-composer-card")).toBe(card);
+    await action.click();
+    expect(onCancel).toHaveBeenCalledExactlyOnceWith("last");
   } finally {
     await screen.unmount();
+  }
+});
+
+test.each([
+  { width: 1280, motion: "no-preference", enterMs: 400, label: "2 queued messages" },
+  { width: 390, motion: "reduce", enterMs: 120, label: "2" },
+])("queue entry fades in place at $width ($motion), keeps its last box on clear and then releases it", async ({ width, motion, enterMs, label }) => {
+  await page.viewport(width, 844);
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
+  const { screen, update } = await renderChangingQueueComposer();
+  const opacity = (element: HTMLElement) => Number(getComputedStyle(element).opacity);
+  try {
+    const actions = document.querySelector<HTMLElement>(".pwa-composer-actions")!;
+    const emptyBox = actions.getBoundingClientRect().toJSON();
+    const item = queuedItem();
+    update([item]);
+    const trigger = screen.getByTestId("queued-messages-toggle");
+    const button = trigger.element() as HTMLButtonElement;
+    const enteredBox = button.getBoundingClientRect().toJSON();
+    const enter = pauseQueueTransition(button, "opacity", 0);
+    expect(enter.effect?.getComputedTiming().duration).toBe(enterMs);
+    expect(opacity(button)).toBe(0);
+    seek(enter, 0.5);
+    expect(opacity(button)).toBeGreaterThan(0);
+    expect(opacity(button)).toBeLessThan(1);
+    expect(button.getBoundingClientRect().toJSON()).toEqual(enteredBox);
+    expect(getComputedStyle(button).transform).toBe("none");
+    enter.finish();
+
+    update([item, queuedItem({ id: "attention", attention: true })]);
+    expect(trigger.element()).toBe(button);
+    expect(button.getAttribute("aria-label")).toBe("2 queued messages");
+    expect(opacity(button)).toBe(1);
+    expect(button.getAnimations()).toEqual([]);
+    flushSync(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    flushSync(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(opacity(button)).toBe(1);
+    expect(button.getAnimations()).toEqual([]);
+
+    const command = screen.getByRole("button", { name: "Pi commands" }).element();
+    const box = button.getBoundingClientRect();
+    const occupiedBox = actions.getBoundingClientRect().toJSON();
+    const hitsButton = () => button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    expect(occupiedBox).not.toEqual(emptyBox);
+    expect(hitsButton()).toBe(true);
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    update([]);
+    expect(trigger.element()).toBe(button);
+    expect(button.inert).toBe(true);
+    expect(button.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getByRole("button", { name: "2 queued messages" }).query()).toBeNull();
+    expect(document.activeElement).toBe(command);
+    button.focus();
+    expect(document.activeElement).toBe(command);
+    expect(hitsButton()).toBe(false);
+    const exit = pauseQueueTransition(button, "opacity", 0.5);
+    expect(exit.effect?.getComputedTiming().duration).toBe(120);
+    expect(opacity(button)).toBeGreaterThan(0);
+    expect(opacity(button)).toBeLessThan(1);
+    expect(getComputedStyle(button).transform).toBe("none");
+    const visible = [...button.querySelectorAll("span")].filter(part => part.getBoundingClientRect().width > 0);
+    expect(visible.map(part => part.textContent)).toEqual([label]);
+    expect(button.querySelector(".pwa-queued-messages-attention")).not.toBeNull();
+    expect(button.getBoundingClientRect().toJSON()).toEqual(box.toJSON());
+    expect(actions.getBoundingClientRect().toJSON()).toEqual(occupiedBox);
+    exit.finish();
+    await expect.element(trigger).not.toBeInTheDocument();
+    expect(actions.getBoundingClientRect().toJSON()).toEqual(emptyBox);
+  } finally {
+    await screen.unmount();
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  }
+});
+
+test("a new queue reverses the retiring entry from its current opacity on the same node, still collapsed", async () => {
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  const { screen, update } = await renderChangingQueueComposer();
+  try {
+    update([queuedItem()]);
+    const trigger = screen.getByTestId("queued-messages-toggle");
+    const button = trigger.element() as HTMLButtonElement;
+    pauseQueueTransition(button, "opacity", 0.5).finish();
+    flushSync(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    update([]);
+    pauseQueueTransition(button, "opacity", 0.5);
+    const opacity = () => Number(getComputedStyle(button).opacity);
+    const fading = opacity();
+    expect(fading).toBeGreaterThan(0);
+    expect(fading).toBeLessThan(1);
+    update([queuedItem({ id: "new-1" }), queuedItem({ id: "new-2" })]);
+    expect(trigger.element()).toBe(button);
+    expect(button.inert).toBe(false);
+    expect(button.getAttribute("aria-hidden")).toBeNull();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: "2 queued messages" }).element()).toBe(button);
+    expect(screen.getByRole("region", { name: "Queued messages" }).query()).toBeNull();
+    const reverse = pauseQueueTransition(button, "opacity", 0);
+    expect(opacity()).toBeCloseTo(fading);
+    seek(reverse, 0.5);
+    expect(opacity()).toBeGreaterThan(fading);
+    expect(opacity()).toBeLessThan(1);
+    reverse.finish();
+    await expect.poll(() => document.querySelector(".pwa-queued-messages")).toBeNull();
+    expect(trigger.element()).toBe(button);
+    expect(opacity()).toBe(1);
+  } finally {
+    await screen.unmount();
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  }
+});
+
+test("slides the entire queue panel in both directions and reverses an unfinished exit in place", async () => {
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  const screen = await renderPwa(<QueueComposerHarness items={[queuedItem()]} />);
+  try {
+    const toggle = screen.getByTestId("queued-messages-toggle").element() as HTMLButtonElement;
+    const click = () => flushSync(() => toggle.click());
+    click();
+    const panel = queuePanel();
+    const slot = panel.parentElement!;
+    const { top: openTop, bottom: closedTop, height } = slot.getBoundingClientRect();
+    const top = () => panel.getBoundingClientRect().top;
+    const open = pauseQueueTransition(panel, "transform", 0);
+    expect(top()).toBeCloseTo(closedTop);
+    seek(open, 0.5);
+    expect(top()).toBeGreaterThan(openTop + 2);
+    expect(top()).toBeLessThan(closedTop - 2);
+    expect(panel.getBoundingClientRect().height).toBe(height);
+    expect(getComputedStyle(panel).opacity).toBe("1");
+    open.finish();
+    expect(top()).toBeCloseTo(openTop);
+
+    click();
+    pauseQueueTransition(panel, "transform", 0.35);
+    const reversingTop = top();
+    expect(reversingTop).toBeGreaterThan(openTop + 2);
+    expect(reversingTop).toBeLessThan(closedTop - 2);
+    expect(getComputedStyle(panel).opacity).toBe("1");
+    expect(slot.getBoundingClientRect().height).toBe(height);
+    expect(slot.inert).toBe(true);
+
+    click();
+    expect(queuePanel()).toBe(panel);
+    const reverse = pauseQueueTransition(panel, "transform", 0);
+    expect(top()).toBeCloseTo(reversingTop);
+    seek(reverse, 0.5);
+    expect(top()).toBeLessThan(reversingTop);
+    expect(top()).toBeGreaterThan(openTop);
+    reverse.finish();
+    expect(top()).toBeCloseTo(openTop);
+    expect(slot.inert).toBe(false);
+
+    click();
+    pauseQueueTransition(panel, "transform", 0.5).finish();
+    expect(top()).toBeCloseTo(closedTop);
+    await expect.poll(() => slot.hidden).toBe(true);
+  } finally {
+    await screen.unmount();
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  }
+});
+
+test("only fades the queue panel with reduced motion", async () => {
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const screen = await renderPwa(<QueueComposerHarness items={[queuedItem()]} />);
+  try {
+    const toggle = screen.getByTestId("queued-messages-toggle").element() as HTMLButtonElement;
+    const click = () => flushSync(() => toggle.click());
+    click();
+    const panel = queuePanel();
+    const slot = panel.parentElement!;
+    const top = slot.getBoundingClientRect().top;
+    const fadingIn = pauseQueueTransition(panel, "opacity", 0.5);
+    expect(panel.getBoundingClientRect().top).toBeCloseTo(top);
+    expect(Number(getComputedStyle(panel).opacity)).toBeGreaterThan(0);
+    expect(Number(getComputedStyle(panel).opacity)).toBeLessThan(1);
+    fadingIn.finish();
+    click();
+    const fadingOut = pauseQueueTransition(panel, "opacity", 0.5);
+    expect(panel.getBoundingClientRect().top).toBeCloseTo(top);
+    expect(Number(getComputedStyle(panel).opacity)).toBeGreaterThan(0);
+    expect(Number(getComputedStyle(panel).opacity)).toBeLessThan(1);
+    fadingOut.finish();
+    await expect.poll(() => slot.hidden).toBe(true);
+  } finally {
+    await screen.unmount();
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
   }
 });
 test("occluded message actions cannot intercept pointers or receive Tab focus until the queue closes", async () => {
@@ -525,28 +801,33 @@ test("an emptied drawer slides out without moving the form, recovers focus and r
     const before = composer.getBoundingClientRect();
     await toggle.click();
     await finishCssTransitions();
-    const drawer = document.querySelector<HTMLElement>(".pwa-queued-messages")!;
+    const drawer = queuePanel();
     const region = drawer.parentElement!;
     const { top: startTop, bottom: endTop } = region.getBoundingClientRect();
     expect(composer.querySelector<HTMLButtonElement>(".pwa-composer-tools button")?.disabled).toBe(false);
     screen.getByRole("button", { name: /^Edit queued message/ }).element().focus();
+    const oldTrigger = toggle.element();
     await update([]);
-    await expect.element(toggle).not.toBeInTheDocument();
+    expect(oldTrigger).toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "1 queued message" }).query()).toBeNull();
     expect(region.inert).toBe(true);
     expect(region.getAttribute("aria-hidden")).toBe("true");
     await expect.element(screen.getByRole("button", { name: "Pi commands" })).toHaveFocus();
-    const tops: number[] = [];
-    while (region.isConnected) {
-      expect(composer.getBoundingClientRect().toJSON()).toEqual(before.toJSON());
-      tops.push(region.getBoundingClientRect().top);
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    }
-    expect(tops.some(top => top > startTop + 2 && top < endTop - 2)).toBe(true);
+    const exit = pauseQueueTransition(drawer, "transform", 0.35);
+    const mid = drawer.getBoundingClientRect().top;
+    expect(mid).toBeGreaterThan(startTop + 2);
+    expect(mid).toBeLessThan(endTop - 2);
+    expect(composer.getBoundingClientRect().toJSON()).toEqual(before.toJSON());
+    exit.finish();
+    expect(drawer.getBoundingClientRect().top).toBeCloseTo(endTop);
+    await expect.poll(() => region.isConnected).toBe(false);
     await update([item]);
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     await toggle.click();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    const previousScopeTrigger = toggle.element();
     await update([{ ...item, text: "Another session" }], "two");
+    expect(previousScopeTrigger.isConnected).toBe(false);
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     await expect.element(screen.getByText(item.text)).not.toBeInTheDocument();
   } finally {

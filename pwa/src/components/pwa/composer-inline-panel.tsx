@@ -51,7 +51,7 @@ export function composerPanelAvailableHeight(card: HTMLElement): number {
   const slot = card.querySelector<HTMLElement>(".pwa-composer-panel-slot");
   const slotHeight = slot?.getBoundingClientRect().height ?? 0;
   const fixedHeight = rect.height - slotHeight;
-  const tray = card.parentElement?.querySelector<HTMLElement>(".pwa-composer-grow:not(.pwa-composer-panel-slot)");
+  const tray = card.closest(".pwa-composer")?.querySelector<HTMLElement>(":scope > .pwa-chat-target-tray-slot");
   const trayHeight = tray?.getBoundingClientRect().height ?? 0;
   const style = getComputedStyle(card);
   const panel = slot?.querySelector<HTMLElement>(".pwa-composer-inline-panel");
@@ -238,7 +238,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
     };
     measure();
     const observer = new ResizeObserver(scheduleMeasure);
-    const targets = [card.closest(COMPOSER_COLUMN_SELECTOR), card, card.parentElement];
+    const targets = [card.closest(COMPOSER_COLUMN_SELECTOR), card, card.closest(".pwa-composer")];
     targets.forEach(target => { if (target) observer.observe(target); });
     const mutation = new MutationObserver(scheduleMeasure);
     mutation.observe(document.documentElement, { attributes: true, attributeFilter: ["data-soft-keyboard"] });

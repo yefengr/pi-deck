@@ -1187,12 +1187,15 @@ test("an editable queue item enters the conversation once it starts draining", a
     await trigger.click();
     await expect.element(h.screen.getByRole("region", { name: "Queued messages" }).getByText("Queued original")).toBeVisible();
     expect(h.list.textContent).not.toContain("Queued original");
+    const button = trigger.element();
     h.receive(queueSnapshot("queued-one", "Queued original", false));
-    await frames();
-    // 入口立即卸下，已经打开的抽屉才有退出副本。
-    await expect.element(trigger).not.toBeInTheDocument();
+    // 入口立即失去交互与读屏语义，但 DOM 留到淡出结束；抽屉独立滑回。
+    expect(button).toHaveAttribute("inert");
+    expect(button).toHaveAttribute("aria-hidden", "true");
+    expect(h.screen.getByRole("button", { name: "1 queued message" }).query()).toBeNull();
     expect(document.querySelector(".pwa-queued-messages-slot")?.hasAttribute("inert")).toBe(true);
     expect(document.querySelector(".pwa-queued-messages")?.getAttribute("data-presence")).toBe("leaving");
+    await expect.element(trigger).not.toBeInTheDocument();
     await expect.poll(() => document.querySelector(".pwa-queued-messages")).toBeNull();
     expect(h.list.textContent).toContain("Queued original");
     // 在途时不再提供取消按钮，也不再显示发送中状态。

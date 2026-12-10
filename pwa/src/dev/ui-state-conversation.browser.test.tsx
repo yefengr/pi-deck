@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -173,7 +174,8 @@ test("real pending delivery check and retry update only their messages", async (
   await choose("delivery");
   // 对话区只有发送中、未确认与失败三条；排队消息与正式应用一样在输入框上方的排队抽屉中。
   expect(document.querySelectorAll(".pwa-message-list .pwa-pending")).toHaveLength(3);
-  await expect.poll(() => document.querySelectorAll(".pwa-composer .pwa-queued-message").length).toBe(2);
+  const queue = page.getByTestId("queued-messages-toggle");
+  await expect.element(queue).toHaveAttribute("aria-expanded", "false");
   expect(document.querySelector(".pwa-message-list")?.textContent).not.toContain("这条排队消息");
   const unknown = [...document.querySelectorAll<HTMLElement>(".pwa-pending")].find(element => element.textContent?.includes("Not confirmed"))!;
   await userEvent.click(unknown.querySelector<HTMLButtonElement>("button")!);
@@ -181,11 +183,19 @@ test("real pending delivery check and retry update only their messages", async (
   const failed = [...document.querySelectorAll<HTMLElement>(".pwa-pending")].find(element => element.textContent?.includes("Not sent; check the connection and retry"))!;
   await userEvent.click(failed.querySelector<HTMLButtonElement>("button")!);
   expect(failed.querySelector("button")).toBeNull();
+  await queue.click();
+  await expect.poll(() => document.querySelectorAll(".pwa-composer .pwa-queued-message").length).toBe(2);
   const queued = [...document.querySelectorAll<HTMLElement>(".pwa-composer .pwa-queued-message")].find(element => element.textContent?.includes("这条排队消息"))!;
   await userEvent.click(queued.querySelector<HTMLButtonElement>(".pwa-queued-message-cancel")!);
   await expect.poll(() => document.querySelectorAll(".pwa-composer .pwa-queued-message").length).toBe(1);
-  await page.getByRole("button", { name: "演示投递完成", exact: true }).click();
+  const entry = queue.element();
+  const complete = page.getByRole("button", { name: "演示投递完成", exact: true }).element() as HTMLButtonElement;
+  flushSync(() => complete.click());
+  expect(queue.element()).toBe(entry);
+  expect(entry).toHaveAttribute("inert");
+  expect(entry).toHaveAttribute("aria-hidden", "true");
   expect(document.querySelectorAll(".pwa-pending")).toHaveLength(0);
+  await expect.element(queue).not.toBeInTheDocument();
 });
 
 test("flow preserves thinking, tool expansion, reader and draft through formal leaf advancement, then invalidates the source", async () => {
