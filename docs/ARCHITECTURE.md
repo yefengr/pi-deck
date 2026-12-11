@@ -41,7 +41,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 1. Host 启动后以设备 Ed25519 身份连接 Relay，上报 `device_snapshot`（含 `control_runtime_id`、`acl_revision`、已授权 Owner 列表与当前在线端点）。此时无需启动任何 Worker。
 2. 电脑通过 `pi-deck pair` 生成短时效配对码；PWA 发送 Control v1 `pair_request`，验证通过后 Host 原子写入 Owner 公钥并向 Relay 推送 `acl_update`。
-3. PWA 复用在线设备发现，按「设备 + 控制代次」维护控制连接，从 `list_slots` 读取每台在线电脑的会话并按设备游标续页。上线、换代、端点变化、前台恢复、操作结算或手动刷新可更新列表；单台读取失败不阻塞其他电脑，不用端点消失推断槽位已停。本端发 `stop_slot` 后只对目标运行代乐观投影已停止画面，暂不授权恢复或发送；匹配槽位、会话与项目且无运行代的 `stopped` 成功回执才结算本次操作。权威状态来自 Host 的控制回执与列表，较早读取或旧代回执不能覆盖已确认的新状态。
+3. PWA 复用在线设备发现，按「设备 + 控制代次」维护控制连接，从 `list_slots` 读取每台在线电脑的会话并按设备游标续页。首屏缺少已发现端点的当前会话身份时，按槽位 ID 定向补齐，不消耗历史续页游标。只有身份核对完才合并同一会话的离线缓存；同槽位的旧会话不受影响。上线、换代、端点变化、前台恢复、操作结算或手动刷新可更新列表；单台读取失败不阻塞其他电脑，不用端点消失推断槽位已停。本端发 `stop_slot` 后只对目标运行代乐观投影已停止画面，暂不授权恢复或发送；匹配槽位、会话与项目且无运行代的 `stopped` 成功回执才结算本次操作。权威状态来自 Host 的控制回执与列表，较早读取或旧代回执不能覆盖已确认的新状态。
 4. 侧栏把控制槽位、Relay 端点和 IndexedDB 历史合为在线／离线两组。历史仅在设备、端点（槽位）与 `session_id` 均匹配时归并；仅缓存或未核对的历史只读，不能证明在线或授权。控制连接不发送 `session_hello`；除了当前打开的实时会话，侧栏也可通过短时 Session v2 通道对已确认在线的受管会话发起改名，不切换当前阅读目标。
 5. 首次配对进入「新会话」。输入框上沿顶托盘按设备读取 `list_projects`，选定「电脑 + 项目」后通过 Control v1 查询 `inspect_project_launch`、`list_project_models` 与 `list_project_commands`。冷查询仅面向已配对 Owner 及经 `ProjectLaunchBindings` 核验的已授权项目：Host 经现有 Worker 打包入口派生短生命周期子进程，调用 Pi SDK 解析模型（含 `enabledModels` 和扩展注册的 provider）及静态 `skill` / `prompt` 命令，以授权代次绑定缓存，并按完整 Relay 帧真实字节预算动态分页/截断。SDK 侧不创建或写入会话、配置与锁目录，不写 Jiti 磁盘缓存；`PI_OFFLINE=1` 禁止自动装包，并跳过依赖 `npmCommand` 探测的历史全局 npm 包，不执行命令型凭据，不派发 `session_start`。扩展加载（包括已安装包和符号链接目录）与 `start_slot` 共享本机用户信任边界，不沙箱化扩展自身行为。提交第一条消息（文字或冷草稿附件，可选预设模型/思考）才冻结目标与内容，并在现有操作台账登记后发 `start_slot`。已确认可恢复的离线槽位使用原 `slot_id + session_id` 调用 `resume_slot`；只有已知可停止且运行代匹配的槽位才可发 `stop_slot`。
 

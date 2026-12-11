@@ -12,6 +12,8 @@ import {
   canonicalizeDirectory,
   canonicalizeSessionFile,
   fileIdentityOf,
+  isRegisteredProjectDirectory,
+  readSessionMtime,
   type SessionFile,
 } from './supervisor-paths.js';
 import {
@@ -69,6 +71,7 @@ type Runtime = {
   abortReason?: Error;
   plan: Deferred<{ sessionPath: string }>;
   ready: Deferred<ReadyMessage>;
+  session: { id: string; path: string | undefined; startedAt: number };
   sessionName?: { sessionId: string; name: string };
   /** 每个 runtime 同时只允许一个 push 在途，与 task 输出独立。 */
   push?: { id: string; ownerId: string };
@@ -168,6 +171,29 @@ export class Supervisor {
     const operation = this.journal.findOperation(ownerId, requestId);
     if (!operation) throw new DeckError('not_found');
     return this.journal.operationResult(operation);
+  }
+
+  slotActivityTimes(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Map<string, number> {
+    const times = new Map<string, number>();
+    if (this.shuttingDown) return times;
+    const projects = new Map(this.store.state.projects.map((project) => [project.project_id, project]));
+    const available = new Map<string, boolean>();
+    for (const slot of slots) {
+      if (slot.state === 'unknown' || !canRead(slot)) continue;
+      const runtime = this.runtimes.get(slot.slot_id);
+      const session = LIVE_STATES.has(slot.state) && runtime && runtime.phase !== 'dead' &&
+        runtime.runtimeId === slot.runtime_instance_id && runtime.session.id === slot.session_id ? runtime.session : undefined;
+      if (!session && (!slot.sessionPath || !slot.fileIdentity)) continue;
+      const project = projects.get(slot.project_id);
+      if (!project) continue;
+      const projectAvailable = available.get(slot.project_id) ?? isRegisteredProjectDirectory(project);
+      available.set(slot.project_id, projectAvailable);
+      if (!projectAvailable) continue;
+      const fileTime = readSessionMtime(slot, this.sessionsRoot, session !== undefined && session.path === slot.sessionPath);
+      const start = session && session.startedAt >= 0 ? session.startedAt : undefined;
+      if (fileTime !== undefined || start !== undefined) times.set(slot.slot_id, Math.max(fileTime ?? 0, start ?? 0));
+    }
+    return times;
   }
 
   async slotSessionNames(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Promise<Map<string, string>> {
@@ -405,6 +431,7 @@ export class Supervisor {
       disposedSeen: false,
       plan: deferred(),
       ready: deferred(),
+      session: { id: plan.sessionId, path: undefined, startedAt: Date.now() },
     };
     child.on('message', (message) => {
       if (this.runtimes.get(plan.slotId) === runtime) this.handleWorkerMessage(runtime, message);
@@ -433,6 +460,7 @@ export class Supervisor {
     const planned = await withTimeout(runtime.plan.promise, this.startupTimeoutMs);
     const claim = this.claimSessionFile(plan, planned.sessionPath, runtime);
     this.journal.persistClaim(plan.slotId, runtime.runtimeId, claim);
+    runtime.session.path = claim.path;
     if (!sendToWorker(runtime.child, { type: 'grant', sessionPath: claim.path })) {
       throw new DeckError('runtime_error');
     }
@@ -651,13 +679,14 @@ export class Supervisor {
     // 计划必须来自该任务自身的 session_new，且换代源就是槽位当前会话。
     const frame = decodeSession(task.ct);
     if (frame.type !== 'session_new' || frame.session_id !== message.previousSessionId) return false;
-    this.journal.replaceSession(
+    const replaced = this.journal.replaceSession(
       runtime.slotId,
       runtime.runtimeId,
       message.previousSessionId,
       message.sessionId,
       message.sessionPath,
     );
+    runtime.session = { id: replaced.session_id, path: replaced.sessionPath, startedAt: Date.now() };
     runtime.sessionName = undefined;
     this.emitEndpoint(runtime.slotId);
     return true;

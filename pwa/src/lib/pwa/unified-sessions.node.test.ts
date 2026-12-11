@@ -115,8 +115,9 @@ test("uses a trimmed name and keeps the short ID only when there is no usable na
   expect(list.online.map(({ title }) => title)).toEqual(["blank-12", "Named Pi"]);
 });
 
-test("orders completion, working, then idle by local activity and stable key, not discovery time", () => {
-  const slots = [slot("running", "working"), slot("ready", "done"), slot("ready", "idle-old"), slot("ready", "idle-new"), slot("ready", "a"), slot("ready", "b")];
+test("keeps completion and working ranks ahead of host activity, with local activity and stable key as fallbacks", () => {
+  const slots = [slot("running", "working"), { ...slot("ready", "done"), last_activity_at: 1 },
+    { ...slot("ready", "idle-old"), last_activity_at: 20 }, slot("ready", "idle-new"), slot("ready", "a"), slot("ready", "b")];
   const list = build({
     reads: new Map([[DEVICE, read(slots)]]),
     onlineDevices: new Map([
@@ -127,10 +128,23 @@ test("orders completion, working, then idle by local activity and stable key, no
     completedEndpoints: new Map([[DEVICE, new Set(["working", "done"])]]),
   });
   expect(list.online.map((row) => `${row.deviceId}:${row.endpointId}`)).toEqual([
-    `${DEVICE}:done`, `${OTHER}:done`, `${DEVICE}:working`, `${DEVICE}:idle-new`, `${DEVICE}:idle-old`, `${DEVICE}:a`, `${DEVICE}:b`,
+    `${DEVICE}:done`, `${OTHER}:done`, `${DEVICE}:working`, `${DEVICE}:idle-old`, `${DEVICE}:idle-new`, `${DEVICE}:a`, `${DEVICE}:b`,
   ]);
   expect(list.online.filter((row) => row.completedUnseen).map((row) => row.key)).toEqual([`${DEVICE}\0done\0${SESSION}`]);
-  expect(list.online[0]).toMatchObject({ title: "Demo", updatedAt: undefined });
+  expect(list.online[0]).toMatchObject({ title: "Demo", updatedAt: 1 });
   expect(list.online[1].title).toBe("Discovered Pi");
   expect(list.online[1].updatedAt).toBeUndefined();
+  expect(list.online.slice(3, 5).map((row) => row.updatedAt)).toEqual([20, 10]);
+});
+
+test("sorts stopped and history-only rows together using host activity when present", () => {
+  const known = { ...slot("stopped", "known"), last_activity_at: 5 };
+  const hostOnly = { ...slot("stopped", "host-only"), last_activity_at: 20 };
+  const localOnly = history(DEVICE, "local-only", SESSION, 10);
+  const list = build({
+    reads: new Map([[DEVICE, read([known, hostOnly])]]),
+    onlineDevices: new Map([[DEVICE, found([])]]),
+    histories: [history(DEVICE, "known", SESSION, 99), localOnly],
+  });
+  expect(list.offline.map((row) => [row.endpointId, row.updatedAt])).toEqual([["host-only", 20], ["local-only", 10], ["known", 5]]);
 });

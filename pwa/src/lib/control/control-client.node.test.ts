@@ -466,7 +466,36 @@ describe("ControlClient", () => {
     );
     await expect(promise).resolves.toEqual({ items: [], next_cursor: NEXT_CURSOR });
 
-    await expect(client.listSlots("not-a-uuid")).rejects.toMatchObject({ name: "ControlClientError", code: "invalid" });
+    const slotCursor = `1:1733820000000:${NEXT_CURSOR}`;
+    const slots = client.listSlots(slotCursor);
+    const slotRequest = lastRequest(transport);
+    expect(slotRequest).toMatchObject({ type: "list_slots", cursor: slotCursor });
+    transport.emitRoute(routeFor(encodeControlResponse({
+      type: "list_slots_result", control_version: CONTROL_VERSION,
+      in_reply_to: slotRequest.request_id, target_channel_id: slotRequest.channel_id,
+      status: "ok", result: { items: [] },
+    })));
+    await expect(slots).resolves.toEqual({ items: [] });
+
+    await expect(client.listProjects("not-a-uuid")).rejects.toMatchObject({ name: "ControlClientError", code: "invalid" });
+    await expect(client.listSlots("bad/cursor")).rejects.toMatchObject({ name: "ControlClientError", code: "invalid" });
+    expect(transport.sent).toHaveLength(2);
+  });
+
+  test("reads specific slot IDs without advancing the list cursor", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const promise = client.listSlotsById([PROJECT_ID]);
+    const request = lastRequest(transport);
+    expect(request).toMatchObject({ type: "list_slots", slot_ids: [PROJECT_ID] });
+    expect(request).not.toHaveProperty("cursor");
+    transport.emitRoute(routeFor(encodeControlResponse({
+      type: "list_slots_result", control_version: CONTROL_VERSION,
+      in_reply_to: request.request_id, target_channel_id: request.channel_id,
+      status: "ok", result: { items: [] },
+    })));
+    await expect(promise).resolves.toEqual({ items: [] });
+    await expect(client.listSlotsById([PROJECT_ID, PROJECT_ID])).rejects.toMatchObject({ code: "invalid" });
     expect(transport.sent).toHaveLength(1);
   });
 

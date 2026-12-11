@@ -88,6 +88,7 @@ export const slotSummarySchema = z
     state: slotStateSchema,
     runtime_instance_id: uuidSchema.optional(),
     session_name: displayNameSchema.optional(),
+    last_activity_at: safeIntegerSchema.optional(),
   })
   .superRefine((slot, ctx) => {
     if (slot.runtime_instance_id !== undefined && !RUNTIME_STATES.includes(slot.state)) {
@@ -141,8 +142,10 @@ export const listProjectsRequestSchema = z.strictObject({
 export const listSlotsRequestSchema = z.strictObject({
   type: z.literal("list_slots"),
   ...requestBaseShape,
-  cursor: uuidSchema.optional(),
-});
+  cursor: tokenSchema.optional(),
+  slot_ids: z.array(uuidSchema).min(1).max(MAX_CONTROL_PAGE_ITEMS)
+    .refine((ids) => new Set(ids).size === ids.length, "slot_ids must be unique").optional(),
+}).refine((request) => request.cursor === undefined || request.slot_ids === undefined, "cursor and slot_ids cannot be combined");
 export const inspectProjectLaunchRequestSchema = z.strictObject({
   type: z.literal("inspect_project_launch"),
   ...requestBaseShape,
@@ -196,15 +199,15 @@ export const controlRequestSchema = z.union([
 export type ControlRequest = z.infer<typeof controlRequestSchema>;
 export type ControlRequestType = ControlRequest["type"];
 
-function pageSchema<T extends z.ZodTypeAny>(item: T) {
+function pageSchema<T extends z.ZodTypeAny>(item: T, cursor: typeof tokenSchema) {
   return z.strictObject({
     items: z.array(item).max(MAX_CONTROL_PAGE_ITEMS),
-    next_cursor: uuidSchema.optional(),
+    next_cursor: cursor.optional(),
   });
 }
 
-export const projectPageSchema = pageSchema(projectSummarySchema);
-export const slotPageSchema = pageSchema(slotSummarySchema);
+export const projectPageSchema = pageSchema(projectSummarySchema, uuidSchema);
+export const slotPageSchema = pageSchema(slotSummarySchema, tokenSchema);
 export type ProjectPage = z.infer<typeof projectPageSchema>;
 export type SlotPage = z.infer<typeof slotPageSchema>;
 

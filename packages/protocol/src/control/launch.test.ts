@@ -54,12 +54,13 @@ const route = (reply: ControlResponse): RouteToOwner => ({
   delivery_id: "d".repeat(96),
 });
 
-test("slot names are display-safe and a full page stays within the Relay frame budget", () => {
-  const result = (session_name: string) => ({
+test("slot names and activity are safe and a full page stays within the Relay frame budget", () => {
+  const next_cursor = `0:${Number.MAX_SAFE_INTEGER}:${uuid}`;
+  const result = (session_name: string, last_activity_at = Number.MAX_SAFE_INTEGER) => ({
     ...responseHead, type: "list_slots_result", result: { items: Array.from({ length: MAX_CONTROL_PAGE_ITEMS }, (_, index) => ({
       slot_id: `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`, project_id: uuid, session_id: uuid,
-      state: "running" as const, runtime_instance_id: uuid, session_name,
-    })), next_cursor: uuid },
+      state: "running" as const, runtime_instance_id: uuid, session_name, last_activity_at,
+    })), next_cursor },
   } as const);
   const named = result('"'.repeat(96));
   expect(controlResponseFitsRelayFrame(named)).toBe(true);
@@ -67,6 +68,22 @@ test("slot names are display-safe and a full page stays within the Relay frame b
   for (const invalid of ["", "/tmp/file", "换\n行", "字".repeat(33)]) {
     expect(controlResponseFitsRelayFrame(result(invalid))).toBe(false);
   }
+  for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(controlResponseFitsRelayFrame(result("Pi", invalid))).toBe(false);
+  }
+  const request = { ...requestHead, type: "list_slots", cursor: next_cursor } as const;
+  expect(decodeControlRequest(encodeControlRequest(request))).toEqual(request);
+  expect(controlRequestSchema.safeParse({ ...request, type: "list_projects" }).success).toBe(false);
+});
+
+test("slot lookup accepts only a bounded list of unique IDs without a cursor", () => {
+  const request = { ...requestHead, type: "list_slots", slot_ids: [uuid] } as const;
+  expect(decodeControlRequest(encodeControlRequest({ ...request, slot_ids: [...request.slot_ids] }))).toEqual(request);
+  for (const slot_ids of [[], [uuid, uuid], ["not-a-uuid"],
+    Array.from({ length: MAX_CONTROL_PAGE_ITEMS + 1 }, (_, index) => `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`)]) {
+    expect(controlRequestSchema.safeParse({ ...request, slot_ids }).success).toBe(false);
+  }
+  expect(controlRequestSchema.safeParse({ ...request, cursor: `0:12:${uuid}` }).success).toBe(false);
 });
 
 // 同一个合法页面仅改变名称，便于定位真实 Base64 + 完整信封预算的边界。

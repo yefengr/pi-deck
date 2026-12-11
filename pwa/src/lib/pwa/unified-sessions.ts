@@ -121,7 +121,7 @@ function addDeviceSessions(
       canResume: !stopPending && controlReady && resumable && !discovered,
       canStop: !stopPending && controlReady && live && endpoint !== undefined,
       ...(stopPending && { stopPending, stopRuntimeId: attempt?.runtime_instance_id }),
-      updatedAt: history?.updatedAt, hasLocalHistory: history !== undefined, slot, history, endpoint,
+      updatedAt: slot.last_activity_at ?? history?.updatedAt, hasLocalHistory: history !== undefined, slot, history, endpoint,
     });
   }
   // 没有匹配运行代的发现端点不能借用槽位的会话身份，即使 endpointId 相同。

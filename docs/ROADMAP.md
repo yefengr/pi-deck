@@ -40,6 +40,7 @@
 | W5 | PWA | 本地会话缓存（IndexedDB）容量上限与 LRU 淘汰 | P1 | 待开始 | [20261207-pwa-session-cache-lru.md](plans/active/20261207-pwa-session-cache-lru.md) |
 | W6 | PWA | 会话界面视觉优化与侧栏状态圆点对齐 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-session-visual-refinement.md) |
 | W7 | PWA | 排队抽屉折叠与聊天滚动解耦 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-queued-drawer.md) |
+| W8 | PWA / Host | 会话清单在线优先排序与在线历史去重 | P1 | 已完成 | [归档方案](plans/completed/20261210-session-list-pagination.md) |
 
 ## 状态流转约定
 

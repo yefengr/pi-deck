@@ -1,5 +1,7 @@
 import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, type ControlRequest, type ControlResponse } from '@pi-deck/protocol/control';
-import { DeckError, type Store } from './store.js';
+import { DeckError, type Slot, type Store } from './store.js';
+import { samePersistentIdentity } from './filesystem-identity.js';
+import { pageSlots, readSlotCursor } from './slot-list.js';
 import type { Supervisor } from './supervisor.js';
 import { slotSummary } from './supervisor-journal.js';
 import type { ProjectLaunchInspector } from './project-launch-inspect.js';
@@ -26,21 +28,31 @@ function assertControlOwner(ctx: ControlContext, owner: string): void {
   if (!ctx.store.state.owners.some((record) => record.publicKey === owner)) throw new DeckError('unauthorized');
 }
 
-async function listSlots(ctx: ControlContext, owner: string, cursor?: string) {
-  const result = page([...ctx.store.state.slots], (slot) => slot.slot_id, cursor);
-  const names = await ctx.supervisor.slotSessionNames(result.items, (slot) => ctx.accepting() &&
-    !ctx.unavailableProjects.has(slot.project_id) && ctx.store.state.owners.some((record) => record.publicKey === owner));
+async function listSlots(ctx: ControlContext, owner: string, request: Extract<ControlRequest, { type: 'list_slots' }>) {
+  const { slots: registered } = ctx.store.state;
+  const requested = request.slot_ids === undefined ? undefined : new Set(request.slot_ids);
+  const snapshot = requested === undefined ? registered : registered.filter((slot) => requested.has(slot.slot_id));
+  const after = readSlotCursor(snapshot, request.cursor);
+  const canRead = (slot: Slot) => ctx.accepting() && !ctx.unavailableProjects.has(slot.project_id) &&
+    ctx.store.state.owners.some((record) => record.publicKey === owner);
+  const activity = ctx.supervisor.slotActivityTimes(snapshot, canRead);
+  const result = pageSlots(snapshot, activity, after);
+  const names = await ctx.supervisor.slotSessionNames(result.items, canRead);
   assertControlOwner(ctx, owner);
-  const { slots } = ctx.store.state;
+  const { slots, projects } = ctx.store.state;
   return { ...result, items: result.items.map((slot) => {
     const summary = slotSummary(slot);
     const name = names.get(slot.slot_id);
-    if (name === undefined || ctx.unavailableProjects.has(slot.project_id)) return summary;
+    const time = activity.get(slot.slot_id);
+    if ((name === undefined && time === undefined) || ctx.unavailableProjects.has(slot.project_id)) return summary;
     const current = slots.find((item) => item.slot_id === slot.slot_id);
     if (!current || current.state === 'unknown' || current.session_id !== slot.session_id || current.project_id !== slot.project_id ||
         current.runtime_instance_id !== slot.runtime_instance_id || current.sessionPath !== slot.sessionPath ||
         current.fileIdentity !== slot.fileIdentity) return summary;
-    return { ...summary, session_name: name };
+    const activityCurrent = time !== undefined && projects.some((project) => project.project_id === slot.project_id) &&
+      ((current.persistentFileIdentity === undefined && slot.persistentFileIdentity === undefined) ||
+        samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity));
+    return { ...summary, ...(name !== undefined ? { session_name: name } : {}), ...(activityCurrent ? { last_activity_at: time } : {}) };
   }) };
 }
 
@@ -54,7 +66,7 @@ export async function executeControl(ctx: ControlContext, owner: string, request
       case 'list_projects':
         return { ...ok, type: 'list_projects_result', result: page(store.state.projects.map(({ project_id, name }) => ({ project_id, name })), (item) => item.project_id, request.cursor) };
       case 'list_slots':
-        return { ...ok, type: 'list_slots_result', result: await listSlots(ctx, owner, request.cursor) };
+        return { ...ok, type: 'list_slots_result', result: await listSlots(ctx, owner, request) };
       case 'inspect_project_launch':
       case 'list_project_models':
       case 'list_project_commands': {
