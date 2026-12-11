@@ -6,7 +6,7 @@ import { lstatSync, realpathSync, statSync } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { DeckError } from './store.js';
+import { DeckError, type Project, type Slot } from './store.js';
 
 export type DirectoryIdentity = {
   /** realpath 解析后的目录绝对路径。 */
@@ -50,20 +50,33 @@ function statOrNull(target: string, code: string): BigIntStats | null {
   }
 }
 
-/**
- * 目录身份：用文件系统实际路径大小写与 inode 校验目录，保持与 Worker 的 cwd 一致。
- * 符号链接目录允许，但比较的是解析后的真实路径与 inode。
- */
-export function readDirectoryIdentity(dir: string, code: string): DirectoryIdentity {
-  let canonical: string;
+function readDirectoryStat(dir: string, code: string): { path: string; stat: BigIntStats } {
+  let path: string;
   try {
-    canonical = realpathSync.native(dir);
+    path = realpathSync.native(dir);
   } catch {
     throw new DeckError(code);
   }
-  const stat = lstatOrNull(canonical, code);
+  const stat = lstatOrNull(path, code);
   if (!stat || !stat.isDirectory()) throw new DeckError(code);
-  return { path: canonical, dev: String(stat.dev), ino: String(stat.ino) };
+  return { path, stat };
+}
+
+/** 目录身份按实际路径与 inode 比较，与 Worker 的 cwd 一致。 */
+export function readDirectoryIdentity(dir: string, code: string): DirectoryIdentity {
+  const { path, stat } = readDirectoryStat(dir, code);
+  return { path, dev: String(stat.dev), ino: String(stat.ino) };
+}
+
+/** 仅用于列表活动时间的元数据预检，不代替租约所需的查卷。 */
+export function isRegisteredProjectDirectory(project: Project): boolean {
+  try {
+    const { path, stat } = readDirectoryStat(project.cwd, 'project_unavailable');
+    return path === project.cwd && String(stat.dev) === project.dev && String(stat.ino) === project.ino &&
+      (project.persistentIdentity === undefined || String(stat.birthtimeNs) === project.persistentIdentity.birthtimeNs);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -105,6 +118,23 @@ function assertInside(root: string, candidate: string, code: string): void {
   }
 }
 
+function canonicalSessionStat(candidate: string, sessionsRoot: string, code: string): { path: string; stat: BigIntStats } | undefined {
+  if (!isAbsolute(candidate) || candidate.length > MAX_PATH_CHARS) throw new DeckError(code);
+  const stat = lstatOrNull(candidate, code);
+  if (!stat) return undefined;
+  if (!stat.isFile()) throw new DeckError(code);
+  let path: string;
+  try {
+    path = realpathSync(candidate);
+  } catch {
+    throw new DeckError(code);
+  }
+  const canonicalStat = lstatOrNull(path, code);
+  if (!canonicalStat || !canonicalStat.isFile()) throw new DeckError(code);
+  assertInside(sessionsRoot, path, code);
+  return { path, stat: canonicalStat };
+}
+
 /**
  * 校验并规范化 Worker 计划中的会话文件：
  * - 已存在文件必须是普通文件（拒绝符号链接），返回其 inode 身份；
@@ -116,23 +146,8 @@ export function canonicalizeSessionFile(
   sessionsRoot: string,
   code: string,
 ): SessionFile {
-  if (!isAbsolute(candidate) || candidate.length > MAX_PATH_CHARS) {
-    throw new DeckError(code);
-  }
-  const stat = lstatOrNull(candidate, code);
-  if (stat) {
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new DeckError(code);
-    let canonical: string;
-    try {
-      canonical = realpathSync(candidate);
-    } catch {
-      throw new DeckError(code);
-    }
-    const canonicalStat = lstatOrNull(canonical, code);
-    if (!canonicalStat || !canonicalStat.isFile()) throw new DeckError(code);
-    assertInside(sessionsRoot, canonical, code);
-    return { path: canonical, identity: identityOf(canonicalStat) };
-  }
+  const file = canonicalSessionStat(candidate, sessionsRoot, code);
+  if (file) return { path: file.path, identity: identityOf(file.stat) };
   const base = basename(candidate);
   if (base === '' || base === '.' || base === '..' || base.length > MAX_PATH_CHARS) {
     throw new DeckError(code);
@@ -141,6 +156,23 @@ export function canonicalizeSessionFile(
   const canonical = join(parent, base);
   assertInside(sessionsRoot, canonical, code);
   return { path: canonical };
+}
+
+/** 不查卷或读取正文；无法从原件或当前租约证明的时间不用于列表。 */
+export function readSessionMtime(slot: Slot, sessionsRoot: string, heldByRuntime: boolean): number | undefined {
+  const { sessionPath, fileIdentity, persistentFileIdentity } = slot;
+  if (!sessionPath || (fileIdentity === undefined && (!heldByRuntime || persistentFileIdentity !== undefined))) return undefined;
+  try {
+    assertInside(sessionsRoot, sessionPath, 'stale');
+    const file = canonicalSessionStat(sessionPath, sessionsRoot, 'stale');
+    if (!file || file.path !== sessionPath || (fileIdentity !== undefined && identityOf(file.stat) !== fileIdentity)) return undefined;
+    const { mtimeMs, mtimeNs, ino, birthtimeNs } = file.stat;
+    if (persistentFileIdentity !== undefined &&
+        (String(ino) !== persistentFileIdentity.ino || String(birthtimeNs) !== persistentFileIdentity.birthtimeNs)) return undefined;
+    const milliseconds = Number(mtimeMs);
+    if (mtimeNs >= 0n && Number.isSafeInteger(milliseconds)) return milliseconds;
+  } catch { /* 单个槽位不可确认不影响列表。 */ }
+  return undefined;
 }
 
 /** 读取已存在会话文件的 dev:ino；不存在返回 undefined，类型不合法则 fail closed。 */

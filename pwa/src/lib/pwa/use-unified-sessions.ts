@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { controlErrorCodeSchema, type ControlErrorCode, type ProjectSummary, type SlotSummary } from "@pi-deck/protocol/control";
+import { controlErrorCodeSchema, MAX_CONTROL_PAGE_ITEMS, type ControlErrorCode, type ProjectSummary, type SlotSummary } from "@pi-deck/protocol/control";
 import { ControlClient, ControlClientError, ControlResponseError, type ControlTransport } from "../control/control-client";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import type { TimelineSessionSummary } from "./timeline-store";
@@ -52,6 +52,7 @@ type Pager<T> = {
   read: (cursor?: string) => Promise<Page<T>>;
   itemId: (item: T) => string;
   beginPage?: () => (page: T[], append: boolean) => T[];
+  supplementFirst?: (items: T[], isCurrent: () => boolean) => Promise<void>;
   items: T[];
   cursor?: string;
   error: UnifiedSessionReadError | null;
@@ -74,6 +75,7 @@ type DeviceReader = {
 type ReaderSnapshot = { relay: ControlTransport; state: UnifiedSessionDeviceState };
 type DiscoveryTargets = Pick<UseUnifiedSessionsOptions, "relay" | "devices" | "onlineDevices">;
 const NO_ONLINE_DEVICES: ReadonlyMap<string, DiscoveredDevice> = new Map();
+const LIVE_SLOT_STATES: ReadonlySet<SlotSummary["state"]> = new Set(["starting", "ready", "running", "stopping"]);
 
 function readError(reason: unknown): UnifiedSessionReadError {
   if (reason instanceof ControlResponseError) return controlErrorCodeSchema.safeParse(reason.code).data ?? "unknown";
@@ -138,10 +140,20 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
       if (!isCurrent()) return;
       task.sent = true;
       try {
+        // 首屏及精确补查合用任务和请求起始 epoch，补查不推进历史游标。
         const merge = pager.beginPage?.();
         const { page, append } = await readPage(pager.read, cursor);
         if (!isCurrent()) return;
-        pager.items = merge ? merge(page.items, append) : [...new Map([...(append ? pager.items : []), ...page.items].map((item) => [pager.itemId(item), item])).values()];
+        const items = [...page.items];
+        if (!append && pager.supplementFirst) {
+          try {
+            await pager.supplementFirst(items, isCurrent);
+          } catch {
+            // 补查失败只让缺失端点保持未核对；首屏和已核对槽位仍然有效。
+          }
+        }
+        if (!isCurrent()) return;
+        pager.items = merge ? merge(items, append) : [...new Map([...(append ? pager.items : []), ...items].map((item) => [pager.itemId(item), item])).values()];
         pager.cursor = page.next_cursor;
         pager.loaded = true;
         pager.error = null;
@@ -160,6 +172,47 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
 
 function refreshReader(reader: DeviceReader, publish: () => void): Promise<void> {
   return Promise.all([loadPage(reader, reader.slots, false, publish), loadPage(reader, reader.projects, false, publish)]).then(() => undefined);
+}
+
+function liveEndpointRuntimes(reader: DeviceReader, discovery: DiscoveredDevice | undefined): Map<string, string> {
+  if (discovery?.controlRuntimeId !== reader.runtimeId) return new Map();
+  const stopped = reader.stops.residualRuntimes;
+  return new Map(discovery.endpoints.filter(({ endpoint_id, runtime_instance_id }) => stopped.get(endpoint_id) !== runtime_instance_id)
+    .map(({ endpoint_id, runtime_instance_id }) => [endpoint_id, runtime_instance_id]));
+}
+
+async function supplementLiveSlots(
+  reader: DeviceReader, getDiscovery: () => DiscoveredDevice | undefined, items: SlotSummary[], isCurrent: () => boolean,
+): Promise<void> {
+  const runtimes = () => liveEndpointRuntimes(reader, getDiscovery());
+  const listed = new Map(items.filter((slot) => LIVE_SLOT_STATES.has(slot.state)).map((slot) => [slot.slot_id, slot.runtime_instance_id]));
+  const missing = [...runtimes()].filter(([id, runtime]) => listed.get(id) !== runtime);
+  if (!missing.length) return;
+  const found = new Map<string, SlotSummary>();
+  try {
+    for (let index = 0; index < missing.length; index += MAX_CONTROL_PAGE_ITEMS) {
+      if (!isCurrent()) return;
+      const current = runtimes();
+      const requested = new Map(missing.slice(index, index + MAX_CONTROL_PAGE_ITEMS).filter(([id, runtime]) => current.get(id) === runtime));
+      if (!requested.size) continue;
+      const page = await reader.client.listSlotsById([...requested.keys()]);
+      if (!isCurrent()) return;
+      const latest = runtimes();
+      for (const slot of page.items) {
+        const runtime = slot.runtime_instance_id;
+        if (runtime && requested.get(slot.slot_id) === runtime && latest.get(slot.slot_id) === runtime && LIVE_SLOT_STATES.has(slot.state)) {
+          found.set(slot.slot_id, slot);
+        }
+      }
+    }
+  } finally {
+    if (isCurrent() && found.size) {
+      const latest = runtimes();
+      const verified = new Map(items.map((slot) => [slot.slot_id, slot]));
+      for (const [id, slot] of found) if (latest.get(id) === slot.runtime_instance_id) verified.set(id, slot);
+      items.splice(0, items.length, ...verified.values());
+    }
+  }
 }
 
 function endpointSetKey(device: DiscoveredDevice): string {
@@ -209,6 +262,7 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, c
         const before = next.stops.epoch;
         return (items, append) => next.stops.mergePage(before, next.slots.items, items, append);
       };
+      next.slots.supplementFirst = (items, isCurrent) => supplementLiveSlots(next, () => targets.current.onlineDevices.get(id), items, isCurrent);
       readers.current.set(id, next);
       void refreshReader(next, publish);
     }

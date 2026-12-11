@@ -197,13 +197,21 @@ export class ControlClient {
   }
 
   async listSlots(cursor?: string): Promise<SlotPage> {
+    return this.readSlots(cursor === undefined ? {} : { cursor: assertToken(cursor, "cursor") });
+  }
+
+  async listSlotsById(slotIds: readonly string[]): Promise<SlotPage> {
+    return this.readSlots({ slot_ids: [...slotIds] });
+  }
+
+  private async readSlots(query: Pick<Extract<ControlRequest, { type: "list_slots" }>, "cursor" | "slot_ids">): Promise<SlotPage> {
     const response = await this.send(
       {
         type: "list_slots",
         control_version: CONTROL_VERSION,
         request_id: newToken("request"),
         channel_id: this.channelIdValue,
-        ...(cursor === undefined ? {} : { cursor: assertUuid(cursor, "cursor") }),
+        ...query,
       },
       "list_slots_result",
     );

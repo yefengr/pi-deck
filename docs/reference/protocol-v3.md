@@ -82,7 +82,7 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | 请求 | 额外字段 | `result` |
 | --- | --- | --- |
 | `list_projects` | `cursor?` | `{items:[{project_id,name}],next_cursor?}` |
-| `list_slots` | `cursor?` | `{items:[Slot],next_cursor?}` |
+| `list_slots` | `cursor?` 或 `slot_ids?` | `{items:[Slot],next_cursor?}` |
 | `inspect_project_launch` | `project_id` | `{default_model?:LaunchWireModel,thinking_level?:ThinkingLevel,has_commands:boolean}` |
 | `list_project_models` | `project_id,cursor?` | `{items:LaunchWireModel[],next_cursor?}` |
 | `list_project_commands` | `project_id` | `{commands:LaunchWireCommand[],truncated:boolean}` |
@@ -91,13 +91,18 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | `stop_slot` | `slot_id,runtime_instance_id` | `Slot` |
 | `resume_slot` | `slot_id,session_id` | `{operation:'resume_slot',slot:Slot}` |
 
-`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?}`。`list_slots` 可返回当前 Pi 原生会话的可显示名称；已停止槽位只读原生元数据，不启动 Worker。无可用名称、原件身份无法确认或读取超预算时省略名称字段，仍返回槽位状态，不返回本机路径或正文。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。项目与槽位每页最多 32 项，按小写 UUID 升序；游标是上一页最后一项 UUID，项目/槽位清单变化导致该项消失时返回 `invalid_cursor`，客户端从第一页重取。不能从远端传入本机路径、命令或环境参数。
+`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,last_activity_at?}`。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `last_activity_at`（Unix 时间戳，毫秒，非负安全整数）。活动时间取可核对的原生会话文件修改时间与当前 Worker 的会话开始时间中的较新值；没有可信值就省略。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
+
+- `list_projects` 与 `list_slots` 每页最多 32 项。项目仍按小写 UUID 升序，游标是上一页最后一项 UUID。
+- 槽位分页前先排 `starting`／`ready`／`running`／`stopping`，组内按 `last_activity_at` 倒序（无值按 `0`），再按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
+- `slot_ids` 用于查询已发现端点对应的确切会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
+- 不能从远端传入本机路径、命令或环境参数。
 
 启动查询仍用 `control_version:1`，不修改 `start_slot`。三个新增请求及其 `_result` 成功／失败变体均拒绝未知字段，沿用共用请求、响应头和错误码。
 
 - `LaunchWireModel` 为 `{id,name,provider,reasoning,context_window,vision,available_thinking_levels,thinking_level}`。`id`、`name` 最多 256 个 UTF-16 码元，`provider` 最多 128 个；`id`、`provider` 非空。三者拒绝 C0／DEL／C1 控制字符和本机绝对路径，保留正常的 `provider/model` 身份。`reasoning`、`context_window`、`vision` 与 Session `WireModel` 相同，分别为布尔值、有限非负整数、布尔值。
 - `ThinkingLevel` 沿用 Session 的 `off|minimal|low|medium|high|xhigh|max`。`available_thinking_levels` 非空且无重复；模型的 `thinking_level` 是基准档位，必须属于该数组。检查结果的 `default_model` 和 `thinking_level` 均可省略，不以假模型填补未配置值。
-- 模型列表的 `cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` token，不是项目／槽位的 UUID 游标。schema 允许最多 4096 项，不采用固定 32 项页；实际页长还须满足完整 Relay 下行帧预算。
+- 模型列表的 `cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` token。schema 允许最多 4096 项，不采用固定 32 项页；实际页长还须满足完整 Relay 下行帧预算。
 - `LaunchWireCommand` 为 `{name,source}`；`name` 沿用 Session `commandName` 安全规则并进一步拒绝本机路径（非空、最多 128 个 UTF-16 码元，拒绝 `/`、`\`、空白和 C0／DEL／C1），`source` 仅限 `skill|prompt`。`commands` 最多 `MAX_LAUNCH_COMMANDS=256` 项，`truncated` 必填。
 - 共享 helper `controlResponseFitsRelayFrame(response:ControlResponse):boolean` 先使用 Control codec，再以 `encodeOuter('relayToOwner')` 编码真实完整信封，计入 UTF-8、JSON 转义和 Base64 膨胀。预留最大合法路由字段：两个 44 字符 identity、36 字符控制运行代 UUID、96 字符 `route_id` 与 `delivery_id`。只有完整 UTF-8 帧严格小于 `LIMITS.controlDownBytes`（64 KiB）才返回 `true`；schema 或大小校验失败返回 `false`。
 
