@@ -1570,13 +1570,21 @@ test.each([true, false])("a visible Working only hands off in place (completion 
   try {
     const visual = () => workingShown()?.querySelector<HTMLElement>(".pwa-turn-activity-working");
     await expect.poll(() => visual() && getComputedStyle(visual()!).opacity).toBe("1");
+    const replyRect = () => document.querySelector(".pwa-message.assistant")!.getBoundingClientRect();
+    const before = withCopy ? { reply: replyRect(), workingTop: workingShown()!.getBoundingClientRect().top } : null;
     await update([output, runEndItem()], { running: false });
     expect(activitySlot()).toBeNull();
     const meta = document.querySelector(".pwa-turn-meta")!;
     expect(meta.querySelector("time")).not.toBeNull();
     const retiring = () => meta.querySelector(".pwa-activity-retiring[inert][aria-hidden='true']");
-    if (withCopy) expect(retiring()?.textContent).toBe("Working…");
-    else expect(retiring()).toBeNull();
+    if (before) {
+      const after = replyRect();
+      expect(after.top).toBeCloseTo(before.reply.top, 1);
+      expect(after.bottom).toBeCloseTo(before.reply.bottom, 1);
+      expect(before.workingTop - before.reply.bottom).toBeCloseTo(12, 1);
+      expect(meta.getBoundingClientRect().top - after.bottom).toBeCloseTo(8, 1);
+      expect(retiring()?.textContent).toBe("Working…");
+    } else expect(retiring()).toBeNull();
     await expect.poll(retiring).toBeNull();
   } finally { await screen.unmount(); }
 });
