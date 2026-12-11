@@ -42,6 +42,7 @@
 | W6 | PWA | 会话界面视觉优化与侧栏状态圆点对齐 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-session-visual-refinement.md) |
 | W7 | PWA | 排队抽屉折叠与聊天滚动解耦 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-queued-drawer.md) |
 | W8 | PWA / Host | 会话清单在线优先排序与在线历史去重 | P1 | 已完成 | [归档方案](plans/completed/20261210-session-list-pagination.md) |
+| W9 | PWA | 全场景滚动条统一（主题色短滑块、按需显示与原生滚动保留） | P2 | 待开始 | [20261211-pwa-scrollbar-unification.md](plans/active/20261211-pwa-scrollbar-unification.md) |
 
 ## 状态流转约定
 
