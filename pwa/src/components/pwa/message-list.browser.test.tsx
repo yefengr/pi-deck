@@ -70,7 +70,10 @@ const listTextOutsidePreview = () => {
   list?.querySelectorAll(".pwa-thinking-tail").forEach(preview => preview.remove());
   return list?.textContent ?? "";
 };
-afterEach(async () => { await page.viewport(1280, 900); });
+afterEach(async () => {
+  await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await page.viewport(1280, 900);
+});
 
 async function liveList(initial: TimelineViewItem[], overrides: Partial<ListProps> = {}) {
   let setItems!: (items: TimelineViewItem[]) => void;
@@ -1068,7 +1071,7 @@ test.each([1280, 390])("reply and process groups align without inline details in
       expect(getComputedStyle(quote).paddingLeft).toBe("12px");
       // 组头与 Pi 回复左缘对齐，不使用引用式缩进；明细只给标题入口。
       const group = groupButton();
-      expect(Math.round(group.getBoundingClientRect().height)).toBe(44);
+      expect(Math.round(group.getBoundingClientRect().height)).toBe(buttonHeight());
       expect(Math.round(group.getBoundingClientRect().left)).toBe(replyLeft);
       expect(Math.round(group.getBoundingClientRect().right)).toBeLessThanOrEqual(width);
       expect(group.querySelector(".pwa-timeline-chevron")).not.toBeNull();
@@ -1375,6 +1378,8 @@ test("reports the bottom with one-pixel rounding tolerance without treating bott
 });
 
 test("message list controls retain 44px touch targets", async () => {
+  await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  expect(matchMedia("(any-pointer: coarse)").matches).toBe(true);
   const screen = await renderMessageList([eventItem(toolEvent), eventItem(assistantEvent), unknownPending, { ...unknownPending, id: "pending-2", delivery: "failed", deliveryFailure: { code: "transport_unavailable", retryable: true } }, { ...unknownPending, id: "pending-3", delivery: "accepted", cancelable: true }]);
   // 同轮相邻的工具与思考合为一个过程组，组头是唯一的折叠控件。
   expect(document.querySelectorAll("button.pwa-process-head")).toHaveLength(1);
@@ -1576,7 +1581,8 @@ test.each([true, false])("a visible Working only hands off in place (completion 
     const visual = () => workingShown()?.querySelector<HTMLElement>(".pwa-turn-activity-working");
     await expect.poll(() => visual() && getComputedStyle(visual()!).opacity).toBe("1");
     const replyRect = () => document.querySelector(".pwa-message.assistant")!.getBoundingClientRect();
-    const before = withCopy ? { reply: replyRect(), workingTop: workingShown()!.getBoundingClientRect().top } : null;
+    const workingRect = workingShown()!.getBoundingClientRect();
+    const before = withCopy ? { reply: replyRect(), workingTop: workingRect.top } : null;
     await update([output, runEndItem()], { running: false });
     expect(activitySlot()).toBeNull();
     const meta = document.querySelector(".pwa-turn-meta")!;
@@ -1590,8 +1596,11 @@ test.each([true, false])("a visible Working only hands off in place (completion 
       expect(before.workingTop - before.reply.bottom).toBeCloseTo(8, 1);
       expect(metaTop - after.bottom).toBeCloseTo(8, 1);
       expect(metaTop).toBeCloseTo(before.workingTop, 1);
-      expect(retiring()?.textContent).toBe("Working…");
-    } else expect(retiring()).toBeNull();
+    }
+    expect(meta.getBoundingClientRect().top).toBeCloseTo(workingRect.top, 1);
+    expect(meta.getBoundingClientRect().height).toBeCloseTo(workingRect.height, 1);
+    expect(retiring()?.textContent).toBe("Working…");
+    expect(retiring()?.getAnimations()[0]?.effect?.getTiming().duration).toBe(readPwaMotionDuration("--pwa-duration-fade"));
     await expect.poll(retiring).toBeNull();
   } finally { await screen.unmount(); }
 });
@@ -1687,21 +1696,21 @@ test.each([1280, 390])("turn boundaries keep regular spacing beside compact same
     expect(gap(reply3!, activity)).toBe(compactGap);
 
     const closedHeight = group.getBoundingClientRect().height;
-    expect(gap(user1!, head)).toBe(regularGap);
-    expect(gap(head, reply1!)).toBe(compactGap);
+    expect(gap(user1!, group)).toBe(regularGap);
+    expect(gap(group, reply1!)).toBe(compactGap);
     await userEvent.click(head);
     await expect.poll(() => group.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
     const details = group.querySelector(".pwa-process-details")!;
     await Promise.allSettled(group.getAnimations({ subtree: true }).filter(animation =>
       Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map(animation => animation.finished));
     expect(group.getBoundingClientRect().height).toBeGreaterThan(closedHeight);
-    expect(gap(user1!, head)).toBe(regularGap);
+    expect(gap(user1!, group)).toBe(regularGap);
     expect(gap(details, reply1!)).toBe(compactGap);
     await userEvent.click(head);
     await expect.poll(() => group.querySelector(".pwa-process-details")).toBeNull();
     expect(group.getBoundingClientRect().height).toBe(closedHeight);
-    expect(gap(user1!, head)).toBe(regularGap);
-    expect(gap(head, reply1!)).toBe(compactGap);
+    expect(gap(user1!, group)).toBe(regularGap);
+    expect(gap(group, reply1!)).toBe(compactGap);
 
     const ended = [...beforeNextTurn, second.end, third.user, third.reply];
     const notice = { id: "between-turns", sessionId: "session-1", afterSeq: 23, kind: "failed" as const };
@@ -1747,7 +1756,7 @@ test.each([1280, 390])("only directly adjacent same-turn reply and process edges
     expect([gap(earlier!, before!), gap(after!, later!)]).toEqual([regularGap, regularGap]);
     expect([gap(beforeTrace!, trace), gap(trace, afterTrace!)]).toEqual([regularGap, regularGap]);
     expect(middleGaps()).toEqual(compactGaps);
-    expect(heads.map(head => head.getBoundingClientRect().height)).toEqual([44, 44]);
+    expect(heads.map(head => head.getBoundingClientRect().height)).toEqual([buttonHeight(), buttonHeight()]);
     expect(middle!.getBoundingClientRect().height).toBe(earlier!.getBoundingClientRect().height);
 
     for (const head of heads) {

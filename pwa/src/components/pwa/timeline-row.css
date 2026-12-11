@@ -1,3 +1,10 @@
+/* 时间线视觉槽与热区分开：正文行高决定阅读节奏，按钮沿用设备对应的点击区。 */
+.pwa-root {
+  --pwa-timeline-target: var(--pwa-button-height);
+  --pwa-timeline-slot: max(calc(var(--pwa-text-body) * var(--pwa-leading-body)), calc(var(--pwa-timeline-target) - 2 * var(--pwa-space-status)));
+  --pwa-timeline-overflow: max(0px, calc((var(--pwa-timeline-target) - var(--pwa-timeline-slot)) / 2));
+}
+
 /* 思考与工具状态行：无分割线，以行间留白与对齐区分；手动展开／收起使用轻量高度伸缩。 */
 .pwa-timeline-row {
   box-sizing: border-box;

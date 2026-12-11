@@ -29,14 +29,14 @@
 .pwa-ui-scope .pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button)[data-pwa-pressed]:not(:disabled):not([data-disabled])::after,
 .pwa-ui-scope .pwa-root .pwa-composer-panel-item[data-pwa-pressed]:not(:disabled)::before,
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item][data-pwa-pressed]:not(:disabled):not([data-disabled])::before,
-.pwa-ui-scope .pwa-root :is(.pwa-composer-model, .pwa-queued-messages-toggle)[data-pwa-pressed]:not(:disabled)::before,
+.pwa-ui-scope .pwa-root .pwa-composer-model[data-pwa-pressed]:not(:disabled)::before,
 .pwa-ui-scope .pwa-root .pwa-session-trigger[data-pwa-pressed] .pwa-session-trigger-icon::before { background: var(--pwa-neutral-active); transition-duration: 0ms; }
 .pwa-ui-scope .pwa-root :is(.pwa-nav-session, .pwa-history-row, .pwa-timeline-toggle, .pwa-thinking-process-row-action, .pwa-attachment-open)[data-pwa-press-release],
 .pwa-ui-scope .pwa-root .pwa-peer-card:has(> .pwa-computer-select[data-pwa-press-release]),
 .pwa-ui-scope .pwa-root :is(.pwa-settings-choice, .pwa-settings-row-button)[data-pwa-press-release]::after,
 .pwa-ui-scope .pwa-root .pwa-composer-panel-item[data-pwa-press-release]::before,
 .pwa-ui-scope .pwa-root .pwa-menu-motion .mantine-Menu-item[data-menu-item][data-pwa-press-release]::before,
-.pwa-ui-scope .pwa-root :is(.pwa-composer-model, .pwa-queued-messages-toggle)[data-pwa-press-release]::before,
+.pwa-ui-scope .pwa-root .pwa-composer-model[data-pwa-press-release]::before,
 .pwa-ui-scope .pwa-root .pwa-session-trigger[data-pwa-press-release] .pwa-session-trigger-icon::before { transition: background-color var(--pwa-duration-press-out) var(--pwa-ease-standard); }
 .pwa-ui-scope .pwa-root .pwa-icon-button:is(:disabled, [data-disabled])::before,
 .pwa-ui-scope .pwa-icon-button:is(:disabled, [data-disabled]) .mantine-ActionIcon-icon,

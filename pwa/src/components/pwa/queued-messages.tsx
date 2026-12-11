@@ -1,6 +1,6 @@
 import { Component, useContext, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ActionIcon, UnstyledButton } from "@mantine/core";
+import { ActionIcon } from "@mantine/core";
 import { useI18n, type Messages } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 import { detachInPlace, useLeavingItems, withLeavingItems } from "./use-leaving-items";
@@ -212,12 +212,12 @@ export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMess
 
   return <>
     <QueueFocusReturn trigger={trigger} region={region} />
-    {triggerView ? <UnstyledButton ref={trigger} className="pwa-queued-messages-toggle pwa-presence" data-testid="queued-messages-toggle" type="button"
+    {triggerView ? <ActionIcon ref={trigger} className="pwa-composer-icon pwa-queued-messages-toggle pwa-presence" data-testid="queued-messages-toggle" type="button"
       aria-expanded={expanded} aria-controls={id} aria-label={triggerView.label} aria-description={triggerView.attention ? q.needsAttention : undefined} {...presenceProps(triggerPresence)}
       onMouseDown={event => { if (document.activeElement?.matches(".pwa-composer-input") && event.currentTarget.closest(".pwa-composer-card")?.contains(document.activeElement)) event.preventDefault(); }}
       onClick={nonempty ? () => setOpened(!expanded) : undefined}>
       <span aria-hidden="true">{triggerView.count}</span>
-    </UnstyledButton> : null}
+    </ActionIcon> : null}
     {layer === undefined ? drawer : layer && drawer ? createPortal(drawer, layer) : null}
   </>;
 }

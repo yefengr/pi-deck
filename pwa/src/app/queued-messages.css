@@ -8,11 +8,17 @@
   background: var(--pwa-panel);
 }
 
-/* 计数保持完整，空间不足时让模型名收窄。 */
+/* 计数沿用 meta 字体；圆形反馈与命中区复用 Composer 图标按钮。 */
 .pwa-ui-scope .pwa-queued-messages-toggle {
   flex: none;
-  min-width: var(--pwa-hit-target);
-  justify-content: center;
+  font: var(--pwa-weight-strong) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  /* 图标按钮的 color 过渡不能盖过入口原有的 presence 淡入淡出。 */
+  transition: opacity var(--pwa-duration-toast) var(--pwa-ease-content), color var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+.pwa-ui-scope .pwa-queued-messages-toggle[data-presence="leaving"] {
+  transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit), color var(--pwa-duration-fade) var(--pwa-ease-standard);
 }
 .pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-tools { flex: none; }
 .pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-model { flex: 0 1 auto; }

@@ -114,7 +114,13 @@ async function showCompactProcessSpacing(layout: SceneLayout) {
   await expect.element(page.elementLocator(upper!)).toBeVisible();
   await expect.element(page.elementLocator(lower!)).toBeVisible();
   const text = body.getBoundingClientRect();
-  expect([text.top - upper!.getBoundingClientRect().bottom, lower!.getBoundingClientRect().top - text.bottom]).toEqual([8, 8]);
+  const upperRow = body.previousElementSibling!.getBoundingClientRect();
+  const lowerRow = body.nextElementSibling!.getBoundingClientRect();
+  expect([text.top - upperRow.bottom, lowerRow.top - text.bottom]).toEqual([8, 8]);
+  const hitHeight = parseFloat(getComputedStyle(body).getPropertyValue("--pwa-button-height"));
+  expect([upper!.getBoundingClientRect().height, lower!.getBoundingClientRect().height]).toEqual([hitHeight, hitHeight]);
+  expect(body.querySelectorAll(".pwa-markdown > p")).toHaveLength(2);
+  await expect.element(page.getByText("并发刷新与等待超时的回归均已通过。", { exact: true })).toBeVisible();
   if (layout === "desktop") await userEvent.unhover(upper!);
 }
 

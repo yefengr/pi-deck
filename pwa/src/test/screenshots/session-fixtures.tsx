@@ -237,6 +237,7 @@ export function loginConversationWithFollowups() {
     ["超时会不会影响正常登录？", "不会。正常请求不用等锁，登录成功流程和刷新前的校验顺序保持不变。"],
     ["灰度阶段怎么观察？", "先在测试环境看刷新请求的等待分位值，再对比灰度前后的登录成功率。"],
     ["最后检查一下监控和回滚说明。", "已补充锁等待耗时、`409` 比例和刷新失败率三项观测指标。回滚时不需要迁移数据。"],
+    ["再核对一下并发刷新后的会话状态。", "已确认刷新后的请求继续使用同一个会话，等待超时不会清除有效身份。\n\n已整理正常刷新、等待超时和异常释放的验收结果；长对话回看时保持当前阅读位置。"],
   ] as const;
   return [...loginConversation(), ...followups.flatMap(([question, reply], index) =>
     turn(SESSION, DEMO_BASE_MS + index * MINUTE, question, reply, true, 3 * (index + 1)))];
@@ -271,13 +272,15 @@ export function visualReviewConversation(): SequencedTimelineEvent[] {
 
 export function compactProcessConversation(): SequencedTimelineEvent[] {
   const [question, reply, completion] = turn(SESSION, DEMO_BASE_MS, "先查一下登录超时，再跑回归测试。",
-    "已定位到会话锁：两个请求同时刷新令牌时，后到的请求会一直等锁。我给锁等待加了超时上限，接下来验证并发刷新的用例。");
+    "已定位到会话锁：两个请求同时刷新令牌时，后到的请求会一直等锁。\n\n我给锁等待加了超时上限，接下来验证并发刷新的用例。");
   const toolScope = { kind: "tool", session_id: SESSION, leaf_id: LEAF, status: "complete", group_id: "reply-turn", truncated: false } as const;
   return [question!,
     { ...toolScope, timestamp: DEMO_BASE_MS + 1_000, event_id: "compact-read", event_seq: 2, tool_call_id: "compact-read", tool: "read", args: { path: "src/session/refresh.ts" }, result: "refreshSession" },
     { ...reply!, event_seq: 3 },
     { ...toolScope, timestamp: DEMO_BASE_MS + 11_000, event_id: "compact-run", event_seq: 4, tool_call_id: "compact-run", tool: "bash", args: { command: "pnpm test session" }, result: "12 passed" },
-    { ...completion!, event_seq: 5 },
+    { kind: "assistant", session_id: SESSION, leaf_id: LEAF, group_id: "reply-turn", status: "complete", event_id: "compact-final", event_seq: 5,
+      timestamp: DEMO_BASE_MS + 12_000, blocks: [{ type: "text", text: "并发刷新与等待超时的回归均已通过。" }] },
+    { ...completion!, event_seq: 6 },
   ];
 }
 
