@@ -4,7 +4,6 @@ import { Bot, Check, CircleAlert, X } from "lucide-react";
 import { afterEach, expect, test } from "vitest";
 import { cdp, page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import { buttonHeight } from "@/test/browser/button-height";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { ComposerHint } from "./composer-hint";
 import { MessageList } from "./message-list";
@@ -75,7 +74,9 @@ test.each(cases)("inline icons follow their own text at $size, touch=$touch", as
   const meta = { standard: 13, large: 14, xlarge: 15 }[size] + Number(touch);
   expect(pixels(element(".pwa-turn-meta time"), "fontSize")).toBe(meta);
   const copy = element(".pwa-turn-copy").getBoundingClientRect();
-  expect([Math.round(copy.width), Math.round(copy.height)]).toEqual([buttonHeight(), buttonHeight()]);
+  const lineHeight = parseFloat(getComputedStyle(element(".pwa-message.assistant")).lineHeight);
+  expect(copy.width).toBeCloseTo(lineHeight, 1);
+  expect(copy.height).toBeCloseTo(lineHeight, 1);
   expect(pixels(element('[data-testid="close-button"] svg'), "width")).toBe(touch ? 22 : 20);
   expect(pixels(element(".pwa-attachment-tile-badge svg"), "width")).toBe({ standard: 16, large: 18, xlarge: 20 }[size]);
   if (touch) expect(pixels(element(".pwa-settings-back svg"), "width")).toBe(22);

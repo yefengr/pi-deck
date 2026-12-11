@@ -6,7 +6,6 @@ import { getMessages, setLanguagePreference } from "@/lib/i18n";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { renderPwa } from "@/test/browser/render";
-import { buttonHeight } from "@/test/browser/button-height";
 import { MessageList } from "./message-list";
 
 const scope = { session_id: "copy-session", leaf_id: "copy-leaf", timestamp: 1 };
@@ -70,8 +69,9 @@ test("one time-adjacent button copies only the final nonempty reply source", asy
   const time = meta.querySelector("time")!;
   expect(button.getAttribute("title")).toBe(getMessages().timeline.copyReply);
   expect(Math.round(button.getBoundingClientRect().left - time.getBoundingClientRect().right)).toBe(6);
-  expect(Math.round(button.getBoundingClientRect().width)).toBe(buttonHeight());
-  expect(Math.round(button.getBoundingClientRect().height)).toBe(buttonHeight());
+  const lineHeight = parseFloat(getComputedStyle(document.querySelector(".pwa-message.assistant")!).lineHeight);
+  expect(button.getBoundingClientRect().width).toBeCloseTo(lineHeight, 1);
+  expect(button.getBoundingClientRect().height).toBeCloseTo(lineHeight, 1);
   const height = Math.round(meta.getBoundingClientRect().height);
   await copy(button);
   expect(write).toHaveBeenCalledExactlyOnceWith(FINAL_REPLY);
@@ -127,8 +127,9 @@ test.each([1280, 390])("completion spacing compacts only after the same turn's r
   const completion = (groupId: string) => document.querySelector(`[data-viewport-completion="${groupId}"]`)!;
   const gap = (above: Element, below: Element) => below.getBoundingClientRect().top - above.getBoundingClientRect().bottom;
   const copyRect = copyButton()!.getBoundingClientRect();
-  expect(copyRect.width).toBe(buttonHeight());
-  expect(copyRect.height).toBe(buttonHeight());
+  const lineHeight = parseFloat(getComputedStyle(reply("turn-1")).lineHeight);
+  expect(copyRect.width).toBeCloseTo(lineHeight, 1);
+  expect(copyRect.height).toBeCloseTo(lineHeight, 1);
   expect(gap(completion("turn-1"), document.querySelector(".pwa-user-row")!)).toBeCloseTo(12, 1);
   expect(gap(completion("turn-2"), reply("turn-3"))).toBeCloseTo(12, 1);
   expect(gap(reply("turn-1"), completion("turn-1"))).toBeCloseTo(8, 1);
