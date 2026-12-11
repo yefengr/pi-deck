@@ -387,13 +387,24 @@ async function openRunningProcess(layout: SceneLayout) {
   expect(head.getAttribute("aria-expanded")).toBe("false");
   expect(head.textContent).toContain("+1");
   return async () => {
-    channel.emit({ ...scope, partial_id: "orders-process:thinking:0", kind: "thinking", status: "delta", delta: "**核对导出的边界条件**\n先核对分页边界和带换行的字段，再检查生成的 CSV 末尾没有重复记录。" });
-    await expect.poll(() => head.textContent).toContain("核对导出的边界条件");
+    const thinking = { ...scope, partial_id: "orders-process:thinking:0", kind: "thinking", status: "delta" } as const;
+    const preview = () => document.querySelector(".pwa-thinking-tail");
+    channel.emit({ ...thinking, delta: "**核对导出的边界" });
+    await expect.poll(() => head.textContent).toContain("核对导出的边界");
     await userEvent.click(head);
     if (layout === DESKTOP) await userEvent.unhover(head);
     head.blur();
     await expect.poll(() => head.getAttribute("aria-expanded")).toBe("true");
-    await expect.poll(() => document.querySelector(".pwa-thinking-tail")?.textContent).toContain("没有重复记录");
+    await expect.poll(() => preview()?.textContent).toContain("核对导出的边界");
+    const row = preview()!.closest("button")!;
+    const rowHeight = row.getBoundingClientRect().height;
+    expect(rowHeight).toBeGreaterThan(0);
+    channel.emit({ ...thinking, delta: "条件**\n" });
+    await expect.poll(() => preview()?.textContent).toContain("核对导出的边界条件");
+    channel.emit({ ...thinking, delta: "先核对分页边界和带换行的字段，再检查生成的 CSV 末尾没有重复记录。" });
+    await expect.poll(() => preview()?.textContent).toContain("没有重复记录");
+    expect(preview()?.closest("button")).toBe(row);
+    expect(row.getBoundingClientRect().height).toBe(rowHeight);
   };
 }
 

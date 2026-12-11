@@ -8,7 +8,7 @@ const ROW_TARGET = [
   ".pwa-nav-session", ".pwa-history-row", ".pwa-computer-select", ".pwa-session-trigger",
   ".pwa-settings-choice", ".pwa-settings-row-button",
   ".mantine-Menu-item[data-menu-item]", "[data-composer-panel-item]", ".pwa-composer-model",
-  ".pwa-timeline-toggle", ".pwa-thinking-tail-action", ".pwa-thinking-process-row-action",
+  ".pwa-timeline-toggle", ".pwa-thinking-process-row-action",
   ".pwa-queued-messages-toggle", ".pwa-attachment-open",
 ].join(", ");
 const PRESS_TARGET = `${BUTTON_TARGET}, ${ROW_TARGET}`;

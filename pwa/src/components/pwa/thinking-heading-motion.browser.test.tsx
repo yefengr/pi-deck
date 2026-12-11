@@ -30,9 +30,10 @@ async function harness(initial: { status: ProcessStatus; text?: string; streamin
   const slot = () => row.querySelector<HTMLElement>(".pwa-process-status-slot")!;
   const title = () => row.querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
   const offset = () => Math.round(title().getBoundingClientRect().left - row.getBoundingClientRect().left);
-  // 只看有限的呈现动画；运行图标自身的无限动画不属于槽位或标题位移。
+  // 运行图标的无限动画和按钮的背景反馈不表示槽位或文案入场、位移。
   const motions = () => row.getAnimations({ subtree: true }).filter(animation =>
-    Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity));
+    Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)
+    && !(animation instanceof CSSTransition && animation.transitionProperty === "background-color"));
   return { update, row, slot, title, offset, motions };
 }
 
@@ -49,9 +50,9 @@ test.each(cases)("thinking keeps a fixed status slot and never slides its title 
   expect(view.offset()).toBe(resting);
   expect(Math.round(view.slot().getBoundingClientRect().width)).toBe(slotWidth);
   expect(view.motions()).toHaveLength(0);
-  // 新的完整标题原位替换，不重播入场。
-  view.update("running", "**Stable title**\nReasoning continues.\n**New title**");
-  await expect.poll(() => view.title().textContent).toBe("New title");
+  // 摘要原位增量更新，不重播入场；后续加粗行不能替换它。
+  view.update("running", "**Stable title** clarified\nReasoning continues.\n**New title**");
+  expect(view.title().textContent).toBe("Stable title clarified");
   expect(view.offset()).toBe(resting);
   expect(view.motions()).toHaveLength(0);
   view.update("neutral");

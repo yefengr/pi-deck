@@ -99,7 +99,7 @@ async function harness(options: Partial<Config> = {}) {
   return { screen, update, setTop, completeFile, reading, fileReading, pin, unpin };
 }
 
-// 运行中的思考标题在组头，入口是尾部预览；结束后回到明细行。两者共用同一可访问名称。
+// 同一个明细按钮在运行中显示尾部、结束后显示开头摘要。
 const thoughtButton = () => document.querySelector<HTMLButtonElement>(".pwa-process-entry button[aria-label='Read thinking']");
 const groupHeads = () => [...document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head")];
 function groupHeadFor(trigger: HTMLButtonElement) {
@@ -206,9 +206,9 @@ test("streaming follows only at the bottom; returning upward never scrolls the m
   await closeThought();
 });
 
-test("partial-to-formal and new activity preserve the selected Reader instance and do not push another history entry", async () => {
-  const view = await harness();
-  await openThought();
+test("partial-to-formal and new activity preserve the selected Reader, history and focus return", async () => {
+  const view = await harness({ items: [thought("**Original thinking")] });
+  const trigger = await openThought();
   const scroll = thinkingScroll()!;
   const length = history.length;
   view.update({ items: [formalThought("**Final original**\n\nFinal body."), tool(), thought("**New activity**\nDo not take over.", "later"), end] });
@@ -217,7 +217,9 @@ test("partial-to-formal and new activity preserve the selected Reader instance a
   expect(scroll.textContent).not.toContain("Do not take over");
   expect(history.length).toBe(length);
   expect(allReaders()).toHaveLength(1);
+  expect(thoughtButton()).toBe(trigger);
   await closeThought();
+  expect(document.activeElement).toBe(trigger);
 });
 
 test("disconnect stops the Reader's running indication without manufacturing an execution result", async () => {

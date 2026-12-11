@@ -345,10 +345,13 @@ test("exposes epochs on every thinking view, never on the wire partial or non-th
   expect(buffer.reset([noThinking, toolBlocks]).items.map(epoch)).toEqual([undefined, undefined]);
 });
 
-test("buffer to presentation to parser scans exactly the displayed suffix and rebuilds at formal takeover", () => {
+test("buffer to presentation to parser scans a bounded displayed prefix and rebuilds at formal takeover", () => {
   const buffer = new StreamDisplayBuffer();
   const parser = new ThinkingTextParser();
-  const target = `\n \t\n${"x".repeat(2048)}\n**Last title**`;
+  const leadingSpace = "\n \t\n";
+  const summary = "x".repeat(240);
+  const budget = leadingSpace.length + summary.length;
+  const target = `${leadingSpace}${"x".repeat(2048)}\n**Last title**`;
   const read = (items: TimelineViewItem[]) => {
     const entry = projectTimeline(items).entries[0];
     if (entry?.kind !== "thinking") throw new Error("missing thinking entry");
@@ -360,22 +363,23 @@ test("buffer to presentation to parser scans exactly the displayed suffix and re
   }
   read(buffer.ingest([partial("p:thinking:0", "g", target, "thinking")]).items);
   while (buffer.hasPending()) read(buffer.advance().items);
-  expect(parser.scannedCharacters).toBe(target.length);
-  expect(read(buffer.snapshot())).toMatchObject({ latestTitle: "Last title", summary: "x".repeat(2048) });
+  expect(parser.scannedCharacters).toBe(budget);
+  expect(read(buffer.snapshot())).toBe(summary);
   const formal = assistantEvent("p", "g", target);
   if (formal.kind !== "event" || formal.event.kind !== "assistant") throw new Error("invalid fixture");
   formal.event.blocks = [{ type: "thinking", text: target }];
   const settled = buffer.ingest([formal]).items;
-  expect(read(settled).firstTitle).toBe("Last title");
-  expect(parser.scannedCharacters).toBe(target.length * 2);
+  expect(read(settled)).toBe(summary);
+  expect(parser.scannedCharacters).toBe(budget * 2);
   read(settled);
-  expect(parser.scannedCharacters).toBe(target.length * 2);
+  expect(parser.scannedCharacters).toBe(budget * 2);
 });
 
 test.each(["assistant", "thinking"] as const)("cumulative %s thinking blocks scan only appended characters through buffer and projection", kind => {
   const buffer = new StreamDisplayBuffer();
   const parser = new ThinkingTextParser();
-  const target = `${"x".repeat(2048)}\n**First title**\nBody\n**Latest title**`;
+  const prefix = "**First title**\n";
+  const target = `${prefix}${"x".repeat(2048)}\n**Latest title**`;
   const read = (items: TimelineViewItem[]) => {
     const entry = projectTimeline(items).entries[0];
     if (entry?.kind !== "thinking") throw new Error("missing thinking entry");
@@ -387,15 +391,15 @@ test.each(["assistant", "thinking"] as const)("cumulative %s thinking blocks sca
   }
   const full = buffer.ingest([blocksPartial([{ type: "thinking", text: target }], kind)]);
   expect(full.hasPending).toBe(false);
-  expect(read(full.items).latestTitle).toBe("Latest title");
-  expect(parser.scannedCharacters).toBe(target.length);
+  expect(read(full.items)).toBe("First title");
+  expect(parser.scannedCharacters).toBe(prefix.length);
   read(buffer.snapshot());
-  expect(parser.scannedCharacters).toBe(target.length);
+  expect(parser.scannedCharacters).toBe(prefix.length);
   const formal = assistantEvent("p", "g", target);
   if (formal.kind !== "event" || formal.event.kind !== "assistant") throw new Error("invalid fixture");
   formal.event.blocks = [{ type: "thinking", text: target }];
-  expect(read(buffer.ingest([formal]).items).firstTitle).toBe("First title");
-  expect(parser.scannedCharacters).toBe(target.length * 2);
+  expect(read(buffer.ingest([formal]).items)).toBe("First title");
+  expect(parser.scannedCharacters).toBe(prefix.length * 2);
 });
 
 test.each(["assistant", "thinking"] as const)("%s thinking blocks handle the complete legal append and replacement matrix", kind => {
@@ -467,7 +471,8 @@ test("mixed text and multiple thinking blocks keep each parser incremental inclu
   const next = buffer.ingest([blocksPartial(appended)]);
   expect(epoch(next.items[0])).toBe(token);
   read(next.items);
-  expect([...parsers.values()].reduce((sum, parser) => sum + parser.scannedCharacters, 0)).toBe(appended.filter(block => block.type === "thinking").reduce((sum, block) => sum + block.text.length, 0));
+  expect([...parsers.values()].reduce((sum, parser) => sum + parser.scannedCharacters, 0))
+    .toBe(initial[1]!.text.length + initial[2]!.text.length + 128 + appended.at(-1)!.text.length);
 });
 
 test.each([
@@ -505,11 +510,11 @@ test("blocks replacements rebuild parser results even when concatenated text sta
   read(buffer.ingest([blocksPartial([{ type: "thinking", text: "**Old**" }, { type: "text", text: "**New**" }])]).items);
   const changed = buffer.ingest([blocksPartial([{ type: "thinking", text: "**Old**\n**New**" }])]);
   expect(changed.shouldRender).toBe(true);
-  expect(read(changed.items).latestTitle).toBe("New");
-  expect(parser.scannedCharacters).toBe("**Old**".length + "**Old**\n**New**".length);
+  expect(read(changed.items)).toBe("Old");
+  expect(parser.scannedCharacters).toBe("**Old**".length + "**Old**\n".length);
   const replaced = buffer.ingest([blocksPartial([{ type: "thinking", text: "**Now**\n**End**" }])]);
-  expect(read(replaced.items)).toMatchObject({ firstTitle: "Now", latestTitle: "End" });
-  expect(parser.scannedCharacters).toBe("**Old**".length + "**Old**\n**New**".length + "**Now**\n**End**".length);
+  expect(read(replaced.items)).toBe("Now");
+  expect(parser.scannedCharacters).toBe("**Old**".length + "**Old**\n".length + "**Now**\n".length);
 });
 
 test("blocks epochs refresh on kind and mode changes, reset and deletion restart", () => {

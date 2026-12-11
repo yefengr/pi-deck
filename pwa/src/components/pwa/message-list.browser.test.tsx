@@ -171,24 +171,25 @@ test("paced thinking parses only new characters through the real presentation an
   try {
     const { update } = await liveList(buffer.ingest([partialItem(thinking)]).items, { running: true });
     expect(rowHeading()?.textContent).toBe("Thinking…");
-    const target = `${"x".repeat(1024)}\n**First title**\nBody\n**Latest title**`;
-    for (let length = 32; length < target.length; length += 32) {
+    const prefix = "Opening line.\n";
+    const target = `${prefix}${"x".repeat(1024)}\n**Latest title**`;
+    for (let length = 4; length < target.length; length += 32) {
       await update(buffer.ingest([partialItem({ ...thinking, delta: target.slice(0, length) })]).items);
       await update(buffer.advance().items);
     }
     await update(buffer.ingest([partialItem({ ...thinking, delta: target })]).items);
     while (buffer.hasPending()) await update(buffer.advance().items);
-    expect(scanned).toBe(target.length);
-    expect(rowHeading()?.getAttribute("title")).toBe("Latest title");
+    expect(scanned).toBe(prefix.length);
+    await expect.poll(() => rowHeading()?.getAttribute("title")).toBe("Opening line.");
     // 思考正文只经 Reader 阅读，默认折叠的组头不会铺开正文。
     expect(listTextOutsidePreview()).not.toContain("x".repeat(64));
     await update(buffer.snapshot());
-    expect(scanned).toBe(target.length);
+    expect(scanned).toBe(prefix.length);
     await update(buffer.ingest([eventItem({ ...assistantEvent, blocks: [{ type: "thinking", text: target }] })]).items);
-    expect(scanned).toBe(target.length * 2);
-    expect(rowHeading()?.getAttribute("title")).toBe("Latest title");
+    expect(scanned).toBe(prefix.length * 2);
+    expect(rowHeading()?.getAttribute("title")).toBe("Opening line.");
     await update(buffer.snapshot());
-    expect(scanned).toBe(target.length * 2);
+    expect(scanned).toBe(prefix.length * 2);
   } finally { spy.mockRestore(); }
 });
 
@@ -206,26 +207,28 @@ test.each(["assistant", "thinking"] as const)("cumulative %s thinking blocks par
   });
   try {
     const { update } = await liveList(snapshot(""), { running: true });
-    const target = `${"x".repeat(1024)}\n**First title**\nBody\n**Latest title**`;
-    for (let length = 32; length < target.length; length += 32) {
+    const prefix = "**First title**\n";
+    const target = `${prefix}${"x".repeat(1024)}\n**Latest title**`;
+    for (let length = 4; length < target.length; length += 32) {
       await update(snapshot(target.slice(0, length)));
       await update(buffer.advance().items);
     }
     await update(snapshot(target));
-    expect(scanned).toBe(target.length);
-    expect(rowHeading()?.getAttribute("title")).toBe("Latest title");
+    expect(scanned).toBe(prefix.length);
+    await expect.poll(() => rowHeading()?.getAttribute("title")).toBe("First title");
     expect(listTextOutsidePreview()).not.toContain("x".repeat(64));
     await update(buffer.snapshot());
-    expect(scanned).toBe(target.length);
-    const replacement = `${"y".repeat(1024)}\n**Other title**\nBody\n**Newest title**`;
+    expect(scanned).toBe(prefix.length);
+    const replacementPrefix = "**Other opening**\n";
+    const replacement = `${replacementPrefix}${"y".repeat(1024)}\n**Newest title**`;
     await update(snapshot(replacement));
-    expect(scanned).toBe(target.length + replacement.length);
-    expect(rowHeading()?.getAttribute("title")).toBe("Newest title");
+    expect(scanned).toBe(prefix.length + replacementPrefix.length);
+    expect(rowHeading()?.getAttribute("title")).toBe("Other opening");
     await update(buffer.ingest([eventItem({ ...assistantEvent, blocks: [{ type: "thinking", text: replacement }] })]).items);
-    expect(scanned).toBe(target.length + replacement.length * 2);
-    expect(rowHeading()?.getAttribute("title")).toBe("Newest title");
+    expect(scanned).toBe(prefix.length + replacementPrefix.length * 2);
+    expect(rowHeading()?.getAttribute("title")).toBe("Other opening");
     await update(buffer.snapshot());
-    expect(scanned).toBe(target.length + replacement.length * 2);
+    expect(scanned).toBe(prefix.length + replacementPrefix.length * 2);
   } finally { spy.mockRestore(); }
 });
 
@@ -252,17 +255,18 @@ test("mixed cumulative blocks keep multiple thinking components incremental and 
     const grown = initial.map(block => ({ ...block, text: `${block.text}${"x".repeat(512)}` }));
     const appended = [...grown, { type: "thinking" as const, text: "**Third**" }];
     await update(snapshot(appended));
-    const count = appended.filter(block => block.type === "thinking").reduce((sum, block) => sum + block.text.length, 0);
+    const count = initial[0]!.text.length + initial[2]!.text.length + appended.at(-1)!.text.length;
     expect(scanned).toBe(count);
     expect(rowHeadings().map(element => element.getAttribute("title"))).toEqual(["First", "Second", "Third"]);
     // joined 文本完全相同，但首块边界改变；必须展示新边界并重建保留的解析器。
     const rebounded: NonNullable<typeof assistant.blocks> = [{ type: "thinking", text: `${grown[0]!.text}\n${grown[1]!.text}` }, ...appended.slice(2)];
     await update(snapshot(rebounded));
-    expect(scanned).toBe(count + rebounded.reduce((sum, block) => sum + block.text.length, 0));
+    const newCount = count + initial[0]!.text.length + initial[2]!.text.length + appended.at(-1)!.text.length;
+    expect(scanned).toBe(newCount);
     expect(rowHeadings()).toHaveLength(3);
     expect(document.querySelector(".pwa-message.assistant")).toBeNull();
     await update(buffer.snapshot());
-    expect(scanned).toBe(count + rebounded.reduce((sum, block) => sum + block.text.length, 0));
+    expect(scanned).toBe(newCount);
   } finally { spy.mockRestore(); }
 });
 
@@ -425,7 +429,7 @@ test("a completed thinking group toggles by keyboard and only exposes its Reader
   await userEvent.keyboard("{Enter}");
   const row = screen.getByRole("button", { name: "Read thinking" });
   await expect.element(row).toBeVisible();
-  // 已结束且没有完整加粗标题时明细保留首行摘要，不退回占位；正文只在 Reader 中。
+  // 已结束的明细保留首行摘要，不退回占位；正文只在 Reader 中。
   expect(rowHeading()?.textContent).toBe("Inspecting the request.");
   expect(document.querySelector(".pwa-process-details .pwa-markdown, .pwa-process-details .pwa-tool-code")).toBeNull();
   await expect.element(screen.getByText("The final answer.")).toBeVisible();
@@ -433,13 +437,13 @@ test("a completed thinking group toggles by keyboard and only exposes its Reader
   await expect.element(row).not.toBeInTheDocument();
 });
 
-test("a thinking row is titled by its latest bold heading while the collapsed group uses the localized label", async () => {
+test("a thinking row shows the opening summary instead of later bold lines", async () => {
   const titled: TimelineEvent = { ...assistantEvent, blocks: [{ type: "thinking", text: "**Earlier stage**\n**Checking the group rules**\nInspecting the request." }, { type: "text", text: "The final answer." }] };
   const screen = await renderMessageList([eventItem(titled)]);
   expect(groupButton().getAttribute("title")).toBe("Thinking");
   await userEvent.click(groupButton());
-  await expect.element(screen.getByText("Checking the group rules")).toBeVisible();
-  await expect.element(screen.getByText("Earlier stage")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Earlier stage")).toBeVisible();
+  await expect.element(screen.getByText("Checking the group rules")).not.toBeInTheDocument();
   expect(document.querySelector(".pwa-process-status-running")).toBeNull();
 });
 
@@ -477,7 +481,7 @@ test.each([1280, 390])("empty thinking settles into one static historical trace 
   await expect.element(screen.getByText("The final answer.")).toBeVisible();
 });
 
-test.each([1280, 390])("streaming thinking advances only to complete headings beside its live indicator at %ipx", async width => {
+test.each([1280, 390])("streaming thinking keeps its opening beside the live indicator at %ipx", async width => {
   await page.viewport(width, 844);
   const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**First step**\nA." };
   const { screen, update } = await liveList([partialItem(thinking)], { running: true });
@@ -485,12 +489,12 @@ test.each([1280, 390])("streaming thinking advances only to complete headings be
   await update([partialItem({ ...thinking, delta: `${thinking.delta}\n\n**Second step` })]);
   expect(rowHeading()?.textContent).toBe("First step");
   await update([partialItem({ ...thinking, delta: `${thinking.delta}\n\n**Second step**\nB.\n**Unfinished` })]);
-  await expect.element(screen.getByText("Second step")).toBeVisible();
-  await expect.element(screen.getByText("First step")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("First step")).toBeVisible();
+  await expect.element(screen.getByText("Second step")).not.toBeInTheDocument();
   const heading = rowHeading()!;
   // 运行中标题位于组头：组头与明细行共用 16px 状态槽＋标题的几何。
   const row = heading.closest<HTMLElement>(".pwa-process-head")!;
-  expect(heading.getAttribute("title")).toBe("Second step");
+  expect(heading.getAttribute("title")).toBe("First step");
   // 固定 16px 状态槽在前，标题紧随其后；运行状态只由图标表达。
   const slot = row.querySelector<HTMLElement>(".pwa-process-status-slot.pwa-process-status-running");
   expect(slot).not.toBeNull();
@@ -500,37 +504,37 @@ test.each([1280, 390])("streaming thinking advances only to complete headings be
   expect(slot.querySelector("svg")?.getAttribute("width")).toBe("16");
   expect(getComputedStyle(heading).fontSize).toBe("16px");
   expect(getComputedStyle(heading).fontStyle).toBe("italic");
-  // 正文只在两行尾部预览中出现，标题行不重复。
+  // 后续文字与格式不改变组头；单行尾部保留最近文字，包括后续的加粗段落。
   expect(listTextOutsidePreview()).not.toContain("B.");
   expect(document.querySelector(".pwa-thinking-tail")).toBeNull();
   await userEvent.click(groupButton());
   expect(document.querySelector(".pwa-thinking-tail")?.textContent).toContain("B.");
-  expect(document.querySelector(".pwa-thinking-tail")?.textContent).not.toContain("Second step");
+  expect(document.querySelector(".pwa-thinking-tail")?.textContent).toContain("Second step");
   expect(heading.textContent).not.toContain("Thinking…");
 });
 
-test("thinking headings never show Markdown fragments and replace complete titles atomically", async () => {
+test("thinking opening summaries show readable text before bold closes and never swap to later lines", async () => {
   const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "" };
   const { update } = await liveList([partialItem(thinking)], { running: true });
   const title = () => rowHeading()?.textContent;
-  for (const delta of ["*", "**", "**Checkin", "**Checking*"]) {
+  for (const delta of ["*", "**"]) {
     await update([partialItem({ ...thinking, delta })]);
     expect(title()).toBe("Thinking…");
   }
-  await update([partialItem({ ...thinking, delta: "**Checking**" })]);
-  expect(title()).toBe("Checking");
-  await update([partialItem({ ...thinking, delta: "**Checking**\nBody\n**Verifying" })]);
-  expect(title()).toBe("Checking");
-  await update([partialItem({ ...thinking, delta: "**Checking**\nBody\n**Verifying**" })]);
-  expect(title()).toBe("Verifying");
+  await update([partialItem({ ...thinking, delta: "**Checking*" })]);
+  await expect.poll(title).toBe("Checking");
+  for (const delta of ["**Checking**", "**Checking**\nBody\n**Verifying", "**Checking**\nBody\n**Verifying**"]) {
+    await update([partialItem({ ...thinking, delta })]);
+    expect(title()).toBe("Checking");
+  }
   await update([eventItem({ ...assistantEvent, blocks: [{ type: "thinking", text: "**Checking**\nBody\n**Verifying**" }] })]);
-  expect(rowHeading()?.getAttribute("title")).toBe("Verifying");
+  expect(rowHeading()?.getAttribute("title")).toBe("Checking");
   expect(document.querySelector(".pwa-thinking-process-row .pwa-process-status-running, .pwa-thinking-process-row [role='status']")).toBeNull();
 });
 
 test.each([
   [true, "：接着说明"], [true, " 接着说明"], [false, "：接着说明"], [false, " 接着说明"],
-] as const)("thinking recovers inline bold summaries after streamed heading fragments (trusted epoch: %s, suffix: %s)", async (trusted, suffix) => {
+] as const)("thinking keeps inline bold summaries visible during streamed formatting (trusted epoch: %s, suffix: %s)", async (trusted, suffix) => {
   let update!: (text: string) => void;
   const epoch = trusted ? {} : undefined;
   function Harness() {
@@ -546,28 +550,29 @@ test.each([
     for (const fragment of ["*", "**", "**检查*", "**检查**"]) {
       update(fragment);
       advance(THINKING_SUMMARY_WINDOW_MS);
-      expect(title()).toBe(fragment === "**检查**" ? "检查" : "Thinking…");
+      expect(title()).toBe(fragment.includes("检查") ? "检查" : "Thinking…");
     }
-    const summary = `**检查**${suffix}`;
-    update(summary);
-    expect(title()).toBe("Thinking…");
+    const summary = `检查${suffix}`;
+    const firstLine = `**检查**${suffix}`;
+    update(firstLine);
+    expect(title()).toBe("检查");
     advance(THINKING_SUMMARY_WINDOW_MS - 1);
-    expect(title()).toBe("Thinking…");
+    expect(title()).toBe("检查");
     advance(1);
     expect(title()).toBe(summary);
-    const body = `${summary}\n${"Long body ".repeat(60)}`;
+    const body = `${firstLine}\n${"Long body ".repeat(60)}`;
     update(body);
     advance(THINKING_SUMMARY_WINDOW_MS);
     expect(title()).toBe(summary);
     update(`${body}\n**Current**`);
-    expect(title()).toBe("Current");
+    expect(title()).toBe(summary);
     update(`${body}\n**Current**\n**Unfinished`);
     advance(THINKING_SUMMARY_WINDOW_MS * 2);
-    expect(title()).toBe("Current");
+    expect(title()).toBe(summary);
   } finally { vi.useRealTimers(); }
 });
 
-test.each([true, false])("thinking clears an invalidated provisional heading (trusted epoch: %s)", async trusted => {
+test.each([true, false])("thinking updates an opening continued after bold without returning to its placeholder (trusted epoch: %s)", async trusted => {
   let update!: (text: string) => void;
   const epoch = trusted ? {} : undefined;
   function Harness() {
@@ -580,17 +585,17 @@ test.each([true, false])("thinking clears an invalidated provisional heading (tr
   expect(title()).toBe("Title");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    // 末行尚无换行；追加普通文字后不再是整行加粗标题，窗口到期后回到真实摘要。
+    // 追加仍在首行，只更新摘要文案，不退回占位。
     update("**Title** continuation");
-    expect(title()).toBe("Thinking…");
+    expect(title()).toBe("Title");
     flushSync(() => vi.advanceTimersByTime(THINKING_SUMMARY_WINDOW_MS));
-    expect(title()).toBe("**Title** continuation");
+    expect(title()).toBe("Title continuation");
     update("**Title** continuation\n**Current**");
-    expect(title()).toBe("Current");
+    expect(title()).toBe("Title continuation");
     if (trusted) return;
-    // 未携带 epoch 的独立消费者也能替换正文，不能锁存上一份文本的标题。
+    // 未携带 epoch 的独立消费者也能替换正文，不能锁存上一份摘要。
     update("Fresh summary");
-    expect(title()).not.toBe("Current");
+    expect(title()).toBe("Title continuation");
     flushSync(() => vi.advanceTimersByTime(THINKING_SUMMARY_WINDOW_MS));
     expect(title()).toBe("Fresh summary");
   } finally { vi.useRealTimers(); }
@@ -621,9 +626,9 @@ test("thinking summary uses a bounded window and cancels stale work on replaceme
     expect(title()).toBe("Seed one two three");
     update("Seed one two three four");
     update("Seed one two three four\n**Complete**");
-    expect(title()).toBe("Complete");
+    expect(title()).toBe("Seed one two three");
     await advance(THINKING_SUMMARY_WINDOW_MS * 2);
-    expect(title()).toBe("Complete");
+    expect(title()).toBe("Seed one two three four");
     const replacementEpoch = {};
     update("Fresh", replacementEpoch);
     expect(title()).toBe("Fresh");
@@ -665,7 +670,7 @@ test.each([1280, 390])("streaming titles update in place without announcing ever
     { text: "Inspect", title: "Inspect" },
     { text: "Inspecting the request.", title: "Inspecting the request." },
     { text: "**First stage**\nBody.\n**Second", title: "First stage" },
-    { text: "**First stage**\nBody.\n**Second stage**\nMore reasoning.", title: "Second stage" },
+    { text: "**First stage**\nBody.\n**Second stage**\nMore reasoning.", title: "First stage" },
   ];
   for (const { text, title } of updates) {
     await update([before, partialItem({ ...thinking, delta: text })]);
@@ -678,7 +683,7 @@ test.each([1280, 390])("streaming titles update in place without announcing ever
   const completed = eventItem({ ...assistantEvent, blocks: [{ type: "thinking", text: updates.at(-1)!.text }] });
   await update([before, completed]);
   expect(document.querySelector(".pwa-thinking-process-row .pwa-process-status-running")).toBeNull();
-  expect(rowHeading()?.textContent).toBe("Second stage");
+  expect(rowHeading()?.textContent).toBe("First stage");
   await update([]);
   expect(document.querySelector(".pwa-process-group")).toBeNull();
 });
@@ -701,16 +706,15 @@ test.each([1280, 390])("streaming thinking uses a first-line summary and a runni
   await userEvent.click(groupButton());
   expect(listTextOutsidePreview()).not.toContain("后续原文不应显示在标题中。");
   expect(document.querySelector(".pwa-thinking-tail")?.textContent).toContain("后续原文不应显示在标题中。");
-  // 标题在组头时，尾部预览本身是阅读入口。
-  expect(document.querySelector(".pwa-thinking-tail-action")?.getAttribute("aria-label")).toBe("Read thinking");
-  expect(document.querySelector(".pwa-thinking-tail-action")?.getAttribute("aria-haspopup")).toBe("dialog");
+  // 摘要在组头时，单行尾部占用原阅读入口。
+  expect(document.querySelector(".pwa-thinking-process-row-action")?.getAttribute("aria-label")).toBe("Read thinking");
+  expect(document.querySelector(".pwa-thinking-process-row-action")?.getAttribute("aria-haspopup")).toBe("dialog");
 });
 
 test.each([1280, 390])("a long live thinking heading stays on one line beside a fixed slot and chevron across completion at %ipx", async width => {
   await page.viewport(width, 844);
-  const thinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: "**First step**\nA.\n\n**Second step**\nB." };
-  const longTitle = "检查工具分组与完整思考标题 ".repeat(80);
-  const longThinking = { ...thinking, delta: `${thinking.delta}\n**${longTitle.trim()}**\nAdditional reasoning.` };
+  const longTitle = "检查工具分组与思考开头摘要 ".repeat(80);
+  const longThinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: `**${longTitle.trim()}**\nAdditional reasoning.\n**Later bold line**` };
   // 同轮的工具与思考被正文隔开，形成两个过程组；思考仍是当前运行输出。
   const reply = eventItem({ ...assistantEvent, event_id: "between", blocks: [{ type: "text", text: "Between" }] });
   const items = (last: TimelineViewItem) => [eventItem(toolEvent), reply, last];
@@ -726,8 +730,9 @@ test.each([1280, 390])("a long live thinking heading stays on one line beside a 
       // 箭头旋转结束后再量几何，不受折叠时长取值影响。
       await Promise.all(toggle.getAnimations({ subtree: true }).map(animation => animation.finished));
       const title = toggle.querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
-      expect(title.textContent).toBe(longTitle.trim());
-      expect(title.title).toBe(longTitle.trim());
+      const firstLine = longTitle.slice(0, 240).trimEnd();
+      expect(title.textContent).toBe(firstLine);
+      expect(title.title).toBe(firstLine);
       expect(getComputedStyle(title).textOverflow).toBe("ellipsis");
       expect(getComputedStyle(title).overflow).toBe("hidden");
       expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
@@ -807,7 +812,7 @@ test.each([1280, 390])("manual process choices survive live updates, the formal 
   await update([active]);
   expect(groupButton()).toBe(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  await expect.poll(() => toggle.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Second step");
+  expect(toggle.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("First step");
   // 短暂断线、恢复在线及后续正文都不覆盖手动选择。
   await update([active], { running: false, isLive: false, onReadingChange });
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -820,7 +825,7 @@ test.each([1280, 390])("manual process choices survive live updates, the formal 
   await update([eventItem(completed), runEndItem()]);
   expect(groupButton()).toBe(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  expect(rowHeading()?.textContent).toBe("Second step");
+  expect(rowHeading()?.textContent).toBe("First step");
   expect(document.querySelector(".pwa-thinking-process-row .pwa-process-status-running")).toBeNull();
   expect(reading.at(-1)).toBe(true);
   await userEvent.keyboard(" ");
@@ -1114,7 +1119,7 @@ test.each([{ width: 1280, touch: false }, { width: 390, touch: true }])("process
     const clip = group.querySelector(".pwa-process-details > .pwa-collapse-inner")!;
     expect(getComputedStyle(clip).overflow).toBe("hidden");
     const actions = [...clip.querySelectorAll("button")];
-    const selectors = [".pwa-thinking-process-row-action", ".pwa-tool-action", ".pwa-thinking-tail-action"];
+    const selectors = [".pwa-thinking-process-row-action", ".pwa-tool-action", ".pwa-thinking-process-row-action"];
     expect(actions).toHaveLength(selectors.length);
     for (const [index, action] of actions.entries()) {
       expect(action.matches(selectors[index]!)).toBe(true);

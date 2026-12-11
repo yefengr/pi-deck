@@ -68,31 +68,12 @@
   pointer-events: none;
 }
 /* 外焦点框盖在本行连接线上；仅抬起焦点行，避免下一个兄弟的连接线再盖住下边框。 */
-.pwa-root .pwa-process-group .pwa-process-entry :is(.pwa-tool-action, .pwa-thinking-process-row-action, .pwa-thinking-tail-action):focus-visible { position: relative; }
-.pwa-root .pwa-process-group .pwa-process-entry:has(:is(.pwa-tool-action, .pwa-thinking-process-row-action, .pwa-thinking-tail-action):focus-visible) { z-index: 1; }
+.pwa-root .pwa-process-group .pwa-process-entry :is(.pwa-tool-action, .pwa-thinking-process-row-action):focus-visible { position: relative; }
+.pwa-root .pwa-process-group .pwa-process-entry:has(:is(.pwa-tool-action, .pwa-thinking-process-row-action):focus-visible) { z-index: 1; }
 
-/* 标题已并入组头的运行中思考：本行只有尾部预览，不再连接上一行的图标列；预览尚未出现时整行不占位。 */
+/* 运行中思考的图标已在组头：明细保留槽位对齐，但不连上一项；尚无文字时整行不占位。 */
 .pwa-root .pwa-process-group .pwa-process-entry:has(> .pwa-thinking-process-row[data-heading-in-head])::before { content: none; }
 .pwa-root .pwa-process-group .pwa-process-entry:has(> .pwa-thinking-process-row:empty) { display: none; }
-/* 预览作为阅读入口：整块可点，命中高度与明细行一致，反馈与思考行一致。 */
-.pwa-root .pwa-process-group .pwa-thinking-tail-action {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: var(--pwa-button-height);
-  padding: 0;
-  border: 0;
-  border-radius: var(--pwa-radius-md);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard);
-}
-.pwa-root .pwa-process-group .pwa-thinking-tail-action .pwa-thinking-tail-collapse { width: 100%; min-width: 0; }
-@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-tail-action:hover { background: var(--pwa-hover); } }
-@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-tail-action:active { background: var(--pwa-hover); } }
-.pwa-root .pwa-process-group .pwa-thinking-tail-action:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
 
 /* 工具明细：图标移到左侧图标列，状态文字留给读屏，现有 aria-label 不变。
    成功时图标表示工具类型、用中性色；失败时图标与动词都用错误色。 */
@@ -108,6 +89,7 @@
 
 /* 思考明细：可读整行按钮与静态空行共用同一 1em 槽位与单行省略几何。 */
 .pwa-root .pwa-process-group .pwa-thinking-process-row { min-width: 0; }
+.pwa-root .pwa-process-group .pwa-thinking-process-row .pwa-process-status-slot { grid-area: 1 / 1; }
 .pwa-root .pwa-process-group .pwa-thinking-process-row-action,
 .pwa-root .pwa-process-group .pwa-thinking-process-row-static {
   box-sizing: border-box;
@@ -133,10 +115,11 @@
 .pwa-root .pwa-process-group .pwa-thinking-process-row-static { cursor: default; }
 
 /*
- * 运行中思考的尾部预览：与标题同左缘（正文字号槽＋间隔），单行；放得下时左对齐，放不下时从左侧溢出、最新内容贴右，
- * 溢出时在左侧图标列区间渐隐（data-overflow 由组件测量）；末尾伪元素只吸收未溢出时的剩余空间。
+ * 尾部与开头摘要同列对齐；溢出时借用本行的空图标槽渐隐，最新内容贴右。
+ * 末尾伪元素只吸收未溢出时的剩余空间。
  */
 .pwa-root .pwa-process-group .pwa-thinking-tail {
+  grid-area: 1 / 1 / 2 / -1;
   box-sizing: border-box;
   width: 100%;
   height: calc(var(--pwa-text-list) * var(--pwa-leading-ui));
@@ -148,9 +131,8 @@
   color: var(--pwa-secondary);
   font: var(--pwa-weight-regular) var(--pwa-text-list)/var(--pwa-leading-ui) var(--pwa-font-ui);
 }
-.pwa-root .pwa-process-group .pwa-thinking-process-row:not([data-heading-in-head]) .pwa-thinking-tail { margin-bottom: var(--pwa-space-2xs); }
 .pwa-root .pwa-process-group .pwa-thinking-tail::after { content: ""; flex: 1 0 0; }
 .pwa-root .pwa-process-group .pwa-thinking-tail[data-overflow] {
   mask-image: linear-gradient(to right, transparent, black calc(var(--pwa-text-body) + var(--pwa-space-xs)));
 }
-.pwa-root .pwa-process-group .pwa-thinking-tail > p { flex: none; margin: 0; white-space: pre; }
+.pwa-root .pwa-process-group .pwa-thinking-tail > span { flex: none; white-space: pre; }
