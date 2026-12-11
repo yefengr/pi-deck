@@ -114,6 +114,26 @@ test.each(["thinking", "tool"] as const)("a completed %s-only turn keeps its tim
   expect(copyButton()).toBeNull();
 });
 
+test.each([1280, 390])("completion spacing compacts only after the same turn's reply at %ipx", async width => {
+  await page.viewport(width, 900);
+  const nextUser = record({ ...scope, event_id: "next-user", message_id: "next-user", group_id: "turn-2", kind: "user", origin: "pwa", sender_ref: "self", status: "committed", delivery: "normal", blocks: [{ type: "text", text: "Next question" }] });
+  await fixture([
+    answer("first", "First reply"), end(),
+    nextUser, answer("second", "Second reply", "turn-2"), end("turn-2"),
+    answer("third", "Third reply", "turn-3"),
+  ]);
+  const reply = (groupId: string) => document.querySelector(`.pwa-message.assistant[data-viewport-turn="${groupId}"]`)!;
+  const completion = (groupId: string) => document.querySelector(`[data-viewport-completion="${groupId}"]`)!;
+  const gap = (above: Element, below: Element) => below.getBoundingClientRect().top - above.getBoundingClientRect().bottom;
+  const copyRect = copyButton()!.getBoundingClientRect();
+  expect(copyRect.width).toBe(44);
+  expect(copyRect.height).toBe(44);
+  expect(gap(completion("turn-1"), document.querySelector(".pwa-user-row")!)).toBeCloseTo(12, 1);
+  expect(gap(completion("turn-2"), reply("turn-3"))).toBeCloseTo(12, 1);
+  expect(gap(reply("turn-1"), completion("turn-1"))).toBeCloseTo(8, 1);
+  expect(gap(reply("turn-2"), completion("turn-2"))).toBeCloseTo(8, 1);
+});
+
 test.each([1280, 390])("reply copy stays visible without hover or focus and remains keyboard accessible at %ipx", async width => {
   await page.viewport(width, 900);
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();

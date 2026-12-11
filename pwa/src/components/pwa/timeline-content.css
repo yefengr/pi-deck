@@ -6,6 +6,10 @@
 .pwa-user-blocks { display: grid; gap: 8px; }
 .pwa-message.user { width: fit-content; max-width: 80%; margin-left: auto; padding: 12px; border-radius: var(--pwa-radius-bubble); background: var(--pwa-message); }
 .pwa-message.assistant { padding: 0; }
+/* 只收紧紧接正文的完成时间；运行中活动区与跨轮沿用原间距。 */
+.pwa-message.assistant:has(+ .pwa-turn-meta) {
+  margin-bottom: var(--pwa-space-xs);
+}
 .pwa-message.provider_error { padding: 12px; border-radius: var(--pwa-radius-lg); background: var(--pwa-error-wash); }
 .pwa-message-image { display: block; max-width: min(360px, 100%); height: auto; border-radius: var(--pwa-radius-lg); }
 .pwa-stream-text { white-space: pre-wrap; overflow-wrap: anywhere; }
