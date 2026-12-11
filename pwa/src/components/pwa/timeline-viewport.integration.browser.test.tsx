@@ -539,6 +539,65 @@ test.each(activityCases)("a running Thinking group enters above the activity slo
   } finally { await screen.unmount(); }
 });
 
+test.each([1280, 390].flatMap(width => [false, true].map(withBody => ({ width, withBody }))))(
+  "closing streamed bold keeps the detail, focused trigger and previous message still at $width px (body: $withBody)",
+  async ({ width, withBody }) => {
+    await page.viewport(width, 844);
+    const history = answer("earlier", paragraphs("Earlier", 30));
+    const previous = answer("live-output", "Previous message.");
+    const thought = (text: string) => partial("live-output", text, "thinking");
+    let text = "**Opening**\n**Review";
+    const { screen, list, update } = await renderTimeline([history, previous, thought(text)]);
+    try {
+      const head = list.querySelector<HTMLButtonElement>(".pwa-process-head")!;
+      await page.elementLocator(head).click();
+      await settleLayout();
+      const group = head.closest<HTMLElement>(".pwa-process-group")!;
+      const target = screen.getByText("Previous message.", { exact: true }).element();
+      const action = () => group.querySelector<HTMLButtonElement>(".pwa-thinking-process-row button")!;
+      const trigger = action();
+      const bounds = () => ({
+        rowHeight: trigger.getBoundingClientRect().height,
+        groupHeight: group.getBoundingClientRect().height,
+        previousTop: offset(target, list),
+      });
+      trigger.focus({ preventScroll: true });
+      const initial = bounds();
+      expect(initial.rowHeight).toBeGreaterThan(0);
+      const assertSteady = () => {
+        expect(bounds()).toEqual(initial);
+        expect(action()).toBe(trigger);
+        expect(document.activeElement).toBe(trigger);
+      };
+      const append = async (chunk: string) => {
+        text += chunk;
+        update([history, previous, thought(text)]);
+        assertSteady();
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        assertSteady();
+      };
+      for (const chunk of ["*", "*", withBody ? "\nwidth * 2\n**Another" : "\n**Another", "*", "*", "\n**Last", "*", "*"]) await append(chunk);
+      await settleLayout();
+      assertSteady();
+      expect(head.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Opening");
+      expect(trigger.querySelector(".pwa-thinking-tail")?.textContent).toContain("Another");
+      expect(trigger.querySelector(".pwa-thinking-tail")?.textContent.includes("width * 2")).toBe(withBody);
+      // 文案变化不增高，但真正追加一个成员仍按现有过程组布局增长。
+      const tool: TimelineViewItem = { kind: "partial", createdAt: 2, partial: {
+        ...scope, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: "tool:new",
+        kind: "tool", tool_call_id: "new", tool: "read", args: { path: "next.ts" }, status: "running",
+      } };
+      update([history, previous, thought(text), tool]);
+      await settleLayout();
+      expect(bounds().groupHeight).toBeGreaterThan(initial.groupHeight);
+      expect(bounds().rowHeight).toBe(initial.rowHeight);
+      expect(action()).toBe(trigger);
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Opening");
+    } finally { await screen.unmount(); }
+  },
+);
+
 test.each(activityCases)("a completed call hands the running heading to the next member while following and reading positions hold at $width px ($motion)", async ({ width, motion }) => {
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });

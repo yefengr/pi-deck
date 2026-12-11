@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import { cdp, page } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { buttonHeight } from "@/test/browser/button-height";
 import { getLanguageState } from "@/lib/i18n/locale";
@@ -224,11 +224,11 @@ test("a current Thinking header counts every parallel running tool and does not 
   await expect.element(page.getByRole("status", { name: "2 other running tools" })).toBeVisible();
   const copyAnimations = () => view.head().querySelector(".pwa-process-copy")!.getAnimations({ subtree: true });
   expect(copyAnimations()).toHaveLength(0);
-  view.update({ entries: [tool("first"), tool("second"), thinking("**A new title**\nMore.")] });
-  expect(view.head().textContent).toContain("A new title");
+  view.update({ entries: [tool("first"), tool("second"), thinking("**A new opening**\nMore.")] });
+  await expect.poll(() => currentCopy(view.head()).textContent).toContain("A new opening");
   expect(copyAnimations()).toHaveLength(0);
   await openDetails(view);
-  expect(view.head().textContent).toContain("A new title");
+  expect(view.head().textContent).toContain("A new opening");
   expect(view.head().textContent).not.toContain("+2");
 });
 
@@ -471,7 +471,7 @@ test("the head keeps a full-width hit row while its chevron glyph reaches the re
   expect(round(rect(chevron).right - rect(view.head()).right)).toBe(CHEVRON_OUTSET);
 });
 
-test("a running Thinking title moves into the expanded head; its row keeps only the readable tail until it ends", async () => {
+test("a running Thinking hands the same focused detail button from its tail to its opening summary", async () => {
   const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nFirst detail line.\nSecond detail line.")] });
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
   expect(view.head().textContent).toContain("Reviewing Pi Deck");
@@ -481,26 +481,32 @@ test("a running Thinking title moves into the expanded head; its row keeps only 
   expect(view.head().textContent).not.toContain("+");
   const row = () => view.root().querySelector<HTMLElement>(".pwa-thinking-process-row")!;
   expect(row().hasAttribute("data-heading-in-head")).toBe(true);
-  expect(row().querySelector(".pwa-process-thinking-heading, .pwa-process-status-slot")).toBeNull();
-  const tail = row().querySelector<HTMLButtonElement>("button.pwa-thinking-tail-action")!;
-  expect(tail.getAttribute("aria-label")).toBe(en.timeline.readThinking);
-  expect(round(rect(tail).height)).toBeGreaterThanOrEqual(round(buttonHeight()));
-  await page.elementLocator(tail).click();
-  expect(view.read).toHaveBeenCalledTimes(1);
-  // 思考结束、本轮仍在运行：组头回到分类摘要，标题回到本行并淡入，预览收起。
+  expect(row().querySelector(".pwa-process-thinking-heading, .pwa-process-status-slot svg")).toBeNull();
+  const trigger = row().querySelector<HTMLButtonElement>("button.pwa-thinking-process-row-action")!;
+  const height = rect(trigger).height;
+  expect(trigger.getAttribute("aria-label")).toBe(en.timeline.readThinking);
+  expectAligned(height, buttonHeight());
+  trigger.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(view.read).toHaveBeenCalledWith(expect.objectContaining({ kind: "thinking" }), trigger);
+  // 思考结束、本轮仍在运行：组头回到分类摘要，开头在同一阅读入口中淡入。
   view.update({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nFirst detail line.\nSecond detail line.", false)] });
   expect(view.head().getAttribute("aria-expanded")).toBe("true");
   expect(currentCopy(view.head()).textContent).not.toContain("Reviewing Pi Deck");
   expect(currentCopy(view.head()).textContent).toContain(en.tools.groupCommand(1));
   expect(row().hasAttribute("data-heading-in-head")).toBe(false);
   const action = row().querySelector<HTMLElement>(".pwa-thinking-process-row-action")!;
+  expect(action).toBe(trigger);
+  expect(document.activeElement).toBe(trigger);
+  expectAligned(rect(action).height, height);
   expect(action.textContent).toContain("Reviewing Pi Deck");
   const toolAction = view.root().querySelector<HTMLElement>(".pwa-tool-action")!;
   expect(getComputedStyle(action).paddingRight).toBe("0px");
   expect(getComputedStyle(action).paddingRight).toBe(getComputedStyle(toolAction).paddingRight);
   expectAligned(rect(action).right, rect(toolAction).right);
-  expect(action.classList.contains("pwa-row-enter")).toBe(true);
-  expect(row().querySelector(".pwa-thinking-tail-action")).toBeNull();
+  expect(action.querySelector(".pwa-process-thinking-heading.pwa-row-enter")).not.toBeNull();
+  expect(action.querySelector(".pwa-process-status-slot svg.lucide-lightbulb")).not.toBeNull();
+  expect(row().querySelector(".pwa-thinking-tail")).toBeNull();
 });
 
 test("detail rows sit flush with no gap and the connector stays centered between their icons", async () => {
@@ -530,11 +536,11 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
     const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nShort note.")] });
     await openDetails(view);
     const preview = () => view.root().querySelector<HTMLElement>(".pwa-thinking-tail")!;
-    const line = () => preview().querySelector<HTMLElement>("p")!;
+    const line = () => preview().querySelector<HTMLElement>(":scope > span")!;
     const verb = view.root().querySelector<HTMLElement>(".pwa-tool-action-copy strong")!;
     const heading = view.head().querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
     const expectRowGeometry = () => {
-      const action = preview().closest<HTMLButtonElement>(".pwa-thinking-tail-action")!;
+      const action = preview().closest<HTMLButtonElement>(".pwa-thinking-process-row-action")!;
       const box = rect(preview());
       const button = rect(action);
       expectAligned(box.left, rect(view.root()).left);
@@ -558,7 +564,7 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
     expectRowGeometry();
     expect(line().textContent).not.toContain("\n");
     expect(line().textContent).toMatch(/newest$/);
-    expect(preview().hasAttribute("data-overflow")).toBe(true);
+    await expect.poll(() => preview().hasAttribute("data-overflow")).toBe(true);
     expect(rect(line()).left).toBeLessThan(rect(preview()).left);
     expectAligned(rect(line()).right, rect(preview()).right);
     const { maskImage, paddingLeft } = getComputedStyle(preview());
@@ -574,32 +580,35 @@ test("Thinking tail detects overflow against the content width, with one pixel o
   const view = await harness({ entries });
   await openDetails(view);
   const preview = view.root().querySelector<HTMLElement>(".pwa-thinking-tail")!;
-  const line = preview.querySelector<HTMLElement>("p")!;
+  const line = preview.querySelector<HTMLElement>(":scope > span")!;
   const inset = Number.parseFloat(getComputedStyle(preview).paddingLeft);
   const setWidth = (overflow: number) => {
     view.root().style.width = `${line.offsetWidth + inset - overflow}px`;
     view.update({ entries });
   };
   setWidth(1);
-  expect(preview.hasAttribute("data-overflow")).toBe(false);
+  await expect.poll(() => preview.hasAttribute("data-overflow")).toBe(false);
   setWidth(4);
   expect(line.offsetWidth).toBeLessThanOrEqual(preview.clientWidth);
-  expect(preview.hasAttribute("data-overflow")).toBe(true);
+  await expect.poll(() => preview.hasAttribute("data-overflow")).toBe(true);
 });
 
-test("a running Thinking tail keeps its bottom spacing when its title is only in the detail row", async () => {
+test("a newer active tool moves the still-streaming thinking summary back into the same single detail row", async () => {
   const running = thinking();
   const view = await harness({ entries: [running] });
-  // 后插到思考之前的工具是最新观察到的活动；思考仍在运行，但标题归明细行。
-  view.update({ entries: [tool("current"), running] });
-  expect(view.head().textContent).toContain("pnpm current");
   await openDetails(view);
   const row = view.root().querySelector<HTMLElement>(".pwa-thinking-process-row")!;
+  const action = row.querySelector<HTMLButtonElement>(".pwa-thinking-process-row-action")!;
+  const height = rect(action).height;
+  action.focus();
+  // 后插到思考之前的工具是最新观察到的活动；思考仍在运行，但摘要归明细行。
+  view.update({ entries: [tool("current"), running] });
   expect(row.hasAttribute("data-heading-in-head")).toBe(false);
   expect(row.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Reviewing Pi Deck");
-  const style = getComputedStyle(row.querySelector(".pwa-thinking-tail")!);
-  expect(style.marginBottom).toBe(style.getPropertyValue("--pwa-space-2xs").trim());
-  expect(Number.parseFloat(style.marginBottom)).toBeGreaterThan(0);
+  expect(row.querySelector(".pwa-thinking-tail")).toBeNull();
+  expect(row.querySelector("button")).toBe(action);
+  expect(document.activeElement).toBe(action);
+  expectAligned(rect(action).height, height);
 });
 
 test("a new Thinking in a group with tools takes over the head only once it has text", async () => {
@@ -626,12 +635,20 @@ test("a Thinking-only group still shows the running placeholder before text arri
   expect(view.head().textContent).toContain(en.timeline.thinking);
 });
 
-test("a running Thinking without preview text hides its empty row instead of leaving a gap", async () => {
-  const view = await harness({ entries: [tool("check", "complete"), thinking("**Only a title**")] });
-  expect(view.head().textContent).toContain("Only a title");
+test("a running Thinking with one bold line or only format markers keeps the same readable detail row", async () => {
+  const check = tool("check", "complete");
+  const view = await harness({ entries: [check, thinking("*")] });
   await openDetails(view);
   const entry = view.root().querySelector<HTMLElement>(".pwa-process-entry:has(> .pwa-thinking-process-row)")!;
-  expect(getComputedStyle(entry).display).toBe("none");
+  const action = entry.querySelector<HTMLButtonElement>("button.pwa-thinking-process-row-action")!;
+  action.focus();
+  for (const [text, shown] of [["**", "**"], ["**Only a line**", "Only a line"], ["`", "`"]] as const) {
+    view.update({ entries: [check, thinking(text)] });
+    expect(entry.querySelector("button")).toBe(action);
+    expect(document.activeElement).toBe(action);
+    expect(action.querySelector(".pwa-thinking-tail")?.textContent).toBe(shown);
+    expectAligned(rect(entry).height, buttonHeight());
+  }
 });
 
 test("a default-collapsed Thinking-only group keeps its last title at completion without any detail exit", async () => {
@@ -675,7 +692,8 @@ test("an automatic collapse holds the whole heading until the height settles, th
   // 退出中的明细保持收起前的样子：标题仍在组头，不在淡出内容里重新出现。
   const details = view.root().querySelector<HTMLElement>(".pwa-process-details")!;
   expect(details.querySelector(".pwa-thinking-process-row[data-heading-in-head]")).not.toBeNull();
-  expect(details.querySelector(".pwa-thinking-process-row-action")).toBeNull();
+  expect(details.querySelector(".pwa-thinking-process-row-action .pwa-process-thinking-heading")).toBeNull();
+  expect(details.querySelector(".pwa-thinking-process-row-action .pwa-thinking-tail")).not.toBeNull();
   view.update({ entries: [tool("check", "complete"), finishedThinking, tool("extra", "complete")] });
   await new Promise(resolve => setTimeout(resolve, THINKING_SUMMARY_WINDOW_MS));
   expect(details.isConnected).toBe(true);
@@ -712,7 +730,7 @@ test("large text and reduced motion retain icon alignment without geometric titl
   expect(round(rect(slot).width)).toBe(24);
   expect(getComputedStyle(title()).fontSize).toBe("24px");
   await openDetails(view);
-  expectAligned(rect(view.root().querySelector(".pwa-thinking-tail > p")!).left, rect(title()).left);
+  expectAligned(rect(view.root().querySelector(".pwa-thinking-tail > span")!).left, rect(title()).left);
   await page.elementLocator(view.head()).click();
   view.update({ entries: [thinking("**Finished title**\nDetails.", false)], ended: true });
   expect(round(rect(title()).left)).toBe(left);

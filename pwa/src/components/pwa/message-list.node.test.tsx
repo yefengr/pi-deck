@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import { createRef } from "react";
 import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -6,7 +6,7 @@ import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/s
 import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
 import { MessageList } from "./message-list";
 import { PwaUiProvider } from "./pwa-ui-provider";
-import { thinkingSummary, thinkingTitle } from "./timeline-content";
+import { ThinkingTextParser } from "@/lib/pwa/thinking-text-parser";
 import { ThinkingProcessRow } from "./thinking-process-row";
 import { setLanguagePreference } from "@/lib/i18n";
 
@@ -215,10 +215,10 @@ test("keeps streaming Thinking in the collapsed header and exposes the Reader th
   expect(html).not.toContain("pwa-tool-code");
   // 展开后的明细只显示对读屏隐藏的尾部预览；预览按钮是全文阅读入口，不是另一层折叠。
   const details = renderRunningThinkingDetails(text);
-  const tail = details.indexOf('<div class="pwa-thinking-tail" aria-hidden="true">');
+  const tail = details.indexOf('<span class="pwa-thinking-tail" aria-hidden="true">');
   expect(tail).toBeGreaterThan(-1);
   expect(details.indexOf("Full reasoning stays collapsed.")).toBeGreaterThan(tail);
-  const row = details.match(/<button class="pwa-thinking-tail-action"[^>]*>/)?.[0] ?? "";
+  const row = details.match(/<button class="pwa-thinking-process-row-action"[^>]*>/)?.[0] ?? "";
   expect(row).toContain('aria-label="Read thinking"');
   expect(row).toContain('aria-haspopup="dialog"');
   expect(row).not.toContain("aria-expanded=");
@@ -427,16 +427,15 @@ describe("turn presentation", () => {
   });
 });
 
-// 运行中的标题在组头；只有标题之外还有正文时，本行才显示预览并作为阅读入口，否则本行为空、不占位。
+// 运行中的开头摘要在组头；有原文时，明细单行尾部即可作为阅读入口。
 test.each([
-  { text: "**First step**\nBody.\n**Latest step**\n**Unfinished", title: "Latest step", preview: true },
+  { text: "**First step**\nBody.\n**Latest step**\n**Unfinished", title: "First step", preview: true },
   { text: "\n \t\n  检查   工具\t分组  \nHidden body", title: "检查 工具 分组", preview: true },
-  { text: "**", title: "Thinking…", preview: false },
-  { text: "**Unfinished heading", title: "Thinking…", preview: false },
-  { text: "*", title: "Thinking…", preview: false },
+  { text: "**Unfinished heading", title: "Unfinished heading", preview: true },
+  { text: "**Just one line**", title: "Just one line", preview: true },
   { text: "", title: "Thinking…", preview: false },
   { text: "\n \t\n", title: "Thinking…", preview: false },
-])("renders the live thinking title or running fallback in SSR ($title)", ({ text, title, preview }) => {
+])("renders the live thinking summary or running fallback in SSR ($title)", ({ text, title, preview }) => {
   const partial: TimelinePartial = {
     protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1",
     group_id: "group-1", partial_id: "thinking", kind: "thinking", status: "delta", delta: text,
@@ -474,14 +473,14 @@ test.each([
   expect(html).not.toContain("pwa-spin");
 });
 
-test("formal thinking retains the latest heading and a fixed neutral slot without a live status", () => {
+test("formal thinking retains the opening summary and a fixed neutral slot without a live status", () => {
   const entry = { kind: "thinking" as const, key: "historical-thinking", groupId: "group-1", text: "**First**\nBody\n**Latest**\n**Unfinished", streaming: false };
   const html = renderToStaticMarkup(<PwaUiProvider><ThinkingProcessRow entry={entry} status="neutral" onRead={() => {}} /></PwaUiProvider>);
-  expect(html).toContain('title="Latest"');
+  expect(html).toContain('title="First"');
   expect(html).toContain("pwa-process-status-slot pwa-process-status-neutral");
   expect(html).not.toContain("pwa-spin");
   expect(html).not.toContain('role="status"');
-  expect(html).not.toContain('title="First"');
+  expect(html).not.toContain('title="Latest"');
 });
 
 test("retains empty-only historical thinking without losing a trailing gap", () => {
@@ -501,44 +500,33 @@ test("retains empty-only historical thinking without losing a trailing gap", () 
   expect(html.indexOf(">Thinking<")).toBeLessThan(html.indexOf(gap));
 });
 
-describe("thinkingSummary", () => {
-  test("does not split or normalize the remaining body after finding the first line", () => {
-    const text = `\n \t\n First\t line \n${"Unused reasoning.\n".repeat(10_000)}`;
-    const split = vi.spyOn(String.prototype, "split");
-    const normalize = vi.spyOn(String.prototype, "replace");
-    try {
-      const summary = thinkingSummary(text);
-      const calls = { summary, splits: split.mock.calls.length, normalizations: normalize.mock.calls.length };
-      expect(calls).toEqual({ summary: "First line", splits: 0, normalizations: 1 });
-    } finally {
-      split.mockRestore();
-      normalize.mockRestore();
-    }
+describe("thinking summary", () => {
+  const summarize = (text: string, streaming = false) => new ThinkingTextParser().read(text, undefined, streaming);
+  test("does not touch the remaining body after finding the first line", () => {
+    const parser = new ThinkingTextParser();
+    const prefix = "\n \t\n First\t line \n";
+    expect(parser.read(prefix + "Unused reasoning.\n".repeat(10_000))).toBe("First line");
+    expect(parser.scannedCharacters).toBe(prefix.length);
   });
-  test("uses the first nonempty line and normalizes inline whitespace only", () => {
-    expect(thinkingSummary("\n \t\n  Inspecting\t  the request.  \nLater line")).toBe("Inspecting the request.");
-    expect(thinkingSummary("\r\n  检查　 工具分组 \r\n模型原文")).toBe("检查 工具分组");
-    expect(thinkingSummary("**Unfinished heading")).toBe("**Unfinished heading");
-    expect(thinkingSummary("An inline **bold** word.")).toBe("An inline **bold** word.");
+  test("uses the first nonempty line and normalizes its inline whitespace", () => {
+    expect(summarize("\n \t\n  Inspecting\t  the request.  \nLater line")).toBe("Inspecting the request.");
+    expect(summarize("\r\n  检查　 工具分组 \r\n模型原文")).toBe("检查 工具分组");
   });
   test("has no summary before text arrives", () => {
-    expect(thinkingSummary("")).toBeUndefined();
-    expect(thinkingSummary(" \n\t\r\n")).toBeUndefined();
+    expect(summarize("")).toBeUndefined();
+    expect(summarize(" \n\t\r\n")).toBeUndefined();
   });
-});
-
-describe("thinkingTitle", () => {
-  const text = "**First step**\nSome reasoning.\n\n**Second step**\nMore reasoning.\nAn inline **bold** word stays text.";
-  test("takes the latest whole-line bold heading both once finished and while streaming", () => {
-    expect(thinkingTitle(text, false)).toBe("Second step");
-    expect(thinkingTitle(text, true)).toBe("Second step");
+  test("takes the opening line both once finished and while streaming", () => {
+    const text = "**First step**\nSome reasoning.\n\n**Second step**\nMore reasoning.";
+    expect(summarize(text)).toBe("First step");
+    expect(summarize(text, true)).toBe("First step");
   });
-  test("ignores inline bold, an unclosed heading and text without headings", () => {
-    expect(thinkingTitle("An inline **bold** word.", false)).toBeUndefined();
-    expect(thinkingTitle("**First step**\n\n**Unfinished", true)).toBe("First step");
-    expect(thinkingTitle("Plain reasoning.", true)).toBeUndefined();
+  test("cleans formatting without waiting for balanced Markdown or hiding plain reasoning", () => {
+    expect(summarize("An inline **bold** word.")).toBe("An inline bold word.");
+    expect(summarize("**Unfinished heading", true)).toBe("Unfinished heading");
+    expect(summarize("Plain reasoning: width * 2.", true)).toBe("Plain reasoning: width * 2.");
   });
   test("keeps the model's original language", () => {
-    expect(thinkingTitle("**检查工具分组规则**\n正文", false)).toBe("检查工具分组规则");
+    expect(summarize("**检查工具分组规则**\n正文")).toBe("检查工具分组规则");
   });
 });

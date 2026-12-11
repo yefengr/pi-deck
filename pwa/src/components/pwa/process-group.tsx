@@ -75,8 +75,8 @@ type ProcessGroupHeadProps = {
 
 /**
  * 组头承载的思考：运行中的当前思考无论展开与否都并入组头；
- * 没有工具的组结束并收起后保留最后一个有正文的思考标题，不退回固定的「Thinking」；
- * 展开时明细已逐条列出标题，组头与工具组一致显示分类摘要，避免同一标题重复。
+ * 没有工具的组结束并收起后保留最后一个有正文的思考摘要，不退回固定的「Thinking」；
+ * 展开时明细已逐条列出思考摘要，组头与工具组一致显示分类摘要，避免重复。
  */
 function headThinking(group: ProcessGroupModel, state: ProcessGroupState): ThinkingEntry | null {
   const active = runningThinking(state);
@@ -86,7 +86,7 @@ function headThinking(group: ProcessGroupModel, state: ProcessGroupState): Think
   return group.entries.findLast((entry): entry is ThinkingEntry => entry.kind === "thinking" && entry.text.trim() !== "") ?? null;
 }
 
-/** 运行中的当前思考：它的标题归组头所有，明细中该行只保留预览（尚未接管组头时整行不占位）。 */
+/** 运行中的当前思考：开头摘要归组头，明细只显示尾部预览，尚无文字时不占位。 */
 function runningThinking(state: ProcessGroupState): ThinkingEntry | null {
   const active = state.activeEntry;
   return active?.kind === "thinking" && state.entryStatuses.get(active.key) === "running" ? active : null;
