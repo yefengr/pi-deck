@@ -55,7 +55,7 @@ export class TimelineStatusHandoff extends Component<Props> {
     if (!(target instanceof HTMLElement) || target.classList.contains("pwa-enter-after-settle")) return;
     const id = snapshot.kind === "compaction" ? target.dataset.compactionId : target.dataset.viewportCompletion;
     if (id === undefined || !snapshot.ids.includes(id)) return;
-    // 不把旧文字搬到另一个锚点，也不挤进没有复制入口的矮完成时间行。
+    // 只有足够高且同锚点的终态才接管旧内容，不能把旧文字搬到另一行。
     const rect = target.getBoundingClientRect();
     const centerDelta = (rect.top + rect.height / 2) - (snapshot.rect.top + snapshot.rect.height / 2);
     if (rect.height < snapshot.rect.height || Math.abs(centerDelta) >= snapshot.rect.height / 2) return;

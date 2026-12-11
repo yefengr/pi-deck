@@ -405,39 +405,59 @@ test("queued rows share one panel with dividers and keep the message text at the
 });
 
 test.each([
-  { width: 390 },
+  { width: 390, composerWidth: undefined },
   { width: 1280, composerWidth: 420 },
-  { width: 1280 },
-])("shows only the complete queue count at $width with composerWidth=$composerWidth", async ({ width, composerWidth }) => {
+  { width: 1280, composerWidth: undefined },
+].flatMap((viewport) => [1, 99].flatMap((count) => ["standard", "xlarge"].map((textSize) => ({ ...viewport, count, textSize })))))
+("shows the full $count count in a circular tool at $width/$composerWidth with $textSize text", async ({ width, composerWidth, count, textSize }) => {
   await page.viewport(width, 844);
   const language = getLanguageState().preference;
+  const previousTextSize = document.documentElement.getAttribute("data-pwa-text-size");
   setLanguagePreference("zh");
-  const items = Array.from({ length: 12 }, (_, index) => queuedItem({ id: String(index), attention: index === 0 }));
+  document.documentElement.dataset.pwaTextSize = textSize;
+  const items = Array.from({ length: count }, (_, index) => queuedItem({ id: String(index), attention: index === 0 }));
   const screen = await renderPwa(<QueueComposerHarness items={items} composerWidth={composerWidth} modelName="GPT-6.2 Sol — A very long model display name" />);
   try {
-    const toggle = screen.getByRole("button", { name: "排队 12 条", exact: true });
+    const toggle = screen.getByRole("button", { name: `排队 ${count} 条`, exact: true });
     const button = toggle.element();
     await expect.element(toggle).toHaveAccessibleDescription("有条目需要关注");
-    expect(button.textContent).toBe("12");
+    expect(button.textContent).toBe(String(count));
     expect(button.querySelector("svg")).toBeNull();
     const range = document.createRange();
-    range.selectNodeContents(button);
+    range.selectNodeContents(button.querySelector('span[aria-hidden="true"]')!);
     const text = range.getBoundingClientRect();
     const box = button.getBoundingClientRect();
+    const command = document.querySelector<HTMLButtonElement>(".pwa-composer-tools button[aria-expanded]")!;
+    const visual = getComputedStyle(button, "::before");
+    const commandVisual = getComputedStyle(command, "::before");
+    expect(button.classList.contains("pwa-icon-button")).toBe(true);
+    expect([box.width, box.height]).toEqual([44, 44]);
+    expect([visual.top, visual.right, visual.bottom, visual.left, visual.borderRadius]).toEqual(["4px", "4px", "4px", "4px", "50%"]);
+    expect([visual.top, visual.right, visual.bottom, visual.left, visual.borderRadius, visual.backgroundColor]).toEqual([
+      commandVisual.top, commandVisual.right, commandVisual.bottom, commandVisual.left, commandVisual.borderRadius, commandVisual.backgroundColor,
+    ]);
     expect(text.width).toBeGreaterThan(0);
-    expect(text.left).toBeGreaterThanOrEqual(box.left);
-    expect(text.right).toBeLessThanOrEqual(box.right);
-    expect(box.width).toBeGreaterThanOrEqual(44);
-    expect(box.height).toBeGreaterThanOrEqual(44);
+    // 完整字形在 36px 视觉圆内，不依赖按钮的 overflow 或省略号隐藏溢出。
+    expect(text.left).toBeGreaterThanOrEqual(box.left + 4);
+    expect(text.right).toBeLessThanOrEqual(box.right - 4);
+    expect(text.top).toBeGreaterThanOrEqual(box.top + 4);
+    expect(text.bottom).toBeLessThanOrEqual(box.bottom - 4);
     const model = document.querySelector<HTMLElement>(".pwa-composer-model-name")!;
     expect(model.scrollWidth).toBeGreaterThan(model.clientWidth);
     expect(box.right).toBeLessThan(model.getBoundingClientRect().left);
     const queueStyle = getComputedStyle(button);
     const modelStyle = getComputedStyle(model.parentElement!);
-    expect([queueStyle.font, queueStyle.color, queueStyle.whiteSpace]).toEqual([modelStyle.font, modelStyle.color, "nowrap"]);
+    for (const property of ["fontSize", "fontFamily", "fontWeight", "lineHeight", "color", "whiteSpace"] as const) {
+      expect(queueStyle[property], property).toBe(modelStyle[property]);
+    }
+    expect(queueStyle.whiteSpace).toBe("nowrap");
+    expect(queueStyle.fontVariantNumeric).toBe("tabular-nums");
+    expect(queueStyle.fontSize).toBe(textSize === "xlarge" ? "15px" : "13px");
   } finally {
     await screen.unmount();
     setLanguagePreference(language);
+    if (previousTextSize === null) delete document.documentElement.dataset.pwaTextSize;
+    else document.documentElement.dataset.pwaTextSize = previousTextSize;
   }
 });
 
@@ -466,10 +486,16 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
     await userEvent.tab();
     button.focus();
     await expect.element(toggle).toHaveFocus();
-    const visual = getComputedStyle(button, "::before");
-    expect([visual.outlineStyle, visual.outlineWidth, visual.outlineOffset]).toEqual(["solid", "2px", "0px"]);
-    const modelVisual = getComputedStyle(document.querySelector(".pwa-composer-model")!, "::before");
-    expect([visual.top, visual.right, visual.bottom, visual.left]).toEqual([modelVisual.top, modelVisual.right, modelVisual.bottom, modelVisual.left]);
+    const focusVisual = (target: Element) => {
+      const style = getComputedStyle(target, "::after");
+      expect([style.outlineStyle, style.outlineWidth, style.outlineOffset]).toEqual(["solid", "2px", "0px"]);
+      return [style.top, style.right, style.bottom, style.left, style.borderRadius, style.outlineColor];
+    };
+    const visual = focusVisual(button);
+    const command = screen.getByRole("button", { name: "Pi commands" }).element();
+    command.focus();
+    expect(visual).toEqual(focusVisual(command));
+    button.focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     await expect.element(drawer).toBeVisible();
@@ -488,6 +514,62 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
     await expect.element(drawer).toBeVisible();
   } finally {
     await screen.unmount();
+  }
+});
+
+test("queue count reuses slash and add hover and immediate press feedback without taking Composer focus", async () => {
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  const screen = await renderPwa(<QueueComposerHarness items={[queuedItem()]} />);
+  try {
+    const toggle = screen.getByTestId("queued-messages-toggle");
+    const button = toggle.element() as HTMLButtonElement;
+    const command = screen.getByRole("button", { name: "Pi commands" }).element() as HTMLButtonElement;
+    const add = document.querySelector<HTMLButtonElement>(".pwa-composer-tools button")!;
+    const input = screen.getByRole("textbox").element() as HTMLTextAreaElement;
+    await finishCssTransitions();
+    const box = button.getBoundingClientRect().toJSON();
+    const feedback = (target: HTMLElement) => {
+      const circle = getComputedStyle(target, "::before");
+      const content = getComputedStyle(target.querySelector(".mantine-ActionIcon-icon")!);
+      return [circle.backgroundColor, circle.transform, content.transform, circle.transitionDuration];
+    };
+    const pressed: string[][] = [];
+    for (const target of [command, add, button]) {
+      const down = new PointerEvent("pointerdown", { bubbles: true, pointerId: 7, pointerType: "touch", isPrimary: true, button: 0 });
+      target.dispatchEvent(down);
+      // 图标按钮按下当场反馈，不再经过标签行的 100ms 延迟。
+      expect(target.dataset.pwaPressed).toBe("true");
+      await finishCssTransitions();
+      pressed.push(feedback(target));
+      expect(getComputedStyle(target).transform).toBe("none");
+      window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 7, pointerType: "touch", isPrimary: true }));
+      expect(target.hasAttribute("data-pwa-pressed")).toBe(false);
+      await finishCssTransitions();
+    }
+    expect(pressed[2]).toEqual(pressed[0]);
+    expect(pressed[2]).toEqual(pressed[1]);
+    expect(pressed[2]![1]).not.toBe("none");
+    expect(button.getBoundingClientRect().toJSON()).toEqual(box);
+
+    await userEvent.hover(command);
+    await finishCssTransitions();
+    const hover = getComputedStyle(command, "::before").backgroundColor;
+    await userEvent.hover(button);
+    await finishCssTransitions();
+    expect(getComputedStyle(button, "::before").backgroundColor).toBe(hover);
+    expect(hover).not.toBe("rgba(0, 0, 0, 0)");
+    input.focus();
+    await toggle.click();
+    expect(document.activeElement).toBe(input);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await userEvent.hover(input);
+    await finishCssTransitions();
+    // 展开同斜杠入口：离开悬停后仍透明，不增加常驻 selected 底。
+    expect(getComputedStyle(button, "::before").backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(button.getBoundingClientRect().toJSON()).toEqual(box);
+  } finally {
+    await screen.unmount();
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
   }
 });
 
@@ -588,7 +670,7 @@ test.each([
     expect(opacity(button)).toBeGreaterThan(0);
     expect(opacity(button)).toBeLessThan(1);
     expect(getComputedStyle(button).transform).toBe("none");
-    const visible = [...button.querySelectorAll("span")].filter(part => part.getBoundingClientRect().width > 0);
+    const visible = [...button.querySelectorAll('span[aria-hidden="true"]')].filter(part => part.getBoundingClientRect().width > 0);
     expect(visible.map(part => part.textContent)).toEqual(["2"]);
     expect(button.getAttribute("aria-label")).toBe("2 queued messages");
     expect(button.getAttribute("aria-description")).toBe("Needs attention");

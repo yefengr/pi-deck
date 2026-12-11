@@ -45,11 +45,20 @@
 
 /* 一轮结束后的完成时间，与运行期间的即时兜底提示。 */
 .pwa-turn-meta { margin: 4px 0 12px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
-.pwa-turn-meta-copy { display: flex; align-items: center; gap: var(--pwa-space-status); min-height: var(--pwa-hit-target); }
-.pwa-ui-scope .pwa-icon-button.pwa-turn-copy { flex: none; }
+.pwa-turn-meta-copy { gap: var(--pwa-space-status); }
+.pwa-ui-scope .pwa-icon-button.pwa-turn-copy {
+  flex: none;
+  width: var(--pwa-timeline-target);
+  min-width: var(--pwa-timeline-target);
+  height: var(--pwa-timeline-target);
+  min-height: var(--pwa-timeline-target);
+  margin-block: calc(-1 * var(--pwa-timeline-overflow));
+}
 .pwa-turn-status-error { color: var(--pwa-error); }
 /* 与过程组组头保持相同的字号、字重、高度和外边距；运行色与左侧图标一致，保持正体，不与思考标题共用斜体。 */
 .pwa-thinking-status { box-sizing: border-box; display: flex; align-items: center; gap: var(--pwa-space-status); min-height: var(--pwa-hit-target); margin: 6px 0; color: var(--pwa-running); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
+/* Working 与完成时间共用视觉槽；无复制入口时也保留同位交接，压缩状态仍用原来的 44px。 */
+.pwa-turn-activity, .pwa-turn-meta { box-sizing: border-box; display: flex; align-items: center; min-height: var(--pwa-timeline-slot); }
 .pwa-activity-visual, .pwa-turn-activity-working { display: inline-flex; align-items: center; gap: var(--pwa-space-status); }
 .pwa-activity-visual > svg { color: var(--pwa-running); }
 /* 本轮活动区：沿用 Working 行的高度与外边距，Working 只在界面没有可见动作时淡入；显隐只改透明度，不改变列表高度。 */

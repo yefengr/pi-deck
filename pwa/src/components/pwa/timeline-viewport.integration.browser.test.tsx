@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
+import { buttonHeight } from "@/test/browser/button-height";
 import { pinMechanismMotion, unpinMechanismMotion } from "@/test/browser/motion";
 import { useTimelineViewport, type TimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -481,7 +482,8 @@ test.each(activityCases)("expanding a live tool group preserves reading until La
     }
     expect(viewport().unreadOutput).toBeGreaterThan(0);
     await screen.getByRole("button", { name: "Latest output" }).click();
-    await expect.poll(() => bottomGap(list)).toBeLessThanOrEqual(1);
+    // 距终点 1px 时跟随仍可能在运动，先等真正到位再记录后续不应移动的基准。
+    await expect.poll(() => bottomGap(list)).toBe(0);
     expect(viewport().unreadOutput).toBe(0);
     expect(group.getAttribute("aria-expanded")).toBe("true");
     const latestTop = list.scrollTop;
@@ -521,9 +523,14 @@ test.each(activityCases)("a running Thinking group enters above the activity slo
   const history = answer("live-output", paragraphs("Earlier", 30));
   const { screen, list, update, viewport } = await renderTimeline([history]);
   try {
-    // 活动区与过程组头同高同字号，运行期间一直在末尾占位。
+    // 活动区与过程组头共用正文视觉槽，运行期间一直在末尾占位，热区独立向外扩展。
     const slot = list.querySelector<HTMLElement>(".pwa-turn-activity")!;
-    expect(Math.round(slot.getBoundingClientRect().height)).toBe(44);
+    const style = getComputedStyle(slot);
+    const expectedSlot = Math.max(
+      Number.parseFloat(style.fontSize) * Number.parseFloat(style.getPropertyValue("--pwa-leading-body")),
+      buttonHeight() - 2 * Number.parseFloat(style.getPropertyValue("--pwa-space-status")),
+    );
+    expect(slot.getBoundingClientRect().height).toBeCloseTo(expectedSlot, 1);
     expect(getComputedStyle(slot).fontSize).toBe("16px");
     for (const thinking of [true, false, true]) {
       const samples = await sampleActivityLayout(list, () => update(thinking ? [history, partial("live-output", "**Checking results**\nReasoning in progress.", "thinking")] : [history]));
@@ -976,7 +983,8 @@ test("in a long conversation the hidden group head slides into view with the col
   try {
     expect(bottomGap(list)).toBeLessThanOrEqual(1);
     const headButton = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
-    const head = () => Math.round(headButton.getBoundingClientRect().top);
+    // 可见组头起点不包含透明热区边框；视口协调器仍以真实布局行定位。
+    const head = () => Math.round(headButton.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(headButton).borderTopWidth));
     const visibleTop = () => Math.round(list.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(list).paddingTop));
     // 前提：组头已在列表顶边之上，原位不动会一直看不到。
     expect(head()).toBeLessThan(Math.round(list.getBoundingClientRect().top));
@@ -1002,7 +1010,8 @@ test("a following collapse of a group taller than the screen brings its head bac
   try {
     expect(bottomGap(list)).toBeLessThanOrEqual(1);
     const headButton = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
-    const head = () => Math.round(headButton.getBoundingClientRect().top);
+    // 可见组头起点不包含透明热区边框；视口协调器仍以真实布局行定位。
+    const head = () => Math.round(headButton.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(headButton).borderTopWidth));
     const visibleTop = () => Math.round(list.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(list).paddingTop));
     // 前提：组比一屏高，组头已在可见区上方；按原位不动的规则，收起后屏幕上只剩空白。
     const start = head();

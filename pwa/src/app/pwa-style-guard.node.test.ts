@@ -53,7 +53,7 @@ const DEDICATED_RADII = new Map([
   ]],
   ["var(--pwa-button-radius)", ["app/globals.css | .pwa-ui-scope .pwa-button"]],
   ["var(--pwa-chip-radius)", [
-    "app/globals.css | .pwa-ui-scope :is(.pwa-composer-model, .pwa-queued-messages-toggle)::before",
+    "app/globals.css | .pwa-ui-scope .pwa-composer-model::before",
     "app/globals.css | .pwa-operation-notifications .pwa-toast-action::before",
     "app/workspace-shell.css | .pwa-root .pwa-composer-hint-action::before",
   ]],

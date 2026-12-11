@@ -107,12 +107,20 @@ const expectAligned = (actual: number, expected: number) => expect(Math.abs(actu
 const CHEVRON_OUTSET = 5;
 
 test("running groups mount as one header with one viewport identity and no entry motion", async () => {
+  // 鼠标可能仍停在前一用例的组头位置；先移出，避免把悬停反馈误认成入场动效。
+  await cdp().send("Input.dispatchMouseEvent", { type: "mouseMoved", x: innerWidth - 1, y: innerHeight - 1 });
   const view = await harness();
+  expect(view.head().matches(":hover")).toBe(false);
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
   expect(view.root().querySelector(".pwa-process-details")).toBeNull();
   expect(view.root().getAnimations({ subtree: true }).filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity))).toHaveLength(0);
-  expectAligned(rect(view.root()).height, rect(view.head()).height);
-  expect(round(rect(view.head()).height)).toBe(44);
+  const headStyle = getComputedStyle(view.head());
+  const overflow = Number.parseFloat(headStyle.borderTopWidth);
+  // border 宽度会按设备像素取整；布局槽由实际负外边距决定，不拿透明边框反推。
+  const layoutHeight = rect(view.head()).height + Number.parseFloat(headStyle.marginTop) + Number.parseFloat(headStyle.marginBottom);
+  expect(rect(view.root()).height).toBeCloseTo(layoutHeight, 1);
+  expect(round(rect(view.head()).height)).toBe(buttonHeight());
+  expectAligned(rect(view.head()).top + overflow, rect(view.root()).top);
   const key = view.snapshot().groups[0]!.key;
   expect(view.root().dataset.timelineKey).toBe(key);
   expect(view.root().dataset.viewportRow).toBe(key);
@@ -304,9 +312,9 @@ test.each(sizes)("short connectors, fixed left status slots and single-line rows
   const entries = [...view.root().querySelectorAll<HTMLElement>(".pwa-process-entry")];
   expect(entries).toHaveLength(3);
   const slots = entries.map(entry => entry.querySelector<HTMLElement>(".pwa-process-status-slot, .pwa-tool-status")!);
-  // 明细行高与常规按钮同一判定：纯细指针 36，粗指针或不可悬停 44；组头始终保持 44 点击区。
+  // 组头与明细热区沿用当前设备按钮高度，组头视觉槽不含透明扩展边框。
   const rowHeight = buttonHeight();
-  expect(round(rect(view.head()).height)).toBeGreaterThanOrEqual(44);
+  expect(round(rect(view.head()).height)).toBeGreaterThanOrEqual(rowHeight);
   for (const [index, entry] of entries.entries()) {
     const control = entry.querySelector<HTMLElement>("button")!;
     expect(round(rect(control).height)).toBe(round(rowHeight));
