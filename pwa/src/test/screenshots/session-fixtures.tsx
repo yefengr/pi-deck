@@ -269,6 +269,18 @@ export function visualReviewConversation(): SequencedTimelineEvent[] {
   ];
 }
 
+export function compactProcessConversation(): SequencedTimelineEvent[] {
+  const [question, reply, completion] = turn(SESSION, DEMO_BASE_MS, "先查一下登录超时，再跑回归测试。",
+    "已定位到会话锁：两个请求同时刷新令牌时，后到的请求会一直等锁。我给锁等待加了超时上限，接下来验证并发刷新的用例。");
+  const toolScope = { kind: "tool", session_id: SESSION, leaf_id: LEAF, status: "complete", group_id: "reply-turn", truncated: false } as const;
+  return [question!,
+    { ...toolScope, timestamp: DEMO_BASE_MS + 1_000, event_id: "compact-read", event_seq: 2, tool_call_id: "compact-read", tool: "read", args: { path: "src/session/refresh.ts" }, result: "refreshSession" },
+    { ...reply!, event_seq: 3 },
+    { ...toolScope, timestamp: DEMO_BASE_MS + 11_000, event_id: "compact-run", event_seq: 4, tool_call_id: "compact-run", tool: "bash", args: { command: "pnpm test session" }, result: "12 passed" },
+    { ...completion!, event_seq: 5 },
+  ];
+}
+
 export function orderConversation() {
   return turn(API_SESSION, DEMO_BASE_MS - 2 * MINUTE, "把订单导出改成分批写入，先验证内存占用。", RUN_MARKER, false);
 }

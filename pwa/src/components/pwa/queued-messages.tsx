@@ -216,9 +216,7 @@ export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMess
       aria-expanded={expanded} aria-controls={id} aria-label={triggerView.label} aria-description={triggerView.attention ? q.needsAttention : undefined} {...presenceProps(triggerPresence)}
       onMouseDown={event => { if (document.activeElement?.matches(".pwa-composer-input") && event.currentTarget.closest(".pwa-composer-card")?.contains(document.activeElement)) event.preventDefault(); }}
       onClick={nonempty ? () => setOpened(!expanded) : undefined}>
-      <span className="pwa-queued-messages-title" aria-hidden="true">{triggerView.label}</span>
-      <span className="pwa-queued-messages-count" aria-hidden="true">{triggerView.count}</span>
-      {triggerView.attention ? <CircleAlert className="pwa-queued-messages-attention" size={16} aria-hidden="true" /> : null}
+      <span aria-hidden="true">{triggerView.count}</span>
     </UnstyledButton> : null}
     {layer === undefined ? drawer : layer && drawer ? createPortal(drawer, layer) : null}
   </>;

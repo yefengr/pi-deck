@@ -1,13 +1,20 @@
 @import "./timeline-row.css";
 
-/* 消息：不用头像与发送方标签。用户消息靠右、message 轻底；Pi 回复靠左占满阅读列、无底色；一轮内间距 12。 */
+/* 消息：不用头像与发送方标签。用户消息靠右、message 轻底；Pi 回复靠左占满阅读列、无底色；默认外边距 12。 */
 .pwa-message { min-width: 0; margin: 12px 0; color: var(--pwa-ink); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); overflow-wrap: anywhere; }
 .pwa-message > p, .pwa-user-blocks p { margin: 0; white-space: pre-wrap; }
 .pwa-user-blocks { display: grid; gap: 8px; }
 .pwa-message.user { width: fit-content; max-width: 80%; margin-left: auto; padding: 12px; border-radius: var(--pwa-radius-bubble); background: var(--pwa-message); }
 .pwa-message.assistant { padding: 0; }
-/* 只收紧紧接正文的完成时间；运行中活动区与跨轮沿用原间距。 */
-.pwa-message.assistant:has(+ .pwa-turn-meta) {
+/* 同轮直接相邻只收紧正文对应一侧，外边距仍自然折叠，不随过程组开合改变。 */
+.pwa-process-group[data-compact-after] + .pwa-message.assistant {
+  margin-top: var(--pwa-space-xs);
+}
+.pwa-message.assistant:has(+ .pwa-process-group[data-compact-before]) {
+  margin-bottom: var(--pwa-space-xs);
+}
+/* 运行中活动区与完成时间同位交接，直邻正文时共用间距；跨轮沿用原间距。 */
+.pwa-message.assistant:has(+ :is(.pwa-turn-activity, .pwa-turn-meta)) {
   margin-bottom: var(--pwa-space-xs);
 }
 .pwa-message.provider_error { padding: 12px; border-radius: var(--pwa-radius-lg); background: var(--pwa-error-wash); }

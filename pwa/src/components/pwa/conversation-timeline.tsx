@@ -122,7 +122,10 @@ export function GapNotice() {
   return <p className="pwa-timeline-notice pwa-timeline-gap">{t.timeline.gapNotSaved}</p>;
 }
 
-function conversationRows(entries: readonly PresentationEntry[], completions: ConversationTimelineProps["completions"], groupOf: ReadonlyMap<string, ProcessGroupModel>, gapKeys: ReadonlySet<string>, notices: readonly CompactionNotice[], renderGroup: (group: ProcessGroupModel) => ReactNode, render: (entry: PresentationEntry) => ReactNode, meta: { entering: (groupId: string) => boolean; afterSettle: (groupId: string) => boolean }) {
+type CompactReplyEdges = { compactBefore: boolean; compactAfter: boolean };
+const isSameTurnReply = (entry: PresentationEntry | undefined, groupId: string) => entry?.kind === "text" && entry.groupId === groupId;
+
+function conversationRows(entries: readonly PresentationEntry[], completions: ConversationTimelineProps["completions"], groupOf: ReadonlyMap<string, ProcessGroupModel>, gapKeys: ReadonlySet<string>, notices: readonly CompactionNotice[], renderGroup: (group: ProcessGroupModel, edges: CompactReplyEdges) => ReactNode, render: (entry: PresentationEntry) => ReactNode, meta: { entering: (groupId: string) => boolean; afterSettle: (groupId: string) => boolean }) {
   const rows: ReactNode[] = [];
   // 终态提示是本地行，按发生时的最后一条记录插入；不持久化，也不参与分组与序号。
   const pendingNotices = [...notices].sort((left, right) => left.afterSeq - right.afterSeq);
@@ -141,7 +144,10 @@ function conversationRows(entries: readonly PresentationEntry[], completions: Co
     // 过程组成员相邻且以缺口、本地提示与轮次断开，组在首个成员处整体输出。
     const group = groupOf.get(entry.key);
     if (group === undefined) rows.push(render(entry));
-    else if (group.entries[0]!.key === entry.key) rows.push(renderGroup(group));
+    else if (group.entries[0]!.key === entry.key) rows.push(renderGroup(group, {
+      compactBefore: isSameTurnReply(entries[index - 1], group.groupId),
+      compactAfter: isSameTurnReply(entries[index + group.entries.length], group.groupId),
+    }));
     const groupId = entryGroupId(entry);
     const turn = groupId === undefined ? undefined : turns.get(groupId);
     const completion = groupId === undefined ? undefined : completions?.get(groupId);
@@ -405,10 +411,11 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
     if (entry.kind !== "text") return null;
     return <TextRow entry={entry} entering={entered.has(entry.key)} afterSettle={settlingTurns.has(entry.groupId)} key={entry.key} />;
   };
-  const renderGroup = (group: ProcessGroupModel) => <ProcessGroup
+  const renderGroup = (group: ProcessGroupModel, edges: CompactReplyEdges) => <ProcessGroup
     key={group.key}
     group={group}
     state={states.get(group.key)!}
+    {...edges}
     enteredKeys={entered}
     onToggle={toggleGroup}
     onRead={captureProcess}

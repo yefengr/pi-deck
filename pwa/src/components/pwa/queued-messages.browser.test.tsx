@@ -405,10 +405,10 @@ test("queued rows share one panel with dividers and keep the message text at the
 });
 
 test.each([
-  { width: 390, expected: "12" },
-  { width: 1280, composerWidth: 420, expected: "12" },
-  { width: 1280, expected: "排队 12 条" },
-])("keeps the complete queue label at $width with composerWidth=$composerWidth", async ({ width, composerWidth, expected }) => {
+  { width: 390 },
+  { width: 1280, composerWidth: 420 },
+  { width: 1280 },
+])("shows only the complete queue count at $width with composerWidth=$composerWidth", async ({ width, composerWidth }) => {
   await page.viewport(width, 844);
   const language = getLanguageState().preference;
   setLanguagePreference("zh");
@@ -418,19 +418,15 @@ test.each([
     const toggle = screen.getByRole("button", { name: "排队 12 条", exact: true });
     const button = toggle.element();
     await expect.element(toggle).toHaveAccessibleDescription("有条目需要关注");
-    const labels = [...button.querySelectorAll("span")].filter(label => label.getBoundingClientRect().width > 0);
-    expect(labels.map(label => label.textContent)).toEqual([expected]);
-    const [label] = labels;
+    expect(button.textContent).toBe("12");
+    expect(button.querySelector("svg")).toBeNull();
     const range = document.createRange();
-    range.selectNodeContents(label!);
+    range.selectNodeContents(button);
     const text = range.getBoundingClientRect();
     const box = button.getBoundingClientRect();
-    const [alert] = button.querySelectorAll("svg");
-    expect(button.querySelectorAll("svg")).toHaveLength(1);
-    expect(alert?.classList.contains("lucide-circle-alert")).toBe(true);
-    expect(alert!.getBoundingClientRect().left).toBeGreaterThanOrEqual(text.right);
-    expect(alert!.getBoundingClientRect().right).toBeLessThanOrEqual(box.right);
+    expect(text.width).toBeGreaterThan(0);
     expect(text.left).toBeGreaterThanOrEqual(box.left);
+    expect(text.right).toBeLessThanOrEqual(box.right);
     expect(box.width).toBeGreaterThanOrEqual(44);
     expect(box.height).toBeGreaterThanOrEqual(44);
     const model = document.querySelector<HTMLElement>(".pwa-composer-model-name")!;
@@ -463,7 +459,8 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     expect(body).toHaveProperty("inert", true);
     await expect.element(drawer).not.toBeInTheDocument();
-    expect(button.querySelector(".pwa-queued-messages-attention")).not.toBeNull();
+    expect(button.textContent).toBe(String(count));
+    expect(button.querySelector("svg")).toBeNull();
     await expect.element(toggle).toHaveAccessibleDescription("Needs attention");
 
     await userEvent.tab();
@@ -478,6 +475,9 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
     await expect.element(drawer).toBeVisible();
     expect(body.querySelectorAll(".pwa-queued-message")).toHaveLength(count);
     expect(body.inert).toBe(false);
+    await expect.element(screen.getByText("Unconfirmed", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("May still be processed; dismissing won't withdraw it.")).toBeVisible();
+    expect(body.querySelector(".pwa-queued-message-status .lucide-circle-alert")).not.toBeNull();
     await userEvent.keyboard("[Space]");
     await expect.element(toggle).toHaveFocus();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
@@ -528,9 +528,9 @@ test("overlaps the rounded queue panel behind the focused Composer without cover
 });
 
 test.each([
-  { width: 1280, motion: "no-preference", enterMs: 400, label: "2 queued messages" },
-  { width: 390, motion: "reduce", enterMs: 120, label: "2" },
-])("queue entry fades in place at $width ($motion), keeps its last box on clear and then releases it", async ({ width, motion, enterMs, label }) => {
+  { width: 1280, motion: "no-preference", enterMs: 400 },
+  { width: 390, motion: "reduce", enterMs: 120 },
+])("queue entry fades in place at $width ($motion), keeps its last box on clear and then releases it", async ({ width, motion, enterMs }) => {
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });
   const { screen, update } = await renderChangingQueueComposer();
@@ -542,6 +542,7 @@ test.each([
     update([item]);
     const trigger = screen.getByTestId("queued-messages-toggle");
     const button = trigger.element() as HTMLButtonElement;
+    expect(button.getAttribute("aria-description")).toBeNull();
     const enteredBox = button.getBoundingClientRect().toJSON();
     const enter = pauseQueueTransition(button, "opacity", 0);
     expect(enter.effect?.getComputedTiming().duration).toBe(enterMs);
@@ -588,8 +589,10 @@ test.each([
     expect(opacity(button)).toBeLessThan(1);
     expect(getComputedStyle(button).transform).toBe("none");
     const visible = [...button.querySelectorAll("span")].filter(part => part.getBoundingClientRect().width > 0);
-    expect(visible.map(part => part.textContent)).toEqual([label]);
-    expect(button.querySelector(".pwa-queued-messages-attention")).not.toBeNull();
+    expect(visible.map(part => part.textContent)).toEqual(["2"]);
+    expect(button.getAttribute("aria-label")).toBe("2 queued messages");
+    expect(button.getAttribute("aria-description")).toBe("Needs attention");
+    expect(button.querySelector("svg")).toBeNull();
     expect(button.getBoundingClientRect().toJSON()).toEqual(box.toJSON());
     expect(actions.getBoundingClientRect().toJSON()).toEqual(occupiedBox);
     exit.finish();
