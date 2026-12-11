@@ -17,7 +17,7 @@
 
 ## 后续已确认事项（Pi 能力对齐）
 
-各事项的详细协议设计、模块改动、风险控制与验收标准见表中对应方案。
+各事项的详细协议设计、模块改动、风险控制与验收标准见表中对应方案。B3 归入阶段 B 的宿主接入工作，复用已完成的 A3 会话运行时与重载基础；B1/B2 的完整扩展 UI 和 C2 的零 Worker 历史读取不是其前置条件。
 
 | 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
 | --- | --- | --- | --- | --- | --- |
@@ -26,6 +26,7 @@
 | A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 已完成 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A3） |
 | B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |
 | B2 | 阶段 B | 阻塞式扩展交互弹窗（`select` / `confirm` / `input` / `editor`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B2） |
+| B3 | 阶段 B | 通用宿主生命周期接入与工作树闭环 | P1 | 待开始 | [20261211-host-lifecycle-workspaces.md](plans/active/20261211-host-lifecycle-workspaces.md) |
 | C1 | 阶段 C | 会话树查看、分支切换与分叉（`/tree`、`/fork`、`/clone`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C1） |
 | C2 | 阶段 C | 零 Worker 只读历史与接管终端既有 Pi 会话（`/resume`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C2） |
 
