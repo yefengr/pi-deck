@@ -8,7 +8,7 @@
   background: var(--pwa-panel);
 }
 
-/* 计数和告警保持完整，空间不足时让模型名收窄。 */
+/* 计数保持完整，空间不足时让模型名收窄。 */
 .pwa-ui-scope .pwa-queued-messages-toggle {
   flex: none;
   min-width: var(--pwa-hit-target);
@@ -16,17 +16,6 @@
 }
 .pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-tools { flex: none; }
 .pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-model { flex: 0 1 auto; }
-.pwa-queued-messages-count { display: none; }
-.pwa-queued-messages-attention { color: var(--pwa-running); }
-
-@container pwa-composer (max-width: 420px) {
-  .pwa-queued-messages-title { display: none; }
-  .pwa-queued-messages-count { display: inline; }
-}
-@media (max-width: 767.98px) {
-  .pwa-queued-messages-title { display: none; }
-  .pwa-queued-messages-count { display: inline; }
-}
 
 /* 裁切边界不动，完整面板双向滑动。卡片盖住圆角重叠处，仅露出的面板可接收指针。 */
 .pwa-queued-messages-slot { overflow: clip; }

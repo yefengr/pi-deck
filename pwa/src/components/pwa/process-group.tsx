@@ -23,6 +23,9 @@ type ProcessGroupSummary = ReturnType<typeof processGroupSummary>;
 type ProcessGroupProps = {
   group: ProcessGroupModel;
   state: ProcessGroupState;
+  /** 投影中两端是否接同轮正文；CSS 再校验两行是否实际相邻。 */
+  compactBefore?: boolean;
+  compactAfter?: boolean;
   /** 在线会话中新追加的成员 key：新组整体淡入，已有组内的新成员单独淡入。 */
   enteredKeys?: ReadonlySet<string>;
   onToggle: (groupKey: string, expanded: boolean) => void;
@@ -301,7 +304,7 @@ const asToolStatus = (status: ProcessStatus): ToolStatus => status === "neutral"
  * 过程组：固定左侧状态槽、同字号、单层总折叠与相邻明细短竖线。
  * 展开、业务状态与阅读意图均由父级模型提供，组件只负责呈现、焦点范围通知和真实图标可见性观察。
  */
-export function ProcessGroup({ group, state, enteredKeys, onToggle, onRead, onFocusWithinChange, onRunningToolsChange, onPresentationChange }: ProcessGroupProps) {
+export function ProcessGroup({ group, state, compactBefore, compactAfter, enteredKeys, onToggle, onRead, onFocusWithinChange, onRunningToolsChange, onPresentationChange }: ProcessGroupProps) {
   const { t } = useI18n();
   const summary = processGroupSummary(group, state.entryStatuses, t.tools);
   const detailsId = `pwa-process-${useId().replace(/:/g, "")}`;
@@ -374,7 +377,8 @@ export function ProcessGroup({ group, state, enteredKeys, onToggle, onRead, onFo
   const thinkingInHead = headThinking(group, state);
   const thinkingActive = runningThinking(state);
   // 仍有成员运行的组在末尾持续增长，声明为实时行，跟随时平滑接续。
-  return <ThinkingParserContext value={parsers}><ToolIndicatorContext value={register}><article ref={groupRef} className={`pwa-process-group pwa-timeline-row${enterClass}`} data-timeline-key={group.key} data-viewport-row={group.key} data-viewport-live={state.status === "running" ? "true" : undefined} aria-label={t.timeline.processGroup}>
+  return <ThinkingParserContext value={parsers}><ToolIndicatorContext value={register}><article ref={groupRef} className={`pwa-process-group pwa-timeline-row${enterClass}`} data-timeline-key={group.key} data-viewport-row={group.key} data-viewport-live={state.status === "running" ? "true" : undefined} aria-label={t.timeline.processGroup}
+    data-compact-before={compactBefore || undefined} data-compact-after={compactAfter || undefined}>
     <ProcessGroupHead group={group} state={state} summary={summary} thinkingInHead={thinkingInHead} detailsId={detailsId} settling={settling} onToggle={onToggle} />
     <Collapse open={state.expanded} id={detailsId} className="pwa-process-details" settle={isSettleCollapse(state)} onPresentationChange={presentation}>
       <div ref={focusRegion} className="pwa-process-entries" onFocusCapture={() => reportFocus(true)} onBlurCapture={handleBlur}>

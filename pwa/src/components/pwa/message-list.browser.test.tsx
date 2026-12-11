@@ -1581,8 +1581,10 @@ test.each([true, false])("a visible Working only hands off in place (completion 
       const after = replyRect();
       expect(after.top).toBeCloseTo(before.reply.top, 1);
       expect(after.bottom).toBeCloseTo(before.reply.bottom, 1);
-      expect(before.workingTop - before.reply.bottom).toBeCloseTo(12, 1);
-      expect(meta.getBoundingClientRect().top - after.bottom).toBeCloseTo(8, 1);
+      const metaTop = meta.getBoundingClientRect().top;
+      expect(before.workingTop - before.reply.bottom).toBeCloseTo(8, 1);
+      expect(metaTop - after.bottom).toBeCloseTo(8, 1);
+      expect(metaTop).toBeCloseTo(before.workingTop, 1);
       expect(retiring()?.textContent).toBe("Working…");
     } else expect(retiring()).toBeNull();
     await expect.poll(retiring).toBeNull();
@@ -1641,7 +1643,7 @@ test("streaming reply fades in only newly shown text and keeps each fade's start
   } finally { await screen.unmount(); }
 });
 
-test.each([1280, 390])("turn boundaries and process groups keep regular spacing at %ipx", async width => {
+test.each([1280, 390])("turn boundaries keep regular spacing beside compact same-turn process edges at %ipx", async width => {
   await page.viewport(width, 844);
   const turn = (index: number) => {
     const id = `turn-${index}`;
@@ -1668,6 +1670,7 @@ test.each([1280, 390])("turn boundaries and process groups keep regular spacing 
     const head = groupButton();
     const group = head.closest(".pwa-process-group")!;
     const regularGap = 12;
+    const compactGap = 8;
     const firstMeta = metas()[0]!;
     expect(metas()).toHaveLength(1);
     expect(firstMeta.nextElementSibling).toBe(user2);
@@ -1676,11 +1679,11 @@ test.each([1280, 390])("turn boundaries and process groups keep regular spacing 
     expect(gap(reply2!, user3!)).toBe(regularGap);
     expect(gap(user3!, reply3!)).toBe(regularGap);
     const activity = rows(".pwa-turn-activity")[0]!;
-    expect(gap(reply3!, activity)).toBe(regularGap);
+    expect(gap(reply3!, activity)).toBe(compactGap);
 
     const closedHeight = group.getBoundingClientRect().height;
     expect(gap(user1!, head)).toBe(regularGap);
-    expect(gap(head, reply1!)).toBe(regularGap);
+    expect(gap(head, reply1!)).toBe(compactGap);
     await userEvent.click(head);
     await expect.poll(() => group.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
     const details = group.querySelector(".pwa-process-details")!;
@@ -1688,12 +1691,12 @@ test.each([1280, 390])("turn boundaries and process groups keep regular spacing 
       Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map(animation => animation.finished));
     expect(group.getBoundingClientRect().height).toBeGreaterThan(closedHeight);
     expect(gap(user1!, head)).toBe(regularGap);
-    expect(gap(details, reply1!)).toBe(regularGap);
+    expect(gap(details, reply1!)).toBe(compactGap);
     await userEvent.click(head);
     await expect.poll(() => group.querySelector(".pwa-process-details")).toBeNull();
     expect(group.getBoundingClientRect().height).toBe(closedHeight);
     expect(gap(user1!, head)).toBe(regularGap);
-    expect(gap(head, reply1!)).toBe(regularGap);
+    expect(gap(head, reply1!)).toBe(compactGap);
 
     const ended = [...beforeNextTurn, second.end, third.user, third.reply];
     const notice = { id: "between-turns", sessionId: "session-1", afterSeq: 23, kind: "failed" as const };
@@ -1707,7 +1710,63 @@ test.each([1280, 390])("turn boundaries and process groups keep regular spacing 
     await update(ended, { running: true });
     expect(secondMeta.nextElementSibling).toBe(user3);
     expect(gap(secondMeta, user3!)).toBe(regularGap);
-    expect(gap(reply3!, activity)).toBe(regularGap);
+    expect(gap(reply3!, activity)).toBe(compactGap);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1280, 390])("only directly adjacent same-turn reply and process edges stay compact through expansion and exit at %ipx", async width => {
+  await page.viewport(width, 844);
+  const reply = (id: string, seq: number, groupId = toolEvent.group_id) => eventItem({
+    ...assistantEvent, event_id: id, event_seq: seq, group_id: groupId, blocks: [{ type: "text", text: id }],
+  });
+  const tool = (id: string, seq: number) => eventItem({ ...toolEvent, event_id: id, event_seq: seq, tool_call_id: id });
+  const emptyThinking = eventItem({ ...assistantEvent, event_id: "trace", event_seq: 17, group_id: "trace-turn",
+    blocks: [{ type: "thinking", text: "" }] });
+  const items = [reply("Earlier reply", 10, "earlier-turn"), tool("first", 11), tool("second", 12), reply("Middle reply", 13),
+    tool("third", 14), reply("Later reply", 15, "later-turn"), reply("Before trace", 16, "trace-turn"), emptyThinking, reply("After trace", 18, "trace-turn")];
+  const { screen, update } = await liveList(items);
+  try {
+    const list = document.querySelector(".pwa-message-list")!;
+    const [earlier, middle, later, beforeTrace, afterTrace] = list.querySelectorAll(":scope > .pwa-message.assistant");
+    const heads = [groupButton(0), groupButton(1)];
+    const [before, after] = heads.map(head => head.closest(".pwa-process-group")!);
+    const trace = list.querySelector(".pwa-process-head-static")!.closest(".pwa-process-group")!;
+    const gap = (left: Element, right: Element) => Math.round(right.getBoundingClientRect().top - left.getBoundingClientRect().bottom);
+    const middleGaps = () => [gap(before!, middle!), gap(middle!, after!)];
+    const regularGap = 12;
+    const compactGaps = [8, 8];
+
+    // 跨轮即使缺少完成行、DOM 直接相邻，也保留常规间距。
+    expect(earlier!.nextElementSibling).toBe(before);
+    expect(after!.nextElementSibling).toBe(later);
+    expect([gap(earlier!, before!), gap(after!, later!)]).toEqual([regularGap, regularGap]);
+    expect([gap(beforeTrace!, trace), gap(trace, afterTrace!)]).toEqual([regularGap, regularGap]);
+    expect(middleGaps()).toEqual(compactGaps);
+    expect(heads.map(head => head.getBoundingClientRect().height)).toEqual([44, 44]);
+    expect(middle!.getBoundingClientRect().height).toBe(earlier!.getBoundingClientRect().height);
+
+    for (const head of heads) {
+      const group = head.closest(".pwa-process-group")!;
+      await userEvent.click(head);
+      await expect.poll(() => group.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
+      expect(middleGaps()).toEqual(compactGaps);
+      await Promise.allSettled(group.getAnimations({ subtree: true }).filter(animation =>
+        Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)).map(animation => animation.finished));
+      flushSync(() => head.click());
+      expect(group.querySelector(".pwa-process-details[inert]")).not.toBeNull();
+      expect(middleGaps()).toEqual(compactGaps);
+      await expect.poll(() => group.querySelector(".pwa-process-details")).toBeNull();
+      expect(middleGaps()).toEqual(compactGaps);
+    }
+
+    // 投影相邻不等于实际相邻：两侧插入本地提示或记录缺口后，正文恢复常规外边距。
+    await update(items, { notices: [{ id: "before-reply", sessionId: toolEvent.session_id, afterSeq: 12, kind: "failed" }], gapBefore: new Set(["third"]) });
+    const notice = list.querySelector(".pwa-compaction-notice")!;
+    const gapRow = list.querySelector(".pwa-timeline-gap")!;
+    expect(notice.nextElementSibling).toBe(middle);
+    expect(gapRow.previousElementSibling).toBe(middle);
+    expect(gap(notice, middle!)).toBe(regularGap);
+    expect(getComputedStyle(middle!).marginBottom).toBe(`${regularGap}px`);
   } finally { await screen.unmount(); }
 });
 

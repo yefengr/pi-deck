@@ -4,7 +4,7 @@ import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import { createDemoImage } from "./shared/demo-data";
-import { API, SHOP, UNNAMED_PROJECT, defaultSession, loginConversation, mountSessionWorkspace, onlineSession, publishWorking, ready, unnamedConversation, visualReviewConversation } from "./session-fixtures";
+import { API, SHOP, UNNAMED_PROJECT, compactProcessConversation, defaultSession, loginConversation, mountSessionWorkspace, onlineSession, publishWorking, ready, unnamedConversation, visualReviewConversation } from "./session-fixtures";
 
 async function showStatusDots(layout: SceneLayout) {
   const { relay } = await mountSessionWorkspace(layout, { history: false, unnamed: true, dark: layout === "mobile" });
@@ -99,6 +99,33 @@ sceneTest("desktop", "桌面三轮会话保留同轮排版并展开工具", asyn
 sceneTest("mobile", "窄屏深色会话的轮次间距与工具明细", async () => {
   await showThreeTurns("mobile");
   await captureScene("mobile-multi-turn-spacing");
+});
+
+async function showCompactProcessSpacing(layout: SceneLayout) {
+  await mountSessionWorkspace(layout, { dark: layout === "mobile" });
+  await ready(await defaultSession(), compactProcessConversation());
+  await expect.element(page.getByText(/^已定位到会话锁：/)).toBeVisible();
+  const body = document.querySelector<HTMLElement>(".pwa-message-list > .pwa-message.assistant")!;
+  const head = "button.pwa-process-head[aria-expanded='false']";
+  const upper = body.previousElementSibling?.querySelector<HTMLButtonElement>(head);
+  const lower = body.nextElementSibling?.querySelector<HTMLButtonElement>(head);
+  expect(upper).toBeDefined();
+  expect(lower).toBeDefined();
+  await expect.element(page.elementLocator(upper!)).toBeVisible();
+  await expect.element(page.elementLocator(lower!)).toBeVisible();
+  const text = body.getBoundingClientRect();
+  expect([text.top - upper!.getBoundingClientRect().bottom, lower!.getBoundingClientRect().top - text.bottom]).toEqual([8, 8]);
+  if (layout === "desktop") await userEvent.unhover(upper!);
+}
+
+sceneTest("desktop", "桌面同一轮正文紧接上下折叠工具组", async () => {
+  await showCompactProcessSpacing("desktop");
+  await captureScene("desktop-collapsed-process-spacing");
+});
+
+sceneTest("mobile", "窄屏同一轮正文紧接上下折叠工具组", async () => {
+  await showCompactProcessSpacing("mobile");
+  await captureScene("mobile-collapsed-process-spacing");
 });
 
 async function showProcessFocus(layout: SceneLayout) {
