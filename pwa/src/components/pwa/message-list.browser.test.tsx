@@ -1071,7 +1071,7 @@ test.each([1280, 390])("reply and process groups align without inline details in
       expect(getComputedStyle(quote).paddingLeft).toBe("12px");
       // 组头与 Pi 回复左缘对齐，不使用引用式缩进；明细只给标题入口。
       const group = groupButton();
-      expect(Math.round(group.getBoundingClientRect().height)).toBe(buttonHeight());
+      expect(group.getBoundingClientRect().height).toBeCloseTo(parseFloat(getComputedStyle(reply).lineHeight), 1);
       expect(Math.round(group.getBoundingClientRect().left)).toBe(replyLeft);
       expect(Math.round(group.getBoundingClientRect().right)).toBeLessThanOrEqual(width);
       expect(group.querySelector(".pwa-timeline-chevron")).not.toBeNull();
@@ -1377,13 +1377,15 @@ test("reports the bottom with one-pixel rounding tolerance without treating bott
   } finally { await screen.unmount(); }
 });
 
-test("message list controls retain 44px touch targets", async () => {
+test("message list keeps a body-height group head and other 44px touch targets", async () => {
   await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   expect(matchMedia("(any-pointer: coarse)").matches).toBe(true);
   const screen = await renderMessageList([eventItem(toolEvent), eventItem(assistantEvent), unknownPending, { ...unknownPending, id: "pending-2", delivery: "failed", deliveryFailure: { code: "transport_unavailable", retryable: true } }, { ...unknownPending, id: "pending-3", delivery: "accepted", cancelable: true }]);
   // 同轮相邻的工具与思考合为一个过程组，组头是唯一的折叠控件。
   expect(document.querySelectorAll("button.pwa-process-head")).toHaveLength(1);
-  for (const element of [groupButton(), ...["Check status", "Retry send", "Cancel queued message"].map(name => screen.getByRole("button", { name }).element())]) {
+  const bodyLineHeight = parseFloat(getComputedStyle(document.querySelector(".pwa-message.assistant")!).lineHeight);
+  expect(groupButton().getBoundingClientRect().height).toBeCloseTo(bodyLineHeight, 1);
+  for (const element of ["Check status", "Retry send", "Cancel queued message"].map(name => screen.getByRole("button", { name }).element())) {
     const rect = element.getBoundingClientRect();
     expect(Math.round(rect.width)).toBeGreaterThanOrEqual(44);
     expect(Math.round(rect.height)).toBeGreaterThanOrEqual(44);
@@ -1398,7 +1400,7 @@ test.each([390, 767, 768, 1280].flatMap(width => ["light", "dark"].map(scheme =>
   try {
     document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
     await expect.element(screen.getByRole("heading", { name: "阅读标题 Reading title" })).toBeVisible();
-    for (const [selector, size, lineHeight] of [[".pwa-markdown h2", "18px", "22.5px"], [".pwa-markdown p", "16px", "26.4px"], [".pwa-markdown p code", "14px", "21.7px"], [".pwa-code-block pre", "14px", "21.7px"], [".pwa-code-language", "13px", "18.2px"], [".pwa-turn-meta", "13px", "18.2px"]]) {
+    for (const [selector, size, lineHeight] of [[".pwa-markdown h2", "18px", "22.5px"], [".pwa-markdown p", "16px", "26.4px"], [".pwa-markdown p code", "14px", "21.7px"], [".pwa-code-block pre", "14px", "21.7px"], [".pwa-code-language", "13px", "18.2px"], [".pwa-turn-meta", "13px", "26.4px"]]) {
       const element = document.querySelector(selector)!;
       expect(element, selector).not.toBeNull();
       expect(getComputedStyle(element).fontSize, selector).toBe(size);
@@ -1756,7 +1758,9 @@ test.each([1280, 390])("only directly adjacent same-turn reply and process edges
     expect([gap(earlier!, before!), gap(after!, later!)]).toEqual([regularGap, regularGap]);
     expect([gap(beforeTrace!, trace), gap(trace, afterTrace!)]).toEqual([regularGap, regularGap]);
     expect(middleGaps()).toEqual(compactGaps);
-    expect(heads.map(head => head.getBoundingClientRect().height)).toEqual([buttonHeight(), buttonHeight()]);
+    const bodyLineHeight = parseFloat(getComputedStyle(middle!).lineHeight);
+    for (const head of heads) expect(head.getBoundingClientRect().height).toBeCloseTo(bodyLineHeight, 1);
+    expect(trace.getBoundingClientRect().height).toBe(44);
     expect(middle!.getBoundingClientRect().height).toBe(earlier!.getBoundingClientRect().height);
 
     for (const head of heads) {

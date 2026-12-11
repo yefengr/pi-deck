@@ -1,7 +1,8 @@
 import { expect } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
+import { touch, touchOrigin } from "@/test/browser/swipe";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import { createDemoImage } from "./shared/demo-data";
 import { API, SHOP, UNNAMED_PROJECT, compactProcessConversation, defaultSession, loginConversation, mountSessionWorkspace, onlineSession, publishWorking, ready, unnamedConversation, visualReviewConversation } from "./session-fixtures";
@@ -117,11 +118,12 @@ async function showCompactProcessSpacing(layout: SceneLayout) {
   const upperRow = body.previousElementSibling!.getBoundingClientRect();
   const lowerRow = body.nextElementSibling!.getBoundingClientRect();
   expect([text.top - upperRow.bottom, lowerRow.top - text.bottom]).toEqual([8, 8]);
-  const hitHeight = parseFloat(getComputedStyle(body).getPropertyValue("--pwa-button-height"));
-  expect([upper!.getBoundingClientRect().height, lower!.getBoundingClientRect().height]).toEqual([hitHeight, hitHeight]);
+  const lineHeight = parseFloat(getComputedStyle(body.querySelector(".pwa-markdown > p")!).lineHeight);
+  for (const button of [upper!, lower!]) expect(button.getBoundingClientRect().height).toBeCloseTo(lineHeight, 1);
   expect(body.querySelectorAll(".pwa-markdown > p")).toHaveLength(2);
   await expect.element(page.getByText("并发刷新与等待超时的回归均已通过。", { exact: true })).toBeVisible();
   if (layout === "desktop") await userEvent.unhover(upper!);
+  return upper!;
 }
 
 sceneTest("desktop", "桌面同一轮正文紧接上下折叠工具组", async () => {
@@ -132,6 +134,38 @@ sceneTest("desktop", "桌面同一轮正文紧接上下折叠工具组", async (
 sceneTest("mobile", "窄屏同一轮正文紧接上下折叠工具组", async () => {
   await showCompactProcessSpacing("mobile");
   await captureScene("mobile-collapsed-process-spacing");
+});
+
+async function pressProcessHead(layout: SceneLayout) {
+  const head = await showCompactProcessSpacing(layout);
+  const foreground = head.querySelector(".pwa-timeline-chevron")!;
+  const restingColor = getComputedStyle(foreground).color;
+  const rect = head.getBoundingClientRect();
+  const frame = window.frameElement!.getBoundingClientRect();
+  const point = { x: frame.left + (rect.left + rect.width / 2) * frame.width / innerWidth,
+    y: frame.top + (rect.top + rect.height / 2) * frame.height / innerHeight };
+  const mouse = (type: "mousePressed" | "mouseReleased") => cdp().send("Input.dispatchMouseEvent", { type, ...point, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+  if (layout === "mobile") await touch("touchStart", [touchOrigin(head)]);
+  else await mouse("mousePressed");
+  try {
+    await expect.poll(() => layout === "mobile" ? head.hasAttribute("data-pwa-pressed") : head.matches(":active")).toBe(true);
+    await expect.poll(() => getComputedStyle(foreground).color).not.toBe(restingColor);
+    expect(getComputedStyle(head).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    return { release: async () => { if (layout === "mobile") await touch("touchCancel", []); else await mouse("mouseReleased"); } };
+  } catch (error) {
+    if (layout === "mobile") await touch("touchCancel", []); else await mouse("mouseReleased");
+    throw error;
+  }
+}
+
+sceneTest("desktop", "桌面组头按下只加强前景，回复复制保持行内圆形", async () => {
+  const pressed = await pressProcessHead("desktop");
+  try { await captureScene("desktop-process-head-pressed"); } finally { await pressed.release(); }
+});
+
+sceneTest("mobile", "窄屏深色组头按下只加强前景，回复复制保持行内圆形", async () => {
+  const pressed = await pressProcessHead("mobile");
+  try { await captureScene("mobile-process-head-pressed"); } finally { await pressed.release(); }
 });
 
 async function showProcessFocus(layout: SceneLayout) {

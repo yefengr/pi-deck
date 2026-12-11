@@ -401,6 +401,19 @@ describe("CSS static guard", () => {
     expect(HOVER_OVERRIDES.map(key).filter((rule) => !present.has(rule))).toEqual([]);
   });
 
+  test("timeline rows share body line height without retired external hit geometry", () => {
+    const files = ["components/pwa/timeline-row.css", "components/pwa/process-group.css", "components/pwa/timeline-content.css"];
+    const rows = all.filter(entry => files.includes(entry.file));
+    expect(rows.filter(entry => /--pwa-timeline-(?:target|overflow)/.test(`${entry.property} ${entry.value}`))).toEqual([]);
+    expect(rows.find(entry => entry.property === "--pwa-timeline-slot")?.value).toBe("calc(var(--pwa-text-body) * var(--pwa-leading-body))");
+    const head = rows.filter(entry => entry.selector === ".pwa-root .pwa-process-group > button.pwa-process-head");
+    expect(head.find(entry => entry.property === "min-height")?.value).toBe("var(--pwa-timeline-slot)");
+    expect(head.find(entry => entry.property === "line-height")?.value).toBe("var(--pwa-timeline-slot)");
+    expect(head.filter(entry => /margin|border|opacity/.test(entry.property))).toEqual([]);
+    expect(rows.find(entry => entry.selector === ".pwa-root .pwa-process-group .pwa-process-entries" && entry.property === "padding")?.value).toBe("var(--pwa-space-pair)");
+    expect(all.filter(entry => entry.file === "app/pwa-controls.css" && entry.property === "background" && entry.selector.includes(".pwa-timeline-toggle")).every(entry => entry.selector.includes(".pwa-timeline-toggle:not(.pwa-process-head)"))).toBe(true);
+  });
+
   test("disabled controls keep the default cursor instead of not-allowed", () => {
     // 禁用已由 disabled-bg 与 secondary 表达；与系统控件一致，禁用时不换成禁止光标。
     const offenders = all.filter((entry) => !entry.file.startsWith("dev/") && entry.property === "cursor" && entry.value.includes("not-allowed")).map(keyOf);

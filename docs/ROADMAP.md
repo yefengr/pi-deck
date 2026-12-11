@@ -44,6 +44,7 @@
 | W8 | PWA / Host | 会话清单在线优先排序与在线历史去重 | P1 | 已完成 | [归档方案](plans/completed/20261210-session-list-pagination.md) |
 | W9 | PWA | 全场景滚动条统一（主题色短滑块、按需显示与原生滚动保留） | P2 | 待开始 | [20261211-pwa-scrollbar-unification.md](plans/active/20261211-pwa-scrollbar-unification.md) |
 | W10 | PWA | 会话视觉节奏与紧凑操作入口（视觉行与点击区分离、排队数字圆形按钮） | P2 | 已完成 | [归档方案](plans/completed/20261211-pwa-conversation-visual-rhythm.md) |
+| W11 | PWA | 会话附属行与正文同高（组头前景反馈、行内复制点击区） | P2 | 已完成 | [归档方案](plans/completed/20261211-pwa-timeline-line-height-unification.md) |
 
 ## 状态流转约定
 

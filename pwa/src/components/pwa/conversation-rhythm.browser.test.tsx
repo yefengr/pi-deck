@@ -8,6 +8,7 @@ import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { renderPwa } from "@/test/browser/render";
 import { finishCssTransitions } from "@/test/browser/motion";
 import { MessageList } from "./message-list";
+import { CompactionNoticeRow, CompactionStatus } from "./conversation-timeline";
 
 const scope = { session_id: "rhythm", leaf_id: "leaf", timestamp: 1 };
 const record = (event: TimelineEvent): TimelineViewItem => ({ kind: "event", event });
@@ -35,13 +36,16 @@ async function pointer(touch: boolean, size = "standard") {
   setLanguagePreference("en");
   expect(matchMedia("(any-pointer: coarse)").matches).toBe(touch);
 }
-function metrics(element: Element, touch: boolean) {
-  const style = getComputedStyle(element);
-  const target = touch ? 44 : 36;
-  const bodySize = parseFloat(style.getPropertyValue("--pwa-text-body"));
-  const leading = parseFloat(style.getPropertyValue("--pwa-leading-body"));
-  const gap = parseFloat(style.getPropertyValue("--pwa-space-status"));
-  return { target, slot: Math.max(bodySize * leading, target - 2 * gap) };
+function metrics() {
+  // 从真实正文样式和单行几何取基准，不用待测的 timeline 变量自比。
+  const body = document.createElement("article");
+  body.className = "pwa-message assistant";
+  body.textContent = "A single body line.";
+  document.querySelector(".pwa-root")!.append(body);
+  const slot = parseFloat(getComputedStyle(body).lineHeight);
+  close(rect(body).height, slot);
+  body.remove();
+  return { target: slot, slot };
 }
 function assertHit(element: Element) {
   const box = rect(element);
@@ -89,8 +93,10 @@ test.each(cases)("compact visual rows keep real targets and selectable reply lin
     const [before, middle] = document.querySelectorAll<HTMLElement>(".pwa-message.assistant");
     const meta = document.querySelector<HTMLElement>(".pwa-turn-meta")!;
     const copy = meta.querySelector<HTMLButtonElement>(".pwa-turn-copy")!;
-    const { target, slot } = metrics(meta, touch);
+    const { target, slot } = metrics();
     close(rect(upper!).height, target);
+    close(parseFloat(getComputedStyle(upper!).lineHeight), slot);
+    close(parseFloat(getComputedStyle(before!).lineHeight), slot);
     close(rect(lower!).height, target);
     close(rect(copy).width, target);
     close(rect(copy).height, target);
@@ -124,7 +130,7 @@ test.each(cases)("compact visual rows keep real targets and selectable reply lin
     await expect.poll(() => upper!.parentElement!.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
     await finishCssTransitions();
     const firstDetail = upper!.parentElement!.querySelector<HTMLButtonElement>(".pwa-process-entry .pwa-tool-action")!;
-    close(rect(firstDetail).height, target);
+    close(rect(firstDetail).height, touch ? 44 : 36);
     expect(rect(firstDetail).top - rect(upper!).bottom).toBeGreaterThanOrEqual(1.8);
     assertHit(upper!);
     assertHit(firstDetail);
@@ -133,6 +139,37 @@ test.each(cases)("compact visual rows keep real targets and selectable reply lin
     await expect.poll(() => upper!.parentElement!.querySelector(".pwa-process-details")).toBeNull();
     close(rect(upper!.parentElement!).height, slot);
   } finally { await screen.unmount(); }
+});
+
+test.each([false, true])("long terminal metadata wraps from its first line while compaction keeps 44px (touch=%s)", async touch => {
+  await pointer(touch);
+  const screen = await fixture([reply("terminal", "A real single body line."), record({ ...scope, event_id: "error-end", group_id: "turn", kind: "run_end", status: "error" })]);
+  try {
+    const body = document.querySelector(".pwa-message.assistant")!;
+    const lineHeight = parseFloat(getComputedStyle(body).lineHeight);
+    close(rect(body).height, lineHeight);
+    const meta = document.querySelector<HTMLElement>(".pwa-turn-meta")!;
+    meta.style.width = "100px";
+    const text = meta.firstElementChild!;
+    const copy = meta.querySelector(".pwa-turn-copy")!;
+    const time = meta.querySelector("time")!;
+    expect(rect(text).height).toBeGreaterThan(lineHeight * 1.9);
+    close(rect(meta).height, rect(text).height);
+    close(rect(copy).top, rect(meta).top);
+    close(rect(copy).height, lineHeight);
+    close(rect(copy).width, lineHeight);
+    expect(rect(time).top).toBeLessThan(rect(meta).top + lineHeight / 2);
+    expect(rect(time).bottom).toBeLessThanOrEqual(rect(meta).top + lineHeight);
+    expect(getComputedStyle(copy).borderRadius).toBe("50%");
+    expect(getComputedStyle(copy, "::before").borderRadius).toBe("50%");
+    assertHit(copy);
+    const x = rect(copy).left + rect(copy).width / 2;
+    for (const y of [rect(copy).top - 1, rect(copy).bottom + 1]) expect(copy.contains(document.elementFromPoint(x, y))).toBe(false);
+  } finally { await screen.unmount(); }
+  const protectedRows = await renderPwa(<><CompactionStatus /><CompactionNoticeRow notice={{ id: "compact", sessionId: "rhythm", afterSeq: 0, kind: "failed" }} /></>);
+  try {
+    for (const row of document.querySelectorAll(".pwa-compaction-status, .pwa-compaction-notice")) close(rect(row).height, 44);
+  } finally { await protectedRows.unmount(); }
 });
 
 test.each([0.8, 1, 1.25, 2])("desktop zoom-equivalent viewport and pixel ratio retain layout and targets (scale=%s)", async scale => {
@@ -150,8 +187,9 @@ test.each([0.8, 1, 1.25, 2])("desktop zoom-equivalent viewport and pixel ratio r
     const head = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
     const copy = list.querySelector<HTMLButtonElement>(".pwa-turn-copy")!;
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
-    close(rect(head).height, 36);
-    close(rect(copy).height, 36);
+    const { slot } = metrics();
+    close(rect(head).height, slot);
+    close(rect(copy).height, slot);
     assertHit(head);
     assertHit(copy);
     assertReplyLink(list.querySelector("a")!);
@@ -181,7 +219,7 @@ test.each([false, true].flatMap(touch => [false, true].map(reduce => ({ touch, r
       const before = { body: rect(body), slot: rect(working) };
       finish();
       const meta = document.querySelector<HTMLElement>(".pwa-turn-meta")!;
-      const { slot } = metrics(meta, touch);
+      const { slot } = metrics();
       const retiring = () => meta.querySelector<HTMLElement>(".pwa-activity-retiring[inert][aria-hidden='true']");
       expect(retiring()?.textContent).toBe("Working…");
       close(rect(meta).height, slot);
@@ -206,7 +244,7 @@ test.each([false, true])("neighboring group heads keep separate targets before a
   try {
     const [first, second] = document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head");
     const meta = document.querySelector<HTMLElement>(".pwa-turn-meta")!;
-    const { target, slot } = metrics(meta, touch);
+    const { target, slot } = metrics();
     close(rect(first!).height, target);
     close(rect(second!).height, target);
     close(rect(meta).height, slot);
