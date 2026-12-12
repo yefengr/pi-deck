@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { Client, eventually, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { workspaceFixture } from './workspace-fixture.mjs';
+
+// 不引用工作树扩展、工具名或命令文本。只用公开的事件总线及命令上下文。
+const extension = `import { existsSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+export default (pi) => {
+  const dir = process.env.PI_CODING_AGENT_DIR;
+  const path = join(dirname(dir), 'worktrees', 'checked');
+  const mark = (name) => join(dir, name);
+  const wait = async name => {
+    const end = Date.now() + 6000;
+    while (existsSync(mark(name)) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 15));
+  };
+  pi.on('session_start', (_, ctx) => {
+    if (ctx.cwd === path && existsSync(mark('break-target'))) throw new Error('private fixture path ' + path);
+  });
+  pi.on('session_before_switch', async () => {
+    writeFileSync(mark('before'), 'yes');
+    await wait('freeze');
+    if (existsSync(mark('cancel'))) return { cancel: true };
+  });
+  pi.registerCommand('restore', { handler: async (_, ctx) => {
+    await ctx.switchSession(ctx.sessionManager.getHeader().parentSession);
+  } });
+  pi.registerCommand('move', { handler: async (args, ctx) => {
+    await wait('hold');
+    let result;
+    pi.events.emit('pi:workspace:migrate', { targetCwd: existsSync(mark('nested')) ? join(path, 'app') : path, created: false,
+      claim: promise => { result = promise; }, withSession: async next => {
+        writeFileSync(mark('cwd'), JSON.stringify([next.cwd, process.cwd(), next.sessionManager.getCwd()]));
+        if (args === 'callback-failure') throw new Error('private fixture path ' + path);
+        if (args) await next.sendMessage({ customType: 'demo', content: args, display: false }, { triggerTurn: true });
+      } });
+    if (!result) writeFileSync(mark('unclaimed'), 'unsafe');
+    await result;
+  } });
+  pi.on('agent_settled', () => {
+    if (!existsSync(mark('replay')) || existsSync(mark('replayed'))) return;
+    writeFileSync(mark('replayed'), 'once');
+    pi.sendUserMessage('/move', { expandPromptTemplates: true });
+    pi.sendUserMessage('other deferred message');
+  });
+};`;
+
+test('非工作树扩展：未落盘不伪造；重载后迁移、停止恢复并返回子目录原件', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  const marker = w.create();
+  const source = w.state();
+  await w.send('/move');
+  assert.equal((await w.transition('failed')).code, 'source_unsaved');
+  assert.equal(existsSync(source.sessionPath), false);
+  assert.equal(w.f.inputs.length, 0);
+  await w.seed();
+  const reload = await w.request('session_reload', { leaf_id: w.slot.leaf_id });
+  assert.equal(reload.phase, 'accepted');
+  await w.push(frame => frame.type === 'session_reloaded');
+  await w.hello();
+  const original = readFileSync(marker);
+  rmSync(marker);
+  await w.send('/move');
+  assert.equal((await w.transition('failed')).code, 'unavailable');
+  assert.equal(w.state().workspaceLease, undefined);
+  writeFileSync(marker, original);
+  await w.send('/move');
+  const moved = await w.confirm();
+  assert.equal(moved.workspace_name, 'checked');
+  assert.equal(w.state().runtime_instance_id, source.runtime_instance_id);
+  assert.equal(w.entries()[0].parentSession, source.sessionPath);
+  assert.equal(w.entries()[0].cwd, w.target);
+  assert.ok(w.entries().some((entry) => entry.message?.role === 'user'));
+  const file = join(w.f.agentDir, 'cwd');
+  await eventually(() => existsSync(file));
+  assert.deepEqual(JSON.parse(readFileSync(file)), [w.target, w.target, w.target]);
+  assert.equal(existsSync(join(w.f.agentDir, 'unclaimed')), false);
+  await w.restart();
+  await w.send('/restore');
+  await w.confirm();
+  assert.equal(w.state().sessionPath, source.sessionPath);
+  assert.equal(w.entries()[0].cwd, w.cwd);
+  assert.equal(w.f.inputs.length, 1);
+  assert.equal(w.state().workspaceLease, undefined);
+});
+
+test('同名子目录：工作树摘要和切换通知使用根名，停止恢复及返回仍使用各自的 app 目录', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  w.create();
+  writeFileSync(join(w.f.agentDir, 'nested'), '');
+  const summary = async () => (await w.call('list_slots', { slot_ids: [w.slot.slot_id] })).items[0].workspace;
+  await w.seed();
+  assert.equal(await summary(), undefined);
+  await w.send('/move');
+  assert.equal((await w.confirm()).workspace_name, 'checked');
+  const tree = { kind: 'worktree', name: 'checked', available: true };
+  assert.deepEqual(await summary(), tree);
+  await w.restart();
+  assert.deepEqual(await summary(), tree);
+  assert.equal(w.state().workspace.cwd, join(w.target, 'app'));
+  await w.send('/restore');
+  assert.equal((await w.confirm()).workspace_name, 'app');
+  assert.deepEqual(await summary(), { kind: 'main', name: 'app', available: true });
+  assert.equal(w.state().workspace.cwd, w.cwd);
+});
+
+test('重建目标项目的命令和规则，返回后不保留目标资源', async (t) => {
+  const prompts = [];
+  const w = await workspaceFixture(t, { extension, modelToolCall: (body) => { prompts.push(body.messages); } });
+  w.create();
+  const dir = join(w.target, '.pi', 'prompts');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'only-in-workspace.md'), 'target-only prompt');
+  writeFileSync(join(w.target, 'AGENTS.md'), 'workspace-rule-564');
+  const hasCommand = async () => (await w.request('list_commands', { leaf_id: w.slot.leaf_id })).commands.some(c => c.name === 'only-in-workspace');
+  await w.seed();
+  assert.equal(await hasCommand(), false);
+  await w.send('/move continue');
+  await w.confirm();
+  await eventually(() => prompts.length === 2 && w.state().state === 'ready');
+  assert.equal(await hasCommand(), true);
+  assert.match(JSON.stringify(prompts[1]), /workspace-rule-564/);
+  await w.send('/restore');
+  await w.confirm();
+  assert.equal(await hasCommand(), false);
+  assert.equal(prompts.length, 2);
+});
+
+test('目标 session_start 出错时不宣称完成、不续跑，按实际退出结算', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  w.create();
+  await w.seed();
+  writeFileSync(join(w.f.agentDir, 'break-target'), '');
+  await w.send('/move continue');
+  const result = await w.push(frame => frame.type === 'workspace_switch' && frame.status !== 'started');
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'switch_failed');
+  assert.ok(!JSON.stringify(result).includes(w.target));
+  await eventually(() => w.state().state === 'stopped');
+  assert.equal(w.f.inputs.length, 1);
+  assert.equal(w.state().workspace.cwd, w.target);
+  assert.equal(w.state().workspaceLease, undefined);
+});
+
+test('不越过其他扩展在 settled 登记的消息或用户排队消息，拒绝后继续原队列', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  w.create();
+  writeFileSync(join(w.f.agentDir, 'replay'), '');
+  await w.send('first');
+  assert.equal((await w.transition('failed')).code, 'busy');
+  await eventually(() => w.f.inputs.some((input) => input.text.includes('other deferred message') && input.outputClosed));
+  await w.hello();
+  const hold = join(w.f.agentDir, 'hold');
+  writeFileSync(hold, '');
+  await w.send('/move');
+  await w.send('queued behind command');
+  rmSync(hold);
+  assert.equal((await w.transition('failed')).code, 'busy');
+  await eventually(() => w.f.inputs.some((input) => input.text.includes('queued behind command')));
+  assert.equal(w.state().session_id, w.slot.session_id);
+  assert.equal(w.state().workspaceLease, undefined);
+});
+
+test('SDK 钩子等待期间保留预留、拒绝新投递；取消后保留派生文件但不切换', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  w.create();
+  await w.seed();
+  const freeze = join(w.f.agentDir, 'freeze');
+  writeFileSync(freeze, '');
+  writeFileSync(join(w.f.agentDir, 'cancel'), '');
+  await w.send('/move');
+  await eventually(() => existsSync(join(w.f.agentDir, 'before')));
+  const lease = w.state().workspaceLease;
+  assert.equal(lease.action, 'open');
+  const rejected = await w.request('user_message', { client_request_id: 'late', text: 'late', leaf_id: w.slot.leaf_id });
+  assert.equal(rejected.status, 'rejected');
+  rmSync(freeze);
+  assert.equal((await w.transition('failed')).code, 'fork_retained');
+  await eventually(() => !w.state().workspaceLease);
+  assert.equal(w.state().session_id, w.slot.session_id);
+  assert.ok(existsSync(lease.sessionPath));
+  assert.equal(dirname(lease.sessionPath).startsWith(join(w.f.agentDir, 'sessions')), true);
+});
+
+test('续跑不推迟切换确认；同一发起人可以停止任务，排队输入随后投递', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  w.create();
+  await w.seed();
+  await w.send('/move fixture-hold');
+  const moved = await w.confirm();
+  assert.equal((await w.transition('completed', 'started')).operation_id, moved.operation_id);
+  const model = await eventually(() => w.f.inputs.find(input => input.release));
+  try {
+    assert.equal((await w.hello()).continuation_group_id, moved.operation_id);
+    const queued = await w.send('after continuation');
+    await w.push(frame => frame.type === 'queued_message_state' && frame.items.some(item => item.id === queued && item.editable));
+    const stopped = await w.request('cancel', { group_id: moved.operation_id, leaf_id: w.slot.leaf_id });
+    assert.equal(stopped.type, 'cancelled');
+    await eventually(() => model.outputClosed && w.f.inputs.some((input) => input.text.includes('after continuation')));
+    assert.equal(w.f.inputs.filter(input => input.release).length, 1);
+  } finally { model.release(); }
+});
+
+test('切换后回调失败单独结算，不回滚、不串出内部异常', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  w.create();
+  await w.seed();
+  await w.send('/move callback-failure');
+  const moved = await w.confirm();
+  const failure = await w.transition('completed', 'failed');
+  assert.equal(failure.operation_id, moved.operation_id);
+  assert.equal(JSON.stringify(failure).includes(w.f.scratch), false);
+  assert.equal(w.state().session_id, moved.target_session_id);
+  assert.equal(w.f.inputs.length, 1);
+});
+
+test('续跑时仅原 Owner 可停止与插队，撤权取消续跑和本人排队而保留他人输入', async (t) => {
+  const w = await workspaceFixture(t, { extension });
+  w.create();
+  await w.seed();
+  const [{ short_id }] = await w.f.cli('owners');
+  const second = await Client.connect(w.f.server.port, 'owner');
+  t.after(() => second.close());
+  await pair(w.f, second);
+  await subscribe(second, w.f.device);
+  const ask = (type, fields) => session(second, w.f, w.slot, sessionFrame(w.slot, type, { channel_id: 'second', ...fields }));
+  await ask('session_hello', { tool_details: 1 });
+  await w.send('/move fixture-hold');
+  const moved = await w.confirm();
+  const model = await eventually(() => w.f.inputs.find(input => input.release));
+  try {
+    const b = await ask('session_hello', { tool_details: 1 });
+    assert.equal(b.session_id, moved.target_session_id);
+    assert.equal(b.continuation_group_id, undefined);
+    assert.equal((await ask('cancel', { leaf_id: b.leaf_id, group_id: moved.operation_id })).type, 'protocol_error');
+    await w.hello();
+    const steer = await w.send('insert now');
+    assert.equal((await w.request('queued_message_steer', { leaf_id: w.slot.leaf_id, target_id: steer })).status, 'accepted');
+    await w.send('must not run');
+    assert.equal((await ask('user_message', { client_request_id: 'other', leaf_id: b.leaf_id, text: 'other owner' })).status, 'received');
+    await w.f.cli('revoke', short_id);
+    await eventually(() => model.outputClosed && w.f.inputs.some(input => input.text.includes('other owner')));
+    assert.equal(w.f.inputs.some(input => input.text.includes('must not run')), false);
+  } finally { model.release(); }
+});

@@ -259,7 +259,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
   }, [bind, queryBound]);
   const resume = useCallback((deviceId: string, slot: SlotSummary) => {
     // 运行代只用于正在运行的槽位；恢复请求核对停止态、slot 和 session。
-    if (slot.state !== "stopped" && slot.state !== "failed" && slot.state !== "crashed") return Promise.resolve(null);
+    if (slot.workspace?.available === false || (slot.state !== "stopped" && slot.state !== "failed" && slot.state !== "crashed")) return Promise.resolve(null);
     return mutate({ deviceId, operation: "resume_slot", slotId: slot.slot_id, sessionId: slot.session_id });
   }, [mutate]);
   const stop = useCallback(async (deviceId: string, slot: SlotSummary): Promise<void> => {

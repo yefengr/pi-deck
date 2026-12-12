@@ -1,16 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, type BigIntStats } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { readPrivateFile, writePrivateFileAtomic } from './store-files.js';
 import { STATE_FILE, STATE_MAX_BYTES } from './store-types.js';
 import { DeckError, type Slot, type Store } from './store.js';
 import { LIVE_STATES } from './supervisor-journal.js';
+import { firstLine } from './session-header.js';
 import { canonicalizeDirectory, canonicalizeSessionFile, readDirectoryIdentity } from './supervisor-paths.js';
 
 const RUNTIME_IDENTITY = /^(?:0|[1-9][0-9]{0,39}):(0|[1-9][0-9]{0,39})$/;
-const MAX_HEADER_BYTES = 64 * 1024;
-const HEADER_READ_CHUNK_BYTES = 4096;
 
 type SkipReason = 'slot_unknown' | 'missing_session_path' | 'invalid_file_identity' | 'invalid_session_path' |
   'missing_session_file' | 'file_inode_mismatch' | 'invalid_session_header' | 'file_changed' |
@@ -34,20 +33,6 @@ function sessionsDirectory(agentDir: string): string | undefined {
     if (canonicalizeDirectory(sessions, 'invalid_session_path') === sessions) return sessions;
   } catch { /* 只让依赖该目录的槽位跳过。 */ }
   return undefined;
-}
-
-function firstLine(fd: number, size: bigint): Buffer | undefined {
-  const length = size > BigInt(MAX_HEADER_BYTES) ? MAX_HEADER_BYTES : Number(size);
-  const buffer = Buffer.allocUnsafe(length);
-  for (let offset = 0; offset < length;) {
-    const count = readSync(fd, buffer, offset, Math.min(HEADER_READ_CHUNK_BYTES, length - offset), offset);
-    if (!count) return undefined;
-    const newline = buffer.subarray(offset, offset + count).indexOf(0x0a);
-    if (newline !== -1) return buffer.subarray(0, offset + newline);
-    offset += count;
-  }
-  // 只有确实到达文件末尾才接受没有换行的完整 JSON。
-  return size === BigInt(length) ? buffer : undefined;
 }
 
 function provesHeader(fd: number, opened: BigIntStats, sessionId: string, cwd: string): boolean {
@@ -138,7 +123,7 @@ export function rebindProject(
   const slotChanges = new Map<string, SlotProof>();
   const skipped: RebindSummary['skipped'] = [];
   for (const slot of slots) {
-    const proof = proveSlot(slot, sessions, project.cwd, identities);
+    const proof = proveSlot(slot, sessions, slot.workspace?.cwd ?? project.cwd, identities);
     if (typeof proof === 'string') skipped.push({ slot_id: slot.slot_id, reason: proof });
     else if (slot.fileIdentity !== proof.fileIdentity || !slot.persistentFileIdentity) slotChanges.set(slot.slot_id, proof);
   }

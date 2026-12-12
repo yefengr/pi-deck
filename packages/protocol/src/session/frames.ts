@@ -126,9 +126,23 @@ export const fileAttachmentOpenFrameSchema = strictObject({ ...fileChannelReques
 export const fileReadFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_read"), id: idSchema, transfer_id: idSchema, offset: fileOffsetSchema });
 export const fileCloseFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_close"), id: idSchema, transfer_id: idSchema });
 
-export const sessionReadyFrameSchema = strictObject({ ...directResponse, type: z.literal("session_ready"), in_reply_to: idSchema, session_id: idSchema, leaf_id: leafIdSchema, head_seq: headSequenceSchema, self_sender_ref: idSchema, tool_details: z.literal(TOOL_DETAILS_CAPABILITY).optional(), session_name: displayNameSchema.optional() });
+export const sessionReadyFrameSchema = strictObject({ ...directResponse, type: z.literal("session_ready"), in_reply_to: idSchema, session_id: idSchema, leaf_id: leafIdSchema, head_seq: headSequenceSchema, self_sender_ref: idSchema, continuation_group_id: idSchema.optional(), tool_details: z.literal(TOOL_DETAILS_CAPABILITY).optional(), session_name: displayNameSchema.optional() });
 export const sessionNameChangedFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("session_name_changed"), session_name: displayNameSchema.optional() });
 export const sessionReloadedFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("session_reloaded") });
+
+// session_id 始终指向来源；续跑结果不得把已完成的切换改报为失败。
+const workspaceSwitch = {
+  ...ownerBroadcast, type: z.literal("workspace_switch"), operation_id: idSchema,
+  workspace_name: displayNameSchema, created: z.boolean(),
+};
+export const workspaceSwitchFrameSchema = z.discriminatedUnion("status", [
+  strictObject({ ...workspaceSwitch, status: z.literal("started") }),
+  strictObject({ ...workspaceSwitch, status: z.literal("failed"),
+    code: z.enum(["busy", "unavailable", "occupied", "denied", "source_unsaved", "cancelled", "fork_failed", "switch_failed", "fork_retained"]) }),
+  strictObject({ ...workspaceSwitch, status: z.literal("completed"), target_session_id: idSchema,
+    continuation: z.enum(["started", "failed"]).optional() }),
+]).refine((frame) => frame.status !== "completed" || frame.target_session_id !== frame.session_id);
+export type WorkspaceSwitchFrame = z.infer<typeof workspaceSwitchFrameSchema>;
 export const extensionInfoFrameSchema = strictObject({ ...directResponse, type: z.literal("extension_info"), in_reply_to: idSchema, version: idSchema });
 
 const startedMessageSchema = strictObject({ id: idSchema, group_id: idSchema, blocks: z.array(userBlockSchema).max(MAX_ARRAY_ITEMS), origin: z.enum(["pwa", "extension", "unknown"]), sender_ref: idSchema.optional(), delivery: z.enum(["normal", "queued", "unknown"]) }).superRefine((message, ctx) => {
@@ -299,7 +313,7 @@ export const sessionStatusFrameSchema = strictObject({
 }).refine((frame) => frame.in_reply_to === undefined || frame.in_reply_to === frame.subscription_id, { path: ["in_reply_to"], message: "must match subscription_id" });
 
 export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionNewFrameSchema, sessionCompactFrameSchema, sessionNameSetFrameSchema, sessionReloadFrameSchema, modelSetFrameSchema, thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentChunkFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReadFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema, retrySubscribeFrameSchema, retryCancelFrameSchema]);
-export const serverFrameSchema = z.union([sessionReadyFrameSchema, sessionNameChangedFrameSchema, sessionReloadedFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
+export const serverFrameSchema = z.union([sessionReadyFrameSchema, sessionNameChangedFrameSchema, sessionReloadedFrameSchema, workspaceSwitchFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
 
 export const ClientFrameSchema = clientFrameSchema;
 export const ServerFrameSchema = serverFrameSchema;
@@ -307,7 +321,7 @@ export const SessionHistoryChunkSchema = sessionHistoryChunkFrameSchema;
 export type ClientFrame = z.input<typeof clientFrameSchema>;
 export type ServerFrame = z.infer<typeof serverFrameSchema>;
 export type DirectClientFrame = Exclude<ClientFrame, { type: "ping" }>;
-export type OwnerBroadcastServerFrame = Extract<ServerFrame, { type: "timeline_event" | "timeline_partial" | "timeline_event_fragment" | "queued_message_state" | "compaction_activity" | "session_name_changed" | "session_reloaded" | "bye" }>;
+export type OwnerBroadcastServerFrame = Extract<ServerFrame, { type: "timeline_event" | "timeline_partial" | "timeline_event_fragment" | "queued_message_state" | "compaction_activity" | "session_name_changed" | "session_reloaded" | "workspace_switch" | "bye" }>;
 export const clientFrameTypes = new Set<string>(CLIENT_FRAME_TYPES);
 export const serverFrameTypes = new Set<string>(SERVER_FRAME_TYPES);
 export const ClientFrameTypes = clientFrameTypes;

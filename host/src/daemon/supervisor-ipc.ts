@@ -107,7 +107,20 @@ const turnDoneSchema = z.strictObject({
   id: tokenSchema,
 });
 
+const workspaceRequest = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('reserve'), cwd: sessionPathSchema, sessionId: z.string().uuid(), sessionDir: sessionPathSchema }),
+  z.strictObject({ action: z.literal('open'), sessionPath: sessionPathSchema }),
+  z.strictObject({ action: z.literal('verify'), sessionPath: sessionPathSchema }),
+  z.strictObject({ action: z.literal('activate'), sessionPath: sessionPathSchema, sessionId: z.string().uuid(), cwd: sessionPathSchema }),
+  z.strictObject({ action: z.literal('remove'), cwd: sessionPathSchema }),
+  z.strictObject({ action: z.literal('release') }),
+]);
+export type WorkspaceRequest = z.infer<typeof workspaceRequest>;
+
 const workerMessageSchema = z.union([
+  z.strictObject({ type: z.literal('workspace'), id: tokenSchema, turnId: tokenSchema, operationId: z.string().uuid(),
+    previousSessionId: z.string().uuid(), request: workspaceRequest }),
+  z.strictObject({ type: z.literal('workspace_fault') }),
   planSchema,
   readySchema,
   sessionNameSchema,
@@ -141,6 +154,7 @@ export type ParentMessage =
   | { type: 'permit'; id: string; allowed: boolean }
   | { type: 'replace_grant'; id: string; allowed: boolean }
   | { type: 'turn_permit'; id: string; allowed: boolean }
+  | { type: 'workspace_grant'; id: string; allowed: boolean; sessionId?: string; cwd?: string; workspaceName?: string; code?: 'unavailable' | 'occupied' | 'denied' }
   | { type: 'output_ack'; id: string; seq: number; accepted: boolean }
   | { type: 'push_ack'; id: string; accepted: boolean }
   | { type: 'stop' };

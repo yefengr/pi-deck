@@ -302,6 +302,7 @@ test("checks resume identity, gates unsafe state and stop runtime, and settles a
   const { relay } = app;
   const launcher = app.get().launcher;
   await expect(launcher.resume(DEVICE, { ...STOPPED, state: "unknown" })).resolves.toBeNull();
+  await expect(launcher.resume(DEVICE, { ...STOPPED, workspace: { kind: "worktree", name: "checked", available: false } })).resolves.toBeNull();
   await expect(launcher.resume(DEVICE, READY)).resolves.toBeNull();
   await expect(launcher.stop(DEVICE, { ...READY, runtime_instance_id: undefined })).resolves.toBeUndefined();
   await expect(launcher.stop(DEVICE, { ...READY, state: "starting" })).resolves.toBeUndefined();

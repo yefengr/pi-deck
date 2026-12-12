@@ -263,9 +263,9 @@ async function waitForHello(index = 0) {
   });
   return harness.channels[index];
 }
-function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION, replyTo?: string, headSeq = 0) {
+function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION, replyTo?: string, headSeq = 0, continuation?: string) {
   const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: replyTo ?? hello.id, session_id: sessionId, leaf_id: null, head_seq: headSeq, self_sender_ref: "self", ...(advanced ? { tool_details: 1 as const } : {}) });
+  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: replyTo ?? hello.id, session_id: sessionId, leaf_id: null, head_seq: headSeq, self_sender_ref: "self", ...(continuation && { continuation_group_id: continuation }), ...(advanced ? { tool_details: 1 as const } : {}) });
 }
 function minimalControls(screen: Awaited<ReturnType<typeof renderPwa>>) {
   return screen.getByRole("region", { name: "Basic session controls", exact: true });
@@ -305,6 +305,130 @@ function sendAssistantRecord(channel: TestChannel, session_id: string, text: str
     kind: "assistant", status: "complete", blocks: [{ type: "text", text }],
   } });
 }
+
+test.each(["empty", "text", "attachment", "failed", "wrong target", "upload"] as const)("workspace handoff: %s", async (mode) => {
+  const { screen, channel } = await enterSession(true);
+  const input = screen.getByPlaceholder("Message your agent…");
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
+  const original = screen.getByRole("button", { name: "Remove source.txt", exact: true });
+  const other = screen.getByRole("button", { name: "Remove destination.txt", exact: true });
+  const progress = screen.getByText("Switching workspace…", { exact: true });
+  const frame = { type: "workspace_switch", protocol_version: 2, operation_id: "switch-a", session_id: SESSION,
+    leaf_id: null, workspace_name: "review", created: true } as const;
+  const completed = { ...frame, status: "completed", target_session_id: NEW_SESSION } as const;
+  const conflict = mode === "text" || mode === "attachment";
+  let active = channel;
+  let count = 0;
+  try {
+    if (conflict) {
+      replaceSession(active);
+      const destination = await waitForHello(++count);
+      readySession(destination, true, NEW_SESSION);
+      replyAttachmentCapabilities(destination, NEW_SESSION);
+      await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeEnabled();
+      if (mode === "text") await input.fill("Only at destination");
+      else {
+        addColdFiles([new File(["destination"], "destination.txt", { type: "text/plain" })]);
+        await expect.element(other).toBeVisible();
+      }
+      replaceSession(destination, NEW_SESSION);
+      active = await waitForHello(++count);
+      readySession(active, true);
+    }
+    replyAttachmentCapabilities(active);
+    await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeEnabled();
+    await input.fill("Draft before switching");
+    addColdFiles([new File(["source"], "source.txt", { type: "text/plain" })]);
+    await expect.element(original).toBeVisible();
+    if (mode === "upload") {
+      await send.click();
+      await expect.poll(() => active.frames.some(f => f.type === "attachment_status_request")).toBe(true);
+    }
+    if (!conflict) {
+      active.emit({ ...frame, status: "started" });
+      await expect.element(progress).toBeVisible();
+      await expect.element(send).toBeDisabled();
+      active.emit({ ...frame, operation_id: "unrelated", status: "failed", code: "busy" });
+      await expect.element(progress).toBeVisible();
+    }
+    if (mode === "failed") {
+      active.emit({ ...frame, status: "failed", code: "source_unsaved" });
+      await expect.element(screen.getByText(/Worktree created, but.*not been saved/)).toBeVisible();
+      await expect.element(send).toBeEnabled();
+      await expect.element(original).toBeVisible();
+      await expect.element(input).toHaveValue("Draft before switching");
+      return;
+    }
+    active.emit(completed);
+    replaceSession(active);
+    const destination = await waitForHello(++count);
+    const actual = mode === "wrong target" ? crypto.randomUUID() : NEW_SESSION;
+    if (mode === "empty") destination.emit({ ...completed, continuation: "started" });
+    readySession(destination, true, actual);
+    replyAttachmentCapabilities(destination, actual);
+    await expect.element(progress).not.toBeInTheDocument();
+    if (mode === "empty") {
+      await expect.element(input).toHaveValue("Draft before switching");
+      await expect.element(original).toBeVisible();
+      await expect.element(screen.getByText(/Switched to review.*Task resumed/)).toBeVisible();
+      destination.emit({ ...completed, continuation: "failed" });
+      await expect.element(screen.getByText(/Switched to review.*could not resume automatically/)).toBeVisible();
+    } else {
+      await expect.element(input).toHaveValue(mode === "text" ? "Only at destination" : "");
+      await expect.element(original).not.toBeInTheDocument();
+      if (mode === "attachment") await expect.element(other).toBeVisible();
+      if (conflict) await expect.element(screen.getByText(/Drafts kept in their original sessions/)).toBeVisible();
+      if (mode === "wrong target") await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
+    }
+    expect(destination.frames.some(f => f.type === "user_message" || f.type === "attachment_begin")).toBe(false);
+    if (mode === "upload") return;
+    replaceSession(destination, actual);
+    readySession(await waitForHello(++count), true);
+    await expect.element(input).toHaveValue(mode === "empty" ? "" : "Draft before switching");
+    if (mode !== "empty") await expect.element(original).toBeVisible();
+  } finally { await screen.unmount(); }
+});
+
+test.each([1440, 320])("workspace identity follows the confirmed slot, including a same-name tree and return at %ipx", async width => {
+  await page.viewport(width, 844);
+  harness.slots = [{ ...slot, workspace: { kind: "worktree", name: "Demo", available: true } }];
+  const { screen, channel } = await enterSession(true);
+  const heading = width < 768 ? ".pwa-session-trigger" : ".pwa-title-bar-heading";
+  const location = () => document.querySelector<HTMLElement>(`${heading} .pwa-title-bar-project`);
+  try {
+    await expect.poll(() => location()?.title).toBe("test-host · Demo · Worktree Demo");
+    const icon = location()!.querySelector(".pwa-worktree-name svg")!;
+    expect(icon.getBoundingClientRect().width).toBeGreaterThan(0);
+    if (width < 768) {
+      const status = screen.getByRole("button", { name: "Session status", exact: true });
+      await status.click();
+      const drawer = screen.getByRole("dialog", { name: "Session status" });
+      await expect.element(drawer.getByText("Worktree", { exact: true })).toBeVisible();
+      await expect.element(drawer.getByText("Demo", { exact: true }).first()).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(drawer).not.toBeInTheDocument();
+      await expect.element(status).toHaveFocus();
+    }
+    harness.slots = [{ ...slot, session_id: NEW_SESSION, workspace: { kind: "main", name: "app", available: true } }];
+    replaceSession(channel);
+    readySession(await waitForHello(1), true, NEW_SESSION);
+    await expect.poll(() => location()?.title).toBe("test-host · Demo");
+    await expect.poll(() => document.querySelector(".pwa-worktree-location")).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+test("workspace continuation can be stopped before any model output on a fresh browser connection", async () => {
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(true);
+    const channel = await waitForHello();
+    readySession(channel, true, SESSION, undefined, 0, "running-switch");
+    harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
+      endpoint: { endpoint_id: SLOT, runtime_instance_id: RUNTIME, metadata: { name: "Test session", working: true } } });
+    await screen.getByRole("button", { name: "Stop current task", exact: true }).click();
+    expect(channel.frames.find(f => f.type === "cancel")).toMatchObject({ session_id: SESSION, group_id: "running-switch" });
+  } finally { await screen.unmount(); }
+});
 
 test("a leave-upload confirmation cannot switch away from a replacement session", async () => {
   const { screen, channel } = await enterSession(true);

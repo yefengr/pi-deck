@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
+import { Store } from '../dist/daemon/store.js';
+import { SlotJournal, slotSummary } from '../dist/daemon/supervisor-journal.js';
+import { authorizeWorkspace } from '../dist/daemon/workspace.js';
+
+function setup(t) {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-workspaces-'));
+  const sessions = join(root, 'agent', 'sessions');
+  const sessionDir = join(sessions, 'fixture');
+  const source = join(root, 'repo');
+  const target = join(root, 'worktrees', 'review');
+  const sub = join(target, 'nested');
+  const store = Store.init(join(root, 'host'));
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(join(source, 'nested'), { recursive: true });
+  writeFileSync(join(source, 'nested', 'sample'), 'source');
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env: { HOME: root, PATH: process.env.PATH }, encoding: 'utf8' }).trim();
+  git(source, 'init', '-q', '-b', 'main');
+  git(source, 'add', '.');
+  git(source, '-c', 'user.email=test@example.invalid', '-c', 'user.name=test', 'commit', '-qm', 'initial');
+  git(source, 'worktree', 'add', '-q', '--detach', target);
+  const marker = join(git(target, 'rev-parse', '--absolute-git-dir'), 'pi-worktree-manager.json');
+  writeFileSync(marker, JSON.stringify({ schemaVersion: 1, createdAt: new Date().toISOString() }));
+  const addProject = (cwd) => {
+    const { dev, ino } = statSync(cwd, { bigint: true });
+    const project = { project_id: randomUUID(), name: 'project', cwd, dev: String(dev), ino: String(ino) };
+    store.update(state => state.projects.push(project));
+    return project;
+  };
+  const project = addProject(join(source, 'nested'));
+  const identities = new PersistentIdentities(() => undefined);
+  const journal = new SlotJournal(store, sessions, identities);
+  const authorize = (cwd) => authorizeWorkspace(project, cwd, sessions, identities);
+  const addSlot = (workspace, state = 'ready') => {
+    const session_id = randomUUID();
+    const sessionPath = join(sessionDir, `${session_id}.jsonl`);
+    writeFileSync(sessionPath, JSON.stringify({ type: 'session', id: session_id, cwd: workspace?.cwd ?? project.cwd }) + '\n');
+    const { dev, ino } = statSync(sessionPath, { bigint: true });
+    const slot = { slot_id: randomUUID(), project_id: project.project_id, session_id, sessionPath, state, workspace, fileIdentity: `${dev}:${ino}` };
+    store.update(draft => draft.slots.push(slot));
+    return slot;
+  };
+  const a = addSlot();
+  const b = addSlot();
+  const move = (slot, request, operation = slot.slot_id) => journal.workspace(journal.requireSlot(slot.slot_id), operation, request);
+  const reserve = { action: 'reserve', cwd: sub, sessionId: randomUUID(), sessionDir };
+  const remove = { action: 'remove', cwd: target };
+  const release = { action: 'release' };
+  return { a, b, project, authorize, move, addProject, addSlot, journal, remove, reserve, release, target, sub, root, marker, git };
+}
+
+const occupied = { code: 'request_conflict' };
+
+test('迁入预留与移除保护双向互斥，子目录启动、恢复与已有文件接管均受限', (t) => {
+  const f = setup(t);
+  const { move, a, b, reserve, remove, release } = f;
+  const project = f.addProject(f.sub);
+  const stopped = f.addSlot(f.authorize(f.sub), 'stopped');
+  const open = { action: 'open', sessionPath: stopped.sessionPath };
+  const prepared = f.journal.prepareResume(stopped);
+  move(a, reserve);
+  assert.throws(() => move(b, remove), occupied);
+  assert.throws(() => move(b, { ...reserve, cwd: f.target }), occupied);
+  assert.throws(() => move(a, release, randomUUID()), occupied);
+  move(a, release);
+  move(b, remove);
+  assert.throws(() => move(a, reserve), occupied);
+  assert.throws(() => move(a, open), occupied);
+  assert.throws(() => f.journal.prepareStart(project.project_id), occupied);
+  assert.throws(() => f.journal.prepareResume(stopped), occupied);
+  assert.throws(() => f.journal.persistIntent('', randomUUID(), '', prepared, randomUUID()), occupied);
+  move(b, release);
+  move(a, open);
+  assert.throws(() => f.journal.prepareResume(stopped), occupied);
+  assert.throws(() => move(b, open), occupied);
+  assert.throws(() => move(b, remove), occupied);
+  const acquired = move(a, { ...open, action: 'activate', cwd: f.sub, sessionId: stopped.session_id });
+  assert.equal(acquired.workspace.cwd, f.sub);
+  assert.deepEqual(slotSummary(acquired).workspace, { kind: 'worktree', name: 'review', available: true });
+  assert.deepEqual(slotSummary(f.addSlot(f.authorize(f.project.cwd))).workspace, { kind: 'main', name: 'nested', available: true });
+  assert.throws(() => f.journal.prepareResume(stopped), occupied);
+  assert.throws(() => move(b, remove), occupied);
+});
+
+for (const state of ['starting', 'running', 'stopping', 'unknown']) {
+  test(`工作树子目录 ${state} 写者阻止移除和接管`, (t) => {
+    const f = setup(t);
+    const other = f.addSlot(f.authorize(f.sub), state);
+    assert.throws(() => f.move(f.a, f.remove), occupied);
+    assert.throws(() => f.move(f.a, { action: 'open', sessionPath: other.sessionPath }), occupied);
+  });
+}
+
+test('已停止槽位不阻止清理，删除后历史文件仍在，同路径重建也不能恢复', (t) => {
+  const f = setup(t);
+  const stopped = f.addSlot(f.authorize(f.sub), 'stopped');
+  f.move(f.a, f.remove);
+  f.git(f.project.cwd, 'worktree', 'remove', f.target);
+  f.move(f.a, f.release);
+  assert.deepEqual(slotSummary(stopped).workspace, { kind: 'worktree', name: 'review', available: false });
+  assert.throws(() => f.journal.prepareResume(stopped), { code: 'project_unavailable' });
+  mkdirSync(f.sub, { recursive: true });
+  assert.equal(slotSummary(stopped).workspace.available, false);
+  assert.throws(() => f.journal.prepareResume(stopped), { code: 'project_unavailable' });
+  assert.equal(JSON.parse(readFileSync(stopped.sessionPath)).id, stopped.session_id);
+});
+
+test('已停止槽位释放写锁但不允许同路径同 ID 的替换文件冒充原件', (t) => {
+  const f = setup(t);
+  const stopped = f.addSlot(f.authorize(f.sub), 'stopped');
+  const path = stopped.sessionPath;
+  renameSync(path, `${path}.previous`);
+  writeFileSync(path, readFileSync(`${path}.previous`));
+  assert.throws(() => f.move(f.a, { action: 'open', sessionPath: path }), { code: 'stale' });
+});
+
+test('无效标记、跨仓库、工作树根以外与存储目录别名不取得预留', (t) => {
+  const f = setup(t);
+  const denied = { code: 'project_unavailable' };
+  const outside = join(f.root, 'outside');
+  f.git(f.project.cwd, 'worktree', 'add', '-q', '--detach', outside);
+  const other = join(f.root, 'worktrees', 'other');
+  mkdirSync(other);
+  f.git(other, 'init', '-qb', 'main');
+  for (const cwd of [outside, other]) assert.throws(() => f.move(f.a, { ...f.reserve, cwd }), denied);
+  const alias = join(f.reserve.sessionDir, '..', 'alias');
+  symlinkSync(f.reserve.sessionDir, alias);
+  assert.throws(() => f.move(f.a, { ...f.reserve, sessionDir: alias }), { code: 'stale' });
+  writeFileSync(f.marker, '{}');
+  assert.throws(() => f.move(f.a, f.reserve), denied);
+  assert.throws(() => f.move(f.a, f.remove), denied);
+  assert.equal(f.journal.requireSlot(f.a.slot_id).workspaceLease, undefined);
+});
+
+test('派生复核要求父会话、ID 与已预留目录，激活前再次检查文件身份', (t) => {
+  const { a, move, reserve, journal } = setup(t);
+  const sessionPath = join(reserve.sessionDir, 'fork.jsonl');
+  const header = { type: 'session', id: reserve.sessionId, cwd: reserve.cwd, parentSession: a.sessionPath };
+  const verify = { action: 'verify', sessionPath };
+  move(a, reserve);
+  writeFileSync(sessionPath, JSON.stringify({ ...header, parentSession: 'other' }));
+  assert.throws(() => move(a, verify), { code: 'stale' });
+  writeFileSync(sessionPath, JSON.stringify(header));
+  move(a, verify);
+  renameSync(sessionPath, `${sessionPath}.previous`);
+  writeFileSync(sessionPath, JSON.stringify(header));
+  assert.throws(() => move(a, { action: 'activate', sessionId: header.id, cwd: header.cwd, sessionPath }), { code: 'stale' });
+  assert.equal(journal.requireSlot(a.slot_id).session_id, a.session_id);
+});

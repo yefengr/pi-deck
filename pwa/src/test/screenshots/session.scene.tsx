@@ -5,7 +5,7 @@ import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
-  API, API_SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
+  API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
   UNNAMED_PROJECT, UNNAMED_QUESTION, defaultSession, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready,
   replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation,
@@ -140,6 +140,86 @@ sceneTest(DESKTOP, "桌面 Pi 端切换提示不挤出空态滚动", async () =>
 sceneTest(MOBILE, "窄屏 Pi 端切换提示不挤出空态滚动", async () => {
   await openRemoteEmptySession(MOBILE);
   await captureScene("mobile-remote-empty-session");
+});
+
+const workspaceFrame = { protocol_version: 2, type: "workspace_switch", operation_id: "switch-demo", session_id: SESSION,
+  leaf_id: LEAF, workspace_name: "login-fix", created: true } as const;
+for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, `${layout} 工作区切换时暂停发送，握手后交接草稿`, async () => {
+    const { channel } = await openLogin(layout, { worktree: "switch" });
+    expect(document.querySelector(".pwa-worktree-location")).toBeNull();
+    const draft = "请再检查一次并发刷新。";
+    await input().fill(draft);
+    channel.emit({ ...workspaceFrame, status: "started" });
+    const progress = page.getByText(getMessages().workspace.switching, { exact: true });
+    await expect.element(progress).toBeVisible();
+    await expect.element(commandButton()).toBeDisabled();
+    if (layout === DESKTOP) await captureScene("desktop-workspace-switch");
+    else await captureScene("mobile-workspace-switch");
+    channel.emit({ ...workspaceFrame, status: "completed", target_session_id: REPLACEMENT_SESSION });
+    const next = await replaceDefaultSession(channel, REPLACEMENT_SESSION);
+    await ready(next, loginConversation().map(event => ({ ...event, session_id: REPLACEMENT_SESSION })), REPLACEMENT_SESSION);
+    await expect.element(progress).not.toBeInTheDocument();
+    await expect.element(page.getByText(getMessages().workspace.entered("login-fix"), { exact: true })).toBeVisible();
+    await expect.element(input()).toHaveValue(draft);
+    await expect.element(liveReply()).toBeVisible();
+    await expect.poll(() => document.querySelector(".pwa-title-bar .pwa-worktree-name")?.textContent).toBe("login-fix");
+    if (layout === DESKTOP) await captureScene("desktop-workspace-draft");
+    else await captureScene("mobile-workspace-draft");
+  });
+  sceneTest(layout, `${layout} 工作区创建成功但迁移失败`, async () => {
+    const { channel } = await openLogin(layout);
+    await input().fill("保留当前输入，稍后再试。");
+    channel.emit({ ...workspaceFrame, status: "started" });
+    await expect.element(commandButton()).toBeDisabled();
+    channel.emit({ ...workspaceFrame, status: "failed", code: "busy" });
+    await expect.element(commandButton()).toBeEnabled();
+    await expect.element(page.getByText(/工作树已创建，工作区未切换/)).toBeVisible();
+    if (layout === DESKTOP) await captureScene("desktop-workspace-failed");
+    else await captureScene("mobile-workspace-failed");
+  });
+  sceneTest(layout, `${layout} 工作区已清理时仍可阅读历史`, async () => {
+    await openLogin(layout, { offlineSlot: "stopped", worktree: "unavailable" });
+    if (layout === MOBILE) {
+      await page.getByRole("button", { name: "打开导航", exact: true }).click();
+      await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    } else await offlineEntry(STOPPED_TITLE).click();
+    await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+    await expect.element(page.getByText(getMessages().workspace.unavailable, { exact: true })).toBeVisible();
+    expect(document.querySelector(".pwa-title-bar .pwa-worktree-name")?.textContent).toBe("login-fix");
+    if (layout === DESKTOP) await captureScene("desktop-workspace-unavailable");
+    else await captureScene("mobile-workspace-unavailable");
+  });
+}
+
+sceneTest(DESKTOP, "桌面工作树长名称在最窄侧栏保留首尾", async () => {
+  await openLogin(DESKTOP, { dark: true, worktree: "long" });
+  const row = onlineSession(SHOP);
+  await expect.element(row).toHaveAttribute("aria-description", `工作电脑 · 商店服务 · 工作树 ${LONG_WORKTREE}`);
+  await expect.element(page.getByText("fix/session-timeout", { exact: true })).toBeVisible();
+  await captureScene("desktop-worktree-label");
+});
+
+sceneTest(MOBILE, "窄屏工作树长名称、导航及状态抽屉", async () => {
+  await openLogin(MOBILE, { dark: true, worktree: "long" });
+  const trigger = page.getByRole("button", { name: "打开导航", exact: true });
+  await expect.element(trigger).toHaveAttribute("aria-description", `工作电脑 · 商店服务 · 工作树 ${LONG_WORKTREE}`);
+  await captureScene("mobile-worktree-label");
+  await trigger.click();
+  const row = onlineSession(SHOP, page.getByRole("dialog"));
+  await expect.element(row).toHaveAttribute("aria-current", "true");
+  await captureScene("mobile-worktree-navigation", { settleSelector: ".pwa-session-sheet" });
+  await page.getByRole("button", { name: "关闭导航", exact: true }).click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "会话状态", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "会话状态", exact: true });
+  await expect.element(drawer.getByText(LONG_WORKTREE, { exact: true })).toBeVisible();
+  const branch = drawer.getByText("fix/session-timeout", { exact: true });
+  await expect.element(branch).toBeVisible();
+  branch.element().scrollIntoView({ block: "center", behavior: "instant" });
+  await captureScene("mobile-worktree-details", { settleSelector: ".pwa-session-status-drawer" });
 });
 
 async function startResumingSession(layout: SceneLayout) {

@@ -3,7 +3,7 @@
 本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-12（仓库基线：Host `0.6.1` / PWA `0.0.65` / Pi SDK `1.10.0`）
+> 更新日期：2026-12-12（仓库基线：Host `0.7.0` / PWA `0.0.68` / Pi SDK `1.10.0`）
 
 ## 已完成基线里程碑
 
@@ -26,7 +26,7 @@
 | A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 已完成 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（A3） |
 | B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |
 | B2 | 阶段 B | 阻塞式扩展交互弹窗（`select` / `confirm` / `input` / `editor`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B2） |
-| B3 | 阶段 B | 通用宿主生命周期接入与工作树闭环 | P1 | 待开始 | [20261211-host-lifecycle-workspaces.md](plans/active/20261211-host-lifecycle-workspaces.md) |
+| B3 | 阶段 B | 通用宿主生命周期接入与工作树闭环 | P1 | 已完成 | [归档方案](plans/completed/20261211-host-lifecycle-workspaces.md) |
 | C1 | 阶段 C | 会话树查看、分支切换与分叉（`/tree`、`/fork`、`/clone`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C1） |
 | C2 | 阶段 C | 零 Worker 只读历史与接管终端既有 Pi 会话（`/resume`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C2） |
 

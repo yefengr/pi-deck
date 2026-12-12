@@ -118,7 +118,7 @@ function addDeviceSessions(
       key, deviceId, slotId: slot.slot_id, endpointId: slot.slot_id, projectId: slot.project_id, projectName,
       sessionId: slot.session_id, sessionName, title: sessionName || history?.firstUserPreview || defaultTitle, fallbackTitle: defaultTitle,
       liveness, working, completedUnseen: Boolean(endpoint && !working && completed?.has(endpoint.endpoint_id)),
-      canResume: !stopPending && controlReady && resumable && !discovered,
+      canResume: !stopPending && controlReady && resumable && !discovered && slot.workspace?.available !== false,
       canStop: !stopPending && controlReady && live && endpoint !== undefined,
       ...(stopPending && { stopPending, stopRuntimeId: attempt?.runtime_instance_id }),
       updatedAt: slot.last_activity_at ?? history?.updatedAt, hasLocalHistory: history !== undefined, slot, history, endpoint,

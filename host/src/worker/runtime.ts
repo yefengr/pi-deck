@@ -4,6 +4,8 @@ import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionErr
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
 import { createHeadlessTheme } from './headless-theme.js';
+import type { WorkspaceLifecycle } from './workspace-lifecycle.js';
+import { resourceLoadFailed } from './session-reload.js';
 
 export type WorkerInit = { cwd: string; agentDir: string; sessionId: string; sessionPath?: string };
 export type Sdk = typeof import('@earendil-works/pi-coding-agent');
@@ -21,7 +23,8 @@ export async function planSession(init: WorkerInit): Promise<{ sdk: Sdk; fresh?:
 }
 
 type RuntimeHooks = { input?(source: InputSource): void; status?(payload: unknown): void; publication?: PublishFileToolOptions;
-  leaseNewSession?(previousSessionId: string, sessionId: string, path: string): Promise<boolean>; };
+  workspace: WorkspaceLifecycle;
+  leaseNewSession(previousSessionId: string, sessionId: string, path: string): Promise<boolean>; };
 
 function configureModelProxy(value: string | undefined): void {
   if (!value?.trim()) return;
@@ -33,25 +36,32 @@ function configureModelProxy(value: string | undefined): void {
   Object.assign(process.env, proxyEnv);
 }
 
-export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: string, fresh?: SessionManager, hooks: RuntimeHooks = {}): Promise<AgentSessionRuntime> {
+export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: string, fresh: SessionManager | undefined, hooks: RuntimeHooks): Promise<AgentSessionRuntime> {
   const sessionManager = fresh ?? sdk.SessionManager.open(nativePath);
   if (realpathSync.native(sessionManager.getCwd()) !== init.cwd || sessionManager.getSessionId() !== init.sessionId ||
       sessionManager.getSessionFile() !== nativePath) throw new Error('invalid native target');
   let leasedPath = nativePath;
   let leasedId = init.sessionId;
+  let leasedCwd = init.cwd;
   let proxyInitialized = false;
   return sdk.createAgentSessionRuntime(async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
-    if (realpathSync.native(cwd) !== init.cwd || agentDir !== init.agentDir) throw new Error('unleased native target');
+    const directory = realpathSync.native(cwd);
     const nextPath = sessionManager.getSessionFile();
     const nextId = sessionManager.getSessionId();
+    if (!nextPath || agentDir !== init.agentDir || directory !== realpathSync.native(sessionManager.getCwd())) throw new Error('invalid context');
     if (nextPath !== leasedPath || nextId !== leasedId) {
-      // SDK 的 new 生命周期已退出旧 session，此处尚未装配或允许扩展写新文件。
-      if (!nextPath || sessionStartEvent?.reason !== 'new' || !await hooks.leaseNewSession?.(leasedId, nextId, nextPath)) {
+      // 此时 SDK 已清理旧会话，目标工具、配置与扩展均未装配。
+      if (sessionStartEvent?.reason === 'resume') {
+        await hooks.workspace.activate(leasedId, nextId, nextPath, directory);
+        process.chdir(directory);
+        leasedCwd = directory;
+      } else if (sessionStartEvent?.reason !== 'new' || directory !== leasedCwd || !await hooks.leaseNewSession(leasedId, nextId, nextPath)) {
         throw new Error('unleased native target');
       }
       leasedPath = nextPath;
       leasedId = nextId;
     }
+    if (directory !== leasedCwd || realpathSync.native(process.cwd()) !== leasedCwd) throw new Error('unleased native directory');
     const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: true });
     if (!proxyInitialized) {
       configureModelProxy(settingsManager.getGlobalSettings().httpProxy);
@@ -59,7 +69,8 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
     }
     const services = await sdk.createAgentSessionServices({
       cwd, agentDir, settingsManager,
-      resourceLoaderOptions: { extensionFactories: [
+      // 宿主持有总线，先绑定再加载扩展；/reload 仅注销旧扩展的订阅，不会注销宿主。
+      resourceLoaderOptions: { eventBus: hooks.workspace.bus(sdk, nextId), extensionFactories: [
         { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
           pi.on('input', (event) => { hooks.input?.(event.source); });
           if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));
@@ -99,6 +110,7 @@ function safeUi(sdk: Sdk, notice: () => void): ExtensionUIContext {
 
 export async function bindRuntime(sdk: Sdk, runtime: AgentSessionRuntime, getLeasedPath: () => string | undefined, hooks: {
   notice(): void; shutdown(): void; working(value: boolean): void;
+  workspace: WorkspaceLifecycle;
   event?(event: AgentSessionEvent): void;
   error?(error: ExtensionError): void;
   rebind?(session: AgentSession): void | Promise<void>;
@@ -115,14 +127,23 @@ export async function bindRuntime(sdk: Sdk, runtime: AgentSessionRuntime, getLea
       if (event.type === 'agent_end') hooks.working(false);
       hooks.event?.(event);
     });
+    const switching = hooks.workspace.transferring;
+    let startFailed = false;
     await session.bindExtensions({
-      uiContext, mode: 'rpc', shutdownHandler: hooks.shutdown, onError: hooks.error ?? (() => undefined),
+      uiContext, mode: 'rpc', shutdownHandler: hooks.shutdown, onError: (error) => {
+        if (error.event === 'session_start') startFailed = true;
+        hooks.error?.(error);
+      },
       commandContextActions: {
         waitForIdle: () => session.waitForIdle(), newSession: denyReplacement, fork: denyReplacement,
-        switchSession: denyReplacement, navigateTree: denyReplacement, reload: async () => hooks.notice(),
+        switchSession: (path, options) => hooks.workspace.open(session, path, options?.withSession),
+        navigateTree: denyReplacement, reload: async () => hooks.notice(),
       },
     });
+    // SDK 会收集部分资源及生命周期错误而不抛出；不能在不完整的目标环境里自动续跑。
+    if (switching && (startFailed || resourceLoadFailed(session.resourceLoader))) throw new Error('workspace_rebind_failed');
   };
+  runtime.setBeforeSessionInvalidate(() => hooks.workspace.invalidating());
   runtime.setRebindSession(rebindSession);
   await rebindSession(runtime.session);
   return () => unsubscribe?.();

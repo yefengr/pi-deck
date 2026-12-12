@@ -80,6 +80,9 @@ export type ProjectSummary = z.infer<typeof projectSummarySchema>;
 
 const RUNTIME_STATES: readonly SlotState[] = ["starting", "ready", "running", "stopping"];
 
+export const workspaceKindSchema = z.enum(["main", "worktree"]);
+export type WorkspaceKind = z.infer<typeof workspaceKindSchema>;
+
 export const slotSummarySchema = z
   .strictObject({
     slot_id: uuidSchema,
@@ -88,6 +91,7 @@ export const slotSummarySchema = z
     state: slotStateSchema,
     runtime_instance_id: uuidSchema.optional(),
     session_name: displayNameSchema.optional(),
+    workspace: z.strictObject({ kind: workspaceKindSchema, name: displayNameSchema, available: z.boolean() }).optional(),
     last_activity_at: safeIntegerSchema.optional(),
   })
   .superRefine((slot, ctx) => {

@@ -1,3 +1,5 @@
+import type { WorkspaceKind } from '@pi-deck/protocol/control';
+
 /** 本机持久层的共享类型与常量；不依赖 SDK 或 Pi profile。 */
 export type SlotState =
   | "starting"
@@ -33,12 +35,30 @@ export type Project = {
   persistentIdentity?: PersistentIdentity;
 };
 
+export type Workspace = {
+  kind: WorkspaceKind;
+  root: string;
+  cwd: string;
+  dev: string;
+  ino: string;
+  birthtimeNs: string;
+  persistentIdentity?: PersistentIdentity;
+};
+
+export type WorkspaceLease = { operationId: string; workspace: Workspace } & (
+  | { action: 'remove' }
+  | { action: 'reserve'; sessionId: string; sessionDir: string }
+  | { action: 'open'; sessionId: string; sessionPath: string; fileIdentity: string; birthtimeNs: string }
+);
+
 export type Slot = {
   slot_id: string;
   project_id: string;
   session_id: string;
   runtime_instance_id?: string;
   state: SlotState;
+  workspace?: Workspace;
+  workspaceLease?: WorkspaceLease;
   sessionPath?: string;
   fileIdentity?: string;
   persistentFileIdentity?: PersistentIdentity;

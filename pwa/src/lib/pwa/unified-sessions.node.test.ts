@@ -40,6 +40,13 @@ function build(options: Partial<BuildUnifiedSessionsOptions>) {
   return buildUnifiedSessions({ devices: [{ deviceId: DEVICE }, { deviceId: OTHER }], histories: [], reads: new Map(), onlineDevices: new Map(), ...options });
 }
 
+test.each(["stopped", "failed", "crashed"] as const)("unavailable workspace keeps %s history read-only", (state) => {
+  const saved = history(DEVICE, SLOT, SESSION, 1);
+  const list = build({ histories: [saved], onlineDevices: new Map([[DEVICE, found([])]]),
+    reads: new Map([[DEVICE, read([{ ...slot(state), workspace: { kind: "worktree", name: "checked", available: false } }])]]) });
+  expect(list.offline[0]).toMatchObject({ canResume: false, history: saved, hasLocalHistory: true });
+});
+
 test("pairs history only by wire device, slot and session, without exposing unpaired records", () => {
   const exact = { ...history(DEVICE, SLOT, SESSION, 1, "  Local title  "), firstUserPreview: "First prompt for this slot" };
   const oldSession = { ...history(DEVICE, SLOT, "previous-session", 4), firstUserPreview: "Old session prompt" };

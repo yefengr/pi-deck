@@ -14,6 +14,7 @@ import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
 import { makePwaDeviceId, openPwaDatabase } from "@/lib/pwa/db";
 import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
 import { previewTextSize, resetTextSizeStateForTest } from "@/lib/ui/text-size";
+import { SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { prepareScene, renderScene, type SceneLayout } from "./scenes";
@@ -44,6 +45,7 @@ const OFFLINE_SLOT: SlotSummary = {
   slot_id: "bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbbb", project_id: PROJECTS[0].project_id,
   session_id: "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbbb", state: "stopped",
 };
+export const LONG_WORKTREE = "login-redirect-after-session-timeout-fix";
 export const STOPPED_TITLE = "检查会话锁释放路径";
 export const STOPPED_REPLY = "已核对所有提前返回分支，锁都在 finally 中释放。";
 export const NO_CACHE_TITLE = PROJECTS[0].name;
@@ -79,6 +81,7 @@ const harness = vi.hoisted(() => ({
   relays: [] as DemoRelay[], channels: [] as DemoChannel[], acceptReconnect: true,
   modelOutcome: "ready" as "ready" | "loading" | "error",
   offlineSlot: undefined as SessionWorkspaceOptions["offlineSlot"],
+  worktree: undefined as SessionWorkspaceOptions["worktree"],
   context: undefined as SessionWorkspaceOptions["context"],
   holdStop: false,
   holdResume: false,
@@ -114,13 +117,19 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       if (this.state !== "open" || route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
       if (request.type === "stop_slot" && harness.holdStop || request.type === "resume_slot" && harness.holdResume) return true;
-      const slots = harness.replacedSessionId || harness.unnamed
-        ? [{ ...SLOTS[0], session_id: harness.replacedSessionId ?? SESSION, session_name: undefined }, SLOTS[1]] : SLOTS;
+      const slots: SlotSummary[] = SLOTS.slice();
+      if (harness.replacedSessionId || harness.unnamed) {
+        slots[0] = { ...SLOTS[0], session_id: harness.replacedSessionId ?? SESSION, session_name: undefined };
+      }
+      if (harness.worktree === "long" || (harness.worktree === "switch" && harness.replacedSessionId)) {
+        slots[0] = { ...slots[0], workspace: { kind: "worktree", name: harness.worktree === "long" ? LONG_WORKTREE : "login-fix", available: true } };
+      }
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const response: ControlResponse | null = request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
           items: harness.offlineSlot ? [...slots, { ...OFFLINE_SLOT, state: harness.offlineSlot,
+            ...(harness.worktree === "unavailable" ? { workspace: { kind: "worktree" as const, name: "login-fix", available: false } } : {}),
             ...(harness.offlineSlot === "stopped" ? { session_name: STOPPED_TITLE } : {}) }] : slots,
         } } : null;
       if (!response) return false;
@@ -317,6 +326,7 @@ type SessionWorkspaceOptions = {
   largeText?: boolean;
   offline?: boolean;
   offlineSlot?: "stopped" | "unknown";
+  worktree?: "switch" | "unavailable" | "long";
   history?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
   resumeDraft?: string;
@@ -334,6 +344,8 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   if (options.offline) vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
   harness.modelOutcome = options.modelOutcome ?? "ready";
   harness.offlineSlot = options.offlineSlot;
+  harness.worktree = options.worktree;
+  if (options.worktree === "long" && layout === "desktop") localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_MIN_WIDTH));
   harness.context = options.context;
   harness.holdStop = options.holdStop ?? false;
   harness.holdResume = options.holdResume ?? false;

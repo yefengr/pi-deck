@@ -17,6 +17,14 @@ node pwa/scripts/smoke-containers.mjs pi-deck-relay:local pi-deck-pwa:local
 
 冒烟脚本把镜像固定到本地 image ID，在 `127.0.0.1` 随机发布端口，检查两个容器的 Docker 健康状态和实际运行 UID。浏览器加载容器提供的 PWA，直接使用它注入的 Relay 地址；本机临时 Host 从零 Worker 开始配对，启动真正的 SDK Worker，用 loopback 模型替身完成一轮对话。脚本拦截非本次 PWA/Relay 的浏览器请求，结束后回收自己的进程和容器，不拉镜像、不发布端口到局域网。Linux runner 上首次装 Chromium 时可加 `--with-deps`。
 
+### 工作区生命周期配套切换
+
+B3 配套版本：Host `0.7.0`、PWA `0.0.68`、`@yefengr/pi-worktree` `0.4.0`。私有协议包 `0.4.0` 随 Host 和 PWA 构建，不单独发布。Relay 无需升级。
+
+在同级 `pi-extensions` 仓库准备配套的 `pi-worktree` 源码和依赖。完成根构建后执行 `node host/test/manual/workspace-smoke.mjs ../pi-extensions/packages/pi-worktree/index.ts`。该验证使用临时 Git 仓库、临时 Pi profile、loopback Relay 和模型替身，覆盖命令及工具的创建、迁移、一次续跑、停止恢复、返回和移除。不要用已安装的个人副本替代验收目标。
+
+切换窗口内先停止新操作，等待在途迁移或清理结算并正常停止受管 Worker，再备份 Host 状态与原生会话。同步切换 Host、工作树扩展及 PWA，刷新所有客户端后再开放使用。Relay 仍透明转发。旧组件不识别新增的严格字段，不能混跑。回退需使用成套组件和匹配的切换前状态；先核对切换后的会话与目录变化，保留全部原生文件，不用删除配对、授权或 `unknown` 登记来恢复服务。
+
 ## 拓扑与环境变量
 
 | 组件 | 对公网入口 | 容器设置 |
