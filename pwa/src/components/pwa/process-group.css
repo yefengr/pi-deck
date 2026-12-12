@@ -1,11 +1,10 @@
 /* 过程组：固定左状态槽、同字号单行省略，以及只出现在相邻明细之间的短竖线。
    所有规则都限定在 .pwa-root .pwa-process-group 内，不影响时间线外复用的工具行样式。 */
-.pwa-root .pwa-process-group { min-width: 0; }
+.pwa-root .pwa-process-group { min-width: 0; --pwa-process-press-duration: var(--pwa-duration-press-out); }
 
-/* 仅交互组头收在正文行盒内；静态空思考与展开明细保留原来的尺寸。 */
+/* 组头与静态空思考收在正文行盒内，展开后的阅读入口使用紧凑操作高度。 */
 .pwa-root .pwa-process-group > button.pwa-process-head {
   position: relative;
-  --pwa-process-press-duration: var(--pwa-duration-press-out);
   min-height: var(--pwa-timeline-slot);
   padding-block: 0;
   line-height: var(--pwa-timeline-slot);
@@ -13,21 +12,24 @@
 }
 /* 工具的 font 简写会重设行高，组头里的正文角色同样使用正文行盒。 */
 .pwa-root .pwa-process-group > button.pwa-process-head :is(.pwa-tool-target, .pwa-tool-context, .pwa-tool-range, .pwa-tool-diff) { line-height: var(--pwa-timeline-slot); }
-/* 中性色逐项加强，避免子节点自己的 color 盖过反馈；状态色与内容 opacity 动画不变。 */
-.pwa-root .pwa-process-group > button.pwa-process-head :is(.pwa-process-summary, .pwa-process-thinking-heading, .pwa-process-more, .pwa-tool-context, .pwa-tool-range, .pwa-timeline-chevron, .pwa-process-status-slot:not(.pwa-process-status-running):not(.pwa-process-status-error), .pwa-process-status-preparing, .pwa-process-alert:not(.pwa-process-alert-error)) {
+/* 组头与明细只加强中性前景；状态色、增删行色与内容 opacity 动画不变。 */
+.pwa-root .pwa-process-group button :is(.pwa-process-summary, .pwa-process-thinking-heading, .pwa-thinking-tail, .pwa-process-more, .pwa-tool-context, .pwa-tool-range, .pwa-process-alert:not(.pwa-process-alert-error)) {
   color: var(--pwa-process-foreground, var(--pwa-secondary));
+  transition: color var(--pwa-process-press-duration) var(--pwa-ease-standard);
 }
 /* 状态槽换色立即生效，只由现有交叉淡化交接；按压不额外插入状态色过渡。 */
-.pwa-root .pwa-process-group > button.pwa-process-head :is(.pwa-process-summary, .pwa-process-thinking-heading, .pwa-process-more, .pwa-tool-context, .pwa-tool-range, .pwa-process-alert:not(.pwa-process-alert-error)) { transition: color var(--pwa-process-press-duration) var(--pwa-ease-standard); }
-.pwa-root .pwa-process-group > button.pwa-process-head .pwa-tool-target {
+.pwa-root .pwa-process-group button :is(.pwa-timeline-chevron, .pwa-process-status-slot:not(.pwa-process-status-running):not(.pwa-process-status-error), .pwa-process-status-preparing, .pwa-tool-status:not(.pwa-tool-status-running):not(.pwa-tool-status-error), .pwa-tool-status-preparing) {
+  color: var(--pwa-process-foreground, var(--pwa-secondary));
+}
+.pwa-root .pwa-process-group button .pwa-tool-target {
   color: var(--pwa-process-foreground, var(--pwa-soft-ink));
   transition: color var(--pwa-process-press-duration) var(--pwa-ease-standard);
 }
 .pwa-root .pwa-process-group > button.pwa-process-head .pwa-timeline-chevron { transition: color var(--pwa-process-press-duration) var(--pwa-ease-standard), transform var(--pwa-duration-collapse-out) var(--pwa-ease-content); }
 .pwa-root .pwa-process-group > button.pwa-process-head[aria-expanded="true"] .pwa-timeline-chevron { transition-duration: var(--pwa-process-press-duration), var(--pwa-duration-collapse-in); }
-.pwa-root .pwa-process-group > button.pwa-process-head[data-pwa-pressed]:not(:disabled):not([data-disabled]) { --pwa-process-foreground: var(--pwa-ink); --pwa-process-press-duration: var(--pwa-duration-press-in); }
+.pwa-root .pwa-process-group button:is(.pwa-process-head, .pwa-tool-action, .pwa-thinking-process-row-action)[data-pwa-pressed]:not(:disabled):not([data-disabled]) { --pwa-process-foreground: var(--pwa-ink); --pwa-process-press-duration: var(--pwa-duration-press-in); }
 @media (hover: hover) {
-  .pwa-root .pwa-process-group > button.pwa-process-head:active:hover:not(:disabled):not([data-disabled]) { --pwa-process-foreground: var(--pwa-ink); --pwa-process-press-duration: var(--pwa-duration-press-in); }
+  .pwa-root .pwa-process-group button:is(.pwa-process-head, .pwa-tool-action, .pwa-thinking-process-row-action):active:hover:not(:disabled):not([data-disabled]) { --pwa-process-foreground: var(--pwa-ink); --pwa-process-press-duration: var(--pwa-duration-press-in); }
 }
 .pwa-root .pwa-process-group > button.pwa-process-head:focus-visible { outline: none; }
 .pwa-root .pwa-process-group > button.pwa-process-head:focus-visible::after {
@@ -79,31 +81,35 @@
 .pwa-root .pwa-process-group .pwa-process-alert-error { color: var(--pwa-error); }
 
 /* 单个空思考的静态痕迹：无按钮、无箭头、无明细壳；图标槽为 1em，间隔为 8px。 */
-.pwa-root .pwa-process-group .pwa-process-head-static { display: flex; align-items: center; gap: var(--pwa-space-xs); min-height: var(--pwa-hit-target); color: var(--pwa-secondary); font-style: italic; }
+.pwa-root .pwa-process-group .pwa-process-head-static { display: flex; align-items: center; gap: var(--pwa-space-xs); min-height: var(--pwa-timeline-slot); color: var(--pwa-secondary); font-style: italic; }
 
-/* 明细：行紧邻排列、行间不留空隙，子行不再叠加时间线外边距。
-   行高与常规按钮同一判定：纯细指针且可悬停时为 36，存在粗指针或不可悬停时保持 44 点击区。 */
+/* 明细：行紧邻排列、行间不留空隙，子行不再叠加时间线外边距。 */
 /* 扩开横向裁切边界给外焦点框留空间，等量补回内边距，保持行宽与文字对齐。
    上下留白放在被裁切的内容里，不阻碍折叠网格收至 0。 */
 .pwa-root .pwa-process-group .pwa-process-details { min-width: 0; margin-inline: calc(-1 * var(--pwa-space-pair)); }
 .pwa-root .pwa-process-group .pwa-process-entries { min-width: 0; display: grid; gap: 0; padding: var(--pwa-space-pair); isolation: isolate; }
 .pwa-root .pwa-process-group .pwa-process-entry { position: relative; min-width: 0; }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-timeline-row { margin: 0; }
-.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { min-height: var(--pwa-button-height); font-size: var(--pwa-text-body); }
-/*
- * 竖线居中于相邻两行图标之间的断口（行高减图标，行间无空隙），只连接相邻明细；
- * 长度取断口一半再加 2，两端留白随行高收放：44 行断口 28、竖线 16，36 行断口 20、竖线 12。
- */
+.pwa-root .pwa-process-group .pwa-process-entry :is(.pwa-tool-action, .pwa-thinking-process-row-action) {
+  min-height: var(--pwa-timeline-action);
+  padding-block: 0;
+  background: transparent;
+}
+/* 100% 为本行实际高度。相邻图标断口为两行平均高度减图标；中点偏离行界两行高度差的 1/4。 */
 .pwa-root .pwa-process-group .pwa-process-entry + .pwa-process-entry::before {
+  --pwa-process-previous-height: var(--pwa-timeline-action);
+  --pwa-process-line-height: calc((100% + var(--pwa-process-previous-height) - 2 * var(--pwa-icon-inline)) / 4 + 2px);
   content: "";
   position: absolute;
+  font-size: var(--pwa-text-body);
   left: calc(var(--pwa-icon-inline) / 2 - 0.5px);
-  top: calc((var(--pwa-icon-inline) - var(--pwa-button-height)) / 4 - 1px);
+  top: calc((100% - var(--pwa-process-previous-height)) / 4 - var(--pwa-process-line-height) / 2);
   width: 1px;
-  height: calc((var(--pwa-button-height) - var(--pwa-icon-inline)) / 2 + 2px);
+  height: var(--pwa-process-line-height);
   background: var(--pwa-line);
   pointer-events: none;
 }
+.pwa-root .pwa-process-group .pwa-process-entry:has(.pwa-thinking-process-row-static) + .pwa-process-entry::before { --pwa-process-previous-height: var(--pwa-timeline-slot); }
 /* 外焦点框盖在本行连接线上；仅抬起焦点行，避免下一个兄弟的连接线再盖住下边框。 */
 .pwa-root .pwa-process-group .pwa-process-entry :is(.pwa-tool-action, .pwa-thinking-process-row-action):focus-visible { position: relative; }
 .pwa-root .pwa-process-group .pwa-process-entry:has(:is(.pwa-tool-action, .pwa-thinking-process-row-action):focus-visible) { z-index: 1; }
@@ -114,10 +120,9 @@
 
 /* 工具明细：图标移到左侧图标列，状态文字留给读屏，现有 aria-label 不变。
    成功时图标表示工具类型、用中性色；失败时图标与动词都用错误色。 */
-.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr); }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr); font-size: var(--pwa-text-body); }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status { grid-area: 1 / 1; justify-content: center; min-width: var(--pwa-icon-inline); font: inherit; }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status > span { display: none; }
-.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status-complete { color: var(--pwa-secondary); }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy { grid-area: 1 / 2; }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy strong { max-width: 45%; font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-card-error .pwa-tool-action-copy strong { color: var(--pwa-error); }
@@ -132,12 +137,11 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: var(--pwa-button-height);
   display: grid;
   grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr);
   align-items: center;
   gap: var(--pwa-space-xs);
-  padding: 4px 0;
+  padding: 0;
   border: 0;
   border-radius: var(--pwa-radius-md);
   color: var(--pwa-secondary);
@@ -145,11 +149,9 @@
   font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
   text-align: left;
 }
-.pwa-root .pwa-process-group .pwa-thinking-process-row-action { cursor: pointer; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
-@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-process-row-action:hover { background: var(--pwa-hover); } }
-@media (hover: hover) { .pwa-root .pwa-process-group .pwa-thinking-process-row-action:active { background: var(--pwa-hover); } }
+.pwa-root .pwa-process-group .pwa-thinking-process-row-action { cursor: pointer; }
 .pwa-root .pwa-process-group .pwa-thinking-process-row-action:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
-.pwa-root .pwa-process-group .pwa-thinking-process-row-static { cursor: default; }
+.pwa-root .pwa-process-group .pwa-thinking-process-row-static { min-height: var(--pwa-timeline-slot); cursor: default; }
 
 /*
  * 尾部与开头摘要同列对齐；溢出时借用本行的空图标槽渐隐，最新内容贴右。

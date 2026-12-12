@@ -1,6 +1,12 @@
-/* 附属行与正文共用单行行盒，交互命中也留在本行内。 */
+/* 阅读行跟随正文；时间线内的紧凑操作单独设下限，特大字号不裁切。 */
 .pwa-root {
   --pwa-timeline-slot: calc(var(--pwa-text-body) * var(--pwa-leading-body));
+  --pwa-timeline-action-min: 36px;
+  --pwa-timeline-action: max(var(--pwa-timeline-slot), var(--pwa-timeline-action-min));
+}
+/* 仅纯鼠标等可悬停的细指针使用较小的操作档，混合输入保留触控尺寸。 */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .pwa-root { --pwa-timeline-action-min: 32px; }
 }
 
 /* 思考与工具状态行：无分割线，以行间留白与对齐区分；手动展开／收起使用轻量高度伸缩。 */
@@ -33,11 +39,7 @@
   background: transparent;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard);
 }
-/* 悬停与 :active 底色只给有真实悬停的设备；触屏点击后不残留，按下态由 data-pwa-pressed 延迟给出（见 pwa-controls.css）。 */
-@media (hover: hover) { .pwa-timeline-toggle:hover { background: var(--pwa-hover); } }
-@media (hover: hover) { .pwa-timeline-toggle:active { background: var(--pwa-hover); } }
 .pwa-timeline-toggle:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 0; }
 /* 收起时向右的箭头字形在 16 图标框内右侧留约 5，抵消后与阅读列右缘、气泡右缘对齐（展开转为向下时仍不越出 1px 以上）。 */
 .pwa-timeline-chevron { width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); margin-inline-end: -5px; color: var(--pwa-secondary); transition: transform var(--pwa-duration-collapse-out) var(--pwa-ease-content); }

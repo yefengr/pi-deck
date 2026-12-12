@@ -2,6 +2,7 @@ import { expect } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
+import { timelineActionHeight } from "@/test/browser/button-height";
 import { touch, touchOrigin } from "@/test/browser/swipe";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import { createDemoImage } from "./shared/demo-data";
@@ -81,9 +82,21 @@ sceneTest("mobile", "触屏抽屉沿用相同会话行和外焦点框", async ()
   await captureScene("mobile-session-navigation-focus", { settleSelector: ".pwa-session-sheet" });
 });
 
-async function showThreeTurns(layout: SceneLayout) {
+async function showThreeTurns(layout: SceneLayout, { mixedDetails = false } = {}) {
   await mountSessionWorkspace(layout, { dark: layout === "mobile", largeText: layout === "desktop" });
-  await ready(await defaultSession(), visualReviewConversation());
+  const events = visualReviewConversation();
+  if (mixedDetails) {
+    // 在 Read 与 Run 之间对照静态空思考和可阅读思考，检查不同高度交界处的连接线。
+    const read = events[1];
+    if (read?.kind !== "tool" || !read.group_id) throw new Error("混排场景需要第一轮工具调用");
+    events.splice(2, 0, {
+      kind: "assistant", status: "complete", session_id: read.session_id, leaf_id: read.leaf_id,
+      group_id: read.group_id, timestamp: read.timestamp, event_id: "review-thinking", event_seq: 3,
+      blocks: [{ type: "thinking", text: "" }, { type: "thinking", text: "**核对会话锁的释放时机**\n查看刷新异常时的处理。" }],
+    });
+    events.forEach((event, index) => { event.event_seq = index + 1; });
+  }
+  await ready(await defaultSession(), events);
   const timeline = document.querySelector<HTMLElement>(".pwa-message-list")!;
   await expect.poll(() => timeline.querySelectorAll(".pwa-turn-meta").length).toBe(3);
   const head = timeline.querySelector<HTMLButtonElement>(".pwa-process-head")!;
@@ -136,37 +149,66 @@ sceneTest("mobile", "窄屏同一轮正文紧接上下折叠工具组", async ()
   await captureScene("mobile-collapsed-process-spacing");
 });
 
-async function pressProcessHead(layout: SceneLayout) {
-  const head = await showCompactProcessSpacing(layout);
-  const foreground = head.querySelector(".pwa-timeline-chevron")!;
-  const restingColor = getComputedStyle(foreground).color;
-  const rect = head.getBoundingClientRect();
+async function capturePressed(layout: SceneLayout, target: HTMLButtonElement, capture: () => Promise<void>, foreground?: Element) {
+  const restingColor = foreground && getComputedStyle(foreground).color;
+  const rect = target.getBoundingClientRect();
   const frame = window.frameElement!.getBoundingClientRect();
   const point = { x: frame.left + (rect.left + rect.width / 2) * frame.width / innerWidth,
     y: frame.top + (rect.top + rect.height / 2) * frame.height / innerHeight };
-  const mouse = (type: "mousePressed" | "mouseReleased") => cdp().send("Input.dispatchMouseEvent", { type, ...point, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
-  if (layout === "mobile") await touch("touchStart", [touchOrigin(head)]);
-  else await mouse("mousePressed");
+  if (layout === "mobile") await touch("touchStart", [touchOrigin(target)]);
+  else await cdp().send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", buttons: 1, clickCount: 1 });
   try {
-    await expect.poll(() => layout === "mobile" ? head.hasAttribute("data-pwa-pressed") : head.matches(":active")).toBe(true);
-    await expect.poll(() => getComputedStyle(foreground).color).not.toBe(restingColor);
-    expect(getComputedStyle(head).backgroundColor).toBe("rgba(0, 0, 0, 0)");
-    return { release: async () => { if (layout === "mobile") await touch("touchCancel", []); else await mouse("mouseReleased"); } };
-  } catch (error) {
-    if (layout === "mobile") await touch("touchCancel", []); else await mouse("mouseReleased");
-    throw error;
+    await expect.poll(() => layout === "mobile" ? target.hasAttribute("data-pwa-pressed") : target.matches(":active")).toBe(true);
+    if (foreground) {
+      await expect.poll(() => getComputedStyle(foreground).color).not.toBe(restingColor);
+      expect(getComputedStyle(target).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    } else {
+      await expect.poll(() => getComputedStyle(target, "::before").backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    }
+    await capture();
+  } finally {
+    // 在控件外松开，避免触发复制或打开阅读器。
+    if (layout === "mobile") await touch("touchCancel", []);
+    else await cdp().send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left", buttons: 0, clickCount: 1 });
   }
 }
 
 sceneTest("desktop", "桌面组头按下只加强前景，回复复制保持行内圆形", async () => {
-  const pressed = await pressProcessHead("desktop");
-  try { await captureScene("desktop-process-head-pressed"); } finally { await pressed.release(); }
+  const head = await showCompactProcessSpacing("desktop");
+  await capturePressed("desktop", head, () => captureScene("desktop-process-head-pressed"), head.querySelector(".pwa-timeline-chevron")!);
 });
 
 sceneTest("mobile", "窄屏深色组头按下只加强前景，回复复制保持行内圆形", async () => {
-  const pressed = await pressProcessHead("mobile");
-  try { await captureScene("mobile-process-head-pressed"); } finally { await pressed.release(); }
+  const head = await showCompactProcessSpacing("mobile");
+  await capturePressed("mobile", head, () => captureScene("mobile-process-head-pressed"), head.querySelector(".pwa-timeline-chevron")!);
 });
+
+async function captureDetailPress(layout: SceneLayout, capture: () => Promise<void>) {
+  await showThreeTurns(layout, { mixedDetails: true });
+  await expect.element(page.getByText("核对会话锁的释放时机", { exact: true })).toBeVisible();
+  expect(document.querySelector(".pwa-thinking-process-row-static")).not.toBeNull();
+  const row = document.querySelector<HTMLButtonElement>(".pwa-process-details .pwa-tool-action")!;
+  await capturePressed(layout, row, capture, row.querySelector(".pwa-tool-target")!);
+}
+
+sceneTest("desktop", "桌面工具明细按下只加强前景", () =>
+  captureDetailPress("desktop", () => captureScene("desktop-process-detail-pressed")));
+sceneTest("mobile", "窄屏深色工具明细按下只加强前景", () =>
+  captureDetailPress("mobile", () => captureScene("mobile-process-detail-pressed")));
+
+async function captureReplyCopyPress(layout: SceneLayout, capture: () => Promise<void>) {
+  await showCompactProcessSpacing(layout);
+  const copy = document.querySelector<HTMLButtonElement>(".pwa-turn-copy")!;
+  const { width, height } = copy.getBoundingClientRect();
+  const size = timelineActionHeight();
+  expect([width, height]).toEqual([size, size]);
+  await capturePressed(layout, copy, capture);
+}
+
+sceneTest("desktop", "桌面时间旁复制按钮的圆形按压反馈", () =>
+  captureReplyCopyPress("desktop", () => captureScene("desktop-turn-copy-pressed")));
+sceneTest("mobile", "窄屏时间旁复制按钮的圆形按压反馈", () =>
+  captureReplyCopyPress("mobile", () => captureScene("mobile-turn-copy-pressed")));
 
 async function showProcessFocus(layout: SceneLayout) {
   await showThreeTurns(layout);

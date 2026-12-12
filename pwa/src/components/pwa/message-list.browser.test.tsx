@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import { buttonHeight } from "@/test/browser/button-height";
+import { timelineActionHeight } from "@/test/browser/button-height";
 import { MessageList } from "./message-list";
 import { toolHeaderSummary, toolInlineText } from "./tool-presentation";
 import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
@@ -1079,7 +1079,7 @@ test.each([1280, 390])("reply and process groups align without inline details in
       expect(entries).toHaveLength(4);
       for (const action of entries) {
         const rect = action.getBoundingClientRect();
-        expect(Math.round(rect.height)).toBeGreaterThanOrEqual(Math.round(buttonHeight()));
+        expect(rect.height).toBeCloseTo(timelineActionHeight(), 1);
         expect(Math.round(rect.left)).toBe(replyLeft);
         expect(Math.round(rect.right)).toBeLessThanOrEqual(width);
         expect(action.hasAttribute("aria-expanded")).toBe(false);
@@ -1197,7 +1197,7 @@ test.each([1280, 390])("completed process groups summarize calls with a right ch
       expect(list.textContent).not.toContain("Requested changes");
       expect(list.textContent).not.toContain("Tests passed: 12");
       for (const action of document.querySelectorAll<HTMLElement>(".pwa-tool-card .pwa-tool-action")) {
-        expect(Math.round(action.getBoundingClientRect().height)).toBeGreaterThanOrEqual(Math.round(buttonHeight()));
+        expect(action.getBoundingClientRect().height).toBeCloseTo(timelineActionHeight(), 1);
         expect(Math.round(action.getBoundingClientRect().left)).toBe(Math.round(group.getBoundingClientRect().left));
         // 子项与组头同用正文字号，层级靠状态槽与短竖线区分。
         expect(getComputedStyle(action.querySelector("strong")!).fontSize).toBe("16px");
@@ -1760,7 +1760,7 @@ test.each([1280, 390])("only directly adjacent same-turn reply and process edges
     expect(middleGaps()).toEqual(compactGaps);
     const bodyLineHeight = parseFloat(getComputedStyle(middle!).lineHeight);
     for (const head of heads) expect(head.getBoundingClientRect().height).toBeCloseTo(bodyLineHeight, 1);
-    expect(trace.getBoundingClientRect().height).toBe(44);
+    expect(trace.getBoundingClientRect().height).toBeCloseTo(bodyLineHeight, 1);
     expect(middle!.getBoundingClientRect().height).toBe(earlier!.getBoundingClientRect().height);
 
     for (const head of heads) {

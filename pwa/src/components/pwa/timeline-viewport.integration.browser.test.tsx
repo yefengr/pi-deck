@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import { buttonHeight } from "@/test/browser/button-height";
+import { timelineActionHeight } from "@/test/browser/button-height";
 import { pinMechanismMotion, unpinMechanismMotion } from "@/test/browser/motion";
 import { useTimelineViewport, type TimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -523,13 +523,9 @@ test.each(activityCases)("a running Thinking group enters above the activity slo
   const history = answer("live-output", paragraphs("Earlier", 30));
   const { screen, list, update, viewport } = await renderTimeline([history]);
   try {
-    // 活动区与过程组头共用正文视觉槽，运行期间一直在末尾占位，热区独立向外扩展。
+    // 活动区与组头一直按正文单行占位，不跟随紧凑操作高度。
     const slot = list.querySelector<HTMLElement>(".pwa-turn-activity")!;
-    const style = getComputedStyle(slot);
-    const expectedSlot = Math.max(
-      Number.parseFloat(style.fontSize) * Number.parseFloat(style.getPropertyValue("--pwa-leading-body")),
-      buttonHeight() - 2 * Number.parseFloat(style.getPropertyValue("--pwa-space-status")),
-    );
+    const expectedSlot = parseFloat(getComputedStyle(list.querySelector(".pwa-message.assistant")!).lineHeight);
     expect(slot.getBoundingClientRect().height).toBeCloseTo(expectedSlot, 1);
     expect(getComputedStyle(slot).fontSize).toBe("16px");
     for (const thinking of [true, false, true]) {
@@ -781,14 +777,12 @@ async function renderProtectedTimeline(items: TimelineViewItem[]) {
 }
 
 /**
- * 收起场景按 44px 明细行设计：组的总高度决定是否需要滚动、组头是否越出顶边。
- * 纯细指针下明细行为 36（DESIGN「按钮尺寸」），按实际行高补足成员数，保持组的总高度不随指针类型变化。
+ * 收起场景按 44px 明细行设计；按当前操作高度补足成员数，保留组头越出顶边等测试前提。
  */
 function membersFor(count: number): number {
   const style = getComputedStyle(document.documentElement);
   const designed = Number.parseFloat(style.getPropertyValue("--pwa-hit-target"));
-  const row = Number.parseFloat(style.getPropertyValue("--pwa-button-height"));
-  return designed > 0 && row > 0 ? Math.ceil(count * designed / row) : count;
+  return Math.ceil(count * designed / timelineActionHeight());
 }
 
 function collapsingRun(options: { reply?: boolean; runningLast?: boolean; toolCount?: number } = {}) {

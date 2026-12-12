@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **145 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **149 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -41,6 +41,8 @@
 | 多轮对话 | [三轮对话与展开的工具组（大字号）](session/desktop-multi-turn-spacing.png) | [窄屏三轮对话（深色）](session/mobile-multi-turn-spacing.png) |
 | 同轮工具组与正文 | [正文与上下折叠工具组](session/desktop-collapsed-process-spacing.png) | [窄屏正文与上下折叠工具组（深色）](session/mobile-collapsed-process-spacing.png) |
 | 组头前景按压 | [按下无底色，行内圆形复制](session/desktop-process-head-pressed.png) | [窄屏深色按下与行内圆形复制](session/mobile-process-head-pressed.png) |
+| 明细前景按压 | [紧凑工具行按下无底色](session/desktop-process-detail-pressed.png) | [窄屏深色工具行按下无底色](session/mobile-process-detail-pressed.png) |
+| 回复复制按压 | [时间旁的圆形反馈](session/desktop-turn-copy-pressed.png) | [窄屏深色复制按钮按住状态](session/mobile-turn-copy-pressed.png) |
 | 会话换代 | [正在新建，旧对话保留至交接](session/desktop-new-session-in-progress.png) · [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [正在新建](session/mobile-new-session-in-progress.png) · [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
 | 会话状态与反馈 | [上下文占用告警](session/desktop-context-warning.png) · [会话内局部错误](session/desktop-local-status-error.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
 | 运行与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |

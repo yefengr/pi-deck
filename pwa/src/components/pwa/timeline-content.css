@@ -48,11 +48,15 @@
 .pwa-turn-meta-copy { gap: var(--pwa-space-status); }
 .pwa-ui-scope .pwa-icon-button.pwa-turn-copy {
   flex: none;
-  width: var(--pwa-timeline-slot);
-  min-width: var(--pwa-timeline-slot);
-  height: var(--pwa-timeline-slot);
-  min-height: var(--pwa-timeline-slot);
+  width: var(--pwa-timeline-action);
+  min-width: var(--pwa-timeline-action);
+  height: var(--pwa-timeline-action);
+  min-height: var(--pwa-timeline-action);
+  /* 首行仍占一个正文行高的方槽。围绕原中心借用四周留白，不挤压时间或改变交接位置。 */
+  margin: calc((var(--pwa-timeline-slot) - var(--pwa-timeline-action)) / 2);
 }
+/* 触屏可能不保留 :active；减少动态效果时也需要可见的圆形反馈。 */
+.pwa-ui-scope .pwa-turn-copy[data-pwa-pressed]:not(:disabled):not([data-disabled])::before { background: var(--pwa-neutral-active); }
 .pwa-turn-status-error { color: var(--pwa-error); }
 /* 与过程组组头保持相同的字号、字重、高度和外边距；运行色与左侧图标一致，保持正体，不与思考标题共用斜体。 */
 .pwa-thinking-status { box-sizing: border-box; display: flex; align-items: center; gap: var(--pwa-space-status); min-height: var(--pwa-hit-target); margin: 6px 0; color: var(--pwa-running); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }

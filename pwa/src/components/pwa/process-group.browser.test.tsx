@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import { buttonHeight } from "@/test/browser/button-height";
+import { timelineActionHeight } from "@/test/browser/button-height";
 import { resetTouch, touch, touchOrigin } from "@/test/browser/swipe";
 import { PRESS_ROW_DELAY_MS, PRESS_ROW_SLOP_PX } from "./use-pwa-press-feedback";
 import { getLanguageState } from "@/lib/i18n/locale";
@@ -134,6 +134,28 @@ test("running groups mount as one header with one viewport identity and no entry
   expect(view.root().querySelectorAll(".pwa-thinking-process-row .pwa-text-plain, .pwa-process-entry pre")).toHaveLength(0);
 });
 
+function pointerPoint(element: Element) {
+  const { x, y } = touchOrigin(element);
+  const point = { x, y };
+  let frame: Window = window;
+  while (frame.frameElement) {
+    const bounds = frame.frameElement.getBoundingClientRect();
+    point.x = bounds.left + point.x * bounds.width / frame.innerWidth;
+    point.y = bounds.top + point.y * bounds.height / frame.innerHeight;
+    frame = frame.parent;
+  }
+  return point;
+}
+function expectTransparent(button: Element) {
+  for (const node of [button, ...button.querySelectorAll("span, strong, svg")]) {
+    for (const pseudo of [null, "::before", "::after"]) {
+      const style = getComputedStyle(node, pseudo);
+      expect(style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(style.backgroundImage).toBe("none");
+    }
+  }
+  expect(getComputedStyle(button).opacity).toBe("1");
+}
 const foregroundCases = [false, true].flatMap(touch => ["light", "dark"].map(theme => ({ touch, theme })));
 test.each(foregroundCases)("group head uses foreground-only real pointer feedback and preserves content motion (touch=$touch, $theme)", async ({ touch: isTouch, theme }) => {
   await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: isTouch, maxTouchPoints: 1 });
@@ -150,16 +172,7 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
   const semantic = [...head.querySelectorAll(".pwa-process-status-running, .pwa-process-alert-error")];
   expect(semantic).toHaveLength(2);
   const statusColors = semantic.map(color);
-  const transparent = () => {
-    for (const node of [head, ...head.querySelectorAll("span, svg")]) {
-      for (const pseudo of [null, "::before", "::after"]) {
-        const style = getComputedStyle(node, pseudo);
-        expect(style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
-        expect(style.backgroundImage).toBe("none");
-      }
-    }
-    expect(getComputedStyle(head).opacity).toBe("1");
-  };
+  const transparent = () => expectTransparent(head);
   const pressed = () => head.hasAttribute("data-pwa-pressed");
   const origin = touchOrigin(head);
   await userEvent.keyboard("{Tab}");
@@ -176,15 +189,7 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
   }
   // 鼠标按下用真实浏览器输入，触摸标记由既有延迟 hook 生成。
   if (!isTouch) {
-    const point = { x: origin.x, y: origin.y };
-    let frame: Window = window;
-    while (frame.frameElement) {
-      const bounds = frame.frameElement.getBoundingClientRect();
-      point.x = bounds.left + point.x * bounds.width / frame.innerWidth;
-      point.y = bounds.top + point.y * bounds.height / frame.innerHeight;
-      frame = frame.parent;
-    }
-    await cdp().send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point });
+    await cdp().send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...pointerPoint(head) });
   }
   await expect.poll(() => color(arrow)).not.toBe(resting.arrow);
   await expect.poll(() => color(target())).not.toBe(resting.target);
@@ -228,14 +233,7 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
       });
     });
     observeTap.observe(head, { attributes: true, attributeFilter: ["data-pwa-pressed"] });
-    const tapPoint = touchOrigin(head);
-    let tapFrame: Window = window;
-    while (tapFrame.frameElement) {
-      const bounds = tapFrame.frameElement.getBoundingClientRect();
-      tapPoint.x = bounds.left + tapPoint.x * bounds.width / tapFrame.innerWidth;
-      tapPoint.y = bounds.top + tapPoint.y * bounds.height / tapFrame.innerHeight;
-      tapFrame = tapFrame.parent;
-    }
+    const tapPoint = pointerPoint(head);
     // 一次 CDP 手势确定轻点时长，避免两次 RPC 的往返把短点拖成长按。
     await cdp().send("Input.synthesizeTapGesture", { x: tapPoint.x, y: tapPoint.y, duration: 30, gestureSourceType: "touch" });
     await expect.poll(() => sawTap).toBe(true);
@@ -253,6 +251,52 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
     transparent();
   }
   await view.screen.unmount();
+});
+
+test.each(foregroundCases)("detail rows only strengthen neutral foreground on press and restore it on release (touch=$touch, $theme)", async ({ touch: isTouch, theme }) => {
+  await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: isTouch, maxTouchPoints: 1 });
+  await page.viewport(isTouch ? 390 : 1280, 900);
+  const edit: ToolEntry = { kind: "tool", key: "edit", value: {
+    ...scope, kind: "tool", event_id: "edit", timestamp: 1, tool_call_id: "edit", tool: "edit", args: { path: "src/check.ts" }, truncated: false,
+    status: "complete", result: { details: { patch: "--- a/check.ts\n+++ b/check.ts\n@@ -1 +1 @@\n-old\n+new\n" } },
+  } };
+  const view = await harness({ entries: [{ ...thinking("Earlier", false), key: "earlier" }, edit, tool("failed", "error"), tool("running"), thinking()] });
+  document.documentElement.setAttribute("data-mantine-color-scheme", theme);
+  await openDetails(view);
+  const details = view.root().querySelector(".pwa-process-entries")!;
+  const color = (node: Element) => getComputedStyle(node).color;
+  const ink = color(details.querySelector(".pwa-tool-card-complete strong")!);
+  const semantic = [...details.querySelectorAll(".pwa-tool-status-running, .pwa-tool-status-error, .pwa-tool-card-error strong, .pwa-tool-diff-add, .pwa-tool-diff-remove")];
+  expect(semantic).toHaveLength(5);
+  const statusColors = semantic.map(color);
+  const buttons = [...details.querySelectorAll("button")];
+  expect(buttons).toHaveLength(5);
+  expect(buttons.at(-1)!.querySelector(".pwa-thinking-tail")).not.toBeNull();
+  for (const button of buttons) {
+    const neutral = [...button.querySelectorAll(".pwa-process-thinking-heading, .pwa-thinking-tail, .pwa-process-status-slot:has(svg), .pwa-tool-status-complete, .pwa-tool-target, .pwa-tool-context")];
+    expect(neutral.length).toBeGreaterThan(0);
+    const resting = neutral.map(color);
+    expect(resting).not.toContain(ink);
+    expect(rect(button).height).toBeCloseTo(timelineActionHeight(), 1);
+    if (isTouch) {
+      await touch("touchStart", [touchOrigin(button)]);
+      await expect.poll(() => button.hasAttribute("data-pwa-pressed")).toBe(true);
+    } else {
+      await userEvent.hover(button);
+      expectTransparent(button);
+      await cdp().send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...pointerPoint(button) });
+    }
+    await expect.poll(() => neutral.map(color)).toEqual(neutral.map(() => ink));
+    expect(semantic.map(color)).toEqual(statusColors);
+    expectTransparent(button);
+    if (isTouch) await touch("touchEnd", []);
+    else await cdp().send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...pointerPoint(button) });
+    expectTransparent(button);
+    await expect.poll(() => neutral.map(color)).toEqual(resting);
+    expect(semantic.map(color)).toEqual(statusColors);
+    expectTransparent(button);
+  }
+  expect(view.read).toHaveBeenCalledTimes(buttons.length);
 });
 
 test("collapsed header switches immediately to the latest still-running item and never replays finished calls", async () => {
@@ -375,7 +419,9 @@ test("Thinking and tool rows retain their full-row reader trigger and empty trac
   const toolButton = view.root().querySelector<HTMLButtonElement>(".pwa-tool-card button")!;
   await page.elementLocator(toolButton).click();
   expect(view.read).toHaveBeenLastCalledWith(view.snapshot().groups[0]!.entries[1], toolButton);
+  const bodyLineHeight = parseFloat(getComputedStyle(view.head()).lineHeight);
   view.update({ entries: [thinking("", false)], live: false, running: false, ended: true });
+  expect(rect(view.root()).height).toBeCloseTo(bodyLineHeight, 1);
   expect(view.root().querySelectorAll("button")).toHaveLength(0);
   expect(view.root().querySelectorAll(".pwa-collapse, .pwa-timeline-chevron")).toHaveLength(0);
   expect(view.root().textContent).toBe(en.timeline.thinkingTrace);
@@ -436,12 +482,12 @@ test.each(sizes)("short connectors, fixed left status slots and single-line rows
   const entries = [...view.root().querySelectorAll<HTMLElement>(".pwa-process-entry")];
   expect(entries).toHaveLength(3);
   const slots = entries.map(entry => entry.querySelector<HTMLElement>(".pwa-process-status-slot, .pwa-tool-status")!);
-  // 组头收在正文行盒内，明细仍保留当前设备的按钮高度。
-  const rowHeight = buttonHeight();
+  // 组头收在正文行盒内，可点击明细使用紧凑操作高度。
+  const rowHeight = timelineActionHeight();
   expect(rect(view.head()).height).toBeCloseTo(parseFloat(getComputedStyle(view.head()).lineHeight), 1);
   for (const [index, entry] of entries.entries()) {
     const control = entry.querySelector<HTMLElement>("button")!;
-    expect(round(rect(control).height)).toBe(round(rowHeight));
+    expect(rect(control).height).toBeCloseTo(rowHeight, 1);
     expect(round(rect(control).width)).toBe(round(rect(entry).width));
     const font = Number.parseFloat(getComputedStyle(control).fontSize);
     expect(round(rect(slots[index]!).width)).toBe(round(font));
@@ -472,7 +518,7 @@ test.each(sizes)("short connectors, fixed left status slots and single-line rows
   expect(round(rect(view.root()).right)).toBeLessThanOrEqual(width);
   const color = getComputedStyle(heading).color;
   document.documentElement.setAttribute("data-mantine-color-scheme", theme === "light" ? "dark" : "light");
-  expect(getComputedStyle(heading).color).not.toBe(color);
+  await expect.poll(() => getComputedStyle(heading).color).not.toBe(color);
   document.documentElement.setAttribute("data-mantine-color-scheme", theme);
   if (width === 402) {
     await cdp().send("Input.dispatchMouseEvent", { type: "mouseMoved", x: width - 1, y: 899 });
@@ -617,7 +663,7 @@ test("a running Thinking hands the same focused detail button from its tail to i
   const trigger = row().querySelector<HTMLButtonElement>("button.pwa-thinking-process-row-action")!;
   const height = rect(trigger).height;
   expect(trigger.getAttribute("aria-label")).toBe(en.timeline.readThinking);
-  expectAligned(height, buttonHeight());
+  expectAligned(height, timelineActionHeight());
   trigger.focus();
   await userEvent.keyboard("{Enter}");
   expect(view.read).toHaveBeenCalledWith(expect.objectContaining({ kind: "thinking" }), trigger);
@@ -641,22 +687,34 @@ test("a running Thinking hands the same focused detail button from its tail to i
   expect(row().querySelector(".pwa-thinking-tail")).toBeNull();
 });
 
-test("detail rows sit flush with no gap and the connector stays centered between their icons", async () => {
-  const view = await harness({ entries: [tool("one", "complete"), tool("two", "complete"), tool("three")] });
+test.each([false, true])("detail rows sit flush and connect adjacent icons across static traces (touch=%s)", async isTouch => {
+  await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: isTouch, maxTouchPoints: 1 });
+  const view = await harness({ entries: [tool("one", "complete"), thinking("", false), tool("two", "complete"), tool("three")] });
   await openDetails(view);
   const entries = [...view.root().querySelectorAll<HTMLElement>(".pwa-process-entry")];
-  expect(entries).toHaveLength(3);
-  for (let index = 1; index < entries.length; index += 1) {
-    expect(round(rect(entries[index]!).top - rect(entries[index - 1]!).bottom)).toBe(0);
+  expect(entries).toHaveLength(4);
+  const trace = entries[1]!.querySelector(".pwa-thinking-process-row-static")!;
+  expect(entries[1]!.querySelector("button")).toBeNull();
+  const bodyLineHeight = parseFloat(getComputedStyle(view.head()).lineHeight);
+  expect(rect(trace).height).toBeCloseTo(bodyLineHeight, 1);
+  const container = rect(view.root().querySelector(".pwa-process-entries")!);
+  expect(rect(entries[0]!).top - container.top).toBe(2);
+  expect(container.bottom - rect(entries.at(-1)!).bottom).toBe(2);
+  for (const [index, entry] of entries.entries()) {
+    expect(rect(entry).height).toBeCloseTo(index === 1 ? bodyLineHeight : timelineActionHeight(), 1);
+    if (index === 0) continue;
+    expect(rect(entry).top).toBe(rect(entries[index - 1]!).bottom);
     // 测固定图标槽；运行图标旋转时 SVG 的包围盒会随角度变化。
-    const above = rect(entries[index - 1]!.querySelector(".pwa-tool-status")!);
-    const below = rect(entries[index]!.querySelector(".pwa-tool-status")!);
-    const line = getComputedStyle(entries[index]!, "::before");
-    const top = rect(entries[index]!).top + Number.parseFloat(line.top);
-    // 竖线中点与两图标断口的中点对齐（整像素比较）。
-    expect(round(top + Number.parseFloat(line.height) / 2)).toBe(round((above.bottom + below.top) / 2));
+    const slot = ".pwa-tool-status, .pwa-process-status-slot";
+    const above = rect(entries[index - 1]!.querySelector(slot)!);
+    const below = rect(entry.querySelector(slot)!);
+    const line = getComputedStyle(entry, "::before");
+    const top = rect(entry).top + Number.parseFloat(line.top);
+    const height = Number.parseFloat(line.height);
+    expect(height).toBeCloseTo((below.top - above.bottom) / 2 + 2, 1);
+    expect(top + height / 2).toBeCloseTo((above.bottom + below.top) / 2, 1);
     expect(top).toBeGreaterThan(above.bottom);
-    expect(top + Number.parseFloat(line.height)).toBeLessThan(below.top);
+    expect(top + height).toBeLessThan(below.top);
   }
 });
 
@@ -680,7 +738,7 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
       expectAligned(box.height, Number.parseFloat(getComputedStyle(preview()).lineHeight));
       expectAligned(rect(line()).height, box.height);
       expectAligned(box.top - button.top, button.bottom - box.bottom);
-      expectAligned(button.height, buttonHeight());
+      expectAligned(button.height, timelineActionHeight());
       const toolButton = rect(verb.closest(".pwa-tool-action")!);
       const toolCopy = rect(verb.parentElement!);
       expectAligned(toolCopy.top - toolButton.top, toolButton.bottom - toolCopy.bottom);
@@ -779,7 +837,7 @@ test("a running Thinking with one bold line or only format markers keeps the sam
     expect(entry.querySelector("button")).toBe(action);
     expect(document.activeElement).toBe(action);
     expect(action.querySelector(".pwa-thinking-tail")?.textContent).toBe(shown);
-    expectAligned(rect(entry).height, buttonHeight());
+    expectAligned(rect(entry).height, timelineActionHeight());
   }
 });
 
