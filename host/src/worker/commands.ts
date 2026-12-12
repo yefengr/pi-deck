@@ -8,7 +8,7 @@ type CommandList = Pick<Extract<ServerFrame, { type: 'commands_list' }>, 'comman
 
 export function getExtensionCommand(session: AgentSession, input: string) {
   if (!input.startsWith('/')) return undefined;
-  // SDK 1.7 的命令名只由第一个 ASCII 空格分隔，不修剪或折叠空白。
+  // 当前锁定的 SDK 只用第一个 ASCII 空格分隔命令名，不修剪或折叠空白。
   const space = input.indexOf(' ');
   return session.extensionRunner.getCommand(input.slice(1, space === -1 ? undefined : space));
 }

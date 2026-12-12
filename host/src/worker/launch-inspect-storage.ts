@@ -69,7 +69,7 @@ function authSnapshot(agentDir: string): string | undefined {
 }
 
 async function launchCredentials(agentDir: string, sdkEntry: string): Promise<Credentials> {
-  // 锁定的 SDK 1.7.0 不公开这一存储构造器；在内存后端复用其凭据格式与变量插值。
+  // 锁定的 SDK 1.10.0 不公开这一存储构造器；在内存后端复用其凭据格式与变量插值。
   const { AuthStorage } = await import(new URL('./core/auth-storage.js', sdkEntry).href) as {
     AuthStorage: { fromStorage(backend: AuthBackend): Credentials };
   };
@@ -85,7 +85,7 @@ async function launchCredentials(agentDir: string, sdkEntry: string): Promise<Cr
 }
 
 function skipLegacyNpmProbe(sdk: Sdk): void {
-  // 1.7.0 在 offline 缺包判断前探测历史全局 npm；仅在冷查询进程内切断这一回退。
+  // 1.10.0 在 offline 缺包判断前探测历史全局 npm；仅在冷查询进程内切断这一回退。
   const manager = sdk.DefaultPackageManager.prototype as unknown as { getLegacyGlobalNpmInstallPath?: () => string | undefined };
   if (typeof manager.getLegacyGlobalNpmInstallPath !== 'function') throw new Error('unsupported SDK package resolver');
   manager.getLegacyGlobalNpmInstallPath = () => undefined;

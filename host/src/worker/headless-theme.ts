@@ -1,7 +1,7 @@
 import type { Theme, ThemeBg, ThemeColor } from '@earendil-works/pi-coding-agent';
 import type { Sdk } from './runtime.js';
 
-// RPC 模式没有 TUI；SDK 1.7 的 Theme 要求前景与背景槽位完整，否则扩展调用 fg/bg/style 会抛 Unknown theme color。
+// RPC 模式没有 TUI；当前锁定的 SDK 要求 Theme 的前景与背景槽位完整，否则扩展调用 fg/bg/style 会抛 Unknown theme color。
 // 全部取空字符串表示终端默认色，保持原实现的 no-op 语义（setStatus 本身也是 no-op）。
 const foreground = {
   accent: '', border: '', borderAccent: '', borderMuted: '',

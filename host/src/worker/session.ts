@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { decodeClientFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+import { SDK_VERSION } from '../daemon/environment.js';
 
 export function decodeSession(ct: string): ClientFrame {
   const bytes = Buffer.from(ct, 'base64');
@@ -50,7 +51,7 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
     case 'user_message_status_request':
       return { ...direct, type: 'user_message_status', session_id: session.sessionId, leaf_id: null, client_request_id: frame.client_request_id, status: 'unknown_delivery' };
     case 'extension_info_request':
-      return advanced ? { ...direct, type: 'extension_info', version: '1.7.0' } : sessionError(frame, UNSUPPORTED, '当前未接通此能力');
+      return advanced ? { ...direct, type: 'extension_info', version: SDK_VERSION } : sessionError(frame, UNSUPPORTED, '当前未接通此能力');
     case 'list_models': {
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
       const scoped = session.scopedModels.map(({ model }) => model);
