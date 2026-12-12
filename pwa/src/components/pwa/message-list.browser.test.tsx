@@ -1029,7 +1029,8 @@ test.each([1280, 390])("one click opens short output or complete long write inpu
     expect(Math.round(reader.getBoundingClientRect().height)).toBe(844);
     expect(document.querySelector(".pwa-root")?.contains(reader)).toBe(true);
     const detailScroll = reader.querySelector<HTMLElement>(".pwa-tool-reader-scroll")!;
-    expect(detailScroll.textContent).toContain(index === 0 ? "SHORT_EXIT_OUTPUT" : "FINAL_WRITE_LINE");
+    // 外壳到位后，正文还要等入场结束回调才挂载。
+    await expect.poll(() => detailScroll.textContent).toContain(index === 0 ? "SHORT_EXIT_OUTPUT" : "FINAL_WRITE_LINE");
     if (index === 1) {
       detailScroll.scrollTop = detailScroll.scrollHeight;
       expect(detailScroll.scrollTop).toBeGreaterThan(0);
