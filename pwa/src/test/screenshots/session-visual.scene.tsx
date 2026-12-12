@@ -175,12 +175,12 @@ async function capturePressed(layout: SceneLayout, target: HTMLButtonElement, ca
 
 sceneTest("desktop", "桌面组头按下只加强前景，回复复制保持行内圆形", async () => {
   const head = await showCompactProcessSpacing("desktop");
-  await capturePressed("desktop", head, () => captureScene("desktop-process-head-pressed"), head.querySelector(".pwa-timeline-chevron")!);
+  await capturePressed("desktop", head, () => captureScene("desktop-process-head-pressed"), head.querySelector(".pwa-process-summary")!);
 });
 
 sceneTest("mobile", "窄屏深色组头按下只加强前景，回复复制保持行内圆形", async () => {
   const head = await showCompactProcessSpacing("mobile");
-  await capturePressed("mobile", head, () => captureScene("mobile-process-head-pressed"), head.querySelector(".pwa-timeline-chevron")!);
+  await capturePressed("mobile", head, () => captureScene("mobile-process-head-pressed"), head.querySelector(".pwa-process-summary")!);
 });
 
 async function captureDetailPress(layout: SceneLayout, capture: () => Promise<void>) {

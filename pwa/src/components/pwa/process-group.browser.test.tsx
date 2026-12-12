@@ -107,8 +107,6 @@ const currentStatus = (head: HTMLElement) => head.querySelector<HTMLElement>(".p
 const outgoing = (node: HTMLElement) => node.nextElementSibling!.firstElementChild as HTMLElement | null;
 const opacity = (node: Element) => Number(getComputedStyle(node).opacity);
 const expectAligned = (actual: number, expected: number) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
-/** 折叠箭头的 16 图标框越出组头右缘 5，使向右的字形贴齐阅读列右缘（DESIGN「间距」）。 */
-const CHEVRON_OUTSET = 5;
 
 test("running groups mount as one header with one viewport identity and no entry motion", async () => {
   // 鼠标可能仍停在前一用例的组头位置；先移出，避免把悬停反馈误认成入场动效。
@@ -163,12 +161,12 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
   const view = await harness({ entries: [tool("first"), tool("failed", "error"), tool("second")] });
   document.documentElement.setAttribute("data-mantine-color-scheme", theme);
   const head = view.head();
-  const arrow = head.querySelector(".pwa-timeline-chevron")!;
   const target = () => currentCopy(head).querySelector(".pwa-tool-target")!;
-  const more = () => currentCopy(head).querySelector(".pwa-process-more")!;
+  // 轻点展开时，收起态的并行计数会切换成同色的分类摘要。
+  const neutral = () => currentCopy(head).querySelector(".pwa-process-more, .pwa-process-summary")!;
   const color = (node: Element) => getComputedStyle(node).color;
   await finish(head);
-  const resting = { arrow: color(arrow), target: color(target()), more: color(more()) };
+  const resting = { target: color(target()), neutral: color(neutral()) };
   const semantic = [...head.querySelectorAll(".pwa-process-status-running, .pwa-process-alert-error")];
   expect(semantic).toHaveLength(2);
   const statusColors = semantic.map(color);
@@ -191,10 +189,9 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
   if (!isTouch) {
     await cdp().send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...pointerPoint(head) });
   }
-  await expect.poll(() => color(arrow)).not.toBe(resting.arrow);
   await expect.poll(() => color(target())).not.toBe(resting.target);
-  await expect.poll(() => color(more())).not.toBe(resting.more);
-  await expect.poll(() => color(arrow)).toBe(color(currentCopy(head).querySelector("strong")!));
+  await expect.poll(() => color(neutral())).not.toBe(resting.neutral);
+  await expect.poll(() => color(neutral())).toBe(color(currentCopy(head).querySelector("strong")!));
   expect(semantic.map(color)).toEqual(statusColors);
   transparent();
   view.update({ entries: [tool("first"), tool("failed", "error"), tool("second"), tool("third")] });
@@ -214,7 +211,7 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
   if (isTouch) await touch("touchCancel", []);
   else await cdp().send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: innerWidth - 1, y: innerHeight - 1 });
   await expect.poll(pressed).toBe(false);
-  await expect.poll(() => color(arrow)).toBe(resting.arrow);
+  await expect.poll(() => color(neutral())).toBe(resting.neutral);
   expect(opacity(copy)).toBeGreaterThan(0);
   expect(opacity(copy)).toBeLessThan(1);
   tracks.forEach(track => track.finish());
@@ -228,7 +225,7 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
       sawTap = true;
       requestAnimationFrame(function sample() {
         if (!pressed()) return;
-        if (color(arrow) !== resting.arrow) sawTapColor = true;
+        if (color(neutral()) !== resting.neutral) sawTapColor = true;
         requestAnimationFrame(sample);
       });
     });
@@ -240,14 +237,14 @@ test.each(foregroundCases)("group head uses foreground-only real pointer feedbac
     await expect.poll(() => sawTapColor).toBe(true);
     observeTap.disconnect();
     await expect.poll(pressed).toBe(false);
-    await expect.poll(() => color(arrow)).toBe(resting.arrow);
+    await expect.poll(() => color(neutral())).toBe(resting.neutral);
     const slideOrigin = touchOrigin(head);
     await touch("touchStart", [slideOrigin]);
     await touch("touchMove", [{ ...slideOrigin, x: slideOrigin.x + PRESS_ROW_SLOP_PX + 2 }]);
     await new Promise(resolve => setTimeout(resolve, PRESS_ROW_DELAY_MS + 30));
     expect(pressed()).toBe(false);
     await touch("touchCancel", []);
-    await expect.poll(() => color(arrow)).toBe(resting.arrow);
+    await expect.poll(() => color(neutral())).toBe(resting.neutral);
     transparent();
   }
   await view.screen.unmount();
@@ -513,8 +510,9 @@ test.each(sizes)("short connectors, fixed left status slots and single-line rows
   const detail = view.root().querySelector<HTMLElement>(".pwa-tool-action-copy > span")!;
   expect(getComputedStyle(detail).textOverflow).toBe("ellipsis");
   expect(getComputedStyle(detail).whiteSpace).toBe("nowrap");
-  // 只有折叠箭头的图标框按设计越出 5（字形贴齐右缘），长文字不得撑出组宽。
-  expect(view.root().scrollWidth).toBeLessThanOrEqual(view.root().clientWidth + CHEVRON_OUTSET);
+  // 明细的裁切壳只为外焦点框留出 2px，长文字不能撑宽组头。
+  expect(view.head().scrollWidth).toBeLessThanOrEqual(view.head().clientWidth);
+  expect(view.root().scrollWidth).toBeLessThanOrEqual(view.root().clientWidth + 2);
   expect(round(rect(view.root()).right)).toBeLessThanOrEqual(width);
   const color = getComputedStyle(heading).color;
   document.documentElement.setAttribute("data-mantine-color-scheme", theme === "light" ? "dark" : "light");
@@ -640,13 +638,18 @@ test("a short directory stays left-aligned immediately before the file name", as
   expect(Math.round(target.getBoundingClientRect().left)).toBe(Math.round(context.getBoundingClientRect().right));
 });
 
-test("the head keeps a full-width hit row while its chevron glyph reaches the reading column's right edge", async () => {
+test("the full-width head stays clickable up to the right edge without a chevron", async () => {
   const view = await harness({ entries: [tool("read", "complete", "README.md"), tool("bash", "complete", "pnpm test")] });
-  const chevron = view.head().querySelector<SVGElement>(".pwa-timeline-chevron")!;
-  expect(round(rect(view.head()).width)).toBe(round(rect(view.root()).width));
-  expect(getComputedStyle(view.head()).paddingRight).toBe("0px");
-  // 向右箭头的字形在 16 图标框右侧留约 5，图标框越出 5 后字形贴齐组头右缘（DESIGN「间距」）。
-  expect(round(rect(chevron).right - rect(view.head()).right)).toBe(CHEVRON_OUTSET);
+  const head = view.head();
+  for (const expanded of [false, true]) {
+    expect(head.getAttribute("aria-expanded")).toBe(String(expanded));
+    expect(head.querySelector(".lucide-chevron-right, .pwa-timeline-chevron")).toBeNull();
+    const box = rect(head);
+    expect(round(box.width)).toBe(round(rect(view.root()).width));
+    expect(round(rect(currentCopy(head)).right)).toBe(round(box.right));
+    await page.elementLocator(head).click({ position: { x: box.width - 2, y: box.height / 2 } });
+  }
+  expect(head.getAttribute("aria-expanded")).toBe("false");
 });
 
 test("a running Thinking hands the same focused detail button from its tail to its opening summary", async () => {
@@ -927,5 +930,5 @@ test("large text and reduced motion retain icon alignment without geometric titl
   expect(round(rect(slot).width)).toBe(24);
   expect(title().getAnimations({ subtree: true })).toHaveLength(0);
   expect(getComputedStyle(title()).transitionProperty).not.toMatch(/width|transform/);
-  expect(view.root().scrollWidth).toBeLessThanOrEqual(view.root().clientWidth + CHEVRON_OUTSET);
+  expect(view.head().scrollWidth).toBeLessThanOrEqual(view.head().clientWidth);
 });

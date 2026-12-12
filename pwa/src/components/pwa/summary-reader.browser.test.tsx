@@ -50,7 +50,18 @@ test.each([1280, 390, 320])("summary entry opens a named, scrollable reader with
   expect(document.querySelector(".pwa-message-list")?.textContent).not.toContain("Original heading");
   const trigger = document.querySelector<HTMLButtonElement>(".pwa-summary-action")!;
   expect(Math.round(trigger.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
-  expect(trigger.textContent).toBe("Context compacted · View summary");
+  expect(trigger.textContent).toBe("Context compacted");
+  expect(trigger).toHaveAccessibleDescription("View summary");
+  expect(trigger.querySelector("svg")).toBeNull();
+  const row = trigger.closest(".pwa-summary-entry")!;
+  const rowBox = row.getBoundingClientRect();
+  const buttonBox = trigger.getBoundingClientRect();
+  expect(buttonBox.left - rowBox.left).toBeCloseTo(rowBox.right - buttonBox.right, 1);
+  for (const side of ["::before", "::after"]) {
+    const line = getComputedStyle(row, side);
+    expect(parseFloat(line.width)).toBeGreaterThan(0);
+    expect(parseFloat(line.borderTopWidth)).toBeGreaterThan(0);
+  }
   expect(Math.round(trigger.scrollWidth)).toBeLessThanOrEqual(Math.round(trigger.clientWidth));
   expect(Math.round(trigger.getBoundingClientRect().right)).toBeLessThanOrEqual(width);
   const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
@@ -84,7 +95,8 @@ test.each(["compaction", "branch_summary"] as const)("Chinese %s outcome stays v
   try {
     const { screen } = await harness([{ ...summary, kind }]);
     const trigger = document.querySelector<HTMLButtonElement>(".pwa-summary-action")!;
-    expect(trigger.textContent).toBe(kind === "compaction" ? "上下文已压缩 · 查看摘要" : "已生成分支摘要 · 查看摘要");
+    expect(trigger.textContent).toBe(kind === "compaction" ? "上下文已压缩" : "已生成分支摘要 · 查看摘要");
+    expect(trigger.querySelectorAll("svg")).toHaveLength(kind === "compaction" ? 0 : 2);
     expect(Math.round(trigger.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     const text = trigger.querySelector(".mantine-Button-label > span")!;
     const range = document.createRange(); range.selectNodeContents(text);
@@ -122,6 +134,8 @@ test("browser back closes only the branch reader and a later open starts with fr
 test("provider error entry, reader and clipboard contain only fixed explanation and recovery advice", async () => {
   const { screen } = await harness([error]);
   expect(document.querySelector(".pwa-message-list")?.textContent).toBe("Model service error");
+  expect(document.querySelector(".pwa-summary-entry[data-compaction]")).toBeNull();
+  expect(document.querySelector(".pwa-summary-action .lucide-circle-alert")).not.toBeNull();
   await openReader();
   const reader = document.querySelector<HTMLElement>(".pwa-summary-reader")!;
   expect(reader.textContent).toContain("Reliable error details are unavailable here.");
@@ -136,7 +150,9 @@ test("provider error entry, reader and clipboard contain only fixed explanation 
 
 test.each(["remove", "session"])("invalidated summary closes and releases reading with list fallback (%s)", async change => {
   const { update, reading } = await harness([summary]);
-  await openReader();
+  const reader = await openReader();
+  // Drawer 挂载后异步接管焦点，先确认焦点已在阅读器内，再验证失效回退。
+  await expect.poll(() => reader.contains(document.activeElement)).toBe(true);
   update(change === "remove" ? [{ event_id: "other", session_id: "session", leaf_id: "leaf", timestamp: 2, kind: "compaction", payload: "Other summary", truncated: false }] : [{ ...summary, session_id: "other-session", payload: "Different session" }]);
   await closed();
   expect(reading).toHaveBeenLastCalledWith(false);

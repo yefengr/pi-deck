@@ -33,7 +33,7 @@ test("真实 Host：扩展命令可发现、忙时只排队、不伪造原生用
     expect(world.inputs).toHaveLength(1);
     await send.click();
     const queue = page.getByRole("region", { name: "排队的消息" });
-    await page.getByTestId("queued-messages-toggle").click();
+    await expect(page.getByTestId("queued-messages-toggle")).toHaveAttribute("aria-expanded", "true");
     await expect(queue.getByText(COMMAND, { exact: true })).toBeVisible();
     await expect(queue.getByRole("button", { name: /撤回编辑/ })).toBeEnabled();
     await expect(queue.getByRole("button", { name: /插入到会话/ })).toHaveCount(0);

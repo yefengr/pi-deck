@@ -80,22 +80,16 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(process.locator(".pwa-process-details")).toHaveCount(0);
     await expect(stop).toBeEnabled();
   });
+  const beforeQueueOpen = await scrollGeometry();
   for (const [index, text] of CONVERSATION_FOLLOWUPS.entries()) {
-    await step(`运行中发送第 ${index + 1} 条消息，抽屉保持收起`, async () => {
+    await step(`运行中发送第 ${index + 1} 条消息，排队抽屉${index === 0 ? "自动展开" : "保持展开"}`, async () => {
       await send(text);
-      await expect(queueToggle(index + 1)).toHaveAttribute("aria-expanded", "false");
-      await expect(queue).toHaveCount(0);
+      await expect(queueToggle(index + 1)).toHaveAttribute("aria-expanded", "true");
+      await expect(withdraw(text)).toBeInViewport();
       await expect(messageList.getByText(text, { exact: true })).toHaveCount(0);
+      expect(await scrollGeometry()).toEqual(beforeQueueOpen);
     });
   }
-  let beforeQueueOpen;
-  await step("展开排队抽屉，聊天滚动不动", async () => {
-    beforeQueueOpen = await scrollGeometry();
-    await action(queueToggle(2));
-    await expect(queueToggle(2)).toHaveAttribute("aria-expanded", "true");
-    for (const text of CONVERSATION_FOLLOWUPS) await expect(withdraw(text)).toBeInViewport();
-    expect(await scrollGeometry()).toEqual(beforeQueueOpen);
-  });
   await step("收起并重新展开，聊天仍停在原处", async () => {
     await action(queueToggle(2));
     await expect(queueToggle(2)).toHaveAttribute("aria-expanded", "false");

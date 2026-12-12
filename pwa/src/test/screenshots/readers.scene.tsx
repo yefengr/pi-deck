@@ -4,8 +4,8 @@ import { detailToolItems, galleryItems } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import {
   ReaderWorkspace, assistantText, navigationDiff, publicationEvent, publishedCode, publishedError,
-  publishedImage, publishedMarkdown, publishedNotes, publishedWaiting, sentAttachmentItems, timelineItem,
-  thoughtItems, toolResult, verificationGuide, verificationLog, type ReaderSceneOptions,
+  publishedImage, publishedMarkdown, publishedNotes, publishedWaiting, readerEventBase, sentAttachmentItems, timelineItem,
+  thoughtItems, toolResult, verificationGuide, verificationLog, verificationSource, type ReaderSceneOptions,
 } from "./readers-fixtures";
 import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } from "./scenes";
 
@@ -168,6 +168,20 @@ scene("mobile", "thinking-reader", { items: thoughtItems }, async () => {
   await visible(".pwa-thinking-reader-scroll strong", "先梳理导航状态");
   await visible(".pwa-thinking-reader-scroll p", "不自动启动 Pi");
 }, () => captureScene("mobile-thinking-reader"));
+
+const compactionTimeline = [
+  assistantText("我先核对桌面侧栏和手机抽屉的导航逻辑。", "before"),
+  toolResult("read", { path: "src/workspace/navigation.ts" }, verificationSource),
+  timelineItem({ ...readerEventBase, event_id: "compact", kind: "compaction", truncated: false, payload: { summary: "核对会话切换时的阅读位置。" } }),
+  assistantText("两个入口使用同一份会话列表。接下来检查切换项目后，能否回到上次阅读的位置。", "after"),
+  timelineItem({ ...readerEventBase, event_id: "end", kind: "run_end", status: "complete" }),
+];
+async function checkDivider() {
+  await visible(".pwa-process-status-complete");
+  await visible(".pwa-summary-entry[data-compaction] button", getMessages().summaryReader.compactionComplete);
+}
+scene("desktop", "compaction-divider", { items: compactionTimeline }, checkDivider, () => captureScene("desktop-compaction-divider"));
+scene("mobile", "compaction-divider", { items: compactionTimeline }, checkDivider, () => captureScene("mobile-compaction-divider"));
 
 scene("desktop", "compaction-summary", { items: summaries }, async () => {
   await click(".pwa-summary-action");
