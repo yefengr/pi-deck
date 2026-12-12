@@ -598,16 +598,21 @@ test("confirmation expires at 30 seconds and received starts a new bounded windo
 });
 
 test("active queries defer confirmation expiry without creating new pending", () => {
-  const runtime = new TimelineRuntime(); runtime.setScope(scope);
-  const sent = runtime.sendUser("hello")!;
-  const pending = runtime.pendingItems[0];
-  runtime.requestDeliveryStatus(sent.frame.client_request_id);
-  runtime.expireDeliveryConfirmations(pending.createdAt + USER_MESSAGE_CONFIRMATION_TIMEOUT_MS);
-  expect(pending.delivery).toBe("pending");
-  runtime.clearDeliveryStatusQuery(pending.clientRequestId);
-  runtime.expireDeliveryConfirmations(pending.createdAt + USER_MESSAGE_CONFIRMATION_TIMEOUT_MS);
-  expect(pending.delivery).toBe("unknown_delivery");
-  expect(runtime.pendingItems).toEqual([pending]);
+  const startedAt = 1_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+  try {
+    const runtime = new TimelineRuntime(); runtime.setScope(scope);
+    const sent = runtime.sendUser("hello")!;
+    const pending = runtime.pendingItems[0];
+    const deadline = startedAt + USER_MESSAGE_CONFIRMATION_TIMEOUT_MS;
+    runtime.requestDeliveryStatus(sent.frame.client_request_id);
+    runtime.expireDeliveryConfirmations(deadline);
+    expect(pending.delivery).toBe("pending");
+    runtime.clearDeliveryStatusQuery(pending.clientRequestId);
+    runtime.expireDeliveryConfirmations(deadline);
+    expect(pending.delivery).toBe("unknown_delivery");
+    expect(runtime.pendingItems).toEqual([pending]);
+  } finally { clock.mockRestore(); }
 });
 
 test("disconnect marks unconfirmed sends unknown but preserves started, committed and explicit failure evidence", () => {
