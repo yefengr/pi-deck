@@ -23,7 +23,8 @@ if [[ -n "$lane" ]]; then
     sleep 0.1
   done
   printf '%s %s\\n' "$lane" "pnpm $* $PLAYWRIGHT_E2E_PREBUILT" >> "$CALLS"
-  if [[ "$FAIL" == true ]]; then
+  if [[ "$3" == test:unit ]]; then [[ "$VITEST_MAX_WORKERS" == 2 ]]; fi
+  if [[ "$FAIL" == browser ]]; then
     case "$3" in
       test:component:workspace:layout) exit 42 ;;
       test:component:production) kill -TERM $$ ;;
@@ -38,7 +39,7 @@ else
   printf '%s\\n' "pnpm $*" >> "$CALLS"
 fi`;
 
-function run(t, { mode, fail = false, assertions = [required] } = {}) {
+function run(t, { mode, fail = '', assertions = [required] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'deck-verify-macos.'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
@@ -56,7 +57,8 @@ function run(t, { mode, fail = false, assertions = [required] } = {}) {
   // 真实运行 Node 的 --test 通配符发现和 PR JSON 断言，只替换测试内容与打包入口。
   writeFileSync(join(root, 'scripts/test/probe.test.mjs'), `
     import { appendFileSync } from 'node:fs';
-    appendFileSync(process.env.CALLS, process.env.PI_DECK_VITEST_LANE + ' node --test\\n');`);
+    appendFileSync(process.env.CALLS, process.env.PI_DECK_VITEST_LANE + ' node --test\\n');
+    if (process.env.FAIL === 'root') process.exitCode = 1;`);
   mkdirSync(join(root, 'host/test/manual'), { recursive: true });
   writeFileSync(join(root, 'host/test/manual/packed-host-smoke.mjs'), `
     import { appendFileSync } from 'node:fs';
@@ -68,7 +70,7 @@ function run(t, { mode, fail = false, assertions = [required] } = {}) {
     timeout: 60000,
     env: {
       PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root, CALLS: calls,
-      PI_DECK_VITEST_LANE: '', PLAYWRIGHT_E2E_PREBUILT: '', FAIL: String(fail),
+      PI_DECK_VITEST_LANE: '', PLAYWRIGHT_E2E_PREBUILT: '', FAIL: fail,
       REPORT: JSON.stringify({ testResults: [{ assertionResults: assertions }] }),
     },
   });
@@ -82,13 +84,18 @@ const fullSetup = [
 ];
 const lanes = {
   app: ['pnpm --filter pwa test:component:workspace:app'],
-  layout: [layout, 'pnpm --filter pwa test:e2e:preview 1'],
+  layout: [layout],
   remaining: [
     'pnpm --filter pwa test:component:workspace:remaining',
     'pnpm --filter pwa test:component:production',
+    'pnpm --filter pwa test:e2e:preview 1',
+  ],
+  core: [
+    'pnpm --filter pwa test:unit',
+    'pnpm --filter pwa test:scripts',
+    'node --test',
     'pnpm --filter pwa test:e2e:host',
   ],
-  core: ['pnpm --filter pwa test:unit', 'pnpm --filter pwa test:scripts', 'node --test'],
 };
 
 function assertLanes(calls, expected) {
@@ -107,12 +114,19 @@ test('full 只构建一次，四组并行且组内串行，全部完成后才打
   assert.deepEqual(result.calls.slice(-finish.length), finish);
 });
 
-test('full 汇报每个失败组，等待其他组完成并跳过打包', (t) => {
-  const result = run(t, { mode: 'full', fail: true });
+test('full 汇报每个失败组，生产注册测试失败跳过预览 E2E，等待其他组完成并跳过打包', (t) => {
+  const result = run(t, { mode: 'full', fail: 'browser' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /\[macOS:layout\].*42/);
   assert.match(result.stderr, /\[macOS:remaining\].*SIGTERM/);
-  assertLanes(result.calls.slice(fullSetup.length), { ...lanes, layout: [layout], remaining: lanes.remaining.slice(0, 2) });
+  assertLanes(result.calls.slice(fullSetup.length), { ...lanes, remaining: lanes.remaining.slice(0, -1) });
+});
+
+test('full 根脚本测试失败跳过 Host E2E，等待其他组完成并跳过打包', (t) => {
+  const result = run(t, { mode: 'full', fail: 'root' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[macOS:core\] node --test .*退出状态：1/);
+  assertLanes(result.calls.slice(fullSetup.length), { ...lanes, core: lanes.core.slice(0, -1) });
 });
 
 const prSetup = [...setup, 'pnpm build', `${layout} --tagsFilter=macos-pr --reporter=default --reporter=json`];
