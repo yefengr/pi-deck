@@ -1439,6 +1439,30 @@ describe("process group collapse hold", () => {
     return f;
   }
 
+  test.each(["touch", "pointer"])("a %s collapse does not chase the remaining details after input goes idle", input => {
+    const f = fixture();
+    f.core.notify("commit");
+    f.core.details(true);
+    f.setBottom(1100);
+    f.core.notify("resize");
+    f.core.engage();
+    if (input === "touch") { f.core.touch(true); f.core.touch(false); }
+    f.core.details(false);
+    const writes = f.writes.length;
+    f.core.collapse(1000, 330, true);
+    // 手势保护先结束，明细还在变矮；期间不能追到临时底部再被夹回来。
+    for (const [time, bottom] of [[150, 310], [201, 150], [235, 124], [270, 104], [280, 100]] as const) {
+      f.setBottom(bottom);
+      f.core.notify("resize");
+      f.step(time);
+      expect(f.layout.top()).toBe(100);
+    }
+    expect(f.writes).toHaveLength(writes);
+    // 已收回全部明细，不必再等兜底超时。
+    f.setBottom(160); f.core.notify("commit");
+    expect(f.layout.top()).toBe(160);
+  });
+
   test("a group head above the screen is lifted back with the collapse, never further than the space it returns", () => {
     const f = fixture();
     f.core.notify("commit");
