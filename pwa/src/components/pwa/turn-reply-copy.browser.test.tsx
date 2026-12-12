@@ -121,7 +121,7 @@ test.each(["thinking", "tool"] as const)("a completed %s-only turn keeps its tim
   expect(copyButton()).toBeNull();
 });
 
-test.each([1280, 390])("completion spacing compacts only after the same turn's reply at %ipx", async width => {
+test.each([1280, 390])("completion spacing distinguishes the current reply, next question and standalone reply at %ipx", async width => {
   await page.viewport(width, 900);
   const nextUser = record({ ...scope, event_id: "next-user", message_id: "next-user", group_id: "turn-2", kind: "user", origin: "pwa", sender_ref: "self", status: "committed", delivery: "normal", blocks: [{ type: "text", text: "Next question" }] });
   await fixture([
@@ -139,7 +139,7 @@ test.each([1280, 390])("completion spacing compacts only after the same turn's r
   expect(copyRect.height).toBeCloseTo(timelineActionHeight(), 1);
   expect(copyRect.top).toBeGreaterThan(reply("turn-1").getBoundingClientRect().bottom);
   expect(copyRect.bottom).toBeLessThan(document.querySelector(".pwa-user-row")!.getBoundingClientRect().top);
-  expect(gap(completion("turn-1"), document.querySelector(".pwa-user-row")!)).toBeCloseTo(12, 1);
+  expect(gap(completion("turn-1"), document.querySelector(".pwa-user-row")!)).toBeCloseTo(16, 1);
   expect(gap(completion("turn-2"), reply("turn-3"))).toBeCloseTo(12, 1);
   expect(gap(reply("turn-1"), completion("turn-1"))).toBeCloseTo(8, 1);
   expect(gap(reply("turn-2"), completion("turn-2"))).toBeCloseTo(8, 1);

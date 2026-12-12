@@ -38,7 +38,7 @@ test("renders settings as a page with a focusable title, grouped sections and da
   expect(html).toContain("Keyboard shortcuts");
   const about = html.match(/<section\b[^>]*aria-labelledby="pwa-about-heading"[\s\S]*?<\/section>/)?.[0];
   expect(about).toContain("About");
-  expect(about).toMatch(/<dl\b[^>]*>[\s\S]*<dt>PWA<\/dt><dd data-version="pwa">[^<]+<\/dd>[\s\S]*<\/dl>/);
+  expect(about).toMatch(/<dl\b[^>]*>[\s\S]*<dt>PWA<\/dt><dd data-version="pwa" data-version-value="true">[^<]+<\/dd>[\s\S]*<\/dl>/);
   expect(about).toContain("Not connected");
   expect(about).toContain("No online Pi selected");
   expect(about).toContain("Copy version information");

@@ -9,6 +9,7 @@ import "./composer-hint.css";
 
 function sameHint(a: OperationHint, b: OperationHint): boolean {
   return a.transitionKey === b.transitionKey && a.text === b.text && a.tone === b.tone && a.busy === b.busy && a.exitImmediately === b.exitImmediately
+    && a.countdown?.seconds === b.countdown?.seconds && a.countdown?.suffix === b.countdown?.suffix
     && a.action?.label === b.action?.label && a.action?.disabled === b.action?.disabled && a.action?.onAction === b.action?.onAction;
 }
 
@@ -27,7 +28,7 @@ function visuals(hint: OperationHint) {
   return {
     icon: hint.busy ? "spinner" : null,
     // 旋转图标的增减会改变文字左缘，也需要保留原位置的旧文字。
-    text: JSON.stringify([hint.text, hint.tone, hint.busy]),
+    text: JSON.stringify([hint.text, hint.countdown, hint.tone, hint.busy]),
     action: hint.action ? JSON.stringify([hint.action.label, Boolean(hint.action.disabled)]) : null,
   };
 }
@@ -187,7 +188,10 @@ class ComposerHintLine extends Component<HintLineProps, object, HintSnapshot> {
       <p ref={this.lineRef} className={leaving ? "pwa-composer-hint-line pwa-presence" : "pwa-composer-hint pwa-composer-hint-line pwa-presence"}
         role={leaving ? undefined : "status"} data-tone={shown.tone} {...presenceProps({ rendered: shown, leaving })}>
         {shown.busy ? <LoaderCircle data-hint-part="icon" className="pwa-spin" size={16} aria-hidden="true" /> : null}
-        <span data-hint-part="text">{shown.text}</span>
+        {shown.countdown ? <span data-hint-part="text" className="pwa-composer-countdown pwa-tabular">
+          <span>{shown.text}</span>
+          <span><span className="pwa-composer-seconds">{shown.countdown.seconds}</span>{shown.countdown.suffix}</span>
+        </span> : <span data-hint-part="text">{shown.text}</span>}
         {shown.action && !leaving ? <UnstyledButton data-hint-part="action" className="pwa-composer-hint-action" type="button" disabled={shown.action.disabled}
           onPointerDown={() => { this.actionUsedPointer = true; }} onBlur={() => { this.actionUsedPointer = false; }}
           onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) this.actionUsedPointer = false; }}

@@ -46,7 +46,8 @@ export const zh: Messages = {
     historyError: "未能读取本地会话。",
   },
   agentRetry: {
-    waiting: (attempt, maxAttempts, seconds) => `第 ${attempt}/${maxAttempts} 次自动重试，约 ${seconds} 秒后`,
+    waitingPrefix: (attempt, maxAttempts) => `第 ${attempt}/${maxAttempts} 次自动重试，约 `,
+    secondsSuffix: " 秒后",
     cancel: "取消重试",
     forbidden: "你无法取消本次重试。",
     unconfirmed: "未能确认是否取消重试。",

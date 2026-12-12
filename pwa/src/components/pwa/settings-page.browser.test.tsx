@@ -153,7 +153,9 @@ test.each([1280, 390])("lays out sections, back entry and reachable actions with
   const appearance = sections[0]!;
   const group = appearance.querySelector<HTMLElement>(".pwa-settings-group")!;
   expect(Math.round(group.getBoundingClientRect().top - appearance.querySelector("h2")!.getBoundingClientRect().bottom)).toBe(8);
-  expect(Math.round(appearance.querySelector(".pwa-settings-footnote")!.getBoundingClientRect().top - group.getBoundingClientRect().bottom)).toBe(6);
+  const footnote = appearance.querySelector(".pwa-settings-footnote")!;
+  expect(getComputedStyle(footnote).textWrapStyle).toBe("balance");
+  expect(Math.round(footnote.getBoundingClientRect().top - group.getBoundingClientRect().bottom)).toBe(6);
   expect(getComputedStyle(group).borderRadius).toBe("16px");
   // 分组是公共的嵌入式卡片：不描边，底色为 grouped-bg 上的 surface（DESIGN「卡片」）。
   for (const card of document.querySelectorAll<HTMLElement>(".pwa-settings-group")) {
@@ -229,8 +231,11 @@ test.each([
   { status: "online" as const, expected: "Version unavailable" },
 ])("shows the current connection state without presenting retained versions as live ($status)", async ({ status, expected }) => {
   await renderPwa(<SettingsHarness versions={{ relayStatus: status, relayVersion: status === "online" ? null : "old-relay", extensionStatus: status, extensionVersion: status === "online" ? null : "old-extension", extensionTarget: "Computer · Pi" }} />);
-  expect(document.querySelector('[data-version="relay"]')?.textContent).toBe(expected);
-  expect(document.querySelector('[data-version="extension"]')?.textContent).toBe(expected);
+  for (const key of ["relay", "extension"]) {
+    const row = document.querySelector(`[data-version="${key}"]`)!;
+    expect(row.textContent).toBe(expected);
+    expect(getComputedStyle(row).fontFamily).toBe(getComputedStyle(row.previousElementSibling!).fontFamily);
+  }
 });
 
 test("copies only versions and statuses, excluding the current Pi identity and Relay URL", async () => {
@@ -241,6 +246,7 @@ test("copies only versions and statuses, excluding the current Pi identity and R
   expect(pwaVersion).toMatch(/^\d+\.\d+\.\d+/);
   expect(document.querySelector('[data-version="relay"]')?.textContent).toBe("2.3.4");
   expect(document.querySelector('[data-version="extension"]')?.textContent).toBe("3.4.5");
+  for (const row of document.querySelectorAll("[data-version]")) expect(getComputedStyle(row).fontFamily).toContain("monospace");
   await expect.element(screen.getByText(`Current Pi: ${target}`)).toBeInTheDocument();
   await screen.getByRole("button", { name: "Copy version information" }).click();
   expect(writeText).toHaveBeenCalledWith(`PWA: ${pwaVersion}\nRelay: 2.3.4\nExtension: 3.4.5`);

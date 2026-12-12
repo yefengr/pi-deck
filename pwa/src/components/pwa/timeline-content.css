@@ -13,7 +13,7 @@
 .pwa-message.assistant:has(+ .pwa-process-group[data-compact-before]) {
   margin-bottom: var(--pwa-space-xs);
 }
-/* 运行中活动区与完成时间同位交接，直邻正文时共用间距；跨轮沿用原间距。 */
+/* 运行中活动区与完成时间同位交接，直邻正文时共用间距。 */
 .pwa-message.assistant:has(+ :is(.pwa-turn-activity, .pwa-turn-meta)) {
   margin-bottom: var(--pwa-space-xs);
 }
@@ -24,6 +24,8 @@
 
 /* 待发送消息与正式记录同样式；仅异常投递状态在气泡下方占一行 12px 文字。 */
 .pwa-user-row { position: relative; min-width: 0; margin: var(--pwa-space-sm) 0; }
+/* 只在完整的轮次边界增加留白，缺少完成行或中间有提示时保持常规间距。 */
+.pwa-turn-meta + .pwa-user-row { margin-top: var(--pwa-space-md); }
 /* 入场位移只在气泡自身的静态框内绘制，不侵入下方状态行或改变滚动几何。 */
 .pwa-user-bubble-frame { display: flow-root; width: fit-content; max-width: 80%; margin-left: auto; overflow: clip; border-radius: var(--pwa-radius-bubble); }
 .pwa-user-bubble-frame > .pwa-message.user { width: auto; max-width: none; margin: 0; }
@@ -103,7 +105,7 @@
 .pwa-markdown img { max-width: 100%; height: auto; border-radius: var(--pwa-radius-lg); }
 .pwa-markdown-table { max-width: 100%; margin: 8px 0; overflow-x: auto; }
 /* 分离边框模型：WebKit 在 collapse 模式下画不出 0.5px 发丝线，iOS 上格线会整行消失；border-spacing 0 保持原外观。 */
-.pwa-markdown table { table-layout: auto; width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--pwa-text-body); }
+.pwa-markdown table { table-layout: auto; width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--pwa-text-body); font-variant-numeric: tabular-nums; }
 .pwa-markdown th, .pwa-markdown td { padding: 6px 8px; border-bottom: var(--pwa-hairline) solid var(--pwa-edge); text-align: left; vertical-align: top; }
 .pwa-markdown th { font-weight: var(--pwa-weight-strong); }
 /* 每列至少 2em，常见 3–5 列优先排进容器并按需多行；长词仍参与原生最小宽度计算，超宽时由外层横向滚动兜底。 */

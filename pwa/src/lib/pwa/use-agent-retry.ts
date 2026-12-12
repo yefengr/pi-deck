@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Messages } from "@/lib/i18n";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS, type OperationHint } from "./operation-feedback";
@@ -10,12 +11,7 @@ type CancelPhase = "pending" | "accepted" | "forbidden" | "unconfirmed";
 type CancelAttempt = { id: string; phase: CancelPhase; timer: ReturnType<typeof setTimeout> };
 type Subscription = { channel: Channel; id: string; sessionId: string; revision: number; waiting: Waiting | null; cancel: CancelAttempt | null };
 type View = { waiting: Waiting; seconds: number; cancel: CancelPhase | undefined };
-type RetryMessages = {
-  waiting: (attempt: number, maxAttempts: number, seconds: number) => string;
-  cancel: string;
-  forbidden: string;
-  unconfirmed: string;
-};
+type RetryMessages = Messages["agentRetry"];
 
 const MS_PER_SECOND = 1_000;
 const REQUEST_ID_PREFIX = "agent-retry:";
@@ -131,7 +127,10 @@ export function useAgentRetry(id: () => string, getCancelScope: (channel: Channe
     const { waiting, seconds, cancel: phase } = view;
     const feedback = phase === "forbidden" ? messages.forbidden : phase === "unconfirmed" ? messages.unconfirmed : null;
     const transitionKey = phase ? `agent-retry:cancel-${phase}` : waiting.can_cancel ? "agent-retry:cancelable" : "agent-retry:waiting";
-    hint = { text: feedback ?? messages.waiting(waiting.attempt, waiting.max_attempts, seconds), tone: feedback ? "neutral" : "running", busy: !feedback, transitionKey,
+    hint = {
+      text: feedback ?? messages.waitingPrefix(waiting.attempt, waiting.max_attempts),
+      countdown: feedback ? undefined : { seconds, suffix: messages.secondsSuffix },
+      tone: feedback ? "neutral" : "running", busy: !feedback, transitionKey,
       action: waiting.can_cancel && (!phase || phase === "pending") ? { label: messages.cancel, onAction: cancel, disabled: phase === "pending" } : undefined };
   }
   return { clear, subscribe, receive, hint };

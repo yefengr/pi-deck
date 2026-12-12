@@ -1029,7 +1029,8 @@ test.each([1280, 390])("one click opens short output or complete long write inpu
     expect(Math.round(reader.getBoundingClientRect().height)).toBe(844);
     expect(document.querySelector(".pwa-root")?.contains(reader)).toBe(true);
     const detailScroll = reader.querySelector<HTMLElement>(".pwa-tool-reader-scroll")!;
-    expect(detailScroll.textContent).toContain(index === 0 ? "SHORT_EXIT_OUTPUT" : "FINAL_WRITE_LINE");
+    // 外壳到位后，正文还要等入场结束回调才挂载。
+    await expect.poll(() => detailScroll.textContent).toContain(index === 0 ? "SHORT_EXIT_OUTPUT" : "FINAL_WRITE_LINE");
     if (index === 1) {
       detailScroll.scrollTop = detailScroll.scrollHeight;
       expect(detailScroll.scrollTop).toBeGreaterThan(0);
@@ -1389,6 +1390,7 @@ test.each([390, 767, 768, 1280].flatMap(width => ["light", "dark"].map(scheme =>
   try {
     document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
     await expect.element(screen.getByRole("heading", { name: "阅读标题 Reading title" })).toBeVisible();
+    expect(getComputedStyle(document.querySelector(".pwa-markdown h2")!).textWrapStyle).toBe("auto");
     for (const [selector, size, lineHeight] of [[".pwa-markdown h2", "18px", "22.5px"], [".pwa-markdown p", "16px", "26.4px"], [".pwa-markdown p code", "14px", "21.7px"], [".pwa-code-block pre", "14px", "21.7px"], [".pwa-code-language", "13px", "18.2px"], [".pwa-turn-meta", "13px", "26.4px"]]) {
       const element = document.querySelector(selector)!;
       expect(element, selector).not.toBeNull();
@@ -1648,7 +1650,7 @@ test("streaming reply fades in only newly shown text and keeps each fade's start
   } finally { await screen.unmount(); }
 });
 
-test.each([1280, 390])("turn boundaries keep regular spacing beside compact same-turn process edges at %ipx", async width => {
+test.each([1280, 390])("only a completion followed immediately by the next question gets extra space at %ipx", async width => {
   await page.viewport(width, 844);
   const turn = (index: number) => {
     const id = `turn-${index}`;
@@ -1674,12 +1676,13 @@ test.each([1280, 390])("turn boundaries keep regular spacing beside compact same
     const gap = (before: Element, after: Element) => Math.round(after.getBoundingClientRect().top - before.getBoundingClientRect().bottom);
     const head = groupButton();
     const group = head.closest(".pwa-process-group")!;
+    const turnGap = 16;
     const regularGap = 12;
     const compactGap = 8;
     const firstMeta = metas()[0]!;
     expect(metas()).toHaveLength(1);
     expect(firstMeta.nextElementSibling).toBe(user2);
-    expect(gap(firstMeta, user2!)).toBe(regularGap);
+    expect(gap(firstMeta, user2!)).toBe(turnGap);
     expect(gap(user2!, reply2!)).toBe(regularGap);
     expect(gap(reply2!, user3!)).toBe(regularGap);
     expect(gap(user3!, reply3!)).toBe(regularGap);
@@ -1714,7 +1717,7 @@ test.each([1280, 390])("turn boundaries keep regular spacing beside compact same
     expect(gap(noticeRow, user3!)).toBe(regularGap);
     await update(ended, { running: true });
     expect(secondMeta.nextElementSibling).toBe(user3);
-    expect(gap(secondMeta, user3!)).toBe(regularGap);
+    expect(gap(secondMeta, user3!)).toBe(turnGap);
     expect(gap(reply3!, activity)).toBe(compactGap);
   } finally { await screen.unmount(); }
 });

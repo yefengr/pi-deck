@@ -1,5 +1,17 @@
 .pwa-composer-hint-slot { position: relative; }
 
+/* 取消按钮已有内边距，带操作的倒计时只在图标后留 4px，给不同系统字体的大字号提示留足空间。 */
+.pwa-composer-countdown { display: flex; align-items: baseline; }
+.pwa-composer-countdown:has(+ .pwa-composer-hint-action) {
+  margin-inline-start: calc(var(--pwa-space-2xs) - var(--pwa-space-status));
+  margin-inline-end: calc(-1 * var(--pwa-space-status));
+}
+/* 只收缩说明，保留译文中数字两侧的空格。 */
+.pwa-composer-countdown > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.pwa-composer-countdown > :last-child { flex: none; }
+/* 部分字体下 2ch 比两个等宽数字的实际宽度小一个布局单位，向上取整避免跨位时单位移位。 */
+.pwa-composer-seconds { display: inline-block; min-width: 2ch; min-width: round(up, 2ch, 1px); text-align: right; }
+
 /* 按钮保留完整点击区，计入 Flex 行高的尺寸只等于一行文字。 */
 .pwa-root .pwa-composer-hint-slot .pwa-composer-hint-action {
   margin-block: min(0px, calc((1lh - var(--pwa-hit-target)) / 2));

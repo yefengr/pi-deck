@@ -35,6 +35,8 @@ export type OperationHintAction = { label: string; onAction: () => void; disable
 /** 输入区提示行：进行中的操作只由旋转图标表达，文字保持中性色。 */
 export type OperationHint = {
   text: string;
+  /** 追加在提示文字之后，窄屏只省略前文，保留剩余秒数和单位。 */
+  countdown?: { seconds: number; suffix: string };
   tone: "running" | "neutral";
   busy: boolean;
   /** 同一语义状态共用键：不含翻译、计数或回调。 */
