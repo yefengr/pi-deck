@@ -44,7 +44,8 @@ export const en = {
     historyError: "Could not read saved conversations.",
   },
   agentRetry: {
-    waiting: (attempt: number, maxAttempts: number, seconds: number) => `Automatic retry ${attempt}/${maxAttempts} in about ${seconds}s`,
+    waitingPrefix: (attempt: number, maxAttempts: number) => `Automatic retry ${attempt}/${maxAttempts} in about `,
+    secondsSuffix: "s",
     cancel: "Cancel retry",
     forbidden: "You can't cancel this retry.",
     unconfirmed: "Retry cancellation not confirmed.",

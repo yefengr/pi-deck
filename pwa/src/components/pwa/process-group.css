@@ -1,4 +1,4 @@
-/* 过程组：固定左状态槽、同字号单行省略，以及只出现在相邻明细之间的短竖线。
+/* 过程组：固定左状态槽、单行省略，以及只出现在相邻明细之间的短竖线。
    所有规则都限定在 .pwa-root .pwa-process-group 内，不影响时间线外复用的工具行样式。 */
 .pwa-root .pwa-process-group { min-width: 0; --pwa-process-press-duration: var(--pwa-duration-press-out); }
 
@@ -59,11 +59,12 @@
 }
 .pwa-root .pwa-process-group .pwa-process-summary { color: var(--pwa-secondary); }
 .pwa-root .pwa-process-group .pwa-process-copy strong { min-width: 0; max-width: 45%; flex: 0 1 auto; overflow: hidden; color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); text-overflow: ellipsis; white-space: nowrap; }
-/* 组头与明细同字号：对象、目录与增删行数都用正文字号的等宽字体。 */
-.pwa-root .pwa-process-group :is(.pwa-tool-target, .pwa-tool-context, .pwa-tool-range, .pwa-tool-diff) { font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-mono); }
+/* 组头与明细里的技术信息比动词小一档；沿用工具行的等宽字体。 */
+.pwa-root .pwa-process-group :is(.pwa-tool-target, .pwa-tool-context, .pwa-tool-range, .pwa-tool-diff) { font-size: var(--pwa-text-list); }
 /* 思考标题保持斜体与中性色，运行状态只由状态槽表达。 */
 .pwa-root .pwa-process-group .pwa-process-thinking-heading { color: var(--pwa-secondary); font-style: italic; }
 .pwa-root .pwa-process-group .pwa-process-more { flex: none; color: var(--pwa-secondary); font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-root .pwa-process-group :is(.pwa-process-summary, .pwa-process-more) { font-variant-numeric: tabular-nums; }
 
 /* 状态槽与同行文字同宽，不随标题内容或计数伸缩。 */
 .pwa-root .pwa-process-group .pwa-process-status-slot { width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); display: inline-flex; align-items: center; justify-content: center; color: var(--pwa-secondary); }
@@ -74,7 +75,7 @@
 /* 整组完成是常态，对勾保持中性色；只有运行与失败用状态色。 */
 .pwa-root .pwa-process-group .pwa-process-status-slot.pwa-process-status-error { color: var(--pwa-error); }
 
-/* 失败、未知与中断计数固定在右侧，不参与主文案省略。 */
+/* 异常图标固定在右侧，计数只在可访问名称中。 */
 .pwa-root .pwa-process-group .pwa-process-alert { flex: none; display: inline-flex; align-items: center; color: var(--pwa-secondary); }
 .pwa-root .pwa-process-group .pwa-process-alert-error { color: var(--pwa-error); }
 
@@ -125,7 +126,7 @@
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy strong { max-width: 45%; font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-card-error .pwa-tool-action-copy strong { color: var(--pwa-error); }
 /* 动词很短，窄屏上不省略；无法分类时的原始工具名仍按 45% 上限省略。 */
-.pwa-root .pwa-process-group :is(.pwa-process-copy, .pwa-tool-action-copy) > strong.pwa-tool-verb { flex: none; max-width: none; }
+.pwa-root .pwa-process-group :is(.pwa-process-copy, .pwa-tool-action-copy) > strong.pwa-tool-verb { flex: none; max-width: none; font-weight: var(--pwa-weight-regular); }
 
 /* 思考明细：可读整行按钮与静态空行共用同一 1em 槽位与单行省略几何。 */
 .pwa-root .pwa-process-group .pwa-thinking-process-row { min-width: 0; }

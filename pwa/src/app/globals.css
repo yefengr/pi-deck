@@ -398,7 +398,7 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-root .pwa-settings-section { min-width: 0; }
 /* 分区标题与分组内的行文字、分组下方的说明同一左缘（分组内边距 16）。 */
 .pwa-root .pwa-settings-section-title { margin: 0 0 8px; padding-inline: 16px; color: var(--pwa-ink); font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
-.pwa-root .pwa-settings-section-description { margin: 4px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-settings-section-description { margin: 4px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); text-wrap: balance; }
 /* 分组下方的补充说明：与分组相距 6（附属说明），左右与行内文字同缩进 16。 */
 .pwa-root .pwa-settings-footnote { margin-top: 6px; padding-inline: 16px; overflow-wrap: anywhere; }
 /* 分组：surface 底、圆角 12，无边框与阴影；行间发丝线左右各缩进 16，不碰分组边缘。 */
@@ -465,6 +465,7 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-root .pwa-settings-versions { margin: 0; }
 .pwa-root .pwa-settings-versions > .pwa-settings-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; }
 .pwa-root .pwa-settings-versions dt { margin: 0; }
+.pwa-root .pwa-settings-versions [data-version-value] { font-family: var(--pwa-font-mono); }
 .pwa-root .pwa-settings-versions dd { margin: 0; text-align: right; color: var(--pwa-secondary); overflow-wrap: anywhere; user-select: text; }
 /* 表单输入：单行高 44，surface 底、1px control-line 边框；聚焦为贴边强调色轮廓，边框不变。 */
 .pwa-ui-scope .pwa-input input,
@@ -517,7 +518,7 @@ body:has(.pwa-root) { overflow: hidden; }
 /* 配对弹窗（表单类，480）：与重命名弹窗同一表面；扫码取景、配对码输入与其他方式的文字按钮自上而下排列。 */
 .pwa-pairing-dialog { min-width: 0; max-height: min(92dvh, 760px); padding: 24px; border-radius: var(--pwa-radius-2xl); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-modal); overscroll-behavior: contain; }
 .pwa-pairing-body { min-width: 0; padding: 0; }
-.pwa-pairing-description { margin: 16px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); }
+.pwa-pairing-description { margin: 16px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); text-wrap: balance; }
 /* 配对命令与未配对空态同一命令块：说明到命令块 16（命令块自带上外边距），命令块到下方表单或取景同为 16。 */
 .pwa-pairing-dialog .pwa-command-block { margin-bottom: 16px; }
 .pwa-pairing-form { display: grid; gap: var(--pwa-space-md); }

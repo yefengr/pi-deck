@@ -1,5 +1,12 @@
 .pwa-composer-hint-slot { position: relative; }
 
+/* 倒计时只收缩说明，保留译文中数字两侧的空格。按钮已有内边距，右边的行间隙可让给文字。 */
+.pwa-composer-countdown { display: flex; align-items: baseline; }
+.pwa-composer-countdown:has(+ .pwa-composer-hint-action) { margin-inline-end: calc(-1 * var(--pwa-space-status)); }
+.pwa-composer-countdown > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.pwa-composer-countdown > :last-child { flex: none; }
+.pwa-composer-seconds { display: inline-block; min-width: 2ch; text-align: right; }
+
 /* 按钮保留完整点击区，计入 Flex 行高的尺寸只等于一行文字。 */
 .pwa-root .pwa-composer-hint-slot .pwa-composer-hint-action {
   margin-block: min(0px, calc((1lh - var(--pwa-hit-target)) / 2));

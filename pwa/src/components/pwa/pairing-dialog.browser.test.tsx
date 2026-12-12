@@ -73,6 +73,7 @@ test.each([
     const dialog = screen.getByRole("dialog", { name: labels.dialogTitle });
     await expect.element(dialog).toBeVisible();
     const description = dialog.element().querySelector(".pwa-pairing-description")!;
+    expect(getComputedStyle(description).textWrapStyle).toBe("balance");
     const scan = screen.getByRole("button", { name: labels.scanQr });
     expect(description.textContent).toBe(codeDescription);
     await expectMethodAligned(scan.element(), description);

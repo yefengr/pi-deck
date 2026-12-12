@@ -87,7 +87,7 @@ test.each(fitCases)("$source $width px：$language $columns 列表格完整换�
   expectUnclipped();
 });
 
-test("GFM 对齐、发丝格线与单元格内边距保持不变", async () => {
+test("表格使用等宽数字，GFM 对齐、发丝格线与单元格内边距保持不变", async () => {
   await renderPwa(<div style={{ width: 358 }}><MarkdownContent text={chineseTable(5)} /></div>);
   await expect.poll(() => cells().length).toBe(10);
   const styles = getComputedStyle(table());
@@ -98,6 +98,7 @@ test("GFM 对齐、发丝格线与单元格内边距保持不变", async () => {
   expect(document.querySelectorAll<HTMLElement>("td")[4]!.style.textAlign).toBe("right");
   for (const element of [...headers, ...document.querySelectorAll<HTMLElement>("td")]) {
     const cellStyle = getComputedStyle(element);
+    expect(cellStyle.fontVariantNumeric).toBe("tabular-nums");
     expect(cellStyle.verticalAlign).toBe("top");
     expect(cellStyle.borderBottomStyle).toBe("solid");
     expect(Number.parseFloat(cellStyle.borderBottomWidth)).toBeGreaterThan(0);

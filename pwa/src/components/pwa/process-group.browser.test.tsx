@@ -303,6 +303,7 @@ test("collapsed header switches immediately to the latest still-running item and
   expect(view.head().textContent).not.toContain("pnpm first");
   expect(view.head().textContent).toContain("+1");
   await expect.element(page.getByRole("status", { name: "1 other running tools" })).toBeVisible();
+  expect(getComputedStyle(view.head().querySelector(".pwa-process-more")!).fontVariantNumeric).toBe("tabular-nums");
   view.update({ entries: [tool("first"), tool("second", "complete")] });
   const copy = currentCopy(view.head());
   expect(copy.textContent).toContain("pnpm first");
@@ -559,7 +560,7 @@ test("completed rows show neutral type icons, failures stay red and a finished g
   expect(getComputedStyle(slot()).color).toBe(tokenColor("--pwa-secondary"));
 });
 
-test("commands and file paths use the body size in process headings and details", async () => {
+test("process headings and details distinguish verbs, technical values and summary counts", async () => {
   type CompletedTool = Extract<ToolEntry["value"], { status: "complete" }>;
   const completed = (name: string, args: CompletedTool["args"], result: CompletedTool["result"] = "ok"): ToolEntry => ({ kind: "tool", key: name, value: {
     ...scope, kind: "tool", event_id: name, timestamp: 1, tool_call_id: name, tool: name, args, truncated: false, status: "complete", result,
@@ -569,27 +570,40 @@ test("commands and file paths use the body size in process headings and details"
     completed("edit", { path: "check.ts" }, { details: { patch: "--- a/check.ts\n+++ b/check.ts\n@@ -1 +1 @@\n-old\n+new\n" } }),
     completed("grep", { pattern: "needle" }), completed("custom", { arg: true }), tool("check")];
   const view = await harness({ entries });
-  const bodySize = getComputedStyle(view.root()).getPropertyValue("--pwa-text-body").trim();
-  const font = (node: Element, selector: string) => getComputedStyle(node.querySelector(selector)!).fontSize;
+  const tokens = getComputedStyle(view.root());
+  const bodySize = tokens.getPropertyValue("--pwa-text-body").trim();
+  const listSize = tokens.getPropertyValue("--pwa-text-list").trim();
+  const expectTechnical = (node: Element, selector: string) => {
+    const style = getComputedStyle(node.querySelector(selector)!);
+    expect(style.fontSize, selector).toBe(listSize);
+    expect(style.fontFamily, selector).toContain("monospace");
+  };
   const heading = currentCopy(view.head());
-  expect(font(heading, "strong")).toBe(bodySize);
-  expect(font(heading, ".pwa-tool-target")).toBe(bodySize);
+  const verb = getComputedStyle(heading.querySelector(".pwa-tool-verb")!);
+  expect(verb.fontSize).toBe(bodySize);
+  expect(verb.fontWeight).toBe("400");
+  expectTechnical(heading, ".pwa-tool-target");
   view.update({ entries: [...entries.slice(1, -1), tool("check", "complete"), { ...read, value: {
     ...scope, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: "read", tool_call_id: "read", tool: "read", args: { path: "src/check.ts", offset: 2, limit: 3 }, status: "running",
   } }] });
-  expect(font(heading, ".pwa-tool-context")).toBe(bodySize);
-  expect(font(heading, ".pwa-tool-target")).toBe(bodySize);
-  expect(font(heading, ".pwa-tool-range")).toBe(bodySize);
+  expectTechnical(heading, ".pwa-tool-context");
+  expectTechnical(heading, ".pwa-tool-target");
+  expectTechnical(heading, ".pwa-tool-range");
   await openDetails(view);
   const [edit, search, generic, command, reading] = view.root().querySelectorAll(".pwa-tool-action-copy");
   for (const row of [edit!, search!, generic!, command!, reading!]) {
-    expect(font(row, "strong")).toBe(bodySize);
-    expect(font(row, ".pwa-tool-target")).toBe(bodySize);
+    const label = getComputedStyle(row.querySelector("strong")!);
+    expect(label.fontSize).toBe(bodySize);
+    expect(label.fontWeight).toBe(row === generic ? "600" : "400");
+    expectTechnical(row, ".pwa-tool-target");
   }
-  expect(font(reading!, ".pwa-tool-context")).toBe(bodySize);
-  expect(font(reading!, ".pwa-tool-range")).toBe(bodySize);
-  expect(font(edit!, ".pwa-tool-diff")).toBe(bodySize);
-  expect(font(heading, ".pwa-process-summary")).toBe(bodySize);
+  expectTechnical(reading!, ".pwa-tool-context");
+  expectTechnical(reading!, ".pwa-tool-range");
+  expectTechnical(edit!, ".pwa-tool-diff");
+  const summary = getComputedStyle(heading.querySelector(".pwa-process-summary")!);
+  expect(summary.fontSize).toBe(bodySize);
+  expect(summary.fontWeight).toBe("600");
+  expect(summary.fontVariantNumeric).toBe("tabular-nums");
   await view.screen.unmount();
 });
 

@@ -86,14 +86,15 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
     // 已经跟随系统时不触发无变化的整屏交叉淡化。
     if (appearance !== "system") setAppearance("system");
   };
-  const versionText = (version: string | null, status: ConnectionViewState) => {
-    if (status === "online") return version ?? s.versionUnavailable;
-    if (status === "connecting" || status === "retrying") return s.gettingVersion;
-    return s.notConnected;
+  const versionRow = (version: string | null, status: ConnectionViewState) => {
+    if (status === "online" && version !== null) return { text: version, isVersion: true };
+    if (status === "online") return { text: s.versionUnavailable };
+    if (status === "connecting" || status === "retrying") return { text: s.gettingVersion };
+    return { text: s.notConnected };
   };
-  const relayVersionText = versionText(relayVersion, relayStatus);
-  const extensionVersionText = extensionTarget ? versionText(extensionVersion, extensionStatus) : s.noOnlinePi;
-  const versionInfo = `PWA: ${pwaVersion}\nRelay: ${relayVersionText}\n${s.extension}: ${extensionVersionText}`;
+  const relay = versionRow(relayVersion, relayStatus);
+  const extension = extensionTarget ? versionRow(extensionVersion, extensionStatus) : { text: s.noOnlinePi };
+  const versionInfo = `PWA: ${pwaVersion}\nRelay: ${relay.text}\n${s.extension}: ${extension.text}`;
   const save = async () => {
     if (savePendingRef.current) return;
     savePendingRef.current = true;
@@ -192,9 +193,9 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
         </div>
         <div className="pwa-card pwa-settings-group">
           <dl className="pwa-settings-versions">
-            <div className="pwa-settings-row"><dt>PWA</dt><dd data-version="pwa">{pwaVersion}</dd></div>
-            <div className="pwa-settings-row"><dt>Relay</dt><dd data-version="relay">{relayVersionText}</dd></div>
-            <div className="pwa-settings-row"><dt>{s.extension}</dt><dd data-version="extension">{extensionVersionText}</dd></div>
+            <div className="pwa-settings-row"><dt>PWA</dt><dd data-version="pwa" data-version-value>{pwaVersion}</dd></div>
+            <div className="pwa-settings-row"><dt>Relay</dt><dd data-version="relay" data-version-value={relay.isVersion}>{relay.text}</dd></div>
+            <div className="pwa-settings-row"><dt>{s.extension}</dt><dd data-version="extension" data-version-value={extension.isVersion}>{extension.text}</dd></div>
           </dl>
           <div className="pwa-settings-group-actions">
             <Button variant="default" type="button" leftSection={<RefreshCw size={16} aria-hidden="true" />} onClick={() => { void onRefreshApp(); }}>{t.navigation.refreshApp}</Button>
