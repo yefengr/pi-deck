@@ -12,7 +12,15 @@ export function buttonHeight(): number {
   return height;
 }
 
-/** 控件应有的最小高度：常规按钮与文字按钮取当前按钮高度，其余可点控件（图标按钮、行等）保持 44 点击区。 */
+/** 按正文和输入能力独立推导预期值，不读取待测的时间线操作尺寸。 */
+export function timelineActionHeight(): number {
+  const style = getComputedStyle(document.documentElement);
+  const body = parseFloat(style.getPropertyValue("--pwa-text-body")) * parseFloat(style.getPropertyValue("--pwa-leading-body"));
+  const fineOnly = matchMedia("(hover: hover) and (pointer: fine)").matches && !matchMedia("(any-pointer: coarse)").matches;
+  return Math.max(body, fineOnly ? 32 : 36);
+}
+
+/** 时间线外的控件：常规按钮与文字按钮取当前按钮高度，其余可点控件（图标按钮、行等）保持 44 点击区。 */
 export function minimumControlHeight(control: Element): number {
   return control.classList.contains("pwa-button") ? buttonHeight() : 44;
 }

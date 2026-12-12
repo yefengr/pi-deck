@@ -5,7 +5,9 @@ import { cdp, page, userEvent } from "vitest/browser";
 import { getMessages, setLanguagePreference } from "@/lib/i18n";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
+import { timelineActionHeight } from "@/test/browser/button-height";
 import { renderPwa } from "@/test/browser/render";
+import { resetTouch, touch, touchOrigin } from "@/test/browser/swipe";
 import { MessageList } from "./message-list";
 
 const scope = { session_id: "copy-session", leaf_id: "copy-leaf", timestamp: 1 };
@@ -52,7 +54,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await resetTouch();
   await cdp().send("Emulation.setEmulatedMedia", { features: [] });
   await page.viewport(1280, 900);
   setLanguagePreference("system");
@@ -68,10 +70,14 @@ test("one time-adjacent button copies only the final nonempty reply source", asy
   const meta = button.closest(".pwa-turn-meta")!;
   const time = meta.querySelector("time")!;
   expect(button.getAttribute("title")).toBe(getMessages().timeline.copyReply);
-  expect(Math.round(button.getBoundingClientRect().left - time.getBoundingClientRect().right)).toBe(6);
   const lineHeight = parseFloat(getComputedStyle(document.querySelector(".pwa-message.assistant")!).lineHeight);
-  expect(button.getBoundingClientRect().width).toBeCloseTo(lineHeight, 1);
-  expect(button.getBoundingClientRect().height).toBeCloseTo(lineHeight, 1);
+  const icon = button.querySelector(".pwa-copy-icon-copy")!.getBoundingClientRect();
+  // 文字到复制布局槽保留 6px，扩大的命中区不能移动图标或盖住时间。
+  expect(icon.left + icon.width / 2 - time.getBoundingClientRect().right).toBeCloseTo(6 + lineHeight / 2, 1);
+  expect(button.getBoundingClientRect().left).toBeGreaterThan(time.getBoundingClientRect().right);
+  expect(meta.getBoundingClientRect().height).toBeCloseTo(lineHeight, 1);
+  expect(button.getBoundingClientRect().width).toBeCloseTo(timelineActionHeight(), 1);
+  expect(button.getBoundingClientRect().height).toBeCloseTo(timelineActionHeight(), 1);
   const height = Math.round(meta.getBoundingClientRect().height);
   await copy(button);
   expect(write).toHaveBeenCalledExactlyOnceWith(FINAL_REPLY);
@@ -128,8 +134,11 @@ test.each([1280, 390])("completion spacing compacts only after the same turn's r
   const gap = (above: Element, below: Element) => below.getBoundingClientRect().top - above.getBoundingClientRect().bottom;
   const copyRect = copyButton()!.getBoundingClientRect();
   const lineHeight = parseFloat(getComputedStyle(reply("turn-1")).lineHeight);
-  expect(copyRect.width).toBeCloseTo(lineHeight, 1);
-  expect(copyRect.height).toBeCloseTo(lineHeight, 1);
+  expect(completion("turn-1").getBoundingClientRect().height).toBeCloseTo(lineHeight, 1);
+  expect(copyRect.width).toBeCloseTo(timelineActionHeight(), 1);
+  expect(copyRect.height).toBeCloseTo(timelineActionHeight(), 1);
+  expect(copyRect.top).toBeGreaterThan(reply("turn-1").getBoundingClientRect().bottom);
+  expect(copyRect.bottom).toBeLessThan(document.querySelector(".pwa-user-row")!.getBoundingClientRect().top);
   expect(gap(completion("turn-1"), document.querySelector(".pwa-user-row")!)).toBeCloseTo(12, 1);
   expect(gap(completion("turn-2"), reply("turn-3"))).toBeCloseTo(12, 1);
   expect(gap(reply("turn-1"), completion("turn-1"))).toBeCloseTo(8, 1);
@@ -162,7 +171,36 @@ test("coarse-pointer devices show the copy action even at desktop width", async 
   expect(matchMedia("(any-pointer: coarse)").matches).toBe(true);
   await fixture([answer("final", "Touch reply"), end()]);
   await expect.poll(() => getComputedStyle(copyButton()!).opacity).toBe("1");
-  expect(getComputedStyle(copyButton()!).pointerEvents).toBe("auto");
+  const button = copyButton()!;
+  expect(getComputedStyle(button).pointerEvents).toBe("auto");
+  const box = button.getBoundingClientRect();
+  expect(box.width).toBe(36);
+  expect(box.height).toBe(36);
+  const meta = button.closest(".pwa-turn-meta")!.getBoundingClientRect();
+  const x = box.left + box.width / 2;
+  // 超出时间文字行的上下两端均应命中真按钮，且不覆盖正文。
+  expect(box.top).toBeGreaterThan(document.querySelector(".pwa-message.assistant")!.getBoundingClientRect().bottom);
+  for (const y of [meta.top - 2, meta.bottom + 2]) expect(button.contains(document.elementFromPoint(x, y))).toBe(true);
+});
+
+test("touching the added copy area supports cancel and a single tap with reduced motion", async () => {
+  await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await page.viewport(390, 844);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await fixture([answer("final", "Touch target"), end()]);
+  const button = copyButton()!;
+  const background = () => getComputedStyle(button, "::before").backgroundColor;
+  const resting = background();
+  await touch("touchStart", [touchOrigin(button, undefined, 2)]);
+  await expect.poll(background).not.toBe(resting);
+  await touch("touchCancel", []);
+  await expect.poll(background).toBe(resting);
+  expect(write).not.toHaveBeenCalled();
+  await touch("touchStart", [touchOrigin(button, undefined, button.offsetHeight - 2)]);
+  await touch("touchEnd", []);
+  await expect.poll(() => write.mock.calls).toEqual([["Touch target"]]);
+  await expect.poll(background).toBe(resting);
 });
 
 test("copy failure uses the existing local feedback without changing row geometry", async () => {

@@ -3,7 +3,7 @@ import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { outsideTapSwallowed } from "./use-outside-tap-guard";
 
 const BUTTON_TARGET = ".pwa-button, .pwa-icon-button";
-/** 行类可点元素：导航行、设置行、菜单项、过程组行等，按下显示底色（样式见 pwa-controls.css）。 */
+/** 行类可点元素共用时序；过程组用前景反馈，其他列表行按各自规则显示底色。 */
 const ROW_TARGET = [
   ".pwa-nav-session", ".pwa-history-row", ".pwa-computer-select", ".pwa-session-trigger",
   ".pwa-settings-choice", ".pwa-settings-row-button",
@@ -24,8 +24,8 @@ type Held = { element: HTMLElement; pointerId: number; row: boolean; x: number; 
 
 /**
  * 触控浏览器不保证按住期间保留 :active；仅补绘制状态，不捕获指针或阻止原生点击／滚动。
- * 按钮按下即标记；行类按 iOS 列表的做法延迟标记，移动即撤销。行的底色按下时直接出现，
- * 撤销后在 press-out 期间标记 data-pwa-press-release，让底色从容淡出（样式见 pwa-controls.css）。
+ * 按钮按下即标记；行类延迟标记，移动即撤销。撤销后在 press-out 期间标记
+ * data-pwa-press-release，供使用底色的行淡出。
  */
 export function usePwaPressFeedback() {
   const scopeRef = useRef<HTMLDivElement>(null);
@@ -42,7 +42,7 @@ export function usePwaPressFeedback() {
       releasing.delete(element);
       delete element.dataset.pwaPressRelease;
     };
-    // 只有已经显示出底色的行才需要淡出；延迟内被撤销（滚动起手）的行从未显示。
+    // 延迟内被撤销（滚动起手）的行没有显示过按压反馈。
     const unpressRow = (element: HTMLElement) => {
       if (element.dataset.pwaPressed === undefined) return;
       delete element.dataset.pwaPressed;

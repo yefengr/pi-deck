@@ -5,6 +5,7 @@ import { cdp, page, userEvent } from "vitest/browser";
 import { setLanguagePreference } from "@/lib/i18n";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
+import { timelineActionHeight } from "@/test/browser/button-height";
 import { renderPwa } from "@/test/browser/render";
 import { finishCssTransitions } from "@/test/browser/motion";
 import { MessageList } from "./message-list";
@@ -45,7 +46,7 @@ function metrics() {
   const slot = parseFloat(getComputedStyle(body).lineHeight);
   close(rect(body).height, slot);
   body.remove();
-  return { target: slot, slot };
+  return { action: timelineActionHeight(), slot };
 }
 function assertHit(element: Element) {
   const box = rect(element);
@@ -93,13 +94,18 @@ test.each(cases)("compact visual rows keep real targets and selectable reply lin
     const [before, middle] = document.querySelectorAll<HTMLElement>(".pwa-message.assistant");
     const meta = document.querySelector<HTMLElement>(".pwa-turn-meta")!;
     const copy = meta.querySelector<HTMLButtonElement>(".pwa-turn-copy")!;
-    const { target, slot } = metrics();
-    close(rect(upper!).height, target);
+    const { action, slot } = metrics();
+    close(rect(upper!).height, slot);
     close(parseFloat(getComputedStyle(upper!).lineHeight), slot);
     close(parseFloat(getComputedStyle(before!).lineHeight), slot);
-    close(rect(lower!).height, target);
-    close(rect(copy).width, target);
-    close(rect(copy).height, target);
+    close(rect(lower!).height, slot);
+    close(rect(copy).width, action);
+    close(rect(copy).height, action);
+    close(rect(copy).top + action / 2, rect(meta).top + slot / 2);
+    const time = meta.querySelector("time")!;
+    close(rect(copy).left + action / 2, rect(time).right + 6 + slot / 2);
+    expect(rect(copy).left).toBeGreaterThan(rect(time).right);
+    close(parseFloat(getComputedStyle(copy, "::before").width), action - 8);
     close(rect(meta).height, slot);
     close(rect(upper!.parentElement!).height, slot);
     expect(slot).toBeLessThan(44);
@@ -130,7 +136,7 @@ test.each(cases)("compact visual rows keep real targets and selectable reply lin
     await expect.poll(() => upper!.parentElement!.querySelector(".pwa-process-details[data-open]")).not.toBeNull();
     await finishCssTransitions();
     const firstDetail = upper!.parentElement!.querySelector<HTMLButtonElement>(".pwa-process-entry .pwa-tool-action")!;
-    close(rect(firstDetail).height, touch ? 44 : 36);
+    close(rect(firstDetail).height, action);
     expect(rect(firstDetail).top - rect(upper!).bottom).toBeGreaterThanOrEqual(1.8);
     assertHit(upper!);
     assertHit(firstDetail);
@@ -155,9 +161,15 @@ test.each([false, true])("long terminal metadata wraps from its first line while
     const time = meta.querySelector("time")!;
     expect(rect(text).height).toBeGreaterThan(lineHeight * 1.9);
     close(rect(meta).height, rect(text).height);
-    close(rect(copy).top, rect(meta).top);
-    close(rect(copy).height, lineHeight);
-    close(rect(copy).width, lineHeight);
+    const action = timelineActionHeight();
+    close(rect(copy).top + action / 2, rect(meta).top + lineHeight / 2);
+    close(rect(copy).height, action);
+    close(rect(copy).width, action);
+    expect(rect(copy).left).toBeGreaterThan(rect(text).right);
+    // 极窄终态可借用阅读列右侧留白，但整个按钮必须留在滚动容器内。
+    const list = meta.closest(".pwa-message-list")!;
+    expect(rect(copy).right).toBeLessThanOrEqual(rect(list).right);
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
     expect(rect(time).top).toBeLessThan(rect(meta).top + lineHeight / 2);
     expect(rect(time).bottom).toBeLessThanOrEqual(rect(meta).top + lineHeight);
     expect(getComputedStyle(copy).borderRadius).toBe("50%");
@@ -187,9 +199,9 @@ test.each([0.8, 1, 1.25, 2])("desktop zoom-equivalent viewport and pixel ratio r
     const head = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
     const copy = list.querySelector<HTMLButtonElement>(".pwa-turn-copy")!;
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
-    const { slot } = metrics();
+    const { slot, action } = metrics();
     close(rect(head).height, slot);
-    close(rect(copy).height, slot);
+    close(rect(copy).height, action);
     assertHit(head);
     assertHit(copy);
     assertReplyLink(list.querySelector("a")!);
@@ -244,9 +256,9 @@ test.each([false, true])("neighboring group heads keep separate targets before a
   try {
     const [first, second] = document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head");
     const meta = document.querySelector<HTMLElement>(".pwa-turn-meta")!;
-    const { target, slot } = metrics();
-    close(rect(first!).height, target);
-    close(rect(second!).height, target);
+    const { slot } = metrics();
+    close(rect(first!).height, slot);
+    close(rect(second!).height, slot);
     close(rect(meta).height, slot);
     expect(meta.querySelector(".pwa-turn-copy")).toBeNull();
     expect(rect(second!).top - rect(first!).bottom).toBeGreaterThanOrEqual(1.9);

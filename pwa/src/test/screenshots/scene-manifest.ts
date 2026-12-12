@@ -45,6 +45,8 @@ export const PWA_SCENE_GROUPS = [
     row("多轮对话", scene("desktop-multi-turn-spacing", "三轮对话与展开的工具组（大字号）"), scene("mobile-multi-turn-spacing", "窄屏三轮对话（深色）")),
     row("同轮工具组与正文", scene("desktop-collapsed-process-spacing", "正文与上下折叠工具组"), scene("mobile-collapsed-process-spacing", "窄屏正文与上下折叠工具组（深色）")),
     row("组头前景按压", scene("desktop-process-head-pressed", "按下无底色，行内圆形复制"), scene("mobile-process-head-pressed", "窄屏深色按下与行内圆形复制")),
+    row("明细前景按压", scene("desktop-process-detail-pressed", "紧凑工具行按下无底色"), scene("mobile-process-detail-pressed", "窄屏深色工具行按下无底色")),
+    row("回复复制按压", scene("desktop-turn-copy-pressed", "时间旁的圆形反馈"), scene("mobile-turn-copy-pressed", "窄屏深色复制按钮按住状态")),
     row("会话换代", scene("desktop-new-session-in-progress", "正在新建，旧对话保留至交接"), scene("desktop-remote-empty-session", "Pi 端切换到空会话"), scene("mobile-new-session-in-progress", "正在新建"), scene("mobile-remote-empty-session", "切换提示不撑开空态")),
     row("会话状态与反馈", scene("desktop-context-warning", "上下文占用告警"), scene("desktop-local-status-error", "会话内局部错误"), scene("mobile-agent-auto-retry", "自动重试倒计时")),
     row("运行与投递", scene("desktop-switch-to-running-pi", "切入正在运行的 Pi"), scene("desktop-streaming-reply", "流式回复"), scene("desktop-message-delivery-status", "投递未确认与发送失败"), scene("desktop-stopping-task", "停止中，方块按钮禁用"), scene("desktop-floating-latest", "回看时出现最新输出入口")),

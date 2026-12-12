@@ -11,7 +11,7 @@ const sceneDirectory = fileURLToPath(new URL("./", import.meta.url));
 
 describe("截图清单", () => {
   test("清单中的截图均存在，索引与生成结果相同", () => {
-    expect(PWA_SCENES).toHaveLength(145);
+    expect(PWA_SCENES).toHaveLength(149);
     checkScenes();
   });
 
