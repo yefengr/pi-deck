@@ -475,8 +475,7 @@ export class TimelineViewportCoordinator<C, A> {
       this.schedule();
       return;
     }
-    if (this.userInput.blocked(this.scheduler.now())
-      || !this.following || this.paused || this.mode === "send" || this.mode === "latest") return;
+    if (!this.following || this.paused || this.mode === "send" || this.mode === "latest") return;
     const geometry = layout.measure();
     if (!geometry.animate) return;
     const reserve = Math.ceil(removed);
@@ -485,8 +484,11 @@ export class TimelineViewportCoordinator<C, A> {
       this.schedule();
       return;
     }
-    if (this.motion) {
-      this.collapseHold = { from: this.naturalBottom(geometry), removed, until: this.scheduler.now() + duration };
+    // 点按收起时仍在输入保护期，不能写滚动，但要记住尚未收回的高度。
+    // 否则输入先于退出动画结束，跟随会追到还在缩短的临时底部。
+    const now = this.scheduler.now();
+    if (this.motion || this.userInput.blocked(now)) {
+      this.collapseHold = { from: this.naturalBottom(geometry), removed, until: now + duration };
       return;
     }
     this.glide = null;

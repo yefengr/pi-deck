@@ -830,6 +830,65 @@ async function sampleCollapse(list: HTMLElement, action: () => void, read: () =>
   return samples;
 }
 
+test.each([390, 1280])("tapping a long group keeps its head still throughout expansion and collapse at %ipx", async width => {
+  // 机制测试的 140ms 退出短于输入保护期，覆盖不到真实主题下先恢复跟随、后收完的窗口。
+  unpinMechanismMotion();
+  await page.viewport(width, 844);
+  const run = collapsingRun({ toolCount: 40, runningLast: true });
+  const { screen, list, viewport } = await renderTimeline(run.running);
+  try {
+    const head = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
+    const position = () => offset(head, list);
+    const before = position();
+    const tap = () => {
+      if (width === 390) {
+        const finger = new Touch({ identifier: 1, target: head, clientY: head.getBoundingClientRect().top });
+        head.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [finger] }));
+        head.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [finger] }));
+      } else {
+        head.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+        head.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
+      }
+      flushSync(() => head.click());
+    };
+    expect(list.scrollTop).toBeGreaterThan(0);
+    expect(bottomGap(list)).toBeLessThanOrEqual(1);
+    const opening = await sampleCollapse(list, tap, position);
+    expect(list.querySelector(".pwa-process-details")!.getBoundingClientRect().height).toBeGreaterThan(list.clientHeight);
+    expect(viewport().followingNow()).toBe(false);
+    const closing = await sampleCollapse(list, tap, position);
+    expect(list.querySelector(".pwa-process-details")).toBeNull();
+    expect(viewport().followingNow()).toBe(true);
+    expect(bottomGap(list)).toBeLessThanOrEqual(1);
+    for (const top of [...opening, ...closing, position()]) expect(Math.abs(top - before)).toBeLessThanOrEqual(1);
+  } finally { await screen.unmount(); }
+});
+
+test("long details reveal the visible part first and reverse from the displayed height", async () => {
+  unpinMechanismMotion();
+  const run = collapsingRun({ toolCount: 40 });
+  const { screen, list } = await renderTimeline(run.running);
+  try {
+    const head = list.querySelector<HTMLButtonElement>("button.pwa-process-head")!;
+    flushSync(() => head.click());
+    const details = list.querySelector<HTMLElement>(".pwa-process-details")!;
+    const available = list.getBoundingClientRect().bottom - details.getBoundingClientRect().top;
+    const height = () => details.getBoundingClientRect().height;
+    const transition = () => details.getAnimations().find(motion => motion instanceof CSSTransition && motion.transitionProperty === "grid-template-rows");
+    await expect.poll(transition).toBeDefined();
+    const opening = transition()!;
+    opening.pause();
+    opening.currentTime = Number(opening.effect!.getTiming().duration) / 4;
+    // 内容弹簧在 1/4 时长约走完一半，下面的行这时才接近列表下沿，而非头几帧就飞出屏幕。
+    const midway = height();
+    expect(midway).toBeGreaterThan(available / 2);
+    expect(midway).toBeLessThanOrEqual(available);
+    flushSync(() => head.click());
+    expect(Math.abs(height() - midway)).toBeLessThanOrEqual(1);
+    await expect.poll(() => details.isConnected).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
 test.each(activityCases)("a long group collapsing at run_end while following moves only toward the new bottom at $width px ($motion)", async ({ width, motion }) => {
   await page.viewport(width, 844);
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: motion }] });

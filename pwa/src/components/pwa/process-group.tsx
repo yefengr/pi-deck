@@ -297,6 +297,24 @@ function ProcessGroupHead({ group, state, summary, thinkingInHead, detailsId, se
   </button>;
 }
 
+/** 长组按完整高度插值时，下方正文几帧就会被推出屏幕。沿用原过渡的时钟与曲线，
+ * 让前一半进度先铺到列表下沿，屏外的剩余行再展开；短组和减少动态效果不变。 */
+function paceLongEntry(details: HTMLElement) {
+  const list = details.closest(".pwa-message-list");
+  const inner = details.firstElementChild;
+  if (!list || !inner) return;
+  const visible = list.getBoundingClientRect().bottom - details.getBoundingClientRect().top;
+  const full = inner.scrollHeight;
+  if (visible <= 0 || full <= 2 * visible) return;
+  const transition = details.getAnimations().find(motion => motion instanceof CSSTransition && motion.transitionProperty === "grid-template-rows");
+  if (!(transition?.effect instanceof KeyframeEffect)) return;
+  transition.effect.setKeyframes([
+    { gridTemplateRows: "0fr" },
+    { gridTemplateRows: `${visible / full}fr` },
+    { gridTemplateRows: "1fr" },
+  ]);
+}
+
 /** 工具状态沿用真实状态；Thinking 的中性态不会出现在工具行。 */
 const asToolStatus = (status: ProcessStatus): ToolStatus => status === "neutral" ? "unknown" : status;
 
@@ -317,11 +335,13 @@ export function ProcessGroup({ group, state, compactBefore, compactAfter, entere
     observeRef.current = observe;
     presentationRef.current = onPresentationChange;
   });
-  const presentation = useCallback(() => {
+  const presentation = useCallback((freshEntry: boolean) => {
+    const details = document.getElementById(detailsId);
+    if (freshEntry && details) paceLongEntry(details);
     observeRef.current();
     presentationRef.current?.();
     // 由 Collapse 的现有提交通知释放组头，等待真实退出而不是另开一个相似时钟。
-    setSettling(document.getElementById(detailsId)?.hasAttribute("data-exit") ?? false);
+    setSettling(details?.hasAttribute("data-exit") ?? false);
   }, [detailsId]);
 
   const [parsers] = useState(() => new Map<string, ThinkingTextParser>());
