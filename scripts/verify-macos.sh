@@ -31,7 +31,7 @@ run_pr_browser_tests() (
   report="$scratch/browser.json"
 
   pnpm --filter pwa test:component:workspace:layout --tagsFilter=macos-pr \
-    --passWithNoTests=false --reporter=default --reporter=json --outputFile.json="$report"
+    --reporter=default --reporter=json --outputFile.json="$report"
   # 结果报告必须包含已通过的重点回归，测试即使改名也不会绕过门禁。
   node --input-type=module - "$report" <<'NODE'
 import { readFileSync } from 'node:fs';
@@ -65,9 +65,11 @@ if [[ "$mode" == pr ]]; then
 else
   pnpm typecheck
   pnpm lint
-  # 根 test 会先构建，再运行各包测试，包含串行的 PWA 浏览器测试。
-  pnpm test
-  PLAYWRIGHT_E2E_PREBUILT=1 pnpm --filter pwa test:e2e
+  pnpm build
+  # Host 测试会并发拉起 SDK Worker，避免与多组 Chromium 争抢限时文件读取的执行窗口。
+  pnpm -r --filter '!pwa' --filter '!pi-deck-workspace' test
+  # 打包冒烟会重建 dist，必须等所有使用本次构建的测试退出。
+  node scripts/lib/verify-macos-tests.mjs
 fi
 node host/test/manual/packed-host-smoke.mjs --prefetch
 git diff --check
