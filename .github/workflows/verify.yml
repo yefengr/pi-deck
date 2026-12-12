@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify (ubuntu-24.04)
+  core:
+    name: Core (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -28,10 +28,7 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
-      - name: Pin Ubuntu APT mirror
-        run: bash .github/scripts/pin-ubuntu-apt-mirror.sh
-      - run: pnpm --filter pwa exec playwright install --with-deps chromium
-      # 显式拆分等价于本地 `pnpm verify`，PWA 工作区浏览器套件交给下面的并行作业。
+      # 类型、构建、Node 测试和仓库外安装不启动浏览器，无需安装 Chromium。
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm build
@@ -41,21 +38,16 @@ jobs:
           pnpm --filter pwa test:unit
           pnpm --filter pwa test:scripts
           node --test scripts/test/*.test.mjs
-      # 复用本作业 tests 前的 pnpm build 产物，避免重复构建；本地仍默认先构建。
-      - name: Run PWA E2E tests
-        run: pnpm --filter pwa test:e2e
-        env:
-          PLAYWRIGHT_E2E_PREBUILT: "1"
       - name: Install packed Host outside the workspace
         run: node host/test/manual/packed-host-smoke.mjs --prefetch
       - run: git diff --check
 
-  browser-components:
-    name: Browser Components (ubuntu-24.04, ${{ matrix.suite }})
+  browser:
+    name: Browser (ubuntu-24.04, ${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
-        suite: [layout, remaining]
+        suite: [e2e, app, layout, remaining]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -67,16 +59,25 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
-      - name: Pin Ubuntu APT mirror
-        run: bash .github/scripts/pin-ubuntu-apt-mirror.sh
-      - run: pnpm --filter pwa exec playwright install --with-deps chromium
-      # 协议包导出指向 dist，干净作业先构建协议再跑浏览器测试。
-      - run: pnpm --filter @pi-deck/protocol build
-      - run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
+      - name: Install Chromium system dependencies
+        run: bash .github/scripts/install-chromium-deps.sh
+      - run: pnpm --filter pwa exec playwright install --only-shell chromium
+      # E2E 使用本作业的生产构建，组件组只需协议 dist。各组独立运行，组内保持焦点隔离。
+      - if: matrix.suite == 'e2e'
+        run: pnpm build
+      - name: Run PWA E2E tests
+        if: matrix.suite == 'e2e'
+        run: pnpm --filter pwa test:e2e
+        env:
+          PLAYWRIGHT_E2E_PREBUILT: "1"
+      - if: matrix.suite != 'e2e'
+        run: pnpm --filter @pi-deck/protocol build
+      - if: matrix.suite != 'e2e'
+        run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
       - name: Test service worker registration in production mode
         if: matrix.suite == 'remaining'
         run: pnpm --filter pwa test:component:production
-      # 容器冒烟复用此作业的 Chromium，与主作业 E2E 并行；本机测试夹具仍需要 Host 和 Relay 的 dist。
+      # 容器冒烟复用 remaining 的 Chromium；本机测试夹具仍需要 Host 和 Relay 的 dist。
       - name: Build Host and Relay for container smoke
         if: matrix.suite == 'remaining'
         run: pnpm --filter @pi-deck/relay --filter @yefengr/pi-deck build

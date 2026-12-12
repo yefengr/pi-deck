@@ -21,9 +21,10 @@
 | 根级类型/lint/测试/构建 | `pnpm verify` |
 | PWA 重新生成界面截图 | `pnpm --filter pwa screenshots:scenes`（也可按[截图索引](docs/assets/pwa-scenes/README.md#重新生成)只运行受影响场景） |
 | PWA 生产预览 + 真实 Host E2E | `pnpm --filter pwa test:e2e`（仅真实 Host：`pnpm --filter pwa test:e2e:host`） |
-| PR 推送前 macOS 定向验证 | `pnpm verify:macos:pr`（需先提交本地改动） |
+| 日常 PR 的 macOS 定向验证 | `pnpm verify:macos:pr`（需先提交本地改动） |
 | 发布前或改动布局/动效/运行时/依赖 | `pnpm verify:macos`（完整 macOS 套件 + 仓库外 Host 安装冒烟） |
 
+- 按 [PR 验证流程](README.md#本地验证)选择一种 macOS 验证；获准推送后可与 GitHub Actions 并行，合并前必须核对最新 PR head 的本机结果和完整 Verify 均通过。
 - 所有自动化测试仅使用 loopback 服务与临时 `HOME` / `agentDir` / 假模型替身，不读取真实 `~/.pi/agent` 或 `~/.pi-deck`，不连接生产环境。
 - **PWA 截图随改动更新**：每次 PWA 有变更，都用真实界面组件和隔离演示数据重拍并检查受影响的桌面、窄屏场景；新页面或新状态没有截图就补充场景。把实际变化的截图和[索引](docs/assets/pwa-scenes/README.md)随改动放在同一个 PR；如果复拍确认界面没变，在 PR 里注明，不替换无关图片。
 - 不自动执行 `git push`、生产部署或 npm 公开上传；发版前须按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 核对配套版本、发布顺序和切换窗口。

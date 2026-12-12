@@ -11,12 +11,12 @@ Pi Deck 通过 PWA 使用已配对电脑上的 Pi 会话。在线与离线会话
 
 ## 本地验证
 
-每次创建或更新 PR 前，先把改动提交到本地，再使用 `.node-version` 指定的 Node，在本机 macOS 的干净检出运行验证：
+创建或更新 PR 时，先提交改动。在干净检出上使用 `.node-version` 指定的 Node 启动本机验证；获准推送后，可同时推送该提交并创建或更新 PR，让 GitHub Actions 并行验证。按改动范围二选一：
 
 - 日常改动用 `pnpm verify:macos:pr`：验证快捷键、焦点与设置转场的定向浏览器回归（包含已知竞态）、Host 测试、真实 Host E2E 和仓库外安装冒烟。
-- 发布前，或改动布局、动画、Host 运行时或依赖时，改跑 `pnpm verify:macos`：执行原有完整 macOS 检查，包括完整浏览器组件测试和两套 E2E。
+- 发布前，或改动布局、动画、Host 运行时或依赖时，改跑 `pnpm verify:macos`：构建后先验证协议、Relay 和 Host，再分组并行跑 PWA 单测、脚本测试、工作区浏览器测试和两套 E2E。全部通过后再做仓库外安装冒烟。完整模式通过后，无需为同一提交重复跑定向模式。
 
-命令输出验收 SHA 和用时。通过后才推送该提交，在 PR 中注明 SHA、验证模式和结果。GitHub Actions 保留完整 Linux 检查，不替代本机 macOS 验收。
+**合并前**在 PR 中记录本机命令输出的提交 SHA、模式、结果和用时。核对它与最新 PR head 一致，并确认该版本的 [Verify](.github/workflows/verify.yml) 五个 Linux 作业（`Core` 和 `Browser` 的 `e2e`、`app`、`layout`、`remaining` 四组）全部通过。任一侧缺失、失败或被取消都不能合并；更新提交后重新验证。这是协作要求，不依赖 GitHub 自动识别本机结果。合入 `main` 后仍执行完整 Linux 验证。
 
 单独运行本地检查时，使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
 
