@@ -15,12 +15,43 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Verify plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - name: Checkout ${{ github.ref }} @ ${{ github.sha }}
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - id: plan
+        name: Select verification scope
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+        run: node scripts/lib/verify-plan.mjs
+
   core:
     name: Core (ubuntu-24.04)
+    needs: plan
+    # 只有成功的明确分流才跳过。判定异常或缺失输出时仍执行全套，取消除外。
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.skip != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      # 在 Actions 步骤元数据中保留实际检出的 PR 合并 SHA，而非 run.head_sha。
+      - name: Checkout ${{ github.ref }} @ ${{ github.sha }}
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@v7
@@ -44,6 +75,8 @@ jobs:
 
   browser:
     name: Browser (ubuntu-24.04, ${{ matrix.suite }})
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.skip != 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +84,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout ${{ github.ref }} @ ${{ github.sha }}
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@v7
