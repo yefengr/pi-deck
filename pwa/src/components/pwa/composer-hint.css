@@ -9,7 +9,8 @@
 /* 只收缩说明，保留译文中数字两侧的空格。 */
 .pwa-composer-countdown > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .pwa-composer-countdown > :last-child { flex: none; }
-.pwa-composer-seconds { display: inline-block; min-width: 2ch; text-align: right; }
+/* 部分字体下 2ch 比两个等宽数字的实际宽度小一个布局单位，向上取整避免跨位时单位移位。 */
+.pwa-composer-seconds { display: inline-block; min-width: 2ch; min-width: round(up, 2ch, 1px); text-align: right; }
 
 /* 按钮保留完整点击区，计入 Flex 行高的尺寸只等于一行文字。 */
 .pwa-root .pwa-composer-hint-slot .pwa-composer-hint-action {
