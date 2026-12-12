@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **149 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **151 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -46,7 +46,7 @@
 | 会话换代 | [正在新建，旧对话保留至交接](session/desktop-new-session-in-progress.png) · [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [正在新建](session/mobile-new-session-in-progress.png) · [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
 | 会话状态与反馈 | [上下文占用告警](session/desktop-context-warning.png) · [会话内局部错误](session/desktop-local-status-error.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
 | 运行与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
-| 排队抽屉 | [默认收起，工具栏只显示数字](session/desktop-queued-messages-collapsed.png) · [从输入框背后展开，入口保留焦点](session/desktop-queued-messages.png) | [触屏工具栏只显示数字（深色）](session/mobile-queued-messages-collapsed.png) · [窄屏展开，多条消息与操作（深色）](session/mobile-queued-messages.png) |
+| 排队抽屉 | [入队时默认展开](session/desktop-queued-messages.png) · [键盘收起，数字入口保留焦点](session/desktop-queued-messages-collapsed.png) | [窄屏默认展开，多条消息与操作（深色）](session/mobile-queued-messages.png) · [手动收起，工具栏只显示数字（深色）](session/mobile-queued-messages-collapsed.png) |
 | 过程组焦点 | [工具明细的完整外焦点框](session/desktop-process-detail-focus.png) | [窄屏工具明细的完整外焦点框](session/mobile-process-detail-focus.png) |
 | 运行中的过程组 | [默认折叠与并行工具](session/desktop-running-process-collapsed.png) · [手动展开思考预览](session/desktop-running-thinking-expanded.png) | [默认折叠与并行工具](session/mobile-running-process-collapsed.png) · [手动展开与左缘渐隐](session/mobile-running-thinking-expanded.png) |
 | 断线、历史与恢复 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) · [电脑离线时阅读本地记录](session/desktop-offline-session-reading.png) · [恢复已停止的会话](session/desktop-stopped-resumable.png) · [本地暂无历史缓存](session/desktop-offline-no-cache.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |
@@ -62,6 +62,7 @@
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
 | 工具过程与详情 | [展开工具摘要](readers/desktop-tool-summary-expanded.png) · [按需获取详情](readers/desktop-tool-demand-details.png) · [命令与输出](readers/desktop-tool-command-and-output.png) · [代码差异](readers/desktop-tool-diff-reader.png) | [窄屏代码差异](readers/mobile-tool-diff-reader.png) · [详情加载中](readers/mobile-tool-details-loading.png) · [获取详情失败](readers/mobile-tool-details-error.png) · [运行中输出预览](readers/mobile-tool-details-live-preview.png) · [搜索参数与结果](readers/mobile-tool-search-and-results.png) |
+| 压缩分隔线 | [点击「上下文已压缩」阅读摘要](readers/desktop-compaction-divider.png) | [窄屏压缩记录与工具组](readers/mobile-compaction-divider.png) |
 | 思考与摘要 | [上下文压缩摘要](readers/desktop-compaction-summary.png) | [思考正文](readers/mobile-thinking-reader.png) · [分支摘要](readers/mobile-branch-summary.png) |
 | 文档阅读 | [Markdown、代码块与表格](readers/desktop-document-markdown.png) | [文档目录](readers/mobile-document-contents.png) |
 | 发布文件 | [发布的源码](readers/desktop-published-code.png) · [离线历史中的原件不可用](readers/desktop-published-offline-original.png) | [Markdown](readers/mobile-published-markdown.png) · [纯文本](readers/mobile-published-plain-text.png) · [图片查看器](readers/mobile-published-image.png) · [文件获取中与失败](readers/mobile-published-fetch-states.png) |

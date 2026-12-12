@@ -161,7 +161,6 @@ test.each([[1280, 900], [390, 520]])("keeps the slash menu inside the changing c
   try {
     const { screen, input, list } = view;
     const card = input.closest<HTMLElement>(".pwa-composer-card")!;
-    await screen.getByTestId("queued-messages-toggle").click();
     const queue = screen.getByRole("region", { name: "Queued messages" }).element();
     const trigger = screen.getByRole("button", { name: "Pi commands" });
     await finishCssTransitions();

@@ -317,35 +317,31 @@ sceneTest(DESKTOP, "switches to an online session, streams new output, then disp
   await expect.element(page.getByText(STREAM_MARKER, { exact: true })).toBeVisible();
   await captureScene("desktop-streaming-reply");
 
-  const toggle = await showCollapsedQueue(channel);
-  await captureScene("desktop-queued-messages-collapsed");
+  const toggle = await showQueue(channel);
+  await captureScene("desktop-queued-messages");
   await userEvent.keyboard("{Tab}");
   (toggle.element() as HTMLButtonElement).focus({ preventScroll: true });
   await expect.element(toggle).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  await expectOpenQueue(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
   await expect.element(toggle).toHaveFocus();
   expect(toggle.element().matches(":focus-visible")).toBe(true);
-  await captureScene("desktop-queued-messages");
+  await captureScene("desktop-queued-messages-collapsed");
 });
 
-async function showCollapsedQueue(channel: Parameters<typeof emitQueue>[0]) {
+async function showQueue(channel: Parameters<typeof emitQueue>[0]) {
   // 流式文字先放完，让开合两张图只体现抽屉变化。
   await expect.element(page.getByText("下一步比对重构前后的导出结果。", { exact: true })).toBeVisible();
   emitQueue(channel);
   const toggle = page.getByRole("button", { name: /^排队\s*2\s*条/ });
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  return toggle;
-}
-
-async function expectOpenQueue(toggle: Awaited<ReturnType<typeof showCollapsedQueue>>) {
   await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   const queue = page.getByRole("region", { name: "排队的消息", exact: true });
   await expect.element(queue.getByText("检查 CSV 单元格中的逗号与换行。", { exact: true })).toBeVisible();
   await expect.element(queue.getByRole("button", { name: /^撤回编辑/ }).first()).toBeEnabled();
+  return toggle;
 }
 
-sceneTest(MOBILE, "the queue occupies no chat space until explicitly opened on touch", async () => {
+sceneTest(MOBILE, "the queue opens automatically and can be collapsed on touch", async () => {
   await openLogin(MOBILE, { dark: true });
   await page.getByRole("button", { name: "打开导航", exact: true }).click();
   const channel = await pickSession(API);
@@ -353,11 +349,11 @@ sceneTest(MOBILE, "the queue occupies no chat space until explicitly opened on t
   await expect.element(stopButton()).toBeEnabled();
   emitStreaming(channel);
   await expect.element(page.getByText(STREAM_MARKER, { exact: true })).toBeVisible();
-  const toggle = await showCollapsedQueue(channel);
-  await captureScene("mobile-queued-messages-collapsed");
-  await toggle.click();
-  await expectOpenQueue(toggle);
+  const toggle = await showQueue(channel);
   await captureScene("mobile-queued-messages");
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await captureScene("mobile-queued-messages-collapsed");
 });
 
 sceneTest(DESKTOP, "stopping a running task disables the square button without replacing its icon", async () => {

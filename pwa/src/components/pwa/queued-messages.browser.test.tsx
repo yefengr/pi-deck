@@ -131,7 +131,7 @@ test("renders parent-supplied status, previews, actions, and disabled states", a
   const insert = screen.getByRole("button", { name: "Insert into conversation — queued message 1: First queued message with a preview" });
   const cancel = screen.getByRole("button", { name: "Edit queued message 1: First queued message with a preview" });
 
-  await screen.getByRole("button", { name: "3 queued messages" }).click();
+  await expect.element(screen.getByRole("button", { name: "3 queued messages" })).toHaveAttribute("aria-expanded", "true");
   await expect.element(screen.getByRole("region", { name: "Queued messages" })).toBeVisible();
   await expect.element(screen.getByText("Waiting for the current task")).toBeVisible();
   expect(document.querySelector(".pwa-queued-message-status svg")).toBeNull();
@@ -153,7 +153,7 @@ test("renders parent-supplied status, previews, actions, and disabled states", a
   await screen.unmount();
 
   const offline = await renderPwa(<QueuedMessages items={[queuedItem({ text: "Offline queued message" })]} isOnline={false} onInsert={onInsert} onCancel={onCancel} />);
-  await offline.getByRole("button", { name: "1 queued message" }).click();
+  await expect.element(offline.getByRole("button", { name: "1 queued message" })).toHaveAttribute("aria-expanded", "true");
   await expect.element(offline.getByRole("button", { name: "Insert into conversation — queued message 1: Offline queued message" })).toBeDisabled();
   await expect.element(offline.getByRole("button", { name: "Edit queued message 1: Offline queued message" })).toBeDisabled();
   expect(document.querySelector(".pwa-queued-message-index")).toBeNull();
@@ -164,7 +164,6 @@ test("only authoritative insertable items show the insert action; both remain wi
   runtime.receive(runtimeSnapshot([runtimeQueueItem, { ...runtimeQueueItem, id: "extension", text: "/ReviewNow", insertable: false }]));
   const onSend = vi.fn(() => true);
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} />);
-  await screen.getByTestId("queued-messages-toggle").click();
   await expect.element(screen.getByRole("button", { name: /Insert into conversation.*Timer queue item/ })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: /Edit queued message.*Timer queue item/ })).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: /Insert into conversation.*ReviewNow/ })).not.toBeInTheDocument();
@@ -181,7 +180,6 @@ test("queue panel shows pending attachments only as a paperclip count", async ()
   ], { clientRequestId: "q", requestId: "send" });
   runtime.receive(runtimeSnapshot([{ ...runtimeQueueItem, text: "Original queue text", insertable: false }]));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
-  await screen.getByTestId("queued-messages-toggle").click();
   const count = document.querySelector<HTMLElement>(".pwa-queued-message-attachments")!;
   await expect.element(screen.getByText("2 attachments")).toBeInTheDocument();
   expect(count.title).toBe("2 attachments");
@@ -197,7 +195,6 @@ test("uses a scheduled timeout for an insertion notice and never sends when it i
   const runtime = panelRuntime();
   const onSend = vi.fn(() => true);
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} />);
-  await screen.getByTestId("queued-messages-toggle").click();
   vi.useFakeTimers();
   try {
     const insert = screen.getByRole("button", { name: /Insert into conversation/ });
@@ -238,7 +235,6 @@ test("expires an already overdue insertion when the panel mounts", async () => {
   vi.setSystemTime(new Date(QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     await expect.element(screen.getByText("Unconfirmed", { exact: true })).toBeVisible();
   } finally {
     vi.useRealTimers();
@@ -253,7 +249,6 @@ test("dismisses an unconfirmed insertion offline without sending", async () => {
   const onSend = vi.fn(() => true);
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} isOnline={false} />);
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     await expect.element(screen.getByText("Unconfirmed", { exact: true })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: /Insert into conversation/ })).not.toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: /Edit queued message/ })).not.toBeInTheDocument();
@@ -279,8 +274,9 @@ test.each([[1280, 900], [390, 844], [390, 500]])("keeps a scrolling queue above 
   }));
   const screen = await renderPwa(<QueueComposerHarness items={items} />);
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     await finishCssTransitions();
+    const region = screen.getByRole("region", { name: "Queued messages" }).element() as HTMLElement;
+    expect(parseFloat(region.style.getPropertyValue("--pwa-queued-available-height"))).toBeGreaterThan(0);
     // 所有条目都在固定最大高度的列表内滚动，不挤压输入区。
     const list = document.querySelector<HTMLElement>(".pwa-queued-message-list")!;
     const composer = document.querySelector<HTMLElement>(".pwa-composer-card")!;
@@ -326,7 +322,6 @@ test("hides an in-flight item from the waiting area while other-owner waiting it
   ]));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     const panel = document.querySelector<HTMLElement>(".pwa-queued-messages")!;
     // 在途项交给对话区；其他 Owner 的等待项只读但仍留在等待区。
     expect(panel.textContent).not.toContain("Local in flight");
@@ -340,8 +335,8 @@ test("hides an in-flight item from the waiting area while other-owner waiting it
 test("keeps a single queued message on one compact row with icon actions", async () => {
   const screen = await renderPwa(<QueuedMessages items={[queuedItem({ waiting: true, text: `Single queued message ${"that keeps going ".repeat(12)}` })]} isOnline onInsert={() => {}} onCancel={() => {}} />);
   try {
-    // 一条也通过工具栏入口展开。正文单行省略，插入与撤回都是 44px 图标按钮。
-    await screen.getByRole("button", { name: "1 queued message" }).click();
+    // 一条也默认展开。正文单行省略，插入与撤回都是 44px 图标按钮。
+    await expect.element(screen.getByRole("button", { name: "1 queued message" })).toHaveAttribute("aria-expanded", "true");
     const row = document.querySelector<HTMLElement>(".pwa-queued-message")!;
     expect(row.getBoundingClientRect().height).toBeLessThanOrEqual(46);
     const text = row.querySelector<HTMLElement>(".pwa-queued-message-text")!;
@@ -373,7 +368,6 @@ test("keeps a single queued message on one compact row with icon actions", async
 test("queued rows share one panel with dividers and keep the message text at the same height with or without an icon", async () => {
   const screen = await renderPwa(<QueuedMessages items={[queuedItem({ waiting: true }), queuedItem({ id: "queued-2", status: "Sending…", pending: true })]} isOnline onInsert={() => {}} onCancel={() => {}} />);
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     const panel = document.querySelector<HTMLElement>(".pwa-queued-messages")!;
     const list = panel.querySelector<HTMLElement>(".pwa-queued-message-list")!;
     const rows = [...list.querySelectorAll<HTMLElement>(".pwa-queued-message")];
@@ -476,9 +470,9 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
     const send = screen.getByRole("button", { name: "Send message" }).element().getBoundingClientRect();
     expect(button.getBoundingClientRect().top).toBe(send.top);
     expect(button.getBoundingClientRect().right).toBeLessThan(send.left);
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(body).toHaveProperty("inert", true);
-    await expect.element(drawer).not.toBeInTheDocument();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(body).toHaveProperty("inert", false);
+    await expect.element(drawer).toBeVisible();
     expect(button.textContent).toBe(String(count));
     expect(button.querySelector("svg")).toBeNull();
     await expect.element(toggle).toHaveAccessibleDescription("Needs attention");
@@ -496,6 +490,9 @@ test.each([[1280, 5], [390, 1], [390, 5]])("toggles %i-wide Composer queue with 
     command.focus();
     expect(visual).toEqual(focusVisual(command));
     button.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(drawer).not.toBeInTheDocument();
     await userEvent.keyboard("{Enter}");
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     await expect.element(drawer).toBeVisible();
@@ -561,6 +558,9 @@ test("queue count reuses slash and add hover and immediate press feedback withou
     input.focus();
     await toggle.click();
     expect(document.activeElement).toBe(input);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    expect(document.activeElement).toBe(input);
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     await userEvent.hover(input);
     await finishCssTransitions();
@@ -578,7 +578,6 @@ test("overlaps the rounded queue panel behind the focused Composer without cover
   const onCancel = vi.fn();
   const screen = await renderPwa(<QueueComposerHarness items={[queuedItem({ waiting: true }), queuedItem({ id: "last" })]} onCancel={onCancel} />);
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     await finishCssTransitions();
     const panel = queuePanel();
     const slot = panel.parentElement!;
@@ -641,10 +640,11 @@ test.each([
     expect(button.getAttribute("aria-label")).toBe("2 queued messages");
     expect(opacity(button)).toBe(1);
     expect(button.getAnimations()).toEqual([]);
-    flushSync(() => button.click());
     expect(button.getAttribute("aria-expanded")).toBe("true");
     flushSync(() => button.click());
     expect(button.getAttribute("aria-expanded")).toBe("false");
+    flushSync(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
     expect(opacity(button)).toBe(1);
     expect(button.getAnimations()).toEqual([]);
 
@@ -686,7 +686,34 @@ test.each([
   }
 });
 
-test("a new queue reverses the retiring entry from its current opacity on the same node, still collapsed", async () => {
+test("manual collapse lasts only for the current nonempty queue and does not steal input focus", async () => {
+  const { screen, update } = await renderChangingQueueComposer();
+  try {
+    const input = screen.getByRole("textbox").element();
+    input.focus();
+    const first = queuedItem();
+    const second = queuedItem({ id: "second", text: "Second message" });
+    update([first]);
+    const toggle = screen.getByTestId("queued-messages-toggle");
+    const drawer = screen.getByRole("region", { name: "Queued messages" });
+    await expect.element(drawer).toBeVisible();
+    expect(document.activeElement).toBe(input);
+    await toggle.click();
+    update([first, second]);
+    await expect.element(toggle).toHaveAccessibleName("2 queued messages");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    update([second]);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(drawer).not.toBeInTheDocument();
+    update([]);
+    update([first]);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(drawer.getByText(first.text)).toBeVisible();
+    expect(document.activeElement).toBe(input);
+  } finally { await screen.unmount(); }
+});
+
+test("a new queue reopens while the retiring entry reverses from its current opacity on the same node", async () => {
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
   const { screen, update } = await renderChangingQueueComposer();
   try {
@@ -694,7 +721,6 @@ test("a new queue reverses the retiring entry from its current opacity on the sa
     const trigger = screen.getByTestId("queued-messages-toggle");
     const button = trigger.element() as HTMLButtonElement;
     pauseQueueTransition(button, "opacity", 0.5).finish();
-    flushSync(() => button.click());
     expect(button.getAttribute("aria-expanded")).toBe("true");
     update([]);
     pauseQueueTransition(button, "opacity", 0.5);
@@ -706,16 +732,17 @@ test("a new queue reverses the retiring entry from its current opacity on the sa
     expect(trigger.element()).toBe(button);
     expect(button.inert).toBe(false);
     expect(button.getAttribute("aria-hidden")).toBeNull();
-    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: "2 queued messages" }).element()).toBe(button);
-    expect(screen.getByRole("region", { name: "Queued messages" }).query()).toBeNull();
+    const drawer = screen.getByRole("region", { name: "Queued messages" });
+    expect(drawer.element()).toHaveProperty("inert", false);
     const reverse = pauseQueueTransition(button, "opacity", 0);
     expect(opacity()).toBeCloseTo(fading);
     seek(reverse, 0.5);
     expect(opacity()).toBeGreaterThan(fading);
     expect(opacity()).toBeLessThan(1);
     reverse.finish();
-    await expect.poll(() => document.querySelector(".pwa-queued-messages")).toBeNull();
+    await expect.poll(() => drawer.element().querySelectorAll(".pwa-queued-message").length).toBe(2);
     expect(trigger.element()).toBe(button);
     expect(opacity()).toBe(1);
   } finally {
@@ -726,11 +753,11 @@ test("a new queue reverses the retiring entry from its current opacity on the sa
 
 test("slides the entire queue panel in both directions and reverses an unfinished exit in place", async () => {
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
-  const screen = await renderPwa(<QueueComposerHarness items={[queuedItem()]} />);
+  const { screen, update } = await renderChangingQueueComposer();
   try {
+    update([queuedItem()]);
     const toggle = screen.getByTestId("queued-messages-toggle").element() as HTMLButtonElement;
     const click = () => flushSync(() => toggle.click());
-    click();
     const panel = queuePanel();
     const slot = panel.parentElement!;
     const { top: openTop, bottom: closedTop, height } = slot.getBoundingClientRect();
@@ -777,11 +804,10 @@ test("slides the entire queue panel in both directions and reverses an unfinishe
 
 test("only fades the queue panel with reduced motion", async () => {
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-  const screen = await renderPwa(<QueueComposerHarness items={[queuedItem()]} />);
+  const { screen, update } = await renderChangingQueueComposer();
   try {
+    update([queuedItem()]);
     const toggle = screen.getByTestId("queued-messages-toggle").element() as HTMLButtonElement;
-    const click = () => flushSync(() => toggle.click());
-    click();
     const panel = queuePanel();
     const slot = panel.parentElement!;
     const top = slot.getBoundingClientRect().top;
@@ -790,7 +816,7 @@ test("only fades the queue panel with reduced motion", async () => {
     expect(Number(getComputedStyle(panel).opacity)).toBeGreaterThan(0);
     expect(Number(getComputedStyle(panel).opacity)).toBeLessThan(1);
     fadingIn.finish();
-    click();
+    flushSync(() => toggle.click());
     const fadingOut = pauseQueueTransition(panel, "opacity", 0.5);
     expect(panel.getBoundingClientRect().top).toBeCloseTo(top);
     expect(Number(getComputedStyle(panel).opacity)).toBeGreaterThan(0);
@@ -810,6 +836,9 @@ test("occluded message actions cannot intercept pointers or receive Tab focus un
   try {
     const toggle = screen.getByTestId("queued-messages-toggle");
     const latest = screen.getByRole("button", { name: "Latest" });
+    await expect.element(latest).not.toBeInTheDocument();
+    await toggle.click();
+    await expect.element(latest).toBeVisible();
     const latestNode = latest.element() as HTMLButtonElement;
     const retryNode = screen.getByRole("button", { name: "Try again" }).element() as HTMLButtonElement;
     const hit = (button: HTMLElement) => {
@@ -851,7 +880,6 @@ test("waits for the run to end before an insertion becomes unconfirmed", async (
     return <QueuedMessagesPanel items={items} isOnline isWorking={working} runtimeRef={runtimeRef} channelRef={channelRef} applyChange={(change) => setItems(change.items)} onError={() => {}} />;
   }
   const screen = await renderPwa(<WorkingHarness />);
-  await screen.getByTestId("queued-messages-toggle").click();
   vi.useFakeTimers();
   try {
     screen.getByRole("button", { name: /Insert into conversation/ }).element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
@@ -884,7 +912,6 @@ test("an emptied drawer slides out without moving the form, recovers focus and r
     const toggle = screen.getByTestId("queued-messages-toggle");
     const composer = document.querySelector<HTMLElement>(".pwa-composer")!;
     const before = composer.getBoundingClientRect();
-    await toggle.click();
     await finishCssTransitions();
     const drawer = queuePanel();
     const region = drawer.parentElement!;
@@ -907,13 +934,14 @@ test("an emptied drawer slides out without moving the form, recovers focus and r
     expect(drawer.getBoundingClientRect().top).toBeCloseTo(endTop);
     await expect.poll(() => region.isConnected).toBe(false);
     await update([item]);
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-    await toggle.click();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     const previousScopeTrigger = toggle.element();
     await update([{ ...item, text: "Another session" }], "two");
     expect(previousScopeTrigger.isConnected).toBe(false);
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Another session")).toBeVisible();
     await expect.element(screen.getByText(item.text)).not.toBeInTheDocument();
   } finally {
     await screen.unmount();
@@ -926,7 +954,6 @@ test("a row entering the drawer fades in; a leaving row fades out in place while
   const tree = (items: QueuedMessageView[]) => <PwaUiProvider><div className="pwa-root"><QueuedMessages items={items} isOnline onInsert={() => {}} onCancel={() => {}} /></div></PwaUiProvider>;
   const screen = await renderPwa(<QueuedMessages items={three.slice(0, 2)} isOnline onInsert={() => {}} onCancel={() => {}} />);
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     await finishCssTransitions();
     // 与抽屉同时出现的行随抽屉滑出，自身不再叠加一层淡入。
     expect([...document.querySelectorAll<HTMLElement>(".pwa-queued-message")].map((row) => getComputedStyle(row).opacity)).toEqual(["1", "1"]);
