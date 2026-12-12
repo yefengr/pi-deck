@@ -1691,6 +1691,22 @@ async function expectColdFailure(screen: Awaited<ReturnType<typeof renderPwa>>, 
   expect(document.querySelector('[data-testid="chat-session-row"] [aria-current="true"]')).toBeNull();
 }
 
+function installLaunchClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  return Date.now();
+}
+
+async function expireStartRequest(startedAt: number) {
+  // waitFor 和 DOM 轮询也会推进假时钟，按点击发起时的时间补足剩余预算。
+  const remaining = DEFAULT_CONTROL_TIMEOUT_MS - (Date.now() - startedAt);
+  expect(remaining).toBeGreaterThan(0);
+  const queries = () => controlTraffic().filter(({ request }) => request.type === "get_operation_result");
+  await vi.advanceTimersByTimeAsync(remaining - 1);
+  expect(queries()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(queries()).toHaveLength(1);
+}
+
 test.each(["control channel changed", "start timed out"] as const)("a lost launch is only reconciled by original request (%s)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
   harness.deferStart = true;
   harness.deferOperationQuery = true;
@@ -1701,6 +1717,7 @@ test.each(["control channel changed", "start timed out"] as const)("a lost launc
     const send = screen.getByTestId("chat-first-send");
     const draft = "Keep the first draft here";
     await input.fill(draft);
+    const startedAt = mode === "start timed out" ? installLaunchClock() : undefined;
     await send.click();
     const original = await waitForControl(({ request }) => request.type === "start_slot");
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("");
@@ -1709,7 +1726,8 @@ test.each(["control channel changed", "start timed out"] as const)("a lost launc
     await expect.element(screen.getByText(/Pending operations/)).not.toBeInTheDocument();
     expect(controlTraffic().filter(({ request }) => request.type === "get_operation_result")).toHaveLength(0);
 
-    if (mode === "control channel changed") relay.emit("control", discovery(true, crypto.randomUUID()));
+    if (startedAt === undefined) relay.emit("control", discovery(true, crypto.randomUUID()));
+    else await expireStartRequest(startedAt);
     await expect.poll(() => controlTraffic().some(({ request }) => request.type === "get_operation_result"), { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 5_000 }).toBe(true);
     const { route, request } = await waitForControl(({ request }) => request.type === "get_operation_result");
     expect(request).toMatchObject({ target_request_id: original.request.request_id });
@@ -1731,7 +1749,7 @@ test.each(["control channel changed", "start timed out"] as const)("a lost launc
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().filter(({ request }) => ["start_slot", "get_operation_result"].includes(request.type))).toHaveLength(2);
     await expect.element(screen.getByText(/Pending operations/)).not.toBeInTheDocument();
-  } finally { await screen.unmount(); }
+  } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
 test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled start failure from %s reconciliation allows an explicit in-place retry", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
@@ -1745,9 +1763,10 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
   const check = screen.getByRole("button", { name: "Check status", exact: true });
   try {
     await screen.getByTestId("chat-first-input").fill(text);
+    const startedAt = mode === "resubmitted draft" ? undefined : installLaunchClock();
     await screen.getByTestId("chat-first-send").click();
     const original = await waitForControl(({ request }) => request.type === "start_slot");
-    if (mode === "resubmitted draft") {
+    if (startedAt === undefined) {
       replyControl(relay, original.route, { type: "start_slot_result", control_version: 1, target_channel_id: original.request.channel_id,
         in_reply_to: original.request.request_id, status: "error", error: { code: "not_found" } });
       await expect.element(check).toBeEnabled();
@@ -1755,7 +1774,7 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
       await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(text);
       await screen.getByTestId("chat-first-send").click();
     } else {
-      await expect.poll(() => queries().length, { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 5_000 }).toBe(1);
+      await expireStartRequest(startedAt);
       await expect.element(screen.getByText("Session start has not been confirmed", { exact: true })).toBeVisible();
       await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
     }
@@ -1789,7 +1808,7 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
     expect(starts()).toHaveLength(2);
     expect(starts()[1].request.request_id).not.toBe(original.request.request_id);
     expect(document.querySelector(".pwa-message.user")).toBe(bubble);
-  } finally { await screen.unmount(); }
+  } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
 test.each(["retry", "new session", "settings"] as const)("a settled start failure stays in place until the user chooses %s", async (action) => {
@@ -2331,6 +2350,8 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
 test("cold uploads outlive the control handshake budget while each upload request stays responsive", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async () => {
   const screen = await mountNewWorkspace();
   try {
+    // 在首发前接管时钟，让握手和后续每个上传请求使用同一条时间线。
+    installLaunchClock();
     const channel = await beginColdLaunch(screen);
     readySession(channel, true);
     await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
@@ -2338,19 +2359,19 @@ test("cold uploads outlive the control handshake budget while each upload reques
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
     // 两次均在逐请求 15s 超时内回应，总上传时间跨过控制阶段的 15s；不是假成功回执。
     const delay = Math.ceil(DEFAULT_CONTROL_TIMEOUT_MS / 2) + 250;
-    await new Promise((resolve) => window.setTimeout(resolve, delay));
+    await vi.advanceTimersByTimeAsync(delay);
     for (const request of channel.frames.filter((frame) => frame.type === "attachment_status_request")) {
       channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
         in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
     }
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2));
-    await new Promise((resolve) => window.setTimeout(resolve, delay));
+    await vi.advanceTimersByTimeAsync(delay);
     await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
     const uploaded = await completeLaunchUploads(channel);
     expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
     await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
-  } finally { await screen.unmount(); }
+  } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
 test("cold first-message attachments stay in the same bubble while the empty composer waits for upload capability", async () => {
@@ -2387,11 +2408,12 @@ test("cold first-message attachments stay in the same bubble while the empty com
 test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as const)("cold launch %s rolls back only its live import",  { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
   const screen = await mountNewWorkspace();
   try {
+    if (mode === "capability timeout") installLaunchClock();
     const channel = await beginColdLaunch(screen);
     readySession(channel, mode !== "unsupported");
     if (mode !== "unsupported") {
       await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
-      if (mode === "capability timeout") await new Promise((resolve) => window.setTimeout(resolve, DEFAULT_CONTROL_TIMEOUT_MS));
+      if (mode === "capability timeout") await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
       else {
         replyAttachmentCapabilities(channel);
         await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
@@ -2425,7 +2447,7 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
       expect(uploaded.map(item => item.file_name)).toEqual(["one.txt", "two.txt"]);
       expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: "  Whole batch\n ", attachment_ids: uploaded.map(item => item.attachment_id) })]);
     }
-  } finally { await screen.unmount(); }
+  } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
 test("shared legacy-source metadata survives reload and is deleted together only on explicit clear", async () => {
@@ -2651,6 +2673,7 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
     const input = screen.getByPlaceholder("Message your agent…");
     await screen.getByTestId("chat-first-input").fill(draft);
     await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBe(draft));
+    if (mode === "timeout") installLaunchClock();
     await screen.getByTestId("chat-first-send").click();
     await vi.waitFor(() => expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1));
     harness.slots = [slot];
@@ -2661,8 +2684,8 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
     expect(messages()).toHaveLength(0);
 
     if (mode === "timeout") {
-      // 只延迟 Worker 握手，等待生产首发计时器到期，不篡改控制请求或历史计时器。
-      await new Promise((resolve) => window.setTimeout(resolve, DEFAULT_CONTROL_TIMEOUT_MS));
+      // Worker 迟到：让首发计时器先到期，再处理真实的 session_ready 帧。
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
     }
     const otherSession = "88888888-8888-4888-8888-888888888888";
     readySession(channel, false, mode === "different session" ? otherSession : SESSION);
@@ -2697,7 +2720,7 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
       expect(messages()).toHaveLength(1);
       expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: merged });
     }
-  } finally { await screen.unmount(); }
+  } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
 test("device pairing leaves the unpaired view for a new draft without starting or opening a worker", async () => {
