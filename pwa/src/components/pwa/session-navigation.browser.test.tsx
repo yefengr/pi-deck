@@ -35,6 +35,7 @@ function navigation(onEvent: (name: string) => void): WorkspaceNavigationProps {
     onPair: () => onEvent("pair"), onSettings: noop, onRename: noop, onRemove: noop,
     onSwitchIntent: (target) => { if (target.kind === "chat") onEvent(`intend:${target.key ?? "new"}`); },
     chat: {
+      computerFilter: { deviceId: null, onChange: noop },
       online: [online], offline: [offline, unknown], selectedKey: unknown.key, busy: false,
       moreSlots: [travel.deviceId],
       onNew: () => onEvent("new"), onRefresh: () => onEvent("refresh"), onSelect: (row) => onEvent(`select:${row.key}`), onReselect: () => onEvent("reselect"),
@@ -165,6 +166,8 @@ function SheetHarness({ onEvent, renameAvailable = false }: { onEvent: (event: s
   const [opened, setOpened] = useState(false);
   const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
   const props = navigation(onEvent);
+  const [filterId, setFilterId] = useState<string | null>(null);
+  props.chat!.computerFilter = { deviceId: filterId, onChange: setFilterId };
   if (renameAvailable) {
     props.chat!.canRename = (row) => row === online;
     props.chat!.onRename = (row, origin) => onEvent(`rename:${row.key}:${origin?.getAttribute("aria-label")}`);
@@ -254,6 +257,41 @@ test("touch shows the online action menu before hover and routes rename with its
   }
 });
 
+test("filtering a mobile session list keeps navigation open and limits paging to the chosen computer", async () => {
+  await page.viewport(390, 800);
+  const events: string[] = [];
+  const screen = await renderPwa(<SheetHarness onEvent={(event) => events.push(event)} />);
+  try {
+    await screen.getByRole("button", { name: "Open chat navigation" }).click();
+    const panel = screen.getByRole("dialog", { name: "Filter by computer" });
+    const all = screen.getByRole("button", { name: /^All computers 1\/2/ });
+    const live = screen.getByRole("button", { name: online.title });
+    const saved = screen.getByRole("button", { name: offline.title });
+    const more = screen.getByTestId("chat-more-slots");
+    await all.click();
+    await panel.getByRole("button", { name: /^Office Mac/ }).click();
+    const office = screen.getByRole("button", { name: /^Office Mac Online/ });
+    await expect.element(office).toHaveFocus();
+    await expect.element(live).toBeVisible();
+    await expect.element(saved).not.toBeInTheDocument();
+    await expect.element(more).not.toBeInTheDocument();
+    await office.click();
+    await expect.element(panel.getByRole("button", { name: /^Office Mac/ })).toHaveAttribute("aria-pressed", "true");
+    await panel.getByRole("button", { name: /^Travel Mac/ }).click();
+    const travelTrigger = screen.getByRole("button", { name: /^Travel Mac Offline/ });
+    await expect.element(travelTrigger).toHaveFocus();
+    await expect.element(saved).toBeVisible();
+    await expect.element(live).not.toBeInTheDocument();
+    await more.click();
+    await travelTrigger.click();
+    await panel.getByRole("button", { name: "All computers", exact: true }).click();
+    await expect.element(all).toHaveFocus();
+    await expect.element(live).toBeVisible();
+    await expect.element(saved).toBeVisible();
+    expect(events).toEqual(["more:travel"]);
+  } finally { await screen.unmount(); }
+});
+
 test("mobile management opens over navigation, restores its trigger, and selection uses drawer handoff", async () => {
   await page.viewport(390, 800);
   const events: string[] = [];
@@ -261,14 +299,14 @@ test("mobile management opens over navigation, restores its trigger, and selecti
   try {
     const opener = screen.getByRole("button", { name: "Open chat navigation" });
     await opener.click();
-    const management = screen.getByRole("button", { name: /Paired computers 1\/2 online/ });
+    const management = screen.getByRole("button", { name: /All computers 1\/2 online/ });
     await management.click();
-    const panel = screen.getByRole("dialog", { name: "Manage paired computers" });
+    const panel = screen.getByRole("dialog", { name: "Filter by computer" });
     await expect.element(panel.getByText("Travel Mac")).toBeVisible();
     await expect.element(panel.getByText("Offline", { exact: true })).toBeVisible();
-    await expect.element(panel.getByRole("button", { name: "Travel Mac", exact: true })).not.toBeInTheDocument();
+    await expect.element(panel.getByRole("button", { name: /^Travel Mac/ })).toHaveAttribute("aria-pressed", "false");
     expect(panel.element().closest(".pwa-root")).not.toBeNull();
-    const title = getComputedStyle(panel.getByText("Manage paired computers", { exact: true }).element());
+    const title = getComputedStyle(panel.getByText("Filter by computer", { exact: true }).element());
     expect(title.fontSize).toBe(title.getPropertyValue("--pwa-text-title").trim());
     expect(title.fontWeight).toBe(title.getPropertyValue("--pwa-weight-strong").trim());
     await expect.poll(() => document.body.hasAttribute("data-scroll-locked")).toBe(true);

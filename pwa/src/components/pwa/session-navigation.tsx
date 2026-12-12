@@ -7,10 +7,11 @@ import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
 import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
 import { RunningIndicator } from "./running-indicator";
 import { useMenuExitAction, usePwaMenuTransition } from "./use-pwa-motion";
-import { displayDevice } from "./workspace-device-control";
+import { displayDevice, type ComputerFilter } from "./workspace-device-control";
 import "./chat-workspace.css";
 
 export type ChatNavigation = {
+  computerFilter: ComputerFilter;
   online: readonly UnifiedSession[];
   offline: readonly UnifiedSession[];
   selectedKey: string | null;
@@ -101,13 +102,16 @@ export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavig
   }, [chat.online, chat.offline]);
   // 未配对时不展示新会话入口和空会话分组，与旧导航空态一致。
   if (devices.length === 0) return null;
+  // 只裁剪展示行和分页入口，当前会话与其他电脑的读取保持不变。
+  const filterId = chat.computerFilter.deviceId;
+  const moreSlots = filterId === null ? chat.moreSlots : chat.moreSlots.filter((id) => id === filterId);
   return <>
     <div className="pwa-chat-nav-actions">
       <Button className="pwa-chat-new-button" variant="default" justify="flex-start" type="button" data-testid="chat-new" leftSection={<Plus size={16} />} onClick={chat.onNew}>{t.chat.newSession}</Button>
       <ActionIcon className="pwa-chat-refresh" type="button" data-testid="chat-refresh" aria-label={t.chat.refresh} title={t.chat.refresh} onClick={chat.onRefresh} disabled={chat.busy}><RefreshCw size={20} /></ActionIcon>
     </div>
     {(["online", "offline"] as const).map((group) => {
-      const items = chat[group];
+      const items = filterId === null ? chat[group] : chat[group].filter((row) => row.deviceId === filterId);
       const online = group === "online";
       const id = `${idPrefix}-chat-${group}`;
       return <section key={group} className="pwa-nav-section pwa-chat-nav-group" aria-labelledby={id}>
@@ -118,8 +122,8 @@ export function SessionNavigation({ chat, devices, idPrefix }: { chat: ChatNavig
           onRowFocus={(key, element) => { focus.current = { key, element }; }} />)}
       </section>;
     })}
-    {chat.moreSlots.length ? <div className="pwa-chat-nav-more">
-      {chat.moreSlots.map((deviceId) => {
+    {moreSlots.length ? <div className="pwa-chat-nav-more">
+      {moreSlots.map((deviceId) => {
         const label = `${t.chat.moreSlots} · ${pairedDeviceName(devices, deviceId)}`;
         return <Button type="button" key={deviceId} variant="transparent" data-testid="chat-more-slots" title={label} disabled={chat.busy} onClick={() => chat.onMoreSlots(deviceId)}>{label}</Button>;
       })}

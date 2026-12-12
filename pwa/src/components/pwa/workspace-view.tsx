@@ -81,7 +81,7 @@ type WorkspaceHistorySectionProps = Pick<LegacyWorkspaceNavigation, "history" | 
 
 type WorkspaceNavigationFooterProps = Pick<WorkspaceNavigationProps, "devices" | "activeDeviceId" | "pairingPresence" | "deviceActivity" | "onPair" | "onSelectDevice" | "onRename" | "onRemove" | "onSettings"> & {
   variant?: NavigationVariant;
-  purpose?: "choose" | "manage";
+  computerFilter?: ChatNavigation["computerFilter"];
   /** 桌面侧栏收起变化时重置所属 Portal；移动导航不传。 */
   collapsed?: boolean;
   /** 从设置页返回导航时，焦点落在设置入口上。 */
@@ -202,13 +202,13 @@ export function WorkspaceHistorySection({ activeDevice, history, selectedHistory
   </section>;
 }
 
-/** 桌面与移动导航共用底部入口：当前电脑选择器与设置操作同行固定；其上方是浏览器能力提示的展示位置。 */
-export function WorkspaceNavigationFooter({ devices, activeDeviceId, pairingPresence, deviceActivity, onPair, onSelectDevice, onRename, onRemove, onSettings, variant = "desktop", purpose = "choose", collapsed, autoFocusSettings = false, className = "pwa-sidebar-foot", onOverlayChange }: WorkspaceNavigationFooterProps) {
+/** 桌面与移动导航共用底部入口：电脑与设置操作同行固定，其上方展示浏览器能力提示。 */
+export function WorkspaceNavigationFooter({ devices, activeDeviceId, pairingPresence, deviceActivity, onPair, onSelectDevice, onRename, onRemove, onSettings, variant = "desktop", computerFilter, collapsed, autoFocusSettings = false, className = "pwa-sidebar-foot", onOverlayChange }: WorkspaceNavigationFooterProps) {
   const { t } = useI18n();
   return <>
     <PwaRuntimeNoticeSlot className="pwa-navigation-notice-slot" />
     <div className={className}>
-    <WorkspaceDeviceControl key={variant === "desktop" ? `pwa-device-picker-${collapsed}` : undefined} devices={devices} activeDeviceId={activeDeviceId ?? null} pairingPresence={pairingPresence} deviceActivity={deviceActivity} onPair={onPair} onSelectDevice={onSelectDevice} onRename={onRename} onRemove={onRemove} variant={variant} purpose={purpose} showPairedStatus={purpose === "manage"} onOverlayChange={onOverlayChange} />
+    <WorkspaceDeviceControl key={variant === "desktop" ? `pwa-device-picker-${collapsed}` : undefined} devices={devices} activeDeviceId={activeDeviceId ?? null} pairingPresence={pairingPresence} deviceActivity={deviceActivity} onPair={onPair} onSelectDevice={onSelectDevice} onRename={onRename} onRemove={onRemove} variant={variant} computerFilter={computerFilter} onOverlayChange={onOverlayChange} />
     <ActionIcon className="pwa-nav-settings" type="button" data-autofocus={autoFocusSettings || undefined} onClick={onSettings} aria-label={t.navigation.openSettings} title={t.navigation.settings}><Settings size={20} /></ActionIcon>
     </div>
   </>;
@@ -218,10 +218,10 @@ export function WorkspaceNavigationContent(props: WorkspaceNavigationContentProp
   const { devices, chat, idPrefix = "pwa-navigation", collapsed = false } = props;
   return <div className="pwa-navigation-content">
     <div className="pwa-sidebar-brand"><BrandMark className="pwa-brand-mark" size={20} /><span>Pi Deck</span></div>
-    <div className="pwa-navigation-scroll">
+    <div className="pwa-navigation-scroll" key={chat?.computerFilter.deviceId}>
       {chat ? !collapsed && <SessionNavigation chat={chat} devices={devices} idPrefix={idPrefix} /> : <LegacyNavigationSections {...props} idPrefix={idPrefix} />}
     </div>
-    <WorkspaceNavigationFooter {...props} purpose={chat ? "manage" : "choose"} collapsed={collapsed} />
+    <WorkspaceNavigationFooter {...props} computerFilter={chat?.computerFilter} collapsed={collapsed} />
   </div>;
 }
 

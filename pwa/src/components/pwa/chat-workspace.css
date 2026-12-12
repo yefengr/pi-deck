@@ -34,18 +34,26 @@
 .pwa-root .pwa-chat-nav-more .pwa-button { max-width: 100%; }
 .pwa-root .pwa-chat-nav-more .mantine-Button-label { display: block; overflow: hidden; text-overflow: ellipsis; }
 
-/* 管理入口是计数，不代表当前电脑；点只出现在面板行内。 */
+/* 底部入口表示筛选范围，不跟随主区切换；状态圆点只出现在面板行内。 */
 .pwa-root .pwa-button.pwa-chat-manage-trigger { flex: 1; min-width: 0; min-height: var(--pwa-hit-target); height: auto; padding: var(--pwa-space-2xs) var(--pwa-space-xs); border-radius: var(--pwa-radius-md); color: var(--pwa-ink); }
 .pwa-root .pwa-chat-manage-trigger .mantine-Button-inner { justify-content: flex-start; }
 .pwa-root .pwa-chat-manage-trigger .mantine-Button-label { min-width: 0; }
 .pwa-root .pwa-chat-manage-copy { display: grid; gap: var(--pwa-space-pair); min-width: 0; text-align: start; }
-.pwa-root .pwa-chat-manage-copy > strong { overflow: hidden; font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); text-overflow: ellipsis; }
+.pwa-root .pwa-chat-manage-copy > strong { display: flex; align-items: center; gap: var(--pwa-space-2xs); min-width: 0; font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-chat-manage-copy > strong > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-chat-manage-copy .pwa-device-trigger-chevron { color: var(--pwa-secondary); }
+.pwa-root .pwa-chat-manage-trigger[aria-expanded="true"] .pwa-device-trigger-chevron { transform: rotate(180deg); }
+.pwa-root .pwa-button.pwa-chat-manage-trigger[data-filtered] { background: var(--pwa-hover); }
 .pwa-root .pwa-chat-manage-copy > span { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-regular); }
-.pwa-root .pwa-chat-computer-row { display: flex; align-items: center; flex: 1; gap: var(--pwa-space-xs); min-width: 0; min-height: var(--pwa-hit-target); padding: var(--pwa-space-xs); }
+.pwa-root .pwa-chat-filter-all { margin-bottom: var(--pwa-space-status); border-bottom: var(--pwa-hairline) solid var(--pwa-separator); }
+.pwa-root .pwa-computer-select.pwa-chat-computer-row { display: flex; align-items: center; gap: var(--pwa-space-xs); min-height: var(--pwa-hit-target); padding: var(--pwa-space-xs); border-radius: var(--pwa-radius-md); }
 .pwa-root .pwa-chat-computer-row > svg { flex: none; color: var(--pwa-secondary); }
-.pwa-root .pwa-chat-computer-row > div { display: grid; gap: var(--pwa-space-pair); min-width: 0; }
+.pwa-root .pwa-chat-computer-row > .pwa-chat-filter-check { margin-inline-start: auto; color: var(--pwa-accent); }
+.pwa-root .pwa-chat-filter-all .pwa-chat-filter-check { margin-inline-end: var(--pwa-hit-target); }
+.pwa-root .pwa-chat-computer-copy { display: grid; gap: var(--pwa-space-pair); min-width: 0; }
+@media (hover: hover) { .pwa-root .pwa-peer-card-manage:not(.active):has(.pwa-chat-computer-row:hover) { background: var(--pwa-hover); } }
 .pwa-root .pwa-chat-computer-row strong { overflow: hidden; font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-strong); text-overflow: ellipsis; white-space: nowrap; }
-.pwa-root .pwa-chat-computer-row div > span { display: flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-chat-computer-copy > span { display: flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
 .pwa-root .pwa-chat-computer-row [data-status="online"] > i { color: var(--pwa-accent); }
 
 /* 新会话选择与输入复用正式工作区的目标点击区和 Composer 表面。 */

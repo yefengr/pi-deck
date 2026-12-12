@@ -26,7 +26,7 @@ async function expectLaunchModel(layout: SceneLayout, relay: DeviceSceneRelay, p
 
 const desktopNavigation = () => page.getByRole("complementary", { name: copy.navigation.workspaceNavigation });
 const managementPanel = (layout: SceneLayout) => page.getByRole("dialog", {
-  name: layout === "desktop" ? new RegExp(copy.chat.pairedComputers) : copy.chat.manageComputers,
+  name: layout === "desktop" ? new RegExp(copy.chat.allComputers) : copy.chat.filterComputers,
   exact: layout === "mobile",
 });
 
@@ -50,7 +50,7 @@ async function openMobileNavigation() {
 
 async function openComputerManagement(layout: SceneLayout) {
   const navigation = layout === "desktop" ? desktopNavigation() : await openMobileNavigation();
-  const entry = navigation.getByRole("button").filter({ hasText: copy.chat.pairedComputers });
+  const entry = navigation.getByRole("button").filter({ hasText: copy.chat.allComputers });
   await expect.element(entry).toHaveTextContent(copy.chat.computersOnline(2, 3));
   await entry.click();
   const panel = managementPanel(layout);
@@ -225,7 +225,7 @@ sceneTest("desktop", "三台已配对电脑均离线时显示空态与管理入�
   await expect.element(main.getByTestId("chat-target-computer")).not.toBeInTheDocument();
   const manage = main.getByRole("button", { name: copy.chat.manageComputers, exact: true });
   await expect.element(manage).toBeEnabled();
-  const entry = desktopNavigation().getByRole("button").filter({ hasText: copy.chat.pairedComputers });
+  const entry = desktopNavigation().getByRole("button").filter({ hasText: copy.chat.allComputers });
   await expect.element(entry).toHaveTextContent(copy.chat.computersOnline(0, 3));
   await captureScene("desktop-no-online-computers");
   await manage.click();
@@ -328,6 +328,48 @@ sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线�
   await captureScene("mobile-cross-device-navigation", { settleSelector: ".pwa-session-sheet" });
 });
 
+for (const layout of ["desktop", "mobile"] as const) {
+  sceneTest(layout, "筛选后仅列出该电脑的会话，保留主区与新会话目标选择", async () => {
+    const relay = await mountApp(layout, { slots: [{ ...RUNNING, session_name: RUNNING_PI }, { ...STOPPED, session_name: RESUMED_PI }], studioSlots: [STUDIO_READY] });
+    const mobile = layout === "mobile";
+    const navigation = mobile ? await openMobileNavigation() : desktopNavigation();
+    await navigation.getByTestId("chat-new").click();
+    if (mobile) await expect.element(navigation).not.toBeInTheDocument();
+    relay.publishDiscovery();
+    const computer = page.getByTestId("chat-target-computer");
+    await computer.click();
+    await page.getByTestId("chat-computer").filter({ hasText: STUDIO_MAC.nickname! }).click();
+    await expectLaunchModel(layout, relay, STUDIO_PROJECT_ID);
+    const panel = await openComputerManagement(layout);
+    await panel.getByText(DEMO_MAC.nickname!, { exact: true }).click();
+    await expect.element(panel).not.toBeInTheDocument();
+    const rows = navigation.getByTestId("chat-session-row");
+    await expect.element(rows.filter({ hasText: RUNNING_PI })).toBeVisible();
+    await expect.element(rows.filter({ hasText: RESUMED_PI })).toBeVisible();
+    await expect.element(rows.filter({ hasText: STUDIO_MAC.nickname! })).not.toBeInTheDocument();
+    await expect.element(computer).toHaveTextContent(STUDIO_MAC.nickname!);
+    const trigger = navigation.getByRole("button", { name: /^Demo Mac/ });
+    await expect.element(trigger).toHaveTextContent(copy.devices.status.online);
+    if (mobile) await captureScene("mobile-computer-filter");
+    else await captureScene("desktop-computer-filter");
+
+    await trigger.click();
+    const selected = page.getByRole("button", { name: /^Demo Mac/, pressed: true });
+    await expect.element(selected).toBeVisible();
+    if (!mobile) await captureScene("desktop-computer-selected", { settleSelector: ".pwa-device-popover" });
+    await page.getByRole("dialog").getByText(TRAVEL_MAC.nickname!, { exact: true }).click();
+    await expect.element(navigation.getByRole("button", { name: /^Travel Mac/ })).toHaveTextContent(copy.devices.status.offline);
+    await navigation.getByTestId("chat-new").click();
+    if (mobile) await expect.element(navigation).not.toBeInTheDocument();
+    await expect.element(computer).toHaveTextContent(copy.chat.chooseComputer);
+    await expect.element(page.getByText(copy.chat.filteredComputerOffline)).toBeVisible();
+    await expect.element(page.getByTestId("chat-first-send")).toBeDisabled();
+    noStartOrResume(relay);
+    if (mobile) await captureScene("mobile-filter-offline-new");
+    else await captureScene("desktop-filter-offline-new");
+  });
+}
+
 sceneTest("desktop", "桌面已配对电脑 Popover 显示在线和离线电脑及配对入口", async () => {
   const relay = await mountApp("desktop");
   relay.publishDiscovery();
@@ -407,7 +449,7 @@ sceneTest("mobile", "移动端删除配对先要求确认，取消后仍保留�
   await dialog.getByRole("button", { name: copy.common.cancel, exact: true }).click();
   await expect.element(dialog).not.toBeInTheDocument();
   const navigation = page.getByRole("dialog", { name: /Pi Deck.*工作区/ });
-  await expect.element(navigation.getByRole("button").filter({ hasText: copy.chat.pairedComputers })).toHaveTextContent(copy.chat.computersOnline(2, 3));
+  await expect.element(navigation.getByRole("button").filter({ hasText: copy.chat.allComputers })).toHaveTextContent(copy.chat.computersOnline(2, 3));
 });
 
 sceneTest("desktop", "电脑离线时仍可阅读本地正文，且不能恢复该会话", async () => {
