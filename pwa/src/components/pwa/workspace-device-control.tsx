@@ -1,7 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { ActionIcon, Badge, Button, Drawer, Menu, NavLink, Popover } from "@mantine/core";
+import { ActionIcon, Badge, Button, Drawer, Menu, NavLink, Popover, UnstyledButton } from "@mantine/core";
 import { usePwaMotionDuration, PWA_DRAWER_EASE, pwaDrawerTransitions, useMenuExitAction, usePwaMenuTransition } from "@/components/pwa/use-pwa-motion";
-import { ChevronDown, Computer, Ellipsis, Link2, Pencil, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Computer, Ellipsis, Link2, MonitorPc, Pencil, Trash2 } from "lucide-react";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { DeviceActivity, PairingPresence } from "@/lib/pwa/pwa-view-model";
 import { RunningIndicator } from "@/components/pwa/running-indicator";
@@ -9,6 +9,7 @@ import { getMessages, useI18n } from "@/lib/i18n";
 import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
 import { useDrawerSwipeClose } from "@/components/pwa/use-drawer-swipe-close";
 import { useSwipe } from "@/components/pwa/use-swipe";
+import "./chat-workspace.css";
 
 /** 底部面板可从移动导航打开：下方的导航 Drawer 不算阻断下拉关闭的叠层。 */
 const SHEET_UNDERLAY = ".pwa-navigation-drawer";
@@ -16,6 +17,9 @@ const SHEET_UNDERLAY = ".pwa-navigation-drawer";
 const SHEET_SCROLLABLE_ATTRIBUTE = "data-swipe-vertical";
 
 export type WorkspaceDeviceControlVariant = "desktop" | "sheet";
+
+/** 使用会话行的 deviceId；本地记录 id 只用于查配对状态和原电脑选择器。 */
+export type ComputerFilter = { deviceId: string | null; onChange: (deviceId: string | null) => void };
 
 export type WorkspaceDeviceControlProps = {
   devices: PwaDeviceRecord[];
@@ -28,8 +32,7 @@ export type WorkspaceDeviceControlProps = {
   onRename: (device: PwaDeviceRecord) => void;
   onRemove: (device: PwaDeviceRecord) => void;
   variant?: WorkspaceDeviceControlVariant;
-  purpose?: "choose" | "manage";
-  showPairedStatus?: boolean;
+  computerFilter?: ComputerFilter;
   onOverlayChange?: (opened: boolean) => void;
   onMenuChange?: (opened: boolean) => void;
 };
@@ -92,11 +95,12 @@ function ComputerActionsMenu({ device, onRename, onRemove, onMenuChange }: { dev
 export function ComputerRow({ device, active, presence, activity = null, manage = false, onSelect, onRename, onRemove, onMenuChange }: { device: PwaDeviceRecord; active: boolean; presence?: PairingPresence; activity?: DeviceActivity; manage?: boolean; onSelect: () => void; onRename: () => void; onRemove: () => void; onMenuChange?: (opened: boolean) => void }) {
   const { t } = useI18n();
   const status = presence?.status ?? "checking";
-  if (manage) return <div className="pwa-peer-card pwa-peer-card-manage">
-    <div className="pwa-chat-computer-row">
+  if (manage) return <div className={`pwa-peer-card pwa-peer-card-manage${active ? " active" : ""}`}>
+    <UnstyledButton type="button" className="pwa-computer-select pwa-chat-computer-row" aria-pressed={active} onClick={onSelect}>
       <Computer size={20} aria-hidden="true" />
-      <div><strong title={displayDevice(device)}>{displayDevice(device)}</strong><span data-status={status}><i className="pwa-status-dot" aria-hidden="true" />{t.devices.status[status]}</span></div>
-    </div>
+      <span className="pwa-chat-computer-copy"><strong title={displayDevice(device)}>{displayDevice(device)}</strong><span data-status={status}><i className="pwa-status-dot" aria-hidden="true" />{t.devices.status[status]}</span></span>
+      {active ? <Check size={16} aria-hidden="true" className="pwa-chat-filter-check" /> : null}
+    </UnstyledButton>
     <ComputerActionsMenu device={device} onRename={onRename} onRemove={onRemove} onMenuChange={onMenuChange} />
   </div>;
   const onlinePis = presence?.onlineEndpoints ?? 0;
@@ -124,28 +128,37 @@ export function ComputerRow({ device, active, presence, activity = null, manage 
   </div>;
 }
 
-function DevicePanel({ devices, activeDeviceId, pairingPresence = {}, deviceActivity = {}, purpose, showPairedStatus, onPair, onSelectDevice, onRename, onRemove, onMenuChange, panelRef }: Omit<WorkspaceDeviceControlProps, "variant" | "onOverlayChange"> & { panelRef?: Ref<HTMLDivElement> }) {
+function DevicePanel({ devices, activeDeviceId, pairingPresence = {}, deviceActivity = {}, computerFilter, onPair, onSelectDevice, onRename, onRemove, onMenuChange, panelRef }: Omit<WorkspaceDeviceControlProps, "variant" | "onOverlayChange"> & { panelRef?: Ref<HTMLDivElement> }) {
   const { t } = useI18n();
+  const all = computerFilter?.deviceId === null;
   return <div ref={panelRef} className="pwa-device-panel">
     <div className="pwa-device-panel-list">
+      {computerFilter ? <div className="pwa-chat-filter-all">
+        <div className={`pwa-peer-card${all ? " active" : ""}`}>
+          <UnstyledButton type="button" className="pwa-computer-select pwa-chat-computer-row" aria-pressed={all} onClick={() => computerFilter.onChange(null)}>
+            <MonitorPc size={20} aria-hidden="true" /><strong>{t.chat.allComputers}</strong>
+            {all ? <Check size={16} aria-hidden="true" className="pwa-chat-filter-check" /> : null}
+          </UnstyledButton>
+        </div>
+      </div> : null}
       {devices.length === 0 ? <p className="pwa-device-panel-empty">{t.devices.noneYet}</p> : devices.map((device) => <ComputerRow
         key={device.id}
         device={device}
-        active={device.id === activeDeviceId}
+        active={computerFilter ? device.deviceId === computerFilter.deviceId : device.id === activeDeviceId}
         presence={pairingPresence[device.id]}
         activity={deviceActivity[device.id] ?? null}
-        manage={purpose === "manage"}
-        onSelect={() => onSelectDevice?.(device.id)}
+        manage={Boolean(computerFilter)}
+        onSelect={() => computerFilter ? computerFilter.onChange(device.deviceId) : onSelectDevice?.(device.id)}
         onRename={() => onRename(device)}
         onRemove={() => onRemove(device)}
         onMenuChange={onMenuChange}
       />)}
     </div>
-    <Button className="pwa-device-panel-pair" variant="default" type="button" onClick={onPair} leftSection={<Link2 size={16} />}>{showPairedStatus ? t.chat.pairComputer : t.navigation.pairComputer}</Button>
+    <Button className="pwa-device-panel-pair" variant="default" type="button" onClick={onPair} leftSection={<Link2 size={16} />}>{computerFilter ? t.chat.pairComputer : t.navigation.pairComputer}</Button>
   </div>;
 }
 
-export function WorkspaceDeviceControl({ devices, activeDeviceId, pairingPresence = {}, deviceActivity = {}, onPair, onSelectDevice, onRename, onRemove, variant = "desktop", purpose = "choose", showPairedStatus = false, onOverlayChange }: WorkspaceDeviceControlProps) {
+export function WorkspaceDeviceControl({ devices, activeDeviceId, pairingPresence = {}, deviceActivity = {}, onPair, onSelectDevice, onRename, onRemove, variant = "desktop", computerFilter, onOverlayChange }: WorkspaceDeviceControlProps) {
   const chooserDuration = usePwaMotionDuration("--pwa-duration-drawer");
   const chooserExitDuration = usePwaMotionDuration("--pwa-duration-drawer-out");
   const floatingMiddlewares = useFloatingSafeMiddlewares();
@@ -164,12 +177,22 @@ export function WorkspaceDeviceControl({ devices, activeDeviceId, pairingPresenc
     setSeenOpened(opened);
     if (opened) setExitInstant(false);
   }
-  const setPanelRef = useCallback((panel: HTMLDivElement | null) => setSheetSurface(panel?.closest<HTMLElement>(".pwa-device-drawer") ?? null), []);
+  const setPanelRef = useCallback((panel: HTMLDivElement | null) => {
+    setSheetSurface(panel?.closest<HTMLElement>(".pwa-device-drawer") ?? null);
+    // 多台电脑时只滚动面板自己的滚区，不移动底层导航，也不抢键盘焦点。
+    const selected = panel?.querySelector<HTMLElement>(".pwa-peer-card-manage.active");
+    if (!selected) return;
+    const scroll = selected.closest<HTMLElement>(".pwa-device-drawer-body") ?? panel?.querySelector<HTMLElement>(".pwa-device-panel-list");
+    // Popover 正在缩放，使用布局尺寸而非动画中的屏幕坐标。
+    if (scroll) scroll.scrollTop = Math.max(0, selected.offsetTop + selected.offsetHeight - scroll.offsetTop - scroll.clientHeight);
+  }, []);
   const completionDescriptionId = useId();
   const hasOtherComputerCompletion = devices.some((device) => device.id !== activeDeviceId && deviceActivity[device.id] === "completed");
   const activeDevice = devices.find((device) => device.id === activeDeviceId) ?? null;
   const label = activeDevice ? displayDevice(activeDevice) : devices.length > 0 ? t.devices.chooseComputer : t.devices.noComputerPaired;
-  const title = purpose === "manage" ? showPairedStatus ? t.chat.manageComputers : t.devices.computers : t.devices.chooseTitle;
+  const title = computerFilter ? t.chat.filterComputers : t.devices.chooseTitle;
+  const filtered = devices.find((device) => device.deviceId === computerFilter?.deviceId);
+  const filterLabel = filtered ? displayDevice(filtered) : t.chat.allComputers;
   const computersOnline = devices.filter(({ id }) => pairingPresence[id]?.status === "online" || pairingPresence[id]?.status === "partial").length;
 
   const setPanelOpened = (nextOpened: boolean) => {
@@ -225,26 +248,32 @@ export function WorkspaceDeviceControl({ devices, activeDeviceId, pairingPresenc
     activeDeviceId={activeDeviceId}
     pairingPresence={pairingPresence}
     deviceActivity={deviceActivity}
-    purpose={purpose}
-    showPairedStatus={showPairedStatus}
+    computerFilter={computerFilter && { deviceId: computerFilter.deviceId, onChange: (deviceId) => runAfterClose(() => computerFilter.onChange(deviceId)) }}
     onMenuChange={handleMenuChange}
     onPair={() => runAfterClose(onPair)}
     onSelectDevice={(deviceId) => runAfterClose(() => onSelectDevice?.(deviceId))}
     onRename={(device) => runAfterClose(() => onRename(device))}
     onRemove={(device) => runAfterClose(() => onRemove(device))}
-    panelRef={variant === "sheet" ? setPanelRef : undefined}
+    panelRef={setPanelRef}
   />;
   if (devices.length === 0) return <Button className="pwa-nav-pair" variant="transparent" type="button" onClick={onPair} leftSection={<Link2 size={16} />}>{t.navigation.pairComputer}</Button>;
 
-  const trigger: ReactNode = purpose === "manage" ? <Button
+  const trigger: ReactNode = computerFilter ? <Button
     ref={triggerRef}
-    className={`pwa-manage-computers${showPairedStatus ? " pwa-chat-manage-trigger" : ""}`}
+    className="pwa-manage-computers pwa-chat-manage-trigger"
+    data-filtered={Boolean(filtered) || undefined}
+    title={filterLabel}
     variant="transparent"
     type="button"
     aria-expanded={opened}
     onClick={togglePanel}
     leftSection={<Computer size={16} />}
-  >{showPairedStatus ? <span className="pwa-chat-manage-copy"><strong>{t.chat.pairedComputers}</strong><span className="pwa-tabular">{t.chat.computersOnline(computersOnline, devices.length)}</span></span> : t.devices.computers}</Button> : <Button
+  >
+    <span className="pwa-chat-manage-copy">
+      <strong><span>{filterLabel}</span><ChevronDown className="pwa-device-trigger-chevron" size={16} aria-hidden="true" /></strong>
+      <span className="pwa-tabular">{filtered ? t.devices.status[pairingPresence[filtered.id]?.status ?? "checking"] : t.chat.computersOnline(computersOnline, devices.length)}</span>
+    </span>
+  </Button> : <Button
     ref={triggerRef}
     className="pwa-device-trigger pwa-device-trigger-compact"
     variant="default"
@@ -272,7 +301,7 @@ export function WorkspaceDeviceControl({ devices, activeDeviceId, pairingPresenc
       // 下拉关闭按该类名找到遮罩，随面板位移同步淡化。
       overlayProps={{ className: "pwa-scrim" }}
       closeButtonProps={{ "aria-label": t.devices.closeChooser, title: t.devices.closeChooser }}
-      classNames={{ content: "pwa-device-drawer", header: "pwa-device-drawer-head", title: purpose === "manage" ? "pwa-device-manage-drawer-title" : undefined, body: "pwa-device-drawer-body", close: "pwa-icon-button" }}
+      classNames={{ content: "pwa-device-drawer", header: "pwa-device-drawer-head", title: computerFilter ? "pwa-device-manage-drawer-title" : undefined, body: "pwa-device-drawer-body", close: "pwa-icon-button" }}
       styles={{ inner: { justifyContent: "flex-end" }, content: { maxHeight: "min(72dvh, 560px)" } }}
       returnFocus={false}
       closeOnEscape={false}

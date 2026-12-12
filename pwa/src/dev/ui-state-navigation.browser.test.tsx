@@ -127,28 +127,31 @@ test("selecting a finished Pi shows a finished turn instead of a running one", a
   await expect.poll(() => document.querySelector(".pwa-ui-states")?.getAttribute("data-state")).toBe("tools");
 });
 
-test("switching computers filters history and opens local history without an online Pi", async () => {
+test("filtering the gallery by computer keeps the opened offline history until another session is selected", async () => {
   await render(<UiStateGalleryPage />);
   await navigation();
-  const desktop = document.querySelector(".pwa-desktop-navigation")!;
-  const historyNames = () => [...desktop.querySelectorAll(".pwa-history-row")].map(row => row.textContent ?? "");
-  await expect.poll(historyNames).toEqual([expect.stringContaining("已保存的界面检查")]);
-  await userEvent.click(desktop.querySelector<HTMLButtonElement>(".pwa-device-trigger")!);
-  await expect.poll(() => document.querySelector(".pwa-device-popover")).not.toBeNull();
-  const offline = [...document.querySelectorAll<HTMLElement>(".pwa-device-popover .pwa-computer-select")].find(row => row.textContent?.includes("离线电脑"))!;
-  await userEvent.click(offline);
-  await expect.poll(historyNames).toEqual([expect.stringContaining("离线电脑的已保存会话")]);
-  await userEvent.click(desktop.querySelector<HTMLButtonElement>(".pwa-history-row")!);
-  await expect.poll(() => document.querySelector(".pwa-ui-states")?.getAttribute("data-state")).toBe("history");
-  expect(document.querySelector<HTMLElement>(".pwa-ui-states-frame-content")!.hidden).toBe(false);
-  expect(document.querySelector(".pwa-ui-states-frame")?.textContent).toContain("离线电脑的已保存会话");
-  // 切回在线电脑：主区随所选 Pi 回到运行中的会话，不停在只读历史。
-  await userEvent.click(desktop.querySelector<HTMLButtonElement>(".pwa-device-trigger")!);
-  await expect.poll(() => document.querySelector(".pwa-device-popover")).not.toBeNull();
-  await userEvent.click([...document.querySelectorAll<HTMLElement>(".pwa-device-popover .pwa-computer-select")].find(row => row.textContent?.includes("工作电脑"))!);
-  await expect.poll(() => document.querySelector(".pwa-ui-states")?.getAttribute("data-state")).toBe("tools");
-  expect(document.querySelector<HTMLElement>(".pwa-ui-states-frame-content")!.hidden).toBe(false);
-  expect(desktop.querySelector(".pwa-history-row[aria-current]")).toBeNull();
+  const desktop = page.getByRole("complementary");
+  const saved = desktop.getByRole("button", { name: "已保存的界面检查", exact: true });
+  const offline = desktop.getByRole("button", { name: "离线电脑的已保存会话", exact: true });
+  const live = desktop.getByRole("button", { name: "阅读与对话布局", exact: true });
+  const panel = page.getByRole("dialog");
+  await expect.element(saved).toBeVisible();
+  await expect.element(offline).toBeVisible();
+  await desktop.getByRole("button", { name: /^All computers/ }).click();
+  await panel.getByRole("button", { name: /^离线电脑 Offline/ }).click();
+  await expect.element(saved).not.toBeInTheDocument();
+  await expect.element(live).not.toBeInTheDocument();
+  await offline.click();
+  const state = () => document.querySelector(".pwa-ui-states")?.getAttribute("data-state");
+  await expect.poll(state).toBe("history");
+  await desktop.getByRole("button", { name: /^离线电脑 Offline/ }).click();
+  await panel.getByRole("button", { name: /^工作电脑 Online/ }).click();
+  await expect.element(saved).toBeVisible();
+  await expect.element(offline).not.toBeInTheDocument();
+  expect(state()).toBe("history");
+  await expect.element(page.getByRole("heading", { name: "离线电脑的已保存会话", exact: true })).toBeVisible();
+  await live.click();
+  await expect.poll(state).toBe("tools");
 });
 
 test("a computer renamed in the gallery appears in the navigation like the formal workspace", async () => {

@@ -48,7 +48,7 @@ type TestRelay = {
 type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
 const harness = vi.hoisted(() => ({
   relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, deferStop: false,
-  secondProjects: "empty" as "empty" | "loading" | "error", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
+  secondProjects: "empty" as "empty" | "loading" | "error" | "ready", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
   launchCatalogFailure: false, deferOperationQuery: false, deferResume: false,
 }));
 
@@ -102,7 +102,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           if (harness.secondProjects === "loading") return;
           response = harness.secondProjects === "error"
             ? { ...head, status: "error", type: "list_projects_result", error: { code: "project_unavailable" } }
-            : { ...head, type: "list_projects_result", result: { items: [] } };
+            : { ...head, type: "list_projects_result", result: { items: harness.secondProjects === "ready" ? [{ project_id: OTHER_PROJECT, name: "Studio" }] : [] } };
         } else if (request.type === "list_projects") {
           const items = [{ project_id: PROJECT, name: "Demo" }];
           if (harness.extraProject) items.push({ project_id: OTHER_PROJECT, name: "Other project" });
@@ -157,6 +157,7 @@ beforeEach(async () => {
   window.localStorage.removeItem("pi-deck-sidebar-collapsed");
   window.localStorage.removeItem(DRAFT_STORAGE_KEY);
   window.localStorage.removeItem("pi-deck-workspace-project");
+  window.localStorage.removeItem("pi-deck-workspace-computer-filter");
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
   harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
@@ -1499,7 +1500,7 @@ test("ping requires matching channel and request and releases on device offline"
     await expect.element(screen.getByText("Pong received from this session.", { exact: true })).toBeVisible();
     harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
     await vi.waitFor(() => expect(channel.closed).toBe(true));
-    await expect.element(screen.getByRole("button", { name: /^Paired computers/ })).toHaveTextContent("0/1 online");
+    await expect.element(screen.getByRole("button", { name: /^All computers/ })).toHaveTextContent("0/1 online");
     expect(await (await openPwaDatabase()).devices.count()).toBe(1);
   } finally { await screen.unmount(); }
 });
@@ -1634,11 +1635,101 @@ test("launch catalog slash menu displays the project's commands, not live built-
   } finally { await screen.unmount(); }
 });
 
+async function addSecondComputer() {
+  const db = await openPwaDatabase();
+  await db.devices.put({ id: makePwaDeviceId(SECOND_DEVICE), deviceId: SECOND_DEVICE, hostname: "computer-B", relayUrl: metadata.content, pairedAt: new Date().toISOString() });
+}
+
+test("computer filter preserves the live channel and draft, and only preselects a target on New session", async () => {
+  await addSecondComputer();
+  harness.secondProjects = "ready";
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions[0]).toContain(SECOND_DEVICE));
+    const relay = harness.relays[0];
+    relay.emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true);
+    const live = screen.getByPlaceholder("Message your agent…");
+    await live.fill("Keep my live draft");
+    await expect.element(screen.getByTestId("chat-session-row")).toHaveAttribute("data-current", "true");
+    harness.slots = [];
+    relay.emit("control", { ...discovery(false), device_id: SECOND_DEVICE });
+    const all = screen.getByRole("button", { name: /^All computers / });
+    await expect.element(all).toHaveTextContent("2/2 online");
+    await all.click();
+    await screen.getByRole("dialog").getByText("computer-B", { exact: true }).click();
+    await expect.element(screen.getByTestId("chat-session-row")).not.toBeInTheDocument();
+    await expect.element(live).toHaveValue("Keep my live draft");
+    expect(channel.closed).toBe(false);
+    expect(harness.channels).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem("pi-deck-workspace-computer-filter")!)).toBe(SECOND_DEVICE);
+    await screen.getByTestId("chat-new").click();
+    const computer = screen.getByTestId("chat-target-computer");
+    await expect.element(computer).toHaveTextContent("computer-B");
+    await expect.element(screen.getByTestId("chat-target-project")).toHaveTextContent("Studio");
+    await computer.click();
+    await screen.getByTestId("chat-computer").filter({ hasText: "test-host" }).click();
+    await waitForNewTarget(screen);
+    await screen.getByTestId("chat-first-input").fill("Shared draft");
+    addColdFiles([new File(["keep"], "keep.txt", { type: "text/plain" })]);
+    await screen.getByTestId("chat-new").click();
+    await expect.element(computer).toHaveTextContent("computer-B");
+    await screen.getByRole("complementary").getByRole("button", { name: /^computer-B/ }).click();
+    await screen.getByRole("dialog").getByRole("button", { name: "All computers", exact: true }).click();
+    await expect.element(all).toHaveTextContent("2/2 online");
+    await expect.element(computer).toHaveTextContent("computer-B");
+    await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("Shared draft");
+    await expect.element(screen.getByRole("button", { name: "Remove keep.txt" })).toBeVisible();
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot" || request.type === "resume_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("restoring an offline computer filter never silently launches on another computer", async () => {
+  await addSecondComputer();
+  localStorage.setItem("pi-deck-workspace-computer-filter", JSON.stringify(SECOND_DEVICE));
+  harness.slots = [];
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions[0]).toContain(SECOND_DEVICE));
+    const relay = harness.relays[0];
+    relay.emit("control", discovery(false));
+    relay.emit("control", { type: "device_state", device_id: SECOND_DEVICE, online: false });
+    await expect.element(screen.getByRole("button", { name: /^computer-B/ })).toHaveTextContent("Offline");
+    await waitForNewTarget(screen);
+    const input = screen.getByTestId("chat-first-input");
+    await input.fill("Draft, not for the other computer");
+    await screen.getByTestId("chat-new").click();
+    const computer = screen.getByTestId("chat-target-computer");
+    await expect.element(computer).toHaveTextContent("Choose a computer");
+    await expect.element(screen.getByText("This computer is offline. Choose an online computer.")).toBeVisible();
+    await expect.element(screen.getByTestId("chat-target-project")).toBeDisabled();
+    await expect.element(input).toHaveAttribute("readonly");
+    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
+    (input.element() as HTMLTextAreaElement).form!.requestSubmit();
+    await computer.click();
+    await screen.getByTestId("chat-computer").filter({ hasText: "test-host" }).click();
+    await waitForNewTarget(screen);
+    await expect.element(input).toHaveValue("Draft, not for the other computer");
+    await expect.element(screen.getByTestId("chat-first-send")).toBeEnabled();
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("a removed computer filter resets after the paired devices finish loading", async () => {
+  const key = "pi-deck-workspace-computer-filter";
+  localStorage.setItem(key, JSON.stringify(SECOND_DEVICE));
+  const screen = await mountNewWorkspace();
+  try {
+    await expect.element(screen.getByRole("button", { name: /^All computers/ })).toHaveTextContent("1/1 online");
+    await expect.poll(() => localStorage.getItem(key)).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 test.each(["empty", "loading", "error"] as const)("explicit computer B with %s projects keeps the shared draft and cannot send to computer A", async (mode) => {
   harness.slots = [];
   harness.secondProjects = mode;
-  const db = await openPwaDatabase();
-  await db.devices.put({ id: makePwaDeviceId(SECOND_DEVICE), deviceId: SECOND_DEVICE, hostname: "computer-B", relayUrl: metadata.content, pairedAt: new Date().toISOString() });
+  await addSecondComputer();
   const screen = await renderPwa(<PwaApp />);
   try {
     await vi.waitFor(() => expect(harness.relays[0]?.subscriptions.some((ids) => ids.includes(DEVICE) && ids.includes(SECOND_DEVICE))).toBe(true));

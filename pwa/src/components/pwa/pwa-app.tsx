@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-composer";
 import { MinimalSessionControls, type PingState } from "./minimal-session-controls";
-import { LaunchComposer, NewSessionWorkspace, TargetSelectionTray, resolveNewSessionTarget, type NewSessionTarget } from "./new-session-workspace";
+import { LaunchComposer, NewSessionWorkspace, TargetSelectionTray, type NewSessionTarget } from "./new-session-workspace";
+import { useWorkspaceComputers } from "./use-workspace-computers";
 import { useUnifiedSessions } from "@/lib/pwa/use-unified-sessions";
 import { useSessionLauncher } from "@/lib/pwa/use-session-launcher";
 import { useProjectLaunchCatalog } from "@/lib/pwa/use-project-launch-catalog";
@@ -50,7 +51,6 @@ import { readDefaultRelayUrl } from "@/lib/pwa/runtime-config";
 import { useEndpointRegistry } from "@/lib/pwa/use-endpoint-registry";
 import { useBackgroundCompletionNotices } from "@/lib/pwa/use-background-completion-notices";
 import { useDevicePairing, type DevicePairingResult } from "@/lib/pwa/use-device-pairing";
-import { useLocalStorage } from "@mantine/hooks";
 import { PendingCapacityError, type QueuedCancellation, type TimelineScope, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { attachmentRetryDecision, submitMessage, type AttachmentLease } from "@/lib/pwa/message-submission";
 import { SessionPositionStore } from "@/lib/pwa/session-position-store";
@@ -101,7 +101,6 @@ type ComposerCommandRequest =
   | { action: "model_set"; provider: string; modelId: string }
   | { action: "thinking_set"; level: ThinkingLevel };
 type SessionCommandCatalog = Pick<Extract<ServerFrame, { type: "commands_list" }>, "commands" | "truncated"> & { scope: TimelineScope };
-type ProjectTarget = NewSessionTarget;
 type LiveTarget = { deviceId: string; endpointId: string };
 type LiveSession = LiveTarget & { runtimeInstanceId: string; sessionId: string; channel: PeerChannel; readyHeadSeq: number };
 type RestartReason = "branch_changed" | "session_replaced" | "other";
@@ -124,7 +123,6 @@ type LaunchAttempt = {
 };
 type OwnedLaunch = { cold: ColdLaunch; deviceId: string; slot: SlotSummary; fallback: Pick<LaunchAttempt, "text" | "files"> | null; messageId?: string };
 const WORKSPACE_SESSION_SETTING = "workspace_session";
-const WORKSPACE_PROJECT_STORAGE = "pi-deck-workspace-project";
 function workspaceSessionKey(deviceId: string, endpointId: string, sessionId = ""): string {
   return `${deviceId}\u0000${endpointId}\u0000${sessionId}`;
 }
@@ -260,9 +258,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [offlineFallback, setOfflineFallback] = useState<UnifiedSession | null>(null);
   const [startupSessionKey, setStartupSessionKey] = useState<string | null>(null);
   const startupSelectionPending = useRef(true);
-  const [projectPreference, setProjectPreference] = useLocalStorage<ProjectTarget | null>({ key: WORKSPACE_PROJECT_STORAGE, defaultValue: null });
   const [launchPreset, setLaunchPreset] = useState<{ key: string; overrides: LaunchOverrides }>({ key: "", overrides: {} });
-  const rememberedProjectsRef = useRef(new Map<string, string>());
   const legacyRecoverySelectionRef = useRef<string | undefined>(undefined);
   const [launchAttempt, setLaunchAttempt] = useState<LaunchAttempt | null>(null);
   const launchRef = useRef<LaunchAttempt | null>(null);
@@ -2023,6 +2019,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (!scope || !channel || connection !== "online") return;
     sendModelsRequest(scope, channel);
   }, [connection, operationNotifications, sendModelsRequest, timelineRuntimeRef]);
+  const targets = devices.map((device) => {
+    const read = deviceReads.get(device.deviceId);
+    return {
+      device, online: onlineDevices.has(device.deviceId), projects: read?.projects ?? [], loading: read?.projectsLoading ?? false,
+      error: read?.projectError ? t.controlErrors[read.projectError] : undefined, more: Boolean(read?.projectCursor),
+    };
+  });
+  const { computerFilter, clearFilter, target, needsComputerChoice, prepareNewSession, selectTarget, setPairedTarget } = useWorkspaceComputers(targets, startupState === "ready");
   const persistPairedDevice = useCallback(async ({ device }: DevicePairingResult) => {
     await getPwaDatabase().devices.put(device);
     setDevices(await listPwaDevices());
@@ -2030,9 +2034,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     cancelLaunch();
     clearSessionConnection();
     resetWorkspaceSelection();
-    setProjectPreference({ deviceId: device.deviceId, projectId: null });
+    setPairedTarget({ deviceId: device.deviceId, projectId: null });
     operationNotifications.notify(getMessages().pairing.paired(displayDevice(device)));
-  }, [cancelLaunch, clearSessionConnection, resetWorkspaceSelection, operationNotifications, setProjectPreference]);
+  }, [cancelLaunch, clearSessionConnection, resetWorkspaceSelection, operationNotifications, setPairedTarget]);
   const getOwnerRelay = useCallback(() => relayRef.current, [relayRef]);
   const pairing = useDevicePairing({ getOwnerRelay, relayUrl, onPaired: persistPairedDevice });
   const openPairing = () => {
@@ -2064,8 +2068,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     await clearPwaData();
     await getPwaDatabase().settings.delete(WORKSPACE_SESSION_SETTING);
     clearStoredDrafts();
+    clearFilter();
     sessionPositions.clear();
-  }, [invalidatePersistence, invalidateSessionDetails, sessionPositions]);
+  }, [clearFilter, invalidatePersistence, invalidateSessionDetails, sessionPositions]);
   const saveDeviceNickname = useCallback(async (device: PwaDeviceRecord, nickname: string) => { await getPwaDatabase().devices.put({ ...device, nickname }); setDevices(await listPwaDevices()); }, []);
   const saveRelayUrl = useCallback(async (value: string) => {
     const normalized = value.trim().replace(/\/$/, "") || defaultRelayUrl;
@@ -2163,8 +2168,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const newWorkspace = () => {
     if (navigationSourceRef.current !== navigationSource) return;
     leaveLaunch();
-    if (freshSelection) { restoreSwitchOut(); return; }
+    if (freshSelection) { prepareNewSession(); restoreSwitchOut(); return; }
     navigate(() => {
+      prepareNewSession();
       advanceTimelineEntry();
       rememberSessionPosition();
       clearSessionConnection();
@@ -2186,14 +2192,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const endpointSelection = liveViewActive && !selectedRow ? onlineSessions.find((row) => !row.sessionId && findRuntimeRow(row))?.key : undefined;
   const navigationSelection = launchNavigation?.selectedKey ?? (coldLaunch ? null : selectedRow?.key ?? endpointSelection ?? selectedViewKey);
   const switchesTo = (target: NavigationSwitchTarget) => target.kind === "chat" && (target.key === null ? !freshSelection : target.key !== navigationSelection);
-  const targets = devices.map((device) => {
-    const read = deviceReads.get(device.deviceId);
-    return {
-      device, online: onlineDevices.has(device.deviceId), projects: read?.projects ?? [], loading: read?.projectsLoading ?? false,
-      error: read?.projectError ? t.controlErrors[read.projectError] : undefined, more: Boolean(read?.projectCursor),
-    };
-  });
-  const target = resolveNewSessionTarget(projectPreference, targets);
   const targetDevice = targets.find((candidate) => candidate.device.deviceId === target?.deviceId);
   const newDraftKey = NEW_SESSION_DRAFT_KEY;
   const controlRuntimeId = target ? deviceReads.get(target.deviceId)?.controlRuntimeId : undefined;
@@ -2223,10 +2221,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (launchRef.current || launcher.busy || !launchModel?.available_thinking_levels.includes(thinking)) return;
     setLaunchPreset({ key: overrideKey, overrides: { ...launchOverrides, thinkingLevel: thinking === baselineThinking ? undefined : thinking } });
   };
-  useEffect(() => {
-    if (projectPreference !== null || !target) return;
-    setProjectPreference(target);
-  }, [projectPreference, setProjectPreference, target]);
   useEffect(() => {
     if (liveTarget || selectedHistory || offlineKey || launchRef.current || coldAttachments.getFiles().length) return;
     const selection = JSON.stringify(target);
@@ -2440,6 +2434,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     onRename: (device) => { setRenameFocusOrigin(focusedElement()); setRenameDevice(device); },
     onRemove: (device) => requestConfirmation({ kind: "remove-pairing", label: displayDevice(device), device }),
     chat: {
+      computerFilter,
       online: (launchNavigation?.online ?? onlineSessions).map(displaySessionRow), offline: offlineSessions.map(displaySessionRow), selectedKey: navigationSelection, busy: launcher.busy,
       moreSlots: [...deviceReads].filter(([, read]) => read.slotCursor).map(([deviceId]) => deviceId),
       onNew: newWorkspace, onSelect: selectRow, onReselect: restoreSwitchOut, onStop: stopRow, onResume: (row) => resumeRow(row),
@@ -2525,16 +2520,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const selectNewTarget = (next: NewSessionTarget) => {
     startupSelectionPending.current = false;
     cancelLaunch();
-    if (target?.projectId) rememberedProjectsRef.current.set(target.deviceId, target.projectId);
-    const remembered = target?.deviceId !== next.deviceId ? rememberedProjectsRef.current.get(next.deviceId) : undefined;
-    const projectId = remembered && targets.find((entry) => entry.device.deviceId === next.deviceId)?.projects.some((entry) => entry.project_id === remembered)
-      ? remembered : next.projectId;
-    if (projectId) rememberedProjectsRef.current.set(next.deviceId, projectId);
-    setProjectPreference({ deviceId: next.deviceId, projectId });
+    selectTarget(next);
   };
   const freshWorkspace = <TimelineWorkspace
     timeline={hasOnlineComputer ? liveTimeline : <NewSessionWorkspace contentRef={attachStandaloneTimeline} target={target} devices={targets} onSelect={selectNewTarget} onMore={(deviceId) => { void unified.loadMoreProjects(deviceId); }} onManage={manageComputers} />}
-    footer={<MessageComposer newSession readOnly={!hasOnlineComputer} hideBuiltins commandsEnabled={canLaunchTarget} modelSettingsEnabled={canLaunchTarget}
+    footer={<MessageComposer newSession readOnly={!hasOnlineComputer || needsComputerChoice} hideBuiltins commandsEnabled={canLaunchTarget} modelSettingsEnabled={canLaunchTarget}
+      operationHint={hasOnlineComputer && needsComputerChoice ? { text: t.chat.filteredComputerOffline, tone: "neutral", busy: false } : null}
       menuScopeKey={JSON.stringify([target, launchCatalog.selectionSeq])} launchPending={Boolean(launchAttempt) || launcher.busy}
       topTray={hasOnlineComputer ? <TargetSelectionTray target={target} devices={targets} onSelect={selectNewTarget}
         onMore={(deviceId) => { void unified.loadMoreProjects(deviceId); }} disabled={Boolean(launchAttempt) || launcher.busy} /> : null}

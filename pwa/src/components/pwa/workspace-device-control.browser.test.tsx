@@ -41,7 +41,7 @@ function DeviceControlHarness({ variant, purpose = "choose", events, devices = [
       onRename={(device) => finish(`rename:${device.id}`)}
       onRemove={(device) => finish(`remove:${device.id}`)}
       variant={variant}
-      purpose={purpose}
+      computerFilter={purpose === "manage" ? { deviceId: null, onChange: (id) => finish(`filter:${id}`) } : undefined}
     />
     {target ? <button ref={targetRef} type="button" data-testid="device-action-target">{target}</button> : null}
   </div>;
@@ -287,10 +287,28 @@ test("unpaired desktop footer pairs directly without opening a chooser", async (
   expect(document.querySelector(".pwa-device-popover")).toBeNull();
 });
 
+test.each(["desktop", "sheet"] as const)("%s filter reveals the selected computer in a long list", async (variant) => {
+  await page.viewport(variant === "sheet" ? 320 : 1280, 568);
+  const devices = Array.from({ length: 16 }, (_, i) => ({ ...currentDevice, id: `local-${i}`, deviceId: `device-${i}`, nickname: `Mac ${i}` }));
+  const screen = await renderPwa(<WorkspaceDeviceControl variant={variant} devices={devices} activeDeviceId={null}
+    computerFilter={{ deviceId: devices.at(-1)!.deviceId, onChange() {} }} onPair={() => {}} onRename={() => {}} onRemove={() => {}} />);
+  try {
+    await screen.getByRole("button", { name: /^Mac 15/ }).click();
+    const selected = screen.getByRole("dialog").getByRole("button", { pressed: true });
+    await expect.element(selected).toHaveTextContent("Mac 15");
+    const button = selected.element();
+    const scroll = button.closest(variant === "sheet" ? ".pwa-device-drawer-body" : ".pwa-device-panel-list")!;
+    await expect.poll(() => button.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().bottom).toBe(true);
+    expect(button.getBoundingClientRect().top).toBeGreaterThanOrEqual(scroll.getBoundingClientRect().top);
+    expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  } finally { await screen.unmount(); }
+});
+
 test("desktop management panel routes rename, remove, and pair after it closes", async () => {
   const events: string[] = [];
   const screen = await renderPwa(<DeviceControlHarness variant="desktop" purpose="manage" events={events} />);
-  const trigger = screen.getByRole("button", { name: "Computers" });
+  const trigger = screen.getByRole("button", { name: /^All computers 1\/2/ });
 
   await trigger.click();
   expect(window.matchMedia("(hover: hover) and (pointer: fine)").matches).toBe(true);
@@ -300,17 +318,19 @@ test("desktop management panel routes rename, remove, and pair after it closes",
   expect(row.matches(":hover")).toBe(false);
   expect(getComputedStyle(more.element()).opacity).toBe("1");
   expect(more.element().getAttribute("aria-expanded")).toBe("false");
-  const name = screen.getByText("Travel Mac", { exact: true });
-  expect(name.element().closest('button, [role="button"]')).toBeNull();
-  const rowBackground = getComputedStyle(row).backgroundColor;
-  await name.click();
-  expect(getComputedStyle(row).backgroundColor).toBe(rowBackground);
-  expect(events).toEqual([]);
-  expect(more.element().getAttribute("aria-expanded")).toBe("false");
-
+  const filter = screen.getByRole("button", { name: /^Travel Mac Offline/ });
+  expect(filter.element().contains(more.element())).toBe(false);
   trigger.element().focus();
   await userEvent.tab();
+  const all = screen.getByRole("button", { name: "All computers", exact: true });
+  await expect.element(all).toHaveFocus();
+  await expect.element(all).toHaveAttribute("aria-pressed", "true");
+  await userEvent.tab();
+  await expect.element(screen.getByRole("button", { name: /^Current computer/ })).toHaveFocus();
+  await userEvent.tab();
   await expect.element(screen.getByRole("button", { name: /^Computer actions for Current computer/ })).toHaveFocus();
+  await userEvent.tab();
+  await expect.element(filter).toHaveFocus();
   await userEvent.tab();
   await expect.element(more).toHaveFocus();
   await userEvent.keyboard("{Enter}");
@@ -336,8 +356,8 @@ test("desktop management panel routes rename, remove, and pair after it closes",
   await expect.poll(() => events.slice(-1)).toEqual(["remove:device:next"]);
 
   await trigger.click();
-  await screen.getByRole("button", { name: "Pair a computer" }).click();
-  await expect.poll(() => events.slice(-1)).toEqual(["pair"]);
+  await screen.getByRole("button", { name: "Pair a new computer" }).click();
+  await expect.poll(() => events).toEqual(["rename:device:next", "remove:device:next", "pair"]);
 });
 
 test("reduced motion fades the computer Drawer without movement and returns focus after Escape", async () => {
@@ -569,7 +589,7 @@ test("unpaired mobile footer pairs directly without opening an empty chooser", a
 test.each(["desktop", "sheet"] as const)("unpaired %s manage footer pairs directly without opening an empty computer panel", async (variant) => {
   await page.viewport(variant === "sheet" ? 320 : 1280, variant === "sheet" ? 568 : 800);
   const events: string[] = [];
-  const screen = await renderPwa(<WorkspaceDeviceControl devices={[]} activeDeviceId={null} pairingPresence={{}} variant={variant} purpose="manage" showPairedStatus onPair={() => events.push("pair")} onSelectDevice={() => {}} onRename={() => {}} onRemove={() => {}} />);
+  const screen = await renderPwa(<WorkspaceDeviceControl devices={[]} activeDeviceId={null} pairingPresence={{}} variant={variant} computerFilter={{ deviceId: null, onChange: () => {} }} onPair={() => events.push("pair")} onSelectDevice={() => {}} onRename={() => {}} onRemove={() => {}} />);
   try {
     expect(document.querySelector(".pwa-manage-computers")).toBeNull();
     await screen.getByRole("button", { name: "Pair a computer" }).click();

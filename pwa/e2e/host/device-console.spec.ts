@@ -429,7 +429,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await startLiveSession(page, wire, firstPrompt);
     const routes = recordRouteOrder(wire);
 
-    const computers = nav.getByRole("button", { name: /^已配对电脑/ });
+    const computers = nav.getByRole("button", { name: /^全部电脑/ });
     await computers.click();
     await page.getByRole("button", { name: "配对新电脑", exact: true }).click();
     await finishPairing(page, peer);
@@ -510,6 +510,16 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(heading).toBeVisible();
     const timeline = page.locator(".pwa-message-list");
     const attachment = timeline.getByRole("group", { name: fileName, exact: true });
+    const firstComputer = page.getByRole("dialog").getByRole("button", { name: "deck-browser-host 在线", exact: true });
+    await computers.click();
+    await firstComputer.click();
+    await expect(online).toHaveCount(1);
+    await expect(firstRow).toBeVisible();
+    await expect(heading).toBeVisible();
+    await expect(attachment).toBeVisible();
+    await nav.getByRole("button", { name: /^deck-browser-host/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "全部电脑", exact: true }).click();
+    await expect(secondPreview).toHaveAttribute("aria-current", "true");
     await selectSession(firstRow);
     await expect(timeline.getByText(firstPrompt, { exact: true })).toBeVisible();
     await expect(secondPreview).toBeVisible();
@@ -520,6 +530,12 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(timeline.getByText(secondPrompt, { exact: true })).toBeVisible();
     await expect(attachment).toBeVisible();
     await expect(timeline.getByText(firstPrompt, { exact: true })).toHaveCount(0);
+    await computers.click();
+    await firstComputer.click();
+    await expect(online).toHaveCount(1);
+    await nav.getByTestId("chat-new").click();
+    await expect(computerTarget).toContainText("deck-browser-host");
+    await expect(projectTarget).toContainText(firstProject.name);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "user_message").map((frame) => frame.device_id)).toEqual([world.device, peer.device]);
     expect(world.inputs).toHaveLength(1);

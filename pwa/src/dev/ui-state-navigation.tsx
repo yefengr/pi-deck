@@ -32,6 +32,7 @@ type UiStateNavigationProps = {
 export function UiStateNavigation({ enabled, settingsOpen, nicknames, children, onSceneChange, onOpenSurface }: UiStateNavigationProps) {
   const [scene, setScene] = useState<NavigationScene>("paired");
   const [collapsed, setCollapsed] = useState(false);
+  const [filterId, setFilterId] = useState<string | null>(null);
   const [statusOpen, setStatusOpen] = useState(false);
   const [mainElement, setMainElement] = useState<HTMLDivElement | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -69,6 +70,7 @@ export function UiStateNavigation({ enabled, settingsOpen, nicknames, children, 
     onRename: device => onOpenSurface("rename", device), onRemove: setRemoveDevice,
     chat: {
       ...groups, selectedKey: selected?.key ?? null, moreSlots: [], busy: false,
+      computerFilter: { deviceId: filterId, onChange: setFilterId },
       onNew: openNew, onRefresh: () => setNotice("已演示刷新，未连接远程服务。"),
       onSelect: (row) => { setScene("paired"); setSelectedKey(row.key); onSceneChange(row.history ? "history" : row.working ? "tools" : "tool-types"); },
       onStop: () => {}, onResume: () => {}, onMoreSlots: () => {},
@@ -113,6 +115,7 @@ export function UiStateNavigation({ enabled, settingsOpen, nicknames, children, 
       }}
       onClose={() => setRemoveDevice(null)} onConfirm={() => {
         if (!removeDevice) return;
+        if (filterId === removeDevice.deviceId) setFilterId(null);
         setRemovedIds(current => new Set([...current, removeDevice.id]));
         setRemoveDevice(null);
         onSceneChange("empty");

@@ -297,13 +297,13 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
       <Drawer.Header><Drawer.Title className="pwa-sidebar-brand"><BrandMark className="pwa-brand-mark" size={20} /><span>Pi Deck</span><span className="pwa-sr-only"> · {t.navigation.workspace}</span></Drawer.Title><Drawer.CloseButton className="pwa-icon-button pwa-navigation-close" aria-label={t.navigation.close} title={t.navigation.close} /></Drawer.Header>
       <Drawer.Body>
         <div className="pwa-navigation-content">
-          <div className="pwa-navigation-scroll" ref={scrollRef}>
+          <div className="pwa-navigation-scroll" key={chat?.computerFilter.deviceId} ref={scrollRef}>
             {chat ? <SessionNavigation chat={{ ...chat, onNew: () => switchChatAfter(null, chat.onNew), onSelect: (row) => switchChatAfter(row.key, () => chat.onSelect(row)) }} devices={navigation.devices} idPrefix="pwa-sheet" /> : <>
               <WorkspaceRunningPiSection activeDevice={activeDevice} endpoints={navigation.endpoints} activeEndpointId={navigation.activeEndpointId} selectedHistoryId={navigation.selectedHistoryId} snapshotReady={navigation.snapshotReady} completedEndpointIds={navigation.completedEndpointIds} onSelectEndpoint={wrappedEndpoint} headingId="pwa-sheet-running-heading" variant="sheet" />
               <WorkspaceHistorySection activeDevice={activeDevice} history={navigation.history} historyListStatus={navigation.historyListStatus} onRetryHistory={navigation.onRetryHistory} selectedHistoryId={navigation.selectedHistoryId} onSelectHistory={wrappedHistory} headingId="pwa-sheet-history-heading" variant="sheet" />
             </>}
           </div>
-          <WorkspaceNavigationFooter className="pwa-session-sheet-foot" variant="sheet" purpose={chat ? "manage" : "choose"} devices={navigation.devices} activeDeviceId={navigation.activeDeviceId} pairingPresence={navigation.pairingPresence} deviceActivity={navigation.deviceActivity} onPair={wrappedPair} onSelectDevice={wrappedDevice} onRename={wrappedRename} onRemove={wrappedRemove} onSettings={wrappedSettings} autoFocusSettings={autoFocusSettings} onOverlayChange={handleDeviceOverlayChange} />
+          <WorkspaceNavigationFooter className="pwa-session-sheet-foot" variant="sheet" computerFilter={chat?.computerFilter} devices={navigation.devices} activeDeviceId={navigation.activeDeviceId} pairingPresence={navigation.pairingPresence} deviceActivity={navigation.deviceActivity} onPair={wrappedPair} onSelectDevice={wrappedDevice} onRename={wrappedRename} onRemove={wrappedRemove} onSettings={wrappedSettings} autoFocusSettings={autoFocusSettings} onOverlayChange={handleDeviceOverlayChange} />
         </div>
       </Drawer.Body>
     </Drawer.Content>

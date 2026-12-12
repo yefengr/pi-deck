@@ -12,8 +12,8 @@ function expectNoWorkerRequests({ control: { requests } }) {
 }
 
 async function checkComputerManagement({ page, mobile, navigation, openNavigation, action, step }) {
-  const entry = navigation.getByRole("button").filter({ hasText: "已配对电脑" });
-  const panel = page.getByRole("dialog", { name: mobile ? "管理已配对电脑" : /已配对电脑/, exact: mobile });
+  const entry = navigation.getByRole("button").filter({ hasText: "全部电脑" });
+  const panel = page.getByRole("dialog", { name: mobile ? "按电脑筛选" : /全部电脑/, exact: mobile });
   const menu = page.getByRole("menu");
   const renameDialog = page.getByRole("dialog", { name: "重命名电脑", exact: true });
   const removal = page.getByRole("dialog", { name: `删除 ${renamedComputer} 的配对？`, exact: true });

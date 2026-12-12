@@ -188,6 +188,7 @@ function readerNavigation(online: boolean): WorkspaceNavigationProps {
     onPair: NOOP, onSettings: NOOP, onRename: NOOP, onRemove: NOOP,
     chat: {
       ...sessionGroups, selectedKey: online ? endpoint.id : history.id,
+      computerFilter: { deviceId: null, onChange: NOOP },
       moreSlots: [], busy: false,
       onNew: NOOP, onRefresh: NOOP, onSelect: NOOP, onStop: NOOP, onResume: NOOP, onMoreSlots: NOOP,
     },
