@@ -8,7 +8,7 @@ import { parseHttpProxyUrl } from '../proxy-url.js';
 import { DeckError } from './store.js';
 
 const SDK_PACKAGE = '@earendil-works/pi-coding-agent';
-export const SDK_VERSION = '1.7.0';
+export const SDK_VERSION = '1.10.0';
 /** launchd 服务不继承终端环境，PATH 只包含系统标准目录。 */
 export const SERVICE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 const FALLBACK_PATH = SERVICE_PATH;

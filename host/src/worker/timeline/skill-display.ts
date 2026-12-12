@@ -21,7 +21,7 @@ function expandedSkillDisplay(text: string): string | undefined {
   if (!/^[a-z0-9-]+$/.test(name) || !commandNameSchema.safeParse(command).success) return NEUTRAL_SKILL;
   const display = `/${command}`;
 
-  // SDK 1.7 不转义属性或正文。用整个包络的唯一闭合判断边界，不把伪闭合后的正文当成参数。
+  // 当前锁定的 SDK 不转义属性或正文。用整个包络的唯一闭合判断边界，不把伪闭合后的正文当成参数。
   const referencePath = referencePrefix + SDK_REFERENCE_PREFIX.length;
   const referenceEnd = text.indexOf(SDK_REFERENCE_END, referencePath);
   const close = text.indexOf(SDK_SKILL_CLOSE);

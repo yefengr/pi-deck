@@ -6,7 +6,7 @@ Pi Deck 通过 PWA 使用已配对电脑上的 Pi 会话。在线与离线会话
 | --- | --- |
 | `packages/protocol/` | 浏览器可用的 v3 信封、v1 配对／控制与 v2 会话编解码 |
 | `relay/` | 认证、设备发现、透明转发、逐连接 credit 和端点公平调度 |
-| `host/` | CLI 与 macOS LaunchAgent、私有本机控制 socket、身份／ACL、Worker 监督及 SDK 1.7.0 装配 |
+| `host/` | CLI 与 macOS LaunchAgent、私有本机控制 socket、身份／ACL、Worker 监督及 SDK 1.10.0 装配 |
 | `pwa/` | 设备级配对、跨电脑会话导航、新会话目标选择、隔离本地历史与实时会话；[运行说明](pwa/README.md) |
 
 ## 本地验证
@@ -55,7 +55,7 @@ mkdir -p .pi/tmp
 pnpm --filter @yefengr/pi-deck pack --out "$PWD/.pi/tmp/pi-deck-host.tgz"
 ```
 
-在仓库外的独立 pnpm 项目中，用 `pnpm add /absolute/path/to/pi-deck-host.tgz` 安装后运行 `pnpm exec pi-deck`。tarball 含 CLI、Worker 与内联协议，安装时仍需 Pi SDK 1.7.0 和其他运行依赖，不依赖全局 Pi 可执行文件；离线安装需先准备当前平台的 pnpm store。用 `node host/test/manual/packed-host-smoke.mjs --prefetch` 可复现：单独种子目录预取，干净目录只做离线安装。已预热的 store 可省略 `--prefetch`；登录了 macOS GUI 时可显式加 `--launch-agent`，用一次性 label 实测安装包的常驻流程。
+在仓库外的独立 pnpm 项目中，用 `pnpm add /absolute/path/to/pi-deck-host.tgz` 安装后运行 `pnpm exec pi-deck`。tarball 含 CLI、Worker 与内联协议，安装时仍需 Pi SDK 1.10.0 和其他运行依赖，不依赖全局 Pi 可执行文件；离线安装需先准备当前平台的 pnpm store。用 `node host/test/manual/packed-host-smoke.mjs --prefetch` 可复现：单独种子目录预取，干净目录只做离线安装。已预热的 store 可省略 `--prefetch`；登录了 macOS GUI 时可显式加 `--launch-agent`，用一次性 label 实测安装包的常驻流程。
 
 ## 运行 Host
 

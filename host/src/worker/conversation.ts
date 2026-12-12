@@ -564,7 +564,7 @@ export class WorkerConversation {
     const stop = this.session.subscribe((event) => {
       if (event.type !== 'queue_update') return;
       if (++updates !== 1 || before !== 0 || event.steering.length !== 1 || this.timeline.currentCorrelation() !== correlation) return;
-      // SDK 1.7 先公开队列变化、后同步登记原生对象；微任务读取对象而非文字。
+      // 当前锁定的 SDK 先公开队列变化、后同步登记原生对象；微任务读取对象而非文字。
       captured = Promise.resolve().then(() => {
         const preview = this.session.agent.peekQueuedMessages();
         if (updates === 1 && preview.length === 1 && preview[0]?.role === 'user' && this.attempt === active && !active?.cancelled) {

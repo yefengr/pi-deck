@@ -1,6 +1,6 @@
 {
   "name": "@yefengr/pi-deck",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Pi Deck 本机 Host：pi-deck CLI、macOS 常驻服务与受管会话的 Pi SDK Worker 监督",
   "license": "MIT",
   "keywords": [
@@ -39,7 +39,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "typebox": "1.3.27",
     "ws": "8.23.1",
     "zod": "4.6.7"

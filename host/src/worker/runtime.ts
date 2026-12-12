@@ -89,7 +89,7 @@ function safeUi(sdk: Sdk, notice: () => void): ExtensionUIContext {
     setHiddenThinkingLabel: noop, setWidget: noop, setFooter: noop, setHeader: noop, setTitle: noop,
     pasteToEditor: noop, setEditorText: noop, getEditorText: () => '', addAutocompleteProvider: noop,
     setEditorComponent: noop, getEditorComponent: noop,
-    // 没有 TUI；用公开构造器给扩展提供完整的终端默认色，满足 SDK 1.7 的主题回退。
+    // 没有 TUI；用公开构造器给扩展提供完整的终端默认色，满足 SDK 1.10 的主题回退。
     theme: createHeadlessTheme(sdk),
     getAllThemes: () => [], getTheme: noop,
     setTheme: () => ({ success: false, error: 'unsupported_ui' }),

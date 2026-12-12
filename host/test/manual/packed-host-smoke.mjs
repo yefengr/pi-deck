@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { SDK_VERSION } from '../../dist/daemon/environment.js';
 import { fixture } from '../fixture.mjs';
 import { pairAndTalk } from './deck-smoke.mjs';
 
@@ -13,6 +14,10 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const PACKAGE_NAME = '@yefengr/pi-deck';
 const PNPM = process.env.PNPM ?? 'pnpm';
 const TIMEOUT = 300_000;
+const SDK_RELEASE_AGE_EXCLUDES = [
+  'pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-coding-agent',
+  'pi-mcp', 'pi-schema', 'pi-telemetry', 'pi-tui',
+].map((name) => `@earendil-works/${name}@${SDK_VERSION}`);
 
 function parseOptions(argv) {
   const options = { archive: undefined, prefetch: false, launchAgent: false, storeDir: process.env.PI_DECK_PACK_STORE_DIR };
@@ -51,6 +56,9 @@ function prepareConsumer(directory, archive) {
   koffi: true
   protobufjs: false
   sharp: true
+# 与仓库相同：只放行本次 SDK 家族的精确版本，不关闭发布年龄门禁。
+minimumReleaseAgeExclude:
+${SDK_RELEASE_AGE_EXCLUDES.map((specifier) => `  - '${specifier}'`).join('\n')}
 `);
   return directory;
 }
@@ -98,7 +106,8 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.deepEqual(manifest.files, ['dist/packed/cli/main.js', 'dist/packed/worker/main.js']);
 
   const dependencies = manifest.dependencies ?? {};
-  assert.equal(dependencies['@earendil-works/pi-coding-agent'], '1.7.0');
+  assert.equal(hostManifest.dependencies['@earendil-works/pi-coding-agent'], SDK_VERSION);
+  assert.equal(dependencies['@earendil-works/pi-coding-agent'], SDK_VERSION);
   for (const name of ['typebox', 'ws', 'zod']) assert.equal(typeof dependencies[name], 'string', `${name} must be a runtime dependency`);
   assert.equal(dependencies['@pi-deck/protocol'], undefined, 'bundled protocol must not be a runtime dependency');
   assert.equal(typeof manifest.devDependencies?.['@pi-deck/protocol'], 'string', 'protocol stays a dev dependency');
@@ -134,6 +143,9 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   }).trim();
   const sdkDirectory = dirname(dirname(fileURLToPath(sdkUrl)));
   assert.ok(sdkDirectory.startsWith(`${consumer}${sep}`), 'SDK must resolve from the installed package');
+  const installedSdk = JSON.parse(readFileSync(join(sdkDirectory, 'package.json'), 'utf8'));
+  assert.equal(installedSdk.name, '@earendil-works/pi-coding-agent');
+  assert.equal(installedSdk.version, SDK_VERSION);
   assert.ok(existsSync(join(sdkDirectory, 'schemas', 'settings.schema.json')));
   assert.ok(existsSync(join(sdkDirectory, 'dist', 'modes', 'interactive', 'theme', 'dark.json')));
   const f = await fixture(t, { bin });

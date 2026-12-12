@@ -8,7 +8,7 @@
 - **模块划分**：
   - `packages/protocol/`（`@pi-deck/protocol`）：`outer`（v3）、`control`（v1）、`session`（v2）编解码与预算校验。
   - `relay/`（`@pi-deck/relay`）：认证、发现、透明转发、逐连接 credit 与端点公平调度。
-  - `host/`（`@yefengr/pi-deck`）：`pi-deck` CLI、macOS LaunchAgent、私有控制 socket、ACL 与独立 Pi SDK 1.7.0 Worker 监督。
+  - `host/`（`@yefengr/pi-deck`）：`pi-deck` CLI、macOS LaunchAgent、私有控制 socket、ACL 与独立 Pi SDK 1.10.0 Worker 监督。
   - `pwa/`（`pwa`）：React/Mantine/Dexie/Serwist 浏览器端控制台与实时会话界面。
   - `scripts/`：本机 macOS 验证、自托管 SSH 部署与 Host npm/GitHub Release 辅助脚本。
 

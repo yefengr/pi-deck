@@ -17,7 +17,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
                                                    |                  |
                                             私有本地 socket      受管子进程 IPC (有界背压)
                                                    |                  |
-                                              pi-deck CLI       Pi SDK 1.7.0 Worker (每槽位独立)
+                                              pi-deck CLI       Pi SDK 1.10.0 Worker (每槽位独立)
                                                                       |
                                                                 Pi 原生会话文件 (~/.pi/agent)
 ```
@@ -30,7 +30,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 | --- | --- | --- |
 | `packages/protocol/` | `@pi-deck/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v3 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
 | `relay/` | `@pi-deck/relay` | Ed25519 challenge-response 认证、Host 设备快照与在线端点发现、按 `purpose/target` 透明路由 `ct`、逐连接 credit 背压与端点公平调度。不解码、不记录、不持久化会话内容。 |
-| `host/` | `@yefengr/pi-deck` | 本地设备身份与状态持久层（`~/.pi-deck`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.7.0 Worker 进程。 |
+| `host/` | `@yefengr/pi-deck` | 本地设备身份与状态持久层（`~/.pi-deck`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.10.0 Worker 进程。 |
 | `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对与管理、跨电脑会话导航与显式目标选择、隔离的本地 IndexedDB（`pi-deck`）历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
 
 ---
@@ -47,7 +47,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ### 3.2 受管 Worker 与原生会话租约
 
-1. 每个受管槽位（`slot_id`）对应一个独立的 Node 子进程 Worker，装配 Pi SDK `1.7.0`（`createAgentSessionRuntime` + `createAgentSessionServices`），共享终端 Pi 的 `~/.pi/agent` 配置与原生会话目录。
+1. 每个受管槽位（`slot_id`）对应一个独立的 Node 子进程 Worker，装配 Pi SDK `1.10.0`（`createAgentSessionRuntime` + `createAgentSessionServices`），共享终端 Pi 的 `~/.pi/agent` 配置与原生会话目录。
 2. **原生文件租约**：Worker 规划原生路径后须经 Daemon 授予租约才允许读写；执行 `session_new` 更换原生会话时须走 `replace_plan` / `replace_grant` 租约切换。
 3. **异常保守原则**：停止 Worker 时等待 SDK `dispose()` 并校验子进程与进程组退出；若无法证明旧写入者已安全退出，槽位保持 `unknown`，不自动恢复、不认领、不强杀任意同用户进程。
 4. **名称以原生会话为准**：Worker 在同一租约内调用 Pi 的 `setSessionName()`，把当前名称同步为在线元数据。`list_slots` 读取已停止槽位的合法原生名称不获取写租约、不启动 Worker；浏览器缓存不作为在线名称的真源。空会话的名称沿用 Pi 的延迟落盘语义。
