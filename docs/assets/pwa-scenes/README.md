@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **156 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **168 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -46,6 +46,9 @@
 | 明细前景按压 | [紧凑工具行按下无底色](session/desktop-process-detail-pressed.png) | [窄屏深色工具行按下无底色](session/mobile-process-detail-pressed.png) |
 | 回复复制按压 | [时间旁的圆形反馈](session/desktop-turn-copy-pressed.png) | [窄屏深色复制按钮按住状态](session/mobile-turn-copy-pressed.png) |
 | 会话换代 | [正在新建，旧对话保留至交接](session/desktop-new-session-in-progress.png) · [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [正在新建](session/mobile-new-session-in-progress.png) · [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
+| 工作区切换 | [切换中暂禁发送](session/desktop-workspace-switch.png) · [切换成功并保留输入](session/desktop-workspace-draft.png) | [切换中暂禁发送](session/mobile-workspace-switch.png) · [切换成功并保留输入](session/mobile-workspace-draft.png) |
+| 工作树标识 | [最窄侧栏与顶栏](session/desktop-worktree-label.png) | [顶栏保留名称首尾](session/mobile-worktree-label.png) · [导航中的工作树](session/mobile-worktree-navigation.png) · [完整工作树名与 Git 分支](session/mobile-worktree-details.png) |
+| 工作区异常 | [已创建但未切换](session/desktop-workspace-failed.png) · [清理后只读历史](session/desktop-workspace-unavailable.png) | [已创建但未切换](session/mobile-workspace-failed.png) · [清理后只读历史](session/mobile-workspace-unavailable.png) |
 | 会话状态与反馈 | [上下文占用告警](session/desktop-context-warning.png) · [会话内局部错误](session/desktop-local-status-error.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
 | 运行与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
 | 排队抽屉 | [入队时默认展开](session/desktop-queued-messages.png) · [键盘收起，数字入口保留焦点](session/desktop-queued-messages-collapsed.png) | [窄屏默认展开，多条消息与操作（深色）](session/mobile-queued-messages.png) · [手动收起，工具栏只显示数字（深色）](session/mobile-queued-messages-collapsed.png) |

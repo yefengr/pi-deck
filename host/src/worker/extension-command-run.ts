@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AgentSession, ExtensionError } from '@earendil-works/pi-coding-agent';
+import { WorkspaceActivity } from './workspace-activity.js';
 
 type Child = { promise?: Promise<void> };
 type Run = {
@@ -18,17 +19,20 @@ export type CommandDisposition = 'handled' | 'unknown' | 'failed' | 'unsupported
 export class ExtensionCommandRun {
   private readonly scope = new AsyncLocalStorage<Scope>();
   private active?: Run;
+  readonly activity: WorkspaceActivity;
 
   constructor(private readonly session: AgentSession) {
+    this.activity = new WorkspaceActivity(session);
     // bindExtensions 在扩展 API 内动态调用这两个实例方法，原生行为与返回 Promise 保持不变。
     const { sendUserMessage, sendCustomMessage, prompt } = session;
     session.sendUserMessage = (...args) => this.track(() => sendUserMessage.apply(session, args));
-    session.sendCustomMessage = (...args) => this.track(() => sendCustomMessage.apply(session, args));
+    session.sendCustomMessage = (...args) => this.track(() => this.activity.track(() => sendCustomMessage.apply(session, args),
+      args[1]?.deliverAs === 'nextTurn' ? 'nextTurn' : args[1]?.triggerTurn ? 'run' : 'message'));
     session.prompt = (...args) => {
       // SDK 在 settled 阶段可以延迟调用 prompt；回放时不会再经过 sendUserMessage。
       const context = this.scope.getStore();
       if (context && !this.isCurrent(context.run)) return Promise.resolve();
-      return prompt.apply(session, args);
+      return this.activity.track(() => prompt.apply(session, args));
     };
   }
 

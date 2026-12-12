@@ -2,11 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
+import { displayNameSchema } from '@pi-deck/protocol/outer';
 import { encodeServerFrameV2, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 import { SESSION_BYTES, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { bindRuntime, createRuntime, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError, unsupportedUiNotice } from './session.js';
 import { WorkerConversation } from './conversation.js';
+import { WorkspaceLifecycle } from './workspace-lifecycle.js';
 import { readSessionName } from './session-name.js';
 import { PushQueue } from './push-queue.js';
 import { LAUNCH_INSPECT_ARG } from '../launch-inspect-ipc.js';
@@ -24,6 +26,8 @@ const ipc = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('push_ack'), id: token, accepted: z.boolean() }),
   z.strictObject({ type: z.literal('replace_grant'), id: token, allowed: z.boolean() }),
   z.strictObject({ type: z.literal('turn_permit'), id: token, allowed: z.boolean() }),
+  z.strictObject({ type: z.literal('workspace_grant'), id: token, allowed: z.boolean(), sessionId: z.string().uuid().optional(),
+    cwd: pathname.optional(), workspaceName: displayNameSchema.optional(), code: z.enum(['unavailable', 'occupied', 'denied']).optional() }),
   z.strictObject({ type: z.literal('revoke'), ownerId }),
   z.strictObject({ type: z.literal('stop') }),
 ]);
@@ -39,6 +43,14 @@ class Worker {
   private leasedPath?: string;
   private conversation?: WorkerConversation;
   private readonly pushes = new PushQueue((message) => this.send(message));
+  private readonly workspace = new WorkspaceLifecycle({
+    current: () => this.ready && !this.stopping && this.runtime && this.conversation
+      ? { runtime: this.runtime, conversation: this.conversation } : undefined,
+    send: (message) => this.send(message),
+    push: (owner, frame) => this.pushes.output(owner, frame),
+    activated: (path) => { this.leasedPath = path; },
+    switched: (session) => this.projectSessionName(session.sessionId, readSessionName(session)),
+  });
   private planning?: Promise<Awaited<ReturnType<typeof planSession>>>;
   private boot?: Promise<void>;
   private unbind?: () => void;
@@ -84,6 +96,7 @@ class Worker {
         if (this.active?.task.id === msg.id && this.active.output?.seq === msg.seq) this.active.output.complete(msg.accepted);
         return;
       case 'push_ack': this.pushes.acknowledge(msg.id, msg.accepted); return;
+      case 'workspace_grant': this.workspace.grant(msg); return;
       case 'replace_grant':
         if (this.active?.task.id === msg.id) this.active.lease?.(msg.allowed);
         return;
@@ -106,6 +119,7 @@ class Worker {
     if (path !== planned) throw new Error('invalid session claim');
     this.leasedPath = path;
     this.runtime = await createRuntime(sdk, init, path, fresh, {
+      workspace: this.workspace,
       input: (source) => this.conversation?.noteInput(source),
       status: (payload) => this.conversation?.noteStatus(payload),
       leaseNewSession: (previous, next, native) => this.leaseNewSession(previous, next, native),
@@ -122,6 +136,7 @@ class Worker {
     });
     if (this.stopping) return;
     this.unbind = await bindRuntime(sdk, this.runtime, () => this.leasedPath, {
+      workspace: this.workspace,
       rebind: (session) => this.rebindConversation(session),
       event: (event) => this.conversation?.onEvent(event),
       error: (error) => this.conversation?.noteError(error),
@@ -153,7 +168,12 @@ class Worker {
       let result: ServerFrame | undefined;
       try {
         const advanced = conversation?.isAdvanced(frame.channel_id, owner) === true;
-        result = await conversation?.handle(frame, owner, emit);
+        if (this.workspace.switching) {
+          result = frame.type === 'user_message'
+            ? { ...conversation!.replyScope(frame), type: 'user_message_status', session_id: frame.session_id, leaf_id: frame.leaf_id,
+                client_request_id: frame.client_request_id, status: 'rejected', code: 'unavailable', retryable: true }
+            : sessionError(frame, 'reset_required', '工作区正在切换');
+        } else result = await conversation?.handle(frame, owner, emit);
         if (!result && advanced && frame.type === 'session_new') result = await this.replaceSession(active, frame);
         if (!result && (!advanced || !STREAMED.has(frame.type))) {
           active.sdkOwned = frame.type === 'user_message';
@@ -175,14 +195,16 @@ class Worker {
 
   private async rebindConversation(session: AgentSession): Promise<void> {
     const previous = this.conversation;
-    if (previous) {
+    const next = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
+      (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
+      (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name));
+    if (previous && this.workspace.transferring) await this.workspace.rebind(previous, next);
+    else if (previous) {
       if (!this.active?.replacing) throw new Error('unexpected native transition');
       this.active.afterResult = previous.replacementNotice();
       await previous.dispose();
     }
-    this.conversation = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
-      (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
-      (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name));
+    this.conversation = next;
   }
 
   private projectSessionName(sessionId: string, sessionName: string | undefined): void {
@@ -203,7 +225,7 @@ class Worker {
         void this.send({ type: 'turn_start', id: turn.id, ownerId: owner });
       });
       if (!allowed || turn.revoked || this.stopping) return false;
-      await execute();
+      await this.workspace.run(turn, execute);
       return true;
     } finally {
       this.turn = undefined;

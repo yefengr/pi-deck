@@ -60,6 +60,7 @@ test("slot names and activity are safe and a full page stays within the Relay fr
     ...responseHead, type: "list_slots_result", result: { items: Array.from({ length: MAX_CONTROL_PAGE_ITEMS }, (_, index) => ({
       slot_id: `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`, project_id: uuid, session_id: uuid,
       state: "running" as const, runtime_instance_id: uuid, session_name, last_activity_at,
+      workspace: { kind: "worktree" as const, name: '"'.repeat(96), available: false },
     })), next_cursor },
   } as const);
   const named = result('"'.repeat(96));

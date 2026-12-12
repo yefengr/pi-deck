@@ -7,6 +7,7 @@ import type { OperationResult, SlotSummary } from '@pi-deck/protocol/control';
 import { decodeSession } from '../worker/session.js';
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
 import { readSlotSessionName } from './slot-session-name.js';
+import { workspaceDisplayName } from './workspace.js';
 import { DeckError, type Operation, type Slot, type Store } from './store.js';
 import {
   canonicalizeDirectory,
@@ -264,6 +265,7 @@ export class Supervisor {
       const target = draft.slots.find((candidate) => candidate.slot_id === slotId);
       if (!target) return undefined;
       target.state = clean ? 'stopped' : 'unknown';
+      if (clean) delete target.workspaceLease;
       if (clean && runtime.started && target.sessionPath) {
         try { this.journal.captureSessionIdentity(target, target.sessionPath, 'stale'); }
         catch { target.state = 'unknown'; }
@@ -413,7 +415,7 @@ export class Supervisor {
     const env: NodeJS.ProcessEnv = { ...this.childEnv, PI_CODING_AGENT_DIR: this.agentDir };
     let child: ReturnType<typeof spawnWorker>;
     try {
-      child = spawnWorker(this.workerEntry, plan.project.cwd, env);
+      child = spawnWorker(this.workerEntry, plan.workspace?.cwd ?? plan.project.cwd, env);
     } catch {
       throw new DeckError('runtime_error');
     }
@@ -451,7 +453,7 @@ export class Supervisor {
   private async establishSession(runtime: Runtime, plan: StartPlan): Promise<SessionFile> {
     const init: ParentMessage = {
       type: 'init',
-      cwd: plan.project.cwd,
+      cwd: plan.workspace?.cwd ?? plan.project.cwd,
       agentDir: this.agentDir,
       sessionId: plan.sessionId,
       ...(plan.sessionPath !== undefined ? { sessionPath: plan.sessionPath } : {}),
@@ -619,6 +621,12 @@ export class Supervisor {
       case 'admit':
         this.handleAdmit(runtime, message.id);
         break;
+      case 'workspace':
+        this.handleWorkspace(runtime, message);
+        break;
+      case 'workspace_fault':
+        if (this.currentRuntimeSlot(runtime)) void this.stop(runtime.slotId, runtime.runtimeId).catch(() => this.safeOnError());
+        break;
       case 'replace_plan':
         this.handleReplacePlan(runtime, message);
         break;
@@ -647,6 +655,34 @@ export class Supervisor {
     // 该 runtime 必须仍是当前注册且 ready 的槽位，且发出请求的 Owner 仍在 ACL 中。
     if (!this.pushRuntimeCurrent(runtime)) return false;
     return this.journal.isOwnerAllowed(message.ownerId);
+  }
+
+  private handleWorkspace(runtime: Runtime, message: Extract<WorkerMessage, { type: 'workspace' }>): void {
+    const reply: Extract<ParentMessage, { type: 'workspace_grant' }> = { type: 'workspace_grant', id: message.id, allowed: false };
+    try {
+      const slot = this.currentRuntimeSlot(runtime);
+      const { turn } = runtime;
+      if (!slot || slot.session_id !== message.previousSessionId || !turn || turn.id !== message.turnId) throw new DeckError('stale');
+      if (message.request.action !== 'release') this.journal.assertOwner(turn.ownerId);
+      const updated = this.journal.workspace(slot, message.operationId, message.request);
+      if (updated.workspaceLease && (message.request.action === 'reserve' || message.request.action === 'open')) {
+        reply.workspaceName = workspaceDisplayName(updated.workspaceLease.workspace);
+      }
+      if (message.request.action === 'open' && updated.workspaceLease?.action === 'open') {
+        reply.sessionId = updated.workspaceLease.sessionId;
+        reply.cwd = updated.workspaceLease.workspace.cwd;
+      }
+      if (message.request.action === 'activate') {
+        runtime.session = { id: updated.session_id, path: updated.sessionPath, startedAt: Date.now() };
+        runtime.sessionName = undefined;
+        this.emitEndpoint(runtime.slotId);
+      }
+      reply.allowed = true;
+    } catch (error) {
+      const code = error instanceof DeckError ? error.code : undefined;
+      reply.code = code === 'request_conflict' ? 'occupied' : code === 'project_unavailable' || code === 'stale' ? 'unavailable' : 'denied';
+    }
+    sendToWorker(runtime.child, reply, () => this.safeOnError());
   }
 
   private handleAdmit(runtime: Runtime, id: string): void {

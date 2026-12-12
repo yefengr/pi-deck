@@ -20,7 +20,7 @@ function hasUnloadedResources(resources: readonly { filePath: string }[], diagno
     || (type === 'warning' && path !== undefined && !loadedOrShadowed.has(path)));
 }
 
-function resourceLoadFailed(loader: ResourceLoader): boolean {
+export function resourceLoadFailed(loader: ResourceLoader): boolean {
   const skills = loader.getSkills();
   const prompts = loader.getPrompts();
   return loader.getExtensions().errors.length > 0 || hasUnloadedResources(skills.skills, skills.diagnostics)

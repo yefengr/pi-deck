@@ -398,7 +398,7 @@ export const CLIENT_FRAME_TYPES = [
 export const SERVER_FRAME_TYPES = [
   "session_ready", "user_message_started", "user_message_status", "timeline_event",
   "timeline_partial", "timeline_event_fragment", "session_history_chunk", "protocol_error", "reset", "pong",
-  "cancelled", "action_ok", "action_error", "compaction_activity", "session_name_changed", "session_reloaded", "models_list", "commands_list", "queued_message_state", "bye",
+  "cancelled", "action_ok", "action_error", "compaction_activity", "session_name_changed", "session_reloaded", "workspace_switch", "models_list", "commands_list", "queued_message_state", "bye",
   "extension_info",
   "attachment_capabilities", "attachment_state", "attachment_error", "attachment_discarded",
   "file_opened", "file_chunk", "file_closed", "file_error",

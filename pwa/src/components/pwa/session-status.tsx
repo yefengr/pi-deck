@@ -3,13 +3,13 @@ import type { SessionStatusView } from "@/lib/pwa/session-status";
 import { useI18n } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 
-export type SessionStatusProps = { view: SessionStatusView; title: string; deviceName?: string | null; cwd?: string | null };
+export type SessionStatusProps = { view: SessionStatusView; title: string; deviceName?: string | null; cwd?: string | null; worktree?: string };
 
 // 调用方每次渲染都会新建 props 对象；按字段比较，内容不变时 usePresence 不必为同步保留值再渲染一次。
 function sameStatus(left: SessionStatusProps, right: SessionStatusProps): boolean {
   // 非实时状态只有类型，没有数据（离线视图也是每次新建的对象），按类型比较即可。
   const sameView = left.view === right.view || (left.view.kind !== "ready" && left.view.kind === right.view.kind);
-  return sameView && left.title === right.title && left.deviceName === right.deviceName && left.cwd === right.cwd;
+  return sameView && left.title === right.title && left.deviceName === right.deviceName && left.cwd === right.cwd && left.worktree === right.worktree;
 }
 
 /** 只对外壳做淡出；状态切换原位替换，不保留过期数值或叠加占位文案。 */
@@ -45,7 +45,7 @@ function BranchGlyph() {
   return <GitBranch aria-hidden="true" className="pwa-session-status-branch-icon" />;
 }
 
-export function SessionStatusContent({ view, title, deviceName, cwd, mobile = false }: SessionStatusProps & { mobile?: boolean }) {
+export function SessionStatusContent({ view, title, deviceName, cwd, worktree, mobile = false }: SessionStatusProps & { mobile?: boolean }) {
   const { t } = useI18n();
   const copy = t.sessionStatus;
   const status = view.kind === "ready" ? view.status : null;
@@ -69,6 +69,7 @@ export function SessionStatusContent({ view, title, deviceName, cwd, mobile = fa
       {deviceName ? <dd className="pwa-session-status-meta">{deviceName}</dd> : null}
     </div>
     {cwd ? <div className="pwa-session-status-row pwa-session-status-stack pwa-session-status-path"><dt>{t.actions.workingDirectory}</dt><dd><textarea className="pwa-session-info-cwd" aria-label={t.actions.workingDirectory} readOnly value={cwd} rows={1} /></dd></div> : null}
+    {worktree ? <div className="pwa-session-status-row pwa-session-status-stack"><dt>{copy.worktree}</dt><dd>{worktree}</dd></div> : null}
     {status?.branch ? <div className="pwa-session-status-row pwa-session-status-stack"><dt>{copy.branch}</dt><dd className="pwa-session-status-branch"><BranchGlyph /><span title={status.branch}>{status.branch}</span></dd></div> : null}
     {extensionRows("session")}
   </>;

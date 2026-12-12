@@ -72,6 +72,50 @@ test.each(["light", "dark"] as const)("distinguishes a static running dot from a
   }
 });
 
+test("worktree labels yield device space first, keep both ends and never take over the row click", async () => {
+  const events: string[] = [];
+  const props = navigation((event) => events.push(event));
+  const name = "login-redirect-after-timeout-fix";
+  const tree = (name: string) => ({ slot_id: "slot", session_id: "session", project_id: "project", state: "ready" as const,
+    workspace: { kind: "worktree" as const, name, available: true } });
+  props.devices = [{ ...device, nickname: "MacBookPro-Studio" }];
+  props.chat!.online = [
+    { ...online, projectName: "pi-deck", slot: tree("login-fix") },
+    { ...online, key: "long", title: "Long names", projectName: "pi-deck-workspace", working: true, slot: tree(name) },
+    { ...online, key: "same", title: "Same names", projectName: "项目名", slot: tree("项目名") },
+  ];
+  const screen = await renderPwa(<div data-stage style={{ width: "280px" }}><DesktopSidebar {...props} /></div>);
+  try {
+    const button = screen.getByRole("button", { name: online.title });
+    const location = button.element().querySelector<HTMLElement>(".pwa-worktree-location")!;
+    const computer = location.querySelector<HTMLElement>(".pwa-worktree-device .pwa-worktree-cut")!;
+    const treeHead = location.querySelector<HTMLElement>(".pwa-worktree-name .pwa-worktree-cut")!;
+    const deviceInRow = () => computer.getBoundingClientRect().top < location.getBoundingClientRect().bottom - 1;
+    expect(button.element().getAttribute("aria-description")).toBe("MacBookPro-Studio · pi-deck · Worktree login-fix");
+    expect(deviceInRow()).toBe(true);
+    expect(computer.scrollWidth).toBeGreaterThan(computer.clientWidth);
+    expect(treeHead.clientWidth).toBe(treeHead.scrollWidth);
+    document.querySelector<HTMLElement>("[data-stage]")!.style.width = "240px";
+    expect(deviceInRow()).toBe(false);
+    expect(treeHead.clientWidth).toBe(treeHead.scrollWidth);
+    const long = screen.getByRole("button", { name: "Long names" }).element();
+    const head = long.querySelector<HTMLElement>(".pwa-worktree-name .pwa-worktree-cut")!;
+    const tail = long.querySelector<HTMLElement>(".pwa-worktree-tail")!;
+    expect(head.scrollWidth).toBeGreaterThan(head.clientWidth);
+    expect(tail.textContent).toBe("fix");
+    expect(tail.clientWidth).toBe(tail.scrollWidth);
+    expect(tail.getBoundingClientRect().right).toBeLessThan(long.querySelector(".pwa-running-indicator")!.getBoundingClientRect().left);
+    expect(long.querySelector(".pwa-chat-session-copy > span")!.getAttribute("title")).toContain(name);
+    const same = screen.getByRole("button", { name: "Same names" }).element();
+    expect(same.getAttribute("aria-description")).toBe("MacBookPro-Studio · 项目名 · Worktree 项目名");
+    const short = same.querySelector<HTMLElement>(".pwa-worktree-tail")!;
+    expect(short.clientWidth).toBe(short.scrollWidth);
+    expect(same.querySelector(".pwa-worktree-name svg")).not.toBeNull();
+    await button.click();
+    expect(events).toContain("select:live");
+  } finally { await screen.unmount(); }
+});
+
 function centerX(element: Element) {
   const box = element.getBoundingClientRect();
   return box.left + box.width / 2;

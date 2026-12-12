@@ -91,6 +91,20 @@
 .pwa-root .pwa-chat-launch-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .pwa-root .pwa-chat-launch-notice > .pwa-chat-resume { flex: 0 0 auto; min-height: var(--pwa-hit-target); }
 
+/* 先排项目和工作树；设备名只有不足最小可读宽度时才连同分隔点换出可见行。 */
+.pwa-root .pwa-worktree-location { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; align-content: flex-start; height: 1lh; overflow: clip; white-space: nowrap; }
+.pwa-root .pwa-worktree-pair, .pwa-root .pwa-worktree-device, .pwa-root .pwa-worktree-project, .pwa-root .pwa-worktree-name { display: flex; align-items: center; min-width: 0; }
+.pwa-root .pwa-worktree-pair { order: -1; flex: none; max-width: 100%; }
+.pwa-root .pwa-worktree-device { flex: 1 0 4.5em; max-width: max-content; }
+.pwa-root .pwa-worktree-project { flex: 1 1 40%; max-width: max-content; }
+.pwa-root .pwa-worktree-name { flex: 1 1 60%; max-width: max-content; }
+.pwa-root .pwa-worktree-name > svg { flex: none; width: 1em; height: 1em; margin-inline-end: var(--pwa-space-2xs); }
+.pwa-root .pwa-worktree-separator { flex: none; margin-inline: var(--pwa-space-2xs); }
+.pwa-root .pwa-worktree-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pwa-root .pwa-worktree-tail { flex: none; max-width: calc(100% - 1em - var(--pwa-space-2xs)); overflow: hidden; }
+.pwa-root .pwa-session-trigger-copy:has(.pwa-worktree-location), .pwa-root .pwa-chat-mobile-meta .pwa-title-bar-project:has(.pwa-worktree-location) { flex: 1; }
+.pwa-root .pwa-chat-mobile-meta:has(.pwa-worktree-location) .pwa-chat-title-status { flex: none; max-width: 40%; }
+
 /* 顶栏状态抽屉与桌面卡的互补由布局状态决定。 */
 .pwa-root .pwa-chat-title-line, .pwa-root .pwa-chat-mobile-meta { display: flex; align-items: center; gap: var(--pwa-space-xs); min-width: 0; }
 .pwa-root .pwa-chat-mobile-meta:empty { display: none; }

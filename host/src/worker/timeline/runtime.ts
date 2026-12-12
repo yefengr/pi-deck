@@ -220,10 +220,10 @@ export class TimelineRuntime {
   bindSteerMessage(message: object, correlation: Correlation): void { this.explicitSteers.set(message, correlation); }
   unbindSteerMessage(message: object): void { this.explicitSteers.delete(message); }
 
-  onAgentStart(): void {
+  onAgentStart(initialGroupId: string | null = null): void {
     this.epoch += 1;
     this.active = true;
-    this.activeGroupId = null;
+    this.activeGroupId = initialGroupId;
   }
 
   /** SDK 的 turn_end 发生在本轮消息持久化之后，接管异步 message_end 尚未完成的发布。 */

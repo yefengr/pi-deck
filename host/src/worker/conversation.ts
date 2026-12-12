@@ -34,10 +34,11 @@ type CompactionStatus = Extract<ServerFrame, { type: 'compaction_activity' }>['s
 type CompactionOutcome = Exclude<CompactionStatus, 'running'>;
 type ManualCompaction = { owner: string; cancelled: boolean; unsupportedUi?: boolean; outcome?: CompactionOutcome;
   request: Extract<ClientFrame, { type: 'session_compact' }> };
-type Attempt = { item: Queued; owner: string; correlation: Correlation;
-  candidate?: { message: object; started: TimelineStarted }; ambiguous: boolean; commandError: boolean; cancelled: boolean; unsupportedUi?: boolean;
-  committed?: { id: string; group: string }; attachment?: AttachmentMetadata; extension?: true;
-  pendingSteers?: Set<Promise<boolean>>;
+type Execution = { owner: string; cancelled: boolean; extension?: true; pendingSteers?: Set<Promise<boolean>> };
+type Attempt = Execution & { item: Queued; correlation: Correlation;
+  candidate?: { message: object; started: TimelineStarted }; ambiguous: boolean; commandError: boolean; unsupportedUi?: boolean;
+  workspaceFailure?: Extract<ServerFrame, { type: 'workspace_switch'; status: 'failed' }>;
+  committed?: { id: string; group: string }; attachment?: AttachmentMetadata;
   retryEnd?: { groupId: string; messages: readonly unknown[]; resuming: boolean; cancelled?: true } };
 
 export function senderRef(owner: string): string {
@@ -56,6 +57,7 @@ export class WorkerConversation {
   private readonly details: ToolDetailService;
   private readonly statusExtensions = new SessionStatusExtensions();
   private attempt?: Attempt;
+  private continuation?: Execution & { firstGroup?: string };
   private inFlight?: Queued;
   private readonly compactionScope = new AsyncLocalStorage<ManualCompaction>();
   private manualCompaction?: ManualCompaction;
@@ -105,8 +107,41 @@ export class WorkerConversation {
   }
 
   get leaf(): string | null { return this.timeline.leafId; }
-  canPublish(): boolean { return this.attempt !== undefined && !this.isCancelling; }
-  get isCancelling(): boolean { return this.attempt?.cancelled === true || this.commandRun.isCancelling; }
+  private get execution(): Execution | undefined { return this.attempt ?? this.continuation; }
+  canPublish(): boolean { return !this.closed && this.execution !== undefined && !this.isCancelling; }
+  get isCancelling(): boolean { return this.execution?.cancelled === true || this.commandRun.isCancelling; }
+
+  ownsExecution(owner: string): boolean {
+    return !this.closed && this.execution?.owner === owner && !this.isCancelling && this.commandRun.activity.executing;
+  }
+
+  lockSwitch(): boolean {
+    if (!this.run || this.closed || this.manualCompaction || this.reloadTask || this.queue.length || this.steered.size ||
+        this.execution?.pendingSteers?.size || sdkReloadBusy(this.session) || !this.commandRun.activity.canSwitch) return false;
+    this.commandRun.activity.lock(true);
+    return true;
+  }
+
+  unlockSwitch(): void { if (!this.closed) this.commandRun.activity.lock(false); }
+
+  /** 交接仍属于原 turn；不能在 SDK 的 rebind 回调里等待包含它自己的 run。 */
+  async handoff(next: WorkerConversation, owner: string, operationId: string): Promise<void> {
+    const run = this.run;
+    if (!run || this.execution?.owner !== owner || this.isCancelling) throw new Error('inactive workspace handoff');
+    const execution = { owner, cancelled: false, extension: true as const, firstGroup: operationId };
+    next.continuation = execution;
+    next.run = run.finally(async () => {
+      await next.finishSteers(execution);
+      next.continuation = undefined;
+      next.run = undefined;
+      next.schedule();
+    });
+    if (this.attempt?.extension && this.inFlight === this.attempt.item) this.finishCommand(this.attempt, 'handled');
+    this.shutdownBindings();
+    await this.resources.dispose();
+  }
+
+  subscribers(): Set<string> { return this.owners(); }
   private get canStartTurn(): boolean { return !this.closed && !this.run && !this.reloadTask && !this.session.isStreaming && !this.session.isCompacting; }
   private get isIdle(): boolean { return this.canStartTurn && !this.inFlight; }
   get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
@@ -156,6 +191,7 @@ export class WorkerConversation {
   }
 
   onEvent(event: AgentSessionEvent): void {
+    this.commandRun.activity.observe(event);
     const manager = this.session.sessionManager;
     switch (event.type) {
       case 'agent_start': {
@@ -168,7 +204,9 @@ export class WorkerConversation {
           break;
         }
         if (attempt) this.finishRetry(attempt);
-        this.timeline.onAgentStart();
+        // 续跑的 custom 输入不是用户消息；首个模型分片前也必须有真实的停止、插队目标。
+        this.timeline.onAgentStart(this.continuation?.firstGroup);
+        if (this.continuation) this.continuation.firstGroup = undefined;
         break;
       }
       case 'message_start': {
@@ -283,6 +321,7 @@ export class WorkerConversation {
       const name = readSessionName(this.session);
       return { ...direct, type: 'session_ready', session_id: this.session.sessionId, leaf_id: advanced ? this.leaf : null,
         head_seq: events.length, self_sender_ref: senderRef(owner), ...(advanced ? { tool_details: TOOL_DETAILS_CAPABILITY } : {}),
+        ...(advanced && this.continuation?.owner === owner && this.timeline.currentGroupId ? { continuation_group_id: this.timeline.currentGroupId } : {}),
         ...(name === undefined ? {} : { session_name: name }) };
     }
     const channel = this.channel(frame.channel_id);
@@ -335,7 +374,8 @@ export class WorkerConversation {
     if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
     if (frame.type === 'session_name_set') return renameSession(this.session, frame);
     if (frame.type === 'cancel') {
-      if (this.attempt?.owner !== owner || this.timeline.currentGroupId !== frame.group_id) return sessionError(frame, 'invalid_message', '当前任务不可停止');
+      if (this.execution?.owner !== owner || this.timeline.currentGroupId !== frame.group_id) return sessionError(frame, 'invalid_message', '当前任务不可停止');
+      if (this.continuation) this.continuation.cancelled = true;
       this.commandRun.cancel();
       this.session.clearQueue();
       await this.session.abort();
@@ -350,10 +390,15 @@ export class WorkerConversation {
 
   isAdvanced(channelId: string, owner: string): boolean { const channel = this.channel(channelId); return channel?.owner === owner && channel.advanced; }
 
-  async dispose(): Promise<void> {
-    this.closed = true; this.cancel(); this.liveOutput.stop(); this.queue.length = 0;
+  private shutdownBindings(): void {
+    this.closed = true; this.liveOutput.stop(); this.queue.length = 0;
     if (!this.run) this.inFlight = undefined;
     this.statusService.dispose(); this.details.dispose(); this.retry.dispose(); this.channels.clear(); this.steered.clear();
+  }
+
+  async dispose(): Promise<void> {
+    this.cancel();
+    this.shutdownBindings();
     await this.run;
     await this.resources.dispose();
   }
@@ -370,8 +415,8 @@ export class WorkerConversation {
       this.receipts.cancel(owner, reservation.frame.client_request_id);
       this.inFlight = undefined;
     }
-    if (this.attempt?.owner === owner) {
-      this.attempt.cancelled = true;
+    if (this.execution?.owner === owner) {
+      this.execution.cancelled = true;
       this.retry.clear();
       this.commandRun.cancel();
       this.session.clearQueue();
@@ -387,7 +432,7 @@ export class WorkerConversation {
   }
 
   cancel(): void {
-    if (this.attempt) this.attempt.cancelled = true;
+    if (this.execution) this.execution.cancelled = true;
     this.retry.clear();
     this.commandRun.cancel();
     this.cancelCompaction();
@@ -483,7 +528,7 @@ export class WorkerConversation {
     const previous = this.knownReceipt(owner, frame.client_request_id);
     if (previous) return previous.fingerprint === fingerprint ? this.status(frame, previous) : sessionError(frame, 'invalid_message', '投递标识冲突');
     if (this.reloadTask) return this.reloadDeliveryRejected(frame);
-    const insert = this.attempt?.owner === owner && frame.streaming_behavior === 'steer';
+    const insert = this.execution?.owner === owner && frame.streaming_behavior === 'steer';
     if (insert && getExtensionCommand(this.session, frame.text)) return sessionError(frame, 'unsupported_type', '扩展命令不能插入运行中任务');
     if (insert && this.extensionRunCannotAcceptSteer()) return sessionError(frame, 'unsupported_type', '当前没有可插入的运行任务');
     const bytes = Buffer.byteLength(frame.text);
@@ -517,13 +562,13 @@ export class WorkerConversation {
       const hasAttachments = !!item.frame.attachment_ids?.length;
       // 有附件时，只有原文已经包含 SDK 分隔符才能在准备正文前确定命令名。
       const command = (!hasAttachments || item.frame.text.includes(' ')) && getExtensionCommand(this.session, item.frame.text);
-      if (command || (this.attempt?.owner === owner && this.extensionRunCannotAcceptSteer())) {
+      if (command || (this.execution?.owner === owner && this.extensionRunCannotAcceptSteer())) {
         await emit(sessionError(frame, 'queued_insert_not_applied', command ? '扩展命令不能插入运行中任务' : '当前没有可插入的运行任务'));
         const snapshot = this.queueFrame(owner);
         if (snapshot) await emit(snapshot);
         return;
       }
-      if (hasAttachments || this.attempt?.owner !== owner) return sessionError(frame, 'unsupported_type', '当前排队消息不能插入');
+      if (hasAttachments || this.execution?.owner !== owner) return sessionError(frame, 'unsupported_type', '当前排队消息不能插入');
     }
     this.queue.splice(index, 1);
     this.queueChanged();
@@ -539,11 +584,11 @@ export class WorkerConversation {
   }
 
   private extensionRunCannotAcceptSteer(): boolean {
-    return this.attempt?.extension === true && (this.isCancelling || !this.session.agent.state.isStreaming || this.timeline.currentGroupId === null);
+    return this.execution?.extension === true && (this.isCancelling || !this.session.agent.state.isStreaming || this.timeline.currentGroupId === null);
   }
 
   private insert(item: Queued, replyId: string): Promise<boolean> {
-    const active = this.attempt;
+    const active = this.execution;
     const result = this.insertIntoSdk(item, replyId, active);
     if (active?.extension) {
       const pending = active.pendingSteers ??= new Set();
@@ -554,7 +599,7 @@ export class WorkerConversation {
     return result;
   }
 
-  private async insertIntoSdk(item: Queued, replyId: string, active: Attempt | undefined): Promise<boolean> {
+  private async insertIntoSdk(item: Queued, replyId: string, active: Execution | undefined): Promise<boolean> {
     const correlation: Correlation = { deliveryToken: randomUUID(), origin: 'pwa', delivery: 'queued', senderRef: senderRef(item.owner),
       clientRequestId: item.frame.client_request_id, requestId: replyId, channelId: item.frame.channel_id };
     const before = this.session.getSteeringMessages().length;
@@ -567,7 +612,7 @@ export class WorkerConversation {
       // 当前锁定的 SDK 先公开队列变化、后同步登记原生对象；微任务读取对象而非文字。
       captured = Promise.resolve().then(() => {
         const preview = this.session.agent.peekQueuedMessages();
-        if (updates === 1 && preview.length === 1 && preview[0]?.role === 'user' && this.attempt === active && !active?.cancelled) {
+        if (updates === 1 && preview.length === 1 && preview[0]?.role === 'user' && this.execution === active && !active?.cancelled) {
           message = preview[0];
           this.steered.set(correlation.deliveryToken!, { item, replyId, message });
           this.timeline.bindSteerMessage(message, correlation);
@@ -698,17 +743,9 @@ export class WorkerConversation {
         this.retry.clear();
         this.finishRetry(attempt);
       }
-      this.timeline.onTurnEnd(this.session.sessionManager);
-      if (attempt.pendingSteers) {
-        // 扩展回合可能先于插队的异步输入钩子结束；不让迟到的 steering 泄入下一轮。
-        await Promise.allSettled([...attempt.pendingSteers]);
-        if (this.session.getSteeringMessages().length) this.session.clearQueue();
-      }
+      if (!this.closed) this.timeline.onTurnEnd(this.session.sessionManager);
+      await this.finishSteers(attempt);
       if (this.attempt === attempt) this.attempt = undefined;
-      for (const [token, record] of this.steered) if (record.item.owner === owner) {
-        this.timeline.unbindSteerMessage(record.message); this.steered.delete(token);
-        if (!this.closed && !attempt.cancelled) void this.push(owner, this.status({ ...record.item.frame, id: record.replyId }));
-      }
       await this.liveOutput.flush();
       if (!this.closed && !attempt.cancelled && !attempt.committed && !attempt.extension) {
         const reply = attempt.unsupportedUi ? sessionError(frame, 'unsupported_type', 'extension_ui_unsupported')
@@ -716,6 +753,26 @@ export class WorkerConversation {
         void this.push(owner, reply);
       }
     }
+  }
+
+  private async finishSteers(execution: Execution): Promise<void> {
+    if (execution.pendingSteers) {
+      // 扩展回合可能先于插队的异步输入钩子结束；不让迟到的 steering 泄入下一轮。
+      await Promise.allSettled([...execution.pendingSteers]);
+      if (!this.closed && this.session.getSteeringMessages().length) this.session.clearQueue();
+    }
+    for (const [token, record] of this.steered) if (record.item.owner === execution.owner) {
+      this.timeline.unbindSteerMessage(record.message); this.steered.delete(token);
+      if (!this.closed && !execution.cancelled) void this.push(execution.owner, this.status({ ...record.item.frame, id: record.replyId }));
+    }
+  }
+
+  // 普通扩展命令的 handled 只证明确实处理过；最后推送具体结果，避免通用提示盖过切换失败。
+  deferWorkspaceFailure(frame: NonNullable<Attempt['workspaceFailure']>): boolean {
+    const attempt = this.attempt;
+    if (!attempt?.extension || attempt.item !== this.inFlight || this.closed) return false;
+    attempt.workspaceFailure = frame;
+    return true;
   }
 
   private finishCommand(attempt: Attempt, result: CommandDisposition): void {
@@ -726,6 +783,7 @@ export class WorkerConversation {
       : result === 'failed' ? sessionError(frame, 'invalid_message', '扩展命令未完成')
       : this.status(frame, handled ? { handled: true } : undefined);
     void this.push(owner, reply);
+    if (attempt.workspaceFailure) void this.push(owner, attempt.workspaceFailure);
     this.clearInFlight(attempt.item);
   }
 

@@ -30,7 +30,7 @@ export async function eventually(fn, timeout = 6000) {
   }
 }
 
-export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin } = {}) {
+export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin, modelToolCall } = {}) {
   const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-'));
   const root = join(scratch, 'host');
   const agentDir = join(scratch, 'agent');
@@ -78,13 +78,16 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
       if (res.destroyed || res.writableEnded) return;
       const publish = text.includes('fixture-publish') && body.messages?.at(-1)?.role === 'user' &&
         body.tools?.some((tool) => tool.function?.name === 'publish_file');
-      if (publish) sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_fixture_publication', type: 'function',
+      const call = modelToolCall?.(body, inputs.length);
+      if (call) sse({ role: 'assistant', tool_calls: [{ index: 0, id: `call_${inputs.length}`, type: 'function',
+        function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
+      else if (publish) sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_fixture_publication', type: 'function',
         function: { name: 'publish_file', arguments: JSON.stringify({ path: 'phase3-sample.txt' }) } }] }, null);
       else {
         if (text.includes('fixture-reasoning')) sse({ role: 'assistant', reasoning_content: 'synthetic reasoning trace' }, null);
         sse({ role: 'assistant', content: 'local fixture' }, null);
       }
-      sse({}, publish ? 'tool_calls' : 'stop');
+      sse({}, publish || call ? 'tool_calls' : 'stop');
       res.end('data: [DONE]\n\n');
     };
     if (text.includes('fixture-hold')) { input.release = reply; return; } // 也可验证真实 AbortSignal 关闭连接。

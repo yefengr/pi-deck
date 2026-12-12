@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { z } from "zod";
 import { LIMITS } from '@pi-deck/protocol/outer';
+import { workspaceKindSchema } from '@pi-deck/protocol/control';
 import {
   DeckError,
   MAX_OPERATIONS,
@@ -84,12 +85,26 @@ const projectSchema = strictObject({
   persistentIdentity: persistentIdentitySchema.optional(),
 });
 
+const workspaceSchema = strictObject({
+  kind: workspaceKindSchema, root: canonicalPathSchema, cwd: canonicalPathSchema, dev: devInoSchema, ino: devInoSchema,
+  birthtimeNs: devInoSchema, persistentIdentity: persistentIdentitySchema.optional(),
+});
+const lease = { operationId: identifierSchema, workspace: workspaceSchema };
+const workspaceLeaseSchema = z.discriminatedUnion('action', [
+  strictObject({ ...lease, action: z.literal('remove') }),
+  strictObject({ ...lease, action: z.literal('reserve'), sessionId: identifierSchema, sessionDir: canonicalPathSchema }),
+  strictObject({ ...lease, action: z.literal('open'), sessionId: identifierSchema, sessionPath: canonicalPathSchema,
+    fileIdentity: fileIdentitySchema, birthtimeNs: devInoSchema }),
+]);
+
 const slotSchema = strictObject({
   slot_id: identifierSchema,
   project_id: identifierSchema,
   session_id: identifierSchema,
   runtime_instance_id: identifierSchema.optional(),
   state: slotStateSchema,
+  workspace: workspaceSchema.optional(),
+  workspaceLease: workspaceLeaseSchema.optional(),
   sessionPath: canonicalPathSchema.optional(),
   fileIdentity: fileIdentitySchema.optional(),
   persistentFileIdentity: persistentIdentitySchema.optional(),

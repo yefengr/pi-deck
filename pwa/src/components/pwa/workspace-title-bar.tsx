@@ -6,14 +6,15 @@ import { TextAlignStart, ChartPie } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useNavigationFocusRing } from "./use-navigation-focus-ring";
 import { WorkspaceSessionMenu } from "./session-navigation";
+import type { SessionLocation } from "./session-location";
 
 export type WorkspaceTitleBarProps = {
   /** 当前会话名；移动端导航入口在没有会话时显示电脑名或「导航」。 */
   title: string;
   /** 桌面标题区是否显示会话名；没有打开会话时只保留状态与操作。 */
   showTitle: boolean;
-  /** 会话名下方显示的工作目录最后一级（项目名）。 */
-  prefix?: string | null;
+  /** 保留完整描述，工作树在可视行内分段让位。 */
+  prefix?: string | SessionLocation | null;
   status?: ReactNode;
   statusLabel?: string;
   sessionAction?: { kind: "stop" | "resume"; run: () => void; disabled?: boolean };
@@ -28,7 +29,7 @@ export type WorkspaceTitleBarProps = {
 
 /**
  * 会话标题区：桌面首行沿用 48px 顶栏带并对齐右侧操作，会话名下方是项目名一行；
- * 移动端即工作区顶栏（菜单图标与会话名共同构成导航入口），不显示项目行。
+ * 移动端菜单图标与会话名共同构成导航入口，会话优先模式下也显示项目行。
  */
 export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabel, sessionAction, chatMode = false, navigationNotice = false, navigationExpanded, onOpenNavigation, onOpenStatus, statusExpanded = false }: WorkspaceTitleBarProps) {
   const { t } = useI18n();
@@ -36,12 +37,15 @@ export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabe
   const showStatusEntry = useMediaQuery(chatMode ? CHAT_STATUS_DRAWER_QUERY : MOBILE_LAYOUT_QUERY);
   // 入口自身的输入方式标记：已知普通触摸关闭后不残留焦点圆圈，其余输入仍走原生 :focus-visible。
   const navigationFocusRef = useNavigationFocusRing<HTMLButtonElement>();
+  const description = typeof prefix === "string" ? prefix : prefix?.description;
+  const location = typeof prefix === "string" ? prefix : prefix?.content;
   return <header className="pwa-topbar pwa-title-bar">
     <UnstyledButton
       ref={navigationFocusRef}
       className="pwa-session-trigger"
       onClick={(event) => onOpenNavigation(event.currentTarget)}
       aria-label={t.navigation.open}
+      aria-description={chatMode && showTitle ? description : undefined}
       aria-haspopup="dialog"
       aria-expanded={navigationExpanded}
       title={(!chatMode || showTitle) && title ? title : undefined}
@@ -50,7 +54,7 @@ export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabe
       {!chatMode || showTitle ? <span className="pwa-session-trigger-copy">
         <span className="pwa-session-trigger-title">{title}</span>
         {chatMode ? <span className="pwa-chat-mobile-meta">
-          {prefix ? <span className="pwa-title-bar-project" title={prefix}>{prefix}</span> : null}
+          {description ? <span className="pwa-title-bar-project" title={description}>{location}</span> : null}
           {statusLabel ? <span className="pwa-chat-title-status" title={statusLabel}>{statusLabel}</span> : null}
         </span> : null}
       </span> : null}
@@ -58,7 +62,7 @@ export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabe
     <div className="pwa-title-bar-heading">
       {showTitle ? <>
         {statusLabel ? <div className="pwa-chat-title-line"><h1 className="pwa-title-bar-name" tabIndex={-1} title={title}>{title}</h1><span className="pwa-chat-title-status" title={statusLabel}>{statusLabel}</span></div> : <h1 className="pwa-title-bar-name" tabIndex={-1} title={title}>{title}</h1>}
-        {prefix ? <div className="pwa-title-bar-project" title={prefix}>{prefix}</div> : null}
+        {description ? <div className="pwa-title-bar-project" title={description}>{location}</div> : null}
       </> : null}
     </div>
     <div className="pwa-title-bar-actions">

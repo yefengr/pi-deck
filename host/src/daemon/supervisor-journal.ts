@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, type BigIntStats } from 'node:fs';
 import type { ControlRequest, OperationResult, SlotSummary } from '@pi-deck/protocol/control';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
-import type { PersistentIdentity } from './store-types.js';
+import { dirname } from 'node:path';
+import type { PersistentIdentity, Workspace, WorkspaceLease } from './store-types.js';
+import type { WorkspaceRequest } from './supervisor-ipc.js';
+import { assertNotRemoving, authorizeWorkspace, contains, readWorkspaceSession, workspaceSummary } from './workspace.js';
 import { DeckError, type Operation, type Project, type Slot, type Store } from './store.js';
-import { canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, type SessionFile } from './supervisor-paths.js';
+import { canonicalizeDirectory, canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, type SessionFile } from './supervisor-paths.js';
 
 export const LIVE_STATES: ReadonlySet<Slot['state']> = new Set(['starting', 'ready', 'running', 'stopping']);
 
@@ -15,6 +18,7 @@ export function slotSummary(slot: Slot): SlotSummary {
   const { slot_id, project_id, session_id, state, runtime_instance_id } = slot;
   return {
     slot_id, project_id, session_id, state,
+    ...(slot.workspace ? { workspace: workspaceSummary(slot.workspace) } : {}),
     ...(runtime_instance_id !== undefined && LIVE_STATES.has(state) ? { runtime_instance_id } : {}),
   };
 }
@@ -26,6 +30,7 @@ export type StartPlan = {
   slotId: string;
   sessionId: string;
   project: Project;
+  workspace?: Workspace;
   seedProjectIdentity?: PersistentIdentity;
   /** 恢复操作在 fork 前已校验的 canonical 会话路径和本次启动的写锁身份。 */
   sessionPath?: string;
@@ -54,6 +59,7 @@ export class SlotJournal {
     const project = this.store.state.projects.find((candidate) => candidate.project_id === projectId);
     if (!project) throw new DeckError('not_found');
     const seedProjectIdentity = this.checkProjectIdentity(project);
+    assertNotRemoving(this.store.state, project.cwd);
     return {
       operation: 'start_slot',
       slotId: randomUUID(),
@@ -68,21 +74,24 @@ export class SlotJournal {
     if (slot.state === 'unknown') throw new DeckError('slot_unknown');
     if (LIVE_STATES.has(slot.state)) throw new DeckError('slot_active');
     if (request.session_id !== slot.session_id) throw new DeckError('stale');
-    if (!slot.sessionPath) throw new DeckError('slot_unknown');
+    if (!slot.sessionPath || slot.workspaceLease) throw new DeckError('slot_unknown');
     const project = this.requireSlotProject(slot);
     const seedProjectIdentity = this.checkProjectIdentity(project);
+    assertNotRemoving(this.store.state, slot.workspace?.cwd ?? project.cwd);
+    const workspace = slot.workspace && authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, this.identities, slot.workspace);
     const file = canonicalizeSessionFile(slot.sessionPath, this.sessionsRoot, 'stale');
     if (file.path !== slot.sessionPath) throw new DeckError('stale');
     if (slot.persistentFileIdentity === undefined && slot.fileIdentity !== undefined && slot.fileIdentity !== file.identity) {
       throw new DeckError('stale');
     }
     this.assertPathAvailable(file.path, file.identity, slot.slot_id);
+    this.assertSessionAvailable(slot.session_id, slot.slot_id);
     const seedFileIdentity = this.checkSessionIdentity(slot, file);
     return {
       operation: 'resume_slot',
       slotId: slot.slot_id,
       sessionId: slot.session_id,
-      project,
+      project, workspace,
       ...(seedProjectIdentity !== undefined ? { seedProjectIdentity } : {}),
       // 没有写过消息的原生会话没有文件；仍用已登记 ID，让 SDK 重新分配原生路径。
       ...(file.identity !== undefined ? { sessionPath: file.path, fileIdentity: file.identity } : {}),
@@ -100,15 +109,16 @@ export class SlotJournal {
         const plan = reader.prepareResume(slot);
         if (!plan.sessionPath || !plan.fileIdentity) continue;
         const file = lstatSync(plan.sessionPath, { bigint: true });
-        const directory = lstatSync(plan.project.cwd, { bigint: true });
+        const execution = plan.workspace ?? plan.project;
+        const directory = lstatSync(execution.cwd, { bigint: true });
         const fileBirthtime = (slot.persistentFileIdentity ?? plan.seedFileIdentity)?.birthtimeNs;
-        const projectBirthtime = (plan.project.persistentIdentity ?? plan.seedProjectIdentity)?.birthtimeNs;
+        const projectBirthtime = plan.workspace?.birthtimeNs ?? (plan.project.persistentIdentity ?? plan.seedProjectIdentity)?.birthtimeNs;
         if (!file.isFile() || `${file.dev}:${file.ino}` !== plan.fileIdentity ||
             (fileBirthtime !== undefined && String(file.birthtimeNs) !== fileBirthtime) ||
-            !directory.isDirectory() || String(directory.ino) !== plan.project.ino ||
-            (projectBirthtime === undefined ? String(directory.dev) !== plan.project.dev : String(directory.birthtimeNs) !== projectBirthtime)) continue;
+            !directory.isDirectory() || String(directory.ino) !== execution.ino ||
+            (projectBirthtime === undefined ? String(directory.dev) !== execution.dev : String(directory.birthtimeNs) !== projectBirthtime)) continue;
         plans.set(slot, { sessionId: plan.sessionId, path: plan.sessionPath, fileIdentity: plan.fileIdentity,
-          fileBirthtimeNs: file.birthtimeNs, cwd: plan.project.cwd, directory });
+          fileBirthtimeNs: file.birthtimeNs, cwd: execution.cwd, directory });
       } catch { /* 单个槽位未能证明只读资格，照常返回其公开状态。 */ }
     }
     return plans;
@@ -134,6 +144,8 @@ export class SlotJournal {
     plan: StartPlan,
     runtimeId: string,
   ): void {
+    assertNotRemoving(this.store.state, plan.workspace?.cwd ?? plan.project.cwd);
+    this.assertSessionAvailable(plan.sessionId, plan.slotId);
     this.store.update((draft) => {
       if (plan.seedProjectIdentity !== undefined) {
         const project = draft.projects.find((candidate) => candidate.project_id === plan.project.project_id);
@@ -205,7 +217,8 @@ export class SlotJournal {
       throw new DeckError('stale');
     }
     if (slot.state !== 'ready' && slot.state !== 'running') throw new DeckError('slot_unknown');
-    if (sessionId === previousSessionId) throw new DeckError('request_conflict');
+    if (slot.workspaceLease || sessionId === previousSessionId) throw new DeckError('request_conflict');
+    this.assertSessionAvailable(sessionId, slotId);
     if (!SESSION_ID_PATTERN.test(sessionId)) throw new DeckError('runtime_error');
     const file = canonicalizeSessionFile(proposedPath, this.sessionsRoot, 'runtime_error');
     // 新原生会话必须尚未落盘：已有文件说明计划被复用或指向已登记的会话。
@@ -229,6 +242,103 @@ export class SlotJournal {
       delete target.persistentFileIdentity;
       return { ...target };
     });
+  }
+
+  private assertSessionAvailable(id: string, except: string): void {
+    for (const other of this.store.state.slots) {
+      if (other.slot_id === except) continue;
+      const held = LIVE_STATES.has(other.state) || other.state === 'unknown';
+      const lease = other.workspaceLease;
+      if ((held && other.session_id === id) || (lease && lease.action !== 'remove' && lease.sessionId === id)) {
+        throw new DeckError('request_conflict');
+      }
+    }
+  }
+
+  private assertUnused(root: string): void {
+    const { slots, projects } = this.store.state;
+    for (const slot of slots) {
+      if (slot.workspaceLease && contains(root, slot.workspaceLease.workspace.cwd)) throw new DeckError('request_conflict');
+      if (!LIVE_STATES.has(slot.state) && slot.state !== 'unknown') continue;
+      const cwd = slot.workspace?.cwd ?? projects.find((project) => project.project_id === slot.project_id)?.cwd;
+      if (!cwd || contains(root, cwd)) throw new DeckError('request_conflict');
+    }
+  }
+
+  private checkSource(slot: Slot, project: Project): void {
+    if (!slot.sessionPath) throw new DeckError('stale');
+    const file = readWorkspaceSession(slot.sessionPath, this.sessionsRoot);
+    if (file.sessionId !== slot.session_id || file.cwd !== (slot.workspace?.cwd ?? project.cwd) ||
+        (!slot.persistentFileIdentity && slot.fileIdentity && file.fileIdentity !== slot.fileIdentity)) throw new DeckError('stale');
+    this.checkSessionIdentity(slot, { path: file.sessionPath, identity: file.fileIdentity });
+  }
+
+  /** 每步核验与落盘之间不让出执行权。预留和清理互斥，也对启动、恢复及 unknown 生效。 */
+  workspace(slot: Slot, operationId: string, request: WorkspaceRequest): Slot {
+    const lease = slot.workspaceLease;
+    const save = (next?: WorkspaceLease) => this.store.update((draft) => {
+      const current = draft.slots.find((item) => item.slot_id === slot.slot_id)!;
+      if (next) current.workspaceLease = next;
+      else delete current.workspaceLease;
+      return current;
+    });
+    if (lease && lease.operationId !== operationId) throw new DeckError('request_conflict');
+    if (request.action === 'release') {
+      if (!lease) throw new DeckError('stale');
+      return save();
+    }
+    const project = this.requireSlotProject(slot);
+    this.checkProjectIdentity(project);
+    if (slot.workspace) authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, this.identities, slot.workspace);
+    if (request.action === 'remove' || request.action === 'reserve') {
+      if (lease) throw new DeckError('request_conflict');
+      const workspace = authorizeWorkspace(project, request.cwd, this.sessionsRoot, this.identities, undefined, request.action === 'remove');
+      assertNotRemoving(this.store.state, request.cwd);
+      if (request.action === 'remove') {
+        this.assertUnused(workspace.root);
+        return save({ action: 'remove', operationId, workspace });
+      }
+      this.checkSource(slot, project);
+      const { sessionId, sessionDir } = request;
+      if (dirname(sessionDir) !== this.sessionsRoot || canonicalizeDirectory(sessionDir, 'stale') !== sessionDir ||
+          this.store.state.slots.some((other) => other.session_id === sessionId)) throw new DeckError('stale');
+      this.assertSessionAvailable(sessionId, slot.slot_id);
+      return save({ action: 'reserve', operationId, workspace, sessionId, sessionDir });
+    }
+    const file = readWorkspaceSession(request.sessionPath, this.sessionsRoot);
+    const { sessionId, cwd, sessionPath, fileIdentity, birthtimeNs } = file;
+    if (sessionId === slot.session_id || sessionPath === slot.sessionPath || fileIdentity === slot.fileIdentity) throw new DeckError('request_conflict');
+    this.assertSessionAvailable(sessionId, slot.slot_id);
+    this.assertPathAvailable(sessionPath, fileIdentity, slot.slot_id);
+    assertNotRemoving(this.store.state, cwd);
+    // 正常停止只释放写锁，不能借接管绕过原件及执行目录的身份核对。
+    if (request.action === 'open') {
+      for (const other of this.store.state.slots) {
+        if (other.slot_id === slot.slot_id || (other.sessionPath !== sessionPath && other.session_id !== sessionId)) continue;
+        if (other.sessionPath !== sessionPath || other.session_id !== sessionId ||
+            (!other.persistentFileIdentity && other.fileIdentity && other.fileIdentity !== fileIdentity)) throw new DeckError('stale');
+        this.checkSessionIdentity(other, { path: sessionPath, identity: fileIdentity });
+        if (other.workspace) authorizeWorkspace(project, cwd, this.sessionsRoot, this.identities, other.workspace);
+        else if (this.requireSlotProject(other).cwd !== cwd) throw new DeckError('stale');
+      }
+    }
+    const workspace = authorizeWorkspace(project, cwd, this.sessionsRoot, this.identities, lease?.workspace);
+    if (request.action === 'activate') {
+      if (lease?.action !== 'open' || sessionId !== request.sessionId || sessionId !== lease.sessionId || cwd !== request.cwd ||
+          lease.sessionPath !== sessionPath || lease.fileIdentity !== fileIdentity || lease.birthtimeNs !== birthtimeNs) throw new DeckError('stale');
+      const persistentFileIdentity = this.identities.read(sessionPath, fileIdentity, 'file', 'stale');
+      return this.store.update((draft) => {
+        const current = draft.slots.find((item) => item.slot_id === slot.slot_id)!;
+        Object.assign(current, { session_id: sessionId, sessionPath, fileIdentity, workspace, persistentFileIdentity });
+        delete current.workspaceLease;
+        return current;
+      });
+    }
+    if (request.action === 'verify') {
+      if (lease?.action !== 'reserve' || lease.sessionId !== sessionId || lease.sessionDir !== dirname(sessionPath) ||
+          file.parent !== slot.sessionPath) throw new DeckError('stale');
+    } else if (lease) throw new DeckError('request_conflict');
+    return save({ action: 'open', workspace, operationId, sessionId, sessionPath, fileIdentity, birthtimeNs });
   }
 
   operationResult(operation: Operation): OperationResult {
@@ -264,6 +374,8 @@ export class SlotJournal {
   ): void {
     for (const other of this.store.state.slots) {
       if (other.slot_id === exceptSlotId) continue;
+      const lease = other.workspaceLease;
+      if (lease?.action === 'open' && (lease.sessionPath === sessionPath || lease.fileIdentity === identity)) throw new DeckError('request_conflict');
       // 只有仍可能持有写者的状态才构成路径/别名占用；failed/stopped 不再阻塞。
       if (!LIVE_STATES.has(other.state) && other.state !== 'unknown') continue;
       if (other.sessionPath === sessionPath) throw new DeckError('request_conflict');

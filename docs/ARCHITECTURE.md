@@ -52,6 +52,13 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 3. **异常保守原则**：停止 Worker 时等待 SDK `dispose()` 并校验子进程与进程组退出；若无法证明旧写入者已安全退出，槽位保持 `unknown`，不自动恢复、不认领、不强杀任意同用户进程。
 4. **名称以原生会话为准**：Worker 在同一租约内调用 Pi 的 `setSessionName()`，把当前名称同步为在线元数据。`list_slots` 读取已停止槽位的合法原生名称不获取写租约、不启动 Worker；浏览器缓存不作为在线名称的真源。空会话的名称沿用 Pi 的延迟落盘语义。
 
+### 3.2.1 扩展发起的工作区切换与移除
+
+- **宿主契约**：Worker 在加载扩展前为每个 SDK 运行时绑定 `pi.events`。迁移请求 `pi:workspace:migrate {targetCwd,created,withSession,claim}` 与移除请求 `pi:workspace:remove {targetCwd,remove,claim}` 均须同步 `claim(promise)`；迁移返回 `{cancelled,sessionPath?}`，移除透传扩展的实际结果。没有宿主认领才使用原生分支。已有会话走原生 `ctx.switchSession()`。这些入口仅在 Worker 进程内使用，Owner 与运行代来自当前许可，扩展不能指定。
+- **写入与重绑**：Daemon 分开核对项目授权目录、Git 工作区根与会话实际 cwd。只允许同仓主工作区或仍登记、位于 Pi 工作树范围且有管理标记的 linked worktree。核验时记录类型，工作树按根目录名展示，执行和恢复仍按实际 cwd；删除后仍可从已登记槽位识别原工作树。派生前预留会话 ID、执行目录和原生存储目录；`SessionManager.forkFrom()` 返回后复核文件身份、会话头和父会话。已有会话先核验原件再预留。SDK 清理旧上下文后，Host 激活登记，Worker 切换进程目录并重建工具、设置、扩展与订阅。槽位和运行代不变，停止后按最后登记的实际 cwd 复核恢复。
+- **交接**：切换不清空队列；排队、延迟回放、压缩或重载冲突时拒绝。成功以目标资源重绑为界，浏览器收到换代通知后重新握手。扩展只能在新上下文续跑，沿用原发起 Owner 的执行许可，可停止、插队和发布文件。浏览器不触发续跑，不投影扩展私有消息。确认目标后，空闲文字和附件草稿整体交接；有冲突时各留原处。
+- **占用**：预留与实际执行目录共用槽位持久状态。移除保护与启动、恢复及迁入互斥，覆盖根目录及子目录中的活跃、`unknown` 和待迁入槽位。正常停止的槽位不持有写租约。Git 检查、非强制移除和分支处理仍由扩展执行；清理不删除原生历史或浏览器缓存。独立终端 Pi 不参与 Host 租约。
+
 ### 3.3 实时会话与精确投递证明
 
 1. **历史与实时分离**：握手（`session_hello` → `session_ready`）携带 `session_id`、`leaf_id`、`head_seq` 与能力位；历史由 `TimelineHistoryPager` 按密排 `event_seq` 分页同步并支持超大分片，实时输出经有界队列推送，背压过载时下发 `reset` 引导重同步。
