@@ -117,7 +117,6 @@ const EXCEPTIONS: Exception[] = [
   { file: "components/pwa/timeline-content.css", selector: ".pwa-markdown ul, .pwa-markdown ol", property: "padding-left", values: [20], reason: "Markdown 列表缩进" },
   { file: "components/pwa/timeline-content.css", selector: ".pwa-markdown code", property: "padding", values: [1], reason: OPTICAL },
   { file: "components/pwa/timeline-content.css", selector: ".pwa-ui-scope .pwa-icon-button.pwa-code-copy", property: "margin-block", values: [-4], reason: ALIGN },
-  { file: "components/pwa/timeline-row.css", selector: ".pwa-timeline-chevron", property: "margin-inline-end", values: [-5], reason: ALIGN },
   { file: "components/pwa/timeline-content.css", selector: ".pwa-ui-scope .pwa-button.pwa-delivery-action", property: "margin-inline-end", values: [-8], reason: ALIGN },
   { file: "components/pwa/timeline-content.css", selector: ".pwa-ui-scope .pwa-icon-button.pwa-delivery-action", property: "margin-inline-end", values: [-14], reason: ALIGN },
 ];

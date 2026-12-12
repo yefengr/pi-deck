@@ -54,8 +54,7 @@ async function assertQueueOnlyChanges(h: HandoffHarness) {
     await expect.element(trigger).not.toBeInTheDocument();
     h.receive(queue(1, "first"));
     measure();
-    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-    await trigger.click();
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
     await expect.element(drawer.getByText("Queued item 1")).toBeVisible();
     await finishCssTransitions();
     h.receive(queue(8, "many"));
@@ -82,8 +81,8 @@ async function assertQueueOnlyChanges(h: HandoffHarness) {
     expect(h.screen.getByRole("button", { name: "8 queued messages" }).query()).toBeNull();
     h.receive(queue(1, "new"));
     measure();
-    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-    await expect.element(drawer).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(drawer.getByText("Queued item 1")).toBeVisible();
     await finishCssTransitions();
     measure();
     expect(change ?? before).toEqual(before);
@@ -115,7 +114,6 @@ test.each([1280, 390].flatMap(width => [true, false].map(follow => ({ width, fol
       }
       await assertQueueOnlyChanges(h);
       const trigger = h.screen.getByTestId("queued-messages-toggle");
-      await trigger.click();
       const before = geometry(h);
       h.receive(partial(paragraphs("New live reply", 15)));
       await expect.poll(() => h.list.scrollHeight).toBeGreaterThan(before.scrollHeight);

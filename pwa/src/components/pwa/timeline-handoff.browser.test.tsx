@@ -514,6 +514,7 @@ test("a queue drained in the background does not replay a send transition on ret
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   try {
     h.receive(queue(true));
+    expect(document.querySelector(".pwa-queued-messages-slot:not([inert])")).not.toBeNull();
     const text = prepareFinishingReply(h, clock, recording);
     hidden.mockReturnValue(true);
     flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -524,9 +525,10 @@ test("a queue drained in the background does not replay a send transition on ret
     flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
     for (let time = FORMAL_AT_MS + FRAME_MS; time <= SETTLED_AT_MS; time += FRAME_MS) clock.step(time);
     await assertSettled(h, clock, event);
-    // 未展开的队列清空后没有可用入口，不重播抽屉或发送过渡。
+    // 默认展开的抽屉清空后立即不可交互，退场副本按真实时间移除，不随 RAF 时钟推进。
     expect(recording.geometry().queued).toBe(false);
-    expect(document.querySelector(".pwa-queued-messages")).toBeNull();
+    expect(document.querySelector(".pwa-queued-messages-slot:not([inert])")).toBeNull();
+    await vi.waitFor(() => expect(document.querySelector(".pwa-queued-messages")).toBeNull());
     expect(h.list.textContent).toContain("The queued follow-up");
     expect(send).not.toHaveBeenCalled();
   } finally {

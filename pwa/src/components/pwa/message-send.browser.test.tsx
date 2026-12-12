@@ -1183,8 +1183,7 @@ test("an editable queue item enters the conversation once it starts draining", a
   try {
     h.receive(queueSnapshot("queued-one", "Queued original", true));
     const trigger = h.screen.getByTestId("queued-messages-toggle");
-    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-    await trigger.click();
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
     await expect.element(h.screen.getByRole("region", { name: "Queued messages" }).getByText("Queued original")).toBeVisible();
     expect(h.list.textContent).not.toContain("Queued original");
     const button = trigger.element();

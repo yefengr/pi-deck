@@ -714,7 +714,7 @@ test.each([1280, 390])("streaming thinking uses a first-line summary and a runni
   expect(document.querySelector(".pwa-thinking-process-row-action")?.getAttribute("aria-haspopup")).toBe("dialog");
 });
 
-test.each([1280, 390])("a long live thinking heading stays on one line beside a fixed slot and chevron across completion at %ipx", async width => {
+test.each([1280, 390])("a long live thinking heading fills one line beside a fixed status slot across completion at %ipx", async width => {
   await page.viewport(width, 844);
   const longTitle = "检查工具分组与思考开头摘要 ".repeat(80);
   const longThinking: TimelinePartial = { protocol_version: 2, type: "timeline_partial", session_id: "session-1", leaf_id: "history-1", group_id: "group-1", partial_id: "answer:thinking:0", kind: "thinking", status: "delta", delta: `**${longTitle.trim()}**\nAdditional reasoning.\n**Later bold line**` };
@@ -730,8 +730,6 @@ test.each([1280, 390])("a long live thinking heading stays on one line beside a 
       // 默认收起的当前组在组头显示思考标题。
       const toggle = groupButton(1);
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
-      // 箭头旋转结束后再量几何，不受折叠时长取值影响。
-      await Promise.all(toggle.getAnimations({ subtree: true }).map(animation => animation.finished));
       const title = toggle.querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
       const firstLine = longTitle.slice(0, 240).trimEnd();
       expect(title.textContent).toBe(firstLine);
@@ -739,25 +737,22 @@ test.each([1280, 390])("a long live thinking heading stays on one line beside a 
       expect(getComputedStyle(title).textOverflow).toBe("ellipsis");
       expect(getComputedStyle(title).overflow).toBe("hidden");
       expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
-      const chevron = toggle.querySelector(".pwa-timeline-chevron")!;
-      expect(Math.round(title.getBoundingClientRect().right)).toBeLessThan(Math.round(chevron.getBoundingClientRect().left));
+      const right = Math.round(groupButton(0).getBoundingClientRect().right);
+      expect(Math.round(title.getBoundingClientRect().right)).toBe(right);
       const list = document.querySelector(".pwa-message-list")!;
       expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
       expect(Math.round(toggle.getBoundingClientRect().right)).toBeLessThanOrEqual(width);
       const slot = toggle.querySelector<HTMLElement>(".pwa-process-status-slot")!;
       expect(Math.round(slot.getBoundingClientRect().width)).toBe(16);
       const slotLeft = Math.round(slot.getBoundingClientRect().left);
-      const chevronRight = () => Math.round(chevron.getBoundingClientRect().right);
-      const otherRight = Math.round(groupButton(0).querySelector(".pwa-timeline-chevron")!.getBoundingClientRect().right);
-      expect(chevronRight()).toBe(otherRight);
-      // 正式化后组头换成摘要，但状态槽与箭头原位，不播放位移。
+      // 正式化后组头换成摘要，状态槽与文案右缘保持原位。
       await update(items(eventItem({ ...assistantEvent, blocks: [{ type: "thinking", text: longThinking.delta! }] })));
       expect(groupButton(1)).toBe(toggle);
       expect(toggle.querySelector(".pwa-process-status-slot")).toBe(slot);
       expect(Math.round(slot.getBoundingClientRect().left)).toBe(slotLeft);
       expect(Math.round(slot.getBoundingClientRect().width)).toBe(16);
       expect(toggle.querySelector(".pwa-spin, [role='status']")).toBeNull();
-      expect(chevronRight()).toBe(otherRight);
+      expect(Math.round(toggle.querySelector(".pwa-process-copy")!.getBoundingClientRect().right)).toBe(right);
     }
   } finally {
     if (originalTheme) document.documentElement.setAttribute("data-mantine-color-scheme", originalTheme);
@@ -1074,7 +1069,7 @@ test.each([1280, 390])("reply and process groups align without inline details in
       expect(group.getBoundingClientRect().height).toBeCloseTo(parseFloat(getComputedStyle(reply).lineHeight), 1);
       expect(Math.round(group.getBoundingClientRect().left)).toBe(replyLeft);
       expect(Math.round(group.getBoundingClientRect().right)).toBeLessThanOrEqual(width);
-      expect(group.querySelector(".pwa-timeline-chevron")).not.toBeNull();
+      expect(group.querySelector(".pwa-timeline-chevron, .lucide-chevron-right")).toBeNull();
       const entries = [...document.querySelectorAll<HTMLElement>(".pwa-thinking-process-row-action, .pwa-tool-card .pwa-tool-action")];
       expect(entries).toHaveLength(4);
       for (const action of entries) {
@@ -1096,7 +1091,7 @@ test.each([1280, 390])("reply and process groups align without inline details in
       expect(listText()).not.toContain("先核对路径，再检查输出。".repeat(2));
       await expect.element(screen.getByText("Hidden error details")).not.toBeInTheDocument();
     }
-    await expect.poll(() => getComputedStyle(groupButton().querySelector(".pwa-timeline-chevron")!).transform).toBe("matrix(0, 1, -1, 0, 0, 0)");
+    expect(groupButton().getAttribute("aria-expanded")).toBe("true");
   } finally {
     if (originalTheme) document.documentElement.setAttribute("data-mantine-color-scheme", originalTheme);
     else document.documentElement.removeAttribute("data-mantine-color-scheme");
@@ -1152,7 +1147,7 @@ test.each([{ width: 1280, touch: false }, { width: 390, touch: true }])("process
   }
 });
 
-test.each([1280, 390])("completed process groups summarize calls with a right chevron and clickable title-only children in both themes at %ipx", async width => {
+test.each([1280, 390])("completed process groups have full-width summaries and clickable title-only children in both themes at %ipx", async width => {
   await page.viewport(width, 844);
   const calls: Extract<TimelineEvent, { kind: "tool" }>[] = [
     { ...toolEvent, args: { path: ".pi/tmp/logs/check.exit" }, result: "0\n" },
@@ -1181,15 +1176,12 @@ test.each([1280, 390])("completed process groups summarize calls with a right ch
   try {
     for (const theme of ["light", "dark"]) {
       document.documentElement.setAttribute("data-mantine-color-scheme", theme);
-      // 旋转中 SVG 的包围盒会暂时变宽；等待最终姿态后再检查布局，不放宽几何容差。
-      await expect.poll(() => getComputedStyle(group.querySelector(".pwa-timeline-chevron")!).transform).toBe("matrix(0, 1, -1, 0, 0, 0)");
-      const arrow = group.querySelector(".pwa-timeline-chevron")!.getBoundingClientRect();
+      expect(group.getAttribute("aria-expanded")).toBe("true");
+      expect(group.querySelector(".pwa-timeline-chevron, .lucide-chevron-right")).toBeNull();
       const summaryLabel = group.querySelector(".pwa-process-summary")!;
       const summary = summaryLabel.getBoundingClientRect();
       expect(getComputedStyle(summaryLabel).fontSize).toBe("16px");
-      expect(Math.round(arrow.left)).toBeGreaterThanOrEqual(Math.round(summary.right));
-      // 箭头图标框越出组头右缘 5，箭头字形贴齐阅读列右缘（DESIGN「间距」）。
-      expect(Math.round(arrow.right - group.getBoundingClientRect().right)).toBe(5);
+      expect(Math.round(summary.right)).toBe(Math.round(group.getBoundingClientRect().right));
       expect(group.querySelector("[role='status']")).toBeNull();
       expect(document.querySelectorAll(".pwa-process-group .pwa-tool-status-complete")).toHaveLength(calls.length);
       const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
@@ -1287,14 +1279,11 @@ test.each([390, 1280].flatMap(width => ["light", "dark"].map(scheme => ({ width,
     const slot = () => group.querySelector<HTMLElement>(".pwa-process-status-slot")!;
     const assertLayout = () => {
       const copy = group.querySelector<HTMLElement>(".pwa-process-copy")!;
-      const chevron = group.querySelector(".pwa-timeline-chevron")!;
+      const alert = group.querySelector(".pwa-process-alert");
       expect(Math.round(slot().getBoundingClientRect().width)).toBe(16);
       expect(Math.round(slot().getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(copy.getBoundingClientRect().left));
-      expect(Math.round(copy.getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(chevron.getBoundingClientRect().left));
-      // 箭头图标框按设计越出 5，字形贴齐右缘；列表本身不出现横向溢出。状态变化时箭头可能仍在旋转，包围盒会暂时变宽，
-      // 改用不受旋转影响的中心判断：16 框越出 5 后中心在组右缘内 3。
-      const arrow = chevron.getBoundingClientRect();
-      expect(Math.abs(arrow.left + arrow.width / 2 - (group.getBoundingClientRect().right - 3))).toBeLessThanOrEqual(1);
+      if (alert) expect(copy.getBoundingClientRect().right).toBeLessThan(alert.getBoundingClientRect().left);
+      expect(Math.round((alert ?? copy).getBoundingClientRect().right)).toBe(Math.round(group.getBoundingClientRect().right));
       const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
       expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
     };

@@ -4,6 +4,32 @@
 .pwa-root .pwa-summary-action svg { flex: none; }
 .pwa-root .pwa-summary-action .mantine-Button-label > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .pwa-root .provider_error .pwa-summary-action { color: var(--pwa-error); }
+
+/* 仅正式压缩记录分隔上下文；两端的线不计入阅读按钮的点击区。 */
+.pwa-root .pwa-summary-entry[data-compaction] {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--pwa-space-2xs);
+}
+.pwa-root .pwa-summary-entry[data-compaction]::before,
+.pwa-root .pwa-summary-entry[data-compaction]::after {
+  content: "";
+  border-top: var(--pwa-hairline) solid var(--pwa-separator);
+}
+.pwa-root .pwa-summary-entry[data-compaction] .pwa-summary-action {
+  min-width: 0;
+  color: var(--pwa-accent);
+  font-size: var(--pwa-text-meta);
+  font-weight: var(--pwa-weight-regular);
+}
+@media (hover: hover) {
+  .pwa-root .pwa-summary-entry[data-compaction] .pwa-summary-action:hover:not(:disabled):not([data-disabled]) {
+    background: transparent;
+    text-decoration: underline;
+  }
+}
+
 .pwa-root .pwa-summary-reader-scroll { font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-ui); overflow-wrap: anywhere; }
 /* 长代码和表格在块内横滚，不阻断正文其他位置的右滑返回。 */
 .pwa-root .pwa-summary-reader-scroll .pwa-code-block pre,

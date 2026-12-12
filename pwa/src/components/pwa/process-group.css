@@ -18,15 +18,13 @@
   transition: color var(--pwa-process-press-duration) var(--pwa-ease-standard);
 }
 /* 状态槽换色立即生效，只由现有交叉淡化交接；按压不额外插入状态色过渡。 */
-.pwa-root .pwa-process-group button :is(.pwa-timeline-chevron, .pwa-process-status-slot:not(.pwa-process-status-running):not(.pwa-process-status-error), .pwa-process-status-preparing, .pwa-tool-status:not(.pwa-tool-status-running):not(.pwa-tool-status-error), .pwa-tool-status-preparing) {
+.pwa-root .pwa-process-group button :is(.pwa-process-status-slot:not(.pwa-process-status-running):not(.pwa-process-status-error), .pwa-process-status-preparing, .pwa-tool-status:not(.pwa-tool-status-running):not(.pwa-tool-status-error), .pwa-tool-status-preparing) {
   color: var(--pwa-process-foreground, var(--pwa-secondary));
 }
 .pwa-root .pwa-process-group button .pwa-tool-target {
   color: var(--pwa-process-foreground, var(--pwa-soft-ink));
   transition: color var(--pwa-process-press-duration) var(--pwa-ease-standard);
 }
-.pwa-root .pwa-process-group > button.pwa-process-head .pwa-timeline-chevron { transition: color var(--pwa-process-press-duration) var(--pwa-ease-standard), transform var(--pwa-duration-collapse-out) var(--pwa-ease-content); }
-.pwa-root .pwa-process-group > button.pwa-process-head[aria-expanded="true"] .pwa-timeline-chevron { transition-duration: var(--pwa-process-press-duration), var(--pwa-duration-collapse-in); }
 .pwa-root .pwa-process-group button:is(.pwa-process-head, .pwa-tool-action, .pwa-thinking-process-row-action)[data-pwa-pressed]:not(:disabled):not([data-disabled]) { --pwa-process-foreground: var(--pwa-ink); --pwa-process-press-duration: var(--pwa-duration-press-in); }
 @media (hover: hover) {
   .pwa-root .pwa-process-group button:is(.pwa-process-head, .pwa-tool-action, .pwa-thinking-process-row-action):active:hover:not(:disabled):not([data-disabled]) { --pwa-process-foreground: var(--pwa-ink); --pwa-process-press-duration: var(--pwa-duration-press-in); }
@@ -41,12 +39,12 @@
   pointer-events: none;
 }
 
-/* 组头复用折叠按钮的焦点；无提示时保持三列，箭头始终贴右。 */
+/* 只有存在异常提示时才在文案右侧增加一列。 */
 .pwa-root .pwa-process-group .pwa-process-head {
-  grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr) auto;
+  grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr);
+  grid-auto-flow: column;
   font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
 }
-.pwa-root .pwa-process-group .pwa-process-head:has(.pwa-process-alert) { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr) auto auto; }
 /* 只有当前层决定槽位几何；退场副本原位叠放，不撑高按钮，也不拦截指针。 */
 .pwa-root .pwa-process-group .pwa-process-head-slot { position: relative; min-width: 0; display: grid; }
 .pwa-root .pwa-process-group .pwa-process-head-outgoing { position: absolute; inset: 0; display: grid; min-width: 0; pointer-events: none; }

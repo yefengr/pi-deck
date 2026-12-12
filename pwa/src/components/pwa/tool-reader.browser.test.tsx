@@ -179,7 +179,6 @@ test.each([1280, 390])("reader images stay 12px and small thumbnails stay 4px at
   const screen = await renderPwa(<Harness />);
   const previousScheme = document.documentElement.getAttribute("data-mantine-color-scheme");
   try {
-    await screen.getByTestId("queued-messages-toggle").click();
     const thumbnail = document.querySelector<HTMLImageElement>("img.pwa-attachment-thumb")!;
     const queued = document.querySelector<HTMLImageElement>(".pwa-queued-message-images img")!;
     await expect.poll(() => [thumbnail, queued].every(image => image.complete && image.naturalWidth > 0)).toBe(true);

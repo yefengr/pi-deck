@@ -1,5 +1,5 @@
 import { Component, createRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
-import { ChevronRight, CircleAlert, CircleHelp, CircleStop, Lightbulb, ListTree, LoaderCircle } from "lucide-react";
+import { CircleAlert, CircleHelp, CircleStop, Lightbulb, ListTree, LoaderCircle } from "lucide-react";
 
 import { useI18n } from "@/lib/i18n";
 import type { ThinkingEntry } from "@/lib/pwa/timeline-presentation";
@@ -293,7 +293,6 @@ function ProcessGroupHead({ group, state, summary, thinkingInHead, detailsId, se
   };
   return <button className="pwa-process-head pwa-timeline-toggle" type="button" aria-expanded={state.expanded} aria-controls={detailsId} aria-label={t.tools.groupToggle(state.expanded, summary.fullLabel)} title={summary.fullLabel} onClick={() => onToggle(group.key, !state.expanded)}>
     <ProcessGroupHeadLayers visual={visual} expanded={state.expanded} settle={isSettleCollapse(state)} settling={settling} indicatorRef={indicatorRef} duration={fadeDuration} />
-    <ChevronRight className="pwa-timeline-chevron" size={16} aria-hidden="true" />
   </button>;
 }
 

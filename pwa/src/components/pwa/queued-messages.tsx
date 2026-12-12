@@ -185,15 +185,17 @@ function QueuedMessageList({ items, leaving, ...actions }: Omit<QueuedMessagesPr
 export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMessagesProps) {
   const q = useI18n().t.queued;
   const layer = useContext(ComposerQueueLayerContext);
-  const [opened, setOpened] = useState(false);
+  // 只记住本轮手动收起的选择；条目增减不打断用户，清空后下一轮重新展开。
+  const [collapsed, setCollapsed] = useState(false);
   const nonempty = items.length > 0;
-  if (!nonempty && opened) setOpened(false);
-  const expanded = nonempty && opened;
+  if (!nonempty && collapsed) setCollapsed(false);
+  const expanded = nonempty && !collapsed;
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const region = useRef<HTMLDivElement>(null);
   const presence = usePresence(expanded ? items : null, Object.is, { exit: "--pwa-duration-drawer-out" });
-  const visible = presence.rendered !== null;
+  // 带着已有队列挂载时，要等 Composer 的 Portal 容器就绪再测量可用高度。
+  const visible = layer !== null && presence.rendered !== null;
   useQueueViewportBudget(trigger, region, visible);
   useLayoutEffect(() => {
     if (!visible || !onActiveChange) return;
@@ -215,7 +217,7 @@ export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMess
     {triggerView ? <ActionIcon ref={trigger} className="pwa-composer-icon pwa-queued-messages-toggle pwa-presence" data-testid="queued-messages-toggle" type="button"
       aria-expanded={expanded} aria-controls={id} aria-label={triggerView.label} aria-description={triggerView.attention ? q.needsAttention : undefined} {...presenceProps(triggerPresence)}
       onMouseDown={event => { if (document.activeElement?.matches(".pwa-composer-input") && event.currentTarget.closest(".pwa-composer-card")?.contains(document.activeElement)) event.preventDefault(); }}
-      onClick={nonempty ? () => setOpened(!expanded) : undefined}>
+      onClick={nonempty ? () => setCollapsed(!collapsed) : undefined}>
       <span aria-hidden="true">{triggerView.count}</span>
     </ActionIcon> : null}
     {layer === undefined ? drawer : layer && drawer ? createPortal(drawer, layer) : null}
