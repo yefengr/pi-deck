@@ -497,7 +497,7 @@ async function openRunningProcess(layout: SceneLayout) {
     expect(rowHeight).toBeGreaterThan(0);
     channel.emit({ ...thinking, delta: "条件**\n" });
     await expect.poll(() => preview()?.textContent).toContain("核对导出的边界条件");
-    channel.emit({ ...thinking, delta: "先核对分页边界和带换行的字段，再检查生成的 CSV 末尾没有重复记录。" });
+    channel.emit({ ...thinking, delta: "检查分页和换行，确保 CSV 末尾没有重复记录。" });
     await expect.poll(() => preview()?.textContent).toContain("没有重复记录");
     expect(preview()?.closest("button")).toBe(row);
     expect(row.getBoundingClientRect().height).toBe(rowHeight);

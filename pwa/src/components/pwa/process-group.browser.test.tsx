@@ -572,10 +572,9 @@ test("process headings and details distinguish verbs, technical values and summa
   const view = await harness({ entries });
   const tokens = getComputedStyle(view.root());
   const bodySize = tokens.getPropertyValue("--pwa-text-body").trim();
-  const listSize = tokens.getPropertyValue("--pwa-text-list").trim();
   const expectTechnical = (node: Element, selector: string) => {
     const style = getComputedStyle(node.querySelector(selector)!);
-    expect(style.fontSize, selector).toBe(listSize);
+    expect(style.fontSize, selector).toBe(bodySize);
     expect(style.fontFamily, selector).toContain("monospace");
   };
   const heading = currentCopy(view.head());
@@ -594,7 +593,7 @@ test("process headings and details distinguish verbs, technical values and summa
   for (const row of [edit!, search!, generic!, command!, reading!]) {
     const label = getComputedStyle(row.querySelector("strong")!);
     expect(label.fontSize).toBe(bodySize);
-    expect(label.fontWeight).toBe(row === generic ? "600" : "400");
+    expect(label.fontWeight).toBe("400");
     expectTechnical(row, ".pwa-tool-target");
   }
   expectTechnical(reading!, ".pwa-tool-context");
@@ -740,12 +739,18 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
   async ({ width, fontSize }) => {
     await page.viewport(width, 900);
     document.documentElement.style.setProperty("--pwa-text-body", `${fontSize}px`);
-    const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nShort note.")] });
+    const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nNote.")] });
     await openDetails(view);
     const preview = () => view.root().querySelector<HTMLElement>(".pwa-thinking-tail")!;
     const line = () => preview().querySelector<HTMLElement>(":scope > span")!;
     const verb = view.root().querySelector<HTMLElement>(".pwa-tool-action-copy strong")!;
     const heading = view.head().querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
+    for (const element of [heading, preview()]) {
+      const style = getComputedStyle(element);
+      expect(style.fontSize).toBe(`${fontSize}px`);
+      expect(style.fontStyle).toBe("italic");
+      expect(style.fontWeight).toBe("400");
+    }
     const expectRowGeometry = () => {
       const action = preview().closest<HTMLButtonElement>(".pwa-thinking-process-row-action")!;
       const box = rect(preview());

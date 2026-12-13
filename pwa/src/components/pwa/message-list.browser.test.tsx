@@ -434,6 +434,10 @@ test("a completed thinking group toggles by keyboard and only exposes its Reader
   await expect.element(row).toBeVisible();
   // 已结束的明细保留首行摘要，不退回占位；正文只在 Reader 中。
   expect(rowHeading()?.textContent).toBe("Inspecting the request.");
+  for (const label of [toggle.querySelector(".pwa-process-summary")!, rowHeading()!]) {
+    expect(getComputedStyle(label).fontStyle).toBe("italic");
+    expect(getComputedStyle(label).fontWeight).toBe("400");
+  }
   expect(document.querySelector(".pwa-process-details .pwa-markdown, .pwa-process-details .pwa-tool-code")).toBeNull();
   await expect.element(screen.getByText("The final answer.")).toBeVisible();
   await userEvent.keyboard(" ");
@@ -464,6 +468,7 @@ test.each([1280, 390])("empty thinking settles into one static historical trace 
   const trace = document.querySelector<HTMLElement>(".pwa-process-head-static")!;
   await expect.element(page.elementLocator(trace)).toHaveTextContent("Thinking");
   expect(getComputedStyle(trace).fontStyle).toBe("italic");
+  expect(getComputedStyle(trace).fontWeight).toBe("400");
   expect(document.querySelectorAll(".pwa-process-head-static")).toHaveLength(1);
   // 静态痕迹只有中性图标，没有入口、折叠或运行状态。
   expect(trace.querySelector("button, .pwa-spin, [role='status'], [aria-expanded], .pwa-collapse")).toBeNull();
