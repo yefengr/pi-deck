@@ -66,7 +66,7 @@ function prepareConsumer(directory, archive) {
 # 工作树例外固定到本次核验的版本，不随 Host 升级自动放行新版本。
 minimumReleaseAgeExclude:
 ${SDK_RELEASE_AGE_EXCLUDES.map((specifier) => `  - '${specifier}'`).join('\n')}
-  - '${WORKTREE}@0.5.0'
+  - '${WORKTREE}@0.5.1'
 `);
   return directory;
 }

@@ -86,6 +86,7 @@ test('仅内置工具：独立任务只投递一次，来源同时在线，按�
   const w = await world(t, { task, provider: 'fixture', model: 'synthetic-2' });
   const { child, id, state, call, hello, receipt, source } = await w.createChild();
   assert.equal(receipt.details.accepted, true, JSON.stringify(receipt));
+  assert.match(receipt.content[0].text, /新会话已接收任务.*独立执行.*汇报交接结果.*结束当前任务/);
   const pending = await eventually(() => w.f.inputs.find(input => input.text.includes(task) && input.release));
   assert.partialDeepStrictEqual(await w.listTrees(), [{ worktree_id: id, name: 'checked', branch, status: 'busy', session_count: 1 }]);
   assert.equal(pending.outputClosed, false);
@@ -170,7 +171,8 @@ test('用户全局也安装原生包：启动和重载保持内置工具，仅�
   await w.push(frame => frame.type === 'session_reloaded');
   await w.hello();
   const before = w.f.inputs.length;
-  const { child, state, hello } = await w.createChild();
+  const { child, state, hello, receipt } = await w.createChild();
+  assert.match(receipt.content[0].text, /未投递任务.*等待用户输入.*不要在来源会话代为实施/);
   assert.equal(child.state, 'ready');
   assert.equal((await hello()).head_seq, 0);
   assert.equal(existsSync(state().sessionPath), false);

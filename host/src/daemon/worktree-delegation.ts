@@ -61,10 +61,13 @@ export async function runWorktreeTool(service: WorktreeService, call: WorktreeCa
       thinking: request.thinking ?? call.model.thinking });
     const details = { worktree_id: tree.worktree_id, session_id: child.session_id, slot_id: child.slot_id };
     const started = `已创建工作树 ${tree.name} 和独立会话 ${child.session_id}。`;
-    if (!request.task) return { text: `${started}会话正在等待输入。`, details };
+    if (!request.task) return { text: `${started}未投递任务，新会话正在等待用户输入。请汇报创建结果，不要在来源会话代为实施。`, details };
     if (signal.aborted) return { text: `${started}已取消，未投递任务。`, details };
     const accepted = await source.deliver(child, request.task);
-    return { text: started + (accepted ? '新会话已接收任务。' : '任务未送达，请保留现有会话。'), details: { ...details, accepted } };
+    const status = accepted
+      ? '新会话已接收任务，将独立执行。请汇报交接结果，结束当前任务。'
+      : '任务未送达。请保留现有会话并向用户说明情况，不要自行接管任务。';
+    return { text: started + status, details: { ...details, accepted } };
   } catch (error) {
     if (child) return { text: `独立会话 ${child.session_id} 已启动，但任务送达结果未知，请在该会话核实，不要重复投递。`,
       details: { session_id: child.session_id, slot_id: child.slot_id, worktree_id: tree?.worktree_id } };
