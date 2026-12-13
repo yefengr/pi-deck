@@ -1098,7 +1098,7 @@ packages:
     resolution: {integrity: sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==}
 
   '@yefengr/pi-worktree@0.5.0':
-    resolution: {integrity: sha512-WmXbgCo9xrALbk0sRfHLMb2zzDFi0aD8vIIwzsqxj1x6FTy5kfMlhZKC41RWi4LoXDWdNyFxYY+hUlZThPfHmQ==}
+    resolution: {integrity: sha512-Tcpl0e3HjIOj8EX/RxgkIBdN+Hogh20a2aahezUFsLycowlffImaq85rZmvZClt/PdpZXL2QV3fP44OUlVYYcg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
       '@earendil-works/pi-ai': '*'
