@@ -1,0 +1,38 @@
+.pwa-root .pwa-chat-target-triggers:has(.pwa-chat-target-worktree) .pwa-chat-target-trigger { flex: 0 1 auto; min-width: var(--pwa-hit-target); max-width: 36%; }
+.pwa-root .pwa-chat-target-triggers:has(.pwa-chat-target-worktree) .pwa-chat-target-worktree { max-width: 42%; }
+.pwa-root .pwa-chat-target-tray:has(.pwa-chat-target-worktree) { container: worktree-tray / inline-size; }
+@container worktree-tray (max-width: 432px) {
+  .pwa-root .pwa-chat-target-triggers:has(.pwa-chat-target-worktree) .pwa-chat-target-trigger { gap: var(--pwa-space-2xs); padding-inline: var(--pwa-space-2xs); }
+  .pwa-root .pwa-chat-target-triggers:has(.pwa-chat-target-worktree) { justify-content: space-between; padding-inline: var(--pwa-space-2xs); gap: 0; }
+}
+@container worktree-tray (max-width: 320px) {
+  .pwa-root .pwa-chat-target-triggers:has(.pwa-chat-target-worktree) .pwa-chat-target-trigger:not(.pwa-chat-target-worktree) > svg:not(.pwa-chat-target-chevron) { display: none; }
+}
+
+.pwa-root .pwa-worktree-settings, .pwa-root .pwa-worktree-fields { overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); }
+.pwa-root .pwa-worktree-fields { display: grid; gap: var(--pwa-space-sm); margin-top: var(--pwa-space-md); }
+.pwa-root .pwa-worktree-fields p, .pwa-root .pwa-worktree-details p { margin: 0; }
+.pwa-root .pwa-worktree-fields .pwa-input, .pwa-root .pwa-worktree-select { min-width: 0; }
+.pwa-root .pwa-worktree-select select { min-height: var(--pwa-hit-target); color: var(--pwa-ink); background-color: var(--pwa-surface); border-color: var(--pwa-edge); font-size: var(--pwa-text-body); text-overflow: ellipsis; }
+.pwa-root .pwa-worktree-select select:focus-visible { outline: 2px solid var(--pwa-accent); }
+.pwa-root .pwa-worktree-advanced > summary { display: flex; align-items: center; gap: var(--pwa-space-xs); min-height: var(--pwa-hit-target); color: var(--pwa-accent); cursor: pointer; font-size: var(--pwa-text-list); }
+.pwa-root .pwa-worktree-advanced > summary::-webkit-details-marker { display: none; }
+.pwa-root .pwa-worktree-advanced[open] > summary svg { transform: rotate(90deg); }
+.pwa-root .pwa-worktree-advanced .pwa-worktree-select { margin-bottom: var(--pwa-space-sm); }
+.pwa-root .pwa-worktree-check .mantine-Checkbox-body { min-height: var(--pwa-hit-target); align-items: center; }
+.pwa-root .pwa-worktree-check .mantine-Checkbox-label { display: flex; align-items: center; min-height: var(--pwa-hit-target); color: var(--pwa-ink); font-size: var(--pwa-text-list); }
+.pwa-root .pwa-worktree-check .mantine-Checkbox-description { color: var(--pwa-secondary); }
+.pwa-root .pwa-worktree-review { display: grid; gap: var(--pwa-space-xs); padding: var(--pwa-space-sm); background: var(--pwa-panel); border-radius: var(--pwa-radius-md); font-size: var(--pwa-text-list); }
+.pwa-root .pwa-worktree-review code { font: inherit; font-family: var(--pwa-font-mono); font-size: var(--pwa-text-meta); user-select: text; }
+
+.pwa-root .pwa-worktree-toolbar, .pwa-root .pwa-worktree-device-name, .pwa-root .pwa-worktree-ref, .pwa-root .pwa-worktree-session { display: flex; align-items: center; gap: var(--pwa-space-xs); min-width: 0; }
+.pwa-root .pwa-worktree-toolbar { justify-content: space-between; }
+.pwa-root .pwa-worktree-device-name { font-size: var(--pwa-text-list); padding-inline-start: var(--pwa-space-md); }
+.pwa-root .pwa-worktree-settings svg { flex: none; }
+.pwa-root .pwa-worktree-row + .pwa-worktree-row::before { content: ""; display: block; margin-inline: var(--pwa-space-md); border-top: var(--pwa-hairline) solid var(--pwa-separator); }
+.pwa-root .pwa-worktree-row [aria-expanded="true"] .pwa-settings-row-chevron { transform: rotate(180deg); }
+.pwa-root .pwa-worktree-status, .pwa-root .pwa-worktree-session small { font-size: var(--pwa-text-meta); color: var(--pwa-secondary); }
+.pwa-root .pwa-worktree-details:not([hidden]) { display: grid; gap: var(--pwa-space-sm); padding: var(--pwa-space-xs) var(--pwa-space-md) var(--pwa-space-md); }
+.pwa-root .pwa-worktree-details h3 { margin: 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-worktree-session { font-size: var(--pwa-text-list); }
+.pwa-root .pwa-worktree-session span { flex: 1; }

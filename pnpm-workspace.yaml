@@ -20,6 +20,7 @@ minimumReleaseAgeExclude:
 
 catalog:
   '@noble/ed25519': 3.1.0
+  '@yefengr/pi-worktree': 0.5.0
   '@vitest/browser-playwright': 4.1.12
   '@vitest/coverage-v8': 4.1.12
   vite: 8.2.4

@@ -25,6 +25,7 @@ const PAIR_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 type Snapshot = Extract<OuterFrame<'hostToRelay'>, { type: 'device_snapshot' }>;
 type Generation = {
+  disconnected: AbortController;
   ws: WebSocket;
   control: string;
   phase: 'challenge' | 'snapshot' | 'ready';
@@ -89,7 +90,7 @@ export class RelayLink {
   start(): void {
     if (this.closed || this.generation || this.retry) return;
     const ws = new WebSocket(this.url, { agent: this.agent, handshakeTimeout: ACK_TIMEOUT_MS, perMessageDeflate: false, maxPayload: LIMITS.sessionBytes });
-    const gen: Generation = { ws, control: randomUUID(), phase: 'challenge', announced: new Map() };
+    const gen: Generation = { disconnected: new AbortController(), ws, control: randomUUID(), phase: 'challenge', announced: new Map() };
     this.generation = gen;
     this.deadline(gen);
     ws.on('error', () => ws.terminate());
@@ -119,6 +120,7 @@ export class RelayLink {
     this.generation = undefined;
     this.offer = undefined;
     if (gen) {
+      gen.disconnected.abort();
       clearTimeout(gen.timer);
       clearTimeout(gen.endpointRetry);
       gen.ws.terminate();
@@ -275,7 +277,7 @@ export class RelayLink {
         }));
       }
       this.controlPending++;
-      return executeControl(this.ctx, route.source_owner_id, request).then(encodeControlResponse).finally(() => this.controlPending--);
+      return executeControl(this.ctx, route.source_owner_id, request, gen.disconnected.signal).then(encodeControlResponse).finally(() => this.controlPending--);
     }
     if (route.target.kind === 'session' && route.traffic_class !== 'control') {
       const request = decodeSession(route.ct);
@@ -527,6 +529,7 @@ export class RelayLink {
   }
 
   private disconnected(gen: Generation): void {
+    gen.disconnected.abort();
     clearTimeout(gen.timer);
     clearTimeout(gen.endpointRetry);
     this.failPendingOutputs(undefined, gen);

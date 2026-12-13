@@ -1,0 +1,74 @@
+import { CONTROL_VERSION, worktreeCreateSchema, type SlotSummary, type WorktreeSummary } from '@pi-deck/protocol/control';
+import { DeckError, type Slot } from './store.js';
+import type { Delegation, WorkerMessage } from './supervisor-ipc.js';
+import type { WorktreeService } from './worktree-service.js';
+
+export type WorktreeCall = Extract<WorkerMessage, { type: 'worktree_request' }>;
+type Reply = { text: string; details?: Record<string, unknown> };
+type Source = {
+  slot: Slot; owner: string; signal: AbortSignal;
+  stopSelf: () => Promise<void>;
+  start: (tree: WorktreeSummary, model: Delegation) => Promise<SlotSummary>;
+  deliver: (child: SlotSummary, task: string) => Promise<boolean>;
+};
+
+function describe(error: unknown) {
+  const reasons: Record<string, string> = {
+    worktree_dirty: '有未提交或未跟踪的文件', worktree_locked: '工作树已锁定',
+    worktree_unsafe: '分支、提交引用或目录安全检查未通过', worktree_conflict: '工作树身份或 Git 状态已变化',
+    worktree_unavailable: '无法确认工作树身份', slot_active: '工作树仍被其他实例占用，请先手动停止该实例',
+    slot_unknown: '无法确认原实例已退出，请先在宿主机核对占用状态',
+    worktree_setup_required: '请读取并审查 .pi/worktree/setup.sh，明确批准后使用工作树列表中的 setup_hook_blob_id',
+    worktree_setup_failed: '初始化未完成，请在工作树列表核对已创建的资源',
+    missing_credentials: '所选模型的凭据不可用', unauthorized: '请求未经授权', stale: '授权已失效或请求已取消',
+    request_conflict: '已有操作或预留，请先核对原操作结果',
+  };
+  return (error instanceof DeckError && reasons[error.code]) || '无法确认执行结果，请先核对工作树和会话列表，不要重复操作';
+}
+
+/** 工具返回阶段性结果，不让模型把目录存在、实例就绪和收到首条消息混为一谈。 */
+export async function runWorktreeTool(service: WorktreeService, call: WorktreeCall, source: Source): Promise<Reply> {
+  const { slot, owner, signal } = source;
+  const { request, id } = call;
+  const fields = { control_version: CONTROL_VERSION, project_id: slot.project_id, request_id: id, channel_id: call.turnId };
+  let tree: WorktreeSummary | undefined;
+  let child: SlotSummary | undefined;
+  try {
+    if (request.action === 'list') {
+      const result = await service.list(owner, slot.project_id);
+      const listing = { ...result, current_worktree_id: slot.workspace?.worktreeId };
+      return { text: JSON.stringify(listing), details: listing };
+    }
+    if (request.action === 'remove') {
+      const target = await service.target(owner, slot.project_id, request.worktreeId, signal);
+      const self = slot.workspace?.worktreeId === request.worktreeId ? { slot, stop: source.stopSelf } : undefined;
+      const result = await service.write(owner, { ...fields, type: 'remove_worktree', worktree_id: target.tree.id,
+        head: target.tree.head, branch: target.tree.branch, confirmed: request.confirmed, delete_branch: request.deleteBranch }, signal, self);
+      if (!('branch_status' in result)) throw new DeckError('request_conflict');
+      const status = { preserved: '已保留本地分支', deleted: '已删除本地分支', 'not-applicable': '无本地分支', failed: '本地分支删除失败' };
+      return { text: `工作树已移除，${status[result.branch_status]}。`, details: result };
+    }
+    const create = worktreeCreateSchema.safeParse({ name: request.name, mode: request.mode,
+      ...(request.branch !== undefined ? { branch: request.branch } : request.mode === 'new-branch' ? { branch: request.name } : {}),
+      ...(request.baseRef !== undefined ? { base_ref: request.baseRef } : request.mode === 'new-branch' ? { base_ref: 'HEAD' } : {}),
+      setup_hook_blob_id: request.setupHookBlobId });
+    if (!create.success) return { text: '分支或起始引用参数无效，尚未创建工作树。' };
+    const result = await service.write(owner, { ...fields, type: 'create_worktree', worktree: create.data }, signal);
+    if ('branch_status' in result) throw new DeckError('request_conflict');
+    tree = result;
+    signal.throwIfAborted();
+    child = await source.start(tree, { provider: request.provider ?? call.model.provider, model: request.model ?? call.model.model,
+      thinking: request.thinking ?? call.model.thinking });
+    const details = { worktree_id: tree.worktree_id, session_id: child.session_id, slot_id: child.slot_id };
+    const started = `已创建工作树 ${tree.name} 和独立会话 ${child.session_id}。`;
+    if (!request.task) return { text: `${started}会话正在等待输入。`, details };
+    if (signal.aborted) return { text: `${started}已取消，未投递任务。`, details };
+    const accepted = await source.deliver(child, request.task);
+    return { text: started + (accepted ? '新会话已接收任务。' : '任务未送达，请保留现有会话。'), details: { ...details, accepted } };
+  } catch (error) {
+    if (child) return { text: `独立会话 ${child.session_id} 已启动，但任务送达结果未知，请在该会话核实，不要重复投递。`,
+      details: { session_id: child.session_id, slot_id: child.slot_id, worktree_id: tree?.worktree_id } };
+    if (tree) return { text: `工作树 ${tree.name} 已创建，未能按所选模型和思考等级启动会话：${describe(error)}。`, details: tree };
+    return { text: `工作树操作未完成：${describe(error)}。` };
+  }
+}

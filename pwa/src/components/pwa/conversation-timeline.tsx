@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { MarkdownContent } from "./timeline-content";
+import { WorktreeTurnLinks } from "./session-worktree-context";
 import { CopyButton } from "./copy-button";
 import { useStreamRevealAnimation, useStreamRevealMarks } from "./use-stream-reveal";
 import { ToolReader } from "./tool-reader";
@@ -125,7 +126,7 @@ export function GapNotice() {
 type CompactReplyEdges = { compactBefore: boolean; compactAfter: boolean };
 const isSameTurnReply = (entry: PresentationEntry | undefined, groupId: string) => entry?.kind === "text" && entry.groupId === groupId;
 
-function conversationRows(entries: readonly PresentationEntry[], completions: ConversationTimelineProps["completions"], groupOf: ReadonlyMap<string, ProcessGroupModel>, gapKeys: ReadonlySet<string>, notices: readonly CompactionNotice[], renderGroup: (group: ProcessGroupModel, edges: CompactReplyEdges) => ReactNode, render: (entry: PresentationEntry) => ReactNode, meta: { entering: (groupId: string) => boolean; afterSettle: (groupId: string) => boolean }) {
+function conversationRows(entries: readonly PresentationEntry[], completions: ConversationTimelineProps["completions"], groupOf: ReadonlyMap<string, ProcessGroupModel>, gapKeys: ReadonlySet<string>, notices: readonly CompactionNotice[], renderGroup: (group: ProcessGroupModel, edges: CompactReplyEdges) => ReactNode, render: (entry: PresentationEntry) => ReactNode, meta: { entering: (groupId: string) => boolean; afterSettle: (groupId: string) => boolean; worktreeLinks: ReadonlyMap<string, readonly ReactNode[]> }) {
   const rows: ReactNode[] = [];
   // 终态提示是本地行，按发生时的最后一条记录插入；不持久化，也不参与分组与序号。
   const pendingNotices = [...notices].sort((left, right) => left.afterSeq - right.afterSeq);
@@ -150,8 +151,11 @@ function conversationRows(entries: readonly PresentationEntry[], completions: Co
     }));
     const groupId = entryGroupId(entry);
     const turn = groupId === undefined ? undefined : turns.get(groupId);
-    const completion = groupId === undefined ? undefined : completions?.get(groupId);
-    if (groupId === undefined || turn?.last !== index || !turn.output || !completion) return;
+    if (groupId === undefined || turn?.last !== index || !turn.output) return;
+    const links = meta.worktreeLinks.get(groupId);
+    if (links) rows.push(<div key={`worktree:${groupId}`} className="pwa-session-worktree-context pwa-turn-worktree-links" data-viewport-turn={groupId}>{links}</div>);
+    const completion = completions?.get(groupId);
+    if (!completion) return;
     rows.push(<TurnMeta key={`turn:${groupId}`} completion={completion} interrupted={turn.interrupted} groupId={groupId} replyText={turn.replyText} entering={meta.entering(groupId)} afterSettle={meta.afterSettle(groupId)} />);
   });
   flushNotices(Infinity);
@@ -221,6 +225,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   const reader = process.state;
   const summaryReader = summary.state;
   const files = usePublishedFilesView();
+  const worktreeLinks = useContext(WorktreeTurnLinks);
   const fileReadingChange = files?.onReadingChange;
   const scopedFileReader = file.state?.selection.scopeToken === files?.scopeToken ? file.state : null;
   const currentFileReader = file.current;
@@ -424,6 +429,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   />;
   // 发布记录保留 group_id，同一轮的完成时间仍只在段末追加一次。
   const rows = conversationRows(view.entries, completions, groupOf, gapKeys, notices, renderGroup, renderEntry, {
+    worktreeLinks,
     entering: (groupId) => live && !mountedCompletions.has(groupId),
     afterSettle: (groupId) => settlingTurns.has(groupId),
   });

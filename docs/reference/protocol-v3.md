@@ -86,19 +86,37 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | `inspect_project_launch` | `project_id` | `{default_model?:LaunchWireModel,thinking_level?:ThinkingLevel,has_commands:boolean}` |
 | `list_project_models` | `project_id,cursor?` | `{items:LaunchWireModel[],next_cursor?}` |
 | `list_project_commands` | `project_id` | `{commands:LaunchWireCommand[],truncated:boolean}` |
-| `start_slot` | `project_id` | `{operation:'start_slot',slot:Slot}` |
+| `list_worktrees` | `project_id,cursor?` | `{items:WorktreeSummary[],next_cursor?,setup_hook_blob_id?}` |
+| `create_worktree` | `project_id,worktree:WorktreeCreate` | `WorktreeSummary` |
+| `remove_worktree` | `project_id,worktree_id,head,branch?,confirmed:true,delete_branch?:boolean` | `WorktreeRemoval` |
+| `read_session_history` | `slot_id,session_id,cursor?` | `{session_id,leaf_id,events:TimelineEvent[],fragments:TimelineEventFragment[],next_cursor?}` |
+| `start_slot` | `project_id,worktree_id?` | `{operation:'start_slot',slot:Slot}` |
 | `get_operation_result` | `target_request_id` | `{operation:'start_slot'\|'resume_slot',slot:Slot}` |
 | `stop_slot` | `slot_id,runtime_instance_id` | `Slot` |
 | `resume_slot` | `slot_id,session_id` | `{operation:'resume_slot',slot:Slot}` |
 
-`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,last_activity_at?,workspace?}`。`workspace {kind,name,available}` 仅在工作区已登记时提供。`kind` 由 Host 核验 Git 登记后确定：`main` 的 `name` 是实际工作目录末级名；`worktree` 的 `name` 是工作树根目录末级名，不随子目录或分支变化。两者均使用安全显示名。`available:false` 时禁用恢复，保留本地历史阅读。摘要不授予执行权限；进入时 Host 仍复核目录、仓库和会话原件。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `last_activity_at`（Unix 时间戳，毫秒，非负安全整数）。活动时间取可核对的原生会话文件修改时间与当前 Worker 的会话开始时间中的较新值；没有可信值就省略。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
+`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,last_activity_at?,workspace?,source_session_id?}`。`workspace {kind,name,available,worktree_id?,removed?,busy?,branch_status?,cleanup_error?}` 仅在工作区已登记时提供。`kind` 由 Host 核验 Git 登记后确定：`main` 的 `name` 是实际工作目录末级名；`worktree` 的 `name` 是工作树根目录末级名，不随子目录或分支变化。两者均使用安全显示名。`available:false` 时禁用恢复，保留本地历史阅读。摘要不授予执行权限；进入时 Host 仍复核目录、仓库和会话原件。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `last_activity_at`（Unix 时间戳，毫秒，非负安全整数）。活动时间取可核对的原生会话文件修改时间与当前 Worker 的会话开始时间中的较新值；没有可信值就省略。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
 
 - `list_projects` 与 `list_slots` 每页最多 32 项。项目仍按小写 UUID 升序，游标是上一页最后一项 UUID。
 - 槽位分页前先排 `starting`／`ready`／`running`／`stopping`，组内按 `last_activity_at` 倒序（无值按 `0`），再按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
 - `slot_ids` 用于查询已发现端点对应的确切会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
 - 不能从远端传入本机路径、命令或环境参数。
 
-启动查询仍用 `control_version:1`，不修改 `start_slot`。三个新增请求及其 `_result` 成功／失败变体均拒绝未知字段，沿用共用请求、响应头和错误码。
+### 工作树和只读历史
+
+- Session v2 的 `representation:summary` 工具终态事件仅在 `tool:worktree_create` 且 `status:complete` 时可附 `worktree_session_id`（不同于来源的原生会话 UUID）。从工具结构化回执取得；客户端用同设备同项目的 `source_session_id` 反向核对后才展示消息链接。该字段不授予执行权限。
+- `worktree_id` 是 Host 核验的工作树身份（64 位小写十六进制），不是路径。`WorktreeSummary {worktree_id,name,branch?,head,status,session_count,locked}` 中，`name` 为 1–40 个小写 ASCII 字母或数字，可用单个连字符分段；`branch` 为安全的相对 Git 分支名，最多 240 个 UTF-16 码元，分离 HEAD 时省略。`head` 与 `setup_hook_blob_id` 是 40 或 64 位十六进制 Git 对象 ID。`status` 为 `busy`、`dirty`、`idle` 或 `unavailable`；`session_count` 是关联会话数（非负安全整数），`locked` 为 Git 锁定标记。列表每页最多 32 项。
+- `WorktreeCreate` 共用 `{name,mode,setup_hook_blob_id?}`。`new-branch` 必传 `branch` 和 `base_ref`（起始分支或 `HEAD`）；`existing-branch` 只加 `branch`；`detached` 只加 `base_ref`（7–64 位十六进制提交 ID）。列表返回 `setup_hook_blob_id` 时，须审查 `.pi/worktree/setup.sh` 并明确批准对应内容，创建时原样提交 ID，Host 再核实，不能用布尔值代替。创建工作树不启动 Worker。
+- `start_slot` 省略目标时在主工作区启动；指定时只启动该项目下核验过的工作树，不能回退到主工作区。目标已被其他实例占用返回 `slot_active`，占用未知返回 `slot_unknown`。`workspace.busy:true` 表示其他实例占用，不能恢复。`source_session_id` 仅在目标有可信来源时提供，指向同一设备、同一项目下另一原生会话的 UUID，不授予操作权限。
+- `remove_worktree` 必须回传用户确认时的身份、HEAD 和关联分支；Host 复检后安全移除。只有 `delete_branch:true` 才另行授权安全删除本地分支。`WorktreeRemoval {worktree_id,branch_status}` 中，`preserved`、`deleted`、`not-applicable`、`failed` 分别表示保留、已删除、无关联分支、已移除工作树但删除分支失败。确认移除后，关联槽位的 `workspace.removed:true` 必须伴随 `available:false`，可带 `branch_status`；仅不可用不代表已移除。`cleanup_error:true` 表示自身实例停止后清理失败。
+- `read_session_history` 只回查已授权的、已停止的工作树会话，Host 同时核对 `slot_id` 和 `session_id`，不依赖工作目录，不启动 Worker。历史按从旧到新分页，`leaf_id` 为 Session 叶节点 ID 或 `null`。事件沿用 Session v2 的严格格式，必须有正整数 `event_seq`，按序且匹配页面的会话和叶节点。过长事件按 `event_id`、`index`、`data_base64`、`final` 顺序分片，可跨页；同页完整事件不得重复分片。重组后仍须核验事件身份、序号和会话范围。
+- 工作树和历史页的游标沿用 `[A-Za-z0-9_:-]{1,96}` 不透明 token。每页均须用 `controlResponseFitsRelayFrame` 核对完整 Control 下行帧；历史片段还要计入片内 Base64 和外层 `ct` 的两次膨胀，不能直接照搬 Session 分页大小。
+
+- `get_operation_result` 只查询启动和恢复。工作树创建、移除按同一 Owner、原 `request_id` 与操作参数核对，换通道不影响去重。已有记录时返回原结果或错误；操作尚未结算或参数不同则拒绝冲突请求。客户端丢失回执后只刷新列表核实，不自动重发写请求，也不根据目录是否存在推断分支处理结果。
+
+### 启动查询
+
+三个启动查询及其 `_result` 成功／失败变体均拒绝未知字段，沿用共用请求、响应头和错误码。
 
 - `LaunchWireModel` 为 `{id,name,provider,reasoning,context_window,vision,available_thinking_levels,thinking_level}`。`id`、`name` 最多 256 个 UTF-16 码元，`provider` 最多 128 个；`id`、`provider` 非空。三者拒绝 C0／DEL／C1 控制字符和本机绝对路径，保留正常的 `provider/model` 身份。`reasoning`、`context_window`、`vision` 与 Session `WireModel` 相同，分别为布尔值、有限非负整数、布尔值。
 - `ThinkingLevel` 沿用 Session 的 `off|minimal|low|medium|high|xhigh|max`。`available_thinking_levels` 非空且无重复；模型的 `thinking_level` 是基准档位，必须属于该数组。检查结果的 `default_model` 和 `thinking_level` 均可省略，不以假模型填补未配置值。
@@ -108,7 +126,9 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 
 三个启动查询共享按项目、授权代次隔离的 30 秒内存快照与并发去重，不提前启动 Worker、创建会话或执行扩展。请求期只读取已授权目录，复核本次启动确认的目录身份，扫描结束及缓存返回前再次核验；失效返回 `project_unavailable`。模型页按完整帧真实字节动态装页，不截短 `provider`／`id`；单条不可投影项跳过并计入本机内存诊断。目录变化使模型游标失效时返回 `invalid_cursor`，客户端从首页重取。命令超过字节、256 条或受限扫描预算时 `truncated:true`，仅列出静态 Skill／Prompt；依赖命令型凭据、远端个性化目录或扩展 Provider 的默认值保持未确认。
 
-错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`capacity`、`runtime_error`、`missing_credentials`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
+### 控制错误与操作结果
+
+错误码：`not_found`、`request_conflict`、`unauthorized`、`invalid_cursor`、`stale`、`slot_unknown`、`slot_active`、`project_unavailable`、`worktree_dirty`、`worktree_locked`、`worktree_unsafe`、`worktree_setup_required`、`worktree_setup_failed`、`worktree_unavailable`、`worktree_conflict`、`capacity`、`runtime_error`、`missing_credentials`、`shutting_down`。未知方向、版本、内层域或无法关联到请求的畸形帧直接拒绝，不合成业务响应。
 
 启动与恢复均先 fsync 持久意图再 spawn。以认证 Owner + `request_id` 去重，比对操作类型和规范化参数；不比较临时 `channel_id`。查结果只读且按同一认证 Owner 隔离。`not_found` 或 `unknown` 都不是未执行的证明；不自动重发启动、恢复或消息。停止要求所见 Worker 代；无法确认旧写入者退出的 `unknown` 槽位禁止恢复。Owner 撤销为本机操作，在线或离线先耐久化，再清未执行任务、中止在途任务和同步 Relay。
 

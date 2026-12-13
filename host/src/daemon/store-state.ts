@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { z } from "zod";
 import { LIMITS } from '@pi-deck/protocol/outer';
-import { workspaceKindSchema } from '@pi-deck/protocol/control';
+import { workspaceKindSchema, worktreeRemovalSchema, worktreeSummarySchema, controlErrorCodeSchema } from '@pi-deck/protocol/control';
 import {
   DeckError,
   MAX_OPERATIONS,
@@ -88,6 +88,8 @@ const projectSchema = strictObject({
 const workspaceSchema = strictObject({
   kind: workspaceKindSchema, root: canonicalPathSchema, cwd: canonicalPathSchema, dev: devInoSchema, ino: devInoSchema,
   birthtimeNs: devInoSchema, persistentIdentity: persistentIdentitySchema.optional(),
+  worktreeId: z.string().regex(/^[0-9a-f]{64}$/).optional(), removed: z.boolean().optional(),
+  branchStatus: z.enum(['preserved', 'deleted', 'not-applicable', 'failed']).optional(), cleanupError: z.boolean().optional(),
 });
 const lease = { operationId: identifierSchema, workspace: workspaceSchema };
 const workspaceLeaseSchema = z.discriminatedUnion('action', [
@@ -101,6 +103,7 @@ const slotSchema = strictObject({
   slot_id: identifierSchema,
   project_id: identifierSchema,
   session_id: identifierSchema,
+  sourceSessionId: identifierSchema.optional(),
   runtime_instance_id: identifierSchema.optional(),
   state: slotStateSchema,
   workspace: workspaceSchema.optional(),
@@ -127,7 +130,11 @@ const stateSchema = strictObject({
   owners: z.array(ownerSchema).max(LIMITS.maxOwners),
   projects: z.array(projectSchema),
   slots: z.array(slotSchema),
-  operations: z.array(operationSchema),
+  operations: z.array(z.union([operationSchema, strictObject({
+    ownerId: publicKeySchema, requestId: tokenSchema, operation: z.enum(['create_worktree', 'remove_worktree']),
+    params: z.string().max(STATE_MAX_BYTES), result: z.union([worktreeSummarySchema, worktreeRemovalSchema]).optional(),
+    error: controlErrorCodeSchema.optional(),
+  })])),
 });
 
 function assertUnique(values: string[], code: string): void {

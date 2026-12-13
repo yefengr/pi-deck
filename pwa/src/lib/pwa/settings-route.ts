@@ -9,10 +9,12 @@ export type SettingsOrigin =
   | { kind: "workspace" }
   | { kind: "navigation"; scrollTop: number };
 
-type SettingsHistoryEntry = { origin: SettingsOrigin | null };
+type SettingsHistoryEntry = { origin: SettingsOrigin | null; worktrees?: true };
 
 export type SettingsRoute = {
   open: boolean;
+  /** 二级页只压入同路径的历史记录，不重复进入整个设置层。 */
+  worktrees?: true;
   /** 当前或最近一次设置页记录的来源；直接打开设置页时为 null。 */
   origin: SettingsOrigin | null;
   /** 这次切换是否播放推入／返回转场；首屏直接打开时不播放。 */
@@ -39,13 +41,14 @@ function settingsEntry(state: unknown): SettingsHistoryEntry | null {
   if (typeof state !== "object" || state === null || !("piDeckSettings" in state)) return null;
   const entry = (state as { piDeckSettings: unknown }).piDeckSettings;
   if (typeof entry !== "object" || entry === null) return null;
+  const subpage = "worktrees" in entry && entry.worktrees === true ? { worktrees: true as const } : {};
   const origin = (entry as { origin?: unknown }).origin;
-  if (typeof origin !== "object" || origin === null) return { origin: null };
+  if (typeof origin !== "object" || origin === null) return { origin: null, ...subpage };
   const kind = (origin as { kind?: unknown }).kind;
-  if (kind === "workspace") return { origin: { kind } };
+  if (kind === "workspace") return { origin: { kind }, ...subpage };
   if (kind === "navigation") {
     const scrollTop = (origin as { scrollTop?: unknown }).scrollTop;
-    return { origin: { kind, scrollTop: typeof scrollTop === "number" && Number.isFinite(scrollTop) ? scrollTop : 0 } };
+    return { origin: { kind, scrollTop: typeof scrollTop === "number" && Number.isFinite(scrollTop) ? scrollTop : 0 }, ...subpage };
   }
   return { origin: null };
 }
@@ -75,7 +78,7 @@ export function normalizeInitialRoute(): SettingsRoute {
   }
   // /app 之外（如组件测试页）只以内存状态打开设置页，首屏一律为工作区。
   if (route !== "settings") return { open: false, origin: null, animate: false, change: 0 };
-  if (entry) return { open: true, origin: entry.origin, animate: false, change: 0 };
+  if (entry) return { open: true, ...entry, animate: false, change: 0 };
   window.history.replaceState(withoutSettings(window.history.state), "", `${APP_PATH}${search}`);
   window.history.pushState({ piDeckSettings: { origin: null } }, "", `${SETTINGS_PATH}${search}`);
   return { open: true, origin: null, animate: false, change: 0 };
@@ -93,7 +96,8 @@ export function useSettingsRoute() {
       const entry = settingsEntry(event.state);
       const nativeTransition = event.hasUAVisualTransition === true;
       const updateRoute = () => setRoute((current) => {
-        if (entry) return current.open ? current : { open: true, origin: entry.origin, animate: !nativeTransition, change: current.change + 1 };
+        if (entry && current.open) return entry.worktrees === current.worktrees ? current : { ...current, worktrees: entry.worktrees };
+        if (entry) return { open: true, ...entry, animate: !nativeTransition, change: current.change + 1 };
         return current.open ? { open: false, origin: current.origin, animate: !nativeTransition, change: current.change + 1 } : current;
       });
       // UA 已提供视觉转场：在事件返回前提交目标界面，不再叠加应用转场。
@@ -112,6 +116,13 @@ export function useSettingsRoute() {
     setRoute((current) => ({ open: true, origin, animate: true, change: current.change + 1 }));
   }, []);
 
+  const openWorktrees = useCallback(() => {
+    const entry = settingsEntry(window.history.state);
+    if (!entry || entry.worktrees) return;
+    window.history.pushState({ piDeckSettings: { ...entry, worktrees: true } }, "");
+    setRoute((current) => ({ ...current, worktrees: true }));
+  }, []);
+
   const closeSettings = useCallback(() => {
     if (!settingsEntry(window.history.state)) {
       setRoute((current) => current.open ? { open: false, origin: current.origin, animate: true, change: current.change + 1 } : current);
@@ -121,7 +132,7 @@ export function useSettingsRoute() {
     window.history.back();
   }, []);
 
-  return { route, openSettings, closeSettings };
+  return { route, openSettings, openWorktrees, closeSettings };
 }
 
 /** 清除本地数据等需要重新载入时回到工作区，不停留在设置页。 */

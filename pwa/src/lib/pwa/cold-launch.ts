@@ -9,6 +9,7 @@ export type ColdLaunch = {
   createdAt: number;
   projectId: string;
   projectName: string;
+  worktree?: { id: string; name: string };
   deviceName: string;
   configuration: LaunchConfiguration;
   thinking: ThinkingLevel | null;
@@ -35,10 +36,10 @@ export function coldLaunchNavigation(rows: UnifiedSession[], deviceId: string, c
   if (real) return {
     selectedKey: real.key,
     online: rows.filter((row) => row === real || !matches(row)).map((row) => row === real
-      ? { ...row, projectName: row.projectName ?? cold.projectName, working: true } : row),
+      ? { ...row, projectName: row.projectName ?? cold.projectName, launchWorktreeName: cold.worktree?.name, working: true } : row),
   };
   const key = `launch:${cold.key}`;
   const row: UnifiedSession = { key, deviceId, projectId: cold.projectId, title: cold.projectName, projectName: cold.projectName,
-    liveness: "online", canResume: false, canStop: false, working: true, completedUnseen: false, hasLocalHistory: false };
+    launchWorktreeName: cold.worktree?.name, liveness: "online", canResume: false, canStop: false, working: true, completedUnseen: false, hasLocalHistory: false };
   return { selectedKey: key, online: [row, ...rows] };
 }

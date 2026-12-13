@@ -26,6 +26,8 @@ export type UnifiedSession = {
   updatedAt?: number;
   hasLocalHistory: boolean;
   slot?: SlotSummary;
+  /** 启动回包到达前只显示用户选择的名称，不构造槽位。 */
+  launchWorktreeName?: string;
   history?: TimelineSessionSummary;
   /** 没有 slot 时只提供发现身份，打开后仍需握手确认会话。 */
   endpoint?: Endpoint;
@@ -53,6 +55,10 @@ export type BuildUnifiedSessionsOptions = {
   histories: readonly TimelineSessionSummary[];
   completedEndpoints?: UnifiedSessionCompletions;
 };
+
+export function workspaceReadOnly(workspace: SlotSummary["workspace"]): boolean {
+  return workspace?.available === false || !!workspace?.removed || !!workspace?.busy;
+}
 
 const SHORT_ID_LENGTH = 8;
 
@@ -118,7 +124,7 @@ function addDeviceSessions(
       key, deviceId, slotId: slot.slot_id, endpointId: slot.slot_id, projectId: slot.project_id, projectName,
       sessionId: slot.session_id, sessionName, title: sessionName || history?.firstUserPreview || defaultTitle, fallbackTitle: defaultTitle,
       liveness, working, completedUnseen: Boolean(endpoint && !working && completed?.has(endpoint.endpoint_id)),
-      canResume: !stopPending && controlReady && resumable && !discovered && slot.workspace?.available !== false,
+      canResume: !stopPending && controlReady && resumable && !discovered && !workspaceReadOnly(slot.workspace),
       canStop: !stopPending && controlReady && live && endpoint !== undefined,
       ...(stopPending && { stopPending, stopRuntimeId: attempt?.runtime_instance_id }),
       updatedAt: slot.last_activity_at ?? history?.updatedAt, hasLocalHistory: history !== undefined, slot, history, endpoint,

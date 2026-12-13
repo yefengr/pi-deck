@@ -73,7 +73,10 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
   const link: RelayLink = new RelayLink(url, ctx, proxy);
   const service = await serveLocal(store.root, (cmd) => executeLocal(ctx, cmd, link));
   await new Promise<void>((done, fail) => {
-    const stop = () => {
+    const stop = (signal: NodeJS.Signals) => {
+      // 回查历史时懒加载的 Pi SDK 会注册 signal-exit。当前分发结束前摘掉监听，
+      // 它会误判无人处理并重发信号，打断 Host 结算。下一次信号仍沿用原生退出行为。
+      queueMicrotask(() => process.off(signal, stop));
       if (stopping) return;
       stopping = true;
       const closeLaunch = projectLaunch.close();
@@ -81,8 +84,8 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
       link.close();
       void Promise.all([closeLaunch, service.close(), supervisor.shutdown()]).then(() => done(), fail);
     };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
     link.start();
     process.stderr.write('{"event":"host_listening"}\n');
   });

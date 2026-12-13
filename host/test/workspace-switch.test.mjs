@@ -95,7 +95,9 @@ test('同名子目录：工作树摘要和切换通知使用根名，停止恢�
   assert.equal(await summary(), undefined);
   await w.send('/move');
   assert.equal((await w.confirm()).workspace_name, 'checked');
-  const tree = { kind: 'worktree', name: 'checked', available: true };
+  const worktree_id = w.state().workspace.worktreeId;
+  assert.match(worktree_id, /^[a-f0-9]{64}$/);
+  const tree = { kind: 'worktree', name: 'checked', available: true, worktree_id };
   assert.deepEqual(await summary(), tree);
   await w.restart();
   assert.deepEqual(await summary(), tree);

@@ -187,8 +187,11 @@ export const timelineSummaryToolEventSchema = strictObject({
   ...groupedTimelineBaseShape,
   kind: z.literal("tool"),
   ...summaryToolFields,
+  worktree_session_id: z.uuid().optional(),
   status: z.enum(["complete", "error", "interrupted"]),
-}).superRefine(matchingToolRef);
+}).superRefine(matchingToolRef).refine((event) => event.worktree_session_id === undefined ||
+  (event.tool === "worktree_create" && event.status === "complete" && event.session_id !== event.worktree_session_id),
+"worktree link requires a completed create result for another session");
 
 // 详情允许保存的较长字符串；整个文档先过预算门禁，再进入递归 schema。
 const toolDetailsJsonSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([

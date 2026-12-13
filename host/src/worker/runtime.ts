@@ -1,16 +1,24 @@
 import { realpathSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
+import { thinkingLevelSchema } from '@pi-deck/protocol/session';
+import { registerManagedWorktree } from '@yefengr/pi-worktree/managed';
+import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
+import { worktreeLoader } from './managed-worktree-loader.js';
 import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
 import { createHeadlessTheme } from './headless-theme.js';
 import type { WorkspaceLifecycle } from './workspace-lifecycle.js';
 import { resourceLoadFailed } from './session-reload.js';
 
-export type WorkerInit = { cwd: string; agentDir: string; sessionId: string; sessionPath?: string };
+export type WorkerInit = Omit<Extract<ParentMessage, { type: 'init' }>, 'type'>;
 export type Sdk = typeof import('@earendil-works/pi-coding-agent');
 
 export class MissingCredentials extends Error {}
+
+export function matchesDelegation(session: AgentSession, target: Delegation): boolean {
+  return session.model?.provider === target.provider && session.model.id === target.model && session.thinkingLevel === target.thinking;
+}
 
 export async function planSession(init: WorkerInit): Promise<{ sdk: Sdk; fresh?: SessionManager; planned: string }> {
   if (realpathSync.native(process.cwd()) !== init.cwd || process.env.PI_CODING_AGENT_DIR !== init.agentDir) throw new Error('invalid context');
@@ -37,6 +45,7 @@ function configureModelProxy(value: string | undefined): void {
 }
 
 export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: string, fresh: SessionManager | undefined, hooks: RuntimeHooks): Promise<AgentSessionRuntime> {
+  if (init.delegation && (!fresh || init.sessionPath)) throw new Error('delegation requires a new session');
   const sessionManager = fresh ?? sdk.SessionManager.open(nativePath);
   if (realpathSync.native(sessionManager.getCwd()) !== init.cwd || sessionManager.getSessionId() !== init.sessionId ||
       sessionManager.getSessionFile() !== nativePath) throw new Error('invalid native target');
@@ -70,20 +79,37 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
     const services = await sdk.createAgentSessionServices({
       cwd, agentDir, settingsManager,
       // 宿主持有总线，先绑定再加载扩展；/reload 仅注销旧扩展的订阅，不会注销宿主。
-      resourceLoaderOptions: { eventBus: hooks.workspace.bus(sdk, nextId), extensionFactories: [
-        { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
-          pi.on('input', (event) => { hooks.input?.(event.source); });
-          if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));
-          pi.events.on('pi-deck:status', (payload) => hooks.status?.(payload));
-        } },
-        { name: 'codemode', factory: sdk.createCodemodeExtension(), builtin: true, replaceable: true },
-        { name: 'tool-search', factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },
-        { name: 'mcp', factory: sdk.createMcpExtension(), builtin: true, replaceable: true },
-      ] },
+      resourceLoaderOptions: {
+        ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
+        eventBus: hooks.workspace.bus(sdk, nextId),
+        extensionFactories: [
+          registerManagedWorktree,
+          { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
+            pi.on('input', (event) => { hooks.input?.(event.source); });
+            if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));
+            pi.events.on('pi-deck:status', (payload) => hooks.status?.(payload));
+          } },
+          { name: 'codemode', factory: sdk.createCodemodeExtension(), builtin: true, replaceable: true },
+          { name: 'tool-search', factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },
+          { name: 'mcp', factory: sdk.createMcpExtension(), builtin: true, replaceable: true },
+        ],
+      },
     });
     const patterns = settingsManager.getEnabledModels();
     const scopedModels = patterns?.length ? (await sdk.resolveModelScopeWithDiagnostics(patterns, services.modelRuntime)).scopedModels : undefined;
-    const resolved = await sdk.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, scopedModels });
+    const target = sessionManager === fresh ? init.delegation : undefined;
+    let selection;
+    if (target) {
+      const models = scopedModels ? scopedModels.map(({ model }) => model) : await services.modelRuntime.getAvailable(target.provider);
+      const model = models.find((candidate) => candidate.provider === target.provider && candidate.id === target.model);
+      if (!model || !await services.modelRuntime.checkAuth(model.provider)) throw new MissingCredentials();
+      selection = { model, thinkingLevel: thinkingLevelSchema.parse(target.thinking) };
+    }
+    const resolved = await sdk.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, scopedModels, ...selection });
+    if (target && !matchesDelegation(resolved.session, target)) {
+      resolved.session.dispose();
+      throw new Error('unsupported delegation');
+    }
     return { ...resolved, services, diagnostics: services.diagnostics };
   }, { cwd: init.cwd, agentDir: init.agentDir, sessionManager, sessionStartEvent: { type: 'session_start', reason: init.sessionPath ? 'resume' : 'startup' } });
 }

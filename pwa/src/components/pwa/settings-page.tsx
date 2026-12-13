@@ -42,6 +42,8 @@ type SettingsPageProps = {
   extensionTarget: string | null;
   onSave: (value: string) => Promise<void>;
   onBack: () => void;
+  onOpenWorktrees?: () => void;
+  worktreesOpen?: boolean;
   /** 返回按钮的可访问名称随来源为「返回导航」或「返回工作区」。 */
   backLabel: string;
   onClearData: () => void;
@@ -67,7 +69,7 @@ function PersistedSettingsPage(props: Omit<SettingsPageProps, "preferences">) {
   return <SettingsPageContent {...props} preferences={{ language: preference, setLanguage: setLanguagePreference, enterSends, setEnterSends, showSessionStatusCard, setShowSessionStatusCard, textSize, setTextSize, textSizeFollowsSystem: followsSystem }} />;
 }
 
-function SettingsPageContent({ preferences, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
+function SettingsPageContent({ preferences, viewportDiagnostics = false, viewportDiagnosticsOnline = false, relayUrl, defaultRelayUrl, relayVersion, relayStatus, extensionVersion, extensionStatus, extensionTarget, onSave, onBack, onOpenWorktrees, worktreesOpen, backLabel, onClearData, onResetSettings, onRefreshApp = refreshPwaApp, onShowShortcuts, titleRef }: Omit<SettingsPageProps, "preferences"> & { preferences: SettingsPagePreferences }) {
   const [value, setValue] = useState(relayUrl);
   const [saving, setSaving] = useState(false);
   const savePendingRef = useRef(false);
@@ -107,14 +109,14 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
     }
   };
 
-  return <div className="pwa-settings-page">
+  return <div className="pwa-settings-page" hidden={worktreesOpen}>
     <div className="pwa-status-bar-shield" aria-hidden="true" />
     <div className="pwa-settings-inner">
       <header className="pwa-settings-header">
         <Button className="pwa-settings-back" variant="transparent" type="button" onClick={onBack} aria-label={backLabel} title={backLabel} leftSection={<ChevronLeft size={16} aria-hidden="true" />}>
           <span className="pwa-settings-back-label">{backLabel}</span>
         </Button>
-        <h1 id="pwa-settings-title" className="pwa-settings-title" ref={titleRef} tabIndex={-1}>{s.title}</h1>
+        <h1 id={worktreesOpen ? undefined : "pwa-settings-title"} className="pwa-settings-title" ref={titleRef} tabIndex={-1}>{s.title}</h1>
       </header>
       <InstallSettingsSection />
       <section className="pwa-settings-section" aria-labelledby="pwa-appearance-heading">
@@ -144,6 +146,10 @@ function SettingsPageContent({ preferences, viewportDiagnostics = false, viewpor
         <h2 id="pwa-workspace-heading" className="pwa-settings-section-title">{s.workspace}</h2>
         <div className="pwa-card pwa-settings-group">
           <Switch className="pwa-settings-row pwa-settings-switch" size="md" labelPosition="left" checked={showSessionStatusCard} onChange={(event) => setShowSessionStatusCard(event.currentTarget.checked)} label={s.showSessionStatus} description={s.showSessionStatusHint} />
+          {onOpenWorktrees ? <UnstyledButton data-testid="settings-worktrees" className="pwa-settings-row pwa-settings-row-button" type="button" onClick={onOpenWorktrees}>
+            <span className="pwa-settings-row-label">{t.workspace.manageWorktrees}</span>
+            <ChevronRight className="pwa-settings-row-chevron" size={16} aria-hidden="true" />
+          </UnstyledButton> : null}
         </div>
       </section>
       <section className="pwa-settings-section" aria-labelledby="pwa-language-heading">

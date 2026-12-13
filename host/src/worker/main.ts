@@ -2,10 +2,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
-import { displayNameSchema } from '@pi-deck/protocol/outer';
+import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
 import { encodeServerFrameV2, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
-import { SESSION_BYTES, type WorkerMessage } from '../daemon/supervisor-ipc.js';
-import { bindRuntime, createRuntime, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
+import { delegationSchema, SESSION_BYTES, worktreeTaskSchema, type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
+import { bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError, unsupportedUiNotice } from './session.js';
 import { WorkerConversation } from './conversation.js';
 import { WorkspaceLifecycle } from './workspace-lifecycle.js';
@@ -18,7 +18,11 @@ const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
 const ownerId = z.string().length(44);
 const ipc = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('init'), cwd: pathname, agentDir: pathname, sessionId: z.string().uuid(), sessionPath: pathname.optional() }),
+  z.strictObject({ type: z.literal('init'), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
+    delegation: delegationSchema.optional() }),
+  z.strictObject({ type: z.literal('worktree_reply'), id: z.uuid(), text: z.string().min(1).max(SESSION_BYTES),
+    details: z.record(z.string(), z.unknown()).optional() }),
+  z.strictObject({ type: z.literal('worktree_prompt'), id: z.uuid(), ownerId: identitySchema, sessionId: z.uuid(), task: worktreeTaskSchema }),
   z.strictObject({ type: z.literal('grant'), sessionPath: pathname }),
   z.strictObject({ type: z.literal('task'), id: token, ownerId, ct: z.string().min(1).max(SESSION_BYTES), trafficClass: z.enum(['normal', 'bulk']) }),
   z.strictObject({ type: z.literal('permit'), id: token, allowed: z.boolean() }),
@@ -58,6 +62,8 @@ class Worker {
   private active?: Active;
   private readonly activeScope = new AsyncLocalStorage<Active>();
   private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; revoked: boolean };
+  private delegationId?: string;
+  private acceptingDelegation = false;
   private ready = false;
   private stopping = false;
   private uiNoticeSent = false;
@@ -97,6 +103,8 @@ class Worker {
         return;
       case 'push_ack': this.pushes.acknowledge(msg.id, msg.accepted); return;
       case 'workspace_grant': this.workspace.grant(msg); return;
+      case 'worktree_reply': this.workspace.replyWorktree(msg); return;
+      case 'worktree_prompt': void this.delegate(msg); return;
       case 'replace_grant':
         if (this.active?.task.id === msg.id) this.active.lease?.(msg.allowed);
         return;
@@ -105,7 +113,11 @@ class Worker {
         return;
       case 'revoke':
         this.pushes.cancel(msg.ownerId);
-        if (this.turn?.owner === msg.ownerId) { this.turn.revoked = true; this.turn.finishPermit?.(false); }
+        if (this.turn?.owner === msg.ownerId) {
+          this.turn.revoked = true;
+          this.turn.finishPermit?.(false);
+          this.workspace.cancelWorktree();
+        }
         this.conversation?.revoke(msg.ownerId);
         if (this.active?.task.ownerId === msg.ownerId) this.cancel(this.active);
         return;
@@ -151,10 +163,26 @@ class Worker {
     });
     if (this.stopping) return;
     if (!this.runtime.session.model) throw new MissingCredentials();
+    if (init.delegation && !matchesDelegation(this.runtime.session, init.delegation)) throw new Error('delegation changed');
     this.ready = true;
     const sessionName = readSessionName(this.runtime.session);
     await this.send({ type: 'ready', sessionId: this.runtime.session.sessionId, sessionPath: path,
       ...(sessionName === undefined ? {} : { sessionName }) });
+  }
+
+  private async delegate(msg: Extract<ParentMessage, { type: 'worktree_prompt' }>): Promise<void> {
+    if (this.delegationId === msg.id) return;
+    const session = this.runtime?.session;
+    if (!this.ready || !session || !this.conversation || !this.init?.delegation || this.delegationId ||
+        msg.sessionId !== this.init.sessionId || session.sessionId !== msg.sessionId || !matchesDelegation(session, this.init.delegation)) {
+      await this.send({ type: 'worktree_accepted', id: msg.id, accepted: false });
+      return;
+    }
+    this.delegationId = msg.id;
+    this.acceptingDelegation = true;
+    const accepted = await this.conversation.delegate(msg.ownerId, msg.id, msg.task).catch(() => false);
+    this.acceptingDelegation = false;
+    if (!this.stopping) await this.send({ type: 'worktree_accepted', id: msg.id, accepted });
   }
 
   private async execute(active: Active): Promise<void> {
@@ -168,7 +196,9 @@ class Worker {
       let result: ServerFrame | undefined;
       try {
         const advanced = conversation?.isAdvanced(frame.channel_id, owner) === true;
-        if (this.workspace.switching) {
+        if (this.acceptingDelegation && (frame.type === 'model_set' || frame.type === 'thinking_set')) {
+          result = sessionError(frame, 'unsupported_type', '正在投递工作树任务');
+        } else if (this.workspace.switching || (this.workspace.removing && frame.type === 'user_message')) {
           result = frame.type === 'user_message'
             ? { ...conversation!.replyScope(frame), type: 'user_message_status', session_id: frame.session_id, leaf_id: frame.leaf_id,
                 client_request_id: frame.client_request_id, status: 'rejected', code: 'unavailable', retryable: true }
@@ -320,6 +350,7 @@ class Worker {
   async stop(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    this.workspace.cancelWorktree(false);
     this.turn?.finishPermit?.(false);
     this.conversation?.cancel();
     const active = this.active;

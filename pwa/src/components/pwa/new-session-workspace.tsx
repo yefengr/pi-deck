@@ -1,7 +1,9 @@
 import { ActionIcon, Button, Menu, Textarea, UnstyledButton } from "@mantine/core";
 import { ArrowUp, Check, ChevronDown, Computer, Folder, LoaderCircle } from "lucide-react";
 import { useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
-import type { ProjectSummary } from "@pi-deck/protocol/control";
+import type { ProjectSummary, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { ControlClient } from "@/lib/control/control-client";
+import { WorktreePicker } from "./worktree-picker";
 import { BrandMark } from "@/components/pwa/brand-mark";
 import { useComposerOverlay } from "@/components/pwa/composer-overlay";
 import { usePwaMenuTransition } from "@/components/pwa/use-pwa-motion";
@@ -43,9 +45,14 @@ export function resolveNewSessionTarget(preference: NewSessionTarget | null, dev
   return { deviceId: selected.device.deviceId, projectId: project?.project_id ?? null };
 }
 
-type TargetSelectionTrayProps = Omit<NewSessionWorkspaceProps, "onManage" | "contentRef"> & { disabled?: boolean };
+type TargetSelectionTrayProps = Omit<NewSessionWorkspaceProps, "onManage" | "contentRef"> & {
+  disabled?: boolean;
+  client?: ControlClient | null;
+  worktree?: WorktreeSummary;
+  onWorktreeChange?: (next: WorktreeSummary | undefined) => void;
+};
 
-export function TargetSelectionTray({ target, devices, onSelect, onMore, disabled = false }: TargetSelectionTrayProps) {
+export function TargetSelectionTray({ target, devices, onSelect, onMore, disabled = false, client, worktree, onWorktreeChange }: TargetSelectionTrayProps) {
   const { t } = useI18n();
   const { opened, providerId, setOpened, closeIfCurrent } = useComposerOverlay();
   const floatingMiddlewares = useFloatingSafeMiddlewares();
@@ -99,6 +106,8 @@ export function TargetSelectionTray({ target, devices, onSelect, onMore, disable
           {selected?.more ? <Menu.Item data-testid="chat-more-projects" closeMenuOnClick={false} disabled={selected.loading || !selected.online} onClick={() => onMore(selected.device.deviceId)}>{t.chat.moreProjects}</Menu.Item> : null}
         </Menu.Dropdown>
       </Menu>
+      {onWorktreeChange ? <WorktreePicker client={client ?? null} projectId={project?.project_id ?? ""} value={worktree}
+        onChange={onWorktreeChange} disabled={disabled} /> : null}
     </div>
   </div></div>;
 }

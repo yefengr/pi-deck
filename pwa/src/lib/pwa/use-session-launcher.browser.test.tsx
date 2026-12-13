@@ -150,6 +150,42 @@ test("uses the existing reader channel, admits a same-tick start once, and does 
   expect(getClient(DEVICE)).toBe(client);
 });
 
+test("binds worktree starts and resumes to the requested tree, and only settles a matching receipt or direct refusal", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const workspace = { kind: "worktree" as const, name: "feature", available: true, worktree_id: "a".repeat(64) };
+  const ready = { ...READY, workspace };
+  const launcher = app.get().launcher;
+  const progress = vi.fn();
+  const start = launcher.start(DEVICE, PROJECT, progress, workspace.worktree_id);
+  const main = launcher.start(DEVICE, PROJECT);
+  const [requested, normal] = relay.requests("start_slot");
+  expect(requested.request).toMatchObject({ worktree_id: workspace.worktree_id });
+  expect(normal.request).not.toHaveProperty("worktree_id");
+  relay.reply(requested, { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: READY } });
+  relay.reply(normal, { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: ready } });
+  await Promise.resolve();
+  expect(progress).toHaveBeenCalledExactlyOnceWith(requested.request.request_id);
+  expect(pending()).toHaveLength(2);
+  relay.reply(requested, { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: ready } });
+  relay.reply(normal, { type: "start_slot_result", status: "error", error: { code: "unauthorized" } });
+  await expect(start).resolves.toEqual(ready);
+  await expect(main).resolves.toBeNull();
+  expect(pending()).toHaveLength(1);
+  const refused = launcher.start(DEVICE, PROJECT, progress, workspace.worktree_id);
+  relay.reply(relay.requests("start_slot")[2], { type: "start_slot_result", status: "error", error: { code: "slot_active" } });
+  await expect(refused).resolves.toBeNull();
+  expect(progress).toHaveBeenLastCalledWith(null, "slot_active");
+  expect(pending()).toHaveLength(1);
+  await expect(launcher.resume(DEVICE, { ...STOPPED, workspace: { ...workspace, busy: true } })).resolves.toBeNull();
+  expect(relay.requests("resume_slot")).toHaveLength(0);
+  const resume = launcher.resume(DEVICE, { ...STOPPED, workspace });
+  relay.reply(relay.requests("resume_slot")[0], { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  await expect(resume).resolves.toBeNull();
+  expect(pending()).toHaveLength(2);
+  await app.unmount();
+});
+
 test("reload and reconnect silently check the original Owner's request once per channel, without a new start", async () => {
   const initial = await mount();
   const start = initial.get().launcher.start(DEVICE, PROJECT);
@@ -359,14 +395,15 @@ test("a Control v1 query settles a resumed slot even if its current session chan
 test("keeps mismatched project and unconfirmed rejection, settles a matched result with no usable runtime without handing it off", async () => {
   const app = await mount();
   const { relay } = app;
-  const starting = app.get().launcher.start(DEVICE, PROJECT);
-  const [original] = relay.requests("start_slot");
-  relay.reply(original, { type: "start_slot_result", status: "ok", result: { operation: "start_slot", slot: { ...READY, project_id: OTHER_PROJECT } } });
-  await expect(starting).resolves.toBeNull();
+  // ControlClient 已在传输层忽略错投。直接注入错误结果，单独验证 launcher 的第二道门禁。
+  const client = app.get().reader.getControlClient(DEVICE)!;
+  const start = vi.spyOn(client, "startSlot").mockResolvedValueOnce({ operation: "start_slot", slot: { ...READY, project_id: OTHER_PROJECT } });
+  await expect(app.get().launcher.start(DEVICE, PROJECT)).resolves.toBeNull();
+  start.mockRestore();
   expect(app.onError).toHaveBeenLastCalledWith("unknown");
 
   const rejected = app.get().launcher.start(DEVICE, OTHER_PROJECT);
-  relay.reply(relay.requests("start_slot")[1], { type: "start_slot_result", status: "error", error: { code: "unauthorized" } });
+  relay.reply(relay.requests("start_slot")[0], { type: "start_slot_result", status: "error", error: { code: "unauthorized" } });
   await expect(rejected).resolves.toBeNull();
   expect(pending()).toHaveLength(2);
   expect(app.onError).toHaveBeenLastCalledWith("unauthorized");

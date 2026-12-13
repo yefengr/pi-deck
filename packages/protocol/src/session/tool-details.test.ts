@@ -16,9 +16,21 @@ describe("tool details protocol", () => {
     expect(timelineEventSchema.safeParse(base).success).toBe(false);
   });
 
+  it("only links a completed worktree creation to a different native session", () => {
+    const event = { ...summary, tool: "worktree_create", session_id: "af4b6495-b4a1-4fd7-8103-dc8bb3c235ce",
+      worktree_session_id: "ba995f20-2db4-4ac8-9602-041e16a73a54" };
+    expect(timelineEventSchema.parse(event)).toEqual(event);
+    for (const invalid of [{ tool: "worktree_list" }, { status: "error" }, { status: "interrupted" },
+      { worktree_session_id: event.session_id }, { worktree_session_id: "unverified" }]) {
+      expect(timelineEventSchema.safeParse({ ...event, ...invalid }).success).toBe(false);
+    }
+  });
+
   it("allows lightweight preparation without broadcasting parameters or output", () => {
     const partial = { ...scope, type: "timeline_partial", group_id: "group", partial_id: "partial", kind: "tool", tool: "bash", tool_call_id: "tool-call", representation: "summary", tool_ref: toolRef, summary: { action: "execute" }, status: "preparing" };
     expect(timelinePartialSchema.safeParse(partial).success).toBe(true);
+    expect(timelinePartialSchema.safeParse({ ...partial, tool: "worktree_create",
+      worktree_session_id: "ba995f20-2db4-4ac8-9602-041e16a73a54" }).success).toBe(false);
     expect(timelinePartialSchema.safeParse({ ...partial, blocks: [{ type: "text", text: "output" }] }).success).toBe(false);
   });
 

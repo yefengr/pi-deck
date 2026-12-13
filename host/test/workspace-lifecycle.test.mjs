@@ -7,7 +7,7 @@ import test from 'node:test';
 import { WorkspaceLifecycle } from '../dist/worker/workspace-lifecycle.js';
 
 function lifecycle() {
-  const session = { sessionId: randomUUID() };
+  const session = { sessionId: randomUUID(), model: { provider: 'local', id: 'fixture' }, thinkingLevel: 'high' };
   const cwd = realpathSync.native(process.cwd());
   const file = join(cwd, 'not-read.jsonl');
   const entered = Promise.withResolvers();
@@ -22,13 +22,74 @@ function lifecycle() {
     send: async message => {
       messages.push(message.request?.action ?? message.type);
       if (message.type === 'workspace') workspace.grant({ id: message.id, allowed: true, cwd, sessionId: randomUUID() });
+      if (message.type === 'worktree_request') entered.resolve(message);
     },
     push: async () => true,
   });
   const turn = { id: randomUUID(), owner: 'owner', revoked: false };
   const bus = workspace.bus({ createEventBus: () => new EventEmitter() }, session.sessionId);
-  return { workspace, turn, messages, entered, hook, bus, cwd, locked: () => locked, open: () => workspace.open(session, file) };
+  const request = (request, signal) => {
+    let claim;
+    bus.emit('pi:worktree:request', { request, signal, claim: (reply) => { claim = reply; } });
+    assert.ok(claim instanceof Promise);
+    return claim;
+  };
+  return { workspace, turn, messages, entered, hook, bus, cwd, request, session, conversation, locked: () => locked, open: () => workspace.open(session, file) };
 }
+
+test('只认领活动回合的工作树请求，绑定真实来源，拒绝自报路径和迟到响应', async () => {
+  const w = lifecycle();
+  await assert.rejects(w.request({ action: 'list' }), /未获/);
+  await w.workspace.run(w.turn, async () => {
+    await assert.rejects(w.request({ action: 'list', cwd: w.cwd }), /无效/);
+    const request = w.request({ action: 'list' });
+    const message = await w.entered.promise;
+    assert.equal(message.turnId, w.turn.id);
+    assert.equal(message.sessionId, w.session.sessionId);
+    assert.deepEqual(message.model, { provider: 'local', model: 'fixture', thinking: 'high' });
+    w.workspace.replyWorktree({ id: randomUUID(), text: 'stale' });
+    w.workspace.replyWorktree({ id: message.id, text: 'OK', details: { items: [] } });
+    assert.deepEqual(await request, { text: 'OK', details: { items: [] } });
+  });
+  assert.deepEqual(w.messages, ['list']);
+});
+
+test('清理期间拒绝并发任务，取消后解锁且只通知一次；有排队任务时不发请求', async () => {
+  const w = lifecycle();
+  const abort = new AbortController();
+  const remove = { action: 'remove', worktreeId: '1'.repeat(64), confirmed: true };
+  await w.workspace.run(w.turn, async () => {
+    const pending = w.request(remove, abort.signal);
+    const message = await w.entered.promise;
+    assert.equal(w.locked(), true);
+    assert.equal(w.workspace.removing, true);
+    await assert.rejects(w.open(), /busy/);
+    abort.abort();
+    w.workspace.replyWorktree({ id: message.id, text: 'stale' });
+    await assert.rejects(pending, /未收到/);
+    assert.equal(w.locked(), false);
+    assert.equal(w.workspace.removing, false);
+    w.conversation.lockSwitch = () => false;
+    await assert.rejects(w.request(remove), /其他任务/);
+  });
+  assert.deepEqual(w.messages, ['remove', 'worktree_cancel']);
+});
+
+test('工作树请求超时后通知主机，离开回合前撤销未等待的请求', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = lifecycle();
+  let orphan;
+  await w.workspace.run(w.turn, async () => {
+    const pending = w.request({ action: 'list' });
+    await w.entered.promise;
+    t.mock.timers.tick(121_000);
+    await assert.rejects(pending, /未收到/);
+    orphan = w.request({ action: 'list' });
+    await Promise.resolve();
+  });
+  await assert.rejects(orphan, /未收到/);
+  assert.deepEqual(w.messages, ['list', 'worktree_cancel', 'list', 'worktree_cancel']);
+});
 
 test('SDK 钩子尚未结算时超时只触发受控停止，不提前解锁或撤销目标预留', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

@@ -53,6 +53,7 @@ export const LEAF = "leaf-demo";
 const SENDER = "demo-sender";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const STOPPED_AT = DEMO_BASE_MS - HOUR;
 const defaultConnectionTiming = { ...CONNECTION_HINT_TIMING };
 export const HISTORY_TITLE = "给 README 补充自托管说明";
 export const HISTORY_REPLY = "已补充自托管步骤，重新部署时可沿用现有数据卷。";
@@ -88,6 +89,16 @@ const harness = vi.hoisted(() => ({
   unnamed: false,
   replacedSessionId: undefined as string | undefined,
 }));
+
+function offlineSlot(state: NonNullable<SessionWorkspaceOptions["offlineSlot"]>): SlotSummary {
+  const slot = { ...OFFLINE_SLOT, state, ...(state === "stopped" ? { session_name: STOPPED_TITLE } : {}) };
+  if (harness.worktree === "removed") return {
+    ...slot, source_session_id: SESSION,
+    workspace: { kind: "worktree", name: "lock-check", worktree_id: "a".repeat(64), available: false, removed: true, branch_status: "preserved" },
+  };
+  if (harness.worktree === "unavailable") return { ...slot, workspace: { kind: "worktree", name: "login-fix", available: false } };
+  return slot;
+}
 
 vi.mock("@/lib/pi-deck/relay-client", () => ({
   RelayClient: class implements DemoRelay {
@@ -128,10 +139,10 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       const response: ControlResponse | null = request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
-          items: harness.offlineSlot ? [...slots, { ...OFFLINE_SLOT, state: harness.offlineSlot,
-            ...(harness.worktree === "unavailable" ? { workspace: { kind: "worktree" as const, name: "login-fix", available: false } } : {}),
-            ...(harness.offlineSlot === "stopped" ? { session_name: STOPPED_TITLE } : {}) }] : slots,
-        } } : null;
+          items: harness.offlineSlot ? [...slots, offlineSlot(harness.offlineSlot)] : slots,
+        } } : request.type === "read_session_history" && harness.offlineSlot === "stopped" && request.slot_id === OFFLINE_SLOT.slot_id && request.session_id === OFFLINE_SLOT.session_id
+          ? { ...header, type: "read_session_history_result", result: { session_id: request.session_id, leaf_id: LEAF, fragments: [],
+            events: turn(request.session_id, harness.worktree === "removed" ? DEMO_BASE_MS - MINUTE : STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY) } } : null;
       if (!response) return false;
       queueMicrotask(() => this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response) }));
       return true;
@@ -232,6 +243,16 @@ export function loginConversation() {
   return turn(SESSION, DEMO_BASE_MS - 5 * MINUTE, "登录接口偶尔会超时，帮我查一下原因并修复。", `${LIVE_MARKER}\n\n**原因**：刷新令牌时会等待会话锁，另一个请求长时间持锁就会拖到网关超时。\n\n**改动**：给 \`refreshSession\` 的锁等待加上 2 秒上限。超时后返回 \`409\`，让客户端重试。\n\n**验证**：\`pnpm test session\` 12 项全部通过，包括新增的并发刷新用例。`);
 }
 
+export function delegationConversation(): SequencedTimelineEvent[] {
+  const timestamp = DEMO_BASE_MS - 5 * MINUTE;
+  const [question, answer, end] = turn(SESSION, timestamp, "开一个独立工作树，检查刷新令牌时会话锁的释放路径。",
+    "已在 `lock-check` 中启动独立会话。这里可以继续讨论登录超时的重试策略。");
+  return [question!, { session_id: SESSION, leaf_id: LEAF, timestamp: timestamp + 1000, kind: "tool", group_id: "reply-turn",
+    event_id: "created-tree", event_seq: 2, tool_call_id: "create", tool: "worktree_create", status: "complete", representation: "summary",
+    tool_ref: { tool_call_id: "create", call_entry_id: "request-tree" }, summary: { action: "other" }, worktree_session_id: OFFLINE_SLOT.session_id },
+  { ...answer!, event_seq: 3 }, { ...end!, event_seq: 4 }];
+}
+
 export function unnamedConversation() {
   return turn(SESSION, DEMO_BASE_MS - 5 * MINUTE, UNNAMED_QUESTION, "本周已完成登录超时修复和回归验证。下周先核对预发环境和回滚方案。");
 }
@@ -297,14 +318,15 @@ export function orderConversation() {
   return turn(API_SESSION, DEMO_BASE_MS - 2 * MINUTE, "把订单导出改成分批写入，先验证内存占用。", RUN_MARKER, false);
 }
 
-async function seedWorkspace({ history = true, offlineSlot }: SessionWorkspaceOptions) {
+async function seedWorkspace({ history = true, offlineSlot, worktree }: SessionWorkspaceOptions) {
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
   const identity = await generateOwnerKeyPair();
   await db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: DEMO_BASE_MS });
   await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, nickname: "工作电脑", relayUrl: RELAY_URL, pairedAt: new Date(DEMO_BASE_MS).toISOString() });
-  if (offlineSlot === "stopped") {
-    await saveHistory(OFFLINE_SLOT.session_id, DEMO_BASE_MS - HOUR, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
+  // 移除场景从空缓存点击来源链接，经真实控制客户端只读回查。
+  if (offlineSlot === "stopped" && worktree !== "removed") {
+    await saveHistory(OFFLINE_SLOT.session_id, STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
   }
   if (!history) return;
   await Promise.all([
@@ -326,7 +348,7 @@ type SessionWorkspaceOptions = {
   largeText?: boolean;
   offline?: boolean;
   offlineSlot?: "stopped" | "unknown";
-  worktree?: "switch" | "unavailable" | "long";
+  worktree?: "switch" | "unavailable" | "removed" | "long";
   history?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
   resumeDraft?: string;

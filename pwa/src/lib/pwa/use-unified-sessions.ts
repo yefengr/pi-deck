@@ -6,6 +6,7 @@ import type { TimelineSessionSummary } from "./timeline-store";
 import { SessionStopProjection, matchesStopTarget, type StopTarget } from "./session-stop-projection";
 import {
   buildUnifiedSessions,
+  workspaceReadOnly,
   type PairedSessionDevice,
   type UnifiedSessionCompletions,
   type UnifiedSessionDeviceRead,
@@ -311,6 +312,8 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, c
   const blocksSessionWrites = useCallback((target: StopTarget) => {
     const reader = readers.current.get(target.deviceId);
     if (!reader || reader.closed) return false;
+    const current = reader.slots.items.find((slot) => slot.slot_id === target.endpointId && slot.runtime_instance_id === target.runtimeInstanceId);
+    if (current?.workspace?.kind === "worktree" && workspaceReadOnly(current.workspace)) return true;
     return reader.stops.residualRuntimes.get(target.endpointId) === target.runtimeInstanceId || reader.stops.pendingSlots.some((slot) =>
       slot.runtime_instance_id && matchesStopTarget({ deviceId: target.deviceId, endpointId: slot.slot_id,
         runtimeInstanceId: slot.runtime_instance_id, sessionId: slot.session_id }, target));

@@ -5,8 +5,8 @@ import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type Serv
 export type ReloadRequest = Extract<ClientFrame, { type: 'session_reload' }>;
 type ReloadOutcome = 'completed' | typeof SESSION_RELOAD_BUSY | typeof SESSION_RELOAD_FAILED;
 
-export function sdkReloadBusy(session: AgentSession): boolean {
-  return session.isStreaming || session.isCompacting || session.isRetrying
+export function sdkReloadBusy(session: AgentSession, allowActiveTool = false): boolean {
+  return (!allowActiveTool && session.isStreaming) || session.isCompacting || session.isRetrying
     || session.getSteeringMessages().length > 0 || session.getFollowUpMessages().length > 0;
 }
 

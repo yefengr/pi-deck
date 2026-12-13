@@ -71,7 +71,7 @@ function ChatSessionRow({ row, deviceName, chat, rowRef, onRowFocus }: { row: Un
   const selected = row.key === chat.selectedKey;
   const normalizedProjectName = row.projectName?.trim();
   const project = normalizedProjectName !== row.title.trim() ? normalizedProjectName : undefined;
-  const detail = sessionLocation(deviceName, project, row.slot?.workspace, t.sessionStatus.worktree);
+  const detail = sessionLocation(deviceName, project, row.slot?.workspace, t.sessionStatus.worktree, row.launchWorktreeName);
   const actions: SessionAction[] = [];
   if (chat.onRename && chat.canRename?.(row)) actions.push({ kind: "renameSession", run: (origin) => chat.onRename?.(row, origin) });
   if (row.canStop) actions.push({ kind: "stop", run: () => chat.onStop(row) });

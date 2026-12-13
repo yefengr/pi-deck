@@ -9,6 +9,7 @@ import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
 import { Store } from '../dist/daemon/store.js';
 import { SlotJournal, slotSummary } from '../dist/daemon/supervisor-journal.js';
 import { authorizeWorkspace } from '../dist/daemon/workspace.js';
+import { WorktreeService } from '../dist/daemon/worktree-service.js';
 
 function setup(t) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-workspaces-'));
@@ -54,7 +55,8 @@ function setup(t) {
   const reserve = { action: 'reserve', cwd: sub, sessionId: randomUUID(), sessionDir };
   const remove = { action: 'remove', cwd: target };
   const release = { action: 'release' };
-  return { a, b, project, authorize, move, addProject, addSlot, journal, remove, reserve, release, target, sub, root, marker, git };
+  return { a, b, project, authorize, move, addProject, addSlot, journal, remove, reserve, release, target, sub, root, marker, git,
+    store, sessions, identities };
 }
 
 const occupied = { code: 'request_conflict' };
@@ -84,7 +86,9 @@ test('迁入预留与移除保护双向互斥，子目录启动、恢复与已�
   assert.throws(() => move(b, remove), occupied);
   const acquired = move(a, { ...open, action: 'activate', cwd: f.sub, sessionId: stopped.session_id });
   assert.equal(acquired.workspace.cwd, f.sub);
-  assert.deepEqual(slotSummary(acquired).workspace, { kind: 'worktree', name: 'review', available: true });
+  const worktree_id = stopped.workspace.worktreeId;
+  assert.match(worktree_id, /^[a-f0-9]{64}$/);
+  assert.deepEqual(slotSummary(acquired).workspace, { kind: 'worktree', name: 'review', available: true, worktree_id });
   assert.deepEqual(slotSummary(f.addSlot(f.authorize(f.project.cwd))).workspace, { kind: 'main', name: 'nested', available: true });
   assert.throws(() => f.journal.prepareResume(stopped), occupied);
   assert.throws(() => move(b, remove), occupied);
@@ -94,10 +98,33 @@ for (const state of ['starting', 'running', 'stopping', 'unknown']) {
   test(`工作树子目录 ${state} 写者阻止移除和接管`, (t) => {
     const f = setup(t);
     const other = f.addSlot(f.authorize(f.sub), state);
+    const code = state === 'unknown' ? 'slot_unknown' : 'slot_active';
+    assert.equal(f.journal.occupancy(f.target), code);
+    assert.throws(() => f.journal.prepareStart(f.project.project_id, f.authorize(f.target)), { code });
     assert.throws(() => f.move(f.a, f.remove), occupied);
     assert.throws(() => f.move(f.a, { action: 'open', sessionPath: other.sessionPath }), occupied);
   });
 }
+
+test('无法确认写者退出时工作树不可用，清理被拒绝且不改变 unknown 槽位', async (t) => {
+  const f = setup(t);
+  const owner = Buffer.alloc(32, 7).toString('base64');
+  f.store.update(draft => {
+    draft.aclRevision++;
+    draft.owners.push({ publicKey: owner, permissions: {} });
+  });
+  const unknown = f.addSlot(f.authorize(f.sub), 'unknown');
+  const service = new WorktreeService(f.store, f.journal, f.sessions, join(f.root, 'agent'),
+    { HOME: f.root, PATH: process.env.PATH }, f.identities);
+  const { project_id } = f.project;
+  const { items: [tree] } = await service.list(owner, project_id);
+  assert.equal(tree.status, 'unavailable');
+  await assert.rejects(service.write(owner, { type: 'remove_worktree', control_version: 1, project_id,
+    request_id: randomUUID(), channel_id: 'test', worktree_id: tree.worktree_id, head: tree.head, confirmed: true }),
+    { code: 'slot_unknown' });
+  assert.equal(f.journal.requireSlot(unknown.slot_id).state, 'unknown');
+  assert.equal(realpathSync(f.target), f.target);
+});
 
 test('已停止槽位不阻止清理，删除后历史文件仍在，同路径重建也不能恢复', (t) => {
   const f = setup(t);
@@ -105,7 +132,9 @@ test('已停止槽位不阻止清理，删除后历史文件仍在，同路径�
   f.move(f.a, f.remove);
   f.git(f.project.cwd, 'worktree', 'remove', f.target);
   f.move(f.a, f.release);
-  assert.deepEqual(slotSummary(stopped).workspace, { kind: 'worktree', name: 'review', available: false });
+  assert.deepEqual(slotSummary(stopped).workspace, {
+    kind: 'worktree', name: 'review', available: false, worktree_id: stopped.workspace.worktreeId,
+  });
   assert.throws(() => f.journal.prepareResume(stopped), { code: 'project_unavailable' });
   mkdirSync(f.sub, { recursive: true });
   assert.equal(slotSummary(stopped).workspace.available, false);
