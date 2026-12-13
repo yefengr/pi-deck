@@ -63,9 +63,10 @@ function prepareConsumer(directory, archive) {
   koffi: true
   protobufjs: false
   sharp: true
-# 与仓库相同：只放行本次 SDK 家族的精确版本，不关闭发布年龄门禁。
+# 工作树例外固定到本次核验的版本，不随 Host 升级自动放行新版本。
 minimumReleaseAgeExclude:
 ${SDK_RELEASE_AGE_EXCLUDES.map((specifier) => `  - '${specifier}'`).join('\n')}
+  - '${WORKTREE}@0.5.0'
 `);
   return directory;
 }
