@@ -280,7 +280,8 @@ function ProcessGroupHead({ group, state, summary, thinkingInHead, detailsId, se
   } else if (shown?.kind === "tool") {
     copy = <ToolCallCopy value={shown.value} />;
   } else {
-    copy = <span className="pwa-process-summary" title={summary.fullLabel}>{summary.fullLabel}</span>;
+    const thinkingOnly = group.entries.every(entry => entry.kind === "thinking");
+    copy = <span className="pwa-process-summary" data-thinking={thinkingOnly ? "" : undefined} title={summary.fullLabel}>{summary.fullLabel}</span>;
   }
   // 「+N」只在收起时补足看不到的并行工具；展开时明细已列出。
   if (!state.expanded && shown !== null && shown === active && state.additionalRunningTools > 0) {
