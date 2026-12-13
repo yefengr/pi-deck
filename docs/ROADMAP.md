@@ -27,7 +27,7 @@
 | B1 | 阶段 B | 非阻塞扩展反馈（`notify` / `setStatus` / `setWidget` / `setWorkingMessage`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B1） |
 | B2 | 阶段 B | 阻塞式扩展交互弹窗（`select` / `confirm` / `input` / `editor`） | P1 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（B2） |
 | B3 | 阶段 B | 通用宿主生命周期接入与工作树闭环 | P1 | 已完成 | [归档方案](plans/completed/20261211-host-lifecycle-workspaces.md) |
-| B4 | 阶段 B | 工作树与独立会话：统一创建、受管独占、安全清理及移除后只读回查 | P1 | 进行中 | [联合实施方案](plans/active/20261213-worktree-independent-sessions.md) · 待工作树包发布后完成[正式依赖验收](DEPLOYMENT.md#工作区生命周期配套切换) |
+| B4 | 阶段 B | 工作树与独立会话：统一创建、受管独占、安全清理及移除后只读回查 | P1 | 已完成 | [归档方案](plans/completed/20261213-worktree-independent-sessions.md) · [配套切换](DEPLOYMENT.md#工作区生命周期配套切换) |
 | C1 | 阶段 C | 会话树查看、分支切换与分叉（`/tree`、`/fork`、`/clone`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C1） |
 | C2 | 阶段 C | 零 Worker 只读历史与接管终端既有 Pi 会话（`/resume`） | P2 | 待开始 | [20261203-pi-parity-guide.md](plans/active/20261203-pi-parity-guide.md)（C2） |
 
