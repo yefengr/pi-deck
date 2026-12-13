@@ -1,0 +1,189 @@
+import { createHash } from 'node:crypto';
+import {
+  controlErrorCodeSchema, worktreeSummarySchema, type ControlRequest, type WorktreeRemoval, type WorktreeSummary,
+} from '@pi-deck/protocol/control';
+import { PersistentIdentities } from './filesystem-identity.js';
+import { DeckError, type Project, type Slot, type Store } from './store.js';
+import type { Workspace, WorktreeOperation } from './store-types.js';
+import { type SlotJournal } from './supervisor-journal.js';
+import { deferred, type Deferred } from './supervisor-process.js';
+import { authorizeWorkspace, contains, workspaceSummary } from './workspace.js';
+import { WorktreeGit, worktreeGone, type GitTree } from './worktree-git.js';
+
+export type WorktreeWrite = Extract<ControlRequest, { type: 'create_worktree' | 'remove_worktree' }>;
+type Cleanup = { slot: Slot; stop: () => Promise<void> };
+const OPERATION_TIMEOUT = 90_000;
+
+/** Git 的实际状态来自共享包；这里仅维护 Host 的授权、实例占用和会话关联。 */
+export class WorktreeService {
+  private readonly pending = new Map<AbortController, string>();
+  private readonly git: WorktreeGit;
+
+  constructor(
+    private readonly store: Store, private readonly journal: SlotJournal, private readonly sessionsRoot: string,
+    agentDir: string, env: NodeJS.ProcessEnv, private readonly identities = new PersistentIdentities(),
+  ) { this.git = new WorktreeGit(agentDir, env); }
+
+  cancel(owner?: string) {
+    for (const [controller, actor] of this.pending) if (!owner || actor === owner) controller.abort();
+  }
+
+  private guard(projectId: string, owner: string, signal?: AbortSignal): Project {
+    if (signal?.aborted) throw new DeckError('stale');
+    this.journal.assertOwner(owner);
+    return this.journal.checkProject(projectId);
+  }
+
+  private authorize(project: Project, tree: GitTree): Workspace {
+    const workspace = authorizeWorkspace(project, tree.root, this.sessionsRoot, this.identities, undefined, true);
+    if (workspace.worktreeId !== tree.id || tree.unavailable) throw new DeckError('worktree_unavailable');
+    return workspace;
+  }
+
+  async target(owner: string, projectId: string, id: string, signal?: AbortSignal) {
+    const project = this.guard(projectId, owner, signal);
+    const { trees } = await this.git.list(project);
+    const tree = trees.find((item) => item.id === id);
+    if (!tree) throw new DeckError('worktree_unavailable');
+    const workspace = this.authorize(this.guard(projectId, owner, signal), tree);
+    return { tree, workspace };
+  }
+
+  private summary(tree: GitTree): WorktreeSummary {
+    const occupancy = this.journal.occupancy(tree.root);
+    const busy = occupancy === 'slot_active' || this.journal.removing.has(tree.root);
+    const session_count = this.store.state.slots.filter(({ workspace }) => workspace?.worktreeId === tree.id).length;
+    return worktreeSummarySchema.parse({
+      worktree_id: tree.id, name: tree.name, head: tree.head, branch: tree.branch, locked: tree.locked, session_count,
+      status: tree.unavailable || occupancy === 'slot_unknown' ? 'unavailable' : busy ? 'busy' : tree.dirty ? 'dirty' : 'idle',
+    });
+  }
+
+  async list(owner: string, projectId: string) {
+    const project = this.guard(projectId, owner);
+    const { trees, hook } = await this.git.list(project);
+    this.guard(projectId, owner);
+    this.refresh(this.store.state.slots.filter((slot) => slot.project_id === projectId));
+    return { items: trees.map((tree) => this.summary(tree)), ...(hook ? { setup_hook_blob_id: hook } : {}) };
+  }
+
+  /** 列表缺项不是移除证明；只对已登记但身份失配的目标做 Git 复核。 */
+  refresh(slots: readonly Slot[]) {
+    const changes = new Map<string, Workspace>();
+    for (const { slot_id, workspace, project_id } of slots) {
+      if (workspace?.kind !== 'worktree' || workspace.removed || this.journal.removing.has(workspace.root)) continue;
+      try {
+        const available = workspaceSummary(workspace).available;
+        if (available && workspace.worktreeId) continue;
+        const project = this.journal.checkProject(project_id);
+        if (available) {
+          changes.set(slot_id, authorizeWorkspace(project, workspace.cwd, this.sessionsRoot, this.identities, workspace));
+        } else if (worktreeGone(project, workspace)) changes.set(slot_id, { ...workspace, removed: true });
+      } catch { /* 卷或 Git 暂不可达时保留登记，不能把历史永久标成移除。 */ }
+    }
+    if (changes.size) this.store.update(({ slots }) => {
+      for (const slot of slots) {
+        const update = changes.get(slot.slot_id);
+        if (update) slot.workspace = update;
+      }
+    });
+  }
+
+  busy(slot: Slot): boolean {
+    const workspace = slot.workspace;
+    return workspace?.kind === 'worktree' && !workspace.removed &&
+      (this.journal.removing.has(workspace.root) || !!this.journal.occupancy(workspace.root, slot.slot_id));
+  }
+
+  // 自清理时端点会在停止之初撤下；由端点变化触发的槽位查询应看到 Host 结算后的状态。
+  pendingCleanup(root: string) { return this.journal.removing.get(root); }
+
+  // 同一 Owner 的原请求只能观察第一次执行的结果。若中途掉电留下意图，则只允许刷新核对。
+  async write(owner: string, request: WorktreeWrite, abort?: AbortSignal, self?: Cleanup): Promise<WorktreeRemoval | WorktreeSummary> {
+    const { type, request_id: requestId, project_id: projectId, channel_id: _channel, ...body } = request;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(OPERATION_TIMEOUT), ...(abort ? [abort] : [])]);
+    const project = this.guard(projectId, owner, signal);
+    const params = createHash('sha256').update(JSON.stringify([projectId, body])).digest('hex');
+    const matches = (item: { ownerId: string; requestId: string }) => item.ownerId === owner && item.requestId === requestId;
+    const previous = this.store.state.operations.find(matches);
+    if (previous) {
+      if (previous.operation !== type || previous.params !== params || 'slotId' in previous) throw new DeckError('request_conflict');
+      if (!previous.result) throw new DeckError(previous.error ?? 'request_conflict');
+      return previous.result;
+    }
+    const operation: WorktreeOperation = { ownerId: owner, requestId, operation: type, params };
+    this.store.update((draft) => draft.operations.push(operation));
+    this.pending.set(controller, owner);
+    try {
+      if (request.type === 'create_worktree') {
+        const tree = await this.git.create(project, request.worktree, signal);
+        this.authorize(this.guard(projectId, owner, signal), tree);
+        operation.result = this.summary(tree);
+      } else operation.result = await this.remove(owner, request, signal, self);
+      return operation.result;
+    } catch (error) {
+      const parsed = controlErrorCodeSchema.safeParse(error instanceof DeckError ? error.code : null);
+      operation.error = parsed.success ? parsed.data : 'runtime_error';
+      throw new DeckError(operation.error);
+    } finally {
+      this.pending.delete(controller);
+      this.store.update((draft) => {
+        const entry = draft.operations.find(matches);
+        if (entry) Object.assign(entry, operation);
+      });
+    }
+  }
+
+  private async remove(owner: string, request: Extract<WorktreeWrite, { type: 'remove_worktree' }>, signal: AbortSignal,
+    self?: Cleanup): Promise<WorktreeRemoval> {
+    const { worktree_id, project_id, delete_branch: deleteBranch = false } = request;
+    const { tree } = await this.target(owner, project_id, worktree_id, signal);
+    const project = this.guard(project_id, owner, signal);
+    if (!request.confirmed || tree.head !== request.head || tree.branch !== request.branch || contains(tree.root, project.cwd)) {
+      throw new DeckError('worktree_conflict');
+    }
+    if (tree.locked) throw new DeckError('worktree_locked');
+    if (tree.dirty) throw new DeckError('worktree_dirty');
+    this.refresh(this.store.state.slots.filter((slot) => slot.workspace?.root === tree.root));
+    const occupied = this.journal.occupancy(tree.root, self?.slot.slot_id);
+    if (occupied) throw new DeckError(occupied);
+    if (this.journal.removing.has(tree.root)) throw new DeckError('slot_active');
+    this.journal.removing.set(tree.root, null);
+    let stopping: Deferred<void> | undefined;
+    try {
+      const expected = await this.git.inspect(project, tree, deleteBranch);
+      this.authorize(this.guard(project_id, owner, signal), tree);
+      if (self) {
+        const slot = this.journal.requireSlot(self.slot.slot_id);
+        if (slot.workspaceLease || slot.workspace?.worktreeId !== tree.id || slot.session_id !== self.slot.session_id ||
+            slot.runtime_instance_id !== self.slot.runtime_instance_id || !slot.runtime_instance_id) throw new DeckError('stale');
+        stopping = deferred<void>();
+        this.journal.removing.set(tree.root, stopping.promise);
+        await self.stop();
+      }
+      this.authorize(this.guard(project_id, owner, signal), tree);
+      const remaining = this.journal.occupancy(tree.root);
+      if (remaining) throw new DeckError(remaining);
+      const branch_status = await this.git.remove(project, tree, expected, deleteBranch, signal);
+      this.store.update(({ slots }) => {
+        for (const slot of slots) {
+          if (slot.workspace?.worktreeId !== tree.id) continue;
+          slot.workspace.removed = true;
+          slot.workspace.branchStatus = branch_status;
+          delete slot.workspace.cleanupError;
+        }
+      });
+      return { worktree_id, branch_status };
+    } catch (error) {
+      if (self && stopping) this.store.update(({ slots }) => {
+        const slot = slots.find((item) => item.slot_id === self.slot.slot_id && item.session_id === self.slot.session_id);
+        if (slot?.workspace?.worktreeId === tree.id) slot.workspace.cleanupError = true;
+      });
+      throw error;
+    } finally {
+      this.journal.removing.delete(tree.root);
+      stopping?.resolve();
+    }
+  }
+}

@@ -52,9 +52,18 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 3. **异常保守原则**：停止 Worker 时等待 SDK `dispose()` 并校验子进程与进程组退出；若无法证明旧写入者已安全退出，槽位保持 `unknown`，不自动恢复、不认领、不强杀任意同用户进程。
 4. **名称以原生会话为准**：Worker 在同一租约内调用 Pi 的 `setSessionName()`，把当前名称同步为在线元数据。`list_slots` 读取已停止槽位的合法原生名称不获取写租约、不启动 Worker；浏览器缓存不作为在线名称的真源。空会话的名称沿用 Pi 的延迟落盘语义。
 
-### 3.2.1 扩展发起的工作区切换与移除
+### 3.2.1 受管工作树与独立会话
 
-- **宿主契约**：Worker 在加载扩展前为每个 SDK 运行时绑定 `pi.events`。迁移请求 `pi:workspace:migrate {targetCwd,created,withSession,claim}` 与移除请求 `pi:workspace:remove {targetCwd,remove,claim}` 均须同步 `claim(promise)`；迁移返回 `{cancelled,sessionPath?}`，移除透传扩展的实际结果。没有宿主认领才使用原生分支。已有会话走原生 `ctx.switchSession()`。这些入口仅在 Worker 进程内使用，Owner 与运行代来自当前许可，扩展不能指定。
+- **包边界**：Host 依赖同一 npm 包的 `/core`（Git）和 `/managed`（工具）入口。SDK 加载或重载时排除 profile 中该包的原生入口。受管工具通过 `pi:worktree:request` 同步认领，由 Daemon 核对当前 turn 的 Owner、运行代、来源会话和授权项目；未获授权不能自行执行 Git 操作。
+- **创建**：PWA 创建只登记工作树，发送时携带 `worktree_id` 启动。AI 创建在独立槽位和 Worker 中新建原生会话，沿用实际模型和思考等级，保存来源会话 ID。有初始任务才投递一次。来源会话没有迁移、返回或自动续跑。按 Owner 和请求 ID 查询原操作，未确认结果不自动重放。
+- **独占与清理**：工作树身份组合管理标记创建时间与根目录身份，不使用路径或分支单独关联。占用覆盖子目录、启动意图、运行实例、迁入预留和 `unknown`。只允许清理空闲目标或由当前实例申请自身清理；后者由 Daemon 阻止新进入，等 Worker 和进程组退出，再复核目录、占用和 Git 状态。共享核心默认保留本地分支。合并属于独立授权的 Git 操作。
+- **历史**：移除结果写回所有关联槽位，不删除原生 JSONL。临时不可达不是移除证据。Control 在无写者时只读核验原件及会话头，用内存会话投影当前分支、按完整帧预算分页，不依赖已删除的执行目录，不启动 Worker。
+
+### 3.2.2 其他扩展的通用工作区生命周期
+
+这些宿主钩子不用于 Deck 内置的工作树工具。
+
+- **宿主契约**：Worker 在加载扩展前为每个 SDK 运行时绑定 `pi.events`。迁移请求 `pi:workspace:migrate {targetCwd,created,withSession,claim}` 与移除请求 `pi:workspace:remove {targetCwd,remove,claim}` 均须同步 `claim(promise)`；迁移返回 `{cancelled,sessionPath?}`，移除透传扩展的实际结果。已有会话走原生 `ctx.switchSession()`。这些入口仅在 Worker 进程内使用，Owner 与运行代来自当前许可，扩展不能指定。
 - **写入与重绑**：Daemon 分开核对项目授权目录、Git 工作区根与会话实际 cwd。只允许同仓主工作区或仍登记、位于 Pi 工作树范围且有管理标记的 linked worktree。核验时记录类型，工作树按根目录名展示，执行和恢复仍按实际 cwd；删除后仍可从已登记槽位识别原工作树。派生前预留会话 ID、执行目录和原生存储目录；`SessionManager.forkFrom()` 返回后复核文件身份、会话头和父会话。已有会话先核验原件再预留。SDK 清理旧上下文后，Host 激活登记，Worker 切换进程目录并重建工具、设置、扩展与订阅。槽位和运行代不变，停止后按最后登记的实际 cwd 复核恢复。
 - **交接**：切换不清空队列；排队、延迟回放、压缩或重载冲突时拒绝。成功以目标资源重绑为界，浏览器收到换代通知后重新握手。扩展只能在新上下文续跑，沿用原发起 Owner 的执行许可，可停止、插队和发布文件。浏览器不触发续跑，不投影扩展私有消息。确认目标后，空闲文字和附件草稿整体交接；有冲突时各留原处。
 - **占用**：预留与实际执行目录共用槽位持久状态。移除保护与启动、恢复及迁入互斥，覆盖根目录及子目录中的活跃、`unknown` 和待迁入槽位。正常停止的槽位不持有写租约。Git 检查、非强制移除和分支处理仍由扩展执行；清理不删除原生历史或浏览器缓存。独立终端 Pi 不参与 Host 租约。

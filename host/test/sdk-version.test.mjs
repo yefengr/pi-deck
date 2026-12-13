@@ -31,11 +31,13 @@ test('SDK 常量、Host 精确依赖与实际安装版本保持一致，隔离 d
   assert.equal((await f.cli('doctor')).sdk_ok, true);
 });
 
-test('发布年龄例外只包含本次 SDK 家族的八个精确版本', () => {
+test('发布年龄门禁保留默认值，只放行 SDK 家族的八个精确版本和 pi-worktree 0.5.0', () => {
   const workspace = readFileSync(new URL('../../pnpm-workspace.yaml', import.meta.url), 'utf8');
+  assert.doesNotMatch(workspace, /^minimumReleaseAge:/m);
   assert.equal([...workspace.matchAll(/^minimumReleaseAgeExclude:/gm)].length, 1);
   const exclusions = workspace.match(/^minimumReleaseAgeExclude:\n((?:  .*\n)*)/m)?.[1];
-  assert.equal(exclusions, SDK_PACKAGES.map((name) => `  - '${name}@${SDK_VERSION}'\n`).join(''));
+  const expected = [...SDK_PACKAGES.map((name) => `${name}@${SDK_VERSION}`), '@yefengr/pi-worktree@0.5.0'];
+  assert.equal(exclusions, expected.map((specifier) => `  - '${specifier}'\n`).join(''));
 });
 
 test('extension_info_request 返回共享 SDK 版本并保留回包作用域和原有能力边界', async () => {

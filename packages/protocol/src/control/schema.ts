@@ -1,12 +1,18 @@
 import { z } from "zod";
 import {
   commandNameSchema,
+  leafIdSchema,
   MAX_ARRAY_ITEMS,
+  MAX_FRAGMENT_BYTES,
   MAX_ID_CHARS,
+  sequencedTimelineEventSchema,
   thinkingLevelSchema,
+  timelineEventFragmentSchema,
+  type TimelineEvent,
   wireModelSchema,
 } from "../session/schema.js";
 import {
+  canonicalBase64ByteLength,
   displayNameSchema,
   identitySchema,
   pairingCodeSchema,
@@ -14,6 +20,14 @@ import {
   tokenSchema,
   uuidSchema,
 } from "../outer/fields.js";
+import {
+  gitBranchSchema,
+  gitObjectIdSchema,
+  worktreeCreateSchema,
+  worktreeIdSchema,
+  worktreeRemovalSchema,
+  worktreeSummarySchema,
+} from "./worktrees.js";
 
 export const CONTROL_VERSION = 1 as const;
 /** Host list pages are capped; clients cannot ask for a different page size. */
@@ -83,6 +97,19 @@ const RUNTIME_STATES: readonly SlotState[] = ["starting", "ready", "running", "s
 export const workspaceKindSchema = z.enum(["main", "worktree"]);
 export type WorkspaceKind = z.infer<typeof workspaceKindSchema>;
 
+const workspaceSummarySchema = z.strictObject({
+  kind: workspaceKindSchema,
+  name: displayNameSchema,
+  available: z.boolean(),
+  worktree_id: worktreeIdSchema.optional(),
+  removed: z.boolean().optional(),
+  busy: z.boolean().optional(),
+  branch_status: worktreeRemovalSchema.shape.branch_status.optional(),
+  cleanup_error: z.boolean().optional(),
+}).refine((workspace) => !workspace.removed || !workspace.available, "removed worktrees cannot be available")
+  .refine((workspace) => workspace.branch_status === undefined || workspace.removed === true,
+    "branch status requires a removed worktree");
+
 export const slotSummarySchema = z
   .strictObject({
     slot_id: uuidSchema,
@@ -91,10 +118,14 @@ export const slotSummarySchema = z
     state: slotStateSchema,
     runtime_instance_id: uuidSchema.optional(),
     session_name: displayNameSchema.optional(),
-    workspace: z.strictObject({ kind: workspaceKindSchema, name: displayNameSchema, available: z.boolean() }).optional(),
+    workspace: workspaceSummarySchema.optional(),
+    source_session_id: uuidSchema.optional(),
     last_activity_at: safeIntegerSchema.optional(),
   })
   .superRefine((slot, ctx) => {
+    if (slot.source_session_id === slot.session_id) {
+      ctx.addIssue({ code: "custom", path: ["source_session_id"], message: "source and target sessions must differ" });
+    }
     if (slot.runtime_instance_id !== undefined && !RUNTIME_STATES.includes(slot.state)) {
       ctx.addIssue({
         code: "custom",
@@ -123,6 +154,13 @@ export const controlErrorCodeSchema = z.enum([
   "slot_unknown",
   "slot_active",
   "project_unavailable",
+  "worktree_dirty",
+  "worktree_locked",
+  "worktree_unsafe",
+  "worktree_setup_required",
+  "worktree_setup_failed",
+  "worktree_unavailable",
+  "worktree_conflict",
   "capacity",
   "runtime_error",
   "missing_credentials",
@@ -166,10 +204,40 @@ export const listProjectCommandsRequestSchema = z.strictObject({
   ...requestBaseShape,
   project_id: uuidSchema,
 });
+export const listWorktreesRequestSchema = z.strictObject({
+  type: z.literal("list_worktrees"),
+  ...requestBaseShape,
+  project_id: uuidSchema,
+  cursor: tokenSchema.optional(),
+});
+export const createWorktreeRequestSchema = z.strictObject({
+  type: z.literal("create_worktree"),
+  ...requestBaseShape,
+  project_id: uuidSchema,
+  worktree: worktreeCreateSchema,
+});
+export const removeWorktreeRequestSchema = z.strictObject({
+  type: z.literal("remove_worktree"),
+  ...requestBaseShape,
+  project_id: uuidSchema,
+  worktree_id: worktreeIdSchema,
+  head: gitObjectIdSchema,
+  branch: gitBranchSchema.optional(),
+  confirmed: z.literal(true),
+  delete_branch: z.boolean().optional(),
+});
+export const readSessionHistoryRequestSchema = z.strictObject({
+  type: z.literal("read_session_history"),
+  ...requestBaseShape,
+  slot_id: uuidSchema,
+  session_id: uuidSchema,
+  cursor: tokenSchema.optional(),
+});
 export const startSlotRequestSchema = z.strictObject({
   type: z.literal("start_slot"),
   ...requestBaseShape,
   project_id: uuidSchema,
+  worktree_id: worktreeIdSchema.optional(),
 });
 export const resumeSlotRequestSchema = z.strictObject({
   type: z.literal("resume_slot"),
@@ -195,6 +263,10 @@ export const controlRequestSchema = z.union([
   inspectProjectLaunchRequestSchema,
   listProjectModelsRequestSchema,
   listProjectCommandsRequestSchema,
+  listWorktreesRequestSchema,
+  createWorktreeRequestSchema,
+  removeWorktreeRequestSchema,
+  readSessionHistoryRequestSchema,
   startSlotRequestSchema,
   resumeSlotRequestSchema,
   stopSlotRequestSchema,
@@ -214,6 +286,50 @@ export const projectPageSchema = pageSchema(projectSummarySchema, uuidSchema);
 export const slotPageSchema = pageSchema(slotSummarySchema, tokenSchema);
 export type ProjectPage = z.infer<typeof projectPageSchema>;
 export type SlotPage = z.infer<typeof slotPageSchema>;
+
+export const worktreePageSchema = pageSchema(worktreeSummarySchema, tokenSchema).extend({
+  setup_hook_blob_id: gitObjectIdSchema.optional(),
+});
+export type WorktreePage = z.infer<typeof worktreePageSchema>;
+
+// 与 Session v2 一样，内存中的 TimelineEvent 允许缺序号，线上事件必须有序号。
+const historyEventSchema: z.ZodType<TimelineEvent> = sequencedTimelineEventSchema;
+const historyFragmentSchema = timelineEventFragmentSchema.refine(({ data_base64 }) => {
+  const bytes = canonicalBase64ByteLength(data_base64);
+  return bytes !== null && bytes <= MAX_FRAGMENT_BYTES;
+}, "invalid history fragment bytes");
+export const sessionHistoryPageSchema = z.strictObject({
+  session_id: uuidSchema,
+  leaf_id: leafIdSchema,
+  events: z.array(historyEventSchema).max(MAX_ARRAY_ITEMS),
+  fragments: z.array(historyFragmentSchema).max(MAX_ARRAY_ITEMS),
+  next_cursor: tokenSchema.optional(),
+}).superRefine((page, ctx) => {
+  const ids = new Set<string>();
+  let lastSequence = 0;
+  for (const [index, event] of page.events.entries()) {
+    if (event.session_id !== page.session_id || event.leaf_id !== page.leaf_id) {
+      ctx.addIssue({ code: "custom", path: ["events", index], message: "history event is outside the page scope" });
+    }
+    if (ids.has(event.event_id) || event.event_seq === undefined || event.event_seq <= lastSequence) {
+      ctx.addIssue({ code: "custom", path: ["events", index], message: "history events must be unique and ordered" });
+      return;
+    }
+    lastSequence = event.event_seq;
+    ids.add(event.event_id);
+  }
+  // 页首可能接续上一页；同一事件在页内只能顺序接片，final 之后不能再出现。
+  const nextIndex = new Map<string, number | null>();
+  for (const [index, fragment] of page.fragments.entries()) {
+    const expected = nextIndex.get(fragment.event_id);
+    if (ids.has(fragment.event_id) || (expected !== undefined && expected !== fragment.index)) {
+      ctx.addIssue({ code: "custom", path: ["fragments", index], message: "duplicate or out-of-order fragment" });
+      return;
+    }
+    nextIndex.set(fragment.event_id, fragment.final ? null : fragment.index + 1);
+  }
+});
+export type SessionHistoryPage = z.infer<typeof sessionHistoryPageSchema>;
 
 export const projectLaunchSchema = z.strictObject({
   default_model: launchWireModelSchema.optional(),
@@ -263,6 +379,14 @@ export const listProjectModelsOkResponseSchema = okResponse("list_project_models
 export const listProjectModelsErrorResponseSchema = errorResponse("list_project_models_result");
 export const listProjectCommandsOkResponseSchema = okResponse("list_project_commands_result", projectCommandsSchema);
 export const listProjectCommandsErrorResponseSchema = errorResponse("list_project_commands_result");
+export const listWorktreesOkResponseSchema = okResponse("list_worktrees_result", worktreePageSchema);
+export const listWorktreesErrorResponseSchema = errorResponse("list_worktrees_result");
+export const createWorktreeOkResponseSchema = okResponse("create_worktree_result", worktreeSummarySchema);
+export const createWorktreeErrorResponseSchema = errorResponse("create_worktree_result");
+export const removeWorktreeOkResponseSchema = okResponse("remove_worktree_result", worktreeRemovalSchema);
+export const removeWorktreeErrorResponseSchema = errorResponse("remove_worktree_result");
+export const readSessionHistoryOkResponseSchema = okResponse("read_session_history_result", sessionHistoryPageSchema);
+export const readSessionHistoryErrorResponseSchema = errorResponse("read_session_history_result");
 export const startSlotOkResponseSchema = okResponse("start_slot_result", operationResultSchema.extend({ operation: z.literal('start_slot') }));
 export const startSlotErrorResponseSchema = errorResponse("start_slot_result");
 export const resumeSlotOkResponseSchema = okResponse("resume_slot_result", operationResultSchema.extend({ operation: z.literal('resume_slot') }));
@@ -283,6 +407,14 @@ export const controlResponseSchema = z.union([
   listProjectModelsErrorResponseSchema,
   listProjectCommandsOkResponseSchema,
   listProjectCommandsErrorResponseSchema,
+  listWorktreesOkResponseSchema,
+  listWorktreesErrorResponseSchema,
+  createWorktreeOkResponseSchema,
+  createWorktreeErrorResponseSchema,
+  removeWorktreeOkResponseSchema,
+  removeWorktreeErrorResponseSchema,
+  readSessionHistoryOkResponseSchema,
+  readSessionHistoryErrorResponseSchema,
   startSlotOkResponseSchema,
   startSlotErrorResponseSchema,
   resumeSlotOkResponseSchema,

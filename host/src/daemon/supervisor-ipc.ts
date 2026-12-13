@@ -4,6 +4,9 @@
 
 import type { ChildProcess } from 'node:child_process';
 import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
+import { gitBranchSchema, gitObjectIdSchema, worktreeIdSchema, worktreeSummarySchema } from '@pi-deck/protocol/control';
+import { idSchema, nonEmptyTextSchema } from '@pi-deck/protocol/session';
+import type { ManagedWorktreeRequest } from '@yefengr/pi-worktree/managed';
 import { z } from 'zod';
 
 export type TrafficClass = 'normal' | 'bulk';
@@ -117,7 +120,23 @@ const workspaceRequest = z.discriminatedUnion('action', [
 ]);
 export type WorkspaceRequest = z.infer<typeof workspaceRequest>;
 
+export const delegationSchema = z.strictObject({ provider: idSchema, model: idSchema, thinking: idSchema });
+export type Delegation = z.infer<typeof delegationSchema>;
+export const worktreeTaskSchema = nonEmptyTextSchema.regex(/\S/);
+export const managedWorktreeRequestSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('list') }),
+  z.strictObject({ action: z.literal('create'), name: worktreeSummarySchema.shape.name,
+    mode: z.enum(['new-branch', 'existing-branch', 'detached']), branch: gitBranchSchema.optional(),
+    baseRef: z.union([z.literal('HEAD'), gitBranchSchema]).optional(), task: worktreeTaskSchema.optional(),
+    ...delegationSchema.partial().shape, setupHookBlobId: gitObjectIdSchema.optional() }),
+  z.strictObject({ action: z.literal('remove'), worktreeId: worktreeIdSchema, confirmed: z.literal(true), deleteBranch: z.boolean().optional() }),
+]) satisfies z.ZodType<ManagedWorktreeRequest>;
+
 const workerMessageSchema = z.union([
+  z.strictObject({ type: z.literal('worktree_request'), id: z.uuid(), turnId: tokenSchema, sessionId: z.uuid(),
+    request: managedWorktreeRequestSchema, model: delegationSchema }),
+  z.strictObject({ type: z.literal('worktree_cancel'), id: z.uuid() }),
+  z.strictObject({ type: z.literal('worktree_accepted'), id: z.uuid(), accepted: z.boolean() }),
   z.strictObject({ type: z.literal('workspace'), id: tokenSchema, turnId: tokenSchema, operationId: z.string().uuid(),
     previousSessionId: z.string().uuid(), request: workspaceRequest }),
   z.strictObject({ type: z.literal('workspace_fault') }),
@@ -147,7 +166,9 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 }
 
 export type ParentMessage =
-  | { type: 'init'; cwd: string; agentDir: string; sessionId: string; sessionPath?: string }
+  | { type: 'init'; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
+  | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
+  | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string }
   | { type: 'grant'; sessionPath: string }
   | { type: 'task'; id: string; ownerId: string; ct: string; trafficClass: TrafficClass }
   | { type: 'revoke'; ownerId: string }

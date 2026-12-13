@@ -1,4 +1,4 @@
-import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type SlotSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type SlotSummary, type WorktreePage, type WorktreeSummary } from "@pi-deck/protocol/control";
 import type { DeviceState, Endpoint, OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { OwnerKeyPair } from "@/lib/pi-deck/types";
@@ -59,12 +59,37 @@ export const RUNNING_PI = "控件状态检查";
 type Listener = (value: unknown) => void;
 export type RelaySceneOptions = {
   projects?: "empty" | "paged" | "loading";
+  worktrees?: Record<string, WorktreePage>;
   slots?: readonly SlotSummary[];
   studioSlots?: readonly SlotSummary[];
   start?: "waiting" | "rejected" | "unconfirmed";
   allOffline?: boolean;
 };
 export type DeviceSceneHistory = "offline" | "session-actions";
+
+export function worktreeSceneOptions(withHook: boolean): RelaySceneOptions {
+  const idle: WorktreeSummary = { worktree_id: "a".repeat(64), name: "form-layout", branch: "feat/form-layout",
+    head: "723ac915e08edee6778b21ca803fbeda432f108b", status: "idle", session_count: 1, locked: false };
+  const busy: WorktreeSummary = { ...idle, worktree_id: "b".repeat(64), name: "ui-controls", branch: "fix/control-states", status: "busy" };
+  const workspace = ({ name, worktree_id }: WorktreeSummary) => ({ kind: "worktree" as const, name, worktree_id, available: true });
+  return {
+    projects: "paged",
+    slots: [
+      { ...RUNNING, session_name: RUNNING_PI, workspace: workspace(busy) },
+      { ...STOPPED, session_name: RESUMED_PI, workspace: workspace(idle) },
+    ],
+    worktrees: {
+      [DEMO_PROJECT_ID]: {
+        items: [busy, idle, { ...idle, worktree_id: "c".repeat(64), name: "theme-tokens", branch: "feat/theme", status: "dirty", session_count: 0 }],
+        ...(withHook ? { setup_hook_blob_id: "a58fc9b41960fd642b61e0f74beacc9273c51800" } : {}),
+      },
+      [EXTRA_PROJECT_ID]: { items: [
+        { ...idle, worktree_id: "d".repeat(64), name: "preview-docs", branch: undefined, session_count: 0 },
+        { ...idle, worktree_id: "e".repeat(64), name: "guide", branch: "docs/guide", status: "unavailable", session_count: 0 },
+      ] },
+    },
+  };
+}
 
 /** 沿用 PwaApp 浏览器测试的 Relay 替身：输入输出为正式协议，操作只修改临时数据，不打开 socket。 */
 export class DeviceSceneRelay {
@@ -158,6 +183,8 @@ export class DeviceSceneRelay {
           items: !primary ? [STUDIO_PROJECT] : this.options.projects === "empty" ? [] : request.cursor ? MORE_PROJECTS : [PROJECT],
           ...(primary && this.options.projects === "paged" && !request.cursor ? { next_cursor: PROJECT_CURSOR } : {}),
         } };
+      case "list_worktrees":
+        return { ...ok, type: "list_worktrees_result", result: this.options.worktrees?.[request.project_id] ?? { items: [] } };
       case "list_slots":
         if (primary && this.options.projects === "loading") return;
         return { ...ok, type: "list_slots_result", result: { items: primary ? this.slots : [...(this.options.studioSlots ?? [])] } };

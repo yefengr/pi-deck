@@ -6,7 +6,7 @@ import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
   API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
-  UNNAMED_PROJECT, UNNAMED_QUESTION, defaultSession, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite,
+  UNNAMED_PROJECT, UNNAMED_QUESTION, defaultSession, delegationConversation, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready,
   replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation,
 } from "./session-fixtures";
@@ -178,7 +178,27 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     if (layout === DESKTOP) await captureScene("desktop-workspace-failed");
     else await captureScene("mobile-workspace-failed");
   });
-  sceneTest(layout, `${layout} 工作区已清理时仍可阅读历史`, async () => {
+  sceneTest(layout, `${layout} 工作树关联链接进入已移除的只读历史`, async () => {
+    await mountSessionWorkspace(layout, { dark: layout === MOBILE, history: false, offlineSlot: "stopped", worktree: "removed" });
+    await ready(await defaultSession(), delegationConversation());
+    const { workspace, composer } = getMessages();
+    const link = page.getByRole("button", { name: `${workspace.viewSession} · ${STOPPED_TITLE}`, exact: true });
+    await expect.element(link).toBeVisible();
+    await expect.element(input()).toBeEnabled();
+    if (layout === DESKTOP) await captureScene("desktop-worktree-links");
+    else await captureScene("mobile-worktree-links");
+
+    await link.click();
+    await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: `${workspace.sourceSession} · ${SHOP.metadata.name}`, exact: true })).toBeVisible();
+    await expect.element(page.getByText(workspace.branchPreserved, { exact: true })).toBeVisible();
+    await expect.element(page.getByText(workspace.worktreeRemoved, { exact: true })).toBeVisible();
+    await expect.element(page.getByPlaceholder(composer.readOnlyPlaceholder)).toBeDisabled();
+    await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+    if (layout === DESKTOP) await captureScene("desktop-worktree-removed");
+    else await captureScene("mobile-worktree-removed");
+  });
+  sceneTest(layout, `${layout} 工作区不可用时仍可阅读历史`, async () => {
     await openLogin(layout, { offlineSlot: "stopped", worktree: "unavailable" });
     if (layout === MOBILE) {
       await page.getByRole("button", { name: "打开导航", exact: true }).click();

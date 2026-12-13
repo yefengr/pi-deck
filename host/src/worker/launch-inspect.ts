@@ -4,6 +4,7 @@ import type { AgentSessionServices, ModelRuntime, SettingsManager } from '@earen
 import { launchWireCommandSchema, launchWireModelSchema, MAX_LAUNCH_COMMANDS, type LaunchWireCommand } from '@pi-deck/protocol/control';
 import { launchInspectRequestSchema, type LaunchCatalog, type LaunchInspectRequest } from '../launch-inspect-ipc.js';
 import { launchSdkStorage, launchSettings, type ThinkingApi } from './launch-inspect-storage.js';
+import { worktreeLoader } from './managed-worktree-loader.js';
 
 type Model = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 const BUILTIN_COMMANDS = new Set(['new', 'compact']);
@@ -54,7 +55,8 @@ async function inspect(request: LaunchInspectRequest): Promise<LaunchCatalog> {
     credentials, modelsStore, modelsPath: join(agentDir, 'models.json'), allowModelNetwork: false, refreshOnCreate: false,
   });
   // 不挂载内建扩展，也不 bindExtensions；只读取用户扩展注册和已发现的静态资源。
-  const services = await sdk.createAgentSessionServices({ cwd, agentDir, settingsManager, modelRuntime });
+  const services = await sdk.createAgentSessionServices({ cwd, agentDir, settingsManager, modelRuntime,
+    resourceLoaderOptions: worktreeLoader(sdk, cwd, agentDir, settingsManager) });
   const patterns = settingsManager.getEnabledModels();
   const scopedModels = patterns?.length ? (await sdk.resolveModelScopeWithDiagnostics(patterns, modelRuntime)).scopedModels : undefined;
   const available = scopedModels ? scopedModels.map(({ model }) => model) : await modelRuntime.getAvailable();

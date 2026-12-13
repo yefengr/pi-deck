@@ -63,6 +63,20 @@ test("generates one stable request id per operation identity and persists it fir
   expect(otherProject.entry.requestId).not.toBe(first.entry.requestId);
 });
 
+test("keeps main and worktree intents separate across reload and never turns a corrupt target into main", () => {
+  const storage = new FakeStorage();
+  const ledger = new OperationLedger(storage);
+  const base = { deviceId: identity(1), operation: "start_slot" as const, projectId: uuid() };
+  const first = { ...base, worktreeId: "a".repeat(64) };
+  const entry = ledger.begin(first).entry;
+  expect(ledger.begin(base).fresh).toBe(true);
+  expect(ledger.begin({ ...base, worktreeId: "b".repeat(64) }).fresh).toBe(true);
+  expect(new OperationLedger(storage).begin(first)).toEqual({ entry, fresh: false });
+  expect(() => ledger.begin({ ...base, worktreeId: "bad" })).toThrow(/worktreeId/);
+  storage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, operations: [{ ...entry, worktreeId: null }] }));
+  expect(() => ledger.begin(base)).toThrow(/invalid intent/);
+});
+
 test("keys resume operations by slot and session, not by request id", () => {
   const ledger = new OperationLedger();
   const deviceId = identity(1);

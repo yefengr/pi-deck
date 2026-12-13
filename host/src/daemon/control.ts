@@ -1,6 +1,7 @@
-import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, type ControlRequest, type ControlResponse } from '@pi-deck/protocol/control';
+import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, controlResponseFitsRelayFrame, type ControlRequest, type ControlResponse } from '@pi-deck/protocol/control';
 import { DeckError, type Slot, type Store } from './store.js';
 import { samePersistentIdentity } from './filesystem-identity.js';
+import { readSessionHistory } from './worktree-history.js';
 import { pageSlots, readSlotCursor } from './slot-list.js';
 import type { Supervisor } from './supervisor.js';
 import { slotSummary } from './supervisor-journal.js';
@@ -29,8 +30,18 @@ function assertControlOwner(ctx: ControlContext, owner: string): void {
 }
 
 async function listSlots(ctx: ControlContext, owner: string, request: Extract<ControlRequest, { type: 'list_slots' }>) {
-  const { slots: registered } = ctx.store.state;
   const requested = request.slot_ids === undefined ? undefined : new Set(request.slot_ids);
+  const settling = new Set<Promise<void>>();
+  for (const slot of ctx.store.state.slots) {
+    if (slot.workspace?.kind !== 'worktree' || (requested && !requested.has(slot.slot_id))) continue;
+    const cleanup = ctx.supervisor.worktrees.pendingCleanup(slot.workspace.root);
+    if (cleanup) settling.add(cleanup);
+  }
+  if (settling.size) {
+    await Promise.all(settling);
+    assertControlOwner(ctx, owner);
+  }
+  const { slots: registered } = ctx.store.state;
   const snapshot = requested === undefined ? registered : registered.filter((slot) => requested.has(slot.slot_id));
   const after = readSlotCursor(snapshot, request.cursor);
   const canRead = (slot: Slot) => ctx.accepting() && !ctx.unavailableProjects.has(slot.project_id) &&
@@ -39,13 +50,17 @@ async function listSlots(ctx: ControlContext, owner: string, request: Extract<Co
   const result = pageSlots(snapshot, activity, after);
   const names = await ctx.supervisor.slotSessionNames(result.items, canRead);
   assertControlOwner(ctx, owner);
+  const visible = result.items.filter((slot) => slot.workspace?.kind === 'worktree' && canRead(slot));
+  if (visible.length) ctx.supervisor.worktrees.refresh(visible);
   const { slots, projects } = ctx.store.state;
   return { ...result, items: result.items.map((slot) => {
-    const summary = slotSummary(slot);
+    const current = slots.find((item) => item.slot_id === slot.slot_id);
+    const source = current?.session_id === slot.session_id && current.runtime_instance_id === slot.runtime_instance_id ? current : slot;
+    const summary = slotSummary(source);
+    if (summary.workspace?.kind === 'worktree' && ctx.supervisor.worktrees.busy(source)) summary.workspace.busy = true;
     const name = names.get(slot.slot_id);
     const time = activity.get(slot.slot_id);
     if ((name === undefined && time === undefined) || ctx.unavailableProjects.has(slot.project_id)) return summary;
-    const current = slots.find((item) => item.slot_id === slot.slot_id);
     if (!current || current.state === 'unknown' || current.session_id !== slot.session_id || current.project_id !== slot.project_id ||
         current.runtime_instance_id !== slot.runtime_instance_id || current.sessionPath !== slot.sessionPath ||
         current.fileIdentity !== slot.fileIdentity) return summary;
@@ -56,7 +71,7 @@ async function listSlots(ctx: ControlContext, owner: string, request: Extract<Co
   }) };
 }
 
-export async function executeControl(ctx: ControlContext, owner: string, request: ControlRequest): Promise<ControlResponse> {
+export async function executeControl(ctx: ControlContext, owner: string, request: ControlRequest, signal?: AbortSignal): Promise<ControlResponse> {
   const { store, supervisor } = ctx;
   const common = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id };
   const ok = { ...common, status: 'ok' as const };
@@ -67,6 +82,29 @@ export async function executeControl(ctx: ControlContext, owner: string, request
         return { ...ok, type: 'list_projects_result', result: page(store.state.projects.map(({ project_id, name }) => ({ project_id, name })), (item) => item.project_id, request.cursor) };
       case 'list_slots':
         return { ...ok, type: 'list_slots_result', result: await listSlots(ctx, owner, request) };
+      case 'read_session_history':
+        return { ...ok, type: 'read_session_history_result', result: await readSessionHistory(ctx, owner, request) };
+      case 'list_worktrees': {
+        if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
+        const { items, ...hook } = await supervisor.worktrees.list(owner, request.project_id);
+        assertControlOwner(ctx, owner);
+        const result = { ...page(items, (tree) => tree.worktree_id, request.cursor), ...hook };
+        const response = { ...ok, type: 'list_worktrees_result' as const, result };
+        while (!controlResponseFitsRelayFrame(response)) {
+          if (result.items.length <= 1) throw new DeckError('capacity');
+          result.items.length = Math.floor(result.items.length / 2);
+          result.next_cursor = result.items.at(-1)!.worktree_id;
+        }
+        return response;
+      }
+      case 'create_worktree':
+      case 'remove_worktree': {
+        if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
+        const result = await supervisor.worktrees.write(owner, request, signal);
+        assertControlOwner(ctx, owner);
+        return 'branch_status' in result ? { ...ok, type: 'remove_worktree_result', result }
+          : { ...ok, type: 'create_worktree_result', result };
+      }
       case 'inspect_project_launch':
       case 'list_project_models':
       case 'list_project_commands': {
@@ -78,7 +116,7 @@ export async function executeControl(ctx: ControlContext, owner: string, request
       }
       case 'start_slot': {
         if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
-        const result = await supervisor.start(owner, request);
+        const result = await supervisor.start(owner, request, signal);
         if (result.operation !== 'start_slot') throw new DeckError('request_conflict');
         return { ...ok, type: 'start_slot_result', result: { ...result, operation: result.operation } };
       }

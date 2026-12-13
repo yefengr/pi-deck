@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **168 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **180 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -23,6 +23,8 @@
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
 | 新会话 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
+| 新会话工作区 | [主工作区与已有工作树](devices/desktop-worktree-picker.png) | [使用中的工作树禁选（深色）](devices/mobile-worktree-picker.png) |
+| 新建工作树 | [高级选项与自定义分支](devices/desktop-worktree-create.png) | [指定提交与初始化确认（深色）](devices/mobile-worktree-create.png) |
 | 新会话项目目录 | [项目模型列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
 | 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
@@ -48,7 +50,9 @@
 | 会话换代 | [正在新建，旧对话保留至交接](session/desktop-new-session-in-progress.png) · [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [正在新建](session/mobile-new-session-in-progress.png) · [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
 | 工作区切换 | [切换中暂禁发送](session/desktop-workspace-switch.png) · [切换成功并保留输入](session/desktop-workspace-draft.png) | [切换中暂禁发送](session/mobile-workspace-switch.png) · [切换成功并保留输入](session/mobile-workspace-draft.png) |
 | 工作树标识 | [最窄侧栏与顶栏](session/desktop-worktree-label.png) | [顶栏保留名称首尾](session/mobile-worktree-label.png) · [导航中的工作树](session/mobile-worktree-navigation.png) · [完整工作树名与 Git 分支](session/mobile-worktree-details.png) |
-| 工作区异常 | [已创建但未切换](session/desktop-workspace-failed.png) · [清理后只读历史](session/desktop-workspace-unavailable.png) | [已创建但未切换](session/mobile-workspace-failed.png) · [清理后只读历史](session/mobile-workspace-unavailable.png) |
+| 独立会话链接 | [从来源会话查看任务](session/desktop-worktree-links.png) | [从来源会话查看任务（深色）](session/mobile-worktree-links.png) |
+| 工作树已移除 | [任务来源与只读历史](session/desktop-worktree-removed.png) | [任务来源与只读历史（深色）](session/mobile-worktree-removed.png) |
+| 工作区异常 | [已创建但未切换](session/desktop-workspace-failed.png) · [工作区不可用](session/desktop-workspace-unavailable.png) | [已创建但未切换](session/mobile-workspace-failed.png) · [工作区不可用](session/mobile-workspace-unavailable.png) |
 | 会话状态与反馈 | [上下文占用告警](session/desktop-context-warning.png) · [会话内局部错误](session/desktop-local-status-error.png) | [自动重试倒计时](session/mobile-agent-auto-retry.png) |
 | 运行与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
 | 排队抽屉 | [入队时默认展开](session/desktop-queued-messages.png) · [键盘收起，数字入口保留焦点](session/desktop-queued-messages-collapsed.png) | [窄屏默认展开，多条消息与操作（深色）](session/mobile-queued-messages.png) · [手动收起，工具栏只显示数字（深色）](session/mobile-queued-messages-collapsed.png) |
@@ -78,6 +82,8 @@
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
 | 设置首屏 | [外观选项焦点、字号与工作区](settings/desktop-appearance-and-workspace.png) | [深色外观选项焦点与字号](settings/mobile-appearance-dark.png) · [大字号排版](settings/mobile-text-size-large.png) · [设置中的安装引导](settings/mobile-install-guide.png) |
+| 工作树管理 | [按项目查看工作树与关联会话](settings/desktop-worktree-management.png) | [使用状态与操作（深色）](settings/mobile-worktree-management.png) |
+| 删除工作树 | [默认保留本地分支](settings/desktop-worktree-remove.png) | [删除确认（深色）](settings/mobile-worktree-remove.png) |
 | 语言、键盘与连接 | [语言、键盘与 Relay](settings/desktop-language-keyboard-and-connection.png) · [切换到英文](settings/desktop-language-english.png) · [Relay 设置已保存](settings/desktop-relay-saved.png) | [工作区、语言与键盘](settings/mobile-workspace-language-and-keyboard.png) · [Relay 与浏览器数据](settings/mobile-relay-and-browser-data.png) |
 | 浏览器数据、诊断与版本 | [浏览器数据、滚动诊断与关于](settings/desktop-data-diagnostics-and-about.png) · [恢复默认设置确认](settings/desktop-reset-defaults-confirm.png) | [滚动诊断与关于](settings/mobile-diagnostics-and-about.png) · [清除本地数据确认](settings/mobile-clear-browser-data-confirm.png) |
 | 键盘快捷键 | [桌面帮助弹窗](settings/desktop-keyboard-shortcuts.png) | [窄屏帮助弹窗](settings/mobile-keyboard-shortcuts.png) |

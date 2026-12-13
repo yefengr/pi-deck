@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { controlErrorCodeSchema, type ControlErrorCode, type OperationResult, type SlotSummary } from "@pi-deck/protocol/control";
 import { ControlClientError, ControlResponseError, type ControlClient } from "../control/control-client";
 import { OperationLedger, type OperationLedgerInput, type PendingOperation } from "../control/operation-ledger";
+import { workspaceReadOnly } from "./unified-sessions";
 import { isStoppedResult } from "./session-stop-projection";
 
 export type SessionControlErrorCode = ControlErrorCode | "transport" | "local" | "unknown";
@@ -16,9 +17,11 @@ export type UseSessionLauncherOptions = {
   onSettledFailure?: (deviceId: string, requestId: string) => void;
 };
 
+type StartProgress = (requestId: string | null, rejection?: SessionControlErrorCode) => void;
+
 export type SessionLauncher = {
   busy: boolean;
-  start: (deviceId: string, projectId: string, onUnsettled?: (requestId: string | null) => void) => Promise<SlotSummary | null>;
+  start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string) => Promise<SlotSummary | null>;
   checkStart: (deviceId: string, requestId: string) => Promise<void>;
   resume: (deviceId: string, slot: SlotSummary) => Promise<SlotSummary | null>;
   stop: (deviceId: string, slot: SlotSummary) => Promise<void>;
@@ -35,6 +38,11 @@ type Binding = { scope: OwnerScope; deviceId: string; access: symbol; client: Co
 
 /** Control v1 查账先查 Owner 和槽位（对应 unauthorized/not_found）；这三种失败由 Host 的操作记录返回。 */
 const SETTLED_RESPONSE_ERRORS: ReadonlySet<string> = new Set(["runtime_error", "missing_credentials", "slot_unknown"]);
+
+/** 仅直接回包能确认工作树预检拒绝；查账 not_found 仍是未知结果。 */
+function worktreeRejected(entry: PendingOperation, code: string): boolean {
+  return !!entry.worktreeId && (code === "slot_active" || code.startsWith("worktree_"));
+}
 
 function errorCode(reason: unknown): SessionControlErrorCode {
   if (reason instanceof ControlResponseError) return controlErrorCodeSchema.safeParse(reason.code).data ?? "unknown";
@@ -54,6 +62,9 @@ function ownerLedger(ownerId: string): OperationLedger {
 function matchesResult(entry: PendingOperation, result: OperationResult, query = false): boolean {
   if (result.operation !== entry.operation) return false;
   const { slot } = result;
+  if (entry.worktreeId !== slot.workspace?.worktree_id) return false;
+  if (entry.worktreeId && slot.workspace?.kind !== "worktree") return false;
+  if (!entry.worktreeId && entry.operation === "start_slot" && slot.workspace?.kind === "worktree") return false;
   return entry.operation === "start_slot"
     ? slot.project_id === entry.projectId
     // Control v1 查询返回该槽位当前会话；不交接消息，只核对原操作关联的槽位。
@@ -142,7 +153,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     if (!active) return;
     try {
       if (reason instanceof ControlResponseError) {
-        if (SETTLED_RESPONSE_ERRORS.has(reason.code)) settle(binding, entry);
+        if (SETTLED_RESPONSE_ERRORS.has(reason.code) || worktreeRejected(entry, reason.code)) settle(binding, entry);
         else refresh(binding);
       }
       active.onError(errorCode(reason));
@@ -203,7 +214,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     }
   });
 
-  const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: (requestId: string | null) => void): Promise<SlotSummary | null> => {
+  const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: StartProgress, resumeProjectId?: string): Promise<SlotSummary | null> => {
     const binding = bind(intent.deviceId);
     if (!binding) return null;
     try {
@@ -218,22 +229,25 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       let timedOut = false;
       try {
         const result = entry.operation === "start_slot"
-          ? await binding.client.startSlot(entry.projectId!, entry.requestId)
+          ? await binding.client.startSlot(entry.projectId!, entry.requestId, entry.worktreeId)
           : await binding.client.resumeSlot(entry.slotId!, entry.sessionId!, entry.requestId);
         const active = currentOptions(binding);
         if (!active) return null;
-        if (!matchesResult(entry, result)) {
+        if (!matchesResult(entry, result) || resumeProjectId !== undefined && result.slot.project_id !== resumeProjectId) {
           if (!onUnsettled) active.onError("unknown");
           return null;
         }
         settle(binding, entry, Boolean(onUnsettled));
         onUnsettled?.(null);
-        return isSendable(result.slot) ? result.slot : null;
+        return isSendable(result.slot) && !workspaceReadOnly(result.slot.workspace) ? result.slot : null;
       } catch (reason) {
         timedOut = reason instanceof ControlClientError && reason.code === "timeout";
         if (!onUnsettled) handleDirectFailure(binding, reason, entry);
         else if (currentOptions(binding) && reason instanceof ControlResponseError) {
-          if (SETTLED_RESPONSE_ERRORS.has(reason.code)) {
+          if (worktreeRejected(entry, reason.code)) {
+            settle(binding, entry, true);
+            onUnsettled(null, errorCode(reason));
+          } else if (SETTLED_RESPONSE_ERRORS.has(reason.code)) {
             settle(binding, entry, true);
             onUnsettled(null);
           } else refresh(binding, true);
@@ -247,8 +261,8 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     return null;
   }, [bind, currentOptions, handleDirectFailure, queryBound, refresh, settle, track]);
 
-  const start = useCallback((deviceId: string, projectId: string, onUnsettled?: (requestId: string | null) => void) =>
-    mutate({ deviceId, operation: "start_slot", projectId }, onUnsettled), [mutate]);
+  const start = useCallback((deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string) =>
+    mutate({ deviceId, operation: "start_slot", projectId, worktreeId }, onUnsettled), [mutate]);
   const checkStart = useCallback(async (deviceId: string, requestId: string) => {
     const binding = bind(deviceId);
     if (!binding) return;
@@ -259,8 +273,8 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
   }, [bind, queryBound]);
   const resume = useCallback((deviceId: string, slot: SlotSummary) => {
     // 运行代只用于正在运行的槽位；恢复请求核对停止态、slot 和 session。
-    if (slot.workspace?.available === false || (slot.state !== "stopped" && slot.state !== "failed" && slot.state !== "crashed")) return Promise.resolve(null);
-    return mutate({ deviceId, operation: "resume_slot", slotId: slot.slot_id, sessionId: slot.session_id });
+    if (workspaceReadOnly(slot.workspace) || (slot.state !== "stopped" && slot.state !== "failed" && slot.state !== "crashed")) return Promise.resolve(null);
+    return mutate({ deviceId, operation: "resume_slot", slotId: slot.slot_id, sessionId: slot.session_id, worktreeId: slot.workspace?.worktree_id }, undefined, slot.project_id);
   }, [mutate]);
   const stop = useCallback(async (deviceId: string, slot: SlotSummary): Promise<void> => {
     const runtime = slot.runtime_instance_id;

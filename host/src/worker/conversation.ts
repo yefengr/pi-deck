@@ -28,7 +28,7 @@ type UserMessage = Extract<ClientFrame, { type: 'user_message' }>;
 type StatusRequest = Extract<ClientFrame, { type: 'user_message_status_request' }>;
 type Receipt = Extract<ServerFrame, { type: 'user_message_status' }>;
 type Channel = { owner: string; advanced: boolean; seen: number };
-type Queued = { frame: UserMessage; owner: string; created: number; bytes: number };
+type Queued = { frame: UserMessage; owner: string; created: number; bytes: number; delegated?: (accepted: boolean) => void };
 type SteerReceipt = { item: Queued; replyId: string; message: object; started?: TimelineStarted };
 type CompactionStatus = Extract<ServerFrame, { type: 'compaction_activity' }>['status'];
 type CompactionOutcome = Exclude<CompactionStatus, 'running'>;
@@ -115,9 +115,9 @@ export class WorkerConversation {
     return !this.closed && this.execution?.owner === owner && !this.isCancelling && this.commandRun.activity.executing;
   }
 
-  lockSwitch(): boolean {
+  lockSwitch(allowActiveTool = false): boolean {
     if (!this.run || this.closed || this.manualCompaction || this.reloadTask || this.queue.length || this.steered.size ||
-        this.execution?.pendingSteers?.size || sdkReloadBusy(this.session) || !this.commandRun.activity.canSwitch) return false;
+        this.execution?.pendingSteers?.size || sdkReloadBusy(this.session, allowActiveTool) || !this.commandRun.activity.canSwitch) return false;
     this.commandRun.activity.lock(true);
     return true;
   }
@@ -498,8 +498,11 @@ export class WorkerConversation {
       const committed = { id: event.event_id, group: event.group_id };
       if (this.receipts.settle(item.owner, item.frame.client_request_id, committed)) {
         active.committed = committed;
-        void this.push(item.owner, this.status(item.frame, { committed }));
-        if (active.unsupportedUi) void this.push(item.owner, unsupportedUiNotice(item.frame));
+        if (item.delegated) item.delegated(true);
+        else {
+          void this.push(item.owner, this.status(item.frame, { committed }));
+          if (active.unsupportedUi) void this.push(item.owner, unsupportedUiNotice(item.frame));
+        }
         this.clearInFlight(item);
       }
     }
@@ -520,7 +523,18 @@ export class WorkerConversation {
     return { ...this.statusBase(frame), leaf_id: leaf, status: 'rejected', code: 'unavailable', retryable: true };
   }
 
-  private offer(frame: UserMessage, owner: string): ServerFrame {
+  /** 委派没有浏览器通道。仍经同一投递日志、turn 许可和原生用户消息落盘核验。 */
+  async delegate(owner: string, id: string, task: string): Promise<boolean> {
+    if (!this.canReplace || this.session.sessionManager.getBranch().some((entry) => entry.type === 'message')) return false;
+    const frame: UserMessage = { type: 'user_message', protocol_version: 2, id, channel_id: id,
+      client_request_id: id, session_id: this.session.sessionId, leaf_id: this.leaf, text: task };
+    return new Promise((resolve) => {
+      const result = this.offer(frame, owner, resolve);
+      if (result.type !== 'user_message_status' || result.status !== 'received') resolve(false);
+    });
+  }
+
+  private offer(frame: UserMessage, owner: string, delegated?: Queued['delegated']): ServerFrame {
     if (frame.images?.length || (frame.attachment_ids?.length && frame.streaming_behavior)) {
       return this.reloadTask ? this.reloadDeliveryRejected(frame) : sessionError(frame, 'unsupported_type', '该消息类型不可插入运行中任务');
     }
@@ -539,12 +553,13 @@ export class WorkerConversation {
     if (!this.receipts.reserve(owner, frame.client_request_id, fingerprint)) {
       return sessionError(frame, 'internal_error', this.receipts.atCapacity ? 'delivery_journal_full' : 'delivery_journal_unavailable');
     }
-    const item = { frame, owner, bytes, created: Date.now() };
+    const item = { frame, owner, bytes, created: Date.now(), delegated };
     if (insert) void this.insert(item, frame.id);
     else if (this.isIdle && this.queue.length === 0) {
       this.inFlight = item;
       this.queueChanged();
-      setImmediate(() => this.startInFlight(item));
+      if (delegated) this.startInFlight(item);
+      else setImmediate(() => this.startInFlight(item));
     } else {
       this.queue.push(item);
       this.queueChanged();
@@ -642,9 +657,10 @@ export class WorkerConversation {
     this.run = this.permitTurn(item.owner, () => this.prompt(item)).then((allowed) => {
       if (!allowed && !this.closed) {
         const cancelled = this.receipts.cancel(item.owner, item.frame.client_request_id);
-        void this.push(item.owner, this.status(item.frame, { cancelled }));
+        if (!item.delegated) void this.push(item.owner, this.status(item.frame, { cancelled }));
       }
-    }).catch(() => { if (!this.closed && this.inFlight === item) void this.push(item.owner, this.status(item.frame)); }).finally(() => {
+    }).catch(() => { if (!item.delegated && !this.closed && this.inFlight === item) void this.push(item.owner, this.status(item.frame)); }).finally(() => {
+      item.delegated?.(false);
       this.clearInFlight(item);
       this.run = undefined;
       this.schedule();
@@ -730,12 +746,14 @@ export class WorkerConversation {
         input = prepared.body;
         attempt.attachment = prepared.metadata;
       }
-      const command = getExtensionCommand(this.session, input);
+      const command = !item.delegated && getExtensionCommand(this.session, input);
       if (command) {
         attempt.extension = true;
         await this.commandRun.prompt(input, command.invocationName, (result) => this.finishCommand(attempt, result));
       } else {
-        await this.timeline.runWithCorrelation(attempt.correlation, () => this.session.prompt(input, { source: 'rpc', expandPromptTemplates: true }));
+        await this.timeline.runWithCorrelation(attempt.correlation, () => this.session.prompt(input, {
+          source: 'rpc', expandPromptTemplates: !item.delegated,
+        }));
       }
     } catch { /* SDK 拒绝或抛错不证明当前消息未执行。 */ }
     finally {
@@ -747,7 +765,7 @@ export class WorkerConversation {
       await this.finishSteers(attempt);
       if (this.attempt === attempt) this.attempt = undefined;
       await this.liveOutput.flush();
-      if (!this.closed && !attempt.cancelled && !attempt.committed && !attempt.extension) {
+      if (!item.delegated && !this.closed && !attempt.cancelled && !attempt.committed && !attempt.extension) {
         const reply = attempt.unsupportedUi ? sessionError(frame, 'unsupported_type', 'extension_ui_unsupported')
           : attempt.commandError ? sessionError(frame, 'invalid_message', '扩展命令未完成') : this.status(frame);
         void this.push(owner, reply);

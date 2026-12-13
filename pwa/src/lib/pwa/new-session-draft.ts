@@ -1,6 +1,11 @@
 import type { DraftMetadata } from "./draft-storage";
 
 export const NEW_SESSION_DRAFT_KEY = JSON.stringify(["new-session"]);
+export function newSessionDraftKey(deviceId: string, projectId: string, worktreeId?: string): string {
+  // 主工作区沿用可跨电脑和项目切换的共享稿；工作树草稿只能用同一个稳定身份取回。
+  return worktreeId ? JSON.stringify([deviceId, "new-worktree", projectId, worktreeId]) : NEW_SESSION_DRAFT_KEY;
+}
+
 export type DraftMap = Readonly<Record<string, string>>;
 export function legacyNewSessionTarget(key: string): { deviceId: string; projectId: string } | null {
   try {

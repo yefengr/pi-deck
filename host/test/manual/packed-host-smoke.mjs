@@ -12,6 +12,7 @@ import { pairAndTalk } from './deck-smoke.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const PACKAGE_NAME = '@yefengr/pi-deck';
+const WORKTREE = '@yefengr/pi-worktree';
 const PNPM = process.env.PNPM ?? 'pnpm';
 const TIMEOUT = 300_000;
 const SDK_RELEASE_AGE_EXCLUDES = [
@@ -27,6 +28,10 @@ function parseOptions(argv) {
       options.prefetch = true;
     } else if (arg === '--launch-agent') {
       options.launchAgent = true;
+    } else if (arg === '--worktree-archive') {
+      const source = argv[++index];
+      if (!source) throw new Error('--worktree-archive requires a path');
+      options.worktreeArchive = resolve(source);
     } else if (arg === '--store-dir') {
       index += 1;
       if (argv[index] === undefined) throw new Error('--store-dir requires a path');
@@ -51,14 +56,17 @@ function prepareConsumer(directory, archive) {
     name: 'packed-host-smoke', private: true,
     dependencies: { [PACKAGE_NAME]: `file:${archive}` },
   }, null, 2)}\n`);
-  writeFileSync(join(directory, 'pnpm-workspace.yaml'), `allowBuilds:
+  // 两仓联调时只覆盖隔离消费者中的安装来源，不改变 Host 产物或正式安装路径。
+  const local = options.worktreeArchive ? `overrides:\n  '${WORKTREE}': ${JSON.stringify(`file:${options.worktreeArchive}`)}\n` : '';
+  writeFileSync(join(directory, 'pnpm-workspace.yaml'), `${local}allowBuilds:
   '@google/genai': false
   koffi: true
   protobufjs: false
   sharp: true
-# 与仓库相同：只放行本次 SDK 家族的精确版本，不关闭发布年龄门禁。
+# 工作树例外固定到本次核验的版本，不随 Host 升级自动放行新版本。
 minimumReleaseAgeExclude:
 ${SDK_RELEASE_AGE_EXCLUDES.map((specifier) => `  - '${specifier}'`).join('\n')}
+  - '${WORKTREE}@0.5.0'
 `);
   return directory;
 }
@@ -108,7 +116,13 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   const dependencies = manifest.dependencies ?? {};
   assert.equal(hostManifest.dependencies['@earendil-works/pi-coding-agent'], SDK_VERSION);
   assert.equal(dependencies['@earendil-works/pi-coding-agent'], SDK_VERSION);
-  for (const name of ['typebox', 'ws', 'zod']) assert.equal(typeof dependencies[name], 'string', `${name} must be a runtime dependency`);
+  if (options.worktreeArchive) {
+    const pkg = JSON.parse(run('tar', ['-xOzf', options.worktreeArchive, 'package/package.json']));
+    assert.equal(pkg.name, WORKTREE);
+    assert.equal(pkg.version, dependencies[WORKTREE]);
+    t.diagnostic(`local worktree package: ${options.worktreeArchive}`);
+  }
+  for (const name of [WORKTREE, 'typebox', 'ws', 'zod']) assert.equal(typeof dependencies[name], 'string', `${name} must be a runtime dependency`);
   assert.equal(dependencies['@pi-deck/protocol'], undefined, 'bundled protocol must not be a runtime dependency');
   assert.equal(typeof manifest.devDependencies?.['@pi-deck/protocol'], 'string', 'protocol stays a dev dependency');
   for (const [name, specifier] of Object.entries(dependencies)) {
@@ -141,6 +155,10 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   const sdkUrl = run(process.execPath, ['--input-type=module', '-e', 'console.log(import.meta.resolve("@earendil-works/pi-coding-agent"))'], {
     cwd: installedCliDir, env: { HOME: consumer },
   }).trim();
+  const coreUrl = run(process.execPath, ['--input-type=module', '-e',
+    'import "@yefengr/pi-worktree/managed"; import "@yefengr/pi-worktree/core"; console.log(import.meta.resolve("@yefengr/pi-worktree/core"))'],
+  { cwd: installedCliDir, env: { HOME: consumer } }).trim();
+  assert.ok(fileURLToPath(coreUrl).startsWith(`${consumer}${sep}`), 'worktree core must resolve from the installed dependency');
   const sdkDirectory = dirname(dirname(fileURLToPath(sdkUrl)));
   assert.ok(sdkDirectory.startsWith(`${consumer}${sep}`), 'SDK must resolve from the installed package');
   const installedSdk = JSON.parse(readFileSync(join(sdkDirectory, 'package.json'), 'utf8'));

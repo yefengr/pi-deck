@@ -284,10 +284,21 @@ export function PwaWorkspaceLayout({
     enabled: settingsRoute.open && (!transitioning || workspaceDrag.dragging),
     onSwipe: onSettingsBack,
     canSwipe: workspaceDrag.canSwipe,
-    drag: workspaceDrag.drag,
+    // 二级页右滑只返回设置，不能露出底下的工作区或移动导航。
+    drag: settingsRoute.worktrees ? undefined : workspaceDrag.drag,
   });
 
   useMainNoticesSpace(rootRef, noticesRef);
+  const worktreesShown = useRef(false);
+  const settingsScroll = useRef(0);
+  useLayoutEffect(() => {
+    const view = settingsRef.current;
+    const worktrees = Boolean(settingsRoute.worktrees);
+    if (!view || !settingsRoute.open || worktreesShown.current === worktrees) return;
+    worktreesShown.current = worktrees;
+    view.scrollTop = worktrees ? 0 : settingsScroll.current;
+    view.querySelector<HTMLElement>(worktrees ? "#pwa-settings-title" : '[data-testid="settings-worktrees"]')?.focus({ preventScroll: true });
+  }, [settingsRoute.open, settingsRoute.worktrees]);
 
   useLayoutEffect(() => {
     if (settingsRoute.change === 0) return;
@@ -314,9 +325,9 @@ export function PwaWorkspaceLayout({
   useEffect(() => {
     if (!settingsRoute.open) return;
     const previous = document.title;
-    document.title = t.settings.pageTitle;
+    document.title = settingsRoute.worktrees ? t.workspace.manageWorktrees : t.settings.pageTitle;
     return () => { document.title = previous; };
-  }, [settingsRoute.open, t.settings.pageTitle]);
+  }, [settingsRoute.open, settingsRoute.worktrees, t.settings.pageTitle, t.workspace.manageWorktrees]);
 
   const desktopNavigation: WorkspaceNavigationProps = { ...navigation, onSettings: () => requestSettings({ kind: "workspace" }) };
   const mobileNavigation: WorkspaceNavigationProps = {
@@ -402,7 +413,7 @@ export function PwaWorkspaceLayout({
     {sheetMounted ? <PwaMobileNavigation navigation={mobileNavigation} opened={sheetOpen || navigationDrag.gesture === "dragging"} onClose={() => closeBackgroundOverlay(() => setSheetOpen(false))} focusOrigin={navigationDrag.gesture === "rollback" ? null : sheetFocusOrigin} instant={sheetInstant} restoreScrollTop={sheetRestore?.scrollTop} focusSettings={sheetRestore !== null} preview={workspaceDrag.previewing} gesture={navigationDrag.gesture} onExitTransitionEnd={onNavigationExitTransitionEnd} /> : null}
     </div>
     {settingsMounted ? <div ref={scrimRef} className="pwa-page-scrim" aria-hidden="true" /> : null}
-    {settingsMounted ? <div ref={setSettingsRef} className="pwa-settings-view" inert={!settingsRoute.open || undefined} role="main" aria-labelledby="pwa-settings-title">{renderSettings({ backLabel, titleRef: settingsTitleRef, onShowShortcuts: showShortcuts })}</div> : null}
+    {settingsMounted ? <div ref={setSettingsRef} className="pwa-settings-view" onScroll={(event) => { if (!settingsRoute.worktrees) settingsScroll.current = event.currentTarget.scrollTop; }} inert={!settingsRoute.open || undefined} role="main" aria-labelledby="pwa-settings-title">{renderSettings({ backLabel, titleRef: settingsTitleRef, onShowShortcuts: showShortcuts })}</div> : null}
     {overlays}
     <KeyboardShortcutsDialog opened={shortcutsOpen} onClose={() => setShortcutsOpen(false)} returnFocus={shortcutsRouteChange === settingsRoute.change} />
   </div>;

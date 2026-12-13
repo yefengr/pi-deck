@@ -7,6 +7,7 @@ import { type PersistentIdentities, samePersistentIdentity } from './filesystem-
 import { DeckError, type Project, type State, type Workspace } from './store-types.js';
 import { canonicalizeSessionFile, readDirectoryIdentity } from './supervisor-paths.js';
 import { firstLine } from './session-header.js';
+import { worktreeIdentity } from './worktree-git.js';
 
 const GIT_TIMEOUT_MS = 1000;
 const MAX_GIT_BYTES = 512 * 1024;
@@ -33,13 +34,14 @@ function repository(cwd: string) {
   return { root, common, gitDir };
 }
 
-function checkOwnership(gitDir: string): void {
+function checkOwnership(gitDir: string): string {
   const path = join(gitDir, 'pi-worktree-manager.json');
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.size > MAX_MARKER_BYTES) throw unavailable();
   const marker = JSON.parse(readFileSync(path, 'utf8'));
   if (marker?.schemaVersion !== 1 || typeof marker.createdAt !== 'string' || !ISO_TIMESTAMP.test(marker.createdAt) ||
       Number.isNaN(Date.parse(marker.createdAt))) throw unavailable();
+  return marker.createdAt;
 }
 
 /** 项目授权目录不是仓库根，原生会话的执行目录也不一定是工作树根。 */
@@ -53,21 +55,26 @@ export function authorizeWorkspace(project: Project, cwd: string, sessionsRoot: 
     const registrations = git(project.cwd, 'worktree', 'list', '--porcelain', '-z').split('\0\0');
     const registered = registrations.find((entry) => entry.split('\0', 1)[0] === `worktree ${target.root}`);
     if (!registered || /\0(?:bare|prunable)(?: |\0|$)/.test(registered)) throw unavailable();
+    if (expected?.removed) throw unavailable();
     const kind = target.gitDir === target.common ? 'main' : 'worktree';
+    let worktreeId: string | undefined;
     if (kind === 'main') {
       if (removal || registered !== registrations[0]) throw unavailable();
     } else {
       const managed = realpathSync.native(join(dirname(dirname(sessionsRoot)), 'worktrees'));
       if (registered === registrations[0] || managed === target.root || !contains(managed, target.root) ||
           dirname(target.gitDir) !== join(target.common, 'worktrees') || (removal && cwd !== target.root)) throw unavailable();
-      checkOwnership(target.gitDir);
+      const createdAt = checkOwnership(target.gitDir);
+      worktreeId = worktreeIdentity(target.root, createdAt);
+      if (expected?.worktreeId && worktreeId !== expected.worktreeId) throw unavailable();
     }
     const birthtimeNs = String(lstatSync(cwd, { bigint: true }).birthtimeNs);
     const persistentIdentity = identities.read(cwd, `${dev}:${ino}`, 'directory', 'project_unavailable');
     if (expected && (expected.kind !== kind || expected.cwd !== cwd || expected.root !== target.root ||
         expected.ino !== ino || expected.birthtimeNs !== birthtimeNs ||
         (expected.persistentIdentity ? !samePersistentIdentity(expected.persistentIdentity, persistentIdentity) : expected.dev !== dev))) throw unavailable();
-    return { kind, root: target.root, cwd, dev, ino, birthtimeNs, ...(persistentIdentity ? { persistentIdentity } : {}) };
+    return { kind, root: target.root, cwd, dev, ino, birthtimeNs, ...(persistentIdentity ? { persistentIdentity } : {}),
+      ...(worktreeId ? { worktreeId } : {}) };
   } catch { throw unavailable(); }
 }
 
@@ -77,7 +84,11 @@ export function workspaceDisplayName({ kind, root, cwd }: Workspace): string {
 }
 
 export function workspaceSummary(workspace: Workspace) {
-  const summary = { kind: workspace.kind, name: workspaceDisplayName(workspace) };
+  const summary = { kind: workspace.kind, name: workspaceDisplayName(workspace),
+    ...(workspace.worktreeId ? { worktree_id: workspace.worktreeId } : {}),
+    ...(workspace.cleanupError ? { cleanup_error: true } : {}),
+    ...(workspace.branchStatus ? { branch_status: workspace.branchStatus } : {}) };
+  if (workspace.removed) return { ...summary, available: false, removed: true };
   // 列表仅做轻量身份检查。真正进入时再次核 Git 登记、标记和持久身份。
   try {
     const stat = lstatSync(workspace.cwd, { bigint: true });

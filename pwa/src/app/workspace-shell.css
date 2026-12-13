@@ -235,6 +235,13 @@
  */
 .pwa-root .pwa-main-notices { position: absolute; z-index: var(--pwa-z-composer); right: 0; left: 0; display: flex; flex-direction: column; padding-inline: var(--pwa-main-safe-left) var(--pwa-main-safe-right); pointer-events: none; }
 .pwa-root .pwa-main-notices > * { pointer-events: auto; }
+.pwa-root .pwa-session-worktree-context { display: flex; flex: none; align-items: center; gap: var(--pwa-space-md); width: 100%; max-width: var(--pwa-reading-width); margin-inline: auto; padding-inline: var(--pwa-main-inset-start) var(--pwa-main-inset-end); overflow-x: auto; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-session-worktree-context > * { flex: none; max-width: 100%; }
+.pwa-root .pwa-session-worktree-context > button { display: inline-flex; align-items: center; gap: var(--pwa-space-xs); min-height: var(--pwa-hit-target); color: var(--pwa-accent); font: inherit; }
+.pwa-root .pwa-session-worktree-context > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pwa-root .pwa-session-worktree-context svg { flex: none; }
+.pwa-root .pwa-turn-worktree-links { flex-direction: column; align-items: flex-start; gap: 0; padding-inline: 0; overflow: visible; }
+.pwa-root .pwa-message.assistant:has(+ .pwa-turn-worktree-links) { margin-bottom: var(--pwa-space-xs); }
 /* 输入约束与操作状态共用一行；进行中只由旋转图标表达，文字保持中性色。 */
 .pwa-root .pwa-composer-hint { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 0 0 8px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); text-align: left; }
 .pwa-root .pwa-composer-hint > svg { flex: 0 0 auto; }

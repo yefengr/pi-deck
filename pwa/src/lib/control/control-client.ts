@@ -9,8 +9,13 @@ import type {
   ControlResponse,
   OperationResult,
   ProjectPage,
+  SessionHistoryPage,
   SlotPage,
   SlotSummary,
+  WorktreeCreate,
+  WorktreePage,
+  WorktreeRemoval,
+  WorktreeSummary,
 } from "@pi-deck/protocol/control";
 import { identitySchema, tokenSchema, uuidSchema } from "@pi-deck/protocol/outer";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
@@ -61,12 +66,31 @@ type ResponseType = ControlResponse["type"];
 type OkResult<T extends ResponseType> = Extract<ControlResponse, { type: T; status: "ok" }>["result"];
 
 type PendingRequest = {
-  readonly requestId: string;
+  readonly request: ControlRequest;
   readonly expectedType: ResponseType;
   readonly resolve: (response: ControlResponse) => void;
   readonly reject: (error: ControlClientError) => void;
   timer: ReturnType<typeof setTimeout> | null;
 };
+
+// 同一请求的成功回包还须指向请求的资源，错配时保留 pending，不能据此投递或覆盖历史。
+function matchesTarget(request: ControlRequest, response: ControlResponse): boolean {
+  if (response.status === "error") return true;
+  switch (response.type) {
+    case "read_session_history_result":
+      return request.type === "read_session_history" && response.result.session_id === request.session_id;
+    case "remove_worktree_result":
+      return request.type === "remove_worktree" && response.result.worktree_id === request.worktree_id;
+    case "start_slot_result": {
+      if (request.type !== "start_slot") return false;
+      const { slot } = response.result;
+      if (slot.project_id !== request.project_id || slot.workspace?.worktree_id !== request.worktree_id) return false;
+      return request.worktree_id === undefined || slot.workspace?.kind === "worktree";
+    }
+    default:
+      return true;
+  }
+}
 
 function newToken(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
@@ -219,7 +243,76 @@ export class ControlClient {
     return response.result;
   }
 
-  async startSlot(projectId: string, requestId: string): Promise<OperationResult> {
+  async listWorktrees(projectId: string, cursor?: string): Promise<WorktreePage> {
+    const response = await this.send(
+      {
+        type: "list_worktrees",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        project_id: assertUuid(projectId, "projectId"),
+        ...(cursor === undefined ? {} : { cursor: assertToken(cursor, "cursor") }),
+      },
+      "list_worktrees_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "list_worktrees failed");
+    return response.result;
+  }
+
+  async createWorktree(projectId: string, worktree: WorktreeCreate): Promise<WorktreeSummary> {
+    const response = await this.send(
+      {
+        type: "create_worktree",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        project_id: assertUuid(projectId, "projectId"),
+        worktree,
+      },
+      "create_worktree_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "create_worktree failed");
+    return response.result;
+  }
+
+  async removeWorktree(projectId: string, worktree: WorktreeSummary, deleteBranch: boolean): Promise<WorktreeRemoval> {
+    const response = await this.send(
+      {
+        type: "remove_worktree",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        project_id: assertUuid(projectId, "projectId"),
+        worktree_id: worktree.worktree_id,
+        head: worktree.head,
+        ...(worktree.branch === undefined ? {} : { branch: worktree.branch }),
+        confirmed: true,
+        delete_branch: deleteBranch,
+      },
+      "remove_worktree_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "remove_worktree failed");
+    return response.result;
+  }
+
+  async readSessionHistory(slotId: string, sessionId: string, cursor?: string): Promise<SessionHistoryPage> {
+    const response = await this.send(
+      {
+        type: "read_session_history",
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+        slot_id: assertUuid(slotId, "slotId"),
+        session_id: assertUuid(sessionId, "sessionId"),
+        ...(cursor === undefined ? {} : { cursor: assertToken(cursor, "cursor") }),
+      },
+      "read_session_history_result",
+    );
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "read_session_history failed");
+    return response.result;
+  }
+
+  async startSlot(projectId: string, requestId: string, worktreeId?: string): Promise<OperationResult> {
     const response = await this.send(
       {
         type: "start_slot",
@@ -227,6 +320,7 @@ export class ControlClient {
         request_id: assertToken(requestId, "requestId"),
         channel_id: this.channelIdValue,
         project_id: assertUuid(projectId, "projectId"),
+        ...(worktreeId === undefined ? {} : { worktree_id: worktreeId }),
       },
       "start_slot_result",
     );
@@ -311,7 +405,7 @@ export class ControlClient {
 
     return new Promise<Extract<ControlResponse, { type: T }>>((resolve, reject) => {
       const pending: PendingRequest = {
-        requestId: request.request_id,
+        request,
         expectedType,
         // 结算前已核对 response.type 等于 expectedType，这里的收窄是安全的。
         resolve: (response) => resolve(response as Extract<ControlResponse, { type: T }>),
@@ -319,12 +413,12 @@ export class ControlClient {
         timer: null,
       };
       pending.timer = setTimeout(() => {
-        if (this.pending.get(pending.requestId) !== pending) return;
-        this.pending.delete(pending.requestId);
+        if (this.pending.get(request.request_id) !== pending) return;
+        this.pending.delete(request.request_id);
         pending.timer = null;
         reject(new ControlClientError("timeout", `${expectedType} timed out`));
       }, this.timeoutMs);
-      this.pending.set(pending.requestId, pending);
+      this.pending.set(request.request_id, pending);
 
       let accepted = false;
       try {
@@ -341,7 +435,7 @@ export class ControlClient {
         accepted = false;
       }
       if (accepted) return;
-      this.pending.delete(pending.requestId);
+      this.pending.delete(request.request_id);
       if (pending.timer !== null) clearTimeout(pending.timer);
       pending.timer = null;
       reject(new ControlClientError("offline", "control route was refused by the relay"));
@@ -369,7 +463,7 @@ export class ControlClient {
       device_id: this.deviceId,
       control_runtime_id: this.controlRuntimeId,
       channel_id: this.channelIdValue,
-      request_id: pending.requestId,
+      request_id: pending.request.request_id,
     };
     const actual = {
       device_id: route.device_id,
@@ -377,9 +471,9 @@ export class ControlClient {
       channel_id: response.target_channel_id,
       request_id: response.in_reply_to,
     };
-    if (!matchesControlResponse(expected, actual, response)) return;
+    if (!matchesControlResponse(expected, actual, response) || !matchesTarget(pending.request, response)) return;
 
-    this.pending.delete(pending.requestId);
+    this.pending.delete(pending.request.request_id);
     if (pending.timer !== null) clearTimeout(pending.timer);
     pending.timer = null;
     pending.resolve(response);

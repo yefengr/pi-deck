@@ -4,7 +4,7 @@ import {
   decodeControlRequest,
   encodeControlResponse,
 } from "@pi-deck/protocol/control";
-import type { ControlRequest, ControlResponse, LaunchWireModel, SlotSummary } from "@pi-deck/protocol/control";
+import type { ControlRequest, ControlResponse, LaunchWireModel, SlotSummary, WorktreeSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import {
   ControlClient,
@@ -219,6 +219,7 @@ describe("ControlClient", () => {
       channel_id: client.channelId,
       project_id: PROJECT_ID,
     });
+    expect(startRequest).not.toHaveProperty("worktree_id");
     transport.emitRoute(routeFor(encodeControlResponse(operationResponse(startRequest, "start_slot"))));
     await expect(startPromise).resolves.toEqual({ operation: "start_slot", slot: RUNNING_SLOT });
 
@@ -261,6 +262,110 @@ describe("ControlClient", () => {
       ),
     );
     await expect(queryPromise).resolves.toEqual({ operation: "start_slot", slot: RUNNING_SLOT });
+  });
+
+  test("lists and creates a worktree without starting a slot, then targets the selected identity", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const setup_hook_blob_id = "b".repeat(40);
+    const worktree_id = "c".repeat(64);
+    const branch = "feature/editor";
+    const name = "editor";
+    const worktree = { mode: "new-branch", name, branch, base_ref: "main", setup_hook_blob_id } as const;
+    const summary: WorktreeSummary = { worktree_id, branch, name, head: "d".repeat(40), status: "idle", locked: false, session_count: 0 };
+    const reply = { control_version: CONTROL_VERSION, target_channel_id: client.channelId, status: "ok" } as const;
+    const list = client.listWorktrees(PROJECT_ID, "trees:2");
+    const query = lastRequest(transport);
+    expect(query).toMatchObject({ type: "list_worktrees", project_id: PROJECT_ID, cursor: "trees:2" });
+    transport.emitRoute(routeFor(encodeControlResponse({
+      ...reply, type: "list_worktrees_result", in_reply_to: query.request_id, result: { items: [], setup_hook_blob_id },
+    })));
+    await expect(list).resolves.toEqual({ items: [], setup_hook_blob_id });
+
+    const create = client.createWorktree(PROJECT_ID, worktree);
+    const creation = lastRequest(transport);
+    expect(creation).toMatchObject({ type: "create_worktree", project_id: PROJECT_ID, worktree });
+    transport.emitRoute(routeFor(encodeControlResponse({
+      ...reply, type: "create_worktree_result", in_reply_to: creation.request_id, result: summary,
+    })));
+    await expect(create).resolves.toEqual(summary);
+    expect(transport.sent).toHaveLength(2);
+
+    const start = client.startSlot(PROJECT_ID, "start-at-tree", worktree_id);
+    const request = lastRequest(transport);
+    expect(request).toMatchObject({ type: "start_slot", project_id: PROJECT_ID, request_id: "start-at-tree", worktree_id });
+    transport.emitRoute(routeFor(encodeControlResponse(operationResponse(request, "start_slot"))));
+    const result = { operation: "start_slot", slot: { ...RUNNING_SLOT, workspace: { kind: "worktree", name, available: true, worktree_id } } } as const;
+    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, type: "start_slot_result", in_reply_to: request.request_id, result })));
+    await expect(start).resolves.toEqual(result);
+  });
+
+  test("removal echoes only the confirmed identity, head, branch and independent deletion flag", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const worktree_id = "a".repeat(64);
+    const head = "b".repeat(40);
+    const tree: WorktreeSummary = { worktree_id, name: "test", head, status: "idle", session_count: 2, locked: false };
+    for (const branch of [undefined, "topic", "other"]) {
+      const deleteBranch = branch === "other";
+      const target = branch === undefined ? tree : { ...tree, branch };
+      const removal = client.removeWorktree(PROJECT_ID, target, deleteBranch);
+      const request = lastRequest(transport);
+      expect(request).toEqual({
+        control_version: CONTROL_VERSION, request_id: request.request_id, channel_id: client.channelId,
+        type: "remove_worktree", project_id: PROJECT_ID, worktree_id, head, ...(branch ? { branch } : {}),
+        confirmed: true, delete_branch: deleteBranch,
+      });
+      const reply = {
+        control_version: CONTROL_VERSION, target_channel_id: client.channelId, in_reply_to: request.request_id,
+        type: "remove_worktree_result", status: "ok",
+      } as const;
+      const result = { worktree_id, branch_status: !branch ? "not-applicable" : deleteBranch ? "failed" : "preserved" } as const;
+      transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, worktree_id: "c".repeat(64) } })));
+      transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result })));
+      await expect(removal).resolves.toEqual(result);
+    }
+  });
+
+  test("history only accepts its requested session and current generation", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const read = client.readSessionHistory(SLOT_ID, SESSION_ID, "history:3");
+    const request = lastRequest(transport);
+    expect(request).toMatchObject({ type: "read_session_history", slot_id: SLOT_ID, session_id: SESSION_ID, cursor: "history:3" });
+    const reply = {
+      control_version: CONTROL_VERSION, target_channel_id: client.channelId, in_reply_to: request.request_id,
+      type: "read_session_history_result", status: "ok",
+    } as const;
+    const result = { session_id: SESSION_ID, leaf_id: null, events: [], fragments: [] };
+    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, session_id: SLOT_ID } })));
+    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, next_cursor: "wrong" } }), {
+      target: { kind: "control", control_runtime_id: OTHER_CONTROL_RUNTIME_ID },
+    }));
+    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result })));
+    await expect(read).resolves.toEqual(result);
+    expect(transport.sent).toHaveLength(1);
+  });
+
+  test("worktree requests reject invalid targets before routing and preserve confirmed failure codes", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    await expect(client.startSlot(PROJECT_ID, "target", "/repo")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.listWorktrees(PROJECT_ID, "path/to/tree")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.readSessionHistory(SLOT_ID, "bad-session")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.readSessionHistory(SLOT_ID, SESSION_ID, "bad cursor")).rejects.toMatchObject({ code: "invalid" });
+    const worktree = { mode: "existing-branch", name: "sample", branch: "topic" } as const;
+    await expect(client.createWorktree(PROJECT_ID, { ...worktree, setup_hook_blob_id: "yes" })).rejects.toMatchObject({ code: "invalid" });
+    expect(transport.sent).toHaveLength(0);
+    const create = client.createWorktree(PROJECT_ID, worktree);
+    const request = lastRequest(transport);
+    transport.emitRoute(routeFor(encodeControlResponse({
+      type: "create_worktree_result", control_version: CONTROL_VERSION, target_channel_id: client.channelId,
+      in_reply_to: request.request_id, status: "error", error: { code: "worktree_setup_required" },
+    })));
+    await expect(create).rejects.toBeInstanceOf(ControlResponseError);
+    await expect(create).rejects.toMatchObject({ code: "worktree_setup_required" });
+    expect(transport.sent).toHaveLength(1);
   });
 
   test("round trips the three launch catalog requests on the existing control channel", async () => {

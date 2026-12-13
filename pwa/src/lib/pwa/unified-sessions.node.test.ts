@@ -47,6 +47,17 @@ test.each(["stopped", "failed", "crashed"] as const)("unavailable workspace keep
   expect(list.offline[0]).toMatchObject({ canResume: false, history: saved, hasLocalHistory: true });
 });
 
+test("busy and removed worktree slots remain visible in normal order but cannot resume", () => {
+  const workspace = { kind: "worktree" as const, name: "feature", available: true, worktree_id: "a".repeat(64) };
+  const slots = [
+    { ...slot("stopped"), last_activity_at: 1, workspace: { ...workspace, busy: true } },
+    { ...slot("stopped", "second", "older-tree"), last_activity_at: 2, workspace: { ...workspace, worktree_id: "b".repeat(64), available: false, removed: true } },
+    { ...slot("stopped", "main", "main-session"), last_activity_at: 3 },
+  ];
+  const list = build({ onlineDevices: new Map([[DEVICE, found([])]]), reads: new Map([[DEVICE, read(slots)]]) });
+  expect(list.offline.map((row) => [row.slotId, row.canResume])).toEqual([["main", true], ["second", false], [SLOT, false]]);
+});
+
 test("pairs history only by wire device, slot and session, without exposing unpaired records", () => {
   const exact = { ...history(DEVICE, SLOT, SESSION, 1, "  Local title  "), firstUserPreview: "First prompt for this slot" };
   const oldSession = { ...history(DEVICE, SLOT, "previous-session", 4), firstUserPreview: "Old session prompt" };

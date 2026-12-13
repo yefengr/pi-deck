@@ -1,3 +1,4 @@
+import { worktreeIdSchema } from "@pi-deck/protocol/control";
 import { identitySchema, tokenSchema, uuidSchema } from "@pi-deck/protocol/outer";
 
 /**
@@ -9,6 +10,7 @@ export type PendingOperation = {
   requestId: string;
   operation: "start_slot" | "resume_slot";
   projectId?: string;
+  worktreeId?: string;
   slotId?: string;
   sessionId?: string;
 };
@@ -36,15 +38,9 @@ function isToken(value: unknown): value is string {
   return typeof value === "string" && tokenSchema.safeParse(value).success;
 }
 
-function identityKey(operation: {
-  deviceId: string;
-  operation: string;
-  projectId?: string;
-  slotId?: string;
-  sessionId?: string;
-}): string {
+function identityKey(operation: OperationLedgerInput): string {
   return operation.operation === "start_slot"
-    ? JSON.stringify([operation.deviceId, operation.operation, operation.projectId])
+    ? JSON.stringify([operation.deviceId, operation.operation, operation.projectId, operation.worktreeId])
     : JSON.stringify([operation.deviceId, operation.operation, operation.slotId, operation.sessionId]);
 }
 
@@ -54,12 +50,14 @@ function normalizeInput(input: OperationLedgerInput): OperationLedgerInput {
     throw new Error("operation ledger input must be an object");
   }
   if (!isIdentity(input.deviceId)) throw new Error("deviceId must be a canonical Base64 identity");
+  if (input.worktreeId !== undefined && !worktreeIdSchema.safeParse(input.worktreeId).success) throw new Error("invalid worktreeId");
+  const workspace = input.worktreeId ? { worktreeId: input.worktreeId } : {};
   if (input.operation === "start_slot") {
     if (!isUuid(input.projectId)) throw new Error("start_slot requires a projectId UUID");
     if (input.slotId !== undefined || input.sessionId !== undefined) {
       throw new Error("start_slot must not carry slotId or sessionId");
     }
-    return { deviceId: input.deviceId, operation: "start_slot", projectId: input.projectId };
+    return { deviceId: input.deviceId, operation: "start_slot", projectId: input.projectId, ...workspace };
   }
   if (input.operation === "resume_slot") {
     if (!isUuid(input.slotId) || !isUuid(input.sessionId)) {
@@ -71,6 +69,7 @@ function normalizeInput(input: OperationLedgerInput): OperationLedgerInput {
       operation: "resume_slot",
       slotId: input.slotId,
       sessionId: input.sessionId,
+      ...workspace,
     };
   }
   throw new Error(`unsupported operation: ${String(input.operation)}`);
@@ -81,23 +80,9 @@ function normalizeStored(value: unknown): PendingOperation | null {
   if (typeof value !== "object" || value === null) return null;
   const entry = value as Record<string, unknown>;
   if (!isIdentity(entry.deviceId) || !isToken(entry.requestId)) return null;
-  if (entry.operation === "start_slot") {
-    if (!isUuid(entry.projectId)) return null;
-    if (entry.slotId !== undefined || entry.sessionId !== undefined) return null;
-    return { deviceId: entry.deviceId, requestId: entry.requestId, operation: "start_slot", projectId: entry.projectId };
-  }
-  if (entry.operation === "resume_slot") {
-    if (!isUuid(entry.slotId) || !isUuid(entry.sessionId)) return null;
-    if (entry.projectId !== undefined) return null;
-    return {
-      deviceId: entry.deviceId,
-      requestId: entry.requestId,
-      operation: "resume_slot",
-      slotId: entry.slotId,
-      sessionId: entry.sessionId,
-    };
-  }
-  return null;
+  try {
+    return { ...normalizeInput(entry as OperationLedgerInput), requestId: entry.requestId };
+  } catch { return null; }
 }
 
 function parseStored(raw: string | null): PendingOperation[] {

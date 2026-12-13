@@ -4,7 +4,7 @@ import { PwaApp } from "@/components/pwa/pwa-app";
 import { messagesFor } from "@/lib/i18n";
 import {
   DEMO_MAC, DEMO_PROJECT, DEMO_PROJECT_ID, DeviceSceneRelay, EXTRA_PROJECT, EXTRA_PROJECT_ID, OFFLINE_REPLY, OFFLINE_TITLE, RESUMED_PI, RUNNING,
-  RUNNING_PI, seedDeviceScene, STOPPED, STUDIO_MAC, STUDIO_PROJECT_ID, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, type DeviceSceneHistory, type RelaySceneOptions,
+  RUNNING_PI, seedDeviceScene, STOPPED, STUDIO_MAC, STUDIO_PROJECT_ID, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, worktreeSceneOptions, type DeviceSceneHistory, type RelaySceneOptions,
 } from "./devices-fixtures";
 import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } from "./scenes";
 import { DEMO_LAUNCH_ALTERNATIVE, DEMO_LAUNCH_MODEL, DEMO_LAUNCH_PROMPT, DEMO_LAUNCH_SKILL } from "./shared/launch-catalog-fixture";
@@ -30,8 +30,8 @@ const managementPanel = (layout: SceneLayout) => page.getByRole("dialog", {
   exact: layout === "mobile",
 });
 
-async function mountApp(layout: SceneLayout, options: RelaySceneOptions = {}, history?: DeviceSceneHistory) {
-  await prepareScene(layout);
+async function mountApp(layout: SceneLayout, options: RelaySceneOptions & { dark?: boolean } = {}, history?: DeviceSceneHistory) {
+  await prepareScene(layout, { appearance: options.dark ? "dark" : "light" });
   DeviceSceneRelay.current = null;
   DeviceSceneRelay.options = options;
   const removeMeta = await seedDeviceScene(history);
@@ -98,6 +98,80 @@ sceneTest("mobile", "移动端新会话可选择在线目标，离线电脑不�
   noStartOrResume(relay);
   await captureScene("mobile-new-session-target", { settleSelector: ".pwa-chat-target-panel:not([inert])" });
 });
+
+async function openWorktreeScene(layout: SceneLayout) {
+  const mobile = layout === "mobile";
+  const relay = await mountApp(layout, { ...worktreeSceneOptions(mobile), dark: mobile });
+  const navigation = mobile ? await openMobileNavigation() : desktopNavigation();
+  await navigation.getByTestId("chat-new").click();
+  if (mobile) await expect.element(navigation).not.toBeInTheDocument();
+  relay.publishDiscovery();
+  await page.getByTestId("chat-target-computer").click();
+  await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
+  await expectLaunchModel(layout, relay, DEMO_PROJECT_ID);
+  return relay;
+}
+
+for (const layout of ["desktop", "mobile"] as const) {
+  const mobile = layout === "mobile";
+  sceneTest(layout, `${layout} 新会话默认主工作区，工作树列表与高级创建`, async () => {
+    const relay = await openWorktreeScene(layout);
+    const picker = page.getByTestId("chat-target-worktree");
+    await expect.element(picker).toHaveTextContent("主工作区");
+    await picker.click();
+    await expect.element(page.getByRole("menuitem", { name: /ui-controls.*使用中/ })).toBeDisabled();
+    await expect.element(page.getByRole("menuitem", { name: /form-layout/ })).toBeEnabled();
+    const menu = { settleSelector: ".pwa-chat-target-panel:not([inert])" };
+    if (mobile) await captureScene("mobile-worktree-picker", menu);
+    else await captureScene("desktop-worktree-picker", menu);
+
+    await page.getByRole("menuitem", { name: "新建工作树" }).click();
+    const dialog = page.getByRole("dialog", { name: "新建工作树" });
+    await dialog.getByRole("textbox", { name: "工作树名称" }).fill(mobile ? "layout-preview" : "pwa-search");
+    await dialog.getByText("高级选项").click();
+    const submit = dialog.getByRole("button", { name: "创建并选中" });
+    if (mobile) {
+      await dialog.getByRole("combobox", { name: "创建方式" }).selectOptions("detached");
+      await dialog.getByRole("textbox", { name: "起始提交" }).fill("723ac915e08e");
+      await expect.element(dialog.getByRole("checkbox")).not.toBeChecked();
+      await expect.element(submit).toBeDisabled();
+      await captureScene("mobile-worktree-create");
+    } else {
+      await dialog.getByRole("textbox", { name: "新分支名称" }).fill("feat/search");
+      await expect.element(dialog.getByText("从 main 新建分支 feat/search。")).toBeVisible();
+      await expect.element(submit).toBeEnabled();
+      await captureScene("desktop-worktree-create");
+    }
+    noStartOrResume(relay);
+  });
+
+  sceneTest(layout, `${layout} 工作树管理分组与删除确认`, async () => {
+    const relay = await openWorktreeScene(layout);
+    const state = history.state;
+    onTestFinished(() => history.replaceState(state, ""));
+    const navigation = mobile ? await openMobileNavigation() : desktopNavigation();
+    await navigation.getByRole("button", { name: copy.navigation.openSettings, exact: true }).click();
+    await page.getByTestId("settings-worktrees").click();
+    await expect.element(page.getByRole("heading", { name: copy.workspace.manageWorktrees })).toBeVisible();
+    await page.getByRole("combobox", { name: copy.chat.filterComputers }).selectOptions(DEMO_MAC.deviceId);
+    await expect.element(page.getByRole("heading", { name: EXTRA_PROJECT })).toBeVisible();
+    await page.getByRole("button", { name: /form-layout.*空闲/ }).click();
+    const management = page.getByRole("main", { name: copy.workspace.manageWorktrees });
+    await expect.element(management.getByText(RESUMED_PI, { exact: true })).toBeVisible();
+    const remove = page.getByRole("button", { name: "删除工作树", exact: true });
+    await expect.element(remove).toBeEnabled();
+    if (mobile) await captureScene("mobile-worktree-management");
+    else await captureScene("desktop-worktree-management");
+
+    await remove.click();
+    const dialog = page.getByRole("dialog", { name: "删除工作树？" });
+    await expect.element(dialog.getByRole("checkbox", { name: "同时删除本地分支" })).not.toBeChecked();
+    await expect.element(dialog.getByRole("button", { name: "删除工作树" })).toBeEnabled();
+    noStartOrResume(relay);
+    if (mobile) await captureScene("mobile-worktree-remove", { settleSelector: ".pwa-confirm-dialog" });
+    else await captureScene("desktop-worktree-remove", { settleSelector: ".pwa-confirm-dialog" });
+  });
+}
 
 async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOptions["start"]) {
   const relay = await mountApp(layout, { start });

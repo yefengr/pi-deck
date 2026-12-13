@@ -4,12 +4,16 @@ import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { AgentSession, AgentSessionRuntime, EventBus } from '@earendil-works/pi-coding-agent';
 import type { ServerFrame, WorkspaceSwitchFrame } from '@pi-deck/protocol/session';
-import type { ParentMessage, WorkerMessage, WorkspaceRequest } from '../daemon/supervisor-ipc.js';
+import { delegationSchema, managedWorktreeRequestSchema, type ParentMessage, type WorkerMessage, type WorkspaceRequest } from '../daemon/supervisor-ipc.js';
 import type { WorkerConversation } from './conversation.js';
 import type { Sdk } from './runtime.js';
 
 const GRANT_TIMEOUT_MS = 5_000;
 const TRANSITION_TIMEOUT_MS = 30_000;
+const WORKTREE_REPLY_TIMEOUT_MS = 120_000;
+type WorktreeReply = Extract<ParentMessage, { type: 'worktree_reply' }>;
+type WorktreeResult = Pick<WorktreeReply, 'text' | 'details'>;
+type WorktreeCall = Claim<WorktreeResult> & { request: unknown; signal?: AbortSignal };
 type Grant = Extract<ParentMessage, { type: 'workspace_grant' }>;
 type Failure = Extract<WorkspaceSwitchFrame, { status: 'failed' }>['code'];
 type Context = ReturnType<AgentSession['createReplacedSessionContext']>;
@@ -49,19 +53,22 @@ export class WorkspaceLifecycle {
   private turn?: Turn;
   private operation?: Operation;
   private pending?: { id: string; finish(grant?: Grant): void };
+  private worktree?: { id: string; removing: boolean; finish(reply?: WorktreeReply): void };
   private failed = false;
 
   constructor(private readonly host: Host) {}
 
-  // 移除只占用被移除目录，不切换当前会话；本轮仍须能停止、排队及读取状态。
+  // 通用 B3 移除只占用被移除目录。受管工作树移除可能停止自身，需额外阻断新投递。
   get switching(): boolean { return this.failed || this.operation?.switching === true; }
   get transferring(): boolean { return this.operation?.activated === true; }
+  get removing(): boolean { return this.worktree?.removing === true; }
 
   async run(turn: Turn, execute: () => Promise<void>): Promise<void> {
     this.turn = turn;
     try { await this.scope.run(turn, execute); }
     finally {
       // 未等待认领 Promise 的调用方不能把尚有写入资格的操作移交给下一轮。
+      this.cancelWorktree();
       if (this.operation?.turn === turn) this.failClosed();
       this.turn = undefined;
     }
@@ -70,6 +77,11 @@ export class WorkspaceLifecycle {
   bus(sdk: Sdk, sessionId: string): EventBus {
     const bus = sdk.createEventBus();
     // EventBus 不等待异步回调。认领本身必须同步，所有可能抛错的工作均在 Promise 内。
+    bus.on('pi:worktree:request', (payload) => {
+      const call = payload as WorktreeCall;
+      if (typeof call?.claim !== 'function') return;
+      call.claim(Promise.resolve().then(() => this.requestWorktree(sessionId, call)));
+    });
     bus.on('pi:workspace:migrate', (payload) => {
       const request = payload as Migration;
       request.claim(Promise.resolve().then(() => this.switch(sessionId, { sdk, request })));
@@ -79,6 +91,49 @@ export class WorkspaceLifecycle {
       request.claim(Promise.resolve().then(() => this.remove(sessionId, request)));
     });
     return bus;
+  }
+
+  replyWorktree(message: WorktreeReply): void {
+    if (this.worktree?.id === message.id) this.worktree.finish(message);
+  }
+
+  cancelWorktree(notify = true): void {
+    const pending = this.worktree;
+    if (!pending) return;
+    pending.finish();
+    // 主机为清理自身主动停机时，只唤醒本地工具，不反向撤销主机已接管的操作。
+    if (notify) void this.host.send({ type: 'worktree_cancel', id: pending.id });
+  }
+
+  private async requestWorktree(sessionId: string, { request, signal }: WorktreeCall): Promise<WorktreeResult> {
+    const turn = this.scope.getStore();
+    const current = this.host.current();
+    if (!turn || turn !== this.turn || turn.revoked || this.failed || !current || current.runtime.session.sessionId !== sessionId ||
+        !current.conversation.ownsExecution(turn.owner) || signal?.aborted) throw new Error('工作树请求未获当前任务授权');
+    const session = current.runtime.session;
+    const model = delegationSchema.safeParse({ provider: session.model?.provider, model: session.model?.id, thinking: session.thinkingLevel });
+    const parsed = managedWorktreeRequestSchema.safeParse(request);
+    if (!model.success || !parsed.success || (signal !== undefined && !(signal instanceof AbortSignal))) throw new Error('工作树请求参数无效');
+    const removing = parsed.data.action === 'remove';
+    if (this.operation || this.worktree || (removing && !current.conversation.lockSwitch(true))) throw new Error('会话还有其他任务，请稍后再试');
+    const id = randomUUID();
+    try {
+      return await new Promise<WorktreeResult>((resolve, reject) => {
+        const cancel = () => { if (this.worktree?.id === id) this.cancelWorktree(); };
+        const timer = setTimeout(cancel, WORKTREE_REPLY_TIMEOUT_MS);
+        this.worktree = { id, removing, finish: (reply) => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', cancel);
+          this.worktree = undefined;
+          if (reply) resolve({ text: reply.text, details: reply.details });
+          else reject(new Error('未收到工作树操作结果，请先核对进度，不要重复操作'));
+        } };
+        signal?.addEventListener('abort', cancel, { once: true });
+        void this.host.send({ type: 'worktree_request', id, turnId: turn.id, sessionId, request: parsed.data, model: model.data }).catch(cancel);
+      });
+    } finally {
+      if (removing) current.conversation.unlockSwitch();
+    }
   }
 
   async open(session: AgentSession, path: string, withSession?: Callback): Promise<SwitchResult> {
@@ -121,7 +176,7 @@ export class WorkspaceLifecycle {
     const source = current.conversation;
     const op: Operation = { turn, previousSessionId, source, operationId: randomUUID(), leaf: source.leaf,
       name: 'Workspace', created, switching, observers: new Set() };
-    if (this.operation || (switching && !source.lockSwitch())) {
+    if (this.operation || this.worktree || (switching && !source.lockSwitch())) {
       if (switching) void this.failure(op, 'busy');
       throw new TransitionError('busy');
     }

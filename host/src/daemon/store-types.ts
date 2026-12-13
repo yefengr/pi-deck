@@ -1,4 +1,4 @@
-import type { WorkspaceKind } from '@pi-deck/protocol/control';
+import type { WorkspaceKind, WorktreeRemoval, WorktreeSummary } from '@pi-deck/protocol/control';
 
 /** 本机持久层的共享类型与常量；不依赖 SDK 或 Pi profile。 */
 export type SlotState =
@@ -37,6 +37,10 @@ export type Project = {
 
 export type Workspace = {
   kind: WorkspaceKind;
+  worktreeId?: string;
+  removed?: boolean;
+  branchStatus?: WorktreeRemoval['branch_status'];
+  cleanupError?: boolean;
   root: string;
   cwd: string;
   dev: string;
@@ -55,6 +59,7 @@ export type Slot = {
   slot_id: string;
   project_id: string;
   session_id: string;
+  sourceSessionId?: string;
   runtime_instance_id?: string;
   state: SlotState;
   workspace?: Workspace;
@@ -74,6 +79,15 @@ export type Operation = {
   error?: OperationError;
 };
 
+export type WorktreeOperation = {
+  ownerId: string;
+  requestId: string;
+  operation: 'create_worktree' | 'remove_worktree';
+  params: string;
+  result?: WorktreeRemoval | WorktreeSummary;
+  error?: string;
+};
+
 export type State = {
   format: 1;
   deviceId: string;
@@ -81,7 +95,7 @@ export type State = {
   owners: Owner[];
   projects: Project[];
   slots: Slot[];
-  operations: Operation[];
+  operations: (Operation | WorktreeOperation)[];
 };
 
 export const VOLUME_UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;

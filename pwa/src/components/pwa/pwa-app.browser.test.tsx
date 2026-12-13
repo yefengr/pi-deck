@@ -38,6 +38,8 @@ const GAMMA: WireModel = { ...ALPHA, id: "gamma", name: "Gamma" };
 const GAMMA_LAUNCH: LaunchWireModel = { ...GAMMA, thinking_level: "medium", available_thinking_levels: ["off", "medium", "high"] };
 const OTHER_PROJECT = "99999999-9999-4999-8999-999999999999";
 const slot: SlotSummary = { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "ready", runtime_instance_id: RUNTIME };
+const tree = { name: "feature-ui", worktree_id: "b".repeat(64), head: "a".repeat(40), status: "idle", locked: false, session_count: 0 } as const;
+const treeWorkspace = { kind: "worktree", name: tree.name, worktree_id: tree.worktree_id, available: true } as const;
 type Listener = (value: unknown) => void;
 type TestRelay = {
   state: string; ownerId: string; relayUrl: string;
@@ -107,6 +109,10 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           const items = [{ project_id: PROJECT, name: "Demo" }];
           if (harness.extraProject) items.push({ project_id: OTHER_PROJECT, name: "Other project" });
           response = { ...head, type: "list_projects_result", result: { items, ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
+        } else if (request.type === "list_worktrees") {
+          response = { ...head, type: "list_worktrees_result", result: { items: [tree] } };
+        } else if (request.type === "read_session_history") {
+          return;
         } else if (request.type === "inspect_project_launch") {
           const model = request.project_id === OTHER_PROJECT ? GAMMA_LAUNCH : ALPHA_LAUNCH;
           response = harness.launchCatalogFailure
@@ -1333,6 +1339,231 @@ test("a compact completion delivered after reconnect releases the pending action
     const next = replacement.frames.find((frame) => frame.type === "session_compact")!;
     replyCompact(replacement, next.id, "cancelled");
     await expect.element(input).toHaveValue("/compact");
+  } finally { await screen.unmount(); }
+});
+
+test("worktree choice scopes drafts and attachments, preserves them after a busy refusal and never falls back to main", async () => {
+  harness.deferStart = true;
+  const screen = await mountNewWorkspace();
+  const picker = screen.getByTestId("chat-target-worktree");
+  const input = screen.getByTestId("chat-first-input");
+  const send = screen.getByTestId("chat-first-send");
+  const file = screen.getByRole("button", { name: "Remove tree.txt", exact: true });
+  const chooseTree = async () => {
+    await picker.click();
+    await page.getByRole("menuitem", { name: /feature-ui/ }).click();
+    await expect.element(picker).toHaveTextContent(tree.name);
+  };
+  try {
+    await expect.element(picker).toHaveTextContent("Main workspace");
+    await input.fill("main only");
+    await chooseTree();
+    await expect.element(input).toHaveValue("");
+    await input.fill("tree only");
+    addColdFiles([new File(["example"], "tree.txt", { type: "text/plain" })]);
+    await expect.element(file).toBeVisible();
+    await screen.getByTestId("chat-new").click();
+    await expect.element(picker).toHaveTextContent("Main workspace");
+    await expect.element(input).toHaveValue("main only");
+    await expect.element(file).not.toBeInTheDocument();
+    await chooseTree();
+    await expect.element(input).toHaveValue("tree only");
+    await expect.element(file).toBeVisible();
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+    await send.click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "start_slot");
+    expect(request).toMatchObject({ project_id: PROJECT, worktree_id: tree.worktree_id });
+    replyControl(harness.relays[0], route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "error", error: { code: "slot_active" } });
+    await expect.element(input).toHaveValue("tree only");
+    await expect.element(file).toBeVisible();
+    await expect.element(send).toBeDisabled();
+    await expect.element(screen.getByText(/Worktree in use\. Draft kept/)).toBeVisible();
+    await chooseTree();
+    await file.click();
+    await send.click();
+    const retry = await waitForControl(({ request: next }) => next.type === "start_slot" && next.request_id !== request.request_id);
+    expect(retry.request).toMatchObject({ project_id: PROJECT, worktree_id: tree.worktree_id });
+    const head = { type: "start_slot_result", control_version: 1, target_channel_id: retry.request.channel_id,
+      in_reply_to: retry.request.request_id, status: "ok" } as const;
+    replyControl(harness.relays[0], retry.route, { ...head, result: { operation: "start_slot", slot } });
+    expect(harness.channels).toHaveLength(0);
+    const confirmed = { ...slot, workspace: treeWorkspace };
+    harness.slots = [confirmed];
+    harness.relays[0].emit("control", discovery(true));
+    replyControl(harness.relays[0], retry.route, { ...head, result: { operation: "start_slot", slot: confirmed } });
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await vi.waitFor(() => expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: "tree only" })]));
+    await screen.getByTestId("chat-new").click();
+    await expect.element(picker).toHaveTextContent("Main workspace");
+    await expect.element(input).toHaveValue("main only");
+    await chooseTree();
+    await expect.element(input).toHaveValue("");
+  } finally { await screen.unmount(); }
+});
+
+test("worktree drafts cannot follow a new control channel or a different project", async () => {
+  harness.extraProject = true;
+  const screen = await mountNewWorkspace();
+  const picker = screen.getByTestId("chat-target-worktree");
+  const input = screen.getByTestId("chat-first-input");
+  try {
+    await picker.click();
+    await page.getByRole("menuitem", { name: /feature-ui/ }).click();
+    await input.fill("first tree only");
+    harness.relays[0].emit("control", discovery(false, crypto.randomUUID()));
+    await expect.element(screen.getByText(/The worktree changed\. Draft kept/)).toBeVisible();
+    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
+    await expect.element(input).toHaveValue("first tree only");
+    await screen.getByTestId("chat-target-project").click();
+    await screen.getByTestId("chat-project").filter({ hasText: "Other project" }).click();
+    await expect.element(picker).toHaveTextContent("Main workspace");
+    await expect.element(input).toHaveValue("");
+    await picker.click();
+    await page.getByRole("menuitem", { name: /feature-ui/ }).click();
+    await expect.element(input).toHaveValue("");
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("worktree management returns to the same settings page without opening a worker", async () => {
+  const screen = await mountNewWorkspace();
+  const entry = screen.getByTestId("settings-worktrees");
+  try {
+    await screen.getByRole("button", { name: "Open settings", exact: true }).click();
+    await entry.click();
+    await expect.element(screen.getByRole("heading", { name: "Worktree management" })).toBeVisible();
+    await expect.element(screen.getByText(tree.name, { exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: "Back to settings" }).click();
+    await expect.element(entry).toHaveFocus();
+    await screen.getByRole("button", { name: "Back to workspace" }).click();
+    await waitForNewTarget(screen);
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot" || request.type === "resume_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("worktree cleanup updates the current session in place and reads final history without restoring the worker", async () => {
+  harness.slots = [{ ...slot, workspace: treeWorkspace }];
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(true);
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
+    harness.slots = [{ slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped", workspace: { ...treeWorkspace, cleanup_error: true } }];
+    harness.relays[0].emit("control", discovery(false));
+    await expect.element(screen.getByText(/Worktree cleanup could not be confirmed/)).toBeVisible();
+    await expect.element(screen.getByTestId("chat-resume")).toBeEnabled();
+    const first = await waitForControl(({ request }) => request.type === "read_session_history");
+    harness.slots = [{ slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped",
+      workspace: { ...treeWorkspace, removed: true, available: false, branch_status: "preserved" } }];
+    await screen.getByTestId("chat-refresh").click();
+    await expect.element(screen.getByText("Local branch kept")).toBeVisible();
+    await expect.element(screen.getByText("Worktree removed. History is read-only.")).toBeVisible();
+    const second = await waitForControl(({ request }) => request.type === "read_session_history" && request.request_id !== first.request.request_id);
+    for (const { route, request } of [second, first]) replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1,
+      target_channel_id: request.channel_id, in_reply_to: request.request_id, status: "ok", result: { session_id: SESSION, leaf_id: null, fragments: [], events: [{
+        event_id: "cleanup", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 123, group_id: "cleanup-run", kind: "assistant", status: "complete",
+        blocks: [{ type: "text", text: request === second.request ? "Final history" : "Stale history" }],
+      }] } });
+    await expect.element(screen.getByText("Final history")).toBeVisible();
+    await expect.element(screen.getByText("Stale history")).not.toBeInTheDocument();
+    await expect.element(screen.getByTestId("chat-resume")).not.toBeInTheDocument();
+    expect(harness.channels).toHaveLength(1);
+    expect(controlTraffic().some(({ request }) => request.type === "resume_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1280, 390])("worktree links follow the reply that created each authorized session at %ipx", async width => {
+  await page.viewport(width, 844);
+  const target = (name: string): SlotSummary => ({
+    slot_id: crypto.randomUUID(), session_id: crypto.randomUUID(), session_name: name, project_id: PROJECT,
+    state: "stopped", source_session_id: SESSION, workspace: { ...treeWorkspace, name, worktree_id: name[0].repeat(64) },
+  });
+  const first = target("alpha"), second = target("beta"), third = target("charlie");
+  const unrelated = { ...target("delta"), source_session_id: NEW_SESSION };
+  const elsewhere = { ...target("echo"), project_id: OTHER_PROJECT };
+  harness.extraProject = true;
+  harness.slots = [slot, third, second, first, unrelated, elsewhere];
+  const { screen, channel } = await enterSession(true);
+  try {
+    let seq = 0;
+    const emit = (event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) =>
+      channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event });
+    const turn = (group_id: string, targets: string[]) => {
+      const scope = { session_id: SESSION, leaf_id: null, group_id, timestamp: Date.now() };
+      for (const worktree_session_id of targets) {
+        const tool_call_id = `create-${++seq}`;
+        emit({ ...scope, kind: "tool", tool: "worktree_create", representation: "summary", status: "complete", worktree_session_id,
+          event_id: tool_call_id, event_seq: seq, tool_call_id, tool_ref: { call_entry_id: tool_call_id, tool_call_id }, summary: { action: "other" } });
+      }
+      emit({ ...scope, event_id: `reply-${group_id}`, event_seq: ++seq, kind: "assistant", status: "complete", blocks: [{ type: "text", text: `Reply ${group_id}` }] });
+      emit({ ...scope, event_id: `end-${group_id}`, event_seq: ++seq, kind: "run_end", status: "complete" });
+    };
+    turn("one", [first.session_id, second.session_id, unrelated.session_id, elsewhere.session_id, crypto.randomUUID()]);
+    turn("two", [third.session_id]);
+    await expect.poll(() => document.querySelectorAll(".pwa-message-list > [data-viewport-completion]").length, { timeout: 5000 }).toBe(2);
+    const groups = [...document.querySelectorAll(".pwa-message-list > .pwa-turn-worktree-links")];
+    expect(groups.map(group => group.previousElementSibling?.textContent)).toEqual([expect.stringContaining("Reply one"), expect.stringContaining("Reply two")]);
+    expect(groups.map(group => group.nextElementSibling?.getAttribute("data-viewport-completion"))).toEqual(["one", "two"]);
+    expect(groups.map(group => [...group.querySelectorAll("button")].map(button => button.textContent))).toEqual([
+      ["View session · alpha", "View session · beta"], ["View session · charlie"],
+    ]);
+    expect(document.querySelectorAll(".pwa-session-worktree-context button")).toHaveLength(3);
+    await screen.getByRole("button", { name: "View session · beta", exact: true }).click();
+    const { request } = await waitForControl(({ request }) => request.type === "read_session_history");
+    expect(request).toMatchObject({ slot_id: second.slot_id, session_id: second.session_id });
+    await expect.element(screen.getByRole("button", { name: /Task from ·/ })).toBeVisible();
+    expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary session links and does not start a worker (%s)", async mode => {
+  const removed = mode !== "busy";
+  harness.slots = [
+    { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped", session_name: "Source topic" },
+    { slot_id: CURSOR, project_id: PROJECT, session_id: NEW_SESSION, state: "stopped", session_name: "Child topic", source_session_id: SESSION,
+      workspace: { ...treeWorkspace, available: !removed, removed, busy: !removed, ...(removed ? { branch_status: "failed" as const } : {}) } },
+  ];
+  const screen = await renderPwa(<PwaApp />);
+  const source = screen.getByRole("button", { name: "Source topic", exact: true });
+  try {
+    await discoverDevice(false);
+    await source.click();
+    await screen.getByRole("button", { name: "View session · Child topic" }).click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
+    expect(request).toMatchObject({ slot_id: CURSOR, session_id: NEW_SESSION });
+    const back = screen.getByRole("button", { name: "Task from · Source topic" });
+    await expect.element(back).toBeVisible();
+    await expect.element(screen.getByTestId("chat-resume")).not.toBeInTheDocument();
+    await expect.element(screen.getByText(removed ? "Worktree removed. History is read-only." : "Another session is using this worktree. History is read-only.")).toBeVisible();
+    if (removed) await expect.element(screen.getByText("Local branch deletion failed")).toBeVisible();
+    expect(document.querySelectorAll(`.pwa-worktree-name .lucide-${removed ? "folder-x" : "folder-git-2"}`).length).toBeGreaterThanOrEqual(2);
+    if (mode === "late") {
+      await back.click();
+      await expect.element(source).toHaveAttribute("aria-current", "true");
+    }
+    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { session_id: NEW_SESSION, leaf_id: null, fragments: [], events: [{
+        event_id: "child-answer", event_seq: 1, session_id: NEW_SESSION, leaf_id: null, timestamp: 123, group_id: "child-run",
+        kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Historical answer" }],
+      }] } });
+    if (mode !== "late") {
+      await expect.element(screen.getByText("Historical answer")).toBeVisible();
+      await back.click();
+    }
+    await expect.element(source).toHaveAttribute("aria-current", "true");
+    await expect.element(screen.getByText("Historical answer")).not.toBeInTheDocument();
+    if (mode === "removed") {
+      harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
+      await screen.getByRole("button", { name: NEW_SESSION.slice(0, 8), exact: true }).click();
+      await expect.element(screen.getByText("Historical answer")).toBeVisible();
+      expect(controlTraffic().filter(({ request }) => request.type === "read_session_history")).toHaveLength(1);
+    }
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot" || request.type === "resume_slot")).toBe(false);
   } finally { await screen.unmount(); }
 });
 

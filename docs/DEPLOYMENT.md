@@ -19,11 +19,11 @@ node pwa/scripts/smoke-containers.mjs pi-deck-relay:local pi-deck-pwa:local
 
 ### 工作区生命周期配套切换
 
-B3 配套版本：Host `0.7.0`、PWA `0.0.68`、`@yefengr/pi-worktree` `0.4.0`。私有协议包 `0.4.0` 随 Host 和 PWA 构建，不单独发布。Relay 无需升级。
+工作树独立会话版（Host `0.8.0` / PWA `0.0.69`）要求先发布 `@yefengr/pi-worktree@0.5.0`，再由 Host 核对正式 registry 版本和包完整性、确认根锁文件与发布产物一致并打包。私有协议包 `0.5.0` 随 Host 和 PWA 构建，Relay 无需升级。Host 内置受管入口，不要求用户安装原生扩展。
 
-在同级 `pi-extensions` 仓库准备配套的 `pi-worktree` 源码和依赖。完成根构建后执行 `node host/test/manual/workspace-smoke.mjs ../pi-extensions/packages/pi-worktree/index.ts`。该验证使用临时 Git 仓库、临时 Pi profile、loopback Relay 和模型替身，覆盖命令及工具的创建、迁移、一次续跑、停止恢复、返回和移除。不要用已安装的个人副本替代验收目标。
+根构建后执行 `node host/test/manual/workspace-smoke.mjs`，用隔离仓库、临时 Pi profile、loopback Relay 和模型替身验证独立委派、受管加载与安全清理。发布前两仓联调可对 `packed-host-smoke.mjs` 传 `--worktree-archive /path/to/yefengr-pi-worktree-0.5.0.tgz`，只在临时消费者中使用本地包；正式验收必须去掉这个参数，使用已发布的依赖。
 
-切换窗口内先停止新操作，等待在途迁移或清理结算并正常停止受管 Worker，再备份 Host 状态与原生会话。同步切换 Host、工作树扩展及 PWA，刷新所有客户端后再开放使用。Relay 仍透明转发。旧组件不识别新增的严格字段，不能混跑。回退需使用成套组件和匹配的切换前状态；先核对切换后的会话与目录变化，保留全部原生文件，不用删除配对、授权或 `unknown` 登记来恢复服务。
+切换窗口内先停止新操作，等待在途迁移或清理结算并正常停止受管 Worker，再备份 Host 状态与原生会话。同步切换带内置工作树能力的 Host 和 PWA，刷新所有客户端后再开放使用。Relay 仍透明转发。旧组件不识别新增的严格字段，不能混跑。回退需使用成套组件和匹配的切换前状态；先核对切换后的会话与目录变化，保留全部原生文件，不用删除配对、授权或 `unknown` 登记来恢复服务。
 
 ## 拓扑与环境变量
 

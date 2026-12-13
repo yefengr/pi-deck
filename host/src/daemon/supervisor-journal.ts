@@ -18,6 +18,7 @@ export function slotSummary(slot: Slot): SlotSummary {
   const { slot_id, project_id, session_id, state, runtime_instance_id } = slot;
   return {
     slot_id, project_id, session_id, state,
+    ...(slot.sourceSessionId ? { source_session_id: slot.sourceSessionId } : {}),
     ...(slot.workspace ? { workspace: workspaceSummary(slot.workspace) } : {}),
     ...(runtime_instance_id !== undefined && LIVE_STATES.has(state) ? { runtime_instance_id } : {}),
   };
@@ -29,6 +30,8 @@ export type StartPlan = {
   operation: 'start_slot' | 'resume_slot';
   slotId: string;
   sessionId: string;
+  sourceSessionId?: string;
+  delegation?: { provider: string; model: string; thinking: string };
   project: Project;
   workspace?: Workspace;
   seedProjectIdentity?: PersistentIdentity;
@@ -55,16 +58,40 @@ export class SlotJournal {
     private readonly identities = new PersistentIdentities(),
   ) {}
 
-  prepareStart(projectId: string): StartPlan {
+  // 清理期间即使原 Worker 已退出，也不能让其他请求在复检与删除之间进入。
+  readonly removing = new Map<string, Promise<void> | null>();
+
+  checkProject(projectId: string): Project {
+    const project = this.store.state.projects.find((item) => item.project_id === projectId);
+    if (!project) throw new DeckError('not_found');
+    this.checkProjectIdentity(project);
+    return project;
+  }
+
+  private checkEntry(cwd: string, workspace?: Workspace, except?: string, occupiedCode = 'slot_active'): void {
+    assertNotRemoving(this.store.state, cwd);
+    for (const root of this.removing.keys()) if (contains(root, cwd)) throw new DeckError('request_conflict');
+    if (workspace?.kind === 'worktree') {
+      const blocked = this.occupancy(workspace.root, except);
+      if (blocked) throw new DeckError(occupiedCode === 'request_conflict' ? occupiedCode : blocked);
+    }
+    if (!workspace && this.store.state.slots.some((slot) => {
+      const target = slot.workspaceLease?.workspace ?? slot.workspace;
+      return slot.slot_id !== except && (slot.workspaceLease || LIVE_STATES.has(slot.state) || slot.state === 'unknown') &&
+        target?.kind === 'worktree' && contains(target.root, cwd);
+    })) throw new DeckError(occupiedCode);
+  }
+
+  prepareStart(projectId: string, workspace?: Workspace): StartPlan {
     const project = this.store.state.projects.find((candidate) => candidate.project_id === projectId);
     if (!project) throw new DeckError('not_found');
     const seedProjectIdentity = this.checkProjectIdentity(project);
-    assertNotRemoving(this.store.state, project.cwd);
+    this.checkEntry(workspace?.cwd ?? project.cwd, workspace);
     return {
       operation: 'start_slot',
       slotId: randomUUID(),
       sessionId: randomUUID(),
-      project,
+      project, workspace,
       ...(seedProjectIdentity !== undefined ? { seedProjectIdentity } : {}),
     };
   }
@@ -86,6 +113,7 @@ export class SlotJournal {
     }
     this.assertPathAvailable(file.path, file.identity, slot.slot_id);
     this.assertSessionAvailable(slot.session_id, slot.slot_id);
+    this.checkEntry(workspace?.cwd ?? project.cwd, workspace, slot.slot_id);
     const seedFileIdentity = this.checkSessionIdentity(slot, file);
     return {
       operation: 'resume_slot',
@@ -144,7 +172,7 @@ export class SlotJournal {
     plan: StartPlan,
     runtimeId: string,
   ): void {
-    assertNotRemoving(this.store.state, plan.workspace?.cwd ?? plan.project.cwd);
+    this.checkEntry(plan.workspace?.cwd ?? plan.project.cwd, plan.workspace, plan.slotId);
     this.assertSessionAvailable(plan.sessionId, plan.slotId);
     this.store.update((draft) => {
       if (plan.seedProjectIdentity !== undefined) {
@@ -162,6 +190,8 @@ export class SlotJournal {
         draft.slots.push(slot);
       }
       slot.state = 'starting';
+      if (plan.workspace) slot.workspace = plan.workspace;
+      if (plan.sourceSessionId) slot.sourceSessionId = plan.sourceSessionId;
       slot.runtime_instance_id = runtimeId;
       if (plan.sessionPath !== undefined) slot.sessionPath = plan.sessionPath;
       if (plan.fileIdentity !== undefined) slot.fileIdentity = plan.fileIdentity;
@@ -203,7 +233,7 @@ export class SlotJournal {
 
   /**
    * 会话换代：Worker 已在同 runtime 内销毁旧 SDK 会话，这里只把槽位的公开 ID
-   * 与新的原生会话路径一次性落盘；旧会话不可恢复，因此不保留旧身份也不回滚。
+   * 与新的原生会话路径一次性落盘；仍被工作树关联的历史保留独立只读记录。
    */
   replaceSession(
     slotId: string,
@@ -236,6 +266,14 @@ export class SlotJournal {
       if (!target || target.runtime_instance_id !== runtimeId || target.session_id !== previousSessionId) {
         throw new DeckError('stale');
       }
+      // /new 复用槽位，但旧工作树会话及其链接仍指向原生会话。
+      if (target.workspace?.kind === 'worktree' || draft.slots.some((item) => item.sourceSessionId === previousSessionId)) {
+        const history: Slot = { ...target, slot_id: randomUUID(), state: 'stopped' };
+        delete history.runtime_instance_id;
+        if (history.sessionPath) this.captureSessionIdentity(history, history.sessionPath, 'stale');
+        draft.slots.push(history);
+      }
+      delete target.sourceSessionId;
       target.session_id = sessionId;
       target.sessionPath = file.path;
       delete target.fileIdentity;
@@ -255,14 +293,21 @@ export class SlotJournal {
     }
   }
 
-  private assertUnused(root: string): void {
+  occupancy(root: string, except?: string): 'slot_active' | 'slot_unknown' | undefined {
     const { slots, projects } = this.store.state;
+    let active = false;
     for (const slot of slots) {
-      if (slot.workspaceLease && contains(root, slot.workspaceLease.workspace.cwd)) throw new DeckError('request_conflict');
-      if (!LIVE_STATES.has(slot.state) && slot.state !== 'unknown') continue;
+      if (slot.slot_id === except) continue;
+      const reserved = slot.workspaceLease && contains(root, slot.workspaceLease.workspace.cwd);
+      const held = LIVE_STATES.has(slot.state) || slot.state === 'unknown';
+      if (!reserved && !held) continue;
       const cwd = slot.workspace?.cwd ?? projects.find((project) => project.project_id === slot.project_id)?.cwd;
-      if (!cwd || contains(root, cwd)) throw new DeckError('request_conflict');
+      if (!reserved && cwd && !contains(root, cwd)) continue;
+      // 不能把无法确认退出的写者当成可以手动停止的在线实例。
+      if (!cwd || slot.state === 'unknown') return 'slot_unknown';
+      active = true;
     }
+    return active ? 'slot_active' : undefined;
   }
 
   private checkSource(slot: Slot, project: Project): void {
@@ -293,11 +338,12 @@ export class SlotJournal {
     if (request.action === 'remove' || request.action === 'reserve') {
       if (lease) throw new DeckError('request_conflict');
       const workspace = authorizeWorkspace(project, request.cwd, this.sessionsRoot, this.identities, undefined, request.action === 'remove');
-      assertNotRemoving(this.store.state, request.cwd);
+      this.checkEntry(request.cwd, undefined, slot.slot_id, 'request_conflict');
       if (request.action === 'remove') {
-        this.assertUnused(workspace.root);
+        if (this.occupancy(workspace.root)) throw new DeckError('request_conflict');
         return save({ action: 'remove', operationId, workspace });
       }
+      this.checkEntry(request.cwd, workspace, slot.slot_id, 'request_conflict');
       this.checkSource(slot, project);
       const { sessionId, sessionDir } = request;
       if (dirname(sessionDir) !== this.sessionsRoot || canonicalizeDirectory(sessionDir, 'stale') !== sessionDir ||
@@ -323,6 +369,7 @@ export class SlotJournal {
       }
     }
     const workspace = authorizeWorkspace(project, cwd, this.sessionsRoot, this.identities, lease?.workspace);
+    this.checkEntry(cwd, workspace, slot.slot_id, 'request_conflict');
     if (request.action === 'activate') {
       if (lease?.action !== 'open' || sessionId !== request.sessionId || sessionId !== lease.sessionId || cwd !== request.cwd ||
           lease.sessionPath !== sessionPath || lease.fileIdentity !== fileIdentity || lease.birthtimeNs !== birthtimeNs) throw new DeckError('stale');
@@ -395,9 +442,11 @@ export class SlotJournal {
   }
 
   findOperation(ownerId: string, requestId: string): Operation | undefined {
-    return this.store.state.operations.find(
+    const entry = this.store.state.operations.find(
       (candidate) => candidate.ownerId === ownerId && candidate.requestId === requestId,
     );
+    if (entry && !('slotId' in entry)) throw new DeckError('request_conflict');
+    return entry;
   }
 
   requireSlot(slotId: string): Slot {

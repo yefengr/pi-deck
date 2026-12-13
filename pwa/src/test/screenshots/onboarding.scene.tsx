@@ -67,6 +67,7 @@ sceneTest("desktop", "配对成功后进入新会话，不启动 Worker", async 
   await expect.element(main.getByRole("heading", { level: 1, name: chat.startNew, exact: true })).toBeVisible();
   await expect.element(main.getByTestId("chat-target-computer")).toHaveTextContent(DEMO_PAIRED_HOST);
   await expect.element(main.getByTestId("chat-target-project")).toBeVisible();
+  await expect.element(main.getByTestId("chat-target-worktree")).toHaveTextContent("主工作区");
   expect([main.getByTestId("chat-target-computer").element().textContent, main.getByTestId("chat-target-project").element().textContent].join(" · ")).toBe(DEMO_PAIRING_TARGET);
   await expect.element(main.getByPlaceholder(chat.firstMessage)).not.toHaveAttribute("readonly");
   await expect.element(main.getByRole("button", { name: composer.send, exact: true })).toBeDisabled();

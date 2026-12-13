@@ -2,12 +2,14 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
-import type { OperationResult, SlotSummary } from '@pi-deck/protocol/control';
+import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-deck/protocol/control';
 
 import { decodeSession } from '../worker/session.js';
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
+import { WorktreeService } from './worktree-service.js';
+import { runWorktreeTool, type WorktreeCall } from './worktree-delegation.js';
 import { DeckError, type Operation, type Slot, type Store } from './store.js';
 import {
   canonicalizeDirectory,
@@ -24,6 +26,7 @@ import {
   sendToWorker,
   type ParentMessage,
   type TrafficClass,
+  type Delegation,
   type WorkerFailureCode,
   type WorkerMessage,
 } from './supervisor-ipc.js';
@@ -61,6 +64,8 @@ type Runtime = {
   revokeTimers: Set<NodeJS.Timeout>;
   /** detached turn：无在途请求任务仍占用该 Worker 的唯一执行权，用于 revoke 时定位。 */
   turn?: { id: string; ownerId: string };
+  worktree?: { id: string; cancel: AbortController };
+  delivery?: { id: string; ownerId: string; signal: AbortSignal; receipt: Deferred<boolean> };
   child: ReturnType<typeof spawnWorker>;
   pid: number;
   queue: TaskQueue;
@@ -87,7 +92,7 @@ const HOST_IPC_BYTES_PER_CLASS = 32 * 1024 * 1024;
 const HOST_IPC_TASKS_PER_CLASS = 512;
 
 function operationParams(request: StartRequest): string {
-  if (request.type === 'start_slot') return JSON.stringify({ project_id: request.project_id });
+  if (request.type === 'start_slot') return JSON.stringify({ project_id: request.project_id, worktree_id: request.worktree_id });
   return JSON.stringify({ session_id: request.session_id, slot_id: request.slot_id });
 }
 
@@ -105,7 +110,8 @@ function cloneSlot(slot: Slot): Slot {
 export class Supervisor {
   private readonly store: Store;
   private readonly agentDir: string;
-  private readonly sessionsRoot: string;
+  readonly sessionsRoot: string;
+  readonly worktrees: WorktreeService;
   private readonly journal: SlotJournal;
   private readonly onEndpoint: (slot: Slot) => void;
   private readonly onSessionPush:
@@ -118,7 +124,7 @@ export class Supervisor {
   private readonly stopTimeoutMs: number;
   private readonly startupTimeoutMs: number;
   private readonly runtimes = new Map<string, Runtime>();
-  private readonly inflight = new Map<string, Promise<OperationResult>>();
+  private readonly inflight = new Map<string, { params: string; promise: Promise<OperationResult> }>();
   private readonly ipcUsage = { normal: { bytes: 0, tasks: 0 }, bulk: { bytes: 0, tasks: 0 } };
   private shuttingDown = false;
 
@@ -132,6 +138,7 @@ export class Supervisor {
     this.onError = options.onError;
     this.validateStart = options.validateStart;
     this.childEnv = { ...(options.env ?? process.env) };
+    this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities);
     this.workerEntry = resolveWorkerEntry(options.workerEntry);
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
     this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
@@ -146,20 +153,27 @@ export class Supervisor {
     });
   }
 
-  async start(ownerId: string, request: StartRequest): Promise<OperationResult> {
+  checkProject(projectId: string) { return this.journal.checkProject(projectId); }
+
+  async start(ownerId: string, request: StartRequest, signal?: AbortSignal): Promise<OperationResult> {
     if (this.shuttingDown) throw new DeckError('shutting_down');
     this.journal.assertOwner(ownerId);
     const key = `${ownerId}\u0000${request.request_id}`;
+    const params = operationParams(request);
+    const pending = this.inflight.get(key);
+    if (pending) {
+      if (params !== pending.params) throw new DeckError('request_conflict');
+      return pending.promise;
+    }
     const existing = this.journal.findOperation(ownerId, request.request_id);
     if (existing) {
-      const params = operationParams(request);
       if (existing.operation !== request.type || existing.params !== params) {
         throw new DeckError('request_conflict');
       }
-      return this.inflight.get(key) ?? this.journal.operationResult(existing);
+      return this.journal.operationResult(existing);
     }
-    const promise = this.performStart(ownerId, request, operationParams(request));
-    this.inflight.set(key, promise);
+    const promise = this.performStart(ownerId, request, params, signal);
+    this.inflight.set(key, { promise, params });
     try {
       return await promise;
     } finally {
@@ -240,6 +254,7 @@ export class Supervisor {
 
   private async stopRuntime(runtime: Runtime): Promise<SlotSummary> {
     const slotId = runtime.slotId;
+    runtime.worktree?.cancel.abort();
     runtime.phase = 'stopping';
     // 启动期间被停止：挂起的 start 以 slot_unknown 结束，而不是伪装成运行失败。
     runtime.abortReason = runtime.abortReason ?? new DeckError('slot_unknown');
@@ -317,7 +332,9 @@ export class Supervisor {
   }
 
   revoke(ownerId: string): void {
+    this.worktrees.cancel(ownerId);
     for (const runtime of this.runtimes.values()) {
+      if (runtime.turn?.ownerId === ownerId) runtime.worktree?.cancel.abort();
       runtime.queue.cancelOwner(ownerId);
       if (runtime.ownerId === ownerId && runtime.phase === 'starting') {
         void this.stop(runtime.slotId).catch(() => this.safeOnError());
@@ -361,6 +378,7 @@ export class Supervisor {
   async shutdown(): Promise<void> {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    this.worktrees.cancel();
     const slotIds = [...this.runtimes.keys()];
     await Promise.all(
       slotIds.map(async (slotId) => {
@@ -386,12 +404,18 @@ export class Supervisor {
   private async performStart(
     ownerId: string,
     request: StartRequest,
-    params: string,
+    params: string, signal?: AbortSignal, source?: { sessionId: string; model: Delegation },
   ): Promise<OperationResult> {
-    const plan =
-      request.type === 'start_slot'
-        ? this.journal.prepareStart(request.project_id)
-        : this.journal.prepareResume(request);
+    const target = request.type === 'start_slot' && request.worktree_id
+      ? await this.worktrees.target(ownerId, request.project_id, request.worktree_id, signal) : undefined;
+    if (this.shuttingDown || signal?.aborted) throw new DeckError('stale');
+    this.journal.assertOwner(ownerId);
+    const plan = request.type === 'start_slot' ? this.journal.prepareStart(request.project_id, target?.workspace)
+      : this.journal.prepareResume(request);
+    if (source) {
+      plan.sourceSessionId = source.sessionId;
+      plan.delegation = source.model;
+    }
     const runtimeId = randomUUID();
     this.validateStart?.([
       ...this.store.state.slots.filter((slot) => slot.slot_id !== plan.slotId).map(cloneSlot),
@@ -456,6 +480,7 @@ export class Supervisor {
       cwd: plan.workspace?.cwd ?? plan.project.cwd,
       agentDir: this.agentDir,
       sessionId: plan.sessionId,
+      ...(plan.delegation ? { delegation: plan.delegation } : {}),
       ...(plan.sessionPath !== undefined ? { sessionPath: plan.sessionPath } : {}),
     };
     if (!sendToWorker(runtime.child, init)) throw new DeckError('runtime_error');
@@ -520,7 +545,7 @@ export class Supervisor {
       const operation = draft.operations.find(
         (candidate) => candidate.ownerId === runtime.ownerId && candidate.requestId === requestId,
       );
-      if (operation) operation.status = 'started';
+      if (operation && 'slotId' in operation) operation.status = 'started';
       return { ...slot };
     });
     runtime.started = true;
@@ -554,7 +579,7 @@ export class Supervisor {
       const operation = draft.operations.find(
         (candidate) => candidate.ownerId === runtime.ownerId && candidate.requestId === requestId,
       );
-      if (operation && clean) {
+      if (operation && 'slotId' in operation && clean) {
         operation.status = 'failed';
         operation.error = persistableError(reported);
       }
@@ -621,6 +646,15 @@ export class Supervisor {
       case 'admit':
         this.handleAdmit(runtime, message.id);
         break;
+      case 'worktree_request':
+        void this.worktreeRequest(runtime, message).catch(() => this.safeOnError());
+        break;
+      case 'worktree_cancel':
+        if (runtime.worktree?.id === message.id) runtime.worktree.cancel.abort();
+        break;
+      case 'worktree_accepted':
+        if (runtime.delivery?.id === message.id) runtime.delivery.receipt.resolve(message.accepted);
+        break;
       case 'workspace':
         this.handleWorkspace(runtime, message);
         break;
@@ -635,7 +669,10 @@ export class Supervisor {
         break;
       case 'turn_done':
         // 只按 id 清理；迟到的 turn_done 不得清掉后续 turn。
-        if (runtime.turn?.id === message.id) runtime.turn = undefined;
+        if (runtime.turn?.id === message.id) {
+          runtime.worktree?.cancel.abort();
+          runtime.turn = undefined;
+        }
         break;
     }
   }
@@ -652,9 +689,65 @@ export class Supervisor {
 
   private turnStartAllowed(runtime: Runtime, message: Extract<WorkerMessage, { type: 'turn_start' }>): boolean {
     if (runtime.turn !== undefined) return false;
+    // 投递后至首次执行许可间仍属来源操作；已交给 Pi 执行后，两边取消互不影响。
+    if (runtime.delivery && (runtime.delivery.ownerId !== message.ownerId || runtime.delivery.signal.aborted)) return false;
     // 该 runtime 必须仍是当前注册且 ready 的槽位，且发出请求的 Owner 仍在 ACL 中。
     if (!this.pushRuntimeCurrent(runtime)) return false;
     return this.journal.isOwnerAllowed(message.ownerId);
+  }
+
+  private async worktreeRequest(runtime: Runtime, call: WorktreeCall): Promise<void> {
+    const { id, turnId, sessionId } = call;
+    const slot = this.currentRuntimeSlot(runtime);
+    const turn = runtime.turn;
+    const reply = (result: { text: string; details?: Record<string, unknown> }) => {
+      if (this.currentRuntimeSlot(runtime)?.session_id === sessionId && runtime.turn === turn) {
+        sendToWorker(runtime.child, { type: 'worktree_reply', id, ...result });
+      }
+    };
+    if (!slot || !turn || turn.id !== turnId || slot.session_id !== sessionId || slot.workspaceLease || runtime.worktree ||
+        !this.journal.isOwnerAllowed(turn.ownerId)) {
+      reply({ text: '未取得工作树操作权限，或已有操作正在进行。' });
+      return;
+    }
+    const cancel = new AbortController();
+    runtime.worktree = { id, cancel };
+    try {
+      const result = await runWorktreeTool(this.worktrees, call, {
+        slot, owner: turn.ownerId, signal: cancel.signal,
+        stopSelf: async () => {
+          if (runtime.turn !== turn || cancel.signal.aborted || !this.currentRuntimeSlot(runtime)) throw new DeckError('stale');
+          // 自清理已由 Host 接管；受控退出引起的工具取消不再撤销已授权操作。
+          runtime.worktree = undefined;
+          await this.stop(slot.slot_id, runtime.runtimeId);
+        },
+        start: async (tree, model) => {
+          const request = { type: 'start_slot' as const, control_version: CONTROL_VERSION, channel_id: turnId,
+            request_id: `start:${id}`, project_id: slot.project_id, worktree_id: tree.worktree_id };
+          const existing = this.journal.findOperation(turn.ownerId, request.request_id);
+          if (existing) throw new DeckError('request_conflict');
+          const started = await this.performStart(turn.ownerId, request, operationParams(request), cancel.signal, { sessionId, model });
+          return started.slot;
+        },
+        deliver: (child, task) => this.deliverWorktreeTask(child, turn.ownerId, id, task, cancel.signal),
+      });
+      if (!cancel.signal.aborted) reply(result);
+    } finally {
+      if (runtime.worktree?.cancel === cancel) runtime.worktree = undefined;
+    }
+  }
+
+  private async deliverWorktreeTask(child: SlotSummary, ownerId: string, id: string, task: string, signal: AbortSignal) {
+    const runtime = this.runtimes.get(child.slot_id);
+    if (!runtime || runtime.runtimeId !== child.runtime_instance_id || runtime.delivery || runtime.turn ||
+        this.currentRuntimeSlot(runtime)?.session_id !== child.session_id || !this.journal.isOwnerAllowed(ownerId)) return false;
+    const receipt = deferred<boolean>();
+    runtime.delivery = { id, ownerId, signal, receipt };
+    try {
+      if (!sendToWorker(runtime.child, { type: 'worktree_prompt', id, ownerId, sessionId: child.session_id, task },
+        () => receipt.reject(new DeckError('runtime_error')))) return false;
+      return await withTimeout(receipt.promise, this.startupTimeoutMs);
+    } finally { runtime.delivery = undefined; }
   }
 
   private handleWorkspace(runtime: Runtime, message: Extract<WorkerMessage, { type: 'workspace' }>): void {
@@ -881,6 +974,8 @@ export class Supervisor {
   }
 
   private releaseRuntime(runtime: Runtime): void {
+    runtime.worktree?.cancel.abort();
+    runtime.delivery?.receipt.reject(new DeckError('stale'));
     for (const timer of runtime.revokeTimers) clearTimeout(timer);
     runtime.revokeTimers.clear();
     runtime.turn = undefined;

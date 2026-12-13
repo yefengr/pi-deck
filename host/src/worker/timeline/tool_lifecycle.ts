@@ -1,4 +1,5 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import { uuidSchema } from "@pi-deck/protocol/outer";
 import type { ToolRef, ToolSummary } from "@pi-deck/protocol/session";
 import type { JsonValue, TimelineEvent, TimelinePartial } from "@pi-deck/protocol/session";
 import { MarkerSchemaV2, TIMELINE_MARKER_NAME } from "./marker.js";
@@ -76,12 +77,17 @@ export function recoverToolCalls(branch: readonly SessionEntry[], cwd?: string):
 export function toolTimelineEvent(
   base: Pick<TimelineEvent, "event_id" | "session_id" | "leaf_id" | "timestamp">,
   groupId: string,
-  message: { toolCallId?: string; toolName?: string; args?: unknown; content?: unknown; isError?: boolean; errorMessage?: string },
+  message: { toolCallId?: string; toolName?: string; args?: unknown; content?: unknown; details?: unknown; isError?: boolean; errorMessage?: string },
   call?: ToolCallDetails,
 ): TimelineEvent {
   const tool = call?.tool ?? message.toolName ?? "unknown";
   const id = message.toolCallId ?? base.event_id;
+  // 只投影结构化回执中的目标 ID。浏览器仍须核对同设备、项目和来源关联，不能解析模型正文跳转。
+  const details = message.details;
+  const target = tool === 'worktree_create' && !message.isError && details && typeof details === 'object' && 'session_id' in details
+    ? uuidSchema.safeParse(details.session_id).data : undefined;
   return { ...base, group_id: groupId, kind: "tool", tool_call_id: id, tool,
+    ...(target && target !== base.session_id ? { worktree_session_id: target } : {}),
     representation: "summary", summary: call?.summary ?? toolSummary(tool, undefined),
     tool_ref: call?.toolRef ?? { call_entry_id: base.event_id, tool_call_id: id }, status: message.isError ? "error" : "complete" };
 }
