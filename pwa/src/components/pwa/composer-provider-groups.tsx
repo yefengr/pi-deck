@@ -1,0 +1,194 @@
+import { useEffect, useState } from 'react';
+import type { ProviderBinding, ProviderSelection, ProviderSnapshot } from '@pi-deck/protocol/control';
+import { Check, Layers, ChevronRight } from 'lucide-react';
+import { useI18n } from '@/lib/i18n';
+import { ComposerPanelItem } from './composer-menu-state';
+
+export type ProviderContext = {
+  scope: string;
+  binding?: ProviderBinding;
+  read: () => Promise<ProviderSnapshot>;
+  select: (selection: ProviderSelection) => Promise<void>;
+  chooseModelRequest?: number;
+};
+type Model = { provider: string; id: string } | null;
+export type Group = ProviderSnapshot['groups'][number];
+export function useProviderGroups(context: ProviderContext | undefined, model: Model, frozen: boolean) {
+  const { locale, t } = useI18n();
+  const en = locale === 'en';
+  const [retry, refresh] = useState(0);
+  const [data, setData] = useState<ProviderSnapshot>();
+  const [failed, fail] = useState(false);
+  const read = context?.read;
+  useEffect(() => {
+    if (!read || frozen) return;
+    let active = true;
+    read().then(
+      (s) => {
+        if (active) setData(s);
+      },
+      () => {
+        if (active) fail(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [read, context?.scope, retry, frozen]);
+  const current = context?.binding === undefined ? data?.activeGroupId : context.binding.groupId;
+  const group = data?.groups.find((g) => g.id === current);
+  const title = en ? 'Switch group' : '切换分组';
+  const stale = context?.binding?.stale;
+  function channel(g: Group | undefined, m: Model) {
+    if (!m) return '—';
+    if (m.provider !== 'pm') return en ? 'Model outside group' : '当前模型不走分组';
+    const r = g?.routes.find((x) => x.modelId === m.id);
+    if (!r) return en ? 'Current model unavailable' : '未包含当前模型';
+    const p = r.providerId
+      ? data?.providers.find((p) => p.id === r.providerId)
+      : data?.codexAccounts.find((a) => a.id === g?.codexAccountId);
+    const binding = context?.binding;
+    if (g?.id === binding?.groupId && m.id === model?.id && binding?.channel && binding.channel !== p?.name)
+      return binding.channel;
+    const type = r.providerId ? 'API Key' : en ? 'Codex subscription' : 'Codex 订阅';
+    return [
+      type,
+      p?.name ?? (en ? 'Unbound' : '未绑定'),
+      p && !p.configured && (en ? 'Missing credentials' : '缺少凭据'),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  const name = context?.binding?.groupName ?? group?.name ?? (en ? 'Not selected' : '未选择');
+  const info = stale
+    ? en
+      ? 'Binding expired. Select a group again.'
+      : '绑定已失效，请重新选择分组'
+    : group || (model && model.provider !== 'pm')
+      ? channel(group, model)
+      : context?.binding?.channel;
+  const status = failed ? (
+    <ComposerPanelItem
+      className="pwa-command-row"
+      onClick={() => {
+        fail(false);
+        refresh((n) => n + 1);
+      }}
+    >
+      {en ? 'Cannot load groups' : '分组读取失败'} · {t.common.retry}
+    </ComposerPanelItem>
+  ) : !data ? (
+    <p className="pwa-command-empty" role="status">
+      {en ? 'Loading groups…' : '正在读取分组…'}
+    </p>
+  ) : null;
+  return {
+    data,
+    group,
+    current,
+    channel,
+    title,
+    stale,
+    status,
+    trigger: (
+      <>
+        <Layers size={16} />
+        <span className="pwa-command-copy">
+          <span>{title}</span>
+          <small>{info}</small>
+        </span>
+        <small>{name}</small>
+        <ChevronRight size={16} />
+      </>
+    ),
+  };
+}
+
+export function ProviderChoices({
+  groups,
+  model,
+  select,
+  disabled,
+  chooseModel,
+  done,
+}: {
+  groups: ReturnType<typeof useProviderGroups>;
+  model: Model;
+  select: ProviderContext['select'];
+  disabled: boolean;
+  chooseModel: () => void;
+  done: () => void;
+}) {
+  const { locale, t } = useI18n();
+  const en = locale === 'en';
+  const [saving, save] = useState(false);
+  const [missing, setMissing] = useState<Group>();
+  const [error, fail] = useState(false);
+  const { data, current, channel, status } = groups;
+  if (!data || status) return status;
+  const available = data.groups.filter((g) => g.routes.length);
+  if (!available.length)
+    return <p className="pwa-command-empty">{en ? 'No groups with models. Open Manage to add a model.' : '暂无可用分组，请在「管理」中为分组添加模型。'}</p>;
+  if (missing)
+    return (
+      <>
+        <p className="pwa-command-empty" role="alert">
+          {en
+            ? `${missing.name} has no ${model?.id}. Choose a shared or native model first.`
+            : `「${missing.name}」没有 ${model?.id}。请先切到两组共有的模型或原生模型。`}
+        </p>
+        <ComposerPanelItem className="pwa-command-row" onClick={chooseModel}>
+          {en ? 'Choose model' : '选择模型'}
+        </ComposerPanelItem>
+        <ComposerPanelItem className="pwa-command-row" onClick={() => setMissing(undefined)}>
+          {t.common.cancel}
+        </ComposerPanelItem>
+      </>
+    );
+  return (
+    <>
+      {error && (
+        <p className="pwa-command-empty" role="alert">
+          {en ? 'Could not switch groups. Reopen Switch group and try again.' : '切换失败，请重新打开「切换分组」后重试。'}
+        </p>
+      )}
+      {available.map((g) => {
+        const active = current === g.id && !groups.stale;
+        return (
+          <ComposerPanelItem
+            key={g.id}
+            className="pwa-command-row pwa-command-choice"
+            data-selected={active || undefined}
+            aria-pressed={active}
+            disabled={disabled || saving}
+            leftSection={<Layers size={16} />}
+            rightSection={active ? <Check className="pwa-command-check" size={16} /> : null}
+            onClick={() => {
+              if (model?.provider === 'pm' && !g.routes.some((r) => r.modelId === model.id)) return setMissing(g);
+              save(true);
+              void select({ groupId: g.id, revision: data.revision }).then(done, () => {
+                save(false);
+                fail(true);
+              });
+            }}
+          >
+            <span className="pwa-command-copy">
+              <span>
+                {g.name}
+                {g.id === data.activeGroupId && <small className="pm-default">{en ? 'Default' : '默认'}</small>}
+              </span>
+              <small>
+                {g.id === current && groups.stale ? (en ? 'Expired · ' : '已失效 · ') : ''}
+                {channel(g, model)}
+              </small>
+            </span>
+            <small>
+              {g.routes.length}
+              {en ? ' models' : ' 个模型'}
+            </small>
+          </ComposerPanelItem>
+        );
+      })}
+    </>
+  );
+}

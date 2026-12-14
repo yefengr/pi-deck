@@ -1,4 +1,6 @@
-import {ProviderManager} from "@/provider-manager";
+import { ProviderManager } from "@/provider-manager";
+import { useProviderControls } from "./use-provider-controls";
+import type { ProviderBinding } from "@pi-deck/protocol/control";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-composer";
 import { MinimalSessionControls, type PingState } from "./minimal-session-controls";
@@ -213,7 +215,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [pmVersion,setPmVersion]=useState(0);
   const [pmBinding,setPmBinding]=useState<import('@pi-deck/protocol/control').ProviderBinding>();
   const [pmChoice,setPmChoice]=useState<{key:string;value:import('@pi-deck/protocol/control').ProviderSelection}>();
-  const pmPending=useRef<{id:string;done:(ok:boolean)=>void}|undefined>(undefined);
+  const [pmModelRequest, setPmModelRequest] = useState(0);
+  const pmPending = useRef<{ id: string; done: (binding?: ProviderBinding) => void } | undefined>(undefined);
   const [modelConfiguration, setModelConfiguration] = useState(EMPTY_MODEL_CONFIGURATION);
   const { model: currentModel, thinking: reportedThinking, availableThinkingLevels } = modelConfiguration;
   const modelConfigurationRef = useRef(EMPTY_MODEL_CONFIGURATION);
@@ -589,7 +592,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setOfflineFallback(null);
     setLiveSession(null);
     operationNotifications.clearSession();
-    pmPending.current?.done(false);
+    pmPending.current?.done();
     setPmBinding(undefined);
     resetActions(); setModels([]); commitModelConfiguration(EMPTY_MODEL_CONFIGURATION); setModelsStatus("idle"); setCompactionActivity(null);
     setResumeModelTarget(null);
@@ -1474,8 +1477,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     if((frame.type==='action_ok'||frame.type==='action_error')&&frame.action==='provider_select'){
       if(pmPending.current?.id!==frame.in_reply_to)return;
-      if(frame.type==='action_ok'){setPmBinding(frame.provider_binding);const scope=timelineRuntimeRef.current.currentScope;if(scope)sendModelsRequest(scope,context.channel);operationNotifications.notify(`已切换到 ${frame.provider_binding.groupName??""} ${frame.provider_binding.channel??''}`)}
-      pmPending.current.done(frame.type==='action_ok');return;
+      if (frame.type === 'action_ok') {
+        setPmBinding(frame.provider_binding);
+        const scope = timelineRuntimeRef.current.currentScope;
+        if (scope) sendModelsRequest(scope, context.channel);
+      }
+      pmPending.current.done(frame.type === 'action_ok' ? frame.provider_binding : undefined);
+      return;
     }
     if (frame.type === "action_ok" || frame.type === "action_error") { handleActionReply(frame, context.channel); return; }
     if (frame.type === "protocol_error" && frame.in_reply_to) {
@@ -2488,7 +2496,45 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [pendingActionRef, requestConfirmation]);
   const compactCurrentSession = useCallback(() => { sendCommandAction({ action: "session_compact" }); }, [sendCommandAction]);
   const pmProject = liveTarget ? onlineSessions.find(findRuntimeRow)?.projectId : target?.projectId;
-  const pmClient=liveTarget?getControlClient(liveTarget.deviceId):targetClient;
+  const pmModel = liveTarget ? currentModel : launchModel;
+  const pmScope = liveTarget ? JSON.stringify([liveTarget.deviceId, liveTarget.endpointId, liveIdentity?.runtimeInstanceId,
+    shownLiveSession?.sessionId, pmProject]) : pmDraftScope;
+  const pm = useProviderControls({
+    scope: pmScope, project: pmProject, client: liveTarget ? getControlClient(liveTarget.deviceId) : targetClient,
+    model: pmModel, live: !!liveTarget, notify: operationNotifications.notify,
+    binding: liveTarget ? pmBinding ?? { groupId: null, stale: false } : pmSelection ? { groupId: pmSelection.groupId, stale: false } : undefined,
+    updated(snapshot) {
+      setPmVersion(v => v + 1);
+      if (liveTarget) requestModels();
+      else if (pmSelection) {
+        const group = snapshot.groups.find(g => g.id === pmSelection.groupId);
+        setPmChoice(group?.routes.length ? { key: pmDraftScope, value: { groupId: group.id, revision: snapshot.revision } } : undefined);
+      }
+    },
+    async apply(selection) {
+      if (!liveTarget) {
+        if (launchRef.current || launcher.busy) throw new Error();
+        setPmChoice({ key: pmDraftScope, value: selection });
+        return;
+      }
+      const scope = timelineRuntimeRef.current.currentScope, channel = channelRef.current;
+      if (!scope || !channel || scope.sessionId !== shownLiveSession?.sessionId || piWorkingRef.current || blocksWritesRef.current(scope) || pmPending.current) throw new Error();
+      const requestId = id();
+      return new Promise<ProviderBinding>((resolve, reject) => {
+        const timer = setTimeout(() => done(), OPERATION_CONFIRMATION_TIMEOUT_MS);
+        function done(binding?: ProviderBinding) {
+          clearTimeout(timer);
+          pmPending.current = undefined;
+          if (binding) resolve(binding);
+          else reject(new Error());
+        }
+        pmPending.current = { id: requestId, done };
+        if (!channel.send({ protocol_version: 2, type: 'provider_select', id: requestId, channel_id: scope.channelId,
+          session_id: scope.sessionId, leaf_id: scope.leafId, provider_selection: selection })) done();
+      });
+    },
+  });
+  const providerContext = { ...pm, chooseModelRequest: pmModelRequest };
   const setComposerModel = useCallback((model: WireModel) => { sendCommandAction({ action: "model_set", provider: model.provider, modelId: model.id }); }, [sendCommandAction]);
   const setComposerThinking = useCallback((level: ThinkingLevel) => { sendCommandAction({ action: "thinking_set", level }); }, [sendCommandAction]);
   const startupLoadingVisible = useDelayedVisibility(startupState === "loading");
@@ -2520,7 +2566,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const displayedOffline = offlineSessions.map(displaySessionRow);
   const navigation: WorkspaceNavigationProps = {
     devices, pairingPresence, deviceActivity, onPair: openPairing,
-    onProviders:()=>setPmPage("groups"),
     onSettings: () => { cancelLaunch(); openSettings({ kind: "workspace" }); },
     onSwitchIntent: (target) => {
       if (!switchesTo(target)) return;
@@ -2650,7 +2695,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       commandThinking={launchModel ? launchThinking : null} commandAvailableThinkingLevels={launchModel?.available_thinking_levels ?? null} commandPendingAction={null}
       commands={launchCatalog.commands} commandsStatus={launchCatalog.commandsStatus === "ready" ? "success" : launchCatalog.commandsStatus}
       commandsTruncated={launchCatalog.commandsTruncated} onCommandMenuOpen={launchCatalog.openCommands} onRetryCommands={launchCatalog.retryCommands}
-      onStop={() => {}} onNewSession={() => {}} onCompactSession={() => {}} onProvider={setPmPage} onSetModel={setLaunchModel} onSetThinking={setLaunchThinking} onCommandsOpen={launchCatalog.openModels}
+      onStop={() => {}} onNewSession={() => {}} onCompactSession={() => {}} onProvider={setPmPage} providerContext={providerContext} onSetModel={setLaunchModel} onSetThinking={setLaunchThinking} onCommandsOpen={launchCatalog.openModels}
       onSend={() => {
         if (isSwitchPending() || !targetDevice || !canLaunchTarget || launcher.busy || launchRef.current) return false;
         const project = targetDevice.projects.find((entry) => entry.project_id === target?.projectId);
@@ -2702,7 +2747,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
           commandButtonPresentation={modelPresentation} commandsEnabled={!workspaceBusy && !newSessionCommandLocked} modelSettingsEnabled={!workspaceBusy && !newSessionCommandLocked}
           showSessionNameCommand={!coldLaunch && currentLiveSessionOnline && toolDetailsSupported}
           onReloadSession={!coldLaunch && currentLiveSessionOnline && selectedRow?.canStop && toolDetailsSupported && sendReady ? reloadFromMenu : undefined}
-          sessionNewBlocksChat={newSessionPending} commandPendingAction={blockingSessionAction(pendingAction)} commands={composerCatalog?.commands} commandsTruncated={composerCatalog?.truncated} onNewSession={requestNewSession} onCompactSession={compactCurrentSession} onProvider={setPmPage} onSetModel={setComposerModel} onSetThinking={setComposerThinking} onCommandsOpen={requestModels} /></>} />
+          sessionNewBlocksChat={newSessionPending} commandPendingAction={blockingSessionAction(pendingAction)} commands={composerCatalog?.commands} commandsTruncated={composerCatalog?.truncated} onNewSession={requestNewSession} onCompactSession={compactCurrentSession} onProvider={setPmPage} providerContext={providerContext} onSetModel={setComposerModel} onSetThinking={setComposerThinking} onCommandsOpen={requestModels} /></>} />
       : devices.length > 0 && connectionIssue !== null && connectionStage !== null
         ? <ConnectionIssueWorkspace kind={connectionIssue} stage={connectionStage} busy={connectionHintView?.busy ?? false} onRetry={retryCurrentSession} retryDisabled={retryDisabled} />
         : skeletonVisible || mainLoading
@@ -2710,7 +2755,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         : devices.length === 0 ? <UnpairedWorkspace onPair={openPairing} /> : freshWorkspace;
   const sessionStatus = !coldLaunch && (selectedHistory || !stopPending && !detachedLive && activeDevice && displayEndpoint)
     ? { view: selectedHistory || exitedDisplay ? { kind: "offline" as const } : sessionStatusView, title: titleBar.title,
-      providerStatus:!selectedHistory&&pmBinding?(pmBinding.stale?'绑定已失效，请重新应用分组':[pmBinding.groupName??'未选择',currentModel?.id,currentModel?.provider==='pm'?pmBinding.channel:'非受管模型',pmBinding.imageAccount&&`生图 · ${pmBinding.imageAccount}`].filter(Boolean).join(' · ')):undefined,
+      providerBinding: selectedHistory ? undefined : pmBinding, providerChannel: pm.channel, providerModel: currentModel?.id,
       ...(workspace?.kind === "worktree"
         ? { deviceName: [computerName, projectLabel].filter(Boolean).join(" · "), worktree: workspace.name }
         : { deviceName: computerName, cwd: workspace?.name ?? (selectedHistory ? selectedRow?.projectName : displayEndpoint?.cwd) }) }
@@ -2730,34 +2775,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         if (worktreeChoice?.deviceId === managedDeviceId) selectWorktree({ ...worktreeChoice, rejection: "stale" });
         void refreshSlots(managedDeviceId);
       }} /> : null}
-    <SettingsPage worktreesOpen={settingsRoute.worktrees} onOpenWorktrees={() => { setWorktreeDevice(managedDeviceId); openWorktrees(); }} viewportDiagnostics viewportDiagnosticsOnline={sessionOnline && selectedHistory === null} onShowShortcuts={onShowShortcuts} relayUrl={relayUrl} defaultRelayUrl={defaultRelayUrl} relayVersion={relayVersion} relayStatus={relayStatus} extensionVersion={extensionVersion} extensionStatus={connection} extensionTarget={sessionOnline && activeDevice && activeEndpoint ? `${displayDevice(activeDevice)} · ${displayPi(activeEndpoint)}` : null} onSave={saveRelayUrl} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => requestConfirmation({ kind: "clear-local-data" })} onResetSettings={(reset) => requestConfirmation({ kind: "reset-settings", reset: () => { reset(); operationNotifications.notify(getMessages().settings.restoredDefaults); } })} /></>} overlays={<>{pmPage&&<ProviderManager key={liveTarget ? JSON.stringify([liveTarget.deviceId, liveTarget.endpointId, liveIdentity?.runtimeInstanceId, pmProject]) : pmDraftScope} page={pmPage} close={()=>setPmPage(undefined)} computer={liveTarget&&activeDevice?displayDevice(activeDevice):targetDevice?displayDevice(targetDevice.device):'请选择在线电脑与项目'} binding={liveTarget?pmBinding:pmSelection?{groupId:pmSelection.groupId,stale:false}:undefined} model={liveTarget?currentModel:launchModel} busy={piWorking} execute={async op=>{
-        if(!pmProject||!pmClient)return {error:'请选择在线电脑与项目'};
-        const result=await pmClient.providers(pmProject,op);
-        if (op.kind !== 'read' && 'snapshot' in result) {
-          setPmVersion(v => v + 1);
-          if (liveTarget) requestModels();
-          else if (pmSelection) {
-            const group = result.snapshot.groups.find(g => g.id === pmSelection.groupId);
-            if (group?.routes.length) setPmChoice({ key: pmDraftScope, value: { groupId: group.id, revision: result.snapshot.revision } });
-            else setPmChoice(undefined);
-          }
-        }
-        return result;
-      }} select={async selection=>{
-        if (!liveTarget) {
-          setPmChoice({ key: pmDraftScope, value: selection });
-          return;
-        }
-        const scope=timelineRuntimeRef.current.currentScope,channel=channelRef.current;
-        if(!scope||!channel||blocksWritesRef.current(scope)||pmPending.current)throw new Error('会话不可用');
-        const requestId=id();
-        await new Promise<void>((resolve,reject)=>{
-          const timer=setTimeout(()=>done(false),15000);
-          function done(ok:boolean){clearTimeout(timer);pmPending.current=undefined;if(ok)resolve();else reject(new Error('切换失败'))}
-          pmPending.current={id:requestId,done};
-          if(!channel.send({protocol_version:2,type:'provider_select',id:requestId,channel_id:scope.channelId,session_id:scope.sessionId,leaf_id:scope.leafId,provider_selection:selection}))done(false);
-        });
-      }}/>}{renameDevice ? <RenamePairingDialog device={renameDevice} onSave={(nickname) => saveDeviceNickname(renameDevice, nickname)} onClose={() => setRenameDevice(null)} focusOrigin={renameFocusOrigin} focusFallbackSelectors={[".pwa-session-sheet .pwa-navigation-close", ".pwa-session-trigger"]} /> : null}
+    <SettingsPage worktreesOpen={settingsRoute.worktrees} onOpenWorktrees={() => { setWorktreeDevice(managedDeviceId); openWorktrees(); }} viewportDiagnostics viewportDiagnosticsOnline={sessionOnline && selectedHistory === null} onShowShortcuts={onShowShortcuts} relayUrl={relayUrl} defaultRelayUrl={defaultRelayUrl} relayVersion={relayVersion} relayStatus={relayStatus} extensionVersion={extensionVersion} extensionStatus={connection} extensionTarget={sessionOnline && activeDevice && activeEndpoint ? `${displayDevice(activeDevice)} · ${displayPi(activeEndpoint)}` : null} onSave={saveRelayUrl} onBack={closeSettings} backLabel={backLabel} titleRef={titleRef} onClearData={() => requestConfirmation({ kind: "clear-local-data" })} onResetSettings={(reset) => requestConfirmation({ kind: "reset-settings", reset: () => { reset(); operationNotifications.notify(getMessages().settings.restoredDefaults); } })} /></>} overlays={<>{pmPage && <ProviderManager key={pmScope} page={pmPage} close={() => setPmPage(undefined)}
+      computer={liveTarget && activeDevice ? displayDevice(activeDevice) : targetDevice ? displayDevice(targetDevice.device) : pm.unavailable}
+      binding={pm.binding} model={pmModel} busy={piWorking} execute={pm.execute} select={pm.select}
+      onChooseModel={() => { setPmPage(undefined); setPmModelRequest(value => value + 1); }} />}{renameDevice ? <RenamePairingDialog device={renameDevice} onSave={(nickname) => saveDeviceNickname(renameDevice, nickname)} onClose={() => setRenameDevice(null)} focusOrigin={renameFocusOrigin} focusFallbackSelectors={[".pwa-session-sheet .pwa-navigation-close", ".pwa-session-trigger"]} /> : null}
     {renameSession ? <RenameSessionDialog initialName={renameSession.initialName} focusOrigin={renameSession.origin}
       onSave={(name) => renameSessionOnHost(renameSession.scope, name)} onClose={() => setRenameSession(null)} /> : null}
     <PairingDialog opened={pairing.state !== "idle"} connecting={pairing.state === "pairing"} error={pairing.error} onSubmit={(code) => { void pairing.pairFromCode(code); }} onClearError={pairing.clearError} onClose={pairing.close} focusOrigin={pairingFocusOrigin} focusFallbackSelectors={[".pwa-session-trigger"]} />

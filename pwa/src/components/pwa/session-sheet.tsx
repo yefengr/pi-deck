@@ -303,7 +303,7 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
               <WorkspaceHistorySection activeDevice={activeDevice} history={navigation.history} historyListStatus={navigation.historyListStatus} onRetryHistory={navigation.onRetryHistory} selectedHistoryId={navigation.selectedHistoryId} onSelectHistory={wrappedHistory} headingId="pwa-sheet-history-heading" variant="sheet" />
             </>}
           </div>
-          <WorkspaceNavigationFooter className="pwa-session-sheet-foot" variant="sheet" computerFilter={chat?.computerFilter} devices={navigation.devices} activeDeviceId={navigation.activeDeviceId} pairingPresence={navigation.pairingPresence} deviceActivity={navigation.deviceActivity} onPair={wrappedPair} onSelectDevice={wrappedDevice} onRename={wrappedRename} onRemove={wrappedRemove} onProviders={navigation.onProviders?()=>{onClose();navigation.onProviders?.()}:undefined} onSettings={wrappedSettings} autoFocusSettings={autoFocusSettings} onOverlayChange={handleDeviceOverlayChange} />
+          <WorkspaceNavigationFooter className="pwa-session-sheet-foot" variant="sheet" computerFilter={chat?.computerFilter} devices={navigation.devices} activeDeviceId={navigation.activeDeviceId} pairingPresence={navigation.pairingPresence} deviceActivity={navigation.deviceActivity} onPair={wrappedPair} onSelectDevice={wrappedDevice} onRename={wrappedRename} onRemove={wrappedRemove} onSettings={wrappedSettings} autoFocusSettings={autoFocusSettings} onOverlayChange={handleDeviceOverlayChange} />
         </div>
       </Drawer.Body>
     </Drawer.Content>

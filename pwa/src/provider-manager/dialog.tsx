@@ -1,0 +1,138 @@
+import { Button, Modal, NativeSelect, Stack, TextInput } from '@mantine/core';
+import { useState, type ReactNode } from 'react';
+import { useI18n } from '@/lib/i18n';
+import { useLabels, type Group } from './routes';
+import type { ProviderResult } from '@pi-deck/protocol/control';
+
+type Authorization = Extract<ProviderResult, { authorization: unknown }>['authorization'];
+
+export function SharedGroups({ groups }: { groups: Group[] }) {
+  const { text, models } = useLabels();
+  return (
+    <>
+      {text('修改将影响以下分组', 'Changes affect these groups')}
+      <ul>
+        {groups.map((g) => (
+          <li key={g.id}>
+            {g.name} · {models(g.routes.length)}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function AuthorizationSteps({ auth }: { auth: Authorization }) {
+  const { text } = useLabels();
+  return (
+    <>
+      <span>
+        {text(
+          '在 OpenAI 官网登录 ChatGPT，输入下方一次性授权码。请勿分享此码。',
+          'Sign in to ChatGPT on OpenAI’s website and enter this one-time code. Do not share it.',
+        )}
+      </span>
+      <strong className="pm-code">{auth.userCode}</strong>
+      <a className="pm-auth-link" href={auth.url} target="_blank" rel="noreferrer">
+        {text('打开 OpenAI 授权页', 'Open OpenAI authorization page')} ↗
+      </a>
+      <span role="status">{text('正在等待授权，请保留此窗口。', 'Waiting for authorization. Keep this window open.')}</span>
+    </>
+  );
+}
+
+export type Prompt = {
+  title: string;
+  body?: ReactNode;
+  name?: string;
+  url?: string;
+  keyInput?: boolean;
+  destination?: string;
+  options?: { label: string; value: string }[];
+  label?: string;
+  value?: string;
+  required?: boolean;
+  danger?: boolean;
+  action?: string;
+  confirm?: (input: { name: string; url: string; key: string; choice: string }) => void;
+};
+export function ProviderDialog({
+  auth,
+  prompt,
+  close,
+  saving,
+  error,
+  onExit,
+}: {
+  onExit: () => void;
+  auth?: Authorization;
+  prompt?: Prompt;
+  close: () => void;
+  saving: boolean;
+  error: string;
+}) {
+  const { t } = useI18n();
+  const { text } = useLabels();
+  const p = auth ? { title: text('登录并授权 Codex', 'Sign in and authorize Codex'), body: <AuthorizationSteps auth={auth} /> } : (prompt ?? { title: '' });
+  return (
+    <Modal
+      opened={!!prompt || !!auth}
+      returnFocus={false}
+      onExitTransitionEnd={onExit}
+      centered
+      title={p.title}
+      onClose={close}
+      portalProps={{ target: '.pwa-root' }}
+      zIndex="var(--pwa-z-modal-top)"
+      closeButtonProps={{ 'aria-label': t.common.close }}
+    >
+      <DialogForm key={p.title} prompt={p} close={close} saving={saving} error={error} />
+    </Modal>
+  );
+}
+
+function DialogForm({ prompt: p, close, saving, error }: { prompt: Prompt; close: () => void; saving: boolean; error: string }) {
+  const { t } = useI18n();
+  const { text } = useLabels();
+  const [warning, warn] = useState('');
+  return (
+    <form
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const data = new FormData(e.currentTarget);
+        const field = (name: string) => String(data.get(name) ?? '').trim();
+        const destination = field('url') || p.destination;
+        if (destination && warning !== destination && URL.canParse(destination)) {
+          const url = new URL(destination);
+          if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return warn(destination);
+        }
+        if (!saving) p.confirm?.({ name: field('name'), url: field('url'), key: field('secret'), choice: field('choice') });
+      }}
+    >
+      <Stack gap="sm">
+        {p.body}
+        {p.name !== undefined && <TextInput name="name" label={text('名称', 'Name')} required maxLength={120} defaultValue={p.name} data-autofocus />}
+        {p.options && <NativeSelect name="choice" label={p.label} data={p.options} defaultValue={p.value} required={p.required} />}
+        {p.url !== undefined && <TextInput label="Base URL" name="url" type="url" required defaultValue={p.url} onChange={() => warn('')} />}
+        {p.keyInput && <TextInput label="API Key" name="secret" type="password" autoComplete="new-password" required maxLength={8192} />}
+        {warning && (
+          <div role="alert">
+            {text(`未使用 HTTPS，发送给 ${new URL(warning).host} 的 API Key 可能被明文传输。`, `API Key may be sent in plain text to ${new URL(warning).host}.`)}
+          </div>
+        )}
+        {error && <div role="alert">{error}</div>}
+        <div className="pm-actions">
+          {p.confirm && (
+            <Button type="submit" className={p.danger ? 'pwa-danger-confirm' : undefined} disabled={saving}>
+              {warning ? text('仍然保存', 'Save anyway') : (p.action ?? text('确认', 'Confirm'))}
+            </Button>
+          )}
+          <Button type="button" variant="default" onClick={close}>
+            {t.common.cancel}
+          </Button>
+        </div>
+      </Stack>
+    </form>
+  );
+}

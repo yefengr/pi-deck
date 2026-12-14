@@ -1,15 +1,16 @@
+import type { ProviderBinding } from "@pi-deck/protocol/control";
 import { GitBranch } from "lucide-react";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
 import { useI18n } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 
-export type SessionStatusProps = { view: SessionStatusView; title: string; deviceName?: string | null; cwd?: string | null; worktree?: string; providerStatus?:string };
+export type SessionStatusProps = { view: SessionStatusView; title: string; deviceName?: string | null; cwd?: string | null; worktree?: string; providerBinding?: ProviderBinding; providerModel?: string; providerChannel?: string };
 
 // 调用方每次渲染都会新建 props 对象；按字段比较，内容不变时 usePresence 不必为同步保留值再渲染一次。
 function sameStatus(left: SessionStatusProps, right: SessionStatusProps): boolean {
   // 非实时状态只有类型，没有数据（离线视图也是每次新建的对象），按类型比较即可。
   const sameView = left.view === right.view || (left.view.kind !== "ready" && left.view.kind === right.view.kind);
-  return sameView && left.title === right.title && left.deviceName === right.deviceName && left.cwd === right.cwd && left.providerStatus===right.providerStatus && left.worktree === right.worktree;
+  return sameView && left.title === right.title && left.deviceName === right.deviceName && left.cwd === right.cwd && left.providerBinding === right.providerBinding && left.providerModel === right.providerModel && left.providerChannel === right.providerChannel && left.worktree === right.worktree;
 }
 
 /** 只对外壳做淡出；状态切换原位替换，不保留过期数值或叠加占位文案。 */
@@ -45,8 +46,9 @@ function BranchGlyph() {
   return <GitBranch aria-hidden="true" className="pwa-session-status-branch-icon" />;
 }
 
-export function SessionStatusContent({ view, title, deviceName, cwd, worktree, providerStatus, mobile = false }: SessionStatusProps & { mobile?: boolean }) {
-  const { t } = useI18n();
+export function SessionStatusContent({ view, title, deviceName, cwd, worktree, providerBinding, providerModel, providerChannel, mobile = false }: SessionStatusProps & { mobile?: boolean }) {
+  const { t, locale } = useI18n();
+  const en = locale === 'en';
   const copy = t.sessionStatus;
   const status = view.kind === "ready" ? view.status : null;
   const context = status?.context;
@@ -62,6 +64,12 @@ export function SessionStatusContent({ view, title, deviceName, cwd, worktree, p
     <dd className="pwa-session-status-percent"><ContextPie percent={percent} level={level} />{percent === null ? null : `${percent.toFixed(1)}%`}</dd>
     <dd className="pwa-session-status-meta">{contextMeta}</dd>
   </div> : null;
+  const providerRows = providerBinding && <>
+    {row(en ? 'Group' : '分组', providerBinding.groupName ?? (providerBinding.groupId ? '—' : en ? 'Not selected' : '未选择'))}
+    {row(en ? 'Current model' : '当前模型', providerModel ?? '—')}
+    {row(en ? 'Channel' : '渠道', providerBinding.stale ? (en ? 'Binding expired. Select a group again.' : '绑定已失效，请重新选择分组') : providerChannel ?? providerBinding.channel ?? '—')}
+    {row(en ? 'Image account' : '生图账号', providerBinding.stale ? '—' : providerBinding.imageAccount ?? (en ? 'Not bound' : '未绑定'))}
+  </>;
   const sessionInfo = <>
     <div className="pwa-session-status-row pwa-session-status-stack">
       <dt className="pwa-sr-only">{copy.name}</dt>
@@ -69,7 +77,7 @@ export function SessionStatusContent({ view, title, deviceName, cwd, worktree, p
       {deviceName ? <dd className="pwa-session-status-meta">{deviceName}</dd> : null}
     </div>
     {cwd ? <div className="pwa-session-status-row pwa-session-status-stack pwa-session-status-path"><dt>{t.actions.workingDirectory}</dt><dd><textarea className="pwa-session-info-cwd" aria-label={t.actions.workingDirectory} readOnly value={cwd} rows={1} /></dd></div> : null}
-    {providerStatus&&<div className="pwa-session-status-row pwa-session-status-stack"><dt>供应商分组</dt><dd>{providerStatus}</dd></div>}
+    {providerRows}
     {worktree ? <div className="pwa-session-status-row pwa-session-status-stack"><dt>{copy.worktree}</dt><dd>{worktree}</dd></div> : null}
     {status?.branch ? <div className="pwa-session-status-row pwa-session-status-stack"><dt>{copy.branch}</dt><dd className="pwa-session-status-branch"><BranchGlyph /><span title={status.branch}>{status.branch}</span></dd></div> : null}
     {extensionRows("session")}
@@ -97,6 +105,7 @@ export function SessionStatusContent({ view, title, deviceName, cwd, worktree, p
     {context || extensions("context").length ? <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{contextRow}{extensionRows("context")}</dl></div> : null}
     <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{usageRows}{extensionRows("usage")}</dl></div>
     {extensions().length ? <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{extensionRows()}</dl></div> : null}
+    {providerRows && <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{providerRows}</dl></div>}
     {status.branch || extensions("session").length ? <div className="pwa-session-status-block">
       {status.branch ? <div className="pwa-session-status-row pwa-session-status-branch-row"><span className="pwa-sr-only">{copy.branch}</span><BranchGlyph /><span className="pwa-session-status-branch-text" title={status.branch}>{status.branch}</span></div> : null}
       {extensions("session").length ? <dl className="pwa-session-status-list">{extensionRows("session")}</dl> : null}

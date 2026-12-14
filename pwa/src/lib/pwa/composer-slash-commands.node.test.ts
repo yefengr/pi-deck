@@ -11,6 +11,10 @@ test("reads one whole slash token without treating trailing text as an editable 
   }
 });
 
+test('provider arguments follow the normal end of command completion', () => {
+  for (const input of ['/provider ', '/provider group', '/provider list']) expect(slashCommandPrefix(input)).toBeNull();
+});
+
 test("reserves only the exact lowercase /compact name with a whitespace delimiter", () => {
   for (const text of ["/compactish", "/COMPACT", "/compact:more", "hello /compact", "/new"]) expect(parseCompactCommand(text)).toBeNull();
   expect(parseCompactCommand("/compact")).toEqual({});

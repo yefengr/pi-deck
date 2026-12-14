@@ -8,6 +8,7 @@ import type { OperationAction } from "@/lib/pwa/operation-feedback";
 import { useDelayedVisibility } from "./use-delayed-visibility";
 import { ComposerPanelItem } from "./composer-menu-state";
 import { ComposerPanelFrozenContext, focusComposerPanelItem } from "./composer-inline-panel";
+import { ProviderChoices, useProviderGroups, type ProviderContext } from './composer-provider-groups';
 import "./operation-feedback.css";
 
 export type ModelListStatus = "idle" | "loading" | "success" | "error";
@@ -85,7 +86,7 @@ export function ComposerCommandMenu(props: ComposerCommandMenuProps) {
   return <ComposerCommandMenuPanel {...props} />;
 }
 
-export type ComposerModelSettingsView = "settings" | "models" | "thinking";
+export type ComposerModelSettingsView = "settings" | "models" | "thinking" | "groups";
 export type ComposerModelSettingsMenuPanelProps = {
   view: ComposerModelSettingsView;
   isOnline: boolean;
@@ -102,6 +103,10 @@ export type ComposerModelSettingsMenuPanelProps = {
   onSetModel: (model: WireModel) => void;
   onSetThinking: (level: ThinkingLevel) => void;
   onBack: () => void;
+  providerContext?: ProviderContext;
+  onOpenGroups?: () => void;
+  onApplied?: () => void;
+  working?: boolean;
   onProvider?:(page:import("@/provider-manager").Page)=>void;
   onOpenModels: () => void;
   onOpenThinking: () => void;
@@ -138,7 +143,7 @@ function useCommandViewFocus(view: ComposerModelSettingsView) {
 
 export function ComposerModelSettingsMenuPanel({
   view, isOnline, pendingAction, models, modelsStatus = "success", modelsHasMore = false, onMoreModels, onRetryModels,
-  currentModel, currentModelFallback, thinking, availableThinkingLevels, onSetModel, onSetThinking, onBack,onProvider, onOpenModels, onOpenThinking,
+  currentModel, currentModelFallback, thinking, availableThinkingLevels, onSetModel, onSetThinking, onBack, onProvider, providerContext, working, onOpenGroups, onApplied, onOpenModels, onOpenThinking,
 }: ComposerModelSettingsMenuPanelProps) {
   const { t } = useI18n();
   const c = t.commands;
@@ -150,6 +155,13 @@ export function ComposerModelSettingsMenuPanel({
   const loadingVisible = frozen ? lastLoading : loading;
   const actionDisabled = !isOnline || pendingAction !== null;
   const currentModelLabel = currentModel ? modelLabel(currentModel) : currentModelFallback || c.currentModelUnavailable;
+  const groups = useProviderGroups(providerContext, currentModel, frozen);
+  const { locale } = useI18n();
+  const manage = onProvider && <ComposerPanelItem className="pm-manage" onClick={() => onProvider('groups')}>{locale === 'en' ? 'Manage' : '管理'}</ComposerPanelItem>;
+  if (view === 'groups' && providerContext && onApplied) return <div ref={panelRef} className="pwa-command-menu-panel" role="group" aria-label={groups.title}>
+    <div className="pwa-command-subview-header"><ComposerPanelItem className="pwa-command-back" leftSection={<ArrowLeft size={16}/>} onClick={() => changeView('groups', onBack)}>{t.common.back}</ComposerPanelItem><strong>{groups.title}</strong>{manage}</div>
+    <ProviderChoices groups={groups} model={currentModel} disabled={actionDisabled || !!working} select={providerContext.select} chooseModel={() => changeView('settings', onOpenModels)} done={onApplied}/>
+  </div>;
   if (view === "models") return <div ref={panelRef} className="pwa-command-menu-panel pwa-composer-model-options" role="group" aria-label={c.changeModel}>
     <div className="pwa-command-subview-header">
       <ComposerPanelItem className="pwa-command-back" data-command-view="settings" leftSection={<ArrowLeft size={16} />} onClick={() => changeView("models", onBack)}>{t.common.back}</ComposerPanelItem>
@@ -160,7 +172,7 @@ export function ComposerModelSettingsMenuPanel({
     {models.length ? models.map((model) => {
       const selected = currentModel?.provider === model.provider && currentModel.id === model.id;
       return <ComposerPanelItem className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} aria-pressed={selected} key={`${model.provider}:${model.id}`} disabled={actionDisabled} leftSection={<Cpu size={16} />} rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={c.currentModel} /> : null} onClick={() => onSetModel(model)}>
-        <span className="pwa-command-copy"><span>{model.name.trim() || model.id}</span><small>{model.provider} · {model.id}</small></span>
+        <span className="pwa-command-copy"><span>{model.name.trim() || model.id}</span><small>{model.provider} · {model.provider === 'pm' && groups.group ? groups.channel(groups.group, model) : model.id}</small></span>
       </ComposerPanelItem>;
     }) : modelsStatus === "success" && !loadingVisible ? <p className="pwa-command-empty">{c.noModels}</p> : null}
     {modelsHasMore ? <ComposerPanelItem className="pwa-command-row" disabled={actionDisabled || modelsStatus === "loading" || !onMoreModels} onClick={onMoreModels}>{c.moreModels}</ComposerPanelItem> : null}
@@ -181,7 +193,8 @@ export function ComposerModelSettingsMenuPanel({
     </div>;
   }
   return <div ref={panelRef} tabIndex={-1} className="pwa-command-menu-panel" role="group" aria-label={c.modelSettings}>
-    {onProvider&&<><ComposerPanelItem className="pwa-command-row" onClick={()=>onProvider('switch')}>切换分组</ComposerPanelItem><ComposerPanelItem className="pwa-command-row" onClick={()=>onProvider('groups')}>管理</ComposerPanelItem></>}
+    {onProvider && <div className="pm-heading"><strong>{c.modelSettings}</strong>{manage}</div>}
+    {onOpenGroups && <ComposerPanelItem className="pwa-command-row" data-command-view="groups" onClick={() => changeView('settings', onOpenGroups)}>{groups.trigger}</ComposerPanelItem>}
     <ComposerPanelItem className="pwa-command-row" data-command-view="models" disabled={actionDisabled} leftSection={<Cpu size={16} />} rightSection={<ChevronRight className="pwa-command-chevron" size={16} />} onClick={() => changeView("settings", onOpenModels)}>
       <span className="pwa-command-copy"><span>{c.changeModel}</span><small>{currentModelLabel}</small></span>
     </ComposerPanelItem>

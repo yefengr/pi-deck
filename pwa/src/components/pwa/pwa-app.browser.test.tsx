@@ -109,6 +109,10 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           const items = [{ project_id: PROJECT, name: "Demo" }];
           if (harness.extraProject) items.push({ project_id: OTHER_PROJECT, name: "Other project" });
           response = { ...head, type: "list_projects_result", result: { items, ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
+        } else if (request.type === 'provider_manage' && request.operation.kind === 'read') {
+          response = { ...head, type: 'provider_manage_result', result: { snapshot: {
+            revision: '0'.repeat(64), groups: [], providers: [], codexAccounts: [], catalog: [],
+          } } };
         } else if (request.type === "list_worktrees") {
           response = { ...head, type: "list_worktrees_result", result: { items: [tree] } };
         } else if (request.type === "read_session_history") {

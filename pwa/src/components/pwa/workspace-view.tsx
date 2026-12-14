@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { ActionIcon, UnstyledButton, Button, NavLink } from "@mantine/core";
+import { ActionIcon, Button, NavLink } from "@mantine/core";
 import { Bot, History, LoaderCircle, Settings } from "lucide-react";
 import { WorkspaceDeviceControl, type WorkspaceDeviceControlVariant } from "@/components/pwa/workspace-device-control";
 import { displayPi } from "@/components/pwa/session-title";
@@ -59,7 +59,6 @@ export type WorkspaceNavigationProps = {
   /** 电脑行状态：完成未查看优先于运行中，只服务电脑列表行。 */
   deviceActivity?: Readonly<Record<string, DeviceActivity>>;
   onPair: () => void;
-  onProviders?:()=>void;
   onSettings: () => void;
   onRename: (device: PwaDeviceRecord) => void;
   onRemove: (device: PwaDeviceRecord) => void;
@@ -80,7 +79,7 @@ type WorkspaceHistorySectionProps = Pick<LegacyWorkspaceNavigation, "history" | 
   variant?: NavigationVariant;
 };
 
-type WorkspaceNavigationFooterProps = Pick<WorkspaceNavigationProps, "devices" | "activeDeviceId" | "pairingPresence" | "deviceActivity" | "onPair" | "onSelectDevice" | "onRename" | "onRemove" | "onSettings" | "onProviders"> & {
+type WorkspaceNavigationFooterProps = Pick<WorkspaceNavigationProps, "devices" | "activeDeviceId" | "pairingPresence" | "deviceActivity" | "onPair" | "onSelectDevice" | "onRename" | "onRemove" | "onSettings"> & {
   variant?: NavigationVariant;
   computerFilter?: ChatNavigation["computerFilter"];
   /** 桌面侧栏收起变化时重置所属 Portal；移动导航不传。 */
@@ -204,13 +203,12 @@ export function WorkspaceHistorySection({ activeDevice, history, selectedHistory
 }
 
 /** 桌面与移动导航共用底部入口：电脑与设置操作同行固定，其上方展示浏览器能力提示。 */
-export function WorkspaceNavigationFooter({ devices, activeDeviceId, pairingPresence, deviceActivity, onPair, onSelectDevice, onRename, onRemove, onSettings,onProviders, variant = "desktop", computerFilter, collapsed, autoFocusSettings = false, className = "pwa-sidebar-foot", onOverlayChange }: WorkspaceNavigationFooterProps) {
+export function WorkspaceNavigationFooter({ devices, activeDeviceId, pairingPresence, deviceActivity, onPair, onSelectDevice, onRename, onRemove, onSettings, variant = "desktop", computerFilter, collapsed, autoFocusSettings = false, className = "pwa-sidebar-foot", onOverlayChange }: WorkspaceNavigationFooterProps) {
   const { t } = useI18n();
   return <>
     <PwaRuntimeNoticeSlot className="pwa-navigation-notice-slot" />
     <div className={className}>
     <WorkspaceDeviceControl key={variant === "desktop" ? `pwa-device-picker-${collapsed}` : undefined} devices={devices} activeDeviceId={activeDeviceId ?? null} pairingPresence={pairingPresence} deviceActivity={deviceActivity} onPair={onPair} onSelectDevice={onSelectDevice} onRename={onRename} onRemove={onRemove} variant={variant} computerFilter={computerFilter} onOverlayChange={onOverlayChange} />
-    {onProviders&&<UnstyledButton style={{minHeight:44,whiteSpace:"nowrap"}} onClick={onProviders}>供应商管理</UnstyledButton>}
     <ActionIcon className="pwa-nav-settings" type="button" data-autofocus={autoFocusSettings || undefined} onClick={onSettings} aria-label={t.navigation.openSettings} title={t.navigation.settings}><Settings size={20} /></ActionIcon>
     </div>
   </>;
