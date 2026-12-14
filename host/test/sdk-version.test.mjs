@@ -38,7 +38,7 @@ test('发布年龄门禁保留默认值，只放行 SDK 家族和两个内置扩
   const exclusions = workspace.match(/^minimumReleaseAgeExclude:\n((?:  .*\n)*)/m)?.[1];
   const expected = [
     ...SDK_PACKAGES.map((name) => `${name}@${SDK_VERSION}`),
-    '@yefengr/pi-provider-manager@0.1.0',
+    '@yefengr/pi-provider-manager@0.1.1',
     '@yefengr/pi-worktree@0.5.1',
   ];
   assert.equal(exclusions, expected.map((specifier) => `  - '${specifier}'\n`).join(''));

@@ -17,12 +17,12 @@ minimumReleaseAgeExclude:
   - '@earendil-works/pi-schema@1.10.0'
   - '@earendil-works/pi-telemetry@1.10.0'
   - '@earendil-works/pi-tui@1.10.0'
-  - '@yefengr/pi-provider-manager@0.1.0'
+  - '@yefengr/pi-provider-manager@0.1.1'
   - '@yefengr/pi-worktree@0.5.1'
 
 catalog:
   '@noble/ed25519': 3.1.0
-  '@yefengr/pi-provider-manager': 0.1.0
+  '@yefengr/pi-provider-manager': 0.1.1
   '@yefengr/pi-worktree': 0.5.1
   '@vitest/browser-playwright': 4.1.12
   '@vitest/coverage-v8': 4.1.12
