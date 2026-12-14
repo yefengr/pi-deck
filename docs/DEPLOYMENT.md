@@ -149,6 +149,8 @@ REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self
 
 ## 供应商管理配套切换
 
+本次配套版本为 Host `0.9.0` 和 PWA `0.0.70`。私有协议包 `0.6.0` 随两端构建，Relay 无需升级。新增的分组预选、会话绑定和供应商管理字段要求两端在同一维护窗口切换。升级 Host 后刷新浏览器和已安装的 PWA，保留原有配对与会话。
+
 使用受信的 HTTPS/WSS Relay。密钥提交会经过 Relay，禁用请求体、帧内容和设备码日志。已配对 Owner 可管理已授权项目所在 Pi 配置根的共享供应商，包括 API Key 更新和 Codex 设备码授权。通用凭据登录和目录授权仍留在本机。
 
 1. 在隔离配置根用 `node host/test/manual/packed-host-smoke.mjs --provider-archive <扩展包.tgz>` 验收本地包。发布前核对包名、版本及锁文件完整性。
