@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "r
 import { Button } from "@mantine/core";
 import { LoaderCircle } from "lucide-react";
 import { CompactionNoticeRow, CompactionStatus, ConversationTimeline, GapNotice } from "./conversation-timeline";
+import { WorktreeSourceLink } from "./session-worktree-context";
 import { TimelineStatusHandoff } from "./timeline-status-handoff";
 import { useTimelineEnterFade, type TimelineEntry } from "./use-timeline-enter-fade";
 import "./timeline-reconnect.css";
@@ -179,6 +180,7 @@ export function MessageList({ items, sourceKey, entry, timelineKey, coldMessage,
     onScroll(scrollHeight - scrollTop - clientHeight <= 1);
     checkAutoLoad();
   }}>
+    <WorktreeSourceLink />
     {showEarlier || catchupLoading ? <EarlierRecords reserveSpace={showEarlier} loading={loadingEarlier || catchupLoading}
       failed={showEarlier && loadEarlierFailed} offline={showEarlier && earlierOffline} onLoad={() => onLoadEarlier?.()} /> : null}
     {topNotice ? <p className="pwa-timeline-notice" role="status">{topNotice}</p> : null}

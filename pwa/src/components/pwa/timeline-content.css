@@ -142,7 +142,7 @@
 .pwa-message-list[data-empty-leaving] { position: relative; }
 .pwa-chat-empty-slot[data-leaving] { display: block; height: 0; }
 .pwa-chat-empty-slot[data-leaving] > .pwa-chat-new-content { position: absolute; top: var(--pwa-empty-center, 0px); inset-inline: 0; margin-inline: auto; transform: translateY(-50%); opacity: 0; }
-.pwa-message-list[data-empty-leaving] > :not(.pwa-chat-empty-slot, .pwa-earlier, .pwa-timeline-notice:not(.pwa-timeline-gap)) { visibility: hidden; }
+.pwa-message-list[data-empty-leaving] > :not(.pwa-chat-empty-slot, .pwa-worktree-source, .pwa-earlier, .pwa-timeline-notice:not(.pwa-timeline-gap)) { visibility: hidden; }
 .pwa-chat-empty { display: grid; margin: 48px 0 0; color: var(--pwa-secondary); font-size: var(--pwa-text-body); text-align: center; }
 .pwa-chat-empty p { margin: 0; }
 .pwa-timeline-notice { margin: 0 0 16px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); text-align: center; }

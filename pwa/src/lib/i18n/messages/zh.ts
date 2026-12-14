@@ -253,6 +253,7 @@ export const zh: Messages = {
     branchDeleted: "本地分支已删除",
     branchFailed: "本地分支删除失败",
     branchDetached: "分离 HEAD，无关联分支",
+    mainSession: "主会话",
     sourceSession: "任务来自",
     viewSession: "查看会话",
     historyLoading: "正在读取工作树会话历史…",

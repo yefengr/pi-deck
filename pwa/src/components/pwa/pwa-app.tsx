@@ -7,7 +7,7 @@ import { useUnifiedSessions } from "@/lib/pwa/use-unified-sessions";
 import { useSessionLauncher } from "@/lib/pwa/use-session-launcher";
 import { useProjectLaunchCatalog } from "@/lib/pwa/use-project-launch-catalog";
 import { workspaceReadOnly, type UnifiedSession } from "@/lib/pwa/unified-sessions";
-import { SessionWorktreeContext } from "./session-worktree-context";
+import { SessionWorktreeContext, WorktreeSourceLink } from "./session-worktree-context";
 import { WorktreeManagement } from "./worktree-management";
 import { useSessionWorktreeHistory } from "@/lib/pwa/session-worktree-history";
 import type { SlotSummary } from "@pi-deck/protocol/control";
@@ -2652,7 +2652,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const mainContent = selectedHistory
     ? <HistoryConversation sourceKey={JSON.stringify(["history", selectedHistory.id])} entry={timelineEntry} onReadingChange={onToolReading} items={timelineItems} savedEvents={timelineHistory?.events ?? NO_EVENTS} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} loadEarlierFailed={loadEarlierFailed} onLoadEarlier={loadEarlierTimeline} loading={timelineHistory?.status === "loading"} viewport={{ messageListRef, bottomSentinelRef, handleScroll, followingOutput, latestEntryVisible, showLatest }} modelName={selectedHistory.model ?? null} thinking={safeThinkingLevel(selectedHistory.thinking)} footer={recoveryComposer ?? undefined} />
     : (offlineKey && offlineRow) || exitedDisplay || detachedLive || stopPending || liveReadOnly
-      ? <TimelineWorkspace timeline={liveViewActive ? liveTimeline : <p ref={attachStandaloneTimeline} className="pwa-chat-empty">{loadingWorktreeHistory ? t.workspace.historyLoading : t.chat.noCache}</p>} footer={recoveryComposer ?? <ReadOnlyComposer notice={liveReadOnly ? controlNotice(titleRow) : t.chat.unavailable} modelName={currentModel?.name ?? null} thinking={activeThinking} />} />
+      ? <TimelineWorkspace timeline={liveViewActive ? liveTimeline : <><WorktreeSourceLink /><p ref={attachStandaloneTimeline} className="pwa-chat-empty">{loadingWorktreeHistory ? t.workspace.historyLoading : t.chat.noCache}</p></>} footer={recoveryComposer ?? <ReadOnlyComposer notice={liveReadOnly ? controlNotice(titleRow) : t.chat.unavailable} modelName={currentModel?.name ?? null} thinking={activeThinking} />} />
       : coldLaunch || activeDevice && displayEndpoint
       ? <TimelineWorkspace timeline={liveTimeline} footer={<>
         {!coldLaunch ? <PwaMessageActions inlinePanelActive={(inlinePanel.scopeKey === draftKey && inlinePanel.active) || activeQueueScope === draftKey} show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} /> : null}

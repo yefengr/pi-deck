@@ -240,6 +240,8 @@
 .pwa-root .pwa-session-worktree-context > button { display: inline-flex; align-items: center; gap: var(--pwa-space-xs); min-height: var(--pwa-hit-target); color: var(--pwa-accent); font: inherit; }
 .pwa-root .pwa-session-worktree-context > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pwa-root .pwa-session-worktree-context svg { flex: none; }
+.pwa-root .pwa-message-list:has(> .pwa-worktree-source) { --pwa-timeline-pad-top: var(--pwa-space-sm); }
+.pwa-root .pwa-message-list > .pwa-worktree-source { padding-inline: 0; margin-bottom: var(--pwa-space-md); }
 .pwa-root .pwa-turn-worktree-links { flex-direction: column; align-items: flex-start; gap: 0; padding-inline: 0; overflow: visible; }
 .pwa-root .pwa-message.assistant:has(+ .pwa-turn-worktree-links) { margin-bottom: var(--pwa-space-xs); }
 /* 输入约束与操作状态共用一行；进行中只由旋转图标表达，文字保持中性色。 */

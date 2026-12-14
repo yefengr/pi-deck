@@ -250,6 +250,7 @@ export const en = {
     branchDeleted: "Local branch deleted",
     branchFailed: "Local branch deletion failed",
     branchDetached: "Detached HEAD, no associated branch",
+    mainSession: "Main session",
     sourceSession: "Task from",
     viewSession: "View session",
     historyLoading: "Loading worktree session history…",

@@ -178,19 +178,34 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     if (layout === DESKTOP) await captureScene("desktop-workspace-failed");
     else await captureScene("mobile-workspace-failed");
   });
+  sceneTest(layout, `${layout} 工作树关联链接位于在线会话开头`, async () => {
+    await openLogin(layout, { dark: layout === MOBILE, history: false, offlineSlot: "stopped", worktree: "linked" });
+    const source = page.getByRole("button", { name: `${getMessages().workspace.sourceSession} · 商店登录流程优化`, exact: true });
+    await expect.element(source).toBeVisible();
+    const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+    expect(source.element().parentElement).toBe(list.firstElementChild);
+    expect(source.element().parentElement?.nextElementSibling).toBe(list.querySelector(".pwa-user-row"));
+    list.scrollTop = 0;
+    if (layout === DESKTOP) await captureScene("desktop-worktree-source");
+    else await captureScene("mobile-worktree-source");
+  });
   sceneTest(layout, `${layout} 工作树关联链接进入已移除的只读历史`, async () => {
-    await mountSessionWorkspace(layout, { dark: layout === MOBILE, history: false, offlineSlot: "stopped", worktree: "removed" });
+    await mountSessionWorkspace(layout, { dark: layout === MOBILE, unnamed: layout === MOBILE, history: false, offlineSlot: "stopped", worktree: "removed" });
     await ready(await defaultSession(), delegationConversation());
     const { workspace, composer } = getMessages();
     const link = page.getByRole("button", { name: `${workspace.viewSession} · ${STOPPED_TITLE}`, exact: true });
     await expect.element(link).toBeVisible();
+    expect(link.element().textContent).toBe(STOPPED_TITLE);
     await expect.element(input()).toBeEnabled();
     if (layout === DESKTOP) await captureScene("desktop-worktree-links");
     else await captureScene("mobile-worktree-links");
 
     await link.click();
     await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: `${workspace.sourceSession} · ${SHOP.metadata.name}`, exact: true })).toBeVisible();
+    const sourceName = layout === MOBILE ? workspace.mainSession : SHOP.metadata.name;
+    const source = page.getByRole("button", { name: `${workspace.sourceSession} · ${sourceName}`, exact: true });
+    await expect.element(source).toBeVisible();
+    expect(source.element().textContent).toBe(sourceName);
     await expect.element(page.getByText(workspace.branchPreserved, { exact: true })).toBeVisible();
     await expect.element(page.getByText(workspace.worktreeRemoved, { exact: true })).toBeVisible();
     await expect.element(page.getByPlaceholder(composer.readOnlyPlaceholder)).toBeDisabled();

@@ -92,6 +92,7 @@ const harness = vi.hoisted(() => ({
 
 function offlineSlot(state: NonNullable<SessionWorkspaceOptions["offlineSlot"]>): SlotSummary {
   const slot = { ...OFFLINE_SLOT, state, ...(state === "stopped" ? { session_name: STOPPED_TITLE } : {}) };
+  if (harness.worktree === "linked") return { ...slot, session_name: "商店登录流程优化" };
   if (harness.worktree === "removed") return {
     ...slot, source_session_id: SESSION,
     workspace: { kind: "worktree", name: "lock-check", worktree_id: "a".repeat(64), available: false, removed: true, branch_status: "preserved" },
@@ -131,6 +132,9 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       const slots: SlotSummary[] = SLOTS.slice();
       if (harness.replacedSessionId || harness.unnamed) {
         slots[0] = { ...SLOTS[0], session_id: harness.replacedSessionId ?? SESSION, session_name: undefined };
+      }
+      if (harness.worktree === "linked") {
+        slots[0] = { ...slots[0], source_session_id: OFFLINE_SLOT.session_id, workspace: { kind: "worktree", name: "login-fix", available: true } };
       }
       if (harness.worktree === "long" || (harness.worktree === "switch" && harness.replacedSessionId)) {
         slots[0] = { ...slots[0], workspace: { kind: "worktree", name: harness.worktree === "long" ? LONG_WORKTREE : "login-fix", available: true } };
@@ -325,7 +329,7 @@ async function seedWorkspace({ history = true, offlineSlot, worktree }: SessionW
   await db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: DEMO_BASE_MS });
   await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, nickname: "工作电脑", relayUrl: RELAY_URL, pairedAt: new Date(DEMO_BASE_MS).toISOString() });
   // 移除场景从空缓存点击来源链接，经真实控制客户端只读回查。
-  if (offlineSlot === "stopped" && worktree !== "removed") {
+  if (offlineSlot === "stopped" && worktree !== "removed" && worktree !== "linked") {
     await saveHistory(OFFLINE_SLOT.session_id, STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
   }
   if (!history) return;
@@ -348,7 +352,7 @@ type SessionWorkspaceOptions = {
   largeText?: boolean;
   offline?: boolean;
   offlineSlot?: "stopped" | "unknown";
-  worktree?: "switch" | "unavailable" | "removed" | "long";
+  worktree?: "switch" | "unavailable" | "removed" | "long" | "linked";
   history?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
   resumeDraft?: string;

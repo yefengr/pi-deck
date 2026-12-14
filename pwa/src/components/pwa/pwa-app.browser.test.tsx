@@ -1482,7 +1482,8 @@ test.each([1280, 390])("worktree links follow the reply that created each author
     slot_id: crypto.randomUUID(), session_id: crypto.randomUUID(), session_name: name, project_id: PROJECT,
     state: "stopped", source_session_id: SESSION, workspace: { ...treeWorkspace, name, worktree_id: name[0].repeat(64) },
   });
-  const first = target("alpha"), second = target("beta"), third = target("charlie");
+  const longName = "Review worktree changes and verify the release checklist for the next deployment";
+  const first = target("alpha"), second = target("beta"), third = { ...target("charlie"), session_name: longName };
   const unrelated = { ...target("delta"), source_session_id: NEW_SESSION };
   const elsewhere = { ...target("echo"), project_id: OTHER_PROJECT };
   harness.extraProject = true;
@@ -1502,6 +1503,9 @@ test.each([1280, 390])("worktree links follow the reply that created each author
       emit({ ...scope, event_id: `reply-${group_id}`, event_seq: ++seq, kind: "assistant", status: "complete", blocks: [{ type: "text", text: `Reply ${group_id}` }] });
       emit({ ...scope, event_id: `end-${group_id}`, event_seq: ++seq, kind: "run_end", status: "complete" });
     };
+    const pending = screen.getByRole("button", { name: "View session · beta", exact: true });
+    await expect.element(pending).toBeVisible();
+    expect(pending.element().closest(".pwa-workspace-column > .pwa-session-worktree-context")).not.toBeNull();
     turn("one", [first.session_id, second.session_id, unrelated.session_id, elsewhere.session_id, crypto.randomUUID()]);
     turn("two", [third.session_id]);
     await expect.poll(() => document.querySelectorAll(".pwa-message-list > [data-viewport-completion]").length, { timeout: 5000 }).toBe(2);
@@ -1509,14 +1513,88 @@ test.each([1280, 390])("worktree links follow the reply that created each author
     expect(groups.map(group => group.previousElementSibling?.textContent)).toEqual([expect.stringContaining("Reply one"), expect.stringContaining("Reply two")]);
     expect(groups.map(group => group.nextElementSibling?.getAttribute("data-viewport-completion"))).toEqual(["one", "two"]);
     expect(groups.map(group => [...group.querySelectorAll("button")].map(button => button.textContent))).toEqual([
-      ["View session · alpha", "View session · beta"], ["View session · charlie"],
+      ["alpha", "beta"], [longName],
     ]);
+    const longLink = screen.getByRole("button", { name: `View session · ${longName}`, exact: true }).element();
+    const label = longLink.querySelector("span")!;
+    expect(getComputedStyle(label).whiteSpace).toBe("nowrap");
+    expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
+    if (width === 390) expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+    expect(longLink.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     expect(document.querySelectorAll(".pwa-session-worktree-context button")).toHaveLength(3);
     await screen.getByRole("button", { name: "View session · beta", exact: true }).click();
     const { request } = await waitForControl(({ request }) => request.type === "read_session_history");
     expect(request).toMatchObject({ slot_id: second.slot_id, session_id: second.session_id });
-    await expect.element(screen.getByRole("button", { name: /Task from ·/ })).toBeVisible();
+    const back = screen.getByRole("button", { name: "Task from · Main session", exact: true });
+    await expect.element(back).toBeVisible();
+    expect(back.element().textContent).toBe("Main session");
+    expect(back.element().closest(".pwa-workspace-column > .pwa-session-worktree-context")).not.toBeNull();
+    expect(back.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(document.querySelector(".pwa-title-bar")!.getBoundingClientRect().bottom);
     expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1280, 390])("worktree source scrolls away with the first message at %ipx", async width => {
+  await page.viewport(width, 844);
+  harness.slots = [
+    { ...slot, source_session_id: NEW_SESSION, workspace: treeWorkspace },
+    { slot_id: CURSOR, project_id: PROJECT, session_id: NEW_SESSION, state: "stopped", session_name: "Source topic" },
+  ];
+  const { screen, channel } = await enterSession(true);
+  try {
+    const back = screen.getByRole("button", { name: "Task from · Source topic", exact: true });
+    await expect.element(back).toBeVisible();
+    const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+    const source = back.element();
+    expect(source.parentElement).toBe(list.firstElementChild);
+    sendAssistantRecord(channel, SESSION, "First reply\n\n" + "More content in the same worktree session.\n\n".repeat(40));
+    await expect.element(screen.getByText("First reply", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => list.querySelector(".pwa-chat-empty-slot")).toBeNull();
+    await expect.poll(() => list.scrollHeight - list.clientHeight).toBeGreaterThan(200);
+    expect(source.parentElement?.nextElementSibling).toBe(list.querySelector(".pwa-message.assistant"));
+    const scrollTo = (top: number) => {
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: top - list.scrollTop }));
+      list.scrollTop = top;
+    };
+    scrollTo(0);
+    await expect.poll(() => source.getBoundingClientRect().top).toBeGreaterThanOrEqual(list.getBoundingClientRect().top);
+    const title = document.querySelector(".pwa-title-bar")!;
+    const titleTop = title.getBoundingClientRect().top;
+    scrollTo(200);
+    await expect.poll(() => source.getBoundingClientRect().bottom).toBeLessThan(list.getBoundingClientRect().top);
+    expect(title.getBoundingClientRect().top).toBe(titleTop);
+    scrollTo(0);
+    await back.click();
+    await expect.element(screen.getByText("First reply", { exact: true })).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test("unnamed links ignore both first-message previews while the sidebar retains them", async () => {
+  harness.slots = [
+    { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped", workspace: { kind: "main", name: "Project", available: true } },
+    { slot_id: CURSOR, project_id: PROJECT, session_id: NEW_SESSION, state: "stopped", source_session_id: SESSION, workspace: treeWorkspace },
+  ];
+  for (const [endpointId, sessionId, text] of [[SLOT, SESSION, "Initial project question"], [CURSOR, NEW_SESSION, "Detailed worktree instructions"]]) {
+    await mergeTimelineEvents({ deviceId: DEVICE, endpointId, sessionId, leafId: null }, [{
+      session_id: sessionId, leaf_id: null, event_id: "first", event_seq: 1, group_id: "first-turn", timestamp: Date.now(),
+      kind: "user", message_id: "first", origin: "pwa", sender_ref: "self", delivery: "normal", status: "committed", blocks: [{ type: "text", text }],
+    }]);
+  }
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    const source = screen.getByRole("button", { name: "Initial project question", exact: true });
+    await expect.element(screen.getByRole("button", { name: "Detailed worktree instructions", exact: true })).toBeVisible();
+    await source.click();
+    const child = screen.getByRole("button", { name: `View session · ${tree.name}`, exact: true });
+    await expect.element(child).toBeVisible();
+    expect(child.element().textContent).toBe(tree.name);
+    await child.click();
+    const back = screen.getByRole("button", { name: "Task from · Main session", exact: true });
+    await expect.element(back).toBeVisible();
+    expect(back.element().textContent).toBe("Main session");
+    await back.click();
+    await expect.element(source).toHaveAttribute("aria-current", "true");
   } finally { await screen.unmount(); }
 });
 
@@ -1532,11 +1610,15 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
   try {
     await discoverDevice(false);
     await source.click();
-    await screen.getByRole("button", { name: "View session · Child topic" }).click();
+    const child = screen.getByRole("button", { name: "View session · Child topic", exact: true });
+    await expect.element(child).toBeVisible();
+    expect(child.element().textContent).toBe("Child topic");
+    await child.click();
     const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
     expect(request).toMatchObject({ slot_id: CURSOR, session_id: NEW_SESSION });
-    const back = screen.getByRole("button", { name: "Task from · Source topic" });
+    const back = screen.getByRole("button", { name: "Task from · Source topic", exact: true });
     await expect.element(back).toBeVisible();
+    expect(back.element().textContent).toBe("Source topic");
     await expect.element(screen.getByTestId("chat-resume")).not.toBeInTheDocument();
     await expect.element(screen.getByText(removed ? "Worktree removed. History is read-only." : "Another session is using this worktree. History is read-only.")).toBeVisible();
     if (removed) await expect.element(screen.getByText("Local branch deletion failed")).toBeVisible();
@@ -1552,6 +1634,10 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
       }] } });
     if (mode !== "late") {
       await expect.element(screen.getByText("Historical answer")).toBeVisible();
+      const list = document.querySelector(".pwa-message-list")!;
+      expect(back.element().parentElement).toBe(list.firstElementChild);
+      expect(list.querySelectorAll(".pwa-worktree-source")).toHaveLength(1);
+      if (removed) expect(list.contains(screen.getByText("Local branch deletion failed").element())).toBe(false);
       await back.click();
     }
     await expect.element(source).toHaveAttribute("aria-current", "true");
