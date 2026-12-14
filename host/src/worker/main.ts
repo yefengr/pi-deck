@@ -22,7 +22,7 @@ const ipc = z.discriminatedUnion('type', [
     delegation: delegationSchema.optional() }),
   z.strictObject({ type: z.literal('worktree_reply'), id: z.uuid(), text: z.string().min(1).max(SESSION_BYTES),
     details: z.record(z.string(), z.unknown()).optional() }),
-  z.strictObject({ type: z.literal('worktree_prompt'), id: z.uuid(), ownerId: identitySchema, sessionId: z.uuid(), task: worktreeTaskSchema }),
+  z.strictObject({ type: z.literal('worktree_prompt'), id: z.uuid(), ownerId: identitySchema, sessionId: z.uuid(), task: worktreeTaskSchema, sessionName: displayNameSchema.optional() }),
   z.strictObject({ type: z.literal('grant'), sessionPath: pathname }),
   z.strictObject({ type: z.literal('task'), id: token, ownerId, ct: z.string().min(1).max(SESSION_BYTES), trafficClass: z.enum(['normal', 'bulk']) }),
   z.strictObject({ type: z.literal('permit'), id: token, allowed: z.boolean() }),
@@ -180,7 +180,7 @@ class Worker {
     }
     this.delegationId = msg.id;
     this.acceptingDelegation = true;
-    const accepted = await this.conversation.delegate(msg.ownerId, msg.id, msg.task).catch(() => false);
+    const accepted = await this.conversation.delegate(msg.ownerId, msg.id, msg.task, msg.sessionName).catch(() => false);
     this.acceptingDelegation = false;
     if (!this.stopping) await this.send({ type: 'worktree_accepted', id: msg.id, accepted });
   }

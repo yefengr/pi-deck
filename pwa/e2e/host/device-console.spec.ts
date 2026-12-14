@@ -504,8 +504,11 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(online).toHaveCount(2);
     const firstRow = online.filter({ hasText: `deck-browser-host · ${firstProject.name}` });
     const secondRow = online.filter({ hasText: `${peerHostname} · ${secondProject.name}` });
-    const secondPreview = secondRow.getByRole("button", { name: secondPrompt, exact: true });
-    const heading = page.getByRole("heading", { level: 1, name: secondProject.name, exact: true });
+    // 原消息保留模板调用，侧栏与顶栏使用不含命令前缀、附件名和模板正文的原生名称。
+    const secondPreview = secondRow.getByRole("button", { name: secondText, exact: true });
+    const heading = page.getByRole("heading", { level: 1, name: secondText, exact: true });
+    expect(routes.some(({ direction, route, payload }) => direction === "received" && route.device_id === peer.device &&
+      payload.type === "session_name_changed" && payload.session_id === peerSlots[0].session_id && payload.session_name === secondText)).toBe(true);
     await expect(secondPreview).toHaveAttribute("aria-current", "true");
     await expect(heading).toBeVisible();
     const timeline = page.locator(".pwa-message-list");

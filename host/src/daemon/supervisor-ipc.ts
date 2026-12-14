@@ -128,7 +128,7 @@ export const managedWorktreeRequestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('create'), name: worktreeSummarySchema.shape.name,
     mode: z.enum(['new-branch', 'existing-branch', 'detached']), branch: gitBranchSchema.optional(),
     baseRef: z.union([z.literal('HEAD'), gitBranchSchema]).optional(), task: worktreeTaskSchema.optional(),
-    ...delegationSchema.partial().shape, setupHookBlobId: gitObjectIdSchema.optional() }),
+    sessionName: displayNameSchema.optional(), ...delegationSchema.partial().shape, setupHookBlobId: gitObjectIdSchema.optional() }),
   z.strictObject({ action: z.literal('remove'), worktreeId: worktreeIdSchema, confirmed: z.literal(true), deleteBranch: z.boolean().optional() }),
 ]) satisfies z.ZodType<ManagedWorktreeRequest>;
 
@@ -168,7 +168,7 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 export type ParentMessage =
   | { type: 'init'; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
   | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
-  | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string }
+  | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string; sessionName?: string }
   | { type: 'grant'; sessionPath: string }
   | { type: 'task'; id: string; ownerId: string; ct: string; trafficClass: TrafficClass }
   | { type: 'revoke'; ownerId: string }

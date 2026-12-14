@@ -40,6 +40,12 @@ pi-deck project remove <project-id> [--force]
 
 前台调试可用 `--data-dir`／`--agent-dir`（或 `PI_DECK_HOME`／`PI_DECK_AGENT_DIR`）隔离数据目录与 Pi profile；数据目录须是真实绝对路径且父目录已存在。Relay 地址由 `--relay` 或 `PI_DECK_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`，非本机地址要求 `wss://`。
 
+## 会话名称
+
+新会话的首条可用用户正文确认写入后，Host 会取前 30 个字符以内的内容作为 Pi 原生名称，最多 96 个 UTF-8 字节。委派任务时，`worktree_create` 可另外提供简短的 `sessionName`，优先于任务正文。仅创建的空会话等用户发送消息后再命名。已有名称和恢复的历史会话保持原样，用户可以随时改名。
+
+名称会显示在 Pi 和其他已授权设备的会话列表中。自动命名会清理 Markdown，忽略附件文件名、路径片段和疑似含凭据的输入。过滤无法识别所有隐私信息，敏感会话可在发送前先设置名称。
+
 ## 工作树与独立会话
 
 Host 内置配套的 `@yefengr/pi-worktree`，无需在个人 Pi profile 里安装。受管会话中使用 `worktree_list`、`worktree_create` 和 `worktree_remove`；不会重复加载 profile 中同名包的原生入口。独立运行的 Pi 仍可使用原生命令迁移与返回。
