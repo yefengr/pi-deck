@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   authorizeProvider,
   readProviders,
@@ -69,13 +68,14 @@ export class ProviderManager {
       if (!('authorization' in result)) flow.stop();
       return result;
     }
-    if (this.flows.size >= 8 || [...this.flows.values()].some((f) => f.owner === owner && f.channel === channel))
+    const { flowId } = op;
+    if (this.flows.has(flowId) || this.flows.size >= 8 || [...this.flows.values()].some((f) => f.owner === owner && f.channel === channel))
       return { error: '请先完成已有授权' };
     if (op.id && this.protection().some((p) => p.running)) return { error: '请等待运行结束再重新授权' };
-    const flowId = randomUUID();
     const controller = new AbortController();
     return new Promise((resolve) => {
       const stop = () => {
+        if (controller.signal.aborted) return;
         clearTimeout(timer);
         signal?.removeEventListener('abort', stop);
         this.flows.delete(flowId);
@@ -93,6 +93,7 @@ export class ProviderManager {
         op.revision,
         op,
         (userCode, url) => {
+          if (controller.signal.aborted) return;
           const result = providerResultSchema.parse({ authorization: { flowId, userCode, url } });
           codeSent = true;
           flow.result = result;

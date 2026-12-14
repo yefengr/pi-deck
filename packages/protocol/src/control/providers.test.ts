@@ -11,7 +11,10 @@ test('供应商密钥仅允许出现在专用写请求，读取与授权不接�
   expect(accepts({ kind: 'update', revision, mutation })).toBe(true);
   expect(accepts({ kind: 'update', mutation })).toBe(false);
   expect(accepts({ kind: 'read', apiKey: 'fixture-only' })).toBe(false);
-  expect(accepts({ kind: 'authorize', revision, name: '个人', token: 'fixture-only' })).toBe(false);
+  const authorize = { kind: 'authorize', revision, name: '个人' };
+  expect(accepts(authorize)).toBe(false);
+  expect(accepts({ ...authorize, flowId: id })).toBe(true);
+  expect(accepts({ ...authorize, flowId: id, token: 'fixture-only' })).toBe(false);
   expect(providerSelectionSchema.safeParse({ groupId: id, revision, fallback: true }).success).toBe(false);
 });
 

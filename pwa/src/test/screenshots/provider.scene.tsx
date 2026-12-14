@@ -1,4 +1,4 @@
-import { page as browser } from 'vitest/browser';
+import { page as browser, userEvent } from 'vitest/browser';
 import { expect } from 'vitest';
 import { ProviderManager } from '@/provider-manager';
 import { captureScene, prepareScene, sceneTest, renderScene } from './scenes';
@@ -93,6 +93,35 @@ for (const layout of ['desktop', 'mobile'] as const)
       }
     });
   }
+
+for (const layout of ['desktop', 'mobile'] as const)
+  sceneTest(layout, '设备码返回前关闭或卸载会取消原请求', async () => {
+    await prepareScene(layout);
+    const cancelled: string[] = [];
+    const started: string[] = [];
+    const pending = Promise.withResolvers<{ error: string }>();
+    const screen = await renderScene(
+      <div className="pwa-root">
+        <ProviderManager page="providers" computer="测试电脑" busy={false} close={() => {}} select={async () => {}}
+          execute={async op => {
+            if (op.kind === 'authorize') {
+              started.push(op.flowId);
+              return pending.promise;
+            }
+            if (op.kind === 'cancel') cancelled.push(op.flowId);
+            return { snapshot: { revision: 'demo', groups: [], providers: [], codexAccounts: [], catalog: [] } };
+          }} />
+      </div>,
+    );
+    await browser.getByRole('button', { name: '添加账号' }).click();
+    await browser.getByRole('textbox', { name: '名称' }).fill('测试');
+    await browser.getByRole('button', { name: '确认' }).click();
+    expect(started).toHaveLength(1);
+    if (layout === 'desktop') await userEvent.keyboard('{Escape}');
+    await screen.unmount();
+    expect(cancelled).toEqual(started);
+    pending.resolve({ error: '已取消授权' });
+  });
 
 for (const layout of ['desktop', 'mobile'] as const)
   sceneTest(layout, '首次管理与连接失败', async () => {

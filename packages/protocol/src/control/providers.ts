@@ -53,7 +53,7 @@ const mutation = z.union([
 export const providerOperationSchema = z.union([
   z.strictObject({ kind: z.literal('read'), offset: z.number().int().nonnegative().max(5000).optional() }),
   z.strictObject({ kind: z.literal('update'), revision, mutation }),
-  z.strictObject({ kind: z.literal('authorize'), revision, name, id: id.optional() }),
+  z.strictObject({ kind: z.literal('authorize'), flowId: id, revision, name, id: id.optional() }),
   z.strictObject({ kind: z.enum(['poll', 'cancel']), flowId: id }),
 ]);
 export const providerResultSchema = z.union([

@@ -2,7 +2,33 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ProviderManager } from '../dist/daemon/providers.js';
-const start = { kind: 'authorize', revision: 'a'.repeat(64), name: '测试' };
+const start = { kind: 'authorize', flowId: crypto.randomUUID(), revision: 'a'.repeat(64), name: '测试' };
+
+test('设备码返回前可取消，旧流程不会占用通道或覆盖新授权', async () => {
+  const pending = [];
+  const manager = new ProviderManager('unused', () => {}, () => [], async (_dir, _rev, _account, notify, signal) => {
+    const login = Promise.withResolvers();
+    pending.push({ notify, signal, login });
+    return login.promise;
+  });
+  const run = (op, owner = 'owner') => manager.run(owner, 'page', 'project', op);
+  const first = run(start);
+  assert.ok((await run(start, 'other')).error);
+  const cancel = { kind: 'cancel', flowId: start.flowId };
+  assert.ok((await run(cancel, 'other')).error);
+  assert.equal(pending[0].signal.aborted, false);
+  await run(cancel);
+  assert.ok((await first).error);
+  assert.ok(pending[0].signal.aborted);
+  const flowId = crypto.randomUUID();
+  const next = run({ ...start, flowId });
+  pending[0].login.reject(new Error('expired'));
+  await delay(0);
+  pending[1].notify('NEXT-1234', 'https://auth.openai.com/codex/device');
+  assert.equal((await next).authorization.flowId, flowId);
+  await run({ ...cancel, flowId });
+  pending[1].login.reject(new Error('cancelled'));
+});
 const snapshot = { revision: start.revision, providers: [], codexAccounts: [], groups: [], catalog: [] };
 for (const mode of ['success', 'failure', 'cancel', 'timeout', 'disconnect', 'revoke', 'project_removed'])
   test(`隔离设备授权 ${mode}`, async () => {

@@ -1,5 +1,5 @@
 import { Button, Drawer, NativeSelect, Stack, TextInput, Text, Group, Paper, UnstyledButton } from '@mantine/core';
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ChevronRight, Layers, Server, Check } from 'lucide-react';
 import type {
   ProviderBinding,
@@ -54,11 +54,30 @@ export function ProviderManager({ page, computer, close, execute, select, model,
     setRoute('');
     setLine('');
   }
+  // 保留发起时的控制客户端和项目，设备码返回前卸载也能取消。
+  const pendingAuth = useRef<{ id: string; cancel: () => void } | null>(null);
+  function cancelPendingAuth() {
+    const pending = pendingAuth.current;
+    pendingAuth.current = null;
+    pending?.cancel();
+  }
+  useEffect(() => cancelPendingAuth, []);
   async function run(op: ProviderOperation) {
+    if (op.kind === 'authorize') {
+      if (pendingAuth.current) return;
+      pendingAuth.current = {
+        id: op.flowId,
+        cancel: () => { void execute({ kind: 'cancel', flowId: op.flowId }).catch(() => {}); },
+      };
+    }
+    const flowId = 'flowId' in op ? op.flowId : undefined;
+    if (flowId && pendingAuth.current?.id !== flowId) return;
     setSaving(true);
     setError('');
     try {
       const result = await execute(op);
+      if (flowId && pendingAuth.current?.id !== flowId) return;
+      if (flowId && !('authorization' in result)) pendingAuth.current = null;
       if ('error' in result) {
         setAuth(undefined);
         setError(result.error);
@@ -72,9 +91,14 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       setAuth(undefined);
       if (op.kind !== 'read') reset(tab, op.kind === 'update' && op.mutation.kind.startsWith('delete_') ? '' : detail);
     } catch {
+      if (flowId && pendingAuth.current?.id !== flowId) return;
+      if (flowId) {
+        cancelPendingAuth();
+        setAuth(undefined);
+      }
       setError('操作失败，请检查配置与连接后重试');
     } finally {
-      setSaving(false);
+      if (!flowId || !pendingAuth.current || pendingAuth.current.id === flowId) setSaving(false);
     }
   }
   const load = useEffectEvent(run);
@@ -88,7 +112,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
     return () => clearTimeout(timer);
   }, [auth]);
   function dismiss() {
-    if (auth) void execute({ kind: 'cancel', flowId: auth.flowId }).catch(() => {});
+    cancelPendingAuth();
     close();
   }
   function update(mutation: ProviderMutation) {
@@ -160,7 +184,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
     if (form === '新建分组' || form === '复制分组') return update({ kind: 'add_group', name, copyId: g?.id });
     if (form === '重命名') return update({ kind: g ? 'rename_group' : 'rename_account', id, name });
     if (form === '添加账号' || form === '重新授权')
-      return void run({ kind: 'authorize', revision: s.revision, name: p?.name ?? name, id: p?.id });
+      return void run({ kind: 'authorize', flowId: crypto.randomUUID(), revision: s.revision, name: p?.name ?? name, id: p?.id });
     if (form === '添加供应商')
       return update({ kind: 'add_provider', name, baseUrl, provider: field('provider'), apiKey: field('key') });
     if (form === '编辑供应商') return update({ kind: 'edit_provider', id, name, baseUrl });
@@ -217,7 +241,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             <a href={auth.url} target="_blank" rel="noreferrer">
               打开 Codex 授权页
             </a>
-            <Button onClick={() => void run({ kind: 'cancel', flowId: auth.flowId })}>取消授权</Button>
+            <Button onClick={() => { cancelPendingAuth(); setAuth(undefined); setSaving(false); }}>取消授权</Button>
           </>
         ) : form ? (
           <form
@@ -296,7 +320,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
               {form === '删除' && <Text>{g ? '删除分组，保留供应商和凭据。' : '删除供应商或账号及本地凭据。'}</Text>}
               {form === '移除线路' && <Text>确认移除 {route}？</Text>}
               <Group>
-                <Button variant="default" onClick={() => reset(tab, detail)}>
+                <Button variant="default" onClick={() => { cancelPendingAuth(); setSaving(false); reset(tab, detail); }}>
                   取消
                 </Button>
                 <Button type="submit" loading={saving} disabled={form === '模型线路' && !choices.length}>
