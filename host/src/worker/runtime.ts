@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
 import { thinkingLevelSchema } from '@pi-deck/protocol/session';
-import { registerManagedWorktree } from '@yefengr/pi-worktree/managed';
+import { registerDeckWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
@@ -83,7 +83,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
         ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
         eventBus: hooks.workspace.bus(sdk, nextId),
         extensionFactories: [
-          registerManagedWorktree,
+          registerDeckWorktree,
           { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
             pi.on('input', (event) => { hooks.input?.(event.source); });
             if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));

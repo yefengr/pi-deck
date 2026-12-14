@@ -165,6 +165,10 @@ export class TimelineRuntime {
     return manager?.getCwd();
   }
 
+  get hasPendingMessage(): boolean {
+    return Object.values(this.pendingByRole).some((messages) => messages.length > 0);
+  }
+
   get leafId(): string | null {
     const leafId = this.sessionManager?.getLeafId();
     return leafId ?? null;

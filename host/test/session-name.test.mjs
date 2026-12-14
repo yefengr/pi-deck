@@ -126,12 +126,55 @@ test('真实 Host：名称走授权动作和 Owner 广播，不进模型、不�
   assert.deepEqual(nameEntries(readFileSync(slotPath, 'utf8')).map((entry) => entry.name), [initialName, finalName]);
 });
 
+test('真实 Host：只在首条可展示正文提交时命名，重发与后续消息保留原名', async (t) => {
+  const { f, owner, generation, slot } = await world(t);
+  const send = async (text) => {
+    const { leaf_id } = await hello(owner, f, slot);
+    const message = sessionFrame(slot, 'user_message', { leaf_id, text, client_request_id: randomUUID() });
+    assert.equal((await session(owner, f, slot, message)).status, 'received');
+    await pushed(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
+    return message;
+  };
+  await send('API_KEY=fixture');
+  assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).session_name, undefined);
+  const first = await send('## **核对**\n   独立任务');
+  assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).session_name, '核对 独立任务');
+  assert.equal((await session(owner, f, slot, { ...first, id: randomUUID() })).status, 'committed');
+  await send('下一轮不能改名');
+  const path = f.state().slots.find((item) => item.slot_id === slot.slot_id).sessionPath;
+  assert.deepEqual(nameEntries(readFileSync(path, 'utf8')).map(entry => entry.name), ['核对 独立任务']);
+  assert.equal(f.inputs.length, 3);
+  await control(owner, f, generation, 'stop_slot', { slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id });
+  const { owner: fresh, generation: freshGeneration } = await connectOwner(t, f);
+  assert.equal((await listedSlot(fresh, f, freshGeneration, slot.slot_id)).session_name, '核对 独立任务');
+  assert.equal((await f.cli('status')).active_workers, 0);
+});
+
+test('真实 Host：恢复未命名历史后继续对话不会自动改名', async (t) => {
+  const { f, owner, generation, slot } = await world(t);
+  const send = async (target, text) => {
+    const { leaf_id } = await hello(owner, f, target);
+    const message = sessionFrame(target, 'user_message', { leaf_id, text, client_request_id: randomUUID() });
+    assert.equal((await session(owner, f, target, message)).status, 'received');
+    await pushed(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
+  };
+  await send(slot, 'API_KEY=fixture');
+  await control(owner, f, generation, 'stop_slot', { slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id });
+  const { slot: resumed } = await control(owner, f, generation, 'resume_slot', { slot_id: slot.slot_id, session_id: slot.session_id });
+  await send(resumed, '继续之前的工作');
+  assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).session_name, undefined);
+});
+
 test('真实 Host：停止后只读已登记原件，恢复握手保留名称，/new 不继承旧名', async (t) => {
   const { f, owner, generation, slot } = await world(t);
   const started = await hello(owner, f, slot);
   const message = sessionFrame(slot, 'user_message', { leaf_id: started.leaf_id, client_request_id: randomUUID(), text: 'saved fixture message' });
   assert.equal((await session(owner, f, slot, message)).status, 'received');
   const end = await pushed(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
+  const { owner: observer, generation: observerGeneration } = await connectOwner(t, f);
+  assert.equal((await listedSlot(observer, f, observerGeneration, slot.slot_id)).session_name, message.text);
+  assert.equal((await pushed(owner, (frame) => frame.type === 'session_name_changed')).session_name, message.text);
+  assert.equal(f.inputs.length, 1);
   const name = '已持久化的名称';
   assert.equal((await rename(owner, f, slot, end.leaf_id, name)).session_name, name);
   const slotPath = f.state().slots.find((item) => item.slot_id === slot.slot_id).sessionPath;

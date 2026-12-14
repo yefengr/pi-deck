@@ -107,6 +107,7 @@ test('附件经上传、发送、历史与原件下载保持同一内容且不�
     const frame = inner(packet);
     return frame?.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === committed.group_id;
   }));
+  assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }))).session_name, '请查看附件');
   // 正式历史只展示原文件名与正文，绝不带原件路径。
   const events = await readHistory(owner, f, slot, end.leaf_id);
   const message = events.find((event) => event.kind === 'user' && event.event_id === committed.message_id);
