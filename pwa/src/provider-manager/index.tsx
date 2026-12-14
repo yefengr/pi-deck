@@ -512,7 +512,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       closeOnEscape={!prompt && !auth}
       transitionProps={{ transition: pwaDrawerTransitions.right, duration, exitDuration, timingFunction: PWA_DRAWER_EASE }}
     >
-      <Drawer.Overlay className="pwa-scrim" style={prompt || auth ? { visibility: 'hidden' } : undefined} />
+      <Drawer.Overlay className="pwa-scrim" />
       <Drawer.Content>
         <header className="pwa-topbar">
           {stack.length > 1 && (

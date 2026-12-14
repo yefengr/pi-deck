@@ -513,8 +513,8 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-ui-scope .pwa-button.pwa-danger-confirm:active:not(:disabled) { border-color: var(--pwa-error-active, var(--pwa-error-hover)); background: var(--pwa-error-active, var(--pwa-error-hover)); }
 /* Modal 标题行与弹窗同一表面，不用 Mantine 默认的标题底色。 */
 .pwa-ui-scope .mantine-Modal-header { background: transparent; }
-/* 遮罩始终只有一层：Modal 叠在带遮罩的 Drawer 上时，下层遮罩隐去，不叠加加深。 */
-.pwa-root:has(.mantine-Modal-overlay) .mantine-Drawer-overlay { opacity: 0 !important; }
+/* 全屏遮罩接管下层；只在抽屉内绘制的遮罩保留原有背景亮度。 */
+.pwa-root:has(.mantine-Modal-overlay:not(.pwa-drawer-local-scrim)) .mantine-Drawer-overlay { opacity: 0 !important; }
 /* 配对弹窗（表单类，480）：与重命名弹窗同一表面；扫码取景、配对码输入与其他方式的文字按钮自上而下排列。 */
 .pwa-pairing-dialog { min-width: 0; max-height: min(92dvh, 760px); padding: 24px; border-radius: var(--pwa-radius-2xl); color: var(--pwa-ink); background: var(--pwa-surface); box-shadow: var(--pwa-shadow-modal); overscroll-behavior: contain; }
 .pwa-pairing-body { min-width: 0; padding: 0; }

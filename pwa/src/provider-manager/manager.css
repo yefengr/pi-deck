@@ -184,6 +184,13 @@
 .pm-drawer [role='status'] {
   color: var(--pwa-accent);
 }
+/* 保留全屏点击区域，桌面只给右侧抽屉着色，窄屏抽屉仍覆盖整页。 */
+@media not all and (max-width: 767.98px) {
+  .pwa-scrim.pwa-drawer-local-scrim {
+    padding-left: max(0px, calc(100% - var(--pwa-reader-drawer-width)));
+    background-clip: content-box !important;
+  }
+}
 .pm-actions {
   display: flex;
   flex-direction: row-reverse;
