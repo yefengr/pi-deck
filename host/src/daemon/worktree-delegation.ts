@@ -9,7 +9,7 @@ type Source = {
   slot: Slot; owner: string; signal: AbortSignal;
   stopSelf: () => Promise<void>;
   start: (tree: WorktreeSummary, model: Delegation) => Promise<SlotSummary>;
-  deliver: (child: SlotSummary, task: string) => Promise<boolean>;
+  deliver: (child: SlotSummary, task: string, sessionName?: string) => Promise<boolean>;
 };
 
 function describe(error: unknown) {
@@ -63,7 +63,7 @@ export async function runWorktreeTool(service: WorktreeService, call: WorktreeCa
     const started = `已创建工作树 ${tree.name} 和独立会话 ${child.session_id}。`;
     if (!request.task) return { text: `${started}未投递任务，新会话正在等待用户输入。请汇报创建结果，不要在来源会话代为实施。`, details };
     if (signal.aborted) return { text: `${started}已取消，未投递任务。`, details };
-    const accepted = await source.deliver(child, request.task);
+    const accepted = await source.deliver(child, request.task, request.sessionName);
     const status = accepted
       ? '新会话已接收任务，将独立执行。请汇报交接结果，结束当前任务。'
       : '任务未送达。请保留现有会话并向用户说明情况，不要自行接管任务。';

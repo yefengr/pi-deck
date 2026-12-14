@@ -3,8 +3,7 @@ import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
 import { thinkingLevelSchema } from '@pi-deck/protocol/session';
 import { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
-export const managers = new WeakMap<AgentSession,ReturnType<typeof createManagedProvider>>();
-import { registerManagedWorktree } from '@yefengr/pi-worktree/managed';
+import { registerDeckWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
@@ -15,6 +14,8 @@ import { resourceLoadFailed } from './session-reload.js';
 
 export type WorkerInit = Omit<Extract<ParentMessage, { type: 'init' }>, 'type'>;
 export type Sdk = typeof import('@earendil-works/pi-coding-agent');
+
+export const managers = new WeakMap<AgentSession, ReturnType<typeof createManagedProvider>>();
 
 export class MissingCredentials extends Error {}
 
@@ -86,8 +87,8 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
         ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
         eventBus: hooks.workspace.bus(sdk, nextId),
         extensionFactories: [
-          registerManagedWorktree,
-          { name:'pi-provider-manager', builtin:true, replaceable:false, factory:manager.extension },
+          registerDeckWorktree,
+          { name: 'pi-provider-manager', builtin: true, replaceable: false, factory: manager.extension },
           { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
             pi.on('input', (event) => { hooks.input?.(event.source); });
             if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));

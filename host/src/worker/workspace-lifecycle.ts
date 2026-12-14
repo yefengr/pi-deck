@@ -6,6 +6,7 @@ import type { AgentSession, AgentSessionRuntime, EventBus } from '@earendil-work
 import type { ServerFrame, WorkspaceSwitchFrame } from '@pi-deck/protocol/session';
 import { delegationSchema, managedWorktreeRequestSchema, type ParentMessage, type WorkerMessage, type WorkspaceRequest } from '../daemon/supervisor-ipc.js';
 import type { WorkerConversation } from './conversation.js';
+import { worktreeTitle } from './managed-worktree.js';
 import type { Sdk } from './runtime.js';
 
 const GRANT_TIMEOUT_MS = 5_000;
@@ -114,6 +115,9 @@ export class WorkspaceLifecycle {
     const model = delegationSchema.safeParse({ provider: session.model?.provider, model: session.model?.id, thinking: session.thinkingLevel });
     const parsed = managedWorktreeRequestSchema.safeParse(request);
     if (!model.success || !parsed.success || (signal !== undefined && !(signal instanceof AbortSignal))) throw new Error('工作树请求参数无效');
+    if (parsed.data.action === 'create' && parsed.data.task && worktreeTitle.getStore()) {
+      parsed.data.sessionName = worktreeTitle.getStore();
+    }
     const removing = parsed.data.action === 'remove';
     if (this.operation || this.worktree || (removing && !current.conversation.lockSwitch(true))) throw new Error('会话还有其他任务，请稍后再试');
     const id = randomUUID();

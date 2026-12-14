@@ -735,7 +735,7 @@ export class Supervisor {
           const started = await this.performStart(turn.ownerId, request, operationParams(request), cancel.signal, { sessionId, model });
           return started.slot;
         },
-        deliver: (child, task) => this.deliverWorktreeTask(child, turn.ownerId, id, task, cancel.signal),
+        deliver: (child, task, sessionName) => this.deliverWorktreeTask(child, turn.ownerId, id, task, cancel.signal, sessionName),
       });
       if (!cancel.signal.aborted) reply(result);
     } finally {
@@ -743,14 +743,14 @@ export class Supervisor {
     }
   }
 
-  private async deliverWorktreeTask(child: SlotSummary, ownerId: string, id: string, task: string, signal: AbortSignal) {
+  private async deliverWorktreeTask(child: SlotSummary, ownerId: string, id: string, task: string, signal: AbortSignal, sessionName?: string) {
     const runtime = this.runtimes.get(child.slot_id);
     if (!runtime || runtime.runtimeId !== child.runtime_instance_id || runtime.delivery || runtime.turn ||
         this.currentRuntimeSlot(runtime)?.session_id !== child.session_id || !this.journal.isOwnerAllowed(ownerId)) return false;
     const receipt = deferred<boolean>();
     runtime.delivery = { id, ownerId, signal, receipt };
     try {
-      if (!sendToWorker(runtime.child, { type: 'worktree_prompt', id, ownerId, sessionId: child.session_id, task },
+      if (!sendToWorker(runtime.child, { type: 'worktree_prompt', id, ownerId, sessionId: child.session_id, task, sessionName },
         () => receipt.reject(new DeckError('runtime_error')))) return false;
       return await withTimeout(receipt.promise, this.startupTimeoutMs);
     } finally { runtime.delivery = undefined; }

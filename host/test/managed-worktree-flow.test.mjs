@@ -83,7 +83,7 @@ async function world(t, options) {
 }
 
 test('仅内置工具：独立任务只投递一次，来源同时在线，按列表 ID 清理自身后可回读历史', async (t) => {
-  const w = await world(t, { task, provider: 'fixture', model: 'synthetic-2' });
+  const w = await world(t, { task, sessionName: '独立检查入口', provider: 'fixture', model: 'synthetic-2' });
   const { child, id, state, call, hello, receipt, source } = await w.createChild();
   assert.equal(receipt.details.accepted, true, JSON.stringify(receipt));
   assert.match(receipt.content[0].text, /新会话已接收任务.*独立执行.*汇报交接结果.*结束当前任务/);
@@ -96,6 +96,7 @@ test('仅内置工具：独立任务只投递一次，来源同时在线，按�
   assert.partialDeepStrictEqual(native[0], { id: child.session_id, cwd: w.target });
   assert.equal(native[0].parentSession, undefined);
   assert.equal(native.filter(entry => entry.message?.role === 'user').length, 1);
+  assert.equal(child.session_name, '独立检查入口');
   const delegated = w.requests.find(body => JSON.stringify(body.messages.at(-1).content).includes(task));
   assert.equal(delegated.model, 'synthetic-2');
   assert.ok(!JSON.stringify(delegated.messages).includes(create));
@@ -142,6 +143,7 @@ test('接收首条任务后停止来源实例，目标保留原运行代并独�
   const { child, state, source, receipt } = await w.createChild();
   assert.equal(receipt.details.accepted, true);
   const pending = await eventually(() => w.f.inputs.find(input => input.text.includes(task) && input.release));
+  assert.equal(child.session_name, 'fixture-hold: check in the ind');
   const stopped = await w.call('stop_slot', { slot_id: source.slot_id, runtime_instance_id: source.runtime_instance_id });
   assert.equal(stopped.state, 'stopped');
   assert.equal(pending.outputClosed, false);
@@ -172,6 +174,7 @@ test('用户全局也安装原生包：启动和重载保持内置工具，仅�
   await w.hello();
   const before = w.f.inputs.length;
   const { child, state, hello, receipt } = await w.createChild();
+  assert.equal(child.session_name, undefined);
   assert.match(receipt.content[0].text, /未投递任务.*等待用户输入.*不要在来源会话代为实施/);
   assert.equal(child.state, 'ready');
   assert.equal((await hello()).head_seq, 0);

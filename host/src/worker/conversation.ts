@@ -8,6 +8,7 @@ import { ExtensionCommandRun, type CommandDisposition } from './extension-comman
 import { confirmsNativeUser } from './native-receipt.js';
 import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
 import { sessionError, unsupportedUiNotice } from './session.js';
+import { autoSessionTitle } from './auto-session-title.js';
 import { isSessionNameCommand, readSessionName, renameSession } from './session-name.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
@@ -29,7 +30,7 @@ type UserMessage = Extract<ClientFrame, { type: 'user_message' }>;
 type StatusRequest = Extract<ClientFrame, { type: 'user_message_status_request' }>;
 type Receipt = Extract<ServerFrame, { type: 'user_message_status' }>;
 type Channel = { owner: string; advanced: boolean; seen: number };
-type Queued = { frame: UserMessage; owner: string; created: number; bytes: number; delegated?: (accepted: boolean) => void };
+type Queued = { frame: UserMessage; owner: string; created: number; bytes: number; sessionName?: string; delegated?: (accepted: boolean) => void };
 type SteerReceipt = { item: Queued; replyId: string; message: object; started?: TimelineStarted };
 type CompactionStatus = Extract<ServerFrame, { type: 'compaction_activity' }>['status'];
 type CompactionOutcome = Exclude<CompactionStatus, 'running'>;
@@ -69,6 +70,8 @@ export class WorkerConversation {
   private readonly requestScope: TimelineRequestScope;
   private readonly commandRun: ExtensionCommandRun;
   private readonly retry: AgentRetry;
+  private awaitingTitle: boolean;
+  private pendingTitle?: string;
   private didObserveInput = false;
   readonly resources: SessionResources;
 
@@ -77,6 +80,8 @@ export class WorkerConversation {
     dataRoot?: string, private readonly permitTurn: (owner: string, execute: () => Promise<void>) => Promise<boolean> = async (_owner, execute) => {
       await execute(); return true;
     }, private readonly projectSessionName: (sessionId: string, name: string | undefined) => void = () => {}) {
+    // 恢复和切换到有历史的会话时不追补标题，包括其他分支已有的原生消息。
+    this.awaitingTitle = !session.sessionManager.getEntries().some(entry => entry.type === 'message' || entry.type === 'session_info');
     this.receipts = new DeliveryJournal(dataRoot, session.sessionId);
     this.commandRun = new ExtensionCommandRun(session);
     this.liveOutput = this.createLiveOutput();
@@ -231,7 +236,10 @@ export class WorkerConversation {
       }
       case 'message_update': this.timeline.onMessageUpdate(event, manager); break;
       case 'message_end': this.timeline.onMessageEnd(event.message, manager); break;
-      case 'turn_end': this.timeline.onTurnEnd(manager); break;
+      case 'turn_end':
+        this.timeline.onTurnEnd(manager);
+        this.flushTitle();
+        break;
       case 'agent_end': {
         const attempt = this.ordinaryAttempt();
         const groupId = this.timeline.currentGroupId;
@@ -286,6 +294,8 @@ export class WorkerConversation {
         break;
       }
       case 'session_info_changed': {
+        this.awaitingTitle = false;
+        this.pendingTitle = undefined;
         const sessionId = this.session.sessionId;
         const name = readSessionName(this.session);
         this.projectSessionName(sessionId, name);
@@ -495,6 +505,26 @@ export class WorkerConversation {
     return { ...base, status: saved?.cancelled ? 'cancelled' : 'unknown_delivery' };
   }
 
+  private nameFromCommitted(item: Queued): void {
+    if (!this.awaitingTitle || this.closed) return;
+    const title = (item.sessionName && autoSessionTitle(item.sessionName)) || autoSessionTitle(item.frame.text);
+    if (!title) return;
+    this.awaitingTitle = false;
+    this.pendingTitle = title;
+    this.flushTitle();
+  }
+
+  private flushTitle(): void {
+    if (!this.pendingTitle || this.closed) return;
+    // 不能把 session_info 插到已开始的助手消息 marker 和正文之间。
+    if (this.timeline.hasPendingMessage) return;
+    const title = this.pendingTitle;
+    this.pendingTitle = undefined;
+    try {
+      if (!this.session.sessionManager.getSessionName()) this.session.setSessionName(title);
+    } catch { /* 命名失败不改变已确认的消息回执。 */ }
+  }
+
   private onPublished(event: TimelineEvent, correlation: Correlation): void {
     const active = this.attempt;
     const candidate = active?.candidate;
@@ -505,6 +535,7 @@ export class WorkerConversation {
       const committed = { id: event.event_id, group: event.group_id };
       if (this.receipts.settle(item.owner, item.frame.client_request_id, committed)) {
         active.committed = committed;
+        this.nameFromCommitted(item);
         if (item.delegated) item.delegated(true);
         else {
           void this.push(item.owner, this.status(item.frame, { committed }));
@@ -520,6 +551,7 @@ export class WorkerConversation {
       this.steered.delete(token);
       const committed = { id: event.event_id, group: event.group_id };
       if (this.receipts.settle(inserted.item.owner, inserted.item.frame.client_request_id, committed)) {
+        this.nameFromCommitted(inserted.item);
         void this.push(inserted.item.owner, this.status({ ...inserted.item.frame, id: inserted.replyId }, { committed }));
       }
     }
@@ -531,17 +563,17 @@ export class WorkerConversation {
   }
 
   /** 委派没有浏览器通道。仍经同一投递日志、turn 许可和原生用户消息落盘核验。 */
-  async delegate(owner: string, id: string, task: string): Promise<boolean> {
+  async delegate(owner: string, id: string, task: string, sessionName?: string): Promise<boolean> {
     if (!this.canReplace || this.session.sessionManager.getBranch().some((entry) => entry.type === 'message')) return false;
     const frame: UserMessage = { type: 'user_message', protocol_version: 2, id, channel_id: id,
       client_request_id: id, session_id: this.session.sessionId, leaf_id: this.leaf, text: task };
     return new Promise((resolve) => {
-      const result = this.offer(frame, owner, resolve);
+      const result = this.offer(frame, owner, resolve, sessionName);
       if (result.type !== 'user_message_status' || result.status !== 'received') resolve(false);
     });
   }
 
-  private offer(frame: UserMessage, owner: string, delegated?: Queued['delegated']): ServerFrame {
+  private offer(frame: UserMessage, owner: string, delegated?: Queued['delegated'], sessionName?: string): ServerFrame {
     if (frame.images?.length || (frame.attachment_ids?.length && frame.streaming_behavior)) {
       return this.reloadTask ? this.reloadDeliveryRejected(frame) : sessionError(frame, 'unsupported_type', '该消息类型不可插入运行中任务');
     }
@@ -560,7 +592,7 @@ export class WorkerConversation {
     if (!this.receipts.reserve(owner, frame.client_request_id, fingerprint)) {
       return sessionError(frame, 'internal_error', this.receipts.atCapacity ? 'delivery_journal_full' : 'delivery_journal_unavailable');
     }
-    const item = { frame, owner, bytes, created: Date.now(), delegated };
+    const item = { frame, owner, bytes, created: Date.now(), delegated, sessionName };
     if (insert) void this.insert(item, frame.id);
     else if (this.isIdle && this.queue.length === 0) {
       this.inFlight = item;
@@ -769,6 +801,7 @@ export class WorkerConversation {
         this.finishRetry(attempt);
       }
       if (!this.closed) this.timeline.onTurnEnd(this.session.sessionManager);
+      this.flushTitle();
       await this.finishSteers(attempt);
       if (this.attempt === attempt) this.attempt = undefined;
       await this.liveOutput.flush();
