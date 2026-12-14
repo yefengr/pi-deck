@@ -43,7 +43,7 @@
 .pwa-root .pwa-process-group .pwa-process-head {
   grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr);
   grid-auto-flow: column;
-  font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
+  font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-mono);
 }
 /* 只有当前层决定槽位几何；退场副本原位叠放，不撑高按钮，也不拦截指针。 */
 .pwa-root .pwa-process-group .pwa-process-head-slot { position: relative; min-width: 0; display: grid; }
@@ -67,7 +67,7 @@
   font-weight: var(--pwa-weight-regular);
   font-style: italic;
 }
-.pwa-root .pwa-process-group .pwa-process-more { flex: none; color: var(--pwa-secondary); font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-root .pwa-process-group .pwa-process-more { flex: none; color: var(--pwa-secondary); font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-mono); }
 .pwa-root .pwa-process-group :is(.pwa-process-summary, .pwa-process-more) { font-variant-numeric: tabular-nums; }
 
 /* 状态槽与同行文字同宽，不随标题内容或计数伸缩。 */
@@ -123,11 +123,11 @@
 
 /* 工具明细：图标移到左侧图标列，状态文字留给读屏，现有 aria-label 不变。
    成功时图标表示工具类型、用中性色；失败时图标与动词都用错误色。 */
-.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr); font-size: var(--pwa-text-body); }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action { grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr); font-family: var(--pwa-font-mono); font-size: var(--pwa-text-body); }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status { grid-area: 1 / 1; justify-content: center; min-width: var(--pwa-icon-inline); font: inherit; }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-status > span { display: none; }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy { grid-area: 1 / 2; }
-.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy strong { max-width: 45%; font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-action-copy strong { max-width: 45%; font-weight: var(--pwa-weight-regular); }
 .pwa-root .pwa-process-group .pwa-process-entry .pwa-tool-card-error .pwa-tool-action-copy strong { color: var(--pwa-error); }
 /* 动词很短，窄屏上不省略；无法分类时的原始工具名仍按 45% 上限省略。 */
 .pwa-root .pwa-process-group :is(.pwa-process-copy, .pwa-tool-action-copy) > strong.pwa-tool-verb { flex: none; max-width: none; }
@@ -149,7 +149,7 @@
   border-radius: var(--pwa-radius-md);
   color: var(--pwa-secondary);
   background: transparent;
-  font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
+  font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-mono);
   text-align: left;
 }
 .pwa-root .pwa-process-group .pwa-thinking-process-row-action { cursor: pointer; }
@@ -171,7 +171,6 @@
   display: flex;
   justify-content: flex-end;
   color: var(--pwa-secondary);
-  font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
   font-style: italic;
 }
 .pwa-root .pwa-process-group .pwa-thinking-tail::after { content: ""; flex: 1 0 0; }

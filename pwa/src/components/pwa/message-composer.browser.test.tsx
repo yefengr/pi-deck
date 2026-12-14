@@ -1591,6 +1591,8 @@ test.each([[1280, 900], [390, 844]])("shows the current model beside Send and op
     expect(chipElement.getBoundingClientRect().right).toBeLessThanOrEqual(send.getBoundingClientRect().left);
     expect(chipElement.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     const thinking = chipElement.querySelector<HTMLElement>(".pwa-composer-model-thinking")!;
+    expect(getComputedStyle(thinking).fontFamily).toContain("monospace");
+    expect(getComputedStyle(screen.getByRole("textbox").element()).fontFamily).toContain("sans-serif");
     if (width < 768) expect(getComputedStyle(thinking).display).toBe("none");
     else expect(getComputedStyle(thinking).display).not.toBe("none");
     await chip.click();
@@ -1598,6 +1600,7 @@ test.each([[1280, 900], [390, 844]])("shows the current model beside Send and op
     expect(opens).toBe(1);
     const settings = screen.getByRole("region", { name: "Model and thinking" }).element();
     expect(settings.querySelectorAll('[data-composer-panel-item]')).toHaveLength(2);
+    expect(getComputedStyle(settings.querySelector(".pwa-command-copy > span")!).fontFamily).toContain("sans-serif");
     expect(settings.textContent).not.toMatch(/\/new|\/compact/);
     await page.screenshot({ path: `../../../.vitest/screenshots/menu-settings-root-${width}x${height}.png` });
     await screen.getByRole("button", { name: /Change model/ }).click();
