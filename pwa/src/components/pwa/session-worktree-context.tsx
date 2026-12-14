@@ -1,4 +1,4 @@
-import { createContext, type ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { ChevronRight, MessagesSquare } from "lucide-react";
 import { UnstyledButton } from "@mantine/core";
 import { useI18n } from "@/lib/i18n";
@@ -7,13 +7,23 @@ import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
 
 export const WorktreeTurnLinks = createContext<ReadonlyMap<string, readonly ReactNode[]>>(new Map());
 
+const WorktreeSource = createContext<ReactNode>(null);
+
+export function WorktreeSourceLink() {
+  const source = useContext(WorktreeSource);
+  return source ? <div className="pwa-session-worktree-context pwa-worktree-source">{source}</div> : null;
+}
+
 function SessionLink({ row, label, onSelect }: {
   row: UnifiedSession;
   label: string;
   onSelect: (target: UnifiedSession) => void;
 }) {
-  return <UnstyledButton type="button" onClick={() => onSelect(row)}>
-    <MessagesSquare size={16} aria-hidden="true" /><span>{label} · {row.title}</span><ChevronRight size={16} aria-hidden="true" />
+  const { t } = useI18n();
+  const workspace = row.slot?.workspace;
+  const name = row.sessionName || (workspace?.kind === "worktree" ? workspace.name : t.workspace.mainSession);
+  return <UnstyledButton type="button" aria-label={`${label} · ${name}`} onClick={() => onSelect(row)}>
+    <MessagesSquare size={16} aria-hidden="true" /><span>{name}</span><ChevronRight size={16} aria-hidden="true" />
   </UnstyledButton>;
 }
 
@@ -27,13 +37,13 @@ export function SessionWorktreeContext({ current, sessions, items, onSelect, chi
 }) {
   const { t: { workspace: labels } } = useI18n();
   const slot = current?.slot;
-  const header: ReactNode[] = [];
+  let source: ReactNode = null;
   const targets = new Map<string, ReactNode>();
   const turns = new Map<string, ReactNode[]>();
   if (slot) for (const row of sessions) {
     if (!row.slot || row.deviceId !== current.deviceId || row.slot.project_id !== slot.project_id || row.slot.session_id === slot.session_id) continue;
     if (row.slot.session_id === slot.source_session_id) {
-      header.push(<SessionLink key={row.key} row={row} label={labels.sourceSession} onSelect={onSelect} />);
+      source = <SessionLink row={row} label={labels.sourceSession} onSelect={onSelect} />;
     } else if (row.slot.source_session_id === slot.session_id) {
       targets.set(row.slot.session_id, <SessionLink key={row.key} row={row} label={labels.viewSession} onSelect={onSelect} />);
     }
@@ -52,17 +62,16 @@ export function SessionWorktreeContext({ current, sessions, items, onSelect, chi
     turns.set(event.group_id, links);
     targets.delete(event.worktree_session_id);
   }
-  header.push(...targets.values());
   const workspace = slot?.workspace;
   const result = workspace?.removed && workspace.branch_status ? {
     preserved: labels.branchPreserved, deleted: labels.branchDeleted,
     failed: labels.branchFailed, "not-applicable": labels.branchDetached,
   }[workspace.branch_status] : workspace?.cleanup_error ? labels.cleanupError : null;
   return <WorktreeTurnLinks.Provider value={turns}>
-    {header.length || result ? <div className="pwa-session-worktree-context">
+    {targets.size || result ? <div className="pwa-session-worktree-context">
       {result ? <span role="status">{result}</span> : null}
-      {header}
+      {[...targets.values()]}
     </div> : null}
-    {children}
+    <WorktreeSource.Provider value={source}>{children}</WorktreeSource.Provider>
   </WorktreeTurnLinks.Provider>;
 }
