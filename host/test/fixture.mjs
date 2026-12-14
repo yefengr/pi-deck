@@ -30,7 +30,7 @@ export async function eventually(fn, timeout = 6000) {
   }
 }
 
-export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin, modelToolCall } = {}) {
+export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin, modelToolCall, onHostLog } = {}) {
   const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-'));
   const root = join(scratch, 'host');
   const agentDir = join(scratch, 'agent');
@@ -145,6 +145,7 @@ syncBuiltinESMExports();
     children.add(proc);
     await withLimit(new Promise((resolve, reject) => {
       lines.on('line', (line) => {
+        onHostLog?.(line);
         try {
           const event = JSON.parse(line);
           if (event.event === 'host_listening') resolve();

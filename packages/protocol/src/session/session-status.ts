@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { providerBindingSchema } from '../control/providers.js';
 import { positiveIntSchema, strictObject } from "./schema.js";
 
 export const SESSION_STATUS_LEASE_MS = 30_000;
@@ -25,6 +26,7 @@ const sessionStatusContext = strictObject({
 }).refine((context) => (context.tokens === null) === (context.level === null), { path: ["level"], message: "must be null if and only if tokens is null" });
 
 export const sessionStatusSchema = strictObject({
+  provider_binding: providerBindingSchema.optional(),
   context: sessionStatusContext.nullable(),
   usage: strictObject({
     input: positiveIntSchema, output: positiveIntSchema, cache_read: positiveIntSchema, cache_write: positiveIntSchema,

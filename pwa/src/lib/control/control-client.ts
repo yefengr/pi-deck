@@ -174,10 +174,27 @@ export class ControlClient {
     return response.result;
   }
 
-  async inspectProjectLaunch(projectId: string): Promise<OkResult<"inspect_project_launch_result">> {
+  async providers(projectId:string, operation:import('@pi-deck/protocol/control').ProviderOperation) {
+    const fetchPage = async (op:typeof operation) => {
+      const response=await this.send({type:'provider_manage',operation:op,project_id:assertUuid(projectId,'projectId'),control_version:CONTROL_VERSION,request_id:newToken('request'),channel_id:this.channelIdValue},'provider_manage_result');
+      if(response.status==='error')throw new ControlResponseError(response.error.code,'配置操作失败');
+      return response.result;
+    };
+    const result=await fetchPage(operation);
+    if('snapshot' in result){
+      let cursor=result.next;
+      while(cursor){
+        const page=await fetchPage({kind:'read',offset:cursor});
+        if(!('snapshot' in page)||page.snapshot.revision!==result.snapshot.revision||page.next&&page.next<=cursor) throw new Error('配置已变化');
+        result.snapshot.catalog.push(...page.snapshot.catalog);cursor=page.next;
+      }
+    }
+    return result;
+  }
+  async inspectProjectLaunch(projectId: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OkResult<"inspect_project_launch_result">> {
     const response = await this.send(
       {
-        type: "inspect_project_launch",
+        type: "inspect_project_launch", provider_selection,
         control_version: CONTROL_VERSION,
         request_id: newToken("request"),
         channel_id: this.channelIdValue,
@@ -189,10 +206,10 @@ export class ControlClient {
     return response.result;
   }
 
-  async listProjectModels(projectId: string, cursor?: string): Promise<OkResult<"list_project_models_result">> {
+  async listProjectModels(projectId: string, cursor?: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OkResult<"list_project_models_result">> {
     const response = await this.send(
       {
-        type: "list_project_models",
+        type: "list_project_models", provider_selection,
         control_version: CONTROL_VERSION,
         request_id: newToken("request"),
         channel_id: this.channelIdValue,
@@ -312,10 +329,10 @@ export class ControlClient {
     return response.result;
   }
 
-  async startSlot(projectId: string, requestId: string, worktreeId?: string): Promise<OperationResult> {
+  async startSlot(projectId: string, requestId: string, worktreeId?: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OperationResult> {
     const response = await this.send(
       {
-        type: "start_slot",
+        type: "start_slot", provider_selection,
         control_version: CONTROL_VERSION,
         request_id: assertToken(requestId, "requestId"),
         channel_id: this.channelIdValue,

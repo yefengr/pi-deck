@@ -58,8 +58,16 @@ async function inspect(request: LaunchInspectRequest): Promise<LaunchCatalog> {
   const services = await sdk.createAgentSessionServices({ cwd, agentDir, settingsManager, modelRuntime,
     resourceLoaderOptions: worktreeLoader(sdk, cwd, agentDir, settingsManager) });
   const patterns = settingsManager.getEnabledModels();
+  const { previewProviders } = await import('@yefengr/pi-provider-manager/managed');
+  const { models: pm, selection } = await previewProviders(agentDir, modelRuntime, request.providerSelection);
+  for (const model of pm) {
+    modelRuntime.registerVirtualModel({ provider:'pm', id:model.id, name:model.name, input:model.input,
+      thinkingLevels:thinking.getSupportedThinkingLevels(model), contextWindow:model.contextWindow, maxTokens:model.maxTokens,
+      route:()=>{throw new Error('仅供预览');} });
+  }
   const scopedModels = patterns?.length ? (await sdk.resolveModelScopeWithDiagnostics(patterns, modelRuntime)).scopedModels : undefined;
-  const available = scopedModels ? scopedModels.map(({ model }) => model) : await modelRuntime.getAvailable();
+  const available = (scopedModels ? scopedModels.map(({ model }) => model) : await modelRuntime.getAvailable())
+    .filter(m=>m.provider!=='openai-codex'&&!m.provider.startsWith('pm-line-'));
   const models = available.flatMap((model) => {
     const projected = wireModel(model, settingsManager, thinking);
     return projected ? [projected] : [];
@@ -68,9 +76,10 @@ async function inspect(request: LaunchInspectRequest): Promise<LaunchCatalog> {
     services, sessionManager: sdk.SessionManager.inMemory(cwd), scopedModels, noTools: 'all',
   });
   try {
-    const defaultModel = session.model && wireModel(session.model, settingsManager, thinking);
+    const defaultModel = session.model && session.model.provider!=='openai-codex' ? wireModel(session.model,settingsManager,thinking) : models[0];
     verifyProject(request);
     return {
+      ...(selection ? { provider_selection: selection } : {}),
       models, ...staticCommands(services),
       ...(defaultModel ? { default_model: defaultModel, thinking_level: session.thinkingLevel } : {}),
     };

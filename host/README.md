@@ -40,6 +40,12 @@ pi-deck project remove <project-id> [--force]
 
 前台调试可用 `--data-dir`／`--agent-dir`（或 `PI_DECK_HOME`／`PI_DECK_AGENT_DIR`）隔离数据目录与 Pi profile；数据目录须是真实绝对路径且父目录已存在。Relay 地址由 `--relay` 或 `PI_DECK_RELAY_URL` 指定，默认 `ws://127.0.0.1:3000`，非本机地址要求 `wss://`。
 
+## 供应商管理
+
+配对后选择在线电脑与已授权项目，从侧栏打开「供应商管理」。先在「供应商与账号」添加 API 供应商或用手机确认 Codex 设备码，再创建分组、添加模型并设为新会话默认。首次配置无需运行会话。已保存只表示本地有凭据。请使用可信 Relay，新增密钥会经由中继传输。
+
+通过模型与思考面板或 `/provider` 切换当前分组。`/provider list` 管理供应商与账号，`/provider group` 管理分组。订阅聊天和生图共用组内账号，纯 API 组也可绑定生图账号。共享线路修改后若提示绑定失效，请重新应用分组。
+
 ## 工作树与独立会话
 
 Host 内置配套的 `@yefengr/pi-worktree`，无需在个人 Pi profile 里安装。受管会话中使用 `worktree_list`、`worktree_create` 和 `worktree_remove`；不会重复加载 profile 中同名包的原生入口。独立运行的 Pi 仍可使用原生命令迁移与返回。

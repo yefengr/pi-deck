@@ -11,6 +11,7 @@ export type ColdLaunch = {
   projectName: string;
   worktree?: { id: string; name: string };
   deviceName: string;
+  providerSelection?: import('@pi-deck/protocol/control').ProviderSelection;
   configuration: LaunchConfiguration;
   thinking: ThinkingLevel | null;
   phase: "launching" | "failed" | "unconfirmed";

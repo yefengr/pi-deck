@@ -149,6 +149,7 @@ const workerMessageSchema = z.union([
   pushSchema,
   noticeSchema,
   workingSchema,
+  z.strictObject({type:z.literal('provider_state'),groupId:z.uuid().nullable(),modelId:z.string()}),
   disposedSchema,
   admitSchema,
   replacePlanSchema,
@@ -166,7 +167,7 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 }
 
 export type ParentMessage =
-  | { type: 'init'; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
+  | { type: 'init'; providerSelection?: import('@pi-deck/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
   | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
   | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string }
   | { type: 'grant'; sessionPath: string }

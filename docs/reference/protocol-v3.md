@@ -102,6 +102,14 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 - `slot_ids` 用于查询已发现端点对应的确切会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
 - 不能从远端传入本机路径、命令或环境参数。
 
+### 供应商管理与会话选择
+
+`provider_manage` 携带已授权的 `project_id` 和 `operation`。`read` 读取快照，按返回的 `next` 作为下一页 `offset`，仅合并同一 `revision` 的目录。`update` 需要 `revision` 和 `mutation`。仅 `add_provider` 与 `set_key` 可提交新的 `apiKey`。`provider_manage_result` 只返回脱敏快照、临时授权交互或安全错误。字段、动作与预算以 [Control schema](../../packages/protocol/src/control/providers.ts) 和帧编码器为准。
+
+`authorize` 使用 Pi 设备码，返回 `flowId`、`userCode` 和官方 `url`。仅发起 Owner、通道、项目可 `poll` 或 `cancel`。Pi 返回授权结果后，Host 等发起通道下一次 `poll`，再复核项目、Owner 和配置并保存。以返回的快照确认成功。Host 与 Relay 断连、撤销、项目移除、取消或超时都会清理等待。手机离线后若不再轮询，Host 不提交待保存的授权。可信 Relay 可见提交内容，禁止记录载荷。通用登录、退出登录及信任授权不在此接口内。
+
+`inspect_project_launch`、`list_project_models` 和 `start_slot` 可带 `provider_selection`（`groupId` 与 `revision`）。Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`action_ok`、`models_list` 与 `session_status.status` 中的 `provider_binding` 描述实际分组、渠道、生图账号和失效状态。切组不更改共享默认组。
+
 ### 工作树和只读历史
 
 - Session v2 的 `representation:summary` 工具终态事件仅在 `tool:worktree_create` 且 `status:complete` 时可附 `worktree_session_id`（不同于来源的原生会话 UUID）。从工具结构化回执取得；客户端用同设备同项目的 `source_session_id` 反向核对后才展示消息链接。该字段不授予执行权限。

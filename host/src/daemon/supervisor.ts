@@ -56,6 +56,7 @@ export type SupervisorOptions = {
 type ReadyMessage = Extract<WorkerMessage, { type: 'ready' }>;
 
 type Runtime = {
+  provider?: {groupId:string|null;modelId:string};
   slotId: string;
   runtimeId: string;
   ownerId: string;
@@ -92,7 +93,7 @@ const HOST_IPC_BYTES_PER_CLASS = 32 * 1024 * 1024;
 const HOST_IPC_TASKS_PER_CLASS = 512;
 
 function operationParams(request: StartRequest): string {
-  if (request.type === 'start_slot') return JSON.stringify({ project_id: request.project_id, worktree_id: request.worktree_id });
+  if (request.type === 'start_slot') return JSON.stringify({ project_id: request.project_id, worktree_id: request.worktree_id, provider_selection: request.provider_selection });
   return JSON.stringify({ session_id: request.session_id, slot_id: request.slot_id });
 }
 
@@ -331,6 +332,10 @@ export class Supervisor {
     return result.promise;
   }
 
+  protection() {
+    return [...this.runtimes.values()].flatMap(r=>r.provider?.groupId?[{groupId:r.provider.groupId,modelId:r.provider.modelId,running:!!r.turn}]:[]);
+  }
+
   revoke(ownerId: string): void {
     this.worktrees.cancel(ownerId);
     for (const runtime of this.runtimes.values()) {
@@ -425,7 +430,7 @@ export class Supervisor {
     let runtime: Runtime | undefined;
     try {
       runtime = this.spawnRuntime(plan, runtimeId, ownerId);
-      const claim = await this.establishSession(runtime, plan);
+      const claim = await this.establishSession(runtime, plan, request.type==='start_slot'?request.provider_selection:undefined);
       return this.completeStart(runtime, plan, claim, request.request_id);
     } catch (error) {
       if (runtime?.stopPromise) await runtime.stopPromise.catch(() => undefined);
@@ -474,9 +479,9 @@ export class Supervisor {
     return runtime;
   }
 
-  private async establishSession(runtime: Runtime, plan: StartPlan): Promise<SessionFile> {
+  private async establishSession(runtime: Runtime, plan: StartPlan, providerSelection?: import('@pi-deck/protocol/control').ProviderSelection): Promise<SessionFile> {
     const init: ParentMessage = {
-      type: 'init',
+      type: 'init', providerSelection,
       cwd: plan.workspace?.cwd ?? plan.project.cwd,
       agentDir: this.agentDir,
       sessionId: plan.sessionId,
@@ -637,6 +642,7 @@ export class Supervisor {
       }
       case 'notice':
         break;
+      case 'provider_state': runtime.provider=message; break;
       case 'working':
         this.applyWorking(runtime, message.value);
         break;

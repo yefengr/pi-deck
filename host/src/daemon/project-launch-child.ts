@@ -6,7 +6,7 @@ import { deferred, spawnWorker, terminateWorker, withTimeout } from './superviso
 const INSPECT_TIMEOUT_MS = 15_000;
 
 export async function inspectInWorker(options: {
-  entry: string; agentDir: string; binding: ProjectLaunchBinding;
+  providerSelection?: import('@pi-deck/protocol/control').ProviderSelection; entry: string; agentDir: string; binding: ProjectLaunchBinding;
   env: Readonly<NodeJS.ProcessEnv>; signal: AbortSignal; timeoutMs?: number;
 }): Promise<LaunchCatalog> {
   const { entry, agentDir, signal, binding: { canonicalPath: cwd, dev, ino } } = options;
@@ -26,7 +26,7 @@ export async function inspectInWorker(options: {
   child.once('exit', (code) => { if (code === 0 && catalog) result.resolve(catalog); else fail(); });
   signal.addEventListener('abort', abort, { once: true });
   try {
-    const request: LaunchInspectRequest = { type: 'launch_inspect', cwd, agentDir, dev, ino };
+    const request: LaunchInspectRequest = { type: 'launch_inspect', providerSelection:options.providerSelection, cwd, agentDir, dev, ino };
     child.send(request, (error) => { if (error) fail(); });
     return await withTimeout(result.promise, options.timeoutMs ?? INSPECT_TIMEOUT_MS);
   } catch (error) {

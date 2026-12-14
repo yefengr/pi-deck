@@ -35,6 +35,7 @@ type MessageComposerProps = {
   stopping: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
+  onProvider?:(page:import("@/provider-manager").Page)=>void;
   onSend: () => boolean | void | Promise<boolean | void>;
   onStop: () => void;
   onAddFiles: (files: File[]) => void;
@@ -112,7 +113,7 @@ const PersistedMessageComposer = memo(function PersistedMessageComposer(props: C
 
 const MessageComposerContent = memo(function MessageComposerContent({
   attachments, canAttach, sendingAttachments, attachmentNotice, operationHint = null, connectionHint = null,
-  isOnline: online, sendReady = true, isWorking, stopping, draft, onDraftChange, onSend, onStop, onAddFiles,
+  isOnline: online, sendReady = true, isWorking, stopping, draft, onDraftChange,onProvider, onSend, onStop, onAddFiles,
   onRemoveAttachment, onRetryAttachment, commandModels, commandModelsStatus, commandCurrentModel, commandCurrentModelFallback,
   commandButtonPresentation, commandThinking, commandAvailableThinkingLevels, commandPendingAction, sessionNewBlocksChat, commands, commandsTruncated, commandsStatus,
   onRetryCommands, onCommandMenuOpen, showSessionNameCommand, commandModelsHasMore, onMoreModels, onRetryModels, commandsEnabled = true,
@@ -262,6 +263,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit()) return;
+    if(onProvider&&/^\/provider(?:\s+(?:group|list))?$/.test(draft.trim())){onProvider(draft.trim().endsWith('list')?'providers':draft.trim().endsWith('group')?'groups':'switch');onDraftChange('');return;}
     const submission = {};
     sendPendingRef.current = submission;
     const accepted = guardAction(() => {
@@ -363,7 +365,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
             commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} showSessionNameCommand={showSessionNameCommand} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
             prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onNewSession={() => commitCommand(onNewSession)} onCompactSession={() => commitCommand(onCompactSession)}
             onReloadSession={onReloadSession ? () => commit("commands", onReloadSession) : undefined} />
-          : <ComposerModelSettingsMenuPanel view={modelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")} onOpenThinking={() => setModelView("thinking")}
+          : <ComposerModelSettingsMenuPanel onProvider={onProvider?page=>commit("model",()=>onProvider(page)):undefined} view={modelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")} onOpenThinking={() => setModelView("thinking")}
             isOnline={isOnline && !launchPending && modelSettingsEnabled} pendingAction={commandPendingAction} models={commandModels} modelsStatus={commandModelsStatus}
             modelsHasMore={commandModelsHasMore} onMoreModels={onMoreModels ?? onCommandsOpen} onRetryModels={onRetryModels ?? onCommandsOpen}
             currentModel={commandCurrentModel} currentModelFallback={commandCurrentModelFallback} thinking={commandThinking} availableThinkingLevels={commandAvailableThinkingLevels}

@@ -12,6 +12,7 @@ import { pairAndTalk } from './deck-smoke.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const PACKAGE_NAME = '@yefengr/pi-deck';
+const PROVIDER_MANAGER = '@yefengr/pi-provider-manager';
 const WORKTREE = '@yefengr/pi-worktree';
 const PNPM = process.env.PNPM ?? 'pnpm';
 const TIMEOUT = 300_000;
@@ -28,6 +29,10 @@ function parseOptions(argv) {
       options.prefetch = true;
     } else if (arg === '--launch-agent') {
       options.launchAgent = true;
+    } else if (arg === '--provider-archive') {
+      const source = argv[++index];
+      if (!source) throw new Error('--provider-archive requires a path');
+      options.providerArchive = resolve(source);
     } else if (arg === '--worktree-archive') {
       const source = argv[++index];
       if (!source) throw new Error('--worktree-archive requires a path');
@@ -57,7 +62,8 @@ function prepareConsumer(directory, archive) {
     dependencies: { [PACKAGE_NAME]: `file:${archive}` },
   }, null, 2)}\n`);
   // 两仓联调时只覆盖隔离消费者中的安装来源，不改变 Host 产物或正式安装路径。
-  const local = options.worktreeArchive ? `overrides:\n  '${WORKTREE}': ${JSON.stringify(`file:${options.worktreeArchive}`)}\n` : '';
+  const overrides = [[WORKTREE,options.worktreeArchive],[PROVIDER_MANAGER,options.providerArchive]].filter(([,path])=>path);
+  const local = overrides.length ? `overrides:\n${overrides.map(([name,path])=>`  '${name}': ${JSON.stringify(`file:${path}`)}\n`).join('')}` : '';
   writeFileSync(join(directory, 'pnpm-workspace.yaml'), `${local}allowBuilds:
   '@google/genai': false
   koffi: true
@@ -80,7 +86,7 @@ test('packed host runs cold launch queries and a real SDK session outside the re
 
   const archive = options.archive ?? join(scratch, 'pi-deck-host.tgz');
   if (options.archive === undefined) {
-    run(PNPM, [...pnpmArgs, '--filter', PACKAGE_NAME, 'pack', '--out', archive], { cwd: ROOT });
+    run(PNPM, ['--filter', PACKAGE_NAME, 'pack', '--out', archive], { cwd: ROOT });
   }
   assert.ok(existsSync(archive), 'tarball must exist');
   t.diagnostic(`tarball: ${archive}`);
@@ -116,13 +122,18 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   const dependencies = manifest.dependencies ?? {};
   assert.equal(hostManifest.dependencies['@earendil-works/pi-coding-agent'], SDK_VERSION);
   assert.equal(dependencies['@earendil-works/pi-coding-agent'], SDK_VERSION);
+  if (options.providerArchive) {
+    const pkg = JSON.parse(run('tar', ['-xOzf', options.providerArchive, 'package/package.json']));
+    assert.equal(pkg.name, PROVIDER_MANAGER);
+    assert.equal(pkg.version, dependencies[PROVIDER_MANAGER]);
+  }
   if (options.worktreeArchive) {
     const pkg = JSON.parse(run('tar', ['-xOzf', options.worktreeArchive, 'package/package.json']));
     assert.equal(pkg.name, WORKTREE);
     assert.equal(pkg.version, dependencies[WORKTREE]);
     t.diagnostic(`local worktree package: ${options.worktreeArchive}`);
   }
-  for (const name of [WORKTREE, 'typebox', 'ws', 'zod']) assert.equal(typeof dependencies[name], 'string', `${name} must be a runtime dependency`);
+  for (const name of [WORKTREE, PROVIDER_MANAGER, 'typebox', 'ws', 'zod']) assert.equal(typeof dependencies[name], 'string', `${name} must be a runtime dependency`);
   assert.equal(dependencies['@pi-deck/protocol'], undefined, 'bundled protocol must not be a runtime dependency');
   assert.equal(typeof manifest.devDependencies?.['@pi-deck/protocol'], 'string', 'protocol stays a dev dependency');
   for (const [name, specifier] of Object.entries(dependencies)) {
@@ -156,7 +167,7 @@ test('packed host runs cold launch queries and a real SDK session outside the re
     cwd: installedCliDir, env: { HOME: consumer },
   }).trim();
   const coreUrl = run(process.execPath, ['--input-type=module', '-e',
-    'import "@yefengr/pi-worktree/managed"; import "@yefengr/pi-worktree/core"; console.log(import.meta.resolve("@yefengr/pi-worktree/core"))'],
+    'import "@yefengr/pi-provider-manager/managed"; import "@yefengr/pi-worktree/managed"; import "@yefengr/pi-worktree/core"; console.log(import.meta.resolve("@yefengr/pi-worktree/core"))'],
   { cwd: installedCliDir, env: { HOME: consumer } }).trim();
   assert.ok(fileURLToPath(coreUrl).startsWith(`${consumer}${sep}`), 'worktree core must resolve from the installed dependency');
   const sdkDirectory = dirname(dirname(fileURLToPath(sdkUrl)));

@@ -1,3 +1,4 @@
+import {providerSelectionSchema,providerOperationSchema,providerResultSchema} from "./providers.js";
 import { z } from "zod";
 import {
   commandNameSchema,
@@ -190,11 +191,13 @@ export const listSlotsRequestSchema = z.strictObject({
 }).refine((request) => request.cursor === undefined || request.slot_ids === undefined, "cursor and slot_ids cannot be combined");
 export const inspectProjectLaunchRequestSchema = z.strictObject({
   type: z.literal("inspect_project_launch"),
+  provider_selection:providerSelectionSchema.optional(),
   ...requestBaseShape,
   project_id: uuidSchema,
 });
 export const listProjectModelsRequestSchema = z.strictObject({
   type: z.literal("list_project_models"),
+  provider_selection:providerSelectionSchema.optional(),
   ...requestBaseShape,
   project_id: uuidSchema,
   cursor: tokenSchema.optional(),
@@ -235,6 +238,7 @@ export const readSessionHistoryRequestSchema = z.strictObject({
 });
 export const startSlotRequestSchema = z.strictObject({
   type: z.literal("start_slot"),
+  provider_selection:providerSelectionSchema.optional(),
   ...requestBaseShape,
   project_id: uuidSchema,
   worktree_id: worktreeIdSchema.optional(),
@@ -258,6 +262,7 @@ export const getOperationResultRequestSchema = z.strictObject({
 });
 
 export const controlRequestSchema = z.union([
+  z.strictObject({...requestBaseShape,type:z.literal("provider_manage"),project_id:uuidSchema,operation:providerOperationSchema}),
   listProjectsRequestSchema,
   listSlotsRequestSchema,
   inspectProjectLaunchRequestSchema,
@@ -332,6 +337,7 @@ export const sessionHistoryPageSchema = z.strictObject({
 export type SessionHistoryPage = z.infer<typeof sessionHistoryPageSchema>;
 
 export const projectLaunchSchema = z.strictObject({
+  provider_selection: providerSelectionSchema.optional(),
   default_model: launchWireModelSchema.optional(),
   thinking_level: thinkingLevelSchema.optional(),
   has_commands: z.boolean(),
@@ -397,6 +403,7 @@ export const getOperationResultOkResponseSchema = okResponse("get_operation_resu
 export const getOperationResultErrorResponseSchema = errorResponse("get_operation_result_result");
 
 export const controlResponseSchema = z.union([
+  okResponse("provider_manage_result",providerResultSchema),errorResponse("provider_manage_result"),
   listProjectsOkResponseSchema,
   listProjectsErrorResponseSchema,
   listSlotsOkResponseSchema,
