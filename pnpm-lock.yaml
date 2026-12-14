@@ -1104,7 +1104,7 @@ packages:
     resolution: {integrity: sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==}
 
   '@yefengr/pi-provider-manager@0.1.0':
-    resolution: {integrity: sha512-tOHRj0esSdB5/st1mWViJnm4uRbxltxXHZ2doIAB96FL1qti3kDMjaY4+72UOxQJN2dKwnSDVB98fn0zgPS/KQ==}
+    resolution: {integrity: sha512-s7DV6AGdcVL8DdvtREjVt/T1fcYbqKbta4X7QT56gIvnbuiZ1KaorFSozGTx0tuikL6sf/mhZ8VNfTeQObypSw==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
       '@earendil-works/pi-ai': '*'
