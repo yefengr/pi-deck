@@ -3,7 +3,7 @@
 > 状态来源：[ROADMAP](../../ROADMAP.md)（本方案不独立维护项目级状态）
 > 创建日期：2026-12-03（基线：Pi SDK `1.7.0`、Protocol v3 / Control v1 / Session v2）
 
-本文给出 Pi Deck 与终端 Pi 1.7.0 核心能力对齐的详细实施步骤、涉及模块、风险边界与验收标准。候选拓展项见 [BACKLOG](../../BACKLOG.md)，系统架构与安全红线见 [ARCHITECTURE](../../ARCHITECTURE.md) 与 [AGENTS.md](../../../AGENTS.md)。
+本文保留方案创建时的 SDK 基线。后续实施以 [Host 锁定的 Pi SDK](../../../host/package.json) 和现有协议为准。候选拓展项见 [BACKLOG](../../BACKLOG.md)，系统架构与安全红线见 [ARCHITECTURE](../../ARCHITECTURE.md) 与 [AGENTS.md](../../../AGENTS.md)。
 
 ---
 
@@ -119,9 +119,11 @@ A2.1 先于 A2.2 交付。下文保留 A2 当时采用的新旧端混跑策略�
 
 ### C2. 零 Worker 只读历史与接管终端既有 Pi 会话（`/resume`）
 
-- **目标**：通过 Control v1 分页只读查看已停止受管槽位和授权项目下终端 Pi 留下的原生会话，不启动 Pi Worker。新设备配对、本地缓存清空或被 LRU 淘汰后仍可向在线 Host 回读；PWA IndexedDB 只作离线镜像与同步加速。需要继续对话时，再显式恢复原槽位或把终端会话接管为受管槽位。
+[B4](../completed/20261213-worktree-independent-sessions.md) 已通过 [`read_session_history`](../../reference/protocol-v3.md#工作树和只读历史) 支持已停止的工作树会话，包括工作树移除后的回查。C2 在此基础上扩展范围，不重复建设工作树回查。
+
+- **目标**：通过 Control v1 分页只读查看普通已停止受管槽位和授权项目下终端 Pi 留下的原生会话，不启动 Pi Worker。新设备配对、本地缓存清空或被 LRU 淘汰后仍可向在线 Host 回读；PWA IndexedDB 只作离线镜像与同步加速。需要继续对话时，再显式恢复原槽位或把终端会话接管为受管槽位。
 - **涉及模块**：
-  - `packages/protocol/src/control/`：新增 `list_project_sessions`（`project_id`、可选游标；返回 `session_id`、名称/首条预览、更新时间、是否已绑定槽位），以及只读历史接口（如 `read_session_history`，按 `project_id + session_id` 或 `slot_id + session_id`、游标与字节预算分页返回脱敏时间线）。新增 `attach_session` 或扩展 `start_slot` 支持按 `session_id` 接管；不接受任意路径，不返回宿主机绝对路径。
+  - `packages/protocol/src/control/`：新增 `list_project_sessions`（`project_id`、可选游标；返回 `session_id`、名称/首条预览、更新时间、是否已绑定槽位），评估如何复用现有 `read_session_history`（受管槽位保留 `slot_id + session_id` 核验，终端历史须核验授权项目与会话归属），按游标与字节预算分页返回脱敏时间线。新增 `attach_session` 或扩展 `start_slot` 支持按 `session_id` 接管；不接受任意路径，不返回宿主机绝对路径。
   - `host/src/daemon/control.ts`、`supervisor.ts`、`store.ts` 及只读投影辅助：通过 `SessionManager.list(cwd)` 扫描授权项目，维护服务端 `project_id + session_id → sessionPath` 映射；由授权项目或匹配的槽位查找原生文件，核验 `realpath` 归属与 `dev/ino`。只读解析 `.jsonl` 并投影为与 Session v2 对齐的时间线，不写入、不加写锁，也不获取写租约；接管仍须经 Host 租约防止重复绑定，并在界面提示勿与终端 Pi 同时写入。
   - `pwa/`：复用[会话优先工作区](../completed/20261204-chat-first-workspace.md)的「离线会话」入口查看已停止槽位，有缓存可直接看，缺失时只读回拉并按需缓存。终端历史在同一工作区按授权项目浏览和接管，具体入口留到 C2 实施时确定，不复建设备控制台。
 - **实施步骤**：

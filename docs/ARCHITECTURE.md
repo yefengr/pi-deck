@@ -79,11 +79,21 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ---
 
-### 3.2.2 供应商与会话分组
+### 3.4 供应商与会话分组
 
 Host 锁定 `@yefengr/pi-provider-manager`。Worker 始终注册受管入口，发现与重载时按包名排除全局和项目重复安装。独立 Pi 使用同包的 TUI 入口。配置根内的 `provider-manager.json` V3、`auth.json` 的 `pm-<UUID>` 槽及原生分支里的 `provider-manager.selection` 分别保存共享定义、凭据和会话选择。选择不会写入其他会话。Codex 订阅仅通过 `pm/` 和组内账号使用，包括生图。
 
 冷查询离线读取目录并按项目范围解析。Control 可在零 Worker 时配置供应商。Worker 核对预选和当前分支，Session 操作校验会话与叶节点，切组后通过状态订阅同步实际绑定。线路失效时需重新应用分组。
+
+### 3.5 PWA 本地状态
+
+#### PWA 反馈状态所有权
+
+PWA 按请求和会话关联操作回执，区分已受理、已完成和结果未知。输入区显示新建、重载或待确认提示；压缩进度由时间线展示，失败、取消或结果未知的本地提示不写入原生历史。提示消失不代表操作成功。关联规则见 [operation-feedback.ts](../pwa/src/lib/pwa/operation-feedback.ts)。
+
+#### 本地视口诊断
+
+用户在设置中开启[单次采样](../pwa/src/lib/pwa/timeline-viewport-diagnostic-capture.ts)后，PWA 等待下一次发送，最多等待 60 秒。发送后采集 1.5 秒或 256 条记录，先到即止。报告按白名单记录应用与显示环境、视口几何、滚动状态和时序，不含聊天正文。报告只保存在页面内存中，用户可主动复制或下载 JSON，不自动上传。
 
 ## 4. 安全与信任边界
 

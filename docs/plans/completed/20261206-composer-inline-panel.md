@@ -174,7 +174,7 @@ flowchart TB
 | [composer-menu-state.tsx](../../../pwa/src/components/pwa/composer-menu-state.tsx) | 新增内嵌 `ComposerAttachmentPanel`；核对并迁移导出消费者 |
 | [composer-overlay.tsx](../../../pwa/src/components/pwa/composer-overlay.tsx) & [new-session-workspace.tsx](../../../pwa/src/components/pwa/new-session-workspace.tsx) | 统一五入口互斥与 `providerId` 归属标记、消除旧 render `opened` 闭包竞态；保留顶托盘 `--pwa-z-device-panel` |
 | [message-composer.tsx](../../../pwa/src/components/pwa/message-composer.tsx) | 挂载 `ComposerInlinePanel` 于 `ComposerHint` 上方；落「浏览 / `dismiss` / `commit` / `pwa-own-send-start` 强关」状态机；常驻 `FileButton` 与相机 `input`；移除三个外部 Mantine `Menu` 壳 |
-| [composer-menu-position.ts](../../../pwa/src/components/pwa/composer-menu-position.ts) | 移除唯一引用后删除 |
+| `composer-menu-position.ts` | 移除唯一引用后删除 |
 | [chat-footer-space.ts](../../../pwa/src/lib/pwa/chat-footer-space.ts)、[own-send-transition.ts](../../../pwa/src/lib/pwa/own-send-transition.ts)、[timeline-viewport-observers.ts](../../../pwa/src/lib/pwa/timeline-viewport-observers.ts)、[use-composer-autosize.ts](../../../pwa/src/components/pwa/use-composer-autosize.ts) | 全链路扣除面板高度；`OwnSendTransition` 派发 `pwa-own-send-start`；`TimelineViewportObservers` 双观察 `footer` + `slot` 并按有效高度过滤纯面板帧 |
 | [pwa-app-actions.tsx](../../../pwa/src/components/pwa/pwa-app-actions.tsx)、[pwa-app.tsx](../../../pwa/src/components/pwa/pwa-app.tsx) | 由 scoped presence 统一驱动 `.pwa-message-actions` 透明淡出 + `inert` + `aria-hidden`（保留尺寸） |
 | [use-outside-tap-guard.ts](../../../pwa/src/components/pwa/use-outside-tap-guard.ts)、[use-swipe.ts](../../../pwa/src/components/pwa/use-swipe.ts)、[keyboard-shortcuts.ts](../../../pwa/src/lib/pwa/keyboard-shortcuts.ts)、`pwa-workspace-layout.tsx`、`swipe-guards.ts` | 冻结按下瞬间最上层快照、按 `providerId` 限定五入口白名单、显式派发内嵌关闭并保持同一次横滑阻断 |
