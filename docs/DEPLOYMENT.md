@@ -152,7 +152,7 @@ REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self
 使用受信的 HTTPS/WSS Relay。密钥提交会经过 Relay，禁用请求体、帧内容和设备码日志。已配对 Owner 可管理已授权项目所在 Pi 配置根的共享供应商，包括 API Key 更新和 Codex 设备码授权。通用凭据登录和目录授权仍留在本机。
 
 1. 在隔离配置根用 `node host/test/manual/packed-host-smoke.mjs --provider-archive <扩展包.tgz>` 验收本地包。发布前核对包名、版本及锁文件完整性。
-2. 获准后先发布 `@yefengr/pi-provider-manager@0.1.0` 和配套的 `@yefengr/pi-subagents@0.5.1`，按 registry 产物复核锁文件和干净安装。保留发布年龄门禁，待新包满足安装条件后再切换。再配套切换 Deck 组件和个人 Pi、pix 安装清单。独立 Pi 更新安装后移除旧 `extensions/provider-manager` 源码入口。Deck 用户无需安装独立包。
+2. 获准后先发布 `@yefengr/pi-provider-manager@0.1.0` 和配套的 `@yefengr/pi-subagents@0.5.1`，按 registry 产物复核锁文件和干净安装。Deck 工作区和仓库外安装冒烟仅为本次核验的 `@yefengr/pi-provider-manager@0.1.0` 新增发布年龄例外，后续版本仍遵循默认门禁。验证通过后配套切换 Deck 组件和个人 Pi、pix 安装清单。独立 Pi 更新安装后移除旧 `extensions/provider-manager` 源码入口。Deck 用户无需安装独立包。
 3. 切换前停止相关写入并私下备份配置根、会话和配对数据。切换后检查分组、首发、授权状态和旧会话恢复。需要回退时整套恢复前一版本和对应独立入口，保留配置、认证槽、配对与原生历史。
 
 ## Host npm 发布与 GitHub Release
