@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const status = 'git status --porcelain=v1 --untracked-files=normal -- . :(top,exclude).task-context.md';
-const setup = [status, 'git rev-parse HEAD', 'pnpm install --frozen-lockfile', 'pnpm --filter pwa exec playwright install chromium'];
+const start = [status, 'git rev-parse HEAD'];
+const setup = [...start, 'links', 'pnpm install --frozen-lockfile', 'pnpm --filter pwa exec playwright install chromium'];
 const finish = ['node host/test/manual/packed-host-smoke.mjs --prefetch', 'git diff --check', status, 'git rev-parse HEAD'];
 const layout = 'pnpm --filter pwa test:component:workspace:layout';
 const required = { tags: ['macos-pr', 'macos-pr-settings-transition'], status: 'passed' };
@@ -39,7 +40,7 @@ else
   printf '%s\\n' "pnpm $*" >> "$CALLS"
 fi`;
 
-function run(t, { mode, fail = '', assertions = [required] } = {}) {
+function run(t, { mode, scope = 'pr', fail = '', assertions = [required] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'deck-verify-macos.'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
@@ -47,6 +48,13 @@ function run(t, { mode, fail = '', assertions = [required] } = {}) {
   for (const file of ['verify-macos.sh', 'lib/verify-macos-tests.mjs']) {
     copyFileSync(new URL(`../${file}`, import.meta.url), join(root, 'scripts', file));
   }
+  writeFileSync(join(root, 'scripts/lib/verify-changes.mjs'), `
+    if (process.argv[2] !== 'test-sha') throw new Error('missing head');
+    console.log(process.env.SCOPE);`);
+  writeFileSync(join(root, 'scripts/lib/verify-doc-links.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    appendFileSync(process.env.CALLS, 'links\\n');
+    if (process.env.FAIL === 'links') process.exitCode = 1;`);
   const mock = (tool, body) => writeFileSync(join(bin, tool), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o700 });
   mock('uname', 'printf "Darwin\\n"');
   mock('git', `
@@ -70,7 +78,7 @@ function run(t, { mode, fail = '', assertions = [required] } = {}) {
     timeout: 60000,
     env: {
       PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root, CALLS: calls,
-      PI_DECK_VITEST_LANE: '', PLAYWRIGHT_E2E_PREBUILT: '', FAIL: fail,
+      PI_DECK_VITEST_LANE: '', PLAYWRIGHT_E2E_PREBUILT: '', FAIL: fail, SCOPE: scope,
       REPORT: JSON.stringify({ testResults: [{ assertionResults: assertions }] }),
     },
   });
@@ -106,8 +114,19 @@ function assertLanes(calls, expected) {
   }
 }
 
-test('full 只构建一次，四组并行且组内串行，全部完成后才打包冒烟', (t) => {
-  const result = run(t);
+test('pr 纯文档只检查链接和检出，不安装依赖；断链阻止通过', t => {
+  const result = run(t, { mode: 'pr', scope: 'docs' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.calls, [...start, 'links', ...finish.slice(1)]);
+  assert.match(result.stdout, /macOS 验证模式：docs/);
+  const broken = run(t, { mode: 'pr', scope: 'docs', fail: 'links' });
+  assert.equal(broken.status, 1);
+  assert.deepEqual(broken.calls, [...start, 'links']);
+  assert.doesNotMatch(broken.stdout, /macOS 验证通过/);
+});
+
+test('full 即使纯文档也只构建一次，四组并行且组内串行，全部完成后才打包冒烟', (t) => {
+  const result = run(t, { scope: 'docs' });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(result.calls.slice(0, fullSetup.length), fullSetup);
   assertLanes(result.calls.slice(fullSetup.length, -finish.length), lanes);

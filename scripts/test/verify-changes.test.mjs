@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, wri
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { classifyCheckout } from '../lib/verify-changes.mjs';
+import { classifyCheckout, localPrMode } from '../lib/verify-changes.mjs';
 
 const roadmap = 'docs/ROADMAP.md';
 const backlog = 'docs/BACKLOG.md';
@@ -52,7 +52,7 @@ function fixture(t) {
   return { repo, file, git, write, move, initial, commit, expectPush };
 }
 
-test('push: only ordinary planning documents qualify, including both sides of a rename', (t) => {
+test('push: ordinary Markdown anywhere qualifies, checking both sides of a rename', (t) => {
   const f = fixture(t);
   f.write(roadmap);
   f.write(backlog);
@@ -64,9 +64,17 @@ test('push: only ordinary planning documents qualify, including both sides of a 
   f.expectPush('docs');
   f.expectPush('full', 'empty diff');
   f.move(completed, 'README.md');
-  f.expectPush('code', 'moved out of the allowlist');
-  f.move('README.md', active);
-  f.expectPush('code', 'moved into the allowlist');
+  f.write('host/README.md');
+  f.write('docs/DESIGN.md');
+  f.write('docs/ARCHITECTURE.md');
+  f.write('docs/DEPLOYMENT.md');
+  f.write('nested/another/中文.MD');
+  f.write('AGENTS.md');
+  f.expectPush('docs');
+  f.move('README.md', 'old.txt');
+  f.expectPush('code', 'renamed to non-Markdown');
+  f.move('old.txt', active);
+  f.expectPush('code', 'renamed from non-Markdown');
 });
 
 test('PR: verify ordered parents and compare the merge result to base in a depth-two checkout', (t) => {
@@ -89,13 +97,16 @@ test('PR: verify ordered parents and compare the merge result to base in a depth
   assert.equal(f.git('diff', '--cached', '--name-only'), 'host/package.json');
 });
 
-test('push: mixed changes and non-allowlisted paths remain code, even with unusual names', (t) => {
+test('push: mixed changes, fixtures and unusual paths remain code', (t) => {
   const f = fixture(t);
   for (const path of [
     'docs/reference/protocol/fixtures/v2/fixture.json',
     'host/src/example.ts',
-    'docs/ARCHITECTURE.md',
-    'docs/plans/active/nested/example.md',
+    'docs/reference/protocol/fixtures/v2/message.md',
+    'docs/assets/pwa-scenes/session.png',
+    'scripts/release.sh',
+    'package.json',
+    'docs/invalid\npath/README.md',
     'docs/plans/active/.md',
     'docs/plans/active/not\na-plan.md',
     'docs/plans/completed/tab\there.md',
@@ -108,7 +119,7 @@ test('push: mixed changes and non-allowlisted paths remain code, even with unusu
   }
 });
 
-test('push: executable bits and symlinks on either side disqualify planning documents', (t) => {
+test('push: executable bits and symlinks on either side disqualify Markdown documents', (t) => {
   const f = fixture(t);
   f.write(roadmap);
   chmodSync(f.file(roadmap), 0o755);
@@ -122,13 +133,17 @@ test('push: executable bits and symlinks on either side disqualify planning docu
   f.expectPush('code', 'deleted symlink');
 });
 
-test('protected paths override code, including renames into and out of planning documents', (t) => {
+test('protected paths override code, including renames into and out of Markdown documents', (t) => {
   const f = fixture(t);
   f.write(roadmap);
   f.expectPush('docs');
   for (const path of [
     'host/package.json',
     '.github/scripts/install.sh',
+    '.github/workflows/verify.yml',
+    '.github/workflows/notes.md',
+    'scripts/verify-macos.sh',
+    'scripts/lib/verify-doc-links.mjs',
     'scripts/lib/verify-plan.mjs',
     'scripts/test/verify-changes.test.mjs',
   ]) {
@@ -138,6 +153,26 @@ test('protected paths override code, including renames into and out of planning 
     f.move(path, roadmap);
     f.expectPush('full', `from ${path}`);
   }
+});
+
+test('本机按整个分支分流，基线缺失、空差异和浅检出不豁免', t => {
+  const f = fixture(t);
+  const remote = 'refs/remotes/origin/main';
+  f.write('host/README.md');
+  const doc = f.commit();
+  assert.equal(localPrMode(doc, f.repo), 'pr');
+  f.git('update-ref', remote, f.initial);
+  assert.equal(localPrMode(f.initial, f.repo), 'pr');
+  assert.equal(localPrMode(doc, f.repo), 'docs');
+  f.write('host/src/example.ts');
+  f.commit();
+  f.write('README.md');
+  const mixed = f.commit();
+  assert.equal(localPrMode(mixed, f.repo), 'pr');
+  f.git('update-ref', remote, f.git('rev-parse', 'HEAD^'));
+  assert.equal(localPrMode(mixed, f.repo), 'docs');
+  f.write('.git/shallow', `${f.initial}\n`);
+  assert.equal(localPrMode(mixed, f.repo), 'pr');
 });
 
 test('unexpected checkout, push ancestry or malformed event identifiers require full verification', (t) => {
