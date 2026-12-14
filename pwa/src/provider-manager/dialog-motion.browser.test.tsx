@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { page } from 'vitest/browser';
+import { setLanguagePreference } from '@/lib/i18n/locale';
 import { renderPwa } from '@/test/browser/render';
 import { ProviderManager } from './index';
 
@@ -27,16 +28,22 @@ function sampleFrame() {
 
 for (const width of [1280, 390]) {
   test(`删除供应商确认框进出时遮罩连续、退场内容和按钮位置不变 ${width}`, async () => {
+    setLanguagePreference('en');
     await page.viewport(width, 900);
     const operations: string[] = [];
     await renderPwa(<ProviderManager page="providers" computer="Demo" busy={false} close={() => {}} select={async () => {}}
       execute={async (op) => { operations.push(op.kind); return { snapshot }; }} />);
     const button = (name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' });
+    // 等抽屉和详情转场各自落定，避免点击仍在移动的列表行。
+    await expect.element(button(/^Demo API/)).toBeVisible();
+    const drawer = document.querySelector('.pm-drawer')!;
+    await expect.poll(() => drawer.getBoundingClientRect().right).toBeCloseTo(width, 0);
+    await expect.poll(() => sampleFrame().background).toBe(1);
     await button(/^Demo API/).click();
+    await expect.poll(() => drawer.querySelector('.mantine-Drawer-title')?.textContent).toBe('Demo API');
+    await expect.poll(() => drawer.querySelector('.pm-leaving > *')).toBeNull();
     const remove = button('Delete provider');
     await expect.element(remove).toBeVisible();
-    await expect.poll(() => sampleFrame().background).toBe(1);
-    const drawer = document.querySelector('.pm-drawer')!;
     const frames: ReturnType<typeof sampleFrame>[] = [];
     let id = 0;
     const sample = () => {
