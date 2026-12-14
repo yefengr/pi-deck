@@ -17,6 +17,7 @@
 - 不删除成熟组件单测。旧完整 PwaApp v2 集成夹具保存于 `src/test/phase3/pwa-app-v2.browser.test.tsx.fixture`，作为迁移对照；真实 Worker 集成场景单独运行。
 
 ## 验证
+**动效验收**：在开启正常动效的浏览器中，逐项验证受影响组件的进入、退出、状态切换及关联组件之间的交接过程。检查中间帧与最终状态，确保内容不提前消失、遮罩连续、布局不跳变、无关区域保持稳定。静态截图和最终状态断言不能替代过程验收。
 根使用 `.node-version` 与锁定 pnpm。协议改动后先 `pnpm --filter @pi-deck/protocol build`。
 
 在 `pwa/`：

@@ -73,33 +73,47 @@ export function ProviderDialog({
 }) {
   const { t } = useI18n();
   const { text } = useLabels();
-  const p = auth ? { title: text('登录并授权 Codex', 'Sign in and authorize Codex'), body: <AuthorizationSteps auth={auth} /> } : (prompt ?? { title: '' });
+  const opened = !!prompt || !!auth;
+  // 业务状态可立即清空，表单保留至 Mantine 实际退场，避免控件跳位或重挂载。
+  const [display, setDisplay] = useState({ prompt, auth, saving, error });
+  if (opened && (prompt !== display.prompt || auth !== display.auth || saving !== display.saving || error !== display.error)) {
+    setDisplay({ prompt, auth, saving, error });
+  }
+  const p: Prompt = display.auth
+    ? { title: text('登录并授权 Codex', 'Sign in and authorize Codex'), body: <AuthorizationSteps auth={display.auth} /> }
+    : (display.prompt ?? { title: '' });
   return (
     <Modal
-      opened={!!prompt || !!auth}
+      opened={opened}
       returnFocus={false}
-      onExitTransitionEnd={onExit}
+      overlayProps={{ className: 'pwa-scrim pwa-drawer-local-scrim' }}
+      onExitTransitionEnd={() => {
+        setDisplay({ prompt: undefined, auth: undefined, saving: false, error: '' });
+        onExit();
+      }}
       centered
       title={p.title}
       onClose={close}
       portalProps={{ target: '.pwa-root' }}
       zIndex="var(--pwa-z-modal-top)"
-      closeButtonProps={{ 'aria-label': t.common.close }}
+      closeButtonProps={{ 'aria-label': t.common.close, inert: !opened }}
     >
-      <DialogForm key={p.title} prompt={p} close={close} saving={saving} error={error} />
+      <DialogForm key={p.title} prompt={p} close={close} opened={opened} saving={display.saving} error={display.error} />
     </Modal>
   );
 }
 
-function DialogForm({ prompt: p, close, saving, error }: { prompt: Prompt; close: () => void; saving: boolean; error: string }) {
+function DialogForm({ prompt: p, close, opened, saving, error }: { prompt: Prompt; close: () => void; opened: boolean; saving: boolean; error: string }) {
   const { t } = useI18n();
   const { text } = useLabels();
   const [warning, warn] = useState('');
   return (
     <form
+      inert={!opened}
       autoComplete="off"
       onSubmit={(e) => {
         e.preventDefault();
+        if (!opened || saving) return;
         const data = new FormData(e.currentTarget);
         const field = (name: string) => String(data.get(name) ?? '').trim();
         const destination = field('url') || p.destination;
@@ -107,7 +121,7 @@ function DialogForm({ prompt: p, close, saving, error }: { prompt: Prompt; close
           const url = new URL(destination);
           if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return warn(destination);
         }
-        if (!saving) p.confirm?.({ name: field('name'), url: field('url'), key: field('secret'), choice: field('choice') });
+        p.confirm?.({ name: field('name'), url: field('url'), key: field('secret'), choice: field('choice') });
       }}
     >
       <Stack gap="sm">
