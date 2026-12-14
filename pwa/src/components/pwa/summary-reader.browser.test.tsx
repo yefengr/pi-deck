@@ -139,7 +139,7 @@ test("provider error entry, reader and clipboard contain only fixed explanation 
   await openReader();
   const reader = document.querySelector<HTMLElement>(".pwa-summary-reader")!;
   expect(reader.textContent).toContain("Reliable error details are unavailable here.");
-  expect(reader.textContent).toContain("Check Pi and your model service configuration");
+  expect(reader.textContent).toContain("Choose Manage to check routes or accounts");
   expect(document.body.textContent).not.toMatch(/PRIVATE_TOKEN|429|request body|stack trace/);
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   await userEvent.click(screen.getByRole("button", { name: "Copy reader text" }));

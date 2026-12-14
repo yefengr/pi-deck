@@ -83,6 +83,7 @@ const harness = vi.hoisted(() => ({
   modelOutcome: "ready" as "ready" | "loading" | "error",
   offlineSlot: undefined as SessionWorkspaceOptions["offlineSlot"],
   worktree: undefined as SessionWorkspaceOptions["worktree"],
+  providers: undefined as SessionWorkspaceOptions['providers'],
   context: undefined as SessionWorkspaceOptions["context"],
   holdStop: false,
   holdResume: false,
@@ -140,7 +141,8 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         slots[0] = { ...slots[0], workspace: { kind: "worktree", name: harness.worktree === "long" ? LONG_WORKTREE : "login-fix", available: true } };
       }
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
-      const response: ControlResponse | null = request.type === "list_projects"
+      const response: ControlResponse | null = request.type === 'provider_manage' && harness.providers
+        ? { ...header, type:'provider_manage_result', result: { snapshot: harness.providers.snapshot } } : request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
           items: harness.offlineSlot ? [...slots, offlineSlot(harness.offlineSlot)] : slots,
@@ -190,7 +192,8 @@ function demoReply(frame: ClientFrame): ServerFrame | undefined {
     case "list_models": {
       if (harness.modelOutcome === "loading") return;
       if (harness.modelOutcome === "error") return { ...header, type: "protocol_error", code: "internal_error", message: "Demo models unavailable" };
-      return { ...header, type: "models_list", models: MODELS, current: MODELS[0], thinking_level: "medium",
+      const models = harness.providers ? [harness.providers.model, ...MODELS] : MODELS;
+      return { ...header, type: "models_list", models, current: models[0], provider_binding:harness.providers?.binding, thinking_level: "medium",
         ...(frame.model_thinking_levels ? { available_thinking_levels: THINKING_LEVELS } : {}) };
     }
     case "list_commands": return { ...header, type: "commands_list", truncated: false, commands: [
@@ -200,7 +203,7 @@ function demoReply(frame: ClientFrame): ServerFrame | undefined {
     case "session_status_subscribe": return {
       ...header, type: "session_status", session_id: frame.session_id, leaf_id: frame.leaf_id, subscription_id: frame.id,
       status: frame.session_id === API_SESSION ? { ...STATUS, branch: "refactor/order-export", extensions: [{ key: "ci", label: "CI", text: "验证进行中" }] }
-        : { ...STATUS, context: harness.context ?? STATUS.context },
+        : { ...STATUS, provider_binding:harness.providers?.binding, context: harness.context ?? STATUS.context },
     };
     case "attachment_capabilities_request": return {
       ...header, type: "attachment_capabilities", session_id: frame.session_id, upload_scope: "demo-upload",
@@ -347,6 +350,7 @@ async function saveHistory(sessionId: string, timestamp: number, question: strin
 }
 
 type SessionWorkspaceOptions = {
+  providers?: { snapshot: import('@pi-deck/protocol/control').ProviderSnapshot; binding: import('@pi-deck/protocol/control').ProviderBinding; model: WireModel };
   context?: SessionStatus["context"];
   dark?: boolean;
   largeText?: boolean;
@@ -372,6 +376,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   harness.offlineSlot = options.offlineSlot;
   harness.worktree = options.worktree;
   if (options.worktree === "long" && layout === "desktop") localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_MIN_WIDTH));
+  harness.providers = options.providers;
   harness.context = options.context;
   harness.holdStop = options.holdStop ?? false;
   harness.holdResume = options.holdResume ?? false;

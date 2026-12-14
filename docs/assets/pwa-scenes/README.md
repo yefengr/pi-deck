@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **190 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **202 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -86,6 +86,12 @@
 | 首次配置 | [尚未配置](settings/desktop-provider-empty.png) | [尚未配置（深色）](settings/mobile-provider-empty.png) |
 | 管理错误 | [连接中断](settings/desktop-provider-error.png) | [重新加载（深色）](settings/mobile-provider-error.png) |
 | 供应商管理 | [分组和默认选择](settings/desktop-provider-manager.png) | [分组和默认选择（深色）](settings/mobile-provider-manager.png) |
+| 模型与思考 | [当前分组与渠道](settings/desktop-provider-panel.png) | [当前分组与渠道（深色）](settings/mobile-provider-panel.png) |
+| 分组详情 | [绑定与模型线路](settings/desktop-provider-detail.png) | [绑定与模型线路（深色）](settings/mobile-provider-detail.png) |
+| 供应商与账号 | [凭据和引用](settings/desktop-provider-accounts.png) | [凭据和引用（深色）](settings/mobile-provider-accounts.png) |
+| Codex 授权 | [登录并授权 Codex](settings/desktop-provider-auth.png) | [等待授权（深色）](settings/mobile-provider-auth.png) |
+| 模型搜索 | [按模型或供应商搜索](settings/desktop-provider-search.png) | [按模型或供应商搜索（深色）](settings/mobile-provider-search.png) |
+| 选择线路 | [模型可用线路](settings/desktop-provider-route.png) | [模型可用线路（深色）](settings/mobile-provider-route.png) |
 | 切换分组 | [同一模型的不同渠道](settings/desktop-provider-switch.png) | [立即切换（深色）](settings/mobile-provider-switch.png) |
 | 工作树管理 | [按项目查看工作树与关联会话](settings/desktop-worktree-management.png) | [使用状态与操作（深色）](settings/mobile-worktree-management.png) |
 | 删除工作树 | [默认保留本地分支](settings/desktop-worktree-remove.png) | [删除确认（深色）](settings/mobile-worktree-remove.png) |

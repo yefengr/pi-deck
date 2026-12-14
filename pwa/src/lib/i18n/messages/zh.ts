@@ -640,7 +640,7 @@ export const zh: Messages = {
     providerError: "模型服务错误",
     unavailable: "暂无摘要正文。",
     errorExplanation: "模型服务未能完成本次回复，这里暂无可靠的错误详情。",
-    recoveryAdvice: "请在电脑端检查 Pi 和模型服务配置。问题解决后，可重新发送消息。",
+    recoveryAdvice: "请打开输入框的「模型与思考」检查模型和分组。需要核对线路或账号时，点「管理」。问题解决后可重新发送消息。",
     copy: "复制阅读器正文",
     closeReader: "关闭摘要阅读器",
   },

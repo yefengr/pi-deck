@@ -18,6 +18,18 @@ const mobileRow = (text: string) => [...document.querySelectorAll<HTMLElement>("
 
 afterEach(cleanup);
 
+for (const mobile of [false, true]) test(`provider binding rows and expired state (mobile=${mobile})`, async () => {
+  const binding = { groupId: 'a', groupName: 'Development', channel: 'Personal', imageAccount: 'Personal', stale: false };
+  const content = (stale: boolean) => <SessionStatusContent {...base} view={view()} mobile={mobile}
+    providerBinding={{ ...binding, stale }} providerChannel="Codex · Personal" providerModel="Atlas" />;
+  const screen = await renderPwa(content(false));
+  const rows = () => Array.from(document.querySelectorAll('.pwa-session-status-row'), row => row.textContent);
+  expect(rows()).toEqual(expect.arrayContaining(['GroupDevelopment', 'Current modelAtlas', 'ChannelCodex · Personal', 'Image accountPersonal']));
+  await screen.rerender(content(true));
+  expect(rows()).toContain('ChannelBinding expired. Select a group again.');
+  expect(document.body.innerText).not.toContain('Personal');
+});
+
 test("desktop card has no block headings and reads as one flow with hairline separators", async () => {
   const screen = await renderPwa(<SessionStatusContent {...base} view={view([
     { key: "quota", label: "Quota", text: "82% used", tone: "warning", section: "usage" },

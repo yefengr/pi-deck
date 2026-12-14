@@ -190,6 +190,17 @@ function ContractComposer({ overrides = {} }: { overrides?: Partial<ComponentPro
 
 beforeEach(async () => { await page.viewport(1280, 900); });
 
+test.each(["/provider", "/provider list", "/provider group"])("sends %s as ordinary text without opening management", async draft => {
+  const onSend = vi.fn();
+  const onProvider = vi.fn();
+  const screen = await renderPwa(<ContractComposer overrides={{ draft, onSend, onProvider }} />);
+  try {
+    await screen.getByRole("button", { name: "Send message" }).click();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(onProvider).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); }
+});
+
 test.each([1280, 390])("shares four mutually exclusive overlays with the inline panel inside the card at %ipx", async width => {
   await page.viewport(width, 900);
   const screen = await renderPwa(<ContractComposer />);

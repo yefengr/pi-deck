@@ -635,7 +635,7 @@ export const en = {
     providerError: "Model service error",
     unavailable: "Summary text is unavailable.",
     errorExplanation: "The model service could not complete this response. Reliable error details are unavailable here.",
-    recoveryAdvice: "Check Pi and your model service configuration on the computer. Once the issue is resolved, you can try sending your message again.",
+    recoveryAdvice: "Open Model and thinking in the composer to check the model and group. Choose Manage to check routes or accounts. When the issue is resolved, send your message again.",
     copy: "Copy reader text",
     closeReader: "Close summary reader",
   },
