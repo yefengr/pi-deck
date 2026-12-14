@@ -303,7 +303,10 @@ test("collapsed header switches immediately to the latest still-running item and
   expect(view.head().textContent).not.toContain("pnpm first");
   expect(view.head().textContent).toContain("+1");
   await expect.element(page.getByRole("status", { name: "1 other running tools" })).toBeVisible();
-  expect(getComputedStyle(view.head().querySelector(".pwa-process-more")!).fontVariantNumeric).toBe("tabular-nums");
+  const count = getComputedStyle(view.head().querySelector(".pwa-process-more")!);
+  expect(count.fontFamily).toContain("monospace");
+  expect(count.fontSize).toBe(count.getPropertyValue("--pwa-text-meta").trim());
+  expect(count.fontVariantNumeric).toBe("tabular-nums");
   view.update({ entries: [tool("first"), tool("second", "complete")] });
   const copy = currentCopy(view.head());
   expect(copy.textContent).toContain("pnpm first");
@@ -560,7 +563,7 @@ test("completed rows show neutral type icons, failures stay red and a finished g
   expect(getComputedStyle(slot()).color).toBe(tokenColor("--pwa-secondary"));
 });
 
-test("process headings and details distinguish verbs, technical values and summary counts", async () => {
+test("process headings and details share monospace body text while keeping summary weight and tabular counts", async () => {
   type CompletedTool = Extract<ToolEntry["value"], { status: "complete" }>;
   const completed = (name: string, args: CompletedTool["args"], result: CompletedTool["result"] = "ok"): ToolEntry => ({ kind: "tool", key: name, value: {
     ...scope, kind: "tool", event_id: name, timestamp: 1, tool_call_id: name, tool: name, args, truncated: false, status: "complete", result,
@@ -576,11 +579,11 @@ test("process headings and details distinguish verbs, technical values and summa
     const style = getComputedStyle(node.querySelector(selector)!);
     expect(style.fontSize, selector).toBe(bodySize);
     expect(style.fontFamily, selector).toContain("monospace");
+    expect(style.fontWeight, selector).toBe("400");
+    expect(style.fontStyle, selector).toBe("normal");
   };
   const heading = currentCopy(view.head());
-  const verb = getComputedStyle(heading.querySelector(".pwa-tool-verb")!);
-  expect(verb.fontSize).toBe(bodySize);
-  expect(verb.fontWeight).toBe("400");
+  expectTechnical(heading, ".pwa-tool-verb");
   expectTechnical(heading, ".pwa-tool-target");
   view.update({ entries: [...entries.slice(1, -1), tool("check", "complete"), { ...read, value: {
     ...scope, protocol_version: 2, type: "timeline_partial", kind: "tool", partial_id: "read", tool_call_id: "read", tool: "read", args: { path: "src/check.ts", offset: 2, limit: 3 }, status: "running",
@@ -591,15 +594,14 @@ test("process headings and details distinguish verbs, technical values and summa
   await openDetails(view);
   const [edit, search, generic, command, reading] = view.root().querySelectorAll(".pwa-tool-action-copy");
   for (const row of [edit!, search!, generic!, command!, reading!]) {
-    const label = getComputedStyle(row.querySelector("strong")!);
-    expect(label.fontSize).toBe(bodySize);
-    expect(label.fontWeight).toBe("400");
+    expectTechnical(row, "strong");
     expectTechnical(row, ".pwa-tool-target");
   }
   expectTechnical(reading!, ".pwa-tool-context");
   expectTechnical(reading!, ".pwa-tool-range");
   expectTechnical(edit!, ".pwa-tool-diff");
   const summary = getComputedStyle(heading.querySelector(".pwa-process-summary")!);
+  expect(summary.fontFamily).toContain("monospace");
   expect(summary.fontSize).toBe(bodySize);
   expect(summary.fontWeight).toBe("600");
   expect(summary.fontVariantNumeric).toBe("tabular-nums");
@@ -739,7 +741,9 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
   async ({ width, fontSize }) => {
     await page.viewport(width, 900);
     document.documentElement.style.setProperty("--pwa-text-body", `${fontSize}px`);
-    const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nNote.")] });
+    // 在 320px 视口、24px 等宽字体下也先覆盖未溢出时的对齐。
+    const title = "**Review**";
+    const view = await harness({ entries: [tool("check", "complete"), thinking(`${title}\nNote.`)] });
     await openDetails(view);
     const preview = () => view.root().querySelector<HTMLElement>(".pwa-thinking-tail")!;
     const line = () => preview().querySelector<HTMLElement>(":scope > span")!;
@@ -747,6 +751,7 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
     const heading = view.head().querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
     for (const element of [heading, preview()]) {
       const style = getComputedStyle(element);
+      expect(style.fontFamily).toContain("monospace");
       expect(style.fontSize).toBe(`${fontSize}px`);
       expect(style.fontStyle).toBe("italic");
       expect(style.fontWeight).toBe("400");
@@ -772,7 +777,7 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
     expect(getComputedStyle(preview()).maskImage).toBe("none");
 
     const long = Array.from({ length: 30 }, (_, index) => `step ${index}`).join("\nthen ");
-    view.update({ entries: [tool("check", "complete"), thinking(`**Reviewing Pi Deck**\n${long} newest`)] });
+    view.update({ entries: [tool("check", "complete"), thinking(`${title}\n${long} newest`)] });
     expectRowGeometry();
     expect(line().textContent).not.toContain("\n");
     expect(line().textContent).toMatch(/newest$/);
@@ -934,7 +939,7 @@ test("large text and reduced motion retain icon alignment without geometric titl
   await page.viewport(320, 900);
   document.documentElement.style.setProperty("--pwa-text-body", "24px");
   await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-  const view = await harness({ entries: [thinking()] });
+  const view = await harness({ entries: [thinking("**Review**\nNote.")] });
   const title = () => view.root().querySelector<HTMLElement>(".pwa-process-thinking-heading")!;
   const left = round(rect(title()).left);
   // 运行中与结束后的纯思考组都由组头显示标题，图标槽与标题左缘保持不动。

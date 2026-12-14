@@ -170,7 +170,11 @@ test.each([1280, 402, 320])("real Thinking entry opens a single scrollable Reade
   scroll.scrollTop = scroll.scrollHeight;
   expect(gapToBottom(scroll)).toBeLessThanOrEqual(1);
   const last = [...scroll.querySelectorAll(".pwa-markdown p")].at(-1)!;
-  expect(getComputedStyle(last).fontStyle).toBe("normal");
+  const paragraph = getComputedStyle(last);
+  expect(paragraph.fontFamily).toContain("monospace");
+  expect(paragraph.fontSize).toBe("16px");
+  expect(paragraph.fontWeight).toBe("400");
+  expect(paragraph.fontStyle).toBe("normal");
   expect(last.textContent).toContain("FINAL THINKING LINE");
   expect(Math.round(last.getBoundingClientRect().bottom)).toBeLessThanOrEqual(Math.round(scroll.getBoundingClientRect().bottom));
   expect(dialog.querySelectorAll(".pwa-long-text, .pwa-long-text-toggle")).toHaveLength(0);

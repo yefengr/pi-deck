@@ -467,6 +467,7 @@ test.each([1280, 390])("empty thinking settles into one static historical trace 
   await update([eventItem(empty), eventItem(later)], { running: true, isLive: true });
   const trace = document.querySelector<HTMLElement>(".pwa-process-head-static")!;
   await expect.element(page.elementLocator(trace)).toHaveTextContent("Thinking");
+  expect(getComputedStyle(trace).fontFamily).toContain("monospace");
   expect(getComputedStyle(trace).fontStyle).toBe("italic");
   expect(getComputedStyle(trace).fontWeight).toBe("400");
   expect(document.querySelectorAll(".pwa-process-head-static")).toHaveLength(1);
@@ -1678,6 +1679,9 @@ test.each([1280, 390])("only a completion followed immediately by the next quest
     const metas = () => rows(".pwa-turn-meta");
     const [user1, user2, user3] = rows(".pwa-user-row");
     const [reply1, reply2, reply3] = rows(".pwa-message.assistant");
+    for (const paragraph of [user1!.querySelector("p")!, reply1!.querySelector(".pwa-markdown p")!]) {
+      expect(getComputedStyle(paragraph).fontFamily).toContain("sans-serif");
+    }
     const gap = (before: Element, after: Element) => Math.round(after.getBoundingClientRect().top - before.getBoundingClientRect().bottom);
     const head = groupButton();
     const group = head.closest(".pwa-process-group")!;

@@ -62,7 +62,7 @@
 .pwa-root .pwa-tool-reader-body { min-height: 0; display: flex; flex: 1 1 auto; flex-direction: column; padding: 0; overflow: hidden; }
 .pwa-root .pwa-tool-reader-scroll { min-width: 0; min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 16px calc(var(--pwa-gutter) + var(--pwa-safe-right)) max(var(--pwa-gutter), var(--pwa-safe-bottom)) var(--pwa-gutter); background: var(--pwa-bg); }
 .pwa-root .pwa-tool-reader-scroll > * + * { margin-top: 12px; }
-.pwa-root .pwa-thinking-reader-scroll { font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-ui); overflow-wrap: anywhere; }
+.pwa-root .pwa-thinking-reader-scroll { font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-mono); overflow-wrap: anywhere; }
 .pwa-root .pwa-thinking-reader-scroll .pwa-code-block pre,
 .pwa-root .pwa-thinking-reader-scroll .pwa-markdown-table { touch-action: auto; }
 .pwa-root .pwa-reader-error { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--pwa-radius-lg); color: var(--pwa-error); background: var(--pwa-error-wash); font-size: var(--pwa-text-code); }

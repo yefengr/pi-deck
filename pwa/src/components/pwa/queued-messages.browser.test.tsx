@@ -440,8 +440,11 @@ test.each([
     expect(model.scrollWidth).toBeGreaterThan(model.clientWidth);
     expect(box.right).toBeLessThan(model.getBoundingClientRect().left);
     const queueStyle = getComputedStyle(button);
-    const modelStyle = getComputedStyle(model.parentElement!);
-    for (const property of ["fontSize", "fontFamily", "fontWeight", "lineHeight", "color", "whiteSpace"] as const) {
+    const modelStyle = getComputedStyle(model);
+    expect(modelStyle.textOverflow).toBe("ellipsis");
+    expect(modelStyle.fontFamily).toContain("monospace");
+    expect(queueStyle.fontFamily).toContain("sans-serif");
+    for (const property of ["fontSize", "fontWeight", "lineHeight", "color", "whiteSpace"] as const) {
       expect(queueStyle[property], property).toBe(modelStyle[property]);
     }
     expect(queueStyle.whiteSpace).toBe("nowrap");
