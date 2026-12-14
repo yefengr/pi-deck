@@ -102,6 +102,7 @@ export type ComposerModelSettingsMenuPanelProps = {
   onSetModel: (model: WireModel) => void;
   onSetThinking: (level: ThinkingLevel) => void;
   onBack: () => void;
+  onProvider?:(page:import("@/provider-manager").Page)=>void;
   onOpenModels: () => void;
   onOpenThinking: () => void;
 };
@@ -137,7 +138,7 @@ function useCommandViewFocus(view: ComposerModelSettingsView) {
 
 export function ComposerModelSettingsMenuPanel({
   view, isOnline, pendingAction, models, modelsStatus = "success", modelsHasMore = false, onMoreModels, onRetryModels,
-  currentModel, currentModelFallback, thinking, availableThinkingLevels, onSetModel, onSetThinking, onBack, onOpenModels, onOpenThinking,
+  currentModel, currentModelFallback, thinking, availableThinkingLevels, onSetModel, onSetThinking, onBack,onProvider, onOpenModels, onOpenThinking,
 }: ComposerModelSettingsMenuPanelProps) {
   const { t } = useI18n();
   const c = t.commands;
@@ -180,6 +181,7 @@ export function ComposerModelSettingsMenuPanel({
     </div>;
   }
   return <div ref={panelRef} tabIndex={-1} className="pwa-command-menu-panel" role="group" aria-label={c.modelSettings}>
+    {onProvider&&<><ComposerPanelItem className="pwa-command-row" onClick={()=>onProvider('switch')}>切换分组</ComposerPanelItem><ComposerPanelItem className="pwa-command-row" onClick={()=>onProvider('groups')}>管理</ComposerPanelItem></>}
     <ComposerPanelItem className="pwa-command-row" data-command-view="models" disabled={actionDisabled} leftSection={<Cpu size={16} />} rightSection={<ChevronRight className="pwa-command-chevron" size={16} />} onClick={() => changeView("settings", onOpenModels)}>
       <span className="pwa-command-copy"><span>{c.changeModel}</span><small>{currentModelLabel}</small></span>
     </ComposerPanelItem>

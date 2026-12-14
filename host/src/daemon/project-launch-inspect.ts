@@ -18,8 +18,8 @@ type LaunchRequest = Extract<ControlRequest, {
   type: 'inspect_project_launch' | 'list_project_models' | 'list_project_commands';
 }>;
 
-type Snapshot = { binding: ProjectLaunchBinding; catalog: LaunchCatalog; revision: string; expiresAt: number };
-type Collection = { binding: ProjectLaunchBinding; abort: AbortController; promise: Promise<Snapshot> };
+type Snapshot = { key:string; binding: ProjectLaunchBinding; catalog: LaunchCatalog; revision: string; expiresAt: number };
+type Collection = { key:string; binding: ProjectLaunchBinding; abort: AbortController; promise: Promise<Snapshot> };
 export type ProjectLaunchOptions = {
   bindings: ProjectLaunchBindings;
   agentDir: string;
@@ -61,6 +61,12 @@ export class ProjectLaunchInspector {
     });
   }
 
+  invalidate() {
+    this.cache.clear();
+    for (const item of this.collections) item.abort.abort(new DeckError('stale'));
+    this.inflight.clear();
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.unsubscribe();
@@ -72,14 +78,15 @@ export class ProjectLaunchInspector {
   }
 
   async execute(request: LaunchRequest): Promise<ControlResponse> {
-    const snapshot = await this.snapshot(request.project_id);
+    const snapshot = await this.snapshot(request.project_id,'provider_selection' in request?request.provider_selection:undefined);
     this.check(request.project_id, snapshot.binding);
     const common = { control_version: CONTROL_VERSION, in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: 'ok' as const };
     switch (request.type) {
       case 'inspect_project_launch': {
-        const { default_model, thinking_level, commands } = snapshot.catalog;
+        const { default_model, thinking_level, commands, provider_selection } = snapshot.catalog;
         return { ...common, type: 'inspect_project_launch_result', result: {
+          ...(provider_selection ? { provider_selection } : {}),
           ...(default_model ? { default_model } : {}), ...(thinking_level ? { thinking_level } : {}), has_commands: commands.length > 0,
         } };
       }
@@ -137,26 +144,27 @@ export class ProjectLaunchInspector {
     this.options.bindings.check(projectId, binding);
   }
 
-  private async snapshot(projectId: string): Promise<Snapshot> {
+  private async snapshot(projectId: string, selection?: import('@pi-deck/protocol/control').ProviderSelection):  Promise<Snapshot> {
     if (this.closed) throw new DeckError('shutting_down');
     for (const [id, snapshot] of this.cache) if (snapshot.expiresAt <= this.now()) this.cache.delete(id);
     const { binding, directory } = this.options.bindings.require(projectId);
     directory.close();
     this.check(projectId, binding);
+    const key=JSON.stringify(selection??null);
     const cached = this.cache.get(projectId);
-    if (cached?.binding === binding && cached.expiresAt > this.now()) {
+    if (cached?.binding === binding && cached.key===key && cached.expiresAt > this.now()) {
       this.check(projectId, binding);
       return cached;
     }
     const pending = this.inflight.get(projectId);
-    if (pending?.binding === binding) {
+    if (pending?.binding === binding && pending.key===key) {
       const snapshot = await pending.promise;
       this.check(projectId, binding);
       return snapshot;
     }
     const abort = new AbortController();
-    const promise = this.collect(projectId, binding, abort.signal);
-    const entry = { binding, promise, abort };
+    const promise = this.collect(projectId, binding, abort.signal,key,selection);
+    const entry = { binding, promise, abort,key };
     this.inflight.set(projectId, entry);
     this.collections.add(entry);
     try {
@@ -169,18 +177,18 @@ export class ProjectLaunchInspector {
     }
   }
 
-  private async collect(projectId: string, binding: ProjectLaunchBinding, signal: AbortSignal): Promise<Snapshot> {
+  private async collect(projectId: string, binding: ProjectLaunchBinding, signal: AbortSignal,key:string,providerSelection?: import('@pi-deck/protocol/control').ProviderSelection): Promise<Snapshot> {
     const { directory } = this.options.bindings.require(projectId, binding);
     try {
       const loaded = await (this.options.loadCatalog?.(directory) ?? inspectInWorker({
-        entry: this.workerEntry, agentDir: this.agentDir, binding, env: this.env, signal, timeoutMs: this.options.timeoutMs,
+        providerSelection, entry: this.workerEntry, agentDir: this.agentDir, binding, env: this.env, signal, timeoutMs: this.options.timeoutMs,
       }));
       signal.throwIfAborted();
       directory.check();
       this.check(projectId, binding);
       const catalog = structuredClone(loaded);
-      const revision = createHash('sha256').update(JSON.stringify([projectId, binding.canonicalPath, binding.dev, binding.ino, catalog.models])).digest('hex');
-      const snapshot = { binding, catalog, revision, expiresAt: this.now() + (this.options.ttlMs ?? CACHE_TTL_MS) };
+      const revision = createHash('sha256').update(JSON.stringify([projectId,key, binding.canonicalPath, binding.dev, binding.ino, catalog.models])).digest('hex');
+      const snapshot = { key,binding, catalog, revision, expiresAt: this.now() + (this.options.ttlMs ?? CACHE_TTL_MS) };
       this.cache.set(projectId, snapshot);
       return snapshot;
     } finally { directory.close(); }

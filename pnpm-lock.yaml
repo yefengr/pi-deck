@@ -21,6 +21,9 @@ catalogs:
     '@vitest/coverage-v8':
       specifier: 4.1.12
       version: 4.1.12
+    '@yefengr/pi-provider-manager':
+      specifier: 0.1.0
+      version: 0.1.0
     '@yefengr/pi-worktree':
       specifier: 0.5.1
       version: 0.5.1
@@ -73,6 +76,9 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 1.10.0
         version: 1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7)
+      '@yefengr/pi-provider-manager':
+        specifier: 'catalog:'
+        version: 0.1.0(@earendil-works/pi-ai@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-tui@1.10.0)(typebox@1.3.27)
       '@yefengr/pi-worktree':
         specifier: 'catalog:'
         version: 0.5.1(@earendil-works/pi-ai@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-tui@1.10.0)(typebox@1.3.27)
@@ -1096,6 +1102,15 @@ packages:
 
   '@vitest/utils@4.1.12':
     resolution: {integrity: sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==}
+
+  '@yefengr/pi-provider-manager@0.1.0':
+    resolution: {integrity: sha512-s7DV6AGdcVL8DdvtREjVt/T1fcYbqKbta4X7QT56gIvnbuiZ1KaorFSozGTx0tuikL6sf/mhZ8VNfTeQObypSw==}
+    engines: {node: '>=22.19.0'}
+    peerDependencies:
+      '@earendil-works/pi-ai': '*'
+      '@earendil-works/pi-coding-agent': '*'
+      '@earendil-works/pi-tui': '*'
+      typebox: '*'
 
   '@yefengr/pi-worktree@0.5.1':
     resolution: {integrity: sha512-WvKkTiJQZgt7Zzq8t4mo+pI+pmNt9zkCHRPYrgTNdchSLOx18dWae9uhvhhVHjO6bjXXsPoCdy53F2s4a4wuqg==}
@@ -4297,6 +4312,13 @@ snapshots:
       '@vitest/pretty-format': 4.1.12
       convert-source-map: 2.0.0
       tinyrainbow: 3.2.0
+
+  '@yefengr/pi-provider-manager@0.1.0(@earendil-works/pi-ai@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-tui@1.10.0)(typebox@1.3.27)':
+    dependencies:
+      '@earendil-works/pi-ai': 1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-coding-agent': 1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7)
+      '@earendil-works/pi-tui': 1.10.0
+      typebox: 1.3.27
 
   '@yefengr/pi-worktree@0.5.1(@earendil-works/pi-ai@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(undici@8.14.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-coding-agent@1.10.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.1)(zod@4.6.7))(@earendil-works/pi-tui@1.10.0)(typebox@1.3.27)':
     dependencies:

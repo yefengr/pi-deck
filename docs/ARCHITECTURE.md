@@ -79,7 +79,15 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ---
 
+### 3.2.2 供应商与会话分组
+
+Host 锁定 `@yefengr/pi-provider-manager`。Worker 始终注册受管入口，发现与重载时按包名排除全局和项目重复安装。独立 Pi 使用同包的 TUI 入口。配置根内的 `provider-manager.json` V3、`auth.json` 的 `pm-<UUID>` 槽及原生分支里的 `provider-manager.selection` 分别保存共享定义、凭据和会话选择。选择不会写入其他会话。Codex 订阅仅通过 `pm/` 和组内账号使用，包括生图。
+
+冷查询离线读取目录并按项目范围解析。Control 可在零 Worker 时配置供应商。Worker 核对预选和当前分支，Session 操作校验会话与叶节点，切组后通过状态订阅同步实际绑定。线路失效时需重新应用分组。
+
 ## 4. 安全与信任边界
+
+已配对且未撤销的 Owner 可在已授权项目中管理该电脑同一 Pi 配置根共享的供应商。此例外限于专用 Control 操作，通用登录、退出登录和新增项目授权仍须在本机处理。Relay 在信任链内，HTTPS/WSS 没有提供端到端加密。新密钥经过 Relay，禁止在日志、聊天和浏览器存储中保留。设备码仅返回发起通道，等待期间释放配置锁，Pi 完成授权后复核配置再保存。
 
 - **Relay 信任边界**：Relay 位于认证与路由信任边界内，不提供端到端加密；非 loopback 的 Host 与生产 PWA 均强制使用 WSS/HTTPS。
 - **Host 隔离边界**：数据目录 `0700`、私有配置/日志 `0600`；LaunchAgent 启动前清空继承环境，仅从私有 `0600` 的 `worker-env.json` 导入白名单变量（`PATH`、`NODE_EXTRA_CA_CERTS`），Relay 代理与 Pi 模型代理独立读取本机配置（见 [host/README.md](../host/README.md#代理配置)）。同一系统用户的其他本地进程不受文件权限隔离。

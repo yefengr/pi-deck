@@ -68,7 +68,10 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
     validateStart: (slots) => link.validateCapacity(slots),
     onError: () => process.stderr.write('{"event":"worker_lifecycle_error"}\n'),
   });
-  const ctx = { store, supervisor, agentDir, projectLaunch, projectLaunchBindings: bindings,
+  const { ProviderManager } = await import('../daemon/providers.js');
+  const providers = new ProviderManager(agentDir, () => projectLaunch.invalidate(), () => supervisor.protection());
+  bindings.onChange((projectId) => providers.invalidateProject(projectId));
+  const ctx = { store, supervisor, agentDir, providers, projectLaunch, projectLaunchBindings: bindings,
     unavailableProjects, accepting: () => !stopping };
   const link: RelayLink = new RelayLink(url, ctx, proxy);
   const service = await serveLocal(store.root, (cmd) => executeLocal(ctx, cmd, link));

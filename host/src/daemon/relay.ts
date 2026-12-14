@@ -149,6 +149,7 @@ export class RelayLink {
   }
 
   revoke(owner: string): void {
+    this.ctx.providers?.revoke(owner);
     this.revocations.delete(owner);
     this.failPendingOutputs(owner);
     for (const [key, subscription] of this.pushSubscriptions) {

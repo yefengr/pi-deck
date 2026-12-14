@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import type { CreateAgentSessionServicesOptions, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Sdk } from './runtime.js';
 
-const PACKAGE = '@yefengr/pi-worktree';
+const PACKAGES = ['@yefengr/pi-worktree','@yefengr/pi-provider-manager'];
 type Settings = ReturnType<SettingsManager['getGlobalSettings']>;
 type LoaderOptions = NonNullable<CreateAgentSessionServicesOptions['resourceLoaderOptions']>;
 
@@ -16,7 +16,7 @@ function isWorktreePackage(path: string): boolean {
     while (dir !== dirname(dir)) {
       try {
         const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-        if (manifest.name) return manifest.name === PACKAGE;
+        if (manifest.name) return PACKAGES.includes(manifest.name);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
       }
@@ -39,7 +39,7 @@ export function worktreeLoader(sdk: Sdk, cwd: string, agentDir: string, settings
       const source = typeof pkg === 'string' ? pkg : pkg.source;
       if (source.startsWith('npm:')) {
         const spec = source.slice('npm:'.length).trim();
-        return spec !== PACKAGE && !spec.startsWith(`${PACKAGE}@`);
+        return !PACKAGES.some(name=>spec===name||spec.startsWith(`${name}@`));
       }
       const path = resolver.getInstalledPath(source, scope);
       return !path || !isWorktreePackage(path);

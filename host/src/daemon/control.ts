@@ -12,6 +12,8 @@ export interface ControlContext {
   supervisor: Supervisor;
   unavailableProjects: ReadonlySet<string>;
   accepting: () => boolean;
+  projectLaunchBindings?: import('./project-launch-bindings.js').ProjectLaunchBindings;
+  providers?: import('./providers.js').ProviderManager;
   projectLaunch?: ProjectLaunchInspector;
 }
 
@@ -78,6 +80,22 @@ export async function executeControl(ctx: ControlContext, owner: string, request
   try {
     assertControlOwner(ctx, owner);
     switch (request.type) {
+      case 'provider_manage': {
+        const bindings = ctx.projectLaunchBindings;
+        if (!ctx.providers || !bindings || ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
+        const { binding, directory } = bindings.require(request.project_id);
+        directory.close();
+        const check = () => {
+          assertControlOwner(ctx, owner);
+          if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
+          bindings.check(request.project_id, binding);
+        };
+        const result = await ctx.providers.run(owner, request.channel_id, request.project_id, request.operation, signal, check);
+        check();
+        const response = {...ok,type:'provider_manage_result' as const,result};
+        if (!controlResponseFitsRelayFrame(response)) throw new DeckError('capacity');
+        return response;
+      }
       case 'list_projects':
         return { ...ok, type: 'list_projects_result', result: page(store.state.projects.map(({ project_id, name }) => ({ project_id, name })), (item) => item.project_id, request.cursor) };
       case 'list_slots':

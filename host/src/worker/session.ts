@@ -1,3 +1,4 @@
+import { managers } from './runtime.js';
 import { createHash } from 'node:crypto';
 import type { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { decodeClientFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
@@ -30,6 +31,17 @@ export function unsupportedUiNotice(frame: ClientFrame): ServerFrame {
 
 export async function executeSession(runtime: AgentSessionRuntime, frame: ClientFrame, owner: string, leaf: string | null = null, advanced = false): Promise<ServerFrame> {
   const session = runtime.session;
+  const manager = managers.get(session);
+  async function availableModels(){
+    const patterns = session.settingsManager.getEnabledModels();
+    const {resolveModelScopeWithDiagnostics} = await import('@earendil-works/pi-coding-agent');
+    const all = patterns?.length ? (await resolveModelScopeWithDiagnostics(patterns,runtime.services.modelRuntime)).scopedModels.map(({model})=>model) : await runtime.services.modelRuntime.getAvailable();
+    const managed = await manager?.available();
+    return all.filter((model) => {
+      if (model.provider === 'pm') return managed?.has(model.id);
+      return model.provider !== 'openai-codex' && !model.provider.startsWith('pm-line-');
+    });
+  }
   const direct = { protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id };
   if (frame.type === 'session_hello') {
     return { ...direct, type: 'session_ready', session_id: session.sessionId, leaf_id: null, head_seq: 0,
@@ -52,12 +64,16 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       return { ...direct, type: 'user_message_status', session_id: session.sessionId, leaf_id: null, client_request_id: frame.client_request_id, status: 'unknown_delivery' };
     case 'extension_info_request':
       return advanced ? { ...direct, type: 'extension_info', version: SDK_VERSION } : sessionError(frame, UNSUPPORTED, '当前未接通此能力');
+    case 'provider_select': {
+      if(!manager||session.isStreaming)return sessionError(frame,'invalid_message','当前无法切换分组');
+      try {await manager.select(frame.provider_selection);return {...direct,type:'action_ok',action:'provider_select',provider_binding:await manager.binding()};}
+      catch{return {...direct,type:'action_error',action:'provider_select',error:'分组不可用，请检查当前模型并刷新配置'};}
+    }
     case 'list_models': {
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
-      const scoped = session.scopedModels.map(({ model }) => model);
-      const available = scoped.length ? scoped : await runtime.services.modelRuntime.getAvailable();
+      const available=await availableModels();
       const current = session.model;
-      return { ...direct, type: 'models_list', models: available.slice(0, MODEL_LIST_LIMIT).map(wireModel),
+      return { ...direct, type: 'models_list', provider_binding:await manager?.binding(), models: available.slice(0, MODEL_LIST_LIMIT).map(wireModel),
         ...(current ? { current: wireModel(current) } : {}), thinking_level: session.thinkingLevel,
         ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
           ? { available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] } : {}) };
@@ -68,14 +84,13 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       return { ...direct, type: 'action_ok', action: 'thinking_set', thinking_level: session.thinkingLevel };
     }
     case 'model_set': {
-      const scoped = session.scopedModels.map(({ model }) => model);
-      const models = scoped.length ? scoped : await runtime.services.modelRuntime.getAvailable(frame.provider);
+      const models=await availableModels();
       const model = models.find((value) => value.provider === frame.provider && value.id === frame.model_id);
       if (!model) return sessionError(frame, 'invalid_message', '所选模型不可用');
       await session.setModel(model, { persist: true });
       const includeThinkingLevels = advanced && frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY;
       const current = session.model;
-      return { ...direct, type: 'action_ok', action: 'model_set', thinking_level: session.thinkingLevel,
+      return { ...direct, type: 'action_ok', action: 'model_set', provider_binding:await manager?.binding(), thinking_level: session.thinkingLevel,
         model: wireModel(includeThinkingLevels && current ? current : model),
         ...(includeThinkingLevels ? { available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] } : {}) };
     }

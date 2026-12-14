@@ -16,6 +16,7 @@ import { isAttachmentFrame, isFileFrame, SessionResources } from './session-reso
 import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
 import { TimelineRuntime, type Correlation, type TimelineStarted } from './timeline/runtime.js';
+import { managers } from './runtime.js';
 import { SessionStatusExtensions, readSessionStatus, readStatusBranch } from './timeline/session-status-data.js';
 import { SessionStatusService, type StatusBinding } from './timeline/session-status-service.js';
 import { ToolDetailService } from './timeline/tool_detail_service.js';
@@ -97,9 +98,15 @@ export class WorkerConversation {
     this.timeline.attach(session.sessionManager);
     this.history = new TimelineHistoryPager(session.sessionManager, () => this.timeline.recover(session.sessionManager));
     this.requestScope = new TimelineRequestScope(session.sessionManager);
-    this.statusService = new SessionStatusService(async () => readSessionStatus(session,
-      session.settingsManager.getCompactionSettings(session.model).enabled, this.statusExtensions.snapshot(),
-      await readStatusBranch(session.sessionManager.getCwd())));
+    this.statusService = new SessionStatusService(async () => {
+      const [branch, binding] = await Promise.all([
+        readStatusBranch(session.sessionManager.getCwd()), managers.get(session)?.binding(),
+      ]);
+      const snapshot = readSessionStatus(session, session.settingsManager.getCompactionSettings(session.model).enabled,
+        this.statusExtensions.snapshot(), branch);
+      if (binding) snapshot.status.provider_binding = binding;
+      return snapshot;
+    });
     const valid = (frame: { channel_id: string; session_id: string }) => this.channels.get(frame.channel_id)?.advanced === true
       && frame.session_id === this.session.sessionId;
     this.statusBinding = this.statusService.bind(valid, (frame) => this.pushToChannel(frame));
@@ -347,7 +354,7 @@ export class WorkerConversation {
     if (!channel.advanced) {
       if (this.reloadTask && frame.session_id === this.session.sessionId && 'leaf_id' in frame && frame.leaf_id === null) {
         if (frame.type === 'user_message') return this.reloadDeliveryRejected(frame, null);
-        if (frame.type === 'model_set') return sessionError(frame, 'unsupported_type', SESSION_RELOAD_BUSY);
+        if (frame.type === 'provider_select' || frame.type === 'model_set') return sessionError(frame, 'unsupported_type', SESSION_RELOAD_BUSY);
       }
       return;
     }
@@ -368,7 +375,7 @@ export class WorkerConversation {
         ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
     }
     if (frame.type === 'session_reload') return this.startReload(frame, owner);
-    if (this.reloadTask && (frame.type === 'list_commands' || frame.type === 'list_models' || frame.type === 'model_set'
+    if (this.reloadTask && (frame.type === 'list_commands' || frame.type === 'list_models' || frame.type === 'provider_select' || frame.type === 'model_set'
       || frame.type === 'thinking_set' || frame.type === 'session_name_set')) return sessionError(frame, 'unsupported_type', SESSION_RELOAD_BUSY);
     if (frame.type === 'list_commands') return { ...direct, type: 'commands_list', ...listCommands(this.session) };
     if (frame.type === 'user_message_status_request') return this.status(frame, this.knownReceipt(owner, frame.client_request_id));

@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
 import { thinkingLevelSchema } from '@pi-deck/protocol/session';
+import { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
 import { registerDeckWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
@@ -13,6 +14,8 @@ import { resourceLoadFailed } from './session-reload.js';
 
 export type WorkerInit = Omit<Extract<ParentMessage, { type: 'init' }>, 'type'>;
 export type Sdk = typeof import('@earendil-works/pi-coding-agent');
+
+export const managers = new WeakMap<AgentSession, ReturnType<typeof createManagedProvider>>();
 
 export class MissingCredentials extends Error {}
 
@@ -76,6 +79,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       configureModelProxy(settingsManager.getGlobalSettings().httpProxy);
       proxyInitialized = true;
     }
+    const manager=createManagedProvider(agentDir,sessionManager===fresh?init.providerSelection:undefined);
     const services = await sdk.createAgentSessionServices({
       cwd, agentDir, settingsManager,
       // 宿主持有总线，先绑定再加载扩展；/reload 仅注销旧扩展的订阅，不会注销宿主。
@@ -84,6 +88,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
         eventBus: hooks.workspace.bus(sdk, nextId),
         extensionFactories: [
           registerDeckWorktree,
+          { name: 'pi-provider-manager', builtin: true, replaceable: false, factory: manager.extension },
           { name: 'pi-deck-delivery', builtin: true, replaceable: false, factory: (pi) => {
             pi.on('input', (event) => { hooks.input?.(event.source); });
             if (hooks.publication) pi.registerTool(createPublishFileTool(hooks.publication));
@@ -106,6 +111,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       selection = { model, thinkingLevel: thinkingLevelSchema.parse(target.thinking) };
     }
     const resolved = await sdk.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, scopedModels, ...selection });
+    managers.set(resolved.session,manager);
     if (target && !matchesDelegation(resolved.session, target)) {
       resolved.session.dispose();
       throw new Error('unsupported delegation');

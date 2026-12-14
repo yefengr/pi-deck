@@ -21,7 +21,7 @@ type StartProgress = (requestId: string | null, rejection?: SessionControlErrorC
 
 export type SessionLauncher = {
   busy: boolean;
-  start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string) => Promise<SlotSummary | null>;
+  start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string,selection?:import("@pi-deck/protocol/control").ProviderSelection) => Promise<SlotSummary | null>;
   checkStart: (deviceId: string, requestId: string) => Promise<void>;
   resume: (deviceId: string, slot: SlotSummary) => Promise<SlotSummary | null>;
   stop: (deviceId: string, slot: SlotSummary) => Promise<void>;
@@ -214,7 +214,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     }
   });
 
-  const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: StartProgress, resumeProjectId?: string): Promise<SlotSummary | null> => {
+  const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: StartProgress, resumeProjectId?: string,selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<SlotSummary | null> => {
     const binding = bind(intent.deviceId);
     if (!binding) return null;
     try {
@@ -229,7 +229,7 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       let timedOut = false;
       try {
         const result = entry.operation === "start_slot"
-          ? await binding.client.startSlot(entry.projectId!, entry.requestId, entry.worktreeId)
+          ? await binding.client.startSlot(entry.projectId!, entry.requestId, entry.worktreeId,selection)
           : await binding.client.resumeSlot(entry.slotId!, entry.sessionId!, entry.requestId);
         const active = currentOptions(binding);
         if (!active) return null;
@@ -261,8 +261,8 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     return null;
   }, [bind, currentOptions, handleDirectFailure, queryBound, refresh, settle, track]);
 
-  const start = useCallback((deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string) =>
-    mutate({ deviceId, operation: "start_slot", projectId, worktreeId }, onUnsettled), [mutate]);
+  const start = useCallback((deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string,selection?:import("@pi-deck/protocol/control").ProviderSelection) =>
+    mutate({ deviceId, operation: "start_slot", projectId, worktreeId }, onUnsettled,undefined,selection), [mutate]);
   const checkStart = useCallback(async (deviceId: string, requestId: string) => {
     const binding = bind(deviceId);
     if (!binding) return;

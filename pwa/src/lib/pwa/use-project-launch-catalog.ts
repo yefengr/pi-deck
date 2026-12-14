@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { LaunchWireCommand, LaunchWireModel } from "@pi-deck/protocol/control";
 import { ControlResponseError, type ControlClient } from "../control/control-client";
 
-type LaunchScope = Readonly<{ deviceId: string; controlRuntimeId: string; projectId: string }>;
+type LaunchScope = Readonly<{ selection?:import("@pi-deck/protocol/control").ProviderSelection; version?:number; deviceId: string; controlRuntimeId: string; projectId: string }>;
 type GetControlClient = (deviceId: string) => ControlClient | null;
 type ReadStatus = "idle" | "loading" | "ready" | "error";
 type Launch = Awaited<ReturnType<ControlClient["inspectProjectLaunch"]>>;
@@ -39,7 +39,7 @@ const EMPTY_CATALOG: Catalog = {
 };
 
 function sameScope(a: LaunchScope | null, b: LaunchScope | null): boolean {
-  return a === b || Boolean(a && b && a.deviceId === b.deviceId && a.controlRuntimeId === b.controlRuntimeId && a.projectId === b.projectId);
+  return a === b || Boolean(a && b && a.deviceId === b.deviceId && a.controlRuntimeId === b.controlRuntimeId && a.projectId === b.projectId&&a.selection===b.selection&&a.version===b.version);
 }
 
 function loadCatalog(
@@ -47,7 +47,7 @@ function loadCatalog(
   client: ControlClient,
   selectionSeq: number,
   isCurrent: () => boolean,
-  publish: (catalog: Catalog) => void,
+  publish: (catalog: Catalog) => void, selection?:import("@pi-deck/protocol/control").ProviderSelection,
 ): void {
   let nextCursor: string | undefined;
   let catalog: Catalog = {
@@ -69,7 +69,7 @@ function loadCatalog(
   async function inspect(): Promise<void> {
     update({ launchStatus: "loading" });
     try {
-      const launch = await client.inspectProjectLaunch(projectId);
+      const launch = selection ? await client.inspectProjectLaunch(projectId, selection) : await client.inspectProjectLaunch(projectId);
       if (isCurrent()) update({ launch, launchStatus: "ready" });
     } catch {
       if (isCurrent()) update({ launchStatus: "error" });
@@ -82,13 +82,13 @@ function loadCatalog(
     try {
       let page;
       try {
-        page = await client.listProjectModels(projectId, cursor);
+        page = selection ? await client.listProjectModels(projectId, cursor, selection) : await client.listProjectModels(projectId, cursor);
       } catch (reason) {
         if (!isCurrent()) return;
         if (cursor === undefined || !(reason instanceof ControlResponseError) || reason.code !== "invalid_cursor") throw reason;
         cursor = nextCursor = undefined;
         update({ models: [], modelsHasMore: false });
-        page = await client.listProjectModels(projectId);
+        page = selection ? await client.listProjectModels(projectId, undefined, selection) : await client.listProjectModels(projectId);
       }
       if (!isCurrent()) return;
       const models = cursor === undefined ? page.items : [...new Map(
@@ -140,7 +140,7 @@ export function useProjectLaunchCatalog(scope: LaunchScope | null, getControlCli
       return;
     }
     const isCurrent = () => mounted.current && binding.current === next && getClient.current(scope.deviceId) === client;
-    loadCatalog(scope.projectId, client, next.selectionSeq, isCurrent, publish);
+    loadCatalog(scope.projectId, client, next.selectionSeq, isCurrent, publish,scope.selection);
   });
 
   return sameScope(scope, snapshot.scope) ? snapshot.catalog : { ...EMPTY_CATALOG, selectionSeq: snapshot.catalog.selectionSeq + 1 };

@@ -1,3 +1,4 @@
+import { providerSelectionSchema } from '@pi-deck/protocol/control';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -5,7 +6,7 @@ import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-codin
 import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
 import { encodeServerFrameV2, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 import { delegationSchema, SESSION_BYTES, worktreeTaskSchema, type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
-import { bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
+import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError, unsupportedUiNotice } from './session.js';
 import { WorkerConversation } from './conversation.js';
 import { WorkspaceLifecycle } from './workspace-lifecycle.js';
@@ -18,7 +19,7 @@ const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
 const ownerId = z.string().length(44);
 const ipc = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('init'), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
+  z.strictObject({ type: z.literal('init'), providerSelection:providerSelectionSchema.optional(), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
     delegation: delegationSchema.optional() }),
   z.strictObject({ type: z.literal('worktree_reply'), id: z.uuid(), text: z.string().min(1).max(SESSION_BYTES),
     details: z.record(z.string(), z.unknown()).optional() }),
@@ -162,7 +163,9 @@ class Worker {
       },
     });
     if (this.stopping) return;
-    if (!this.runtime.session.model) throw new MissingCredentials();
+    if (!this.runtime.session.model || this.runtime.session.model.provider==='openai-codex') throw new MissingCredentials();
+    const binding=await this.reportProvider();
+    if(this.init?.providerSelection && (binding?.stale||binding?.groupId!==this.init.providerSelection.groupId))throw new MissingCredentials();
     if (init.delegation && !matchesDelegation(this.runtime.session, init.delegation)) throw new Error('delegation changed');
     this.ready = true;
     const sessionName = readSessionName(this.runtime.session);
@@ -210,7 +213,7 @@ class Worker {
           result = await executeSession(this.runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
         }
       } catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
-      if (result?.type === 'action_ok' && result.action === 'model_set') conversation?.modelChanged();
+      if (result?.type === 'action_ok') {await this.reportProvider();if(result.action==='model_set'||result.action==='provider_select')conversation?.modelChanged();}
       if (active.unsupportedUi) {
         if (result?.type === 'action_ok' && result.action === 'session_new') {
           const notifyReplacement = active.afterResult;
@@ -223,6 +226,13 @@ class Worker {
     } finally { await this.finish(active, ct); }
   }
 
+  private async reportProvider(){
+    const session=this.runtime?.session;
+    if(!session)return;
+    const binding=await managers.get(session)?.binding();
+    if(binding)await this.send({type:'provider_state',groupId:binding.groupId,modelId:session.model?.provider==='pm'?session.model.id:''});
+    return binding;
+  }
   private async rebindConversation(session: AgentSession): Promise<void> {
     const previous = this.conversation;
     const next = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
