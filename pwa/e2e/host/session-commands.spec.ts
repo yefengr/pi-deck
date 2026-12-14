@@ -73,6 +73,10 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
       await composer.fill(`历史样本 ${index}: ${"保留最近上下文 ".repeat(100)}`);
       await send.click();
       await expect.poll(endCount).toBeGreaterThan(before);
+      // 收到 run_end 时，发送长消息后的输入框可能仍在收起。等页面完成本轮更新再填写下一条。
+      await expect(timeline.getByText("local fixture", { exact: true })).toHaveCount(index + 2);
+      await expect(page.locator(".pwa-chat-footer[data-own-send]")).toHaveCount(0);
+      await expect(composer).toHaveValue("");
     }
     const draft = `/compact ${COMPACT_INSTRUCTIONS}`;
     await composer.fill(draft);
