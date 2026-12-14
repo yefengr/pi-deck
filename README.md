@@ -11,16 +11,19 @@ Pi Deck 通过 PWA 使用已配对电脑上的 Pi 会话。在线与离线会话
 
 ## 本地验证
 
-创建或更新 PR 时，先提交改动。除下述纯计划文档外，在干净检出上使用 `.node-version` 指定的 Node 启动本机验证；获准推送后，可同时推送该提交并创建或更新 PR，让 GitHub Actions 并行验证。按改动范围二选一：
+创建或更新 PR 时，先提交改动。除下述纯 Markdown 文档外，在干净检出上使用 `.node-version` 指定的 Node 启动本机验证；获准推送后，可同时推送该提交并创建或更新 PR，让 GitHub Actions 并行验证。按改动范围二选一：
 
 - 日常改动用 `pnpm verify:macos:pr`：验证快捷键、焦点与设置转场的定向浏览器回归（包含已知竞态）、Host 测试、真实 Host E2E 和仓库外安装冒烟。
 - 发布前，或改动布局、动画、Host 运行时或依赖时，改跑 `pnpm verify:macos`：构建后先验证协议、Relay 和 Host，再分组并行跑 PWA 单测、脚本测试、工作区浏览器测试和两套 E2E。全部通过后再做仓库外安装冒烟。完整模式通过后，无需为同一提交重复跑定向模式。
 
 **合并前**在 PR 中记录本机命令输出的提交 SHA、模式、结果和用时。核对它与最新 PR head 一致，并确认该版本的 [Verify](.github/workflows/verify.yml) 中 `Verify plan` 及五个 Linux 作业（`Core` 和 `Browser` 的 `e2e`、`app`、`layout`、`remaining` 四组）全部通过。必需结果缺失、失败或被取消都不能合并；更新提交后重新验证。GitHub 不自动识别本机结果。
 
-**纯计划文档例外**：仅增删改 `docs/ROADMAP.md`、`docs/BACKLOG.md`、`docs/plans/active/` 或 `docs/plans/completed/` 直属的普通非可执行 `.md` 文件时，PR 和 `main` 只做范围检查。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`，可免本机业务测试。改名同时检查新旧路径；混入其他文件、协议夹具、截图或无法确认范围时，按普通 PR 验证。不要用 `[skip ci]` 绕过范围检查。
+**纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 和 `main` 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`，此时免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
 
-**合入 `main` 后**，单次 squash 合入仅在同仓、同基线的 PR 已于合并前完整通过、各组检出的合并预览一致且其 Git tree 与实际合入完全相同时复用（`reuse`）。涉及 `host/package.json`、`.github/` 或验证分流脚本与测试，或缺少可信证据时仍跑全套（`full`）。需要强制全量时在 Actions 手动运行 Verify。复用不替代[正式发布验收](docs/DEPLOYMENT.md)。
+- 本机先运行 `git fetch origin main`，再运行 `pnpm verify:macos:pr`。脚本从 `origin/main` 与当前提交的共同祖先检查整个分支。识别为 `docs` 时不安装依赖或浏览器；缺失基线、浅检出或空差异仍走 `pr`。`pnpm verify:macos`、Actions 手动触发和重跑始终执行完整验证。
+- 可单独运行 `node scripts/lib/verify-doc-links.mjs`。它检查 **HEAD 中全部文档** 的相对链接、图片和 Markdown 标题锚点，能发现未改动页面指向已删除目标的情况。检查按仓库常用的单行 Markdown 链接和 `#` 标题语法执行，不请求外部网址、不验证站点绝对路由。断链会使验证失败。
+
+**合入 `main` 后**，单次 squash 合入仅在同仓、同基线的 PR 已于合并前完整通过、各组检出的合并预览一致且其 Git tree 与实际合入完全相同时复用（`reuse`）。涉及 `host/package.json`、`.github/` 下的配置与脚本、验证分流脚本与测试，或缺少可信证据时仍跑全套（`full`）。需要强制全量时在 Actions 手动运行 Verify。复用不替代[正式发布验收](docs/DEPLOYMENT.md)。
 
 单独运行本地检查时，使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
 

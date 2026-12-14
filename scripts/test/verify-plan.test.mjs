@@ -125,8 +125,8 @@ test('普通 PR 和 Host 发布候选不查询复用凭据', async t => {
   }
 });
 
-test('仅计划文档：push 与 PR 都走快速通道，手动验证仍跑全套；核对 CLI 输出', async t => {
-  const { push, pull, cwd, git, env, plan, calls } = fixture(t, 'docs/BACKLOG.md');
+test('包级 Markdown：push 与 PR 都走快速通道，手动验证仍跑全套；核对 CLI 输出', async t => {
+  const { push, pull, cwd, git, env, plan, calls } = fixture(t, 'host/README.md');
   assert.equal((await plan(push)).mode, 'docs');
   assert.equal((await plan({ ...push, event: 'workflow_dispatch' })).mode, 'full');
   git('checkout', '-q', '--detach', pull.sha);
@@ -142,6 +142,6 @@ test('仅计划文档：push 与 PR 都走快速通道，手动验证仍跑全�
         GITHUB_REF: ref, GITHUB_SHA: pull.sha, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ATTEMPT: attempt },
     });
   }
-  assert.equal(readFileSync(output, 'utf8'), 'skip=true\nskip=false\n');
+  assert.equal(readFileSync(output, 'utf8'), 'mode=docs\nmode=full\n');
   assert.match(readFileSync(summary, 'utf8'), /\*\*docs\*\*.*\n.*\*\*full\*\*/);
 });

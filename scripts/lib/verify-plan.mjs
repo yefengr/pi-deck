@@ -84,7 +84,7 @@ export async function verificationPlan(context, { cwd = process.cwd(), api = git
     if (attempt !== '1' || (!isPR && !isPush)) return full('手动、重跑或非常规事件');
     const range = isPR ? { sha, base: pr.base.sha, head: pr.head.sha } : { sha, base: payload.before };
     const scope = classifyCheckout(range, cwd);
-    if (scope === 'docs') return { mode: 'docs', reason: '仅路线图、候选清单或计划 Markdown 变更' };
+    if (scope === 'docs') return { mode: 'docs', reason: '仅普通 Markdown 文档变更' };
     if (scope !== 'code' || !isPush) return full('PR 代码、发版、验证配置或无法确认变更范围');
     return await checkPreviousRun(context, cwd, api);
   } catch {
@@ -103,5 +103,5 @@ if (import.meta.main) {
   const summary = `Verify **${mode}**：${reason}`;
   console.log(summary);
   appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`);
-  appendFileSync(env.GITHUB_OUTPUT, `skip=${mode === 'docs' || mode === 'reuse'}\n`);
+  appendFileSync(env.GITHUB_OUTPUT, `mode=${mode}\n`);
 }

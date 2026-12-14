@@ -50,19 +50,25 @@ NODE
 require_clean_checkout
 commit=$(git rev-parse HEAD)
 started=$SECONDS
+if [[ "$mode" == pr && "$(node scripts/lib/verify-changes.mjs "$commit")" == docs ]]; then
+  mode=docs
+fi
 printf '开始 macOS 验证：%s (%s, %s)\n' "$commit" "$(uname -m)" "$mode"
 
-# 与原 GitHub macOS 作业使用相同的测试模式，预览 E2E 保持单 worker。
-export CI=true
-pnpm install --frozen-lockfile
-pnpm --filter pwa exec playwright install chromium
+node scripts/lib/verify-doc-links.mjs
+if [[ "$mode" != docs ]]; then
+  # 纯文档不安装工作区依赖、Chromium，也不做仓库外安装冒烟。
+  export CI=true
+  pnpm install --frozen-lockfile
+  pnpm --filter pwa exec playwright install chromium
+fi
 if [[ "$mode" == pr ]]; then
   # 一次构建为浏览器回归、Host 测试和真实 Host E2E 准备产物。
   pnpm build
   run_pr_browser_tests
   pnpm --filter @yefengr/pi-deck test
   pnpm --filter pwa test:e2e:host
-else
+elif [[ "$mode" == full ]]; then
   pnpm typecheck
   pnpm lint
   pnpm build
@@ -71,7 +77,9 @@ else
   # 打包冒烟会重建 dist，必须等所有使用本次构建的测试退出。
   node scripts/lib/verify-macos-tests.mjs
 fi
-node host/test/manual/packed-host-smoke.mjs --prefetch
+if [[ "$mode" != docs ]]; then
+  node host/test/manual/packed-host-smoke.mjs --prefetch
+fi
 git diff --check
 
 require_clean_checkout

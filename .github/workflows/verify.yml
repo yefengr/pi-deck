@@ -24,7 +24,7 @@ jobs:
       actions: read
       pull-requests: read
     outputs:
-      skip: ${{ steps.plan.outputs.skip }}
+      mode: ${{ steps.plan.outputs.mode }}
     steps:
       - name: Checkout ${{ github.ref }} @ ${{ github.sha }}
         uses: actions/checkout@v7
@@ -40,12 +40,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: node scripts/lib/verify-plan.mjs
+      - name: Check local Markdown links
+        run: node scripts/lib/verify-doc-links.mjs
 
   core:
     name: Core (ubuntu-24.04)
     needs: plan
-    # 只有成功的明确分流才跳过。判定异常或缺失输出时仍执行全套，取消除外。
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.skip != 'true') }}
+    # 断链使 plan 失败并阻止合并，但已确认为纯文档时无须补跑业务测试。缺少分流结果仍全量。
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && (needs.plan.result != 'success' || needs.plan.outputs.mode != 'reuse') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -76,7 +78,7 @@ jobs:
   browser:
     name: Browser (ubuntu-24.04, ${{ matrix.suite }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.skip != 'true') }}
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && (needs.plan.result != 'success' || needs.plan.outputs.mode != 'reuse') }}
     strategy:
       fail-fast: false
       matrix:
