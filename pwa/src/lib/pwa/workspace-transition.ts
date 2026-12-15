@@ -21,7 +21,6 @@ const key = (scope: TimelineScope) => JSON.stringify([scope.deviceId, scope.endp
 export class WorkspaceTransition {
   private started?: { source: TimelineScope; id: string };
   private receipt?: Receipt;
-  private continuation?: { target: StopTarget; group: string };
 
   constructor(private readonly ui: {
     busy(value: boolean): void;
@@ -32,12 +31,7 @@ export class WorkspaceTransition {
     return !!this.started && matchesStopTarget(this.started.source, target);
   }
 
-  currentGroup(scope: TimelineScope) {
-    return this.continuation && matchesStopTarget(this.continuation.target, scope) ? this.continuation.group : null;
-  }
-
   disconnect(preserveReplacement = false) {
-    this.continuation = undefined;
     if (preserveReplacement && this.receipt && !this.receipt.confirmed) return;
     this.receipt = undefined;
     this.started = undefined;
@@ -53,11 +47,7 @@ export class WorkspaceTransition {
           receipt.frame.session_id !== frame.session_id || receipt.frame.target_session_id !== frame.target_session_id ||
           receipt.frame.continuation === frame.continuation || receipt.frame.continuation === "failed") return;
       receipt.frame = frame;
-      if (receipt.confirmed) {
-        this.continuation = frame.continuation === "started"
-          ? { target: { ...receipt.source, sessionId: frame.target_session_id }, group: frame.operation_id } : undefined;
-        this.report(receipt);
-      }
+      if (receipt.confirmed) this.report(receipt);
       return;
     }
     if (!scope || !matchesStopTarget(scope, endpoint) || scope.sessionId !== frame.session_id ||
@@ -86,19 +76,16 @@ export class WorkspaceTransition {
   }
 
   ready(scope: TimelineScope, previous: string | undefined, files: AttachmentComposer,
-    drafts: Drafts, versions: ReadonlyMap<string, number>, commit: (value: Drafts) => void, group?: string) {
+    drafts: Drafts, versions: ReadonlyMap<string, number>, commit: (value: Drafts) => void) {
     const receipt = this.receipt;
     if (!receipt || receipt.confirmed || previous !== receipt.source.sessionId || receipt.frame.target_session_id !== scope.sessionId ||
         receipt.source.selfSenderRef !== scope.selfSenderRef || !matchesStopTarget(receipt.source, { ...scope, sessionId: previous })) {
       this.disconnect();
-      if (group) this.continuation = { target: scope, group };
       return false;
     }
     this.started = undefined;
     this.ui.busy(false);
     receipt.confirmed = true;
-    const activeGroup = group ?? (receipt.frame.continuation === "started" ? receipt.frame.operation_id : undefined);
-    if (activeGroup) this.continuation = { target: scope, group: activeGroup };
     const draft = receipt.draft;
     delete receipt.draft;
     if (draft) {

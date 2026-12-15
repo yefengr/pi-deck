@@ -1,4 +1,5 @@
 import Dexie from "dexie";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, attachmentMessageBindingSchema } from "@pi-deck/protocol/session";
 import { preserveToolInline } from "./tool-details-inline";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { getPwaDatabase, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
@@ -177,16 +178,62 @@ async function clearScopeInTransaction(scope: TimelineScope): Promise<void> {
   ]);
 }
 
-export async function loadTimeline(scope: TimelineScope, onFirstUserPreviewChanged?: () => void): Promise<TimelineEvent[]> {
-  const read = async () => selectPersistableTimelineEvents(scope, (await recordsForScope(scope)).map((record) => record.event));
-  if (!onFirstUserPreviewChanged) return read();
+export type TimelineWindow = { start?: number; end?: number; limit: number; forward?: boolean; preview?: boolean; related?: Map<string, TimelineEvent> };
+
+/** 只查当前页用户消息对应的绑定及元数据；是否允许展示仍由 projectAttachmentMetadata 判定。 */
+export async function readAttachments(scope: TimelineScope, rows: TimelineEvent[], related: Map<string, TimelineEvent>) {
+  const messages = rows.flatMap(event => event.kind === "user" && event.sender_ref ? [[...scopeWhere(scope), event.message_id]] : []);
+  if (!messages.length) return;
+  const table = getPwaDatabase().events;
+  const bindings = await table.where("[deviceId+endpointId+sessionId+event.payload.data.message_id]").anyOf(messages).toArray();
+  const requests = new Set<string>();
+  for (const { event } of bindings) {
+    if (event.kind !== "custom") continue;
+    const payload = event.payload as { custom_type?: string; data?: unknown } | null;
+    if (payload?.custom_type !== ATTACHMENT_MESSAGE_TYPE) continue;
+    const binding = attachmentMessageBindingSchema.safeParse(payload.data);
+    if (!binding.success) continue;
+    related.set(event.event_id, event);
+    requests.add(binding.data.client_request_id);
+  }
+  if (!requests.size) return;
+  const keys = [...requests].map(id => [...scopeWhere(scope), id]);
+  const records = await table.where("[deviceId+endpointId+sessionId+event.payload.data.client_request_id]").anyOf(keys).toArray();
+  for (const { event } of records) {
+    if (event.kind === "custom" && (event.payload as { custom_type?: string } | null)?.custom_type === ATTACHMENT_METADATA_TYPE) related.set(event.event_id, event);
+  }
+}
+
+/** 阅读窗口按复合序号索引定位；只读历史允许跨越浏览器未保存的区间。 */
+async function readWindow(scope: TimelineScope, window: TimelineWindow): Promise<PwaTimelineEventRecord[]> {
+  const { start = 1, end = Number.MAX_SAFE_INTEGER, limit } = window;
+  if (start > end || limit <= 0) return [];
+  const query = getPwaDatabase().events.where("[deviceId+endpointId+sessionId+eventSeq]")
+    .between([...scopeWhere(scope), start], [...scopeWhere(scope), end], true, true);
+  return (window.forward ? query : query.reverse()).limit(limit).toArray();
+}
+
+export async function loadTimeline(scope: TimelineScope, onFirstUserPreviewChanged?: () => void, window?: TimelineWindow): Promise<TimelineEvent[]> {
+  const read = async () => {
+    const records = await (window ? readWindow(scope, window) : recordsForScope(scope));
+    const events = selectPersistableTimelineEvents(scope, records.map(record => record.event));
+    if (window?.related) await readAttachments(scope, events, window.related);
+    return events;
+  };
   const db = getPwaDatabase();
+  if (window?.preview) {
+    return db.transaction("r", [db.events, db.sessions], async () => {
+      const summary = await db.sessions.get(makeTimelineScopeId(scope));
+      return !summary || summary.branchCheckpoint ? [] : read();
+    });
+  }
+  if (!onFirstUserPreviewChanged) return read();
   let loaded: TimelineEvent[] | undefined;
   let changed = false;
   try {
     await db.transaction("rw", [db.events, db.sessions], async () => {
       const events = loaded = await read();
-      if (events[0]?.event_seq !== 1) return;
+      if (events[0]?.event_seq !== 1 || (window && events.some((event, index) => event.event_seq !== index + 1))) return;
       const session = await db.sessions.get(makeTimelineScopeId(scope));
       if (!session || session.firstUserPreviewState?.settled) return;
       const previous = session.firstUserPreviewState;

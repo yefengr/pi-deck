@@ -78,7 +78,8 @@ test("file and image remove badges use neutral theme colors without shrinking th
     await expect.element(buttons[0]!).toHaveFocus();
     await userEvent.keyboard("{Tab}");
     await expect.element(buttons[1]!).toHaveFocus();
-    const focus = getComputedStyle(buttons[1]!.element());
+    const focus = getComputedStyle(buttons[1]!.element(), "::after");
+    expect(focus.content).not.toBe("none");
     expect([focus.outlineStyle, focus.outlineWidth, focus.outlineColor]).toEqual(["solid", "2px", getComputedStyle(probe).outlineColor]);
     await userEvent.keyboard("{Enter}");
     expect(onRemove).toHaveBeenCalledExactlyOnceWith("image");
@@ -86,6 +87,63 @@ test("file and image remove badges use neutral theme colors without shrinking th
     if (previousScheme === null) root.removeAttribute("data-mantine-color-scheme");
     else root.setAttribute("data-mantine-color-scheme", previousScheme);
     await screen.unmount();
+  }
+});
+
+test.each(["light", "dark"])("%s keeps a legible disc and retry over the original image, and file labels clear of the ring", async scheme => {
+  const root = document.documentElement;
+  const previous = root.getAttribute("data-mantine-color-scheme");
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = scheme === "dark" ? "white" : "black";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const url = URL.createObjectURL(await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!))));
+  const media = { ...file, previewUrl: url, fileName: "scene.webm", video: true };
+  const screen = await renderPwa(<Card><ComposerAttachmentTiles items={[
+    { ...media, status: "paused", receivedBytes: 1024 }, { ...media, id: "retry", status: "failed" },
+    { ...file, id: "doc", status: "paused", byteLength: 300900, receivedBytes: 65536 },
+  ]} onRemove={() => {}} onRetry={() => {}} /></Card>);
+  try {
+    root.setAttribute("data-mantine-color-scheme", scheme);
+    const [paused, retry, doc] = document.querySelectorAll<HTMLElement>(".pwa-attachment-tile");
+    await expect.poll(() => paused.querySelector("img")?.naturalWidth).toBeGreaterThan(0);
+    expect(paused.querySelector(".pwa-tile-video")).not.toBeNull();
+    expect(paused.querySelector(".pwa-tile-pause")).not.toBeNull();
+    const panel = getComputedStyle(paused.querySelector(".pwa-attachment-tile-face")!).backgroundColor;
+    expect(getComputedStyle(paused.querySelector(".pwa-attachment-tile-overlay")!).backgroundColor).toContain("0.32");
+    expect(getComputedStyle(paused.querySelector(".pwa-tile-ring")!).backgroundColor).toBe(panel);
+    const retryButton = retry.querySelector(".pwa-attachment-tile-retry")!;
+    await userEvent.hover(doc);
+    await expect.poll(() => getComputedStyle(retryButton, "::before").backgroundColor).toBe(panel);
+    expect(getComputedStyle(retryButton.querySelector("svg")!).boxShadow).toBe("none");
+    if (matchMedia("(hover: hover)").matches) {
+      const probe = document.createElement("span");
+      probe.style.backgroundColor = "var(--pwa-hover)";
+      retry.append(probe);
+      await userEvent.hover(retryButton);
+      await expect.poll(() => getComputedStyle(retryButton, "::before").backgroundColor).toBe(getComputedStyle(probe).backgroundColor);
+    }
+    expect(retry.querySelector('[role="progressbar"]')).toBeNull();
+    doc.style.setProperty("--pwa-text-meta", "16px");
+    doc.style.fontSize = paused.style.fontSize = "21px";
+    const ring = doc.querySelector(".pwa-tile-ring")!.getBoundingClientRect();
+    const pause = doc.querySelector(".pwa-tile-pause")!.getBoundingClientRect();
+    expect.soft(pause.right).toBeLessThan(ring.left);
+    expect.soft(pause.top).toBeGreaterThan(doc.querySelector(".pwa-attachment-tile-ext")!.getBoundingClientRect().bottom);
+    for (const marker of paused.querySelectorAll(".pwa-tile-pause, .pwa-tile-video")) {
+      const box = marker.getBoundingClientRect();
+      const disc = paused.querySelector(".pwa-tile-ring")!.getBoundingClientRect();
+      const x = disc.left + disc.width / 2;
+      expect.soft(Math.hypot(Math.min(Math.abs(x - box.left), Math.abs(x - box.right)), box.top - disc.top - disc.height / 2)).toBeGreaterThan(disc.width / 2);
+    }
+    const size = doc.querySelector<HTMLElement>(".pwa-attachment-tile-size")!;
+    expect(doc.querySelector(".pwa-attachment-tile-ext")!.getBoundingClientRect().bottom).toBeLessThan(ring.top);
+    expect(size.getBoundingClientRect().top).toBeGreaterThan(ring.bottom);
+    expect(size.scrollWidth).toBeLessThanOrEqual(size.clientWidth);
+  } finally {
+    if (previous === null) root.removeAttribute("data-mantine-color-scheme");
+    else root.setAttribute("data-mantine-color-scheme", previous);
+    await screen.unmount(); URL.revokeObjectURL(url);
   }
 });
 

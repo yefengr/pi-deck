@@ -6,11 +6,22 @@ const request = { protocol_version: 2, channel_id: "channel", id: "request", ses
 const model = { id: "model", name: "Model", provider: "provider", reasoning: true, context_window: 100, vision: false };
 
 describe("operation feedback strict contract", () => {
-  test("cancel requires its target run and rejects legacy target_id", () => {
+  test("cancel pins a main run or omits the group for background only", () => {
     const frame = { protocol_version: 2, type: "cancel", id: "cancel", channel_id: "channel", session_id: "session", leaf_id: null };
-    expect(() => decodeClientFrameV2(frame)).toThrow();
+    expect(decodeClientFrameV2(frame)).toEqual(frame);
+    expect(() => decodeClientFrameV2({ ...frame, group_id: "" })).toThrow();
     expect(decodeClientFrameV2({ ...frame, group_id: "run" })).toHaveProperty("group_id", "run");
     expect(() => decodeClientFrameV2({ ...frame, group_id: "run", target_id: "old" })).toThrow();
+  });
+  test("execution snapshots are complete Owner broadcasts, not private receipts", () => {
+    const state = { protocol_version: 2, type: "execution_state", session_id: "session", leaf_id: null, background_active: true };
+    expect(serverFrameTypes.has("execution_state")).toBe(true);
+    for (const fields of [{}, { group_id: "first" }, { background_active: false }]) {
+      expect(decodeServerFrameV2({ ...state, ...fields })).toEqual({ ...state, ...fields });
+    }
+    for (const fields of [{ group_id: null }, { background_active: undefined }, { background_active: 1 }, { target_channel_id: "other" }]) {
+      expect(() => decodeServerFrameV2({ ...state, ...fields })).toThrow();
+    }
   });
   test.each([
     { action: "model_set", model, thinking_level: "low" },

@@ -240,7 +240,7 @@ async function beginColdLaunch(screen: Awaited<ReturnType<typeof renderPwa>>, te
   harness.slots = [slot]; harness.relays[0].emit("control", discovery(true));
   return waitForHello();
 }
-async function completeLaunchUploads(channel: TestChannel) {
+async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledged = false) {
   const answered = new Set<string>();
   const descriptors = new Map<string, AttachmentDescriptor>();
   const received = new Map<string, number>();
@@ -250,11 +250,13 @@ async function completeLaunchUploads(channel: TestChannel) {
       answered.add(request.id);
       const base = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: SESSION, in_reply_to: request.id,
         upload_id: request.upload_id, upload_scope: "launch-lease" };
+      if (firstChunkAcknowledged && (request.type === "attachment_status_request" || (request.type === "attachment_chunk" && request.offset === 0))) continue;
       if (request.type === "attachment_status_request") { channel.emit({ ...base, type: "attachment_error", code: "not_found", retryable: false }); continue; }
       if (request.type === "attachment_begin") {
         descriptors.set(request.upload_id, { attachment_id: crypto.randomUUID(), file_name: request.file_name, byte_length: request.byte_length,
           mime_type: request.mime_type, sha256: request.sha256 });
         received.set(request.upload_id, 0);
+        if (firstChunkAcknowledged) continue;
       }
       if (request.type === "attachment_chunk") received.set(request.upload_id, request.offset + atob(request.data_base64).length);
       const bytes = received.get(request.upload_id) ?? 0;
@@ -273,9 +275,9 @@ async function waitForHello(index = 0) {
   });
   return harness.channels[index];
 }
-function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION, replyTo?: string, headSeq = 0, continuation?: string) {
+function readySession(channel: TestChannel, advanced: boolean, sessionId = SESSION, replyTo?: string, headSeq = 0, group?: string, background = false) {
   const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
-  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: replyTo ?? hello.id, session_id: sessionId, leaf_id: null, head_seq: headSeq, self_sender_ref: "self", ...(continuation && { continuation_group_id: continuation }), ...(advanced ? { tool_details: 1 as const } : {}) });
+  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: replyTo ?? hello.id, session_id: sessionId, leaf_id: null, head_seq: headSeq, self_sender_ref: "self", ...(group && { group_id: group }), ...(advanced ? { tool_details: 1 as const, background_active: background } : {}) });
 }
 function minimalControls(screen: Awaited<ReturnType<typeof renderPwa>>) {
   return screen.getByRole("region", { name: "Basic session controls", exact: true });
@@ -424,6 +426,71 @@ test.each([1440, 320])("workspace identity follows the confirmed slot, including
     readySession(await waitForHello(1), true, NEW_SESSION);
     await expect.poll(() => location()?.title).toBe("test-host · Demo");
     await expect.poll(() => document.querySelector(".pwa-worktree-location")).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+test.each([390, 1440])("background-only stop unlocks on receipt, preserves send, and follows actual exit at %ipx", async width => {
+  await page.viewport(width, 844);
+  const { screen, channel } = await enterSession(true);
+  const input = screen.getByPlaceholder("Message your agent…");
+  const stop = screen.getByRole("button", { name: "Stop current task", exact: true });
+  const stopping = screen.getByRole("button", { name: "Stopping current task", exact: true });
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
+  const background = { protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: "native-record", background_active: true } as const;
+  try {
+    channel.emit({ ...background, session_id: NEW_SESSION });
+    await expect.element(send).toBeDisabled();
+    channel.emit(background);
+    await expect.element(stop).toBeEnabled();
+    await input.fill("my draft");
+    await expect.element(send).toBeEnabled();
+    await input.fill("");
+    await stop.click();
+    await expect.element(stopping).toBeDisabled();
+    const cancel = channel.frames.find(f => f.type === "cancel")!;
+    expect(cancel).not.toHaveProperty("group_id");
+    expect(cancel).toMatchObject({ session_id: SESSION, leaf_id: null });
+    const receipt = { protocol_version: 2, type: "cancelled", target_channel_id: channel.channelId, in_reply_to: cancel.id } as const;
+    channel.emit({ ...receipt, in_reply_to: "old" });
+    await expect.element(stopping).toBeDisabled();
+    channel.emit(receipt);
+    await expect.element(stop).toBeEnabled();
+    channel.emit({ ...background, background_active: false });
+    await expect.element(send).toBeDisabled();
+    expect(channel.frames.filter(f => f.type === "cancel")).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("reconnect and immediate new turns replace old stop targets without resending", async () => {
+  const { screen, channel } = await enterSession(true);
+  const stop = screen.getByRole("button", { name: "Stop current task", exact: true });
+  const stopping = screen.getByRole("button", { name: "Stopping current task", exact: true });
+  const background = { protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, background_active: true } as const;
+  try {
+    channel.emit(background);
+    await stop.click();
+    resetSession(channel);
+    const next = await waitForHello(1);
+    readySession(next, true, SESSION, undefined, 0, undefined, true);
+    await expect.element(stop).toBeEnabled();
+    const cancels = () => next.frames.filter(f => f.type === "cancel");
+    expect(cancels()).toHaveLength(0);
+    await stop.click();
+    next.emit({ ...background, group_id: "first" });
+    await stop.click();
+    expect(cancels()[1].group_id).toBe("first");
+    const ack = (index: number) => next.emit({ protocol_version: 2, type: "cancelled", target_channel_id: next.channelId, in_reply_to: cancels()[index].id });
+    ack(1);
+    await expect.element(stopping).toBeDisabled();
+    next.emit({ ...background, group_id: "second" });
+    await stop.click();
+    expect(cancels()[2].group_id).toBe("second");
+    ack(0);
+    next.emit({ ...background, group_id: "second", background_active: false });
+    await expect.element(stopping).toBeDisabled();
+    next.emit({ ...background, background_active: false });
+    await expect.element(stop).not.toBeInTheDocument();
+    await expect.element(stopping).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
@@ -2908,6 +2975,57 @@ test("cold uploads outlive the control handshake budget while each upload reques
     await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
   } finally { vi.useRealTimers(); await screen.unmount(); }
+});
+
+test("attachment-only launch keeps distinct same-name local previews and maps progress by receipt until takeover", async () => {
+  const screen = await mountNewWorkspace();
+  const revoke = vi.spyOn(URL, "revokeObjectURL");
+  try {
+    const canvas = document.createElement("canvas");
+    const files = ["black", "white"].map((color, index) => {
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const png = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]!), c => c.charCodeAt(0));
+      return new File([png, new Uint8Array((index + 2) * ATTACHMENT_CHUNK_BYTES - png.length)], "same.png", { type: "image/png" });
+    });
+    addColdFiles(files);
+    const sources = () => Array.from(document.querySelectorAll<HTMLImageElement>(".pwa-attachment-tile-image"), image => image.src);
+    await expect.poll(() => new Set(sources()).size).toBe(2);
+    const original = sources();
+    await screen.getByTestId("chat-first-send").click();
+    const bubble = document.querySelector(".pwa-message.user")!;
+    expect(bubble.querySelectorAll(".pwa-attachment-tile")).toHaveLength(2);
+    expect(sources()).toEqual(original);
+    expect(bubble.querySelector("button")).toBeNull();
+    harness.slots = [slot]; harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
+    expect(sources()).toEqual(original);
+    replyAttachmentCapabilities(channel);
+    const requests = () => channel.frames.filter(frame => frame.type === "attachment_status_request");
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    for (const request of requests().reverse()) channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
+      in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
+    const begins = () => channel.frames.filter(frame => frame.type === "attachment_begin");
+    await vi.waitFor(() => expect(begins()).toHaveLength(2));
+    for (const begin of begins()) channel.emit({ protocol_version: 2, type: "attachment_state", target_channel_id: channel.channelId, session_id: SESSION,
+      in_reply_to: begin.id, upload_id: begin.upload_id, upload_scope: "launch-lease", status: "receiving", received_bytes: 0 });
+    const chunks = () => channel.frames.filter(frame => frame.type === "attachment_chunk");
+    await vi.waitFor(() => expect(chunks()).toHaveLength(2));
+    for (const chunk of chunks()) channel.emit({ protocol_version: 2, type: "attachment_state", target_channel_id: channel.channelId, session_id: SESSION,
+      in_reply_to: chunk.id, upload_id: chunk.upload_id, upload_scope: "launch-lease", status: "receiving", received_bytes: atob(chunk.data_base64).length });
+    await expect.poll(() => Array.from(bubble.querySelectorAll('[role="progressbar"]'), el => el.getAttribute("aria-valuenow"))).toEqual(["50", "33"]);
+    expect(sources()).toEqual(original);
+    expect(bubble.querySelector("button")).toBeNull();
+    expect(revoke.mock.calls.flat().some(url => original.includes(url))).toBe(false);
+    await completeLaunchUploads(channel, true);
+    await expect.poll(() => bubble.querySelectorAll(".pwa-attachment-tile").length).toBe(0);
+    expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+    expect(bubble.textContent).toContain("same.png");
+    for (const url of original) expect(revoke).toHaveBeenCalledWith(url);
+  } finally { await screen.unmount(); revoke.mockRestore(); }
 });
 
 test("cold first-message attachments stay in the same bubble while the empty composer waits for upload capability", async () => {

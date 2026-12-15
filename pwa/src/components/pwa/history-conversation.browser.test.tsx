@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef } from "react";
 import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { positionKey } from "@/lib/pwa/session-position-store";
+import { projectTimeline } from "@/lib/pwa/timeline-presentation";
 import { renderPwa } from "@/test/browser/render";
 import { HistoryConversation } from "./workspace-content";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
@@ -14,6 +16,7 @@ import { useTimeline } from "@/lib/pwa/use-timeline";
 import type { TimelineSessionPosition } from "@/lib/pwa/use-timeline-viewport";
 
 vi.mock("@/lib/pwa/timeline-store", () => ({
+  readAttachments: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
   ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
   TimelineStoreConflictError: class extends Error {},
@@ -37,7 +40,7 @@ function Harness({ height, modelName, thinking }: HarnessProps) {
   const timeline = useTimeline({ channelRef, reportHistoryFailure: () => {} });
   useLayoutEffect(() => { api = timeline; });
   return <main className="pwa-main" style={{ height, display: "flex", flexDirection: "column" }}>
-    <HistoryConversation sourceKey="history-harness" items={timeline.items} savedEvents={timeline.history?.events ?? []} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
+    <HistoryConversation sourceKey="history-harness" items={timeline.items} readingSlice={timeline.readingSlice} onLoadLater={timeline.loadLater} savedEvents={timeline.history?.events ?? []} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
   </main>;
 }
 
@@ -97,8 +100,10 @@ test("renders only the latest records of a long history and expands earlier page
     await expect.poll(() => renderedRecords().length).toBe(30);
     expect(renderedRecords()[0]).toBe("Saved record 171");
     await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
-    // 停在底部跟随最新时不提前展开；按钮只作键盘与兜底入口。
-    await expect.element(screen.getByRole("button", { name: "Load more", exact: true })).toBeVisible();
+    // 正文开头不再预留按钮的高度，读屏仍能按名称找到入口。
+    const hidden = screen.getByRole("button", { name: "Load more", exact: true }).element();
+    expect(getComputedStyle(hidden).clipPath).toBe("inset(50%)");
+    expect(hidden.parentElement!.getBoundingClientRect().height).toBe(0);
 
     const distance = list().scrollHeight;
     userScrollTo(0);
@@ -116,9 +121,20 @@ test("keeps the load more button as a keyboard entry", async () => {
   const screen = await renderHistory({ saved: savedRecords(200) });
   try {
     await expect.poll(() => renderedRecords().length).toBe(30);
-    // 直接触发按钮：定位器点击会先把按钮滚入视野，接近顶部时自动加载已抢先完成。
-    screen.getByRole("button", { name: "Load more", exact: true }).element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const button = screen.getByRole("button", { name: "Load more", exact: true });
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    const top = list().scrollTop;
+    list().focus({ preventScroll: true });
+    await userEvent.tab();
+    await expect.element(button).toHaveFocus();
+    expect(getComputedStyle(button.element()).clipPath).toBe("none");
+    expect(Math.abs(list().scrollTop - top)).toBeLessThanOrEqual(1);
+    await userEvent.keyboard("{Enter}");
     await expect.poll(() => renderedRecords().length).toBe(190);
+    await expect.element(button).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => renderedRecords().length).toBe(200);
+    expect(document.activeElement).toBe(list());
   } finally { await screen.unmount(); }
 });
 
@@ -211,8 +227,60 @@ test("shows a gap marker even when every saved record is hidden", async () => {
   } finally { await screen.unmount(); }
 });
 
+const tool = (seq: number): TimelineEvent => ({ session_id: "history", leaf_id: "generation", event_id: `s-${seq}`, event_seq: seq, group_id: "run", timestamp: seq, kind: "tool", tool_call_id: `call-${seq}`, tool: "read", args: {}, truncated: false, status: "complete", result: {} });
+
+test.each([390, 1440])("%ipx fills a collapsed tool window before the first visible frame, with no intermediate summary", async width => {
+  await page.viewport(width, 850);
+  const samples: { count: number; top: number; alpha: number }[] = [];
+  let frame = 0;
+  const sample = () => {
+    const node = document.querySelector<HTMLDivElement>(".pwa-message-list");
+    if (node?.querySelector(".pwa-process-group") && !node.dataset.preparing) samples.push({ count: renderedRecords().length, top: node.scrollTop, alpha: Number(getComputedStyle(node).opacity) });
+    frame = requestAnimationFrame(sample);
+  };
+  sample();
+  const screen = await renderHistory({ saved: [...savedRecords(70), ...Array.from({ length: 29 }, (_, i) => tool(i + 71)), runEnd(100, "run")] });
+  try {
+    await expect.poll(() => samples.at(-1)?.alpha).toBe(1);
+    expect(samples.every(sample => sample.count === 70)).toBe(true);
+    expect(samples.some(sample => sample.alpha > 0 && sample.alpha < 1)).toBe(true);
+    expect(new Set(samples.map(sample => sample.top)).size).toBe(1);
+    expect(api.followingOutput).toBe(true);
+  } finally { cancelAnimationFrame(frame); await screen.unmount(); }
+});
+
+test("a restored local fragment can page up to missing history and down across a saved gap to rejoin the real end", async () => {
+  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+  try {
+    const data = [...sequenced([98, 99, 100]), ...savedRecords(100).map((_, i) => record(110 + i))];
+    vi.mocked(loadTimeline).mockImplementation(async (_, __, range) => {
+      const rows = data.filter(event => event.event_seq! >= (range?.start ?? 1) && event.event_seq! <= (range?.end ?? Infinity));
+      return range?.forward ? rows.slice(0, range.limit) : rows.slice(-(range?.limit ?? 0));
+    });
+    const row = projectTimeline([{ kind: "event", event: record(120) }]).entries[0]!.key;
+    api.sessionPositions.set(positionKey(target), { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 120, eventId: "s-120" } });
+    await api.openHistory(target);
+    await expect.poll(() => api.readingSlice).not.toBeNull();
+    userScrollTo(0);
+    await expect.poll(() => renderedRecords()[0]).toBe("Saved record 98");
+    if (api.hasEarlier) api.loadEarlier();
+    await expect.poll(() => api.hasEarlier).toBe(false);
+    await expect.element(screen.getByText("Earlier records aren't saved in this browser")).toBeVisible();
+    for (let i = 0; i < 3 && api.readingSlice; i++) {
+      const previous = renderedRecords().length;
+      api.loadLater();
+      await expect.poll(() => renderedRecords().length).toBeGreaterThan(previous);
+    }
+    expect(api.readingSlice).toBeNull();
+    expect(renderedRecords().at(-1)).toBe("Saved record 209");
+    await expect.element(screen.getByText("Some records in between aren't saved in this browser")).toBeVisible();
+    expect(api.followingOutput).toBe(false);
+    userScrollTo(list().scrollHeight);
+    await expect.poll(() => api.followingOutput).toBe(true);
+  } finally { await screen.unmount(); }
+});
+
 test("does not group tools of one run across an unsaved gap", async () => {
-  const tool = (seq: number): TimelineEvent => ({ session_id: "history", leaf_id: "generation", event_id: `s-${seq}`, event_seq: seq, group_id: "run", timestamp: seq, kind: "tool", tool_call_id: `call-${seq}`, tool: "read", args: {}, truncated: false, status: "complete", result: {} });
   const screen = await renderHistory({ saved: [tool(1), tool(2), tool(3), tool(20), tool(21), tool(22), runEnd(23, "run")] });
   try {
     await expect.poll(() => list().querySelectorAll(".pwa-process-group").length).toBe(2);

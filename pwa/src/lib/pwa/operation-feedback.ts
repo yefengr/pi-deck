@@ -25,7 +25,7 @@ export type PendingSessionAction = {
   /** 仅 /new 交接期间保留当前可见投影，不作为其他会话的缓存。 */
   projection?: TimelineViewItem[];
 };
-export type PendingStop = { id: string; groupId: string; sessionId: string; leafId: string | null; startedAt: number; unknown: boolean; accepted?: boolean };
+export type PendingStop = { id: string; groupId?: string; sessionId: string; leafId: string | null; startedAt: number; unknown: boolean; accepted?: boolean };
 export type CompactionActivity = { sessionId: string; status: "running" | "completed" | "failed" | "cancelled" | "unknown" };
 /** 本地、不持久化的时间线提示；afterSeq 为发生时的最后一条正式记录。 */
 export type CompactionNotice = { id: string; sessionId: string; afterSeq: number; kind: "failed" | "cancelled" | "unknown" };
@@ -112,16 +112,12 @@ export function blockingSessionAction(pending: PendingSessionAction | null): Ope
   return pending?.action === "session_reload" && pending.phase === "unknown" ? null : pending?.action ?? null;
 }
 
-/** 停止只针对当前末轮；排队消息及已正式结束的轮次不能成为停止目标。 */
-export function currentRunGroup(items: readonly TimelineViewItem[]): string | null {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index]!;
-    if (item.kind === "pending") continue;
-    if (item.kind === "partial") return item.partial.group_id;
-    if (!item.event.group_id) continue;
-    return item.event.kind === "run_end" ? null : item.event.group_id;
-  }
-  return null;
+export type ExecutionSnapshot = Extract<ServerFrame, { type: "session_ready" | "execution_state" }>;
+
+/** 握手重新确认实际状态；上一轮的等待不跟到新回复或仅剩的后台执行。 */
+export function stopStillPending(stop: PendingStop, frame: ExecutionSnapshot): boolean {
+  return frame.type === "execution_state" && !stop.unknown && stop.sessionId === frame.session_id
+    && stop.groupId === frame.group_id && (frame.group_id !== undefined || frame.background_active);
 }
 
 export function stopHasEnded(stop: PendingStop, items: readonly TimelineViewItem[]): boolean {

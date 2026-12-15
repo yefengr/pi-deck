@@ -209,6 +209,8 @@
   --pwa-opacity-disabled: 0.48;
   /* 骨架屏保持轻微呼吸；运行点改为静态实心点，不再占用透明度档位。 */
   --pwa-opacity-breathe: 0.72;
+  --pwa-tile-scrim: color-mix(in srgb, var(--pwa-panel) 32%, transparent);
+  --pwa-tile-track: color-mix(in srgb, var(--pwa-ink) 48%, transparent);
   /* 会话内容接管骨架时的淡入起点；脚本副本 CONTENT_ENTER_OPACITY 由 pwa-script-token-guard 校验同值。 */
   --pwa-opacity-enter: 0.32;
 
@@ -409,6 +411,7 @@
   --pwa-topbar-height: 48px;
   /* 最小点击区（DESIGN「按钮尺寸」）；同高的行、输入框与操作槽共用，不随字号档位缩放。 */
   --pwa-hit-target: 44px;
+  --pwa-control-inset: calc((var(--pwa-hit-target) - var(--pwa-icon-control) - 12px) / 2);
   /* 常规按钮与文字按钮的高度：默认按触控取 44，纯细指针时为 36（见 pwa-controls.css）。 */
   --pwa-button-height: 44px;
   /* 常规按钮与文字按钮的圆角：默认按触控取胶囊（单行高 44 的一半；文字换行时仍是大圆角，不成椭圆两端），纯细指针时为 8（见 pwa-controls.css）。 */

@@ -32,6 +32,8 @@ export type TimelineViewport = {
   setReadingDetails: (reading: boolean) => void;
   prepareHistoryPrepend: () => void;
   captureSessionPosition: () => TimelineSessionPosition | null;
+  unreadGroups: () => string[];
+  setReadingGap: (active: boolean) => void;
   restoreSessionPosition: (position: SavedSessionPosition | null) => void;
   /** 等触摸、惯性与回弹结束后执行会改动滚动几何的工作；返回取消函数。 */
   whenScrollIdle: (run: () => void) => () => void;
@@ -162,7 +164,9 @@ export function useTimelineViewport(items?: readonly TimelineViewItem[], enabled
   }, [bind, core, latestEntry]);
   const setReadingDetails = useCallback((reading: boolean) => { bind(); core.details(reading); }, [bind, core]);
   const prepareHistoryPrepend = useCallback(() => { bind(); core.historyPrepend(); }, [bind, core]);
-  const captureSessionPosition = useCallback(() => { bind(); return core.capturePosition(); }, [bind, core]);
+  const captureSessionPosition = useCallback(() => { bind(); return pendingStoredRef.current ? null : core.capturePosition(); }, [bind, core]);
+  const unreadGroups = useCallback(() => core.unreadGroups, [core]);
+  const setReadingGap = useCallback((active: boolean) => core.setReadingGap(active), [core]);
   const restoreSessionPosition = useCallback((position: SavedSessionPosition | null) => {
     bind();
     pendingStoredRef.current = null;
@@ -178,5 +182,5 @@ export function useTimelineViewport(items?: readonly TimelineViewItem[], enabled
 
   const latestEntryVisible = ui.unreadOutput > 0 || (!ui.followingOutput && latestDistant);
   return { ...ui, latestEntryVisible, messageListRef, bottomSentinelRef, receiveRealtimeOutput, handleScroll, showLatest, captureOwnSend,
-    followingNow, followOwnSend, reset, setReadingDetails, prepareHistoryPrepend, captureSessionPosition, restoreSessionPosition, whenScrollIdle };
+    followingNow, followOwnSend, reset, setReadingDetails, prepareHistoryPrepend, captureSessionPosition, restoreSessionPosition, unreadGroups, setReadingGap, whenScrollIdle };
 }

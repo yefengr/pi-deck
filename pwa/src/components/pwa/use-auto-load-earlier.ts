@@ -1,61 +1,121 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { TIMELINE_PAGE_SIZE } from "@/lib/pwa/timeline-history-loader";
 
-/** 距离列表顶部不超过此距离时提前加载更早的记录；视口较高时按屏数放大，见 AUTO_LOAD_EARLIER_SCREENS。 */
 export const AUTO_LOAD_EARLIER_THRESHOLD_PX = 400;
-/** 在线会话一页记录可能要等数秒，惯性滚动一甩就到顶；提前两屏开始加载，减少在顶部回弹期间前插。只读历史沿用同一提前量。 */
 export const AUTO_LOAD_EARLIER_SCREENS = 2;
-const SCROLLABLE_EPSILON = 1;
+const MAX_PAGES = 2;
+const MAX_RECORDS = MAX_PAGES * TIMELINE_PAGE_SIZE;
+const MAX_FILL_MS = 1_500;
+const REVEAL_MS = 450;
+const MIN_PROGRESS_PX = 12;
+const AT_TOP_PX = 24;
 
 type AutoLoadEarlierOptions = {
   listRef: RefObject<HTMLDivElement | null>;
-  /** 有更早记录、当前未在加载、也没有失败待重试时为 true。 */
   enabled: boolean;
-  /** 内容可滚动时，是否在接近顶部时加载；跟随最新输出时为 false。内容不足一屏的补页不受影响。 */
+  loading: boolean;
   nearTop: boolean;
-  /** 内容或加载状态变化后重新判断；传入随渲染内容变化的值。 */
-  contentVersion: unknown;
+  cursor?: string;
+  source?: string | number;
+  reading?: boolean;
   onLoad: () => void;
 };
 
-/**
- * 阅读位置接近顶部时自动加载更早的记录。
- * 内容不足一屏时也补一页，但只有上次补页让内容变高才继续，避免整页都是隐藏记录时一路拉完整个会话。
- * 返回值供列表的 scroll 事件调用；程序滚动同样会触发，判断条件本身保证不会重复请求。
- */
-export function useAutoLoadEarlier({ listRef, enabled, nearTop, contentVersion, onLoad }: AutoLoadEarlierOptions): () => void {
-  const enabledRef = useRef(enabled);
-  const nearTopRef = useRef(nearTop);
-  const onLoadRef = useRef(onLoad);
-  const fillHeightRef = useRef<number | null>(null);
-  // 每次渲染重新同步：触发后暂时关闭，等父组件以新的 loading、内容或状态重新渲染后再允许。
-  useLayoutEffect(() => {
-    enabledRef.current = enabled;
-    nearTopRef.current = nearTop;
-    onLoadRef.current = onLoad;
-  });
+function budget(source?: string | number) {
+  return { source, pages: 0, records: 0, started: 0, height: 0, cursor: "", revealed: false, outside: false, waiting: false };
+}
 
+/** 一次进入近顶区只消费一份预算。必须滚离后再回来，或点主动入口，才开始新的翻页。 */
+export function useAutoLoadEarlier(options: AutoLoadEarlierOptions) {
+  const current = useRef(options);
+  const state = useRef(budget(options.source));
+  const [preparing, updatePreparing] = useState(false);
+  // 同一次 layout effect 中先通知入场动效，DOM 属性始终由 React 单独维护。
+  const preparingRef = useRef(false);
+  const setPreparing = useCallback((active: boolean) => {
+    preparingRef.current = active;
+    updatePreparing(active);
+  }, []);
+  const [manual, setManual] = useState(false);
   const check = useCallback(() => {
+    const { listRef, source, cursor, enabled, loading, nearTop, reading, onLoad } = current.current;
     const list = listRef.current;
-    if (!enabledRef.current || !list) return;
-    const scrollable = list.scrollHeight - list.clientHeight > SCROLLABLE_EPSILON;
-    if (scrollable) {
-      if (!nearTopRef.current || list.scrollTop > Math.max(AUTO_LOAD_EARLIER_THRESHOLD_PX, list.clientHeight * AUTO_LOAD_EARLIER_SCREENS)) return;
-      fillHeightRef.current = null;
-    } else {
-      if (fillHeightRef.current === list.scrollHeight) return;
-      fillHeightRef.current = list.scrollHeight;
+    if (!list) return;
+    if (source !== state.current.source) {
+      state.current = budget(source);
+      setPreparing(false);
+      setManual(false);
     }
-    // 先关闭再调用，同一帧内的 scroll 与重判不会重复请求；父组件随后以 loading 或新内容更新 enabled。
-    enabledRef.current = false;
-    onLoadRef.current();
-  }, [listRef]);
+    const b = state.current;
+    if (loading) { b.waiting = true; return; }
+    const { scrollHeight, clientHeight, scrollTop } = list;
+    const short = scrollHeight <= clientHeight + 1;
+    const reveal = () => { b.revealed = true; setPreparing(false); };
+    if (!enabled || !cursor || !clientHeight) {
+      setManual(false);
+      if (b.pages || cursor && !enabled) reveal();
+      return;
+    }
+    const outside = scrollTop > Math.max(AUTO_LOAD_EARLIER_THRESHOLD_PX, clientHeight * AUTO_LOAD_EARLIER_SCREENS);
+    if (!short && (!nearTop || outside)) {
+      reveal();
+      setManual(false);
+      // 跟随状态结束首屏补页；之后第一次主动回看有独立预算，即便未离开两屏范围。
+      b.outside = true;
+      return;
+    }
+    if (b.outside) {
+      b.pages = b.records = b.started = b.height = 0;
+      b.outside = false;
+    }
+    if (b.cursor === cursor) {
+      if (b.waiting || b.revealed) { reveal(); setManual(short || scrollTop <= AT_TOP_PX); }
+      return;
+    }
+    const now = performance.now();
+    // scrollHeight 在不足一屏时被浏览器钳到 clientHeight；用内容末端判断真实增高。
+    const tail = list.querySelector(".pwa-bottom-sentinel");
+    const height = tail ? tail.getBoundingClientRect().top - list.getBoundingClientRect().top + scrollTop : scrollHeight;
+    if (b.pages && (b.pages >= MAX_PAGES || b.records + TIMELINE_PAGE_SIZE > MAX_RECORDS
+      || now - b.started >= MAX_FILL_MS || height - b.height < MIN_PROGRESS_PX)) {
+      reveal();
+      setManual(short || scrollTop <= AT_TOP_PX);
+      return;
+    }
+    if (!b.pages) b.started = now;
+    b.pages++;
+    b.records += TIMELINE_PAGE_SIZE;
+    b.cursor = cursor;
+    b.height = height;
+    b.waiting = false;
+    setManual(false);
+    if (short && !b.revealed && !nearTop && !reading) {
+      setPreparing(true);
+    } else reveal();
+    onLoad();
+  }, [setPreparing]);
 
-  useEffect(() => {
-    if (!enabled) return;
-    // 推迟到下一帧：贴底、锚点恢复等定位在布局后完成，按定位后的位置判断。
+  useLayoutEffect(() => {
+    current.current = options;
+    const list = options.listRef.current;
+    // 首次短列表在绘制前测量，普通近顶翻页等视口先完成定位。
+    if (list && (state.current.source !== options.source || list.scrollHeight <= list.clientHeight + 1 || preparing)) check();
     const frame = requestAnimationFrame(check);
     return () => cancelAnimationFrame(frame);
-  }, [check, contentVersion, enabled, nearTop]);
-
-  return check;
+  });
+  useLayoutEffect(() => {
+    if (!preparing) return;
+    const timeout = window.setTimeout(() => {
+      state.current.revealed = true;
+      setPreparing(false);
+      check();
+    }, REVEAL_MS);
+    return () => window.clearTimeout(timeout);
+  }, [preparing, check, options.source, setPreparing]);
+  const load = () => {
+    state.current = { ...budget(options.source), revealed: true, cursor: options.cursor ?? "" };
+    setManual(false);
+    options.onLoad();
+  };
+  return { check, load, preparing, preparingRef, manual };
 }

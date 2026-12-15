@@ -27,11 +27,12 @@ export function useWorkspaceTimelineEntry(generation: number): TimelineEntry {
  * 骨架在内容到达的同一帧卸载，因此淡入从约 1/3 可见度起始，避免交接处出现全空帧。
  * 已有内容的增量更新、空会话里发出首条消息都不重播。时长取 --pwa-duration-content，减少动态效果时缩短为通用淡化。
  */
-export function useTimelineEnterFade(listRef: RefObject<HTMLElement | null>, empty: boolean, loading: boolean, entry?: TimelineEntry) {
+export function useTimelineEnterFade(listRef: RefObject<HTMLElement | null>, empty: boolean, loading: boolean, preparing: RefObject<boolean>, entry?: TimelineEntry) {
   const duration = usePwaMotionDuration("--pwa-duration-content");
   const awaitingRef = useRef(false);
   useLayoutEffect(() => {
     const list = listRef.current;
+    if (preparing.current) { awaitingRef.current = true; return; }
     if (entry) {
       if (list && (!empty || !loading)) entry.start(list);
       return;
@@ -40,5 +41,5 @@ export function useTimelineEnterFade(listRef: RefObject<HTMLElement | null>, emp
     if (!awaitingRef.current) return;
     awaitingRef.current = false;
     if (list) fadeIn(list, duration);
-  }, [duration, empty, entry, listRef, loading]);
+  }, [duration, empty, entry, listRef, loading, preparing]);
 }

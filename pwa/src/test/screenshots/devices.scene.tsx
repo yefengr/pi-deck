@@ -7,6 +7,7 @@ import {
   RUNNING_PI, seedDeviceScene, STOPPED, STUDIO_MAC, STUDIO_PROJECT_ID, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, worktreeSceneOptions, type DeviceSceneHistory, type RelaySceneOptions,
 } from "./devices-fixtures";
 import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } from "./scenes";
+import { createDemoImage } from "./shared/demo-data";
 import { DEMO_LAUNCH_ALTERNATIVE, DEMO_LAUNCH_MODEL, DEMO_LAUNCH_PROMPT, DEMO_LAUNCH_SKILL } from "./shared/launch-catalog-fixture";
 
 vi.mock("@/lib/pi-deck/relay-client", async () => ({ RelayClient: (await import("./devices-fixtures")).DeviceSceneRelay }));
@@ -173,7 +174,7 @@ for (const layout of ["desktop", "mobile"] as const) {
   });
 }
 
-async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOptions["start"]) {
+async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOptions["start"], withFiles = false) {
   const relay = await mountApp(layout, { start });
   relay.publishDiscovery();
   await page.getByTestId("chat-target-computer").click();
@@ -182,6 +183,12 @@ async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOption
   await expectLaunchModel(layout, relay, DEMO_PROJECT_ID);
   const text = "请检查组件目录，列出需要补充的交互状态。";
   await page.getByTestId("chat-first-input").fill(text);
+  if (withFiles) {
+    const data = new DataTransfer();
+    data.items.add(new File([(await createDemoImage()).bytes], "布局.png", { type: "image/png" }));
+    data.items.add(new File([text], "任务.md", { type: "text/markdown" }));
+    page.getByTestId("chat-first-input").element().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+  }
   await page.getByTestId("chat-first-send").click();
   const main = page.getByRole("main");
   await expect.element(main.getByText(text, { exact: true })).toBeVisible();
@@ -190,6 +197,16 @@ async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOption
   await expect.element(main.getByTestId("chat-target-project")).not.toBeInTheDocument();
   expect(relay.requests.filter(({ type }) => type === "start_slot")).toHaveLength(1);
   return main;
+}
+
+for (const layout of ["desktop", "mobile"] as const) {
+  sceneTest(layout, "首发附件在启动气泡里保持只读", async () => {
+    await sendDemoFirstMessage(layout, "waiting", true);
+    await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-launch-tiles img")?.naturalWidth).toBeGreaterThan(0);
+    expect(document.querySelectorAll(".pwa-launch-tiles button")).toHaveLength(0);
+    if (layout === "mobile") await captureScene("mobile-first-message-attachments");
+    else await captureScene("desktop-first-message-attachments");
+  });
 }
 
 sceneTest("desktop", "首发立即显示气泡、Working 和选中的临时在线会话", async () => {

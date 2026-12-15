@@ -17,9 +17,9 @@ describe("workspace lifecycle", () => {
   });
   test("a fresh handshake can identify the running continuation without projecting custom messages", () => {
     const ready = { type: "session_ready", protocol_version: 2, target_channel_id: "ch", session_id: "target", leaf_id: null,
-      in_reply_to: "hello", self_sender_ref: "owner", head_seq: 0, continuation_group_id: "operation", tool_details: 1 } as const;
+      in_reply_to: "hello", self_sender_ref: "owner", head_seq: 0, group_id: "operation", background_active: false, tool_details: 1 } as const;
     expect(decodeServerFrameV2(encodeServerFrameV2(ready))).toEqual(ready);
-    expect(() => decodeServerFrameV2({ ...ready, continuation_group_id: "" })).toThrow();
+    expect(() => decodeServerFrameV2({ ...ready, group_id: "" })).toThrow();
   });
   test("reject contradictory results, paths and unbounded error details", () => {
     for (const frame of [{ ...completed, target_session_id: "source" }, { ...base, status: "completed" },

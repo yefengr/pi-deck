@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import { actionReply, newSessionIsReady, observeNewSession, OPERATION_CONFIRMATION_TIMEOUT_MS, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+import { actionReply, newSessionIsReady, observeNewSession, OPERATION_CONFIRMATION_TIMEOUT_MS, stopStillPending, type ExecutionSnapshot, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 
 export type DisconnectActionsOptions = { preserveSessionNew?: boolean };
 
@@ -12,6 +12,8 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
   const pendingActionRef = useRef<PendingSessionAction | null>(null);
   const [stopRequest, setStopState] = useState<PendingStop | null>(null);
   const stopRequestRef = useRef<PendingStop | null>(null);
+  const executionRef = useRef<ExecutionSnapshot | null>(null);
+  const [canStop, setCanStop] = useState(false);
   const setPendingAction = useCallback((next: PendingSessionAction | null) => {
     pendingActionRef.current = next;
     setActionState(next);
@@ -20,6 +22,12 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
     stopRequestRef.current = next;
     setStopState(next);
   }, []);
+  const observeExecution = useCallback((frame: ExecutionSnapshot | null) => {
+    executionRef.current = frame;
+    setCanStop(Boolean(frame?.group_id || frame?.background_active));
+    const stop = stopRequestRef.current;
+    if (frame && stop && !stopStillPending(stop, frame)) setStopRequest(null);
+  }, [setStopRequest]);
   const receiveAction = useCallback((frame: Extract<ServerFrame, { type: "action_ok" | "action_error" }>) => {
     const previous = pendingActionRef.current;
     const next = actionReply(previous, frame);
@@ -41,13 +49,15 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
     if (pending && pending.phase !== "unknown" && !(options?.preserveSessionNew && pending.action === "session_new")) {
       setPendingAction({ ...pending, phase: "unknown" });
     }
+    observeExecution(null);
     const stop = stopRequestRef.current;
     if (stop && !stop.unknown) setStopRequest({ ...stop, unknown: true });
-  }, [setPendingAction, setStopRequest]);
+  }, [observeExecution, setPendingAction, setStopRequest]);
   const resetActions = useCallback(() => {
     setPendingAction(null);
     setStopRequest(null);
-  }, [setPendingAction, setStopRequest]);
+    observeExecution(null);
+  }, [observeExecution, setPendingAction, setStopRequest]);
   useEffect(() => {
     if (!pendingAction || pendingAction.phase === "unknown") return;
     const requestId = pendingAction.id;
@@ -66,5 +76,5 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
     }, Math.max(0, OPERATION_CONFIRMATION_TIMEOUT_MS - (Date.now() - stopRequest.startedAt)));
     return () => window.clearTimeout(timer);
   }, [setStopRequest, stopRequest]);
-  return { pendingAction, pendingActionRef, setPendingAction, receiveAction, observeSession, stopRequest, stopRequestRef, setStopRequest, disconnectActions, resetActions };
+  return { pendingAction, pendingActionRef, setPendingAction, receiveAction, observeSession, canStop, executionRef, observeExecution, stopRequest, stopRequestRef, setStopRequest, disconnectActions, resetActions };
 }

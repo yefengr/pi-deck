@@ -25,6 +25,7 @@
 - `pnpm test:unit`：全部 Node 单测。
 - `pnpm test:component:workspace`：会话工作区及电脑管理组件（串行隔离焦点）。
 - `pnpm test:component`：保留全量 Browser Mode 入口；本地通常只跑直接受影响文件。
+- `pnpm record:flows` 录制正常动效下的主要操作流程，在仓库根目录的 `.pi/tmp/pwa-recordings/index.html` 回放。
 - `pnpm build`：生产构建；`pnpm start`：本机 Vite preview。
 - `pnpm test:e2e`：完整本地浏览器套件（生产预览桌面／窄屏回归和真实 loopback Relay + 临时 Host + SDK Worker）。只运行后者时使用 `pnpm test:e2e:host`，需要先有根生产构建。
 

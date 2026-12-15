@@ -5,13 +5,20 @@
 .pwa-attachment-tiles { --pwa-attachment-remove-overhang: var(--pwa-space-md); position: relative; display: flex; gap: var(--pwa-attachment-remove-overhang); min-width: 0; padding: var(--pwa-attachment-remove-overhang) var(--pwa-attachment-remove-overhang) var(--pwa-space-xs) 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: thin; }
 .pwa-attachment-tile { position: relative; flex: 0 0 72px; width: 72px; height: 72px; scroll-snap-align: start; transition: opacity var(--pwa-duration-toast) var(--pwa-ease-content); }
 /* 新方块淡入；离开的方块已脱离布局（附件行为包含块），在原位淡出，其余方块当场补位（DESIGN「输入区内的增减」）。 */
-@starting-style { .pwa-attachment-tile { opacity: 0; } }
+@starting-style { .pwa-attachment-tiles:not(.pwa-launch-tiles) .pwa-attachment-tile { opacity: 0; } }
+.pwa-launch-tiles { padding: 0; gap: var(--pwa-space-sm); max-width: 100%; }
+.pwa-launch-tiles .pwa-attachment-tile-face { border-radius: var(--pwa-radius-md); }
 .pwa-attachment-tile[data-presence="leaving"] { z-index: 1; opacity: 0; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
 /* 移除最后一件：整行淡出，同时由包裹层收拢高度；交接（footer 带 data-own-send）时同一次提交即不占位，脚本随后保持隐藏到移除。 */
 .pwa-chat-footer[data-own-send] .pwa-attachment-tiles-slot[data-presence="leaving"] { display: none; }
 .pwa-attachment-tiles[data-presence="leaving"] .pwa-attachment-tile { opacity: 0; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
 .pwa-attachment-tile-face { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; overflow: hidden; border: var(--pwa-hairline) solid var(--pwa-edge); border-radius: var(--pwa-radius-lg); background: var(--pwa-panel); color: var(--pwa-secondary); }
-.pwa-attachment-tile[data-status="preparing"] .pwa-attachment-tile-face { opacity: var(--pwa-opacity-disabled); }
+.pwa-tile-video, .pwa-tile-pause { position: absolute; bottom: 3px; border-radius: var(--pwa-radius-md); padding: 2px; background: var(--pwa-panel); color: var(--pwa-ink); }
+/* 角标要避开 36px 进度环，不跟随行内图标的 1em 放大。 */
+.pwa-attachment-tile-face :is(.pwa-tile-video .lucide, .lucide.pwa-tile-pause) { width: 12px; height: 12px; }
+.pwa-tile-video { left: 3px; display: flex; }
+.pwa-tile-pause { right: 3px; box-sizing: content-box; color: var(--pwa-running); }
+.pwa-attachment-tile[data-status="preparing"] .pwa-attachment-tile-face::after { content: ""; position: absolute; inset: 0; background: var(--pwa-tile-scrim); }
 .pwa-attachment-tile[data-status="failed"] .pwa-attachment-tile-face { border-color: var(--pwa-error-line); }
 .pwa-attachment-tile-image { display: block; width: 100%; height: 100%; object-fit: cover; }
 .pwa-attachment-tile-file { display: flex; flex-direction: column; align-items: center; min-width: 0; max-width: 100%; padding: 0 4px; }
@@ -19,13 +26,21 @@
 .pwa-attachment-tile-ext,
 .pwa-attachment-tile-size { max-width: 100%; overflow: hidden; font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .pwa-attachment-tile-ext { color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
-/* 上传中与失败时以 panel 底覆盖整块，让圆圈与重试图标清晰。 */
+/* 中心盘独立于遮罩，浅色和深色照片上数字都使用主题正文对比度。 */
 .pwa-attachment-tile-overlay { position: absolute; inset: 0; display: grid; place-items: center; background: var(--pwa-panel); }
+.pwa-attachment-tile-image ~ .pwa-attachment-tile-overlay { background: var(--pwa-tile-scrim); }
+.pwa-tile-ring { background: var(--pwa-panel); border-radius: 50%; box-shadow: 0 0 0 2px var(--pwa-panel); }
+.pwa-attachment-tile-face:has(.pwa-tile-ring) .pwa-attachment-tile-file { position: absolute; inset: 0; justify-content: space-between; padding: 0 4px; }
+.pwa-attachment-tile-face:has(.pwa-tile-ring) .pwa-attachment-tile-file > svg { display: none; }
+.pwa-attachment-tile-face:has(.pwa-tile-ring) :is(.pwa-attachment-tile-ext, .pwa-attachment-tile-size) { line-height: 1; }
+.pwa-attachment-tile-face:has(.pwa-tile-ring) .pwa-attachment-tile-size { margin-top: auto; }
+.pwa-attachment-tile-file + .pwa-attachment-tile-overlay:has(.pwa-tile-ring) { background: transparent; }
+.pwa-attachment-tile-file + .pwa-attachment-tile-overlay .pwa-tile-pause { inset: 50% auto auto 2px; transform: translateY(-50%); padding: 0; }
 .pwa-attachment-tile-percent { display: block; color: var(--pwa-ink); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); text-align: center; font-variant-numeric: tabular-nums; }
 /* 重试铺满失败方块；重叠处只由上层的圆形移除热区优先接收点击。 */
-.pwa-ui-scope .pwa-icon-button.pwa-attachment-tile-retry { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: var(--pwa-radius-lg); }
+.pwa-ui-scope .pwa-icon-button.pwa-attachment-tile-retry { --pwa-icon-inset: calc((100% - var(--pwa-hit-target)) / 2 + 4px); position: absolute; inset: 0; width: 100%; height: 100%; border-radius: var(--pwa-radius-lg); }
 .pwa-ui-scope .pwa-attachment-tile-retry { color: var(--pwa-error); }
-.pwa-ui-scope .pwa-icon-button.pwa-attachment-tile-retry::before { inset: calc((100% - var(--pwa-hit-target)) / 2 + 4px); }
+.pwa-ui-scope .pwa-icon-button.pwa-attachment-tile-retry::before { background: var(--pwa-panel); }
 /* 触屏也保持 20px 图标和原线宽；扩大的是按钮而非图标。 */
 .pwa-attachment-tile-retry .lucide { --pwa-icon-control: 20px; --pwa-icon-control-stroke: 1.8; }
 /* 移除角标保持 20px 外观和 44px 命中区；内侧细线让浅色或深色图片上的轮廓都清楚。 */

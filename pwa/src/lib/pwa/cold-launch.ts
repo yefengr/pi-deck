@@ -2,6 +2,8 @@ import type { SlotSummary } from "@pi-deck/protocol/control";
 import type { ThinkingLevel } from "@/lib/pi-deck/types";
 import type { LaunchConfiguration } from "./launch-configuration";
 import type { TimelinePending } from "./timeline-runtime";
+import type { ComposerAttachmentItem } from "@/components/pwa/attachment-cards";
+import type { AttachmentImportReceipt, AttachmentComposerSnapshot } from "./attachment-composer";
 import type { UnifiedSession } from "./unified-sessions";
 
 export type ColdLaunch = {
@@ -18,6 +20,17 @@ export type ColdLaunch = {
   /** 查账确认失败可解除未决标记，但只有匹配的直接成功才允许交接消息。 */
   unsettledRequest?: { id: string | null };
 };
+
+/** 冷草稿与导入回执都按原文件顺序建立。保持源条目 key，异步进度仅认本次导入的目标和 ID。 */
+export function launchTiles(files: readonly File[], source: readonly ComposerAttachmentItem[], receipt: AttachmentImportReceipt | undefined,
+  snapshot: AttachmentComposerSnapshot): ComposerAttachmentItem[] {
+  return files.map((file, index) => {
+    const tile = source[index] ?? { id: String(index), fileName: file.name, byteLength: file.size, status: "draft" as const };
+    const id = receipt?.itemIds[index];
+    const progress = id && receipt.target === snapshot.target ? snapshot.items.find(item => item.id === id) : undefined;
+    return progress ? { ...tile, status: progress.status, receivedBytes: progress.receivedBytes } : tile;
+  });
+}
 
 export function coldLaunchMessage(cold: ColdLaunch, text: string): TimelinePending {
   return {

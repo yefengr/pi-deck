@@ -11,7 +11,7 @@ import { SESSION_POSITION_STORAGE_KEY } from "@/lib/pwa/session-position-store";
 beforeEach(() => {
   window.localStorage.removeItem(DRAFT_STORAGE_KEY);
   window.localStorage.removeItem(LANGUAGE_STORAGE_KEY);
-  window.sessionStorage.removeItem(SESSION_POSITION_STORAGE_KEY);
+  window.localStorage.removeItem(SESSION_POSITION_STORAGE_KEY);
   resetDraftStorageForTest();
   resetLanguageStateForTest();
 });

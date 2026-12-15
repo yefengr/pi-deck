@@ -52,6 +52,8 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 3. **异常保守原则**：停止 Worker 时等待 SDK `dispose()` 并校验子进程与进程组退出；若无法证明旧写入者已安全退出，槽位保持 `unknown`，不自动恢复、不认领、不强杀任意同用户进程。
 4. **名称以原生会话为准**：Worker 在同一租约内调用 Pi 的 `setSessionName()`，把当前名称同步为在线元数据。`list_slots` 读取已停止槽位的合法原生名称不获取写租约、不启动 Worker；浏览器缓存不作为在线名称的真源。空会话的名称沿用 Pi 的延迟落盘语义。
 
+5. **跨端停止当前执行**：仍获授权的客户端可停止同一原生会话的主回复和后台执行，不影响独立会话或 Worker 本身。Worker 在本会话的 Pi 总线上汇总 `pi:background:state {source,active}`，只向客户端同步是否有后台执行。停止时直接发送 `pi:background:stop {}`，由扩展同步撤下相关通知并发起取消，再由 Worker 中断匹配的主轮。各扩展负责自己的队列和实际退出确认，不接收 Owner 身份。线上字段和回执见[会话协议](reference/protocol-v3.md)。
+
 ### 3.2.1 受管工作树与独立会话
 
 - **包边界**：Host 依赖同一 npm 包的 `/core`（Git）和 `/managed`（工具）入口。SDK 加载或重载时排除 profile 中该包的原生入口。受管工具通过 `pi:worktree:request` 同步认领，由 Daemon 核对当前 turn 的 Owner、运行代、来源会话和授权项目；未获授权不能自行执行 Git 操作。

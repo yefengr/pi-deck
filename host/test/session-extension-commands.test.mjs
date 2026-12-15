@@ -40,7 +40,11 @@ export default (pi) => {
       writeFileSync(path('late-attempted'), 'attempted');
     });
   } });
-  pi.on('agent_settled', (event) => {
+  pi.on('agent_settled', async (event) => {
+    if (event.aborted && existsSync(path('hold-abort'))) {
+      writeFileSync(path('abort-entered'), 'entered');
+      await wait('release-abort');
+    }
     if (event.aborted || !existsSync(path('chain-settled')) || existsSync(path('settled-dispatched'))) return;
     writeFileSync(path('settled-dispatched'), 'dispatched');
     pi.sendUserMessage('extension deferred fixture-hold');
@@ -87,6 +91,94 @@ async function world(t) {
   const event = (match) => push(owner, (frame) => frame.type === 'timeline_event' && match(frame.event));
   return { f, owner, slot, make, request, send, receipt, event };
 }
+
+test('真实 Worker：跨 Owner 停止与接续只共享主轮，不共享插队、撤回和投递回执', async (t) => {
+  const { f, owner, slot, make, request, send, receipt, event } = await world(t);
+  const second = await Client.connect(f.server.port, 'owner');
+  t.after(() => second.close());
+  await pair(f, second);
+  await subscribe(second, f.device);
+  const first = await send('first fixture-hold');
+  const model = await eventually(() => f.inputs.find(input => input.release));
+  try {
+    const hello = await session(second, f, slot, sessionFrame(slot, 'session_hello', { channel_id: 'second', tool_details: 1 }));
+    const ask = (type, fields) => session(second, f, slot, sessionFrame(slot, type, { channel_id: 'second', leaf_id: hello.leaf_id, ...fields }));
+    const { group_id } = hello;
+    assert.ok(group_id);
+    assert.equal((await receipt(first.id)).group_id, group_id);
+    const privateReply = await ask('user_message_status_request', { client_request_id: first.client_request_id });
+    assert.equal(privateReply.status, 'unknown_delivery');
+    assert.equal(privateReply.group_id, undefined);
+    const next = await send('next fixture-hold');
+    for (const type of ['queued_message_clear', 'queued_message_steer']) {
+      assert.equal((await ask(type, { target_id: next.client_request_id })).type, 'protocol_error');
+    }
+    assert.equal((await ask('cancel', { group_id })).type, 'cancelled');
+    assert.equal((await event(e => e.kind === 'run_end' && e.group_id === group_id)).event.status, 'interrupted');
+    await eventually(() => model.outputClosed && f.inputs[1]?.release);
+    const nextGroup = (await receipt(next.id)).group_id;
+    assert.notEqual(nextGroup, group_id);
+    for (const peer of [owner, second]) {
+      await push(peer, frame => frame.type === 'execution_state' && frame.group_id === nextGroup);
+    }
+    assert.equal((await ask('cancel', { group_id })).type, 'protocol_error');
+    assert.equal((await ask('cancel', {})).type, 'protocol_error');
+    assert.equal(f.inputs[1].outputClosed, false);
+    assert.equal((await request(make('cancel', { group_id: nextGroup }))).type, 'cancelled');
+    await eventually(() => f.inputs[1].outputClosed);
+    assert.equal(f.inputs.length, 2);
+  } finally { for (const input of f.inputs) input.release?.(); }
+});
+
+test('真实 Worker：普通回复停止收尾时拒绝新插队，保留原队列和投递回执', async (t) => {
+  const { f, make, request, send, receipt } = await world(t);
+  const mark = name => writeFileSync(join(f.agentDir, name), 'release');
+  mark('hold-abort');
+  const first = await send('ordinary fixture-hold');
+  const model = await eventually(() => f.inputs.find(input => input.release));
+  try {
+    const { group_id } = await receipt(first.id);
+    const next = await send('still queued');
+    assert.equal((await request(make('cancel', { group_id }))).type, 'cancelled');
+    await eventually(() => existsSync(join(f.agentDir, 'abort-entered')));
+    const insert = make('queued_message_steer', { target_id: next.client_request_id });
+    assert.equal((await request(insert)).code, 'queued_insert_not_applied');
+    const direct = make('user_message', { text: 'too late', streaming_behavior: 'steer', client_request_id: randomUUID() });
+    assert.equal((await request(direct)).code, 'unsupported_type');
+    mark('release-abort');
+    assert.equal((await receipt(next.id)).status, 'committed');
+    const original = await request(make('user_message_status_request', { client_request_id: first.client_request_id }));
+    assert.equal(original.status, 'committed');
+    await eventually(() => f.inputs[1]?.text.includes('still queued'));
+    assert.equal(f.inputs[1].text.includes('too late'), false);
+  } finally { mark('release-abort'); model.release(); }
+});
+
+test('真实 Worker：普通回复停止前已进入输入钩子的插队不泄入下一轮', async (t) => {
+  const { f, make, request, send, receipt, event } = await world(t);
+  const first = await send('ordinary fixture-hold');
+  const model = await eventually(() => f.inputs.find(input => input.release));
+  const release = () => writeFileSync(join(f.agentDir, 'release-ordinary-steer'), 'release');
+  try {
+    const { group_id } = await receipt(first.id);
+    const late = make('user_message', { text: 'late ordinary steer', streaming_behavior: 'steer', client_request_id: randomUUID() });
+    assert.equal((await request(late)).status, 'received');
+    await eventually(() => existsSync(join(f.agentDir, 'ordinary-steer-entered')));
+    const next = await send('independent follow-up');
+    assert.equal((await request(make('cancel', { group_id }))).type, 'cancelled');
+    await event(e => e.kind === 'run_end' && e.group_id === group_id);
+    await eventually(() => model.outputClosed);
+    await request(make('ping'));
+    assert.equal(f.inputs.length, 1, '插队预检尚未退出，下一轮不能接手 SDK 队列');
+    release();
+    assert.equal((await receipt(next.id)).status, 'committed');
+    await event(e => e.kind === 'run_end' && e.group_id !== group_id);
+    assert.equal(f.inputs.length, 2);
+    assert.equal(f.inputs.some(input => input.text.includes('late ordinary steer')), false);
+    const status = await request(make('user_message_status_request', { client_request_id: late.client_request_id }));
+    assert.equal(status.status, 'unknown_delivery');
+  } finally { release(); model.release(); }
+});
 
 test('真实 Worker：扩展 handler 返回后，异步预检和启动的模型任务仍属于同一个运行许可', async (t) => {
   const { f, owner, make, request, send, receipt, event } = await world(t);

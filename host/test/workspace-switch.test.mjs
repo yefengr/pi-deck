@@ -195,7 +195,7 @@ test('续跑不推迟切换确认；同一发起人可以停止任务，排队�
   assert.equal((await w.transition('completed', 'started')).operation_id, moved.operation_id);
   const model = await eventually(() => w.f.inputs.find(input => input.release));
   try {
-    assert.equal((await w.hello()).continuation_group_id, moved.operation_id);
+    assert.equal((await w.hello()).group_id, moved.operation_id);
     const queued = await w.send('after continuation');
     await w.push(frame => frame.type === 'queued_message_state' && frame.items.some(item => item.id === queued && item.editable));
     const stopped = await w.request('cancel', { group_id: moved.operation_id, leaf_id: w.slot.leaf_id });
@@ -218,7 +218,7 @@ test('切换后回调失败单独结算，不回滚、不串出内部异常', as
   assert.equal(w.f.inputs.length, 1);
 });
 
-test('续跑时仅原 Owner 可停止与插队，撤权取消续跑和本人排队而保留他人输入', async (t) => {
+test('续跑向各 Owner 同步主轮，仍仅原 Owner 可插队；撤权取消续跑和本人排队而保留他人输入', async (t) => {
   const w = await workspaceFixture(t, { extension });
   w.create();
   await w.seed();
@@ -235,8 +235,8 @@ test('续跑时仅原 Owner 可停止与插队，撤权取消续跑和本人排�
   try {
     const b = await ask('session_hello', { tool_details: 1 });
     assert.equal(b.session_id, moved.target_session_id);
-    assert.equal(b.continuation_group_id, undefined);
-    assert.equal((await ask('cancel', { leaf_id: b.leaf_id, group_id: moved.operation_id })).type, 'protocol_error');
+    assert.equal(b.group_id, moved.operation_id);
+    assert.equal((await ask('cancel', { leaf_id: b.leaf_id })).type, 'protocol_error');
     await w.hello();
     const steer = await w.send('insert now');
     assert.equal((await w.request('queued_message_steer', { leaf_id: w.slot.leaf_id, target_id: steer })).status, 'accepted');

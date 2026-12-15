@@ -12,7 +12,7 @@ import { usePwaAppearance } from "./pwa-appearance";
 import { usePwaMenuTransition } from "./use-pwa-motion";
 import { PRESS_ROW_DELAY_MS, PRESS_ROW_SLOP_PX } from "./use-pwa-press-feedback";
 import { ComputerRow } from "./workspace-device-control";
-import { enableTouch, touchOrigin, touchTap } from "@/test/browser/swipe";
+import { enableTouch, touchOrigin, touchTap, viewportPoint } from "@/test/browser/swipe";
 
 const setMotion = (reduce: boolean) => cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: reduce ? "reduce" : "no-preference" }] });
 const matrix = (element: Element, pseudo?: string) => new DOMMatrix(getComputedStyle(element, pseudo).transform === "none" ? undefined : getComputedStyle(element, pseudo).transform);
@@ -54,7 +54,7 @@ test.each(focusCases)("draws one outer keyboard outline around each visual contr
   const targets = [
     ...["Primary focus", "Secondary focus", "Text focus", "Danger focus", "Unstyled focus"].map(name => [screen.getByRole("button", { name, exact: true })] as const),
     [screen.getByRole("link", { name: "Link focus", exact: true })],
-    [screen.getByRole("button", { name: "Icon focus", exact: true }), "::after", "4px"],
+    [screen.getByRole("button", { name: "Icon focus", exact: true }), "::after", "8px"],
     [screen.getByRole("button", { name: "Model focus", exact: true }), "::before", "6px"],
     [screen.getByRole("textbox", { name: "Input focus", exact: true })],
   ] as const;
@@ -83,6 +83,49 @@ test("keeps shared keyboard focus visible in forced colors", async () => {
   expect(target.element().matches(":focus-visible")).toBe(true);
   expect(getComputedStyle(target.element()).outlineStyle).toBe("solid");
   expect(getComputedStyle(target.element()).outlineWidth).toBe("2px");
+});
+
+test.each([false, true])("icon focus matches the resting disc and filled press retains accent (touch=%s)", async touch => {
+  if (touch) await enableTouch();
+  const screen = await renderPwa(<div style={{ fontSize: 21, color: "var(--pwa-accent-active)" }} data-testid="accent">
+    <ActionIcon aria-label="Control"><Copy size={20} /></ActionIcon>
+    <ActionIcon aria-label="Error" className="pwa-status-error-dismiss"><Copy size={16} /></ActionIcon>
+    <ActionIcon aria-label="Send" variant="filled"><Copy size={20} /></ActionIcon>
+  </div>);
+  try {
+    for (const label of ["Control", "Error", "Send"]) {
+      const button = screen.getByRole("button", { name: label, exact: true }).element();
+      await userEvent.keyboard("{Tab}");
+      expect(document.activeElement).toBe(button);
+      const disc = getComputedStyle(button, "::before");
+      expect.soft(disc.width).toBe(label === "Control" ? touch ? "34px" : "32px" : "36px");
+      expect.soft(getComputedStyle(button, "::after").top).toBe(disc.top);
+      if (label !== "Send") continue;
+      button.setAttribute("data-pwa-pressed", "");
+      await expect.poll(() => disc.backgroundColor).toBe(getComputedStyle(screen.getByTestId("accent").element()).color);
+    }
+  } finally { await screen.unmount(); }
+});
+
+test("dragging off a filled control restores its resting color before mouseup", async () => {
+  const screen = await renderPwa(<div style={{ padding: 60, color: "var(--pwa-accent-active)" }} data-testid="ink">
+    <ActionIcon aria-label="Filled control" variant="filled"><Copy size={20} /></ActionIcon>
+  </div>);
+  const target = screen.getByRole("button", { name: "Filled control" }).element();
+  const fill = () => getComputedStyle(target, "::before").backgroundColor;
+  const { x, y } = viewportPoint(touchOrigin(target));
+  const mouse = (type: "mouseMoved" | "mousePressed" | "mouseReleased", offset = 0) => cdp().send("Input.dispatchMouseEvent", {
+    type, x: x + offset, y, button: "left", clickCount: 1,
+  });
+  try {
+    await mouse("mouseMoved", 55);
+    const resting = fill();
+    await mouse("mouseMoved");
+    await mouse("mousePressed");
+    await expect.poll(fill).toBe(getComputedStyle(screen.getByTestId("ink").element()).color);
+    await mouse("mouseMoved", 55);
+    await expect.poll(fill).toBe(resting);
+  } finally { await mouse("mouseReleased", 55); await screen.unmount(); }
 });
 
 test("ordinary touch focus does not acquire a shared keyboard outline", async () => {
@@ -171,7 +214,9 @@ test.each(["touch", "pen"] as const)("%s press state clears on cancel, leave, a 
   const start = () => { dispatch("pointerdown"); expect(target.hasAttribute("data-pwa-pressed")).toBe(true); };
   start();
   await expect.poll(() => matrix(drawing).m11).toBeCloseTo(0.97, 2);
+  await expect.poll(() => getComputedStyle(target, "::before").backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   dispatch("pointercancel");
+  await expect.poll(() => getComputedStyle(target, "::before").backgroundColor).toBe("rgba(0, 0, 0, 0)");
   expect(target.hasAttribute("data-pwa-pressed")).toBe(false);
   await expect.poll(() => matrix(drawing).m11).toBe(1);
   start();
