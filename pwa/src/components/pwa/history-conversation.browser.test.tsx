@@ -16,6 +16,7 @@ import { useTimeline } from "@/lib/pwa/use-timeline";
 import type { TimelineSessionPosition } from "@/lib/pwa/use-timeline-viewport";
 
 vi.mock("@/lib/pwa/timeline-store", () => ({
+  readAttachments: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
   ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
   TimelineStoreConflictError: class extends Error {},
