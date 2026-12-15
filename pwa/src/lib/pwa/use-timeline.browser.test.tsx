@@ -14,9 +14,11 @@ import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { MessageList } from "@/components/pwa/message-list";
 import { SCROLL_IDLE_MS } from "./scroll-idle-gate";
 import { PwaUiProvider } from "@/components/pwa/pwa-ui-provider";
-import { clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents } from "./timeline-store";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
+import { readAttachments, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents } from "./timeline-store";
 
 vi.mock("./timeline-store", () => ({
+  readAttachments: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
   ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
   TimelineStoreConflictError: class extends Error {},
@@ -674,6 +676,38 @@ test.each(["live", "slice"])("a second disconnect while verifying the %s view re
     expect(api.readingSlice).toBeNull();
     expect(sequences().at(-1)).toBe(240);
     await expect.poll(() => list.scrollHeight - list.clientHeight - list.scrollTop).toBeLessThanOrEqual(1);
+  } finally { await screen.unmount(); }
+});
+
+test("online reading restores a first message attachment across the window boundary after branch verification", async () => {
+  const first = await render(<Harness />);
+  const { position } = await readMiddle();
+  await first.unmount();
+  const screen = await render(<Harness />);
+  try {
+    const rows = events(1, 30);
+    rows[0] = { ...rows[0]!, kind: "user", message_id: "message", sender_ref: "owner", origin: "pwa", delivery: "normal", status: "committed", blocks: [{ type: "text", text: "fallback" }], group_id: "group-1" };
+    const request = { version: 1, client_request_id: "req", sender_ref: "owner" };
+    const custom = { session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 31, kind: "custom", truncated: false } as const;
+    const related = vi.mocked(readAttachments).mockClear().mockImplementationOnce(async (_, pageRows, records) => {
+      expect(pageRows[0]).toMatchObject({ message_id: "message" });
+      records.set("meta", { ...custom, event_id: "meta", event_seq: 31, payload: { custom_type: ATTACHMENT_METADATA_TYPE, data: { ...request, text: "hello", attachments: [{ attachment_id: "file", file_name: "notes.txt", mime_type: "text/plain", byte_length: 1024, sha256: "a".repeat(64) }] } } });
+      records.set("bind", { ...custom, event_id: "bind", event_seq: 32, payload: { custom_type: ATTACHMENT_MESSAGE_TYPE, data: { ...request, message_id: "message" } } });
+    });
+    vi.mocked(ensureTimelineBranchCheckpoint).mockResolvedValueOnce(position.boundary!);
+    vi.mocked(loadTimeline).mockImplementation(async (_, __, range) => range?.end && range.end < 271 ? rows : []);
+    const frames = start(300);
+    await expect.poll(() => frames.length).toBe(1);
+    expect(related).not.toHaveBeenCalled();
+    reply(frames, events(30, 30));
+    await expect.poll(() => frames.length).toBe(2);
+    reply(frames, events(271, 300));
+    await expect.poll(() => api.readingSlice).not.toBeNull();
+    expect(related).toHaveBeenCalledOnce();
+    await expect.element(screen.getByText("notes.txt", { exact: true })).toBeInTheDocument();
+    expect(sequences()).toEqual(rows.map(row => row.event_seq));
+    api.showLatest();
+    await expect.element(screen.getByText("notes.txt", { exact: true })).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 

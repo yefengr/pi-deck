@@ -181,7 +181,7 @@ async function clearScopeInTransaction(scope: TimelineScope): Promise<void> {
 export type TimelineWindow = { start?: number; end?: number; limit: number; forward?: boolean; preview?: boolean; related?: Map<string, TimelineEvent> };
 
 /** 只查当前页用户消息对应的绑定及元数据；是否允许展示仍由 projectAttachmentMetadata 判定。 */
-async function readAttachments(scope: TimelineScope, rows: TimelineEvent[], related: Map<string, TimelineEvent>) {
+export async function readAttachments(scope: TimelineScope, rows: TimelineEvent[], related: Map<string, TimelineEvent>) {
   const messages = rows.flatMap(event => event.kind === "user" && event.sender_ref ? [[...scopeWhere(scope), event.message_id]] : []);
   if (!messages.length) return;
   const table = getPwaDatabase().events;

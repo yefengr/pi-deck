@@ -138,10 +138,12 @@ function EarlierRecords({ loading, failed, offline, manual, interactive, onLoad 
   </div>;
 }
 
-export function MessageList({ items, sourceKey, entry, timelineKey, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, readingSlice, onLoadLater, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems = items, onReadingChange, topNotice = null, loading = false, liveEmpty = isLive, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
+export function MessageList({ items, sourceKey, entry, timelineKey, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, readingSlice, onLoadLater, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems, onReadingChange, topNotice = null, loading = false, liveEmpty = isLive, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
   const { t } = useI18n();
   // 必须读取完整集合，不能在隐藏 custom 后丢失历史附件关联。
-  const attachmentProjection = useMemo(() => projectAttachmentMetadata(projectionItems), [projectionItems]);
+  const attachmentProjection = useMemo(() => projectAttachmentMetadata(
+    projectionItems ?? (readingSlice?.related?.length ? [...items, ...readingSlice.related] : items),
+  ), [projectionItems, items, readingSlice?.related]);
   const visibleItems = items.filter(isVisibleItem);
   const loadingEmpty = visibleItems.length === 0 && loading;
   const emptyHint = visibleItems.length === 0 && !loadingEmpty ? liveEmpty ? "live" : "history" : null;

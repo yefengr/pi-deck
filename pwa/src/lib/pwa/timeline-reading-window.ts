@@ -4,7 +4,7 @@ import type { TimelineHistoryLoader } from "./timeline-history-loader";
 import { bookmark, cachedWindow, eventItems, joinReading, locateReading, missedGroups, orderedEvents } from "./timeline-reading";
 import { TIMELINE_RECENT_LIMIT } from "./timeline-reconnect";
 import type { TimelinePreviewTarget, TimelineRuntime, TimelineRuntimeChange, TimelineScope, TimelineViewItem } from "./timeline-runtime";
-import { loadTimeline } from "./timeline-store";
+import { loadTimeline, readAttachments } from "./timeline-store";
 import type { TimelineViewport } from "./use-timeline-viewport";
 
 export type ReadingSlice = { items: TimelineViewItem[]; related?: TimelineViewItem[]; earlier: boolean; busy?: "earlier" | "later"; failed?: "earlier" | "later" };
@@ -179,9 +179,16 @@ export class TimelineReadingWindow {
     const shown = joined.length ? joined : events;
     const position = locateReading(saved, shown);
     if (!position) { this.resetPosition(); return true; }
-    if (!visible) this.viewport.restoreSessionPosition(position);
-    if (!joined.length) this.publish(events);
-    else {
+    if (!joined.length) {
+      // 旧片段经分支核对后才补查附件。关联事件只参与投影，不占用正文序号或改变阅读边界。
+      const related = new Map<string, TimelineEvent>();
+      await readAttachments({ ...target, leafId: null }, events, related).catch(() => related.clear());
+      if (connection !== this.connection) return false;
+      this.related = related;
+      if (!visible) this.viewport.restoreSessionPosition(position);
+      this.publish(events);
+    } else {
+      if (!visible) this.viewport.restoreSessionPosition(position);
       this.dropSlice();
       this.adopt(joined, live, connection);
       const groups = missedGroups(saved, joined, connection.head);
@@ -269,7 +276,16 @@ export class TimelineReadingWindow {
         if (connection) { connection.mismatch(); return; }
         throw new Error();
       }
-      if (connection) await connection.save(page);
+      if (connection) {
+        await connection.save(page);
+        if (controller.signal.aborted) return;
+        if (!connected && this.related) {
+          const additional = new Map<string, TimelineEvent>();
+          await readAttachments({ ...this.target!, leafId: null }, page, additional).catch(() => additional.clear());
+          if (controller.signal.aborted) return;
+          for (const [id, event] of additional) this.related.set(id, event);
+        }
+      }
       if (controller.signal.aborted) return;
       this.cancelIdle = this.viewport.whenScrollIdle(() => {
         if (controller.signal.aborted) return;
