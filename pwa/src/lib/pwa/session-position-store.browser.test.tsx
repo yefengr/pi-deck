@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { fromStoredPosition, SESSION_POSITION_MAX_ENTRIES, SESSION_POSITION_STORAGE_KEY, SessionPositionStore, toStoredPosition } from "./session-position-store";
+import { expect, test, vi } from "vitest";
+import { fromStoredPosition, positionKey, SESSION_POSITION_MAX_ENTRIES, SESSION_POSITION_STORAGE_KEY, SessionPositionStore, toStoredPosition } from "./session-position-store";
 import { captureTimelineViewportAnchor, restoreTimelineViewportAnchor } from "./timeline-viewport-anchor";
 
 function mountList(rows = 30) {
@@ -20,16 +20,19 @@ function mountList(rows = 30) {
 }
 const captured = (list: HTMLDivElement) => ({ following: false as const, anchor: captureTimelineViewportAnchor(list)! });
 
-test("a reading position survives a reload: it is written to sessionStorage and re-anchors a freshly mounted list", () => {
+const key = positionKey({ deviceId: "device", endpointId: "endpoint", sessionId: "native" });
+
+test("a reading position survives closing the tab and re-anchors a freshly mounted list", () => {
   const list = mountList();
   list.scrollTop = 625;
   const first = new SessionPositionStore();
-  first.set("live:device\u0000endpoint", captured(list));
+  first.set(key, toStoredPosition(captured(list)));
+  expect(window.localStorage.getItem(SESSION_POSITION_STORAGE_KEY)).not.toContain("Row 10");
   list.remove();
 
   // 重载：新的存储实例、新的列表元素，原 DOM 节点不复存在。
   const reloaded = new SessionPositionStore();
-  const saved = reloaded.get("live:device\u0000endpoint");
+  const saved = reloaded.get(key);
   expect(saved).toEqual({ following: false, row: "row-10", block: 0, rowOffsetTop: -25, offsetTop: -25 });
   const next = mountList();
   expect(next.scrollTop).toBe(0);
@@ -49,28 +52,37 @@ test("an anchor whose row has not loaded yet fails to restore so the caller can 
   list.remove();
 });
 
-test("history entries keep their expanded count, and following positions stay following", () => {
+test("online and saved history share an anchor and read boundary without sharing another session or device", () => {
   const list = mountList();
   list.scrollTop = 120;
   const store = new SessionPositionStore();
-  store.set("history:1", { history: true, position: captured(list), shown: 190 });
-  store.set("live:a", { following: true });
+  const boundary = { eventSeq: 190, eventId: "r190" };
+  const other = positionKey({ deviceId: "device2", endpointId: "endpoint", sessionId: "native" });
+  store.set(key, { ...toStoredPosition(captured(list))!, boundary });
+  store.set(other, { following: true });
   const reloaded = new SessionPositionStore();
-  expect(reloaded.get("history:1")).toEqual({ history: true, position: { following: false, row: "row-2", block: 0, rowOffsetTop: 0, offsetTop: 0 }, shown: 190 });
-  expect(reloaded.get("live:a")).toEqual({ following: true });
+  expect(reloaded.get(key)).toEqual({ following: false, row: "row-2", block: 0, rowOffsetTop: 0, offsetTop: 0, boundary });
+  expect(store.get(positionKey({ deviceId: "device", endpointId: "endpoint", sessionId: "new" }))).toBeUndefined();
+  reloaded.removeDevice("device");
+  expect(store.get(key)).toBeUndefined();
+  expect(store.get(other)).toEqual({ following: true });
   expect(toStoredPosition({ following: true })).toEqual({ following: true });
   list.remove();
 });
 
-test("positions in memory win over stored ones, and an anchor without a row key is not stored", () => {
+test("unavailable storage falls back to memory, and an anchor without a row key is not stored", () => {
   const list = mountList();
   list.scrollTop = 300;
   const store = new SessionPositionStore();
   const memory = captured(list);
-  store.set("live:a", memory);
-  expect(store.get("live:a")).toBe(memory);
-  store.set("live:a", { following: false, anchor: { ...memory.anchor, rowLocator: null } });
-  expect(new SessionPositionStore().get("live:a")).toBeUndefined();
+  const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+  try {
+    store.set(key, toStoredPosition(memory));
+    expect(store.get(key)).toEqual(toStoredPosition(memory));
+    store.set(key, toStoredPosition({ following: false, anchor: { ...memory.anchor, rowLocator: null } }));
+    expect(store.get(key)).toBeUndefined();
+    expect(new SessionPositionStore().get(key)).toBeUndefined();
+  } finally { blocked.mockRestore(); }
   list.remove();
 });
 
@@ -81,15 +93,15 @@ test("only the most recent entries are kept, malformed storage is ignored, and c
   expect(reloaded.get("live:0")).toBeUndefined();
   expect(reloaded.get(`live:${SESSION_POSITION_MAX_ENTRIES}`)).toEqual({ following: true });
 
-  window.sessionStorage.setItem(SESSION_POSITION_STORAGE_KEY, JSON.stringify([["live:x", { following: false, row: 3 }], ["live:y", { following: true }], "junk"]));
+  window.localStorage.setItem(SESSION_POSITION_STORAGE_KEY, JSON.stringify([["live:x", { following: false, row: 3 }], ["live:y", { following: true }], "junk"]));
   const partial = new SessionPositionStore();
   expect(partial.get("live:x")).toBeUndefined();
   expect(partial.get("live:y")).toEqual({ following: true });
-  window.sessionStorage.setItem(SESSION_POSITION_STORAGE_KEY, "{broken");
+  window.localStorage.setItem(SESSION_POSITION_STORAGE_KEY, "{broken");
   expect(new SessionPositionStore().get("live:y")).toBeUndefined();
 
   partial.clear();
-  expect(window.sessionStorage.getItem(SESSION_POSITION_STORAGE_KEY)).toBeNull();
+  expect(window.localStorage.getItem(SESSION_POSITION_STORAGE_KEY)).toBeNull();
   partial.set("live:z", { following: true });
-  expect(window.sessionStorage.getItem(SESSION_POSITION_STORAGE_KEY)).toBeNull();
+  expect(window.localStorage.getItem(SESSION_POSITION_STORAGE_KEY)).toBeNull();
 });

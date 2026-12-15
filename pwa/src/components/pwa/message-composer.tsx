@@ -32,6 +32,7 @@ type MessageComposerProps = {
   isOnline: boolean;
   sendReady?: boolean;
   isWorking: boolean;
+  canStop?: boolean;
   stopping: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
@@ -114,7 +115,7 @@ const PersistedMessageComposer = memo(function PersistedMessageComposer(props: C
 
 const MessageComposerContent = memo(function MessageComposerContent({
   attachments, canAttach, sendingAttachments, attachmentNotice, operationHint = null, connectionHint = null,
-  isOnline: online, sendReady = true, isWorking, stopping, draft, onDraftChange, onProvider, providerContext, onSend, onStop, onAddFiles,
+  isOnline: online, sendReady = true, isWorking, canStop = isWorking, stopping, draft, onDraftChange, onProvider, providerContext, onSend, onStop, onAddFiles,
   onRemoveAttachment, onRetryAttachment, commandModels, commandModelsStatus, commandCurrentModel, commandCurrentModelFallback,
   commandButtonPresentation, commandThinking, commandAvailableThinkingLevels, commandPendingAction, sessionNewBlocksChat, commands, commandsTruncated, commandsStatus,
   onRetryCommands, onCommandMenuOpen, showSessionNameCommand, commandModelsHasMore, onMoreModels, onRetryModels, commandsEnabled = true,
@@ -264,7 +265,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const modelExitPending = closingMode === "commit" && commitKind === "model";
   const modelPending = modelExitPending || commandPendingAction === "model_set" || commandPendingAction === "thinking_set";
   const reloadPending = commandPendingAction === "session_reload";
-  const showStop = !launchPending && !newSessionPending && !reloadPending && isOnline && isWorking && !hasMessage;
+  const showStop = !launchPending && !newSessionPending && !reloadPending && isOnline && canStop && !hasMessage;
   const sendLabel = launchPending ? t.composer.launchingMessage : t.composer.send;
   const stopLabel = stopping ? t.composer.stoppingTask : t.composer.stopTask;
   const sendDisabled = launchPending || (newSession && modelExitPending) || !sendReady || !isOnline

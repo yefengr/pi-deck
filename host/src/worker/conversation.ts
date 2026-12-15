@@ -10,13 +10,14 @@ import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
 import { sessionError, unsupportedUiNotice } from './session.js';
 import { autoSessionTitle } from './auto-session-title.js';
 import { isSessionNameCommand, readSessionName, renameSession } from './session-name.js';
+import { SessionExecution } from './session-execution.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
 import { isAttachmentFrame, isFileFrame, SessionResources } from './session-resources.js';
 import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
 import { TimelineRuntime, type Correlation, type TimelineStarted } from './timeline/runtime.js';
-import { managers } from './runtime.js';
+import { managers, sessionBuses } from './runtime.js';
 import { SessionStatusExtensions, readSessionStatus, readStatusBranch } from './timeline/session-status-data.js';
 import { SessionStatusService, type StatusBinding } from './timeline/session-status-service.js';
 import { ToolDetailService } from './timeline/tool_detail_service.js';
@@ -36,7 +37,7 @@ type CompactionStatus = Extract<ServerFrame, { type: 'compaction_activity' }>['s
 type CompactionOutcome = Exclude<CompactionStatus, 'running'>;
 type ManualCompaction = { owner: string; cancelled: boolean; unsupportedUi?: boolean; outcome?: CompactionOutcome;
   request: Extract<ClientFrame, { type: 'session_compact' }> };
-type Execution = { owner: string; cancelled: boolean; extension?: true; pendingSteers?: Set<Promise<boolean>> };
+type Execution = { owner: string; cancelled: boolean; extension?: true; steeringClosed?: boolean; pendingSteers?: Set<Promise<boolean>> };
 type Attempt = Execution & { item: Queued; correlation: Correlation;
   candidate?: { message: object; started: TimelineStarted }; ambiguous: boolean; commandError: boolean; unsupportedUi?: boolean;
   workspaceFailure?: Extract<ServerFrame, { type: 'workspace_switch'; status: 'failed' }>;
@@ -70,6 +71,7 @@ export class WorkerConversation {
   private readonly requestScope: TimelineRequestScope;
   private readonly commandRun: ExtensionCommandRun;
   private readonly retry: AgentRetry;
+  private readonly activity: SessionExecution;
   private awaitingTitle: boolean;
   private pendingTitle?: string;
   private didObserveInput = false;
@@ -96,6 +98,7 @@ export class WorkerConversation {
       onPartial: (partial) => this.liveOutput.output(partial),
     });
     this.timeline.attach(session.sessionManager);
+    this.activity = new SessionExecution(this.timeline, sessionBuses.get(session), (frame) => this.liveOutput.output(frame));
     this.history = new TimelineHistoryPager(session.sessionManager, () => this.timeline.recover(session.sessionManager));
     this.requestScope = new TimelineRequestScope(session.sessionManager);
     this.statusService = new SessionStatusService(async () => {
@@ -216,8 +219,9 @@ export class WorkerConversation {
           break;
         }
         if (attempt) this.finishRetry(attempt);
-        // 续跑的 custom 输入不是用户消息；首个模型分片前也必须有真实的停止、插队目标。
+        // 首段输出前就同步主轮，包括没有投递请求的扩展通知唤醒。
         this.timeline.onAgentStart(this.continuation?.firstGroup);
+        this.activity.changed();
         if (this.continuation) this.continuation.firstGroup = undefined;
         break;
       }
@@ -248,6 +252,7 @@ export class WorkerConversation {
         } else {
           if (attempt) attempt.retryEnd = undefined;
           this.timeline.onAgentEnd(event.messages);
+          this.activity.changed();
           setImmediate(() => this.schedule());
         }
         this.statusService.changed();
@@ -272,6 +277,10 @@ export class WorkerConversation {
         if (attempt) {
           this.retry.clear();
           this.finishRetry(attempt, event.aborted);
+        } else if (this.timeline.currentGroupId) {
+          // 通知唤起的主轮没有普通投递记录，重试被中断时 SDK 不会再发 agent_end。
+          this.timeline.onAgentEnd();
+          this.activity.changed();
         }
         setImmediate(() => this.schedule());
         break;
@@ -322,6 +331,7 @@ export class WorkerConversation {
     if (!ending || this.timeline.currentGroupId !== ending.groupId) return;
     // SDK 在等待被取消时不会另发 agent_end；无 assistant 输入表示已核实的中断。
     this.timeline.onAgentEnd(aborted || attempt.cancelled || ending.cancelled ? undefined : ending.messages);
+    this.activity.changed();
   }
 
   replyScope(frame: ClientFrame) {
@@ -338,7 +348,7 @@ export class WorkerConversation {
       const name = readSessionName(this.session);
       return { ...direct, type: 'session_ready', session_id: this.session.sessionId, leaf_id: advanced ? this.leaf : null,
         head_seq: events.length, self_sender_ref: senderRef(owner), ...(advanced ? { tool_details: TOOL_DETAILS_CAPABILITY } : {}),
-        ...(advanced && this.continuation?.owner === owner && this.timeline.currentGroupId ? { continuation_group_id: this.timeline.currentGroupId } : {}),
+        ...(advanced && this.activity.snapshot()),
         ...(name === undefined ? {} : { session_name: name }) };
     }
     const channel = this.channel(frame.channel_id);
@@ -391,11 +401,22 @@ export class WorkerConversation {
     if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
     if (frame.type === 'session_name_set') return renameSession(this.session, frame);
     if (frame.type === 'cancel') {
-      if (this.execution?.owner !== owner || this.timeline.currentGroupId !== frame.group_id) return sessionError(frame, 'invalid_message', '当前任务不可停止');
-      if (this.continuation) this.continuation.cancelled = true;
-      this.commandRun.cancel();
-      this.session.clearQueue();
-      await this.session.abort();
+      const group = this.timeline.currentGroupId;
+      // 旧主轮请求不能降格为后台停止；无组请求也不能穿过新投递的预约、预检或扩展回放。
+      const valid = frame.group_id !== undefined ? frame.group_id === group
+        : !group && this.activity.backgroundActive && !this.inFlight && !this.execution && !this.session.isStreaming
+          && !this.commandRun.activity.hasPendingRun;
+      if (!valid || this.reloadTask) return sessionError(frame, 'invalid_message', '当前任务不可停止');
+      // 扩展必须先同步撤下待发通知。只确认已发出中断，不让 SDK 的等待占住下一条 IPC。
+      this.activity.stopBackground();
+      if (group) {
+        // 停止后拒绝新插队，但仍要核验已经落盘的原始投递，不能把它标作撤销。
+        if (this.execution) this.execution.steeringClosed = true;
+        if (this.continuation) this.continuation.cancelled = true;
+        this.commandRun.cancel();
+        this.session.clearQueue();
+        void this.session.abort().catch(() => undefined);
+      }
       return { ...direct, type: 'cancelled' };
     }
     if (frame.type === 'user_message') return this.offer(frame, owner);
@@ -410,6 +431,7 @@ export class WorkerConversation {
   private shutdownBindings(): void {
     this.closed = true; this.liveOutput.stop(); this.queue.length = 0;
     if (!this.run) this.inFlight = undefined;
+    this.activity.dispose();
     this.statusService.dispose(); this.details.dispose(); this.retry.dispose(); this.channels.clear(); this.steered.clear();
   }
 
@@ -583,7 +605,7 @@ export class WorkerConversation {
     if (this.reloadTask) return this.reloadDeliveryRejected(frame);
     const insert = this.execution?.owner === owner && frame.streaming_behavior === 'steer';
     if (insert && getExtensionCommand(this.session, frame.text)) return sessionError(frame, 'unsupported_type', '扩展命令不能插入运行中任务');
-    if (insert && this.extensionRunCannotAcceptSteer()) return sessionError(frame, 'unsupported_type', '当前没有可插入的运行任务');
+    if (insert && this.cannotAcceptSteer()) return sessionError(frame, 'unsupported_type', '当前没有可插入的运行任务');
     const bytes = Buffer.byteLength(frame.text);
     if (this.queue.length + Number(this.inFlight !== undefined) >= MAX_QUEUED_MESSAGES ||
         this.queue.reduce((sum, item) => sum + item.bytes, bytes + (this.inFlight?.bytes ?? 0)) > MAX_QUEUED_BYTES) {
@@ -616,7 +638,7 @@ export class WorkerConversation {
       const hasAttachments = !!item.frame.attachment_ids?.length;
       // 有附件时，只有原文已经包含 SDK 分隔符才能在准备正文前确定命令名。
       const command = (!hasAttachments || item.frame.text.includes(' ')) && getExtensionCommand(this.session, item.frame.text);
-      if (command || (this.execution?.owner === owner && this.extensionRunCannotAcceptSteer())) {
+      if (command || (this.execution?.owner === owner && this.cannotAcceptSteer())) {
         await emit(sessionError(frame, 'queued_insert_not_applied', command ? '扩展命令不能插入运行中任务' : '当前没有可插入的运行任务'));
         const snapshot = this.queueFrame(owner);
         if (snapshot) await emit(snapshot);
@@ -637,14 +659,15 @@ export class WorkerConversation {
     return reply;
   }
 
-  private extensionRunCannotAcceptSteer(): boolean {
-    return this.execution?.extension === true && (this.isCancelling || !this.session.agent.state.isStreaming || this.timeline.currentGroupId === null);
+  private cannotAcceptSteer(): boolean {
+    if (this.execution?.steeringClosed || this.isCancelling) return true;
+    return this.execution?.extension === true && (!this.session.agent.state.isStreaming || this.timeline.currentGroupId === null);
   }
 
   private insert(item: Queued, replyId: string): Promise<boolean> {
     const active = this.execution;
     const result = this.insertIntoSdk(item, replyId, active);
-    if (active?.extension) {
+    if (active) {
       const pending = active.pendingSteers ??= new Set();
       pending.add(result);
       const forget = () => { pending.delete(result); };
@@ -716,7 +739,10 @@ export class WorkerConversation {
     const task = new SessionReloadTask(frame, owner);
     if (!this.canReplace || sdkReloadBusy(this.session)) return task.reply(SESSION_RELOAD_BUSY);
     this.reloadTask = task;
-    this.run = task.run(this.session, this.permitTurn, () => this.reloadIsCurrent(task), () => this.statusExtensions.clear()).then((outcome) => {
+    this.run = task.run(this.session, this.permitTurn, () => this.reloadIsCurrent(task), (phase) => {
+      if (phase === 'before_start') this.statusExtensions.clear();
+      this.activity.resetBackground();
+    }).then((outcome) => {
       this.reloadTask = undefined;
       this.run = undefined;
       if (this.reloadIsCurrent(task)) void this.push(owner, task.reply(outcome));
@@ -814,8 +840,9 @@ export class WorkerConversation {
   }
 
   private async finishSteers(execution: Execution): Promise<void> {
+    execution.steeringClosed = true;
     if (execution.pendingSteers) {
-      // 扩展回合可能先于插队的异步输入钩子结束；不让迟到的 steering 泄入下一轮。
+      // 中断可能先于已接纳的异步输入钩子结束；不让迟到的 steering 泄入下一轮。
       await Promise.allSettled([...execution.pendingSteers]);
       if (!this.closed && this.session.getSteeringMessages().length) this.session.clearQueue();
     }

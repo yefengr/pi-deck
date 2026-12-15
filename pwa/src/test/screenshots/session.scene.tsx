@@ -1,13 +1,14 @@
 import { expect } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { MODEL_THINKING_LEVELS_CAPABILITY } from "@pi-deck/protocol/session";
+import { createDemoImage } from "./shared/demo-data";
 import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
   API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
-  UNNAMED_PROJECT, UNNAMED_QUESTION, defaultSession, delegationConversation, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite,
-  fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready,
+  UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite,
+  fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, readyReadingWindow,
   replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation,
 } from "./session-fixtures";
 
@@ -305,6 +306,17 @@ sceneTest(DESKTOP, "shows context nearing capacity in the desktop status card", 
   await captureScene("desktop-context-warning");
 });
 
+for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, "reading window offers both continuation and the verified latest page", async () => {
+    await mountSessionWorkspace(layout, { reading: true });
+    await readyReadingWindow(await defaultSession());
+    await expect.element(page.getByRole("button", { name: getMessages().timeline.loadLater })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: getMessages().actions.latest, exact: true })).toBeVisible();
+    if (layout === DESKTOP) await captureScene("desktop-reading-window");
+    else await captureScene("mobile-reading-window");
+  });
+}
+
 sceneTest(DESKTOP, "counts new output without leaving the current reading position", async () => {
   await mountSessionWorkspace(DESKTOP);
   const channel = await defaultSession();
@@ -483,6 +495,22 @@ sceneTest(DESKTOP, "stopping a running task disables the square button without r
   expect(stopping.element().querySelector(".pwa-spin")).toBeNull();
   await captureScene("desktop-stopping-task");
 });
+
+for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, "background-only execution stays stoppable after acknowledgement", async () => {
+    await mountSessionWorkspace(layout, { dark: layout === MOBILE });
+    const channel = await defaultSession();
+    await ready(channel, backgroundConversation());
+    channel.emit({ type: "execution_state", protocol_version: 2, session_id: SESSION, leaf_id: LEAF, background_active: true });
+    await stopButton().click();
+    const cancel = await request(channel, "cancel");
+    expect(cancel).not.toHaveProperty("group_id");
+    channel.emit({ type: "cancelled", protocol_version: 2, target_channel_id: channel.channelId, in_reply_to: cancel.id });
+    await expect.element(stopButton()).toBeEnabled();
+    if (layout === MOBILE) await captureScene("mobile-background-stop");
+    else await captureScene("desktop-background-stop");
+  });
+}
 
 async function openRunningProcess(layout: SceneLayout) {
   await openLogin(layout, { dark: layout === MOBILE });
@@ -722,6 +750,24 @@ sceneTest(MOBILE, "shows the model picker error state", async () => {
   await showModelPickerState("error", "未能加载模型。");
   await captureScene("mobile-model-error", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
+
+for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, "图片在上传时保持可见", async () => {
+    const { channel } = await openLogin(layout, { dark: layout === DESKTOP, largeText: layout === DESKTOP });
+    await expect.element(page.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
+    const { bytes } = await createDemoImage();
+    pasteAttachments(new File([bytes, new Uint8Array(135000)], "布局检查.png", { type: "image/png" }));
+    await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-attachment-tile-image")?.naturalWidth).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    const { upload, begin } = await requestAttachmentBegin(channel);
+    channel.emit({ ...upload, type: "attachment_state", in_reply_to: begin.id, received_bytes: 0, status: "receiving" });
+    const chunk = await request(channel, "attachment_chunk");
+    channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: atob(chunk.data_base64).length, status: "receiving" });
+    await expect.poll(() => Number(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+    if (layout === MOBILE) await captureScene("mobile-image-upload");
+    else await captureScene("desktop-image-upload");
+  });
+}
 
 sceneTest(MOBILE, "previews attachments, shows upload progress and confirms leaving", async () => {
   const { channel } = await openLogin(MOBILE);

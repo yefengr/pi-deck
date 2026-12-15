@@ -162,8 +162,9 @@ export class PwaDatabase extends Dexie {
     this.version(10).stores({
       events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+timestamp], timestamp, eventId",
     });
+    const eventIndexes = "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+endpointId+sessionId+eventSeq], [deviceId+endpointId+sessionId+timestamp+eventId], [deviceId+endpointId+sessionId+hasPreview+timestamp+eventId], [deviceId+timestamp], timestamp, eventId";
     this.version(11).stores({
-      events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+endpointId+sessionId+eventSeq], [deviceId+endpointId+sessionId+timestamp+eventId], [deviceId+endpointId+sessionId+hasPreview+timestamp+eventId], [deviceId+timestamp], timestamp, eventId",
+      events: eventIndexes,
       sessions: "id, deviceId, updatedAt",
     }).upgrade(async (transaction) => {
       const events = transaction.table<PwaTimelineEventRecord, string>("events");
@@ -233,6 +234,10 @@ export class PwaDatabase extends Dexie {
     this.version(13).stores({
       projects: "id, deviceId, [deviceId+project_id]",
       slots: "id, deviceId, [deviceId+slot_id], [deviceId+session_id]",
+    });
+    // IndexedDB 直接从已保存的 custom 事件建稀疏索引，不重写正文，也不复制附件数据。
+    this.version(14).stores({
+      events: `${eventIndexes}, [deviceId+endpointId+sessionId+event.payload.data.message_id], [deviceId+endpointId+sessionId+event.payload.data.client_request_id]`,
     });
   }
 

@@ -28,6 +28,32 @@
       }
     },
     {
+      "id": "execution-state",
+      "direction": "server",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "execution_state",
+        "session_id": "session-1",
+        "leaf_id": null,
+        "group_id": "run-1",
+        "background_active": true
+      }
+    },
+    {
+      "id": "cancel-background-only",
+      "direction": "client",
+      "valid": true,
+      "value": {
+        "protocol_version": 2,
+        "type": "cancel",
+        "id": "cancel-1",
+        "channel_id": "channel-1",
+        "session_id": "session-1",
+        "leaf_id": null
+      }
+    },
+    {
       "id": "session-ready-unknown-extension-version",
       "direction": "server",
       "valid": false,

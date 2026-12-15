@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionIcon, RingProgress } from "@mantine/core";
-import { File, RefreshCw, X } from "lucide-react";
+import { File, Pause, RefreshCw, Video, X } from "lucide-react";
 import { attachmentPreviewSchema } from "@pi-deck/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import { attachmentSizeLabel, type ComposerAttachmentItem } from "./attachment-cards";
@@ -36,16 +36,19 @@ function uploadPercent(item: ComposerAttachmentItem): number {
 
 /** 图片预览铺满方块；没有预览或解码失败时显示文件图标、扩展名与大小。 */
 function TileFace({ item }: { item: ComposerAttachmentItem }) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const valid = attachmentPreviewSchema.safeParse(item.preview);
   const source = item.previewUrl?.startsWith("blob:") ? item.previewUrl : valid.success ? `data:image/jpeg;base64,${valid.data.data}` : null;
-  if (source && source !== failedSource) return <img className="pwa-attachment-tile-image" src={source} alt="" onError={() => setFailedSource(source)} />;
+  if (source && source !== failedSource) return <>
+    <img className="pwa-attachment-tile-image" src={source} alt="" onError={() => setFailedSource(source)} />
+    {item.video ? <span className="pwa-tile-video" role="img" aria-label={t.attachments.video}><Video size={16} /></span> : null}
+  </>;
   const extension = fileExtension(item.fileName);
   return <span className="pwa-attachment-tile-file" aria-hidden="true">
     <File size={20} />
     {extension ? <span className="pwa-attachment-tile-ext">{extension}</span> : null}
-    <span className="pwa-attachment-tile-size">{attachmentSizeLabel(item.byteLength, locale)}</span>
+    <span className="pwa-attachment-tile-size" title={attachmentSizeLabel(item.byteLength, locale)}>{attachmentSizeLabel(item.byteLength, locale, true)}</span>
   </span>;
 }
 
@@ -58,19 +61,24 @@ function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: 
   const percent = uploadPercent(item);
   const status = item.status === "preparing" ? t.attachments.preparing : item.status === "paused" ? t.attachments.paused
     : item.status === "failed" ? item.errorText || t.attachments.writeFailed : null;
+  const descriptionId = useId();
+  const readOnly = !onRemove && !onRetry;
+  const label = status ? `${item.fileName}，${status}` : item.status === "complete" ? t.attachments.ready(item.fileName) : item.fileName;
   const tip = status ? `${item.fileName} · ${status}` : item.fileName;
   const removeLabel = active ? t.attachments.cancel(item.fileName) : t.attachments.remove(item.fileName);
   const retry = item.status === "failed" ? onRetry : undefined;
   // 悬停说明用原生提示：触屏不弹出，与其他图标按钮、截断文字一致。
   return <div ref={tileRef} title={tip} className="pwa-attachment-tile" {...{ [FLIP_KEY_ATTRIBUTE]: item.id }} data-status={item.status} role="group"
-      {...(leaving ? { "data-presence": "leaving", inert: true, "aria-hidden": true } : {})} aria-label={status ? `${item.fileName}，${status}` : item.status === "complete" ? t.attachments.ready(item.fileName) : item.fileName}>
+      {...(leaving ? { "data-presence": "leaving", inert: true, "aria-hidden": true } : {})} aria-label={readOnly ? item.fileName : label} aria-describedby={readOnly && label !== item.fileName ? descriptionId : undefined}>
+      {readOnly && label !== item.fileName ? <span hidden id={descriptionId}>{status ?? label}</span> : null}
       <span className="pwa-attachment-tile-face">
         <TileFace item={item} />
         {ringed ? <span className="pwa-attachment-tile-overlay">
-          <RingProgress size={RING_SIZE} thickness={RING_THICKNESS} roundCaps rootColor="var(--pwa-neutral-active)"
-            sections={[{ value: percent, color: item.status === "paused" ? "var(--pwa-running)" : "var(--pwa-accent)" }]}
+          <RingProgress className="pwa-tile-ring" size={RING_SIZE} thickness={RING_THICKNESS} roundCaps rootColor="var(--pwa-tile-track)"
+            sections={[{ value: percent, color: "var(--pwa-ink)" }]}
             label={<span className="pwa-attachment-tile-percent">{percent}</span>}
             role="progressbar" aria-label={t.attachments.progress(item.fileName)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} />
+          {item.status === "paused" ? <Pause aria-hidden="true" className="pwa-tile-pause" size={16} fill="currentColor" /> : null}
         </span> : null}
         {retry ? <span className="pwa-attachment-tile-overlay" aria-hidden="true" /> : null}
       </span>
@@ -79,6 +87,14 @@ function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: 
         <span className="pwa-attachment-tile-badge"><X size={16} /></span>
       </ActionIcon> : null}
     </div>;
+}
+
+/** 启动期的整批附件跟随同一个用户气泡，不提供逐件操作，也不单独重播入场。 */
+export function LaunchAttachmentTiles({ items }: Pick<Props, "items">) {
+  const { t } = useI18n();
+  return <section className="pwa-attachment-tiles pwa-launch-tiles" aria-label={t.attachments.title}>
+    {items.map(item => <AttachmentTile key={item.id} item={item} />)}
+  </section>;
 }
 
 /**

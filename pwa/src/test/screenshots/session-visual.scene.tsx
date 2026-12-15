@@ -6,16 +6,19 @@ import { timelineActionHeight } from "@/test/browser/button-height";
 import { touch, touchOrigin } from "@/test/browser/swipe";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import { createDemoImage } from "./shared/demo-data";
-import { API, SHOP, UNNAMED_PROJECT, compactProcessConversation, defaultSession, loginConversation, mountSessionWorkspace, onlineSession, publishWorking, ready, unnamedConversation, visualReviewConversation } from "./session-fixtures";
+import { API, LEAF, SESSION, SHOP, UNNAMED_PROJECT, compactProcessConversation, defaultSession, loginConversation, mountSessionWorkspace, onlineSession, publishWorking, ready, unnamedConversation, visualReviewConversation } from "./session-fixtures";
 
 async function showStatusDots(layout: SceneLayout) {
   const { relay } = await mountSessionWorkspace(layout, { history: false, unnamed: true, dark: layout === "mobile" });
-  await ready(await defaultSession(), unnamedConversation());
+  const channel = await defaultSession();
+  await ready(channel, unnamedConversation());
   const { actions, navigation } = getMessages();
   const container = layout === "desktop" ? page.getByRole("complementary", { name: navigation.workspaceNavigation }) : page.getByRole("dialog");
   if (layout === "mobile") await page.getByRole("button", { name: navigation.open, exact: true }).click();
   await expect.element(onlineSession(API, container).getByRole("img", { name: actions.running, exact: true })).toBeVisible();
   publishWorking(relay, SHOP, true);
+  channel.emit({ type: "execution_state", protocol_version: 2, session_id: SESSION, leaf_id: LEAF,
+    group_id: "next-turn", background_active: false });
   publishWorking(relay, API, false);
   const status = container.getByRole("img", { name: navigation.newReply, exact: true });
   await expect.element(status).toBeVisible();

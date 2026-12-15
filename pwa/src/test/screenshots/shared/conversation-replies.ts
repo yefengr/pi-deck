@@ -82,6 +82,7 @@ export class ConversationReplies extends SessionReplies {
       this.phase = "ended";
       this.effects.publish(this.record({ ...TURN, kind: "run_end", event_id: "recording-conversation-end", event_seq: 5,
         status: "complete", timestamp: DEMO_BASE_MS + 5_000 }));
+      this.effects.publish({ ...SCOPE, type: "execution_state", background_active: false });
       this.effects.setWorking(false);
     } else if (this.phase === "ended" || this.phase === "compaction-failed") {
       this.phase = this.phase === "ended" ? "compaction-failing" : "compaction-cancelling";
@@ -135,6 +136,7 @@ export class ConversationReplies extends SessionReplies {
     const user = { group_id: DEMO_GROUP, blocks: [{ type: "text" as const, text: frame.text }], origin: "pwa" as const,
       sender_ref: DEMO_SENDER, delivery: "normal" as const };
     return [
+      { ...SCOPE, type: "execution_state", background_active: false, group_id: DEMO_GROUP },
       { ...direct(frame), ...SCOPE, type: "user_message_started", message: { ...user, id: FIRST_USER_ID } },
       { ...receipt, status: "committed", message_id: FIRST_USER_ID, group_id: DEMO_GROUP },
       this.record({ ...TURN, ...user, kind: "user", event_id: FIRST_USER_ID, message_id: FIRST_USER_ID, event_seq: 1,

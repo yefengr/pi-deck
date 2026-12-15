@@ -1,15 +1,17 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { getMessages } from "@/lib/i18n";
-import type { AttachmentPreview } from "@pi-deck/protocol/session";
 import { attachmentErrorText, pruneAttachmentPreviews } from "./use-attachment-composer";
 
 test("preview pruning keeps every live target but drops removed and handed-off items", () => {
-  const preview: AttachmentPreview = { mime_type: "image/jpeg", data: "aGk=", byte_length: 2, width: 1, height: 1 };
-  const previews = new Map([["current", preview], ["other-target", preview], ["removed", preview], ["submitted", preview]]);
-  const retained = pruneAttachmentPreviews(previews, ["current", "other-target"]);
-  expect([...retained.keys()]).toEqual(["current", "other-target"]);
-  expect(pruneAttachmentPreviews(retained, ["current", "other-target"])).toBe(retained);
-  expect(pruneAttachmentPreviews(retained, []).size).toBe(0);
+  const dispose = vi.fn();
+  const previews = new Map(["current", "other-target", "removed", "submitted"].map(id => [id, { dispose }]));
+  pruneAttachmentPreviews(previews, ["current", "other-target"]);
+  expect([...previews.keys()]).toEqual(["current", "other-target"]);
+  pruneAttachmentPreviews(previews, ["current", "other-target"]);
+  expect(dispose).toHaveBeenCalledTimes(2);
+  pruneAttachmentPreviews(previews, []);
+  expect(dispose).toHaveBeenCalledTimes(4);
+  expect(previews.size).toBe(0);
 });
 
 test("attachment errors use fixed bilingual-facing keys, never raw messages", () => {

@@ -361,7 +361,7 @@
   .pwa-root .pwa-session-trigger { min-width: 0; min-height: var(--pwa-hit-target); flex: 1 1 auto; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 0; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); background: transparent; font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); }
   .pwa-root .pwa-session-trigger:focus-visible { outline: none; }
   .pwa-root .pwa-session-trigger-icon { position: relative; width: var(--pwa-hit-target); height: var(--pwa-hit-target); flex: 0 0 var(--pwa-hit-target); display: grid; place-items: center; border-radius: 50%; color: var(--pwa-secondary); }
-  .pwa-root .pwa-session-trigger-icon::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
+  .pwa-root .pwa-session-trigger-icon::before { content: ""; position: absolute; inset: var(--pwa-control-inset); border-radius: 50%; background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
   .pwa-root .pwa-session-trigger-icon > svg { position: relative; }
   @media (hover: hover) { .pwa-root .pwa-session-trigger:hover .pwa-session-trigger-icon::before { background: var(--pwa-hover); } }
   .pwa-root .pwa-session-trigger:focus-visible .pwa-session-trigger-icon::before { outline: 2px solid var(--pwa-accent); }

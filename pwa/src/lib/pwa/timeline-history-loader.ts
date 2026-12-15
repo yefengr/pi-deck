@@ -9,6 +9,7 @@ import type { TimelineEarlierSource } from "./timeline-local-pager";
 /** 向前加载一页的记录数；只读历史的分页沿用同一页大小。在线会话按单次请求上限拆分。 */
 export const TIMELINE_PAGE_SIZE = 160;
 const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_WINDOW_REQUESTS = 8;
 const DEFAULT_MAX_DURATION_MS = 180_000;
 const CANCELLED = Symbol("timeline-history-loader-cancelled");
 
@@ -33,6 +34,7 @@ type ActiveRequest = {
 type PageOperation = {
   token: number;
   page: SequenceRange;
+  window?: { deadline: number; requests: number };
   events: Map<number, TimelineEvent>;
   eventSequences: Map<string, number>;
   cancelled: Deferred<void>;
@@ -46,7 +48,7 @@ export type TimelineHistoryLoaderOptions = {
   /** Exclusive lower-history cursor; defaults to the sequence after the current head. */
   boundary?: number;
   send: (frame: ClientFrame) => boolean;
-  load: (scope: StoreTimelineScope) => Promise<TimelineEvent[]>;
+  load: (scope: StoreTimelineScope, range: SequenceRange) => Promise<TimelineEvent[]>;
   persist: (scope: StoreTimelineScope, events: readonly TimelineEvent[]) => Promise<void>;
   onPage: (events: TimelineEvent[]) => void;
   onState: (state: { hasEarlier: boolean; loading: boolean }) => void;
@@ -134,8 +136,6 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   /** 单次 session_sync 的条数；旧 Extension 拒绝后降为旧上限，本加载器内不再回升。 */
   private requestLimit = MAX_SESSION_SYNC_LIMIT;
   private active: PageOperation | null = null;
-  // 正在进行的单条核对；期间请求的分页排到其后执行，不复用核对结果。
-  private verification: Promise<unknown> | null = null;
   private disposed = false;
   private token = 0;
 
@@ -162,63 +162,73 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     return this.boundary > 1;
   }
 
-  loadEarlier(): Promise<boolean> {
-    if (this.disposed || !this.hasEarlier) return Promise.resolve(false);
-    return this.loadPage({ start: Math.max(1, this.boundary - TIMELINE_PAGE_SIZE), end: this.boundary - 1 });
+  /** 只在已验证的阅读片段实际并入实时窗口后接管其前插边界。 */
+  adoptBoundary(first: number): void {
+    if (isPositiveSequence(first)) this.boundary = Math.min(this.boundary, first);
+    this.emitState(false);
+  }
+
+  loadEarlier(limit = TIMELINE_PAGE_SIZE): Promise<boolean> {
+    if (this.disposed || !this.hasEarlier || !isPositiveSequence(limit) || limit > TIMELINE_PAGE_SIZE) return Promise.resolve(false);
+    return this.loadPage({ start: Math.max(1, this.boundary - limit), end: this.boundary - 1 });
   }
 
   loadRange(start: number, end: number): Promise<boolean> {
-    if (this.disposed || !isPositiveSequence(start) || !isPositiveSequence(end) || start > end || end > this.headSeq || end - start + 1 > TIMELINE_RECENT_LIMIT) {
-      return Promise.resolve(false);
-    }
-    return this.loadPage({ start, end });
+    return this.validWindow(start, end) ? this.loadPage({ start, end }) : Promise.resolve(false);
   }
 
-  /**
-   * 向 Extension 取单个序号的权威事件 ID，用于核对本地缓存是否仍属于当前分支。
-   * 不读本地缓存、不持久化、不改变分页边界，也不切换加载状态；失败或被取消时返回 null。
-   */
-  fetchEventId(sequence: number): Promise<string | null> {
-    if (this.disposed || this.active || !isPositiveSequence(sequence) || sequence > this.headSeq) return Promise.resolve(null);
-    const page: PageOperation = {
-      token: ++this.token,
-      page: { start: sequence, end: sequence },
-      events: new Map(),
-      eventSequences: new Map(),
-      cancelled: createDeferred<void>(),
-      promise: Promise.resolve(false),
-      request: null,
+  private validWindow(start: number, end: number): boolean {
+    return !this.disposed && isPositiveSequence(start) && isPositiveSequence(end)
+      && start <= end && end <= this.headSeq && end < Number.MAX_SAFE_INTEGER && end - start < TIMELINE_RECENT_LIMIT;
+  }
+
+  async fetchEventId(sequence: number): Promise<string | null> {
+    return (await this.fetchRange(sequence, sequence))?.[0]?.event_id ?? null;
+  }
+
+  /** 读取含衔接点的权威片段。逐段收齐后才交给调用方核对，不移动实时端的前插游标。 */
+  async fetchRange(start: number, end: number, signal?: AbortSignal): Promise<TimelineEvent[] | null> {
+    if (!this.validWindow(start, end)) return null;
+    while (this.active && !signal?.aborted) await this.active.promise;
+    if (this.disposed || signal?.aborted) return null;
+    const page = this.begin({ start, end });
+    page.window = { deadline: Date.now() + Math.min(this.maxDurationMs, DEFAULT_TIMEOUT_MS), requests: 0 };
+    const done = createDeferred<boolean>();
+    page.promise = done.promise;
+    const abort = () => {
+      if (this.active !== page) return;
+      this.clearRequest(page.request);
+      this.active = null;
+      page.cancelled.resolve();
     };
-    this.active = page;
-    const result = (async () => {
-      try {
-        const response = await this.requestRange(page, page.page);
-        if (response === CANCELLED || !this.isCurrent(page)) return null;
-        this.acceptResponse(page, page.page, response);
-        return page.events.get(sequence)?.event_id ?? null;
-      } catch {
-        return null;
-      } finally {
-        if (this.active === page) this.active = null;
-      }
-    })();
-    page.promise = result.then(() => false);
-    const verification = result.finally(() => {
-      if (this.verification === verification) this.verification = null;
-    });
-    this.verification = verification;
-    return result;
+    signal?.addEventListener("abort", abort);
+    try {
+      return await this.loadMissingRanges(page) && this.isCurrent(page) ? this.completePage(page) : null;
+    } catch {
+      return null;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      if (this.active === page) this.active = null;
+      done.resolve(false);
+    }
   }
 
   private loadPage(range: SequenceRange): Promise<boolean> {
-    const verification = this.verification;
-    if (verification) {
+    if (this.disposed) return Promise.resolve(false);
+    const active = this.active;
+    if (active) {
+      if (!active.window && active.page.start === range.start && active.page.end === range.end) return active.promise;
       this.emitState(true);
-      return verification.then(() => this.disposed ? false : this.loadPage(range));
+      return active.promise.then(() => this.loadPage(range));
     }
-    if (this.active) return this.active.promise;
+    const page = this.begin(range);
+    page.promise = this.run(page);
+    this.emitState(true);
+    return page.promise;
+  }
 
-    const page: PageOperation = {
+  private begin(range: SequenceRange): PageOperation {
+    return this.active = {
       token: ++this.token,
       page: range,
       events: new Map(),
@@ -227,10 +237,6 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
       promise: Promise.resolve(false),
       request: null,
     };
-    this.active = page;
-    page.promise = this.run(page);
-    this.emitState(true);
-    return page.promise;
   }
 
   receive(frame: ServerFrame): boolean {
@@ -282,7 +288,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   private async run(page: PageOperation): Promise<boolean> {
     let cached: TimelineEvent[] = [];
     try {
-      const loaded = await this.waitFor(page, this.options.load(this.scope));
+      const loaded = await this.waitFor(page, this.options.load(this.scope, page.page));
       if (loaded === CANCELLED) return false;
       cached = loaded;
     } catch {
@@ -347,6 +353,10 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   }
 
   private async requestRange(page: PageOperation, range: SequenceRange): Promise<HistoryWindowResult | Cancelled> {
+    const remaining = page.window ? page.window.deadline - Date.now() : this.maxDurationMs;
+    if (!Number.isSafeInteger(range.end + 1) || remaining <= 0 || (page.window && ++page.window.requests > MAX_WINDOW_REQUESTS)) {
+      throw new TimelineHistoryLoaderError("History window budget exceeded.");
+    }
     const requestId = this.requestId();
     if (!requestId) throw new TimelineHistoryLoaderError("Could not create a history request.");
     const leafId = this.currentLeafId();
@@ -387,7 +397,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
         if (this.isCurrent(page) && page.request === request) {
           this.rejectRequest(request, new TimelineHistoryLoaderError("History request exceeded its maximum duration."));
         }
-      }, this.maxDurationMs);
+      }, remaining);
       this.resetIdleTimer(page, request);
     }
 

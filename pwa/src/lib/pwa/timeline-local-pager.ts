@@ -9,8 +9,10 @@ export interface TimelineEarlierSource {
 }
 
 export type TimelineLocalPagerOptions = {
-  /** 本地保存的全部正式记录，按显示顺序排列。 */
+  /** 已读取的最近记录，按显示顺序排列。 */
   events: readonly TimelineEvent[];
+  readBefore?: (end: number) => Promise<TimelineEvent[]>;
+  onError?: (message: string) => void;
   /** 已显示的末尾记录条数。 */
   shown: number;
   onPage: (events: TimelineEvent[]) => void;
@@ -18,21 +20,25 @@ export type TimelineLocalPagerOptions = {
 };
 
 /**
- * 只读历史的向前分页。记录已整体读入内存，按条数而不是序号区间翻页：本地缺口再大也不会出现空页，
+ * 只读历史的向前分页。按条数而不是序号区间翻页：本地缺口再大也不会出现空页，
  * 也不请求 Relay、不写回本地。回调时序与 TimelineHistoryLoader 一致：先 loading，页到达后再结束。
  */
 export class TimelineLocalPager implements TimelineEarlierSource {
   private shown: number;
   private loading = false;
   private disposed = false;
+  private more = false;
+  private events: readonly TimelineEvent[];
 
   constructor(private readonly options: TimelineLocalPagerOptions) {
+    this.events = options.events;
     this.shown = Math.max(0, Math.min(Math.floor(options.shown), options.events.length));
+    this.more = !!options.readBefore;
     this.emitState(false);
   }
 
   get hasEarlier(): boolean {
-    return this.shown < this.options.events.length;
+    return this.shown < this.events.length || this.more;
   }
 
   /** 已显示的条数；离开时保存，切回后按它展开到同一位置。 */
@@ -42,7 +48,7 @@ export class TimelineLocalPager implements TimelineEarlierSource {
 
   /** 首屏显示的末尾记录。 */
   initialEvents(): TimelineEvent[] {
-    return this.shown === 0 ? [] : this.options.events.slice(-this.shown);
+    return this.shown === 0 ? [] : this.events.slice(-this.shown);
   }
 
   loadEarlier(): Promise<boolean> {
@@ -50,13 +56,30 @@ export class TimelineLocalPager implements TimelineEarlierSource {
     this.loading = true;
     this.emitState(true);
     // 与 Relay 分页一样异步交付，调用方在发起后、页到达前完成的状态登记不受影响。
-    return Promise.resolve().then(() => {
-      this.loading = false;
+    return Promise.resolve().then(async () => {
       if (this.disposed) return false;
-      const end = this.options.events.length - this.shown;
+      if (this.more && this.options.readBefore && this.events.length - this.shown < TIMELINE_PAGE_SIZE) {
+        const first = this.events[0]?.event_seq ?? 1;
+        try {
+          const page = await this.options.readBefore(first - 1);
+          if (this.disposed) return false;
+          if (page.some(event => !event.event_seq || event.event_seq >= first)) throw new Error();
+          this.more = page.length > TIMELINE_PAGE_SIZE;
+          this.events = [...page, ...this.events];
+        } catch {
+          if (!this.disposed) {
+            this.loading = false;
+            this.options.onError?.("Could not load earlier history.");
+            this.emitState(false);
+          }
+          return false;
+        }
+      }
+      this.loading = false;
+      const end = this.events.length - this.shown;
       const start = Math.max(0, end - TIMELINE_PAGE_SIZE);
       this.shown += end - start;
-      this.options.onPage(this.options.events.slice(start, end));
+      this.options.onPage(this.events.slice(start, end));
       this.emitState(false);
       return true;
     });

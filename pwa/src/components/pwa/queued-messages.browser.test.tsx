@@ -426,16 +426,24 @@ test.each([
     const commandVisual = getComputedStyle(command, "::before");
     expect(button.classList.contains("pwa-icon-button")).toBe(true);
     expect([box.width, box.height]).toEqual([44, 44]);
-    expect([visual.top, visual.right, visual.bottom, visual.left, visual.borderRadius]).toEqual(["4px", "4px", "4px", "4px", "50%"]);
+    const inset = matchMedia("(pointer: coarse)").matches ? 5 : 6;
+    expect([visual.top, visual.right, visual.bottom, visual.left]).toEqual(Array(4).fill(`${inset}px`));
+    expect(visual.borderRadius).toBe("50%");
+    const add = document.querySelector<HTMLButtonElement>(".pwa-composer-tools button")!;
+    const boundary = add.getBoundingClientRect().right;
+    const middle = box.top + box.height / 2;
+    expect(command.getBoundingClientRect().left).toBe(boundary);
+    expect(document.elementFromPoint(boundary - 1, middle)?.closest("button")).toBe(add);
+    expect(document.elementFromPoint(boundary + 1, middle)?.closest("button")).toBe(command);
     expect([visual.top, visual.right, visual.bottom, visual.left, visual.borderRadius, visual.backgroundColor]).toEqual([
       commandVisual.top, commandVisual.right, commandVisual.bottom, commandVisual.left, commandVisual.borderRadius, commandVisual.backgroundColor,
     ]);
     expect(text.width).toBeGreaterThan(0);
-    // 完整字形在 36px 视觉圆内，不依赖按钮的 overflow 或省略号隐藏溢出。
-    expect(text.left).toBeGreaterThanOrEqual(box.left + 4);
-    expect(text.right).toBeLessThanOrEqual(box.right - 4);
-    expect(text.top).toBeGreaterThanOrEqual(box.top + 4);
-    expect(text.bottom).toBeLessThanOrEqual(box.bottom - 4);
+    // 完整字形在视觉圆内，不依赖按钮的 overflow 或省略号隐藏溢出。
+    expect(text.left).toBeGreaterThanOrEqual(box.left + inset);
+    expect(text.right).toBeLessThanOrEqual(box.right - inset);
+    expect(text.top).toBeGreaterThanOrEqual(box.top + inset);
+    expect(text.bottom).toBeLessThanOrEqual(box.bottom - inset);
     const model = document.querySelector<HTMLElement>(".pwa-composer-model-name")!;
     expect(model.scrollWidth).toBeGreaterThan(model.clientWidth);
     expect(box.right).toBeLessThan(model.getBoundingClientRect().left);

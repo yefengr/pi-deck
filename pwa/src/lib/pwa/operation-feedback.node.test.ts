@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { actionReply, blockingSessionAction, currentRunGroup, newSessionBlocksChat, observeNewSession, reloadBlocksChat, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+import { actionReply, blockingSessionAction, stopStillPending, newSessionBlocksChat, observeNewSession, reloadBlocksChat, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 import type { TimelineViewItem } from "./timeline-runtime";
 
 const fresh = (): PendingSessionAction => ({ id: "request", sessionId: "source", action: "session_new", phase: "pending", startedAt: 1, projection: [] });
@@ -91,11 +91,17 @@ function runItem(group: string, end = false): TimelineViewItem {
 }
 const stop: PendingStop = { id: "stop", groupId: "first", sessionId: "session", leafId: "leaf", startedAt: 1, unknown: false };
 
-test("only the current unfinished group can be stopped", () => {
-  expect(currentRunGroup([])).toBeNull();
-  expect(currentRunGroup([runItem("first")])).toBe("first");
-  expect(currentRunGroup([runItem("first"), runItem("first", true)])).toBeNull();
-  expect(currentRunGroup([runItem("first", true), runItem("second")])).toBe("second");
+test("only the same active execution keeps the stop pending, regardless of timeline or background overlap", () => {
+  const background = { type: "execution_state", protocol_version: 2, session_id: "session", leaf_id: "next", background_active: true } as const;
+  const first = { ...background, group_id: "first" };
+  expect(stopStillPending(stop, first)).toBe(true);
+  expect(stopStillPending(stop, { ...first, background_active: false })).toBe(true);
+  expect(stopStillPending(stop, background)).toBe(false);
+  expect(stopStillPending(stop, { ...first, group_id: "second" })).toBe(false);
+  expect(stopStillPending({ ...stop, unknown: true }, first)).toBe(false);
+  expect(stopStillPending({ ...stop, groupId: undefined }, first)).toBe(false);
+  expect(stopStillPending({ ...stop, groupId: undefined }, background)).toBe(true);
+  expect(stopStillPending(stop, { ...first, type: "session_ready", target_channel_id: "new", head_seq: 0, self_sender_ref: "me", in_reply_to: "hello" })).toBe(false);
 });
 
 test("formal run_end closes only the stop target, even when another group has begun", () => {

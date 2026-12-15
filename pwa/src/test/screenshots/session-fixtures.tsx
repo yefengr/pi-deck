@@ -8,6 +8,7 @@ import { decodeControlRequest, encodeControlResponse, type ControlResponse, type
 import type { OwnerRoute } from "@pi-deck/protocol/outer";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { getMessages } from "@/lib/i18n";
+import { SessionPositionStore, positionKey } from "@/lib/pwa/session-position-store";
 import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
@@ -250,6 +251,11 @@ export function loginConversation() {
   return turn(SESSION, DEMO_BASE_MS - 5 * MINUTE, "登录接口偶尔会超时，帮我查一下原因并修复。", `${LIVE_MARKER}\n\n**原因**：刷新令牌时会等待会话锁，另一个请求长时间持锁就会拖到网关超时。\n\n**改动**：给 \`refreshSession\` 的锁等待加上 2 秒上限。超时后返回 \`409\`，让客户端重试。\n\n**验证**：\`pnpm test session\` 12 项全部通过，包括新增的并发刷新用例。`);
 }
 
+export function backgroundConversation() {
+  return turn(SESSION, DEMO_BASE_MS - 5 * MINUTE, "帮我排查登录超时，先在后台检查锁的释放路径。",
+    "已派出子代理检查会话锁的释放路径。你可以继续发消息，检查结束后我会汇总结果。");
+}
+
 export function delegationConversation(): SequencedTimelineEvent[] {
   const timestamp = DEMO_BASE_MS - 5 * MINUTE;
   const [question, answer, end] = turn(SESSION, timestamp, "开一个独立工作树，检查刷新令牌时会话锁的释放路径。",
@@ -358,6 +364,7 @@ type SessionWorkspaceOptions = {
   offlineSlot?: "stopped" | "unknown";
   worktree?: "switch" | "unavailable" | "removed" | "long" | "linked";
   history?: boolean;
+  reading?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
   resumeDraft?: string;
   holdStop?: boolean;
@@ -382,6 +389,12 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   harness.holdResume = options.holdResume ?? false;
   harness.unnamed = options.unnamed ?? false;
   await seedWorkspace(options);
+  if (options.reading) {
+    const target = { deviceId: DEVICE, endpointId: SHOP.endpoint_id, sessionId: SESSION, leafId: LEAF };
+    await mergeTimelineEvents(target, loginConversation());
+    new SessionPositionStore().set(positionKey(target), { following: false, runtime: SHOP.runtime_instance_id,
+      row: "user", block: null, rowOffsetTop: 24, offsetTop: 24, anchorEvent: { eventSeq: 1, eventId: "user" }, boundary: { eventSeq: 3, eventId: "end" } });
+  }
   if (options.resumeDraft !== undefined) {
     writeStoredDrafts({ [JSON.stringify([DEVICE, "resume", SHOP.endpoint_id, SESSION])]: options.resumeDraft });
   }
@@ -450,12 +463,27 @@ export async function ready(channel: DemoChannel, events: SequencedTimelineEvent
   const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: sessionId, leaf_id };
   const name = harness.unnamed && sessionId === SESSION ? undefined : SLOTS.find((slot) => slot.session_id === sessionId)?.session_name;
   channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: events.at(-1)?.event_seq ?? 0, self_sender_ref: SENDER, tool_details: 1,
+    background_active: false, ...(sessionId === API_SESSION && { group_id: "reply-turn" }),
     ...(name === undefined ? {} : { session_name: name }) });
   if (events.length) {
     const sync = await request(channel, "session_sync");
     channel.emit({ ...envelope, type: "session_history_chunk", in_reply_to: sync.id, chunk_index: 0, events, fragments: [], final_chunk: true, eos: true });
   }
   await expect.element(page.getByRole("button", { name: "Pi 命令", exact: true })).toBeEnabled();
+}
+
+export async function readyReadingWindow(channel: DemoChannel) {
+  const hello = await request(channel, "session_hello");
+  const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: SESSION, leaf_id: LEAF };
+  channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: 300, self_sender_ref: SENDER, tool_details: 1, background_active: false });
+  const check = await request(channel, "session_sync");
+  expect(check).toMatchObject({ before: 4, limit: 1 });
+  channel.emit({ ...envelope, type: "session_history_chunk", in_reply_to: check.id, chunk_index: 0, events: loginConversation().slice(-1), fragments: [], final_chunk: true, eos: false, next_before: 3 });
+  await vi.waitFor(() => expect(channel.frames.filter(f => f.type === "session_sync")).toHaveLength(2));
+  const sync = await request(channel, "session_sync");
+  expect(sync).toMatchObject({ before: 301, limit: 30 });
+  const events = Array.from({ length: 10 }, (_, index) => turn(SESSION, DEMO_BASE_MS + index * MINUTE, `第 ${index + 1} 组验证`, "已核对刷新后的登录状态。", true, 270 + index * 3)).flat();
+  channel.emit({ ...envelope, type: "session_history_chunk", in_reply_to: sync.id, chunk_index: 0, events, fragments: [], final_chunk: true, eos: false, next_before: 271 });
 }
 
 export function emitStreaming(channel: DemoChannel) {

@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { isVisibleItem } from "@/lib/pwa/timeline-reading";
+import type { ReadingSlice } from "@/lib/pwa/timeline-reading-window";
 import { Button } from "@mantine/core";
 import { LoaderCircle } from "lucide-react";
 import { CompactionNoticeRow, CompactionStatus, ConversationTimeline, GapNotice } from "./conversation-timeline";
@@ -39,6 +41,8 @@ type MessageListProps = {
   catchupLoading?: boolean;
   loadingEarlier?: boolean;
   onLoadEarlier?: () => void;
+  readingSlice?: ReadingSlice | null;
+  onLoadLater?: () => void;
   /** 上次向前加载失败：停止自动加载，改为显示重试，避免失败后连续重试。 */
   loadEarlierFailed?: boolean;
   /** 是否允许接近顶部时自动加载；跟随最新输出时为 false，避免打开时立即向前加载。内容不足一屏时仍补页。 */
@@ -76,15 +80,6 @@ type MessageListProps = {
   notices?: readonly CompactionNotice[];
 };
 
-/** 隐藏未知 custom、run_end 与纯空白正文；保留空思考记录，由投影合并为静态痕迹。 */
-function isVisibleItem(item: TimelineViewItem): boolean {
-  if (item.kind !== "event") return true;
-  const event = item.event;
-  if (event.kind === "run_end") return false;
-  if (event.kind === "custom") return publishedFileFromEvent(event) !== null;
-  return event.kind !== "assistant" || event.blocks.some((block) => block.type === "thinking" || block.text.trim());
-}
-
 /** 缺口标在隐藏记录上时顺延到其后第一条可见记录；其后没有可见记录时标在时间线末尾，过滤后提示不丢失。 */
 function visibleGaps(items: readonly TimelineViewItem[], gapBefore: ReadonlySet<string> | undefined): { before?: ReadonlySet<string>; atEnd: boolean } {
   if (!gapBefore || gapBefore.size === 0) return { before: gapBefore, atEnd: false };
@@ -119,22 +114,31 @@ function renderItem(item: TimelineViewItem, onRetryFailed: MessageListProps["onR
   return null;
 }
 
-/** 顶部的更早记录入口：加载中显示动画，失败显示重试，离线只读说明；空闲时保留按钮供键盘和无法自动触发时使用。 */
-function EarlierRecords({ loading, failed, offline, reserveSpace, onLoad }: { loading: boolean; failed: boolean; offline: boolean; reserveSpace: boolean; onLoad: () => void }) {
-  const { t } = useI18n();
-  const loaderVisible = useDelayedVisibility(loading);
-  // 离线时重试无法生效，连接说明优先于失败状态。
-  if (offline) return <p className="pwa-earlier">{t.timeline.earlierOffline}</p>;
-  if (failed && !loading) return <div className="pwa-earlier" role="status"><span>{t.timeline.loadEarlierFailed}</span><Button className="pwa-earlier-button" variant="transparent" size="compact-sm" type="button" onClick={onLoad} aria-label={t.timeline.retryEarlier}>{t.common.retry}</Button></div>;
-  if (!reserveSpace && !loaderVisible) return <span className="pwa-sr-only" role="status">{t.timeline.loadingRecords}</span>;
-  if (loading || loaderVisible) return <div className="pwa-earlier" aria-busy="true">
-    <span className="pwa-sr-only" role="status">{t.timeline.loadingRecords}</span>
-    {loaderVisible ? <span className="pwa-earlier-loading" aria-hidden="true"><LoaderCircle className="pwa-spin" size={16} />{t.timeline.loadingRecords}</span> : null}
-  </div>;
-  return <div className="pwa-earlier"><Button variant="default" className="pwa-earlier-button" type="button" onClick={onLoad}>{t.timeline.loadMore}</Button></div>;
+function returnFocusOnRemoval(button: HTMLButtonElement | null) {
+  if (!button) return;
+  const list = button.closest<HTMLElement>(".pwa-message-list");
+  return () => {
+    if (button === document.activeElement) list?.focus({ preventScroll: true });
+  };
 }
 
-export function MessageList({ items, sourceKey, entry, timelineKey, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems = items, onReadingChange, topNotice = null, loading = false, liveEmpty = isLive, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
+/** 空闲入口脱离排版，Tab 聚焦时显现；加载过程中复用按钮，避免焦点回到页面开头。 */
+function EarlierRecords({ loading, failed, offline, manual, interactive, onLoad }: { loading: boolean; failed: boolean; offline: boolean; manual: boolean; interactive: boolean; onLoad: () => void }) {
+  const { t } = useI18n();
+  const loaderVisible = useDelayedVisibility(loading);
+
+  if (offline) return <p className="pwa-earlier">{t.timeline.earlierOffline}</p>;
+  if (!interactive && !loaderVisible) return <span className="pwa-sr-only" role="status">{t.timeline.loadingRecords}</span>;
+  const retry = failed && !loading;
+  return <div className="pwa-earlier" data-floating={!retry && !manual || undefined} aria-busy={loading}>
+    {retry ? <span role="status">{t.timeline.loadEarlierFailed}</span> : null}
+    {interactive ? <Button ref={returnFocusOnRemoval} variant="default" className="pwa-earlier-button" aria-disabled={loading} type="button" onClick={() => { if (!loading) onLoad(); }} aria-label={retry ? t.timeline.retryEarlier : t.timeline.loadMore}>{retry ? t.common.retry : t.timeline.loadMore}</Button> : null}
+    {loading ? <span className="pwa-sr-only" role="status">{t.timeline.loadingRecords}</span> : null}
+    {loading && loaderVisible ? <span className="pwa-earlier-loading" aria-hidden="true"><LoaderCircle className="pwa-spin" size={16} />{t.timeline.loadingRecords}</span> : null}
+  </div>;
+}
+
+export function MessageList({ items, sourceKey, entry, timelineKey, coldMessage, immediateWorking, hasEarlier, catchupLoading = false, loadingEarlier = false, onLoadEarlier, readingSlice, onLoadLater, loadEarlierFailed = false, autoLoadEarlier = true, gapBefore, listRef, bottomSentinelRef, onScroll, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, isLive = true, fileSourceCurrent = isLive, earlierLocal = false, projectionItems = items, onReadingChange, topNotice = null, loading = false, liveEmpty = isLive, skeletonVisible = false, running = false, compacting = false, notices = NO_NOTICES }: MessageListProps) {
   const { t } = useI18n();
   // 必须读取完整集合，不能在隐藏 custom 后丢失历史附件关联。
   const attachmentProjection = useMemo(() => projectAttachmentMetadata(projectionItems), [projectionItems]);
@@ -162,29 +166,35 @@ export function MessageList({ items, sourceKey, entry, timelineKey, coldMessage,
     const list = listRef.current;
     return list ? observeKeyboardDismissOnLookBack(list) : undefined;
   }, [listRef]);
-  useTimelineEnterFade(listRef, visibleItems.length === 0, loading, entry);
   const completions = useMemo(() => runCompletions(
     items.flatMap((item) => item.kind === "event" ? [item.event] : []),
   ), [items]);
   const earlierOffline = !isLive && !earlierLocal;
   const showEarlier = hasEarlier && !loadingEmpty;
-  const checkAutoLoad = useAutoLoadEarlier({
-    listRef,
-    enabled: showEarlier && !loadingEarlier && !loadEarlierFailed && !earlierOffline && onLoadEarlier !== undefined,
-    nearTop: autoLoadEarlier,
-    contentVersion: items,
-    onLoad: () => onLoadEarlier?.(),
+  const firstEvent = items.find(item => item.kind === "event")?.event;
+  const auto = useAutoLoadEarlier({
+    listRef, source: entry?.generation ?? sourceKey, cursor: firstEvent?.event_id,
+    enabled: showEarlier && !loadEarlierFailed && !earlierOffline && !!onLoadEarlier,
+    reading: !!readingSlice, loading: loadingEarlier || catchupLoading || !!readingSlice?.busy, nearTop: autoLoadEarlier, onLoad: () => onLoadEarlier?.(),
   });
-  return <div className="pwa-message-list" data-empty-leaving={leaving || undefined} data-empty-live={shownHint === "live" && !leaving ? "" : undefined} data-scroll-hold={loadingEarlier ? "true" : undefined} ref={listRef} tabIndex={-1} onScroll={(event) => {
+  const preparing = auto.preparing && showEarlier && !loadEarlierFailed;
+  const skeleton = useDelayedVisibility(preparing);
+  useTimelineEnterFade(listRef, visibleItems.length === 0 || preparing, loading || preparing, auto.preparingRef, entry);
+  const previousTop = useRef(0);
+  return <div className="pwa-message-list" data-preparing={preparing || undefined} data-empty-leaving={leaving || undefined} data-empty-live={shownHint === "live" && !leaving ? "" : undefined} data-scroll-hold={loadingEarlier ? "true" : undefined} ref={listRef} tabIndex={-1} onScroll={(event) => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
     onScroll(scrollHeight - scrollTop - clientHeight <= 1);
-    checkAutoLoad();
+    auto.check();
+    if (readingSlice && !earlierOffline && !readingSlice.busy && !readingSlice.failed && scrollTop > previousTop.current && scrollHeight - scrollTop - clientHeight < clientHeight / 2) onLoadLater?.();
+    previousTop.current = scrollTop;
   }}>
     <WorktreeSourceLink />
-    {showEarlier || catchupLoading ? <EarlierRecords reserveSpace={showEarlier} loading={loadingEarlier || catchupLoading}
-      failed={showEarlier && loadEarlierFailed} offline={showEarlier && earlierOffline} onLoad={() => onLoadEarlier?.()} /> : null}
+    {showEarlier || catchupLoading ? <EarlierRecords interactive={showEarlier} manual={auto.manual} loading={loadingEarlier || catchupLoading}
+      failed={showEarlier && loadEarlierFailed} offline={showEarlier && earlierOffline} onLoad={auto.load} /> : null}
+    {preparing && (skeleton || skeletonVisible) ? <div className="pwa-skeleton-rows" aria-busy="true"><span className="pwa-skeleton pwa-skeleton-user" /><span className="pwa-skeleton pwa-skeleton-line" /><span className="pwa-skeleton pwa-skeleton-line pwa-skeleton-short" /></div> : null}
     {topNotice ? <p className="pwa-timeline-notice" role="status">{topNotice}</p> : null}
     {loadingEmpty ? <div className="pwa-skeleton-rows" aria-busy="true"><span className="pwa-sr-only" role="status">{t.workspace.loading}</span>{skeletonVisible ? <><span className="pwa-skeleton pwa-skeleton-user" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line" aria-hidden="true" /><span className="pwa-skeleton pwa-skeleton-line pwa-skeleton-short" aria-hidden="true" /></> : null}</div> : <>{shownHint === "live" ? <div ref={slotRef} className="pwa-chat-empty-slot" data-leaving={leaving ? "" : undefined} inert={leaving || undefined} aria-hidden={leaving || undefined}><SessionEmptyContent /></div> : shownHint === "history" ? <div className="pwa-chat-empty"><p>{t.timeline.emptyHistory}</p></div> : null}<EmptyHintExitContext.Provider value={leaving}>{visibleItems.length === 0 ? <>{gaps.atEnd ? <GapNotice /> : null}{notices.map((notice) => <CompactionNoticeRow key={notice.id} notice={notice} />)}{liveCompacting ? <CompactionStatus /> : null}</> : <ConversationTimeline key={timelineKey ?? sourceKey} sourceKey={sourceKey} immediateWorking={immediateWorking} items={visibleItems} live={isLive} enterInitialPending={leaving} gapBefore={gaps.before} gapAtEnd={gaps.atEnd} completions={completions} running={liveRunning} compacting={liveCompacting} notices={notices} listRef={listRef} onReadingChange={onReadingChange} renderRecord={(item, onRead, userMessageIn, timelineKey) => renderItem(item, isLive ? onRetryFailed : undefined, isLive ? onCheckStatus : undefined, isLive ? onCancelQueued : undefined, canCheckStatus && isLive, attachmentProjection, fileSourceCurrent, onRead, userMessageIn, timelineKey, coldMessage)} />}</EmptyHintExitContext.Provider></>}
+    {readingSlice ? <div className="pwa-earlier">{earlierOffline ? <span role="status">{t.timeline.laterOffline}</span> : <Button ref={returnFocusOnRemoval} type="button" variant="default" aria-busy={readingSlice.busy === "later"} aria-disabled={!!readingSlice.busy} onClick={() => { if (!readingSlice.busy) onLoadLater?.(); }}>{readingSlice.busy === "later" ? t.timeline.loadingRecords : readingSlice.failed === "later" ? t.timeline.retryLater : t.timeline.loadLater}</Button>}</div> : null}
     <div ref={bottomSentinelRef} aria-hidden="true" className="pwa-bottom-sentinel" />
     <TimelineStatusHandoff key={timelineKey ?? sourceKey} listRef={listRef} compacting={liveCompacting} running={liveRunning} notices={notices} completions={completions} />
   </div>;

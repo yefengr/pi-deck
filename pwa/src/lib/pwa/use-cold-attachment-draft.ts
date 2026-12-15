@@ -5,8 +5,11 @@ import { ColdAttachmentDraft } from "./cold-attachment-draft";
 import type { AttachmentComposerIssue } from "./attachment-composer";
 
 export function useColdAttachmentDraft(t: Messages["attachments"]) {
-  const [draft] = useState(() => new ColdAttachmentDraft());
   const [items, setItems] = useState<readonly ComposerAttachmentItem[]>([]);
+  const [draft] = useState(() => {
+    const source = new ColdAttachmentDraft(() => setItems(source.items()));
+    return source;
+  });
   const [issue, setIssue] = useState<AttachmentComposerIssue | null>(null);
   useEffect(() => () => { draft.clear(); }, [draft]);
   const actions = useMemo(() => ({

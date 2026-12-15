@@ -1,5 +1,5 @@
 import { ActionIcon, Button, Menu, UnstyledButton } from "@mantine/core";
-import { Ellipsis, History, MessagesSquare, Pencil, Plus, RefreshCw, RotateCcw, Square } from "lucide-react";
+import { Ellipsis, History, MessagesSquare, Pencil, Plus, Power, RefreshCw, RotateCcw } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import { getMessages, useI18n } from "@/lib/i18n";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
@@ -30,7 +30,7 @@ export type ChatNavigation = {
 };
 
 type SessionAction = { kind: "stop" | "resume" | "renameSession"; run: (focusOrigin: HTMLElement | null) => void; disabled?: boolean };
-const actionIcons = { stop: Square, resume: RotateCcw, renameSession: Pencil };
+const actionIcons = { stop: Power, resume: RotateCcw, renameSession: Pencil };
 
 export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disabled = false }: { actions: readonly SessionAction[]; className: string; rowMenu?: boolean; disabled?: boolean }) {
   const { t } = useI18n();
@@ -44,7 +44,7 @@ export function WorkspaceSessionMenu({ actions, className, rowMenu = false, disa
     const Icon = actionIcons[kind];
     return <ActionIcon className={className} type="button" aria-label={t.chat[kind]} title={t.chat[kind]}
       data-testid={rowMenu ? "chat-session-menu" : undefined} disabled={disabled || actionDisabled} onClick={(event) => run(event.currentTarget)}>
-      <Icon size={16} />
+      <Icon size={20} />
     </ActionIcon>;
   }
   return <Menu opened={opened} onChange={(next) => {

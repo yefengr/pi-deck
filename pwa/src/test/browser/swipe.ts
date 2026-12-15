@@ -41,7 +41,7 @@ export async function resetTouch() {
 export type TouchPoint = { x: number; y: number; id: number };
 
 /** CDP 坐标属于顶层 viewport，测试组件位于 Vitest 的 tester iframe。 */
-function viewportPoint(point: TouchPoint) {
+export function viewportPoint(point: TouchPoint) {
   let x = point.x;
   let y = point.y;
   let frame: Window = window;

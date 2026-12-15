@@ -388,6 +388,59 @@ test("returns false without callbacks when a reconnect range is cancelled", asyn
   expect(harness.onError).not.toHaveBeenCalled();
 });
 
+test("reading windows assemble byte-truncated suffixes in order and leave live pagination untouched", async () => {
+  const { loader, sent, onPage } = createHarness({ headSeq: 300, boundary: 271, timeoutMs: 500 });
+  const page = loader.fetchRange(50, 79);
+  const verify = loader.fetchEventId(200);
+  const earlier = loader.loadEarlier();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ before: 80, limit: 30 });
+  loader.receive(historyFrame(sent[0]!.id, numberedEvents(71, 9)));
+  await vi.waitFor(() => expect(sent[1]).toMatchObject({ before: 71, limit: 21 }));
+  expect(onPage).not.toHaveBeenCalled();
+  loader.receive(historyFrame(sent[1]!.id, numberedEvents(50, 21)));
+  expect(await page).toEqual(numberedEvents(50, 30));
+  await vi.waitFor(() => expect(sent[2]).toMatchObject({ before: 201, limit: 1 }));
+  loader.receive(historyFrame(sent[2]!.id, numberedEvents(200, 1)));
+  expect(await verify).toBe("event-200");
+  await vi.waitFor(() => expect(sent[3]).toMatchObject({ before: 271, limit: 160 }));
+  loader.receive(historyFrame(sent[3]!.id, numberedEvents(111, 160)));
+  expect(await earlier).toBe(true);
+  expect(onPage).toHaveBeenCalledExactlyOnceWith(numberedEvents(111, 160));
+});
+
+test("a cancelled reading window releases its channel and disposal never starts queued requests", async () => {
+  const { loader, sent } = createHarness();
+  const controller = new AbortController();
+  const page = loader.fetchRange(1, 30, controller.signal);
+  const later = loader.fetchRange(30, 59);
+  controller.abort();
+  expect(await page).toBeNull();
+  expect(sent).toHaveLength(2);
+  expect(loader.receive(historyFrame(sent[0]!.id, numberedEvents(1, 30)))).toBe(false);
+  const verify = loader.fetchEventId(42);
+  const earlier = loader.loadEarlier();
+  loader.dispose();
+  expect(await Promise.all([later, verify, earlier])).toEqual([null, null, false]);
+  expect(sent).toHaveLength(2);
+});
+
+test("reading windows reject invalid cursors and stop repeated one-event suffixes at the request budget", async () => {
+  const { loader, sent, onPage } = createHarness({ timeoutMs: 1000 });
+  for (const [start, end] of [[0, 1], [30, 29], [1, 31], [70, 81], [1.1, 2], [80, Number.MAX_SAFE_INTEGER]] as const) {
+    expect(await loader.fetchRange(start, end)).toBeNull();
+  }
+  expect(sent).toEqual([]);
+  const page = loader.fetchRange(50, 79);
+  for (let i = 0; i < 8; i++) {
+    await vi.waitFor(() => expect(sent[i]).toMatchObject({ before: 80 - i }));
+    loader.receive(historyFrame(sent[i]!.id, numberedEvents(79 - i, 1)));
+  }
+  expect(await page).toBeNull();
+  expect(sent).toHaveLength(8);
+  expect(onPage).not.toHaveBeenCalled();
+});
+
 test("fetches one authoritative event id without reading the cache, persisting, or changing the boundary", async () => {
   const load = vi.fn(async () => numberedEvents(1, 80));
   const persist = vi.fn(async () => {});

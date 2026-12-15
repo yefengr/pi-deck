@@ -399,7 +399,7 @@ export const CLIENT_FRAME_TYPES = [
   "tool_details_open", "tool_details_close", "session_status_subscribe", "retry_subscribe", "retry_cancel",
 ] as const;
 export const SERVER_FRAME_TYPES = [
-  "session_ready", "user_message_started", "user_message_status", "timeline_event",
+  "session_ready", "execution_state", "user_message_started", "user_message_status", "timeline_event",
   "timeline_partial", "timeline_event_fragment", "session_history_chunk", "protocol_error", "reset", "pong",
   "cancelled", "action_ok", "action_error", "compaction_activity", "session_name_changed", "session_reloaded", "workspace_switch", "models_list", "commands_list", "queued_message_state", "bye",
   "extension_info",

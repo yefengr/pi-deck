@@ -227,7 +227,7 @@ export class TimelineRuntime {
   onAgentStart(initialGroupId: string | null = null): void {
     this.epoch += 1;
     this.active = true;
-    this.activeGroupId = initialGroupId;
+    this.activeGroupId = initialGroupId ?? randomUUID();
   }
 
   /** SDK 的 turn_end 发生在本轮消息持久化之后，接管异步 message_end 尚未完成的发布。 */
@@ -265,12 +265,9 @@ export class TimelineRuntime {
     this.deferConfirmedFiles(sessionManager);
     const record = this.asMessageRecord(message);
     if (!record) return null;
-    if (!this.active) {
-      this.onAgentStart();
-    }
+    if (!this.active) this.onAgentStart();
     const correlation = this.correlationFor(message);
-    const groupId = this.activeGroupId ?? randomUUID();
-    this.activeGroupId = groupId;
+    const groupId = this.activeGroupId!;
     const markerData = this.buildMarker(record.role, groupId, correlation);
     const markerId = sessionManager.appendCustomEntry(TIMELINE_MARKER, markerData);
     if (!isMessageMarker(markerData)) return null;

@@ -459,6 +459,19 @@ test("reads the latest saved sequence and discards records past a regressed head
   expect((await listTimelineSessions(scope.deviceId)).some((session) => session.sessionId === scope.sessionId)).toBe(false);
 });
 
+test("bounded reads keep saved gaps, while unverified branches cannot be previewed", async () => {
+  const rows = [1, 10, 11, 12, 50, 51].map(seq => ({ ...userEvent(`e-${seq}`, "group", seq), event_seq: seq }));
+  await mergeTimelineEvents(scope, rows);
+  const window = { start: 10, end: 50, limit: 2, preview: true };
+  expect((await loadTimeline(scope, undefined, window)).map(event => event.event_seq)).toEqual([12, 50]);
+  expect((await loadTimeline(scope, undefined, { ...window, forward: true })).map(event => event.event_seq)).toEqual([10, 11]);
+  const checkpoint = await ensureTimelineBranchCheckpoint(scope);
+  expect(await loadTimeline(scope, undefined, window)).toEqual([]);
+  expect(await loadTimeline(scope, undefined, { ...window, preview: false })).toHaveLength(2);
+  await clearTimelineBranchCheckpoint(scope, checkpoint!);
+  expect(await loadTimeline(scope, undefined, window)).toHaveLength(2);
+});
+
 test("keeps a pending branch checkpoint across merges and renames until it is verified or replaced", async () => {
   const numbered = (seq: number, id = `e-${seq}`) => ({ ...userEvent(id, "group", seq), event_seq: seq });
   expect(await ensureTimelineBranchCheckpoint(scope)).toBeNull();
@@ -581,6 +594,24 @@ function bindingEvent(eventId: string, timestamp: number, clientRequestId: strin
 function attachmentUserEvent(messageId: string, leafId: string, timestamp: number): UserTimelineEvent {
   return { event_id: messageId, message_id: messageId, session_id: scope.sessionId, leaf_id: leafId, timestamp, group_id: "group", kind: "user", blocks: [{ type: "text", text: messageId }], origin: "pwa", delivery: "normal", status: "committed", sender_ref: "owner" };
 }
+
+test("a single indexed user row finds distant binding and metadata without adding them to the page or leaking another session", async () => {
+  const metadata = attachmentMetadata("req", "file", "asset");
+  const rows = [
+    { ...metadataEvent("meta", 1, metadata), event_seq: 1 },
+    { ...attachmentUserEvent("msg", scope.leafId!, 1001), event_seq: 1001 },
+    { ...bindingEvent("bind", 2050, "req", "msg"), event_seq: 2050 },
+  ];
+  await mergeTimelineEvents(scope, rows);
+  const other = { ...scope, sessionId: "other" };
+  await mergeTimelineEvents(other, rows.map(e => ({ ...e, session_id: "other", event_id: `other-${e.event_id}` })));
+  const related = new Map<string, TimelineEvent>();
+  const page = await loadTimeline(scope, undefined, { start: 1001, end: 1001, limit: 1, related });
+  expect(page.map(event => event.event_id)).toEqual(["msg"]);
+  expect([...related.keys()].sort()).toEqual(["bind", "meta"]);
+  const projection = projectAttachmentMetadata([...page, ...related.values()].map(event => ({ kind: "event", event })));
+  expect(projection.messages.get(attachmentMessageKey(scope.sessionId, "msg"))).toEqual(metadata);
+});
 
 test("persists only trustworthy attachment body and invalidates it if the binding is discarded", async () => {
   const sidecar = { ...metadataEvent("meta", 1, attachmentMetadata("req", "Keep draft.txt", "file")), event_seq: 1 };

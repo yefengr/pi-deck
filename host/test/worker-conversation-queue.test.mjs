@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { createEventBus, SessionManager } from '@earendil-works/pi-coding-agent';
+import { sessionBuses } from '../dist/worker/runtime.js';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { DeliveryJournal } from '../dist/worker/delivery-journal.js';
 import { sessionFrame } from './fixture.mjs';
@@ -20,6 +21,8 @@ async function worker(t, { denied, persistent = false } = {}) {
   const pushed = [], permits = [], inputs = [];
   const sdk = { sessionManager: manager, sessionId: slot.session_id, isStreaming: false, isCompacting: false,
     prompt: async (text) => { inputs.push(text); } };
+  const bus = createEventBus();
+  sessionBuses.set(sdk, bus);
   const root = persistent ? mkdtempSync(join(realpathSync(tmpdir()), 'deck-queue-')) : undefined;
   const conversation = new WorkerConversation(sdk, undefined, async (sender, frame) => { pushed.push({ sender, frame }); return true; },
     root, async (sender, execute) => {
@@ -49,8 +52,87 @@ async function worker(t, { denied, persistent = false } = {}) {
   await hello(); await hello(other);
   await nextTick();
   pushed.length = 0;
-  return { conversation, sdk, slot, pushed, permits, inputs, handle, hello, send, snapshots, receipt, dispose };
+  return { conversation, sdk, bus, slot, pushed, permits, inputs, handle, hello, send, snapshots, receipt, dispose };
 }
+
+test('停止只转发到当前会话：聚合多个后台来源、校验作用域，受理后继续报告实际状态', async (t) => {
+  const w = await worker(t);
+  const calls = [];
+  const state = (source, active) => w.bus.emit('pi:background:state', { source, active });
+  w.bus.on('pi:background:stop', (payload) => calls.push(payload));
+  const stop = (fields = {}, sender = other) => w.handle(sessionFrame(w.slot, 'cancel', { channel_id: channel(other), ...fields }), sender);
+  state('a', 'yes');
+  assert.equal((await stop()).code, 'invalid_message');
+  state('a', true); state('b', true); state('a', false);
+  assert.equal((await w.hello(other)).background_active, true);
+  assert.equal((await stop({}, owner)).code, 'invalid_channel');
+  assert.equal((await stop({ leaf_id: 'stale' })).type, 'reset');
+  assert.equal((await stop({ group_id: 'old' })).code, 'invalid_message');
+  assert.deepEqual(calls, []);
+  assert.equal((await stop()).type, 'cancelled');
+  assert.deepEqual(calls, [{}]);
+  assert.equal((await w.hello()).background_active, true);
+  await w.send('reserved');
+  assert.equal((await stop()).code, 'invalid_message');
+  assert.deepEqual(calls, [{}]);
+  state('b', false);
+  await nextTick();
+  for (const sender of [owner, other]) {
+    assert.deepEqual(w.pushed.filter(p => p.sender === sender && p.frame.type === 'execution_state').map(p => p.frame.background_active), [true, false]);
+  }
+  assert.deepEqual(w.inputs, ['reserved']);
+});
+
+test('重载失败只在旧扩展已退场后清理其后台状态，保留新扩展已上报的状态', async (t) => {
+  const w = await worker(t);
+  const state = source => w.bus.emit('pi:background:state', { source, active: true });
+  const reload = () => w.handle(sessionFrame(w.slot, 'session_reload', { channel_id: channel(owner) }));
+  w.sdk.getSteeringMessages = w.sdk.getFollowUpMessages = () => [];
+  state('old');
+  w.sdk.isStreaming = true;
+  assert.equal((await reload()).type, 'action_error');
+  assert.equal((await w.hello()).background_active, true);
+  w.sdk.isStreaming = false;
+  w.sdk.reload = async () => { throw Error('resource load failed after session shutdown'); };
+  assert.equal((await reload()).phase, 'accepted');
+  await nextTick();
+  assert.equal((await w.hello()).background_active, false);
+  w.sdk.reload = async ({ beforeSessionStart }) => {
+    beforeSessionStart();
+    state('new');
+    throw Error('new session start failed');
+  };
+  assert.equal((await reload()).phase, 'accepted');
+  await nextTick();
+  assert.equal((await w.hello()).background_active, true);
+});
+
+test('无投递请求的主轮在首个分片前即可跨端停止，先同步通知扩展，不占用 IPC 等待 SDK 退出', async (t) => {
+  const w = await worker(t);
+  const calls = [];
+  const exit = Promise.withResolvers();
+  w.sdk.clearQueue = () => calls.push('clear');
+  w.sdk.abort = () => { calls.push('abort'); return exit.promise; };
+  w.bus.on('pi:background:stop', () => calls.push('stop'));
+  w.bus.emit('pi:background:state', { source: 'test', active: true });
+  w.conversation.onEvent({ type: 'agent_start' });
+  const { group_id } = await w.hello(other);
+  assert.ok(group_id);
+  assert.equal((await w.hello()).group_id, group_id);
+  const cancel = (fields) => w.handle(sessionFrame(w.slot, 'cancel', { channel_id: channel(other), ...fields }), other);
+  assert.equal((await cancel({})).type, 'protocol_error');
+  assert.deepEqual(calls, []);
+  try {
+    const reply = await Promise.race([cancel({ group_id }), nextTick()]);
+    assert.equal(reply?.type, 'cancelled');
+    assert.deepEqual(calls, ['stop', 'clear', 'abort']);
+  } finally { exit.resolve(); }
+  w.conversation.onEvent({ type: 'agent_end', messages: [] });
+  w.conversation.onEvent({ type: 'agent_start' });
+  assert.notEqual((await w.hello()).group_id, group_id);
+  assert.equal((await cancel({ group_id })).code, 'invalid_message');
+  assert.deepEqual(calls, ['stop', 'clear', 'abort']);
+});
 
 test('新启动及已复用的空闲 Worker 直投只发不可编辑快照，再清空', async (t) => {
   const w = await worker(t);

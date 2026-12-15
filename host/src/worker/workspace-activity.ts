@@ -19,6 +19,9 @@ export class WorkspaceActivity {
     if (event.type === 'agent_start' || event.type === 'agent_settled') this.settling = false;
   }
 
+  // 通知触发的 SDK 调用也可能尚在预检，尚未发出 agent_start。
+  get hasPendingRun(): boolean { return this.active.size > 0 || this.deferred > 0; }
+
   get executing(): boolean {
     const stack = this.scope.getStore();
     return !!stack?.length && this.active.has(stack[stack.length - 1]!);

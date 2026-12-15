@@ -42,6 +42,34 @@ test("creates stable device and endpoint keys without room aliases", () => {
   expect(makePwaEndpointId(device, "endpoint/a")).toBe("ER0CaBbQVX:endpoint%2Fa");
 });
 
+test("upgrading v13 indexes existing attachment records in place and preserves pairing and session summaries", async () => {
+  const name = `pi-deck-v13-upgrade-${Date.now()}`;
+  const legacy = new Dexie(name);
+  legacy.version(13).stores({
+    events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+endpointId+sessionId+eventSeq], [deviceId+endpointId+sessionId+timestamp+eventId], [deviceId+endpointId+sessionId+hasPreview+timestamp+eventId], [deviceId+timestamp], timestamp, eventId",
+    devices: "id, deviceId, relayUrl, pairedAt", sessions: "id, deviceId, updatedAt",
+  });
+  const record = timelineRecord("paired");
+  const binding = { ...record, event: { ...record.event, payload: { data: { message_id: "msg", client_request_id: "req" } } } };
+  const device = { id: "paired", deviceId: "paired", pairedAt: 123 };
+  const summary = { id: "saved", deviceId: "paired", eventCount: 1, branchCheckpoint: { eventSeq: 1, eventId: "event" } };
+  await legacy.open();
+  await legacy.table("events").put(binding);
+  await legacy.table("devices").put(device);
+  await legacy.table("sessions").put(summary);
+  legacy.close();
+  const upgraded = new PwaDatabase(name);
+  try {
+    await upgraded.open();
+    expect(await upgraded.devices.get("paired")).toEqual(device);
+    expect(await upgraded.sessions.get("saved")).toEqual(summary);
+    for (const [field, key] of [["message_id", "msg"], ["client_request_id", "req"]] as const) {
+      const index = `[deviceId+endpointId+sessionId+event.payload.data.${field}]`;
+      expect(await upgraded.events.where(index).equals(["paired", "endpoint", "session", key]).toArray()).toEqual([binding]);
+    }
+  } finally { upgraded.close(); await Dexie.delete(name); }
+});
+
 test("upgrades v7 timeline records with the v8 device indexes intact", async () => {
   const databaseName = `pi-deck-v7-upgrade-${Date.now()}`;
   const legacy = new Dexie(databaseName);

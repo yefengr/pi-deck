@@ -489,6 +489,23 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     expect(routes.filter(({ route, payload }) => route.device_id === peer.device &&
       (route.purpose === "session" || payload.type === "start_slot"))).toEqual([]);
 
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const sample = await page.evaluateHandle(() => {
+      const frames: { same: boolean; tiles: number; cards: number; opacity: number }[] = [];
+      let first: Element | null = null;
+      let running = true;
+      const tick = () => {
+        const bubble = document.querySelector(".pwa-message.user");
+        if (bubble) first ??= bubble;
+        let opacity = 1;
+        for (let node = bubble; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+        if (first) frames.push({ same: first === bubble, tiles: document.querySelectorAll(".pwa-attachment-tile").length,
+          cards: document.querySelectorAll(".pwa-message.user .pwa-attachment-card").length, opacity });
+        if (running) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      return () => { running = false; return frames; };
+    });
     await firstMessageSend(page).click();
     await expect(page.locator(".pwa-message-list").getByText(secondPrompt, { exact: true })).toBeVisible();
     await expect(page.locator(".pwa-message-list").getByRole("group", { name: fileName, exact: true })).toBeVisible();
@@ -496,6 +513,12 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(composer(page)).toHaveValue("");
     await expect(reply(page)).toBeVisible();
     await expect(composer(page)).toBeEnabled();
+    await expect(page.locator(".pwa-user-row:not(.pwa-pending) .pwa-attachment-card")).toHaveCount(1);
+    const frames = await sample.evaluate(finish => finish());
+    await sample.dispose();
+    expect(frames.some(frame => frame.tiles === 1 && frame.opacity > 0 && frame.opacity < 1)).toBe(true);
+    expect(frames.every(frame => frame.same && frame.tiles + frame.cards === 1)).toBe(true);
+    expect(frames.at(-1)).toMatchObject({ cards: 1, opacity: 1 });
     const peerSlots = await peer.cli("ps");
     expect(peerSlots).toHaveLength(1);
     expect(peerSlots[0]).toMatchObject({ project_id: secondProject.project_id });

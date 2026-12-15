@@ -165,6 +165,7 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     await expect.element(first.getByText("Office Mac · Project A")).toBeVisible();
     const stop = first.getByRole("button", { name: "Stop instance", exact: true });
     await expect.element(stop).toHaveAttribute("title", "Stop instance");
+    expect(stop.element().querySelector(".lucide-power")?.getAttribute("width")).toBe("20");
     expect(stop.element().hasAttribute("aria-haspopup")).toBe(false);
     stop.element().focus();
     await expect.element(stop).toBeVisible();
@@ -291,6 +292,7 @@ test("touch shows the online action menu before hover and routes rename with its
     expect(getComputedStyle(trigger.element()).opacity).toBe("1");
     await touchTap(touchOrigin(trigger.element()));
     await expect.element(screen.getByRole("menuitem", { name: "Stop instance" })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: "Stop instance" }).element().querySelector(".lucide-power")).not.toBeNull();
     const rename = screen.getByRole("menuitem", { name: "Rename session" });
     await expect.element(rename).toBeVisible();
     await touchTap(touchOrigin(rename.element()));

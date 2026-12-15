@@ -302,6 +302,10 @@ export class TimelineRuntime {
   cancelReplacement(invalidate = false): TimelineRuntimeChange {
     if (!this.replacement) return this.change();
     const previous = this.replacement.previousEvents;
+    if (!invalidate && this.replacement.append && this.scope) {
+      const { deviceId, endpointId, sessionId } = this.scope;
+      this.preview = { deviceId, endpointId, sessionId };
+    }
     if (invalidate) this.removeCurrentScopeEntries();
     this.clearTransient();
     this.events.clear();
@@ -311,6 +315,15 @@ export class TimelineRuntime {
     this.observedQueue.length = 0;
     this.liveHeadSeq = null;
     return this.change();
+  }
+  /** 复用替换的隔离与断线回滚，只暂存预览之后的追加量，不清空已保留的连续区间。 */
+  stageAppend(): void {
+    this.replacement ??= { ...createTimelineReplacement(this.events.values()), append: true };
+  }
+  stagedEvents(): TimelineEvent[] {
+    if (!this.replacement) return [];
+    const retained = new Set(this.replacement.previousEvents);
+    return this.formalEvents().filter(event => !retained.has(event));
   }
   commitReplacement(): TimelineRuntimeChange {
     this.replacement = null;

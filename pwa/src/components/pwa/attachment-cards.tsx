@@ -10,8 +10,9 @@ export type ComposerAttachmentItem = {
   fileName: string;
   byteLength: number;
   preview?: AttachmentPreview;
-  /** 本页冷草稿拥有的本地图片 URL；不参与上传描述或持久化。 */
+  /** 本地草稿的图片或视频静态封面，仅用于展示。 */
   previewUrl?: string;
+  video?: boolean;
   status: "draft" | "preparing" | "uploading" | "paused" | "complete" | "failed";
   receivedBytes?: number;
   errorText?: string;
@@ -30,9 +31,11 @@ export function readonlyAttachmentItems(attachments: readonly AttachmentDescript
 }
 
 /** 附件卡片与已发送附件卡片共用的大小文案。 */
-export function attachmentSizeLabel(byteLength: number, locale: string): string {
+export function attachmentSizeLabel(byteLength: number, locale: string, compact = false): string {
   const mib = byteLength >= 1024 * 1024;
-  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(byteLength / (mib ? 1024 * 1024 : 1024))} ${mib ? "MiB" : "KiB"}`;
+  const value = byteLength / (mib ? 1024 * 1024 : 1024);
+  const digits = compact && value >= 10 ? 0 : 1;
+  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: digits, useGrouping: !compact }).format(value)} ${mib ? "MiB" : "KiB"}`;
 }
 
 export function AttachmentThumbnail({ preview, fileName }: { preview?: AttachmentPreview; fileName: string }) {

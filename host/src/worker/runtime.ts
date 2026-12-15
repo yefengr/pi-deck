@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
-import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
+import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, EventBus, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
 import { thinkingLevelSchema } from '@pi-deck/protocol/session';
 import { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
 import { registerDeckWorktree } from './managed-worktree.js';
@@ -16,6 +16,7 @@ export type WorkerInit = Omit<Extract<ParentMessage, { type: 'init' }>, 'type'>;
 export type Sdk = typeof import('@earendil-works/pi-coding-agent');
 
 export const managers = new WeakMap<AgentSession, ReturnType<typeof createManagedProvider>>();
+export const sessionBuses = new WeakMap<AgentSession, EventBus>();
 
 export class MissingCredentials extends Error {}
 
@@ -80,12 +81,13 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       proxyInitialized = true;
     }
     const manager=createManagedProvider(agentDir,sessionManager===fresh?init.providerSelection:undefined);
+    const eventBus = hooks.workspace.bus(sdk, nextId);
     const services = await sdk.createAgentSessionServices({
       cwd, agentDir, settingsManager,
       // 宿主持有总线，先绑定再加载扩展；/reload 仅注销旧扩展的订阅，不会注销宿主。
       resourceLoaderOptions: {
         ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
-        eventBus: hooks.workspace.bus(sdk, nextId),
+        eventBus,
         extensionFactories: [
           registerDeckWorktree,
           { name: 'pi-provider-manager', builtin: true, replaceable: false, factory: manager.extension },
@@ -112,6 +114,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
     }
     const resolved = await sdk.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, scopedModels, ...selection });
     managers.set(resolved.session,manager);
+    sessionBuses.set(resolved.session, eventBus);
     if (target && !matchesDelegation(resolved.session, target)) {
       resolved.session.dispose();
       throw new Error('unsupported delegation');

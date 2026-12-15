@@ -42,14 +42,24 @@ export class SessionReloadTask {
   }
 
   async run(session: AgentSession, permitTurn: (owner: string, execute: () => Promise<void>) => Promise<boolean>,
-    valid: () => boolean, beforeSessionStart: () => void): Promise<ReloadOutcome> {
+    valid: () => boolean, resetOldExtensions: (phase: 'before_start' | 'load_failed') => void): Promise<ReloadOutcome> {
     try {
       let outcome: ReloadOutcome = SESSION_RELOAD_FAILED;
       const allowed = await permitTurn(this.owner, async () => {
         if (!valid()) return;
         if (sdkReloadBusy(session)) { outcome = SESSION_RELOAD_BUSY; return; }
         await this.scope.run(true, async () => {
-          await session.reload({ beforeSessionStart });
+          // SDK 先关闭旧扩展再加载资源。加载失败可能跳过 beforeSessionStart，
+          // 但新扩展开始后若再失败，不能清掉它们已经上报的状态。
+          let starting = false;
+          try {
+            await session.reload({ beforeSessionStart: () => {
+              starting = true;
+              resetOldExtensions('before_start');
+            } });
+          } finally {
+            if (!starting) resetOldExtensions('load_failed');
+          }
           // SDK 也会收集加载错误而不抛出；不把部分加载算作成功。
           if (!this.failed && !resourceLoadFailed(session.resourceLoader)) outcome = 'completed';
         });
