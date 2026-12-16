@@ -24,6 +24,8 @@ pi-deck run
 
 `init` 在 `~/.pi-deck` 创建设备身份与登记；`doctor` 在不联网的前提下检查设备身份与文件权限、Node、Pi SDK、`git`、`sh` 以及本地 `0600` 的 Pi `auth.json`；`project add` 保存磁盘上的实际路径及目录身份。`run` 在前台运行 Host，另开终端用 `pi-deck status` 查看 Relay 在线状态与 Worker 数量。
 
+连接建立后，Host 连续两个心跳周期（默认 50 秒）没收到 Relay 的 WebSocket ping，就会主动断开旧连接并自动重连。期间 `pi-deck status` 的 `relay_online` 可能暂时仍为 `true`。重连不重启 Worker，也不自动重发未确认的消息。
+
 如果旧测试版把项目登记成了大小写不一致的路径，用 `pi-deck project list` 查项目 ID，先 `project remove <project-id>`，再重新 `project add <path>`。旧登记不会自动转换，重复添加也不会覆盖。
 
 ## 常用命令
