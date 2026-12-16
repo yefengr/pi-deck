@@ -480,13 +480,15 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       };
       const initial = managed ? attachPage(events, events.length, (events[0]?.event_seq ?? 1) > 1)
         : attachPage(events, Math.max(shown, TIMELINE_RECENT_LIMIT), events.length >= limit);
-      await reading.history(target, initial, current, related, joined => {
+      const pendingAnchor = reading.history(target, initial, current, related, joined => {
         if (!current()) return;
         releaseEarlier();
         attachPage(joined, joined.length, (joined[0]?.event_seq ?? 1) > 1);
         setHistory(historyView(joined));
         applyTimelineChange(runtime.showReadOnly(joined), true);
       }, budget, managed);
+      // 锚点已就绪时同步提交分页状态和正文，避免先撤掉顶部缺口提示、下一帧才恢复阅读位置。
+      if (pendingAnchor) await pendingAnchor;
       if (!current()) return null;
       applyTimelineChange(runtime.showReadOnly(initial), true);
       setHistory(historyView(events));

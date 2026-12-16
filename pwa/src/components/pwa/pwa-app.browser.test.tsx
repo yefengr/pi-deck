@@ -242,10 +242,12 @@ async function beginColdLaunch(screen: Awaited<ReturnType<typeof renderPwa>>, te
   harness.slots = [slot]; harness.relays[0].emit("control", discovery(true));
   return waitForHello();
 }
+const LAUNCH_UPLOAD_REAL_TIMEOUT_MS = 5_000;
 async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledged = false) {
   const answered = new Set<string>();
   const descriptors = new Map<string, AttachmentDescriptor>();
   const received = new Map<string, number>();
+  // Blob 分片读取要等真实时间；vi.waitFor 每轮会按 interval 推进假时钟，不能消耗业务超时预算。
   await vi.waitFor(() => {
     for (const request of channel.frames) {
       if (!request.type.startsWith("attachment_") || request.type === "attachment_capabilities_request" || answered.has(request.id) || !("upload_id" in request)) continue;
@@ -267,7 +269,7 @@ async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledge
         : { ...base, type: "attachment_state", status: "receiving", received_bytes: bytes });
     }
     expect(channel.frames.filter((frame) => frame.type === "user_message")).toHaveLength(1);
-  });
+  }, { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, ...(vi.isFakeTimers() ? { interval: 0 } : {}) });
   return [...descriptors.values()];
 }
 async function waitForHello(index = 0) {
@@ -2879,8 +2881,9 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
   } finally { await screen.unmount(); }
 });
 
-test("cold uploads outlive the control handshake budget while each upload request stays responsive", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async () => {
+test.each([0, 1_100])("cold uploads outlive the control handshake budget while each upload request stays responsive (chunk read delay: %i ms)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async (chunkReadDelayMs) => {
   const screen = await mountNewWorkspace();
+  const realSetTimeout = window.setTimeout.bind(window);
   try {
     // 在首发前接管时钟，让握手和后续每个上传请求使用同一条时间线。
     installLaunchClock();
@@ -2899,8 +2902,20 @@ test("cold uploads outlive the control handshake budget while each upload reques
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2));
     await vi.advanceTimersByTimeAsync(delay);
     await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
-    const uploaded = await completeLaunchUploads(channel);
-    expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
+    // 此时整文件哈希已完成，只延迟分片的真实读取结果。
+    const read = Blob.prototype.arrayBuffer;
+    const slowRead = chunkReadDelayMs ? vi.spyOn(Blob.prototype, "arrayBuffer").mockImplementation(async function (this: Blob) {
+      const bytes = await read.call(this);
+      await new Promise<void>((resolve) => realSetTimeout(resolve, chunkReadDelayMs));
+      return bytes;
+    }) : undefined;
+    try {
+      const beforeUpload = Date.now();
+      const uploaded = await completeLaunchUploads(channel);
+      expect(Date.now()).toBe(beforeUpload);
+      if (slowRead) expect(slowRead).toHaveBeenCalledTimes(2);
+      expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
+    } finally { slowRead?.mockRestore(); }
     await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
   } finally { vi.useRealTimers(); await screen.unmount(); }

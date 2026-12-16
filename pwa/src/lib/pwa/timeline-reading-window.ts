@@ -231,25 +231,28 @@ export class TimelineReadingWindow {
   }
 
   /** 只读历史也只按序号读取锚点附近；与最新缓存之间允许有未保存区间，交给原有缺口提示。 */
-  async history(target: TimelinePreviewTarget, latest: TimelineEvent[], current: () => boolean, related: Map<string, TimelineEvent>,
-    adopt: (events: TimelineEvent[]) => void, budget: HistoryReadBudget, managed?: ManagedHistoryView) {
+  history(target: TimelinePreviewTarget, latest: TimelineEvent[], current: () => boolean, related: Map<string, TimelineEvent>,
+    adopt: (events: TimelineEvent[]) => void, budget: HistoryReadBudget, managed?: ManagedHistoryView): void | Promise<void> {
     this.adoptLocal = adopt;
     this.managed = managed?.source;
     this.related = related;
     const saved = this.positions.get(positionKey(target));
     this.target = target;
     this.restoring = true;
-    if (saved && !saved.following && saved.anchorEvent) {
-      const inPage = locateReading(saved, latest);
-      const events = inPage ? latest : managed ? managed.anchor ?? [] : await cachedWindow(target, saved, false, related, budget).catch(anchorCacheMiss);
+    if (!saved || saved.following || !saved.anchorEvent) return this.finish();
+    const inPage = locateReading(saved, latest);
+    const restore = (events: TimelineEvent[]) => {
       if (!current()) return;
       const position = inPage ?? locateReading(saved, events);
       if (position) {
         this.viewport.restoreSessionPosition(position);
         if (!inPage) this.publish(events);
       }
-    }
-    this.finish();
+      this.finish();
+    };
+    if (inPage) return restore(latest);
+    if (managed) return restore(managed.anchor ?? []);
+    return cachedWindow(target, saved, false, related, budget).catch(anchorCacheMiss).then(restore);
   }
 
   private adopt(joined: TimelineEvent[], live: TimelineEvent[], connection: Connection) {
