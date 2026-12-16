@@ -12,6 +12,7 @@ import { sanitizeDisplayName } from './display-name.js';
 import { DeckError, type Slot } from './store.js';
 
 const ACK_TIMEOUT_MS = 5_000;
+const HEARTBEAT_TIMEOUT_MS = 2 * LIMITS.heartbeatMs;
 const OUTPUT_ACK_TIMEOUT_MS = 2_000;
 const MAX_PENDING_OUTPUT_ACKS = 512;
 const PUSH_TTL_MS = 30 * 60_000;
@@ -33,6 +34,7 @@ type Generation = {
   appliedRevision?: number;
   waitingRevision?: number;
   timer?: NodeJS.Timeout;
+  heartbeatTimer?: NodeJS.Timeout;
   endpointRetry?: NodeJS.Timeout;
   announced: Map<string, Endpoint>;
 };
@@ -95,6 +97,7 @@ export class RelayLink {
     this.deadline(gen);
     ws.on('error', () => ws.terminate());
     ws.on('close', () => this.disconnected(gen));
+    ws.on('ping', () => this.heartbeatDeadline(gen));
     ws.on('open', () => {
       try { this.send(gen, { type: 'hello', protocol_version: PROTOCOL_VERSION, role: 'host', pubkey: this.ctx.store.state.deviceId }); }
       catch { ws.terminate(); }
@@ -120,9 +123,7 @@ export class RelayLink {
     this.generation = undefined;
     this.offer = undefined;
     if (gen) {
-      gen.disconnected.abort();
-      clearTimeout(gen.timer);
-      clearTimeout(gen.endpointRetry);
+      this.releaseGeneration(gen);
       gen.ws.terminate();
     }
     if (this.agent) this.agent.destroy();
@@ -204,6 +205,7 @@ export class RelayLink {
       gen.phase = 'ready';
       this.failed = 0;
       clearTimeout(gen.timer);
+      this.heartbeatDeadline(gen);
       this.syncAcl();
       this.syncEndpoints();
       return;
@@ -529,10 +531,22 @@ export class RelayLink {
     gen.timer.unref();
   }
 
-  private disconnected(gen: Generation): void {
+  // 静默断网时 TCP 可能始终不报错。独立于握手和 ACL 回执计时，只终止失联的这一代连接。
+  private heartbeatDeadline(gen: Generation): void {
+    if (gen !== this.generation || gen.phase !== 'ready') return;
+    clearTimeout(gen.heartbeatTimer);
+    gen.heartbeatTimer = setTimeout(() => gen.ws.terminate(), HEARTBEAT_TIMEOUT_MS).unref();
+  }
+
+  private releaseGeneration(gen: Generation): void {
     gen.disconnected.abort();
     clearTimeout(gen.timer);
+    clearTimeout(gen.heartbeatTimer);
     clearTimeout(gen.endpointRetry);
+  }
+
+  private disconnected(gen: Generation): void {
+    this.releaseGeneration(gen);
     this.failPendingOutputs(undefined, gen);
     for (const [key, subscription] of this.pushSubscriptions) {
       if (subscription.gen === gen) this.pushSubscriptions.delete(key);
