@@ -113,7 +113,6 @@ test("accepts the closed client catalog, including queue and approval frames", (
     { ...version, type: "session_sync", id: "Y2", ...channel, before: 81, limit: 80 },
     { ...version, type: "ping", id: "Q1", ...channel },
     { ...version, type: "cancel", id: "X1", ...channel, group_id: "GR1" },
-    { ...version, type: "session_new", id: "N1", ...channel },
     { ...version, type: "session_compact", id: "N2", ...channel },
     { ...version, type: "model_set", id: "N3", ...channel, provider: "openai", model_id: "model" },
     { ...version, type: "thinking_set", id: "N4", ...channel, level: "high" },
@@ -125,6 +124,7 @@ test("accepts the closed client catalog, including queue and approval frames", (
   ];
   for (const frame of frames) expect(decodeClientFrameV2(frame).protocol_version).toBe(2);
 
+  expectCode(() => decodeClientFrameV2({ ...version, type: "session_new", id: "N1", ...channel }), "unsupported");
   expectCode(() => decodeClientFrameV2({ ...version, type: "extension_ui_response", id: "UI1", ...channel, value: "answer" }), "unsupported");
   expectCode(() => decodeClientFrameV2({ ...version, type: "pair_request", id: "P1", code: "K7MP4Q2D", device_name: "phone" }), "unsupported");
   expectCode(() => decodeClientFrameV2({ ...version, type: "user_message", id: "U2", ...channel, client_request_id: "R2", text: "", images: [{ data: "abc", mime: "image/png" }, { data: "def", mime: "image/jpeg" }] }), "schema");
@@ -159,13 +159,14 @@ test("accepts server frames while rejecting old wrappers and direction drift", (
     { ...version, type: "reset", ...direct, ...session, reason: "conflict" },
     { ...version, type: "pong", ...direct, in_reply_to: "Q1" },
     { ...version, type: "cancelled", ...direct, in_reply_to: "X1" },
-    { ...version, type: "action_ok", ...direct, in_reply_to: "N1", action: "session_new", session_id: "S2" },
+    { ...version, type: "action_ok", ...direct, in_reply_to: "N1", action: "session_reload", session_id: "S1", phase: "completed" },
     { ...version, type: "action_error", ...direct, in_reply_to: "N2", action: "session_compact", error: "busy" },
     { ...version, type: "models_list", ...direct, in_reply_to: "N5", models: [], thinking_level: "off" },
     { ...version, type: "queued_message_state", ...session, snapshot_id: "SNAP1", chunk_index: 0, final: true, items: [{ id: "Q1", text: "queued image", images: [{ data: "abc", mime: "image/png" }], editable: true, insertable: false, created_at: 1 }] },
     { ...version, type: "bye", ...session, reason: "shutdown" },
   ];
   for (const frame of frames) expect(decodeServerFrameV2(frame).protocol_version).toBe(2);
+  expectCode(() => decodeServerFrameV2({ ...version, type: "action_ok", ...direct, in_reply_to: "N1", action: "session_new", session_id: "S2" }), "schema");
   expectCode(() => decodeServerFrameV2({ ...version, type: "pair_ok", in_reply_to: "P1", session_name: "demo", session_started_at: 1, endpoint_id: "E" }), "unsupported");
   expectCode(() => decodeServerFrameV2({ ...version, type: "pair_error", in_reply_to: "P2", code: "token_expired", message: "expired" }), "unsupported");
   expectCode(() => decodeClientFrameV2({ ...version, type: "timeline_event", ...session, event: userEvent() }), "direction");

@@ -35,8 +35,7 @@ export async function planSession(init: WorkerInit): Promise<{ sdk: Sdk; fresh?:
 }
 
 type RuntimeHooks = { input?(source: InputSource): void; status?(payload: unknown): void; publication?: PublishFileToolOptions;
-  workspace: WorkspaceLifecycle;
-  leaseNewSession(previousSessionId: string, sessionId: string, path: string): Promise<boolean>; };
+  workspace: WorkspaceLifecycle; };
 
 function configureModelProxy(value: string | undefined): void {
   if (!value?.trim()) return;
@@ -68,9 +67,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
         await hooks.workspace.activate(leasedId, nextId, nextPath, directory);
         process.chdir(directory);
         leasedCwd = directory;
-      } else if (sessionStartEvent?.reason !== 'new' || directory !== leasedCwd || !await hooks.leaseNewSession(leasedId, nextId, nextPath)) {
-        throw new Error('unleased native target');
-      }
+      } else throw new Error('unleased native target');
       leasedPath = nextPath;
       leasedId = nextId;
     }

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_FRAGMENT_BYTES } from "../session/schema.js";
+import { MAX_WINDOW_DECODE_BYTES } from "../session/schema.js";
 import {
   controlRequestSchema,
   controlResponseFitsRelayFrame,
@@ -9,6 +9,7 @@ import {
   encodeControlRequest,
   encodeControlResponse,
   gitBranchSchema,
+  CONTROL_HISTORY_FRAGMENT_BYTES,
   MAX_CONTROL_PAGE_ITEMS,
   sessionHistoryPageSchema,
   slotSummarySchema,
@@ -38,8 +39,12 @@ const create = { mode: "new-branch", name, branch, base_ref: "HEAD", setup_hook_
 const remove = { ...request, type: "remove_worktree", project_id, worktree_id, head, branch, confirmed: true } as const;
 const scope = { session_id, leaf_id: "leaf" };
 const event = { ...scope, event_id: "first", event_seq: 1, timestamp: 1, group_id: "g", kind: "run_end", status: "complete" } as const;
-const fragment = { event_id: "second", index: 0, data_base64: "e30=", final: false };
-const history: SessionHistoryPage = { ...scope, events: [event], fragments: [fragment], next_cursor: cursor };
+const checkpoint = { event_id: event.event_id, event_seq: 1 };
+const fragment = { event_id: "second", index: 0, data_base64: btoa("x".repeat(32 * 1024)), final: false };
+const snapshot = { slot_id, session_id, snapshot_id: "snapshot", head_seq: 2 };
+const history: SessionHistoryPage = { ...scope, ...snapshot, start_seq: 1, end_seq: 1, events: [event], fragments: [], later_cursor: cursor };
+const split = { ...scope, ...snapshot, start_seq: 2, end_seq: 2, events: [], fragments: [fragment], earlier_cursor: cursor, fragment_cursor: "part:1" };
+const verify = { ...request, type: "verify_session_history", slot_id, session_id, checkpoint } as const;
 
 test("worktree operations and history round trip only with the exact request fields", () => {
   const requests: ControlRequest[] = [
@@ -51,11 +56,13 @@ test("worktree operations and history round trip only with the exact request fie
     { ...remove, delete_branch: true },
     { ...request, type: "start_slot", project_id, worktree_id },
     { ...request, type: "read_session_history", slot_id, session_id, cursor },
+    { ...request, type: "read_session_history", slot_id, session_id, anchor_seq: 1, checkpoint },
+    verify, { ...verify, snapshot_id: "snapshot" },
   ];
   for (const frame of requests) {
     expect(decodeControlRequest(encodeControlRequest(frame))).toEqual(frame);
     expect(controlRequestSchema.safeParse({ ...frame, cwd: "/tmp/repo" }).success).toBe(false);
-    const id = frame.type === "read_session_history" ? "session_id" : "project_id";
+    const id = "session_id" in frame ? "session_id" : "project_id";
     expect(controlRequestSchema.safeParse({ ...frame, [id]: "not-uuid" }).success).toBe(false);
   }
   for (const frame of [
@@ -65,6 +72,10 @@ test("worktree operations and history round trip only with the exact request fie
     { ...request, type: "list_worktrees", project_id, cursor: "bad/cursor" },
     { ...request, type: "read_session_history", slot_id, session_id, cursor: "a".repeat(97) },
     { ...request, type: "read_session_history", slot_id: "not-uuid", session_id },
+    { ...request, type: "read_session_history", slot_id, session_id, anchor_seq: 0 },
+    { ...request, type: "read_session_history", slot_id, session_id, anchor_seq: 2, cursor },
+    { ...verify, checkpoint: undefined }, { ...verify, checkpoint: { event_id: "", event_seq: 1 } },
+    { ...verify, checkpoint: { ...checkpoint, event_seq: 0 } }, { ...verify, cursor },
   ]) expect(controlRequestSchema.safeParse(frame).success).toBe(false);
 });
 
@@ -102,7 +113,8 @@ test("worktree results, setup preflight, history and failures use strict control
     { ...reply, type: "list_worktrees_result", result: { items: [summary], setup_hook_blob_id, next_cursor: cursor } },
     { ...reply, type: "create_worktree_result", result: summary },
     { ...reply, type: "remove_worktree_result", result: { worktree_id, branch_status: "failed" } },
-    { ...reply, type: "read_session_history_result", result: history },
+    { ...reply, type: "read_session_history_result", result: { ...history, checkpoint_match: false } },
+    { ...reply, type: "verify_session_history_result", result: { ...snapshot, valid_for_ms: 5000 } },
   ];
   for (const response of replies) {
     expect(decodeControlResponse(encodeControlResponse(response))).toEqual(response);
@@ -138,17 +150,24 @@ test("slot summaries distinguish unavailability from confirmed removal and link 
 });
 
 test("history binds complete sequenced events to a single ordered session and validates fragments", () => {
-  expect(sessionHistoryPageSchema.parse({ session_id, leaf_id: null, events: [], fragments: [] })).toBeDefined();
-  const final = { ...fragment, index: 1, final: true };
-  expect(sessionHistoryPageSchema.parse({ ...history, fragments: [fragment, final] })).toBeDefined();
-  expect(sessionHistoryPageSchema.parse({ ...history, fragments: [final] })).toBeDefined();
+  expect(sessionHistoryPageSchema.parse({ ...snapshot, leaf_id: null, head_seq: 0, start_seq: 0, end_seq: 0, events: [], fragments: [] })).toBeDefined();
+  const final = { ...fragment, index: 1, data_base64: "e30=", final: true };
+  expect(sessionHistoryPageSchema.parse(split)).toBeDefined();
+  expect(sessionHistoryPageSchema.parse({ ...split, fragment_cursor: undefined, fragments: [final] })).toBeDefined();
+  for (const invalid of [
+    { fragment_cursor: undefined }, { fragments: [final] }, { fragments: [fragment, final] }, { earlier_cursor: undefined },
+    { fragments: [{ ...fragment, index: MAX_WINDOW_DECODE_BYTES / CONTROL_HISTORY_FRAGMENT_BYTES }] },
+    { fragments: [{ ...fragment, data_base64: "AB==" }] }, { fragments: [{ ...fragment, data_base64: btoa("x".repeat(CONTROL_HISTORY_FRAGMENT_BYTES + 1)) }] },
+  ]) expect(sessionHistoryPageSchema.safeParse({ ...split, ...invalid }).success).toBe(false);
   for (const invalid of [
     { events: [{ ...event, event_seq: undefined }] }, { events: [{ ...event, event_seq: 0 }] },
     { events: [{ ...event, session_id: source_session_id }] }, { events: [{ ...event, leaf_id: null }] },
     { events: [{ ...event, event_id: "later", event_seq: 2 }, event] }, { events: [event, { ...event, event_seq: 2 }] },
     { fragments: [{ ...fragment, event_id: event.event_id }] }, { fragments: [fragment, fragment] },
     { fragments: [final, { ...final, index: 2 }] }, { fragments: [fragment, { ...final, index: 3 }] },
-    { fragments: [{ ...fragment, data_base64: "AB==" }] }, { fragments: [{ ...fragment, data_base64: btoa("x".repeat(MAX_FRAGMENT_BYTES + 1)) }] },
+    { events: [] }, { later_cursor: undefined }, { earlier_cursor: cursor }, { fragment_cursor: cursor },
+    { start_seq: 0 }, { end_seq: 2 }, { head_seq: 0 }, { snapshot_id: undefined }, { slot_id: undefined },
+    { end_seq: 3, head_seq: 3, later_cursor: undefined, events: [event, { ...event, event_seq: 3, event_id: "third" }] },
     { fragments: [{ ...fragment, session_id }] }, { next_cursor: "?" }, { leaf_id: undefined },
   ]) expect(sessionHistoryPageSchema.safeParse({ ...history, ...invalid }).success).toBe(false);
 });
@@ -165,13 +184,18 @@ test("full worktree pages with maximum branch and object IDs fit the control fra
   })).toBe(true);
 });
 
+test("verification is a short-lived receipt, never a history payload", () => {
+  const result = { ...snapshot, valid_for_ms: 5000 };
+  for (const invalid of [{ events: [] }, { fragments: [] }, { details: {} }, { leaf_id: "leaf" }, { path: "p" },
+    { head_seq: 0 }, { valid_for_ms: 0 }, { valid_for_ms: 60_001 }, { snapshot_id: "" }]) {
+    expect(controlResponseSchema.safeParse({ ...reply, type: "verify_session_history_result", result: { ...result, ...invalid } }).success).toBe(false);
+  }
+});
+
 test("history fragments fit the full Control route, not just the decoded page", () => {
-  const page = (size: number): ControlResponse => ({
-    ...reply, type: "read_session_history_result", in_reply_to: "r".repeat(96), target_channel_id: "c".repeat(96),
-    result: { ...history, fragments: [{ ...fragment, data_base64: btoa("x".repeat(size)) }] },
-  });
-  expect(controlResponseFitsRelayFrame(page(32 * 1024))).toBe(true);
-  const tooLarge = page(36 * 1024);
+  const page = { ...reply, type: "read_session_history_result", in_reply_to: "r".repeat(96), target_channel_id: "c".repeat(96) } as const;
+  expect(controlResponseFitsRelayFrame({ ...page, result: split })).toBe(true);
+  const tooLarge: ControlResponse = { ...page, result: { ...history, events: [{ ...event, kind: "assistant", blocks: [{ type: "text", text: "x".repeat(48 * 1024) }] }] } };
   expect(decodeControlResponse(encodeControlResponse(tooLarge))).toEqual(tooLarge);
   expect(controlResponseFitsRelayFrame(tooLarge)).toBe(false);
 });

@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-deck/protocol/control';
 
-import { decodeSession } from '../worker/session.js';
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
@@ -667,9 +666,6 @@ export class Supervisor {
       case 'workspace_fault':
         if (this.currentRuntimeSlot(runtime)) void this.stop(runtime.slotId, runtime.runtimeId).catch(() => this.safeOnError());
         break;
-      case 'replace_plan':
-        this.handleReplacePlan(runtime, message);
-        break;
       case 'turn_start':
         this.handleTurnStart(runtime, message);
         break;
@@ -789,42 +785,6 @@ export class Supervisor {
     const allowed = task !== undefined && task.id === id && this.admitAllowed(runtime, task);
     if (task !== undefined && task.id === id) task.admitted = allowed;
     sendToWorker(runtime.child, { type: 'permit', id, allowed }, () => this.safeOnError());
-  }
-
-  /**
-   * 会话换代授权：Worker 已销毁旧 SDK 会话且尚未创建新 runtime，
-   * 只对完全匹配当前在途任务的计划切换槽位身份；拒绝时不写任何状态。
-   */
-  private handleReplacePlan(runtime: Runtime, message: Extract<WorkerMessage, { type: 'replace_plan' }>): void {
-    let allowed = false;
-    try {
-      allowed = this.replaceAllowed(runtime, message);
-    } catch {
-      allowed = false;
-    }
-    sendToWorker(runtime.child, { type: 'replace_grant', id: message.id, allowed }, () => this.safeOnError());
-  }
-
-  private replaceAllowed(runtime: Runtime, message: Extract<WorkerMessage, { type: 'replace_plan' }>): boolean {
-    // 同一槽位、同一 runtime，且仍处于可执行状态。
-    if (!this.pushRuntimeCurrent(runtime)) return false;
-    const task = runtime.queue.inFlight;
-    if (!task || task.id !== message.id || !task.admitted || !this.admitAllowed(runtime, task)) return false;
-    if (message.sessionId === message.previousSessionId) return false;
-    // 计划必须来自该任务自身的 session_new，且换代源就是槽位当前会话。
-    const frame = decodeSession(task.ct);
-    if (frame.type !== 'session_new' || frame.session_id !== message.previousSessionId) return false;
-    const replaced = this.journal.replaceSession(
-      runtime.slotId,
-      runtime.runtimeId,
-      message.previousSessionId,
-      message.sessionId,
-      message.sessionPath,
-    );
-    runtime.session = { id: replaced.session_id, path: replaced.sessionPath, startedAt: Date.now() };
-    runtime.sessionName = undefined;
-    this.emitEndpoint(runtime.slotId);
-    return true;
   }
 
   private handleOutput(runtime: Runtime, message: Extract<WorkerMessage, { type: 'output' }>): void {

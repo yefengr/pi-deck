@@ -3,6 +3,7 @@ import { controlErrorCodeSchema, MAX_CONTROL_PAGE_ITEMS, type ControlErrorCode, 
 import { ControlClient, ControlClientError, ControlResponseError, type ControlTransport } from "../control/control-client";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import type { TimelineSessionSummary } from "./timeline-store";
+import type { PwaSlotRecord } from "./db";
 import { SessionStopProjection, matchesStopTarget, type StopTarget } from "./session-stop-projection";
 import {
   buildUnifiedSessions,
@@ -18,6 +19,7 @@ export type UseUnifiedSessionsOptions = {
   devices: readonly PairedSessionDevice[];
   onlineDevices: ReadonlyMap<string, DiscoveredDevice>;
   histories: readonly TimelineSessionSummary[];
+  offlineSlots?: readonly PwaSlotRecord[];
   completedEndpoints?: UnifiedSessionCompletions;
 };
 
@@ -222,7 +224,7 @@ function endpointSetKey(device: DiscoveredDevice): string {
 }
 
 /** 只读聚合。历史由调用方从现有 timeline-store 提供，本 hook 不碰持久化。 */
-export function useUnifiedSessions({ relay, devices, onlineDevices, histories, completedEndpoints }: UseUnifiedSessionsOptions): UnifiedSessions {
+export function useUnifiedSessions({ relay, devices, onlineDevices, histories, offlineSlots, completedEndpoints }: UseUnifiedSessionsOptions): UnifiedSessions {
   const readers = useRef(new Map<string, DeviceReader>());
   const targets = useRef<DiscoveryTargets>({ relay, devices, onlineDevices });
   const [snapshots, setSnapshots] = useState<ReadonlyMap<string, ReaderSnapshot>>(() => new Map());
@@ -350,7 +352,7 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, c
     }
     return reads;
   }, [devices, discovery, relay, snapshots]);
-  const groups = useMemo(() => buildUnifiedSessions({ devices, reads: deviceReads, onlineDevices: discovery, histories, completedEndpoints }),
-    [devices, deviceReads, discovery, histories, completedEndpoints]);
+  const groups = useMemo(() => buildUnifiedSessions({ devices, reads: deviceReads, onlineDevices: discovery, histories, offlineSlots, completedEndpoints }),
+    [devices, deviceReads, discovery, histories, offlineSlots, completedEndpoints]);
   return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient, beginStop, blocksSessionWrites };
 }

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { fillLocalHistory, leaveAndExpectReclaim } from "./history-pressure";
 import { expect, test, type Page } from "playwright/test";
 import {
   desktopNavigation, inner, observeWire, pairPage, prepareContext, reply, selectSession, sessionRows, startLiveSession, startWorld,
@@ -86,6 +87,28 @@ test("真实 Host：手动创建工作树只在首发启动，停止后从设置
     await expect(page.getByTestId("chat-resume")).toBeEnabled();
     expect(sent("stop_slot")).toMatchObject([{ slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id }]);
 
+    // 先在工作树仍保留时从空缓存回读；删除后再用另一个独立浏览器，避免缓存掩盖回查失败。
+    const beforeRemoval = await browser.newContext({ serviceWorkers: "block" });
+    try {
+      await prepareContext(beforeRemoval, world);
+      const preview = await beforeRemoval.newPage();
+      const observed = await observeWire(preview, world);
+      await pairPage(preview, world, observed);
+      await selectSession(sessionRows(desktopNavigation(preview), "stopped"));
+      await expect(reply(preview)).toBeVisible();
+      await expect(preview.getByTestId("chat-resume")).toBeEnabled();
+      const requests = observed.sent.map(inner);
+      expect(requests.filter(frame => frame?.type === "read_session_history")).toMatchObject([{ slot_id: slot.slot_id, session_id: slot.session_id }]);
+      expect(requests.some(frame => ["start_slot", "resume_slot", "session_hello"].includes(String(frame?.type)))).toBe(false);
+      expect((await world.cli("status")).active_workers).toBe(0);
+      await fillLocalHistory(preview, world.device);
+      await leaveAndExpectReclaim(preview, slot.session_id, [observed]);
+      await selectSession(sessionRows(desktopNavigation(preview), "stopped"));
+      await expect(reply(preview)).toBeVisible();
+      await expect(preview.getByTestId("chat-resume")).toBeEnabled();
+      expect((await world.cli("status")).active_workers).toBe(0);
+    } finally { await beforeRemoval.close(); }
+
     await page.getByRole("button", { name: "打开设置", exact: true }).click();
     await page.getByTestId("settings-worktrees").click();
     await page.getByRole("button", { name: worktree }).click();
@@ -119,6 +142,11 @@ test("真实 Host：手动创建工作树只在首发启动，停止后从设置
     expect(requests.filter((frame) => frame?.type === "start_slot" || frame?.type === "resume_slot" || frame?.type === "session_hello")).toHaveLength(0);
     expect((await world.cli("status")).active_workers).toBe(0);
     expect(world.inputs).toHaveLength(1);
+    await fillLocalHistory(other, world.device);
+    await leaveAndExpectReclaim(other, slot.session_id, [observed]);
+    await selectSession(sessionRows(desktopNavigation(other), "stopped"));
+    await expectRemovedHistory(other);
+    expect((await world.cli("status")).active_workers).toBe(0);
 
     // 验完零 Worker 回查后再主动首发，普通会话的位置仍只显示电脑和项目。
     await startLiveSession(page, wire, "主工作区中的普通会话");

@@ -264,7 +264,7 @@ export function ReaderWorkspace({ items: initialItems, running = false, detailsR
   const footer = online ? <MessageComposer attachments={[]} canAttach sendingAttachments={false} isOnline isWorking={running} stopping={false}
     draft={draft} onDraftChange={setDraft} onSend={NOOP} onStop={NOOP} onAddFiles={NOOP} onRemoveAttachment={NOOP} onRetryAttachment={NOOP}
     commandModels={GALLERY_MODELS} commandCurrentModel={GALLERY_MODELS[0]} commandCurrentModelFallback={null}
-    commandThinking="medium" commandPendingAction={null} onNewSession={NOOP} onCompactSession={NOOP}
+    commandThinking="medium" commandPendingAction={null} onCompactSession={NOOP}
     onSetModel={NOOP} onSetThinking={NOOP} onCommandsOpen={NOOP} />
     : <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={history.model ?? null} thinking="medium" />;
   return <PwaWorkspaceLayout navigation={readerNavigation(online)} titleBar={{

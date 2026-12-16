@@ -6,7 +6,6 @@ import { useI18n, type Messages } from "@/lib/i18n";
 import { PWA_CONFIRM_DIALOG_SIZE } from "@/lib/ui/pi-deck-theme";
 
 export type ConfirmActionDialogAction =
-  | { kind: "new-session" }
   | { kind: "remove-pairing"; label: string }
   | { kind: "clear-local-data" }
   | { kind: "reset-settings" }
@@ -40,14 +39,6 @@ function dialogCopy(action: ConfirmActionDialogAction, t: Messages["confirm"], a
         confirmLabel: files.leaveConfirm, pendingLabel: files.leaveConfirm, destructive: false,
       };
       return { title: attachments.leaveTitle, description: attachments.leaveBody, confirmLabel: attachments.leaveConfirm, pendingLabel: attachments.leaveConfirm, destructive: false };
-    case "new-session":
-      return {
-        title: t.newSessionTitle,
-        description: t.newSessionBody,
-        confirmLabel: t.newSessionConfirm,
-        pendingLabel: t.newSessionPending,
-        destructive: false,
-      };
     case "remove-pairing":
       return {
         title: t.removeTitle(action.label),
@@ -77,7 +68,7 @@ function dialogCopy(action: ConfirmActionDialogAction, t: Messages["confirm"], a
 
 export function ConfirmActionDialog({ action, pending, error, onConfirm, onClose, onExitTransitionEnd, withinPortal = true, fetchingFiles = false }: ConfirmActionDialogProps) {
   const { t, locale } = useI18n();
-  const visibleAction = action ?? { kind: "new-session" };
+  const visibleAction = action ?? { kind: "clear-local-data" };
   const copy = dialogCopy(visibleAction, t.confirm, t.attachments, t.files);
   // 危险确认是确认弹窗的最后一步，使用实心错误色；其余确认为主操作。
   const confirmButtonProps = copy.destructive ? { variant: "filled" as const, className: "pwa-danger-confirm" } : {};

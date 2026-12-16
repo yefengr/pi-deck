@@ -330,21 +330,50 @@ describe("ControlClient", () => {
   test("history only accepts its requested session and current generation", async () => {
     const transport = new FakeTransport();
     const client = createClient(transport);
-    const read = client.readSessionHistory(SLOT_ID, SESSION_ID, "history:3");
+    const read = client.readSessionHistory(SLOT_ID, SESSION_ID, { cursor: "history:3" });
     const request = lastRequest(transport);
     expect(request).toMatchObject({ type: "read_session_history", slot_id: SLOT_ID, session_id: SESSION_ID, cursor: "history:3" });
     const reply = {
       control_version: CONTROL_VERSION, target_channel_id: client.channelId, in_reply_to: request.request_id,
       type: "read_session_history_result", status: "ok",
     } as const;
-    const result = { session_id: SESSION_ID, leaf_id: null, events: [], fragments: [] };
+    const result = { slot_id: SLOT_ID, session_id: SESSION_ID, snapshot_id: "now", head_seq: 0, start_seq: 0, end_seq: 0, leaf_id: null, events: [], fragments: [] };
+    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, slot_id: SESSION_ID } })));
+    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, checkpoint_match: true } })));
     transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, session_id: SLOT_ID } })));
-    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, next_cursor: "wrong" } }), {
+    transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, snapshot_id: "wrong" } }), {
       target: { kind: "control", control_runtime_id: OTHER_CONTROL_RUNTIME_ID },
     }));
     transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result })));
     await expect(read).resolves.toEqual(result);
     expect(transport.sent).toHaveLength(1);
+  });
+
+  test("history verification binds the slot, checkpoint and original snapshot; cancellation drops pending reads", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const controller = new AbortController();
+    const checkpoint = { event_seq: 5, event_id: "last" };
+    const read = client.readSessionHistory(SLOT_ID, SESSION_ID, { anchor_seq: 9, checkpoint }, controller.signal);
+    expect(lastRequest(transport)).toMatchObject({ anchor_seq: 9, checkpoint });
+    controller.abort();
+    await expect(read).rejects.toMatchObject({ code: "cancelled" });
+    await expect(client.verifySessionHistory(SLOT_ID, SESSION_ID, checkpoint, undefined, controller.signal)).rejects.toMatchObject({ code: "cancelled" });
+    expect(transport.sent).toHaveLength(1);
+    const check = client.verifySessionHistory(SLOT_ID, SESSION_ID, checkpoint, "now");
+    const request = lastRequest(transport);
+    expect(request).toMatchObject({ type: "verify_session_history", checkpoint, snapshot_id: "now" });
+    const reply = { control_version: CONTROL_VERSION, target_channel_id: client.channelId, in_reply_to: request.request_id,
+      type: "verify_session_history_result", status: "ok" } as const;
+    const result = { slot_id: SLOT_ID, session_id: SESSION_ID, snapshot_id: "now", head_seq: 9, valid_for_ms: 5000 };
+    for (const override of [{ head_seq: 4 }, { slot_id: SESSION_ID }, { snapshot_id: "wrong" }, {}]) {
+      transport.emitRoute(routeFor(encodeControlResponse({ ...reply, result: { ...result, ...override } })));
+    }
+    const proof = await check;
+    expect(proof).toEqual({ ...result, valid_for_ms: expect.any(Number) });
+    expect(proof.valid_for_ms).toBeGreaterThan(0);
+    expect(proof.valid_for_ms).toBeLessThanOrEqual(result.valid_for_ms);
+    client.close();
   });
 
   test("worktree requests reject invalid targets before routing and preserve confirmed failure codes", async () => {
@@ -353,7 +382,7 @@ describe("ControlClient", () => {
     await expect(client.startSlot(PROJECT_ID, "target", "/repo")).rejects.toMatchObject({ code: "invalid" });
     await expect(client.listWorktrees(PROJECT_ID, "path/to/tree")).rejects.toMatchObject({ code: "invalid" });
     await expect(client.readSessionHistory(SLOT_ID, "bad-session")).rejects.toMatchObject({ code: "invalid" });
-    await expect(client.readSessionHistory(SLOT_ID, SESSION_ID, "bad cursor")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.readSessionHistory(SLOT_ID, SESSION_ID, { cursor: "bad cursor" })).rejects.toMatchObject({ code: "invalid" });
     const worktree = { mode: "existing-branch", name: "sample", branch: "topic" } as const;
     await expect(client.createWorktree(PROJECT_ID, { ...worktree, setup_hook_blob_id: "yes" })).rejects.toMatchObject({ code: "invalid" });
     expect(transport.sent).toHaveLength(0);

@@ -17,6 +17,8 @@ import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timel
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, type AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
+import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
+import { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
 import { renderPwa } from "@/test/browser/render";
 import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { CONTENT_ENTER_OPACITY } from "./use-timeline-enter-fade";
@@ -291,21 +293,7 @@ async function enterSession(advanced = false) {
   return { screen, channel };
 }
 const NEW_SESSION = "88888888-8888-4888-8888-888888888888";
-const NEW_UNKNOWN = "New session not confirmed. Reconnect to check before creating another.";
 const REMOTE_SWITCH = "Pi switched to a new session";
-
-async function requestNewSession(screen: Awaited<ReturnType<typeof renderPwa>>, channel: TestChannel) {
-  await screen.getByRole("button", { name: "Pi commands", exact: true }).click();
-  await screen.getByRole("button", { name: "/new New session", exact: true }).click();
-  await screen.getByRole("button", { name: "Start fresh session", exact: true }).click();
-  const request = channel.frames.findLast((frame) => frame.type === "session_new");
-  expect(request).toBeDefined();
-  return request!;
-}
-
-function newSessionReceipt(channel: TestChannel, id: string, session_id = NEW_SESSION) {
-  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: id, action: "session_new", session_id });
-}
 
 function replaceSession(channel: TestChannel, session_id = SESSION) {
   channel.emit({ protocol_version: 2, type: "bye", session_id, leaf_id: null, reason: "session_replaced" });
@@ -531,61 +519,22 @@ test("a leave-upload confirmation cannot switch away from a replacement session"
   } finally { await screen.unmount(); }
 });
 
-test.each(["successful bye", "successful reset", "network offline", "conflict", "source still ready"] as const)("new-session progress and invalidation: %s", async (mode) => {
+test.each(["bye", "reset"] as const)("remote replacement keeps source drafts separate and confirms the new scope: %s", async (mode) => {
   const { screen, channel } = await enterSession(true);
-  const progress = screen.getByText("Creating a new session…", { exact: true });
-  const unknown = screen.getByText(NEW_UNKNOWN, { exact: true });
-  const switched = screen.getByText(REMOTE_SWITCH, { exact: true });
-  const command = screen.getByRole("button", { name: "Pi commands", exact: true });
   const input = screen.getByPlaceholder("Message your agent…");
   const topStopDisabled = () => document.querySelector<HTMLButtonElement>('.pwa-chat-top-menu[aria-label="Stop instance"]')?.disabled;
-  const project = () => document.querySelector(".pwa-title-bar-heading .pwa-title-bar-project")?.textContent;
   try {
     replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium");
-    replyAttachmentCapabilities(channel);
-    expect(project()).toContain("Demo");
-    await input.fill("Take this draft to the new session");
-    const request = await requestNewSession(screen, channel);
-    await expect.element(progress).toBeVisible();
-    const status = progress.element();
-    if (mode !== "source still ready") newSessionReceipt(channel, request.id);
-    if (mode === "successful reset" || mode === "conflict") channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId,
-      session_id: SESSION, leaf_id: null, reason: mode === "conflict" ? "conflict" : "session_replaced" });
-    else if (mode === "source still ready") resetSession(channel);
+    await input.fill("Keep this draft in its original session");
+    if (mode === "reset") channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId,
+      session_id: SESSION, leaf_id: null, reason: "session_replaced" });
     else replaceSession(channel);
     const replacement = await waitForHello(1);
-    if (mode === "conflict" || mode === "source still ready") {
-      await expect.element(unknown).toBeVisible();
-      readySession(replacement, true);
-      await expect.element(command).toBeDisabled();
-      await expect.element(input).toHaveAttribute("readonly");
-      await expect.element(input).toHaveValue("Take this draft to the new session");
-      return;
-    }
-    await expect.element(progress).toBeVisible();
-    expect(progress.element()).toBe(status);
-    await expect.element(unknown).not.toBeInTheDocument();
-    expect(project()).toContain("Demo");
-    await expect.poll(topStopDisabled).toBe(true);
-    await expect.element(modelSettings(screen)).toHaveTextContent("Alpha");
-    if (mode === "network offline") {
-      vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
-      window.dispatchEvent(new Event("offline"));
-      try {
-        await expect.element(unknown).toBeVisible();
-        await expect.element(progress).not.toBeInTheDocument();
-        await expect.element(input).toHaveAttribute("readonly");
-      } finally { vi.restoreAllMocks(); }
-      return;
-    }
     readySession(replacement, true, NEW_SESSION);
-    await expect.element(input).toHaveValue("Take this draft to the new session");
-    await expect.element(command).toBeEnabled();
-    await expect.element(switched).not.toBeInTheDocument();
-    await expect.element(progress).not.toBeInTheDocument();
-    await expect.element(unknown).not.toBeInTheDocument();
+    await expect.element(input).toHaveValue("");
+    await expect.element(screen.getByRole("button", { name: "Pi commands", exact: true })).toBeEnabled();
+    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
     await expect.poll(topStopDisabled).toBe(true);
-    expect(project()).toContain("Demo");
     await expect.element(modelSettings(screen)).toHaveTextContent("Alpha · medium");
     await modelSettings(screen).click();
     const settings = screen.getByRole("region", { name: "Model and thinking", exact: true });
@@ -597,16 +546,14 @@ test.each(["successful bye", "successful reset", "network offline", "conflict", 
     harness.slots = [{ ...slot, session_id: NEW_SESSION }];
     await screen.getByRole("button", { name: "Refresh sessions", exact: true }).click();
     await expect.poll(topStopDisabled).toBe(false);
+    await expect.poll(() => readStoredDrafts()[JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION])]).toBe("Keep this draft in its original session");
   } finally { await screen.unmount(); }
 });
 
-test.each(["unused", "sent", "cleared", "attachment removed", "third receipt", "third ready"] as const)("late /new receipt preserves session ownership: %s", async mode => {
+test.each(["unused", "sent", "cleared", "attachment removed"] as const)("remote replacement preserves each session's draft and attachment ownership: %s", async mode => {
   const { screen, channel } = await enterSession(true);
   const sourceKey = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
   const input = screen.getByPlaceholder("Message your agent…");
-  const unknown = screen.getByText(NEW_UNKNOWN, { exact: true });
-  const switched = screen.getByText(REMOTE_SWITCH, { exact: true });
-  const commands = screen.getByRole("button", { name: "Pi commands", exact: true });
   const originalFile = screen.getByRole("button", { name: "Remove source.txt", exact: true });
   const oldAnswer = screen.getByText("Content only belonging to A", { exact: true });
   const sourceDraft = "Do not lose the source draft";
@@ -617,20 +564,15 @@ test.each(["unused", "sent", "cleared", "attachment removed", "third receipt", "
     await input.fill(sourceDraft);
     addColdFiles([new File(["original"], "source.txt", { type: "text/plain" })]);
     await expect.element(originalFile).toBeVisible();
-    const request = await requestNewSession(screen, channel);
-    if (mode === "third ready") newSessionReceipt(channel, request.id, crypto.randomUUID());
     replaceSession(channel);
     let replacement = await waitForHello(1);
     readySession(replacement, true, NEW_SESSION);
-    await expect.element(switched).toBeVisible();
+    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
     await expect.element(oldAnswer).not.toBeInTheDocument();
     await expect.element(input).not.toHaveAttribute("readonly");
-    expect(document.querySelector(".pwa-message-list")!.scrollHeight).toBe(document.querySelector(".pwa-message-list")!.clientHeight);
-    if (mode !== "third ready") {
-      await expect.element(unknown).toBeVisible();
-      await expect.element(commands).toBeDisabled();
-      await expect.element(modelSettings(screen)).toBeDisabled();
-    }
+    await expect.element(input).toHaveValue("");
+    await expect.element(screen.getByRole("button", { name: "Pi commands", exact: true })).toBeEnabled();
+    await expect.element(modelSettings(screen)).toBeEnabled();
     replyAttachmentCapabilities(replacement, NEW_SESSION);
     await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeEnabled();
     if (mode === "sent" || mode === "cleared") {
@@ -643,7 +585,7 @@ test.each(["unused", "sent", "cleared", "attachment removed", "third receipt", "
         replaceSession(replacement, NEW_SESSION);
         replacement = await waitForHello(2);
         readySession(replacement, true, NEW_SESSION);
-        await expect.element(switched).toBeVisible();
+        await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
       }
     } else if (mode === "attachment removed") {
       const targetFile = screen.getByRole("button", { name: "Remove target.txt", exact: true });
@@ -652,59 +594,45 @@ test.each(["unused", "sent", "cleared", "attachment removed", "third receipt", "
       await expect.element(targetFile).not.toBeInTheDocument();
     }
     await expect.element(input).toHaveValue("");
-    if (mode !== "third ready") newSessionReceipt(replacement, request.id, mode === "third receipt" ? crypto.randomUUID() : NEW_SESSION);
-    await expect.element(unknown).not.toBeInTheDocument();
-    await expect.element(commands).toBeEnabled();
-    if (mode === "third receipt" || mode === "third ready") await expect.element(switched).toBeVisible();
-    else await expect.element(switched).not.toBeInTheDocument();
-    if (mode === "unused") {
-      await expect.element(input).toHaveValue(sourceDraft);
-      await expect.element(originalFile).toBeVisible();
-      await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBeUndefined());
-    } else {
-      await expect.element(input).toHaveValue("");
-      await expect.element(originalFile).not.toBeInTheDocument();
-      expect(readStoredDrafts()[sourceKey]).toBe(sourceDraft);
-      replaceSession(replacement, NEW_SESSION);
-      const sourceAgain = await waitForHello(mode === "cleared" ? 3 : 2);
-      readySession(sourceAgain, true);
-      await expect.element(input).toHaveValue(sourceDraft);
-      await expect.element(originalFile).toBeVisible();
-    }
+    await expect.element(originalFile).not.toBeInTheDocument();
+    await expect.poll(() => readStoredDrafts()[sourceKey]).toBe(sourceDraft);
+    replaceSession(replacement, NEW_SESSION);
+    const sourceAgain = await waitForHello(mode === "cleared" ? 3 : 2);
+    readySession(sourceAgain, true);
+    await expect.element(input).toHaveValue(sourceDraft);
+    await expect.element(originalFile).toBeVisible();
   } finally { await screen.unmount(); }
 });
 
-test("a late matching /new receipt clears the switch notice before data, then settles once data is ready", async () => {
+test("a real workspace migration hands off its draft without bypassing target data readiness", async () => {
   const { screen, channel } = await enterSession(true);
   const input = screen.getByPlaceholder("Message your agent…");
-  const notice = screen.getByText(REMOTE_SWITCH, { exact: true });
-  const command = screen.getByRole("button", { name: "Pi commands", exact: true });
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
   try {
+    replyAttachmentCapabilities(channel);
     await input.fill("Handoff waits for B data");
-    const request = await requestNewSession(screen, channel);
+    channel.emit({ protocol_version: 2, type: "workspace_switch", operation_id: "switch-data", session_id: SESSION, leaf_id: null,
+      workspace_name: "review", status: "completed", target_session_id: NEW_SESSION, created: true });
     replaceSession(channel);
     const replacement = await waitForHello(1);
     readySession(replacement, true, NEW_SESSION, undefined, 1);
-    await expect.element(notice).toBeVisible();
     const findSync = () => replacement.frames.find(frame => frame.type === "session_sync");
     await vi.waitFor(() => expect(findSync()).toBeDefined());
-    newSessionReceipt(replacement, request.id);
-    await expect.element(notice).not.toBeInTheDocument();
-    await expect.element(command).toBeDisabled();
-    await expect.element(input).toHaveValue("");
+    await expect.element(input).toHaveValue("Handoff waits for B data");
+    await expect.element(send).toBeDisabled();
+    expect(replacement.frames.some(frame => frame.type === "user_message")).toBe(false);
     replacement.emit({ protocol_version: 2, target_channel_id: replacement.channelId, in_reply_to: findSync()!.id,
       type: "session_history_chunk", session_id: NEW_SESSION, leaf_id: null, chunk_index: 0, fragments: [], final_chunk: true, eos: true,
       events: [{ event_id: "new-record", group_id: "new-turn", event_seq: 1, session_id: NEW_SESSION, leaf_id: null,
         timestamp: 1, kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Verified data in B" }] }] });
-    await expect.element(command).toBeEnabled();
+    await expect.element(send).toBeEnabled();
     await expect.element(input).toHaveValue("Handoff waits for B data");
-    await expect.element(notice).not.toBeInTheDocument();
-    newSessionReceipt(replacement, request.id);
-    await expect.element(input).toHaveValue("Handoff waits for B data");
+    await expect.element(screen.getByText("Verified data in B", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
-test("a ready /new replacement enters once without waiting for an old view fade or replaying on its receipt", async () => {
+test("a ready extension replacement enters once without waiting for an old view fade or replaying on repeated readiness", async () => {
   const { screen, channel } = await enterSession(true);
   const animate = vi.spyOn(HTMLElement.prototype, "animate");
   const getFades = () => animate.mock.calls.filter((_, index) => (animate.mock.contexts[index] as Element).matches(".pwa-message-list"));
@@ -714,7 +642,6 @@ test("a ready /new replacement enters once without waiting for an old view fade 
   try {
     sendAssistantRecord(channel, SESSION, "Old session before ready replacement");
     await expect.element(old).toBeVisible();
-    const request = await requestNewSession(screen, channel);
     replaceSession(channel);
     const replacement = await waitForHello(1);
     animate.mockClear();
@@ -725,8 +652,8 @@ test("a ready /new replacement enters once without waiting for an old view fade 
     await expect.element(empty).toBeVisible();
     expect(getFades().map(([frames]) => frames)).toEqual([[{ opacity: CONTENT_ENTER_OPACITY }, { opacity: 1 }]]);
     await expect.element(notice).toBeVisible();
-    newSessionReceipt(replacement, request.id);
-    await expect.element(notice).not.toBeInTheDocument();
+    readySession(replacement, true, NEW_SESSION);
+    await expect.element(notice).toBeVisible();
     expect(getFades()).toHaveLength(1);
   } finally { animate.mockRestore(); await screen.unmount(); }
 });
@@ -1063,7 +990,7 @@ test("matches command discovery to the ready session and ignores stale requests 
     replyCommands(channel, "unrelated-request", "skill:unrelated");
     replyCommands(channel, query.id, "skill:wrong-channel", "wrong-channel");
     await trigger.click();
-    await expect.element(item("/new New session")).toBeVisible();
+    await expect.element(item("/new New session")).not.toBeInTheDocument();
     await expect.element(item("/skill:unrelated")).not.toBeInTheDocument();
     await expect.element(item("/skill:wrong-channel")).not.toBeInTheDocument();
 
@@ -1092,7 +1019,7 @@ test("matches command discovery to the ready session and ignores stale requests 
     await expect.element(item("/skill:late")).not.toBeInTheDocument();
     replacement.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: replacement.channelId, in_reply_to: newQuery.id, code: "invalid_leaf", message: "private query failure" });
     replyCommands(replacement, newQuery.id, "skill:after-error");
-    await expect.element(item("/new New session")).toBeVisible();
+    await expect.element(item("/new New session")).not.toBeInTheDocument();
     await expect.element(item("/skill:after-error")).not.toBeInTheDocument();
     expect(document.querySelector(".pwa-status-error")).toBeNull();
     expect(harness.channels).toHaveLength(2);
@@ -1535,7 +1462,8 @@ test("worktree cleanup updates the current session in place and reads final hist
     await expect.element(screen.getByText("Worktree removed. History is read-only.")).toBeVisible();
     const second = await waitForControl(({ request }) => request.type === "read_session_history" && request.request_id !== first.request.request_id);
     for (const { route, request } of [second, first]) replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1,
-      target_channel_id: request.channel_id, in_reply_to: request.request_id, status: "ok", result: { session_id: SESSION, leaf_id: null, fragments: [], events: [{
+      target_channel_id: request.channel_id, in_reply_to: request.request_id, status: "ok", result: { slot_id: SLOT, session_id: SESSION,
+        snapshot_id: "cleanup", head_seq: 1, start_seq: 1, end_seq: 1, leaf_id: null, fragments: [], events: [{
         event_id: "cleanup", event_seq: 1, session_id: SESSION, leaf_id: null, timestamp: 123, group_id: "cleanup-run", kind: "assistant", status: "complete",
         blocks: [{ type: "text", text: request === second.request ? "Final history" : "Stale history" }],
       }] } });
@@ -1685,7 +1613,7 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
     await expect.element(child).toBeVisible();
     expect(child.element().textContent).toBe("Child topic");
     await child.click();
-    const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
+    const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history" && request.slot_id === CURSOR);
     expect(request).toMatchObject({ slot_id: CURSOR, session_id: NEW_SESSION });
     const back = screen.getByRole("button", { name: "Task from · Source topic", exact: true });
     await expect.element(back).toBeVisible();
@@ -1699,7 +1627,8 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
       await expect.element(source).toHaveAttribute("aria-current", "true");
     }
     replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
-      in_reply_to: request.request_id, status: "ok", result: { session_id: NEW_SESSION, leaf_id: null, fragments: [], events: [{
+      in_reply_to: request.request_id, status: "ok", result: { slot_id: CURSOR, session_id: NEW_SESSION,
+        snapshot_id: "child", head_seq: 1, start_seq: 1, end_seq: 1, leaf_id: null, fragments: [], events: [{
         event_id: "child-answer", event_seq: 1, session_id: NEW_SESSION, leaf_id: null, timestamp: 123, group_id: "child-run",
         kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Historical answer" }],
       }] } });
@@ -1717,7 +1646,7 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
       harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
       await screen.getByRole("button", { name: NEW_SESSION.slice(0, 8), exact: true }).click();
       await expect.element(screen.getByText("Historical answer")).toBeVisible();
-      expect(controlTraffic().filter(({ request }) => request.type === "read_session_history")).toHaveLength(1);
+      expect(controlTraffic().filter(({ request }) => request.type === "read_session_history" && request.slot_id === CURSOR)).toHaveLength(1);
     }
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot" || request.type === "resume_slot")).toBe(false);
@@ -3235,6 +3164,69 @@ test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the rec
     await expect.element(input).toHaveValue(draft);
     expect(badge()?.textContent).toBe("Stopped");
   } finally { await screen.unmount(); }
+});
+
+test.each([false, true])("stopped history shares the local entry budget and renews only on explicit retry (%s)", async retry => {
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Budget history" }];
+  const scope = { deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null };
+  const records = Array.from({ length: 50 }, (_, index) => ({
+    session_id: SESSION, leaf_id: null, event_id: `budget-${index + 1}`, event_seq: index + 1,
+    group_id: `budget-group-${index + 1}`, timestamp: index + 1, kind: "assistant" as const, status: "complete" as const,
+    blocks: [{ type: "text" as const, text: `Budget record ${index + 1}\n\n${"Readable budget output. ".repeat(30)}` }],
+  }));
+  await mergeTimelineEvents(scope, records);
+  await saveTimelineSessionDetails(scope, { name: "Budget history" });
+  const opens = vi.spyOn(ManagedHistorySource.prototype, "open");
+  const consumes = vi.spyOn(HistoryReadBudget.prototype, "consumeEvents");
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    if (retry) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await screen.getByRole("button", { name: "Budget history", exact: true }).click();
+    const first = await waitForControl(({ request }) => request.type === "read_session_history");
+    await expect.element(screen.getByText("Budget record 50", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => opens.mock.calls.length).toBe(1);
+    await expect.poll(() => consumes.mock.calls.reduce((sum, [count]) => sum + count, 0)).toBe(31);
+    const initial = opens.mock.calls[0][1]!;
+    expect(initial).toBeInstanceOf(HistoryReadBudget);
+    expect(consumes.mock.contexts[0]).toBe(initial);
+    expect(initial.remainingEvents).toBe(289);
+    expect(initial.requests).toBe(1);
+    const respond = ({ route, request }: typeof first) => replyControl(harness.relays[0], route, {
+      type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: {
+        slot_id: SLOT, session_id: SESSION, leaf_id: null, snapshot_id: "budget-snapshot", head_seq: 50,
+        start_seq: 19, end_seq: 50, earlier_cursor: "budget-earlier", checkpoint_match: true,
+        fragments: [], events: records.slice(-32),
+      },
+    });
+    let expected = initial;
+    if (retry) {
+      await vi.advanceTimersByTimeAsync(5000);
+      vi.useRealTimers();
+      const retryButton = screen.getByRole("button", { name: "Try again", exact: true });
+      await expect.element(retryButton).toBeVisible();
+      await retryButton.click();
+      await expect.poll(() => opens.mock.calls.length).toBe(2);
+      expected = opens.mock.calls[1][1]!;
+      expect(expected).not.toBe(initial);
+      expect(expected.remainingEvents).toBe(320);
+      const second = await waitForControl(({ request }) => request.type === "read_session_history" && request.request_id !== first.request.request_id);
+      // 旧通道请求已超时，迟到回包不能扣新预算或接管当前正文。
+      respond(first);
+      expect(expected.remainingEvents).toBe(320);
+      respond(second);
+    } else respond(first);
+    await expect.poll(() => expected.remainingEvents).toBe(retry ? 288 : 257);
+    expect(expected.requests).toBe(1);
+    await expect.element(screen.getByText("Budget record 50", { exact: true })).toBeVisible();
+    expect(opens).toHaveBeenCalledTimes(retry ? 2 : 1);
+  } finally {
+    vi.useRealTimers();
+    await screen.unmount();
+    opens.mockRestore();
+    consumes.mockRestore();
+  }
 });
 
 test("resume shows the exact cached model and thinking only on the button until a matching reply", async () => {

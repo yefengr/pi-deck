@@ -5,6 +5,7 @@ import { TIMELINE_RECENT_LIMIT } from "./timeline-reconnect";
 import { loadTimeline, type TimelineBranchCheckpoint } from "./timeline-store";
 import type { TimelinePreviewTarget, TimelineViewItem } from "./timeline-runtime";
 import { MAX_UNREAD_GROUPS, toStoredPosition, type ReadingPosition } from "./session-position-store";
+import type { HistoryReadBudget } from "./history-read-budget";
 import type { TimelineSessionPosition } from "./use-timeline-viewport";
 
 export function isVisibleItem(item: TimelineViewItem): boolean {
@@ -33,12 +34,25 @@ export function bookmark(position: TimelineSessionPosition, events: TimelineEven
   return { ...stored, runtime, anchorEvent, boundary, ...(uncertain || unread.length > MAX_UNREAD_GROUPS ? { uncertain: true } : { unread }) };
 }
 
+/** 锚点通常在视口顶部，给下方正文留出约三分之二页，避免恢复时滚动范围不足。 */
+export function readingWindowEnd(seq: number): number {
+  return Math.min(Number.MAX_SAFE_INTEGER, seq + Math.floor(TIMELINE_RECENT_LIMIT * 2 / 3));
+}
+
 /** 锚点附近只读一小段。遇到本地缺口，只保留包含该锚点的连续区间。 */
-export async function cachedWindow(target: TimelinePreviewTarget, saved?: ReadingPosition, preview = false, related?: Map<string, TimelineEvent>): Promise<TimelineEvent[]> {
+export async function cachedWindow(target: TimelinePreviewTarget, saved?: ReadingPosition, preview = false, related?: Map<string, TimelineEvent>, budget?: HistoryReadBudget): Promise<TimelineEvent[]> {
   const anchor = saved && !saved.following ? saved.anchorEvent : undefined;
-  const end = anchor ? anchor.eventSeq + Math.floor(TIMELINE_RECENT_LIMIT * 2 / 3) : undefined;
+  const end = anchor ? readingWindowEnd(anchor.eventSeq) : undefined;
   const range = end ? { start: Math.max(1, end - TIMELINE_RECENT_LIMIT + 1), end } : {};
-  const events = await loadTimeline({ ...target, leafId: null }, undefined, { ...range, limit: TIMELINE_RECENT_LIMIT, preview, related });
+  const limit = Math.min(TIMELINE_RECENT_LIMIT, budget?.remainingEvents ?? TIMELINE_RECENT_LIMIT);
+  if (!limit) return [];
+  const read = () => loadTimeline({ ...target, leafId: null }, undefined, { ...range, limit, preview, related });
+  const events = await (budget ? budget.run(read) : read());
+  budget?.consumeEvents(events.length);
+  return contiguousWindow(events, anchor);
+}
+
+export function contiguousWindow(events: TimelineEvent[], anchor?: TimelineBranchCheckpoint): TimelineEvent[] {
   const pivot = anchor ? events.findIndex(event => event.event_seq === anchor.eventSeq && event.event_id === anchor.eventId) : events.length - 1;
   if (pivot < 0 || !events[pivot]?.event_seq) return [];
   let first = pivot, last = pivot;

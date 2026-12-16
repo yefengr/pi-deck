@@ -13,21 +13,26 @@ type StoredDrafts = Record<string, StoredDraft>;
 /** 清除本地数据后到页面重载前不再写入，避免内存里的草稿被重新落盘。 */
 let cleared = false;
 
-function readStored(): StoredDrafts {
+function readStored(strict = false): StoredDrafts {
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(DRAFT_STORAGE_KEY) ?? "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, StoredDraft] => {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid drafts");
+    const drafts = Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, StoredDraft] => {
       const value = entry[1] as Partial<StoredDraft> | null;
       return !!value && typeof value.text === "string" && value.text !== "" && typeof value.at === "number" && Number.isFinite(value.at);
     }));
-  } catch { return {}; }
+    if (strict && Object.keys(drafts).length !== Object.keys(parsed).length) throw new Error("Invalid draft");
+    return drafts;
+  } catch (error) {
+    if (strict) throw error;
+    return {};
+  }
 }
 
-/** 读取未过期的草稿；存储不可用或内容损坏时返回空。 */
-export function readStoredDrafts(now = Date.now()): Record<string, string> {
+/** 展示时允许退化为空，回收判断须区分不可读和没有草稿。 */
+export function readStoredDrafts(now = Date.now(), strict = false): Record<string, string> {
   if (typeof window === "undefined") return {};
-  return Object.fromEntries(Object.entries(readStored()).filter(([, draft]) => now - draft.at <= DRAFT_MAX_AGE_MS).map(([key, draft]) => [key, draft.text]));
+  return Object.fromEntries(Object.entries(readStored(strict)).filter(([, draft]) => now - draft.at <= DRAFT_MAX_AGE_MS).map(([key, draft]) => [key, draft.text]));
 }
 
 export function readStoredDraftMetadata(now = Date.now()): DraftMetadata {

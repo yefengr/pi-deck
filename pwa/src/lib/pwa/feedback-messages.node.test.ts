@@ -25,6 +25,7 @@ test("retains actionable known input feedback through the final Toast boundary",
     "This transparent PNG is too large to send.",
     "That pairing code has expired. Generate a new code on the Pi.",
     "Could not read saved conversations.",
+    "Could not read session history. Try again.",
     "Too many unconfirmed messages or attachments. Wait for delivery confirmation before sending more.",
     "Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.",
   ]) expect(safeFeedbackMessage(safeFeedbackMessage(message))).toBe(message);
@@ -73,7 +74,9 @@ test("keeps send and local-history feedback specific through the final Toast bou
 });
 
 test("confirmation failures are described by action rather than exception text", () => {
-  expect(safeConfirmationError("new-session")).toBe("Could not start a fresh session. Check the connection and try again.");
+  for (const obsolete of ["Could not start a fresh session. Check the connection and try again.", "Reselect some attachments before taking them into a new session."]) {
+    expect(safeFeedbackMessage(obsolete)).toBe("Something went wrong. Try again.");
+  }
   expect(safeConfirmationError("remove-pairing")).toBe("Could not delete pairing. Try again.");
   expect(safeConfirmationError("reset-settings")).toBe("Could not complete this action. Try again.");
   expect(localizeFeedback(safeConfirmationError("reset-settings"), "zh-CN")).toBe("无法完成此操作，请重试。");

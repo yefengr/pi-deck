@@ -16,7 +16,7 @@ export type OperationFeedback =
   | "registry-save"
   | "preference-save"
   | `${OperationAction}-error`
-  | `${Exclude<OperationAction, "session_new">}-send-failed`
+  | `${OperationAction}-send-failed`
   | "stop-send-failed";
 
 export type OperationNotificationController = {
@@ -69,7 +69,7 @@ export function actionErrorFeedback(action: OperationAction): Extract<OperationF
   return `${action}-error`;
 }
 
-export function actionSendFailureFeedback(action: Exclude<OperationAction, "session_new">): Extract<OperationFeedback, `${OperationAction}-send-failed`> {
+export function actionSendFailureFeedback(action: OperationAction): Extract<OperationFeedback, `${OperationAction}-send-failed`> {
   return `${action}-send-failed`;
 }
 

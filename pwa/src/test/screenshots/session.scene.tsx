@@ -100,31 +100,6 @@ sceneTest(MOBILE, "窄屏未命名会话的顶栏显示项目名，导航省略�
 });
 
 const REPLACEMENT_SESSION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-async function startSessionReplacement(layout: SceneLayout) {
-  const { channel } = await openLogin(layout);
-  await commandButton().click();
-  await page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: /^\/new/ }).click();
-  const confirm = page.getByRole("dialog", { name: "开始新会话？", exact: true });
-  await confirm.getByRole("button", { name: "开始新会话", exact: true }).click();
-  const creation = await request(channel, "session_new");
-  channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId,
-    in_reply_to: creation.id, action: "session_new", session_id: REPLACEMENT_SESSION });
-  await replaceDefaultSession(channel);
-  await expect.element(confirm).not.toBeInTheDocument();
-  await expect.element(liveReply()).toBeVisible();
-  await expect.element(page.getByText(getMessages().operationFeedback.creatingSession, { exact: true })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /模型与思考设置，当前 Atlas Pro/ })).toBeDisabled();
-}
-
-sceneTest(DESKTOP, "桌面 /new 保活期间沿用单一进度与旧对话", async () => {
-  await startSessionReplacement(DESKTOP);
-  await captureScene("desktop-new-session-in-progress");
-});
-sceneTest(MOBILE, "窄屏 /new 保活期间沿用单一进度与旧对话", async () => {
-  await startSessionReplacement(MOBILE);
-  await captureScene("mobile-new-session-in-progress");
-});
-
 async function openRemoteEmptySession(layout: SceneLayout) {
   const { channel } = await openLogin(layout);
   await ready(await replaceDefaultSession(channel, REPLACEMENT_SESSION), [], REPLACEMENT_SESSION);
@@ -386,6 +361,42 @@ sceneTest(DESKTOP, "saved conversation remains readable with no network", async 
   await expect.element(page.getByPlaceholder("无法发送消息")).toBeDisabled();
 });
 
+for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, `${layout} 已淘汰的正文在电脑离线时保留入口和回读提示`, async () => {
+    await mountSessionWorkspace(layout, { history: false, offline: true, dark: layout === MOBILE, evicted: true });
+    if (layout === MOBILE) {
+      await page.getByRole("button", { name: "打开导航", exact: true }).click();
+      await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    } else await offlineEntry(STOPPED_TITLE).click();
+    await expect.element(page.getByText(getMessages().chat.offlineNoCache, { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+    await expect.element(page.getByPlaceholder(getMessages().composer.readOnlyPlaceholder)).toBeDisabled();
+    if (layout === DESKTOP) await captureScene("desktop-evicted-offline");
+    else await captureScene("mobile-evicted-offline");
+  });
+
+  sceneTest(layout, `${layout} 无缓存的普通会话回查失败后可重试`, async () => {
+    await openLogin(layout, { offlineSlot: "stopped", history: false, dark: layout === MOBILE, failHistoryOnce: true });
+    if (layout === MOBILE) {
+      await page.getByRole("button", { name: "打开导航", exact: true }).click();
+      await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    } else await offlineEntry(STOPPED_TITLE).click();
+    const retry = page.getByRole("button", { name: getMessages().actions.tryAgain, exact: true });
+    await expect.element(retry).toBeVisible();
+    await expect.element(page.getByText("无法读取会话历史，请重试。", { exact: true })).toBeVisible();
+    await expect.element(page.getByTestId("chat-resume")).toBeEnabled();
+    if (layout === DESKTOP) await captureScene("desktop-history-retry");
+    else await captureScene("mobile-history-retry");
+    await retry.click();
+    await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
+    await expect.element(retry).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("chat-resume")).toBeEnabled();
+    if (layout === MOBILE) await captureScene("mobile-stopped-resumable");
+  });
+}
+
 sceneTest(DESKTOP, "reads the saved conversation of a stopped resumable slot", async () => {
   await openLogin(DESKTOP, { offlineSlot: "stopped" });
   const entry = offlineEntry(STOPPED_TITLE);
@@ -622,7 +633,7 @@ sceneTest(MOBILE, "shows the model's automatic retry countdown and cancel action
   await captureScene("mobile-agent-auto-retry");
 });
 
-sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own running line", async () => {
+sceneTest(DESKTOP, "lists slash commands without /new; /compact has its own running line", async () => {
   const { channel } = await openLogin();
   await input().click();
   await userEvent.keyboard("/");
@@ -637,14 +648,7 @@ sceneTest(DESKTOP, "lists slash commands and confirms /new; /compact has its own
   await expect.element(skill).toHaveFocus();
   await captureScene("desktop-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
 
-  await menu.getByRole("button", { name: /^\/new/ }).click();
-  const confirm = page.getByRole("dialog", { name: "开始新会话？", exact: true });
-  await expect.element(confirm.getByRole("button", { name: "开始新会话", exact: true })).toBeVisible();
-  await captureScene("desktop-new-session-confirmation");
-  await confirm.getByRole("button", { name: "取消", exact: true }).click();
-  await expect.element(confirm).not.toBeInTheDocument();
-  await input().fill("");
-  await commandButton().click();
+  await expect.element(menu.getByRole("button", { name: /^\/new\b/ })).not.toBeInTheDocument();
   await menu.getByRole("button", { name: /^\/compact/ }).click();
   await request(channel, "session_compact");
   await expect.element(page.getByText("正在压缩上下文…", { exact: true })).toBeVisible();
@@ -686,6 +690,7 @@ sceneTest(MOBILE, "shows inline slash commands on mobile", async () => {
   await expect.element(menu.getByRole("button", { name: "/skill:review", exact: true })).toBeVisible();
   await expect.element(menu.getByRole("button", { name: /^\/name/ })).toBeEnabled();
   await expect.element(menu.getByRole("button", { name: /^\/reload/ })).toBeEnabled();
+  await expect.element(menu.getByRole("button", { name: /^\/new\b/ })).not.toBeInTheDocument();
   await captureScene("mobile-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
@@ -769,8 +774,8 @@ for (const layout of [DESKTOP, MOBILE] as const) {
   });
 }
 
-sceneTest(MOBILE, "previews attachments, shows upload progress and confirms leaving", async () => {
-  const { channel } = await openLogin(MOBILE);
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews attachments, shows upload progress and confirms leaving", async () => {
+  const { channel } = await openLogin(layout);
   await expect.element(page.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
   await input().fill("请按这两份材料再检查一次。");
   const samples = Array.from({ length: 16_000 }, (_, index) => `example-${index + 1},${2000 + index}`).join("\n");
@@ -780,7 +785,7 @@ sceneTest(MOBILE, "previews attachments, shows upload progress and confirms leav
   );
   await expect.element(page.getByRole("group", { name: "交互回归说明.md", exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "发送消息", exact: true })).toBeEnabled();
-  await captureScene("mobile-attachment-preview");
+  if (layout === MOBILE) await captureScene("mobile-attachment-preview");
 
   await page.getByRole("button", { name: "移除 交互回归说明.md", exact: true }).click();
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
@@ -794,6 +799,8 @@ sceneTest(MOBILE, "previews attachments, shows upload progress and confirms leav
     const percent = Number(progress.element().getAttribute("aria-valuenow"));
     return percent > 0 && percent < 100;
   }).toBe(true);
+  await expect.element(page.getByText("延迟样本.csv", { exact: true })).toBeVisible();
+  if (layout === DESKTOP) return captureScene("desktop-attachment-upload-in-progress");
   await captureScene("mobile-attachment-upload-in-progress");
 
   await page.getByRole("button", { name: "打开导航", exact: true }).click();

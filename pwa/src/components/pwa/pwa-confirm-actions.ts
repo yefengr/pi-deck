@@ -3,14 +3,12 @@ import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import { safeConfirmationError } from "@/lib/pwa/feedback-messages";
 
 export type ConfirmActionRequest =
-  | { kind: "new-session" }
   | { kind: "remove-pairing"; label: string; device: PwaDeviceRecord }
   | { kind: "clear-local-data" }
   | { kind: "reset-settings"; reset: () => void }
   | { kind: "leave-attachments"; next: () => void; uploads?: boolean; files?: boolean };
 
 type ConfirmActionEffects = {
-  startNewSession: () => boolean;
   removePairing: (device: PwaDeviceRecord) => Promise<void>;
   invalidateConnection: () => void;
   clearLocalData: () => Promise<void>;
@@ -34,9 +32,6 @@ export async function runConfirmAction(action: ConfirmActionRequest, effects: Co
       state.onSuccess();
     } else if (action.kind === "reset-settings") {
       action.reset();
-      state.onSuccess();
-    } else if (action.kind === "new-session") {
-      if (!effects.startNewSession()) throw new Error("Could not start a fresh session. Check the connection and try again.");
       state.onSuccess();
     } else if (action.kind === "remove-pairing") {
       await effects.removePairing(action.device);

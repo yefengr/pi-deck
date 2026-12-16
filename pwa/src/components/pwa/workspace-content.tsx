@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
+import type { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { CopyCommand, PAIR_COMMAND } from "@/components/pwa/copy-command";
 import { Button } from "@mantine/core";
 import { ChevronRight, CloudOff, Computer, Download, History, Link2, LoaderCircle, Radio, WifiOff } from "lucide-react";
@@ -34,6 +35,8 @@ export function TimelineWorkspace({ timeline, footer }: { timeline: ReactNode; f
 }
 
 type HistoryConversationProps = {
+  initialBudget?: HistoryReadBudget;
+  cachedPreview?: boolean;
   /** 只读历史的真实来源；切换历史时清理上一份展示与阅读器选择。 */
   sourceKey: string;
   entry?: TimelineEntry;
@@ -49,7 +52,8 @@ type HistoryConversationProps = {
   hasEarlier: boolean;
   loadingEarlier: boolean;
   loadEarlierFailed: boolean;
-  onLoadEarlier: () => void;
+  retryHistory?: () => void;
+  onLoadEarlier: (budget?: HistoryReadBudget) => void;
   /** 正在读取本地记录；读完之前不把空列表当作「没有记录」。 */
   loading: boolean;
   viewport: Pick<TimelineViewport, "messageListRef" | "bottomSentinelRef" | "handleScroll" | "followingOutput" | "latestEntryVisible" | "showLatest">;
@@ -63,7 +67,7 @@ type HistoryConversationProps = {
  * 只读历史：与在线会话同一个时间线组件与视口，向前翻页、阅读位置与「最新」的行为一致；
  * 只换底部为只读输入区，并标出未保存在此浏览器的区间。
  */
-export function HistoryConversation({ sourceKey, entry, onReadingChange, items, readingSlice, onLoadLater, savedEvents, related, hasEarlier, loadingEarlier, loadEarlierFailed, onLoadEarlier, loading, viewport, modelName, thinking, footer }: HistoryConversationProps) {
+export function HistoryConversation({ initialBudget, cachedPreview, sourceKey, entry, onReadingChange, items, readingSlice, onLoadLater, savedEvents, related, hasEarlier, loadingEarlier, loadEarlierFailed, retryHistory, onLoadEarlier, loading, viewport, modelName, thinking, footer }: HistoryConversationProps) {
   const { t } = useI18n();
   const records = useMemo(() => readingSlice ? items.flatMap(item => item.kind === "event" ? [item.event] : []) : savedEvents, [items, readingSlice, savedEvents]);
   const projection = useMemo(() => {
@@ -75,9 +79,9 @@ export function HistoryConversation({ sourceKey, entry, onReadingChange, items, 
   const skeletonVisible = useDelayedVisibility(loading);
   const following = viewport.followingOutput;
   return <TimelineWorkspace
-    timeline={<MessageList sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} readingSlice={readingSlice} onLoadLater={onLoadLater} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />}
+    timeline={<MessageList initialBudget={initialBudget} cachedPreview={cachedPreview} sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} readingSlice={readingSlice} onLoadLater={onLoadLater} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />}
     footer={<>
-      <PwaMessageActions show={viewport.latestEntryVisible} showRetry={false} showLatest={viewport.latestEntryVisible} unreadOutput={0} onRetry={() => {}} onLatest={viewport.showLatest} />
+      <PwaMessageActions show={viewport.latestEntryVisible || !!retryHistory} showRetry={!!retryHistory} showLatest={viewport.latestEntryVisible} unreadOutput={0} onRetry={() => retryHistory?.()} onLatest={viewport.showLatest} />
       {footer === undefined ? <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} /> : footer}
     </>}
   />;

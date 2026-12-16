@@ -120,7 +120,6 @@ export function UiStateWorkspace({ state }: { state: GalleryState }) {
           onRetryAttachment={() => { setAttachment(previous => ({ ...previous, status: "complete", errorText: undefined })); setResult("演示附件重试完成，未上传文件。"); }}
           commandModels={conversation.modelsStatus === "success" ? GALLERY_MODELS : []} commandModelsStatus={conversation.modelsStatus} commandCurrentModel={model} commandCurrentModelFallback={null}
           commandThinking={thinking} commandPendingAction={conversation.pending} onSetModel={setModel} onSetThinking={setThinking} onCommandsOpen={conversation.requestModels}
-          onNewSession={() => setResult("已演示新会话，草稿保留；未创建远程会话。")}
           onCompactSession={() => setResult("已演示压缩；未执行远程操作。")} />
       </div>
     </div></div>

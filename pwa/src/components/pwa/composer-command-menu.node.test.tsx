@@ -23,7 +23,6 @@ const sessionProps: ComposerCommandMenuPanelProps = {
   isOnline: true,
   isWorking: false,
   pendingAction: null,
-  onNewSession: () => {},
   onCompactSession: () => {},
 };
 
@@ -49,13 +48,12 @@ function renderSettings(view: ComposerModelSettingsMenuPanelProps["view"], overr
   return renderToStaticMarkup(<PwaUiProvider><ComposerModelSettingsMenuPanel {...settingsProps} {...overrides} view={view} /></PwaUiProvider>);
 }
 
-test("keeps new and compact as the default Pi commands in shared slash menu fixtures", () => {
+test("keeps compact as the default Pi command and omits /new in shared slash menu fixtures", () => {
   const html = renderSession();
 
-  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
+  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(1);
   expect(html).not.toMatch(/mantine-Menu-item|role="menuitem"/);
-  expect(html).toMatch(/\/new/);
-  expect(html).toMatch(/New session/);
+  expect(html).not.toMatch(/\/new|New session/);
   expect(html).toMatch(/\/compact/);
   expect(html).toMatch(/Compact context/);
   expect(html).not.toMatch(/\/name/);
@@ -131,10 +129,10 @@ test("model pagination adds a non-closing action and retains loaded items during
   expect(html).toContain("Claude Sonnet 4");
 });
 
-test("disables both slash commands while working, offline or when another action is pending", () => {
+test("disables compact while working, offline or when another action is pending", () => {
   for (const override of [{ isWorking: true }, { isOnline: false }, { pendingAction: "model_set" as const }]) {
     const html = renderSession(override);
-    expect((html.match(/disabled=""/g) ?? []).length).toBe(2);
+    expect((html.match(/disabled=""/g) ?? []).length).toBe(1);
   }
 });
 

@@ -54,7 +54,7 @@ class ComposerBridge {
   addFiles(files: readonly File[]) {
     const count = this.composer.snapshot().items.length;
     if (this.composer.addFiles(files)) return;
-    // 只为输入框新选中的文件创建预览。冷启动导入沿用源草稿，/new 交接保留原条目 ID。
+    // 只为输入框新选中的文件创建预览。冷启动导入沿用源草稿，扩展迁移交接保留原条目 ID。
     this.composer.snapshot().items.slice(count).forEach((item, index) => {
       const preview = localPreview(files[index]!, () => this.onChange());
       if (preview) this.previews.set(item.id, preview);

@@ -363,7 +363,7 @@ export const HistoryFragmentSchema = historyFragmentSchema;
 
 export const thinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 export type ThinkingLevel = z.infer<typeof thinkingLevelSchema>;
-export const actionNameSchema = z.enum(["session_new", "session_compact", "session_name_set", "session_reload", "model_set", "provider_select", "thinking_set"]);
+export const actionNameSchema = z.enum(["session_compact", "session_name_set", "session_reload", "model_set", "provider_select", "thinking_set"]);
 export const byeReasonSchema = z.enum(["peer_stop", "session_replaced", "shutdown"]);
 export const wireImageSchema = strictObject({
   data: z.string().min(1).max(MAX_WINDOW_BYTES),
@@ -392,7 +392,7 @@ export const harnessSchema = strictObject({ name: idSchema, version: idSchema })
 
 export const CLIENT_FRAME_TYPES = [
   "session_hello", "user_message", "user_message_status_request", "user_message_observed", "session_sync", "ping", "cancel",
-  "session_new", "session_compact", "session_name_set", "session_reload", "model_set", "provider_select", "thinking_set", "list_models", "list_commands", "queued_message_set",
+  "session_compact", "session_name_set", "session_reload", "model_set", "provider_select", "thinking_set", "list_models", "list_commands", "queued_message_set",
   "queued_message_clear", "queued_message_steer", "approve_tool", "extension_info_request",
   "attachment_capabilities_request", "attachment_begin", "attachment_chunk", "attachment_finish", "attachment_status_request", "attachment_cancel", "attachment_discard",
   "file_open", "file_attachment_open", "file_read", "file_close",

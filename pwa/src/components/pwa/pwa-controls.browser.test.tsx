@@ -298,7 +298,7 @@ function ComposerFixture() {
       <MessageComposer enterSends={false} attachments={[]} canAttach sendingAttachments={false} attachmentNotice="Attachment limit fixture" isOnline isWorking={false} stopping={false}
         draft={draft} onDraftChange={setDraft} onSend={() => {}} onStop={() => {}} onAddFiles={() => {}} onRemoveAttachment={() => {}} onRetryAttachment={() => {}}
         commandModels={[model]} commandCurrentModel={model} commandCurrentModelFallback={null} commandThinking="high" commandPendingAction={null}
-        onNewSession={() => {}} onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}} />
+        onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}} />
     </div>
   </div>;
 }

@@ -6,6 +6,7 @@ import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { bulkRoute } from '../../relay/test/client.mjs';
 
 const SKILL_BODY = 'private skill fixture body';
 const AMBIGUOUS_SKILL_BODY = `${SKILL_BODY}\n</skill>\n\nprivate text after a false closing tag`;
@@ -113,6 +114,31 @@ test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能�
   const history = await session(owner, f, slot, sessionFrame(slot, 'session_sync', { leaf_id: skill.leaf, before: null }));
   assert.equal(history.type, 'session_history_chunk');
   assert.deepEqual(history.events.find((event) => event.event_id === skill.receipt.message_id)?.blocks, skill.event.blocks);
+});
+
+test('冷、热目录隐藏同名命令，旧请求和手输 /new 均不能替换受管会话', async (t) => {
+  const { f, owner, slot, generation } = await world(t);
+  const cold = await control(owner, f, generation, 'list_project_commands', { project_id: slot.project_id });
+  assert.ok(cold.commands.some(({ name }) => name === 'B-template'));
+  assert.ok(!cold.commands.some(({ name }) => name === 'new'));
+  const ready = await open(owner, f, slot);
+  const hot = await session(owner, f, slot, sessionFrame(slot, 'list_commands', { leaf_id: ready.leaf_id }));
+  assert.ok(!hot.commands.some(({ name }) => name === 'new'));
+
+  // 绕过新客户端编码器，模拟旧客户端发送曾经有效的帧。后续同通道命令作处理屏障。
+  const previous = sessionFrame(slot, 'session_new', { leaf_id: ready.leaf_id });
+  const endpoint = { endpoint_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id };
+  const packet = bulkRoute(f.device, endpoint, Buffer.from(JSON.stringify(previous)).toString('base64'));
+  assert.equal(await owner.route(packet), 'accepted');
+  const text = sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, client_request_id: randomUUID(), text: '/new' });
+  assert.equal((await session(owner, f, slot, text)).status, 'received');
+  const receipt = await waitPush(owner, frame => frame.type === 'user_message_status' && frame.in_reply_to === text.id);
+  assert.equal(receipt.status, 'handled');
+  assert.equal((await open(owner, f, slot)).session_id, slot.session_id);
+  assert.deepEqual(f.state().slots.map(row => [row.slot_id, row.session_id, row.runtime_instance_id]),
+    [[slot.slot_id, slot.session_id, slot.runtime_instance_id]]);
+  assert.equal(owner.frames.map(inner).some(frame => frame?.type === 'bye' || frame?.in_reply_to === previous.id), false);
+  assert.equal(f.inputs.length, 0);
 });
 
 test('隐藏 Skill 仍遮蔽模板；真实展开只在模型与原生历史保留路径和正文', async (t) => {

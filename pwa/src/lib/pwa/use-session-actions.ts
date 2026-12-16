@@ -1,13 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import { actionReply, newSessionIsReady, observeNewSession, OPERATION_CONFIRMATION_TIMEOUT_MS, stopStillPending, type ExecutionSnapshot, type PendingSessionAction, type PendingStop } from "./operation-feedback";
-
-export type DisconnectActionsOptions = { preserveSessionNew?: boolean };
+import { actionReply, OPERATION_CONFIRMATION_TIMEOUT_MS, stopStillPending, type ExecutionSnapshot, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 
 /** 复用调用方的 request id 与连接作用域；ref 是同步门禁，state 只负责呈现。 */
-export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAction, sessionId: string) => void) {
-  const onReadyRef = useRef(onNewSessionReady);
-  useLayoutEffect(() => { onReadyRef.current = onNewSessionReady; }, [onNewSessionReady]);
+export function useSessionActions() {
   const [pendingAction, setActionState] = useState<PendingSessionAction | null>(null);
   const pendingActionRef = useRef<PendingSessionAction | null>(null);
   const [stopRequest, setStopState] = useState<PendingStop | null>(null);
@@ -31,22 +27,11 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
   const receiveAction = useCallback((frame: Extract<ServerFrame, { type: "action_ok" | "action_error" }>) => {
     const previous = pendingActionRef.current;
     const next = actionReply(previous, frame);
-    if (previous !== next) {
-      setPendingAction(next);
-      if (previous && next === null && frame.type === "action_ok" && frame.action === "session_new"
-        && newSessionIsReady({ ...previous, targetSessionId: frame.session_id })) onReadyRef.current?.(previous, frame.session_id);
-    }
+    if (previous !== next) setPendingAction(next);
   }, [setPendingAction]);
-  const observeSession = useCallback((sessionId: string, dataReady: boolean) => {
-    const previous = pendingActionRef.current;
-    if (previous?.action !== "session_new" || previous.readySessionId === sessionId && (!dataReady || previous.dataSessionId === sessionId)) return;
-    const next = observeNewSession(previous, sessionId, dataReady);
-    setPendingAction(next);
-    if (next === null) onReadyRef.current?.(previous, sessionId);
-  }, [setPendingAction]);
-  const disconnectActions = useCallback((options?: DisconnectActionsOptions) => {
+  const disconnectActions = useCallback(() => {
     const pending = pendingActionRef.current;
-    if (pending && pending.phase !== "unknown" && !(options?.preserveSessionNew && pending.action === "session_new")) {
+    if (pending && pending.phase !== "unknown") {
       setPendingAction({ ...pending, phase: "unknown" });
     }
     observeExecution(null);
@@ -76,5 +61,5 @@ export function useSessionActions(onNewSessionReady?: (pending: PendingSessionAc
     }, Math.max(0, OPERATION_CONFIRMATION_TIMEOUT_MS - (Date.now() - stopRequest.startedAt)));
     return () => window.clearTimeout(timer);
   }, [setStopRequest, stopRequest]);
-  return { pendingAction, pendingActionRef, setPendingAction, receiveAction, observeSession, canStop, executionRef, observeExecution, stopRequest, stopRequestRef, setStopRequest, disconnectActions, resetActions };
+  return { pendingAction, pendingActionRef, setPendingAction, receiveAction, canStop, executionRef, observeExecution, stopRequest, stopRequestRef, setStopRequest, disconnectActions, resetActions };
 }

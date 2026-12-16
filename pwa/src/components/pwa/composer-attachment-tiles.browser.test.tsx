@@ -5,7 +5,7 @@ import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touchTap } from "@/test/browser/swipe";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import type { ComposerAttachmentItem } from "./attachment-cards";
-import { ComposerAttachmentTiles } from "./composer-attachment-tiles";
+import { ComposerAttachmentTiles, LaunchAttachmentTiles } from "./composer-attachment-tiles";
 
 const file: ComposerAttachmentItem = { id: "file", fileName: "notes.txt", byteLength: 2048, status: "draft" };
 const many = Array.from({ length: 10 }, (_, index) => ({ ...file, id: `file-${index}`, fileName: `file-${index}.log` }));
@@ -13,6 +13,73 @@ const many = Array.from({ length: 10 }, (_, index) => ({ ...file, id: `file-${in
 function Card({ children }: { children: ReactNode }) {
   return <div className="pwa-composer-card" style={{ width: 340, margin: 40 }}>{children}</div>;
 }
+
+test.each([1280, 390])("names ordinary and undecodable tiles through upload and pause at %ipx", async width => {
+  await page.viewport(width, 844);
+  const broken = URL.createObjectURL(new Blob(["not an image"], { type: "image/jpeg" }));
+  const names = ["README", "demo.properties", "项目文档记录超长文件名.txt"];
+  const onRemove = vi.fn();
+  const view = (status: ComposerAttachmentItem["status"], receivedBytes: number) => {
+    const items = names.map((fileName, index) => ({ ...file, status, receivedBytes, id: String(index), fileName, previewUrl: index === 2 ? broken : undefined }));
+    return <div style={width === 390 ? { fontSize: 21, "--pwa-text-meta": "16px" } as React.CSSProperties : undefined}>
+      <Card><ComposerAttachmentTiles items={items} onRemove={onRemove} /></Card>
+      <LaunchAttachmentTiles items={items} />
+    </div>;
+  };
+  const screen = await renderPwa(view("uploading", 512));
+  try {
+    const rows = document.querySelectorAll(".pwa-attachment-tiles");
+    expect(rows).toHaveLength(2);
+    await expect.poll(() => document.querySelectorAll(".pwa-attachment-tile-name").length).toBe(6);
+    for (const [status, bytes] of ([["uploading", 512], ["paused", 512], ["uploading", 1536]] as const)) {
+      await screen.rerender(<PwaUiProvider><div className="pwa-root">{view(status, bytes)}</div></PwaUiProvider>);
+      for (const row of rows) {
+        const readOnly = row.classList.contains("pwa-launch-tiles");
+        const tiles = row.querySelectorAll<HTMLElement>(".pwa-attachment-tile");
+        const fullNames = [...tiles].map(tile => tile.querySelector<HTMLElement>(".pwa-attachment-tile-name")!.textContent);
+        expect(fullNames).toEqual(names);
+        expect(row.querySelectorAll("button")).toHaveLength(readOnly ? 0 : names.length);
+        for (const [index, tile] of tiles.entries()) {
+          const fileName = names[index]!;
+          const paused = status === "paused";
+          expect(tile.getAttribute("aria-label")).toBe(!readOnly && paused ? `${fileName}，Paused` : fileName);
+          expect(tile.title).toBe(paused ? `${fileName} · Paused` : fileName);
+          if (readOnly && paused) expect(document.getElementById(tile.getAttribute("aria-describedby")!)?.textContent).toBe("Paused");
+          expect(tile.querySelector(".pwa-tile-pause") !== null).toBe(paused);
+          expect(tile.querySelector("img, .pwa-attachment-tile-ext, .lucide-file")).toBeNull();
+          const name = tile.querySelector<HTMLElement>(".pwa-attachment-tile-name")!;
+          const progress = tile.querySelector<HTMLElement>('[role="progressbar"]')!;
+          const size = tile.querySelector(".pwa-attachment-tile-size")!;
+          expect(progress.getAttribute("aria-label")).toBe(`Upload progress for ${fileName}`);
+          expect(progress.getAttribute("aria-valuenow")).toBe(bytes === 512 ? "25" : "75");
+          expect(size.textContent).toBe("2 KiB");
+          const box = tile.getBoundingClientRect();
+          const nameBox = name.getBoundingClientRect();
+          const ring = progress.getBoundingClientRect();
+          expect([box.width, box.height]).toEqual([72, 72]);
+          expect(nameBox.bottom).toBeLessThan(ring.top);
+          expect(size.getBoundingClientRect().top).toBeGreaterThan(ring.bottom);
+          expect(nameBox.width).toBeGreaterThan(0);
+          if (index > 0) {
+            expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
+            expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+          }
+          if (!readOnly) {
+            const cancel = tile.querySelector("button")!;
+            expect(cancel.getAttribute("aria-label")).toBe(`Cancel ${fileName}`);
+            expect(nameBox.right).toBeLessThan(cancel.querySelector(".pwa-attachment-tile-badge")!.getBoundingClientRect().left);
+          }
+        }
+      }
+    }
+    await screen.getByRole("button", { name: "Cancel README" }).click();
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith("0");
+  } finally {
+    await screen.unmount();
+    URL.revokeObjectURL(broken);
+    await page.viewport(1280, 900);
+  }
+});
 
 test("keeps every tile on one scrolling row without folding, so each remove stays reachable by keyboard", async () => {
   await page.viewport(390, 844);
@@ -129,7 +196,9 @@ test.each(["light", "dark"])("%s keeps a legible disc and retry over the origina
     const ring = doc.querySelector(".pwa-tile-ring")!.getBoundingClientRect();
     const pause = doc.querySelector(".pwa-tile-pause")!.getBoundingClientRect();
     expect.soft(pause.right).toBeLessThan(ring.left);
-    expect.soft(pause.top).toBeGreaterThan(doc.querySelector(".pwa-attachment-tile-ext")!.getBoundingClientRect().bottom);
+    const name = doc.querySelector<HTMLElement>(".pwa-attachment-tile-name")!;
+    expect(name.textContent).toBe(file.fileName);
+    expect.soft(pause.top).toBeGreaterThan(name.getBoundingClientRect().bottom);
     for (const marker of paused.querySelectorAll(".pwa-tile-pause, .pwa-tile-video")) {
       const box = marker.getBoundingClientRect();
       const disc = paused.querySelector(".pwa-tile-ring")!.getBoundingClientRect();
@@ -137,7 +206,7 @@ test.each(["light", "dark"])("%s keeps a legible disc and retry over the origina
       expect.soft(Math.hypot(Math.min(Math.abs(x - box.left), Math.abs(x - box.right)), box.top - disc.top - disc.height / 2)).toBeGreaterThan(disc.width / 2);
     }
     const size = doc.querySelector<HTMLElement>(".pwa-attachment-tile-size")!;
-    expect(doc.querySelector(".pwa-attachment-tile-ext")!.getBoundingClientRect().bottom).toBeLessThan(ring.top);
+    expect(name.getBoundingClientRect().bottom).toBeLessThan(ring.top);
     expect(size.getBoundingClientRect().top).toBeGreaterThan(ring.bottom);
     expect(size.scrollWidth).toBeLessThanOrEqual(size.clientWidth);
   } finally {

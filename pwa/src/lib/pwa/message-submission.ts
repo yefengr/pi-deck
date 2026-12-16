@@ -39,7 +39,7 @@ export function submitMessage(input: {
   channel: PeerChannel | null;
   online: boolean;
   historyOpen: boolean;
-  newSessionPending: boolean;
+  reloadPending: boolean;
   runtime: TimelineRuntime;
   /** Pi 正在运行：消息预计进入队列，直接显示在排队区，不进入对话区。 */
   queueExpected?: boolean;
@@ -54,7 +54,7 @@ export function submitMessage(input: {
 }): SubmitOutcome {
   const { scope, channel, runtime } = input;
   const current = runtime.currentScope;
-  if (!scope || !current || !channel || channel.closed || !input.online || input.historyOpen || input.newSessionPending
+  if (!scope || !current || !channel || channel.closed || !input.online || input.historyOpen || input.reloadPending
     || scope.deviceId !== current.deviceId || scope.endpointId !== current.endpointId
     || scope.runtimeInstanceId !== current.runtimeInstanceId || scope.sessionId !== current.sessionId
     || scope.selfSenderRef !== current.selfSenderRef || scope.channelId !== current.channelId

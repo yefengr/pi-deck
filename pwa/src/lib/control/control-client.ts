@@ -7,6 +7,8 @@ import {
 import type {
   ControlRequest,
   ControlResponse,
+  HistoryCheckpoint,
+  SessionHistoryVerification,
   OperationResult,
   ProjectPage,
   SessionHistoryPage,
@@ -78,7 +80,12 @@ function matchesTarget(request: ControlRequest, response: ControlResponse): bool
   if (response.status === "error") return true;
   switch (response.type) {
     case "read_session_history_result":
-      return request.type === "read_session_history" && response.result.session_id === request.session_id;
+      return request.type === "read_session_history" && response.result.session_id === request.session_id
+        && response.result.slot_id === request.slot_id && !!request.checkpoint === (response.result.checkpoint_match !== undefined);
+    case "verify_session_history_result":
+      return request.type === "verify_session_history" && response.result.session_id === request.session_id
+        && response.result.slot_id === request.slot_id && response.result.head_seq >= request.checkpoint.event_seq
+        && (!request.snapshot_id || response.result.snapshot_id === request.snapshot_id);
     case "remove_worktree_result":
       return request.type === "remove_worktree" && response.result.worktree_id === request.worktree_id;
     case "start_slot_result": {
@@ -312,7 +319,9 @@ export class ControlClient {
     return response.result;
   }
 
-  async readSessionHistory(slotId: string, sessionId: string, cursor?: string): Promise<SessionHistoryPage> {
+  async readSessionHistory(slotId: string, sessionId: string,
+    query: Pick<Extract<ControlRequest, { type: "read_session_history" }>, "anchor_seq" | "cursor" | "checkpoint"> = {},
+    signal?: AbortSignal): Promise<SessionHistoryPage> {
     const response = await this.send(
       {
         type: "read_session_history",
@@ -321,12 +330,28 @@ export class ControlClient {
         channel_id: this.channelIdValue,
         slot_id: assertUuid(slotId, "slotId"),
         session_id: assertUuid(sessionId, "sessionId"),
-        ...(cursor === undefined ? {} : { cursor: assertToken(cursor, "cursor") }),
+        anchor_seq: query.anchor_seq, cursor: query.cursor, checkpoint: query.checkpoint,
       },
-      "read_session_history_result",
+      "read_session_history_result", signal,
     );
     if (response.status === "error") throw new ControlResponseError(response.error.code, "read_session_history failed");
     return response.result;
+  }
+
+  async verifySessionHistory(slotId: string, sessionId: string, checkpoint: HistoryCheckpoint,
+    snapshotId?: string, signal?: AbortSignal): Promise<SessionHistoryVerification> {
+    const started = performance.now();
+    const response = await this.send({
+      type: "verify_session_history", control_version: CONTROL_VERSION,
+      request_id: newToken("request"), channel_id: this.channelIdValue,
+      slot_id: assertUuid(slotId, "slotId"), session_id: assertUuid(sessionId, "sessionId"),
+      checkpoint, snapshot_id: snapshotId,
+    }, "verify_session_history_result", signal);
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "verify_session_history failed");
+    // 带宽受限时回执可能到达即过期，不能从收到响应时才开始计时。
+    const remaining = response.result.valid_for_ms - Math.ceil(performance.now() - started);
+    if (remaining <= 0 || this.closed || this.relay.state !== "open") throw new ControlClientError("stale", "history verification expired");
+    return { ...response.result, valid_for_ms: remaining };
   }
 
   async startSlot(projectId: string, requestId: string, worktreeId?: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OperationResult> {
@@ -402,7 +427,9 @@ export class ControlClient {
   private send<T extends ResponseType>(
     request: ControlRequest,
     expectedType: T,
+    signal?: AbortSignal,
   ): Promise<Extract<ControlResponse, { type: T }>> {
+    if (signal?.aborted) throw new ControlClientError("cancelled", "control request cancelled");
     if (this.closed) throw new ControlClientError("closed", "control client is closed");
     if (this.relay.state !== "open") throw new ControlClientError("offline", "relay is not open");
     if (this.pending.size >= MAX_PENDING_CONTROL_REQUESTS) {
@@ -420,6 +447,13 @@ export class ControlClient {
       throw new ControlClientError("invalid", "control request could not be encoded", { cause: error });
     }
 
+    const abort = () => {
+      const pending = this.pending.get(request.request_id);
+      if (pending?.request !== request) return;
+      this.pending.delete(request.request_id);
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      pending.reject(new ControlClientError("cancelled", "control request cancelled"));
+    };
     return new Promise<Extract<ControlResponse, { type: T }>>((resolve, reject) => {
       const pending: PendingRequest = {
         request,
@@ -436,6 +470,7 @@ export class ControlClient {
         reject(new ControlClientError("timeout", `${expectedType} timed out`));
       }, this.timeoutMs);
       this.pending.set(request.request_id, pending);
+      signal?.addEventListener("abort", abort, { once: true });
 
       let accepted = false;
       try {
@@ -456,7 +491,7 @@ export class ControlClient {
       if (pending.timer !== null) clearTimeout(pending.timer);
       pending.timer = null;
       reject(new ControlClientError("offline", "control route was refused by the relay"));
-    });
+    }).finally(() => signal?.removeEventListener("abort", abort));
   }
 
   private handleRoute(route: RouteToOwner): void {

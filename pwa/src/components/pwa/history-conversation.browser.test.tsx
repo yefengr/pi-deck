@@ -16,6 +16,7 @@ import { useTimeline } from "@/lib/pwa/use-timeline";
 import type { TimelineSessionPosition } from "@/lib/pwa/use-timeline-viewport";
 
 vi.mock("@/lib/pwa/timeline-store", () => ({
+  bindLiveHistory: () => async (write: () => Promise<void>) => { await write(); return true; },
   readAttachments: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
   ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
@@ -247,6 +248,65 @@ test.each([390, 1440])("%ipx fills a collapsed tool window before the first visi
     expect(new Set(samples.map(sample => sample.top)).size).toBe(1);
     expect(api.followingOutput).toBe(true);
   } finally { cancelAnimationFrame(frame); await screen.unmount(); }
+});
+
+test("an anchor timeout preserves the saved row until a fresh local open restores it", async () => {
+  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+  const slow = Promise.withResolvers<TimelineEvent[]>();
+  try {
+    const key = positionKey(target);
+    const row = projectTimeline([{ kind: "event", event: record(20) }]).entries[0]!.key;
+    const saved = { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 20, eventId: "s-20" } } as const;
+    api.sessionPositions.set(key, saved);
+    const latest = savedRecords(100).slice(-31);
+    vi.mocked(loadTimeline).mockResolvedValueOnce(latest).mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(latest).mockResolvedValueOnce(savedRecords(40).slice(-30));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const opening = api.openHistory(target);
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.useRealTimers();
+    const status = await opening;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(loadTimeline).toHaveBeenCalledTimes(2);
+    api.rememberSessionPosition();
+    expect(api.sessionPositions.get(key)).toEqual(saved);
+    expect(status).toBe("error");
+    expect(api.history?.status).toBe("error");
+    expect(api.hasEarlier).toBe(false);
+    expect(renderedRecords()).toEqual([]);
+
+    expect(await api.openHistory(target)).toBe("ready");
+    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 40");
+    slow.resolve(sequenced([19, 20, 21]));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(renderedRecords().at(-1)).toBe("Saved record 40");
+    expect(api.captureSessionPosition()).toMatchObject({ following: false, anchor: { rowLocator: { key: row } } });
+  } finally { vi.useRealTimers(); slow.resolve([]); await screen.unmount(); }
+});
+
+test("a slow local continuation keeps the reading slice and ignores its late result after retry", async () => {
+  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+  const slow = Promise.withResolvers<TimelineEvent[]>();
+  try {
+    const row = projectTimeline([{ kind: "event", event: record(20) }]).entries[0]!.key;
+    api.sessionPositions.set(positionKey(target), { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 20, eventId: "s-20" } });
+    vi.mocked(loadTimeline).mockResolvedValueOnce(sequenced([80, 81])).mockResolvedValueOnce(sequenced([19, 20, 21]))
+      .mockReturnValueOnce(slow.promise).mockResolvedValueOnce(sequenced([21, 22, 23]));
+    await api.openHistory(target);
+    await expect.poll(() => api.readingSlice).not.toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    api.loadLater();
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.useRealTimers();
+    await expect.poll(() => api.readingSlice?.failed).toBe("later");
+    expect(renderedRecords().at(-1)).toBe("Saved record 21");
+    api.loadLater();
+    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 23");
+    slow.resolve(sequenced([21, 22]));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(renderedRecords().at(-1)).toBe("Saved record 23");
+    expect(api.readingSlice?.failed).toBeUndefined();
+  } finally { vi.useRealTimers(); slow.resolve([]); await screen.unmount(); }
 });
 
 test("a restored local fragment can page up to missing history and down across a saved gap to rejoin the real end", async () => {

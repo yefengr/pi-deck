@@ -1,11 +1,20 @@
 import { describe, expect, test } from "vitest";
-import { decodeClientFrameV2, decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, serverFrameTypes } from "./index.js";
+import { clientFrameTypes, decodeClientFrameV2, decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, serverFrameTypes } from "./index.js";
 
 const direct = { protocol_version: 2, target_channel_id: "channel", in_reply_to: "request" };
 const request = { protocol_version: 2, channel_id: "channel", id: "request", session_id: "session", leaf_id: null };
 const model = { id: "model", name: "Model", provider: "provider", reasoning: true, context_window: 100, vision: false };
 
 describe("operation feedback strict contract", () => {
+  test("rejects in-place new session requests and receipts without dropping workspace migration notices", () => {
+    const action = "session_new";
+    expect(clientFrameTypes.has(action)).toBe(false);
+    expect(() => decodeClientFrameV2({ ...request, type: action })).toThrow();
+    expect(() => decodeServerFrameV2({ ...direct, type: "action_ok", action, session_id: "new-session" })).toThrow();
+    expect(() => decodeServerFrameV2({ ...direct, type: "action_error", action, error: "failed" })).toThrow();
+    const notice = { protocol_version: 2, type: "bye", session_id: "session", leaf_id: null, reason: "session_replaced" };
+    expect(decodeServerFrameV2(notice)).toEqual(notice);
+  });
   test("cancel pins a main run or omits the group for background only", () => {
     const frame = { protocol_version: 2, type: "cancel", id: "cancel", channel_id: "channel", session_id: "session", leaf_id: null };
     expect(decodeClientFrameV2(frame)).toEqual(frame);
@@ -27,7 +36,6 @@ describe("operation feedback strict contract", () => {
     { action: "model_set", model, thinking_level: "low" },
     { action: "thinking_set", thinking_level: "off" },
     { action: "thinking_set", thinking_level: "max" },
-    { action: "session_new", session_id: "new-session" },
     { action: "session_name_set", session_id: "session", session_name: "项目周报" },
     ...["accepted", "completed", "cancelled"].map((phase) => ({ action: "session_compact", phase })),
     ...["accepted", "completed"].map((phase) => ({ action: "session_reload", session_id: "session", phase })),

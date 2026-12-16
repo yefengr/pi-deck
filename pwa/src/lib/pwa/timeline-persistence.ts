@@ -1,5 +1,8 @@
+type Writer = (write: () => Promise<void>) => Promise<boolean>;
+
 type PersistenceState = {
   epoch: number;
+  writer?: Writer;
   tail: Promise<void>;
 };
 
@@ -13,8 +16,9 @@ function stateFor(owner: object): PersistenceState {
   return state;
 }
 
-export function beginTimelinePersistenceEpoch(owner: object): number {
+export function beginTimelinePersistenceEpoch(owner: object, writer?: Writer): number {
   const state = stateFor(owner);
+  state.writer = writer;
   state.epoch += 1;
   return state.epoch;
 }
@@ -35,6 +39,7 @@ export function enqueueTimelinePersistence(
     .catch(() => undefined)
     .then(async () => {
       if (state.epoch !== epoch) return false;
+      if (state.writer) return state.writer(operation);
       await operation();
       return true;
     });

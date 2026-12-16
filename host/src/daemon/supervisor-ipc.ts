@@ -89,15 +89,6 @@ const disposedSchema = z.strictObject({ type: z.literal('disposed') });
 
 const admitSchema = z.strictObject({ type: z.literal('admit'), id: tokenSchema });
 
-// 会话换代计划只来自 SDK 唯一 private 子会话的计划，不接受客户端路径。
-const replacePlanSchema = z.strictObject({
-  type: z.literal('replace_plan'),
-  id: tokenSchema,
-  previousSessionId: tokenSchema,
-  sessionId: tokenSchema,
-  sessionPath: sessionPathSchema,
-});
-
 // detached turn：Worker 在没有在途请求任务时仍要执行一轮，必须先拿到父进程的显式有界授权。
 const turnStartSchema = z.strictObject({
   type: z.literal('turn_start'),
@@ -152,7 +143,6 @@ const workerMessageSchema = z.union([
   z.strictObject({type:z.literal('provider_state'),groupId:z.uuid().nullable(),modelId:z.string()}),
   disposedSchema,
   admitSchema,
-  replacePlanSchema,
   turnStartSchema,
   turnDoneSchema,
 ]);
@@ -174,7 +164,6 @@ export type ParentMessage =
   | { type: 'task'; id: string; ownerId: string; ct: string; trafficClass: TrafficClass }
   | { type: 'revoke'; ownerId: string }
   | { type: 'permit'; id: string; allowed: boolean }
-  | { type: 'replace_grant'; id: string; allowed: boolean }
   | { type: 'turn_permit'; id: string; allowed: boolean }
   | { type: 'workspace_grant'; id: string; allowed: boolean; sessionId?: string; cwd?: string; workspaceName?: string; code?: 'unavailable' | 'occupied' | 'denied' }
   | { type: 'output_ack'; id: string; seq: number; accepted: boolean }

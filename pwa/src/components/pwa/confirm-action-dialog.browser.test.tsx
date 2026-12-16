@@ -10,7 +10,7 @@ type ConfirmHarnessProps = {
   onConfirm: () => Promise<void>;
 };
 
-function ConfirmHarness({ action: nextAction = { kind: "new-session" }, onConfirm }: ConfirmHarnessProps) {
+function ConfirmHarness({ action: nextAction = { kind: "reset-settings" }, onConfirm }: ConfirmHarnessProps) {
   const [action, setAction] = useState<ConfirmActionDialogAction | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,13 +77,13 @@ test("renders an accessible dialog and closes through Cancel and Escape", async 
   const dialogElement = dialog.element();
   const labelledBy = dialogElement.getAttribute("aria-labelledby");
   expect(labelledBy).toBeTruthy();
-  expect(document.getElementById(labelledBy!)?.textContent).toContain("Start a fresh session?");
+  expect(document.getElementById(labelledBy!)?.textContent).toContain("Reset settings?");
   const describedBy = dialogElement.getAttribute("aria-describedby");
   expect(describedBy).toBeTruthy();
-  expect(document.getElementById(describedBy!)?.textContent).toContain("Everyone viewing this Pi will move to a fresh conversation.");
-  await expect.element(screen.getByRole("heading", { name: "Start a fresh session?", exact: true })).toBeVisible();
-  await expect.element(screen.getByText("Everyone viewing this Pi will move to a fresh conversation.")).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Start fresh session" })).toBeVisible();
+  expect(document.getElementById(describedBy!)?.textContent).toContain("Pairings, history, and the Relay URL are not affected.");
+  await expect.element(screen.getByRole("heading", { name: "Reset settings?", exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Appearance, text size, language, workspace, and keyboard settings will return to their defaults. Pairings, history, and the Relay URL are not affected.")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Reset settings" })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Close confirmation dialog" })).toBeVisible();
 
   await screen.getByRole("button", { name: "Cancel" }).click();
@@ -121,7 +121,7 @@ test.each([1280, 390])("shows keyboard focus outlines on both confirmation actio
   const { screen, dialog, trigger } = await openConfirmation();
   const actions = new Set<Element>([
     screen.getByRole("button", { name: "Cancel", exact: true }).element(),
-    screen.getByRole("button", { name: "Start fresh session", exact: true }).element(),
+    screen.getByRole("button", { name: "Reset settings", exact: true }).element(),
   ]);
   await expect.poll(() => dialog.element().contains(document.activeElement)).toBe(true);
   screen.getByRole("button", { name: "Close confirmation dialog", exact: true }).element().focus();
@@ -184,7 +184,7 @@ test("keeps the dialog open on error and permits a retry", async () => {
 
 const LONG_PAIRING = `Studio Mac ${"with a very long local pairing name ".repeat(4)}`;
 const confirmLayoutCases = [390, 1280].flatMap((width) => [
-  { width, action: { kind: "new-session" } as ConfirmActionDialogAction, error: null },
+  { width, action: { kind: "reset-settings" } as ConfirmActionDialogAction, error: null },
   { width, action: { kind: "clear-local-data" } as ConfirmActionDialogAction, error: null },
   { width, action: { kind: "remove-pairing", label: LONG_PAIRING } as ConfirmActionDialogAction, error: null },
   { width, action: { kind: "remove-pairing", label: LONG_PAIRING } as ConfirmActionDialogAction, error: "The computer could not be reached. Check that it is online and try again." },

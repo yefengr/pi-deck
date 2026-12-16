@@ -34,8 +34,8 @@ function uploadPercent(item: ComposerAttachmentItem): number {
   return Math.round(Math.min(100, Math.max(0, (item.receivedBytes ?? 0) / item.byteLength * 100)));
 }
 
-/** 图片预览铺满方块；没有预览或解码失败时显示文件图标、扩展名与大小。 */
-function TileFace({ item }: { item: ComposerAttachmentItem }) {
+/** 图片预览铺满方块；普通文件与预览失败共用文件信息布局。 */
+function TileFace({ item, ringed }: { item: ComposerAttachmentItem; ringed: boolean }) {
   const { locale, t } = useI18n();
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const valid = attachmentPreviewSchema.safeParse(item.preview);
@@ -44,10 +44,12 @@ function TileFace({ item }: { item: ComposerAttachmentItem }) {
     <img className="pwa-attachment-tile-image" src={source} alt="" onError={() => setFailedSource(source)} />
     {item.video ? <span className="pwa-tile-video" role="img" aria-label={t.attachments.video}><Video size={16} /></span> : null}
   </>;
-  const extension = fileExtension(item.fileName);
+  const extension = ringed ? null : fileExtension(item.fileName);
   return <span className="pwa-attachment-tile-file" aria-hidden="true">
-    <File size={20} />
-    {extension ? <span className="pwa-attachment-tile-ext">{extension}</span> : null}
+    {ringed ? <span className="pwa-attachment-tile-name">{item.fileName}</span> : <>
+      <File size={20} />
+      {extension ? <span className="pwa-attachment-tile-ext">{extension}</span> : null}
+    </>}
     <span className="pwa-attachment-tile-size" title={attachmentSizeLabel(item.byteLength, locale)}>{attachmentSizeLabel(item.byteLength, locale, true)}</span>
   </span>;
 }
@@ -72,7 +74,7 @@ function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: 
       {...(leaving ? { "data-presence": "leaving", inert: true, "aria-hidden": true } : {})} aria-label={readOnly ? item.fileName : label} aria-describedby={readOnly && label !== item.fileName ? descriptionId : undefined}>
       {readOnly && label !== item.fileName ? <span hidden id={descriptionId}>{status ?? label}</span> : null}
       <span className="pwa-attachment-tile-face">
-        <TileFace item={item} />
+        <TileFace item={item} ringed={ringed} />
         {ringed ? <span className="pwa-attachment-tile-overlay">
           <RingProgress className="pwa-tile-ring" size={RING_SIZE} thickness={RING_THICKNESS} roundCaps rootColor="var(--pwa-tile-track)"
             sections={[{ value: percent, color: "var(--pwa-ink)" }]}

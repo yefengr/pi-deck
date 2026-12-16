@@ -74,7 +74,6 @@ function QueueComposerHarness({ items, scope, onLatest, onRetry, composerWidth, 
       commandCurrentModelFallback={modelName ?? null}
       commandThinking="off"
       commandPendingAction={null}
-      onNewSession={() => {}}
       onCompactSession={() => {}}
       onSetModel={() => {}}
       onSetThinking={() => {}}

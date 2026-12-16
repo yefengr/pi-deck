@@ -111,7 +111,7 @@ async function verifySavedHistory(page: Page, newDraft: string): Promise<void> {
 
 export async function verifyReaderDrawerLive(
   owners: readonly [Page, Page], sessionId: string,
-  startFreshSession: (previousSessionId: string) => Promise<{ sessionId?: string | null }>,
+  prepareNativeSession: (previousSessionId: string) => Promise<{ sessionId?: string | null }>,
 ): Promise<string> {
   const [page, otherOwner] = owners;
   await page.setViewportSize(WIDE);
@@ -186,7 +186,7 @@ export async function verifyReaderDrawerLive(
   await page.getByRole("button", { name: "Close tool details", exact: true }).click();
   await expect(page.locator(".pwa-tool-reader-scroll")).toHaveCount(0);
   await waitForReaderHistoryClear(page);
-  const fresh = await startFreshSession(sessionId);
+  const fresh = await prepareNativeSession(sessionId);
   expect(fresh.sessionId).toBeTruthy();
   expect(fresh.sessionId).not.toBe(sessionId);
   await expect(page.locator(".pwa-tool-reader-scroll, .pwa-file-reader-scroll")).toHaveCount(0);

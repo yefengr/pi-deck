@@ -1,5 +1,71 @@
 import { expect, test } from "playwright/test";
-import { composer, inner, observeWire, pairPage, prepareContext, reply, startLiveSession, startWorld } from "./fixture";
+import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, selectSession, sessionRows, startLiveSession, startWorld } from "./fixture";
+
+test("独立新建后切回，两个在线会话分别恢复回看位置、贴底状态和草稿", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 840 }, reducedMotion: "no-preference" });
+  try {
+    await world.cli("project", "add", world.project);
+    await world.host(); await world.online();
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    const nav = desktopNavigation(page);
+    const online = sessionRows(nav, "online");
+    const list = page.locator(".pwa-message-list");
+    const latest = page.locator(".pwa-latest-button");
+    const text = (name: string) => Array.from({ length: 100 }, (_, i) => `${name} 第 ${i + 1} 行，核对两个会话的独立阅读位置。`).join("\n");
+    await startLiveSession(page, wire, text("长文甲"));
+    await composer(page).fill("甲的草稿");
+    await list.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+      el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) / 3);
+    });
+    await expect(latest).toBeVisible();
+    const offset = () => list.evaluate(el => el.querySelector("[data-viewport-row]")!.getBoundingClientRect().top - el.getBoundingClientRect().top);
+    const original = await offset();
+    expect(original).toBeLessThan(0);
+    await nav.getByTestId("chat-new").click();
+    await expect(firstMessageInput(page)).toHaveValue("");
+    await startLiveSession(page, wire, text("长文乙"));
+    await composer(page).fill("乙的草稿");
+    await expect(online).toHaveCount(2);
+    const visibility = (hidden: boolean) => page.evaluate(value => {
+      // 无头 Chromium 切换标签时仍报告 visible，仅模拟应用收到的可见性事件。
+      if (value) {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      } else {
+        Reflect.deleteProperty(document, "hidden");
+        Reflect.deleteProperty(document, "visibilityState");
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+      return document.visibilityState;
+    }, hidden);
+    for (const name of ["甲", "乙", "甲"]) {
+      await selectSession(online.filter({ hasText: `长文${name}` }));
+      await expect(composer(page)).toHaveValue(`${name}的草稿`);
+      await expect(composer(page)).toBeEditable();
+      await expect(list).toContainText(`长文${name} 第 100 行`);
+      await expect(list).not.toContainText(name === "甲" ? "长文乙" : "长文甲");
+      expect(await visibility(true)).toBe("hidden");
+      expect(await visibility(false)).toBe("visible");
+      await expect(composer(page)).toHaveValue(`${name}的草稿`);
+      if (name === "甲") {
+        await expect(latest).toBeVisible();
+        await expect.poll(async () => Math.abs((await offset()) - original)).toBeLessThanOrEqual(1);
+      } else {
+        await expect(latest).toHaveCount(0);
+        await expect(reply(page)).toBeInViewport();
+      }
+    }
+    expect(world.inputs).toHaveLength(2);
+  } finally {
+    await context.close();
+    await world.cleanup();
+  }
+});
 
 for (const width of [390, 1440]) {
   test(`回看跨页面恢复，握手前预览与重连不重播或抢位置 (${width}px)`, async ({ browser }) => {

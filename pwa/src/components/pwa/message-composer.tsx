@@ -51,7 +51,6 @@ type MessageComposerProps = {
   commandThinking: ThinkingLevel | null;
   commandAvailableThinkingLevels?: readonly ThinkingLevel[] | null;
   commandPendingAction: ComposerCommandAction | null;
-  sessionNewBlocksChat?: boolean;
   commands?: readonly WireCommand[];
   showSessionNameCommand?: boolean;
   commandsTruncated?: boolean;
@@ -68,7 +67,6 @@ type MessageComposerProps = {
   launchPending?: boolean;
   readOnly?: boolean;
   menuScopeKey?: string;
-  onNewSession: () => void;
   onCompactSession: () => void;
   onReloadSession?: () => void;
   onSetModel: (model: WireModel) => void;
@@ -117,10 +115,10 @@ const MessageComposerContent = memo(function MessageComposerContent({
   attachments, canAttach, sendingAttachments, attachmentNotice, operationHint = null, connectionHint = null,
   isOnline: online, sendReady = true, isWorking, canStop = isWorking, stopping, draft, onDraftChange, onProvider, providerContext, onSend, onStop, onAddFiles,
   onRemoveAttachment, onRetryAttachment, commandModels, commandModelsStatus, commandCurrentModel, commandCurrentModelFallback,
-  commandButtonPresentation, commandThinking, commandAvailableThinkingLevels, commandPendingAction, sessionNewBlocksChat, commands, commandsTruncated, commandsStatus,
+  commandButtonPresentation, commandThinking, commandAvailableThinkingLevels, commandPendingAction, commands, commandsTruncated, commandsStatus,
   onRetryCommands, onCommandMenuOpen, showSessionNameCommand, commandModelsHasMore, onMoreModels, onRetryModels, commandsEnabled = true,
   modelSettingsEnabled = true, newSession = false, hideBuiltins = newSession, launchPending = false, readOnly = false,
-  menuScopeKey, onNewSession, onCompactSession, onReloadSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
+  menuScopeKey, onCompactSession, onReloadSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
 }: ComposerContentProps & { enterSends: boolean }) {
   const { t } = useI18n();
   const { opened, openedRef, setOpened, providerId, commitPending: commitPendingRef } = useComposerOverlay();
@@ -156,9 +154,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   }
   const isOnline = online && !readOnly;
   const active = inlineKind(opened);
-  const newSessionCommandLocked = commandPendingAction === "session_new";
-  const newSessionPending = sessionNewBlocksChat ?? newSessionCommandLocked;
-  const addDisabled = readOnly || !canAttach || sendingAttachments || newSessionPending || launchPending;
+  const addDisabled = readOnly || !canAttach || sendingAttachments || launchPending;
   const gateRef = useRef({ isOnline, isWorking, commandPendingAction, commandsEnabled, modelSettingsEnabled, launchPending });
   useLayoutEffect(() => { gateRef.current = { isOnline, isWorking, commandPendingAction, commandsEnabled, modelSettingsEnabled, launchPending }; });
   const cancelFocus = () => { if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current); focusFrameRef.current = null; };
@@ -182,7 +178,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (immediate) forceClose();
   };
   const openPanel = (kind: InlinePanelKind, keyboard = false, origin: "trigger" | "textarea" = "trigger", last = false) => {
-    if (commitPendingRef.current || launchPending || newSessionCommandLocked) return;
+    if (commitPendingRef.current || launchPending) return;
     if (!isOnline || !(kind === "commands" ? commandsEnabled : modelSettingsEnabled)) return;
     if (openedRef.current === kind) { dismiss(); return; }
     if (!cardRef.current || !composerPanelAvailableHeight(cardRef.current)) return;
@@ -240,7 +236,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   });
   useLayoutEffect(() => {
     if (!active && closingMode !== "commit") return;
-    if (!isOnline || launchPending || newSessionCommandLocked || (active === "commands" && !commandsEnabled) || (active === "model" && !modelSettingsEnabled)) {
+    if (!isOnline || launchPending || (active === "commands" && !commandsEnabled) || (active === "model" && !modelSettingsEnabled)) {
       pendingActionRef.current = null;
       // 门禁失效须在绘制前清空 DOM 和同步锁，不能延后到下一帧。
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -248,7 +244,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     }
     // 门禁失效时跳过退场，不保留离线副本。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOnline, launchPending, newSessionCommandLocked, commandsEnabled, modelSettingsEnabled, active]);
+  }, [isOnline, launchPending, commandsEnabled, modelSettingsEnabled, active]);
   useLayoutEffect(() => {
     if (!active || !focusIntentRef.current) return;
     if (panelRef.current?.focusItem(focusIntentRef.current === "last")) focusIntentRef.current = null;
@@ -265,11 +261,11 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const modelExitPending = closingMode === "commit" && commitKind === "model";
   const modelPending = modelExitPending || commandPendingAction === "model_set" || commandPendingAction === "thinking_set";
   const reloadPending = commandPendingAction === "session_reload";
-  const showStop = !launchPending && !newSessionPending && !reloadPending && isOnline && canStop && !hasMessage;
+  const showStop = !launchPending && !reloadPending && isOnline && canStop && !hasMessage;
   const sendLabel = launchPending ? t.composer.launchingMessage : t.composer.send;
   const stopLabel = stopping ? t.composer.stoppingTask : t.composer.stopTask;
   const sendDisabled = launchPending || (newSession && modelExitPending) || !sendReady || !isOnline
-    || sendingAttachments || newSessionPending || reloadPending || !hasMessage || (attachments.length > 0 && !canAttach);
+    || sendingAttachments || reloadPending || !hasMessage || (attachments.length > 0 && !canAttach);
   const canSubmit = () => !sendDisabled && !sendPendingRef.current && !(newSession && commitPendingRef.current);
   const hint = operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false, transitionKey: "attachment-notice" } : connectionHint);
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -309,10 +305,10 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const isEditingPrefix = (textarea: HTMLTextAreaElement) => slashCommandPrefix(textarea.value) !== null
     && textarea.selectionStart === textarea.value.length && textarea.selectionEnd === textarea.value.length;
   const prefix = active === "commands" && commandOrigin === "textarea" ? slashCommandPrefix(draft) : "";
-  const canInsertCommand = commandsEnabled && !launchPending && !attachments.length && !sendingAttachments && !newSessionPending
+  const canInsertCommand = commandsEnabled && !launchPending && !attachments.length && !sendingAttachments
     && (commandOrigin === "textarea" ? prefix !== null : draft === "");
   const handleDraftChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    if (readOnly || sendingAttachments || launchPending || newSessionPending) return;
+    if (readOnly || sendingAttachments || launchPending) return;
     const textarea = event.currentTarget;
     onDraftChange(textarea.value);
     if (typedMenuOpen() && !isEditingPrefix(textarea)) dismiss();
@@ -374,7 +370,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
         slashTyped={commandOrigin === "textarea"} viewKey={active === "model" ? modelView : active ?? undefined} skipExit={opened === "computer" || opened === "project"} onDismiss={dismiss} onExited={finishExit} onActiveChange={onInlinePanelActiveChange}>
         {active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !launchPending && commandsEnabled} isWorking={isWorking} pendingAction={commandPendingAction}
             commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} showSessionNameCommand={showSessionNameCommand} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
-            prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onNewSession={() => commitCommand(onNewSession)} onCompactSession={() => commitCommand(onCompactSession)}
+            prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onCompactSession={() => commitCommand(onCompactSession)}
             onReloadSession={onReloadSession ? () => commit("commands", onReloadSession) : undefined} />
           : <ComposerModelSettingsMenuPanel providerContext={providerContext} working={isWorking} onApplied={() => dismiss()} onOpenGroups={providerContext ? () => setModelView('groups') : undefined} onProvider={onProvider?page=>commit("model",()=>onProvider(page)):undefined} view={modelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")} onOpenThinking={() => setModelView("thinking")}
             isOnline={isOnline && !launchPending && modelSettingsEnabled} pendingAction={commandPendingAction} models={commandModels} modelsStatus={commandModelsStatus}
@@ -383,13 +379,13 @@ const MessageComposerContent = memo(function MessageComposerContent({
             onSetModel={model => commit("model", () => onSetModel(model))} onSetThinking={level => commit("model", () => onSetThinking(level))} />}
       </ComposerInlinePanel>
       <ComposerHint hint={hint} focusFallbackRef={textareaRef} />
-      <ComposerAttachmentTiles items={attachments} disabled={launchPending || newSessionPending} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
+      <ComposerAttachmentTiles items={attachments} disabled={launchPending} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
       <Textarea ref={textareaRef} className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} data-composer-overlay-scope={providerId}
         resize="none" value={draft} onChange={handleDraftChange} onKeyDown={handleTextareaKeyDown} onBlur={handleTextareaBlur}
         onSelect={event => { if (typedMenuOpen() && !isEditingPrefix(event.currentTarget)) dismiss(); }}
         onCompositionStart={() => { composingRef.current = true; if (typedMenuOpen()) dismiss(); }} onCompositionEnd={() => { composingRef.current = false; }}
         onPaste={handlePaste} data-testid={newSession ? "chat-first-input" : undefined} placeholder={newSession ? t.chat.firstMessage : t.composer.placeholder}
-        readOnly={readOnly || sendingAttachments || newSessionPending || launchPending} rows={1} />
+        readOnly={readOnly || sendingAttachments || launchPending} rows={1} />
       <div className="pwa-composer-footer">
         <input ref={fileChooserRef} className="pwa-image-input" type="file" multiple disabled={addDisabled} onChange={event => {
           const files = Array.from(event.currentTarget.files ?? []);
@@ -399,13 +395,13 @@ const MessageComposerContent = memo(function MessageComposerContent({
         <div className="pwa-composer-tools">
           <ActionIcon className="pwa-composer-icon" type="button" disabled={addDisabled} data-composer-overlay-trigger={providerId}
             aria-label={t.attachments.add} title={t.attachments.add} onClick={chooseFiles}><Plus size={20} /></ActionIcon>
-          <ActionIcon ref={commandTriggerRef} className="pwa-composer-icon" type="button" disabled={!isOnline || newSessionCommandLocked || launchPending || !commandsEnabled} data-composer-overlay-trigger={providerId}
+          <ActionIcon ref={commandTriggerRef} className="pwa-composer-icon" type="button" disabled={!isOnline || launchPending || !commandsEnabled} data-composer-overlay-trigger={providerId}
             aria-expanded={active === "commands"} aria-controls={controls} aria-label={t.commands.piCommands} title={t.commands.piCommands}
             onClick={event => openPanel("commands", event.detail === 0)} onKeyDown={event => triggerKey("commands", event)}><Slash size={20} /></ActionIcon>
         </div>
         <ComposerQueuedDrawer scopeKey={menuScopeKey} />
         <div className="pwa-composer-actions">
-          <UnstyledButton ref={modelTriggerRef} className="pwa-composer-model" type="button" disabled={!isOnline || newSessionCommandLocked || launchPending || !modelSettingsEnabled}
+          <UnstyledButton ref={modelTriggerRef} className="pwa-composer-model" type="button" disabled={!isOnline || launchPending || !modelSettingsEnabled}
             data-composer-overlay-trigger={providerId} aria-expanded={active === "model"} aria-controls={controls} aria-busy={modelPending || undefined} aria-label={modelChipLabel} title={modelChipLabel}
             onClick={event => openPanel("model", event.detail === 0)} onKeyDown={event => triggerKey("model", event)}>
             <span className="pwa-composer-model-name">{modelName ?? t.commands.modelSettings}</span>

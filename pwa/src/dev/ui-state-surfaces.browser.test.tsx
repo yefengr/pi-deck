@@ -3,8 +3,6 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { getMessages } from "@/lib/i18n";
-import { getLocale } from "@/lib/i18n/locale";
-import { localizeFeedback } from "@/lib/pwa/feedback-messages";
 import { ENTER_SENDS_STORAGE_KEY, shortcutLabel } from "@/lib/pwa/keyboard-shortcuts";
 import { SESSION_STATUS_CARD_STORAGE_KEY } from "@/lib/pwa/session-status-card-preference";
 import { createOperationNotificationController } from "@/lib/pwa/operation-notifications";
@@ -148,11 +146,11 @@ test("confirmation success finishes locally and an unmounted pending operation c
   const onChange = vi.fn();
   const screen = await renderPwa(<Harness onChange={onChange} />);
   await screen.getByRole("button", { name: "操作确认", exact: true }).click();
-  await screen.getByRole("button", { name: getMessages().confirm.newSessionConfirm, exact: true }).click();
+  await screen.getByRole("button", { name: getMessages().confirm.clearConfirm, exact: true }).click();
   await expect.poll(() => document.querySelector(".pwa-confirm-dialog"), { timeout: 3_000 }).toBeNull();
-  await expect.element(screen.getByText("演示操作已完成；未创建会话或清除数据。", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("演示操作已完成；未清除本地数据。", { exact: true })).toBeVisible();
   await screen.getByRole("button", { name: "操作确认", exact: true }).click();
-  await screen.getByRole("button", { name: getMessages().confirm.newSessionConfirm, exact: true }).click();
+  await screen.getByRole("button", { name: getMessages().confirm.clearConfirm, exact: true }).click();
   const calls = onChange.mock.calls.length;
   await screen.unmount();
   await new Promise<void>(resolve => setTimeout(resolve, 1_100));
@@ -160,18 +158,18 @@ test("confirmation success finishes locally and an unmounted pending operation c
   expect(document.querySelector(".pwa-operation-notification")).toBeNull();
 });
 
-test.each([390, 1280])("new-session attachment warning stays in the existing dialog at %i px and returns focus", async (width) => {
+test.each([390, 1280])("failed local-data confirmation stays in the existing dialog at %i px and returns focus", async (width) => {
   await page.viewport(width, 844);
   const onChange = vi.fn();
   const screen = await renderPwa(<Harness onChange={onChange} />);
-  await screen.getByLabelText("确认操作结果", { exact: true }).selectOptions("attachments");
+  await screen.getByLabelText("确认操作结果", { exact: true }).selectOptions("error");
   const trigger = screen.getByRole("button", { name: "操作确认", exact: true });
   trigger.element().focus();
   await trigger.click();
   const dialog = document.querySelector<HTMLElement>(".pwa-confirm-dialog")!;
-  const confirm = screen.getByRole("button", { name: getMessages().confirm.newSessionConfirm, exact: true });
+  const confirm = screen.getByRole("button", { name: getMessages().confirm.clearConfirm, exact: true });
   await confirm.click();
-  await expect.element(screen.getByRole("alert")).toHaveTextContent(localizeFeedback("Reselect some attachments before taking them into a new session.", getLocale()));
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("演示操作失败，请重试；本地数据保持不变。");
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
   expect(dialog.closest(".pwa-root")).not.toBeNull();
   expect(onChange).toHaveBeenCalledTimes(1);
