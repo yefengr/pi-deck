@@ -3,7 +3,7 @@
 本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-14（仓库基线：Host `0.9.1` / PWA `0.0.72` / Pi SDK `1.10.0`）
+> 更新日期：2026-12-15（仓库基线：Host `0.10.0` / PWA `0.0.73` / Pi SDK `1.10.0`）
 >
 > 「已完成」指仓库内的开发交付。发布和部署按 [配套切换说明](DEPLOYMENT.md) 单独核对。
 
@@ -13,9 +13,9 @@
 | --- | --- | --- | --- | --- |
 | B1 | 非阻塞扩展反馈 | P1 | 待开始 | [通知、状态、Widget 与工作提示](plans/active/20261203-pi-parity-guide.md#b1-非阻塞扩展反馈notify--setstatus--setwidget--setworkingmessage) |
 | B2 | 阻塞式扩展交互 | P1 | 待开始 | [选择、确认、输入与编辑](plans/active/20261203-pi-parity-guide.md#b2-阻塞式扩展交互弹窗select--confirm--input--editor)，仅发起 Owner 可响应 |
-| W5 | 本地会话缓存容量上限与 LRU 淘汰 | P1 | 待开始 | [IndexedDB 回收与活跃会话保护](plans/active/20261207-pwa-session-cache-lru.md) |
+| W13 | 会话体验返修与回归验收 | P1 | 进行中 | [前置批、五批顺序与原 01～08 验收](plans/active/20261213-pwa-session-experience.md)：衔接 C2a、W5，修正历史加载与首屏；附件和按钮专项为 P2 |
 | C1 | 会话树查看、分支切换与分叉 | P2 | 待开始 | [`/tree`、`/fork`、`/clone`](plans/active/20261203-pi-parity-guide.md#c1-会话树查看与分支切换treeforkclone) |
-| C2 | 扩大零 Worker 历史回查范围与接管终端会话 | P2 | 待开始 | [普通已停止槽位、终端历史与 `/resume`](plans/active/20261203-pi-parity-guide.md#c2-零-worker-只读历史与接管终端既有-pi-会话resume)。已停止的工作树会话由 B4 覆盖 |
+| C2b | 授权项目下终端 Pi 会话的浏览与接管 | P2 | 待开始 | [终端历史与 `/resume`](plans/active/20261203-pi-parity-guide.md#c2b-终端会话浏览与接管)，不作为本轮会话体验返修的前置条件 |
 | W9 | PWA 全场景滚动条统一 | P2 | 待开始 | [主题色短滑块、按需显示与原生滚动保留](plans/active/20261211-pwa-scrollbar-unification.md) |
 
 ## 已完成基线里程碑
@@ -50,12 +50,15 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W2 | PWA | 过程组默认折叠与思考尾部预览边距对齐 | P1 | 已完成 | [归档方案](plans/completed/20261205-process-group-window-and-thinking-tail-alignment.md) · [PR #12](https://github.com/yefengr/pi-deck/pull/12) |
 | W3 | PWA / Host | 新会话输入框顶托盘、同构工具栏与只读启动目录 | P1 | 已完成 | [归档方案](plans/completed/20261205-new-session-composer-tray.md) · [PR #13](https://github.com/yefengr/pi-deck/pull/13) |
 | W4 | PWA | 输入框内嵌统一面板（`/` 命令、模型与思考、`+` 附件） | P1 | 已完成 | [归档方案](plans/completed/20261206-composer-inline-panel.md) · [PR #15](https://github.com/yefengr/pi-deck/pull/15) |
+| W5 | PWA / Host | 本地会话缓存容量上限与 LRU 淘汰 | P1 | 已完成 | [各电脑共享额度，按会话整体回收](plans/completed/20261207-pwa-session-cache-lru.md) |
 | W6 | PWA | 会话界面视觉优化与侧栏状态圆点对齐 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-session-visual-refinement.md) |
 | W7 | PWA | 排队抽屉折叠与聊天滚动解耦 | P1 | 已完成 | [归档方案](plans/completed/20261210-pwa-queued-drawer.md) |
 | W8 | PWA / Host | 会话清单在线优先排序与在线历史去重 | P1 | 已完成 | [归档方案](plans/completed/20261210-session-list-pagination.md) |
 | W10 | PWA | 会话视觉节奏与紧凑操作入口（视觉行与点击区分离、排队数字圆形按钮） | P2 | 已完成 | [归档方案](plans/completed/20261211-pwa-conversation-visual-rhythm.md) |
 | W11 | PWA | 会话附属行与正文同高（组头前景反馈、行内复制点击区） | P2 | 已完成 | [归档方案](plans/completed/20261211-pwa-timeline-line-height-unification.md) |
 | W12 | PWA / Host / 扩展 | 供应商与账号管理、新会话预选和按会话切组 | P1 | 已完成 | [归档方案](plans/completed/20261214-provider-manager.md) · [配套切换](DEPLOYMENT.md#供应商管理配套切换) |
+| C2a | PWA / Host / 协议 | 已停止受管会话按需分页回查，无需启动 Worker | P0 | 已完成 | [只读回查与验收记录](plans/active/20261203-pi-parity-guide.md#c2a-受管会话只读回查) |
+| W14 | PWA / Host / 协议 | 统一新建入口，移除 Deck `/new`，保留扩展迁移与存量历史 | P0 | 已完成 | [会话体验前置批](plans/active/20261213-pwa-session-experience.md#前置批统一新建入口) |
 
 ## 状态流转约定
 

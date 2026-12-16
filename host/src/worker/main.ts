@@ -4,10 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
-import { encodeServerFrameV2, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+import { encodeServerFrameV2, type ServerFrame } from '@pi-deck/protocol/session';
 import { delegationSchema, SESSION_BYTES, worktreeTaskSchema, type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
-import { decodeSession, executeSession, sessionError, unsupportedUiNotice } from './session.js';
+import { decodeSession, executeSession, sessionError } from './session.js';
 import { WorkerConversation } from './conversation.js';
 import { WorkspaceLifecycle } from './workspace-lifecycle.js';
 import { readSessionName } from './session-name.js';
@@ -29,7 +29,6 @@ const ipc = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('permit'), id: token, allowed: z.boolean() }),
   z.strictObject({ type: z.literal('output_ack'), id: token, seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), accepted: z.boolean() }),
   z.strictObject({ type: z.literal('push_ack'), id: token, accepted: z.boolean() }),
-  z.strictObject({ type: z.literal('replace_grant'), id: token, allowed: z.boolean() }),
   z.strictObject({ type: z.literal('turn_permit'), id: token, allowed: z.boolean() }),
   z.strictObject({ type: z.literal('workspace_grant'), id: token, allowed: z.boolean(), sessionId: z.string().uuid().optional(),
     cwd: pathname.optional(), workspaceName: displayNameSchema.optional(), code: z.enum(['unavailable', 'occupied', 'denied']).optional() }),
@@ -41,7 +40,7 @@ const OUTPUT_ACK_TIMEOUT_MS = 3_000;
 const STREAMED = new Set(['session_sync', 'user_message_observed', 'session_status_subscribe', 'tool_details_open', 'tool_details_close', 'queued_message_steer']);
 type Active = { task: Task; cancelled: boolean; unsupportedUi: boolean; run?: Promise<void>;
   outputSeq: number; output?: { seq: number; complete: (accepted: boolean) => void };
-  replacing?: boolean; lease?: (allowed: boolean) => void; afterResult?: () => void; sdkOwned?: boolean };
+  sdkOwned?: boolean };
 
 class Worker {
   private runtime?: AgentSessionRuntime;
@@ -106,9 +105,6 @@ class Worker {
       case 'workspace_grant': this.workspace.grant(msg); return;
       case 'worktree_reply': this.workspace.replyWorktree(msg); return;
       case 'worktree_prompt': void this.delegate(msg); return;
-      case 'replace_grant':
-        if (this.active?.task.id === msg.id) this.active.lease?.(msg.allowed);
-        return;
       case 'turn_permit':
         if (this.turn?.id === msg.id) this.turn.finishPermit?.(msg.allowed);
         return;
@@ -135,7 +131,6 @@ class Worker {
       workspace: this.workspace,
       input: (source) => this.conversation?.noteInput(source),
       status: (payload) => this.conversation?.noteStatus(payload),
-      leaseNewSession: (previous, next, native) => this.leaseNewSession(previous, next, native),
       publication: {
         getManager: () => this.runtime?.session.sessionManager ?? null,
         isCurrent: () => !this.stopping && this.conversation?.canPublish() === true,
@@ -207,19 +202,13 @@ class Worker {
                 client_request_id: frame.client_request_id, status: 'rejected', code: 'unavailable', retryable: true }
             : sessionError(frame, 'reset_required', '工作区正在切换');
         } else result = await conversation?.handle(frame, owner, emit);
-        if (!result && advanced && frame.type === 'session_new') result = await this.replaceSession(active, frame);
         if (!result && (!advanced || !STREAMED.has(frame.type))) {
           active.sdkOwned = frame.type === 'user_message';
           result = await executeSession(this.runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
         }
       } catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
       if (result?.type === 'action_ok') {await this.reportProvider();if(result.action==='model_set'||result.action==='provider_select')conversation?.modelChanged();}
-      if (active.unsupportedUi) {
-        if (result?.type === 'action_ok' && result.action === 'session_new') {
-          const notifyReplacement = active.afterResult;
-          active.afterResult = () => { void this.pushes.output(owner, unsupportedUiNotice(frame)); notifyReplacement?.(); };
-        } else result = sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
-      }
+      if (active.unsupportedUi) result = sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
       if (result && !active.cancelled && !this.stopping) ct = Buffer.from(encodeServerFrameV2(result)).toString('base64');
     } catch {
       // 不解码未知域、不输出正文或 SDK 错误详情。
@@ -239,11 +228,7 @@ class Worker {
       (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
       (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name));
     if (previous && this.workspace.transferring) await this.workspace.rebind(previous, next);
-    else if (previous) {
-      if (!this.active?.replacing) throw new Error('unexpected native transition');
-      this.active.afterResult = previous.replacementNotice();
-      await previous.dispose();
-    }
+    else if (previous) throw new Error('unexpected native transition');
     this.conversation = next;
   }
 
@@ -273,40 +258,6 @@ class Worker {
     }
   }
 
-  private async replaceSession(active: Active, frame: Extract<ClientFrame, { type: 'session_new' }>): Promise<ServerFrame> {
-    const error = { type: 'action_error' as const, protocol_version: 2 as const, in_reply_to: frame.id, target_channel_id: frame.channel_id,
-      action: 'session_new' as const, error: '新会话未完成' };
-    const runtime = this.runtime;
-    if (!runtime || !this.conversation?.canReplace) return error;
-    active.replacing = true;
-    try {
-      const result = await runtime.newSession();
-      if (result.cancelled) return error;
-      if (!runtime.session.model) throw new MissingCredentials();
-      this.projectSessionName(runtime.session.sessionId, readSessionName(runtime.session));
-      return { type: 'action_ok', protocol_version: 2, in_reply_to: frame.id, target_channel_id: frame.channel_id,
-        action: 'session_new', session_id: runtime.session.sessionId };
-    } catch {
-      // SDK 已可能销毁原会话；不恢复旧对象或在未租用路径继续运行。
-      active.afterResult = () => { void this.stop(); };
-      return error;
-    } finally { active.replacing = false; }
-  }
-
-  private async leaseNewSession(previousSessionId: string, sessionId: string, sessionPath: string): Promise<boolean> {
-    const active = this.active;
-    if (!active?.replacing || active.cancelled || this.stopping || active.lease) return false;
-    const granted = await new Promise<boolean>((resolve) => {
-      const complete = (allowed: boolean) => { clearTimeout(timeout); active.lease = undefined; resolve(allowed); };
-      const timeout = setTimeout(() => complete(false), OUTPUT_ACK_TIMEOUT_MS);
-      active.lease = complete;
-      void this.send({ type: 'replace_plan', id: active.task.id, previousSessionId, sessionId, sessionPath });
-    });
-    if (!granted || active.cancelled || this.stopping || this.active !== active) return false;
-    this.leasedPath = sessionPath;
-    return true;
-  }
-
   private output(active: Active, frame: ServerFrame): Promise<boolean> {
     if (this.active !== active || active.cancelled || this.stopping || active.output) return Promise.resolve(false);
     const ct = Buffer.from(encodeServerFrameV2(frame)).toString('base64');
@@ -327,16 +278,14 @@ class Worker {
     if (this.active !== active) return;
     this.active = undefined;
     await this.send({ type: 'result', id: active.task.id, ...(ct ? { ct } : {}) });
-    active.afterResult?.();
   }
 
   private cancel(active: Active): void {
     if (active.cancelled) return;
     active.cancelled = true;
     active.output?.complete(false);
-    active.lease?.(false);
     if (!active.run) { void this.finish(active); return; }
-    if (!active.sdkOwned && !active.replacing) return;
+    if (!active.sdkOwned) return;
     const sdk = this.runtime?.session;
     sdk?.clearQueue();
     void sdk?.abort().catch(() => undefined);

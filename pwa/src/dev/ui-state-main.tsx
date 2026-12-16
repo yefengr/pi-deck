@@ -30,7 +30,7 @@ export function GalleryNewSession({ onResult }: { onResult: (message: string) =>
       onSend={() => onResult("已演示首条消息；未启动 Worker 或发送消息。")} onStop={noop}
       commandsEnabled={false} modelSettingsEnabled={false} hideBuiltins commandModels={[]} commandCurrentModel={null}
       commandCurrentModelFallback="—" commandThinking="off" commandAvailableThinkingLevels={null} commandPendingAction={null}
-      onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop} />}
+      onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop} />}
   />;
 }
 

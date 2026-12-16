@@ -7,7 +7,7 @@ import { connect, createServer as createTcpServer } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createServer as createTlsServer } from 'node:tls';
-import { Client, control, eventually, fixture, pair, session, sessionFrame } from './fixture.mjs';
+import { Client, control, eventually, fixture, pair } from './fixture.mjs';
 import { pairAndTalk, talkOnSlot } from './manual/deck-smoke.mjs';
 
 const LOOPBACK = '127.0.0.1';
@@ -76,7 +76,7 @@ async function tlsRelay(t, f) {
   return listen(t, tls);
 }
 
-test('Pi 全局 httpProxy 用于同一 Worker 的新旧会话，Relay 保持直连', { timeout: 25_000 }, async (t) => {
+test('Pi 全局 httpProxy 用于独立新建与恢复的 Worker，Relay 保持直连', { timeout: 25_000 }, async (t) => {
   const f = await fixture(t);
   const models = join(f.agentDir, 'models.json');
   const config = readJson(models);
@@ -94,19 +94,21 @@ test('Pi 全局 httpProxy 用于同一 Worker 的新旧会话，Relay 保持直�
   setTerminalProxy(f);
   f.world.NO_PROXY = 'deck-model.invalid';
   await f.host();
-  const { who, slot } = await pairAndTalk(f, f.server.port);
+  const { who, generation, slot } = await pairAndTalk(f, f.server.port);
   const owner = await Client.connect(f.server.port, 'owner', who);
   try {
-    const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
-    const result = await session(owner, f, slot, sessionFrame(slot, 'session_new', { leaf_id: ready.leaf_id }));
-    assert.equal(result.type, 'action_ok');
-    const next = (await f.cli('ps'))[0];
-    assert.equal(next.runtime_instance_id, slot.runtime_instance_id);
-    assert.equal(next.session_id, result.session_id);
+    const { slot: next } = await control(owner, f, generation, 'start_slot', { project_id: slot.project_id });
+    assert.notEqual(next.slot_id, slot.slot_id);
+    assert.notEqual(next.runtime_instance_id, slot.runtime_instance_id);
     assert.notEqual(next.session_id, slot.session_id);
     await talkOnSlot(owner, f, next);
+    await control(owner, f, generation, 'stop_slot', { slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id });
+    const { slot: resumed } = await control(owner, f, generation, 'resume_slot', { slot_id: slot.slot_id, session_id: slot.session_id });
+    assert.equal(resumed.session_id, slot.session_id);
+    await talkOnSlot(owner, f, resumed);
+    assert.equal((await f.cli('ps')).find((item) => item.slot_id === next.slot_id).runtime_instance_id, next.runtime_instance_id);
   } finally { await owner.close(); }
-  assert.equal(f.inputs.length, 2);
+  assert.equal(f.inputs.length, 3);
   assert.ok(proxy.seen.length > 0);
   assert.ok(proxy.seen.every(({ target }) => target === modelDestination));
 });

@@ -16,27 +16,32 @@ test("renders nothing without attachments and names each tile with a native hint
   expect(html).toContain(">TXT<");
   expect(html).toContain("1 KiB");
   expect(html).toContain('aria-label="Remove notes.txt"');
-  // 方块上不显示文件名，悬停时由原生提示给出。
+  expect(html).not.toContain("pwa-attachment-tile-name");
   expect(html).toContain('title="notes.txt"');
 });
 
 test("a finished upload looks like a draft and carries no check mark", () => {
   const html = markup([{ ...file, status: "complete" }]);
   expect(html).toContain('aria-label="notes.txt, uploaded"');
+  expect(html).toContain(">TXT<");
   expect(html).not.toContain("lucide-check");
   expect(html).not.toContain('role="progressbar"');
 });
 
 test("uploading and paused tiles show a ring with the percentage; cancellation stays available", () => {
   const uploading = markup([{ ...file, status: "uploading", receivedBytes: 512 }]);
+  expect(uploading).toContain(">notes.txt<");
+  expect(uploading).not.toContain(">TXT<");
   expect(uploading).toContain('role="progressbar"');
   expect(uploading).toContain('aria-valuenow="50"');
   expect(uploading).toContain('class="pwa-attachment-tile-percent">50<');
   expect(uploading).toContain('aria-label="Cancel notes.txt"');
   const paused = markup([{ ...file, status: "paused", receivedBytes: 256 }]);
+  expect(paused).toContain(">notes.txt<");
   expect(paused).toContain('aria-valuenow="25"');
   expect(paused).toContain("notes.txt，Paused");
   const preparing = markup([{ ...file, status: "preparing" }]);
+  expect(preparing).toContain(">TXT<");
   expect(preparing).toContain('data-status="preparing"');
   expect(preparing).not.toContain('role="progressbar"');
   expect(preparing).toContain('aria-label="Cancel notes.txt"');
@@ -44,6 +49,7 @@ test("uploading and paused tiles show a ring with the percentage; cancellation s
 
 test("a failed tile offers retry and exposes the short reason to assistive technology", () => {
   const html = markup([{ ...file, status: "failed", errorText: "Disk full" }]);
+  expect(html).toContain(">TXT<");
   expect(html).toContain('aria-label="Retry notes.txt"');
   expect(html).toContain("lucide-refresh-cw");
   expect(html).toContain("notes.txt，Disk full");

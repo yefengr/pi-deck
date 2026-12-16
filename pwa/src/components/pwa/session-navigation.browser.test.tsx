@@ -390,7 +390,7 @@ function ComposerHarness({ onEvent, devices = targetDevices }: { onEvent: (event
       draft={draft} onDraftChange={setDraft} onSend={() => onEvent(`send:${draft}`)} onStop={noop} onAddFiles={noop} onRemoveAttachment={noop} onRetryAttachment={noop}
       commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
       commandsEnabled={false} modelSettingsEnabled={false} hideBuiltins menuScopeKey={`${target.deviceId}:${target.projectId}`}
-      onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop}
+      onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop}
     /></footer>
   </div>;
 }

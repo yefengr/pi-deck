@@ -1,39 +1,64 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ControlClient } from "../control/control-client";
-import { readWorktreeHistory } from "./read-worktree-history";
-import type { TimelineSessionSummary } from "./timeline-store";
+import { HistoryBudgetExceeded, type HistoryReadBudget } from "./history-read-budget";
+import { ManagedHistorySource, readableSlot, type ManagedHistoryView } from "./read-worktree-history";
+import { positionKey, type SessionPositionStore } from "./session-position-store";
 import type { UnifiedSession } from "./unified-sessions";
+import type { TimelinePreviewTarget } from "./timeline-runtime";
 
-/** 只跟踪当前选中的已停止槽位；翻页、重连、重选和主动刷新都会隔离上一轮读取。 */
-export function useSessionWorktreeHistory(
+type ReadState = { loading: boolean; retry?: () => void };
+const idle: ReadState = { loading: false };
+
+/** 列表刷新、切换目标、重连和恢复运行都使旧读取失效。主动续片则继续用原读取器。 */
+export function useManagedHistory(
   row: UnifiedSession | null | undefined,
   getClient: (deviceId: string) => ControlClient | null,
-  open: (history: TimelineSessionSummary) => void,
-  reportError: () => void,
-) {
-  const eligible = row?.liveness === "stopped" && !row.stopPending && !row.slot?.runtime_instance_id && row.slot?.workspace?.kind === "worktree";
-  const slot = eligible ? row.slot : undefined;
-  const deviceId = eligible ? row.deviceId : undefined;
+  positions: SessionPositionStore,
+  open: (view: ManagedHistoryView) => void,
+  reportError: (failed: boolean) => void,
+  claimEntryBudget: (target: TimelinePreviewTarget, renew?: boolean) => HistoryReadBudget,
+): ReadState {
+  const slot = readableSlot(row);
+  const deviceId = slot && row?.deviceId;
   const client = deviceId ? getClient(deviceId) : null;
-  const [loaded, setLoaded] = useState<typeof slot>();
-  const latest = useRef({ row, open, reportError });
-  useLayoutEffect(() => { latest.current = { row, open, reportError }; });
+  const [state, setState] = useState<ReadState>(idle);
+  const selectionKey = row?.key;
+  const lastBinding = useRef<{ key?: string; client: ControlClient | null } | null>(null);
+  const latest = useRef({ row, open, reportError, claimEntryBudget });
+  useLayoutEffect(() => { latest.current = { row, open, reportError, claimEntryBudget }; });
   useLayoutEffect(() => {
+    const prior = lastBinding.current;
+    lastBinding.current = { key: selectionKey, client };
     const target = latest.current.row;
-    if (!slot || !target || !client || !deviceId || loaded === slot) return;
+    if (!slot || !target || !client || !deviceId) { setState(idle); return; }
+    const reconnecting = Boolean(prior && prior.key === selectionKey && prior.client !== client);
     let active = true;
-    const stillCurrent = () => active && getClient(deviceId) === client && latest.current.row?.slot === slot;
-    // 列表刷新会给出新槽位快照；本地缓存可能只有最后一段，不能用最后一条消息时间判断完整性。
-    void readWorktreeHistory(client, target, stillCurrent).then((history) => {
-      if (!stillCurrent()) return;
-      setLoaded(slot);
-      latest.current.open(history);
-    }, () => {
-      if (!stillCurrent()) return;
-      setLoaded(slot);
-      latest.current.reportError();
-    });
-    return () => { active = false; };
-  }, [client, deviceId, getClient, loaded, slot]);
-  return Boolean(slot && client && loaded !== slot);
+    let pending = false;
+    const current = () => active && getClient(deviceId) === client && readableSlot(latest.current.row) === slot;
+    const source = new ManagedHistorySource(client, target, current);
+    const scope = { deviceId, endpointId: slot.slot_id, sessionId: slot.session_id };
+    const key = positionKey(scope);
+    let first = true;
+    const read = () => {
+      if (!current() || pending) return;
+      pending = true;
+      setState({ loading: true });
+      latest.current.reportError(false);
+      const budget = latest.current.claimEntryBudget(scope, first && reconnecting);
+      first = false;
+      void source.open(positions.get(key), budget).then(view => {
+        if (!current()) return;
+        setState(idle);
+        latest.current.open(view);
+      }, error => {
+        if (!current()) return;
+        pending = false;
+        setState({ loading: false, retry: read });
+        if (!(error instanceof HistoryBudgetExceeded)) latest.current.reportError(true);
+      });
+    };
+    read();
+    return () => { active = false; source.dispose(); };
+  }, [client, deviceId, getClient, positions, selectionKey, slot]);
+  return state;
 }

@@ -1,0 +1,75 @@
+import { beforeEach, expect, test } from "vitest";
+import type { TimelineEvent } from "@pi-deck/protocol/session";
+import { getPwaDatabase } from "./db";
+import { bindLiveHistory, clearScope, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint,
+  listTimelineSessions, makeTimelineScopeId, mergeTimelineEvents, replaceTimelineEvents, saveTimelineSessionDetails,
+  saveTimelineSessionName, type TimelineScope } from "./timeline-store";
+import { commitManagedHistory, inspectManagedHistory } from "./managed-history-cache";
+
+const scope: TimelineScope = { deviceId: "computer", endpointId: "00000000-0000-4000-8000-000000000001", sessionId: "00000000-0000-4000-8000-000000000002", leafId: "leaf" };
+const id = makeTimelineScopeId(scope);
+const db = getPwaDatabase();
+const event = (seq: number, text = `正文 ${seq} 📂`): TimelineEvent => ({
+  session_id: scope.sessionId, leaf_id: scope.leafId, event_id: `e${seq}`, event_seq: seq, timestamp: 100 + seq,
+  group_id: `g${seq}`, kind: "assistant", status: "complete", blocks: [{ type: "text", text }],
+});
+beforeEach(async () => { await db.events.clear(); await db.sessions.clear(); });
+async function check(count: number) {
+  const record = (await db.sessions.get(id))!;
+  const events = await db.events.toArray();
+  expect(record.eventCount).toBe(count);
+  expect(events).toHaveLength(count);
+  expect(record.cacheEventBytes).toBe(events.reduce((sum, row) => sum + new TextEncoder().encode(JSON.stringify(row)).byteLength, 0));
+  expect(record.cacheGeneration).toBeTruthy();
+  expect(record.cacheRevision).toBeTruthy();
+  return record;
+}
+
+test("空摘要、重复序号更新、换支、回退逐次精确计量，后台保存不刷新最近访问", async () => {
+  await saveTimelineSessionDetails(scope, { name: "名称" });
+  const first = await check(0);
+  await mergeTimelineEvents(scope, [event(5), event(3), event(4)]);
+  const previous = await check(3);
+  await db.sessions.update(id, { lastAccessedAt: 888 });
+  await mergeTimelineEvents(scope, [event(3, "修订".repeat(100)), event(2)]);
+  const changed = await check(4);
+  expect(changed.cacheRevision).not.toBe(previous.cacheRevision);
+  await saveTimelineSessionName(scope, "新名");
+  await saveTimelineSessionDetails(scope, { model: "model" });
+  const checkpoint = await ensureTimelineBranchCheckpoint(scope);
+  await clearTimelineBranchCheckpoint(scope, checkpoint!);
+  await discardTimelineEventsAfter(scope, 3);
+  await check(2);
+  await replaceTimelineEvents(scope, [event(2, "替换")]);
+  await listTimelineSessions();
+  expect(await check(1)).toMatchObject({ lastAccessedAt: 888, cacheGeneration: first.cacheGeneration });
+  await discardTimelineEventsAfter(scope, 0);
+  await check(0);
+  await clearScope(scope);
+  await mergeTimelineEvents(scope, [event(1)]);
+  expect((await check(1)).cacheGeneration).not.toBe(first.cacheGeneration);
+});
+
+test("新握手才建立新代次；旧写入不能在清理后或重新打开后回填正文、摘要与名称", async () => {
+  const writer = bindLiveHistory(scope);
+  expect(await writer(() => mergeTimelineEvents(scope, [event(1)]))).toBe(true);
+  await clearScope(scope);
+  expect(await writer(() => saveTimelineSessionName(scope, "过期"))).toBe(false);
+  expect(await db.sessions.count()).toBe(0);
+  const fresh = bindLiveHistory(scope);
+  expect(await fresh(() => mergeTimelineEvents(scope, [event(2)]))).toBe(true);
+  expect(await writer(() => replaceTimelineEvents(scope, [event(1)]))).toBe(false);
+  expect(await writer(() => saveTimelineSessionDetails(scope, { name: "过期" }))).toBe(false);
+  expect((await check(1)).name).toBeUndefined();
+  expect((await db.events.toArray()).map(row => row.eventSeq)).toEqual([2]);
+});
+
+test("实际阅读时间的并发更新不会让正确的只读回包失效或丢失时间", async () => {
+  await mergeTimelineEvents(scope, [event(1)]);
+  const stamp = await inspectManagedHistory(scope);
+  await db.sessions.update(id, { lastAccessedAt: 12345 });
+  await commitManagedHistory(scope, stamp, { slot_id: scope.endpointId, session_id: scope.sessionId,
+    leaf_id: "leaf", head_seq: 2, snapshot_id: "snap", start_seq: 2, end_seq: 2, events: [event(2)], fragments: [],
+    earlier_cursor: "before", checkpoint_match: true }, () => true);
+  expect((await check(2)).lastAccessedAt).toBe(12345);
+});

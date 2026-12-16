@@ -61,7 +61,8 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
     expect(JSON.stringify(received())).not.toContain(skillFile);
 
     const endCount = () => received().filter((frame) => frame?.type === "timeline_event" && (frame.event as { kind?: string })?.kind === "run_end").length;
-    await expect.poll(endCount).toBeGreaterThanOrEqual(2);
+    // 空启动命令不产生模型轮次，首个 run_end 必须来自上面的 Skill。
+    await expect.poll(endCount).toBe(1);
     await nav.getByTestId("chat-new").click();
     await selectSession(sessionRows(nav, "online"));
     await expect(timeline.getByText(`/skill:${SKILL_NAME}`, { exact: true })).toBeVisible();

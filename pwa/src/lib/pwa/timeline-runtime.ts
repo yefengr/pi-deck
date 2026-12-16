@@ -837,6 +837,10 @@ export class TimelineRuntime {
   get previewing(): boolean { return this.preview !== null; }
   get readOnlyView(): boolean { return this.readOnly; }
   formalEvents(): TimelineEvent[] { return [...this.events.values()]; }
+  /** 与当前视图无关，切走后失去确认的投递仍保护原会话。 */
+  pendingScopes(): TimelineScope[] {
+    return [...this.pending.values(), ...this.unknown].filter(item => !isTerminalDelivery(item.delivery)).map(item => item.scope);
+  }
   get pendingItems(): TimelinePending[] { return [...this.pending.values(), ...this.unknown].filter((pending) => this.isCurrentPending(pending) || this.isRetainedForDisplay(pending)); }
   /** 握手确认同一会话时预览即为已保留的投影，可增量追加；不同会话立即撤下预览。 */
   private receiveDeliveryStatus(frame: Extract<ServerFrame, { type: "user_message_status" }>): TimelineRuntimeChange {

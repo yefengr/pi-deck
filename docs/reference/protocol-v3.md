@@ -89,7 +89,8 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | `list_worktrees` | `project_id,cursor?` | `{items:WorktreeSummary[],next_cursor?,setup_hook_blob_id?}` |
 | `create_worktree` | `project_id,worktree:WorktreeCreate` | `WorktreeSummary` |
 | `remove_worktree` | `project_id,worktree_id,head,branch?,confirmed:true,delete_branch?:boolean` | `WorktreeRemoval` |
-| `read_session_history` | `slot_id,session_id,cursor?` | `{session_id,leaf_id,events:TimelineEvent[],fragments:TimelineEventFragment[],next_cursor?}` |
+| `read_session_history` | `slot_id,session_id,anchor_seq?,cursor?,checkpoint?` | `{slot_id,session_id,snapshot_id,leaf_id,head_seq,start_seq,end_seq,events,fragments,earlier_cursor?,later_cursor?,fragment_cursor?,checkpoint_match?}` |
+| `verify_session_history` | `slot_id,session_id,checkpoint,snapshot_id?` | `{slot_id,session_id,snapshot_id,head_seq,valid_for_ms}` |
 | `start_slot` | `project_id,worktree_id?` | `{operation:'start_slot',slot:Slot}` |
 | `get_operation_result` | `target_request_id` | `{operation:'start_slot'\|'resume_slot',slot:Slot}` |
 | `stop_slot` | `slot_id,runtime_instance_id` | `Slot` |
@@ -117,7 +118,11 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 - `WorktreeCreate` 共用 `{name,mode,setup_hook_blob_id?}`。`new-branch` 必传 `branch` 和 `base_ref`（起始分支或 `HEAD`）；`existing-branch` 只加 `branch`；`detached` 只加 `base_ref`（7–64 位十六进制提交 ID）。列表返回 `setup_hook_blob_id` 时，须审查 `.pi/worktree/setup.sh` 并明确批准对应内容，创建时原样提交 ID，Host 再核实，不能用布尔值代替。创建工作树不启动 Worker。
 - `start_slot` 省略目标时在主工作区启动；指定时只启动该项目下核验过的工作树，不能回退到主工作区。目标已被其他实例占用返回 `slot_active`，占用未知返回 `slot_unknown`。`workspace.busy:true` 表示其他实例占用，不能恢复。`source_session_id` 仅在目标有可信来源时提供，指向同一设备、同一项目下另一原生会话的 UUID，不授予操作权限。
 - `remove_worktree` 必须回传用户确认时的身份、HEAD 和关联分支；Host 复检后安全移除。只有 `delete_branch:true` 才另行授权安全删除本地分支。`WorktreeRemoval {worktree_id,branch_status}` 中，`preserved`、`deleted`、`not-applicable`、`failed` 分别表示保留、已删除、无关联分支、已移除工作树但删除分支失败。确认移除后，关联槽位的 `workspace.removed:true` 必须伴随 `available:false`，可带 `branch_status`；仅不可用不代表已移除。`cleanup_error:true` 表示自身实例停止后清理失败。
-- `read_session_history` 只回查已授权的、已停止的工作树会话，Host 同时核对 `slot_id` 和 `session_id`，不依赖工作目录，不启动 Worker。历史按从旧到新分页，`leaf_id` 为 Session 叶节点 ID 或 `null`。事件沿用 Session v2 的严格格式，必须有正整数 `event_seq`，按序且匹配页面的会话和叶节点。过长事件按 `event_id`、`index`、`data_base64`、`final` 顺序分片，可跨页；同页完整事件不得重复分片。重组后仍须核验事件身份、序号和会话范围。
+- `read_session_history` 和 `verify_session_history` 只读已停止的受管会话，不启动 Worker。每次核实 Owner、控制连接和页面通道、授权代次、项目、`slot_id + session_id`、停机事实、租约及原件身份。主工作区核对授权项目与原生头，工作树按登记信息核对，目录已移除也可读。拒绝活跃、未知或证据不足的槽位。`failed`、`crashed` 和旧记录不得降低身份要求。未曾落盘的可信空会话与原件丢失不同。
+- `read_session_history` 默认取最新一段；`anchor_seq` 是正整数，取以 `min(anchor_seq, head_seq)` 结尾的一段，与 `cursor` 互斥。`head_seq` 是当前分支末序号，`leaf_id` 为原生叶节点 ID 或 `null`。页内按闭区间 `[start_seq,end_seq]` 连续正序，最多 32 条，事件身份和叶节点须与页一致。仅空历史三序号均为 0。`earlier_cursor` 当且仅当 `start_seq > 1` 返回，指向前段末条；`later_cursor` 当且仅当 `end_seq < head_seq` 返回，指向后段首条。续页与本页相邻，不重叠。
+- `events` 与 `fragments` 不混用。大事件独占一个序号，每页一片，按 `event_id,index,data_base64,final` 从 0 连续组装；每片 32 KiB，末片可更短。只有非末片带 `fragment_cursor`，使用该游标续片，完整后才可翻页。总计不超过 Session 重组上限，重组后核验事件身份、序号、会话与叶节点，不展示或保存半条。
+- `checkpoint` 为 `{event_seq,event_id}`。读取时仅提供了检查点才返回 `checkpoint_match`，按权威分支对应序号核对事件 ID，越界为假。仅叶节点变动不等于换支。核验请求则必须提供检查点；原件可解析、历史能按预算分页且非空检查点匹配才成功，否则报错（错配为 `stale`）。回执不含正文、分片、工具详情或文件信息。可带原 `snapshot_id` 再核验同一快照，不能借此绕过身份检查。
+- `snapshot_id` 为短时不透明标识。快照、游标及核验结果只在原授权、控制连接与通道、项目、槽位、会话和原件版本下有效。运行、租约变化、撤权、断线、过期或回收后丢弃；旧游标报 `invalid_cursor`，按最新段或锚点重新定位。核验剩余有效期 `valid_for_ms` 最多 60 秒，客户端从发出请求起保守计时。核验不是未来读取或恢复的授权。
 - 工作树和历史页的游标沿用 `[A-Za-z0-9_:-]{1,96}` 不透明 token。每页均须用 `controlResponseFitsRelayFrame` 核对完整 Control 下行帧；历史片段还要计入片内 Base64 和外层 `ct` 的两次膨胀，不能直接照搬 Session 分页大小。
 
 - `get_operation_result` 只查询启动和恢复。工作树创建、移除按同一 Owner、原 `request_id` 与操作参数核对，换通道不影响去重。已有记录时返回原结果或错误；操作尚未结算或参数不同则拒绝冲突请求。客户端丢失回执后只刷新列表核实，不自动重发写请求，也不根据目录是否存在推断分支处理结果。
@@ -152,7 +157,7 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 - `completed` 必带不同于来源的 `target_session_id`，先于旧会话 `bye(session_replaced)` 发给订阅者。客户端以同设备、端点和运行代重新握手的目标身份为准。发起 Owner 可另收相同 `operation_id` 的 `completed` 帧，附 `continuation:started|failed`，仅反馈续跑，不重复换代。首次续跑使用该操作 ID 作为轮次 ID，与普通回复一样同步给当前会话的各授权端。断线后不补发切换结果，也不重放命令。
 - 高级 `session_ready` 和 Owner 广播 `execution_state {session_id,leaf_id,group_id?,background_active}` 提供完整执行快照。`group_id` 仅在有主轮时提供，从 `agent_start` 起可用，包括扩展通知唤起的主轮。`background_active` 为布尔值，涵盖扩展排队和中断后尚未退出的执行，不改变主回复的 `working` 或用户消息排队规则。执行状态不作为历史记录或请求授权。
 - `cancel` 沿用正式会话请求信封，仍校验 Owner 权限、通道、会话和分支，不要求与发起端相同。有 `group_id` 时必须匹配当前主轮，同时停止该会话的后台执行；无 `group_id` 时仅停止后台，主回复正在启动或执行、重载中或没有后台时拒绝。旧主轮请求不会转为后台停止。定向 `cancelled` 只确认受理：仅后台时立即解除按钮禁用，主轮停止等 `run_end` 或新快照确认该轮结束。断线、超时不自动重发，重连按握手恢复。停止不清空用户排队消息，也不改变插队、撤回或私有回执的归属。
-- `session_new` 在同槽位、同运行代切换原生会话。Host 先保存新文件租约，Worker 再切换；旧订阅收到 `bye(session_replaced)`，已保存的旧历史不删除。远程第三方扩展 UI 安全取消，提示暂不支持交互。
+- 新建会话仅走 Control 的 `start_slot`，Session 不提供同槽新建请求或对应动作回执。扩展工作区迁移仍使用上述 `workspace_switch` 与 `bye(session_replaced)`；远程第三方扩展 UI 安全取消，提示暂不支持交互。
 - `session_name_set` 使用正式会话请求信封 `{protocol_version:2,type,id,channel_id,session_id,leaf_id}`，并带 `session_name`。名称经修剪后须非空，沿用展示名称限制（最多 96 UTF-8 字节，无路径分隔符和控制字符）。Host 校验当前 Owner／通道／会话作用域后，由 Pi SDK 设置原生会话名称；`action_ok(action: session_name_set)` 定向回传 `session_id` 与实际 `session_name`，表示当前会话已采用该名字，不保证空会话已落盘。失败回定向 `action_error`。`session_ready` 与 Owner 广播 `session_name_changed {session_id,leaf_id,session_name?}` 给出当前名称；省略表示无可显示名称。改名不是对话消息，不产生新的时间线事件或切换历史分支。
 - `session_reload` 使用同一正式会话请求信封，无附加参数。仅当 Worker 空闲且没有排队或在途消息时受理；`action_ok(action: session_reload, session_id, phase: accepted)` 只确认受理，只有 `completed` 表示 Pi SDK 完成重载。请求期间拒绝并发重载和新投递：并发／忙碌的重载回 `action_error(error: session_reload_busy)`；SDK 重载未完成回 `action_error(error: session_reload_failed)`，不传异常正文。新投递回现有 `rejected/unavailable`，标记可重试但不入队，也不自动重发。成功广播 `session_reloaded {session_id,leaf_id}`，接收端刷新同一会话的命令目录，Host 刷新原状态订阅。发起通道在执行中失效时，不再向原请求回执；若 SDK 已实际重载成功，其他仍有效的订阅者照常收到刷新事件。会话与运行代不变，不生成时间线事件。
 - `list_commands` 仅在正式会话中使用，沿用 `{protocol_version:2,type,id,channel_id,session_id,leaf_id}` 请求信封。`commands_list` 定向回复 `{protocol_version:2,type,target_channel_id,in_reply_to,commands,truncated}`，不含 `session_id` 或 `leaf_id`。条目仅有 `{name,source}`，`source` 可为 `skill`、`prompt` 或 `extension`。`name` 为 1–128 个 UTF-16 码元，不含 `/`、JavaScript 空白和 C0／DEL／C1 控制字符。先按 SDK 实际派发优先级处理扩展、Skill、模板的同名遮蔽（隐藏项仍可遮蔽），再去除 Deck 内置项与不可见项；先 Skill、再模板、最后扩展，组内按 UTF-16 码元排序。最多 256 条，`truncated` 仅表示数量截断；不传路径、描述等元数据。

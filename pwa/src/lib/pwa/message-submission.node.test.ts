@@ -14,17 +14,17 @@ function setup() {
   const relay = { on: vi.fn(() => () => {}), sendRoute: vi.fn(() => true) } as unknown as RelayClient;
   const channel = new PeerChannel({ relay, endpoint: scope, channelId: scope.channelId });
   const send = vi.spyOn(channel, "send");
-  const input = { text: "draft", scope, channel, online: true, historyOpen: false, newSessionPending: false,
+  const input = { text: "draft", scope, channel, online: true, historyOpen: false, reloadPending: false,
     runtime, capture: vi.fn(() => null), follow: vi.fn(), apply: vi.fn() };
   return { runtime, input, channel, send };
 }
 
-test.each(["offline", "history", "new-session", "no-scope", "no-channel", "closed", "target", "capacity", "validation"])("%s gate preserves the draft without establishing a message", (gate) => {
+test.each(["offline", "history", "reload", "no-scope", "no-channel", "closed", "target", "capacity", "validation"])("%s gate preserves the draft without establishing a message", (gate) => {
   const { input, runtime, channel, send } = setup();
   const overrides: Partial<Parameters<typeof submitMessage>[0]> = {};
   if (gate === "offline") overrides.online = false;
   if (gate === "history") overrides.historyOpen = true;
-  if (gate === "new-session") overrides.newSessionPending = true;
+  if (gate === "reload") overrides.reloadPending = true;
   if (gate === "no-scope") overrides.scope = null;
   if (gate === "no-channel") overrides.channel = null;
   if (gate === "closed") channel.close();

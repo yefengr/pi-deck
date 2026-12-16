@@ -15,7 +15,7 @@ type ToolCardProps = {
   indicatorKeys?: readonly string[];
 };
 
-// 只有修改用文件外形，内含 ± 与增删行数呼应；带加号的文件读作新建，且与 /new 命令图标相近，不用。
+// 只有修改用文件外形，内含 ± 与增删行数呼应；带加号的文件读作新建，不用。
 // 读取用眼睛、写入用铅笔、命令用不带框的提示符，16px 下靠外形而非细节区分。
 export const TOOL_TYPE_ICONS = { read: Eye, terminal: Terminal, search: Search, edit: FileDiff, write: Pencil, tool: Wrench } satisfies Record<ToolIconKind, LucideIcon>;
 

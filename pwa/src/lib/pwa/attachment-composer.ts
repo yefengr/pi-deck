@@ -106,6 +106,11 @@ export class AttachmentComposer {
     };
   }
 
+  /** 切走的附件仍持有本页原件；只暴露关联身份，不泄露文件。 */
+  draftScopes(): TimelineScope[] {
+    return [...this.drafts.values()].filter(draft => draft.items.size || draft.batch).map(draft => draft.scope);
+  }
+
   /** 仅提供全部目标草稿的当前 ID，供调用方清理孤儿预览。 */
   previewItemIds(): readonly string[] {
     return [...this.drafts.values()].flatMap((draft) => [...draft.items.keys()]);

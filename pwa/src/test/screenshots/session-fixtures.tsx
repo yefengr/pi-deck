@@ -12,7 +12,7 @@ import { SessionPositionStore, positionKey } from "@/lib/pwa/session-position-st
 import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
-import { makePwaDeviceId, openPwaDatabase } from "@/lib/pwa/db";
+import { makePwaDeviceId, makePwaEndpointId, openPwaDatabase } from "@/lib/pwa/db";
 import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
 import { previewTextSize, resetTextSizeStateForTest } from "@/lib/ui/text-size";
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
@@ -88,6 +88,7 @@ const harness = vi.hoisted(() => ({
   context: undefined as SessionWorkspaceOptions["context"],
   holdStop: false,
   holdResume: false,
+  failHistoryOnce: false,
   unnamed: false,
   replacedSessionId: undefined as string | undefined,
 }));
@@ -142,13 +143,19 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         slots[0] = { ...slots[0], workspace: { kind: "worktree", name: harness.worktree === "long" ? LONG_WORKTREE : "login-fix", available: true } };
       }
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
-      const response: ControlResponse | null = request.type === 'provider_manage' && harness.providers
+      const failHistory = request.type === "read_session_history" && harness.failHistoryOnce;
+      if (failHistory) harness.failHistoryOnce = false;
+      const response: ControlResponse | null = failHistory
+        ? { ...header, type: "read_session_history_result", status: "error", error: { code: "stale" } }
+        : request.type === 'provider_manage' && harness.providers
         ? { ...header, type:'provider_manage_result', result: { snapshot: harness.providers.snapshot } } : request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
           items: harness.offlineSlot ? [...slots, offlineSlot(harness.offlineSlot)] : slots,
         } } : request.type === "read_session_history" && harness.offlineSlot === "stopped" && request.slot_id === OFFLINE_SLOT.slot_id && request.session_id === OFFLINE_SLOT.session_id
-          ? { ...header, type: "read_session_history_result", result: { session_id: request.session_id, leaf_id: LEAF, fragments: [],
+          ? { ...header, type: "read_session_history_result", result: { slot_id: request.slot_id, session_id: request.session_id, leaf_id: LEAF, fragments: [],
+            snapshot_id: "stopped", start_seq: 1, end_seq: 3, head_seq: 3,
+            ...(request.checkpoint && { checkpoint_match: request.checkpoint.event_seq === 3 && request.checkpoint.event_id === "end" }),
             events: turn(request.session_id, harness.worktree === "removed" ? DEMO_BASE_MS - MINUTE : STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY) } } : null;
       if (!response) return false;
       queueMicrotask(() => this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response) }));
@@ -228,6 +235,7 @@ beforeEach(() => {
   harness.context = undefined;
   harness.holdStop = false;
   harness.holdResume = false;
+  harness.failHistoryOnce = false;
   harness.replacedSessionId = undefined;
 });
 afterEach(() => {
@@ -331,14 +339,16 @@ export function orderConversation() {
   return turn(API_SESSION, DEMO_BASE_MS - 2 * MINUTE, "把订单导出改成分批写入，先验证内存占用。", RUN_MARKER, false);
 }
 
-async function seedWorkspace({ history = true, offlineSlot, worktree }: SessionWorkspaceOptions) {
+async function seedWorkspace({ history = true, offlineSlot, worktree, failHistoryOnce, evicted }: SessionWorkspaceOptions) {
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
   const identity = await generateOwnerKeyPair();
   await db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: DEMO_BASE_MS });
   await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, nickname: "工作电脑", relayUrl: RELAY_URL, pairedAt: new Date(DEMO_BASE_MS).toISOString() });
+  if (evicted) await db.slots.put({ ...OFFLINE_SLOT, id: makePwaEndpointId(DEVICE, OFFLINE_SLOT.slot_id), deviceId: DEVICE,
+    state: "stopped", session_name: STOPPED_TITLE, updatedAt: STOPPED_AT });
   // 移除场景从空缓存点击来源链接，经真实控制客户端只读回查。
-  if (offlineSlot === "stopped" && worktree !== "removed" && worktree !== "linked") {
+  if (offlineSlot === "stopped" && worktree !== "removed" && worktree !== "linked" && !failHistoryOnce) {
     await saveHistory(OFFLINE_SLOT.session_id, STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
   }
   if (!history) return;
@@ -361,6 +371,7 @@ type SessionWorkspaceOptions = {
   dark?: boolean;
   largeText?: boolean;
   offline?: boolean;
+  evicted?: boolean;
   offlineSlot?: "stopped" | "unknown";
   worktree?: "switch" | "unavailable" | "removed" | "long" | "linked";
   history?: boolean;
@@ -369,6 +380,7 @@ type SessionWorkspaceOptions = {
   resumeDraft?: string;
   holdStop?: boolean;
   holdResume?: boolean;
+  failHistoryOnce?: boolean;
   unnamed?: boolean;
 };
 
@@ -387,6 +399,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   harness.context = options.context;
   harness.holdStop = options.holdStop ?? false;
   harness.holdResume = options.holdResume ?? false;
+  harness.failHistoryOnce = options.failHistoryOnce ?? false;
   harness.unnamed = options.unnamed ?? false;
   await seedWorkspace(options);
   if (options.reading) {

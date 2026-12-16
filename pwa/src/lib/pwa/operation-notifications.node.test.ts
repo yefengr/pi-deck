@@ -37,7 +37,7 @@ test("success clears only the matching action and never a newer different result
 
 test("session changes revoke session and stop feedback but retain application feedback", () => {
   const value = controller();
-  for (const operation of ["session_new-error", "session_compact-error", "stop-send-failed"] as const) {
+  for (const operation of ["session_reload-error", "session_compact-error", "stop-send-failed"] as const) {
     value.show(operation);
     value.clearSession();
     expect(value.store.getState().notifications).toEqual([]);

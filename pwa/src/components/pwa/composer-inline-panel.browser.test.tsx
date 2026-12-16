@@ -14,7 +14,7 @@ function AttachmentEntry(props: Partial<ComponentProps<typeof MessageComposer>> 
   return <div style={{ position: "fixed", inset: "auto 0 0" }}><MessageComposer enterSends attachments={[]} canAttach sendingAttachments={false}
     isOnline isWorking={false} stopping={false} draft="" onDraftChange={noop} onSend={noop} onStop={noop} onAddFiles={noop}
     onRemoveAttachment={noop} onRetryAttachment={noop} commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null}
-    commandThinking={null} commandPendingAction={null} onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop} {...props} />
+    commandThinking={null} commandPendingAction={null} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop} {...props} />
   </div>;
 }
 

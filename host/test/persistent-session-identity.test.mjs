@@ -176,7 +176,7 @@ test('重启把上一代活跃槽保留为 unknown：不探测它的恢复资格
   assert.equal(f.store.state.operations.length, 0);
 });
 
-test('已确认写者在 ready 补文件身份，clean stop 保留原身份，SDK 换代清除两套身份', async (t) => {
+test('已确认写者在 ready 补文件身份，clean stop 与独立新建保留旧原件身份', async (t) => {
   const f = setup(t);
   const workerEntry = join(f.scratch, 'worker.mjs');
   writeFileSync(workerEntry, `import { writeFileSync } from 'node:fs';
@@ -212,11 +212,13 @@ process.on('message', (msg) => {
     assert.deepEqual(stopped.persistentFileIdentity, saved.persistentFileIdentity);
 
     const { slot: next } = await start();
-    const newId = randomUUID();
-    const replaced = f.journal.replaceSession(next.slot_id, next.runtime_instance_id, next.session_id,
-      newId, join(f.sessions, `${newId}.jsonl`));
-    assert.equal(replaced.session_id, newId);
-    assert.equal(replaced.fileIdentity, undefined);
-    assert.equal(replaced.persistentFileIdentity, undefined);
+    assert.notEqual(next.slot_id, slot.slot_id);
+    assert.notEqual(next.session_id, slot.session_id);
+    assert.notEqual(next.runtime_instance_id, slot.runtime_instance_id);
+    const independent = f.journal.requireSlot(next.slot_id);
+    assert.equal(independent.persistentFileIdentity.volumeUuid, VOLUME_A);
+    assert.notEqual(independent.fileIdentity, stopped.fileIdentity);
+    assert.deepEqual(f.journal.requireSlot(slot.slot_id), stopped);
+    assert.throws(() => f.journal.prepareResume({ type: 'resume_slot', slot_id: slot.slot_id, session_id: slot.session_id }), { code: 'stale' });
   } finally { await supervisor.shutdown(); }
 });

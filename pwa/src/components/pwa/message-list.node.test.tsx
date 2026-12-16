@@ -229,7 +229,8 @@ test("does not render run_end markers as timeline rows", () => {
   const html = renderList([{ kind: "event", event: toolEvent }, { kind: "event", event: runEnd }]);
   expect(html).not.toContain("run_end");
   expect(html).not.toContain("System");
-  expect(renderList([{ kind: "event", event: runEnd }])).toContain("Start a new session");
+  expect(renderList([{ kind: "event", event: runEnd }], { hasEarlier: false })).toContain("Start a new session");
+  expect(renderList([{ kind: "event", event: runEnd }], { hasEarlier: true })).not.toContain("Start a new session");
 });
 
 const customEvent: TimelineEvent = { event_id: "custom-1", session_id: "session-1", leaf_id: "history-1", timestamp: 1, kind: "custom", payload: { notice: true }, truncated: false };

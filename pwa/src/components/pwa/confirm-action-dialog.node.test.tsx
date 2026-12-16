@@ -69,7 +69,7 @@ test("keeps background drawers open while a confirmation is active", () => {
 
 test("renders each confirmation action as an accessible Mantine modal", () => {
   const cases: Array<{ action: ConfirmActionDialogAction; title: string; description: string; confirmLabel: string }> = [
-    { action: { kind: "new-session" }, title: "Start a fresh session?", description: "Everyone viewing this Pi will move to a fresh conversation.", confirmLabel: "Start fresh session" },
+    { action: { kind: "leave-attachments" }, title: "Stop sending attachments?", description: "draft stays with the original Pi", confirmLabel: "Stop and switch" },
     { action: { kind: "remove-pairing", label: "office" }, title: "Delete pairing for office?", description: "This removes this computer pairing, saved Pi details, and local history from this browser.", confirmLabel: "Delete pairing" },
     { action: { kind: "reset-settings" }, title: "Reset settings?", description: "Appearance, text size, language, workspace, and keyboard settings will return to their defaults. Pairings, history, and the Relay URL are not affected.", confirmLabel: "Reset settings" },
     { action: { kind: "clear-local-data" }, title: "Clear this browser&#x27;s Pi Deck identity, pairings, and history?", description: "This cannot be undone. It removes this browser&#x27;s Pi Deck identity, pairings, and history.", confirmLabel: "Clear local data" },
@@ -84,7 +84,7 @@ test("renders each confirmation action as an accessible Mantine modal", () => {
     expect(html).toMatch(/aria-describedby="pwa-confirm-action-description"/);
     expect(html).toMatch(new RegExp(scenario.title.replace(/[?]/g, "\\?")));
     expect(html).toMatch(new RegExp(scenario.description.replace(/[?]/g, "\\?")));
-    expect(buttonByClass(html, "pwa-button")).toMatch(/Cancel/);
+    expect(buttonByClass(html, "pwa-button")).toContain(scenario.action.kind === "leave-attachments" ? "Keep sending" : "Cancel");
     expect(confirmButton(html)).toMatch(new RegExp(scenario.confirmLabel));
     expect(html).toMatch(/aria-label="Close confirmation dialog"/);
     expect(html).toMatch(/title="Close confirmation dialog"/);
@@ -107,10 +107,10 @@ test("renders attachment leave copy and invokes navigation only after confirmati
   expect(harness.successes()).toBe(1);
 });
 
-test("uses a primary confirmation for a new session and a solid danger confirmation for destructive actions", () => {
-  const newSessionConfirm = confirmButton(render({ kind: "new-session" }));
-  expect(newSessionConfirm).toMatch(/data-variant="filled"/);
-  expect(newSessionConfirm).not.toMatch(/data-variant="outline"/);
+test("uses a primary confirmation for attachment navigation and a solid danger confirmation for destructive actions", () => {
+  const leaveConfirm = confirmButton(render({ kind: "leave-attachments" }));
+  expect(leaveConfirm).toMatch(/data-variant="filled"/);
+  expect(leaveConfirm).not.toMatch(/data-variant="outline"/);
 
   for (const action of [{ kind: "remove-pairing", label: "office" } as const, { kind: "clear-local-data" } as const]) {
     const html = render(action);
@@ -136,14 +136,13 @@ test("reset settings uses a primary confirmation without file cancellation copy"
   expect(confirmButton(html)).toMatch(/data-variant="filled"/);
   expect(html).not.toContain("pwa-danger-confirm");
   // 其余确认仍保留原有取回文件的提醒。
-  expect(render({ kind: "new-session" }, false, true)).not.toBe(render({ kind: "new-session" }));
+  expect(render({ kind: "clear-local-data" }, false, true)).not.toBe(render({ kind: "clear-local-data" }));
   expect(html).toBe(render({ kind: "reset-settings" }));
 });
 
 test("reset settings runs only its callback and closes, without session or data effects", async () => {
   const calls: string[] = [];
   const harness = actionHarness({
-    startNewSession: () => { calls.push("new-session"); return true; },
     removePairing: async () => { calls.push("remove-pairing"); },
     invalidateConnection: () => { calls.push("invalidate"); },
     clearLocalData: async () => { calls.push("clear"); },
@@ -183,7 +182,6 @@ const device: PwaDeviceRecord = {
 };
 
 function actionHarness(overrides: Partial<{
-  startNewSession: () => boolean;
   removePairing: (target: PwaDeviceRecord) => Promise<void>;
   invalidateConnection: () => void;
   clearLocalData: () => Promise<void>;
@@ -199,7 +197,6 @@ function actionHarness(overrides: Partial<{
     errors,
     successes: () => successes,
     effects: {
-      startNewSession: () => true,
       removePairing: async () => {},
       invalidateConnection: () => {},
       clearLocalData: async () => {},
@@ -235,15 +232,16 @@ test("runs a remove-pairing confirmation once while concurrent confirms are lock
   expect(harness.pendingRef.current).toBe(false);
 });
 
-test("keeps the confirmation open with an error when starting a session is rejected", async () => {
-  const harness = actionHarness({ startNewSession: () => false });
+test("keeps the confirmation open with an error when attachment navigation is rejected", async () => {
+  const harness = actionHarness();
+  const action: ConfirmActionRequest = { kind: "leave-attachments", next: () => { throw new Error("INTERNAL_TOKEN navigation failure"); } };
 
-  const result = await runConfirmAction({ kind: "new-session" }, harness.effects, harness.state);
+  const result = await runConfirmAction(action, harness.effects, harness.state);
 
   expect(result).toBe("failed");
   expect(harness.successes()).toBe(0);
   expect(harness.pending).toStrictEqual([true, false]);
-  expect(harness.errors).toStrictEqual([null, "Could not start a fresh session. Check the connection and try again."]);
+  expect(harness.errors).toStrictEqual([null, "Could not complete this action. Try again."]);
 });
 
 test("keeps a failed remove confirmation available for retry", async () => {

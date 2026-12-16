@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **210 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **213 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -48,7 +48,7 @@
 | 组头前景按压 | [按下无底色，行内圆形复制](session/desktop-process-head-pressed.png) | [窄屏深色按下与行内圆形复制](session/mobile-process-head-pressed.png) |
 | 明细前景按压 | [紧凑工具行按下无底色](session/desktop-process-detail-pressed.png) | [窄屏深色工具行按下无底色](session/mobile-process-detail-pressed.png) |
 | 回复复制按压 | [时间旁的圆形反馈](session/desktop-turn-copy-pressed.png) | [窄屏深色复制按钮按住状态](session/mobile-turn-copy-pressed.png) |
-| 会话换代 | [正在新建，旧对话保留至交接](session/desktop-new-session-in-progress.png) · [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [正在新建](session/mobile-new-session-in-progress.png) · [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
+| 会话换代 | [Pi 端切换到空会话](session/desktop-remote-empty-session.png) | [切换提示不撑开空态](session/mobile-remote-empty-session.png) |
 | 工作区切换 | [切换中暂禁发送](session/desktop-workspace-switch.png) · [切换成功并保留输入](session/desktop-workspace-draft.png) | [切换中暂禁发送](session/mobile-workspace-switch.png) · [切换成功并保留输入](session/mobile-workspace-draft.png) |
 | 工作树标识 | [最窄侧栏与顶栏](session/desktop-worktree-label.png) | [顶栏保留名称首尾](session/mobile-worktree-label.png) · [导航中的工作树](session/mobile-worktree-navigation.png) · [完整工作树名与 Git 分支](session/mobile-worktree-details.png) |
 | 独立会话链接 | [回复下方的工作树会话名](session/desktop-worktree-links.png) | [回复下方的工作树会话名（深色）](session/mobile-worktree-links.png) |
@@ -62,12 +62,14 @@
 | 过程组焦点 | [工具明细的完整外焦点框](session/desktop-process-detail-focus.png) | [窄屏工具明细的完整外焦点框](session/mobile-process-detail-focus.png) |
 | 仅后台执行 | [停止已受理，后台退出前仍可停止](session/desktop-background-stop.png) | [停止已受理，后台退出前仍可停止](session/mobile-background-stop.png) |
 | 运行中的过程组 | [默认折叠与并行工具](session/desktop-running-process-collapsed.png) · [手动展开思考预览](session/desktop-running-thinking-expanded.png) | [默认折叠与并行工具](session/mobile-running-process-collapsed.png) · [手动展开与左缘渐隐](session/mobile-running-thinking-expanded.png) |
-| 断线、历史与恢复 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) · [电脑离线时阅读本地记录](session/desktop-offline-session-reading.png) · [恢复已停止的会话](session/desktop-stopped-resumable.png) · [本地暂无历史缓存](session/desktop-offline-no-cache.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |
+| 断线与离线历史 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) · [电脑离线时阅读本地记录](session/desktop-offline-session-reading.png) · [本地暂无历史缓存](session/desktop-offline-no-cache.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |
+| 正文缓存已回收 | [电脑离线时保留入口与回读提示](session/desktop-evicted-offline.png) | [离线时不可恢复（深色）](session/mobile-evicted-offline.png) |
+| 已停止的受管会话 | [本地历史与恢复入口](session/desktop-stopped-resumable.png) · [读取失败时可重试](session/desktop-history-retry.png) | [无缓存时从电脑回读（深色）](session/mobile-stopped-resumable.png) · [读取失败时可重试（深色）](session/mobile-history-retry.png) |
 | 停止实例在途 | [保留对话、暂禁恢复](session/desktop-stopping-instance.png) | [隐藏会话状态入口](session/mobile-stopping-instance.png) |
 | 恢复会话在途 | [保留历史并显示恢复进度](session/desktop-resuming-session.png) | [隐藏停止徽标和恢复按钮](session/mobile-resuming-session.png) |
 | 恢复会话后的未发送草稿 | [取回后在输入框继续编辑](session/desktop-retrieved-resume-draft.png) | [显示「取回草稿」入口](session/mobile-retrieve-resume-draft.png) |
 | 图片上传 | [图片缩略图与上传进度（深色、大字号）](session/desktop-image-upload.png) | [窄屏图片上传进度](session/mobile-image-upload.png) |
-| 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [新会话确认](session/desktop-new-session-confirmation.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [附件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
+| 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
 | 会话热重载 | [重载中保留草稿](session/desktop-session-reload-pending.png) | [重载中保留草稿](session/mobile-session-reload-pending.png) |
 | 模型与思考 | [模型行距与外焦点框](session/desktop-model-picker.png) · [思考列表底部与吸顶返回](session/desktop-thinking-levels.png) | [模型行距与外焦点框（大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考级别（大字号）](session/mobile-thinking-levels.png) |
 

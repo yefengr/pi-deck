@@ -64,7 +64,7 @@ test.each([390, 1440].flatMap(width => [false, true].map(reduce => ({ width, red
   function Harness() {
     const [opened, update] = useState(false);
     setOpened = update;
-    return <ConfirmActionDialog action={opened ? { kind: "new-session" } : null} pending={false} error={null} onClose={() => update(false)} onConfirm={() => {}} />;
+    return <ConfirmActionDialog action={opened ? { kind: "clear-local-data" } : null} pending={false} error={null} onClose={() => update(false)} onConfirm={() => {}} />;
   }
   const screen = await renderPwa(<Harness />);
   try {

@@ -21,6 +21,7 @@ type StartProgress = (requestId: string | null, rejection?: SessionControlErrorC
 
 export type SessionLauncher = {
   busy: boolean;
+  pendingOperations: () => PendingOperation[];
   start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string,selection?:import("@pi-deck/protocol/control").ProviderSelection) => Promise<SlotSummary | null>;
   checkStart: (deviceId: string, requestId: string) => Promise<void>;
   resume: (deviceId: string, slot: SlotSummary) => Promise<SlotSummary | null>;
@@ -303,5 +304,10 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     }
   }, [bind, currentOptions, refresh, track]);
 
-  return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, stop };
+  const pendingOperations = useCallback(() => {
+    const active = current.current;
+    if (!active) return [];
+    return [...active.access.keys()].flatMap(deviceId => active.scope.ledger.list(deviceId));
+  }, []);
+  return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, stop, pendingOperations };
 }

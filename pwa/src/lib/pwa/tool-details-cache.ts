@@ -1,11 +1,13 @@
 import { MAX_TOOL_DETAILS_BYTES, MAX_TOOL_DETAILS_CACHE_BYTES, MAX_TOOL_DETAILS_CACHE_ENTRIES, toolDetailsContentSchema, type ToolDetailsContent, type ToolRef } from "@pi-deck/protocol/session";
 import { getPwaDatabase } from "./db";
+import { makeTimelineScopeId } from "./timeline-store";
 
 export type ToolDetailsCacheScope = { ownerId: string; deviceId: string; endpointId: string; sessionId: string };
 export type ToolDetailsCacheRecord = ToolDetailsCacheScope & { id: string; text: string; bytes: number; usedAt: number };
 export interface ToolDetailsCache {
   get(key: string): Promise<ToolDetailsContent | undefined>;
-  put(scope: ToolDetailsCacheScope, groupId: string, ref: ToolRef, text: string): Promise<void>;
+  generation?(scope: ToolDetailsCacheScope): Promise<string | null>;
+  put(scope: ToolDetailsCacheScope, groupId: string, ref: ToolRef, text: string, generation?: string | null): Promise<void>;
 }
 export function toolDetailsCacheKey(scope: ToolDetailsCacheScope, groupId: string, ref: ToolRef): string {
   // 正式历史与可回收详情都不把临时 runtime/channel/leaf 当作持久身份。
@@ -30,7 +32,11 @@ export class PersistentToolDetailsCache implements ToolDetailsCache {
       }
     });
   }
-  async put(scope: ToolDetailsCacheScope, groupId: string, ref: ToolRef, text: string): Promise<void> {
+  async generation(scope: ToolDetailsCacheScope) {
+    const row = await getPwaDatabase().sessions.get(makeTimelineScopeId({ ...scope, leafId: null }));
+    return row?.cacheGeneration ?? null;
+  }
+  async put(scope: ToolDetailsCacheScope, groupId: string, ref: ToolRef, text: string, generation?: string | null): Promise<void> {
     if (text.length > MAX_TOOL_DETAILS_BYTES) return;
     const bytes = new TextEncoder().encode(text).length;
     if (bytes > MAX_TOOL_DETAILS_BYTES) return;
@@ -41,9 +47,8 @@ export class PersistentToolDetailsCache implements ToolDetailsCache {
     const db = getPwaDatabase();
     await db.transaction("rw", [db.toolDetails, db.sessions], async () => {
       // 与清会话／清配对共享事务锁；晚到的缓存写入不能重新制造孤立详情。
-      const session = await db.sessions.where("deviceId").equals(scope.deviceId)
-        .filter(record => record.endpointId === scope.endpointId && record.sessionId === scope.sessionId).first();
-      if (!session) return;
+      const session = await db.sessions.get(makeTimelineScopeId({ ...scope, leafId: null }));
+      if (!session || generation === null || (generation !== undefined && session.cacheGeneration !== generation)) return;
       const id = toolDetailsCacheKey(scope, groupId, ref);
       await db.toolDetails.put({ ...scope, id, text, bytes, usedAt: Date.now() });
       const records = await db.toolDetails.orderBy("usedAt").toArray();

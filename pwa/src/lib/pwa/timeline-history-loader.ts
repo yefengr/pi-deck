@@ -1,5 +1,6 @@
 import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
 import { LEGACY_SESSION_SYNC_LIMIT, MAX_SESSION_SYNC_LIMIT, type TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
 import { HistoryWindowAssembler, type HistoryWindowResult } from "./timeline-transfer";
 import type { TimelineScope as RuntimeTimelineScope } from "./timeline-runtime";
 import { TIMELINE_RECENT_LIMIT } from "./timeline-reconnect";
@@ -9,7 +10,6 @@ import type { TimelineEarlierSource } from "./timeline-local-pager";
 /** 向前加载一页的记录数；只读历史的分页沿用同一页大小。在线会话按单次请求上限拆分。 */
 export const TIMELINE_PAGE_SIZE = 160;
 const DEFAULT_TIMEOUT_MS = 15_000;
-const MAX_WINDOW_REQUESTS = 8;
 const DEFAULT_MAX_DURATION_MS = 180_000;
 const CANCELLED = Symbol("timeline-history-loader-cancelled");
 
@@ -24,19 +24,22 @@ type ActiveRequest = {
   id: string;
   /** 发出请求时的 leaf；响应须与之一致。 */
   leafId: string | null;
-  range: SequenceRange;
   assembler: HistoryWindowAssembler;
   deferred: Deferred<HistoryWindowResult>;
   settled: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   maxTimer: ReturnType<typeof setTimeout> | null;
 };
-type PageOperation = {
-  token: number;
+type PageKind = "earlier" | "live" | "reading";
+type Progress = {
   page: SequenceRange;
-  window?: { deadline: number; requests: number };
+  leafId: string | null;
   events: Map<number, TimelineEvent>;
   eventSequences: Map<string, number>;
+};
+type PageOperation = Progress & {
+  kind: PageKind;
+  budget: HistoryReadBudget;
   cancelled: Deferred<void>;
   promise: Promise<boolean>;
   request: ActiveRequest | null;
@@ -73,6 +76,8 @@ class TimelineHistoryLoaderError extends Error {
   }
 }
 
+class HistoryTimeout extends TimelineHistoryLoaderError {}
+
 function createDeferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -105,18 +110,13 @@ function sameValue(left: unknown, right: unknown): boolean {
 
 function findMissingRanges(events: ReadonlyMap<number, TimelineEvent>, page: SequenceRange): SequenceRange[] {
   const ranges: SequenceRange[] = [];
-  let start: number | null = null;
-  for (let sequence = page.start; sequence <= page.end; sequence += 1) {
-    if (events.has(sequence)) {
-      if (start !== null) {
-        ranges.push({ start, end: sequence - 1 });
-        start = null;
-      }
-      continue;
-    }
-    if (start === null) start = sequence;
+  for (let end = page.end; end >= page.start; end--) {
+    if (events.has(end)) continue;
+    let start = end;
+    while (start > page.start && !events.has(start - 1)) start--;
+    ranges.push({ start, end });
+    end = start;
   }
-  if (start !== null) ranges.push({ start, end: page.end });
   return ranges;
 }
 
@@ -124,7 +124,11 @@ function defaultRequestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-/** Loads one immutable, dense history range before exposing any part of it. */
+function sameRange(a: SequenceRange, b: SequenceRange): boolean {
+  return a.start === b.start && a.end === b.end;
+}
+
+/** 同一通道串行补缺。前插仅提交连续后缀，实时补齐和阅读核对须交付整个区间。 */
 export class TimelineHistoryLoader implements TimelineEarlierSource {
   private readonly scope: RuntimeTimelineScope;
   private readonly headSeq: number;
@@ -136,8 +140,9 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   /** 单次 session_sync 的条数；旧 Extension 拒绝后降为旧上限，本加载器内不再回升。 */
   private requestLimit = MAX_SESSION_SYNC_LIMIT;
   private active: PageOperation | null = null;
+  // 每种用途只保留一个区间，实例本身绑定通道、会话和运行代。
+  private readonly progress = new Map<PageKind, Progress>();
   private disposed = false;
-  private token = 0;
 
   constructor(private readonly options: TimelineHistoryLoaderOptions) {
     if (!isHeadSequence(options.headSeq)) throw new Error("headSeq must be a nonnegative safe integer.");
@@ -149,12 +154,8 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     this.boundary = options.boundary ?? options.headSeq + 1;
     this.requestId = options.requestId ?? defaultRequestId;
     this.currentLeafId = options.currentLeafId ?? (() => this.scope.leafId);
-    this.timeoutMs = options.timeoutMs !== undefined && Number.isSafeInteger(options.timeoutMs) && options.timeoutMs > 0
-      ? options.timeoutMs
-      : DEFAULT_TIMEOUT_MS;
-    this.maxDurationMs = options.maxDurationMs !== undefined && Number.isSafeInteger(options.maxDurationMs) && options.maxDurationMs > 0
-      ? options.maxDurationMs
-      : DEFAULT_MAX_DURATION_MS;
+    this.timeoutMs = isPositiveSequence(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+    this.maxDurationMs = isPositiveSequence(options.maxDurationMs) ? options.maxDurationMs : DEFAULT_MAX_DURATION_MS;
     this.emitState(false);
   }
 
@@ -168,13 +169,13 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     this.emitState(false);
   }
 
-  loadEarlier(limit = TIMELINE_PAGE_SIZE): Promise<boolean> {
+  loadEarlier(limit = TIMELINE_PAGE_SIZE, budget = new HistoryReadBudget()): Promise<boolean> {
     if (this.disposed || !this.hasEarlier || !isPositiveSequence(limit) || limit > TIMELINE_PAGE_SIZE) return Promise.resolve(false);
-    return this.loadPage({ start: Math.max(1, this.boundary - limit), end: this.boundary - 1 });
+    return this.loadPage({ start: Math.max(1, this.boundary - limit), end: this.boundary - 1 }, "earlier", budget);
   }
 
-  loadRange(start: number, end: number): Promise<boolean> {
-    return this.validWindow(start, end) ? this.loadPage({ start, end }) : Promise.resolve(false);
+  loadRange(start: number, end: number, budget = new HistoryReadBudget()): Promise<boolean> {
+    return this.validWindow(start, end) ? this.loadPage({ start, end }, "live", budget) : Promise.resolve(false);
   }
 
   private validWindow(start: number, end: number): boolean {
@@ -182,17 +183,32 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
       && start <= end && end <= this.headSeq && end < Number.MAX_SAFE_INTEGER && end - start < TIMELINE_RECENT_LIMIT;
   }
 
-  async fetchEventId(sequence: number): Promise<string | null> {
-    return (await this.fetchRange(sequence, sequence))?.[0]?.event_id ?? null;
+  async fetchEventId(sequence: number, budget = new HistoryReadBudget()): Promise<string | null> {
+    return (await this.fetchRange(sequence, sequence, undefined, budget))?.[0]?.event_id ?? null;
+  }
+
+  private async waitInQueue(active: PageOperation, budget: HistoryReadBudget, signal?: AbortSignal): Promise<boolean> {
+    const aborted = createDeferred<void>();
+    const cancel = () => aborted.resolve();
+    signal?.addEventListener("abort", cancel);
+    try {
+      await budget.run(() => signal ? Promise.race([active.promise, aborted.promise]) : active.promise);
+      return !this.disposed && !signal?.aborted && !budget.exhausted;
+    } catch {
+      return false;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   /** 读取含衔接点的权威片段。逐段收齐后才交给调用方核对，不移动实时端的前插游标。 */
-  async fetchRange(start: number, end: number, signal?: AbortSignal): Promise<TimelineEvent[] | null> {
-    if (!this.validWindow(start, end)) return null;
-    while (this.active && !signal?.aborted) await this.active.promise;
+  async fetchRange(start: number, end: number, signal?: AbortSignal, budget = new HistoryReadBudget()): Promise<TimelineEvent[] | null> {
+    if (!this.validWindow(start, end) || signal?.aborted || budget.exhausted) return null;
+    while (this.active) {
+      if (!await this.waitInQueue(this.active, budget, signal)) return null;
+    }
     if (this.disposed || signal?.aborted) return null;
-    const page = this.begin({ start, end });
-    page.window = { deadline: Date.now() + Math.min(this.maxDurationMs, DEFAULT_TIMEOUT_MS), requests: 0 };
+    const page = this.begin({ start, end }, "reading", budget);
     const done = createDeferred<boolean>();
     page.promise = done.promise;
     const abort = () => {
@@ -200,11 +216,13 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
       this.clearRequest(page.request);
       this.active = null;
       page.cancelled.resolve();
+      done.resolve(false);
     };
     signal?.addEventListener("abort", abort);
     try {
       return await this.loadMissingRanges(page) && this.isCurrent(page) ? this.completePage(page) : null;
-    } catch {
+    } catch (error) {
+      this.retainProgress(page, error);
       return null;
     } finally {
       signal?.removeEventListener("abort", abort);
@@ -213,30 +231,55 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     }
   }
 
-  private loadPage(range: SequenceRange): Promise<boolean> {
+  private loadPage(range: SequenceRange, kind: "live" | "earlier", budget: HistoryReadBudget): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
     const active = this.active;
-    if (active) {
-      if (!active.window && active.page.start === range.start && active.page.end === range.end) return active.promise;
-      this.emitState(true);
-      return active.promise.then(() => this.loadPage(range));
+    if (active?.kind === kind && sameRange(active.page, range)) {
+      if (active.budget === budget || active.budget.remainingTime <= budget.remainingTime) return active.promise;
+      return budget.run(() => active.promise).catch(() => false);
     }
-    const page = this.begin(range);
+    if (budget.exhausted) {
+      this.emitState(!!active && active.kind !== "reading");
+      this.options.onError("History window budget exceeded.");
+      return Promise.resolve(false);
+    }
+    if (active) {
+      this.emitState(true);
+      return this.waitInQueue(active, budget).then(ready => {
+        if (ready) return this.loadPage(range, kind, budget);
+        if (!this.disposed) {
+          this.emitState(!!this.active && this.active.kind !== "reading");
+          this.options.onError("History window budget exceeded.");
+        }
+        return false;
+      });
+    }
+    const page = this.begin(range, kind, budget);
     page.promise = this.run(page);
     this.emitState(true);
     return page.promise;
   }
 
-  private begin(range: SequenceRange): PageOperation {
+  private begin(range: SequenceRange, kind: PageKind, budget: HistoryReadBudget): PageOperation {
+    const leafId = this.currentLeafId();
+    const previous = this.progress.get(kind);
+    const resume = previous?.leafId === leafId && sameRange(previous.page, range) ? previous : undefined;
+    if (resume || previous?.leafId !== leafId) this.progress.delete(kind);
     return this.active = {
-      token: ++this.token,
-      page: range,
-      events: new Map(),
-      eventSequences: new Map(),
+      page: range, kind, budget, leafId,
+      events: resume?.events ?? new Map(),
+      eventSequences: resume?.eventSequences ?? new Map(),
       cancelled: createDeferred<void>(),
       promise: Promise.resolve(false),
       request: null,
     };
+  }
+
+  private retainProgress(page: PageOperation, error: unknown): void {
+    if (!this.isCurrent(page) || !page.events.size || page.leafId !== this.currentLeafId()) return;
+    if (!(error instanceof HistoryBudgetExceeded) && !(error instanceof HistoryTimeout)) return;
+    const { leafId, events, eventSequences } = page;
+    this.progress.set(page.kind, { page: page.page, leafId, events, eventSequences });
   }
 
   receive(frame: ServerFrame): boolean {
@@ -277,7 +320,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.token += 1;
+    this.progress.clear();
     const page = this.active;
     this.active = null;
     if (!page) return;
@@ -286,46 +329,58 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   }
 
   private async run(page: PageOperation): Promise<boolean> {
-    let cached: TimelineEvent[] = [];
+    const { budget } = page;
     try {
-      const loaded = await this.waitFor(page, this.options.load(this.scope, page.page));
-      if (loaded === CANCELLED) return false;
-      cached = loaded;
-    } catch {
-      // A failed local read must not prevent an authoritative full-page fetch.
-      cached = [];
-    }
-    if (!this.isCurrent(page)) return false;
-
-    try {
-      this.seedCache(page, cached);
+      if (!page.events.size) {
+        const { start, end } = page.page;
+        const range = { start: Math.max(start, end - budget.remainingEvents + 1), end };
+        let loaded: TimelineEvent[] | Cancelled;
+        try {
+          loaded = await budget.run(() => this.waitFor(page, this.options.load(this.scope, range)));
+        } catch (error) {
+          if (error instanceof HistoryBudgetExceeded) throw error;
+          // 本地读取失败时仍可从权威端补齐。
+          loaded = [];
+        }
+        if (loaded === CANCELLED || !this.isCurrent(page)) return false;
+        budget.consumeEvents(loaded.length);
+        this.seedCache(page, loaded);
+      }
       if (!await this.loadMissingRanges(page) || !this.isCurrent(page)) return false;
       const events = this.completePage(page);
       try {
-        const persisted = await this.waitFor(page, this.options.persist(this.scope, events));
+        const persisted = await budget.run(() => this.waitFor(page, this.options.persist(this.scope, events)));
         if (persisted === CANCELLED) return false;
-      } catch {
+      } catch (error) {
+        if (error instanceof HistoryBudgetExceeded) throw error;
         throw new TimelineHistoryLoaderError("Could not update local history.");
       }
       if (!this.isCurrent(page)) return false;
-      this.boundary = Math.min(this.boundary, page.page.start);
+      this.boundary = Math.min(this.boundary, events[0]!.event_seq!);
       this.active = null;
       this.options.onPage(events);
       this.emitState(false);
       return true;
     } catch (error) {
       if (!this.isCurrent(page)) return false;
+      this.retainProgress(page, error);
       this.fail(page, error instanceof TimelineHistoryLoaderError ? error.message : "Could not load earlier history.");
       return false;
     }
   }
 
   private async loadMissingRanges(page: PageOperation): Promise<boolean> {
-    const gaps = findMissingRanges(page.events, page.page);
-    for (const gap of gaps) {
+    const { budget } = page;
+    // 优先补靠近边界的缺口，确保额度不足时仍可提交连续后缀。
+    for (const gap of findMissingRanges(page.events, page.page)) {
       let end = gap.end;
       while (end >= gap.start) {
-        const range = { start: Math.max(gap.start, end - this.requestLimit + 1), end };
+        if (!this.isCurrent(page)) return false;
+        if (budget.exhausted) {
+          if (page.kind === "earlier" && page.events.has(page.page.end) && budget.remainingTime > 0) return true;
+          throw new HistoryBudgetExceeded();
+        }
+        const range = { start: Math.max(gap.start, end - Math.min(this.requestLimit, budget.remainingEvents) + 1), end };
         let result: HistoryWindowResult | Cancelled;
         try {
           result = await this.requestRange(page, range);
@@ -341,10 +396,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     return true;
   }
 
-  /**
-   * PWA 先于 Extension 发布：旧 Extension 的 strict schema 以 protocol_upgrade_required 拒绝超过旧上限的请求。
-   * 只在请求确实超过旧上限时降级一次并重发同一段；其他错误或降级后的再次拒绝照常失败。
-   */
+  /** 旧 Extension 只在首次拒绝超过旧上限的请求时重试，仍按实际请求数计费。 */
   private downgradeRequestLimit(error: unknown, range: SequenceRange): boolean {
     if (!(error instanceof TimelineHistoryLoaderError) || error.code !== "protocol_upgrade_required"
       || range.end - range.start + 1 <= LEGACY_SESSION_SYNC_LIMIT) return false;
@@ -353,17 +405,13 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   }
 
   private async requestRange(page: PageOperation, range: SequenceRange): Promise<HistoryWindowResult | Cancelled> {
-    const remaining = page.window ? page.window.deadline - Date.now() : this.maxDurationMs;
-    if (!Number.isSafeInteger(range.end + 1) || remaining <= 0 || (page.window && ++page.window.requests > MAX_WINDOW_REQUESTS)) {
-      throw new TimelineHistoryLoaderError("History window budget exceeded.");
-    }
+    if (!Number.isSafeInteger(range.end + 1)) throw new TimelineHistoryLoaderError("Invalid history window.");
     const requestId = this.requestId();
     if (!requestId) throw new TimelineHistoryLoaderError("Could not create a history request.");
     const leafId = this.currentLeafId();
     const request: ActiveRequest = {
       id: requestId,
       leafId,
-      range,
       assembler: new HistoryWindowAssembler(requestId, { session_id: this.scope.sessionId, leaf_id: leafId }),
       deferred: createDeferred<HistoryWindowResult>(),
       settled: false,
@@ -382,6 +430,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
       before: range.end + 1,
       limit: range.end - range.start + 1,
     };
+    page.budget.beginRequest();
     let sent = false;
     try {
       sent = this.options.send(frame);
@@ -395,20 +444,18 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     if (!request.settled && this.isCurrent(page)) {
       request.maxTimer = setTimeout(() => {
         if (this.isCurrent(page) && page.request === request) {
-          this.rejectRequest(request, new TimelineHistoryLoaderError("History request exceeded its maximum duration."));
+          this.rejectRequest(request, new HistoryTimeout("History request exceeded its maximum duration."));
         }
-      }, remaining);
+      }, Math.min(page.budget.remainingTime, this.maxDurationMs));
       this.resetIdleTimer(page, request);
     }
 
-    let result: HistoryWindowResult | Cancelled;
     try {
-      result = await this.waitFor(page, request.deferred.promise);
+      return await this.waitFor(page, request.deferred.promise);
     } finally {
       if (page.request === request) page.request = null;
       this.clearRequest(request);
     }
-    return result;
   }
 
   private acceptResponse(page: PageOperation, range: SequenceRange, result: HistoryWindowResult): number {
@@ -416,6 +463,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
       throw new TimelineHistoryLoaderError("History response made no progress.");
     }
 
+    page.budget.consumeEvents(result.events.length);
     let firstSequence: number | null = null;
     let previousSequence: number | null = null;
     for (const event of result.events) {
@@ -485,12 +533,13 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
 
   private completePage(page: PageOperation): TimelineEvent[] {
     const events: TimelineEvent[] = [];
-    for (let sequence = page.page.start; sequence <= page.page.end; sequence += 1) {
+    for (let sequence = page.page.end; sequence >= page.page.start; sequence--) {
       const event = page.events.get(sequence);
+      if (!event && page.kind === "earlier" && events.length) break;
       if (!event) throw new TimelineHistoryLoaderError("History page was incomplete.");
       events.push(event);
     }
-    return events;
+    return events.reverse();
   }
 
   private waitFor<T>(page: PageOperation, promise: Promise<T>): Promise<T | Cancelled> {
@@ -516,7 +565,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
     if (request.timer !== null) clearTimeout(request.timer);
     request.timer = setTimeout(() => {
       if (this.isCurrent(page) && page.request === request) {
-        this.rejectRequest(request, new TimelineHistoryLoaderError("History request timed out."));
+        this.rejectRequest(request, new HistoryTimeout("History request timed out."));
       }
     }, this.timeoutMs);
   }
@@ -537,7 +586,7 @@ export class TimelineHistoryLoader implements TimelineEarlierSource {
   }
 
   private isCurrent(page: PageOperation): boolean {
-    return !this.disposed && this.active === page && page.token === this.token;
+    return !this.disposed && this.active === page;
   }
 
   private emitState(loading: boolean): void {

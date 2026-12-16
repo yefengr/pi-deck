@@ -26,7 +26,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); await clearPwaData(); });
 
-test("v11 to v12 only adds a recyclable table and leaves formal history intact", async () => {
+test("v11 升级到 v15 保留正式历史、设置与内联输出，详情和跨页保护表初始为空", async () => {
   const name = `synthetic-tool-details-upgrade-${crypto.randomUUID()}`;
   const legacy = new Dexie(name);
   legacy.version(11).stores({
@@ -49,9 +49,22 @@ test("v11 to v12 only adds a recyclable table and leaves formal history intact",
     expect(await upgraded.sessions.toArray()).toEqual([savedSession]);
     expect(await upgraded.settings.get("synthetic-setting")).toEqual({ key: "synthetic-setting", value: "kept" });
     expect(await upgraded.toolDetails.count()).toBe(0);
-    expect(upgraded.verno).toBe(12);
+    expect(await upgraded.cacheGuards.count()).toBe(0);
+    expect(upgraded.verno).toBe(15);
   } finally { upgraded.close(); await Dexie.delete(name); }
 });
+test("删除后同一历史重新打开也不接收旧订阅迟到的工具详情", async () => {
+  const cache = new PersistentToolDetailsCache();
+  const prior = await cache.generation(scope);
+  expect(prior).toBeTruthy();
+  await clearScope({ ...scope, leafId: null });
+  await session();
+  await cache.put(scope, "group", ref("old"), text("old"), prior);
+  expect(await cache.get(key("old"))).toBeUndefined();
+  await cache.put(scope, "group", ref("new"), text("new"), await cache.generation(scope));
+  expect(await cache.get(key("new"))).toEqual(document("new"));
+});
+
 test("global 64-entry LRU touches reads and isolates Owner keys", async () => {
   const cache = new PersistentToolDetailsCache();
   const db = await openPwaDatabase();

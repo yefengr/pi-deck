@@ -143,7 +143,7 @@ export default (pi) => pi.on('session_start', async ({ reason }, ctx) => {
 });`;
 
 test('真实 Host 在运行或排队时拒绝重载，重载期间跨 Owner 拒绝写入且旧回执仍可查', async (t) => {
-  const { f, owner, slot } = await world(t, gatedReload);
+  const { f, owner, generation, slot } = await world(t, gatedReload);
   const first = endpoint(f, slot, owner);
   const second = endpoint(f, slot, (await connectOwner(t, f)).owner, 'other');
   const minimal = endpoint(f, slot, second.owner, 'minimal');
@@ -174,7 +174,11 @@ test('真实 Host 在运行或排队时拒绝重载，重载期间跨 Owner 拒�
     await eventually(() => existsSync(entered));
     const competing = second.request('session_reload', { leaf_id: end.leaf_id });
     assert.deepEqual(await second.send(competing), expectedReply(competing, SESSION_RELOAD_BUSY));
-    assert.equal((await second.call('session_new', { leaf_id: end.leaf_id })).type, 'action_error');
+    const { slot: independent } = await control(second.owner, f, generation, 'start_slot', { project_id: slot.project_id });
+    assert.notEqual(independent.session_id, slot.session_id);
+    assert.notEqual(independent.runtime_instance_id, slot.runtime_instance_id);
+    assert.equal((await endpoint(f, independent, second.owner, 'independent').hello()).head_seq, 0);
+    await control(second.owner, f, generation, 'stop_slot', { slot_id: independent.slot_id, runtime_instance_id: independent.runtime_instance_id });
     assert.equal((await second.call('session_compact', { leaf_id: end.leaf_id })).type, 'action_error');
     assert.equal((await second.call('list_commands', { leaf_id: end.leaf_id })).message, SESSION_RELOAD_BUSY);
     assert.equal((await second.call('model_set', { leaf_id: end.leaf_id, provider: 'fixture', model_id: 'synthetic-2' })).message, SESSION_RELOAD_BUSY);

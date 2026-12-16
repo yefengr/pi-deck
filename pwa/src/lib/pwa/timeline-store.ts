@@ -5,6 +5,8 @@ import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { getPwaDatabase, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
 import { compareSavedTimelineEvents } from "./timeline-order";
 import { deriveFirstUserPreview } from "./session-first-user-preview";
+import { historyRecordBytes } from "./history-cache-usage";
+import { historyWriter, mergedHistoryBytes, putHistoryRecord } from "./history-cache-record";
 
 /** Runtime identity deliberately does not participate in persistent history keys. */
 export type TimelineScope = {
@@ -245,7 +247,7 @@ export async function loadTimeline(scope: TimelineScope, onFirstUserPreviewChang
         && previous.settled === preview.firstUserPreviewState.settled) return;
       const next = { ...session, ...preview };
       if (!preview.firstUserPreview) delete next.firstUserPreview;
-      await db.sessions.put(next);
+      await putHistoryRecord(next, session);
     });
   } catch (error) {
     // 摘要补齐失败时，已经读到的对话仍然可以打开。
@@ -408,6 +410,18 @@ async function summarizeStoredSession(
   };
 }
 
+/** 仅新握手能建立新的实时写入代次。普通后台任务不能自行重建已淘汰的会话。 */
+export function bindLiveHistory(scope: TimelineScope) {
+  const db = getPwaDatabase();
+  const id = makeTimelineScopeId(scope);
+  return historyWriter(id, db.transaction("rw", db.sessions, async () => {
+    const previous = await db.sessions.get(id);
+    if (previous?.cacheGeneration) return previous.cacheGeneration;
+    await putHistoryRecord(previous ?? summarizeSession(scope, [], undefined), previous);
+    return (await db.sessions.get(id))?.cacheGeneration;
+  }));
+}
+
 export async function saveTimelineSessionName(scope: TimelineScope, name: string | undefined): Promise<void> {
   const db = getPwaDatabase();
   const id = makeTimelineScopeId(scope);
@@ -418,7 +432,7 @@ export async function saveTimelineSessionName(scope: TimelineScope, name: string
     const record = existing ?? summarizeSession(scope, [], undefined);
     if (next === undefined) delete record.name;
     else record.name = next;
-    await db.sessions.put(record);
+    await putHistoryRecord(record, existing);
   });
 }
 
@@ -434,10 +448,7 @@ export async function saveTimelineSessionDetails(scope: TimelineScope, details: 
   const id = makeTimelineScopeId(scope);
   await db.transaction("rw", db.sessions, async () => {
     const existing = await db.sessions.get(id);
-    await db.sessions.put({
-      ...summarizeSession(scope, [], existing, true),
-      ...updates,
-    });
+    await putHistoryRecord({ ...summarizeSession(scope, [], existing, true), ...updates }, existing);
   });
 }
 
@@ -462,7 +473,8 @@ export async function mergeTimelineEvents(scope: TimelineScope, events: readonly
       : firstUserPrefixAffected(existingSession, writes, existingById)
         ? await readFirstUserPrefix(scope, existingSession?.firstUserPreview ? existingSession.firstUserPreviewState?.throughSeq : undefined)
         : firstUserFields(existingSession);
-    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession, firstUser));
+    const bytes = mergedHistoryBytes(existingSession, eventCount, writes, existingById);
+    await putHistoryRecord(await summarizeStoredSession(scope, eventCount, existingSession, firstUser), existingSession, bytes);
   });
 }
 
@@ -478,15 +490,18 @@ export async function latestTimelineEvent(scope: TimelineScope): Promise<Timelin
 export async function discardTimelineEventsAfter(scope: TimelineScope, headSeq: number): Promise<void> {
   const db = getPwaDatabase();
   await db.transaction("rw", [db.events, db.sessions], async () => {
-    const removed = await db.events.where("[deviceId+endpointId+sessionId+eventSeq]")
-      .between([...scopeWhere(scope), headSeq + 1], [...scopeWhere(scope), Dexie.maxKey], true, true)
-      .delete();
-    if (removed === 0) return;
+    const tail = db.events.where("[deviceId+endpointId+sessionId+eventSeq]")
+      .between([...scopeWhere(scope), headSeq + 1], [...scopeWhere(scope), Dexie.maxKey], true, true);
     const existingSession = await db.sessions.get(makeTimelineScopeId(scope));
+    let removedBytes = 0;
+    if (existingSession?.cacheEventBytes !== undefined) await tail.clone().each(row => { removedBytes += historyRecordBytes(row); });
+    if (await tail.delete() === 0) return;
     const eventCount = await db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).count();
     const firstUser = headSeq < (existingSession?.firstUserPreviewState?.throughSeq ?? 0)
       ? await readFirstUserPrefix(scope, existingSession?.firstUserPreview ? headSeq : undefined) : firstUserFields(existingSession);
-    await db.sessions.put(await summarizeStoredSession(scope, eventCount, existingSession, firstUser));
+    const bytes = existingSession?.cacheEventBytes;
+    await putHistoryRecord(await summarizeStoredSession(scope, eventCount, existingSession, firstUser), existingSession,
+      bytes === undefined ? undefined : bytes - removedBytes);
   });
 }
 
@@ -503,7 +518,7 @@ export async function ensureTimelineBranchCheckpoint(scope: TimelineScope): Prom
     const latest = await latestTimelineEvent(scope);
     if (latest?.event_seq === undefined) return null;
     const checkpoint = { eventSeq: latest.event_seq, eventId: latest.event_id };
-    await db.sessions.put({ ...session, branchCheckpoint: checkpoint });
+    await putHistoryRecord({ ...session, branchCheckpoint: checkpoint }, session);
     return checkpoint;
   });
 }
@@ -517,7 +532,7 @@ export async function clearTimelineBranchCheckpoint(scope: TimelineScope, checkp
     if (!session || current?.eventSeq !== checkpoint.eventSeq || current.eventId !== checkpoint.eventId) return;
     const next = { ...session };
     delete next.branchCheckpoint;
-    await db.sessions.put(next);
+    await putHistoryRecord(next, session);
   });
 }
 
@@ -533,7 +548,8 @@ export async function replaceTimelineEvents(scope: TimelineScope, events: readon
     const retained = records.map((record, index) => ({ ...record, event: preserveToolInline(previous[index]?.event, record.event) }));
     await db.events.where("[deviceId+endpointId+sessionId]").equals(scopeWhere(scope)).delete();
     if (retained.length > 0) await db.events.bulkPut(retained);
-    await db.sessions.put(summarizeSession(scope, retained, existingSession));
+    await putHistoryRecord(summarizeSession(scope, retained, existingSession), existingSession,
+      retained.reduce((sum, record) => sum + historyRecordBytes(record), 0));
   });
 }
 

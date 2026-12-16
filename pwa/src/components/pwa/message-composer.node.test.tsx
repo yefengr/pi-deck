@@ -9,7 +9,7 @@ const commonProps = {
   onDraftChange: () => {}, onSend: () => {}, onStop: () => {}, onAddFiles: () => {},
   onRemoveAttachment: () => {}, onRetryAttachment: () => {}, commandModels: [], commandCurrentModel: null,
   commandCurrentModelFallback: null, commandThinking: "off" as const, commandPendingAction: null,
-  onNewSession: () => {}, onCompactSession: () => {}, onSetModel: () => {}, onSetThinking: () => {}, onCommandsOpen: () => {},
+  onCompactSession: () => {}, onSetModel: () => {}, onSetThinking: () => {}, onCommandsOpen: () => {},
 };
 function renderComposer(overrides: Partial<ComponentProps<typeof MessageComposer>> = {}) {
   return renderToStaticMarkup(<PwaUiProvider><MessageComposer {...commonProps} draft="" isWorking={false} {...overrides} /></PwaUiProvider>);

@@ -1,17 +1,19 @@
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import { HistoryReadBudget } from "./history-read-budget";
 import { TIMELINE_PAGE_SIZE } from "./timeline-history-loader";
 
-/** 时间线向前翻页的来源：在线会话经 Relay 补齐（TimelineHistoryLoader），只读历史读本地（TimelineLocalPager）。 */
+/** 在线会话用 Session 补齐；只读历史优先本地，受管会话可在缺口处经 Control 续读。 */
 export interface TimelineEarlierSource {
   readonly hasEarlier: boolean;
-  loadEarlier(): Promise<boolean>;
+  loadEarlier(limit?: number, budget?: HistoryReadBudget): Promise<boolean>;
   dispose(): void;
 }
 
 export type TimelineLocalPagerOptions = {
   /** 已读取的最近记录，按显示顺序排列。 */
   events: readonly TimelineEvent[];
-  readBefore?: (end: number) => Promise<TimelineEvent[]>;
+  readBefore?: (end: number, edge: TimelineEvent, budget: HistoryReadBudget) => Promise<TimelineEvent[]>;
+  hasMoreBefore?: (page: readonly TimelineEvent[]) => boolean;
   onError?: (message: string) => void;
   /** 已显示的末尾记录条数。 */
   shown: number;
@@ -20,8 +22,8 @@ export type TimelineLocalPagerOptions = {
 };
 
 /**
- * 只读历史的向前分页。按条数而不是序号区间翻页：本地缺口再大也不会出现空页，
- * 也不请求 Relay、不写回本地。回调时序与 TimelineHistoryLoader 一致：先 loading，页到达后再结束。
+ * 纯本地页多读一条探测是否到头；受管历史的页长受帧大小限制，按实际序号判断。
+ * 回调时序与 TimelineHistoryLoader 一致：先 loading，页到达后再结束。
  */
 export class TimelineLocalPager implements TimelineEarlierSource {
   private shown: number;
@@ -51,20 +53,21 @@ export class TimelineLocalPager implements TimelineEarlierSource {
     return this.shown === 0 ? [] : this.events.slice(-this.shown);
   }
 
-  loadEarlier(): Promise<boolean> {
+  loadEarlier(limit = TIMELINE_PAGE_SIZE, budget = new HistoryReadBudget()): Promise<boolean> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > TIMELINE_PAGE_SIZE) return Promise.resolve(false);
     if (this.disposed || this.loading || !this.hasEarlier) return Promise.resolve(false);
     this.loading = true;
     this.emitState(true);
     // 与 Relay 分页一样异步交付，调用方在发起后、页到达前完成的状态登记不受影响。
     return Promise.resolve().then(async () => {
       if (this.disposed) return false;
-      if (this.more && this.options.readBefore && this.events.length - this.shown < TIMELINE_PAGE_SIZE) {
+      if (this.more && this.options.readBefore && this.events.length - this.shown < limit) {
         const first = this.events[0]?.event_seq ?? 1;
         try {
-          const page = await this.options.readBefore(first - 1);
+          const page = await this.options.readBefore(first - 1, this.events[0]!, budget);
           if (this.disposed) return false;
           if (page.some(event => !event.event_seq || event.event_seq >= first)) throw new Error();
-          this.more = page.length > TIMELINE_PAGE_SIZE;
+          this.more = this.options.hasMoreBefore?.(page) ?? page.length > TIMELINE_PAGE_SIZE;
           this.events = [...page, ...this.events];
         } catch {
           if (!this.disposed) {
@@ -77,7 +80,7 @@ export class TimelineLocalPager implements TimelineEarlierSource {
       }
       this.loading = false;
       const end = this.events.length - this.shown;
-      const start = Math.max(0, end - TIMELINE_PAGE_SIZE);
+      const start = Math.max(0, end - limit);
       this.shown += end - start;
       this.options.onPage(this.events.slice(start, end));
       this.emitState(false);

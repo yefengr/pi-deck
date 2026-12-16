@@ -21,9 +21,9 @@ export default (pi) => {
       if (await ctx.ui.confirm('fixture', 'expected cancellation')) throw new Error('dialog must be cancelled');
     }
   });
-  pi.on('session_before_switch', async (event, ctx) => {
-    if (event.reason === 'new') await ctx.ui.confirm('fixture', 'do not veto replacement');
-  });
+  pi.registerCommand('fixture-new', { description: 'extension replacement denial', handler: async (_, ctx) => {
+    if (!(await ctx.newSession()).cancelled) throw new Error('replacement must be denied');
+  } });
   pi.on('session_before_compact', async (event) => {
     const dir = process.env.PI_CODING_AGENT_DIR;
     if (event.reason === 'manual' && existsSync(join(dir, 'hold-compaction'))) {
@@ -520,7 +520,7 @@ test('空会话手动压缩先受理，再向原请求返回失败终态', async
   assert.deepEqual(terminal, { protocol_version: 2, type: 'action_error', action: 'session_compact', error: '压缩未完成',
     in_reply_to: compact.id, target_channel_id: compact.channel_id });
   assert.ok(owner.frames.map(inner).some((frame) => frame?.type === 'compaction_activity' && frame.reason === 'manual' && frame.status === 'failed'));
-  assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_new', { leaf_id: ready.leaf_id, channel_id: hello.channel_id }))).type, 'action_ok');
+  assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_reload', { leaf_id: ready.leaf_id, channel_id: hello.channel_id }))).phase, 'accepted');
 });
 
 test('扩展取消手动压缩时只向发起方返回关联的取消终态', async (t) => {
@@ -643,7 +643,7 @@ test('已落盘的消息随后遇到扩展弹窗，保留提交回执并另发�
   assert.equal(again.status, 'committed');
 });
 
-test('新建会话先换持久租约，扩展弹窗不覆写成功回执，旧原生文件保留', async (t) => {
+test('扩展 newSession 仍拒绝原地替换，独立 start_slot 保留旧租约、回执与原生文件', async (t) => {
   const { f, owner, generation, slot } = await world(t);
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
   const oldMessage = await submit(owner, f, slot, sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, text: 'old fixture conversation', client_request_id: randomUUID() }));
@@ -651,23 +651,33 @@ test('新建会话先换持久租约，扩展弹窗不覆写成功回执，旧�
   const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === oldMessage.group_id);
   const oldPath = f.state().slots.find((entry) => entry.slot_id === slot.slot_id).sessionPath;
   const original = readFileSync(oldPath, 'utf8');
-  const action = await session(owner, f, slot, sessionFrame(slot, 'session_new', { leaf_id: end.leaf_id }));
-  assert.equal(action.type, 'action_ok');
-  const replacement = (await f.cli('ps'))[0];
-  assert.equal(replacement.slot_id, slot.slot_id);
-  assert.equal(replacement.runtime_instance_id, slot.runtime_instance_id);
-  assert.equal(replacement.session_id, action.session_id);
-  assert.notEqual(replacement.session_id, slot.session_id);
+  const denied = sessionFrame(slot, 'user_message', { leaf_id: end.leaf_id, text: '/fixture-new', client_request_id: randomUUID() });
+  assert.equal((await session(owner, f, slot, denied)).status, 'received');
   const notice = await waitPush(owner, (frame) => frame.type === 'protocol_error' && frame.message === 'extension_ui_unsupported');
-  assert.equal(notice.in_reply_to, undefined);
-  await waitPush(owner, (frame) => frame.type === 'bye' && frame.reason === 'session_replaced' && frame.session_id === slot.session_id);
+  assert.equal(notice.in_reply_to, denied.id);
+  assert.equal(notice.target_channel_id, denied.channel_id);
+  const unchanged = (await f.cli('ps')).find((item) => item.slot_id === slot.slot_id);
+  assert.equal(unchanged.session_id, slot.session_id);
+  assert.equal(unchanged.runtime_instance_id, slot.runtime_instance_id);
+  assert.equal(f.state().slots.find((entry) => entry.slot_id === slot.slot_id).sessionPath, oldPath);
+  assert.equal(readFileSync(oldPath, 'utf8'), original);
+  const { slot: replacement } = await control(owner, f, generation, 'start_slot', { project_id: slot.project_id });
+  assert.notEqual(replacement.slot_id, slot.slot_id);
+  assert.notEqual(replacement.runtime_instance_id, slot.runtime_instance_id);
+  assert.notEqual(replacement.session_id, slot.session_id);
+  assert.equal(owner.frames.map(inner).some((frame) => frame?.type === 'bye' && frame.session_id === slot.session_id), false);
+  const priorReceipt = await session(owner, f, slot, sessionFrame(slot, 'user_message_status_request', {
+    leaf_id: end.leaf_id, client_request_id: oldMessage.client_request_id,
+  }));
+  assert.equal(priorReceipt.message_id, oldMessage.message_id);
   const next = await session(owner, f, replacement, sessionFrame(replacement, 'session_hello', { tool_details: 1 }));
   assert.equal(next.head_seq, 0);
   const nextMessage = await submit(owner, f, replacement, sessionFrame(replacement, 'user_message', { leaf_id: next.leaf_id, text: 'new fixture conversation', client_request_id: randomUUID() }));
   assert.equal(nextMessage.status, 'committed');
   assert.equal(readFileSync(oldPath, 'utf8'), original);
   const listed = await control(owner, f, generation, 'list_slots');
-  assert.equal(listed.items[0].session_id, replacement.session_id);
+  assert.equal(listed.items.find((item) => item.slot_id === replacement.slot_id).session_id, replacement.session_id);
+  assert.equal(listed.items.find((item) => item.slot_id === slot.slot_id).session_id, slot.session_id);
   const nextEnd = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === nextMessage.group_id);
   const history = await readHistory(owner, f, replacement, nextEnd.leaf_id);
   assert.deepEqual(history.events.filter((event) => event.kind === 'user').map((event) => event.blocks[0].text), ['new fixture conversation']);

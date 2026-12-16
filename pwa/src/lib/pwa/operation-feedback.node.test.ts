@@ -1,46 +1,9 @@
 import { expect, test } from "vitest";
-import { actionReply, blockingSessionAction, stopStillPending, newSessionBlocksChat, observeNewSession, reloadBlocksChat, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+import { actionReply, blockingSessionAction, stopStillPending, reloadBlocksChat, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 import type { TimelineViewItem } from "./timeline-runtime";
 
-const fresh = (): PendingSessionAction => ({ id: "request", sessionId: "source", action: "session_new", phase: "pending", startedAt: 1, projection: [] });
-const result = { protocol_version: 2 as const, type: "action_ok" as const, target_channel_id: "channel", in_reply_to: "request", action: "session_new" as const, session_id: "target" };
-
-test.each(["result-first", "ready-first"])("new session joins target ready, data and result: %s", (order) => {
-  let pending: PendingSessionAction | null = fresh();
-  if (order === "result-first") pending = actionReply(pending, result);
-  pending = observeNewSession(pending, "target", false);
-  expect(pending).not.toBeNull();
-  pending = observeNewSession(pending, "target", true);
-  if (order === "ready-first") {
-    expect(pending).not.toBeNull();
-    pending = actionReply(pending, result);
-  }
-  expect(pending).toBeNull();
-});
-
-test("a late receipt for a third session clears pending without replacing the ready session", () => {
-  const pending = observeNewSession(fresh(), "other", true);
-  expect(actionReply(pending, result)).toBeNull();
-});
-
-test("ready without data invalidates data from another session, not data already verified here", () => {
-  const pending = observeNewSession(fresh(), "other", true);
-  expect(observeNewSession(pending, "other", false)).toMatchObject({ dataSessionId: "other" });
-  expect(observeNewSession(pending, "target", false)).toMatchObject({ readySessionId: "target", dataSessionId: undefined });
-});
-
-test("unknown creation only unlocks chat in a different, verified session", () => {
-  const unknown = { ...fresh(), phase: "unknown" as const };
-  expect(newSessionBlocksChat(unknown, null)).toBe(true);
-  expect(newSessionBlocksChat(unknown, "source")).toBe(true);
-  expect(newSessionBlocksChat(unknown, "target")).toBe(false);
-  expect(newSessionBlocksChat(fresh(), "target")).toBe(true);
-});
-
-test("creation confirmation alone does not imply that target data is ready", () => {
-  const pending = actionReply(fresh(), result);
-  expect(observeNewSession(pending, "target", false)).toMatchObject({ phase: "accepted" });
-});
+const fresh = (): PendingSessionAction => ({ id: "request", sessionId: "source", action: "session_compact", phase: "pending", startedAt: 1 });
+const result = { protocol_version: 2 as const, type: "action_ok" as const, target_channel_id: "channel", in_reply_to: "request", action: "session_compact" as const, phase: "completed" as const };
 
 test("mismatched id or action cannot settle a pending operation", () => {
   const pending = fresh();
@@ -82,7 +45,6 @@ test("correlated errors settle unknown operations, without inventing rollback st
 
 test("scope cancellation makes duplicate and late replies inert", () => {
   expect(actionReply(null, result)).toBeNull();
-  expect(observeNewSession(null, "target", true)).toBeNull();
 });
 
 function runItem(group: string, end = false): TimelineViewItem {

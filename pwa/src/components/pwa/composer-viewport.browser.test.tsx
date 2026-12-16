@@ -62,7 +62,7 @@ async function renderWorkspace(initialDraft = "", withQueue = false) {
             draft={draft} onDraftChange={setDraft} onSend={() => {}} onStop={() => {}} onAddFiles={() => {}} onRemoveAttachment={() => setAttachment(null)} onRetryAttachment={() => {}}
             commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
             commands={withQueue ? longCommandList : undefined}
-            onNewSession={() => {}} onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
+            onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
             queuedDrawer={withQueue ? <QueuedMessages items={Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }))} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
           /></div>
         </main>

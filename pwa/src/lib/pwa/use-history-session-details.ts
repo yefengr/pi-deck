@@ -12,7 +12,6 @@ type Options = {
   helloRequestRef: MutableRef<string | null>;
   onSaved: () => Promise<void>;
   onError: (message: string) => void;
-  replacingSession: boolean;
 };
 
 function endpointSessionDetails(endpoint: PwaEndpointRecord): TimelineSessionDetails {
@@ -22,7 +21,7 @@ function endpointSessionDetails(endpoint: PwaEndpointRecord): TimelineSessionDet
 }
 
 /** 发现元数据只提供诊断信息，真正的会话名只接受会话或控制层报告。 */
-export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, helloRequestRef, onSaved, onError, replacingSession }: Options) {
+export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, helloRequestRef, onSaved, onError }: Options) {
   const endpointRef = useRef(endpoint);
   const callbacksRef = useRef({ onSaved, onError });
   const epochRef = useRef(0);
@@ -43,12 +42,14 @@ export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, hel
     if (scheduledDetailsRef.current.get(key) === signature) return;
     scheduledDetailsRef.current.set(key, signature);
     const epoch = epochRef.current;
+    const generation = getPwaDatabase().sessions.get(key).then(row => row?.cacheGeneration).catch(() => undefined);
     // 顺序写入，避免旧值的异步保存晚于新值落盘。
     pendingRef.current = pendingRef.current.then(async () => {
-      if (epoch !== epochRef.current) return;
+      const expected = await generation;
+      if (!expected || epoch !== epochRef.current) return;
       const db = getPwaDatabase();
       await db.transaction("rw", [db.devices, db.sessions], async () => {
-        if (!await db.devices.get(makePwaDeviceId(scope.deviceId))) return;
+        if (!await db.devices.get(makePwaDeviceId(scope.deviceId)) || (await db.sessions.get(key))?.cacheGeneration !== expected) return;
         await saveTimelineSessionDetails(scope, details);
       });
       if (epoch === epochRef.current) await callbacksRef.current.onSaved();
@@ -62,16 +63,19 @@ export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, hel
   useEffect(() => {
     endpointRef.current = endpoint;
     const scope = runtimeRef.current.currentScope;
-    if (scope && !replacingSession) rememberSessionDetails(scope);
-  }, [endpoint, runtimeRef, rememberSessionDetails, replacingSession]);
+    if (scope) rememberSessionDetails(scope);
+  }, [endpoint, runtimeRef, rememberSessionDetails]);
 
   const rememberSessionName = useCallback((scope: PersistedTimelineScope, name: string | undefined, isCurrent: () => boolean) => {
     const epoch = epochRef.current;
+    const key = makeTimelineScopeId(scope);
+    const generation = getPwaDatabase().sessions.get(key).then(row => row?.cacheGeneration).catch(() => undefined);
     pendingRef.current = pendingRef.current.then(async () => {
-      if (epoch !== epochRef.current || !isCurrent()) return;
+      const expected = await generation;
+      if (!expected || epoch !== epochRef.current || !isCurrent()) return;
       const db = getPwaDatabase();
       await db.transaction("rw", [db.devices, db.sessions], async () => {
-        if (!await db.devices.get(makePwaDeviceId(scope.deviceId)) || !isCurrent()) return;
+        if (!await db.devices.get(makePwaDeviceId(scope.deviceId)) || (await db.sessions.get(key))?.cacheGeneration !== expected || !isCurrent()) return;
         await saveTimelineSessionName(scope, name);
       });
       if (epoch === epochRef.current) await callbacksRef.current.onSaved();

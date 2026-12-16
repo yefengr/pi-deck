@@ -1,8 +1,8 @@
 import { expect, test as base, type Page } from "playwright/test";
 
 const DATABASE_NAME = "pi-deck";
-// Dexie schema v14 对应原生 IndexedDB version 140。
-const DATABASE_VERSION = 140;
+// Dexie schema v15 对应原生 IndexedDB version 150。
+const DATABASE_VERSION = 150;
 const FIXTURE_RELAY_URL = "http://127.0.0.1:9";
 const FIXTURE_DEVICE_ID = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const FIXTURE_ENDPOINT_ID = "e2e-old-process";

@@ -2,13 +2,17 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import { TimelineEventFragmentAssembler } from "@/lib/pwa/timeline-transfer";
 import { TimelineHistoryLoader, TIMELINE_PAGE_SIZE } from "@/lib/pwa/timeline-history-loader";
+import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
 import { TimelineLocalPager } from "@/lib/pwa/timeline-local-pager";
+import type { ManagedHistoryView } from "./read-worktree-history";
 import { TimelineReadingWindow, type ReadingSlice } from "./timeline-reading-window";
+import { markOf } from "./timeline-reading";
+import { positionKey } from "./session-position-store";
 import { TimelineRuntime, type TimelinePreviewTarget, type TimelineScope, type TimelineRuntimeChange, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { TIMELINE_RECENT_LIMIT } from "@/lib/pwa/timeline-reconnect";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
 import { StreamDisplayScheduler } from "@/lib/pwa/stream-display-scheduler";
-import { clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
+import { bindLiveHistory, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
 import { beginTimelinePersistenceEpoch, enqueueTimelinePersistence } from "@/lib/pwa/timeline-persistence";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { leftQueueIntoTimeline, queuedMessageSnapshot } from "@/lib/pwa/queued-message-display";
@@ -45,40 +49,52 @@ function sameFormalEvents(left: readonly TimelineEvent[], right: readonly Timeli
 function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, onBranchMismatch }: StartLiveOptions,
   knownStale: boolean, current: () => boolean, report: (message: string) => void) {
   let verified = false;
-  let checkpoint: TimelineBranchCheckpoint | null = null;
-  const latest = knownStale ? Promise.resolve(null) : latestTimelineEvent(scope).catch(() => null);
-  const stale = latest.then(event => knownStale || (event?.event_seq ?? 0) > headSeq);
+  let head: { event: TimelineEvent | null; stale: boolean } | undefined;
+  const readHead = async (budget: HistoryReadBudget) => {
+    if (head) return head;
+    const event = knownStale ? null : await budget.run(() => latestTimelineEvent(scope).catch(() => null));
+    head = { event, stale: knownStale || (event?.event_seq ?? 0) > headSeq };
+    return head;
+  };
+  // 清理仅随握手排队一次，重试不能删掉握手之后收到的实时事件。
   if (!knownStale) {
     void enqueueTimelinePersistence(runtime, epoch, () => discardTimelineEventsAfter(scope, headSeq)).catch(() => {
       if (current()) report("Could not update local history.");
     });
   }
-  const ready = knownStale ? Promise.resolve(false) : enqueueTimelinePersistence(runtime, epoch, async () => {
-    checkpoint = await ensureTimelineBranchCheckpoint(scope).catch(async () => {
-      const event = await latest;
-      return event?.event_seq === undefined ? null : { eventSeq: event.event_seq, eventId: event.event_id };
-    });
-  }).catch(() => false);
+  const register = (budget: HistoryReadBudget) => {
+    let mark: TimelineBranchCheckpoint | null | undefined;
+    // 等待也要在写队列内限时。旧查询迟到时不能占着队列，或改写重试的检查点。
+    const ready = enqueueTimelinePersistence(runtime, epoch, async () => {
+      mark = await budget.run(() => ensureTimelineBranchCheckpoint(scope));
+    }).catch(error => !(error instanceof HistoryBudgetExceeded));
+    return { ready, get mark() { return mark; } };
+  };
+  let registration: ReturnType<typeof register> | undefined;
   return {
-    stale,
-    latest,
+    prepare(budget: HistoryReadBudget) {
+      const result = readHead(budget);
+      if (!knownStale && !verified && registration?.mark === undefined) registration = register(budget);
+      return result;
+    },
     async cached(target: StoreScope, { start, end }: { start: number; end: number }, changed: () => void) {
-      if ((await stale && runtime.replacing) || (!verified && (await latest || checkpoint))) return [];
+      if (!head || (head.stale && runtime.replacing) || (!verified && (head.event || registration?.mark))) return [];
       return loadTimeline(target, changed, { start, end, limit: end - start + 1 });
     },
-    async verify(loader: TimelineHistoryLoader, onChecking: () => void) {
+    async verify(loader: TimelineHistoryLoader, budget: HistoryReadBudget, onChecking: () => void) {
       if (verified) return true;
-      await ready;
-      const obsolete = await stale;
-      if (!current()) return false;
-      const mark = checkpoint;
-      if (!obsolete && mark) {
+      const pending = registration;
+      if (pending && !await budget.run(() => pending.ready)) return false;
+      if (!head || !current()) return false;
+      // 登记失败时仍用本次握手的本地末条核验；不要在写队列内等待可能超时的末条查询。
+      const mark = pending?.mark === undefined ? markOf(head.event ?? undefined) : pending.mark;
+      if (!head.stale && mark) {
         if (mark.eventSeq > headSeq) { onBranchMismatch(); return false; }
         onChecking();
-        const remoteId = await loader.fetchEventId(mark.eventSeq);
+        const remoteId = await loader.fetchEventId(mark.eventSeq, budget);
         if (!remoteId || !current()) return false;
         if (remoteId !== mark.eventId) { onBranchMismatch(); return false; }
-        await clearTimelineBranchCheckpoint(scope, mark).catch(() => {});
+        await budget.run(() => enqueueTimelinePersistence(runtime, epoch, () => clearTimelineBranchCheckpoint(scope, mark)).catch(() => {}));
       }
       verified = true;
       return current();
@@ -93,6 +109,22 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const [history, setHistory] = useState<TimelineHistoryState | null>(null);
   const [catchupFailed, setCatchupFailed] = useState(false);
   const [catchingUp, setCatchingUp] = useState(false);
+  const [initialBudget, setInitialBudget] = useState<HistoryReadBudget>();
+  const previewBudget = useRef<HistoryReadBudget | undefined>(undefined);
+  const historyEntryBudget = useRef<{ key: string; budget: HistoryReadBudget; claimed: boolean } | null>(null);
+  const claimHistoryEntryBudget = useCallback((target: TimelinePreviewTarget, renew = false) => {
+    const key = positionKey(target);
+    const entry = historyEntryBudget.current;
+    // 首次远端核验接续本地预览；重试和新控制连接不能再消费上一轮已经认领的预算。
+    if (!renew && entry?.key === key && !entry.claimed) {
+      entry.claimed = true;
+      return entry.budget;
+    }
+    const budget = new HistoryReadBudget();
+    historyEntryBudget.current = { key, budget, claimed: true };
+    setInitialBudget(budget);
+    return budget;
+  }, []);
   const [quietCatchup, setQuietCatchup] = useState(false);
   const [runtime] = useState(() => new TimelineRuntime());
   const runtimeRef = useRef(runtime);
@@ -190,18 +222,19 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     clearRecoveryFailure?.();
   }, [clearRecoveryFailure, reading, releaseEarlier, setEarlierFailed]);
 
-  const finishReplacement = useCallback(async (generation: number, epoch: number, replace: boolean, append: boolean): Promise<boolean> => {
+  const finishReplacement = useCallback(async (generation: number, epoch: number, replace: boolean, append: boolean, budget: HistoryReadBudget): Promise<boolean> => {
     while (generation === contextGenerationRef.current && runtime.replacing) {
       const scope = runtime.currentScope;
       if (!scope) return false;
       const stagedEvents = append ? runtime.stagedEvents() : runtime.formalEvents();
       try {
         if (!append || stagedEvents.length) {
-          const persisted = await enqueueTimelinePersistence(runtime, epoch, () => replace
-            ? replaceTimelineEvents(scope, stagedEvents) : mergeTimelineEvents(scope, stagedEvents));
+          const persisted = await budget.run(() => enqueueTimelinePersistence(runtime, epoch, () => replace
+            ? replaceTimelineEvents(scope, stagedEvents) : mergeTimelineEvents(scope, stagedEvents)));
           if (!persisted) return false;
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof HistoryBudgetExceeded) return false;
         if (generation === contextGenerationRef.current) reportRecoveryFailure("Could not update local history.");
         return false;
       }
@@ -230,7 +263,9 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     branchGate.current = "preparing";
     const force = forceAuthoritativeReplacementRef.current;
     forceAuthoritativeReplacementRef.current = false;
-    const epoch = beginTimelinePersistenceEpoch(runtime);
+    const epoch = beginTimelinePersistenceEpoch(runtime, bindLiveHistory(scope));
+    const entryBudget = previewBudget.current ?? new HistoryReadBudget();
+    previewBudget.current = undefined;
     const pending = reading.begin(scope, force);
     const prepared = runtime.prepareLive(scope, headSeq);
     const { plan } = prepared;
@@ -269,21 +304,21 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     }
     // 已有正文先隔离新帧；空白首开可先展示权威最近页。重试只重做失败的阶段。
     let loaded = plan.startSeq === null, located = false, committed = false;
-    const verify = () => branch.verify(loader, () => { if (current()) branchGate.current = "checking"; });
-    const synchronize = async () => {
-      const stale = await branch.stale;
+    const synchronize = async (budget: HistoryReadBudget) => {
+      const verify = () => branch.verify(loader, budget, () => { if (current()) branchGate.current = "checking"; });
+      const { stale, event } = await branch.prepare(budget);
       if (!current()) return false;
       if (stale && plan.mode === "append" && plan.earliestSeq !== null) { onBranchMismatch(); return false; }
       // 若本地末条落入首屏，先核对再合并，避免同序号换支时写入冲突挡住核验。
-      const cachedHead = (await branch.latest)?.event_seq ?? 0;
-      if (!current() || ((protect || cachedHead >= (plan.startSeq ?? Infinity)) && !await verify())) return false;
-      if (!loaded && plan.startSeq !== null) loaded = await loader.loadRange(plan.startSeq, plan.endSeq);
+      const cachedHead = event?.event_seq ?? 0;
+      if ((protect || cachedHead >= (plan.startSeq ?? Infinity)) && !await verify()) return false;
+      if (!loaded && plan.startSeq !== null) loaded = await loader.loadRange(plan.startSeq, plan.endSeq, budget);
       if (!loaded || !current()) return false;
-      if (!located) located = await reading.prepare({ loader, head: headSeq, mismatch: onBranchMismatch, apply: applyTimelineChange, save }, pending, stale);
+      if (!located) located = await reading.prepare({ loader, head: headSeq, mismatch: onBranchMismatch, apply: applyTimelineChange, save }, pending, stale, budget);
       if (!located || !current()) return false;
       if (!committed) {
         if (runtime.replacing) {
-          if (!await finishReplacement(generation, epoch, stale, append) || !current()) return false;
+          if (!await finishReplacement(generation, epoch, stale, append, budget) || !current()) return false;
           onHistoryChanged();
         }
         reading.finish();
@@ -295,8 +330,12 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       }
       return verify();
     };
-    const attempt = async (): Promise<boolean> => {
-      const succeeded = await synchronize();
+    const attempt = async (budget = new HistoryReadBudget()): Promise<boolean> => {
+      setInitialBudget(budget);
+      const succeeded = await synchronize(budget).catch(error => {
+        if (error instanceof HistoryBudgetExceeded) return false;
+        throw error;
+      });
       if (!current()) return false;
       catchingUpRef.current = false;
       setCatchingUp(false);
@@ -312,7 +351,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       }
       return succeeded;
     };
-    void attempt();
+    void attempt(entryBudget);
     return plan;
   }, [applyTimelineChange, attachEarlier, clearRecoveryFailure, disposeLoader, earlierHandlers, finishReplacement, reading, renderChange, reportHistoryFailure, reportRecoveryFailure, runtime, streamDisplay]);
 
@@ -326,17 +365,17 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [setEarlierFailed]);
 
   const { busy: earlierBusy, request: requestEarlier } = earlier;
-  const loadEarlier = useCallback(() => {
+  const loadEarlier = useCallback((budget?: HistoryReadBudget) => {
     if (!earlierSourceRef.current || earlierBusy || pendingEarlier.current) return;
     if (failedCatchupRef.current) { void retryCatchup(); return; }
     if (branchGate.current === "checking" && !slice) {
-      pendingEarlier.current = requestEarlier;
+      pendingEarlier.current = () => requestEarlier(budget);
       setQueuedEarlier(true);
       return;
     }
     if (branchGate.current !== "ready" || catchingUpRef.current) return;
-    if (slice) reading.request("earlier");
-    else requestEarlier();
+    if (slice) reading.request("earlier", budget);
+    else requestEarlier(budget);
   }, [earlierBusy, earlierSourceRef, reading, requestEarlier, retryCatchup, slice]);
 
   const disconnect = useCallback(() => {
@@ -362,6 +401,10 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
 
   const leaveTarget = useCallback(() => {
     previewTokenRef.current++;
+    previewBudget.current = undefined;
+    historyEntryBudget.current = null;
+    setInitialBudget(undefined);
+    setQuietCatchup(false);
     forceAuthoritativeReplacementRef.current = false;
     reading.leave();
     if (runtime.readOnlyView) { contextGenerationRef.current++; disposeLoader(); }
@@ -382,29 +425,51 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const token = leaveTarget();
     applyTimelineChange(runtime.detachLive(), true);
     if (!preview) return;
-    void reading.preview(preview, () => token === previewTokenRef.current).then(change => {
-      if (change && token === previewTokenRef.current) applyTimelineChange(change, true);
+    const budget = previewBudget.current = new HistoryReadBudget();
+    setInitialBudget(budget);
+    void reading.preview(preview, () => token === previewTokenRef.current, budget).then(change => {
+      if (change && token === previewTokenRef.current) {
+        setQuietCatchup(true);
+        applyTimelineChange(change, true);
+      }
     });
   }, [applyTimelineChange, leaveTarget, reading, runtime]);
 
   /** 多读一条判断是否到头，附件关联独立按索引查询，不扫描全部本地历史。 */
-  const openHistory = useCallback(async (target: TimelinePreviewTarget, shown = TIMELINE_RECENT_LIMIT, onHistoryChanged?: () => void): Promise<"ready" | "error" | null> => {
+  const openHistory = useCallback(async (target: TimelinePreviewTarget, shown = TIMELINE_RECENT_LIMIT,
+    onHistoryChanged?: () => void, incoming?: ManagedHistoryView): Promise<"ready" | "error" | null> => {
+    const managed = incoming && reading.handoff(target, incoming);
     const token = leaveTarget();
-    applyTimelineChange(runtime.showReadOnly([]), true);
-    setHistory({ status: "loading", events: [] });
+    if (!managed) {
+      applyTimelineChange(runtime.showReadOnly([]), true);
+      setHistory({ status: "loading", events: [] });
+    }
     const current = () => token === previewTokenRef.current;
     const scope = { ...target, leafId: null };
     const limit = Math.min(TIMELINE_PAGE_SIZE, Math.max(shown, TIMELINE_RECENT_LIMIT)) + 1;
-    const related = new Map<string, TimelineEvent>();
+    const budget = managed?.budget ?? new HistoryReadBudget();
+    historyEntryBudget.current = { key: positionKey(target), budget, claimed: !!managed };
+    setInitialBudget(budget);
+    setQuietCatchup(!managed);
+    const related = managed?.related ?? new Map<string, TimelineEvent>();
     const historyView = (rows: TimelineEvent[]): TimelineHistoryState => ({ status: "ready", events: rows, related: [...related.values()] });
     try {
-      const events = await loadTimeline(scope, onHistoryChanged, { limit, related });
+      const events = managed?.latest ?? await budget.run(() => loadTimeline(scope, onHistoryChanged, { limit, related }));
+      if (!managed) budget.consumeEvents(events.length);
       if (!current()) return null;
       const attachPage = (rows: TimelineEvent[], count: number, more: boolean) => {
+        let localTruncated = false;
         const pager = new TimelineLocalPager({
           events: rows, shown: count,
-          readBefore: more ? async (end) => {
-            const page = await loadTimeline(scope, undefined, { end, limit: TIMELINE_PAGE_SIZE + 1, related });
+          hasMoreBefore: page => managed?.source.active ? (page[0]?.event_seq ?? 1) > 1 : page.length > TIMELINE_PAGE_SIZE || localTruncated,
+          readBefore: more ? async (end, edge, round) => {
+            const remote = managed?.source.active;
+            const count = Math.min(TIMELINE_PAGE_SIZE + 1, round.remainingEvents);
+            if (!count) throw new Error("History read budget exceeded");
+            const page = remote ? await managed.source.adjacent(edge, "earlier", related, undefined, round)
+              : await round.run(() => loadTimeline(scope, undefined, { end, limit: count, related }));
+            if (!remote) round.consumeEvents(page.length);
+            localTruncated = !remote && page.length === count && count <= TIMELINE_PAGE_SIZE && (page[0]?.event_seq ?? 1) > 1;
             if (current()) setHistory(state => state && historyView([...page, ...state.events]));
             return page;
           } : undefined,
@@ -413,24 +478,30 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
         attachEarlier(pager);
         return pager.initialEvents();
       };
-      const initial = attachPage(events, Math.max(shown, TIMELINE_RECENT_LIMIT), events.length >= limit);
-      await reading.history(target, initial, current, related, joined => {
+      const initial = managed ? attachPage(events, events.length, (events[0]?.event_seq ?? 1) > 1)
+        : attachPage(events, Math.max(shown, TIMELINE_RECENT_LIMIT), events.length >= limit);
+      const pendingAnchor = reading.history(target, initial, current, related, joined => {
         if (!current()) return;
         releaseEarlier();
         attachPage(joined, joined.length, (joined[0]?.event_seq ?? 1) > 1);
         setHistory(historyView(joined));
         applyTimelineChange(runtime.showReadOnly(joined), true);
-      });
+      }, budget, managed);
+      // 锚点已就绪时同步提交分页状态和正文，避免先撤掉顶部缺口提示、下一帧才恢复阅读位置。
+      if (pendingAnchor) await pendingAnchor;
       if (!current()) return null;
       applyTimelineChange(runtime.showReadOnly(initial), true);
       setHistory(historyView(events));
       return "ready";
     } catch {
       if (!current()) return null;
+      // 锚点查询也可能在最近页已建立分页器后超时，未恢复的页面不得继续前插。
+      releaseEarlier();
+      setHasEarlierState(false);
       setHistory({ status: "error", events: [] });
       return "error";
     }
-  }, [applyTimelineChange, attachEarlier, earlierHandlers, leaveTarget, reading, releaseEarlier, runtime]);
+  }, [applyTimelineChange, attachEarlier, earlierHandlers, leaveTarget, reading, releaseEarlier, runtime, setHasEarlierState]);
 
   const historyShownCount = useCallback((): number | null => {
     const source = earlierSourceRef.current;
@@ -456,10 +527,11 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     loadLater: () => reading.request("later"),
     displayPending, reportQueueCommit, queueSnapshotReady, lastSyncedAt, setLastSyncedAt,
     hasEarlier: slice ? slice.earlier : earlier.hasEarlier || earlier.holding || catchupFailed,
+    initialBudget, cachedPreview: quietCatchup,
     catchupLoading: catchingUp && !quietCatchup,
     loadingEarlier: slice ? slice.busy === "earlier" : queuedEarlier || earlier.busy || (catchingUp && !quietCatchup),
     loadEarlierFailed: slice ? slice.failed === "earlier" : earlier.failed || catchupFailed,
-    history, openHistory, historyShownCount, catchupFailed, catchingUp, runtimeRef, historyLoaderRef,
+    history, openHistory, claimHistoryEntryBudget, historyShownCount, catchupFailed, catchingUp, runtimeRef, historyLoaderRef,
     fragmentAssemblerRef, applyTimelineChange, startLive, retryCatchup, loadEarlier, disconnect, invalidateScope, clearTimeline, switchLive,
     ...viewport,
     receiveRealtimeOutput: noteOutput,

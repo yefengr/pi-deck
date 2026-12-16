@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   composer, desktopNavigation, finishPairing, firstMessageInput, firstMessageSend, inner, lostStartTimeout, observeWire, pairPage,
-  prepareContext, renewSession, reply, seedReadOnlyHistory, selectSession, sessionRows, startLiveSession, startWorld, submitFirstMessage,
+  prepareContext, reply, seedReadOnlyHistory, selectSession, sessionRows, startLiveSession, startWorld, submitFirstMessage,
   type Wire,
 } from "./fixture";
 
@@ -80,6 +80,11 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     const secondNav = desktopNavigation(second);
     const secondOnline = sessionRows(secondNav, "online");
     await expect(secondOnline).toHaveCount(1);
+    // 启动结果未确认留下的是独立首发草稿，不是 A 的会话草稿。
+    await secondNav.getByTestId("chat-new").click();
+    await expect(firstMessageInput(second)).toHaveValue(LOST_DRAFT);
+    const freshDraft = "另一端预留的首发草稿";
+    await firstMessageInput(second).fill(freshDraft);
     await Promise.all([nav, secondNav].map((navigation) => navigation.getByTestId("chat-refresh").click()));
     await expect(online).toHaveCount(1);
     await expect(secondOnline).toHaveCount(1);
@@ -114,20 +119,69 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await expect(reply(page)).toBeVisible();
     expect(sent("user_message")).toHaveLength(1);
 
-    // 另一标签在同一 Worker 内换代；刷新后旧历史和新在线会话必须分开。
+    // 两个标签都在 A；只有发起新建的标签进入 B。旧槽位不能被覆盖或收到换代通知。
     await selectSession(secondOnline);
     await expect(reply(second)).toBeVisible();
-    const renewed = await renewSession(second, world, secondWire);
-    await nav.getByTestId("chat-new").click();
+    const draft = "仅留在 A 的草稿";
+    await composer(page).fill(draft);
+    const before = wire.received.length;
+    await secondNav.getByTestId("chat-new").click();
+    await expect(firstMessageInput(second)).toHaveValue(freshDraft);
+    expect(secondWire.sent.map(inner).filter((frame) => frame?.type === "start_slot")).toHaveLength(0);
+    expect((await world.cli("status")).active_workers).toBe(1);
+    const promptB = "另一端的新话题";
+    await startLiveSession(second, secondWire, promptB);
+    const slots = await world.cli("ps");
+    expect(slots).toHaveLength(2);
+    const bSlot = slots.find((slot: { slot_id: string }) => slot.slot_id !== resumed.slot_id);
+    expect(bSlot.session_id).not.toBe(resumed.session_id);
+    expect(bSlot.runtime_instance_id).not.toBe(resumed.runtime_instance_id);
+    expect((await world.cli("status")).active_workers).toBe(2);
     await nav.getByTestId("chat-refresh").click();
+    await expect(online).toHaveCount(2);
+    await expect(composer(page)).toHaveValue(draft);
+    await expect(page.locator(".pwa-message-list")).toContainText(LOST_DRAFT);
+    await expect(page.locator(".pwa-message-list")).not.toContainText(promptB);
+    await expect(second.locator(".pwa-message-list")).not.toContainText(LOST_DRAFT);
+    expect(wire.received.slice(before).map(inner).filter((frame) => frame?.reason === "session_replaced")).toEqual([]);
+
+    // A 的未发送内容仍由原实例持有，允许继续投递；显式停止后会分配新的运行代。
+    await page.locator(".pwa-composer-send").click();
+    await expect(reply(page)).toHaveCount(2);
+    await expect(second.locator(".pwa-message-list")).not.toContainText(draft);
+    expect(sent("user_message").at(-1)).toMatchObject({ session_id: resumed.session_id, text: draft });
+    const rowA = online.filter({ hasText: LOST_DRAFT });
+    await rowA.hover();
+    await rowA.getByRole("button", { name: "会话操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
+    await expect(stopped).toHaveCount(1);
+    await expect(page.getByTestId("chat-resume")).toBeEnabled();
+    await page.getByTestId("chat-resume").click();
+    await expect(online).toHaveCount(2);
+    await expect(composer(page)).toBeEditable();
+    await expect(page.locator(".pwa-message-list")).toContainText(draft);
+    await expect(page.locator(".pwa-message-list")).not.toContainText(promptB);
+    await expect(second.locator(".pwa-message-list")).toContainText(promptB);
+    await expect(composer(second)).toHaveValue("");
+    expect(await world.cli("ps")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slot_id: first.slot_id, session_id: first.session_id }),
+      expect.objectContaining({ slot_id: bSlot.slot_id, session_id: bSlot.session_id, runtime_instance_id: bSlot.runtime_instance_id }),
+    ]));
+
+    // 模拟旧版留下的本地片段：同一 session_id 在别的槽位出现，不能赋予这份缓存恢复或发送能力。
+    await seedReadOnlyHistory(page, world.device, first.slot_id, bSlot.session_id);
+    await nav.getByTestId("chat-new").click();
+    await page.reload();
     const oldHistory = sessionRows(nav, "history_only");
     await expect(oldHistory).toHaveCount(1);
     await selectSession(oldHistory);
-    await expect(reply(page)).toBeVisible();
+    await expect(page.locator(".pwa-message-list")).toContainText("本地只读回归样本");
     await expect(page.getByTestId("chat-resume")).toHaveCount(0);
-    await selectSession(online);
-    await expect.poll(() => received("session_ready").some((frame) => frame?.session_id === renewed.session_id)).toBe(true);
-    await expect(reply(page)).toHaveCount(0);
+    await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
+    await selectSession(online.filter({ hasText: promptB }));
+    await expect.poll(() => received("session_ready").some((frame) => frame?.session_id === bSlot.session_id)).toBe(true);
+    await expect(page.locator(".pwa-message-list")).toContainText(promptB);
+    await expect(page.locator(".pwa-message-list")).not.toContainText("本地只读回归样本");
     await Promise.all([nav, secondNav].map((navigation) => navigation.getByTestId("chat-new").click()));
 
     const owners = await world.cli("owners"); await world.cli("revoke", owners[0].short_id);
@@ -151,7 +205,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await expect(page.locator(".pwa-message-list").getByText("本地只读回归样本", { exact: true })).toBeVisible();
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
     expect(sent("session_hello")).toHaveLength(helloBeforeHistory);
-    expect(sent("resume_slot")).toHaveLength(1);
+    expect(sent("resume_slot")).toHaveLength(2);
     await page.screenshot({ path: "test-results/host/history.png", fullPage: true });
   } finally { await context.close(); await world.cleanup(); }
 });

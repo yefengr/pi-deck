@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
 import type { SequencedTimelineEvent, TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { TimelineHistoryLoader, type TimelineHistoryLoaderOptions } from "./timeline-history-loader";
+import { HistoryReadBudget } from "./history-read-budget";
 import type { TimelineScope } from "./timeline-runtime";
 
 type Deferred<T> = {
@@ -105,26 +106,180 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("history recovery accepts continuing valid chunks beyond the old total timeout", async () => {
+test.each(["earlier", "live", "reading"] as const)("%s resumes one-event responses across bounded rounds", async mode => {
+  const sent: SessionSyncFrame[] = [];
+  const persist = vi.fn(async () => {});
+  const { loader, onPage } = createHarness({ headSeq: 160, persist, send: frame => {
+    if (frame.type !== "session_sync") return false;
+    sent.push(frame);
+    loader.receive(historyFrame(frame.id, numberedEvents(frame.before! - 1, 1)));
+    return true;
+  } });
+  const read = () => mode === "earlier" ? loader.loadEarlier() : mode === "live" ? loader.loadRange(131, 160) : loader.fetchRange(131, 160);
+  const first = await read();
+  expect(sent.length).toBe(8);
+  if (mode === "earlier") {
+    expect(first).toBe(true);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(numberedEvents(153, 8));
+    expect(await read()).toBe(true);
+    expect(onPage).toHaveBeenLastCalledWith(numberedEvents(145, 8));
+    return;
+  }
+  expect(first).toBe(mode === "live" ? false : null);
+  await read();
+  await read();
+  expect(onPage).not.toHaveBeenCalled();
+  expect(persist).not.toHaveBeenCalled();
+  const final = await read();
+  expect(sent.map(frame => frame.before)).toEqual(Array.from({ length: 30 }, (_, i) => 161 - i));
+  if (mode === "live") {
+    expect(final).toBe(true);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(numberedEvents(131, 30));
+  } else expect(final).toEqual(numberedEvents(131, 30));
+});
+
+test.each(["cache", "network", "persist"] as const)("%s wait ends at the shared deadline", async stage => {
   vi.useFakeTimers();
-  const harness = createHarness({ timeoutMs: 15_000 });
-  const operation = harness.loader.loadEarlier();
+  const { loader, onPage, onError } = createHarness({ timeoutMs: 15_000,
+    load: () => stage === "cache" ? new Promise(() => {}) : Promise.resolve(stage === "network" ? [] : numberedEvents()),
+    persist: () => new Promise(() => {}),
+  });
+  const budget = new HistoryReadBudget();
+  await vi.advanceTimersByTimeAsync(1_610);
+  const page = loader.loadEarlier(undefined, budget);
+  await vi.advanceTimersByTimeAsync(3_389);
+  expect(onError).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(await page).toBe(false);
+  expect(onPage).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("history recovery renews the idle timeout within the shared deadline and counts multi-frame events once", async () => {
+  vi.useFakeTimers();
+  const budget = new HistoryReadBudget();
+  const harness = createHarness({ timeoutMs: 3_000 });
+  const operation = harness.loader.loadEarlier(undefined, budget);
   await flushMicrotasks();
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   harness.loader.receive({
     protocol_version: 2, type: "session_history_chunk", target_channel_id: scope.channelId,
     in_reply_to: "request-1", session_id: scope.sessionId, leaf_id: scope.leafId,
     chunk_index: 0, events: numberedEvents(1, 40), fragments: [], final_chunk: false,
   });
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   harness.loader.receive({
     protocol_version: 2, type: "session_history_chunk", target_channel_id: scope.channelId,
     in_reply_to: "request-1", session_id: scope.sessionId, leaf_id: scope.leafId,
     chunk_index: 1, events: numberedEvents(41, 40), fragments: [], final_chunk: true, eos: true,
   });
   expect(await operation).toBe(true);
+  expect(budget.requests).toBe(1);
+  expect(budget.remainingEvents).toBe(240);
   expect(harness.onError).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("charges the cache, a branch check and truncated responses against the same event limit", async () => {
+  const budget = new HistoryReadBudget();
+  budget.consumeEvents(314);
+  const load = vi.fn(async () => [numberedEvents(76, 1)[0]!, numberedEvents(80, 1)[0]!]);
+  const { loader, sent, onPage } = createHarness({ load });
+  const check = loader.fetchEventId(52, budget);
+  loader.receive(historyFrame("request-1", numberedEvents(52, 1)));
+  expect(await check).toBe("event-52");
+  const earlier = loader.loadEarlier(undefined, budget);
+  await flushMicrotasks();
+  expect(load).toHaveBeenCalledWith(scope, { start: 76, end: 80 });
+  expect(sent[1]).toMatchObject({ before: 80, limit: 3 });
+  loader.receive(historyFrame("request-2", numberedEvents(79, 1)));
+  await flushMicrotasks();
+  expect(sent[2]).toMatchObject({ before: 79, limit: 2 });
+  loader.receive(historyFrame("request-3", numberedEvents(77, 2)));
+  expect(await earlier).toBe(true);
+  expect(onPage).toHaveBeenCalledExactlyOnceWith(numberedEvents(76, 5));
+  expect(budget.requests).toBe(3);
+  expect(budget.remainingEvents).toBe(0);
+  expect(await loader.fetchRange(70, 71, undefined, budget)).toBeNull();
+  expect(sent).toHaveLength(3);
+});
+
+test("queued work can expire or abort without cancelling the active request or issuing late requests", async () => {
+  vi.useFakeTimers();
+  const budget = new HistoryReadBudget();
+  await vi.advanceTimersByTimeAsync(4_900);
+  const { loader, sent, onState } = createHarness({ timeoutMs: 1_000 });
+  const first = loader.fetchEventId(1);
+  const queued = loader.loadEarlier(undefined, budget);
+  const second = loader.fetchRange(2, 4, undefined, budget);
+  const abort = new AbortController();
+  const third = loader.fetchRange(5, 6, abort.signal);
+  abort.abort();
+  expect(await third).toBeNull();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await queued).toBe(false);
+  expect(await second).toBeNull();
+  expect(onState).toHaveBeenLastCalledWith({ hasEarlier: true, loading: false });
+  expect(loader.receive(historyFrame("request-1", numberedEvents(1, 1)))).toBe(true);
+  expect(await first).toBe("event-1");
+  expect(sent).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("retained progress cannot satisfy a different purpose or a new leaf", async () => {
+  let leaf = scope.leafId;
+  const budget = new HistoryReadBudget();
+  budget.consumeEvents(318);
+  const { loader, sent } = createHarness({ currentLeafId: () => leaf });
+  const partial = loader.fetchRange(51, 80, undefined, budget);
+  expect(sent[0]).toMatchObject({ before: 81, limit: 2 });
+  loader.receive(historyFrame("request-1", numberedEvents(79, 2)));
+  expect(await partial).toBeNull();
+  const live = loader.loadRange(51, 80);
+  await flushMicrotasks();
+  expect(sent[1]).toMatchObject({ before: 81, limit: 30 });
+  loader.receive(historyFrame("request-2", numberedEvents(51, 30)));
+  expect(await live).toBe(true);
+  leaf = "new-leaf";
+  const retry = loader.fetchRange(51, 80);
+  expect(sent[2]).toMatchObject({ before: 81, limit: 30, leaf_id: leaf });
+  loader.dispose();
+  expect(await retry).toBeNull();
+});
+
+test("a sparse cache only contributes the contiguous suffix when requests run out", async () => {
+  const budget = new HistoryReadBudget();
+  for (let index = 0; index < 7; index++) budget.beginRequest();
+  const { loader, sent, onPage } = createHarness({ load: async () => [...numberedEvents(1, 2), ...numberedEvents(78, 1), ...numberedEvents(80, 1)] });
+  const first = loader.loadEarlier(undefined, budget);
+  await flushMicrotasks();
+  expect(sent[0]).toMatchObject({ before: 80, limit: 1 });
+  loader.receive(historyFrame("request-1", numberedEvents(79, 1)));
+  expect(await first).toBe(true);
+  expect(onPage).toHaveBeenCalledExactlyOnceWith(numberedEvents(78, 3));
+  const next = loader.loadEarlier();
+  await flushMicrotasks();
+  expect(sent[1]).toMatchObject({ before: 78, limit: 75 });
+  loader.dispose();
+  expect(await next).toBe(false);
+});
+
+test("live recovery times out across continuations and resumes only verified responses", async () => {
+  vi.useFakeTimers();
+  const { loader, sent, onPage } = createHarness({ timeoutMs: 10_000 });
+  const first = loader.loadRange(51, 80);
+  await vi.advanceTimersByTimeAsync(1_610);
+  loader.receive(historyFrame("request-1", numberedEvents(70, 11)));
+  await vi.advanceTimersByTimeAsync(3_390);
+  expect(await first).toBe(false);
+  expect(onPage).not.toHaveBeenCalled();
+  expect(loader.receive(historyFrame("request-2", numberedEvents(51, 19)))).toBe(false);
+  const retry = loader.loadRange(51, 80);
+  expect(sent[2]).toMatchObject({ before: 70, limit: 19 });
+  loader.receive(historyFrame("request-3", numberedEvents(51, 19)));
+  expect(await retry).toBe(true);
+  expect(onPage).toHaveBeenCalledExactlyOnceWith(numberedEvents(51, 30));
 });
 
 function pendingChunk(index = 0): HistoryChunkFrame {
@@ -185,11 +340,11 @@ test.each([0, -1, 1.5, NaN, Infinity])("history recovery falls back from invalid
   const harness = createHarness({ timeoutMs: invalid, maxDurationMs: invalid });
   const operation = harness.loader.loadEarlier();
   await flushMicrotasks();
-  await vi.advanceTimersByTimeAsync(14_999);
+  await vi.advanceTimersByTimeAsync(4_999);
   expect(harness.onError).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(await operation).toBe(false);
-  expect(harness.onError).toHaveBeenLastCalledWith("History request timed out.");
+  expect(harness.onError).toHaveBeenLastCalledWith("History request exceeded its maximum duration.");
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -198,11 +353,11 @@ test("history recovery uses the default hard limit even with continuous progress
   const harness = createHarness({ timeoutMs: 20_000, maxDurationMs: 0 });
   const operation = harness.loader.loadEarlier();
   await flushMicrotasks();
-  for (let index = 0; index < 17; index++) {
-    await vi.advanceTimersByTimeAsync(10_000);
-    harness.loader.receive(pendingChunk(index));
+  for (let index = 0; index < 4; index++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(harness.loader.receive(pendingChunk(index))).toBe(true);
   }
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(await operation).toBe(false);
   expect(harness.onError).toHaveBeenLastCalledWith("History request exceeded its maximum duration.");
   expect(vi.getTimerCount()).toBe(0);

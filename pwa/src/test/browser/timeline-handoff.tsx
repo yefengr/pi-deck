@@ -53,7 +53,7 @@ const composer: ComponentProps<typeof MessageComposer> = {
   isOnline: true, isWorking: false, stopping: false, draft: "", onDraftChange: noop,
   onSend: noop, onStop: noop, onAddFiles: noop, onRemoveAttachment: noop, onRetryAttachment: noop,
   commandModels: [], commandCurrentModel: null, commandCurrentModelFallback: null,
-  commandThinking: "off", commandPendingAction: null, onNewSession: noop, onCompactSession: noop,
+  commandThinking: "off", commandPendingAction: null, onCompactSession: noop,
   onSetModel: noop, onSetThinking: noop, onCommandsOpen: noop,
 };
 

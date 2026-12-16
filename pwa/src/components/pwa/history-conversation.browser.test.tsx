@@ -10,12 +10,14 @@ import { HistoryConversation } from "./workspace-content";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
 import { loadTimeline } from "@/lib/pwa/timeline-store";
 import { SCROLL_IDLE_MS } from "@/lib/pwa/scroll-idle-gate";
 import { useTimeline } from "@/lib/pwa/use-timeline";
 import type { TimelineSessionPosition } from "@/lib/pwa/use-timeline-viewport";
 
 vi.mock("@/lib/pwa/timeline-store", () => ({
+  bindLiveHistory: () => async (write: () => Promise<void>) => { await write(); return true; },
   readAttachments: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
   ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
@@ -34,13 +36,14 @@ function runEnd(seq: number, groupId = `g-${seq}`): TimelineEvent {
 }
 
 let api: ReturnType<typeof useTimeline>;
-type HarnessProps = { height: number; modelName: string | null; thinking: ThinkingLevel };
-function Harness({ height, modelName, thinking }: HarnessProps) {
+type HarnessProps = { height: number; modelName: string | null; thinking: ThinkingLevel; managed?: boolean };
+function Harness({ height, modelName, thinking, managed }: HarnessProps) {
   const channelRef = useRef<PeerChannel | null>(null);
   const timeline = useTimeline({ channelRef, reportHistoryFailure: () => {} });
   useLayoutEffect(() => { api = timeline; });
+  const preview = managed ? { initialBudget: timeline.initialBudget, cachedPreview: timeline.cachedPreview } : {};
   return <main className="pwa-main" style={{ height, display: "flex", flexDirection: "column" }}>
-    <HistoryConversation sourceKey="history-harness" items={timeline.items} readingSlice={timeline.readingSlice} onLoadLater={timeline.loadLater} savedEvents={timeline.history?.events ?? []} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
+    <HistoryConversation sourceKey="history-harness" {...preview} items={timeline.items} readingSlice={timeline.readingSlice} onLoadLater={timeline.loadLater} savedEvents={timeline.history?.events ?? []} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
   </main>;
 }
 
@@ -247,6 +250,109 @@ test.each([390, 1440])("%ipx fills a collapsed tool window before the first visi
     expect(new Set(samples.map(sample => sample.top)).size).toBe(1);
     expect(api.followingOutput).toBe(true);
   } finally { cancelAnimationFrame(frame); await screen.unmount(); }
+});
+
+test("a verified history handoff keeps the reading row fixed from the first commit", async () => {
+  const local = Array.from({ length: 20 }, (_, index) => record(50 + index));
+  vi.mocked(loadTimeline).mockResolvedValueOnce(local);
+  const screen = await renderPwa(<Harness managed height={400} modelName={null} thinking="off" />);
+  try {
+    await api.openHistory(target);
+    const notice = screen.getByText("Earlier records aren't saved in this browser");
+    await expect.element(notice).toBeVisible();
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    userScrollTo(80);
+    await expect.poll(() => api.followingOutput).toBe(false);
+    const row = screen.getByText("Saved record 54", { exact: true });
+    const offset = () => row.element().getBoundingClientRect().top - list().getBoundingClientRect().top;
+    const before = offset();
+    expect(before).toBeGreaterThan(0);
+    expect(before).toBeLessThan(list().clientHeight);
+    api.rememberSessionPosition();
+    const budget = api.initialBudget!;
+    const latest = [...local, record(70)];
+    const source: Pick<ManagedHistorySource, "active" | "adjacent"> = { active: true, adjacent: vi.fn() };
+    // 允许 React 在第一个 await 前提交，不能先撤掉提示、下一帧才恢复正文位置。
+    const opening = flushSync(() => api.openHistory(target, undefined, undefined, {
+      source: source as ManagedHistorySource, budget, related: new Map(), latest,
+      verifiedTail: { event_seq: 69, event_id: "s-69" },
+      record: { ...target, id: "history", leafId: "generation", startedAt: 60, updatedAt: 80, eventCount: latest.length, preview: "Saved record 70" },
+    }));
+    const firstCommit = offset();
+    expect(await opening).toBe("ready");
+    expect(Math.abs(firstCommit - before)).toBeLessThanOrEqual(1);
+    for (let frame = 0; frame < 2; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1);
+    }
+    await expect.element(screen.getByRole("button", { name: "Latest", exact: true })).toBeVisible();
+    expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1);
+    expect(notice.query()).toBeNull();
+    expect(renderedRecords().at(-1)).toBe("Saved record 70");
+    expect(api.followingOutput).toBe(false);
+    expect(api.initialBudget).toBe(budget);
+    expect(loadTimeline).toHaveBeenCalledTimes(1);
+    expect(source.adjacent).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); }
+});
+
+test("an anchor timeout preserves the saved row until a fresh local open restores it", async () => {
+  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+  const slow = Promise.withResolvers<TimelineEvent[]>();
+  try {
+    const key = positionKey(target);
+    const row = projectTimeline([{ kind: "event", event: record(20) }]).entries[0]!.key;
+    const saved = { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 20, eventId: "s-20" } } as const;
+    api.sessionPositions.set(key, saved);
+    const latest = savedRecords(100).slice(-31);
+    vi.mocked(loadTimeline).mockResolvedValueOnce(latest).mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(latest).mockResolvedValueOnce(savedRecords(40).slice(-30));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const opening = api.openHistory(target);
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.useRealTimers();
+    const status = await opening;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(loadTimeline).toHaveBeenCalledTimes(2);
+    api.rememberSessionPosition();
+    expect(api.sessionPositions.get(key)).toEqual(saved);
+    expect(status).toBe("error");
+    expect(api.history?.status).toBe("error");
+    expect(api.hasEarlier).toBe(false);
+    expect(renderedRecords()).toEqual([]);
+
+    expect(await api.openHistory(target)).toBe("ready");
+    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 40");
+    slow.resolve(sequenced([19, 20, 21]));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(renderedRecords().at(-1)).toBe("Saved record 40");
+    expect(api.captureSessionPosition()).toMatchObject({ following: false, anchor: { rowLocator: { key: row } } });
+  } finally { vi.useRealTimers(); slow.resolve([]); await screen.unmount(); }
+});
+
+test("a slow local continuation keeps the reading slice and ignores its late result after retry", async () => {
+  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+  const slow = Promise.withResolvers<TimelineEvent[]>();
+  try {
+    const row = projectTimeline([{ kind: "event", event: record(20) }]).entries[0]!.key;
+    api.sessionPositions.set(positionKey(target), { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 20, eventId: "s-20" } });
+    vi.mocked(loadTimeline).mockResolvedValueOnce(sequenced([80, 81])).mockResolvedValueOnce(sequenced([19, 20, 21]))
+      .mockReturnValueOnce(slow.promise).mockResolvedValueOnce(sequenced([21, 22, 23]));
+    await api.openHistory(target);
+    await expect.poll(() => api.readingSlice).not.toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    api.loadLater();
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.useRealTimers();
+    await expect.poll(() => api.readingSlice?.failed).toBe("later");
+    expect(renderedRecords().at(-1)).toBe("Saved record 21");
+    api.loadLater();
+    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 23");
+    slow.resolve(sequenced([21, 22]));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(renderedRecords().at(-1)).toBe("Saved record 23");
+    expect(api.readingSlice?.failed).toBeUndefined();
+  } finally { vi.useRealTimers(); slow.resolve([]); await screen.unmount(); }
 });
 
 test("a restored local fragment can page up to missing history and down across a saved gap to rejoin the real end", async () => {

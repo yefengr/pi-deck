@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
+import { enableTouch, touchDrag, touchOrigin, touchTap } from "@/test/browser/swipe";
 import { timelineActionHeight } from "@/test/browser/button-height";
 import { MessageList } from "./message-list";
 import { toolHeaderSummary, toolInlineText } from "./tool-presentation";
@@ -95,6 +96,175 @@ async function liveList(initial: TimelineViewItem[], overrides: Partial<ListProp
 function renderMessageList(items: ListProps["items"], overrides: Partial<ListProps> = {}) {
   return renderPwa(<MessageList items={items} hasEarlier={false} listRef={createRef<HTMLDivElement>()} bottomSentinelRef={createRef<HTMLDivElement>()} onScroll={() => {}} onRetryFailed={() => {}} onCheckStatus={() => {}} onCancelQueued={() => {}} {...overrides} />);
 }
+
+const historyRows = (count: number) => Array.from({ length: count }, (_, index) => eventItem({
+  ...assistantEvent, event_id: `body-${index}`, group_id: `body-${index}`, blocks: [{ type: "text", text: `Earlier paragraph ${index}` }],
+}));
+const foldedTail = [...Array.from({ length: 29 }, (_, index) => eventItem({
+  ...toolEvent, event_id: `folded-${index}`, tool_call_id: `folded-${index}`,
+})), runEndItem()];
+
+function continuationVisible(button: Element) {
+  const style = getComputedStyle(button);
+  return style.clipPath === "none" && style.pointerEvents !== "none" && button.getBoundingClientRect().height > 0;
+}
+
+test.each(["wheel", "touch"])("shortened history offers a stable, clickable continuation for %s", async input => {
+  await page.viewport(390, 350);
+  if (input === "touch") await enableTouch();
+  const onLoadEarlier = vi.fn();
+  await liveList(historyRows(12), { cachedPreview: true, hasEarlier: true, onLoadEarlier });
+  const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  const button = list.querySelector<HTMLButtonElement>(".pwa-earlier-button")!;
+  const visible = () => continuationVisible(button);
+  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+  expect(visible()).toBe(false);
+  await page.viewport(1440, 1200);
+  await expect.poll(visible).toBe(true);
+  expect(list.scrollHeight).toBe(list.clientHeight);
+  // 只给正文留足高度，继续按钮自身会撑出滚动条。
+  await page.viewport(1440, 350);
+  await expect.poll(visible).toBe(false);
+  await page.viewport(1440, list.scrollHeight + 4);
+  await expect.poll(visible).toBe(true);
+  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+  if (input === "touch") await touchDrag(touchOrigin(list), 0, 60);
+  else list.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+  for (let frame = 0; frame < 6; frame++) {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(visible()).toBe(true);
+  }
+  expect(onLoadEarlier).not.toHaveBeenCalled();
+  if (input === "touch") await touchTap(touchOrigin(button));
+  else await userEvent.click(button);
+  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(1);
+});
+
+test("collapsing and expanding a process group toggles continuation without paging", async () => {
+  await page.viewport(390, 500);
+  const onLoadEarlier = vi.fn();
+  await liveList(foldedTail, { cachedPreview: true, hasEarlier: true, onLoadEarlier });
+  const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  const visible = () => continuationVisible(list.querySelector(".pwa-earlier-button")!);
+  expect(visible()).toBe(true);
+  await userEvent.click(groupButton());
+  await expect.poll(() => list.scrollHeight).toBeGreaterThan(list.clientHeight);
+  await expect.poll(visible).toBe(false);
+  await userEvent.click(groupButton());
+  await expect.poll(visible).toBe(true);
+  expect(onLoadEarlier).not.toHaveBeenCalled();
+});
+
+test("a scrollable history never exposes a manual fallback at zero after a folded prepend", async () => {
+  await page.viewport(390, 600);
+  const onLoadEarlier = vi.fn();
+  const settings = { hasEarlier: true, onLoadEarlier };
+  const items = [...foldedTail, ...historyRows(70)];
+  const { update } = await liveList(items, settings);
+  const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight * 2);
+  list.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(1);
+  await update(items, { ...settings, loadingEarlier: true });
+  await update([eventItem(toolEvent), ...items], settings);
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect(list.scrollTop).toBe(0);
+  expect(list.querySelector(".pwa-earlier")?.hasAttribute("data-floating")).toBe(true);
+});
+
+test.each([100, 750, 1200])("folded history waits for the first screen at %ims", async delay => {
+  await page.viewport(390, 600);
+  const settings = { hasEarlier: true, onLoadEarlier: vi.fn(), autoLoadEarlier: false };
+  const { update } = await liveList(foldedTail, settings);
+  const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  expect(settings.onLoadEarlier).toHaveBeenCalledTimes(1);
+  await update(foldedTail, { ...settings, loadingEarlier: true });
+  const frames = [];
+  const start = performance.now();
+  while (performance.now() - start < delay) {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    frames.push({ visible: getComputedStyle(groupButton()).visibility === "visible", y: groupButton().getBoundingClientRect().top, skeleton: !!list.querySelector(".pwa-skeleton") });
+  }
+  await update([...historyRows(70), ...foldedTail], { hasEarlier: false });
+  list.scrollTop = list.scrollHeight;
+  const y = groupButton().getBoundingClientRect().top;
+  for (let index = 0; index < 4; index++) {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(groupButton().getBoundingClientRect().top).toBeCloseTo(y, 0);
+  }
+  expect(getComputedStyle(groupButton()).visibility).toBe("visible");
+  expect(frames.find(frame => frame.visible), `final y=${groupButton().getBoundingClientRect().top}`).toBeUndefined();
+  expect(frames.some(frame => frame.skeleton)).toBe(delay > 100);
+});
+
+test.each([false, true])("first records arrive asynchronously on the same source (cached: %s)", async cachedPreview => {
+  const onLoadEarlier = vi.fn();
+  const settings = { sourceKey: "open", hasEarlier: false, onLoadEarlier };
+  const { update } = await liveList([], settings);
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  await update([], { ...settings, loading: true, skeletonVisible: true });
+  expect(onLoadEarlier).not.toHaveBeenCalled();
+  await update(foldedTail, { ...settings, hasEarlier: true, cachedPreview });
+  expect(getComputedStyle(groupButton()).visibility).toBe(cachedPreview ? "visible" : "hidden");
+  expect(onLoadEarlier).toHaveBeenCalledTimes(cachedPreview ? 0 : 1);
+});
+
+test.each([true, false])("cached previews and reading slices remain visible during verification (cached: %s)", async cachedPreview => {
+  const onLoadEarlier = vi.fn();
+  const settings = { hasEarlier: true, onLoadEarlier, cachedPreview, readingSlice: cachedPreview ? null : { items: foldedTail, earlier: true } };
+  const { update } = await liveList(foldedTail, { ...settings, loadingEarlier: true });
+  expect(getComputedStyle(groupButton()).visibility).toBe("visible");
+  await update(foldedTail, { ...settings, cachedPreview: false });
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(getComputedStyle(groupButton()).visibility).toBe("visible");
+  expect(onLoadEarlier).not.toHaveBeenCalled();
+});
+
+test("position restoration cannot page either edge of a reading slice, downward input can", async () => {
+  const items = historyRows(70);
+  const onLoadEarlier = vi.fn();
+  const onLoadLater = vi.fn();
+  const settings = { hasEarlier: true, onLoadEarlier, onLoadLater, readingSlice: { items, earlier: true } };
+  const { update } = await liveList(items, settings);
+  const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+  for (const top of [list.scrollHeight, 0, list.scrollHeight]) {
+    list.scrollTop = top;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }
+  expect(onLoadEarlier).not.toHaveBeenCalled();
+  expect(onLoadLater).not.toHaveBeenCalled();
+  list.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
+  await expect.poll(() => onLoadLater.mock.calls.length).toBe(1);
+  await update(items, { ...settings, readingSlice: { ...settings.readingSlice, failed: "later" } });
+  list.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect(onLoadLater).toHaveBeenCalledOnce();
+});
+
+test("keyboard paging preserves focus during retry and returns it to the list at the start", async () => {
+  const items = historyRows(70);
+  const onLoadEarlier = vi.fn();
+  const settings = { hasEarlier: true, onLoadEarlier };
+  const { update } = await liveList(items, settings);
+  const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  const button = list.querySelector<HTMLButtonElement>(".pwa-earlier-button")!;
+  const y = list.querySelector("[data-viewport-row]")!.getBoundingClientRect().top;
+  list.focus();
+  await userEvent.keyboard("{Tab}");
+  expect(document.activeElement).toBe(button);
+  expect(button.getBoundingClientRect().height).toBeGreaterThan(1);
+  expect(list.querySelector("[data-viewport-row]")!.getBoundingClientRect().top).toBe(y);
+  await userEvent.keyboard("{Enter}");
+  expect(onLoadEarlier).toHaveBeenCalledOnce();
+  await update(items, { ...settings, loadingEarlier: true });
+  await update(items, { ...settings, loadEarlierFailed: true });
+  expect(document.activeElement).toBe(button);
+  await userEvent.keyboard("{Enter}");
+  expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+  await update(items, { hasEarlier: false });
+  expect(document.activeElement).toBe(list);
+});
 
 test("all message row consumers declare distinct semantic viewport identities", async () => {
   const user: TimelineEvent = {

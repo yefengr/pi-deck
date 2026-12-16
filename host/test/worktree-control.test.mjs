@@ -129,3 +129,32 @@ test('脚本批准与实际内容绑定，缺少或过期批准时无工作树�
   input.worktree.setup_hook_blob_id = (await call('list_worktrees', { project_id })).setup_hook_blob_id;
   assert.equal((await call('create_worktree', input)).status, 'idle');
 });
+
+test('主工作区停止后直接只读和无正文核验，不启动 Worker、不取租约或修改原件', async (t) => {
+  const { f, owner, call, project_id, stop } = await setup(t);
+  const { slot } = await call('start_slot', { project_id });
+  const target = { slot_id: slot.slot_id, session_id: slot.session_id };
+  assert.deepEqual(await call('read_session_history', target), { error: 'slot_active' });
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  await session(owner, f, slot, sessionFrame(slot, 'user_message', {
+    leaf_id: ready.leaf_id, client_request_id: randomUUID(), text: 'ordinary-history-proof',
+  }));
+  const saved = () => f.state().slots.find(item => item.slot_id === slot.slot_id);
+  await eventually(() => f.inputs.length > 0 && saved().state === 'ready' && existsSync(saved().sessionPath));
+  assert.equal((await stop(slot)).state, 'stopped');
+  assert.equal(saved().workspace, undefined);
+  const before = readFileSync(saved().sessionPath);
+  const state = structuredClone(f.state().slots);
+  const history = await call('read_session_history', target);
+  assert.match(JSON.stringify(history.events), /ordinary-history-proof/);
+  assert.equal(history.end_seq, history.head_seq);
+  const event = history.events[0];
+  const checkpoint = { event_seq: event.event_seq, event_id: event.event_id };
+  const proof = await call('verify_session_history', { ...target, checkpoint, snapshot_id: history.snapshot_id });
+  assert.deepEqual(Object.keys(proof).sort(), ['head_seq', 'session_id', 'slot_id', 'snapshot_id', 'valid_for_ms']);
+  assert.equal(proof.snapshot_id, history.snapshot_id);
+  assert.ok(proof.valid_for_ms > 0 && proof.valid_for_ms <= 60_000);
+  assert.deepEqual(await call('verify_session_history', { ...target, checkpoint: { ...checkpoint, event_id: 'wrong' } }), { error: 'stale' });
+  assert.deepEqual(f.state().slots, state);
+  assert.deepEqual(readFileSync(saved().sessionPath), before);
+});

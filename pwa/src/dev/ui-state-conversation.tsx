@@ -12,7 +12,7 @@ export const FLOW_AUTO_STEP_MS = 1500;
 const LAST_FLOW_STEP = GALLERY_FLOW_STEPS.length - 1;
 
 function initialConversation(state: GalleryState, epoch = 0) {
-  const pending: ComposerCommandAction | null = state === "pending" ? "session_new" : null;
+  const pending: ComposerCommandAction | null = state === "pending" ? "session_compact" : null;
   return {
     state, epoch, step: 0, auto: false, recovered: false, loaded: false, modelsReady: false, modelsRequested: false,
     pending,

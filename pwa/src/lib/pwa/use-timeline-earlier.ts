@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { HistoryReadBudget } from "./history-read-budget";
 import type { TimelineEarlierSource } from "@/lib/pwa/timeline-local-pager";
 
 type UseTimelineEarlierOptions = {
@@ -81,13 +82,13 @@ export function useTimelineEarlier({ prepareHistoryPrepend, whenScrollIdle }: Us
 
   const busy = loading || holding;
   /** 发起用户翻页；没有来源、正在加载或暂存中、或已没有更早记录时不发起。 */
-  const request = useCallback(() => {
+  const request = useCallback((budget?: HistoryReadBudget) => {
     const source = sourceRef.current;
     if (!source || busy || !source.hasEarlier) return;
     setFailed(false);
     prepareHistoryPrepend();
     requestedRef.current = true;
-    void source.loadEarlier();
+    void source.loadEarlier(undefined, budget);
   }, [busy, prepareHistoryPrepend]);
 
   return { sourceRef, hasEarlier, loading, holding, busy, failed, setFailed, setHasEarlier, release, attach, handlers, request };

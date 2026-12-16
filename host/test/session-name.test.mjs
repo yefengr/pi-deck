@@ -165,7 +165,7 @@ test('真实 Host：恢复未命名历史后继续对话不会自动改名', asy
   assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).session_name, undefined);
 });
 
-test('真实 Host：停止后只读已登记原件，恢复握手保留名称，/new 不继承旧名', async (t) => {
+test('真实 Host：停止后只读已登记原件，恢复与独立新建隔离身份、名称和双端订阅', async (t) => {
   const { f, owner, generation, slot } = await world(t);
   const started = await hello(owner, f, slot);
   const message = sessionFrame(slot, 'user_message', { leaf_id: started.leaf_id, client_request_id: randomUUID(), text: 'saved fixture message' });
@@ -239,21 +239,48 @@ test('真实 Host：停止后只读已登记原件，恢复握手保留名称，
   assert.equal((await listedSlot(fresh, f, generation, slot.slot_id)).last_activity_at, fileTime(slotPath));
   const ready = await hello(fresh, f, resumed);
   assert.equal(ready.session_name, name);
-  const beforeReplacement = Date.now();
-  const replacement = await session(fresh, f, resumed, sessionFrame(resumed, 'session_new', { leaf_id: ready.leaf_id }));
-  assert.equal(replacement.action, 'session_new');
-  assert.notEqual(replacement.session_id, slot.session_id);
-  const nextSlot = await listedSlot(fresh, f, generation, slot.slot_id);
-  assert.equal(nextSlot.session_id, replacement.session_id);
-  assert.equal(nextSlot.runtime_instance_id, resumed.runtime_instance_id);
+  await hello(observer, f, resumed, 'observing-original');
+  const beforeStart = Date.now();
+  assert.equal((await f.cli('status')).active_workers, 1);
+  const { slot: independent } = await control(fresh, f, generation, 'start_slot', { project_id: slot.project_id });
+  assert.notEqual(independent.slot_id, slot.slot_id);
+  assert.notEqual(independent.session_id, slot.session_id);
+  assert.notEqual(independent.runtime_instance_id, resumed.runtime_instance_id);
+  const nextSlot = await listedSlot(fresh, f, generation, independent.slot_id);
+  assert.equal(nextSlot.session_id, independent.session_id);
+  assert.equal(nextSlot.runtime_instance_id, independent.runtime_instance_id);
   assert.equal('session_name' in nextSlot, false);
-  assert.ok(nextSlot.last_activity_at >= beforeReplacement && nextSlot.last_activity_at <= Date.now());
-  const newPath = f.state().slots.find((item) => item.slot_id === slot.slot_id).sessionPath;
+  assert.ok(nextSlot.last_activity_at >= beforeStart && nextSlot.last_activity_at <= Date.now());
+  const newPath = f.state().slots.find((item) => item.slot_id === independent.slot_id).sessionPath;
+  assert.notEqual(newPath, slotPath);
   assert.equal(existsSync(newPath), false);
-  const next = await hello(fresh, f, nextSlot);
+  const next = await hello(fresh, f, nextSlot, 'independent');
   assert.equal('session_name' in next, false);
   assert.equal(next.head_seq, 0);
   assert.equal(readFileSync(slotPath, 'utf8'), original);
+  const newMessage = sessionFrame(independent, 'user_message', { channel_id: 'independent', leaf_id: next.leaf_id,
+    client_request_id: randomUUID(), text: '独立新会话的正文' });
+  assert.equal((await session(fresh, f, independent, newMessage)).status, 'received');
+  const independentEnd = await pushed(fresh, (frame) => frame.type === 'timeline_event' && frame.session_id === independent.session_id && frame.event.kind === 'run_end');
+  assert.equal((await listedSlot(fresh, f, generation, independent.slot_id)).session_name, newMessage.text);
+  assert.equal((await listedSlot(observer, f, observerGeneration, slot.slot_id)).session_name, name);
+  assert.equal((await session(observer, f, resumed, sessionFrame(resumed, 'ping', { channel_id: 'observing-original', leaf_id: ready.leaf_id }))).type, 'pong');
+  assert.equal(observer.frames.map(inner).some((frame) => frame?.type === 'bye' && frame.session_id === slot.session_id), false);
+  assert.equal(readFileSync(slotPath, 'utf8'), original);
+  const independentOriginal = readFileSync(newPath, 'utf8');
+  await control(fresh, f, generation, 'stop_slot', { slot_id: slot.slot_id, runtime_instance_id: resumed.runtime_instance_id });
+  assert.equal((await f.cli('status')).active_workers, 1);
+  assert.equal((await session(fresh, f, independent, sessionFrame(independent, 'ping', { channel_id: 'independent', leaf_id: independentEnd.leaf_id }))).type, 'pong');
+  const { slot: restored } = await control(fresh, f, generation, 'resume_slot', { slot_id: slot.slot_id, session_id: slot.session_id });
+  assert.equal(restored.session_id, slot.session_id);
+  assert.notEqual(restored.runtime_instance_id, resumed.runtime_instance_id);
+  assert.equal((await hello(observer, f, restored, 'observing-restored')).session_name, name);
+  const stillIndependent = await hello(fresh, f, independent, 'independent');
+  assert.equal(stillIndependent.session_name, newMessage.text);
+  assert.equal(stillIndependent.leaf_id, independentEnd.leaf_id);
+  assert.equal(readFileSync(newPath, 'utf8'), independentOriginal);
+  assert.equal(readFileSync(slotPath, 'utf8'), original);
+  assert.equal((await f.cli('status')).active_workers, 2);
 });
 
 test('真实 Worker：握手读取扩展设置的原生名称，原生非法展示名广播为缺省', async (t) => {

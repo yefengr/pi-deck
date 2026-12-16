@@ -18,6 +18,7 @@ import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/prot
 import { readAttachments, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents } from "./timeline-store";
 
 vi.mock("./timeline-store", () => ({
+  bindLiveHistory: () => async (write: () => Promise<void>) => { await write(); return true; },
   readAttachments: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
   ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
@@ -36,7 +37,7 @@ function Harness({ recovery = false }: { recovery?: boolean }) {
   const channelRef = useRef<PeerChannel | null>(null);
   const timeline = useTimeline({ channelRef, reportHistoryFailure: report, ...(recovery ? { reportRecoveryFailure: recoveryReport, clearRecoveryFailure: recoveryClear } : {}) });
   useLayoutEffect(() => { api = timeline; });
-  return <PwaUiProvider><div className="pwa-root"><div style={{ display: "flex", flexDirection: "column", height: 400 }}><MessageList items={timeline.items} readingSlice={timeline.readingSlice} onLoadLater={timeline.loadLater} hasEarlier={timeline.hasEarlier} catchupLoading={timeline.catchupLoading} loadingEarlier={timeline.loadingEarlier} onLoadEarlier={timeline.loadEarlier} loadEarlierFailed={timeline.loadEarlierFailed} autoLoadEarlier={!timeline.followingOutput} listRef={timeline.messageListRef} bottomSentinelRef={timeline.bottomSentinelRef} onScroll={timeline.handleScroll} running={piRunning} /></div></div></PwaUiProvider>;
+  return <PwaUiProvider><div className="pwa-root"><div style={{ display: "flex", flexDirection: "column", height: 400 }}><MessageList initialBudget={timeline.initialBudget} cachedPreview={timeline.cachedPreview} items={timeline.items} readingSlice={timeline.readingSlice} onLoadLater={timeline.loadLater} hasEarlier={timeline.hasEarlier} catchupLoading={timeline.catchupLoading} loadingEarlier={timeline.loadingEarlier} onLoadEarlier={timeline.loadEarlier} loadEarlierFailed={timeline.loadEarlierFailed} autoLoadEarlier={!timeline.followingOutput} listRef={timeline.messageListRef} bottomSentinelRef={timeline.bottomSentinelRef} onScroll={timeline.handleScroll} running={piRunning} /></div></div></PwaUiProvider>;
 }
 function events(start: number, end: number, target = scope): TimelineEvent[] {
   return Array.from({ length: end - start + 1 }, (_, index) => {
@@ -555,6 +556,7 @@ test.each(["latest", "read", "conflict"] as const)("a large gap keeps the reader
     receiveLive(events(241, 241)[0]!);
     expect(api.unreadOutput).toBe(0);
     expect(api.latestEntryVisible).toBe(true);
+    list.dispatchEvent(new WheelEvent("wheel", { deltaY: 500 }));
     list.scrollTop = list.scrollHeight;
     list.dispatchEvent(new Event("scroll", { bubbles: true }));
     await expect.poll(() => frames.length).toBe(2);
@@ -1004,6 +1006,7 @@ test("an earlier page that arrives while a finger is down is held until the scro
 
     const finger = new Touch({ identifier: 1, target: list, clientX: 10, clientY: 10 });
     list.dispatchEvent(new TouchEvent("touchstart", { touches: [finger] }));
+    list.dispatchEvent(new TouchEvent("touchmove", { touches: [new Touch({ identifier: 1, target: list, clientX: 10, clientY: 100 })] }));
     list.scrollTop = 0;
     await expect.poll(() => syncs(frames).length).toBe(2);
     reply(frames, events(11, 170));
@@ -1033,10 +1036,11 @@ test("auto-loads earlier history near the top only after the reader leaves the l
     // 跟随最新输出时不向前加载。
     expect(syncs(frames)).toHaveLength(1);
 
+    list.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
     list.scrollTop = 0;
     await expect.poll(() => syncs(frames).length).toBe(2);
     expect([syncs(frames)[1]!.before, syncs(frames)[1]!.limit]).toEqual([171, 160]);
-    await expect.element(screen.getByText("Loading records…")).toBeInTheDocument();
+    await expect.poll(() => list.querySelector(".pwa-earlier-loading svg")).not.toBeNull();
     reply(frames, events(11, 170));
     await expect.poll(() => sequences().length).toBe(190);
 
@@ -1085,6 +1089,7 @@ test("a read-only history opens at its newest saved records and pages earlier on
 
     const finger = new Touch({ identifier: 1, target: list, clientX: 10, clientY: 10 });
     list.dispatchEvent(new TouchEvent("touchstart", { touches: [finger] }));
+    list.dispatchEvent(new TouchEvent("touchmove", { touches: [new Touch({ identifier: 1, target: list, clientX: 10, clientY: 100 })] }));
     list.scrollTop = 0;
     // 本地页立即读出，但手指未抬起时同样暂存，不改动滚动几何，也不连续展开。
     await expect.poll(() => api.loadingEarlier).toBe(true);
@@ -1254,6 +1259,170 @@ test.each(["disconnect", "clearTimeline", "switchLive", "startLive", "unmount"] 
 });
 
 const checkpoint50 = { eventSeq: 50, eventId: "session-50" };
+
+test.each(["latest", "checkpoint"])("slow local %s stops at the shared deadline and only an explicit retry resumes", async stage => {
+  const screen = await render(<DisplayHarness onDisplay={vi.fn()} />);
+  const blocked = Promise.withResolvers<null>();
+  try {
+    if (stage === "latest") vi.mocked(latestTimelineEvent).mockReturnValueOnce(blocked.promise);
+    else {
+      // 前一阶段用去 3 秒，等检查点时只剩 2 秒，不能从头计时。
+      vi.mocked(latestTimelineEvent).mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(events(80, 80)[0]!), 3_000)));
+      vi.mocked(ensureTimelineBranchCheckpoint).mockReturnValueOnce(blocked.promise);
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const frames = start(80);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(frames).toHaveLength(0);
+    expect(api.catchupFailed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    vi.useRealTimers();
+    await expect.poll(() => api.catchupFailed).toBe(true);
+    expect(api.catchingUp).toBe(false);
+    expect(api.runtimeRef.current.sendUser("not ready")).toBeNull();
+    blocked.resolve(null);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(frames).toHaveLength(0);
+    expect(api.catchupFailed).toBe(true);
+    const retry = api.retryCatchup();
+    await expect.poll(() => frames.length).toBe(1);
+    reply(frames, events(51, 80));
+    expect(await retry).toBe(true);
+    await expect.poll(() => api.catchupFailed).toBe(false);
+    expect(sequences()).toHaveLength(30);
+    expect(frames).toHaveLength(1);
+  } finally { blocked.resolve(null); vi.useRealTimers(); await screen.unmount(); }
+});
+
+test("retry reads a fresh snapshot while the first local head is still pending", async () => {
+  const screen = await render(<DisplayHarness onDisplay={vi.fn()} />);
+  const blocked = Promise.withResolvers<TimelineEvent | null>();
+  try {
+    vi.mocked(latestTimelineEvent).mockReturnValueOnce(blocked.promise).mockResolvedValueOnce(null);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const frames = start(80);
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.useRealTimers();
+    await expect.poll(() => api.catchupFailed).toBe(true);
+    expect(frames).toHaveLength(0);
+    expect(api.runtimeRef.current.sendUser("not ready")).toBeNull();
+
+    const retry = api.retryCatchup();
+    await expect.poll(() => vi.mocked(latestTimelineEvent).mock.calls.length).toBe(2);
+    await expect.poll(() => frames.length).toBe(1);
+    expect(frames[0]).toMatchObject({ before: 81, limit: 30 });
+    blocked.resolve(events(100, 100)[0]!);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(api.catchingUp).toBe(true);
+    expect(api.runtimeRef.current.sendUser("still gated")).toBeNull();
+    expect(frames).toHaveLength(1);
+    reply(frames, events(51, 80));
+    expect(await retry).toBe(true);
+    await expect.poll(() => api.catchupFailed).toBe(false);
+    expect(sequences().at(-1)).toBe(80);
+    expect(branchMismatch).not.toHaveBeenCalled();
+    expect(replaceTimelineEvents).not.toHaveBeenCalled();
+    expect(discardTimelineEventsAfter).toHaveBeenCalledOnce();
+  } finally { blocked.resolve(null); vi.useRealTimers(); await screen.unmount(); }
+});
+
+test("retry replaces a blocked checkpoint without letting its late mark verify the wrong branch", async () => {
+  const screen = await render(<DisplayHarness onDisplay={vi.fn()} />);
+  const blocked = Promise.withResolvers<typeof checkpoint50>();
+  const mark = { eventSeq: 80, eventId: "session-80" };
+  try {
+    vi.mocked(latestTimelineEvent).mockResolvedValueOnce(events(80, 80)[0]!);
+    vi.mocked(ensureTimelineBranchCheckpoint).mockReturnValueOnce(blocked.promise).mockResolvedValueOnce(mark);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const frames = start(80);
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.useRealTimers();
+    await expect.poll(() => api.catchupFailed).toBe(true);
+    expect(frames).toHaveLength(0);
+    const retry = api.retryCatchup();
+    await expect.poll(() => frames.length).toBe(1);
+    expect(frames[0]).toMatchObject({ before: 81, limit: 1 });
+    expect(latestTimelineEvent).toHaveBeenCalledOnce();
+    expect(ensureTimelineBranchCheckpoint).toHaveBeenCalledTimes(2);
+    blocked.resolve(checkpoint50);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(api.runtimeRef.current.sendUser("still gated")).toBeNull();
+    expect(clearTimelineBranchCheckpoint).not.toHaveBeenCalled();
+    reply(frames, events(80, 80));
+    await expect.poll(() => frames.length).toBe(2);
+    reply(frames, events(51, 80));
+    expect(await retry).toBe(true);
+    expect(clearTimelineBranchCheckpoint).toHaveBeenCalledExactlyOnceWith(scope, mark);
+    expect(branchMismatch).not.toHaveBeenCalled();
+  } finally { blocked.resolve(checkpoint50); vi.useRealTimers(); await screen.unmount(); }
+});
+
+test("late local persistence cannot commit or unlock a timed-out replacement", async () => {
+  const screen = await render(<DisplayHarness onDisplay={vi.fn()} />);
+  const blocked = Promise.withResolvers<void>();
+  try {
+    vi.mocked(mergeTimelineEvents).mockReturnValueOnce(blocked.promise);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const frames = start(2);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(frames).toHaveLength(1);
+    reply(frames, events(1, 2));
+    await vi.advanceTimersByTimeAsync(3_500);
+    vi.useRealTimers();
+    await expect.poll(() => api.catchupFailed).toBe(true);
+    expect(mergeTimelineEvents).toHaveBeenCalledOnce();
+    blocked.resolve();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(api.runtimeRef.current.replacing).toBe(true);
+    expect(api.runtimeRef.current.sendUser("not ready")).toBeNull();
+    expect(await api.retryCatchup()).toBe(true);
+    expect(frames).toHaveLength(1);
+    await expect.poll(() => sequences()).toEqual([1, 2]);
+  } finally { blocked.resolve(); vi.useRealTimers(); await screen.unmount(); }
+});
+
+test.each([true, false])("new upward input after protected reconnect loads history (input during preparation: %s)", async early => {
+  const screen = await render(<Harness />);
+  const checkpoint = Promise.withResolvers<typeof checkpoint50>();
+  const mark = { eventSeq: 80, eventId: "session-80" };
+  try {
+    const initial = start(80);
+    await expect.poll(() => initial.length).toBe(1);
+    reply(initial, events(51, 80));
+    await expect.poll(() => sequences().length).toBe(30);
+    await expect.poll(() => api.catchingUp).toBe(false);
+    api.disconnect();
+    vi.mocked(latestTimelineEvent).mockResolvedValueOnce(events(80, 80)[0]!);
+    vi.mocked(ensureTimelineBranchCheckpoint).mockReturnValueOnce(checkpoint.promise);
+    const frames = start(80);
+    await expect.poll(() => api.catchingUp).toBe(true);
+    const list = api.messageListRef.current!;
+    const up = () => {
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+      list.scrollTop = 0;
+      list.dispatchEvent(new Event("scroll"));
+    };
+    if (early) {
+      up();
+      await expect.poll(() => api.followingOutput).toBe(false);
+      expect(frames).toHaveLength(0);
+      expect(api.loadingEarlier).toBe(false);
+    }
+    checkpoint.resolve(mark);
+    await expect.poll(() => frames.length).toBe(1);
+    expect(frames[0]).toMatchObject({ before: 81, limit: 1 });
+    reply(frames, events(80, 80));
+    await expect.poll(() => api.catchingUp).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(frames).toHaveLength(1);
+    up();
+    await expect.poll(() => frames.length).toBe(2);
+    expect(frames[1]).toMatchObject({ before: 51, limit: 50 });
+    reply(frames, events(1, 50));
+    await expect.poll(() => sequences().length).toBe(80);
+    expect(frames).toHaveLength(2);
+  } finally { checkpoint.resolve(mark); await screen.unmount(); }
+});
 
 test("delayed checkpoint preparation blocks ordinary pagination only until verification starts", async () => {
   const screen = await render(<DisplayHarness onDisplay={vi.fn()} />);

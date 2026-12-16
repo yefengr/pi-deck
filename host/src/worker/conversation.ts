@@ -161,12 +161,6 @@ export class WorkerConversation {
   private get isIdle(): boolean { return this.canStartTurn && !this.inFlight; }
   get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
 
-  replacementNotice(): () => void {
-    const owners = this.owners();
-    const notice: ServerFrame = { type: 'bye', protocol_version: 2, session_id: this.session.sessionId, leaf_id: this.leaf, reason: 'session_replaced' };
-    return () => { for (const owner of owners) void this.push(owner, notice); };
-  }
-
   noteInput(source: InputSource): void {
     const current = this.attempt;
     if (!current || this.timeline.currentCorrelation() !== current.correlation) return;

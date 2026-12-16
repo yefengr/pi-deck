@@ -185,12 +185,15 @@ async function openLegacyPage(context: BrowserContext): Promise<Page | null> {
   return legacy;
 }
 
-async function startFreshSession(page: Page, previousSessionId: string): Promise<HostState> {
-  await page.getByRole("button", { name: "Pi commands" }).click();
-  await page.getByRole("region", { name: "Pi commands" }).getByRole("button", { name: /\/new/ }).click();
-  await expect(page.getByRole("dialog", { name: "Start a fresh session?" })).toBeVisible();
-  await page.getByRole("button", { name: "Start fresh session", exact: true }).click();
-  return waitForHostState("fresh session identity", (state) => typeof state.sessionId === "string" && state.sessionId.length > 0 && state.sessionId !== previousSessionId);
+// 旧迁移套件只有一个原生 Pi RPC 进程。由隔离控制器准备空历史，不经 Deck 的命令菜单，
+// 也不把该夹具当成多实例新建验收；独立槽位和双端隔离由 e2e/host 覆盖。
+async function prepareNativeFixtureSession(capability: string, previousSessionId: string): Promise<HostState> {
+  const response = await controlFetch("/rpc", capability, {
+    method: "POST", body: JSON.stringify({ id: crypto.randomUUID(), type: "new_session" }),
+  });
+  if (!response.ok) throw new Error(`Native Pi fixture setup returned HTTP ${response.status}.`);
+  return waitForHostState("native fixture session identity", (state) => state.ready === true &&
+    typeof state.sessionId === "string" && state.sessionId.length > 0 && state.sessionId !== previousSessionId);
 }
 
 async function readPersistenceSnapshot(page: Page): Promise<PersistenceSnapshot> {
@@ -389,7 +392,7 @@ test("recovers a lost delivery receipt after Owner reconnection without another 
     await pairOwner(otherOwner, await generatePairingCode(capability, firstCode));
     const previous = await readHostState();
     if (!previous.sessionId) throw new Error("Interactive session identity is unavailable.");
-    const session = await startFreshSession(page, previous.sessionId);
+    const session = await prepareNativeFixtureSession(capability, previous.sessionId);
     await Promise.all([expectLiveSessionConnected(page), expectLiveSessionConnected(otherOwner)]);
     const recovery = { page, otherOwner, probe, otherProbe, sessionId: session.sessionId!, runCompose };
     await verifyMessageDeliveryRecovery(recovery);
@@ -433,8 +436,8 @@ test("pairs two browser Owners, verifies live work panels and exact originals, a
 
     const legacyPage = await openLegacyPage(ownerAContext);
     const beforeSession = await waitForHostState("session identity", (state) => typeof state.sessionId === "string" && state.sessionId.length > 0);
-    // 保留 Docker 历史卷，只用产品动作创建独立验收会话，避免旧附件混入计数。
-    const attachmentSession = await startFreshSession(ownerAPage, beforeSession.sessionId!);
+    // 保留历史卷，使用独立的原生会话，避免旧附件混入计数。
+    const attachmentSession = await prepareNativeFixtureSession(capability, beforeSession.sessionId!);
     for (const owner of [ownerAPage, ownerBPage]) {
       await expectLiveSessionConnected(owner, 60_000);
       await expect(owner.locator('.pwa-message.user')).toHaveCount(0, { timeout: 60_000 });
@@ -481,7 +484,7 @@ test("pairs two browser Owners, verifies live work panels and exact originals, a
     }
     const afterSessionId = await verifyReaderDrawerLive(
       [ownerAPage, ownerBPage], attachmentSession.sessionId!,
-      previousSessionId => startFreshSession(ownerAPage, previousSessionId),
+      previousSessionId => prepareNativeFixtureSession(capability, previousSessionId),
     );
     expect(afterSessionId).not.toBe(attachmentSession.sessionId);
     await Promise.all([expectLiveSessionConnected(ownerAPage), expectLiveSessionConnected(ownerBPage)]);

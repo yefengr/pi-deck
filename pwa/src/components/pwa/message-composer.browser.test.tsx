@@ -47,7 +47,7 @@ type ComposerHarnessProps = {
   commandCurrentModelFallback?: string | null;
   commands?: readonly WireCommand[];
   onCommandsOpen?: () => void;
-  onNewSession?: () => void;
+  onCompactSession?: () => void;
   onSend?: () => void | Promise<void>;
   /** 与正式应用一样在发送成功后清空草稿。 */
   clearOnSend?: boolean;
@@ -76,7 +76,7 @@ function ComposerHarness({
   commandCurrentModelFallback = null,
   commands,
   onCommandsOpen = () => {},
-  onNewSession = () => {},
+  onCompactSession = () => {},
   onSend = () => {},
   clearOnSend = false,
   onStop = () => {},
@@ -136,8 +136,7 @@ function ComposerHarness({
         commandThinking="medium"
         commandPendingAction={pendingAction}
         commands={commands}
-        onNewSession={onNewSession}
-        onCompactSession={() => {}}
+        onCompactSession={onCompactSession}
         onSetModel={onSetModel}
         onSetThinking={onSetThinking}
         onCommandsOpen={onCommandsOpen}
@@ -182,7 +181,7 @@ function ContractComposer({ overrides = {} }: { overrides?: Partial<ComponentPro
       enterSends attachments={[]} canAttach sendingAttachments={false} isOnline isWorking={false} stopping={false}
       draft={draft} onDraftChange={setDraft} onSend={noop} onStop={noop} onAddFiles={noop} onRemoveAttachment={noop} onRetryAttachment={noop}
       commandModels={[model]} commandCurrentModel={model} commandCurrentModelFallback={null} commandThinking="medium" commandPendingAction={null}
-      onNewSession={noop} onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop}
+      onCompactSession={noop} onSetModel={noop} onSetThinking={noop} onCommandsOpen={noop}
       menuScopeKey={scope} topTray={<ContractTray height={height} />} {...overrides}
     /></div> : null}
   </>;
@@ -239,10 +238,11 @@ test.each([1280, 390])("shares four mutually exclusive overlays with the inline 
 
 test.each(["Switch scope", "Remove composer"])("invalidates queued exit actions on %s", async control => {
   const action = vi.fn();
-  const screen = await renderPwa(<ContractComposer overrides={{ onNewSession: action }} />);
+  const screen = await renderPwa(<ContractComposer overrides={{ onCompactSession: action }} />);
   try {
     await screen.getByRole("button", { name: "Pi commands", exact: true }).click();
-    await screen.getByRole("button", { name: /\/new/ }).click();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: /\/compact/ }).click();
     flushSync(() => (screen.getByRole("button", { name: control }).element() as HTMLButtonElement).click());
     await finishCssTransitions();
     await Promise.resolve();
@@ -254,7 +254,7 @@ test.each(["Switch scope", "Remove composer"])("invalidates queued exit actions 
     await screen.getByRole("button", { name: control }).click();
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
     await trigger.click();
-    await screen.getByRole("button", { name: /\/new/ }).click();
+    await screen.getByRole("button", { name: /\/compact/ }).click();
     await expect.poll(() => action.mock.calls.length).toBe(1);
   } finally { await screen.unmount(); }
 });
@@ -578,37 +578,38 @@ describe("desktop composer sending shortcuts", () => {
 
   test.each([true, false])("splits the slash menu Enter by focus and respects the desktop send preference (Enter=%s)", async enterSends => {
     const onSend = vi.fn();
-    const onNewSession = vi.fn();
-    const screen = await renderPwa(<ComposerHarness enterSends={enterSends} onSend={onSend} onNewSession={onNewSession} />);
+    const onCompactSession = vi.fn();
+    const screen = await renderPwa(<ComposerHarness enterSends={enterSends} onSend={onSend} onCompactSession={onCompactSession} />);
     const textbox = screen.getByRole("textbox");
     const input = textbox.element() as HTMLTextAreaElement;
     const menu = screen.getByRole("region", { name: "Pi commands" });
     input.focus();
-    await userEvent.keyboard("/n");
+    await userEvent.keyboard("/c");
     await expect.element(menu).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
     await userEvent.keyboard("{ArrowDown}");
-    await expect.element(screen.getByRole("button", { name: /\/new/ })).toHaveFocus();
+    await expect.element(screen.getByRole("button", { name: /\/compact/ })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     await expect.element(textbox).toHaveFocus();
-    await expect.element(textbox).toHaveValue("/n");
+    await expect.element(textbox).toHaveValue("/c");
 
     await textbox.fill("");
-    await userEvent.keyboard("/n{ArrowDown}");
-    await expect.element(screen.getByRole("button", { name: /\/new/ })).toHaveFocus();
+    await userEvent.keyboard("/c{ArrowDown}");
+    await expect.element(screen.getByRole("button", { name: /\/compact/ })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    await expect.poll(() => onNewSession.mock.calls.length).toBe(1);
+    await expect.poll(() => onCompactSession.mock.calls.length).toBe(1);
     expect(onSend).not.toHaveBeenCalled();
     await expect.element(textbox).toHaveValue("");
     await expect.element(textbox).toHaveFocus();
 
-    await userEvent.keyboard("/n");
+    await userEvent.keyboard("/c");
     await expect.element(menu).toBeVisible();
     if (!enterSends) expect(dispatchEnter(input).defaultPrevented).toBe(false);
     await userEvent.keyboard(enterSends ? "{Enter}" : primaryEnter);
     await expect.element(menu).not.toBeInTheDocument();
     expect(onSend).toHaveBeenCalledOnce();
-    expect(onNewSession).toHaveBeenCalledOnce();
+    expect(onCompactSession).toHaveBeenCalledOnce();
   });
 
   test("blocks background Enter while the model menu is visible", async () => {
@@ -810,7 +811,7 @@ test("opens commands only when / is typed into a truly empty draft; preserves th
   await expect.element(screen.getByRole("region", { name: "Pi commands" })).toBeVisible();
   await expect.element(textbox).toHaveFocus();
   await userEvent.keyboard("{ArrowDown}");
-  await expect.element(screen.getByRole("button", { name: /\/new/ })).toHaveFocus();
+  await expect.element(screen.getByRole("button", { name: /\/compact/ })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
   await expect.element(textbox).toHaveFocus();
@@ -877,13 +878,14 @@ test.each([" ", "{Shift>}{Enter}{/Shift}", "{ArrowLeft}", "{Shift>}{ArrowLeft}{/
 
 test.each(["text", "attachment"])("button menu disables dynamic insertion with an existing %s and preserves built-in handoff", async existing => {
   const draft = existing === "text" ? "  existing draft" : "";
-  const onNewSession = vi.fn();
-  const screen = await renderPwa(<ComposerHarness commands={commands} onNewSession={onNewSession} initialDraft={draft} />);
+  const onCompactSession = vi.fn();
+  const screen = await renderPwa(<ComposerHarness commands={commands} onCompactSession={onCompactSession} initialDraft={draft} />);
   if (existing === "attachment") (screen.getByTestId("composer-set-attachment").element() as HTMLButtonElement).click();
   await screen.getByRole("button", { name: "Pi commands" }).click();
   await expect.element(screen.getByRole("button", { name: "/Daily", exact: true })).toBeDisabled();
-  await screen.getByRole("button", { name: /\/new/ }).click();
-  await expect.poll(() => onNewSession.mock.calls.length).toBe(1);
+  await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: /\/compact/ }).click();
+  await expect.poll(() => onCompactSession.mock.calls.length).toBe(1);
   await expect.element(screen.getByRole("textbox")).toHaveValue(draft);
   if (existing === "attachment") await expect.element(screen.getByRole("button", { name: "Remove Queued image" })).toBeVisible();
 });
@@ -986,12 +988,12 @@ test("returns focus to the narrow command trigger when dismissed without another
   const screen = await renderPwa(<ComposerHarness />);
   const trigger = screen.getByRole("button", { name: "Pi commands", exact: true });
   await trigger.click();
-  const newCommand = screen.getByRole("button", { name: /\/new/ });
-  await expect.element(newCommand).toBeVisible();
-  newCommand.element().focus();
-  await expect.element(newCommand).toHaveFocus();
+  const compactCommand = screen.getByRole("button", { name: /\/compact/ });
+  await expect.element(compactCommand).toBeVisible();
+  compactCommand.element().focus();
+  await expect.element(compactCommand).toHaveFocus();
   closePopoverFromOutside();
-  await expect.element(newCommand).not.toBeInTheDocument();
+  await expect.element(compactCommand).not.toBeInTheDocument();
   await expect.element(trigger).toHaveFocus();
 });
 
@@ -1026,19 +1028,20 @@ test("reopens commands after committing and opening the system chooser, without 
 
 test("navigates slash command keys and the model settings subviews without requesting models again", async () => {
   let opens = 0;
-  const screen = await renderPwa(<ComposerHarness onCommandsOpen={() => { opens += 1; }} />);
+  const screen = await renderPwa(<ComposerHarness commands={commands} onCommandsOpen={() => { opens += 1; }} />);
   const trigger = screen.getByRole("button", { name: "Pi commands" });
   trigger.element().focus();
   await userEvent.keyboard("{ArrowDown}");
-  const newCommand = screen.getByRole("button", { name: /\/new/ });
   const compact = screen.getByRole("button", { name: /\/compact/ });
-  await expect.element(newCommand).toHaveFocus();
+  const lastCommand = screen.getByRole("button", { name: "/Daily", exact: true });
+  await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
+  await expect.element(compact).toHaveFocus();
   await userEvent.keyboard("{ArrowUp}");
-  await expect.element(compact).toHaveFocus();
+  await expect.element(lastCommand).toHaveFocus();
   await userEvent.keyboard("{Home}");
-  await expect.element(newCommand).toHaveFocus();
-  await userEvent.keyboard("{End}");
   await expect.element(compact).toHaveFocus();
+  await userEvent.keyboard("{End}");
+  await expect.element(lastCommand).toHaveFocus();
   expect(opens).toBe(0);
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();
@@ -1394,10 +1397,10 @@ test("resets a closing model settings subview even when reopened before the fade
 
 test.each([false, true])("hands off once after menu exit but cancels on parent destruction (unmount=%s)", async unmount => {
   const menusAtCallback: Array<Element | null> = [];
-  const screen = await renderPwa(<ComposerHarness onNewSession={() => menusAtCallback.push(document.querySelector(".pwa-composer-panel-slot"))} />);
+  const screen = await renderPwa(<ComposerHarness onCompactSession={() => menusAtCallback.push(document.querySelector(".pwa-composer-panel-slot"))} />);
   const trigger = screen.getByRole("button", { name: "Pi commands" });
   await trigger.click();
-  const item = screen.getByRole("button", { name: /\/new/ }).element();
+  const item = screen.getByRole("button", { name: /\/compact/ }).element();
   item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   if (unmount) await screen.unmount();
@@ -1406,7 +1409,7 @@ test.each([false, true])("hands off once after menu exit but cancels on parent d
   if (!unmount) {
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
     await trigger.click();
-    await expect.element(screen.getByRole("button", { name: /\/new/ })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /\/compact/ })).toBeVisible();
     await screen.unmount();
   }
 });
@@ -1414,7 +1417,7 @@ test.each([false, true])("hands off once after menu exit but cancels on parent d
 test("gates session commands while working and disables model settings actions when an action is pending", async () => {
   const screen = await renderPwa(<ComposerHarness initialWorking />);
   await screen.getByRole("button", { name: "Pi commands" }).click();
-  await expect.element(screen.getByRole("button", { name: /\/new/ })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: /\/compact/ })).toBeDisabled();
   await userEvent.keyboard("{Escape}");
 
@@ -1653,11 +1656,12 @@ test("keeps the model settings and the Pi command menu exclusive, closes on Esca
   const screen = await renderPwa(<ComposerHarness />);
   try {
     await screen.getByRole("button", { name: "Pi commands" }).click();
-    await expect.element(screen.getByRole("button", { name: /\/new/ })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: /\/compact/ })).toBeVisible();
     const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
     await chip.click();
     await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: /\/new/ })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: /\/compact/ })).not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await expect.element(screen.getByRole("group", { name: "Model and thinking" })).not.toBeInTheDocument();
     await expect.element(chip).toHaveFocus();
@@ -1672,11 +1676,11 @@ test("keeps the model settings and the Pi command menu exclusive, closes on Esca
 
 test("operation hint owns the single in-card notice line with a text-sized spinner", async () => {
   await page.viewport(390, 844);
-  const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Creating a new session…", tone: "running", busy: true }} attachmentNotice="Uploads paused" />);
+  const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Compacting context…", tone: "running", busy: true }} attachmentNotice="Uploads paused" />);
   try {
     expect(document.querySelectorAll(".pwa-composer-hint")).toHaveLength(1);
     const hint = document.querySelector<HTMLElement>(".pwa-composer-hint")!;
-    expect(hint.textContent).toContain("Creating a new session…");
+    expect(hint.textContent).toContain("Compacting context…");
     expect(hint.textContent).not.toContain("Uploads paused");
     expect(hint.getAttribute("data-tone")).toBe("running");
     const spinner = hint.querySelector("svg")!;
@@ -1756,7 +1760,7 @@ test("returns focused action to the draft even when the hint exits immediately",
 
 test("the in-card hint fades in and out, keeping its height until the fade ends and staying silent while it leaves", async () => {
   await page.viewport(390, 844);
-  const hint = { text: "Creating a new session…", tone: "running" as const, busy: true };
+  const hint = { text: "Compacting context…", tone: "running" as const, busy: true };
   const screen = await renderPwa(<ComposerHarness operationHint={hint} />);
   try {
     const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
@@ -1783,7 +1787,7 @@ test("the in-card hint fades in and out, keeping its height until the fade ends 
 test("the in-card hint leaves at once while the own-send transition owns the footer height", async () => {
   await page.viewport(390, 844);
   const harness = (operationHint: OperationHint | null) => <PwaUiProvider><div className="pwa-root"><div className="pwa-chat-footer" data-own-send=""><ComposerHarness operationHint={operationHint} /></div></div></PwaUiProvider>;
-  const screen = await renderPwa(<div className="pwa-chat-footer" data-own-send=""><ComposerHarness operationHint={{ text: "Creating a new session…", tone: "running", busy: true }} /></div>);
+  const screen = await renderPwa(<div className="pwa-chat-footer" data-own-send=""><ComposerHarness operationHint={{ text: "Compacting context…", tone: "running", busy: true }} /></div>);
   try {
     const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
     const shown = Math.round(card.getBoundingClientRect().height);
@@ -1803,7 +1807,7 @@ test("the in-card hint leaves at once while the own-send transition owns the foo
 
 test("the in-card hint sits 13px below the card edge and 14px above the text", async () => {
   await page.viewport(390, 844);
-  const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Creating a new session…", tone: "neutral", busy: false }} />);
+  const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Compacting context…", tone: "neutral", busy: false }} />);
   try {
     // 提示行随出现过渡高度，等过渡结束再量静止几何。
     await finishCssTransitions();

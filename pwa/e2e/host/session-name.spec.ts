@@ -3,7 +3,7 @@ import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pai
 
 const DESKTOP = { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" as const };
 
-test("改名写入 Pi 原生会话，停止后无缓存浏览器仍能只读看到名称", async ({ browser }) => {
+test("改名写入 Pi 原生会话，停止后无缓存浏览器零 Worker 只读名称和正文", async ({ browser }) => {
   const world = await startWorld();
   const first = await browser.newContext(DESKTOP);
   const second = await browser.newContext(DESKTOP);
@@ -73,7 +73,12 @@ test("改名写入 Pi 原生会话，停止后无缓存浏览器仍能只读看�
     const stopped = sessionRows(desktopNavigation(freshPage), "stopped");
     await expect(stopped.getByRole("button", { name: lastName, exact: true })).toBeVisible();
     await expect(stopped.getByRole("button", { name: "会话操作", exact: true })).toHaveCount(0);
-    expect(freshWire.sent.map(inner).filter((frame) => ["session_hello", "resume_slot", "start_slot"].includes(String(frame?.type)))).toHaveLength(0);
+    await stopped.getByRole("button", { name: lastName, exact: true }).click();
+    await expect(freshPage.locator(".pwa-message-list")).toContainText("改名后继续对话");
+    await expect(reply(freshPage)).toHaveCount(2);
+    const requests = freshWire.sent.map(inner);
+    expect(requests.filter((frame) => frame?.type === "read_session_history")).toHaveLength(1);
+    expect(requests.filter((frame) => ["session_hello", "resume_slot", "start_slot"].includes(String(frame?.type)))).toHaveLength(0);
     expect((await world.cli("status")).active_workers).toBe(0);
   } finally {
     await first.close();

@@ -50,6 +50,7 @@ const safeMessages = new Set([
   "Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.",
   "Could not read saved conversations.",
   "Could not read the saved conversation.",
+  "Could not read session history. Try again.",
   "Could not update local history.",
   "Could not load earlier history.",
   "Could not prepare image.",
@@ -70,8 +71,6 @@ const safeMessages = new Set([
   "Camera access was unavailable. Use an image instead.",
   "No Pi Deck QR code was found in that image.",
   "Could not complete this action. Try again.",
-  "Reselect some attachments before taking them into a new session.",
-  "Could not start a fresh session. Check the connection and try again.",
   LAUNCH_FAILED_FEEDBACK,
   "Could not delete pairing. Try again.",
   "Could not clear local data. Try again.",
@@ -89,8 +88,7 @@ export function safeProtocolFeedbackMessage(code: string, detail?: string): stri
   return Object.hasOwn(protocolErrorMessages, code) ? protocolErrorMessages[code] : fallbackMessages.protocol;
 }
 
-export function safeConfirmationError(kind: "new-session" | "remove-pairing" | "clear-local-data" | "reset-settings"): string {
-  if (kind === "new-session") return "Could not start a fresh session. Check the connection and try again.";
+export function safeConfirmationError(kind: "remove-pairing" | "clear-local-data" | "reset-settings"): string {
   if (kind === "remove-pairing") return "Could not delete pairing. Try again.";
   if (kind === "reset-settings") return "Could not complete this action. Try again.";
   return "Could not clear local data. Try again.";
@@ -124,6 +122,7 @@ const zhFeedback: Record<string, string> = {
   "Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.": "排队的消息或附件过多，已有消息已保留。请在队列变短后重新连接。",
   "Could not read saved conversations.": "无法读取已保存的会话。",
   "Could not read the saved conversation.": "无法读取已保存的会话。",
+  "Could not read session history. Try again.": "无法读取会话历史，请重试。",
   "Could not load earlier history.": "无法加载更早的记录。",
   "Could not prepare image.": "无法处理图片。",
   "Could not use that image.": "无法使用这张图片。",
@@ -143,8 +142,6 @@ const zhFeedback: Record<string, string> = {
   "Camera access was unavailable. Use an image instead.": "无法使用摄像头，请改用图片。",
   "No Pi Deck QR code was found in that image.": "图片中没有找到 Pi Deck 二维码。",
   "Could not complete this action. Try again.": "无法完成此操作，请重试。",
-  "Reselect some attachments before taking them into a new session.": "部分附件需要重新选择后才能带入新会话。",
-  "Could not start a fresh session. Check the connection and try again.": "无法开始新会话，请检查连接后重试。",
   [LAUNCH_FAILED_FEEDBACK]: "首条消息尚未发送，草稿和附件已保留。",
   "Could not delete pairing. Try again.": "无法删除配对，请重试。",
   "Could not clear local data. Try again.": "无法清除本地数据，请重试。",

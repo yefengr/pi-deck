@@ -1,7 +1,7 @@
 import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, controlResponseFitsRelayFrame, type ControlRequest, type ControlResponse } from '@pi-deck/protocol/control';
 import { DeckError, type Slot, type Store } from './store.js';
 import { samePersistentIdentity } from './filesystem-identity.js';
-import { readSessionHistory } from './worktree-history.js';
+import { readSessionHistory, verifySessionHistory } from './worktree-history.js';
 import { pageSlots, readSlotCursor } from './slot-list.js';
 import type { Supervisor } from './supervisor.js';
 import { slotSummary } from './supervisor-journal.js';
@@ -101,7 +101,9 @@ export async function executeControl(ctx: ControlContext, owner: string, request
       case 'list_slots':
         return { ...ok, type: 'list_slots_result', result: await listSlots(ctx, owner, request) };
       case 'read_session_history':
-        return { ...ok, type: 'read_session_history_result', result: await readSessionHistory(ctx, owner, request) };
+        return { ...ok, type: 'read_session_history_result', result: await readSessionHistory(ctx, owner, request, signal) };
+      case 'verify_session_history':
+        return { ...ok, type: 'verify_session_history_result', result: await verifySessionHistory(ctx, owner, request, signal) };
       case 'list_worktrees': {
         if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
         const { items, ...hook } = await supervisor.worktrees.list(owner, request.project_id);

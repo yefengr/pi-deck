@@ -35,7 +35,7 @@ function NoticeLayoutHarness({ onSend, initialDraft }: { onSend: () => void; ini
           draft={draft} onDraftChange={setDraft} onSend={onSend} onStop={() => {}}
           onAddFiles={() => {}} onRemoveAttachment={() => {}} onRetryAttachment={() => {}}
           commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
-          onNewSession={() => {}} onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
+          onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
         /></div>
       </main></div>
     </div>

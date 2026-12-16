@@ -2,9 +2,11 @@ import {providerSelectionSchema,providerOperationSchema,providerResultSchema} fr
 import { z } from "zod";
 import {
   commandNameSchema,
+  eventSequenceSchema,
+  idSchema,
   leafIdSchema,
   MAX_ARRAY_ITEMS,
-  MAX_FRAGMENT_BYTES,
+  MAX_WINDOW_DECODE_BYTES,
   MAX_ID_CHARS,
   sequencedTimelineEventSchema,
   thinkingLevelSchema,
@@ -229,12 +231,23 @@ export const removeWorktreeRequestSchema = z.strictObject({
   confirmed: z.literal(true),
   delete_branch: z.boolean().optional(),
 });
+export const historyCheckpointSchema = z.strictObject({ event_seq: eventSequenceSchema, event_id: idSchema });
+export type HistoryCheckpoint = z.infer<typeof historyCheckpointSchema>;
+const historyTarget = { slot_id: uuidSchema, session_id: uuidSchema };
 export const readSessionHistoryRequestSchema = z.strictObject({
   type: z.literal("read_session_history"),
   ...requestBaseShape,
-  slot_id: uuidSchema,
-  session_id: uuidSchema,
+  ...historyTarget,
+  anchor_seq: eventSequenceSchema.optional(),
+  checkpoint: historyCheckpointSchema.optional(),
   cursor: tokenSchema.optional(),
+}).refine(({ anchor_seq, cursor }) => anchor_seq === undefined || cursor === undefined, "choose an anchor or a cursor");
+export const verifySessionHistoryRequestSchema = z.strictObject({
+  type: z.literal("verify_session_history"),
+  ...requestBaseShape,
+  ...historyTarget,
+  checkpoint: historyCheckpointSchema,
+  snapshot_id: tokenSchema.optional(),
 });
 export const startSlotRequestSchema = z.strictObject({
   type: z.literal("start_slot"),
@@ -272,6 +285,7 @@ export const controlRequestSchema = z.union([
   createWorktreeRequestSchema,
   removeWorktreeRequestSchema,
   readSessionHistoryRequestSchema,
+  verifySessionHistoryRequestSchema,
   startSlotRequestSchema,
   resumeSlotRequestSchema,
   stopSlotRequestSchema,
@@ -299,39 +313,51 @@ export type WorktreePage = z.infer<typeof worktreePageSchema>;
 
 // 与 Session v2 一样，内存中的 TimelineEvent 允许缺序号，线上事件必须有序号。
 const historyEventSchema: z.ZodType<TimelineEvent> = sequencedTimelineEventSchema;
-const historyFragmentSchema = timelineEventFragmentSchema.refine(({ data_base64 }) => {
+// Control 分片要为片内 Base64 和 Relay 外层 ct 两次编码留出空间。
+export const CONTROL_HISTORY_FRAGMENT_BYTES = 32 * 1024;
+export const HISTORY_SNAPSHOT_TTL_MS = 60_000;
+const historyFragmentSchema = timelineEventFragmentSchema.refine(({ data_base64, index, final }) => {
   const bytes = canonicalBase64ByteLength(data_base64);
-  return bytes !== null && bytes <= MAX_FRAGMENT_BYTES;
+  if (!bytes || bytes > CONTROL_HISTORY_FRAGMENT_BYTES || (!final && bytes !== CONTROL_HISTORY_FRAGMENT_BYTES)) return false;
+  const total = index * CONTROL_HISTORY_FRAGMENT_BYTES + bytes;
+  return final ? total <= MAX_WINDOW_DECODE_BYTES : total < MAX_WINDOW_DECODE_BYTES;
 }, "invalid history fragment bytes");
+const historySnapshot = { ...historyTarget, snapshot_id: tokenSchema };
+export const sessionHistoryVerificationSchema = z.strictObject({
+  ...historySnapshot,
+  head_seq: eventSequenceSchema,
+  valid_for_ms: safeIntegerSchema.min(1).max(HISTORY_SNAPSHOT_TTL_MS),
+});
+export type SessionHistoryVerification = z.infer<typeof sessionHistoryVerificationSchema>;
 export const sessionHistoryPageSchema = z.strictObject({
-  session_id: uuidSchema,
+  ...historySnapshot,
   leaf_id: leafIdSchema,
-  events: z.array(historyEventSchema).max(MAX_ARRAY_ITEMS),
-  fragments: z.array(historyFragmentSchema).max(MAX_ARRAY_ITEMS),
-  next_cursor: tokenSchema.optional(),
+  head_seq: safeIntegerSchema,
+  start_seq: safeIntegerSchema,
+  end_seq: safeIntegerSchema,
+  checkpoint_match: z.boolean().optional(),
+  events: z.array(historyEventSchema).max(MAX_CONTROL_PAGE_ITEMS),
+  fragments: z.array(historyFragmentSchema).max(1),
+  earlier_cursor: tokenSchema.optional(),
+  later_cursor: tokenSchema.optional(),
+  fragment_cursor: tokenSchema.optional(),
 }).superRefine((page, ctx) => {
-  const ids = new Set<string>();
-  let lastSequence = 0;
-  for (const [index, event] of page.events.entries()) {
-    if (event.session_id !== page.session_id || event.leaf_id !== page.leaf_id) {
-      ctx.addIssue({ code: "custom", path: ["events", index], message: "history event is outside the page scope" });
-    }
-    if (ids.has(event.event_id) || event.event_seq === undefined || event.event_seq <= lastSequence) {
-      ctx.addIssue({ code: "custom", path: ["events", index], message: "history events must be unique and ordered" });
-      return;
-    }
-    lastSequence = event.event_seq;
-    ids.add(event.event_id);
+  const { start_seq: start, end_seq: end, head_seq: head, events, fragments } = page;
+  const fragment = fragments[0];
+  const validRange = head === 0 ? start === 0 && end === 0 && !events.length && !fragment
+    : start > 0 && start <= end && end <= head && (fragment ? start === end && !events.length : events.length === end - start + 1);
+  if (!validRange || Boolean(page.earlier_cursor) !== (start > 1) || Boolean(page.later_cursor) !== (end < head)
+      || Boolean(page.fragment_cursor) !== (fragment?.final === false)) {
+    ctx.addIssue({ code: "custom", message: "history range, cursors and payload must agree" });
   }
-  // 页首可能接续上一页；同一事件在页内只能顺序接片，final 之后不能再出现。
-  const nextIndex = new Map<string, number | null>();
-  for (const [index, fragment] of page.fragments.entries()) {
-    const expected = nextIndex.get(fragment.event_id);
-    if (ids.has(fragment.event_id) || (expected !== undefined && expected !== fragment.index)) {
-      ctx.addIssue({ code: "custom", path: ["fragments", index], message: "duplicate or out-of-order fragment" });
+  const ids = new Set<string>();
+  for (const [index, event] of events.entries()) {
+    if (event.session_id !== page.session_id || event.leaf_id !== page.leaf_id
+        || ids.has(event.event_id) || event.event_seq !== start + index) {
+      ctx.addIssue({ code: "custom", path: ["events", index], message: "history events must be in scope, unique and contiguous" });
       return;
     }
-    nextIndex.set(fragment.event_id, fragment.final ? null : fragment.index + 1);
+    ids.add(event.event_id);
   }
 });
 export type SessionHistoryPage = z.infer<typeof sessionHistoryPageSchema>;
@@ -393,6 +419,8 @@ export const removeWorktreeOkResponseSchema = okResponse("remove_worktree_result
 export const removeWorktreeErrorResponseSchema = errorResponse("remove_worktree_result");
 export const readSessionHistoryOkResponseSchema = okResponse("read_session_history_result", sessionHistoryPageSchema);
 export const readSessionHistoryErrorResponseSchema = errorResponse("read_session_history_result");
+export const verifySessionHistoryOkResponseSchema = okResponse("verify_session_history_result", sessionHistoryVerificationSchema);
+export const verifySessionHistoryErrorResponseSchema = errorResponse("verify_session_history_result");
 export const startSlotOkResponseSchema = okResponse("start_slot_result", operationResultSchema.extend({ operation: z.literal('start_slot') }));
 export const startSlotErrorResponseSchema = errorResponse("start_slot_result");
 export const resumeSlotOkResponseSchema = okResponse("resume_slot_result", operationResultSchema.extend({ operation: z.literal('resume_slot') }));
@@ -422,6 +450,8 @@ export const controlResponseSchema = z.union([
   removeWorktreeErrorResponseSchema,
   readSessionHistoryOkResponseSchema,
   readSessionHistoryErrorResponseSchema,
+  verifySessionHistoryOkResponseSchema,
+  verifySessionHistoryErrorResponseSchema,
   startSlotOkResponseSchema,
   startSlotErrorResponseSchema,
   resumeSlotOkResponseSchema,

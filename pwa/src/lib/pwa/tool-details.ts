@@ -5,7 +5,7 @@ import { toolDetailsCacheKey, type ToolDetailsCache, type ToolDetailsCacheScope 
 export type ToolDetailsTarget = { groupId: string; toolRef: ToolRef; tool: string };
 export type ToolDetailsConnection = { channelId: string; sessionId: string; leafId: string | null; runtimeInstanceId: string; send: (frame: ClientFrame) => boolean };
 export type ToolDetailsState = { key?: string; phase: "idle" | "loading" | "ready" | "error"; content?: ToolDetailsContent; error?: "offline" | "unavailable" | "invalid" | "too_large" | "not_found" | "busy" | "cancelled"; retryable?: boolean };
-type Selection = { token: object; id: string; key: string; scope: ToolDetailsCacheScope; target: ToolDetailsTarget; connection: ToolDetailsConnection | null; revision: number; nextIndex: number; bytes: number; chunks: Uint8Array[]; ended: boolean; timer?: ReturnType<typeof setInterval> };
+type Selection = { token: object; id: string; key: string; generation?: string | null; scope: ToolDetailsCacheScope; target: ToolDetailsTarget; connection: ToolDetailsConnection | null; revision: number; nextIndex: number; bytes: number; chunks: Uint8Array[]; ended: boolean; timer?: ReturnType<typeof setInterval> };
 const sameRef = (a: ToolRef, b: ToolRef) => a.call_entry_id === b.call_entry_id && a.tool_call_id === b.tool_call_id;
 const TOOL_DETAILS_ID_PREFIX = "tool-details:";
 
@@ -26,6 +26,10 @@ export class ToolDetailsController {
     const current: Selection = { token: {}, id: `${TOOL_DETAILS_ID_PREFIX}${this.makeId()}`, key, scope, target, connection, revision: 0, nextIndex: 0, bytes: 0, chunks: [], ended: false };
     this.selection = current;
     this.publish({ phase: "loading" });
+    if (this.cache.generation) {
+      current.generation = await this.cache.generation(scope).catch(() => null);
+      if (this.selection !== current) return;
+    }
     try {
       const content = await this.cache.get(toolDetailsCacheKey(scope, target.groupId, target.toolRef));
       if (this.selection !== current) return;
@@ -104,7 +108,7 @@ export class ToolDetailsController {
       if (!sameRef(content.tool_ref, current.target.toolRef) || content.tool !== current.target.tool || content.source === "preview" && size > MAX_TOOL_PREVIEW_BYTES) throw new Error("identity");
       if (content.source === "session") { current.ended = true; this.stop(current); }
       this.publish({ phase: "ready", content });
-      if (content.source === "session") void this.cache.put(current.scope, current.target.groupId, current.target.toolRef, text).catch(() => {});
+      if (content.source === "session") void this.cache.put(current.scope, current.target.groupId, current.target.toolRef, text, current.generation).catch(() => {});
     } catch { if (revision === current.revision) this.fail(current, "invalid"); }
   }
 }

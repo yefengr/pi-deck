@@ -1,6 +1,9 @@
 import { expect, type BrowserContext, type Locator, type Page } from "playwright/test";
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "../../src/lib/control/control-client";
+import type { SessionHistoryPage } from "@pi-deck/protocol/control";
 import { parseTimelineEventV2 } from "@pi-deck/protocol/session";
 import { fixture, eventually } from "../../../host/test/fixture.mjs";
 import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
@@ -43,7 +46,10 @@ export async function prepareContext(context: BrowserContext, world: World) {
     await route.fulfill({ response, body: html });
   });
 }
-export async function observeWire(page: Page, world: World, options: { loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean; holdStopResult?: boolean } = {}) {
+export async function observeWire(page: Page, world: World, options: {
+  loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean; holdStopResult?: boolean;
+  deliverHistory?: (result: SessionHistoryPage, deliver: () => void) => void;
+} = {}) {
   const sent: Wire[] = []; const received: Wire[] = [];
   let dropped = false;
   let holdFirstSessionReady = options.holdFirstSessionReady;
@@ -62,6 +68,10 @@ export async function observeWire(page: Page, world: World, options: { loseFirst
       const frame = JSON.parse(String(message)) as Wire;
       received.push(frame);
       const payload = inner(frame);
+      if (options.deliverHistory && payload?.type === "read_session_history_result" && payload.status === "ok") {
+        options.deliverHistory(payload.result as SessionHistoryPage, () => socket.send(message));
+        return;
+      }
       if (options.loseFirstStartResult && !dropped && payload?.type === "start_slot_result" && payload.status === "ok") {
         // 只丢业务回执，保留连接；等待真实控制超时后由用户显式查账。
         dropped = true;
@@ -148,32 +158,24 @@ export async function startLiveSession(page: Page, wire: { received: Wire[] }, t
   await expect(reply(page)).toBeVisible();
   await expect(composer(page)).toBeEnabled();
 }
-export async function renewSession(page: Page, world: World, wire: { received: Wire[] }) {
-  const offset = wire.received.length;
-  const original = (await world.cli("ps"))[0];
-  await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
-  await page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: /\/new.*新会话/ }).click();
-  const confirm = page.getByRole("dialog", { name: "开始新会话？" });
-  await confirm.getByRole("button", { name: "开始新会话", exact: true }).click();
-  await expect.poll(() => wire.received.slice(offset).map(inner).some((frame) => frame?.type === "action_ok" && frame.action === "session_new")).toBe(true);
-  const renewed = (await world.cli("ps"))[0];
-  expect(renewed.slot_id).toBe(original.slot_id);
-  expect(renewed.runtime_instance_id).toBe(original.runtime_instance_id);
-  expect(renewed.session_id).not.toBe(original.session_id);
-  await expect.poll(() => wire.received.slice(offset).map(inner).some((frame) => frame?.type === "session_ready" && frame.session_id === renewed.session_id)).toBe(true);
-  await expect(reply(page)).toHaveCount(0);
-  return renewed;
-}
 export async function startEmptyLiveSession(page: Page, world: World, wire: { received: Wire[] }) {
-  // Pi Deck 没有本地启动槽位的 CLI；通过真实 /new 清空测试前置的启动轮次，而不碰模型输入记录。
-  await startLiveSession(page, wire);
-  await renewSession(page, world, wire);
-  return world.inputs.length;
+  // 用不产生原生消息的扩展命令完成首发，保留空历史，不清空或替换已经启动的会话。
+  writeFileSync(join(world.agentDir, "extensions", "browser-empty.ts"),
+    `export default pi => pi.registerCommand('fixture-empty', { handler: async () => {} });`);
+  const offset = wire.received.length;
+  const baseline = world.inputs.length;
+  await submitFirstMessage(page, "/fixture-empty");
+  await expect.poll(() => wire.received.slice(offset).map(inner).some((frame) =>
+    frame?.type === "user_message_status" && frame.status === "handled")).toBe(true);
+  await expect(composer(page)).toBeEditable();
+  await expect(composer(page)).toHaveValue("");
+  expect(world.inputs).toHaveLength(baseline);
+  return baseline;
 }
 /** 本地历史样本只用于离线读取回归；不伪造当前 Worker 的正式提交或时间线回包。 */
-export async function seedReadOnlyHistory(page: Page, deviceId: string, slotId: string) {
+export async function seedReadOnlyHistory(page: Page, deviceId: string, slotId: string, sessionId: string = randomUUID()) {
   const eventId = randomUUID();
-  const event = { event_id: eventId, event_seq: 1, session_id: randomUUID(), leaf_id: "cached-leaf", timestamp: Date.now(), group_id: "cached-group", kind: "user", message_id: eventId, blocks: [{ type: "text", text: "本地只读回归样本" }], origin: "extension", delivery: "normal", status: "committed" };
+  const event = { event_id: eventId, event_seq: 1, session_id: sessionId, leaf_id: "cached-leaf", timestamp: Date.now(), group_id: "cached-group", kind: "user", message_id: eventId, blocks: [{ type: "text", text: "本地只读回归样本" }], origin: "extension", delivery: "normal", status: "committed" };
   parseTimelineEventV2(event);
   await page.evaluate(async ({ deviceId, slotId, event }) => {
     if (location.hostname !== "127.0.0.1") throw new Error("cache fixture must stay on loopback");

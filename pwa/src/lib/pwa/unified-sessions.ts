@@ -2,6 +2,7 @@ import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
 import type { Endpoint } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import type { TimelineSessionSummary } from "./timeline-store";
+import type { PwaSlotRecord } from "./db";
 
 export type SessionLiveness = "online" | "stopped" | "unknown" | "device_offline" | "history_only" | "unverified";
 
@@ -53,6 +54,7 @@ export type BuildUnifiedSessionsOptions = {
   reads: ReadonlyMap<string, UnifiedSessionDeviceRead>;
   onlineDevices: ReadonlyMap<string, DiscoveredDevice>;
   histories: readonly TimelineSessionSummary[];
+  offlineSlots?: readonly PwaSlotRecord[];
   completedEndpoints?: UnifiedSessionCompletions;
 };
 
@@ -154,7 +156,7 @@ function addDeviceSessions(
   }
 }
 
-export function buildUnifiedSessions({ devices, reads, onlineDevices, histories, completedEndpoints }: BuildUnifiedSessionsOptions): UnifiedSessionGroups {
+export function buildUnifiedSessions({ devices, reads, onlineDevices, histories, offlineSlots, completedEndpoints }: BuildUnifiedSessionsOptions): UnifiedSessionGroups {
   const paired = new Set(devices.map((device) => device.deviceId));
   const historiesByDevice = new Map<string, Map<string, TimelineSessionSummary>>();
   for (const history of histories) {
@@ -169,6 +171,17 @@ export function buildUnifiedSessions({ devices, reads, onlineDevices, histories,
     const read = reads.get(deviceId);
     const currentRead = discovery && read?.controlRuntimeId !== discovery.controlRuntimeId ? undefined : read;
     addDeviceSessions(groups, deviceId, discovery, currentRead, historiesByDevice.get(deviceId) ?? new Map(), completedEndpoints?.get(deviceId));
+  }
+  // 电脑重新上线后只认新清单。离线留一个无正文入口，绝不把旧 slot 交给恢复或回查路径。
+  const listed = new Set(groups.offline.map(row => row.key));
+  for (const slot of offlineSlots ?? []) {
+    const { deviceId, slot_id: endpointId, session_id: sessionId } = slot;
+    const key = sessionKey(deviceId, endpointId, sessionId);
+    if (!paired.has(deviceId) || onlineDevices.has(deviceId) || listed.has(key)) continue;
+    listed.add(key);
+    groups.offline.push({ key, deviceId, endpointId, sessionId, title: fallbackTitle(sessionId, slot.session_name),
+      liveness: "device_offline", canResume: false, canStop: false, working: false, completedUnseen: false,
+      updatedAt: slot.last_activity_at, hasLocalHistory: false });
   }
   groups.online.sort((a, b) => onlineRank(a) - onlineRank(b) || compareByTimeAndKey(a, b));
   groups.offline.sort(compareByTimeAndKey);

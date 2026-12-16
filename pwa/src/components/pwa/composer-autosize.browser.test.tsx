@@ -28,7 +28,7 @@ const composerProps: ComponentProps<typeof MessageComposer> = {
   onRemoveAttachment: noop, onRetryAttachment: noop,
   commandModels: [], commandCurrentModel: null, commandCurrentModelFallback: null,
   commandThinking: "off", commandPendingAction: null,
-  onNewSession: noop, onCompactSession: noop, onSetModel: noop,
+  onCompactSession: noop, onSetModel: noop,
   onSetThinking: noop, onCommandsOpen: noop,
 };
 

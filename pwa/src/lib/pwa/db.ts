@@ -64,8 +64,15 @@ export type PwaTimelineEventRecord = {
   event: TimelineEvent;
 };
 
+export type PwaCacheGuard = { pageId: string; keys: string[] };
+
 export type PwaTimelineSessionRecord = {
   id: string;
+  /** 旧记录按需分批补计。回收顺序与消息更新时间、分支和运行代相互独立。 */
+  cacheEventBytes?: number;
+  lastAccessedAt?: number;
+  cacheRevision?: string;
+  cacheGeneration?: string;
   deviceId: string;
   endpointId: string;
   sessionId: string;
@@ -123,6 +130,7 @@ export class PwaDatabase extends Dexie {
   slots!: Table<PwaSlotRecord, string>;
   events!: Table<PwaTimelineEventRecord, string>;
   sessions!: Table<PwaTimelineSessionRecord, string>;
+  cacheGuards!: Table<PwaCacheGuard, string>;
   settings!: Table<PwaSettingRecord, string>;
   toolDetails!: Table<ToolDetailsCacheRecord, string>;
 
@@ -239,6 +247,7 @@ export class PwaDatabase extends Dexie {
     this.version(14).stores({
       events: `${eventIndexes}, [deviceId+endpointId+sessionId+event.payload.data.message_id], [deviceId+endpointId+sessionId+event.payload.data.client_request_id]`,
     });
+    this.version(15).stores({ cacheGuards: "pageId" });
   }
 
   onOpenFailure(listener: (error: PwaDatabaseError) => void): () => void {

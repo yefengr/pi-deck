@@ -1,6 +1,6 @@
 import type { IdleAttachmentDraft } from "./attachment-composer";
 
-/** 只随本端新建请求保存；附件原件仍由 AttachmentComposer 持有。 */
+/** 仅用于受管工作区迁移；附件原件仍由 AttachmentComposer 持有。 */
 export type SessionDraftHandoff = {
   sourceKey: string;
   text: string;

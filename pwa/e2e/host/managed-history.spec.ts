@@ -1,0 +1,603 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync, readFileSync } from "node:fs";
+import { relative } from "node:path";
+import { expect, test, type Browser, type Page } from "playwright/test";
+import { MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-deck/protocol/control";
+import { fillLocalHistory, leaveAndExpectReclaim, localHistoryCounts } from "./history-pressure";
+import { desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startLiveSession, startWorld, type World } from "./fixture";
+
+const DESKTOP = { viewport: { width: 1280, height: 840 }, serviceWorkers: "block" as const, reducedMotion: "no-preference" as const };
+const COUNT = 180;
+const line = (n: number) => `历史段落 ${n} · 检查零 Worker 读取和分页交接。`;
+
+/** 仅扩充临时 HOME 中已经明确停止的原生样本。实际投影、分页及缓存由产品代码完成。 */
+function extendFixture(root: string, path: string, count = COUNT, content = line, forkFrom?: string) {
+  expect(relative(root, path)).not.toMatch(/^\.\./);
+  const last = JSON.parse(readFileSync(path, "utf8").trim().split("\n").at(-1)!);
+  const parent = forkFrom ?? last.id;
+  let parentId = parent;
+  const entries = Array.from({ length: count }, (_, index) => {
+    const id = randomUUID().slice(0, 8);
+    const timestamp = Date.now() + index;
+    const entry = { id, parentId, type: "message", timestamp: new Date(timestamp).toISOString(),
+      message: { role: "user", content: content(index + 1), timestamp } };
+    parentId = id;
+    return JSON.stringify(entry);
+  });
+  appendFileSync(path, `${entries.join("\n")}\n`);
+  return parent as string;
+}
+
+async function clearOnlyHistory(page: Page) {
+  await page.evaluate(async () => {
+    if (location.hostname !== "127.0.0.1") throw new Error("test cache must stay on loopback");
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("pi-deck");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(["sessions", "events", "toolDetails"], "readwrite");
+        for (const table of tx.objectStoreNames) tx.objectStore(table).clear();
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  });
+}
+
+async function stoppedSample(browser: Browser, world: World) {
+  const writer = await browser.newContext(DESKTOP);
+  let host;
+  try {
+    await world.cli("project", "add", world.project);
+    host = await world.host(); await world.online();
+    await prepareContext(writer, world);
+    const page = await writer.newPage();
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    await startLiveSession(page, wire);
+    const online = sessionRows(desktopNavigation(page), "online");
+    await online.hover();
+    await online.getByRole("button", { name: "会话操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
+    await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
+  } finally { await writer.close(); }
+  const slots = world.state().slots;
+  expect(slots).toHaveLength(1);
+  expect(slots[0].state).toBe("stopped");
+  return { slots, host };
+}
+
+test("普通长会话：只读最新页，回看后清缓存按锚点双向续读，不启动 Worker 或改写原件", async ({ browser }) => {
+  const world = await startWorld();
+  const reader = await browser.newContext(DESKTOP);
+  try {
+    const { slots } = await stoppedSample(browser, world);
+    const { sessionPath } = slots[0];
+    extendFixture(world.scratch, sessionPath);
+    const original = readFileSync(sessionPath);
+
+    await prepareContext(reader, world);
+    const fresh = await reader.newPage();
+    const observed = await observeWire(fresh, world);
+    const pages = () => observed.received.map(inner).filter(frame => frame?.type === "read_session_history_result" && frame.status === "ok")
+      .map(frame => frame!.result as SessionHistoryPage);
+    await pairPage(fresh, world, observed);
+    const started = Date.now();
+    await selectSession(sessionRows(desktopNavigation(fresh), "stopped"));
+    const list = fresh.locator(".pwa-message-list");
+    await expect(list.getByText(line(COUNT), { exact: true })).toBeVisible();
+    const [latest] = pages();
+    expect(latest.head_seq).toBeGreaterThanOrEqual(COUNT);
+    expect(latest.events).toHaveLength(MAX_CONTROL_PAGE_ITEMS);
+    expect(latest.end_seq).toBe(latest.head_seq);
+    expect(pages()).toHaveLength(1);
+    console.info({ firstPageMs: Date.now() - started, received: latest.events.length, head: latest.head_seq });
+    for (const n of [1, 2, 3]) {
+      await list.evaluate(el => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+        el.scrollTop = 0;
+      });
+      await expect.poll(() => pages().length).toBeGreaterThan(n);
+      await expect(list.getByText(line(COUNT - n * MAX_CONTROL_PAGE_ITEMS - 1), { exact: true })).toBeVisible();
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    }
+    const partial = pages();
+    for (const [i, part] of partial.entries()) {
+      expect(part.snapshot_id).toBe(latest.snapshot_id);
+      if (i) expect(part.end_seq + 1).toBe(partial[i - 1].start_seq);
+    }
+    expect(partial.at(-1)!.start_seq).toBeGreaterThan(1);
+    await fresh.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    const anchor = await fresh.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]?.anchorEvent);
+    expect(anchor.eventSeq).toBeLessThan(latest.start_seq - MAX_CONTROL_PAGE_ITEMS);
+    await clearOnlyHistory(fresh);
+    const offset = pages().length;
+    await fresh.reload();
+    await expect.poll(() => pages().length).toBeGreaterThanOrEqual(offset + 2);
+    const [anchored, tail] = pages().slice(offset);
+    expect(anchored.end_seq).toBeGreaterThan(anchor.eventSeq);
+    expect(anchored.events).toContainEqual(expect.objectContaining({ event_seq: anchor.eventSeq, event_id: anchor.eventId }));
+    expect(tail.end_seq).toBe(latest.head_seq);
+    expect(tail.checkpoint_match).toBe(true);
+    const next = fresh.getByRole("button", { name: "继续向下阅读", exact: true });
+    await expect(next).toBeVisible();
+    await next.click();
+    await expect.poll(() => pages().some(part => part.start_seq === anchored.end_seq + 1)).toBe(true);
+    await fresh.locator(".pwa-latest-button").click();
+    await expect(list.getByText(line(COUNT), { exact: true })).toBeInViewport();
+    expect(observed.sent.map(inner).filter(frame => ["start_slot", "resume_slot", "session_hello"].includes(String(frame?.type)))).toHaveLength(0);
+    expect((await world.cli("status")).active_workers).toBe(0);
+    expect(world.state().slots).toEqual(slots);
+    expect(readFileSync(sessionPath).equals(original)).toBe(true);
+  } finally {
+    await reader.close(); await world.cleanup();
+  }
+});
+
+for (const changedBranch of [false, true]) test(`中断核验后停机回查恢复，待核点与本地末条分离（换支 ${changedBranch}）`, async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext(DESKTOP);
+  try {
+    const { slots } = await stoppedSample(browser, world);
+    const { sessionPath } = slots[0];
+    const forkFrom = extendFixture(world.scratch, sessionPath);
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    const resizeErrors: string[] = [];
+    page.on("pageerror", error => { if (error.message.includes("ResizeObserver")) resizeErrors.push(error.message); });
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    await selectSession(sessionRows(desktopNavigation(page), "stopped"));
+    const list = page.locator(".pwa-message-list");
+    await expect(list.getByText(line(COUNT), { exact: true })).toBeInViewport();
+    // 模拟核验中断留下的持久状态：待核点仍在，但本地已合入更高的记录。
+    const interrupted = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open("pi-deck");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      try {
+        const tx = db.transaction(["events", "sessions"], "readwrite");
+        const done = new Promise<void>((resolve, reject) => {
+          tx.oncomplete = () => resolve();
+          tx.onabort = () => reject(tx.error);
+        });
+        const read = <T,>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const [events, sessions] = await Promise.all([
+          read(tx.objectStore("events").getAll()), read(tx.objectStore("sessions").getAll()),
+        ]);
+        events.sort((a, b) => a.eventSeq - b.eventSeq);
+        if (events.length < 2 || sessions.length !== 1) throw new Error("expected one bounded cached session");
+        const first = events[0], last = events.at(-1)!;
+        const checkpoint = { eventSeq: first.eventSeq, eventId: first.eventId };
+        tx.objectStore("sessions").put({ ...sessions[0], branchCheckpoint: checkpoint });
+        await done;
+        return { checkpoint, highest: last.eventSeq as number, ids: events.map(row => row.eventId as string) };
+      } finally { db.close(); }
+    });
+    await page.goto("about:blank");
+    const added = 80;
+    const marker = (n: number) => changedBranch ? `新分支段落 ${n} · 核对权威替换。` : line(COUNT + n);
+    extendFixture(world.scratch, sessionPath, changedBranch ? COUNT + added : added, marker, changedBranch ? forkFrom : undefined);
+    const original = readFileSync(sessionPath);
+    const offset = wire.sent.length;
+    await page.goto(`${world.baseURL}/app`);
+    await expect(list.getByText(marker(changedBranch ? COUNT + added : added), { exact: true })).toBeInViewport();
+    const requests = wire.sent.slice(offset).map(inner).filter(frame => frame?.type === "read_session_history");
+    expect(requests.length).toBeGreaterThanOrEqual(2);
+    expect(requests.length).toBeLessThanOrEqual(8);
+    expect(requests[0]?.checkpoint).toEqual({ event_seq: interrupted.checkpoint.eventSeq, event_id: interrupted.checkpoint.eventId });
+    const cached = await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open("pi-deck");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      try {
+        const read = <T,>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const tx = db.transaction(["events", "sessions"]);
+        const [events, sessions] = await Promise.all([read(tx.objectStore("events").getAll()), read(tx.objectStore("sessions").getAll())]);
+        return { ids: events.map(row => row.eventId as string), pending: sessions[0]?.branchCheckpoint };
+      } finally { db.close(); }
+    });
+    expect(cached.pending).toBeUndefined();
+    if (changedBranch) expect(cached.ids.some(id => interrupted.ids.includes(id))).toBe(false);
+    else expect(cached.ids).toEqual(expect.arrayContaining(interrupted.ids));
+    expect(wire.sent.slice(offset).map(inner).filter(frame => ["start_slot", "resume_slot", "session_hello"].includes(String(frame?.type)))).toHaveLength(0);
+    expect((await world.cli("status")).active_workers).toBe(0);
+    expect(readFileSync(sessionPath).equals(original)).toBe(true);
+    expect(resizeErrors).toEqual([]);
+    console.info({ changedBranch, requests: requests.length, highestBefore: interrupted.highest, cached: cached.ids.length });
+  } finally { await context.close(); await world.cleanup(); }
+});
+
+for (const added of [1, 161]) test(`缓存预览上翻后，迟到的最新页保持用户新选的阅读行，不追加定位请求（新增 ${added} 条）`, async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext(DESKTOP);
+  try {
+    const { slots } = await stoppedSample(browser, world);
+    const { sessionPath } = slots[0];
+    extendFixture(world.scratch, sessionPath);
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    let hold = false;
+    let release: (() => void) | undefined;
+    const wire = await observeWire(page, world, { deliverHistory(result, deliver) {
+      if (!hold) { deliver(); return; }
+      expect(result.checkpoint_match).toBe(true);
+      release = deliver;
+    } });
+    await pairPage(page, world, wire);
+    await selectSession(sessionRows(desktopNavigation(page), "stopped"));
+    const list = page.locator(".pwa-message-list");
+    const up = () => list.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+      el.scrollTop = 0;
+    });
+    const last = list.getByText(line(COUNT), { exact: true });
+    await expect(last).toBeInViewport();
+    await up();
+    const previous = list.getByText(line(COUNT - MAX_CONTROL_PAGE_ITEMS - 15), { exact: true });
+    await expect(previous).toBeAttached();
+    await page.locator(".pwa-latest-button").click();
+    await expect.poll(() => list.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+    await page.goto("about:blank");
+    extendFixture(world.scratch, sessionPath, added, n => line(COUNT + n));
+    const start = wire.sent.length;
+    hold = true;
+    await page.goto(`${world.baseURL}/app`);
+    await expect(last).toBeInViewport();
+    await expect.poll(() => !!release).toBe(true);
+    await up();
+    await expect(previous).toBeAttached();
+    await previous.evaluate(el => {
+      const list = el.closest(".pwa-message-list")!;
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 }));
+      list.scrollTop += el.getBoundingClientRect().top - list.getBoundingClientRect().top - 100;
+    });
+    await expect(previous).toBeInViewport();
+    // 只观察正在读的正文行，不主动触发 pagehide 保存位置或结束滚动。
+    const mark = await previous.evaluate(el => {
+      const row = el.closest("[data-viewport-row]")!;
+      return { row: row.getAttribute("data-viewport-row")!, rowOffsetTop: row.getBoundingClientRect().top - el.closest(".pwa-message-list")!.getBoundingClientRect().top };
+    });
+    const samples = await list.evaluateHandle((el, key: string) => {
+      const offsets: (number | null)[] = [];
+      let frame = 0;
+      const record = () => {
+        const row = [...el.querySelectorAll("[data-viewport-row]")].find(r => r.getAttribute("data-viewport-row") === key);
+        offsets.push(row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null);
+        frame = requestAnimationFrame(record);
+      };
+      record();
+      return () => { cancelAnimationFrame(frame); return offsets; };
+    }, mark.row);
+    hold = false;
+    release!();
+    const newest = list.getByText(line(COUNT + added), { exact: true });
+    if (added > MAX_CONTROL_PAGE_ITEMS) await expect(list.getByRole("button", { name: "继续向下阅读", exact: true })).toBeVisible();
+    else await expect(newest).toBeAttached();
+    const offsets = await samples.evaluate(async stop => {
+      for (let frame = 0; frame < 10; frame++) await new Promise(resolve => requestAnimationFrame(resolve));
+      return stop();
+    });
+    expect(offsets.length).toBeGreaterThan(10);
+    const maxDelta = Math.max(...offsets.map(top => top === null ? Infinity : Math.abs(top - mark.rowOffsetTop)));
+    console.info({ added, frames: offsets.length, maxDelta });
+    expect(maxDelta, JSON.stringify(offsets)).toBeLessThanOrEqual(1);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]);
+    expect(saved.following).toBe(false);
+    expect(saved.anchorEvent.eventSeq).toBeLessThan(COUNT - MAX_CONTROL_PAGE_ITEMS);
+    await expect(previous).toBeInViewport();
+    expect(wire.sent.slice(start).map(inner).filter(frame => frame?.type === "read_session_history")).toHaveLength(1);
+    await page.locator(".pwa-latest-button").click();
+    await expect(newest).toBeInViewport();
+    expect((await world.cli("status")).active_workers).toBe(0);
+  } finally { await context.close(); await world.cleanup(); }
+});
+
+test("同序号换支后，重开仅保留新分支的正文和缓存", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext(DESKTOP);
+  try {
+    const { slots } = await stoppedSample(browser, world);
+    const { sessionPath, session_id } = slots[0];
+    const fork = extendFixture(world.scratch, sessionPath, COUNT, n => `旧分支 ${n}`);
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    const wire = await observeWire(page, world);
+    const pages = () => wire.received.map(inner).filter(frame => frame?.type === "read_session_history_result" && frame.status === "ok")
+      .map(frame => frame!.result as SessionHistoryPage);
+    await pairPage(page, world, wire);
+    await selectSession(sessionRows(desktopNavigation(page), "stopped"));
+    const list = page.locator(".pwa-message-list");
+    await expect(list.getByText(`旧分支 ${COUNT}`, { exact: true })).toBeInViewport();
+    await list.evaluate(el => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+      el.scrollTop = 0;
+    });
+    await expect.poll(() => pages().length).toBe(2);
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await page.goto("about:blank");
+    extendFixture(world.scratch, sessionPath, COUNT, n => `新分支 ${n}`, fork);
+    const original = readFileSync(sessionPath);
+    await page.goto(`${world.baseURL}/app`);
+    await expect(list.getByText(`新分支 ${COUNT}`, { exact: true })).toBeInViewport();
+    await expect(list).not.toContainText("旧分支");
+    const [prior, , checked, latest] = pages();
+    expect(checked.checkpoint_match).toBe(false);
+    expect(latest.head_seq).toBe(prior.head_seq);
+    expect(latest.leaf_id).not.toBe(prior.leaf_id);
+    expect(latest.events.at(-1)?.event_id).not.toBe(prior.events.at(-1)?.event_id);
+    const cached = await localHistoryCounts(page, session_id);
+    expect(cached.eventIds).toEqual([...new Set([...checked.events, ...latest.events].map(e => e.event_id))].sort());
+    expect((await world.cli("status")).active_workers).toBe(0);
+    expect(readFileSync(sessionPath).equals(original)).toBe(true);
+  } finally { await context.close(); await world.cleanup(); }
+});
+
+test("键盘连续加载到历史开头，保持阅读行并把焦点交还消息列表", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext(DESKTOP);
+  try {
+    const { slots } = await stoppedSample(browser, world);
+    const count = 2 * MAX_CONTROL_PAGE_ITEMS;
+    extendFixture(world.scratch, slots[0].sessionPath, count);
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    const wire = await observeWire(page, world);
+    const pages = () => wire.received.map(inner).filter(frame => frame?.type === "read_session_history_result" && frame.status === "ok")
+      .map(frame => frame!.result as SessionHistoryPage);
+    await pairPage(page, world, wire);
+    await selectSession(sessionRows(desktopNavigation(page), "stopped"));
+    const list = page.locator(".pwa-message-list");
+    const last = list.getByText(line(count), { exact: true });
+    await expect(last).toBeInViewport();
+    const offset = () => last.evaluate(el => el.getBoundingClientRect().top);
+    const top = await offset();
+    await list.focus();
+    await page.keyboard.press("Tab");
+    const more = list.getByRole("button", { name: "加载更多", exact: true });
+    await expect(more).toBeFocused();
+    await expect(more).toBeInViewport();
+    expect(Math.abs(await offset() - top)).toBeLessThanOrEqual(1);
+    for (const index of [1, 2]) {
+      await page.keyboard.press("Enter");
+      await expect.poll(() => pages().length).toBe(index + 1);
+      expect(pages()[index].end_seq + 1).toBe(pages()[index - 1].start_seq);
+      if (index === 1) {
+        await expect(list.getByText(line(1), { exact: true })).toBeAttached();
+        await expect(more).toBeFocused();
+      } else {
+        await expect(more).toHaveCount(0);
+        await expect(list).toBeFocused();
+      }
+      await expect.poll(async () => Math.abs(await offset() - top)).toBeLessThanOrEqual(1);
+    }
+    expect(pages().at(-1)?.start_seq).toBe(1);
+    expect((await world.cli("status")).active_workers).toBe(0);
+  } finally { await context.close(); await world.cleanup(); }
+});
+
+test("关闭页面后历史新增 30、31、161 条，重开只核对原锚点和最新页", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext(DESKTOP);
+  try {
+    const { slots } = await stoppedSample(browser, world);
+    const { sessionPath } = slots[0];
+    extendFixture(world.scratch, sessionPath);
+    await prepareContext(context, world);
+    let page = await context.newPage();
+    let wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    await selectSession(sessionRows(desktopNavigation(page), "stopped"));
+    const pages = () => wire.received.map(inner).filter(frame => frame?.type === "read_session_history_result" && frame.status === "ok")
+      .map(frame => frame!.result as SessionHistoryPage);
+    let count = COUNT;
+    await expect(page.getByText(line(count), { exact: true })).toBeInViewport();
+    let head = pages().at(-1)!.head_seq;
+    for (const added of [30, 31, 161]) {
+      const list = page.locator(".pwa-message-list");
+      await list.evaluate(el => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+        el.scrollTop = 0;
+      });
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+      await expect(page.locator(".pwa-latest-button")).toBeVisible();
+      const mark = await page.evaluate(() => {
+        window.dispatchEvent(new Event("pagehide"));
+        return JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1];
+      });
+      expect(mark.anchorEvent.eventSeq).toBeLessThan(head);
+      await page.close();
+      extendFixture(world.scratch, sessionPath, added, n => line(count + n));
+      count += added;
+      head += added;
+      page = await context.newPage();
+      wire = await observeWire(page, world);
+      await page.goto(`${world.baseURL}/app`);
+      await expect.poll(() => pages().at(-1)?.end_seq).toBe(head);
+      await expect(page.getByRole("button", { name: "继续向下阅读", exact: true })).toBeVisible();
+      expect(pages()).toHaveLength(2);
+      expect(pages()[0].events).toContainEqual(expect.objectContaining({ event_seq: mark.anchorEvent.eventSeq, event_id: mark.anchorEvent.eventId }));
+      expect(pages()[1].checkpoint_match).toBe(true);
+      const anchor = page.locator("[data-viewport-row]").filter({ hasText: line(mark.anchorEvent.eventSeq - (head - count)) });
+      await expect(anchor).toBeInViewport();
+      expect(await anchor.getAttribute("data-viewport-row")).toBe(mark.row);
+      const delta = await anchor.evaluate((el, top) => el.getBoundingClientRect().top - el.closest(".pwa-message-list")!.getBoundingClientRect().top - top, mark.rowOffsetTop);
+      console.info({ added, head, anchor: mark.anchorEvent.eventSeq, pages: pages().length, delta });
+      expect(Math.abs(delta)).toBeLessThanOrEqual(1);
+      await page.locator(".pwa-latest-button").click();
+      await expect(page.getByText(line(count), { exact: true })).toBeInViewport();
+      expect(pages()).toHaveLength(2);
+      await expect.poll(() => page.locator(".pwa-message-list").evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+      await page.goto("about:blank");
+      await page.close();
+      extendFixture(world.scratch, sessionPath, added, n => line(count + n));
+      count += added;
+      head += added;
+      page = await context.newPage();
+      wire = await observeWire(page, world);
+      await page.goto(`${world.baseURL}/app`);
+      await expect(page.getByText(line(count), { exact: true })).toBeInViewport();
+      await expect(page.locator(".pwa-latest-button")).toHaveCount(0);
+      expect(pages().map(p => p.end_seq)).toEqual([head]);
+    }
+    expect((await world.cli("status")).active_workers).toBe(0);
+  } finally { await context.close(); await world.cleanup(); }
+});
+
+test("真实淘汰：另一页回看时保留，离开后核验整段回收，离线只读提示，上线按原锚点回读", async ({ browser }) => {
+  const world = await startWorld();
+  const reader = await browser.newContext(DESKTOP);
+  try {
+    const { slots, host } = await stoppedSample(browser, world);
+    const { sessionPath, session_id: session } = slots[0];
+    extendFixture(world.scratch, sessionPath);
+    const original = readFileSync(sessionPath);
+    await prepareContext(reader, world);
+    const page = await reader.newPage();
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    await selectSession(sessionRows(desktopNavigation(page), "stopped"));
+    const list = page.locator(".pwa-message-list");
+    await expect(list.getByText(line(COUNT), { exact: true })).toBeVisible();
+    for (const n of [1, 2, 3]) {
+      await list.evaluate(el => { el.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 })); el.scrollTop = 0; });
+      await expect(list.getByText(line(COUNT - n * MAX_CONTROL_PAGE_ITEMS - 1), { exact: true })).toBeVisible();
+      await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    }
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    const position = () => page.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]?.anchorEvent);
+    const anchor = await position();
+    expect(anchor.eventSeq).toBeLessThan(COUNT - MAX_CONTROL_PAGE_ITEMS);
+    await fillLocalHistory(page, world.device);
+    const other = await reader.newPage();
+    const observer = await observeWire(other, world);
+    await other.goto(`${world.baseURL}/app`);
+    await expect(other.locator(".pwa-message-list")).toBeVisible();
+    await desktopNavigation(other).getByTestId("chat-new").click();
+    await expect.poll(() => observer.sent.map(inner).some(frame => frame?.type === "list_slots" && frame.slot_ids), { timeout: 25_000 }).toBe(true);
+    expect(await localHistoryCounts(page, session)).toMatchObject({ total: 101, target: 128, guarded: true });
+    expect([...wire.sent, ...observer.sent].map(inner).some(frame => frame?.type === "verify_session_history")).toBe(false);
+    await page.bringToFront();
+    await leaveAndExpectReclaim(page, session, [wire, observer]);
+    expect(await position()).toEqual(anchor);
+    await other.close();
+    await host.stop();
+    const offline = sessionRows(desktopNavigation(page), "device_offline");
+    await expect(offline).toHaveCount(101);
+    await page.reload();
+    await expect(offline).toHaveCount(101);
+    const evicted = await localHistoryCounts(page, session);
+    expect(evicted).toMatchObject({ total: 100, target: 0, offlineSlot: true });
+    await selectSession(offline.filter({ has: page.getByRole("button", { name: evicted.offlineTitle, exact: true }) }));
+    await expect(page.getByText("本地暂无历史缓存，电脑上线后可重新读取。", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("chat-resume")).toHaveCount(0);
+    const offset = wire.sent.length;
+    const replies = wire.received.length;
+    await world.host(); await world.online();
+    await expect.poll(() => wire.sent.slice(offset).map(inner).find(frame => frame?.type === "read_session_history")?.anchor_seq).toBeGreaterThan(anchor.eventSeq);
+    await expect(page.getByRole("button", { name: "继续向下阅读", exact: true })).toBeVisible();
+    await expect(page.getByTestId("chat-resume")).toBeEnabled();
+    const restored = await localHistoryCounts(page, session);
+    expect(restored).toMatchObject({ total: 101, guarded: true });
+    const received = wire.received.slice(replies).map(inner).filter(frame => frame?.type === "read_session_history_result" && frame.status === "ok")
+      .map(frame => frame!.result as SessionHistoryPage);
+    expect(received[0].events).toContainEqual(expect.objectContaining({ event_seq: anchor.eventSeq, event_id: anchor.eventId }));
+    expect(received[1].end_seq).toBe(received[0].head_seq);
+    expect(received.slice(0, 2).every(row => row.events.length === MAX_CONTROL_PAGE_ITEMS)).toBe(true);
+    expect(received).toHaveLength(2);
+    expect(restored.target).toBe(2 * MAX_CONTROL_PAGE_ITEMS);
+    await page.getByRole("button", { name: "继续向下阅读", exact: true }).click();
+    await expect.poll(() => wire.received.slice(replies).map(inner)
+      .filter(frame => frame?.type === "read_session_history_result" && frame.status === "ok")
+      .map(frame => (frame!.result as SessionHistoryPage).start_seq)[2]).toBe(received[0].end_seq + 1);
+    console.info({ retained: 128, evicted: evicted.target, restored: restored.target, anchor: anchor.eventSeq });
+    expect(wire.sent.map(inner).some(frame => ["start_slot", "resume_slot", "session_hello"].includes(String(frame?.type)))).toBe(false);
+    expect((await world.cli("status")).active_workers).toBe(0);
+    expect(readFileSync(sessionPath).equals(original)).toBe(true);
+  } finally { await reader.close(); await world.cleanup(); }
+});
+
+test("弱网大事件：5 秒停止、迟到片不入库，主动重试从上一安全片继续，断线重连只读缓存", async ({ browser }) => {
+  const world = await startWorld();
+  const reader = await browser.newContext(DESKTOP);
+  try {
+    const { slots } = await stoppedSample(browser, world);
+    const { sessionPath } = slots[0];
+    const marker = "只允许完整展示的末尾标记";
+    extendFixture(world.scratch, sessionPath, 1, () => "a ".repeat(150 * 1024) + marker);
+    const original = readFileSync(sessionPath);
+    await prepareContext(reader, world);
+    const page = await reader.newPage();
+    const pieces: number[] = [];
+    let delayed: (() => void) | undefined;
+    let holdAgain = false;
+    const wire = await observeWire(page, world, { deliverHistory(result, deliver) {
+      const part = result.fragments[0];
+      if (part) pieces.push(part.index);
+      // 分摊延迟，避免单片停留超过真实 Relay 夹具的 3200ms credit 截止而触发换连接。
+      if (part && pieces.length < 4) { setTimeout(deliver, 850); return; }
+      if (holdAgain || part && pieces.length === 4) { delayed = deliver; return; }
+      deliver();
+    } });
+    await pairPage(page, world, wire);
+    const stored = () => page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open("pi-deck");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      try {
+        return await new Promise<number>((resolve, reject) => {
+          const count = db.transaction("events").objectStore("events").count();
+          count.onsuccess = () => resolve(count.result);
+          count.onerror = () => reject(count.error);
+        });
+      } finally { db.close(); }
+    });
+    const started = Date.now();
+    await selectSession(sessionRows(desktopNavigation(page), "stopped"));
+    await expect(page.getByText("正在读取会话历史…", { exact: true })).toBeVisible();
+    const retry = page.getByRole("button", { name: "重试", exact: true });
+    await expect(retry).toBeVisible({ timeout: 7500 });
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(4900);
+    expect(pieces).toEqual([0, 1, 2, 3]);
+    expect(await stored()).toBe(0);
+    delayed!();
+    delayed = undefined;
+    await expect(page.locator(".pwa-user-row")).toHaveCount(0);
+    await retry.click();
+    const list = page.locator(".pwa-message-list");
+    await expect(list).toContainText(marker);
+    await expect(retry).not.toBeVisible();
+    expect(pieces).toEqual([0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await stored()).toBeGreaterThan(0);
+    console.info({ clickToRetryVisibleMs: elapsed, pieces });
+    holdAgain = true;
+    wire.disconnect();
+    await expect.poll(() => pieces.length).toBeGreaterThan(11);
+    await expect(list).toContainText(marker);
+    expect(pieces.at(-1)).toBe(0);
+    holdAgain = false;
+    delayed!();
+    await expect.poll(() => pieces.at(-1)).toBe(9);
+    await expect(list).toContainText(marker);
+    expect(wire.sent.map(inner).filter(frame => ["start_slot", "resume_slot", "session_hello"].includes(String(frame?.type)))).toHaveLength(0);
+    expect((await world.cli("status")).active_workers).toBe(0);
+    expect(world.state().slots).toEqual(slots);
+    expect(readFileSync(sessionPath).equals(original)).toBe(true);
+  } finally { await reader.close(); await world.cleanup(); }
+});
