@@ -2,7 +2,7 @@ import { chatFooterOf, COMPOSER_PANEL_SLOT_SELECTOR, syncChatFooterSpaceDetailed
 import type { ViewportInputDirection, ViewportLift } from "./timeline-viewport-coordinator";
 
 export const TIMELINE_GEOMETRY_EVENT = "pwa:timeline-geometry";
-const EXCLUSIONS = ".pwa-earlier, .pwa-bottom-sentinel, .pwa-chat-empty-slot";
+const EXCLUSIONS = ".pwa-earlier, .pwa-earlier-loading, .pwa-bottom-sentinel, .pwa-chat-empty-slot";
 const TOUCH_READ_THRESHOLD = 4;
 const UPWARD_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 const DOWNWARD_KEYS = new Set(["ArrowDown", "PageDown", "End"]);

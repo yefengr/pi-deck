@@ -3202,7 +3202,7 @@ test.each([false, true])("stopped history shares the local entry budget and rene
     await expect.element(screen.getByText("Budget record 50", { exact: true })).toBeInTheDocument();
     await expect.poll(() => opens.mock.calls.length).toBe(1);
     await expect.poll(() => consumes.mock.calls.reduce((sum, [count]) => sum + count, 0)).toBe(31);
-    const initial = opens.mock.calls[0][1]!;
+    const initial = opens.mock.calls[0][0]!;
     expect(initial).toBeInstanceOf(HistoryReadBudget);
     expect(consumes.mock.contexts[0]).toBe(initial);
     expect(initial.remainingEvents).toBe(289);
@@ -3223,7 +3223,7 @@ test.each([false, true])("stopped history shares the local entry budget and rene
       await expect.element(retryButton).toBeVisible();
       await retryButton.click();
       await expect.poll(() => opens.mock.calls.length).toBe(2);
-      expected = opens.mock.calls[1][1]!;
+      expected = opens.mock.calls[1][0]!;
       expect(expected).not.toBe(initial);
       expect(expected.remainingEvents).toBe(320);
       const second = await waitForControl(({ request }) => request.type === "read_session_history" && request.request_id !== first.request.request_id);

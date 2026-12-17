@@ -29,7 +29,8 @@ export function useTimelineEarlier({ prepareHistoryPrepend, whenScrollIdle }: Us
   const [loading, setLoading] = useState(false);
   // 用户向前加载的一页在触摸、惯性或回弹期间暂存，静止后再前插；期间仍按加载中显示。
   const [holding, setHolding] = useState(false);
-  // 普通向前翻页失败后停止自动加载，由用户重试。
+  // 同一批 React 更新可能合并 loading 的开关；用完成序号区分真正的回包与普通重渲染。
+  const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   const sourceRef = useRef<TimelineEarlierSource | null>(null);
   const requestedRef = useRef(false);
@@ -63,7 +64,9 @@ export function useTimelineEarlier({ prepareHistoryPrepend, whenScrollIdle }: Us
         held = false;
         heldRef.current = null;
         setHolding(false);
-        if (current()) apply(events);
+        if (!current()) return;
+        apply(events);
+        setAttempt(value => value + 1);
       });
       if (held) heldRef.current = cancel;
     },
@@ -74,9 +77,11 @@ export function useTimelineEarlier({ prepareHistoryPrepend, whenScrollIdle }: Us
     },
     onError: (message: string) => {
       if (!current()) return;
+      // 实时补齐失败由连接恢复入口处理，普通补页则由列表处理，不重复弹全局错误。
+      if (!requestedRef.current) { onError?.(message); return; }
       requestedRef.current = false;
       setFailed(true);
-      onError?.(message);
+      setAttempt(value => value + 1);
     },
   }), [whenScrollIdle]);
 
@@ -84,12 +89,12 @@ export function useTimelineEarlier({ prepareHistoryPrepend, whenScrollIdle }: Us
   /** 发起用户翻页；没有来源、正在加载或暂存中、或已没有更早记录时不发起。 */
   const request = useCallback((budget?: HistoryReadBudget) => {
     const source = sourceRef.current;
-    if (!source || busy || !source.hasEarlier) return;
+    if (!source || busy || requestedRef.current || heldRef.current || !source.hasEarlier) return;
     setFailed(false);
     prepareHistoryPrepend();
     requestedRef.current = true;
     void source.loadEarlier(undefined, budget);
   }, [busy, prepareHistoryPrepend]);
 
-  return { sourceRef, hasEarlier, loading, holding, busy, failed, setFailed, setHasEarlier, release, attach, handlers, request };
+  return { sourceRef, hasEarlier, loading, holding, busy, failed, attempt, setFailed, setHasEarlier, release, attach, handlers, request };
 }

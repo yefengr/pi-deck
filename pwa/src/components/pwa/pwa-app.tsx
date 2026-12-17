@@ -396,9 +396,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     });
   }, [observeFirstOutput]);
   const {
-    realtimeItems: timelineItems,
-    items: readingItems,
-    readingSlice, loadLater, initialBudget, cachedPreview,
+    items: timelineItems,
+    resolvePosition, earlierAttempt, initialBudget, cachedPreview,
     sessionPositions, rememberSessionPosition, removeDevicePosition,
     queueSnapshotReady,
     setLastSyncedAt,
@@ -2172,8 +2171,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     launching: [launchAttempt, ownedLaunch?.fallback ? ownedLaunch : null], operations: launcher.pendingOperations,
   });
   const managedHistory = useManagedHistory(launchAttempt || switching || !offlineRow ? null : selectedRow,
-    getControlClient, sessionPositions, view => { openHistory(view.record, view); void refreshHistory(); },
+    getControlClient, view => { openHistory(view.record, view); void refreshHistory(); },
     failed => setHistoryError(failed ? "Could not read session history. Try again." : null), claimHistoryEntryBudget);
+  // 旧位置能否恢复取决于最新正文；已明确在读的预览和离线历史仍直接显示。
+  const awaitingHistoryHead = managedHistory.loading && timelineHistory?.awaitingHead;
   const resumingTarget = Boolean(launchAttempt && !coldLaunch && offlineRow && resumeDraftKey(offlineRow) === launchAttempt.draftKey);
   const leaveLaunch = () => { startupSelectionPending.current = false; cancelLaunch(); };
   const freshSelection = !coldLaunch && !liveTarget && !offlineKey && !selectedHistory;
@@ -2554,7 +2555,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const projectedLaunch = coldLaunch ?? fallbackLaunch?.cold;
   const launchPayload = coldLaunch ? launchAttempt : fallbackLaunch?.fallback;
   const optimisticMessage = projectedLaunch && launchPayload ? coldLaunchMessage(projectedLaunch, launchPayload.text) : null;
-  const liveItems = coldLaunch && optimisticMessage ? [optimisticMessage] : (readingSlice ? readingItems : timelineItems)
+  const liveItems = coldLaunch && optimisticMessage ? [optimisticMessage] : timelineItems
     .filter((item): boolean => !isQueuedMessage(item) && belongsToShownSession(item));
   if (!coldLaunch && optimisticMessage) liveItems.push(optimisticMessage);
   const immediateWorking = !stopPending && (coldLaunch?.phase === "launching" || waitingForOutput);
@@ -2570,7 +2571,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     initialBudget={initialBudget} cachedPreview={cachedPreview}
     hasEarlier={!coldLaunch && hasEarlier} catchupLoading={!coldLaunch && catchupLoading}
     loadingEarlier={!coldLaunch && loadingEarlier} onLoadEarlier={loadEarlier}
-    readingSlice={readingSlice} onLoadLater={loadLater}
+    resolvePosition={resolvePosition} earlierAttempt={earlierAttempt}
     loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!followingOutput} listRef={messageListRef} bottomSentinelRef={bottomSentinelRef} onScroll={handleScroll}
     isLive={freshWithComputer || Boolean(coldLaunch) || connection === "online" && !stopPending && !detachedLive}
     fileSourceCurrent={!coldLaunch} liveEmpty={confirmedEmpty || undefined}
@@ -2648,7 +2649,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const modelPresentation = !coldLaunch && modelBinding && !modelConfiguration.confirmed
     ? modelPresentations.get(runtimeModelKey(modelBinding)) ?? resumePresentation : undefined;
   const mainContent = selectedHistory
-    ? <HistoryConversation initialBudget={initialBudget} cachedPreview={cachedPreview} retryHistory={managedHistory.retry} sourceKey={JSON.stringify(["history", selectedHistory.id])} entry={timelineEntry} onReadingChange={onToolReading} items={readingItems} readingSlice={readingSlice} onLoadLater={loadLater} savedEvents={timelineHistory?.events ?? NO_EVENTS} related={timelineHistory?.related} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} loadEarlierFailed={loadEarlierFailed} onLoadEarlier={loadEarlierTimeline} loading={timelineHistory?.status === "loading"} viewport={{ messageListRef, bottomSentinelRef, handleScroll, followingOutput, latestEntryVisible, showLatest }} modelName={selectedHistory.model ?? null} thinking={safeThinkingLevel(selectedHistory.thinking)} footer={recoveryComposer ?? undefined} />
+    ? <HistoryConversation initialBudget={initialBudget} cachedPreview={cachedPreview} retryHistory={managedHistory.retry} sourceKey={JSON.stringify(["history", selectedHistory.id])} entry={timelineEntry} onReadingChange={onToolReading} items={awaitingHistoryHead ? [] : timelineItems} resolvePosition={resolvePosition} earlierAttempt={earlierAttempt} savedEvents={timelineHistory?.events ?? NO_EVENTS} related={timelineHistory?.related} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} loadEarlierFailed={loadEarlierFailed} onLoadEarlier={loadEarlierTimeline} loading={!!awaitingHistoryHead || timelineHistory?.status === "loading"} viewport={{ messageListRef, bottomSentinelRef, handleScroll, followingOutput, latestEntryVisible, showLatest }} modelName={selectedHistory.model ?? null} thinking={safeThinkingLevel(selectedHistory.thinking)} footer={recoveryComposer ?? undefined} />
     : (offlineKey && offlineRow) || exitedDisplay || detachedLive || stopPending || liveReadOnly
       ? <TimelineWorkspace timeline={liveViewActive ? liveTimeline : <><WorktreeSourceLink /><p ref={attachStandaloneTimeline} className="pwa-chat-empty">{managedHistory.loading ? t.workspace.historyLoading : offlineRow?.liveness === "device_offline" ? t.chat.offlineNoCache : t.chat.noCache}</p></>} footer={<>
         <PwaMessageActions show={!!managedHistory.retry} showRetry={!!managedHistory.retry} showLatest={false} unreadOutput={0} onRetry={() => managedHistory.retry?.()} onLatest={showLatest} />

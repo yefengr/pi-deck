@@ -1,5 +1,4 @@
 import {
-  MAX_CONTROL_PAGE_ITEMS,
   sessionHistoryPageSchema,
   type HistoryCheckpoint,
   type SessionHistoryPage,
@@ -102,7 +101,7 @@ export class ControlHistoryReader {
   ): Promise<SessionHistoryPage> {
     while (true) {
       const pending = this.pending;
-      if (budget.remainingEvents < (pending ? 1 : MAX_CONTROL_PAGE_ITEMS)) throw new HistoryBudgetExceeded();
+      if (pending ? budget.remainingEvents < 1 : budget.controlPageExhausted) throw new HistoryBudgetExceeded();
       const query = pending
         ? { cursor: pending.cursor, ...(original.checkpoint ? { checkpoint: { ...original.checkpoint } } : {}) }
         : copyQuery(original);

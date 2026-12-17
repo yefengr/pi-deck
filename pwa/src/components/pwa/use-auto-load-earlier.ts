@@ -1,239 +1,240 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { TIMELINE_GEOMETRY_EVENT } from "@/lib/pwa/timeline-viewport-observers";
+import { contentHeight, INPUT_IDLE_MS, nearTop, observeIntent, readableHeight } from "./timeline-autoload";
 
-export const AUTO_LOAD_EARLIER_THRESHOLD_PX = 400;
-export const AUTO_LOAD_EARLIER_SCREENS = 2;
+export { AUTO_LOAD_EARLIER_SCREENS, AUTO_LOAD_EARLIER_THRESHOLD_PX } from "./timeline-autoload";
+export const EARLIER_RETRY_INTERVAL_MS = 500;
+export const MAX_EARLIER_RETRIES = 3;
 const INITIAL_SCREENS = 1.5;
-const INPUT_IDLE_MS = 180;
-const TOUCH_THRESHOLD_PX = 4;
-const MIN_PREPEND_PROGRESS_PX = 12;
+const NEXT_ROUND_DELAY_MS = 16;
 
-type Direction = "up" | "down";
 type Options = {
   listRef: RefObject<HTMLDivElement | null>;
   enabled: boolean;
   loading: boolean;
   opening: boolean;
+  failed?: boolean;
   cursor?: string;
   source?: string | number;
   cachedPreview?: boolean;
   preserve?: boolean;
+  earlierLocal?: boolean;
   initialBudget?: HistoryReadBudget;
+  earlierAttempt?: number;
+  resolvePosition?: (list: HTMLDivElement, canLoad: boolean) => "earlier" | "ready" | undefined;
   onLoad: (budget: HistoryReadBudget) => void;
-  onLoadLater?: () => void;
 };
-type Round = {
-  budget: HistoryReadBudget;
-  request?: { cursor: string | undefined; height: number; busy: boolean };
+type Request = { cursor?: string; fragments: number; attempt?: number; busy: boolean };
+type Round = { budget: HistoryReadBudget; progressed: boolean; request?: Request };
+type UpwardIntent = { top: number; expires: number };
+type State = {
+  initial: boolean;
+  revealed: boolean;
+  positionPending?: boolean;
+  round?: Round;
+  intent?: UpwardIntent;
+  upward?: boolean;
+  failure?: boolean;
+  retries: number;
+  retryAt?: number;
+  settling?: boolean;
 };
-type Intent = { direction: Direction; top: number; expires: number };
+const freshState = (): State => ({ initial: true, revealed: false, retries: 0 });
 
-const nearTop = (list: HTMLElement) => list.scrollTop <= Math.max(AUTO_LOAD_EARLIER_THRESHOLD_PX, list.clientHeight * AUTO_LOAD_EARLIER_SCREENS);
-const nearBottom = (list: HTMLElement) => list.scrollHeight - list.scrollTop - list.clientHeight < list.clientHeight / 2;
-const shortList = (list: HTMLElement) => {
-  // 手动按钮本身会撑高列表，测量时扣掉它和下方间距，避免反复显隐。
-  const entry = list.querySelector<HTMLElement>(":scope > .pwa-earlier[aria-busy]:not([data-floating])");
-  const entryHeight = entry ? entry.getBoundingClientRect().height + parseFloat(getComputedStyle(entry).marginBottom) : 0;
-  return list.scrollHeight - entryHeight <= list.clientHeight + 1;
-};
-
-function contentHeight(list: HTMLElement) {
-  const rows = list.querySelectorAll<HTMLElement>(":scope > [data-viewport-row]");
-  if (!rows.length) return 0;
-  return rows[rows.length - 1]!.getBoundingClientRect().bottom - rows[0]!.getBoundingClientRect().top;
-}
-
-function keyDirection(event: KeyboardEvent, list: HTMLElement): Direction | undefined {
-  if (event.altKey || event.metaKey || event.ctrlKey || event.defaultPrevented) return;
-  if (event.target !== list && event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
-  if (["ArrowUp", "PageUp", "Home"].includes(event.key)) return "up";
-  if (["ArrowDown", "PageDown", "End"].includes(event.key)) return "down";
-  if (event.key === " " && event.target === list) return event.shiftKey ? "up" : "down";
-}
-
-function observeIntent(list: HTMLElement, note: (direction: Direction, repeat: boolean) => void, clear: () => void) {
-  let lastWheel = -Infinity;
-  let wheelDirection: Direction | undefined;
-  let lastWheelTop = 0;
-  let finger: { id: number; y: number; direction?: Direction } | undefined;
-  const wheel = (event: WheelEvent) => {
-    if (event.ctrlKey || event.defaultPrevented || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-    const direction = event.deltaY < 0 ? "up" : "down";
-    const now = performance.now();
-    // 持续输入可以一路从远处滚到边缘；前插后从新位置再上翻算新的一次。
-    const repositioned = direction === "up" ? list.scrollTop > lastWheelTop + 1 : list.scrollTop < lastWheelTop - 1;
-    note(direction, now - lastWheel <= INPUT_IDLE_MS && direction === wheelDirection && !repositioned);
-    lastWheelTop = list.scrollTop;
-    lastWheel = now;
-    wheelDirection = direction;
-  };
-  const key = (event: KeyboardEvent) => {
-    const direction = keyDirection(event, list);
-    if (direction) note(direction, event.repeat);
-  };
-  const start = (event: TouchEvent) => {
-    const touch = event.touches[0];
-    finger = touch && event.touches.length === 1 ? { id: touch.identifier, y: touch.clientY } : undefined;
-    clear();
-  };
-  const move = (event: TouchEvent) => {
-    const touch = event.touches[0];
-    if (!finger || event.touches.length !== 1 || touch?.identifier !== finger.id) { finger = undefined; clear(); return; }
-    const delta = touch.clientY - finger.y;
-    if (Math.abs(delta) < TOUCH_THRESHOLD_PX) return;
-    const direction = delta > 0 ? "up" : "down";
-    if (!finger.direction || finger.direction === direction) note(direction, !!finger.direction);
-    else clear();
-    finger.direction = direction;
-    finger.y = touch.clientY;
-  };
-  const end = () => { finger = undefined; };
-  const cancel = () => { end(); clear(); };
-  list.addEventListener("wheel", wheel, { passive: true });
-  list.addEventListener("keydown", key);
-  list.addEventListener("touchstart", start, { passive: true });
-  list.addEventListener("touchmove", move, { passive: true });
-  list.addEventListener("touchend", end, { passive: true });
-  list.addEventListener("touchcancel", cancel, { passive: true });
-  return () => {
-    list.removeEventListener("wheel", wheel);
-    list.removeEventListener("keydown", key);
-    list.removeEventListener("touchstart", start);
-    list.removeEventListener("touchmove", move);
-    list.removeEventListener("touchend", end);
-    list.removeEventListener("touchcancel", cancel);
-  };
-}
-
-/** 首屏与主动续读是两个阶段：只有首屏可隐藏正文，定位滚动不能开启新的读取轮。 */
+/** 有进展才串行续轮；失败的重试额度不因预算轮次变化而重置。 */
 export function useAutoLoadEarlier(options: Options) {
   const current = useRef(options);
-  const state = useRef<{ initial: boolean; round?: Round; intent?: Intent }>({ initial: true });
+  const state = useRef<State>(freshState());
+  const timer = useRef<number | undefined>(undefined);
+  const runCheck = useRef<() => void>(() => {});
   const [preparing, updatePreparing] = useState(false);
   const preparingRef = useRef(false);
+  const [failed, setFailed] = useState(false);
   const setPreparing = useCallback((active: boolean) => {
     preparingRef.current = active;
     updatePreparing(active);
   }, []);
-  const [manual, setManual] = useState(false);
-  const [stalled, setStalled] = useState(false);
-  const stalledRef = useRef(false);
+  const cancel = useCallback(() => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+  }, []);
+  const schedule = useCallback((delay: number) => {
+    cancel();
+    timer.current = window.setTimeout(() => { timer.current = undefined; runCheck.current(); }, Math.max(1, delay));
+  }, [cancel]);
 
-  const check = useCallback((initialOnly = false) => {
-    const { listRef, enabled, opening, loading, cursor, preserve, initialBudget, onLoad, onLoadLater } = current.current;
-    const list = listRef.current;
+  const check = useCallback(() => {
+    const o = current.current;
+    const list = o.listRef.current;
     if (!list?.clientHeight) return;
     const s = state.current;
-    const finish = (fallback = true) => {
-      s.initial = false;
-      s.round = undefined;
-      setPreparing(false);
-      setManual(fallback && enabled && shortList(list));
-    };
-    // 空列表先挂载，同一来源随后才会进入 loading 并交付首批。没有正文时保留首次测量机会。
-    if (s.initial && opening && !enabled && !s.round) return;
-    if (s.initial && (preserve || !enabled || contentHeight(list) >= list.clientHeight * INITIAL_SCREENS)) {
-      finish(!!preserve);
-    }
-    if (initialOnly && !s.initial) {
-      if (s.round?.request && loading) s.round.request.busy = true;
-      return;
-    }
-
-    if (s.intent && performance.now() > s.intent.expires) s.intent = undefined;
-    const intent = s.intent;
-    if (!s.initial && !loading && intent) {
-      if (intent.direction === "down" && nearBottom(list)) {
-        s.intent = undefined;
-        s.round = undefined;
-        onLoadLater?.();
-      } else if (intent.direction === "up" && enabled && !stalledRef.current && nearTop(list) && !shortList(list)) {
-        s.intent = undefined;
-        s.round ??= { budget: new HistoryReadBudget() };
-      }
-    }
-    if (!s.initial && !s.round) {
-      setManual(enabled && !loading && !stalledRef.current && shortList(list));
-      return;
-    }
-    if (!enabled || stalledRef.current) { finish(); return; }
-    const round: Round = s.round ??= { budget: initialBudget ?? new HistoryReadBudget() };
     const height = contentHeight(list);
-    if (round.budget.remainingTime <= 0) { finish(); return; }
-    if (s.initial) setPreparing(true);
-    if (loading) {
-      if (round.request) round.request.busy = true;
+    const viewport = readableHeight(list);
+    if (s.settling || !viewport || s.initial && o.opening && height === 0) return;
+    const reveal = () => {
+      s.initial = false;
+      if (height > 0) s.revealed = true;
+      setPreparing(false);
+    };
+    const fail = () => {
+      s.failure = true;
+      s.round = undefined;
+      s.retryAt = performance.now() + EARLIER_RETRY_INTERVAL_MS;
+      const stopped = s.retries >= MAX_EARLIER_RETRIES;
+      setFailed(stopped);
+      // 首屏重试期间不先露出未定位的摘要；已在读的正文始终可见。
+      if (stopped) reveal();
+    };
+    let round = s.round;
+    if (o.loading) {
+      if (round?.request) round.request.busy = true;
       return;
     }
-    if (round.budget.exhausted || !s.initial && !nearTop(list)) { finish(); return; }
-    const previous = round.request;
-    if (previous && cursor === previous.cursor) {
-      if (previous.busy) {
-        stalledRef.current = true;
-        setStalled(true);
-        s.intent = undefined;
-        finish(false);
+    const request = round?.request;
+    if (round && request) {
+      const continuedFragment = round.budget.fragmentProgress > request.fragments && round.budget.exhausted;
+      const progressed = o.cursor !== request.cursor || continuedFragment;
+      const completed = progressed || o.earlierAttempt !== request.attempt || request.busy;
+      if (!completed) {
+        if (round.budget.remainingTime > 0) { schedule(round.budget.remainingTime); return; }
+        fail();
+      } else if (!continuedFragment && (o.failed || !progressed && o.enabled)) {
+        fail();
+      } else {
+        round.request = undefined;
+        round.progressed ||= progressed;
+        s.failure = false;
+        s.retries = 0;
+        s.retryAt = undefined;
+        setFailed(false);
+        // 视口在父组件提交时才恢复前插锚点，不能拿写回前的 scrollTop 决定是否继续请求。
+        if (s.upward && progressed && o.enabled && !s.initial && !s.positionPending) {
+          s.settling = true;
+          requestAnimationFrame(() => {
+            if (s !== state.current) return;
+            s.settling = false;
+            runCheck.current();
+          });
+          return;
+        }
       }
+    }
+    if (!o.enabled) {
+      if (height || !o.opening) o.resolvePosition?.(list, false);
+      cancel();
+      s.round = undefined;
+      // 离线仍可显示可信正文；重连后保留上翻需求并从已核实进度继续。
+      reveal();
       return;
     }
-    if (previous && !s.initial && height - previous.height < MIN_PREPEND_PROGRESS_PX) { finish(); return; }
-    round.request = { cursor, height, busy: false };
-    setManual(false);
-    onLoad(round.budget);
-  }, [setPreparing]);
+    if (s.failure) {
+      if (s.retries >= MAX_EARLIER_RETRIES) { cancel(); return; }
+      const wait = (s.retryAt ?? 0) - performance.now();
+      if (wait > 0) { schedule(wait); return; }
+      if (s.retryAt !== undefined) s.retries += 1;
+      s.failure = false;
+      s.retryAt = undefined;
+      s.round = undefined;
+    }
+    // 必须在正文已挂载且不处于忙态或失败等待时测量，不能用占位高度提前判定位置。
+    s.positionPending = o.resolvePosition?.(list, true) === "earlier";
+    if (s.intent && performance.now() > s.intent.expires) s.intent = undefined;
+    if (s.intent && nearTop(list)) {
+      s.upward = true;
+      s.intent = undefined;
+    }
+    if (s.upward && !nearTop(list)) s.upward = false;
+    if (s.initial && !s.positionPending && (o.preserve || height >= viewport * INITIAL_SCREENS)) reveal();
+    const needed = s.positionPending || s.initial || height < viewport || s.upward;
+    if (!needed) {
+      cancel();
+      s.round = undefined;
+      reveal();
+      return;
+    }
+    setPreparing(!s.revealed && (s.initial || !!s.positionPending));
+    round = s.round;
+    if (!round) {
+      const budget = s.initial && !s.retries && o.initialBudget ? o.initialBudget : new HistoryReadBudget();
+      round = s.round = { budget, progressed: s.initial && (height > 0 || budget.fragmentProgress > 0) };
+    }
+    const exhausted = o.earlierLocal ? round.budget.controlAdjacentExhausted : round.budget.exhausted;
+    if (exhausted) {
+      if (!round.progressed) { fail(); schedule(EARLIER_RETRY_INTERVAL_MS); return; }
+      s.round = { budget: new HistoryReadBudget(), progressed: false };
+      schedule(NEXT_ROUND_DELAY_MS);
+      return;
+    }
+    cancel();
+    round.request = { cursor: o.cursor, fragments: round.budget.fragmentProgress, attempt: o.earlierAttempt, busy: false };
+    o.onLoad(round.budget);
+    // 同步错误也会靠 earlierAttempt 的变化收口；未受理的请求则等新手势或本轮截止。
+    schedule(round.budget.remainingTime);
+  }, [cancel, schedule, setPreparing]);
 
   useLayoutEffect(() => {
-    const switched = current.current.source !== options.source;
-    const previewChanged = !!current.current.cachedPreview !== !!options.cachedPreview;
-    if (!switched && !previewChanged && current.current.initialBudget === options.initialBudget) return;
-    // 缓存预览与已核实的历史共享首屏预算，但接管后的定位滚动不能续用旧手势和翻页轮。
-    state.current = { initial: switched || state.current.initial };
-    stalledRef.current = false;
-    setStalled(false);
-    setPreparing(false);
-    setManual(false);
-  }, [options.source, options.cachedPreview, options.initialBudget, setPreparing]);
-  useLayoutEffect(() => {
+    const previous = current.current;
+    const switched = previous.source !== options.source;
+    const takeover = !!previous.cachedPreview !== !!options.cachedPreview || previous.initialBudget !== options.initialBudget;
+    if (switched || takeover || !previous.enabled && options.enabled) {
+      cancel();
+      state.current = switched ? freshState() : {
+        ...state.current, initial: !state.current.revealed, settling: false, round: undefined, intent: undefined, retries: 0, failure: false, retryAt: undefined,
+        // 核验后接管同一份可见正文时，保留断线打断的上翻；替换旧预览时不继承它的请求。
+        upward: (!takeover || options.cachedPreview) && state.current.upward,
+      };
+      setFailed(false);
+      setPreparing(false);
+    }
     current.current = options;
-    // 首次绘制前必须按已挂载列表的真实高度决定是否暂缓展示。
-    check(true);
-    const frame = requestAnimationFrame(() => check());
+    // 首次绘制前按真实正文决定是否暂缓；已展示的缓存、正文不退回骨架。
+    check();
+    const frame = requestAnimationFrame(check);
     return () => cancelAnimationFrame(frame);
-  });
+  }, [options, check, cancel, setPreparing]);
+  useLayoutEffect(() => {
+    runCheck.current = check;
+    return () => { runCheck.current = () => {}; cancel(); };
+  }, [check, cancel]);
   useLayoutEffect(() => {
     const list = options.listRef.current;
     if (!list) return;
     let frame = 0;
     const clear = () => { state.current.intent = undefined; };
     const cleanup = observeIntent(list, (direction, repeat) => {
-      // 同一串输入只延长还未到达边缘的意图，不能为已消费的意图重新分配预算。
-      if (repeat && state.current.intent?.direction !== direction) return;
-      if (state.current.initial || current.current.loading) return;
-      // 重连准备期间上层可能不受理翻页。只有新手势才能重开未进入忙态、游标也未推进的轮次。
-      const request = state.current.round?.request;
-      if (!repeat && direction === "up" && request && !request.busy && request.cursor === current.current.cursor) {
-        state.current.round = undefined;
+      const s = state.current;
+      // 反向阅读立即撤销预读需求，即使本页还在路上或尚未恢复前插锚点。
+      if (direction === "down") { s.upward = false; clear(); return; }
+      if (current.current.loading || (repeat && !s.intent)) return;
+      if (!repeat) {
+        // 真正的新输入可重试失败或未受理的读取；惯性、回弹和重复键不会开新轮。
+        const request = s.round?.request;
+        if (s.failure || request && !request.busy && request.cursor === current.current.cursor
+          && request.attempt === current.current.earlierAttempt) {
+          cancel();
+          s.round = undefined;
+          s.failure = false;
+          s.retries = 0;
+          s.retryAt = undefined;
+          setFailed(false);
+        }
       }
-      state.current.intent = { direction, top: list.scrollTop, expires: performance.now() + INPUT_IDLE_MS };
+      s.intent = { top: list.scrollTop, expires: performance.now() + INPUT_IDLE_MS };
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => check());
+      frame = requestAnimationFrame(check);
     }, clear);
     const scroll = () => {
       const intent = state.current.intent;
-      if (!intent) return;
-      const delta = list.scrollTop - intent.top;
-      if (intent.direction === "up" ? delta < 0 : delta > 0) check();
+      if (intent && list.scrollTop < intent.top) check();
     };
-    // 视口变化只需重算短列表的继续入口。首屏按每次提交后的实际高度判断。
     const resize = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => check());
+      frame = requestAnimationFrame(check);
     };
     const observer = new ResizeObserver(resize);
-    // 输入区观察器会同步写回列表底部留白；与视口协调器一样只观察外框，避免同轮内容框再次变化。
+    // 只观察外框，避免输入区同步留白时在同一轮 ResizeObserver 内循环。
     observer.observe(list, { box: "border-box" });
-    // 过程组展开、折叠时只有内容行改变高度，滚动容器的尺寸可能不变。
     const observeRow = (node: Node) => {
       if (node instanceof HTMLElement && node.hasAttribute("data-viewport-row")) observer.observe(node);
     };
@@ -245,38 +246,17 @@ export function useAutoLoadEarlier(options: Options) {
       }
       resize();
     });
-    // 外框不变时，底部留白由列表行内样式同步，顶部通知和密度变化由视口几何事件报告。
     mutation.observe(list, { childList: true, attributeFilter: ["style"] });
     list.addEventListener(TIMELINE_GEOMETRY_EVENT, resize);
     window.addEventListener("resize", resize);
     list.addEventListener("scroll", scroll, { passive: true });
     return () => {
-      cleanup();
-      observer.disconnect();
-      mutation.disconnect();
+      cleanup(); observer.disconnect(); mutation.disconnect();
       list.removeEventListener(TIMELINE_GEOMETRY_EVENT, resize);
       list.removeEventListener("scroll", scroll);
       window.removeEventListener("resize", resize);
       cancelAnimationFrame(frame);
     };
-  }, [check, options.listRef, options.source]);
-  useLayoutEffect(() => {
-    const round = state.current.round;
-    if (!round) return;
-    const timeout = window.setTimeout(() => check(), Math.max(0, Math.ceil(round.budget.remainingTime)));
-    return () => window.clearTimeout(timeout);
-  });
-
-  const load = () => {
-    if (current.current.loading) return;
-    const budget = new HistoryReadBudget();
-    const list = options.listRef.current;
-    state.current = { initial: false, intent: undefined, round: { budget, request: { cursor: options.cursor, height: list ? contentHeight(list) : 0, busy: false } } };
-    stalledRef.current = false;
-    setStalled(false);
-    setPreparing(false);
-    setManual(false);
-    options.onLoad(budget);
-  };
-  return { load, preparing, preparingRef, manual, stalled };
+  }, [cancel, check, options.listRef, options.source]);
+  return { preparing, preparingRef, failed };
 }

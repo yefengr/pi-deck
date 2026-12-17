@@ -59,6 +59,10 @@ const defaultConnectionTiming = { ...CONNECTION_HINT_TIMING };
 export const HISTORY_TITLE = "给 README 补充自托管说明";
 export const HISTORY_REPLY = "已补充自托管步骤，重新部署时可沿用现有数据卷。";
 export const LIVE_MARKER = "登录超时已修复。";
+const READING_TURN_COUNT = 100;
+const READING_PAGE_EVENTS = 30;
+export const READING_LATEST_QUESTION = `第 ${READING_TURN_COUNT} 组验证`;
+export const READING_LATEST_REPLY = "已核对刷新后的登录状态，全部验证通过。";
 export const UNNAMED_QUESTION = "看一下本周的开发进度，再确认下周需要提前准备的事项和两个待讨论的部署问题。";
 export const UNNAMED_PROJECT = PROJECTS[0].name;
 export const RUN_MARKER = "导出链路已经拆分成分页读取和文件写入两步。";
@@ -89,6 +93,8 @@ const harness = vi.hoisted(() => ({
   holdStop: false,
   holdResume: false,
   failHistoryOnce: false,
+  readingHistory: undefined as SequencedTimelineEvent[] | undefined,
+  earlierResponse: "normal" as "normal" | "slow" | "failed",
   unnamed: false,
   replacedSessionId: undefined as string | undefined,
 }));
@@ -196,6 +202,17 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
 function demoReply(frame: ClientFrame): ServerFrame | undefined {
   const header = { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id };
   switch (frame.type) {
+    case "session_sync": {
+      const history = harness.readingHistory;
+      if (!history || frame.session_id !== SESSION) return;
+      if (harness.earlierResponse === "slow") return;
+      if (harness.earlierResponse === "failed") return { ...header, type: "protocol_error", code: "internal_error", message: "Demo earlier history unavailable" };
+      const before = frame.before ?? history.at(-1)!.event_seq + 1;
+      const events = history.filter(event => event.event_seq < before).slice(-(frame.limit ?? READING_PAGE_EVENTS));
+      const eos = !events.length || events[0]!.event_seq === history[0]!.event_seq;
+      return { ...header, type: "session_history_chunk", session_id: SESSION, leaf_id: LEAF, chunk_index: 0,
+        events, fragments: [], final_chunk: true, ...(eos ? { eos: true } : { eos: false, next_before: events[0]!.event_seq }) };
+    }
     case "ping": return { ...header, type: "pong", ...(frame.model_thinking_levels ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
     case "list_models": {
       if (harness.modelOutcome === "loading") return;
@@ -236,6 +253,8 @@ beforeEach(() => {
   harness.holdStop = false;
   harness.holdResume = false;
   harness.failHistoryOnce = false;
+  harness.readingHistory = undefined;
+  harness.earlierResponse = "normal";
   harness.replacedSessionId = undefined;
 });
 afterEach(() => {
@@ -486,17 +505,21 @@ export async function ready(channel: DemoChannel, events: SequencedTimelineEvent
 }
 
 export async function readyReadingWindow(channel: DemoChannel) {
+  harness.readingHistory = [...loginConversation(), ...Array.from({ length: READING_TURN_COUNT - 1 }, (_, index) => turn(SESSION,
+    DEMO_BASE_MS + index * MINUTE, index === READING_TURN_COUNT - 2 ? READING_LATEST_QUESTION : `第 ${index + 2} 组验证`,
+    index === READING_TURN_COUNT - 2 ? READING_LATEST_REPLY : "已核对刷新后的登录状态。", true, (index + 1) * 3)).flat()];
   const hello = await request(channel, "session_hello");
-  const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: SESSION, leaf_id: LEAF };
-  channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: 300, self_sender_ref: SENDER, tool_details: 1, background_active: false });
-  const check = await request(channel, "session_sync");
-  expect(check).toMatchObject({ before: 4, limit: 1 });
-  channel.emit({ ...envelope, type: "session_history_chunk", in_reply_to: check.id, chunk_index: 0, events: loginConversation().slice(-1), fragments: [], final_chunk: true, eos: false, next_before: 3 });
-  await vi.waitFor(() => expect(channel.frames.filter(f => f.type === "session_sync")).toHaveLength(2));
-  const sync = await request(channel, "session_sync");
-  expect(sync).toMatchObject({ before: 301, limit: 30 });
-  const events = Array.from({ length: 10 }, (_, index) => turn(SESSION, DEMO_BASE_MS + index * MINUTE, `第 ${index + 1} 组验证`, "已核对刷新后的登录状态。", true, 270 + index * 3)).flat();
-  channel.emit({ ...envelope, type: "session_history_chunk", in_reply_to: sync.id, chunk_index: 0, events, fragments: [], final_chunk: true, eos: false, next_before: 271 });
+  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, session_id: SESSION,
+    leaf_id: LEAF, in_reply_to: hello.id, head_seq: harness.readingHistory.at(-1)!.event_seq,
+    self_sender_ref: SENDER, tool_details: 1, background_active: false });
+  await expect.element(page.getByRole("button", { name: "Pi 命令", exact: true })).toBeEnabled();
+  await expect.element(page.getByText(READING_LATEST_REPLY, { exact: true })).toBeVisible();
+}
+
+export function simulateEarlierHistory(channel: DemoChannel, response: "failed" | "slow") {
+  const start = channel.frames.length;
+  harness.earlierResponse = response;
+  return () => channel.frames.slice(start).filter(frame => frame.type === "session_sync");
 }
 
 export function emitStreaming(channel: DemoChannel) {

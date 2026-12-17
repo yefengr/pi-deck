@@ -6,14 +6,15 @@ import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
-  API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
-  UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, failNextLocalTimelineWrite,
+  API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, READING_LATEST_QUESTION, READING_LATEST_REPLY, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
+  UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, simulateEarlierHistory, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, readyReadingWindow,
   replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation,
 } from "./session-fixtures";
 
 const DESKTOP = "desktop";
 const MOBILE = "mobile";
+const HISTORY_FAILURE_TIMEOUT_MS = 10_000;
 const input = () => page.getByPlaceholder("向 Pi 发送消息…");
 const commandButton = () => page.getByRole("button", { name: "Pi 命令", exact: true });
 const liveReply = () => page.getByText(LIVE_MARKER, { exact: true });
@@ -281,14 +282,65 @@ sceneTest(DESKTOP, "shows context nearing capacity in the desktop status card", 
   await captureScene("desktop-context-warning");
 });
 
+function expectNoHistoryControls(list: HTMLElement) {
+  const labels = Array.from(list.querySelectorAll("button"), button => button.getAttribute("aria-label") ?? button.textContent ?? "");
+  expect(labels.filter(label => /加载更多|继续向下阅读|重试/.test(label))).toEqual([]);
+}
+
 for (const layout of [DESKTOP, MOBILE] as const) {
-  sceneTest(layout, "reading window offers both continuation and the verified latest page", async () => {
+  sceneTest(layout, `${layout} 较远的回看位置重开后直接显示最新连续正文`, async () => {
     await mountSessionWorkspace(layout, { reading: true });
     await readyReadingWindow(await defaultSession());
-    await expect.element(page.getByRole("button", { name: getMessages().timeline.loadLater })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: getMessages().actions.latest, exact: true })).toBeVisible();
+    const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+    await expect.element(page.getByText(READING_LATEST_QUESTION, { exact: true })).toBeVisible();
+    await expect.poll(() => list.scrollHeight - list.clientHeight - list.scrollTop).toBeLessThanOrEqual(1);
+    expect(list.textContent).not.toContain("登录接口偶尔会超时，帮我查一下原因并修复。");
+    expectNoHistoryControls(list);
     if (layout === DESKTOP) await captureScene("desktop-reading-window");
     else await captureScene("mobile-reading-window");
+  });
+
+  sceneTest(layout, `${layout} 上翻历史慢加载只在顶部留白显示图标`, async () => {
+    await mountSessionWorkspace(layout, { dark: layout === MOBILE });
+    const channel = await defaultSession();
+    await readyReadingWindow(channel);
+    const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+    await expect.poll(() => list.scrollHeight - list.clientHeight - list.scrollTop).toBeLessThanOrEqual(1);
+    const requests = simulateEarlierHistory(channel, "slow");
+    list.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -list.clientHeight }));
+    list.scrollTo({ top: 0, behavior: "instant" });
+    const first = list.querySelector<HTMLElement>("[data-viewport-row]")!;
+    const initialTop = first.getBoundingClientRect().top;
+    await expect.poll(() => list.querySelector(".pwa-earlier-loading svg")).not.toBeNull();
+    const indicator = list.querySelector<HTMLElement>(".pwa-earlier-loading")!;
+    expect(indicator.getBoundingClientRect().bottom).toBeLessThanOrEqual(initialTop);
+    expect(first.getBoundingClientRect().top).toBe(initialTop);
+    expectNoHistoryControls(list);
+    if (layout === DESKTOP) await captureScene("desktop-earlier-loading");
+    else await captureScene("mobile-earlier-loading");
+    expect(requests()).toHaveLength(1);
+  });
+
+  sceneTest(layout, `${layout} 上翻历史首次及三次自动重试失败后只显示文字提示`, async () => {
+    await mountSessionWorkspace(layout, { dark: layout === MOBILE });
+    const channel = await defaultSession();
+    await readyReadingWindow(channel);
+    const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+    await expect.poll(() => list.scrollHeight - list.clientHeight - list.scrollTop).toBeLessThanOrEqual(1);
+    const requests = simulateEarlierHistory(channel, "failed");
+    list.scrollTo({ top: 0, behavior: "instant" });
+    list.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -list.clientHeight }));
+    const failure = page.getByText(getMessages().timeline.loadEarlierFailed, { exact: true });
+    await expect.element(failure, { timeout: HISTORY_FAILURE_TIMEOUT_MS }).toBeVisible();
+    expect(requests()).toHaveLength(4);
+    await expect.element(page.getByText(READING_LATEST_REPLY, { exact: true })).toBeInTheDocument();
+    await expect.element(commandButton()).toBeEnabled();
+    expectNoHistoryControls(list);
+    expect(document.querySelector(".pwa-operation-notification")).toBeNull();
+    expect(document.querySelector(".pwa-status-error")).toBeNull();
+    if (layout === DESKTOP) await captureScene("desktop-earlier-failed");
+    else await captureScene("mobile-earlier-failed");
+    expect(requests()).toHaveLength(4);
   });
 }
 

@@ -5,7 +5,7 @@ import { TimelineHistoryLoader, TIMELINE_PAGE_SIZE } from "@/lib/pwa/timeline-hi
 import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
 import { TimelineLocalPager } from "@/lib/pwa/timeline-local-pager";
 import type { ManagedHistoryView } from "./read-worktree-history";
-import { TimelineReadingWindow, type ReadingSlice } from "./timeline-reading-window";
+import { TimelineReadingWindow } from "./timeline-reading-window";
 import { markOf } from "./timeline-reading";
 import { positionKey } from "./session-position-store";
 import { TimelineRuntime, type TimelinePreviewTarget, type TimelineScope, type TimelineRuntimeChange, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -37,7 +37,7 @@ type UseTimelineOptions = {
 };
 
 /** 只读历史中已读的本地页，供附件推算与缺口标记。 */
-export type TimelineHistoryState = { status: "loading" | "ready" | "error"; events: readonly TimelineEvent[]; related?: readonly TimelineEvent[] };
+export type TimelineHistoryState = { status: "loading" | "ready" | "error"; events: readonly TimelineEvent[]; related?: readonly TimelineEvent[]; awaitingHead?: boolean };
 
 function sameFormalEvents(left: readonly TimelineEvent[], right: readonly TimelineEvent[]): boolean {
   if (left.length !== right.length) return false;
@@ -102,7 +102,7 @@ function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, 
   };
 }
 
-/** 在线与只读历史共享视口。阅读片段仅替换显示列表，不接管实时事件、投递或队列。 */
+/** 在线与只读历史共享视口，展示从最新向前展开的同一份记录。 */
 export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFailure = reportHistoryFailure, clearRecoveryFailure, observeDelivery }: UseTimelineOptions) {
   const [items, setItems] = useState<TimelineViewItem[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<number>();
@@ -144,12 +144,15 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const forceAuthoritativeReplacementRef = useRef(false);
   const catchingUpRef = useRef(false);
   const previewTokenRef = useRef(0);
-  const [slice, setSlice] = useState<ReadingSlice | null>(null);
   const [uncertain, setUncertain] = useState(false);
-  const viewport = useTimelineViewport(slice?.items ?? items);
-  const [reading] = useState(() => new TimelineReadingWindow(runtime, viewport, setSlice, setUncertain));
+  const viewport = useTimelineViewport(items);
+  const [reading] = useState(() => new TimelineReadingWindow(runtime, viewport, setUncertain));
   const { receiveRealtimeOutput, prepareHistoryPrepend, reset: resetOutputFollowing, whenScrollIdle, captureOwnSend, followOwnSend, followingNow } = viewport;
-  const earlier = useTimelineEarlier({ prepareHistoryPrepend, whenScrollIdle });
+  // 尚未展示的首屏也可能已可滚动；此时补页只是准备数据，不能把临时首行当作用户回看。
+  const preserveReader = useCallback(() => {
+    if (!followingNow()) prepareHistoryPrepend();
+  }, [followingNow, prepareHistoryPrepend]);
+  const earlier = useTimelineEarlier({ prepareHistoryPrepend: preserveReader, whenScrollIdle });
   const { sourceRef: earlierSourceRef, release: releaseEarlier, attach: attachEarlier, handlers: earlierHandlers, setFailed: setEarlierFailed, setHasEarlier: setHasEarlierState } = earlier;
   const noteOutput = useCallback((key: string) => {
     if (replacementGateRef.current) stagedOutput.current.add(key);
@@ -202,9 +205,10 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     observeDelivery?.(change, runtime.currentScope);
     for (const frame of change.observed) channelRef.current?.send(frame);
     const displayChange = change.observed.length === 0 ? change : { ...change, observed: [] };
-    if (replacementGateRef.current) return;
+    // 队列快照等帧可能先于 session_ready 到达。仍处理回执，但不让它们把预热的旧位置提前画出来。
+    if (replacementGateRef.current || (runtime.previewing && reading.waitingForBoundary)) return;
     renderChange(displayChange, resetDisplay);
-  }, [channelRef, observeDelivery, renderChange, reportHistoryFailure, runtime]);
+  }, [channelRef, observeDelivery, reading, renderChange, reportHistoryFailure, runtime]);
 
   const disposeLoader = useCallback(() => {
     releaseEarlier();
@@ -273,7 +277,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const protect = prepared.previewMatched || (pending.visible && plan.earliestSeq !== null) || (!!pending.saved && !pending.saved.following);
     const append = plan.mode === "append" && protect && plan.earliestSeq !== null;
     if (append) runtime.stageAppend();
-    setQuietCatchup(prepared.previewMatched || pending.visible);
+    setQuietCatchup(pending.visible);
     fragmentAssemblerRef.current = new TimelineEventFragmentAssembler({ session_id: scope.sessionId, leaf_id: scope.leafId });
     const save = async (events: readonly TimelineEvent[]) => {
       if (current() && !runtime.replacing) await enqueueTimelinePersistence(runtime, epoch, () => mergeTimelineEvents(scope, events));
@@ -298,7 +302,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     setCatchingUp(catchingUpRef.current);
     replacementGateRef.current = runtime.replacing;
     if (plan.mode === "append") applyTimelineChange(prepared.change);
-    else {
+    else if (!prepared.previewMatched || pending.visible) {
       renderChange(prepared.change, true);
       streamDisplay.cancel();
     }
@@ -314,7 +318,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       if ((protect || cachedHead >= (plan.startSeq ?? Infinity)) && !await verify()) return false;
       if (!loaded && plan.startSeq !== null) loaded = await loader.loadRange(plan.startSeq, plan.endSeq, budget);
       if (!loaded || !current()) return false;
-      if (!located) located = await reading.prepare({ loader, head: headSeq, mismatch: onBranchMismatch, apply: applyTimelineChange, save }, pending, stale, budget);
+      if (!located) located = await reading.prepare({ loader, head: headSeq, mismatch: onBranchMismatch, current }, pending, stale, budget);
       if (!located || !current()) return false;
       if (!committed) {
         if (runtime.replacing) {
@@ -367,16 +371,15 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const { busy: earlierBusy, request: requestEarlier } = earlier;
   const loadEarlier = useCallback((budget?: HistoryReadBudget) => {
     if (!earlierSourceRef.current || earlierBusy || pendingEarlier.current) return;
-    if (failedCatchupRef.current) { void retryCatchup(); return; }
-    if (branchGate.current === "checking" && !slice) {
+    if (failedCatchupRef.current) return;
+    if (branchGate.current === "checking") {
       pendingEarlier.current = () => requestEarlier(budget);
       setQueuedEarlier(true);
       return;
     }
     if (branchGate.current !== "ready" || catchingUpRef.current) return;
-    if (slice) reading.request("earlier", budget);
-    else requestEarlier(budget);
-  }, [earlierBusy, earlierSourceRef, reading, requestEarlier, retryCatchup, slice]);
+    requestEarlier(budget);
+  }, [earlierBusy, earlierSourceRef, requestEarlier]);
 
   const disconnect = useCallback(() => {
     if (runtime.readOnlyView) return;
@@ -438,7 +441,17 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   /** 多读一条判断是否到头，附件关联独立按索引查询，不扫描全部本地历史。 */
   const openHistory = useCallback(async (target: TimelinePreviewTarget, shown = TIMELINE_RECENT_LIMIT,
     onHistoryChanged?: () => void, incoming?: ManagedHistoryView): Promise<"ready" | "error" | null> => {
-    const managed = incoming && reading.handoff(target, incoming);
+    const previous = previewTokenRef.current;
+    const handoff = incoming && reading.handoff(target, incoming);
+    let managed: ManagedHistoryView | undefined;
+    try {
+      managed = handoff instanceof Promise ? await handoff : handoff;
+    } catch {
+      return previous === previewTokenRef.current && incoming?.source.active ? "error" : null;
+    }
+    if (previous !== previewTokenRef.current || (managed && !managed.source.active)) return null;
+    const preserve = !!managed && managed !== incoming;
+    if (preserve) reading.remember();
     const token = leaveTarget();
     if (!managed) {
       applyTimelineChange(runtime.showReadOnly([]), true);
@@ -450,7 +463,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const budget = managed?.budget ?? new HistoryReadBudget();
     historyEntryBudget.current = { key: positionKey(target), budget, claimed: !!managed };
     setInitialBudget(budget);
-    setQuietCatchup(!managed);
+    setQuietCatchup(preserve);
     const related = managed?.related ?? new Map<string, TimelineEvent>();
     const historyView = (rows: TimelineEvent[]): TimelineHistoryState => ({ status: "ready", events: rows, related: [...related.values()] });
     try {
@@ -463,10 +476,10 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
           events: rows, shown: count,
           hasMoreBefore: page => managed?.source.active ? (page[0]?.event_seq ?? 1) > 1 : page.length > TIMELINE_PAGE_SIZE || localTruncated,
           readBefore: more ? async (end, edge, round) => {
-            const remote = managed?.source.active;
+            const remote = managed?.source.active ? managed.source : undefined;
             const count = Math.min(TIMELINE_PAGE_SIZE + 1, round.remainingEvents);
             if (!count) throw new Error("History read budget exceeded");
-            const page = remote ? await managed.source.adjacent(edge, "earlier", related, undefined, round)
+            const page = remote ? await remote.adjacent(edge, related, round)
               : await round.run(() => loadTimeline(scope, undefined, { end, limit: count, related }));
             if (!remote) round.consumeEvents(page.length);
             localTruncated = !remote && page.length === count && count <= TIMELINE_PAGE_SIZE && (page[0]?.event_seq ?? 1) > 1;
@@ -480,22 +493,15 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       };
       const initial = managed ? attachPage(events, events.length, (events[0]?.event_seq ?? 1) > 1)
         : attachPage(events, Math.max(shown, TIMELINE_RECENT_LIMIT), events.length >= limit);
-      const pendingAnchor = reading.history(target, initial, current, related, joined => {
-        if (!current()) return;
-        releaseEarlier();
-        attachPage(joined, joined.length, (joined[0]?.event_seq ?? 1) > 1);
-        setHistory(historyView(joined));
-        applyTimelineChange(runtime.showReadOnly(joined), true);
-      }, budget, managed);
-      // 锚点已就绪时同步提交分页状态和正文，避免先撤掉顶部缺口提示、下一帧才恢复阅读位置。
-      if (pendingAnchor) await pendingAnchor;
-      if (!current()) return null;
+      // 分页器、定位和正文同步交接，避免首帧先撤掉旧提示而下一帧才恢复位置。
+      const needsPosition = reading.history(target, preserve);
       applyTimelineChange(runtime.showReadOnly(initial), true);
-      setHistory(historyView(events));
+      // 仅首次打开时与本地读取并行的核验可以暂缓展示，离线阅读后再连接不能清屏。
+      setHistory({ ...historyView(events), awaitingHead: !managed && needsPosition && historyEntryBudget.current?.claimed });
       return "ready";
     } catch {
       if (!current()) return null;
-      // 锚点查询也可能在最近页已建立分页器后超时，未恢复的页面不得继续前插。
+      // 未成功接管的来源不得继续前插。
       releaseEarlier();
       setHasEarlierState(false);
       setHistory({ status: "error", events: [] });
@@ -518,25 +524,25 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [earlierSourceRef, reading, streamDisplay]);
 
   return {
-    items: slice?.items ?? items,
-    realtimeItems: items,
+    items,
     sessionPositions: reading.positions,
     rememberSessionPosition: reading.remember,
     removeDevicePosition: reading.removeDevice,
-    readingSlice: slice,
-    loadLater: () => reading.request("later"),
+    resolvePosition: reading.resolvePosition,
+    earlierAttempt: earlier.attempt,
     displayPending, reportQueueCommit, queueSnapshotReady, lastSyncedAt, setLastSyncedAt,
-    hasEarlier: slice ? slice.earlier : earlier.hasEarlier || earlier.holding || catchupFailed,
+    // 原页重连的核验期间保留正文；等新通道可读后再接续被中断的上翻。
+    hasEarlier: !catchupFailed && !(catchingUp && quietCatchup) && (earlier.hasEarlier || earlier.holding),
     initialBudget, cachedPreview: quietCatchup,
     catchupLoading: catchingUp && !quietCatchup,
-    loadingEarlier: slice ? slice.busy === "earlier" : queuedEarlier || earlier.busy || (catchingUp && !quietCatchup),
-    loadEarlierFailed: slice ? slice.failed === "earlier" : earlier.failed || catchupFailed,
+    loadingEarlier: queuedEarlier || earlier.busy || (catchingUp && !quietCatchup),
+    loadEarlierFailed: earlier.failed,
     history, openHistory, claimHistoryEntryBudget, historyShownCount, catchupFailed, catchingUp, runtimeRef, historyLoaderRef,
     fragmentAssemblerRef, applyTimelineChange, startLive, retryCatchup, loadEarlier, disconnect, invalidateScope, clearTimeline, switchLive,
     ...viewport,
     receiveRealtimeOutput: noteOutput,
-    latestEntryVisible: !!slice || (uncertain && !viewport.followingOutput) || viewport.latestEntryVisible,
-    unreadOutput: slice || uncertain && !viewport.followingOutput ? 0 : viewport.unreadOutput,
+    latestEntryVisible: (uncertain && !viewport.followingOutput) || viewport.latestEntryVisible,
+    unreadOutput: uncertain && !viewport.followingOutput ? 0 : viewport.unreadOutput,
     showLatest: reading.latest,
   };
 }

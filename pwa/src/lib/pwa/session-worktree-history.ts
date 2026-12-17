@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ControlClient } from "../control/control-client";
-import { HistoryBudgetExceeded, type HistoryReadBudget } from "./history-read-budget";
+import { HistoryBudgetExceeded, type HistoryReadBudget, readThroughFragments } from "./history-read-budget";
 import { ManagedHistorySource, readableSlot, type ManagedHistoryView } from "./read-worktree-history";
-import { positionKey, type SessionPositionStore } from "./session-position-store";
 import type { UnifiedSession } from "./unified-sessions";
 import type { TimelinePreviewTarget } from "./timeline-runtime";
 
@@ -13,7 +12,6 @@ const idle: ReadState = { loading: false };
 export function useManagedHistory(
   row: UnifiedSession | null | undefined,
   getClient: (deviceId: string) => ControlClient | null,
-  positions: SessionPositionStore,
   open: (view: ManagedHistoryView) => void,
   reportError: (failed: boolean) => void,
   claimEntryBudget: (target: TimelinePreviewTarget, renew?: boolean) => HistoryReadBudget,
@@ -37,7 +35,6 @@ export function useManagedHistory(
     const current = () => active && getClient(deviceId) === client && readableSlot(latest.current.row) === slot;
     const source = new ManagedHistorySource(client, target, current);
     const scope = { deviceId, endpointId: slot.slot_id, sessionId: slot.session_id };
-    const key = positionKey(scope);
     let first = true;
     const read = () => {
       if (!current() || pending) return;
@@ -46,7 +43,7 @@ export function useManagedHistory(
       latest.current.reportError(false);
       const budget = latest.current.claimEntryBudget(scope, first && reconnecting);
       first = false;
-      void source.open(positions.get(key), budget).then(view => {
+      void readThroughFragments(budget, round => source.open(round)).then(({ value: view }) => {
         if (!current()) return;
         setState(idle);
         latest.current.open(view);
@@ -59,6 +56,6 @@ export function useManagedHistory(
     };
     read();
     return () => { active = false; source.dispose(); };
-  }, [client, deviceId, getClient, positions, selectionKey, slot]);
+  }, [client, deviceId, getClient, selectionKey, slot]);
   return state;
 }
