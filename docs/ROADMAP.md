@@ -13,7 +13,7 @@
 | --- | --- | --- | --- | --- |
 | B1 | 非阻塞扩展反馈 | P1 | 待开始 | [通知、状态、Widget 与工作提示](plans/active/20261203-pi-parity-guide.md#b1-非阻塞扩展反馈notify--setstatus--setwidget--setworkingmessage) |
 | B2 | 阻塞式扩展交互 | P1 | 待开始 | [选择、确认、输入与编辑](plans/active/20261203-pi-parity-guide.md#b2-阻塞式扩展交互弹窗select--confirm--input--editor)，仅发起 Owner 可响应 |
-| W13 | 会话体验返修与回归验收 | P1 | 进行中 | [前置批、五批顺序与原 01～08 验收](plans/active/20261213-pwa-session-experience.md)：衔接 C2a、W5，修正历史加载与首屏；附件和按钮专项为 P2 |
+| W13 | 会话体验返修与回归验收 | P1 | 进行中 | [第三批：会话返回、历史与首屏](plans/active/20261213-pwa-session-experience.md#第三批返回会话时继续阅读不重新看一遍加载过程)：在线与只读正文仅向上自动加载，取消手动分页和分页重试按钮，重进按距最新的总距离定位；附件和按钮专项为 P2 |
 | C1 | 会话树查看、分支切换与分叉 | P2 | 待开始 | [`/tree`、`/fork`、`/clone`](plans/active/20261203-pi-parity-guide.md#c1-会话树查看与分支切换treeforkclone) |
 | C2b | 授权项目下终端 Pi 会话的浏览与接管 | P2 | 待开始 | [终端历史与 `/resume`](plans/active/20261203-pi-parity-guide.md#c2b-终端会话浏览与接管)，不作为本轮会话体验返修的前置条件 |
 | W9 | PWA 全场景滚动条统一 | P2 | 待开始 | [主题色短滑块、按需显示与原生滚动保留](plans/active/20261211-pwa-scrollbar-unification.md) |

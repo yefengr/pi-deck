@@ -15,7 +15,7 @@ import { PwaMessageActions } from "@/components/pwa/pwa-app-actions";
 import type { ThinkingLevel } from "@/lib/pi-deck/types";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
-import type { ReadingSlice } from "@/lib/pwa/timeline-reading-window";
+import type { TimelineReadingWindow } from "@/lib/pwa/timeline-reading-window";
 import { savedRangeGaps } from "@/lib/pwa/timeline-local-pager";
 import type { TimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import type { PwaEndpointRecord } from "@/lib/pwa/db";
@@ -44,8 +44,8 @@ type HistoryConversationProps = {
   onReadingChange?: (reading: boolean) => void;
   /** 当前已展开的记录（运行时只读投影）。 */
   items: TimelineViewItem[];
-  readingSlice?: ReadingSlice | null;
-  onLoadLater?: () => void;
+  resolvePosition?: TimelineReadingWindow["resolvePosition"];
+  earlierAttempt?: number;
   /** 已读本地页：附件元数据可能落在已展开的范围之外。 */
   savedEvents: readonly TimelineEvent[];
   related?: readonly TimelineEvent[];
@@ -67,19 +67,14 @@ type HistoryConversationProps = {
  * 只读历史：与在线会话同一个时间线组件与视口，向前翻页、阅读位置与「最新」的行为一致；
  * 只换底部为只读输入区，并标出未保存在此浏览器的区间。
  */
-export function HistoryConversation({ initialBudget, cachedPreview, sourceKey, entry, onReadingChange, items, readingSlice, onLoadLater, savedEvents, related, hasEarlier, loadingEarlier, loadEarlierFailed, retryHistory, onLoadEarlier, loading, viewport, modelName, thinking, footer }: HistoryConversationProps) {
+export function HistoryConversation({ initialBudget, cachedPreview, sourceKey, entry, onReadingChange, items, resolvePosition, earlierAttempt, savedEvents, related, hasEarlier, loadingEarlier, loadEarlierFailed, retryHistory, onLoadEarlier, loading, viewport, modelName, thinking, footer }: HistoryConversationProps) {
   const { t } = useI18n();
-  const records = useMemo(() => readingSlice ? items.flatMap(item => item.kind === "event" ? [item.event] : []) : savedEvents, [items, readingSlice, savedEvents]);
-  const projection = useMemo(() => {
-    const page = records.map((event): TimelineViewItem => ({ kind: "event", event }));
-    const metadata = readingSlice?.related ?? related?.map((event): TimelineViewItem => ({ kind: "event", event }));
-    return metadata?.length ? [...page, ...metadata] : page;
-  }, [records, related, readingSlice]);
-  const { gapBefore, missingStart } = useMemo(() => savedRangeGaps(records), [records]);
+  const projection = useMemo(() => [...savedEvents, ...related ?? []].map((event): TimelineViewItem => ({ kind: "event", event })), [savedEvents, related]);
+  const { gapBefore, missingStart } = useMemo(() => savedRangeGaps(savedEvents), [savedEvents]);
   const skeletonVisible = useDelayedVisibility(loading);
   const following = viewport.followingOutput;
   return <TimelineWorkspace
-    timeline={<MessageList initialBudget={initialBudget} cachedPreview={cachedPreview} sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} readingSlice={readingSlice} onLoadLater={onLoadLater} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />}
+    timeline={<MessageList initialBudget={initialBudget} cachedPreview={cachedPreview} sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} resolvePosition={resolvePosition} earlierAttempt={earlierAttempt} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />}
     footer={<>
       <PwaMessageActions show={viewport.latestEntryVisible || !!retryHistory} showRetry={!!retryHistory} showLatest={viewport.latestEntryVisible} unreadOutput={0} onRetry={() => retryHistory?.()} onLatest={viewport.showLatest} />
       {footer === undefined ? <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} /> : footer}

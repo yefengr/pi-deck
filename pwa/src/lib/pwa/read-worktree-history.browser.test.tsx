@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { CONTROL_HISTORY_FRAGMENT_BYTES, MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-deck/protocol/control";
 import { ControlResponseError, type ControlClient } from "../control/control-client";
 import { getPwaDatabase, openPwaDatabase } from "./db";
-import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
+import { HistoryBudgetExceeded, HistoryReadBudget, readThroughFragments } from "./history-read-budget";
 import { ManagedHistorySource, readableSlot } from "./read-worktree-history";
 import { ensureTimelineBranchCheckpoint, loadTimeline, mergeTimelineEvents } from "./timeline-store";
 import type { UnifiedSession } from "./unified-sessions";
@@ -92,26 +92,24 @@ test.each([[0, 0], [10, 10], [25, 25], [30, 20]])("中断核验后 Host 回退�
   history.dispose();
 });
 
-test("核验定位与锚点、最新共用本轮预算，额度不足重试不丢首个错配回执", async () => {
+test("核验定位与最新共用本轮预算，额度不足重试不丢首个错配回执", async () => {
   await interrupted();
   const read = hostHistory(120, 0);
   const history = source(read);
   const budget = new HistoryReadBudget();
   for (let i = 0; i < 7; i++) budget.beginRequest();
-  const position = { following: false as const, row: "new-50", block: null, rowOffsetTop: 0, offsetTop: 0,
-    anchorEvent: { eventSeq: 50, eventId: "new-50" } };
-  await expect(history.open(position, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
+  await expect(history.open(budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
   expect(budget.requests).toBe(8);
   expect(budget.remainingEvents).toBe(290);
   expect(read).toHaveBeenCalledTimes(1);
   const retry = new HistoryReadBudget();
-  const view = await history.open(position, retry);
+  const view = await history.open(retry);
   expect(view.budget).toBe(retry);
-  expect(retry.requests).toBe(2);
+  expect(retry.requests).toBe(1);
   expect(view.verifiedTail).toBeUndefined();
-  expect(view.anchor?.map(item => item.event_id)).toContain("new-50");
+  expect(view).not.toHaveProperty("anchor");
   expect(view.latest.at(-1)?.event_id).toBe("new-120");
-  expect(read.mock.calls.map(call => call[2]?.anchor_seq)).toEqual([30, 70, undefined]);
+  expect(read.mock.calls.map(call => call[2]?.anchor_seq)).toEqual([30, undefined]);
   history.dispose();
 });
 
@@ -121,7 +119,7 @@ test("待核点已确认但最高点尚未确认时耗尽预算，保留旧分�
   const history = source(read);
   const budget = new HistoryReadBudget();
   for (let i = 0; i < 7; i++) budget.beginRequest();
-  await expect(history.open(undefined, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
+  await expect(history.open(budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
   expect(await loadTimeline(scope)).toEqual(page(1, 30, 30).events);
   expect(await getPwaDatabase().toolDetails.count()).toBe(1);
   const view = await history.open();
@@ -171,56 +169,58 @@ test("重选、部分回执、错槽位、跨会话或游标重复都不能清�
   expect((await getPwaDatabase().events.toArray()).map((r) => r.event)).toEqual([event(1)]);
 });
 
-test("主工作区先定位锚点和末段，向两侧按需补页，到达本地邻接点优先复用缓存", async () => {
+test("主工作区从最新逐页向上，已核实的连续缓存不重复请求，到头停止", async () => {
   const read = vi.fn<ControlClient["readSessionHistory"]>()
-    .mockResolvedValueOnce(page(19, 50, 300))
-    .mockResolvedValueOnce({ ...page(269, 300, 300), checkpoint_match: true })
-    .mockResolvedValueOnce({ ...page(51, 82, 300), checkpoint_match: true })
-    .mockResolvedValueOnce({ ...page(1, 18, 300), checkpoint_match: true });
+    .mockResolvedValueOnce(page(65, 96, 96))
+    .mockResolvedValueOnce({ ...page(33, 64, 96), checkpoint_match: true })
+    .mockResolvedValueOnce({ ...page(1, 32, 96), checkpoint_match: true });
   const history = source(read, undefined, { ...row, slot: { ...row.slot!, workspace: undefined } });
-  const view = await history.open({ following: false, row: "A30", block: null, rowOffsetTop: 50, offsetTop: 0,
-    anchorEvent: { eventSeq: 30, eventId: "A30" } });
-  expect(read.mock.calls.map(call => call[2])).toEqual([{ anchor_seq: 50 }, { checkpoint: { event_seq: 50, event_id: "A50" } }]);
-  expect(view.record.eventCount).toBe(64);
-  expect(view.anchor?.at(-1)?.event_seq).toBe(50);
-  expect(view.latest[0].event_seq).toBe(269);
-  expect(await history.adjacent(event(50), "later", view.related, 269)).toEqual(page(51, 82, 300).events);
-  expect(await history.adjacent(event(19), "earlier", view.related)).toEqual(page(1, 18, 300).events);
-  expect(read.mock.calls.slice(2).map(call => call[2]?.cursor)).toEqual(["f:51", "b:18"]);
-  expect(await history.adjacent(event(50), "later", view.related, 269)).toEqual(page(51, 82, 300).events);
-  expect(read).toHaveBeenCalledTimes(4);
-  expect(await getPwaDatabase().events.count()).toBe(114);
+  const view = await history.open();
+  expect(read.mock.calls.map(call => call[2])).toEqual([{}]);
+  expect(view.record.eventCount).toBe(32);
+  expect(view).not.toHaveProperty("anchor");
+  expect(view.latest).toEqual(page(65, 96, 96).events);
+  expect(await history.adjacent(event(65), view.related)).toEqual(page(33, 64, 96).events);
+  expect(await history.adjacent(event(33), view.related)).toEqual(page(1, 32, 96).events);
+  expect(read.mock.calls.slice(1).map(call => call[2]?.cursor)).toEqual(["b:64", "b:32"]);
+  expect(await history.adjacent(event(65), view.related)).toEqual(page(33, 64, 96).events);
+  expect(await history.adjacent(event(1), view.related)).toEqual([]);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(await getPwaDatabase().events.count()).toBe(96);
   history.dispose();
-  await expect(history.adjacent(event(82), "later", view.related)).rejects.toThrow();
+  await expect(history.adjacent(event(33), view.related)).rejects.toThrow();
 });
 
-test("页内字节截断挤出锚点时按原序号核对，已取得末页则不重复拉取", async () => {
+test("最新页按字节截短后仍只从其更早边界续读，不另建锚点窗口", async () => {
   const read = vi.fn<ControlClient["readSessionHistory"]>()
     .mockResolvedValueOnce(page(31, 35, 35))
-    .mockResolvedValueOnce({ ...page(1, 20, 35), checkpoint_match: true });
-  const view = await source(read).open({ following: false, row: "A20", block: null, rowOffsetTop: 0, offsetTop: 0,
-    anchorEvent: { eventSeq: 20, eventId: "A20" } });
-  expect(read.mock.calls.map(call => call[2]?.anchor_seq)).toEqual([40, 20]);
-  expect(view.anchor?.at(-1)?.event_id).toBe("A20");
-  expect(view.latest.at(-1)?.event_seq).toBe(35);
-  expect(view.record.eventCount).toBe(25);
+    .mockResolvedValueOnce({ ...page(1, 30, 35), checkpoint_match: true });
+  const history = source(read);
+  const view = await history.open();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(view.latest).toEqual(page(31, 35, 35).events);
+  expect(view.record.eventCount).toBe(5);
+  expect(await history.adjacent(event(31), view.related)).toEqual(page(1, 30, 35).events);
+  expect(read.mock.calls.map(call => call[2])).toEqual([{}, { cursor: "b:30", checkpoint: { event_seq: 35, event_id: "A35" } }]);
+  expect(await getPwaDatabase().events.count()).toBe(35);
+  history.dispose();
 });
 
-test("定位中途更换快照不能把旧锚点和新末段当成同一视图，重试会核对已保存的锚点", async () => {
+test("核验页和最新页不能跨快照拼接，连接层重试仍核对已保存检查点", async () => {
+  await interrupted();
   const read = vi.fn<ControlClient["readSessionHistory"]>()
-    .mockResolvedValueOnce(page(9, 40, 100))
-    .mockResolvedValueOnce({ ...page(69, 100, 100), snapshot_id: "changed", checkpoint_match: true })
-    .mockResolvedValueOnce({ ...page(9, 40, 100), snapshot_id: "changed", checkpoint_match: true })
-    .mockResolvedValueOnce({ ...page(69, 100, 100), snapshot_id: "changed", checkpoint_match: true });
+    .mockResolvedValueOnce({ ...page(1, 30, 120), checkpoint_match: true })
+    .mockResolvedValueOnce({ ...page(89, 120, 120), snapshot_id: "changed", checkpoint_match: true })
+    .mockResolvedValueOnce({ ...page(89, 120, 120), snapshot_id: "changed", checkpoint_match: true });
   const history = source(read);
-  const position = { following: false as const, row: "A20", block: null, rowOffsetTop: 0, offsetTop: 0,
-    anchorEvent: { eventSeq: 20, eventId: "A20" } };
-  await expect(history.open(position)).rejects.toThrow();
-  expect(await getPwaDatabase().events.count()).toBe(32);
-  const view = await history.open(position);
-  expect(read.mock.calls[2][2]).toEqual({ anchor_seq: 40, checkpoint: { event_seq: 40, event_id: "A40" } });
-  expect(view.record.eventCount).toBe(64);
-  expect(view.anchor).toContainEqual(event(20));
+  await expect(history.open()).rejects.toThrow();
+  expect(await getPwaDatabase().events.count()).toBe(30);
+  const view = await history.open();
+  expect(read.mock.calls[2][2]).toEqual({ checkpoint: { event_seq: 30, event_id: "A30" } });
+  expect(view.record.eventCount).toBe(62);
+  expect(view.latest).toEqual(page(89, 120, 120).events);
+  expect(view.verifiedTail).toEqual({ event_seq: 30, event_id: "A30" });
+  history.dispose();
 });
 
 test("快照过期后按相邻序号重新定位，检查点改变不再前插或覆盖已有正文", async () => {
@@ -230,9 +230,86 @@ test("快照过期后按相邻序号重新定位，检查点改变不再前插�
     .mockResolvedValueOnce({ ...page(1, 32, 64), snapshot_id: "new", checkpoint_match: false });
   const history = source(read);
   await history.open();
-  await expect(history.adjacent(event(33), "earlier", new Map())).rejects.toThrow();
+  await expect(history.adjacent(event(33), new Map())).rejects.toThrow();
   expect(read.mock.calls[2][2]).toEqual({ anchor_seq: 32, checkpoint: { event_seq: 64, event_id: "A64" } });
   expect(await getPwaDatabase().events.count()).toBe(32);
+});
+
+test.each(["open", "adjacent"] as const)("%s 的大事件跨轮保留已核实分片，安全续点之后只提交一次", async mode => {
+  const big = event(1, "x".repeat(12 * CONTROL_HISTORY_FRAGMENT_BYTES));
+  const bytes = new TextEncoder().encode(JSON.stringify(big));
+  const head = mode === "open" ? 1 : 2;
+  const fragments: SessionHistoryPage[] = [];
+  for (let offset = 0; offset < bytes.length; offset += CONTROL_HISTORY_FRAGMENT_BYTES) {
+    const index = offset / CONTROL_HISTORY_FRAGMENT_BYTES;
+    const data = bytes.slice(offset, offset + CONTROL_HISTORY_FRAGMENT_BYTES);
+    const final = offset + data.length === bytes.length;
+    fragments.push({ ...page(1, 1, head), events: [],
+      fragments: [{ event_id: big.event_id, index, final, data_base64: btoa(String.fromCharCode(...data)) }],
+      ...(!final && { fragment_cursor: `fragment:${index + 1}` }),
+      ...(mode === "adjacent" && { checkpoint_match: true }) });
+  }
+  expect(fragments).toHaveLength(13);
+  const read = vi.fn<ControlClient["readSessionHistory"]>(async (_slot, _session, query) => {
+    if (mode === "adjacent" && !query?.cursor) return page(2, 2, 2);
+    const index = query?.cursor?.startsWith("fragment:") ? Number(query.cursor.slice("fragment:".length)) : 0;
+    return fragments[index];
+  });
+  const history = source(read);
+  const view = mode === "adjacent" ? await history.open() : undefined;
+  const perform = (budget: HistoryReadBudget) => view
+    ? history.adjacent(event(2), view.related, budget)
+    : history.open(budget).then(result => result.latest);
+  const first = new HistoryReadBudget();
+  const { value, budget: second } = await readThroughFragments(first, async round => {
+    if (round !== first) expect((await loadTimeline(scope)).map(item => item.event_seq)).toEqual(view ? [2] : []);
+    return perform(round);
+  });
+  expect(first.requests).toBe(10);
+  expect(first.fragmentProgress).toBe(10);
+  expect(second).not.toBe(first);
+  expect(value).toEqual([big]);
+  expect(second.requests).toBe(3);
+  expect(second.fragmentProgress).toBe(2);
+  expect(read.mock.calls[view ? 11 : 10][2]?.cursor).toBe("fragment:10");
+  expect(read.mock.calls.filter(call => call[2]?.cursor === "fragment:10")).toHaveLength(1);
+  expect((await loadTimeline(scope)).map(item => item.event_seq)).toEqual(view ? [1, 2] : [1]);
+  expect(await getPwaDatabase().events.count()).toBe(view ? 2 : 1);
+  history.dispose();
+});
+
+test("整页额度不足但尚有事件额度时停止本轮，续轮只读相邻页", async () => {
+  const read = vi.fn<ControlClient["readSessionHistory"]>()
+    .mockResolvedValueOnce(page(33, 64, 64))
+    .mockResolvedValueOnce({ ...page(1, 32, 64), checkpoint_match: true });
+  const history = source(read);
+  const view = await history.open();
+  const budget = new HistoryReadBudget();
+  budget.consumeEvents(288);
+  await expect(history.adjacent(event(33), view.related, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
+  expect(budget.remainingEvents).toBe(31);
+  expect(budget.exhausted).toBe(false);
+  expect(budget.controlPageExhausted).toBe(true);
+  expect(budget.requests).toBe(0);
+  expect(budget.fragmentProgress).toBe(0);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(await history.adjacent(event(33), view.related)).toEqual(page(1, 32, 64).events);
+  expect(read.mock.calls[1][2]?.cursor).toBe("b:32");
+  expect(await getPwaDatabase().events.count()).toBe(64);
+  history.dispose();
+});
+
+test("过期游标仅在同一分支证明下按相邻序号重新定位", async () => {
+  const read = vi.fn<ControlClient["readSessionHistory"]>()
+    .mockResolvedValueOnce(page(33, 64, 64))
+    .mockRejectedValueOnce(new ControlResponseError("invalid_cursor", "expired"))
+    .mockResolvedValueOnce({ ...page(1, 32, 64), snapshot_id: "renewed", checkpoint_match: true });
+  const history = source(read);
+  const view = await history.open();
+  expect(await history.adjacent(event(33), view.related)).toEqual(page(1, 32, 64).events);
+  expect(read.mock.calls[2][2]).toEqual({ anchor_seq: 32, checkpoint: { event_seq: 64, event_id: "A64" } });
+  expect(await getPwaDatabase().events.count()).toBe(64);
+  history.dispose();
 });
 
 test("未确认停止、未知状态、错会话及本地历史不发回查请求", () => {

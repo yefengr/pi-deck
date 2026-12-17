@@ -3,18 +3,17 @@ import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/prot
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { positionKey } from "@/lib/pwa/session-position-store";
-import { projectTimeline } from "@/lib/pwa/timeline-presentation";
+import { positionKey, SESSION_POSITION_STORAGE_KEY, type ReadingPosition } from "@/lib/pwa/session-position-store";
 import { renderPwa } from "@/test/browser/render";
 import { HistoryConversation } from "./workspace-content";
+import { chatFooterSpace } from "@/lib/pwa/chat-footer-space";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { ThinkingLevel } from "@/lib/pi-deck/types";
-import type { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
+import type { ManagedHistorySource, ManagedHistoryView } from "@/lib/pwa/read-worktree-history";
 import { loadTimeline } from "@/lib/pwa/timeline-store";
 import { SCROLL_IDLE_MS } from "@/lib/pwa/scroll-idle-gate";
 import { useTimeline } from "@/lib/pwa/use-timeline";
-import type { TimelineSessionPosition } from "@/lib/pwa/use-timeline-viewport";
 
 vi.mock("@/lib/pwa/timeline-store", () => ({
   bindLiveHistory: () => async (write: () => Promise<void>) => { await write(); return true; },
@@ -36,31 +35,42 @@ function runEnd(seq: number, groupId = `g-${seq}`): TimelineEvent {
 }
 
 let api: ReturnType<typeof useTimeline>;
-type HarnessProps = { height: number; modelName: string | null; thinking: ThinkingLevel; managed?: boolean };
-function Harness({ height, modelName, thinking, managed }: HarnessProps) {
+type HarnessProps = { height: number; modelName: string | null; thinking: ThinkingLevel };
+function Harness({ height, modelName, thinking }: HarnessProps) {
   const channelRef = useRef<PeerChannel | null>(null);
   const timeline = useTimeline({ channelRef, reportHistoryFailure: () => {} });
   useLayoutEffect(() => { api = timeline; });
-  const preview = managed ? { initialBudget: timeline.initialBudget, cachedPreview: timeline.cachedPreview } : {};
   return <main className="pwa-main" style={{ height, display: "flex", flexDirection: "column" }}>
-    <HistoryConversation sourceKey="history-harness" {...preview} items={timeline.items} readingSlice={timeline.readingSlice} onLoadLater={timeline.loadLater} savedEvents={timeline.history?.events ?? []} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
+    <HistoryConversation sourceKey="history-harness" initialBudget={timeline.initialBudget} cachedPreview={timeline.cachedPreview} resolvePosition={timeline.resolvePosition} earlierAttempt={timeline.earlierAttempt} items={timeline.items} savedEvents={timeline.history?.events ?? []} related={timeline.history?.related} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
   </main>;
 }
 
-type RenderOptions = { saved?: TimelineEvent[] | Promise<TimelineEvent[]>; restore?: { shown: number; position: TimelineSessionPosition }; height?: number; modelName?: string | null; thinking?: ThinkingLevel };
+type RenderOptions = { saved?: TimelineEvent[] | Promise<TimelineEvent[]>; height?: number; modelName?: string | null; thinking?: ThinkingLevel };
 
-/** 与工作区相同：打开只读历史，切回时先按已展开条数读出，再按行恢复阅读位置。 */
-async function renderHistory({ saved = savedRecords(30), restore, height = 500, modelName = null, thinking = "off" }: RenderOptions = {}) {
-  vi.mocked(loadTimeline).mockReturnValueOnce(Promise.resolve(saved));
+/** 模拟真实的有界索引读取；关联记录只参与投影，不冒充正文窗口。 */
+function localHistory(events: TimelineEvent[]): typeof loadTimeline {
+  return async (_scope, _changed, range) => {
+    for (const event of events) if (event.kind === "custom") range?.related?.set(event.event_id, event);
+    const rows = events.filter(event => event.event_seq === undefined || event.event_seq >= (range?.start ?? 1) && event.event_seq <= (range?.end ?? Infinity));
+    return range?.forward ? rows.slice(0, range.limit) : rows.slice(-(range?.limit ?? rows.length));
+  };
+}
+
+/** 与工作区相同：只打开目标，由已持久化的位置和实际正文尺寸决定落点。 */
+async function renderHistory({ saved = savedRecords(30), height = 500, modelName = null, thinking = "off" }: RenderOptions = {}) {
+  if (Array.isArray(saved)) vi.mocked(loadTimeline).mockImplementation(localHistory(saved));
+  else vi.mocked(loadTimeline).mockImplementation(async (...args) => localHistory(await saved)(...args));
   const screen = await renderPwa(<Harness height={height} modelName={modelName} thinking={thinking} />);
-  flushSync(() => {
-    void api.openHistory(target, restore?.shown);
-    api.restoreSessionPosition(restore?.position ?? null);
-  });
+  flushSync(() => { void api.openHistory(target); });
   return screen;
 }
 
-afterEach(async () => { vi.mocked(loadTimeline).mockReset().mockResolvedValue([]); await page.viewport(1280, 900); });
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.mocked(loadTimeline).mockReset().mockResolvedValue([]);
+  window.localStorage.removeItem(SESSION_POSITION_STORAGE_KEY);
+  await page.viewport(1280, 900);
+});
 
 function list(): HTMLDivElement { return document.querySelector<HTMLDivElement>(".pwa-message-list")!; }
 function renderedRecords(): string[] { return [...list().querySelectorAll("p")].map((element) => element.textContent ?? "").filter((text) => text.startsWith("Saved record")); }
@@ -71,73 +81,161 @@ function userScrollTo(top: number) {
   list().scrollTop = top;
 }
 
-test("opens saved history at the latest content and restores the reading row with its expanded range on return", async () => {
-  const first = await renderHistory({ saved: savedRecords(200) });
-  await expect.poll(() => renderedRecords().length).toBe(30);
-  await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
-  expect(api.followingOutput).toBe(true);
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+async function settleScroll() {
+  await new Promise(resolve => setTimeout(resolve, SCROLL_IDLE_MS + 100));
+  await nextFrame();
+  await nextFrame();
+}
+function contentHeight(): number {
+  const rows = [...list().querySelectorAll<HTMLElement>(":scope > [data-viewport-row]")];
+  return rows.length ? rows.at(-1)!.getBoundingClientRect().bottom - rows[0]!.getBoundingClientRect().top : 0;
+}
+function rowOffset(key: string): number {
+  const row = [...list().querySelectorAll<HTMLElement>("[data-viewport-row]")].find(node => node.dataset.viewportRow === key);
+  if (!row) throw new Error(`Missing reading row: ${key}`);
+  return row.getBoundingClientRect().top - list().getBoundingClientRect().top;
+}
+function rememberReading(): ReadingPosition & { following: false } {
+  api.rememberSessionPosition();
+  const saved = api.sessionPositions.get(positionKey(target));
+  if (!saved || saved.following) throw new Error("Expected a saved reading position");
+  return saved;
+}
+function expectNoPagingControls() {
+  expect(list().querySelector(".pwa-earlier button, .pwa-earlier [role='button']")).toBeNull();
+  for (const button of list().querySelectorAll("button, [role='button']")) {
+    expect(button.getAttribute("aria-label") ?? button.textContent ?? "").not.toMatch(/load more|continue reading|retry.*earlier|retry.*later/i);
+  }
+}
+function expectContinuousTo(head: number) {
+  const sequences = api.items.flatMap(item => item.kind === "event" && item.event.event_seq !== undefined ? [item.event.event_seq] : []);
+  expect(sequences.length).toBeGreaterThan(0);
+  expect(sequences).toEqual(Array.from({ length: head - sequences[0]! + 1 }, (_, index) => sequences[0]! + index));
+}
+function managedHistory(events: TimelineEvent[], budget: ManagedHistoryView["budget"], verifiedTail?: ManagedHistoryView["verifiedTail"]) {
+  const adjacent = vi.fn<ManagedHistorySource["adjacent"]>(async (edge, _related, round) => {
+    if (!round) throw new Error("Missing shared history budget");
+    const rows = events.filter(event => event.event_seq! < edge.event_seq!).slice(-Math.min(30, round.remainingEvents));
+    round.consumeEvents(rows.length);
+    return rows;
+  });
+  const source = { active: true, adjacent } as unknown as ManagedHistorySource;
+  const view: ManagedHistoryView = {
+    source, budget, related: new Map(), latest: events.slice(-30), verifiedTail,
+    record: { ...target, id: "history", leafId: "generation", startedAt: 10, updatedAt: 1_000, eventCount: events.length, preview: "Saved history" },
+  };
+  return { view, adjacent };
+}
 
-  userScrollTo(0);
-  await expect.poll(() => renderedRecords().length).toBe(190);
-  // 离顶部足够远，切回时不会再触发自动展开。
-  userScrollTo(2000);
-  await expect.poll(() => api.followingOutput).toBe(false);
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  const position = api.captureSessionPosition()!;
-  const shown = api.historyShownCount()!;
-  const top = list().scrollTop;
-  expect(position.following).toBe(false);
-  expect(shown).toBe(190);
-  await first.unmount();
-
-  const second = await renderHistory({ saved: savedRecords(200), restore: { shown, position } });
+test.each([
+  { screens: 1, restored: true },
+  { screens: 2, restored: true },
+  { screens: 3, restored: false },
+])("reopens $screens readable screens from latest with restored=$restored, even without new records", async ({ screens, restored }) => {
+  const data = savedRecords(200);
+  const first = await renderHistory({ saved: data });
+  let saved!: ReadingPosition & { following: false };
+  let offset = 0;
+  let distance = 0;
   try {
-    await expect.poll(() => renderedRecords().length).toBe(190);
-    await expect.poll(() => Math.abs(list().scrollTop - top)).toBeLessThanOrEqual(1);
+    await expect.poll(() => renderedRecords().length).toBe(30);
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    userScrollTo(0);
+    await expect.poll(() => renderedRecords().length).toBeGreaterThan(30);
+    await settleScroll();
+    expect(contentHeight()).toBeGreaterThan(list().clientHeight * 3);
+    // 可读高度排除浮动输入区，距底测量以最后一条正文的下边界为准，不把尾部留白当作内容。
+    const last = list().querySelectorAll<HTMLElement>(":scope > [data-viewport-row]");
+    const inset = chatFooterSpace(list());
+    const decoration = list().scrollHeight - list().scrollTop - inset - (last[last.length - 1]!.getBoundingClientRect().bottom - list().getBoundingClientRect().top);
+    const expectedDistance = Math.floor((list().clientHeight - inset) * screens + decoration);
+    userScrollTo(list().scrollHeight - list().clientHeight - expectedDistance);
+    await expect.poll(() => api.followingOutput).toBe(false);
+    await settleScroll();
+    distance = fromBottom();
+    expect(Math.abs(distance - expectedDistance)).toBeLessThanOrEqual(1);
+    saved = rememberReading();
+    offset = rowOffset(saved.row);
+  } finally { await first.unmount(); }
+
+  const second = await renderHistory({ saved: data });
+  try {
+    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 200");
+    await expect.poll(() => list().hasAttribute("data-preparing")).toBe(false);
+    if (restored) {
+      await expect.poll(() => Math.abs(rowOffset(saved.row) - offset)).toBeLessThanOrEqual(1);
+      expect(Math.abs(fromBottom() - distance)).toBeLessThanOrEqual(1);
+      expect(api.followingOutput).toBe(false);
+    } else {
+      await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+      expect(api.followingOutput).toBe(true);
+    }
+    expectContinuousTo(200);
+    const reads = vi.mocked(loadTimeline).mock.calls.length;
+    userScrollTo(list().scrollHeight);
+    await settleScroll();
+    await expect.poll(() => api.followingOutput).toBe(true);
+    expect(vi.mocked(loadTimeline).mock.calls.length).toBe(reads);
+    expectNoPagingControls();
   } finally { await second.unmount(); }
 });
 
-test("renders only the latest records of a long history and expands earlier pages near the top without moving the reader", async () => {
+test("preloads earlier records within two screens of the top without moving the reader or exposing paging controls", async () => {
   const screen = await renderHistory({ saved: savedRecords(200) });
   try {
     await expect.poll(() => renderedRecords().length).toBe(30);
     expect(renderedRecords()[0]).toBe("Saved record 171");
     await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
-    // 正文开头不再预留按钮的高度，读屏仍能按名称找到入口。
-    const hidden = screen.getByRole("button", { name: "Load more", exact: true }).element();
-    expect(getComputedStyle(hidden).clipPath).toBe("inset(50%)");
-    expect(hidden.parentElement!.getBoundingClientRect().height).toBe(0);
+    expectNoPagingControls();
 
-    const distance = list().scrollHeight;
-    userScrollTo(0);
-    await expect.poll(() => renderedRecords().length).toBe(190);
-    expect(renderedRecords()[0]).toBe("Saved record 11");
-    expect(Math.abs(list().scrollHeight - list().scrollTop - distance)).toBeLessThanOrEqual(1);
+    userScrollTo((list().clientHeight - chatFooterSpace(list())) * 1.5);
+    await expect.poll(() => api.followingOutput).toBe(false);
+    const position = api.captureSessionPosition();
+    if (!position || position.following || !position.anchor.rowLocator) throw new Error("Expected a visible reading row");
+    const key = position.anchor.rowLocator.key;
+    const before = rowOffset(key);
+    await expect.poll(() => renderedRecords().length).toBeGreaterThan(30);
+    expect(Math.abs(rowOffset(key) - before)).toBeLessThanOrEqual(1);
+    expectContinuousTo(200);
+    expectNoPagingControls();
 
     userScrollTo(0);
     await expect.poll(() => renderedRecords().length).toBe(200);
-    await expect.element(screen.getByRole("button", { name: "Load more", exact: true })).not.toBeInTheDocument();
+    await expect.poll(() => api.hasEarlier).toBe(false);
+    expectNoPagingControls();
   } finally { await screen.unmount(); }
 });
 
-test("keeps the load more button as a keyboard entry", async () => {
+test.each(["{ArrowUp}", "{PageUp}"])("%s loads earlier records at scrollTop zero without a paging button or focus theft", async key => {
   const screen = await renderHistory({ saved: savedRecords(200) });
   try {
     await expect.poll(() => renderedRecords().length).toBe(30);
-    const button = screen.getByRole("button", { name: "Load more", exact: true });
     await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
-    const top = list().scrollTop;
+    expectNoPagingControls();
     list().focus({ preventScroll: true });
-    await userEvent.tab();
-    await expect.element(button).toHaveFocus();
-    expect(getComputedStyle(button.element()).clipPath).toBe("none");
-    expect(Math.abs(list().scrollTop - top)).toBeLessThanOrEqual(1);
-    await userEvent.keyboard("{Enter}");
-    await expect.poll(() => renderedRecords().length).toBe(190);
-    await expect.element(button).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
-    await expect.poll(() => renderedRecords().length).toBe(200);
+    await userEvent.keyboard(key);
+    await nextFrame();
+    // 同一键盘输入到达顶部；下一次按键即使不再改变 scrollTop 也必须可续读。
+    list().scrollTop = 0;
+    await expect.poll(() => renderedRecords().length).toBeGreaterThan(30);
+    await settleScroll();
+    // 已前插的原行仍受防回弹保护。在新输入中实际到顶，避免把无输入的程序跳顶当成按键。
+    list().dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse" }));
+    list().scrollTop = 0;
+    window.dispatchEvent(new PointerEvent("pointerup", { pointerType: "mouse" }));
+    await nextFrame();
+    expect(list().scrollTop).toBe(0);
+    const count = renderedRecords().length;
+    await userEvent.keyboard(key);
+    await expect.poll(() => renderedRecords().length).toBeGreaterThan(count);
+    await expect.poll(() => api.hasEarlier).toBe(false);
     expect(document.activeElement).toBe(list());
+    expectContinuousTo(200);
+    expectNoPagingControls();
+    await userEvent.tab();
+    expect(document.activeElement?.closest(".pwa-earlier")).toBeNull();
+    expectNoPagingControls();
   } finally { await screen.unmount(); }
 });
 
@@ -163,17 +261,20 @@ test("shows Latest only after settling more than one screen away and returns to 
   } finally { await screen.unmount(); }
 });
 
-test("fills a history shorter than one screen and keeps following its end", async () => {
-  // 视口足够高，最近 30 条不足一屏。
+test("prepares one and a half readable screens before showing a short latest page and stops once filled", async () => {
   await page.viewport(1280, 2400);
   const screen = await renderHistory({ saved: savedRecords(200), height: 2400 });
   try {
-    await expect.poll(() => renderedRecords().length).toBe(190);
-    expect(list().scrollHeight).toBeGreaterThan(list().clientHeight);
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    expect(renderedRecords()).toHaveLength(190);
+    await expect.poll(() => contentHeight()).toBeGreaterThanOrEqual(list().clientHeight * 1.5);
+    expect(renderedRecords().length).toBeGreaterThan(30);
+    const count = renderedRecords().length;
+    const reads = vi.mocked(loadTimeline).mock.calls.length;
+    await settleScroll();
+    expect(renderedRecords()).toHaveLength(count);
+    expect(vi.mocked(loadTimeline).mock.calls.length).toBe(reads);
     expect(api.followingOutput).toBe(true);
     await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    expectNoPagingControls();
   } finally { await screen.unmount(); }
 });
 
@@ -195,7 +296,7 @@ test("pages across a large unsaved gap without an empty page", async () => {
   try {
     await expect.poll(() => renderedRecords().length).toBe(30);
     expect(screen.getByText("Earlier records aren't saved in this browser").query()).toBeNull();
-    screen.getByRole("button", { name: "Load more", exact: true }).element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    userScrollTo(0);
     await expect.poll(() => renderedRecords().length).toBe(33);
     await expect.element(screen.getByText("Some records in between aren't saved in this browser")).toBeVisible();
     expect(screen.getByText("Earlier records aren't saved in this browser").query()).toBeNull();
@@ -232,158 +333,214 @@ test("shows a gap marker even when every saved record is hidden", async () => {
 
 const tool = (seq: number): TimelineEvent => ({ session_id: "history", leaf_id: "generation", event_id: `s-${seq}`, event_seq: seq, group_id: "run", timestamp: seq, kind: "tool", tool_call_id: `call-${seq}`, tool: "read", args: {}, truncated: false, status: "complete", result: {} });
 
-test.each([390, 1440])("%ipx fills a collapsed tool window before the first visible frame, with no intermediate summary", async width => {
+test.each([[390, 0], [1440, 0], [390, 100], [390, 750], [390, 1200]])("%ipx fills a collapsed tool window before the first visible frame, with no intermediate summary (%ims)", async (width, delay) => {
   await page.viewport(width, 850);
-  const samples: { count: number; top: number; alpha: number }[] = [];
-  let frame = 0;
+  const read = localHistory([...savedRecords(70), ...Array.from({ length: 29 }, (_, i) => tool(i + 71)), runEnd(100, "run")]);
+  const reads: number[] = [];
+  vi.mocked(loadTimeline).mockImplementation(async (scope, changed, range) => {
+    if (delay && range?.end !== undefined) await new Promise(resolve => setTimeout(resolve, delay));
+    const rows = await read(scope, changed, range);
+    reads.push(rows.length);
+    return rows;
+  });
+  const screen = await renderPwa(<Harness height={500} modelName={null} thinking="off" />);
+  const samples: { count: number; top: number; alpha: number; ms: number }[] = [];
+  let frame = 0, skeleton = false;
+  const start = performance.now();
   const sample = () => {
-    const node = document.querySelector<HTMLDivElement>(".pwa-message-list");
-    if (node?.querySelector(".pwa-process-group") && !node.dataset.preparing) samples.push({ count: renderedRecords().length, top: node.scrollTop, alpha: Number(getComputedStyle(node).opacity) });
+    const node = list();
+    skeleton ||= !!node.querySelector(".pwa-skeleton");
+    const group = node.querySelector(".pwa-process-group");
+    if (group && getComputedStyle(group).visibility === "visible") samples.push({ count: renderedRecords().length, top: node.scrollTop, alpha: Number(getComputedStyle(node).opacity), ms: performance.now() - start });
     frame = requestAnimationFrame(sample);
   };
-  sample();
-  const screen = await renderHistory({ saved: [...savedRecords(70), ...Array.from({ length: 29 }, (_, i) => tool(i + 71)), runEnd(100, "run")] });
   try {
-    await expect.poll(() => samples.at(-1)?.alpha).toBe(1);
+    flushSync(() => { void api.openHistory(target); });
+    frame = requestAnimationFrame(sample);
+    await expect.poll(() => samples.at(-1)?.alpha, { timeout: delay + 2_000 }).toBe(1);
+    expect(reads).toEqual([31, 69]);
+    expect(skeleton).toBe(delay > 100);
     expect(samples.every(sample => sample.count === 70)).toBe(true);
     expect(samples.some(sample => sample.alpha > 0 && sample.alpha < 1)).toBe(true);
     expect(new Set(samples.map(sample => sample.top)).size).toBe(1);
     expect(api.followingOutput).toBe(true);
+    expect(fromBottom()).toBeLessThanOrEqual(1);
+    console.info({ width, delay, reads, firstPaintMs: Math.round(samples[0]!.ms), frames: samples.length });
   } finally { cancelAnimationFrame(frame); await screen.unmount(); }
 });
 
-test("a verified history handoff keeps the reading row fixed from the first commit", async () => {
+test.each([1, 161])("a delayed verified handoff with %i appended records preserves the user's new reading row without an explicit save", async appended => {
   const local = Array.from({ length: 20 }, (_, index) => record(50 + index));
-  vi.mocked(loadTimeline).mockResolvedValueOnce(local);
-  const screen = await renderPwa(<Harness managed height={400} modelName={null} thinking="off" />);
+  const screen = await renderHistory({ saved: local, height: 400 });
+  const delayed = Promise.withResolvers<ManagedHistoryView>();
+  let opening: Promise<"ready" | "error" | null> | undefined;
+  let frame = 0;
   try {
-    await api.openHistory(target);
     const notice = screen.getByText("Earlier records aren't saved in this browser");
     await expect.element(notice).toBeVisible();
     await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    const budget = api.initialBudget!;
+    const all = [...local, ...Array.from({ length: appended }, (_, index) => record(70 + index))];
+    const { view, adjacent } = managedHistory(all, budget, { event_seq: 69, event_id: "s-69" });
+    opening = delayed.promise.then(view => flushSync(() => api.openHistory(target, undefined, undefined, view)));
+
+    // 回包仍在等待中，用户的新手势应胜过旧的贴底位置；不调用 rememberSessionPosition 人为帮助接管。
     userScrollTo(80);
     await expect.poll(() => api.followingOutput).toBe(false);
+    await settleScroll();
     const row = screen.getByText("Saved record 54", { exact: true });
     const offset = () => row.element().getBoundingClientRect().top - list().getBoundingClientRect().top;
     const before = offset();
     expect(before).toBeGreaterThan(0);
     expect(before).toBeLessThan(list().clientHeight);
-    api.rememberSessionPosition();
-    const budget = api.initialBudget!;
-    const latest = [...local, record(70)];
-    const source: Pick<ManagedHistorySource, "active" | "adjacent"> = { active: true, adjacent: vi.fn() };
-    // 允许 React 在第一个 await 前提交，不能先撤掉提示、下一帧才恢复正文位置。
-    const opening = flushSync(() => api.openHistory(target, undefined, undefined, {
-      source: source as ManagedHistorySource, budget, related: new Map(), latest,
-      verifiedTail: { event_seq: 69, event_id: "s-69" },
-      record: { ...target, id: "history", leafId: "generation", startedAt: 60, updatedAt: 80, eventCount: latest.length, preview: "Saved record 70" },
-    }));
-    const firstCommit = offset();
+    const offsets: number[] = [];
+    const sample = () => { offsets.push(offset()); frame = requestAnimationFrame(sample); };
+    sample();
+    delayed.resolve(view);
     expect(await opening).toBe("ready");
-    expect(Math.abs(firstCommit - before)).toBeLessThanOrEqual(1);
-    for (let frame = 0; frame < 2; frame++) {
-      await new Promise(resolve => requestAnimationFrame(resolve));
-      expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1);
-    }
+    await expect.poll(() => renderedRecords().at(-1)).toBe(`Saved record ${69 + appended}`);
+    await settleScroll();
+    cancelAnimationFrame(frame);
+    expect(offsets.length).toBeGreaterThan(2);
+    expect(Math.max(...offsets.map(value => Math.abs(value - before)))).toBeLessThanOrEqual(1);
     await expect.element(screen.getByRole("button", { name: "Latest", exact: true })).toBeVisible();
-    expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1);
     expect(notice.query()).toBeNull();
-    expect(renderedRecords().at(-1)).toBe("Saved record 70");
     expect(api.followingOutput).toBe(false);
     expect(api.initialBudget).toBe(budget);
-    expect(loadTimeline).toHaveBeenCalledTimes(1);
-    expect(source.adjacent).not.toHaveBeenCalled();
-  } finally { await screen.unmount(); }
+    expectContinuousTo(69 + appended);
+    expectNoPagingControls();
+    if (appended === 1) expect(adjacent).not.toHaveBeenCalled();
+    else expect(adjacent).toHaveBeenCalled();
+    const reads = adjacent.mock.calls.length;
+    await screen.getByRole("button", { name: "Latest", exact: true }).click();
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    expect(adjacent).toHaveBeenCalledTimes(reads);
+  } finally {
+    cancelAnimationFrame(frame);
+    delayed.resolve(managedHistory(local, api.initialBudget!).view);
+    await opening;
+    await screen.unmount();
+  }
 });
 
-test("an anchor timeout preserves the saved row until a fresh local open restores it", async () => {
-  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
-  const slow = Promise.withResolvers<TimelineEvent[]>();
+test("a reentry preparation timeout preserves the real saved row and isolates its late local read after retry", async () => {
+  const data = [...savedRecords(70), ...Array.from({ length: 29 }, (_, i) => tool(i + 71)), runEnd(100, "run")];
+  const first = await renderHistory({ saved: data, height: 400 });
+  let saved!: ReadingPosition & { following: false };
+  let offset = 0;
   try {
-    const key = positionKey(target);
-    const row = projectTimeline([{ kind: "event", event: record(20) }]).entries[0]!.key;
-    const saved = { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 20, eventId: "s-20" } } as const;
-    api.sessionPositions.set(key, saved);
-    const latest = savedRecords(100).slice(-31);
-    vi.mocked(loadTimeline).mockResolvedValueOnce(latest).mockReturnValueOnce(slow.promise)
-      .mockResolvedValueOnce(latest).mockResolvedValueOnce(savedRecords(40).slice(-30));
+    await expect.poll(() => renderedRecords().length).toBe(70);
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    userScrollTo(list().scrollHeight - list().clientHeight * 2);
+    await expect.poll(() => api.followingOutput).toBe(false);
+    await settleScroll();
+    saved = rememberReading();
+    offset = rowOffset(saved.row);
+    expect(saved.anchorEvent!.eventSeq).toBeLessThan(71);
+  } finally { await first.unmount(); }
+
+  const slow = Promise.withResolvers<TimelineEvent[]>();
+  const read = localHistory(data);
+  vi.mocked(loadTimeline).mockImplementation((scope, changed, range) => range?.end === undefined ? read(scope, changed, range) : slow.promise);
+  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+  try {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const opening = api.openHistory(target);
+    await nextFrame();
+    await nextFrame();
+    expect(vi.mocked(loadTimeline).mock.calls.some(([, , range]) => range?.end !== undefined)).toBe(true);
     await vi.advanceTimersByTimeAsync(5_000);
     vi.useRealTimers();
-    const status = await opening;
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    expect(loadTimeline).toHaveBeenCalledTimes(2);
+    await opening;
     api.rememberSessionPosition();
-    expect(api.sessionPositions.get(key)).toEqual(saved);
-    expect(status).toBe("error");
-    expect(api.history?.status).toBe("error");
-    expect(api.hasEarlier).toBe(false);
-    expect(renderedRecords()).toEqual([]);
+    expect(api.sessionPositions.get(positionKey(target))).toEqual(saved);
+    expectNoPagingControls();
 
-    expect(await api.openHistory(target)).toBe("ready");
-    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 40");
-    slow.resolve(sequenced([19, 20, 21]));
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    expect(renderedRecords().at(-1)).toBe("Saved record 40");
-    expect(api.captureSessionPosition()).toMatchObject({ following: false, anchor: { rowLocator: { key: row } } });
+    vi.mocked(loadTimeline).mockImplementation(read);
+    await api.openHistory(target);
+    await expect.poll(() => Math.abs(rowOffset(saved.row) - offset)).toBeLessThanOrEqual(1);
+    expectContinuousTo(100);
+    const ids = api.items.map(item => item.kind === "event" ? item.event.event_id : item.kind);
+    slow.resolve(savedRecords(200));
+    await settleScroll();
+    expect(api.items.map(item => item.kind === "event" ? item.event.event_id : item.kind)).toEqual(ids);
+    expect(Math.abs(rowOffset(saved.row) - offset)).toBeLessThanOrEqual(1);
+    expect(api.followingOutput).toBe(false);
   } finally { vi.useRealTimers(); slow.resolve([]); await screen.unmount(); }
 });
 
-test("a slow local continuation keeps the reading slice and ignores its late result after retry", async () => {
-  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+test("a slow upward continuation retains the current body and cannot append its late result into another target", async () => {
+  const data = savedRecords(400);
+  const screen = await renderHistory({ saved: data, height: 400 });
   const slow = Promise.withResolvers<TimelineEvent[]>();
   try {
-    const row = projectTimeline([{ kind: "event", event: record(20) }]).entries[0]!.key;
-    api.sessionPositions.set(positionKey(target), { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 20, eventId: "s-20" } });
-    vi.mocked(loadTimeline).mockResolvedValueOnce(sequenced([80, 81])).mockResolvedValueOnce(sequenced([19, 20, 21]))
-      .mockReturnValueOnce(slow.promise).mockResolvedValueOnce(sequenced([21, 22, 23]));
-    await api.openHistory(target);
-    await expect.poll(() => api.readingSlice).not.toBeNull();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    api.loadLater();
+    await expect.poll(() => renderedRecords().length).toBe(30);
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    const before = renderedRecords();
+    const reads = vi.mocked(loadTimeline).mock.calls.length;
+    vi.mocked(loadTimeline).mockReturnValue(slow.promise);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"], now: Date.now() });
+    userScrollTo(0);
+    await nextFrame();
+    await nextFrame();
+    expect(vi.mocked(loadTimeline).mock.calls.length).toBeGreaterThan(reads);
     await vi.advanceTimersByTimeAsync(5_000);
+    await nextFrame();
     vi.useRealTimers();
-    await expect.poll(() => api.readingSlice?.failed).toBe("later");
-    expect(renderedRecords().at(-1)).toBe("Saved record 21");
-    api.loadLater();
-    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 23");
-    slow.resolve(sequenced([21, 22]));
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    expect(renderedRecords().at(-1)).toBe("Saved record 23");
-    expect(api.readingSlice?.failed).toBeUndefined();
+    expect(renderedRecords()).toEqual(before);
+    expectNoPagingControls();
+
+    api.clearTimeline();
+    const replacement = savedRecords(40).map(event => ({ ...event, session_id: "replacement", event_id: `replacement-${event.event_seq}` }));
+    vi.mocked(loadTimeline).mockImplementation(localHistory(replacement));
+    expect(await api.openHistory({ ...target, sessionId: "replacement" })).toBe("ready");
+    await expect.poll(() => renderedRecords().at(-1)).toBe("Saved record 40");
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    slow.resolve(savedRecords(370));
+    await settleScroll();
+    expect(renderedRecords().at(-1)).toBe("Saved record 40");
+    expect(api.items.every(item => item.kind !== "event" || item.event.session_id === "replacement")).toBe(true);
+    expectContinuousTo(40);
   } finally { vi.useRealTimers(); slow.resolve([]); await screen.unmount(); }
 });
 
-test("a restored local fragment can page up to missing history and down across a saved gap to rejoin the real end", async () => {
-  const screen = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+test("reopens a near reading row outside the latest page after local content eviction and keeps the whole path to latest continuous", async () => {
+  const data = [...savedRecords(70), ...Array.from({ length: 29 }, (_, i) => tool(i + 71)), runEnd(100, "run")];
+  const first = await renderHistory({ saved: data, height: 400 });
+  let saved!: ReadingPosition & { following: false };
+  let offset = 0;
   try {
-    const data = [...sequenced([98, 99, 100]), ...savedRecords(100).map((_, i) => record(110 + i))];
-    vi.mocked(loadTimeline).mockImplementation(async (_, __, range) => {
-      const rows = data.filter(event => event.event_seq! >= (range?.start ?? 1) && event.event_seq! <= (range?.end ?? Infinity));
-      return range?.forward ? rows.slice(0, range.limit) : rows.slice(-(range?.limit ?? 0));
-    });
-    const row = projectTimeline([{ kind: "event", event: record(120) }]).entries[0]!.key;
-    api.sessionPositions.set(positionKey(target), { following: false, row, block: null, offsetTop: 0, rowOffsetTop: 0, anchorEvent: { eventSeq: 120, eventId: "s-120" } });
-    await api.openHistory(target);
-    await expect.poll(() => api.readingSlice).not.toBeNull();
-    userScrollTo(0);
-    await expect.poll(() => renderedRecords()[0]).toBe("Saved record 98");
-    if (api.hasEarlier) api.loadEarlier();
-    await expect.poll(() => api.hasEarlier).toBe(false);
-    await expect.element(screen.getByText("Earlier records aren't saved in this browser")).toBeVisible();
-    for (let i = 0; i < 3 && api.readingSlice; i++) {
-      const previous = renderedRecords().length;
-      api.loadLater();
-      await expect.poll(() => renderedRecords().length).toBeGreaterThan(previous);
-    }
-    expect(api.readingSlice).toBeNull();
-    expect(renderedRecords().at(-1)).toBe("Saved record 209");
-    await expect.element(screen.getByText("Some records in between aren't saved in this browser")).toBeVisible();
+    await expect.poll(() => renderedRecords().length).toBe(70);
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+    userScrollTo(list().scrollHeight - list().clientHeight * 2);
+    await expect.poll(() => api.followingOutput).toBe(false);
+    await settleScroll();
+    saved = rememberReading();
+    offset = rowOffset(saved.row);
+    expect(saved.anchorEvent!.eventSeq).toBeLessThan(71);
+    expect(fromBottom()).toBeLessThanOrEqual(list().clientHeight * 2);
+  } finally { await first.unmount(); }
+
+  // W5 回收的是正文，不是阅读记录；重新核验后只能从远端最新页逐页向前接回。
+  vi.mocked(loadTimeline).mockResolvedValue([]);
+  const second = await renderPwa(<Harness height={400} modelName={null} thinking="off" />);
+  try {
+    const budget = api.claimHistoryEntryBudget(target);
+    const { view, adjacent } = managedHistory(data, budget);
+    expect(await api.openHistory(target, undefined, undefined, view)).toBe("ready");
+    await expect.poll(() => Math.abs(rowOffset(saved.row) - offset)).toBeLessThanOrEqual(1);
+    expect(adjacent).toHaveBeenCalled();
+    expect(adjacent.mock.calls.every(([edge, related, round]) => edge.event_seq! <= 100 && related instanceof Map && !!round)).toBe(true);
+    expectContinuousTo(100);
     expect(api.followingOutput).toBe(false);
+    expectNoPagingControls();
+    const reads = adjacent.mock.calls.length;
     userScrollTo(list().scrollHeight);
-    await expect.poll(() => api.followingOutput).toBe(true);
-  } finally { await screen.unmount(); }
+    await settleScroll();
+    expect(adjacent).toHaveBeenCalledTimes(reads);
+    expect(api.followingOutput).toBe(true);
+    await expect.poll(() => fromBottom()).toBeLessThanOrEqual(1);
+  } finally { await second.unmount(); }
 });
 
 test("does not group tools of one run across an unsaved gap", async () => {

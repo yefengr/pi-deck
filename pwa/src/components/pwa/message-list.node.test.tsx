@@ -63,25 +63,26 @@ test("shows the earlier-records state that matches loading, failure and connecti
   const items = [{ kind: "event" as const, event: toolEvent }];
   expect(renderList(items, { loadingEarlier: true })).toContain("aria-busy=\"true\"");
   const failed = renderList(items, { loadEarlierFailed: true });
-  expect(failed).toContain("Couldn&#x27;t load earlier records");
-  expect(failed).toContain("aria-label=\"Retry loading earlier records\"");
+  expect(failed).not.toContain("Retry loading earlier records");
+  expect(failed).not.toContain("pwa-earlier-button");
   const offline = renderList(items, { isLive: false });
   expect(offline).toContain("Connect to load earlier records");
   expect(offline).not.toContain("pwa-earlier-button");
   // 离线时失败重试无法生效，以连接说明为准。
   expect(renderList(items, { isLive: false, loadEarlierFailed: true })).toContain("Connect to load earlier records");
   // 只读历史的更早记录已在本地，不依赖连接。
-  expect(renderList(items, { isLive: false, earlierLocal: true })).toContain("Load more");
+  const local = renderList(items, { isLive: false, earlierLocal: true });
+  expect(local).not.toContain("Connect to load earlier records");
+  expect(local).not.toContain("Load more");
 });
 
-test("keeps earlier and check actions alongside a collapsed tool group", () => {
+test("keeps check actions but no paging controls alongside a collapsed tool group", () => {
   const html = renderList([{ kind: "event", event: toolEvent }, unknownPending], { onRetryFailed: () => {}, onCheckStatus: () => {} });
   const earlierButton = html.match(/<button[^>]*class="[^"]*pwa-earlier-button[^"]*"[^>]*>/)?.[0] ?? "";
   const groupToggle = html.match(/<button[^>]*aria-label="Expand Used tools 1 time"[^>]*>/)?.[0] ?? "";
   const checkAction = html.match(/<button[^>]*aria-label="Check status"[^>]*>/)?.[0] ?? "";
 
-  expect(earlierButton).toMatch(/pwa-button/);
-  expect(earlierButton).toMatch(/data-variant="default"/);
+  expect(earlierButton).toBe("");
   // 单条工具也成组，默认收起，组内工具行此时不挂载。
   expect(groupToggle).toMatch(/aria-expanded="false"/);
   expect(groupToggle).toMatch(/aria-controls=/);

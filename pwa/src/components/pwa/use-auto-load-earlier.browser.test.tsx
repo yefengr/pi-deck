@@ -4,24 +4,23 @@ import { render } from "vitest-browser-react";
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { CHAT_FOOTER_SPACE_PROPERTY, syncChatFooterSpace } from "@/lib/pwa/chat-footer-space";
 import { TIMELINE_GEOMETRY_EVENT } from "@/lib/pwa/timeline-viewport-observers";
-import { AUTO_LOAD_EARLIER_THRESHOLD_PX, useAutoLoadEarlier } from "./use-auto-load-earlier";
+import { AUTO_LOAD_EARLIER_THRESHOLD_PX, EARLIER_RETRY_INTERVAL_MS, useAutoLoadEarlier } from "./use-auto-load-earlier";
 
-type Props = Pick<Parameters<typeof useAutoLoadEarlier>[0], "onLoad" | "initialBudget" | "source" | "cachedPreview" | "preserve" | "onLoadLater"> & {
+type Props = Partial<Omit<Parameters<typeof useAutoLoadEarlier>[0], "listRef">> & {
+  onLoad: (budget: HistoryReadBudget) => void;
   height?: number;
   viewport?: number;
-  cursor?: string;
-  loading?: boolean;
 };
-
-function Harness({ height = 3000, viewport = 600, loading = false, cursor = "first", ...options }: Props) {
+function Harness({ height = 3000, viewport = 600, ...options }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
-  const { manual, preparing, stalled, load } = useAutoLoadEarlier({ listRef, enabled: true, opening: false, loading, cursor, ...options });
-  return <div ref={listRef} data-list="" data-preparing={preparing || undefined} style={{ height: viewport, overflowY: "auto" }}>
-    {(manual || stalled) && <button onClick={load}>{stalled ? "Retry" : "Continue"}</button>}
+  const state = useAutoLoadEarlier({ listRef, enabled: true, opening: false, loading: false, cursor: "first", ...options });
+  return <div ref={listRef} data-list="" data-failed={state.failed || undefined} data-preparing={state.preparing || undefined} style={{ height: viewport, overflowY: "auto" }}>
     <div data-viewport-row="body" style={{ height }} />
   </div>;
 }
 const list = () => document.querySelector<HTMLDivElement>("[data-list]")!;
+const preparing = () => list().hasAttribute("data-preparing");
+const failed = () => list().hasAttribute("data-failed");
 const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 const wheel = (deltaY = -120) => list().dispatchEvent(new WheelEvent("wheel", { deltaY }));
 const key = (key: string, repeat = false) => list().dispatchEvent(new KeyboardEvent("keydown", { key, repeat }));
@@ -41,7 +40,7 @@ test.each([[600, 1200], [100, AUTO_LOAD_EARLIER_THRESHOLD_PX]])("requires upward
   expect(onLoad).toHaveBeenCalledOnce();
 });
 
-test.each([0, 4, 100])("%ipx progress keeps one round bounded and permits new intent at zero", async progress => {
+test.each([0, 4, 100])("%ipx progress shares a bounded round, renews automatically and stops once the reader is clear of the edge", async progress => {
   const budgets: HistoryReadBudget[] = [];
   const onLoad = (budget: HistoryReadBudget) => { budgets.push(budget); budget.consumeEvents(160); };
   const view = (step: number) => <Harness onLoad={onLoad} cursor={`c${step}`} height={3000 + step * progress} />;
@@ -53,90 +52,91 @@ test.each([0, 4, 100])("%ipx progress keeps one round bounded and permits new in
   list().scrollTop = 0;
   await frame();
   expect(budgets).toHaveLength(1);
-  const pages = progress === 100 ? 2 : 1;
-  for (let step = 1; step <= pages; step++) {
+  for (let step = 1; step <= 2; step++) {
     await screen.rerender(view(step));
-    await frame();
+    await expect.poll(() => budgets.length).toBe(step + 1);
   }
-  expect(budgets).toHaveLength(pages);
-  expect(new Set(budgets).size).toBe(1);
-  expect(budgets[0]!.remainingEvents).toBe(320 - pages * 160);
+  expect(budgets[0]).toBe(budgets[1]);
+  expect(budgets[0]!.remainingEvents).toBe(0);
+  expect(budgets[2]).not.toBe(budgets[0]);
+  list().scrollTop = 1600;
+  await screen.rerender(view(3));
+  await frame();
   for (const top of [8, 4, 0]) {
     list().scrollTop = top;
-    await screen.rerender(view(pages));
+    await screen.rerender(view(3));
     await frame();
   }
-  expect(screen.getByRole("button").query()).toBeNull();
-  expect(budgets).toHaveLength(pages);
+  expect(budgets).toHaveLength(3);
   key("PageUp");
   await frame();
-  expect(budgets).toHaveLength(pages + 1);
-  expect(budgets.at(-1)).not.toBe(budgets[0]);
+  expect(budgets).toHaveLength(4);
+  expect(budgets[3]).not.toBe(budgets[2]);
 });
 
-test("verified takeover drops unfinished preview input without losing the next gesture", async () => {
-  const onLoad = vi.fn();
-  const preview = new HistoryReadBudget();
-  const verified = new HistoryReadBudget();
-  const screen = await render(<Harness preserve onLoad={onLoad} initialBudget={preview} />);
-  list().scrollTop = 1800;
-  wheel();
-  await frame();
-  expect(onLoad).not.toHaveBeenCalled();
-  await screen.rerender(<Harness onLoad={onLoad} initialBudget={verified} />);
-  list().scrollTop = 10;
-  await frame();
-  expect(onLoad).not.toHaveBeenCalled();
-  key("PageUp");
-  await frame();
-  expect(onLoad).toHaveBeenCalledOnce();
-  expect(onLoad.mock.calls[0]![0]).not.toBe(verified);
-});
-
-test.each(["intent", "round"])("verified takeover with a shared budget drops the preview %s but accepts fresh input", async pending => {
+test.each(["budget", "intent", "round"])("verified takeover drops stale preview %s but accepts fresh input", async pending => {
   const onLoad = vi.fn();
   const initialBudget = new HistoryReadBudget();
   const screen = await render(<Harness preserve cachedPreview {...{ initialBudget, onLoad }} />);
-  list().scrollTop = pending === "intent" ? 1800 : 10;
+  list().scrollTop = pending === "round" ? 10 : 1800;
   wheel();
   await frame();
-  const previewLoads = pending === "intent" ? 0 : 1;
+  const previewLoads = pending === "round" ? 1 : 0;
   expect(onLoad).toHaveBeenCalledTimes(previewLoads);
-  // 接管后仍在阅读切片中，保持 preserve，只有预览阶段结束。
-  await screen.rerender(<Harness preserve cachedPreview={false} cursor="verified" height={3100} {...{ initialBudget, onLoad }} />);
+  const verified = pending === "budget" ? new HistoryReadBudget() : initialBudget;
+  await screen.rerender(<Harness preserve cursor="verified" height={3100} initialBudget={verified} onLoad={onLoad} />);
   list().scrollTop = 10;
   await frame();
   expect(onLoad).toHaveBeenCalledTimes(previewLoads);
   key("PageUp");
   await frame();
   expect(onLoad).toHaveBeenCalledTimes(previewLoads + 1);
-  expect(onLoad.mock.calls.at(-1)![0]).not.toBe(initialBudget);
+  expect(onLoad.mock.calls.at(-1)![0]).not.toBe(verified);
 });
 
-test("coalesces wheel bursts, a single pull and key repeats at zero and ignores release bounce", async () => {
-  const onLoad = vi.fn((budget: HistoryReadBudget) => budget.consumeEvents(320));
-  const view = (page: number) => <Harness onLoad={onLoad} cursor={`page-${page}`} />;
-  const screen = await render(view(0));
-  for (let i = 0; i < 5; i++) wheel();
-  await frame();
-  await screen.rerender(view(1));
-  await frame();
-  expect(onLoad).toHaveBeenCalledTimes(1);
-  await new Promise(resolve => setTimeout(resolve, 220));
+test("reversing direction during an in-flight page cancels the next prefetch even near the top", async () => {
+  const onLoad = vi.fn();
+  const screen = await render(<Harness onLoad={onLoad} />);
   wheel();
   await frame();
-  await screen.rerender(view(2));
+  expect(onLoad).toHaveBeenCalledOnce();
+  await screen.rerender(<Harness onLoad={onLoad} loading />);
+  wheel(80);
+  list().scrollTop = 80;
+  await screen.rerender(<Harness onLoad={onLoad} cursor="next" />);
+  await frame();
+  expect(onLoad).toHaveBeenCalledOnce();
+});
+
+test("completed fragment progress starts a fresh round without treating the previous source error as a new failure", async () => {
+  const first = new HistoryReadBudget();
+  const onLoad = vi.fn();
+  const screen = await render(<Harness height={100} initialBudget={first} onLoad={onLoad} />);
+  for (let index = 0; index < 8; index++) first.beginRequest();
+  first.retainFragment({});
+  await screen.rerender(<Harness height={100} initialBudget={first} onLoad={onLoad} failed earlierAttempt={1} />);
+  await expect.poll(() => onLoad.mock.calls.length, { timeout: EARLIER_RETRY_INTERVAL_MS / 2 }).toBe(2);
+  expect(onLoad.mock.calls[1]![0]).not.toBe(first);
+  expect(failed()).toBe(false);
+  expect(preparing()).toBe(true);
+});
+
+test("coalesces a wheel burst, a single pull and key repeats at zero and ignores release bounce", async () => {
+  const onLoad = vi.fn();
+  await render(<Harness onLoad={onLoad} />);
+  for (let i = 0; i < 5; i++) wheel();
+  await frame();
+  expect(onLoad).toHaveBeenCalledOnce();
+  await new Promise(resolve => setTimeout(resolve, 220));
+  wheel();
   await frame();
   expect(onLoad).toHaveBeenCalledTimes(2);
   for (const round of [3, 4]) {
     touch("touchstart", 12);
     touch("touchmove", 40);
     await frame();
-    await screen.rerender(view(round));
-    await frame();
     touch("touchmove", 60);
     touch("touchend");
-    // 模拟 WebKit 松手后回到 0 的滚动事件，Chromium 本身会把负值钳到 0。
     for (const value of [-30, -8, 0]) {
       Object.defineProperty(list(), "scrollTop", { configurable: true, value });
       list().dispatchEvent(new Event("scroll"));
@@ -147,56 +147,43 @@ test("coalesces wheel bursts, a single pull and key repeats at zero and ignores 
   for (const round of [5, 6]) {
     key("ArrowUp");
     await frame();
-    await screen.rerender(view(round));
-    await frame();
     key("ArrowUp", true);
     await frame();
     expect(onLoad).toHaveBeenCalledTimes(round);
   }
 });
 
-test("footer padding updates the short-list entry without a ResizeObserver loop or a new request", async () => {
+test("footer, notice padding and row resize do not trigger an observer loop or count as readable content", async () => {
   const onLoad = vi.fn();
-  const screen = await render(<Harness preserve height={460} onLoad={onLoad} />);
+  const screen = await render(<Harness preserve height={700} onLoad={onLoad} />);
   const container = list();
   const row = container.querySelector<HTMLElement>("[data-viewport-row]")!;
-  const button = screen.getByRole("button", { name: "Continue" });
   const errors: string[] = [];
   const record = (event: ErrorEvent) => { if (event.message.includes("ResizeObserver")) errors.push(event.message); };
   const footer = document.createElement("div");
   footer.className = "pwa-chat-footer";
-  footer.style.height = "60px";
+  footer.style.height = "190px";
   container.after(footer);
   container.style.boxSizing = "border-box";
   container.style.paddingBottom = `var(${CHAT_FOOTER_SPACE_PROPERTY}, 0px)`;
   container.style.paddingTop = "var(--pwa-top-notices-space, 0px)";
-  // 与视口协调器同序：原生观察器在输入区变化的同一轮内写回列表留白。
   const observer = new ResizeObserver(() => syncChatFooterSpace(container, footer));
   window.addEventListener("error", record);
   try {
     observer.observe(footer, { box: "border-box" });
-    await expect.poll(() => getComputedStyle(container).paddingBottom).toBe("60px");
-    await expect.element(button).toBeVisible();
-    footer.style.height = "190px";
     await expect.poll(() => getComputedStyle(container).paddingBottom).toBe("190px");
-    await expect.element(button).not.toBeInTheDocument();
-    footer.style.height = "60px";
-    await expect.element(button).toBeVisible();
+    row.style.height = "460px";
+    await frame();
+    expect(onLoad).not.toHaveBeenCalled();
     container.parentElement!.style.setProperty("--pwa-top-notices-space", "130px");
     container.dispatchEvent(new Event(TIMELINE_GEOMETRY_EVENT));
-    await expect.element(button).not.toBeInTheDocument();
-    container.parentElement!.style.removeProperty("--pwa-top-notices-space");
-    container.dispatchEvent(new Event(TIMELINE_GEOMETRY_EVENT));
-    await expect.element(button).toBeVisible();
+    footer.style.height = "60px";
+    await expect.poll(() => onLoad.mock.calls.length).toBe(1);
     row.style.height = "700px";
-    await expect.element(button).not.toBeInTheDocument();
-    row.style.height = "460px";
-    await expect.element(button).toBeVisible();
     container.style.height = "400px";
-    await expect.element(button).not.toBeInTheDocument();
     await frame();
     expect(errors).toEqual([]);
-    expect(onLoad).not.toHaveBeenCalled();
+    expect(onLoad).toHaveBeenCalledOnce();
   } finally {
     observer.disconnect();
     window.removeEventListener("error", record);
@@ -227,15 +214,9 @@ test("only fresh input reopens a request that never became busy or advanced its 
   await frame();
   expect(onLoad).toHaveBeenCalledTimes(3);
   expect(new Set(onLoad.mock.calls.map(([budget]) => budget)).size).toBe(3);
-  await screen.rerender(<Harness onLoad={onLoad} loading />);
-  await screen.rerender(<Harness onLoad={onLoad} />);
-  await expect.element(screen.getByRole("button", { name: "Retry" })).toBeVisible();
-  key("PageUp");
-  await frame();
-  expect(onLoad).toHaveBeenCalledTimes(3);
 });
 
-test("only the initial round fills through collapsed and tiny pages up to a screen and a half", async () => {
+test("initial round fills through collapsed and tiny pages up to a screen and a half", async () => {
   const initialBudget = new HistoryReadBudget();
   initialBudget.consumeEvents(30);
   const onLoad = vi.fn((budget: HistoryReadBudget) => budget.consumeEvents(60));
@@ -243,10 +224,10 @@ test("only the initial round fills through collapsed and tiny pages up to a scre
   const screen = await render(view(40, "a"));
   for (const [height, cursor] of [[40, "b"], [44, "c"], [899, "d"]] as const) {
     await screen.rerender(view(height, cursor));
-    expect(list().hasAttribute("data-preparing")).toBe(true);
+    expect(preparing()).toBe(true);
   }
   await screen.rerender(view(900, "e"));
-  expect(list().hasAttribute("data-preparing")).toBe(false);
+  expect(preparing()).toBe(false);
   expect(onLoad).toHaveBeenCalledTimes(4);
   expect(onLoad.mock.calls.every(([budget]) => budget === initialBudget)).toBe(true);
   expect(initialBudget.remainingEvents).toBe(50);
@@ -256,38 +237,63 @@ test("only the initial round fills through collapsed and tiny pages up to a scre
   expect(onLoad.mock.calls[4]![0]).not.toBe(initialBudget);
 });
 
-test("unchanged cursor offers retry and source switches discard stale requests and preparation", async () => {
+test("a transient error after one screen keeps the initial landing pending and resumes to one and a half", async () => {
   const onLoad = vi.fn();
-  const view = (source: string, loading = false, preserve = false) => <Harness height={40} {...{ source, loading, preserve, onLoad }} />;
-  const screen = await render(view("A"));
-  expect(list().hasAttribute("data-preparing")).toBe(true);
-  await screen.rerender(view("A", true));
-  await screen.rerender(view("A"));
-  expect(list().hasAttribute("data-preparing")).toBe(false);
-  await screen.getByRole("button", { name: "Retry" }).click();
+  const initialBudget = new HistoryReadBudget();
+  const screen = await render(<Harness height={700} {...{ initialBudget, onLoad }} />);
+  expect(onLoad).toHaveBeenCalledOnce();
+  initialBudget.consumeEvents(initialBudget.remainingEvents);
+  await screen.rerender(<Harness height={700} earlierAttempt={1} failed {...{ initialBudget, onLoad }} />);
+  expect(preparing()).toBe(true);
+  await expect.poll(() => onLoad.mock.calls.length).toBe(2);
+  expect(onLoad.mock.calls[1]![0]).not.toBe(initialBudget);
+  expect(preparing()).toBe(true);
+  await screen.rerender(<Harness height={900} earlierAttempt={2} cursor="advanced" {...{ initialBudget, onLoad }} />);
+  await frame();
+  expect(preparing()).toBe(false);
+  expect(failed()).toBe(false);
   expect(onLoad).toHaveBeenCalledTimes(2);
-  await screen.rerender(view("B", true));
-  expect(screen.getByRole("button").query()).toBeNull();
-  await screen.rerender(view("B"));
-  expect(list().hasAttribute("data-preparing")).toBe(true);
-  await screen.rerender(view("C", true, true));
-  expect(list().hasAttribute("data-preparing")).toBe(false);
-  expect(onLoad).toHaveBeenCalledTimes(3);
 });
 
-test("the deadline includes time spent before mount and while waiting, and a short page can continue", async () => {
-  const now = performance.now();
-  const clock = vi.spyOn(performance, "now").mockReturnValue(now - 4700);
+test.each([true, false])("repeat cursor with failure=%s stops after three retries, then fresh input and source changes reset it", async error => {
+  const onLoad = vi.fn();
+  const view = (source: string, earlierAttempt: number, enabled = true) => <Harness height={40} failed={error && earlierAttempt > 0} {...{ source, earlierAttempt, enabled, onLoad }} />;
+  const screen = await render(view("A", 0));
+  expect(preparing()).toBe(true);
+  for (let i = 1; i <= 4; i++) {
+    await screen.rerender(view("A", i));
+    expect(onLoad).toHaveBeenCalledTimes(i);
+    expect(failed()).toBe(i === 4);
+    if (i < 4) await expect.poll(() => onLoad.mock.calls.length).toBe(i + 1);
+  }
+  expect(preparing()).toBe(false);
+  key("PageUp", true);
+  await new Promise(resolve => setTimeout(resolve, EARLIER_RETRY_INTERVAL_MS + 40));
+  expect(onLoad).toHaveBeenCalledTimes(4);
+  key("PageUp");
+  await frame();
+  expect(onLoad).toHaveBeenCalledTimes(5);
+  await screen.rerender(view("A", 5));
+  await screen.rerender(view("A", 5, false));
+  await new Promise(resolve => setTimeout(resolve, EARLIER_RETRY_INTERVAL_MS + 40));
+  expect(onLoad).toHaveBeenCalledTimes(5);
+  await screen.rerender(view("B", 0));
+  expect(failed()).toBe(false);
+  expect(preparing()).toBe(true);
+  expect(onLoad).toHaveBeenCalledTimes(6);
+});
+
+test("the deadline includes time before mount and during the read; only a real advance permits an automatic new round", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() - 4700);
   const initialBudget = new HistoryReadBudget();
   clock.mockRestore();
   const onLoad = vi.fn();
-  const view = (loading: boolean) => <Harness height={20} {...{ loading, onLoad, initialBudget }} />;
-  const screen = await render(view(false));
-  await screen.rerender(view(true));
-  expect(list().hasAttribute("data-preparing")).toBe(true);
-  await expect.poll(() => list().hasAttribute("data-preparing"), { timeout: 1000 }).toBe(false);
-  await screen.rerender(view(false));
-  await screen.getByRole("button", { name: "Continue" }).click();
-  expect(onLoad).toHaveBeenCalledTimes(2);
+  const screen = await render(<Harness height={20} {...{ onLoad, initialBudget }} />);
+  await screen.rerender(<Harness height={20} loading {...{ onLoad, initialBudget }} />);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  expect(preparing()).toBe(true);
+  await screen.rerender(<Harness height={20} cursor="progress" {...{ onLoad, initialBudget }} />);
+  await expect.poll(() => onLoad.mock.calls.length).toBe(2);
+  expect(preparing()).toBe(true);
   expect(onLoad.mock.calls[1]![0]).not.toBe(initialBudget);
 });

@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import { enableTouch, touchDrag, touchOrigin, touchTap } from "@/test/browser/swipe";
+import { enableTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
 import { timelineActionHeight } from "@/test/browser/button-height";
 import { MessageList } from "./message-list";
 import { toolHeaderSummary, toolInlineText } from "./tool-presentation";
@@ -104,55 +104,37 @@ const foldedTail = [...Array.from({ length: 29 }, (_, index) => eventItem({
   ...toolEvent, event_id: `folded-${index}`, tool_call_id: `folded-${index}`,
 })), runEndItem()];
 
-function continuationVisible(button: Element) {
-  const style = getComputedStyle(button);
-  return style.clipPath === "none" && style.pointerEvents !== "none" && button.getBoundingClientRect().height > 0;
-}
-
-test.each(["wheel", "touch"])("shortened history offers a stable, clickable continuation for %s", async input => {
+test.each(["wheel", "touch"])("enlarging the viewport auto-fills short history without waiting for %s", async input => {
   await page.viewport(390, 350);
   if (input === "touch") await enableTouch();
   const onLoadEarlier = vi.fn();
   await liveList(historyRows(12), { cachedPreview: true, hasEarlier: true, onLoadEarlier });
   const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
-  const button = list.querySelector<HTMLButtonElement>(".pwa-earlier-button")!;
-  const visible = () => continuationVisible(button);
   expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
-  expect(visible()).toBe(false);
+  expect(onLoadEarlier).not.toHaveBeenCalled();
   await page.viewport(1440, 1200);
-  await expect.poll(visible).toBe(true);
+  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(1);
   expect(list.scrollHeight).toBe(list.clientHeight);
-  // 只给正文留足高度，继续按钮自身会撑出滚动条。
-  await page.viewport(1440, 350);
-  await expect.poll(visible).toBe(false);
-  await page.viewport(1440, list.scrollHeight + 4);
-  await expect.poll(visible).toBe(true);
-  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
   if (input === "touch") await touchDrag(touchOrigin(list), 0, 60);
   else list.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
   for (let frame = 0; frame < 6; frame++) {
     await new Promise(resolve => requestAnimationFrame(resolve));
-    expect(visible()).toBe(true);
+    expect(list.querySelector(".pwa-earlier button, .pwa-earlier-button")).toBeNull();
   }
-  expect(onLoadEarlier).not.toHaveBeenCalled();
-  if (input === "touch") await touchTap(touchOrigin(button));
-  else await userEvent.click(button);
-  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(1);
 });
 
-test("collapsing and expanding a process group toggles continuation without paging", async () => {
+test("collapsing a process group auto-fills only when the visible body becomes short", async () => {
   await page.viewport(390, 500);
   const onLoadEarlier = vi.fn();
-  await liveList(foldedTail, { cachedPreview: true, hasEarlier: true, onLoadEarlier });
+  const { update } = await liveList(foldedTail, { hasEarlier: false });
   const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
-  const visible = () => continuationVisible(list.querySelector(".pwa-earlier-button")!);
-  expect(visible()).toBe(true);
   await userEvent.click(groupButton());
-  await expect.poll(() => list.scrollHeight).toBeGreaterThan(list.clientHeight);
-  await expect.poll(visible).toBe(false);
-  await userEvent.click(groupButton());
-  await expect.poll(visible).toBe(true);
+  await expect.poll(() => list.querySelector("[data-viewport-row]")!.getBoundingClientRect().height).toBeGreaterThan(list.clientHeight);
+  await update(foldedTail, { cachedPreview: true, hasEarlier: true, onLoadEarlier });
   expect(onLoadEarlier).not.toHaveBeenCalled();
+  await userEvent.click(groupButton());
+  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(1);
+  expect(list.querySelector(".pwa-earlier-button")).toBeNull();
 });
 
 test("a scrollable history never exposes a manual fallback at zero after a folded prepend", async () => {
@@ -169,7 +151,8 @@ test("a scrollable history never exposes a manual fallback at zero after a folde
   await update([eventItem(toolEvent), ...items], settings);
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   expect(list.scrollTop).toBe(0);
-  expect(list.querySelector(".pwa-earlier")?.hasAttribute("data-floating")).toBe(true);
+  expect(list.querySelector(".pwa-earlier-button")).toBeNull();
+  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(2);
 });
 
 test.each([100, 750, 1200])("folded history waits for the first screen at %ims", async delay => {
@@ -206,26 +189,24 @@ test.each([false, true])("first records arrive asynchronously on the same source
   expect(onLoadEarlier).not.toHaveBeenCalled();
   await update(foldedTail, { ...settings, hasEarlier: true, cachedPreview });
   expect(getComputedStyle(groupButton()).visibility).toBe(cachedPreview ? "visible" : "hidden");
-  expect(onLoadEarlier).toHaveBeenCalledTimes(cachedPreview ? 0 : 1);
+  expect(onLoadEarlier).toHaveBeenCalledOnce();
 });
 
-test.each([true, false])("cached previews and reading slices remain visible during verification (cached: %s)", async cachedPreview => {
+test.each([true, false])("existing content remains visible during verification (cached: %s)", async cachedPreview => {
   const onLoadEarlier = vi.fn();
-  const settings = { hasEarlier: true, onLoadEarlier, cachedPreview, readingSlice: cachedPreview ? null : { items: foldedTail, earlier: true } };
+  const settings = { hasEarlier: true, onLoadEarlier, cachedPreview, autoLoadEarlier: true };
   const { update } = await liveList(foldedTail, { ...settings, loadingEarlier: true });
   expect(getComputedStyle(groupButton()).visibility).toBe("visible");
   await update(foldedTail, { ...settings, cachedPreview: false });
   await new Promise(resolve => requestAnimationFrame(resolve));
   expect(getComputedStyle(groupButton()).visibility).toBe("visible");
-  expect(onLoadEarlier).not.toHaveBeenCalled();
+  expect(onLoadEarlier).toHaveBeenCalledOnce();
 });
 
-test("position restoration cannot page either edge of a reading slice, downward input can", async () => {
+test("neither position restoration nor downward input pages history", async () => {
   const items = historyRows(70);
   const onLoadEarlier = vi.fn();
-  const onLoadLater = vi.fn();
-  const settings = { hasEarlier: true, onLoadEarlier, onLoadLater, readingSlice: { items, earlier: true } };
-  const { update } = await liveList(items, settings);
+  await liveList(items, { hasEarlier: true, onLoadEarlier });
   const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
   expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
   for (const top of [list.scrollHeight, 0, list.scrollHeight]) {
@@ -233,13 +214,11 @@ test("position restoration cannot page either edge of a reading slice, downward 
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }
   expect(onLoadEarlier).not.toHaveBeenCalled();
-  expect(onLoadLater).not.toHaveBeenCalled();
   list.dispatchEvent(new WheelEvent("wheel", { deltaY: 120 }));
-  await expect.poll(() => onLoadLater.mock.calls.length).toBe(1);
-  await update(items, { ...settings, readingSlice: { ...settings.readingSlice, failed: "later" } });
   list.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  expect(onLoadLater).toHaveBeenCalledOnce();
+  expect(onLoadEarlier).not.toHaveBeenCalled();
+  expect(list.querySelector(".pwa-earlier button")).toBeNull();
 });
 
 test("keyboard paging preserves focus during retry and returns it to the list at the start", async () => {
@@ -248,20 +227,19 @@ test("keyboard paging preserves focus during retry and returns it to the list at
   const settings = { hasEarlier: true, onLoadEarlier };
   const { update } = await liveList(items, settings);
   const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
-  const button = list.querySelector<HTMLButtonElement>(".pwa-earlier-button")!;
   const y = list.querySelector("[data-viewport-row]")!.getBoundingClientRect().top;
   list.focus();
   await userEvent.keyboard("{Tab}");
-  expect(document.activeElement).toBe(button);
-  expect(button.getBoundingClientRect().height).toBeGreaterThan(1);
-  expect(list.querySelector("[data-viewport-row]")!.getBoundingClientRect().top).toBe(y);
-  await userEvent.keyboard("{Enter}");
-  expect(onLoadEarlier).toHaveBeenCalledOnce();
+  expect(document.activeElement?.closest(".pwa-earlier")).toBeNull();
+  list.focus();
+  await userEvent.keyboard("{PageUp}");
+  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(1);
   await update(items, { ...settings, loadingEarlier: true });
   await update(items, { ...settings, loadEarlierFailed: true });
-  expect(document.activeElement).toBe(button);
-  await userEvent.keyboard("{Enter}");
-  expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(list);
+  expect(list.querySelector("[data-viewport-row]")!.getBoundingClientRect().top).toBe(y);
+  expect(list.querySelector(".pwa-earlier-button")).toBeNull();
+  await expect.poll(() => onLoadEarlier.mock.calls.length).toBe(2);
   await update(items, { hasEarlier: false });
   expect(document.activeElement).toBe(list);
 });
@@ -1675,7 +1653,7 @@ test("fades in content that arrives in a loading list, without replaying for upd
     expect(animate.mock.calls[fadeIndex]![1]).toMatchObject({ duration: readPwaMotionDuration("--pwa-duration-content") });
     // 骨架与内容在同一帧交接，淡入从约 1/3 可见度起始，不留全空帧。
     expect(animate.mock.calls[fadeIndex]![0]).toEqual([{ opacity: 0.32 }, { opacity: 1 }]);
-    expect(document.querySelector(".pwa-earlier-button")).not.toBeNull();
+    expect(document.querySelector(".pwa-earlier-button")).toBeNull();
     flushSync(() => setState({ items: [first, second], loading: false }));
     expect(fades()).toBe(1);
     flushSync(() => setState({ items: [], loading: false }));
@@ -1798,6 +1776,19 @@ test("shows the delayed earlier-records loader with a spinner matching its statu
     expect(Math.round(Number.parseFloat(getComputedStyle(icon).height))).toBe(fontSize);
     expect(getComputedStyle(icon.firstElementChild!).vectorEffect).toBe("non-scaling-stroke");
     expect(Number.parseFloat(getComputedStyle(icon.firstElementChild!).strokeWidth)).toBe(1.5);
+    const status = icon.parentElement!;
+    expect(getComputedStyle(status).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(icon).color).toBe(getComputedStyle(status).color);
+    const row = document.querySelector("[data-viewport-row]")!;
+    const y = row.getBoundingClientRect().top;
+    const transforms = new Set<string>();
+    for (let frame = 0; frame < 6; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      transforms.add(getComputedStyle(icon).transform);
+      expect(status.getBoundingClientRect().bottom).toBeLessThanOrEqual(y);
+      expect(row.getBoundingClientRect().top).toBe(y);
+    }
+    expect(transforms.size).toBeGreaterThan(1);
   } finally { await screen.unmount(); }
 });
 

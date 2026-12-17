@@ -1,3 +1,5 @@
+import { MAX_CONTROL_PAGE_ITEMS } from "@pi-deck/protocol/control";
+
 const MAX_HISTORY_EVENTS = 320;
 const MAX_HISTORY_REQUESTS = 8;
 const MAX_FRAGMENT_CONTINUATIONS = 2;
@@ -16,6 +18,7 @@ export class HistoryReadBudget {
   private readonly deadline = performance.now() + HISTORY_READ_DURATION_MS;
   private consumedEvents = 0;
   private requestCount = 0;
+  private receivedFragments = 0;
   private readonly startedFragments = new WeakSet<object>();
   private extraFragment?: object;
 
@@ -25,6 +28,21 @@ export class HistoryReadBudget {
 
   get requests(): number {
     return this.requestCount;
+  }
+
+  /** 仅统计本轮新取得且尚未完成事件的分片，不把请求或重试当成进展。 */
+  get fragmentProgress(): number {
+    return this.receivedFragments;
+  }
+
+  /** Control 新页必须预留整页额度；不足时由调用方串行开启下一轮。 */
+  get controlPageExhausted(): boolean {
+    return this.exhausted || this.remainingEvents < MAX_CONTROL_PAGE_ITEMS;
+  }
+
+  /** 相邻读取先查包含边界的本地页；遇到缺口还需给一整页远端响应留足额度。 */
+  get controlAdjacentExhausted(): boolean {
+    return this.exhausted || this.remainingEvents < MAX_CONTROL_PAGE_ITEMS * 2 + 1;
   }
 
   /** 常规额度耗尽后，已开始的同一分片事件仍可能使用专用续片额度。 */
@@ -55,6 +73,7 @@ export class HistoryReadBudget {
 
   retainFragment(fragment: object): void {
     this.startedFragments.add(fragment);
+    this.receivedFragments += 1;
   }
 
   completeFragment(fragment: object): void {
@@ -98,5 +117,18 @@ export class HistoryReadBudget {
 
   get remainingTime(): number {
     return this.deadline - performance.now();
+  }
+}
+
+/** 首次打开与正在阅读的接管都需要完整事件。只在本轮续到了新片时继续，超时仍走原有恢复流程。 */
+export async function readThroughFragments<T>(budget: HistoryReadBudget, read: (round: HistoryReadBudget) => Promise<T>) {
+  for (;;) {
+    const fragments = budget.fragmentProgress;
+    try {
+      return { value: await read(budget), budget };
+    } catch (error) {
+      if (!(error instanceof HistoryBudgetExceeded) || budget.remainingTime <= 0 || budget.fragmentProgress === fragments) throw error;
+      budget = new HistoryReadBudget();
+    }
   }
 }

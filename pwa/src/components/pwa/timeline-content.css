@@ -148,13 +148,12 @@
 .pwa-timeline-notice { margin: 0 0 16px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); text-align: center; }
 /* 时间线中间的未保存区间：与相邻消息拉开同样的间距。 */
 .pwa-timeline-notice.pwa-timeline-gap { margin: 16px 0; }
-/* 常规补页与键盘入口浮在正文上方；仅短页继续、失败或离线说明占行。 */
+/* 只有失败或离线时才展示文字说明。 */
 .pwa-earlier { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; margin: 0 0 12px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); text-align: center; }
 .pwa-message-list { position: relative; }
-.pwa-earlier[data-floating] { position: sticky; top: 0; height: 0; min-height: 0; align-items: flex-start; pointer-events: none; margin: 0; z-index: 1; }
-.pwa-earlier[data-floating] .pwa-earlier-button:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); overflow: hidden; }
-.pwa-earlier[data-floating] .pwa-earlier-button:focus-visible { pointer-events: auto; }
-.pwa-earlier[data-floating]:focus-within .pwa-earlier-loading { display: none; }
-.pwa-earlier-loading { display: inline-flex; align-items: center; gap: var(--pwa-space-status); background: var(--pwa-surface); border-radius: var(--pwa-radius-md); padding: 4px 8px; }
+/* 加载状态在首行之前随记录滚动，避免盖住文字，也不在前插时撑高正文。 */
+.pwa-earlier-loading { position: absolute; inset-inline: 0; top: var(--pwa-top-notices-space, 0px); height: var(--pwa-timeline-pad-top); display: grid; place-items: center; pointer-events: none; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-earlier-loading .pwa-spin { color: inherit; width: 1em; height: 1em; }
+.pwa-app-shell[data-compact-height] .pwa-earlier-loading, .pwa-message-list:has(> .pwa-worktree-source) .pwa-earlier-loading { inset-inline-start: auto; width: var(--pwa-main-inset-end); height: var(--pwa-hit-target); }
 .pwa-message-list[data-preparing] > :not(.pwa-skeleton-rows) { visibility: hidden; }
 .pwa-message-list[data-preparing] > .pwa-skeleton-rows { position: absolute; inset-block-start: calc(var(--pwa-timeline-pad-top) + var(--pwa-top-notices-space, 0px)); inset-inline: max(var(--pwa-main-inset-start), (100% - var(--pwa-reading-width)) / 2) max(var(--pwa-main-inset-end), (100% - var(--pwa-reading-width)) / 2); }

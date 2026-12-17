@@ -98,6 +98,8 @@ test("returns a complete logical page, counting complete events only, without ca
   expect(read).toHaveBeenCalledTimes(1);
   expect(budget.requests).toBe(1);
   expect(budget.remainingEvents).toBe(288);
+  expect(budget.fragmentProgress).toBe(0);
+  expect(budget.controlPageExhausted).toBe(false);
   expect(await reader.readPage({}, budget)).toEqual(page);
   expect(read).toHaveBeenCalledTimes(2);
   expect(budget.remainingEvents).toBe(256);
@@ -141,6 +143,7 @@ test("takes exactly 8+2 actual requests for an exactly 300 KiB event and never e
   expect(read).toHaveBeenCalledTimes(10);
   expect(budget.requests).toBe(10);
   expect(budget.remainingEvents).toBe(319);
+  expect(budget.fragmentProgress).toBe(9);
   await expect(reader.readPage({ anchor_seq: 19 }, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
   expect(read).toHaveBeenCalledTimes(10);
   expect(vi.getTimerCount()).toBe(0);
@@ -155,7 +158,9 @@ test("resumes an event larger than ten fragments from its safe cursor in the nex
   expect(read).toHaveBeenCalledTimes(10);
   expect(first.requests).toBe(10);
   expect(first.remainingEvents).toBe(320);
+  expect(first.fragmentProgress).toBe(10);
   await expect(reader.readPage(original, first)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
+  expect(first.fragmentProgress).toBe(10);
   expect(read).toHaveBeenCalledTimes(10);
   const second = new HistoryReadBudget();
   second.consumeEvents(319);
@@ -164,6 +169,7 @@ test("resumes an event larger than ten fragments from its safe cursor in the nex
   expect(read).toHaveBeenCalledTimes(13);
   expect(second.requests).toBe(3);
   expect(second.remainingEvents).toBe(0);
+  expect(second.fragmentProgress).toBe(2);
   expect(page.events).toEqual([value]);
   expect(page.fragments).toEqual([]);
   expect(page).not.toHaveProperty("fragment_cursor");
@@ -193,12 +199,14 @@ test("failed extra-fragment attempts also count, and explicit retries cannot exc
   await expect(reader.readPage(original, budget)).rejects.toMatchObject({ code: "timeout" });
   expect(read).toHaveBeenCalledTimes(9);
   expect(budget.requests).toBe(9);
+  expect(budget.fragmentProgress).toBe(8);
   await expect(reader.readPage(original, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
   expect(read).toHaveBeenCalledTimes(10);
   expect(budget.requests).toBe(10);
   expect(budget.remainingEvents).toBe(320);
   expect(read.mock.calls[8][0]).toEqual({ cursor: "fragment-8", checkpoint });
   expect(read.mock.calls[9][0]).toEqual({ cursor: "fragment-8", checkpoint });
+  expect(budget.fragmentProgress).toBe(9);
   expect((await reader.readPage(original, new HistoryReadBudget())).events).toEqual([value]);
   expect(read.mock.calls[10][0]).toEqual({ cursor: "fragment-9", checkpoint });
   expect(read).toHaveBeenCalledTimes(11);
@@ -237,9 +245,18 @@ test("requires 32 remaining events before a new whole-page request, even if the 
   const read = vi.fn(async () => fullPage());
   const budget = new HistoryReadBudget();
   budget.consumeEvents(289);
-  await expect(new ControlHistoryReader(read).readPage({}, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
+  expect(budget.exhausted).toBe(false);
+  expect(budget.controlPageExhausted).toBe(true);
+  const reader = new ControlHistoryReader(read);
+  await expect(reader.readPage({}, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
+  await expect(reader.readPage({}, budget)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
   expect(read).not.toHaveBeenCalled();
   expect(budget.requests).toBe(0);
+  expect(budget.fragmentProgress).toBe(0);
+  const next = new HistoryReadBudget();
+  expect(next.controlPageExhausted).toBe(false);
+  expect((await reader.readPage({}, next)).events).toHaveLength(1);
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 test("counts waiting against five seconds at 550 ms per fragment and safely resumes the last fragment", async () => {
@@ -258,6 +275,7 @@ test("counts waiting against five seconds at 550 ms per fragment and safely resu
   expect(read.mock.calls[9][1].aborted).toBe(true);
   expect(budget.requests).toBe(10);
   expect(budget.remainingEvents).toBe(320);
+  expect(budget.fragmentProgress).toBe(9);
   const nextBudget = new HistoryReadBudget();
   const next = reader.readPage(original, nextBudget);
   expect(read.mock.calls[10][0]).toEqual({ cursor: "fragment-9", checkpoint });
@@ -265,6 +283,7 @@ test("counts waiting against five seconds at 550 ms per fragment and safely resu
   expect((await next).events).toEqual([value]);
   expect(nextBudget.requests).toBe(1);
   expect(nextBudget.remainingEvents).toBe(319);
+  expect(nextBudget.fragmentProgress).toBe(0);
   expect(read).toHaveBeenCalledTimes(11);
   expect(vi.getTimerCount()).toBe(0);
 });

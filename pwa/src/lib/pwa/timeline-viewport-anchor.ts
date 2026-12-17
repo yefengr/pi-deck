@@ -109,8 +109,9 @@ export function anchorFromLocator(list: HTMLDivElement, locator: RowLocator, row
   return { list, element: detached, offsetTop, rowElement: detached, rowOffsetTop, rowLocator: locator, scrollTop: list.scrollTop, preserveScrollTopFallback: false };
 }
 
-export function restoreTimelineViewportAnchor(list: HTMLDivElement, anchor: TimelineViewportAnchor): boolean {
-  if (anchor.list !== list) return false;
+/** 定位前先测量，避免为了判断是否恢复旧位置而把滚动条写到旧行再写回来。 */
+export function timelineAnchorDelta(list: HTMLDivElement, anchor: TimelineViewportAnchor): number | null {
+  if (anchor.list !== list) return null;
 
   const sameRow = anchor.rowElement.parentElement === list && isUsableElement(list, anchor.rowElement)
     && anchor.rowElement.getAttribute("data-viewport-row") === anchor.rowLocator?.key;
@@ -133,14 +134,13 @@ export function restoreTimelineViewportAnchor(list: HTMLDivElement, anchor: Time
     }
   }
 
-  if (!target) {
-    if (!anchor.preserveScrollTopFallback) return false;
-    list.scrollTop = anchor.scrollTop;
-    return true;
-  }
+  if (!target) return anchor.preserveScrollTopFallback ? anchor.scrollTop - list.scrollTop : null;
+  return target.getBoundingClientRect().top - list.getBoundingClientRect().top - targetOffset;
+}
 
-  const currentOffset = target.getBoundingClientRect().top - list.getBoundingClientRect().top;
-  const delta = currentOffset - targetOffset;
+export function restoreTimelineViewportAnchor(list: HTMLDivElement, anchor: TimelineViewportAnchor): boolean {
+  const delta = timelineAnchorDelta(list, anchor);
+  if (delta === null) return false;
   if (Math.abs(delta) > 0.5) list.scrollTop += delta;
   return true;
 }

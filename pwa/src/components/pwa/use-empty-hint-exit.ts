@@ -37,7 +37,7 @@ export function useEmptyHintExit(hint: Hint, hasContent: boolean, listRef: RefOb
     const list = listRef.current;
     if (!wasLeaving || leaving || !hasContent || !list) return;
     const easing = pwaContentEasing(list);
-    for (const node of list.querySelectorAll<HTMLElement>(":scope > :not(.pwa-chat-empty-slot, .pwa-worktree-source, .pwa-earlier, .pwa-timeline-notice:not(.pwa-timeline-gap), [aria-hidden='true'])")) {
+    for (const node of list.querySelectorAll<HTMLElement>(":scope > :not(.pwa-chat-empty-slot, .pwa-worktree-source, .pwa-earlier, .pwa-earlier-loading, .pwa-timeline-notice:not(.pwa-timeline-gap), [aria-hidden='true'])")) {
       node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: enterDuration, easing, composite: "replace" });
     }
   }, [enterDuration, hasContent, leaving, listRef]);

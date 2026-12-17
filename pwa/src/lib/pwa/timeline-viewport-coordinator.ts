@@ -72,15 +72,8 @@ export class TimelineViewportCoordinator<C, A> {
   private anchor: A | null = null;
   private pendingAnchor: A | null = null;
   private unread = new Set<string>();
-  private readingGap = false;
 
   get unreadGroups(): string[] { return [...this.unread]; }
-
-  /** 阅读片段的物理底部不是真实末尾，折叠、短列表和原生滚动都不能夺回跟随。 */
-  setReadingGap(active: boolean): void {
-    this.readingGap = active;
-    if (active && this.following && !this.pendingAnchor) this.userRead();
-  }
   private receipt: { target: number; last: number; smooth: boolean } | null = null;
   private lastTop = 0;
   private lastBottom = 0;
@@ -151,7 +144,6 @@ export class TimelineViewportCoordinator<C, A> {
     this.publish("bind");
   }
   reset(): void {
-    this.readingGap = false;
     if (!this.userInput.held) this.userInput.reset();
     this.latestPending = false;
     this.pendingAnchor = null;
@@ -159,7 +151,6 @@ export class TimelineViewportCoordinator<C, A> {
   }
   /** 到底只恢复阅读意图；迟到历史的 scope 锚点须等目标行真正到达。 */
   private resumeFollowing(reason: "reset" | "scroll"): void {
-    if (reason === "scroll" && this.readingGap) return;
     // 收起导致的位置钳制会以 scroll 回到底部；只有重置（来源切换、Latest）才放弃保持期。
     if (reason === "reset") { this.collapseHold = null; this.finishUserHold(); }
     this.exit(false);
@@ -370,7 +361,7 @@ export class TimelineViewportCoordinator<C, A> {
       else if (!atBottom && this.following && !this.paused && current >= this.lastTop - EPSILON) this.lastTop = current;
       else if (!atBottom) this.userRead();
       // 输入静止窗口内也可能发生布局收缩钳制；向上被夹到底不代表用户主动返回。
-      else if (!this.readingGap && !this.following && Math.min(current, bottom) > Math.max(0, this.lastTop)) { this.resumeFollowing("scroll"); this.ready = true; }
+      else if (!this.following && Math.min(current, bottom) > Math.max(0, this.lastTop)) { this.resumeFollowing("scroll"); this.ready = true; }
       // iOS 回弹会越过底部再回落；以可达位置为基线，回落不被当成向上回看。
       else this.lastTop = Math.min(current, bottom);
       return;
@@ -424,7 +415,7 @@ export class TimelineViewportCoordinator<C, A> {
       const bottom = geometry.bottom;
       // 原生滚动条不保证有前置输入事件；有滚动空间时只接受真实向下到达底部。
       // 协调器写入、锚点恢复的 receipt 与前插保护已在上方消费。
-      if (!this.readingGap && nearBottom && bottom - current <= EPSILON && Math.min(current, bottom) > Math.max(0, previousTop)) {
+      if (nearBottom && bottom - current <= EPSILON && Math.min(current, bottom) > Math.max(0, previousTop)) {
         this.resumeFollowing("scroll");
         this.ready = true;
         return;
@@ -656,7 +647,7 @@ export class TimelineViewportCoordinator<C, A> {
   }
 
   private canReclaimShortList(): boolean {
-    return !this.readingGap && !this.following && !this.paused && !this.pendingAnchor && !this.prependPending && !this.holdMotion
+    return !this.following && !this.paused && !this.pendingAnchor && !this.prependPending && !this.holdMotion
       && !this.userHold && !this.sendHold && !this.userInput.blocked(this.scheduler.now());
   }
 

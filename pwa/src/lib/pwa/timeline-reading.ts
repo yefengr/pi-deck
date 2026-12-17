@@ -34,31 +34,20 @@ export function bookmark(position: TimelineSessionPosition, events: TimelineEven
   return { ...stored, runtime, anchorEvent, boundary, ...(uncertain || unread.length > MAX_UNREAD_GROUPS ? { uncertain: true } : { unread }) };
 }
 
-/** 锚点通常在视口顶部，给下方正文留出约三分之二页，避免恢复时滚动范围不足。 */
-export function readingWindowEnd(seq: number): number {
-  return Math.min(Number.MAX_SAFE_INTEGER, seq + Math.floor(TIMELINE_RECENT_LIMIT * 2 / 3));
-}
-
-/** 锚点附近只读一小段。遇到本地缺口，只保留包含该锚点的连续区间。 */
-export async function cachedWindow(target: TimelinePreviewTarget, saved?: ReadingPosition, preview = false, related?: Map<string, TimelineEvent>, budget?: HistoryReadBudget): Promise<TimelineEvent[]> {
-  const anchor = saved && !saved.following ? saved.anchorEvent : undefined;
-  const end = anchor ? readingWindowEnd(anchor.eventSeq) : undefined;
-  const range = end ? { start: Math.max(1, end - TIMELINE_RECENT_LIMIT + 1), end } : {};
-  const limit = Math.min(TIMELINE_RECENT_LIMIT, budget?.remainingEvents ?? TIMELINE_RECENT_LIMIT);
+/** 只复用最新连续段。旧位置能否恢复交给实际排版决定，不从旧位置另开一个分页窗口。 */
+export async function cachedWindow(target: TimelinePreviewTarget, budget: HistoryReadBudget): Promise<TimelineEvent[]> {
+  const limit = Math.min(TIMELINE_RECENT_LIMIT, budget.remainingEvents);
   if (!limit) return [];
-  const read = () => loadTimeline({ ...target, leafId: null }, undefined, { ...range, limit, preview, related });
-  const events = await (budget ? budget.run(read) : read());
-  budget?.consumeEvents(events.length);
-  return contiguousWindow(events, anchor);
+  const events = await budget.run(() => loadTimeline({ ...target, leafId: null }, undefined, { limit, preview: true }));
+  budget.consumeEvents(events.length);
+  return continuousTail(events);
 }
 
-export function contiguousWindow(events: TimelineEvent[], anchor?: TimelineBranchCheckpoint): TimelineEvent[] {
-  const pivot = anchor ? events.findIndex(event => event.event_seq === anchor.eventSeq && event.event_id === anchor.eventId) : events.length - 1;
-  if (pivot < 0 || !events[pivot]?.event_seq) return [];
-  let first = pivot, last = pivot;
+export function continuousTail(events: TimelineEvent[]): TimelineEvent[] {
+  let first = events.length - 1;
+  if (first < 0 || !events[first]?.event_seq) return [];
   while (first > 0 && events[first - 1]!.event_seq === events[first]!.event_seq! - 1) first--;
-  while (last + 1 < events.length && events[last + 1]!.event_seq === events[last]!.event_seq! + 1) last++;
-  return events.slice(first, last + 1);
+  return events.slice(first);
 }
 
 /** 过程组合并或原来临时的行 key 改变时，在本次有界窗口内选最近的可见行。 */
