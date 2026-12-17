@@ -287,7 +287,8 @@ async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledge
         ? { ...base, type: "attachment_state", status: "complete", received_bytes: bytes, attachment: descriptors.get(request.upload_id)! }
         : { ...base, type: "attachment_state", status: "receiving", received_bytes: bytes });
     }
-    expect(channel.frames.filter((frame) => frame.type === "user_message")).toHaveLength(1);
+    const messages = channel.frames.filter((frame) => frame.type === "user_message");
+    expect(messages, `Frames during upload: ${channel.frames.map(({ type }) => type).join(', ')}`).toHaveLength(1);
   }, { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, ...(vi.isFakeTimers() ? { interval: 0 } : {}) });
   return [...descriptors.values()];
 }
@@ -2254,6 +2255,66 @@ test("an unavailable project default blocks first send and restores the hidden d
   } finally { await screen.unmount(); }
 });
 
+test.each(['draft only', 'save replacement'] as const)('an invalid default can be reselected on its current authorized line (%s)', async mode => {
+  const choice: ProjectModelChoice = { groupId: MODEL_GROUP, provider: 'pm', modelId: MANAGED_ALPHA.id, thinkingLevel: 'high' };
+  const selection = { groupId: MODEL_GROUP, revision: '1'.repeat(64) };
+  const source = { ...MANAGED_SNAPSHOT.providers[0], id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'Replacement API' };
+  const group = { ...MANAGED_SNAPSHOT.groups[0], routes: [{ ...MANAGED_SNAPSHOT.groups[0].routes[0], providerId: source.id }] };
+  harness.deferLaunchInspect = true;
+  harness.providerSnapshot = { ...MANAGED_SNAPSHOT, revision: selection.revision, projectDefault: choice, providers: [source], groups: [group] };
+  harness.modelPage = { items: [MANAGED_ALPHA], provider_selection: selection };
+  const screen = await mountNewWorkspace();
+  const text = 'Keep the draft on this model';
+  try {
+    const input = screen.getByTestId('chat-first-input');
+    const send = screen.getByTestId('chat-first-send');
+    await input.fill(text);
+    const { route, request } = await waitForControl(({ request }) => request.type === 'inspect_project_launch');
+    replyControl(harness.relays[0], route, { control_version: 1, type: 'inspect_project_launch_result', in_reply_to: request.request_id,
+      target_channel_id: request.channel_id, status: 'ok', result: { default_unavailable: true, project_default: choice, provider_selection: selection, has_commands: false } });
+    await expect.element(send).toBeDisabled();
+    await modelSettings(screen).click();
+    const panel = modelPanel(screen);
+    const currentLine = panel.getByRole('button', { name: 'Alpha Replacement API · API · Default model unavailable' });
+    await expect.element(currentLine).toBeEnabled();
+    await expect.element(currentLine).toHaveAttribute('aria-pressed', 'false');
+    await currentLine.click();
+    await expectLaunchPreset(screen, MANAGED_ALPHA, 'high');
+    const star = panel.getByRole('button', { name: 'Set as project default', exact: true });
+    await expect.element(star).toHaveAttribute('aria-pressed', 'false');
+    expect(defaultSaves()).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === 'start_slot')).toBe(false);
+    await expect.element(input).not.toHaveAttribute('readonly');
+    await expect.element(input).toHaveValue(text);
+    if (mode === 'save replacement') {
+      await star.click();
+      await vi.waitFor(() => expect(defaultSaves()).toHaveLength(1));
+      const [save] = defaultSaves();
+      expect(save.request).toMatchObject({ project_id: PROJECT, operation: { kind: 'save_default', revision: selection.revision, choice } });
+      harness.deferModelPages = true;
+      await panel.getByRole('button', { name: 'Switch group · Daily development' }).click();
+      await panel.getByRole('button', { name: /^Daily development/ }).click();
+      const groupModels = await waitForControl(({ request }) => request.type === 'list_project_models' && request.provider_selection?.groupId === MODEL_GROUP);
+      replyDefaultSave(save, choice);
+      await expect.element(screen.getByText('Project default saved', { exact: true })).toBeVisible();
+      harness.deferLaunchInspect = false;
+      harness.launchPreview = { project_default: choice, default_model: MANAGED_ALPHA, thinking_level: choice.thinkingLevel,
+        provider_selection: selection, has_commands: false };
+      replyModelPage(groupModels, [MANAGED_ALPHA]);
+      await expect.element(panel).not.toBeInTheDocument();
+      await modelSettings(screen).click();
+      await expect.element(panel.getByRole('button', { name: 'Already the project default', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      expect(controlTraffic().some(({ request }) => request.type === 'start_slot')).toBe(false);
+      return;
+    }
+    await send.click();
+    const start = await waitForControl(({ request }) => request.type === 'start_slot');
+    expect(start.request).toMatchObject({ project_id: PROJECT, model_choice: choice, provider_selection: selection });
+    expect(start.request).not.toHaveProperty('expected_default');
+    expect(defaultSaves()).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
 test('an unavailable default still requires an explicit model after switching groups in the open panel', async () => {
   const replacement = { groupId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', revision: MODEL_REVISION };
   const choice: ProjectModelChoice = { groupId: MODEL_GROUP, provider: 'pm', modelId: MANAGED_ALPHA.id, thinkingLevel: 'high' };
@@ -3120,7 +3181,6 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
 
 test.each([0, 1_100])("cold uploads outlive the control handshake budget while each upload request stays responsive (chunk read delay: %i ms)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async (chunkReadDelayMs) => {
   const screen = await mountNewWorkspace();
-  const realSetTimeout = window.setTimeout.bind(window);
   try {
     // 在首发前接管时钟，让握手和后续每个上传请求使用同一条时间线。
     installLaunchClock();
@@ -3128,7 +3188,8 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
     readySession(channel, true);
     await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
     replyAttachmentCapabilities(channel);
-    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
+    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2),
+      { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, interval: 0 });
     // 两次均在逐请求 15s 超时内回应，总上传时间跨过控制阶段的 15s；不是假成功回执。
     const delay = Math.ceil(DEFAULT_CONTROL_TIMEOUT_MS / 2) + 250;
     await vi.advanceTimersByTimeAsync(delay);
@@ -3136,20 +3197,36 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
       channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
         in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
     }
-    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2));
+    const beforePreparation = Date.now();
+    // 整文件 Blob 读取、哈希都要等待真实浏览器，测试等待期间冻结上传时钟。
+    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2),
+      { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, interval: 0 });
+    expect(Date.now()).toBe(beforePreparation);
     await vi.advanceTimersByTimeAsync(delay);
     await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
     // 此时整文件哈希已完成，只延迟分片的真实读取结果。
+    const chunkReadsReady = Promise.withResolvers<void>();
+    let pendingReads = 0;
     const read = Blob.prototype.arrayBuffer;
     const slowRead = chunkReadDelayMs ? vi.spyOn(Blob.prototype, "arrayBuffer").mockImplementation(async function (this: Blob) {
       const bytes = await read.call(this);
-      await new Promise<void>((resolve) => realSetTimeout(resolve, chunkReadDelayMs));
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, chunkReadDelayMs);
+        if (++pendingReads === 2) chunkReadsReady.resolve();
+      });
       return bytes;
     }) : undefined;
     try {
       const beforeUpload = Date.now();
-      const uploaded = await completeLaunchUploads(channel);
-      expect(Date.now()).toBe(beforeUpload);
+      const finish = completeLaunchUploads(channel);
+      const [uploaded] = await Promise.all([finish, (async () => {
+        if (!slowRead) return;
+        await chunkReadsReady.promise;
+        expect(channel.frames.filter((frame) => frame.type === "attachment_chunk")).toHaveLength(0);
+        expect(Date.now()).toBe(beforeUpload);
+        await vi.advanceTimersByTimeAsync(chunkReadDelayMs);
+      })()]);
+      expect(Date.now()).toBe(beforeUpload + chunkReadDelayMs);
       if (slowRead) expect(slowRead).toHaveBeenCalledTimes(2);
       expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
     } finally { slowRead?.mockRestore(); }

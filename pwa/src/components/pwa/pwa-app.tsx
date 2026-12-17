@@ -2246,19 +2246,19 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   if (launchPreset.key !== overrideKey) setLaunchPreset({ key: overrideKey, overrides: {} });
   const preset = launchPreset.key === overrideKey ? launchPreset : { key: overrideKey, overrides: {} };
   const launchOverrides = preset.overrides;
-  const { model: launchModel, thinking: launchThinking, selection: launchSelection, start, invalidDefault } = draftChoice(launchCatalog.launch, preset, pmSelection);
+  const { model: launchModel, thinking: launchThinking, selection: launchSelection, start, invalidDefault, unavailableDefault } = draftChoice(launchCatalog.launch, preset, pmSelection);
   const setLaunchModel = (model: WireModel) => {
     if (launchRef.current || launcher.busy || sameLaunchModel(model, launchModel)) return;
     const selected = launchCatalog.models.find((candidate) => sameLaunchModel(candidate, model));
     if (!selected) return;
     const selection = launchCatalog.modelSelection ?? pmSelection;
     if (selected.provider === 'pm' && !selection) return;
-    setLaunchPreset({ key: overrideKey, model: selected, selection,
+    setLaunchPreset({ key: overrideKey, model: selected, selection, unavailableDefault,
       overrides: { model: selected, thinkingLevel: switchLevel(selected, launchThinking ?? invalidDefault?.thinkingLevel ?? null) } });
   };
   const setLaunchThinking = (thinking: ThinkingLevel) => {
     if (launchRef.current || launcher.busy || !launchModel?.available_thinking_levels.includes(thinking)) return;
-    setLaunchPreset({ key: overrideKey, model: launchModel, selection: launchSelection, overrides: { ...launchOverrides, thinkingLevel: thinking } });
+    setLaunchPreset({ ...preset, model: launchModel, selection: launchSelection, overrides: { ...launchOverrides, thinkingLevel: thinking } });
   };
   useEffect(() => {
     if (worktreeChoice || liveTarget || selectedHistory || offlineKey || launchRef.current || coldAttachments.getFiles().length) return;
@@ -2446,7 +2446,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       const key = previewKey(device.deviceId, pmProject, device.pairedAt);
       const cached = savedPreview(choice, revision, pmModel, liveTarget ? availableThinkingLevels : launchModel?.available_thinking_levels);
       if (!cached) return;
-      if (!liveTarget) launchCatalog.confirmPreview(cached);
+      if (!liveTarget) {
+        launchCatalog.confirmPreview(cached);
+        setLaunchPreset(current => current.key === overrideKey && current.unavailableDefault ? { ...current, unavailableDefault: undefined } : current);
+      }
       void storePreview(key, cached).catch(() => {});
     },
     updated(snapshot) {
@@ -2461,11 +2464,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (!liveTarget) {
         if (launchRef.current || launcher.busy || !targetClient || !pmProject) throw new Error();
         if (invalidDefault) {
-          setLaunchPreset({ key: overrideKey, overrides: {}, needsReplacement: invalidDefault });
+          setLaunchPreset({ key: overrideKey, overrides: {}, unavailableDefault: invalidDefault });
         } else if (launchModel) {
           const model = await modelInGroup(targetClient, pmProject, selection, launchModel);
           if (launchRef.current || getControlClient(target!.deviceId) !== targetClient) throw new Error();
-          setLaunchPreset({ key: overrideKey, model, selection, overrides: { model, thinkingLevel: switchLevel(model, launchThinking) } });
+          setLaunchPreset(current => current.key === overrideKey
+            ? { ...current, model, selection, overrides: { model, thinkingLevel: switchLevel(model, launchThinking) } }
+            : current);
         }
         setPmChoice({ key: pmDraftScope, value: selection });
         return;
@@ -2487,7 +2492,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       });
     },
   });
-  const providerContext = { ...pm, chooseModelRequest: pmModelRequest, invalidDefault: liveTarget ? undefined : invalidDefault };
+  const providerContext = { ...pm, chooseModelRequest: pmModelRequest, invalidDefault: liveTarget ? undefined : invalidDefault,
+    unavailableDefault: liveTarget ? undefined : unavailableDefault };
   const setComposerModel = useCallback((model: WireModel) => { sendCommandAction({ action: "model_set", provider: model.provider, modelId: model.id }); }, [sendCommandAction]);
   const setComposerThinking = useCallback((level: ThinkingLevel) => { sendCommandAction({ action: "thinking_set", level }); }, [sendCommandAction]);
   const startupLoadingVisible = useDelayedVisibility(startupState === "loading");

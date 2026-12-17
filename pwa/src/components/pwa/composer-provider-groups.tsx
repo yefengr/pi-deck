@@ -11,6 +11,7 @@ export type ProviderContext = {
   select: (selection: ProviderSelection) => Promise<void>;
   chooseModelRequest?: number;
   invalidDefault?: ProjectModelChoice;
+  unavailableDefault?: ProjectModelChoice;
   saveDefault?: (choice: ProjectModelChoice, revision: string) => Promise<void>;
 };
 type Model = { provider: string; id: string } | null;

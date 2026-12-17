@@ -72,8 +72,8 @@ function useDefaultStar({ providerContext, currentModel, thinking }: ComposerMod
   if (!save || !data || !currentModel || thinking === null || providerContext.invalidDefault || stale) return undefined;
   if (currentModel.provider === "pm" && (!current || routeInfo(group, currentModel).unavailable)) return undefined;
   const choice: ProjectModelChoice = { groupId: current ?? null, provider: currentModel.provider, modelId: currentModel.id, thinkingLevel: thinking };
-  const stored = data.projectDefault;
-  const saved = stored?.groupId === choice.groupId && stored.provider === choice.provider && stored.modelId === choice.modelId && stored.thinkingLevel === choice.thinkingLevel;
+  const matches = (stored: ProjectModelChoice | undefined) => stored?.groupId === choice.groupId && stored.provider === choice.provider && stored.modelId === choice.modelId && stored.thinkingLevel === choice.thinkingLevel;
+  const saved = matches(data.projectDefault) && !matches(providerContext.unavailableDefault);
   return { saved, pending, activate: () => {
     if (frozen || pending) return;
     if (saved) {
@@ -102,8 +102,8 @@ function ModelOptions({ models, modelsStatus = "success", modelsHasMore, onMoreM
   const loadingVisible = frozen ? lastLoading : loading;
   const sameGroup = invalid?.groupId === (groups.current ?? null);
   const invalidText = locale === "en" ? "Default model unavailable" : "默认模型不可用";
-  const isInvalid = (model: WireModel) => sameGroup && invalid?.provider === model.provider && invalid.modelId === model.id;
-  const missingDefault = invalid && (sameGroup || !groups.data?.groups.some(group => group.id === invalid.groupId)) && !models.some(isInvalid);
+  const needsConfirmation = (model: WireModel) => sameGroup && invalid?.provider === model.provider && invalid.modelId === model.id;
+  const missingDefault = invalid && (sameGroup || !groups.data?.groups.some(group => group.id === invalid.groupId)) && !models.some(needsConfirmation);
   return <div className="pwa-composer-model-options" ref={listRef} role="group" aria-label={t.commands.changeModel} aria-hidden={!expanded || undefined} inert={!expanded}>
     {loadingVisible && <p className="pwa-command-empty pwa-operation-list-status" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.operationFeedback.modelsLoading}</p>}
     {modelsStatus === "error" && !loadingVisible && <><p className="pwa-command-empty" role="status">{t.operationFeedback.modelsError}</p><ComposerPanelItem className="pwa-command-row" leftSection={<RefreshCw size={16} />} disabled={disabled || !onRetryModels} onClick={onRetryModels}>{t.common.retry}</ComposerPanelItem></>}
@@ -111,15 +111,15 @@ function ModelOptions({ models, modelsStatus = "success", modelsHasMore, onMoreM
       <span className="pwa-command-copy"><span>{invalid.modelId}</span><small>{invalidText}</small></span>
     </ComposerPanelItem>}
     {models.map((model) => {
-      const unavailable = isInvalid(model);
-      const selected = unavailable || sameModel(currentModel, model);
+      const replacesDefault = needsConfirmation(model);
+      const selected = sameModel(currentModel, model);
       const managed = model.provider === "pm";
       const source = managed && groups.data ? groups.routeInfo(groups.group, model) : undefined;
       const details = managed ? source?.text : `${model.provider} · ${model.id}`;
       return <ComposerPanelItem className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} aria-pressed={selected}
-        key={`${model.provider}:${model.id}`} disabled={disabled || unavailable || source?.unavailable} leftSection={<Cpu size={16} />}
+        key={`${model.provider}:${model.id}`} disabled={disabled || source?.unavailable || (replacesDefault && managed && !source)} leftSection={<Cpu size={16} />}
         rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={t.commands.currentModel} /> : null} onClick={() => onSetModel(model)}>
-        <span className="pwa-command-copy"><span>{modelName(model)}</span>{(details || unavailable) && <small>{[details, unavailable && invalidText].filter(Boolean).join(" · ")}</small>}</span>
+        <span className="pwa-command-copy"><span>{modelName(model)}</span>{(details || replacesDefault) && <small>{[details, replacesDefault && invalidText].filter(Boolean).join(" · ")}</small>}</span>
       </ComposerPanelItem>;
     })}
     {!models.length && !missingDefault && modelsStatus === "success" && !loadingVisible && <p className="pwa-command-empty">{t.commands.noModels}</p>}

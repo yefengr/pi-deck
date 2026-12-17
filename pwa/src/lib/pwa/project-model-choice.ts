@@ -11,8 +11,8 @@ export type DraftPreset = {
   // 即使只改了思考级别，也要记住当时看到的模型和线路，不能重新套用迟到的默认值。
   model?: LaunchWireModel;
   selection?: ProviderSelection;
-  // 失效后换组只是换一份候选列表，不能让新组的 Pi 默认值替用户选模型。
-  needsReplacement?: ProjectModelChoice;
+  // 换组不能跳过手动选择；选中后也要记住旧绑定失效，直到确认保存新默认。
+  unavailableDefault?: ProjectModelChoice;
 };
 
 // 与 Pi clampThinkingLevel 保持一致：先向上寻找，再取能用的最高级别。
@@ -38,17 +38,18 @@ export function draftChoice(
   preset: DraftPreset,
   group?: ProviderSelection,
 ) {
-  const invalidDefault = preset.model ? undefined : preset.needsReplacement ?? (launch?.default_unavailable ? launch.project_default : undefined);
+  const unavailableDefault = preset.unavailableDefault ?? (launch?.default_unavailable ? launch.project_default : undefined);
+  const invalidDefault = preset.model ? undefined : unavailableDefault;
   const model = invalidDefault ? null : preset.model ?? launch?.default_model ?? null;
   const thinking = preset.overrides.thinkingLevel ?? (preset.model ? preset.model.thinking_level : launch?.thinking_level) ?? model?.thinking_level ?? null;
   const selection = preset.model ? preset.selection : group ?? launch?.provider_selection;
-  if (invalidDefault) return { model, thinking: null, selection, start: {}, invalidDefault };
+  if (invalidDefault) return { model, thinking: null, selection, start: {}, invalidDefault, unavailableDefault };
   const start: StartModelOptions = {};
   if (preset.model && thinking) {
     start.model_choice = { groupId: selection?.groupId ?? null, provider: preset.model.provider, modelId: preset.model.id, thinkingLevel: thinking };
   } else if (!group && launch?.project_default) start.expected_default = launch.project_default;
   if (selection && (group || start.model_choice || start.expected_default || model?.provider === 'pm')) start.provider_selection = selection;
-  return { model, thinking, selection, start, invalidDefault };
+  return { model, thinking, selection, start, invalidDefault, unavailableDefault };
 }
 
 export async function modelInGroup(client: ControlClient, project: string, selection: ProviderSelection, model: WireModel) {
