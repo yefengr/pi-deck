@@ -452,12 +452,18 @@ for (const width of [390, 1280]) test(`键盘向上连续读到历史开头，�
       const before = pages().length;
       hold = true;
       await list.focus();
-      // 窄屏的一页记录可超过十屏。把按键的起点放在预读区，第二次则已在顶端。
-      await list.evaluate((el, atTop) => {
+      // 仅设置按键起点，不模拟鼠标拖动；拖动本身也会触发补页。
+      const beforeKey = wire.sent.map(inner).filter(frame => frame?.type === "read_session_history").length;
+      const atTop = key === "ArrowUp";
+      await list.evaluate(async (el, top) => {
+        // 先用一次原地按放解除上一页的锚点保护，松开之后才设置测试起点。
         el.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse" }));
-        el.scrollTop = atTop ? 0 : el.clientHeight;
         window.dispatchEvent(new PointerEvent("pointerup", { pointerType: "mouse" }));
-      }, key === "ArrowUp");
+        el.scrollTop = top ? 0 : el.clientHeight;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, atTop);
+      expect(await list.evaluate(el => el.scrollTop)).toBe(atTop ? 0 : await list.evaluate(el => el.clientHeight));
+      expect(wire.sent.map(inner).filter(frame => frame?.type === "read_session_history")).toHaveLength(beforeKey);
       await page.keyboard.press(key);
       await expect.poll(() => !!release).toBe(true);
       await list.evaluate(async el => {

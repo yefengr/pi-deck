@@ -40,6 +40,40 @@ test.each([[600, 1200], [100, AUTO_LOAD_EARLIER_THRESHOLD_PX]])("requires upward
   expect(onLoad).toHaveBeenCalledOnce();
 });
 
+test("a desktop scrollbar drag can enter the prefetch zone without a wheel or key event", async () => {
+  const onLoad = vi.fn();
+  await render(<Harness onLoad={onLoad} />);
+  const el = list();
+  const pointer = (type: string) => new PointerEvent(type, { pointerType: "mouse", pointerId: 7, bubbles: true });
+  el.scrollTop = 1800;
+  await frame();
+  el.dispatchEvent(pointer("pointerdown"));
+  el.scrollTop = 1500;
+  await frame();
+  expect(onLoad).not.toHaveBeenCalled();
+  el.scrollTop = 800;
+  await frame();
+  el.scrollTop = 0;
+  window.dispatchEvent(pointer("pointerup"));
+  await frame();
+  expect(onLoad).toHaveBeenCalledOnce();
+});
+
+test("downward dragging, clicks and scroll writes after release or cancellation do not load history", async () => {
+  const onLoad = vi.fn();
+  await render(<Harness onLoad={onLoad} />);
+  const el = list();
+  for (const end of ["pointerup", "pointercancel"]) {
+    el.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse" }));
+    el.scrollTop = 600;
+    await frame();
+    window.dispatchEvent(new PointerEvent(end, { pointerType: "mouse" }));
+    el.scrollTop = 0;
+    await frame();
+  }
+  expect(onLoad).not.toHaveBeenCalled();
+});
+
 test.each([0, 4, 100])("%ipx progress shares a bounded round, renews automatically and stops once the reader is clear of the edge", async progress => {
   const budgets: HistoryReadBudget[] = [];
   const onLoad = (budget: HistoryReadBudget) => { budgets.push(budget); budget.consumeEvents(160); };

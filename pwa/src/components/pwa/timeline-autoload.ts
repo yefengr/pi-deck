@@ -49,6 +49,24 @@ export function observeIntent(list: HTMLElement, note: (direction: Direction, re
     const direction = keyDirection(event, list);
     if (direction) note(direction, event.repeat);
   };
+  // 原生滑块拖动不产生 wheel；仅在列表本身被鼠标按住时按实际位移判断方向，排除松手后的锚点回写。
+  let drag: { id: number; top: number; direction?: Direction } | undefined;
+  const press = (event: PointerEvent) => {
+    if (event.pointerType !== "mouse" || event.button !== 0 || event.target !== list) return;
+    drag = { id: event.pointerId, top: list.scrollTop };
+  };
+  const dragged = () => {
+    if (!drag || list.scrollTop === drag.top) return;
+    const direction = list.scrollTop < drag.top ? "up" : "down";
+    drag.top = list.scrollTop;
+    note(direction, drag.direction === direction);
+    drag.direction = direction;
+  };
+  const release = (event: PointerEvent) => {
+    if (drag?.id !== event.pointerId) return;
+    if (event.type === "pointerup") dragged();
+    drag = undefined;
+  };
   const start = (event: TouchEvent) => {
     const touch = event.touches[0];
     finger = touch && event.touches.length === 1 ? { id: touch.identifier, y: touch.clientY } : undefined;
@@ -69,6 +87,10 @@ export function observeIntent(list: HTMLElement, note: (direction: Direction, re
   const cancel = () => { end(); clear(); };
   list.addEventListener("wheel", wheel, { passive: true });
   list.addEventListener("keydown", key);
+  list.addEventListener("pointerdown", press);
+  list.addEventListener("scroll", dragged, { passive: true });
+  window.addEventListener("pointerup", release);
+  window.addEventListener("pointercancel", release);
   list.addEventListener("touchstart", start, { passive: true });
   list.addEventListener("touchmove", move, { passive: true });
   list.addEventListener("touchend", end, { passive: true });
@@ -76,6 +98,10 @@ export function observeIntent(list: HTMLElement, note: (direction: Direction, re
   return () => {
     list.removeEventListener("wheel", wheel);
     list.removeEventListener("keydown", key);
+    list.removeEventListener("pointerdown", press);
+    list.removeEventListener("scroll", dragged);
+    window.removeEventListener("pointerup", release);
+    window.removeEventListener("pointercancel", release);
     list.removeEventListener("touchstart", start);
     list.removeEventListener("touchmove", move);
     list.removeEventListener("touchend", end);
