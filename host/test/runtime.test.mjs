@@ -84,12 +84,14 @@ test('真实 Owner → Relay → Host → 两个隔离 SDK Worker：配对、幂
   assert.equal(ui.code, 'unsupported_type');
   assert.equal(readFileSync(join(f.agentDir, 'ui-cancelled'), 'utf8'), 'ok');
   assert.equal((await session(owner, f, a, sessionFrame(a, 'model_set', { provider: 'fixture', model_id: 'synthetic-2' }))).model.id, 'synthetic-2');
-  assert.equal(JSON.parse(readFileSync(join(f.agentDir, 'settings.json'), 'utf8')).defaultModel, 'synthetic-2');
+  assert.equal(JSON.parse(readFileSync(join(f.agentDir, 'settings.json'), 'utf8')).defaultModel, 'synthetic-1');
   const user = sessionFrame(a, 'user_message', { text: 'native resume baseline', client_request_id: randomUUID() });
   assert.equal((await session(owner, f, a, user)).status, 'unknown_delivery');
   assert.equal(f.inputs.length, 1);
   const nativePath = f.state().slots.find((record) => record.slot_id === a.slot_id).sessionPath;
-  assert.equal(JSON.parse(readFileSync(nativePath, 'utf8').split('\n')[0]).id, a.session_id);
+  const native = readFileSync(nativePath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(native[0].id, a.session_id);
+  assert.equal(native.findLast(entry => entry.type === 'model_change').modelId, 'synthetic-2');
 
   const slow = await Client.connect(f.server.port, 'owner', owner.who, () => false);
   const requests = Array.from({ length: 38 }, () => sessionFrame(a, 'ping'));

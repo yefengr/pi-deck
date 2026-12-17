@@ -1,9 +1,11 @@
-import { afterEach, expect, test } from "vitest";
-import { cleanup } from "vitest-browser-react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { ProviderQuota } from "@pi-deck/protocol/control";
+import { cleanup, render } from "vitest-browser-react";
 import { renderPwa } from "@/test/browser/render";
 import type { SessionStatus } from "@pi-deck/protocol/session";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
-import { SessionStatusContent } from "./session-status";
+import { SessionStatusContent, type SessionStatusProps } from "./session-status";
+import { PwaUiProvider } from "./pwa-ui-provider";
 
 type Extension = SessionStatus["extensions"][number];
 
@@ -28,6 +30,42 @@ for (const mobile of [false, true]) test(`provider binding rows and expired stat
   await screen.rerender(content(true));
   expect(rows()).toContain('ChannelBinding expired. Select a group again.');
   expect(document.body.innerText).not.toContain('Personal');
+});
+
+test("quota results stay scoped to the current client, group and ready binding", async () => {
+  const oldClient = Promise.withResolvers<ProviderQuota[]>();
+  const oldGroup = Promise.withResolvers<ProviderQuota[]>();
+  const interrupted = Promise.withResolvers<ProviderQuota[]>();
+  const result = (name: string): ProviderQuota[] => [{ id: "00000000-0000-4000-8000-000000000001", name, value: { kind: "deepseek", balances: [{ currency: "USD", balance: 4 }] } }];
+  const read = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["read"]>()
+    .mockReturnValueOnce(oldClient.promise).mockReturnValueOnce(oldGroup.promise).mockReturnValueOnce(interrupted.promise).mockResolvedValue(result("Current quota"));
+  const firstSource = { scope: "client-1", read };
+  const secondSource = { scope: "client-2", read };
+  const content = (props: Partial<SessionStatusProps> = {}) => <PwaUiProvider><div className="pwa-root">
+    <SessionStatusContent {...base} view={view()} providerBinding={{ groupId: "a", stale: false }} quotaSource={firstSource} {...props} />
+  </div></PwaUiProvider>;
+  const screen = await render(content());
+  await expect.poll(() => read.mock.calls).toEqual([["a", false]]);
+  await screen.rerender(content({ quotaSource: secondSource }));
+  await expect.poll(() => read.mock.calls).toEqual([["a", false], ["a", false]]);
+  const binding = { groupId: "b", stale: false };
+  await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
+  await expect.poll(() => read.mock.calls).toEqual([["a", false], ["a", false], ["b", false]]);
+  oldClient.resolve(result("Old client"));
+  oldGroup.resolve(result("Old group"));
+  await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
+  expect(screen.getByText("Old client").query()).toBeNull();
+  expect(screen.getByText("Old group").query()).toBeNull();
+  await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding, view: { kind: "offline" } }));
+  interrupted.resolve(result("Interrupted"));
+  expect(screen.getByText("Interrupted").query()).toBeNull();
+  await screen.rerender(content({ quotaSource: secondSource, providerBinding: { ...binding, stale: true } }));
+  expect(read).toHaveBeenCalledTimes(3);
+  await expect.element(screen.getByRole("region", { name: "Provider quotas" })).not.toBeInTheDocument();
+  await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
+  await expect.element(screen.getByText("Current quota")).toBeVisible();
+  await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
+  expect(read).toHaveBeenCalledTimes(4);
 });
 
 test("desktop card has no block headings and reads as one flow with hairline separators", async () => {

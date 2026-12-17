@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { MAX_ID_CHARS, thinkingLevelSchema } from '../session/schema.js';
+import { providerQuotaSchema, quotaTemplateSchema } from './provider-quota.js';
+export * from './provider-quota.js';
 const id = z.uuid(),
   name = z
     .string()
@@ -22,7 +25,16 @@ const baseUrl = z
   });
 const apiKey = z.string().min(1).max(8192),
   account = { id, name, configured: z.boolean() },
-  route = { provider, modelId, providerId: id.optional() };
+  source = { provider, providerId: id.optional(), accountId: id.optional() },
+  route = { ...source, modelId };
+function validSource(s: { provider: string; accountId?: string; providerId?: string }) {
+  return s.provider === 'openai-codex' ? !!s.accountId && !s.providerId : !!s.providerId && !s.accountId;
+}
+const choiceText = z.string().min(1).max(MAX_ID_CHARS).regex(/^[^/\\\x00-\x1f][^\\\x00-\x1f\x7f-\x9f]*$/);
+export const projectModelChoiceSchema = z.strictObject({
+  groupId: id.nullable(), provider: choiceText.max(128), modelId: choiceText, thinkingLevel: thinkingLevelSchema,
+}).refine((s) => s.provider !== 'openai-codex' && !s.provider.startsWith('pm-line-') && (s.provider !== 'pm' || !!s.groupId));
+export type ProjectModelChoice = z.infer<typeof projectModelChoiceSchema>;
 export const providerSelectionSchema = z.strictObject({ groupId: id, revision });
 export const providerBindingSchema = z.strictObject({
   groupId: id.nullable(),
@@ -34,29 +46,37 @@ export const providerBindingSchema = z.strictObject({
 export const providerSnapshotSchema = z.strictObject({
   revision,
   activeGroupId: id.optional(),
-  providers: z.array(z.strictObject({ ...account, provider, baseUrl })),
+  projectDefault: projectModelChoiceSchema.optional(),
+  providers: z.array(z.strictObject({ ...account, provider, baseUrl, quotaTemplate: quotaTemplateSchema.optional() })),
   codexAccounts: z.array(z.strictObject(account)),
-  groups: z.array(z.strictObject({ id, name, codexAccountId: id.optional(), routes: z.array(z.strictObject(route)) })),
-  catalog: z.array(z.strictObject({ provider, modelId })).max(5000),
+  groups: z.array(z.strictObject({ id, name, imageAccountId: id.optional(), routes: z.array(z.strictObject(route).refine(validSource)) })),
+  catalog: z.array(z.strictObject({ provider, modelId, name: z.string().max(512).regex(/^[^\x00-\x1f]*$/) })).max(5000),
 });
 const mutation = z.union([
-  z.strictObject({ kind: z.literal('add_provider'), name, provider, baseUrl, apiKey }),
-  z.strictObject({ kind: z.literal('edit_provider'), id, name, baseUrl }),
+  z.strictObject({ kind: z.literal('add_provider'), name, provider, baseUrl, apiKey, quotaTemplate: quotaTemplateSchema.optional() }),
+  z.strictObject({ kind: z.literal('edit_provider'), id, name, baseUrl, quotaTemplate: quotaTemplateSchema.optional() }),
   z.strictObject({ kind: z.literal('set_key'), id, apiKey }),
   z.strictObject({ kind: z.enum(['delete_provider', 'delete_account', 'delete_group', 'default_group']), id }),
   z.strictObject({ kind: z.enum(['rename_account', 'rename_group']), id, name }),
   z.strictObject({ kind: z.literal('add_group'), name, copyId: id.optional() }),
-  z.strictObject({ kind: z.literal('bind_account'), id, accountId: id.nullable() }),
-  z.strictObject({ kind: z.literal('set_route'), id, ...route, accountId: id.optional() }),
+  z.strictObject({ kind: z.literal('bind_image'), id, accountId: id.nullable() }),
+  z.strictObject({ kind: z.literal('set_route'), id, ...route }).refine(validSource),
+  z.strictObject({ kind: z.literal('add_routes'), id, ...source,
+    modelIds: z.array(modelId).min(1).max(100).refine((ids) => new Set(ids).size === ids.length),
+  }).refine(validSource),
   z.strictObject({ kind: z.literal('remove_route'), id, modelId }),
 ]);
 export const providerOperationSchema = z.union([
   z.strictObject({ kind: z.literal('read'), offset: z.number().int().nonnegative().max(5000).optional() }),
   z.strictObject({ kind: z.literal('update'), revision, mutation }),
+  z.strictObject({ kind: z.literal('save_default'), revision, choice: projectModelChoiceSchema }),
+  z.strictObject({ kind: z.literal('quotas'), groupId: id, refresh: z.boolean().optional() }),
   z.strictObject({ kind: z.literal('authorize'), flowId: id, revision, name, id: id.optional() }),
   z.strictObject({ kind: z.enum(['poll', 'cancel']), flowId: id }),
 ]);
 export const providerResultSchema = z.union([
+  z.strictObject({ projectDefault: projectModelChoiceSchema }),
+  z.strictObject({ groupId: id, quotas: z.array(providerQuotaSchema).max(256) }),
   z.strictObject({ snapshot: providerSnapshotSchema, next: z.number().int().positive().optional() }),
   z.strictObject({
     authorization: z.strictObject({

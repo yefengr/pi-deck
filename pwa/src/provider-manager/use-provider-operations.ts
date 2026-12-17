@@ -68,6 +68,7 @@ export function useProviderOperations(execute: Execute, onSaved: (op: ProviderOp
         setError(result.error);
         return;
       }
+      if (!('snapshot' in result)) throw new Error();
       setSnapshot(result.snapshot);
       onSaved(op);
     } catch {

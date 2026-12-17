@@ -2,12 +2,8 @@ import { expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import type { WireModel } from "@/lib/pi-deck/types";
-import {
-  ComposerCommandMenuPanel,
-  ComposerModelSettingsMenuPanel,
-  type ComposerCommandMenuPanelProps,
-  type ComposerModelSettingsMenuPanelProps,
-} from "./composer-command-menu";
+import { ComposerCommandMenuPanel, type ComposerCommandMenuPanelProps } from "./composer-command-menu";
+import { ComposerModelSettingsMenuPanel, type ComposerModelSettingsMenuPanelProps } from "./composer-model-settings";
 import { PwaUiProvider } from "./pwa-ui-provider";
 
 const model: WireModel = {
@@ -37,7 +33,7 @@ const settingsProps: Omit<ComposerModelSettingsMenuPanelProps, "view"> = {
   onSetThinking: () => {},
   onBack: () => {},
   onOpenModels: () => {},
-  onOpenThinking: () => {},
+  availableThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 };
 
 function renderSession(overrides: Partial<ComposerCommandMenuPanelProps> = {}): string {
@@ -136,15 +132,13 @@ test("disables compact while working, offline or when another action is pending"
   }
 });
 
-test("renders the settings root with only the model and thinking entries", () => {
+test("renders the compact model and thinking control without a separate thinking entry", () => {
   const html = renderSettings("settings");
-
   expect(html).toMatch(/role="group" aria-label="Model and thinking"/);
-  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(2);
-  expect(html).toContain("<span>Change model</span><small>anthropic / Claude Sonnet 4</small>");
-  expect(html).toMatch(/>Thinking level</);
-  expect(html).not.toMatch(/\/new/);
-  expect(html).not.toMatch(/\/compact/);
+  expect(html).toContain('aria-label="Change model · Claude Sonnet 4"');
+  expect(html).toMatch(/aria-label="Change model"[^>]*inert=""/);
+  expect(html).toContain('type="range" aria-label="Thinking level" aria-valuetext="medium"');
+  expect(html).not.toMatch(/\/new|\/compact/);
 });
 
 test("shows the endpoint fallback and the explicit unavailable state in the settings root", () => {
@@ -159,7 +153,10 @@ test("shows the endpoint fallback and the explicit unavailable state in the sett
 test("disables every settings entry offline or when another action is pending", () => {
   for (const override of [{ pendingAction: "model_set" as const }, { isOnline: false }]) {
     const html = renderSettings("settings", override);
-    expect((html.match(/disabled=""/g) ?? []).length).toBe(2);
+    expect(html.match(/<button[^>]*aria-label="Change model · Claude Sonnet 4"[^>]*>/)?.[0]).toContain('disabled=""');
+    const slider = html.match(/<input[^>]*type="range"[^>]*>/)?.[0];
+    if (override.isOnline === false) expect(slider).toContain('disabled=""');
+    else expect(slider).toBeUndefined();
   }
 });
 
@@ -169,54 +166,40 @@ test("renders the model name above its provider and ID, marking only the current
   expect(html).toMatch(/role="group" aria-label="Change model"/);
   expect(html).toMatch(/data-composer-panel-item="true"/);
   expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
-  expect(html).toMatch(/Back/);
+  expect(html).toMatch(/Collapse model list/);
   expect(html).toContain("<span>Claude Sonnet 4</span><small>anthropic · claude-sonnet-4</small>");
   expect(html).toContain("<span>Claude Sonnet 4</span><small>local · local-sonnet</small>");
   expect(html).toContain("<span>untitled</span><small>anthropic · untitled</small>");
   expect(html).toMatch(/aria-label="Current model"/);
 });
 
-test("renders every thinking level and marks the active level", () => {
-  const html = renderSettings("thinking");
-
-  expect(html).toMatch(/role="group" aria-label="Thinking level"/);
-  for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) expect(html).toMatch(new RegExp(`>${level}<`));
-  expect(html).toMatch(/aria-label="Current thinking level"/);
+test("shows reported thinking levels in host order and marks the active tick", () => {
+  const full = renderSettings("settings");
+  for (const level of ["Off", "Minimal", "Low", "Medium", "High", "XHigh", "Max"]) expect(full).toMatch(new RegExp(`>${level}<`));
+  expect(full).toContain('data-current="true">Medium');
+  const html = renderSettings("models", { availableThinkingLevels: ["xhigh", "off", "low"], thinking: "low" });
+  expect([...html.matchAll(/<span[^>]*>(XHigh|Off|Low)<\/span>/g)].map((match) => match[1])).toEqual(["XHigh", "Off", "Low"]);
+  expect(html).toContain('aria-valuetext="low"');
 });
 
-test("uses only the reported thinking choices in host order without assuming which is active", () => {
-  const html = renderSettings("thinking", { availableThinkingLevels: ["xhigh", "off", "low"] });
-
-  expect([...html.matchAll(/<span>(xhigh|off|low)<\/span>/g)].map((match) => match[1])).toEqual(["xhigh", "off", "low"]);
-  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(4);
-  expect(html).not.toContain("Current thinking level");
+test.each([undefined, null, [], ["off"], ["high", "xhigh"]] as const)("hides the slider when no adjustable confirmed level is available (%j)", availableThinkingLevels => {
+  const html = renderSettings("settings", { availableThinkingLevels });
+  expect(html).not.toContain('type="range"');
+  expect(html).not.toMatch(/>Off</);
+  expect(html).toContain('aria-label="Change model · Claude Sonnet 4"');
 });
 
-test.each([
-  { availableThinkingLevels: null, message: "Available thinking levels not confirmed." },
-  { availableThinkingLevels: [], message: "No thinking levels available." },
-])("does not fall back to legacy choices for %j", ({ availableThinkingLevels, message }) => {
-  const html = renderSettings("thinking", { availableThinkingLevels });
-
-  expect(html).toContain(message);
-  expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(1);
-  expect(html).toContain("Back");
+test("keeps collapse enabled while model options are pending and hides the previous model's dial", () => {
+  const html = renderSettings("models", { pendingAction: "model_set" });
+  expect(html).not.toContain('type="range"');
+  const collapse = html.match(/<button[^>]*aria-label="Collapse model list"[^>]*>/)?.[0];
+  expect(collapse).toBeDefined();
+  expect(collapse).not.toContain('disabled=""');
 });
 
-test("keeps Back enabled when model and thinking choices are pending", () => {
-  for (const view of ["models", "thinking"] as const) {
-    const html = renderSettings(view, { pendingAction: "model_set" });
-    expect(html).toMatch(/pwa-command-menu-heading/);
-    expect((html.match(/disabled=""/g) ?? []).length).toBe(view === "models" ? 1 : 7);
-    const back = html.match(/<button\b[^>]*>[\s\S]*?Back[\s\S]*?<\/button>/)?.[0];
-    expect(back).toBeDefined();
-    expect(back).not.toMatch(/disabled=""/);
-  }
-});
-
-test("keeps an empty model catalog readable with a Back action", () => {
+test("keeps an empty model catalog readable with a collapse action", () => {
   const html = renderSettings("models", { models: [] });
   expect(html).toContain("No models available.");
   expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(1);
-  expect(html).toContain("Back");
+  expect(html).toContain("Collapse model list");
 });

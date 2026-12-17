@@ -101,12 +101,15 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
     });
     const patterns = settingsManager.getEnabledModels();
     const scopedModels = patterns?.length ? (await sdk.resolveModelScopeWithDiagnostics(patterns, services.modelRuntime)).scopedModels : undefined;
-    const target = sessionManager === fresh ? init.delegation : undefined;
+    // 只在首次创建原生会话时应用选择；重载、恢复与工作树交接均以目标分支为准。
+    const choice = sessionManager === fresh ? init.modelChoice : undefined;
+    const target = choice ? { provider: choice.provider, model: choice.modelId, thinking: choice.thinkingLevel }
+      : sessionManager === fresh ? init.delegation : undefined;
     let selection;
     if (target) {
       const models = scopedModels ? scopedModels.map(({ model }) => model) : await services.modelRuntime.getAvailable(target.provider);
       const model = models.find((candidate) => candidate.provider === target.provider && candidate.id === target.model);
-      if (!model || !await services.modelRuntime.checkAuth(model.provider)) throw new MissingCredentials();
+      if (!model || (model.provider !== 'pm' && !await services.modelRuntime.checkAuth(model.provider))) throw new MissingCredentials();
       selection = { model, thinkingLevel: thinkingLevelSchema.parse(target.thinking) };
     }
     const resolved = await sdk.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, scopedModels, ...selection });
@@ -114,6 +117,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
     sessionBuses.set(resolved.session, eventBus);
     if (target && !matchesDelegation(resolved.session, target)) {
       resolved.session.dispose();
+      if (choice) throw new MissingCredentials();
       throw new Error('unsupported delegation');
     }
     return { ...resolved, services, diagnostics: services.diagnostics };

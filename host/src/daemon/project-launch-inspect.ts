@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
   CONTROL_VERSION, MAX_LAUNCH_COMMANDS, controlResponseFitsRelayFrame,
-  type ControlRequest, type ControlResponse, type LaunchWireCommand, type LaunchWireModel,
+  type ControlRequest, type ControlResponse, type LaunchWireCommand, type LaunchWireModel, type ProjectModelChoice,
 } from '@pi-deck/protocol/control';
 import type { LaunchCatalog } from '../launch-inspect-ipc.js';
 import { ProjectLaunchBindings, type ProjectLaunchBinding } from './project-launch-bindings.js';
 import type { LaunchDirectory } from './project-launch-files.js';
 import { inspectInWorker } from './project-launch-child.js';
+import { inspectRoute } from './project-model.js';
 import { DeckError } from './store.js';
 import { resolveWorkerEntry } from './supervisor-process.js';
 
@@ -77,14 +78,48 @@ export class ProjectLaunchInspector {
     await Promise.allSettled(closing.map(({ promise }) => promise));
   }
 
+  async validateDefault(projectId: string, choice: ProjectModelChoice, revision: string) {
+    const selection = choice.groupId ? { groupId: choice.groupId, revision } : undefined;
+    const { catalog, binding } = await this.snapshot(projectId, selection, true);
+    const model = catalog.models.find((m) => m.provider === choice.provider && m.id === choice.modelId);
+    if (!model?.available_thinking_levels.includes(choice.thinkingLevel)) throw new DeckError('missing_credentials');
+    const actual = await inspectRoute(this.agentDir, choice);
+    this.check(projectId, binding);
+    if (!actual.route || revision !== actual.revision) throw new DeckError('stale');
+    return { choice, route: actual.route };
+  }
+
   async execute(request: LaunchRequest): Promise<ControlResponse> {
-    const snapshot = await this.snapshot(request.project_id,'provider_selection' in request?request.provider_selection:undefined);
+    const projectId = request.project_id;
+    const manual = 'provider_selection' in request ? request.provider_selection : undefined;
+    const saved = request.type === 'list_project_commands' || manual ? undefined : this.options.bindings.modelDefault(projectId);
+    let selected = manual;
+    let sameRoute = true;
+    if (saved) {
+      const { binding, directory } = this.options.bindings.require(projectId);
+      directory.close();
+      this.check(projectId, binding);
+      const actual = await inspectRoute(this.agentDir, saved.choice);
+      this.check(projectId, binding);
+      selected = actual.selection;
+      sameRoute = actual.route === saved.route;
+    }
+    const snapshot = await this.snapshot(projectId, selected);
     this.check(request.project_id, snapshot.binding);
     const common = { control_version: CONTROL_VERSION, in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: 'ok' as const };
     switch (request.type) {
       case 'inspect_project_launch': {
         const { default_model, thinking_level, commands, provider_selection } = snapshot.catalog;
+        if (saved) {
+          const choice = saved.choice;
+          const model = snapshot.catalog.models.find((m) => m.provider === choice.provider && m.id === choice.modelId);
+          const valid = sameRoute && model?.available_thinking_levels.includes(choice.thinkingLevel);
+          return { ...common, type: 'inspect_project_launch_result', result: {
+            project_default: choice, provider_selection, has_commands: commands.length > 0,
+            ...(valid ? { default_model: model, thinking_level: choice.thinkingLevel } : { default_unavailable: true }),
+          } };
+        }
         return { ...common, type: 'inspect_project_launch_result', result: {
           ...(provider_selection ? { provider_selection } : {}),
           ...(default_model ? { default_model } : {}), ...(thinking_level ? { thinking_level } : {}), has_commands: commands.length > 0,
@@ -115,7 +150,9 @@ export class ProjectLaunchInspector {
       from = Number(match[2]);
       if (!Number.isSafeInteger(from) || from >= snapshot.catalog.models.length) throw new DeckError('invalid_cursor');
     }
-    const result: { items: LaunchWireModel[]; next_cursor?: string } = { items: [] };
+    const result: { items: LaunchWireModel[]; next_cursor?: string; provider_selection?: LaunchCatalog['provider_selection'] } = {
+      items: [], ...(snapshot.catalog.provider_selection ? { provider_selection: snapshot.catalog.provider_selection } : {}),
+    };
     const response = { ...common, type: 'list_project_models_result' as const, result };
     for (let index = from; index < snapshot.catalog.models.length; index++) {
       const model = snapshot.catalog.models[index]!;
@@ -144,7 +181,7 @@ export class ProjectLaunchInspector {
     this.options.bindings.check(projectId, binding);
   }
 
-  private async snapshot(projectId: string, selection?: import('@pi-deck/protocol/control').ProviderSelection):  Promise<Snapshot> {
+  private async snapshot(projectId: string, selection?: import('@pi-deck/protocol/control').ProviderSelection, fresh = false): Promise<Snapshot> {
     if (this.closed) throw new DeckError('shutting_down');
     for (const [id, snapshot] of this.cache) if (snapshot.expiresAt <= this.now()) this.cache.delete(id);
     const { binding, directory } = this.options.bindings.require(projectId);
@@ -152,12 +189,12 @@ export class ProjectLaunchInspector {
     this.check(projectId, binding);
     const key=JSON.stringify(selection??null);
     const cached = this.cache.get(projectId);
-    if (cached?.binding === binding && cached.key===key && cached.expiresAt > this.now()) {
+    if (!fresh && cached?.binding === binding && cached.key===key && cached.expiresAt > this.now()) {
       this.check(projectId, binding);
       return cached;
     }
     const pending = this.inflight.get(projectId);
-    if (pending?.binding === binding && pending.key===key) {
+    if (!fresh && pending?.binding === binding && pending.key===key) {
       const snapshot = await pending.promise;
       this.check(projectId, binding);
       return snapshot;

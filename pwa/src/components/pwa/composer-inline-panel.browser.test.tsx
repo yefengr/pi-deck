@@ -150,62 +150,44 @@ test("reduced motion cancels an in-flight resize and closes without a retained h
   }
 });
 
-test.each([1280, 390])("thinking keeps Back and its title pinned and the bottom selection clear at %ipx, including keyboard wrap", async width => {
+test.each([1280, 390])("model list scrolls independently of the dial at %ipx, including keyboard wrap", async width => {
   await page.viewport(width, 900);
-  const screen = await renderPwa(<AttachmentEntry commandThinking="xhigh" commandAvailableThinkingLevels={["off", "low", "medium", "high", "xhigh"]} />);
+  const models = Array.from({ length: 15 }, (_, index): WireModel => ({ name: `Model ${index}`, provider: "demo", id: `model-${index}`, reasoning: true, context_window: 10_000, vision: false }));
+  const screen = await renderPwa(<AttachmentEntry commandCurrentModel={models[0]} commandModels={models} commandThinking="xhigh" commandAvailableThinkingLevels={["off", "low", "medium", "high", "xhigh"]} />);
   try {
     await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
-    await settled(document.querySelector<HTMLElement>(".pwa-composer-panel-slot")!);
-    await screen.getByRole("button", { name: /Thinking level/ }).click();
-    const scroll = document.querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll")!;
-    const back = screen.getByRole("button", { name: "Back", exact: true }).element();
-    const header = scroll.querySelector<HTMLElement>(".pwa-command-subview-header")!;
-    const heading = header.querySelector<HTMLElement>(".pwa-command-menu-heading")!;
-    const last = scroll.querySelector<HTMLElement>("[data-selected]")!;
-    expect(heading.textContent).toBe("Thinking level");
-    expect(last.textContent).toBe("xhigh");
-    const expectHeaderVisible = () => {
-      const bounds = scroll.getBoundingClientRect();
-      const pinned = header.getBoundingClientRect();
-      const button = back.getBoundingClientRect();
-      const title = heading.getBoundingClientRect();
-      expect(pinned.top).toBeCloseTo(bounds.top);
-      expect(button.top).toBeGreaterThanOrEqual(pinned.top);
-      expect(button.height).toBeGreaterThanOrEqual(44);
-      expect(title.top).toBeGreaterThanOrEqual(button.bottom);
-      expect(title.height).toBeGreaterThan(0);
-      expect(title.bottom).toBeLessThanOrEqual(pinned.bottom);
-      expect(pinned.bottom).toBeLessThanOrEqual(bounds.bottom);
-    };
+    const slot = document.querySelector<HTMLElement>(".pwa-composer-panel-slot")!;
+    await settled(slot);
+    await screen.getByRole("button", { name: /Change model/ }).click();
+    const settings = slot.querySelector<HTMLElement>(".pwa-composer-model-settings")!;
+    await settled(settings);
+    const list = slot.querySelector<HTMLElement>(".pwa-composer-model-options")!;
+    const slider = screen.getByRole("slider", { name: "Thinking level" }).element();
+    const collapse = screen.getByRole("button", { name: "Collapse model list" }).element();
+    const dialY = slider.getBoundingClientRect().top;
+    expect(slider.getAttribute("aria-valuetext")).toBe("xhigh");
+    expect(slider.getBoundingClientRect().height).toBe(54);
+    expect(list.getBoundingClientRect().bottom).toBeLessThanOrEqual(collapse.getBoundingClientRect().top);
+    expect(document.activeElement).toBe(collapse);
     const expectVisible = (item: HTMLElement) => {
-      expectHeaderVisible();
       const row = item.getBoundingClientRect();
-      const paddingBottom = Number.parseFloat(getComputedStyle(scroll).paddingBottom);
-      expect(row.top).toBeGreaterThanOrEqual(header.getBoundingClientRect().bottom);
-      expect(row.bottom).toBeLessThanOrEqual(scroll.getBoundingClientRect().bottom - paddingBottom + 1);
-      if (item.matches(":focus-visible")) {
-        const visual = getComputedStyle(item, "::before");
-        const outline = Number.parseFloat(visual.outlineWidth);
-        expect(outline).toBe(2);
-        expect(row.top + Number.parseFloat(visual.top) - outline).toBeGreaterThanOrEqual(header.getBoundingClientRect().bottom);
-        expect(row.bottom - Number.parseFloat(visual.bottom) + outline).toBeLessThanOrEqual(scroll.getBoundingClientRect().bottom);
-      }
+      expect(row.top).toBeGreaterThanOrEqual(list.getBoundingClientRect().top - 1);
+      expect(row.bottom).toBeLessThanOrEqual(list.getBoundingClientRect().bottom + 1);
+      expect(getComputedStyle(item, "::before").outlineWidth).toBe("2px");
+      expect(slider.getBoundingClientRect().top).toBeCloseTo(dialY);
     };
-    await expect.poll(() => scroll.scrollTop).toBeGreaterThan(0);
-    expectVisible(last);
-    expect(document.activeElement).toBe(back);
-    await userEvent.keyboard("{Tab}");
-    const first = screen.getByRole("button", { name: "off", exact: true }).element() as HTMLElement;
-    expect(document.activeElement).toBe(first);
-    expectVisible(first);
-    const second = screen.getByRole("button", { name: "low", exact: true }).element() as HTMLElement;
-    expect(second.getBoundingClientRect().top - first.getBoundingClientRect().bottom).toBeCloseTo(0);
-    await userEvent.keyboard("{End}");
+    await userEvent.keyboard("{ArrowUp}");
+    const last = list.querySelector<HTMLElement>(".pwa-command-choice:last-child")!;
     expect(document.activeElement).toBe(last);
+    expect(list.scrollTop).toBeGreaterThan(0);
     expectVisible(last);
     await userEvent.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(back);
-    expectHeaderVisible();
+    expect(document.activeElement).toBe(collapse);
+    await userEvent.keyboard("{ArrowDown}");
+    const first = list.querySelector<HTMLElement>("[data-selected]")!;
+    expect(document.activeElement).toBe(first);
+    expectVisible(first);
+    expect(list.scrollTop).toBe(0);
   } finally { await screen.unmount(); await page.viewport(1280, 900); }
 });
 
@@ -221,7 +203,7 @@ test("same-name models show the full provider and ID and stay distinct by keyboa
     const chip = screen.getByRole("button", { name: /^Model and thinking settings/ });
     chip.element().focus();
     await userEvent.keyboard("{ArrowDown}");
-    await expect.element(screen.getByRole("button", { name: /^Change model demo \/ Model Pro$/ })).toHaveFocus();
+    await expect.element(screen.getByRole("button", { name: "Change model · Model Pro", exact: true })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     const models = screen.getByRole("group", { name: "Change model", exact: true });
     const selected = models.getByRole("button", { name: /^Model Pro demo · model-pro/ });
@@ -229,11 +211,11 @@ test("same-name models show the full provider and ID and stay distinct by keyboa
     await expect.element(selected).toHaveAttribute("aria-pressed", "true");
     await expect.element(selected.getByLabelText("Current model")).toBeVisible();
     await expect.element(alternative).toHaveAttribute("aria-pressed", "false");
-    await expect.element(models.getByRole("button", { name: "Back", exact: true })).toHaveFocus();
+    await expect.element(screen.getByRole("button", { name: "Collapse model list", exact: true })).toHaveFocus();
+    await settled(document.querySelector<HTMLElement>(".pwa-composer-model-settings")!);
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(selected).toHaveFocus();
-    const heading = models.element().querySelector(".pwa-command-subview-header")!;
-    expect(selected.element().getBoundingClientRect().top - heading.getBoundingClientRect().bottom).toBeCloseTo(0);
+    expect(selected.element().getBoundingClientRect().top - models.element().getBoundingClientRect().top).toBeCloseTo(0);
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(alternative).toHaveFocus();
     const row = alternative.element() as HTMLElement;

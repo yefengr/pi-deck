@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { ProviderBinding, ProviderSelection, ProviderSnapshot } from '@pi-deck/protocol/control';
-import { Check, Layers, ChevronRight } from 'lucide-react';
+import type { ProjectModelChoice, ProviderBinding, ProviderSelection, ProviderSnapshot } from '@pi-deck/protocol/control';
+import { Check, Layers } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
 import { ComposerPanelItem } from './composer-menu-state';
 
@@ -10,6 +10,8 @@ export type ProviderContext = {
   read: () => Promise<ProviderSnapshot>;
   select: (selection: ProviderSelection) => Promise<void>;
   chooseModelRequest?: number;
+  invalidDefault?: ProjectModelChoice;
+  saveDefault?: (choice: ProjectModelChoice, revision: string) => Promise<void>;
 };
 type Model = { provider: string; id: string } | null;
 export type Group = ProviderSnapshot['groups'][number];
@@ -17,61 +19,60 @@ export function useProviderGroups(context: ProviderContext | undefined, model: M
   const { locale, t } = useI18n();
   const en = locale === 'en';
   const [retry, refresh] = useState(0);
-  const [data, setData] = useState<ProviderSnapshot>();
-  const [failed, fail] = useState(false);
+  const scope = context?.scope;
+  const [result, setResult] = useState<{ scope: string | undefined; data?: ProviderSnapshot }>();
+  const data = result?.scope === scope ? result?.data : undefined;
+  const failed = result !== undefined && result.scope === scope && !data;
   const read = context?.read;
   useEffect(() => {
     if (!read || frozen) return;
     let active = true;
     read().then(
       (s) => {
-        if (active) setData(s);
+        if (active) setResult({ scope, data: s });
       },
       () => {
-        if (active) fail(true);
+        if (active) setResult({ scope });
       },
     );
     return () => {
       active = false;
     };
-  }, [read, context?.scope, retry, frozen]);
+  }, [read, scope, retry, frozen]);
+  function confirmDefault(choice: ProjectModelChoice) {
+    setResult(current => current?.scope === scope && current?.data
+      ? { scope, data: { ...current.data, projectDefault: choice } } : current);
+  }
   const current = context?.binding === undefined ? data?.activeGroupId : context.binding.groupId;
   const group = data?.groups.find((g) => g.id === current);
   const title = en ? 'Switch group' : '切换分组';
   const stale = context?.binding?.stale;
+  function routeInfo(g: Group | undefined, m: NonNullable<Model>) {
+    const route = g?.routes.find((line) => line.modelId === m.id);
+    if (!route) return { text: en ? 'Current model unavailable' : '未包含当前模型', unavailable: true };
+    const source = route.providerId
+      ? data?.providers.find((p) => p.id === route.providerId)
+      : data?.codexAccounts.find((a) => a.id === route.accountId);
+    const type = route.providerId ? 'API' : en ? 'Codex subscription' : 'Codex 订阅';
+    return {
+      text: [source?.name ?? (en ? 'Unbound' : '未绑定'), type,
+        source && !source.configured && (en ? 'Missing credentials' : '缺少凭据')].filter(Boolean).join(' · '),
+      unavailable: !source?.configured,
+    };
+  }
   function channel(g: Group | undefined, m: Model) {
     if (!m) return '—';
     if (m.provider !== 'pm') return en ? 'Model outside group' : '当前模型不走分组';
-    const r = g?.routes.find((x) => x.modelId === m.id);
-    if (!r) return en ? 'Current model unavailable' : '未包含当前模型';
-    const p = r.providerId
-      ? data?.providers.find((p) => p.id === r.providerId)
-      : data?.codexAccounts.find((a) => a.id === g?.codexAccountId);
     const binding = context?.binding;
-    if (g?.id === binding?.groupId && m.id === model?.id && binding?.channel && binding.channel !== p?.name)
-      return binding.channel;
-    const type = r.providerId ? 'API Key' : en ? 'Codex subscription' : 'Codex 订阅';
-    return [
-      type,
-      p?.name ?? (en ? 'Unbound' : '未绑定'),
-      p && !p.configured && (en ? 'Missing credentials' : '缺少凭据'),
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    if (g?.id === binding?.groupId && m.id === model?.id && binding?.channel && binding.stale) return binding.channel;
+    return routeInfo(g, m).text;
   }
   const name = context?.binding?.groupName ?? group?.name ?? (en ? 'Not selected' : '未选择');
-  const info = stale
-    ? en
-      ? 'Binding expired. Select a group again.'
-      : '绑定已失效，请重新选择分组'
-    : group || (model && model.provider !== 'pm')
-      ? channel(group, model)
-      : context?.binding?.channel;
   const status = failed ? (
     <ComposerPanelItem
       className="pwa-command-row"
       onClick={() => {
-        fail(false);
+        setResult(undefined);
         refresh((n) => n + 1);
       }}
     >
@@ -87,20 +88,12 @@ export function useProviderGroups(context: ProviderContext | undefined, model: M
     group,
     current,
     channel,
+    routeInfo,
+    confirmDefault,
     title,
+    name,
     stale,
     status,
-    trigger: (
-      <>
-        <Layers size={16} />
-        <span className="pwa-command-copy">
-          <span>{title}</span>
-          <small>{info}</small>
-        </span>
-        <small>{name}</small>
-        <ChevronRight size={16} />
-      </>
-    ),
   };
 }
 

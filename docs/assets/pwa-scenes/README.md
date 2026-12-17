@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **217 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **229 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -25,7 +25,9 @@
 | 新会话 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
 | 新会话工作区 | [主工作区与已有工作树](devices/desktop-worktree-picker.png) | [使用中的工作树禁选（深色）](devices/mobile-worktree-picker.png) |
 | 新建工作树 | [高级选项与自定义分支](devices/desktop-worktree-create.png) | [指定提交与初始化确认（深色）](devices/mobile-worktree-create.png) |
-| 新会话项目目录 | [项目模型列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
+| 新会话项目目录 | [项目模型列表与思考滑杆](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
+| 项目默认不可用 | [禁发并暂时隐藏草稿](devices/desktop-project-default-unavailable.png) | [保留草稿与切换入口（深色、特大字号）](devices/mobile-project-default-unavailable.png) |
+| 项目默认保存 | [切换模型后用单星保存](devices/desktop-project-default-saved.png) | [星标确认与恢复的草稿（深色、特大字号）](devices/mobile-project-default-saved.png) |
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
 | 首发附件 | [启动中的只读附件](devices/desktop-first-message-attachments.png) | [窄屏首发附件](devices/mobile-first-message-attachments.png) |
 | 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
@@ -73,7 +75,8 @@
 | 图片上传 | [图片缩略图与上传进度（深色、大字号）](session/desktop-image-upload.png) | [窄屏图片上传进度](session/mobile-image-upload.png) |
 | 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
 | 会话热重载 | [重载中保留草稿](session/desktop-session-reload-pending.png) | [重载中保留草稿](session/mobile-session-reload-pending.png) |
-| 模型与思考 | [模型行距与外焦点框](session/desktop-model-picker.png) · [思考列表底部与吸顶返回](session/desktop-thinking-levels.png) | [模型行距与外焦点框（大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考级别（大字号）](session/mobile-thinking-levels.png) |
+| 模型与思考 | [展开列表与外焦点框](session/desktop-model-picker.png) · [键盘调整分档滑杆](session/desktop-thinking-levels.png) | [展开列表与外焦点框（深色、特大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考档位（深色、特大字号）](session/mobile-thinking-levels.png) |
+| 供应商额度 | [会话状态卡显示账号和供应商额度](session/desktop-provider-quota.png) · [刷新失败仅清除单项额度](session/desktop-provider-quota-failed.png) | [状态抽屉显示额度（深色）](session/mobile-provider-quota.png) · [单项失败可手动重试（深色）](session/mobile-provider-quota-failed.png) |
 
 ## 4. 阅读器与文件
 
@@ -94,12 +97,14 @@
 | 首次配置 | [尚未配置](settings/desktop-provider-empty.png) | [尚未配置（深色）](settings/mobile-provider-empty.png) |
 | 管理错误 | [连接中断](settings/desktop-provider-error.png) | [重新加载（深色）](settings/mobile-provider-error.png) |
 | 供应商管理 | [分组和默认选择](settings/desktop-provider-manager.png) | [分组和默认选择（深色）](settings/mobile-provider-manager.png) |
-| 模型与思考 | [当前分组与渠道](settings/desktop-provider-panel.png) | [当前分组与渠道（深色）](settings/mobile-provider-panel.png) |
-| 分组详情 | [绑定与模型线路](settings/desktop-provider-detail.png) | [绑定与模型线路（深色）](settings/mobile-provider-detail.png) |
+| 模型与思考 | [当前分组、模型与思考档位](settings/desktop-provider-panel.png) | [紧凑面板（深色、大字号）](settings/mobile-provider-panel.png) |
+| 分组详情 | [多账号、API 线路与独立生图](settings/desktop-provider-detail.png) | [多账号与独立生图（深色）](settings/mobile-provider-detail.png) |
 | 供应商与账号 | [凭据和引用](settings/desktop-provider-accounts.png) | [凭据和引用（深色）](settings/mobile-provider-accounts.png) |
 | Codex 授权 | [登录并授权 Codex](settings/desktop-provider-auth.png) | [等待授权（深色）](settings/mobile-provider-auth.png) |
-| 模型搜索 | [按模型或供应商搜索](settings/desktop-provider-search.png) | [按模型或供应商搜索（深色）](settings/mobile-provider-search.png) |
-| 选择线路 | [模型可用线路](settings/desktop-provider-route.png) | [模型可用线路（深色）](settings/mobile-provider-route.png) |
+| 添加来源 | [先选供应商或订阅账号](settings/desktop-provider-source.png) | [区分 API、已授权与未授权账号（深色）](settings/mobile-provider-source.png) |
+| 模型搜索与多选 | [在所选来源内批量勾选模型](settings/desktop-provider-search.png) | [多选与重复项禁选（深色）](settings/mobile-provider-search.png) |
+| 选择线路 | [已有模型单独更换线路](settings/desktop-provider-route.png) | [切换现有线路（深色）](settings/mobile-provider-route.png) |
+| 只读关联分组 | [账号同时关联聊天与生图](settings/desktop-provider-linked.png) | [账号详情不提供关联跳转（深色）](settings/mobile-provider-linked.png) |
 | 切换分组 | [同一模型的不同渠道](settings/desktop-provider-switch.png) | [立即切换（深色）](settings/mobile-provider-switch.png) |
 | 工作树管理 | [按项目查看工作树与关联会话](settings/desktop-worktree-management.png) | [使用状态与操作（深色）](settings/mobile-worktree-management.png) |
 | 删除工作树 | [默认保留本地分支](settings/desktop-worktree-remove.png) | [删除确认（深色）](settings/mobile-worktree-remove.png) |

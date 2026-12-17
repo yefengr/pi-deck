@@ -61,8 +61,8 @@ test.each([false, true])("new-session model placeholders do not imply a confirme
   const label = "Model and thinking settings, current —";
   expect(button(html, label)).toContain(`title="${label}"`);
   const ready = renderComposer({ newSession: true, commandCurrentModel: { id: "model", name: "Confirmed", provider: "test", reasoning: true, context_window: 1, vision: false }, commandAvailableThinkingLevels: ["off"] });
-  expect(ready).toContain("pwa-composer-model-thinking");
-  expect(ready).toContain("thinking level off");
+  expect(ready).not.toContain("pwa-composer-model-thinking");
+  expect(button(ready, "Model and thinking settings, current Confirmed, thinking level off")).toContain(">Confirmed</span>");
 });
 
 test("launch pending locks editing, sending, attachment mutations and command/model entrances", () => {

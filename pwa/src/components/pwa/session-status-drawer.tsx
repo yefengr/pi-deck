@@ -63,7 +63,7 @@ export function SessionStatusDrawer({ opened, gesture, onClose, onExitTransition
     <Drawer.Overlay className="pwa-scrim" />
     <Drawer.Content ref={setSurface} role="dialog" aria-modal={gesture ? undefined : true} data-swipe-drag={gesture === "dragging" ? "" : undefined}>
       <Drawer.Header><Drawer.Title>{t.sessionStatus.title}</Drawer.Title><Drawer.CloseButton className="pwa-icon-button" aria-label={t.common.close} /></Drawer.Header>
-      <Drawer.Body><SessionStatusContent {...status} mobile /></Drawer.Body>
+      <Drawer.Body><SessionStatusContent {...status} mobile quotaVisible={opened && gesture === null} /></Drawer.Body>
     </Drawer.Content>
   </Drawer.Root>;
 }

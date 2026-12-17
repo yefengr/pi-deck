@@ -9,7 +9,8 @@ import { PwaAppShell } from "./pwa-app-shell";
 import { page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touch, touchReleaseAtRest } from "@/test/browser/swipe";
-import { SessionStatusContent, formatStatusTokens } from "./session-status";
+import { SessionStatusContent, formatStatusTokens, type SessionStatusProps } from "./session-status";
+import type { ProviderQuota } from "@pi-deck/protocol/control";
 import { PwaWorkspaceLayout } from "./pwa-workspace-layout";
 import { PwaMessageActions, PwaStatusError } from "./pwa-app-actions";
 import { PwaOperationNotifications } from "./pwa-operation-notifications";
@@ -24,16 +25,19 @@ const view: SessionStatusView = { kind: "ready", status: {
   branch: "feature/session-status", extensions: [{ key: "ci", label: "CI", text: "<b>plain text</b>" }],
 } };
 const status = { view, title: "Status example", deviceName: "Office", cwd: "/work/pi-deck" };
+const quotaGroupId = "00000000-0000-4000-8000-000000000010";
+const providerBinding = { groupId: quotaGroupId, stale: false };
+const quotaEntry = (name: string): ProviderQuota => ({ id: "00000000-0000-4000-8000-000000000001", name, value: { kind: "deepseek", balances: [{ currency: "USD", balance: 10 }] } });
 
 function StatusPreferenceToggle() {
   const [, setShow] = useSessionStatusCardPreference();
   return <button type="button" onClick={() => setShow((value) => !value)}>Toggle session status card</button>;
 }
 
-function Layout({ overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, chatMode = false }: { overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; chatMode?: boolean }) {
+function Layout({ overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, chatMode = false, quotaSource }: { overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; chatMode?: boolean; quotaSource?: SessionStatusProps["quotaSource"] }) {
   const settings = useSettingsRoute();
   const chat = chatMode ? { computerFilter: { deviceId: null, onChange() {} }, online: [], offline: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {}, onMoreSlots() {} } : undefined;
-  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: true, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
+  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView, providerBinding: quotaSource ? providerBinding : undefined, quotaSource } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: true, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
     {/* 与正式会话共用消息内边距、浮动 footer、Composer 卡片和 Latest，不给夹具另造居中规则。 */}
     <div className="pwa-message-list"><div data-reading-content>Conversation{togglePreference ? <StatusPreferenceToggle /> : null}</div></div>
     <div className="pwa-chat-footer">
@@ -314,6 +318,50 @@ test("mobile status keeps its top-bar trigger and drawer with the desktop card s
   await expect.element(page.getByRole("dialog", { name: "Session status", exact: true })).toBeVisible();
 });
 
+test("desktop card reads quotas only in the visible lane and rechecks after settings", async () => {
+  await page.viewport(1200, 900);
+  const read = vi.fn(async () => [quotaEntry("Account quota")]);
+  const screen = await renderLayout({ realSettings: true, quotaSource: { scope: "session", read } });
+  await expectLane(false);
+  expect(read).not.toHaveBeenCalled();
+  await page.viewport(1600, 900);
+  await expect.element(screen.getByText("Account quota")).toBeVisible();
+  expect(read.mock.calls).toEqual([[quotaGroupId, false]]);
+  await screen.getByRole("button", { name: "Open settings", exact: true }).click();
+  await expect.poll(() => layoutElement(".pwa-workspace-view").inert).toBe(true);
+  expect(read).toHaveBeenCalledTimes(1);
+  window.history.back();
+  await expect.poll(() => read.mock.calls).toEqual([[quotaGroupId, false], [quotaGroupId, false]]);
+});
+
+test("drawer preserves displayed quotas through exit and drops a refresh resolving after close", async () => {
+  await page.viewport(390, 700);
+  const refreshing = Promise.withResolvers<ProviderQuota[]>();
+  const read = vi.fn(async () => [quotaEntry("Current account")]).mockReturnValueOnce(Promise.resolve([quotaEntry("Current account")])).mockReturnValueOnce(refreshing.promise);
+  const screen = await renderLayout({ chatMode: true, quotaSource: { scope: "session", read } });
+  const trigger = screen.getByRole("button", { name: "Session status", exact: true });
+  await expect.element(trigger).toBeVisible();
+  expect(read).not.toHaveBeenCalled();
+  await trigger.click();
+  const drawer = page.getByRole("dialog", { name: "Session status", exact: true });
+  await expect.element(drawer.getByText("Current account")).toBeVisible();
+  await drawer.getByRole("button", { name: "Refresh quotas" }).click();
+  await expect.poll(() => read.mock.calls).toEqual([[quotaGroupId, false], [quotaGroupId, true]]);
+  const element = drawer.element();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await expect.poll(() => element.getAnimations().some((animation) => animation instanceof CSSTransition && animation.transitionProperty === "transform")).toBe(true);
+  refreshing.resolve([quotaEntry("Late account")]);
+  await Promise.resolve();
+  expect(element.textContent).toContain("Current account");
+  expect(element.textContent).toContain("Checking quotas…");
+  expect(element.textContent).not.toContain("Late account");
+  await expect.element(drawer).not.toBeInTheDocument();
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await expect.element(drawer.getByText("Current account")).toBeVisible();
+  expect(read.mock.calls).toEqual([[quotaGroupId, false], [quotaGroupId, true], [quotaGroupId, false]]);
+});
+
 test("empty state keeps measuring the width latch and leaving a session fades before unmount", async () => {
   await page.viewport(1284, 900);
   const fixture = (available: boolean) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout statusAvailable={available} /></PwaAppShell></PwaUiProvider>;
@@ -451,7 +499,8 @@ test("desktop chat heading follows the reading lane as sidebar and status card v
 test("mobile left-swipe preview rolls back without history, then commits and closes by system Back", async () => {
   await page.viewport(390, 700);
   await enableTouch();
-  await renderLayout();
+  const read = vi.fn(async () => []);
+  await renderLayout({ quotaSource: { scope: "session", read } });
   const point = { x: 300, y: 350, id: 1 };
   const move = async (x: number) => {
     await touch("touchMove", [{ ...point, x }]);
@@ -465,12 +514,14 @@ test("mobile left-swipe preview rolls back without history, then commits and clo
   expect(document.querySelector(".pwa-session-status-drawer")?.contains(document.activeElement)).toBe(false);
   await touchReleaseAtRest();
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
+  expect(read).not.toHaveBeenCalled();
   await touch("touchStart", [point]);
   await move(285);
   await move(70);
   await touchReleaseAtRest();
   await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")?.hasAttribute("data-swipe-drag")).toBe(false);
+  await expect.poll(() => read.mock.calls).toEqual([[quotaGroupId, false]]);
   window.history.back();
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
 });

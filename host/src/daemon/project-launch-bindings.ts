@@ -39,6 +39,10 @@ export class ProjectLaunchBindings {
     });
   }
 
+  modelDefault(projectId: string) {
+    return this.store.state.projects.find((item) => item.project_id === projectId)?.modelDefault;
+  }
+
   onChange(listener: (projectId: string) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };

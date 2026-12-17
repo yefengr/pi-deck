@@ -86,12 +86,27 @@ export async function executeControl(ctx: ControlContext, owner: string, request
         const { binding, directory } = bindings.require(request.project_id);
         directory.close();
         const check = () => {
+          signal?.throwIfAborted();
           assertControlOwner(ctx, owner);
           if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
           bindings.check(request.project_id, binding);
         };
-        const result = await ctx.providers.run(owner, request.channel_id, request.project_id, request.operation, signal, check);
+        const op = request.operation;
+        if (op.kind === 'save_default') {
+          if (!ctx.projectLaunch) throw new DeckError('project_unavailable');
+          const saved = await ctx.projectLaunch.validateDefault(request.project_id, op.choice, op.revision);
+          check();
+          store.update((draft) => {
+            const project = draft.projects.find((p) => p.project_id === request.project_id);
+            if (!project) throw new DeckError('project_unavailable');
+            project.modelDefault = saved;
+          });
+          return { ...ok, type: 'provider_manage_result', result: { projectDefault: saved.choice } };
+        }
+        const result = await ctx.providers.run(owner, request.channel_id, request.project_id, op, signal, check);
         check();
+        const saved = bindings.modelDefault(request.project_id);
+        if ('snapshot' in result && saved) result.snapshot.projectDefault = saved.choice;
         const response = {...ok,type:'provider_manage_result' as const,result};
         if (!controlResponseFitsRelayFrame(response)) throw new DeckError('capacity');
         return response;

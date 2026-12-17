@@ -105,11 +105,17 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 
 ### 供应商管理与会话选择
 
-`provider_manage` 携带已授权的 `project_id` 和 `operation`。`read` 读取快照，按返回的 `next` 作为下一页 `offset`，仅合并同一 `revision` 的目录。`update` 需要 `revision` 和 `mutation`。仅 `add_provider` 与 `set_key` 可提交新的 `apiKey`。`provider_manage_result` 只返回脱敏快照、临时授权交互或安全错误。字段、动作与预算以 [Control schema](../../packages/protocol/src/control/providers.ts) 和帧编码器为准。
+`provider_manage` 携带已授权的 `project_id` 和 `operation`。`read` 读取快照，按返回的 `next` 作为下一页 `offset`，仅合并同一 `revision` 的目录。`update` 需要 `revision` 和 `mutation`。仅 `add_provider` 与 `set_key` 可提交新的 `apiKey`。`provider_manage_result` 只返回脱敏快照、已保存的项目默认、额度摘要、临时授权交互或安全错误。字段、动作与预算以 [Control schema](../../packages/protocol/src/control/providers.ts) 和帧编码器为准。
 
 `authorize` 使用 Pi 设备码。页面发起时生成一次性 `flowId`（UUID），等待设备码期间关闭或卸载也能按此 ID 取消。Host 拒绝重复使用进行中的 ID，返回 `flowId`、`userCode` 和官方 `url`。仅发起 Owner、通道、项目可 `poll` 或 `cancel`。Pi 返回授权结果后，Host 等发起通道下一次 `poll`，再复核项目、Owner 和配置并保存。以返回的快照确认成功。Host 与 Relay 断连、撤销、项目移除、取消或超时都会清理等待。手机离线后若不再轮询，Host 不提交待保存的授权。可信 Relay 可见提交内容，禁止记录载荷。通用登录、退出登录及信任授权不在此接口内。
 
-`inspect_project_launch`、`list_project_models` 和 `start_slot` 可带 `provider_selection`（`groupId` 与 `revision`）。Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`action_ok`、`models_list` 与 `session_status.status` 中的 `provider_binding` 描述实际分组、渠道、生图账号和失效状态。切组不更改共享默认组。
+快照中 `catalog` 给出 `provider`、`modelId` 和显示名 `name`。组内模型 ID 唯一，订阅线路只带 `accountId`，API 线路只带 `providerId`。`add_routes` 接受同一来源和 1–100 个互异的 `modelIds`，全批校验后一次提交；`set_route` 只改已有模型。`bind_image` 用 `accountId` 独立设置 `imageAccountId`，传 `null` 解绑。API 供应商在新增或编辑时可选 `quotaTemplate: deepseek | sub2api`，省略表示关闭。
+
+`save_default` 携带 `revision` 和 `choice:{groupId,provider,modelId,thinkingLevel}`。非受管模型可在未选组时使用 `groupId:null`；受管模型使用 `provider:pm` 和有效组 ID。Host 在项目授权下重新核对线路和档位，成功返回 `projectDefault`；`read` 快照也按项目附带此值。`quotas` 只接受 `groupId` 及可选 `refresh`，不接受 URL、密钥、脚本或请求头。回执为 `groupId` 和 `quotas:[{id,name,value}]`；[额度类型](../../packages/protocol/src/control/provider-quota.ts) 区分 `codex`、`deepseek`、`sub2api` 和 `failed`，失败项不得带数值或原始错误。重置时间为 Unix 毫秒。
+
+`inspect_project_launch`、`list_project_models` 和 `start_slot` 可带 `provider_selection`（`groupId` 与 `revision`）。预览和模型页返回实际 `provider_selection`。预览中的 `project_default` 表示保存的组合；`default_unavailable:true` 时保留该组合，不下发替代模型或档位。首发手选传 `model_choice`，使用已预览的项目默认传 `expected_default`，两者互斥且分组与 `provider_selection` 一致；无预览时仍由 Host 解析项目默认。版本或目标变化须重新选择，不能改走其他计费渠道。
+
+Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`action_ok`、`models_list` 与 `session_status.status` 中的 `provider_binding` 描述实际分组、渠道、生图账号和失效状态。切组不更改共享默认组。
 
 ### 工作树和只读历史
 

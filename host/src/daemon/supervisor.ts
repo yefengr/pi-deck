@@ -8,6 +8,7 @@ import { samePersistentIdentity, type PersistentIdentities } from './filesystem-
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
 import { WorktreeService } from './worktree-service.js';
+import { resolveLaunch, type LaunchSelection } from './project-model.js';
 import { runWorktreeTool, type WorktreeCall } from './worktree-delegation.js';
 import { DeckError, type Operation, type Slot, type Store } from './store.js';
 import {
@@ -92,7 +93,8 @@ const HOST_IPC_BYTES_PER_CLASS = 32 * 1024 * 1024;
 const HOST_IPC_TASKS_PER_CLASS = 512;
 
 function operationParams(request: StartRequest): string {
-  if (request.type === 'start_slot') return JSON.stringify({ project_id: request.project_id, worktree_id: request.worktree_id, provider_selection: request.provider_selection });
+  if (request.type === 'start_slot') return JSON.stringify({ project_id: request.project_id, worktree_id: request.worktree_id,
+    provider_selection: request.provider_selection, model_choice: request.model_choice, expected_default: request.expected_default });
   return JSON.stringify({ session_id: request.session_id, slot_id: request.slot_id });
 }
 
@@ -414,6 +416,15 @@ export class Supervisor {
       ? await this.worktrees.target(ownerId, request.project_id, request.worktree_id, signal) : undefined;
     if (this.shuttingDown || signal?.aborted) throw new DeckError('stale');
     this.journal.assertOwner(ownerId);
+    let selection: LaunchSelection = {};
+    if (request.type === 'start_slot' && !source) {
+      const saved = this.journal.checkProject(request.project_id).modelDefault;
+      if (saved || request.expected_default || request.model_choice || request.provider_selection) {
+        selection = await resolveLaunch(this.agentDir, request, saved);
+        if (this.shuttingDown || signal?.aborted) throw new DeckError('stale');
+        this.journal.assertOwner(ownerId);
+      }
+    }
     const plan = request.type === 'start_slot' ? this.journal.prepareStart(request.project_id, target?.workspace)
       : this.journal.prepareResume(request);
     if (source) {
@@ -429,7 +440,7 @@ export class Supervisor {
     let runtime: Runtime | undefined;
     try {
       runtime = this.spawnRuntime(plan, runtimeId, ownerId);
-      const claim = await this.establishSession(runtime, plan, request.type==='start_slot'?request.provider_selection:undefined);
+      const claim = await this.establishSession(runtime, plan, selection);
       return this.completeStart(runtime, plan, claim, request.request_id);
     } catch (error) {
       if (runtime?.stopPromise) await runtime.stopPromise.catch(() => undefined);
@@ -478,9 +489,9 @@ export class Supervisor {
     return runtime;
   }
 
-  private async establishSession(runtime: Runtime, plan: StartPlan, providerSelection?: import('@pi-deck/protocol/control').ProviderSelection): Promise<SessionFile> {
+  private async establishSession(runtime: Runtime, plan: StartPlan, selection: LaunchSelection): Promise<SessionFile> {
     const init: ParentMessage = {
-      type: 'init', providerSelection,
+      type: 'init', ...selection,
       cwd: plan.workspace?.cwd ?? plan.project.cwd,
       agentDir: this.agentDir,
       sessionId: plan.sessionId,

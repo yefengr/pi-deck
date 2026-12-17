@@ -1,4 +1,4 @@
-import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type SlotSummary, type WorktreePage, type WorktreeSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectModelChoice, type ProjectSummary, type SlotSummary, type WorktreePage, type WorktreeSummary } from "@pi-deck/protocol/control";
 import type { DeviceState, Endpoint, OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { OwnerKeyPair } from "@/lib/pi-deck/types";
@@ -64,6 +64,7 @@ export type RelaySceneOptions = {
   studioSlots?: readonly SlotSummary[];
   start?: "waiting" | "rejected" | "unconfirmed";
   allOffline?: boolean;
+  projectDefault?: ProjectModelChoice;
 };
 export type DeviceSceneHistory = "offline" | "session-actions";
 
@@ -103,6 +104,7 @@ export class DeviceSceneRelay {
   private readonly listeners = new Map<string, Set<Listener>>();
   private readonly options = DeviceSceneRelay.options;
   private slots = [...(this.options.slots ?? [])];
+  private projectDefault = this.options.projectDefault;
 
   constructor(options: { identity: OwnerKeyPair }) {
     this.ownerId = publicKeyToRelayId(options.identity.publicKey);
@@ -190,7 +192,7 @@ export class DeviceSceneRelay {
         return { ...ok, type: "list_slots_result", result: { items: primary ? this.slots : [...(this.options.studioSlots ?? [])] } };
       case "start_slot": {
         if (this.options.start === "waiting") return;
-        if (this.options.start === "rejected") return { ...head, type: "start_slot_result", status: "error", error: { code: "missing_credentials" } };
+        if (this.options.start === "rejected") return { ...head, type: "start_slot_result", status: "error", error: { code: "runtime_error" } };
         const slot = this.updateSlot({ slot_id: STARTED_ID, project_id: request.project_id, session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee06", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee07", state: "ready" });
         return { ...ok, type: "start_slot_result", result: { operation: request.type, slot } };
       }
@@ -205,12 +207,25 @@ export class DeviceSceneRelay {
         if (!slot) return { ...head, type: "stop_slot_result", status: "error", error: { code: "not_found" } };
         return { ...ok, type: "stop_slot_result", result: this.updateSlot({ slot_id: slot.slot_id, project_id: slot.project_id, session_id: slot.session_id, state: "stopped" }) };
       }
+      case "provider_manage": {
+        const operation = request.operation;
+        if (!this.options.projectDefault || !primary || request.project_id !== PROJECT.project_id) return;
+        if (operation.kind === "save_default") {
+          this.projectDefault = operation.choice;
+          return { ...ok, type: "provider_manage_result", result: { projectDefault: operation.choice } };
+        }
+        if (operation.kind === "read") return { ...ok, type: "provider_manage_result", result: { snapshot: {
+          revision: "a".repeat(64), projectDefault: this.projectDefault, groups: [], providers: [], codexAccounts: [], catalog: [],
+        } } };
+        return;
+      }
       case "get_operation_result":
         return { ...head, type: "get_operation_result_result", status: "error", error: { code: "not_found" } };
       default: {
         const projects = !primary ? [STUDIO_PROJECT] : this.options.projects === "paged" ? [PROJECT, ...MORE_PROJECTS]
           : this.options.projects ? [] : [PROJECT];
-        return replyWithLaunchCatalog(request, projects.map(({ project_id }) => project_id));
+        return replyWithLaunchCatalog(request, projects.map(({ project_id }) => project_id),
+          request.type === "inspect_project_launch" && primary && request.project_id === PROJECT.project_id ? this.projectDefault : undefined);
       }
     }
   }

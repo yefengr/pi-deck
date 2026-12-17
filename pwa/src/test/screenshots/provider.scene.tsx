@@ -1,5 +1,6 @@
 import { page as browser, userEvent } from 'vitest/browser';
 import { expect } from 'vitest';
+import type { ProviderOperation, ProviderQuota, ProviderSnapshot } from '@pi-deck/protocol/control';
 import { ProviderManager } from '@/provider-manager';
 import { captureScene, prepareScene, sceneTest, renderScene } from './scenes';
 import { defaultSession, loginConversation, mountSessionWorkspace, ready } from './session-fixtures';
@@ -8,27 +9,27 @@ const id = (n: number) => `10000000-0000-4000-8000-00000000000${n}`;
 const model = {
   provider: 'pm',
   id: 'gpt-6.3-astra',
-  name: 'gpt-6.3-astra',
+  name: 'GPT-6.3 Astra',
   reasoning: true,
   context_window: 200000,
   vision: true,
 };
 const binding = { groupId: id(1), groupName: '日常开发', channel: '个人账号', imageAccount: '个人账号', stale: false };
 const codex = 'openai-codex';
-const route = { provider: codex, modelId: model.id };
+const route = { provider: codex, accountId: id(5), modelId: model.id };
 const api = { provider: 'openai', providerId: id(6), modelId: model.id };
-const snapshot = {
+const snapshot: ProviderSnapshot = {
   revision: 'a'.repeat(64),
   activeGroupId: id(1),
   groups: [
     {
       id: id(1),
       name: '日常开发',
-      codexAccountId: id(5),
-      routes: [route, { ...route, modelId: 'gpt-6-luna' }, { ...api, modelId: 'gpt-5-mini' }],
+      imageAccountId: id(5),
+      routes: [route, { ...route, accountId: id(7), modelId: 'gpt-6.2-sol' }, { ...api, modelId: 'gpt-5-mini' }, { provider: 'deepseek', providerId: id(9), modelId: 'deepseek-flash' }],
     },
     { id: id(2), name: '按量计费', routes: [api] },
-    { id: id(3), name: '团队订阅', codexAccountId: id(7), routes: [route] },
+    { id: id(3), name: '团队订阅', imageAccountId: id(7), routes: [{ ...route, accountId: id(7) }] },
     { id: id(4), name: '文档润色', routes: [{ ...api, modelId: 'gpt-5-mini' }] },
   ],
   codexAccounts: [
@@ -36,29 +37,38 @@ const snapshot = {
     { id: id(7), name: '团队账号', configured: true },
     { id: id(8), name: '备用账号', configured: false },
   ],
-  providers: [{ id: id(6), provider: 'openai', name: '北辰 API', baseUrl: 'https://example.invalid/v1', configured: true }],
+  providers: [
+    { id: id(6), provider: 'openai', name: '北辰 API', baseUrl: 'https://example.invalid/v1', configured: true, quotaTemplate: 'sub2api' },
+    { id: id(9), provider: 'deepseek', name: 'DeepSeek 官方', baseUrl: 'https://deepseek.invalid', configured: true, quotaTemplate: 'deepseek' },
+  ],
   catalog: [
-    { provider: codex, modelId: 'gpt-6.1' },
-    { provider: 'openai', modelId: 'gpt-6.1' },
-    route,
-    { provider: codex, modelId: 'gpt-6-luna' },
-    { provider: 'openai', modelId: 'gpt-5-mini' },
-    { provider: 'openai', modelId: model.id },
+    { provider: codex, modelId: 'gpt-6.1', name: 'GPT-6.1' },
+    { provider: codex, modelId: model.id, name: model.name },
+    { provider: codex, modelId: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+    { provider: codex, modelId: 'gpt-6-luna', name: 'GPT-6 Luna' },
+    { provider: 'openai', modelId: 'gpt-5-mini', name: 'GPT-5 Mini' },
+    { provider: 'openai', modelId: model.id, name: model.name },
+    { provider: 'deepseek', modelId: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' },
   ],
 };
-const click = (name: string | RegExp) => browser.getByRole('button', { name, exact: typeof name === 'string' }).click({ timeout: 3000 });
+const button = (name: string | RegExp) => browser.getByRole('button', { name, exact: typeof name === 'string' });
+const click = (name: string | RegExp) => button(name).click({ timeout: 3000 });
+const panel = () => browser.getByRole('region', { name: '模型与思考', exact: true });
 for (const layout of ['desktop', 'mobile'] as const) {
   const dark = layout === 'mobile';
   sceneTest(layout, '模型面板和分组始终留在会话中', async () => {
-    await mountSessionWorkspace(layout, { dark, providers: { snapshot, model, binding } });
+    await mountSessionWorkspace(layout, { dark, largeText: dark, providers: { snapshot, model, binding } });
     const channel = await defaultSession();
     await ready(channel, loginConversation());
     await click(/^模型与思考设置/);
-    await expect.element(browser.getByRole('button', { name: /切换分组.*个人账号/ })).toBeVisible();
+    await expect.element(button(/切换分组.*日常开发/)).toBeVisible();
+    await expect.element(panel().getByRole('slider', { name: '思考级别', exact: true })).toHaveAttribute('aria-valuetext', 'medium');
+    await expect.element(button(/^模型与思考设置/)).toHaveTextContent(model.name);
     if (dark) await captureScene('mobile-provider-panel');
     else await captureScene('desktop-provider-panel');
     const manage = browser.getByRole('button', { name: '管理', exact: true });
-    expect((await manage.findElement()).closest('.pm-heading')?.textContent).toContain('模型与思考');
+    await expect.element(manage).toBeVisible();
+    expect(panel().element().contains(manage.element())).toBe(true);
     await click(/^切换分组/);
     await expect.element(browser.getByRole('button', { name: /按量计费.*北辰 API/ })).toBeVisible();
     expect(document.querySelector('[role=dialog]')).toBeNull();
@@ -66,9 +76,11 @@ for (const layout of ['desktop', 'mobile'] as const) {
     else await captureScene('desktop-provider-switch');
     await click(/^文档润色/);
     await click('选择模型');
-    await expect.element(browser.getByRole('button', { name: /gpt-6.3-astra.*个人账号/ })).toBeVisible();
+    const current = button(/GPT-6.3 Astra.*个人账号 · Codex 订阅/);
+    await expect.element(current).toHaveAttribute('aria-pressed', 'true');
     expect(channel.frames.some((frame) => frame.type === 'provider_select')).toBe(false);
-    await click('返回');
+    await click('收起模型列表');
+    await expect.element(panel()).toBeVisible();
     await click(/^切换分组/);
     await click(/^按量计费/);
     expect(document.querySelector('[role=dialog]')).toBeNull();
@@ -76,9 +88,10 @@ for (const layout of ['desktop', 'mobile'] as const) {
       { provider_selection: { groupId: id(2), revision: snapshot.revision } },
     ]);
   });
-  sceneTest(layout, '分组详情、搜索和选择线路，取消绑定不写入', async () => {
+  sceneTest(layout, '分组详情、按来源多选、只读关联与共享修改保护', async () => {
     await prepareScene(layout, { appearance: dark ? 'dark' : 'light' });
-    const writes: unknown[] = [];
+    const data = structuredClone(snapshot);
+    const writes: ProviderOperation[] = [];
     await renderScene(
       <div className="pwa-root">
         <ProviderManager
@@ -91,7 +104,11 @@ for (const layout of ['desktop', 'mobile'] as const) {
           select={async () => {}}
           execute={async (op) => {
             if (op.kind !== 'read') writes.push(op);
-            return { snapshot };
+            if (op.kind === 'update' && op.mutation.kind === 'add_routes') {
+              const { id, provider, accountId, providerId, modelIds } = op.mutation;
+              data.groups.find(group => group.id === id)?.routes.push(...modelIds.map(modelId => ({ provider, accountId, providerId, modelId })));
+            }
+            return { snapshot: structuredClone(data) };
           }}
         />
       </div>,
@@ -100,6 +117,8 @@ for (const layout of ['desktop', 'mobile'] as const) {
     if (dark) await captureScene('mobile-provider-manager');
     else await captureScene('desktop-provider-manager');
     await click(/^日常开发/);
+    await expect.element(button(/^生图账号.*个人账号/)).toBeVisible();
+    await expect.element(button(/^GPT-6.2 Sol.*团队账号/)).toBeVisible();
     if (dark) await captureScene('mobile-provider-detail');
     else await captureScene('desktop-provider-detail');
     await click('删除分组');
@@ -108,42 +127,64 @@ for (const layout of ['desktop', 'mobile'] as const) {
     expect(writes).toEqual([]);
     await click('返回');
     await click(/^按量计费/);
+    await click(/^GPT-6.3 Astra/);
+    await expect.element(button(/^北辰 API/)).toHaveAttribute('aria-pressed', 'true');
+    if (dark) await captureScene('mobile-provider-route');
+    else await captureScene('desktop-provider-route');
+    await click(/^个人账号/);
+    await expect.element(browser.getByRole('dialog', { name: '更换模型线路' })).toBeVisible();
+    await click('取消');
+    await expect.element(button(/^个人账号/)).toHaveFocus();
+    expect(writes).toEqual([]);
+    await click('返回');
     await click('添加模型');
+    await expect.element(button(/^备用账号/)).toBeDisabled();
+    if (dark) await captureScene('mobile-provider-source');
+    else await captureScene('desktop-provider-source');
+    await click(/^个人账号/);
     const search = browser.getByRole('searchbox');
     await search.fill('不存在');
     await expect.element(browser.getByText('没有匹配的模型')).toBeVisible();
-    await search.fill('北辰');
-    await expect.element(browser.getByRole('button', { name: /gpt-6.3-astra/ })).not.toBeInTheDocument();
+    await search.fill('astra');
+    await expect.element(button(/^GPT-6.3 Astra.*已在组内.*北辰 API/)).toBeDisabled();
     await search.fill('');
+    await expect.element(button(/^GPT-5 Mini/)).not.toBeInTheDocument();
+    await click('GPT-6.1');
+    await click('返回');
+    expect(writes).toEqual([]);
+    await click(/^团队账号/);
+    await expect.element(button('添加已选模型（0）')).toBeDisabled();
+    await click('GPT-6.1');
+    await click('GPT-6 Luna');
     if (dark) await captureScene('mobile-provider-search');
     else await captureScene('desktop-provider-search');
-    await click(/^gpt-6.1/);
-    if (dark) await captureScene('mobile-provider-route');
-    else await captureScene('desktop-provider-route');
-    await click(/^Codex 订阅/);
-    await browser.getByRole('combobox', { name: 'Codex 账号' }).selectOptions(id(5));
-    await click('取消');
-    expect(writes).toEqual([]);
-    await click(/^Codex 订阅/);
-    await click('确认');
+    await click('添加已选模型（2）');
     expect(writes).toEqual([
       {
-        kind: 'update',
-        revision: snapshot.revision,
-        mutation: { kind: 'set_route', id: id(2), provider: codex, modelId: 'gpt-6.1', accountId: id(5) },
+        kind: 'update', revision: snapshot.revision,
+        mutation: { kind: 'add_routes', id: id(2), provider: codex, modelIds: ['gpt-6.1', 'gpt-6-luna'], accountId: id(7) },
       },
     ]);
+    await expect.element(button(/^GPT-6 Luna.*团队账号/)).toBeVisible();
     await click('返回');
     await click('供应商与账号');
     if (dark) await captureScene('mobile-provider-accounts');
     else await captureScene('desktop-provider-accounts');
-    await click(/^北辰 API/);
-    await click(/^按量计费/);
+    await click(/^个人账号/);
+    const linked = browser.getByRole('region', { name: '关联分组' });
+    await expect.element(linked.getByText('GPT-6.3 Astra · 生图', { exact: true })).toBeVisible();
+    await expect.element(linked.getByRole('button', { name: /^日常开发/ })).not.toBeInTheDocument();
+    if (dark) await captureScene('mobile-provider-linked');
+    else await captureScene('desktop-provider-linked');
     await click('返回');
+    await click(/^北辰 API/);
+    await expect.element(linked).toHaveTextContent('按量计费');
+    await expect.element(linked.getByText('GPT-6.3 Astra', { exact: true })).toBeVisible();
+    await expect.element(linked.getByRole('button', { name: /^按量计费/ })).not.toBeInTheDocument();
     await click('删除供应商');
     await expect.element(browser.getByText(/请先解除以下分组的引用/)).toBeVisible();
     await click('取消');
-    await click('编辑供应商');
+    await click(/^编辑供应商/);
     await expect.element(browser.getByText('修改共享供应商')).toBeVisible();
     await click('继续');
     await browser.getByRole('textbox', { name: 'Base URL' }).fill('http://fixture.invalid/v1');
@@ -151,7 +192,41 @@ for (const layout of ['desktop', 'mobile'] as const) {
     await expect.element(browser.getByRole('alert')).toHaveTextContent('未使用 HTTPS');
     expect(writes).toHaveLength(1);
     await click('仍然保存');
-    expect(writes[1]).toMatchObject({ mutation: { kind: 'edit_provider', baseUrl: 'http://fixture.invalid/v1' } });
+    expect(writes[1]).toMatchObject({ mutation: { kind: 'edit_provider', baseUrl: 'http://fixture.invalid/v1', quotaTemplate: 'sub2api' } });
+  });
+  sceneTest(layout, '会话额度按需显示，单项刷新失败不保留旧余额', async () => {
+    const calls: { groupId: string; refresh: boolean }[] = [];
+    const demoQuotas: ProviderQuota[] = [
+      { id: id(5), name: '个人账号', value: { kind: 'codex', windows: [{ period: '5h', remainingPercent: 92 }, { period: 'week', remainingPercent: 68 }] } },
+      { id: id(7), name: '团队账号', value: { kind: 'codex', windows: [{ period: 'week', remainingPercent: 17 }] } },
+      { id: id(9), name: 'DeepSeek 官方', value: { kind: 'deepseek', balances: [{ currency: 'CNY', balance: 36.5 }] } },
+      { id: id(6), name: '北辰 API', value: { kind: 'sub2api', plan: '开发套餐', currency: 'USD', balance: 21.5 } },
+    ];
+    await mountSessionWorkspace(layout, { dark, providers: { snapshot, model, binding, quotas: (groupId, refresh) => {
+      calls.push({ groupId, refresh });
+      return refresh ? demoQuotas.map(entry => entry.id === id(6) ? { ...entry, value: { kind: 'failed' } } : entry) : demoQuotas;
+    } } });
+    await ready(await defaultSession(), loginConversation());
+    if (dark) {
+      expect(calls).toEqual([]);
+      await click('会话状态');
+    }
+    const quotas = browser.getByRole('region', { name: '供应商额度', exact: true });
+    await expect.poll(() => calls, { timeout: 3000 }).toEqual([{ groupId: id(1), refresh: false }]);
+    // 钱包金额还包含给读屏器的「钱包余额」前缀。
+    await expect.element(quotas.getByText(/21\.5 USD$/), { timeout: 3000 }).toBeVisible();
+    expect(quotas.getByText('个人账号', { exact: true }).elements()).toHaveLength(1);
+    if (dark) {
+      quotas.element().scrollIntoView({ block: 'end', behavior: 'instant' });
+      await captureScene('mobile-provider-quota', { settleSelector: '.pwa-session-status-drawer' });
+    } else await captureScene('desktop-provider-quota');
+    await quotas.getByRole('button', { name: '刷新额度', exact: true }).click();
+    await expect.element(quotas.getByText('查询失败', { exact: true })).toBeVisible();
+    await expect.element(quotas.getByText(/21\.5 USD$/)).not.toBeInTheDocument();
+    await expect.element(quotas.getByText('36.5 CNY', { exact: true })).toBeVisible();
+    expect(calls).toEqual([{ groupId: id(1), refresh: false }, { groupId: id(1), refresh: true }]);
+    if (dark) await captureScene('mobile-provider-quota-failed', { settleSelector: '.pwa-session-status-drawer' });
+    else await captureScene('desktop-provider-quota-failed');
   });
   sceneTest(layout, '设备码返回前关闭或卸载会取消原请求', async () => {
     await prepareScene(layout);

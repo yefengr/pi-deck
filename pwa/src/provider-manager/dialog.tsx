@@ -2,9 +2,15 @@ import { Button, Modal, NativeSelect, Stack, TextInput } from '@mantine/core';
 import { useState, type ReactNode } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { useLabels, type Group } from './routes';
-import type { ProviderResult } from '@pi-deck/protocol/control';
+import { quotaTemplateSchema, type ProviderResult, type QuotaTemplate } from '@pi-deck/protocol/control';
 
 type Authorization = Extract<ProviderResult, { authorization: unknown }>['authorization'];
+
+export function useQuotaLabel() {
+  const { text } = useLabels();
+  return (template?: QuotaTemplate) => template === 'deepseek' ? text('DeepSeek 官方', 'DeepSeek official')
+    : template === 'sub2api' ? 'Sub2API' : text('不启用', 'Disabled');
+}
 
 export function SharedGroups({ groups }: { groups: Group[] }) {
   const { text, models } = useLabels();
@@ -52,9 +58,10 @@ export type Prompt = {
   label?: string;
   value?: string;
   required?: boolean;
+  quota?: { value?: QuotaTemplate };
   danger?: boolean;
   action?: string;
-  confirm?: (input: { name: string; url: string; key: string; choice: string }) => void;
+  confirm?: (input: { name: string; url: string; key: string; choice: string; quotaTemplate?: QuotaTemplate }) => void;
 };
 export function ProviderDialog({
   auth,
@@ -107,6 +114,7 @@ function DialogForm({ prompt: p, close, opened, saving, error }: { prompt: Promp
   const { t } = useI18n();
   const { text } = useLabels();
   const [warning, warn] = useState('');
+  const quotaLabel = useQuotaLabel();
   return (
     <form
       inert={!opened}
@@ -121,7 +129,8 @@ function DialogForm({ prompt: p, close, opened, saving, error }: { prompt: Promp
           const url = new URL(destination);
           if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return warn(destination);
         }
-        p.confirm?.({ name: field('name'), url: field('url'), key: field('secret'), choice: field('choice') });
+        p.confirm?.({ name: field('name'), url: field('url'), key: field('secret'), choice: field('choice'),
+          quotaTemplate: quotaTemplateSchema.safeParse(field('quotaTemplate')).data });
       }}
     >
       <Stack gap="sm">
@@ -130,6 +139,10 @@ function DialogForm({ prompt: p, close, opened, saving, error }: { prompt: Promp
         {p.options && <NativeSelect name="choice" label={p.label} data={p.options} defaultValue={p.value} required={p.required} />}
         {p.url !== undefined && <TextInput label="Base URL" name="url" type="url" required defaultValue={p.url} onChange={() => warn('')} />}
         {p.keyInput && <TextInput label="API Key" name="secret" type="password" autoComplete="new-password" required maxLength={8192} />}
+        {p.quota && <NativeSelect name="quotaTemplate" label={text('余额查询模板', 'Quota lookup template')}
+          description={text('复用 API Key，仅在会话状态中显示余额。', 'Uses the API Key. Balances appear only in session status.')}
+          defaultValue={p.quota.value ?? ''}
+          data={[{ value: '', label: quotaLabel() }, ...quotaTemplateSchema.options.map((value) => ({ value, label: quotaLabel(value) }))]} />}
         {warning && (
           <div role="alert">
             {text(`未使用 HTTPS，发送给 ${new URL(warning).host} 的 API Key 可能被明文传输。`, `API Key may be sent in plain text to ${new URL(warning).host}.`)}

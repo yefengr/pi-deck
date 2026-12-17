@@ -81,7 +81,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 ### 3.3 实时会话与精确投递证明
 
 1. **历史与实时分离**：握手（`session_hello` → `session_ready`）携带 `session_id`、`leaf_id`、`head_seq` 与能力位；历史由 `TimelineHistoryPager` 按密排 `event_seq` 分页同步并支持超大分片，实时输出经有界队列推送，背压过载时下发 `reset` 引导重同步。
-2. **首条消息交接**：只在本次启动／恢复收到与原意图匹配的直接成功回包，而且设备、槽位端点、运行代、`session_id` 和 Session 发送门槛均匹配时，才沿用现有发送路径交接一次；若用户在新会话手动预设了模型或思考档位，先核对真实 `action_ok` / `models_list.current` 回执，含冷草稿附件时须等附件能力确认并整批原子移交，直到进入投递账本（`handled`）才清空新会话草稿源。尚未接管时，超时、离开、配置回执失败或身份不符等情况保留完整草稿与原件，等待用户确认；接管后按普通投递处理，不恢复为可重发草稿。
+2. **首条消息交接**：只在本次启动／恢复收到与原意图匹配的直接成功回包，而且设备、槽位端点、运行代、`session_id` 和 Session 发送门槛均匹配时，才沿用现有发送路径交接一次；若首发带手选组合或已预览的项目默认，先核对 `action_ok` / `models_list` 返回的模型、档位和实际分组，含冷草稿附件时须等附件能力确认并整批原子移交，直到进入投递账本（`handled`）才清空新会话草稿源。尚未接管时，超时、离开、配置回执失败或身份不符等情况保留完整草稿与原件，等待用户确认；接管后按普通投递处理，不恢复为可重发草稿。
 3. **控制结果与投递回执分离**：启动／恢复结果未知时不自动重发，只由同一设备和认证 Owner 使用原请求 ID 查询 `get_operation_result`。查询只结算并刷新列表，所附槽位不是操作完成快照，也不是投递凭据。收到 `user_message` 后，Host 先写入私有 `DeliveryJournal`；仅在观察到公开 SDK 事件对应的原生用户记录落地后才返回 `committed`。无法证明时保守报告 `unknown_delivery`，日志满额或损坏时拒绝新投递而不淘汰既有幂等记录。
 4. **空闲直投与真实排队**：Worker 空闲且等待队列为空时，普通 `user_message` 直接预约 `inFlight`，只向发起 Owner 广播一次 `editable: false` 的在途快照，不先显示为可编辑队列项。真实忙队列仍按 FIFO 从 `editable: true` 进入 `false`、再从快照清除；快照不是投递确认。
 5. **扩展兜底与多 Owner 隔离**：各 Owner 的排队消息、撤回编辑和私有回执彼此隔离；当前无界面 Worker 通过 `safeUi()` 安全取消未接入远程交互的扩展弹窗并通知发起方（详见 [路线图](ROADMAP.md) 阶段 B）。
@@ -91,9 +91,11 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ### 3.4 供应商与会话分组
 
-Host 锁定 `@yefengr/pi-provider-manager`。Worker 始终注册受管入口，发现与重载时按包名排除全局和项目重复安装。独立 Pi 使用同包的 TUI 入口。配置根内的 `provider-manager.json` V3、`auth.json` 的 `pm-<UUID>` 槽及原生分支里的 `provider-manager.selection` 分别保存共享定义、凭据和会话选择。选择不会写入其他会话。Codex 订阅仅通过 `pm/` 和组内账号使用，包括生图。
+Host 锁定 `@yefengr/pi-provider-manager`。Worker 始终注册受管入口，发现与重载时按包名排除全局和项目重复安装。独立 Pi 使用同包的 TUI 入口。配置根内的 `provider-manager.json` V4、`auth.json` 的 `pm-<UUID>` 槽及原生分支里的 `provider-manager.selection` 分别保存共享定义、凭据和会话选择。每个 `pm/` 模型绑定一条 API 线路或一个 Codex 账号。内部线路只处理该模型的聊天请求；生图单独按组绑定，缺少授权时不借用聊天凭据。
 
-冷查询离线读取目录并按项目范围解析。Control 可在零 Worker 时配置供应商。Worker 核对预选和当前分支，Session 操作校验会话与叶节点，切组后通过状态订阅同步实际绑定。线路失效时需重新应用分组。
+冷查询离线读取目录并按项目范围解析。Control 可在零 Worker 时配置供应商。Host 在私有项目记录中保存星标组合及线路身份摘要，不写 Pi 默认设置。PWA 按电脑、配对时间和项目缓存预览；首发按手选、项目默认、Pi 默认的顺序解析，Host 复核目标，Worker 核对实际绑定、模型与思考档位，不匹配则阻止投递。重载与恢复以原生分支为准。Session 操作校验会话与叶节点，切组后通过状态订阅同步实际绑定。
+
+实时会话状态可见时，PWA 按当前组请求额度。Host 按账号或供应商去重（含独立生图账号），只访问固定官方接口或配置的 Sub2API 公网 HTTPS 目标，不跟随重定向。成功结果在 Host 内存缓存 5 分钟，按配置版本、模板、目标及凭据隔离。强刷失败不保留旧值，PWA 不持久化余额或认证材料。
 
 ### 3.5 PWA 本地状态
 

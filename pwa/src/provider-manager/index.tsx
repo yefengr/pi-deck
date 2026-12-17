@@ -2,12 +2,15 @@ import { Drawer } from '@mantine/core';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useManagerTransition } from './use-manager-transition';
 import { useProviderOperations } from './use-provider-operations';
-import { ChevronLeft, Copy, Cpu, KeyRound, Pencil, Plus, Server, Trash2, UserRound, X } from 'lucide-react';
+import { ChevronLeft, Copy, Cpu, Image, KeyRound, Pencil, Plus, Server, Trash2, UserRound, X } from 'lucide-react';
 import type { ProviderBinding, ProviderOperation, ProviderSelection, ProviderMutation, ProviderResult } from '@pi-deck/protocol/control';
 import { useI18n } from '@/lib/i18n';
 import { PWA_DRAWER_EASE, pwaDrawerTransitions, usePwaMotionDuration } from '@/components/pwa/use-pwa-motion';
-import { ProviderDialog, SharedGroups, type Prompt } from './dialog';
-import { Row, Routes, codex, apiType, useLabels, type Group, type Route } from './routes';
+import { ProviderDialog, SharedGroups, useQuotaLabel, type Prompt } from './dialog';
+import {
+  AddModels, AddSources, EditRoute, ImageAccounts, Row, apiType, codex, findSource, routeName, sourceOf, usesSource,
+  useLabels, useSourceLabels, type Group, type Person, type Route, type Source,
+} from './routes';
 import './manager.css';
 
 export type Page = 'groups' | 'providers';
@@ -22,11 +25,13 @@ type Props = {
   busy: boolean;
   onChooseModel?: () => void;
 };
-type View = { group?: string; person?: string; search?: boolean; model?: string; query?: string };
+type View = { group?: string; person?: Source; add?: true; source?: Source; image?: true; model?: string; query?: string };
 
 export function ProviderManager({ page, computer, close, execute, select, model, binding, busy, onChooseModel }: Props) {
   const { t } = useI18n();
-  const { text, subscription, missing, models, groups: count, current: currentLabel, defaultGroup } = useLabels();
+  const { text, missing, models, groups: count, current: currentLabel, defaultGroup } = useLabels();
+  const { type, configured, channel } = useSourceLabels();
+  const quotaLabel = useQuotaLabel();
   const [tab, setTab] = useState(page);
   const [stack, setStack] = useState<View[]>([{}]);
   const { body, leaving, capture } = useManagerTransition(stack.length, tab);
@@ -45,18 +50,18 @@ export function ProviderManager({ page, computer, close, execute, select, model,
   const view = stack[stack.length - 1];
   const groups = snapshot?.groups ?? [];
   const people = [...(snapshot?.providers ?? []), ...(snapshot?.codexAccounts ?? [])];
-  const person = people.find((p) => p.id === view.person);
-  const api = snapshot?.providers.find((p) => p.id === view.person);
+  const person = view.person && findSource(snapshot, view.person);
+  const api = person && 'provider' in person ? person : undefined;
   const group = groups.find((g) => g.id === view.group);
-  const account = snapshot?.codexAccounts.find((a) => a.id === group?.codexAccountId);
+  const account = snapshot?.codexAccounts.find((a) => a.id === group?.imageAccountId);
   const current = binding === undefined ? snapshot?.activeGroupId : binding.groupId;
   const active = !!group && current === group.id;
   const isDefault = !!group && snapshot?.activeGroupId === group.id;
   const managed = active && model?.provider === 'pm';
-  const refs = (id: string) => groups.filter((g) => g.codexAccountId === id || g.routes.some((r) => r.providerId === id));
-  const used = person ? refs(person.id) : [];
-  const channel = (r: Route) =>
-    r.providerId ? `API Key · ${people.find((p) => p.id === r.providerId)?.name ?? missing}` : `${subscription} · ${account?.name ?? missing}`;
+  const refs = (source: Source) => groups.filter((g) =>
+    (source.accountId && g.imageAccountId === source.accountId) || g.routes.some((r) => usesSource(r, source)),
+  );
+  const used = view.person ? refs(view.person) : [];
   const query = view.query ?? '';
   const search = (value: string) => setStack([...stack.slice(0, -1), { ...view, query: value }]);
   function reset() {
@@ -73,7 +78,9 @@ export function ProviderManager({ page, computer, close, execute, select, model,
   const back = () => navigate(stack.slice(0, -1));
   const [origin, setOrigin] = useState<HTMLElement | null>(null);
   function ask(p: Prompt) {
-    if (!prompt && document.activeElement instanceof HTMLElement) setOrigin(document.activeElement);
+    // 多步弹窗共享首次触发点，下一步按钮会随表单卸载。
+    const target = document.activeElement;
+    if (target instanceof HTMLElement) setOrigin((previous) => previous ?? target);
     reset();
     setPrompt(p);
   }
@@ -110,13 +117,16 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       capture();
       setStack([stack[0]]);
     }
-    if (mutation.kind === 'set_route' || mutation.kind === 'remove_route') {
-      capture();
-      setStack(stack.slice(0, stack.findLastIndex((v) => v.group === mutation.id && !v.search && !v.model) + 1));
+    if (['set_route', 'remove_route', 'add_routes', 'bind_image'].includes(mutation.kind) && 'id' in mutation) {
+      const index = stack.findLastIndex((v) => v.group === mutation.id && !v.add && !v.image && !v.model);
+      if (index >= 0 && index < stack.length - 1) {
+        capture();
+        setStack(stack.slice(0, index + 1));
+      }
     }
   }
   function update(mutation: ProviderMutation) {
-    if (snapshot) void run({ kind: 'update', revision: snapshot.revision, mutation });
+    if (snapshot && !saving) void run({ kind: 'update', revision: snapshot.revision, mutation });
   }
   function block(body: string) {
     ask({ title: text('无法完成操作', 'Action unavailable'), body });
@@ -152,27 +162,20 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       confirm: ({ name }) => update(edit && source ? { kind: 'rename_group', id: source.id, name } : { kind: 'add_group', name, copyId: source?.id }),
     });
   }
-  function chooseAccount(g: Group, route?: Route) {
-    const mandatory = !!route || g.routes.some((r) => r.provider === codex);
-    const options = snapshot?.codexAccounts.filter((a) => a.configured).map((a) => ({ value: a.id, label: a.name })) ?? [];
-    if (mandatory && !options.length)
-      return block(text('请先在「供应商与账号」中添加或重新授权 Codex 账号。', 'Add or reauthorize a Codex account under Providers and accounts.'));
+  const images = text('生图账号', 'Image account');
+  function bindImage(g: Group, next: Person | null) {
+    if (g.imageAccountId === next?.id) return back();
     ask({
-      title: route ? text('绑定并保存线路', 'Bind and save route') : text('绑定账号', 'Bind account'),
-      body: `${g.name} · ${route?.modelId ?? ''} ${mandatory ? text('订阅与生图共用账号。移除订阅线路后才能解除绑定。', 'Chat and images share this account. Remove subscription routes before unbinding.') : text('可单独用于生图。', 'Can be used for images alone.')}`,
-      options: mandatory ? options : [{ value: '', label: missing }, ...options],
-      value: account?.id,
-      label: text('Codex 账号', 'Codex account'),
-      required: mandatory,
-      confirm: ({ choice }) =>
-        update(route ? { kind: 'set_route', id: g.id, ...route, accountId: choice } : { kind: 'bind_account', id: g.id, accountId: choice || null }),
+      title: text('修改生图账号', 'Change image account'),
+      body: text(`「${g.name}」的生图账号将改为「${next?.name ?? missing}」。共享此组的会话都会生效。`,
+        `Change the image account for ${g.name} to ${next?.name ?? missing}. This affects all sessions sharing this group.`),
+      confirm: () => update({ kind: 'bind_image', id: g.id, accountId: next?.id ?? null }),
     });
   }
   function groupDetail(g: Group) {
     const id = g.id;
-    const sub = g.routes.some((r) => !r.providerId);
     const remove = text('删除分组', 'Delete group');
-    const makeDefault = text('设为新会话默认', 'Set as default');
+    const makeDefault = text('设为默认分组', 'Set as default group');
     const route = g.routes.find((r) => r.modelId === model?.id);
     return (
       <>
@@ -183,42 +186,45 @@ export function ProviderManager({ page, computer, close, execute, select, model,
               active && binding?.stale
                 ? text('绑定已失效', 'Binding expired')
                 : active && route
-                  ? channel(route)
+                  ? channel(snapshot, route)
                   : text('不改变其他会话', 'Other sessions are unaffected')
             }
             disabled={busy || !g.routes.length}
             click={() => apply(g)}
           />
           <Row
-            icon={UserRound}
-            title={text('Codex 账号', 'Codex account')}
-            note={account?.name ?? missing}
-            sub={sub ? text('订阅模型和生图共用', 'Shared by subscription models and images') : text('可单独用于生图', 'Optional for images')}
-            click={() => chooseAccount(g)}
+            icon={Image}
+            title={images}
+            note={account ? `${account.name}${account.configured ? '' : ` · ${configured(account)}`}` : missing}
+            sub={text('独立于聊天模型', 'Independent of the chat model')}
+            click={() => push({ group: id, image: true })}
           />
         </section>
         <h3>
           {text('模型线路', 'Model routes')} · {g.routes.length}
-          <button onClick={() => push({ group: id, search: true })}>
+          <button onClick={() => push({ group: id, add: true })}>
             <Plus />
             {addModel}
           </button>
         </h3>
         <section>
           {g.routes.map((r) => (
-            <Row key={r.modelId} icon={Cpu} title={r.modelId} sub={channel(r)} click={() => push({ group: id, model: r.modelId })} />
+            <Row key={r.modelId} icon={Cpu} title={routeName(snapshot, r)} sub={channel(snapshot, r)} click={() => push({ group: id, model: r.modelId })} />
           ))}
         </section>
+        <p>{g.routes.length
+          ? text('每个模型只能出现一次。点已有模型可更换账号或供应商。', 'Each model has one route. Open an existing model to change its account or provider.')
+          : text('还没有模型，请先添加。', 'No models yet. Add a model first.')}</p>
         <h3>{text('分组设置', 'Group settings')}</h3>
         <section>
           <Row
-            title={isDefault ? text('新会话默认组', 'Default group') : makeDefault}
+            title={isDefault ? text('默认分组', 'Default group') : makeDefault}
             checked={isDefault}
             disabled={isDefault || !g.routes.length}
             click={() =>
               ask({
                 title: makeDefault,
-                body: text(`以后新会话默认使用「${g.name}」，不改变已有会话。`, `Use ${g.name} for new sessions only.`),
+                body: text(`「${g.name}」将成为默认分组，不改变已有会话或项目默认。`, `Use ${g.name} as the default group without changing existing sessions or project defaults.`),
                 confirm: () => update({ kind: 'default_group', id }),
               })
             }
@@ -244,15 +250,6 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       </>
     );
   }
-  const configured = (p: (typeof people)[number]) =>
-    'provider' in p
-      ? p.configured
-        ? text('已保存密钥', 'Key saved')
-        : text('未保存密钥', 'No key')
-      : p.configured
-        ? text('已授权', 'Authorized')
-        : text('未授权', 'Unauthorized');
-  const type = (p: (typeof people)[number]) => ('provider' in p ? `${apiType(String(p.provider))} · API Key` : subscription);
   const editApi = text('编辑供应商', 'Edit provider');
   const keyTitle = text('更新 API Key', 'Update API Key');
   function apiForm(edit = false, key = false) {
@@ -265,18 +262,19 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       name: key ? undefined : edit ? api?.name : '',
       url: key ? undefined : edit ? api?.baseUrl : '',
       keyInput: !edit || key,
+      quota: key ? undefined : { value: edit ? api?.quotaTemplate : undefined },
       destination: key ? api?.baseUrl : undefined,
       body:
         edit && !key
           ? text('修改地址后，已有密钥将发送至新地址。', 'Existing keys will be sent to the new address.')
           : text('新密钥经 Relay 提交到电脑。请确认信任此 Relay。', 'Only submit keys through a trusted Relay.'),
-      confirm: ({ name, url, choice, key: apiKey }) =>
+      confirm: ({ name, url, choice, key: apiKey, quotaTemplate }) =>
         update(
           edit && api
             ? key
               ? { kind: 'set_key', id: api.id, apiKey }
-              : { kind: 'edit_provider', id: api.id, name, baseUrl: url }
-            : { kind: 'add_provider', name, baseUrl: url, provider: choice, apiKey },
+              : { kind: 'edit_provider', id: api.id, name, baseUrl: url, ...(quotaTemplate && { quotaTemplate }) }
+            : { kind: 'add_provider', name, baseUrl: url, provider: choice, apiKey, ...(quotaTemplate && { quotaTemplate }) },
         ),
     });
   }
@@ -314,7 +312,9 @@ export function ProviderManager({ page, computer, close, execute, select, model,
     if (!used.length) return go();
     ask({ title: text('修改共享供应商', 'Edit shared provider'), body: <SharedGroups groups={used} />, action: text('继续', 'Continue'), confirm: go });
   }
-  function detail(p: (typeof people)[number]) {
+  function detail(p: Person) {
+    const source = sourceOf(p);
+    const linkedGroups = text('关联分组', 'Linked groups');
     const renameAccount = text('重命名账号', 'Rename account');
     const remove = api ? text('删除供应商', 'Delete provider') : text('删除账号', 'Delete account');
     return (
@@ -324,24 +324,25 @@ export function ProviderManager({ page, computer, close, execute, select, model,
         </section>
         <h3>{text('管理', 'Manage')}</h3>
         <section>
-          <Row icon={Pencil} title={api ? editApi : renameAccount} click={() => shared('edit')} />
+          <Row icon={Pencil} title={api ? editApi : renameAccount}
+            sub={api ? text(`余额查询：${quotaLabel(api.quotaTemplate)}`, `Quota lookup: ${quotaLabel(api.quotaTemplate)}`) : undefined}
+            click={() => shared('edit')} />
           <Row icon={KeyRound} title={api ? keyTitle : authorize} click={() => shared('key')} />
         </section>
         <h3>
-          {text('关联分组及模型', 'Linked groups and models')} · {used.length}
+          {linkedGroups} · {used.length}
         </h3>
-        <section>
-          {used.map((g) => (
-            <Row
-              key={g.id}
-              title={g.name}
-              sub={[...g.routes.filter((r) => (r.providerId ?? g.codexAccountId) === p.id).map((r) => r.modelId), g.codexAccountId === p.id && text('生图绑定', 'Images')]
-                .filter(Boolean)
-                .join(' · ')}
-              click={() => push({ group: g.id })}
-            />
-          ))}
-        </section>
+        {used.length ? (
+          <section aria-label={linkedGroups}>
+            {used.map((g) => (
+              <Row key={g.id} title={g.name}
+                sub={[
+                  ...g.routes.filter((r) => usesSource(r, source)).map((r) => routeName(snapshot, r)),
+                  source.accountId && source.accountId === g.imageAccountId && text('生图', 'Images'),
+                ].filter(Boolean).join(' · ')} />
+            ))}
+          </section>
+        ) : <p>{text('尚未关联任何分组', 'No linked groups yet')}</p>}
         <section>
           <Row
             icon={Trash2}
@@ -364,7 +365,16 @@ export function ProviderManager({ page, computer, close, execute, select, model,
   }
   const addModel = text('添加模型', 'Add model');
   const manager = text('供应商管理', 'Provider management');
-  const title = view.model ? text('选择线路', 'Choose route') : view.search ? addModel : (group?.name ?? person?.name ?? manager);
+  const route = group?.routes.find((r) => r.modelId === view.model);
+  const sourcePerson = view.source && findSource(snapshot, view.source);
+  const title = view.model ? (route ? routeName(snapshot, route) : view.model)
+    : view.image ? images
+    : view.source ? text('选择模型', 'Choose models')
+    : view.add ? text('选择供应商或账号', 'Choose provider or account')
+    : (group?.name ?? person?.name ?? manager);
+  const subtitle = view.add || view.image || view.model
+    ? [group?.name, view.model ? text('更换线路', 'Change route') : view.add && (sourcePerson?.name ?? addModel)].filter(Boolean).join(' · ')
+    : computer;
   const find = text('搜索名称、类型或凭据状态', 'Search name, type or credential status');
   const matches = people.filter((p) => [p.name, type(p), configured(p)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   function list() {
@@ -396,15 +406,17 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             </h3>
             <section>
               {groups.map((g) => {
-                const a = people.find((p) => p.id === g.codexAccountId);
-                const summary = g.routes.some((r) => !r.providerId)
-                  ? `Codex · ${a?.name ?? missing}`
-                  : [g.routes.length ? 'API Key' : '', a && text(`生图用${a.name}`, `Images: ${a.name}`)].filter(Boolean).join(' · ');
+                const accounts = new Set(g.routes.flatMap((r) => r.accountId ? [r.accountId] : [])).size;
+                const providers = new Set(g.routes.flatMap((r) => r.providerId ? [r.providerId] : [])).size;
                 return (
                   <Row
                     key={g.id}
                     title={g.name}
-                    sub={[models(g.routes.length), summary].filter(Boolean).join(' · ')}
+                    sub={[
+                      models(g.routes.length),
+                      accounts && text(`${accounts} 个订阅账号`, accounts === 1 ? '1 subscription account' : `${accounts} subscription accounts`),
+                      providers && text(`${providers} 家 API`, providers === 1 ? '1 API provider' : `${providers} API providers`),
+                    ].filter(Boolean).join(' · ')}
                     note={[current === g.id && currentLabel, snapshot?.activeGroupId === g.id && defaultGroup].filter(Boolean).join('\n')}
                     click={() => push({ group: g.id })}
                   />
@@ -424,8 +436,8 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             )}
             <p>
               {text(
-                '分组和线路由这台电脑上的会话共享。设为默认只影响新会话。',
-                'Sessions on this computer share groups and routes. The default only affects new sessions.',
+                '分组和线路由这台电脑上的会话共享。项目默认在「模型与思考」中单独设置。',
+                'Sessions on this computer share groups and routes. Set project defaults in Model and thinking.',
               )}
             </p>
             {!!groups.length && (
@@ -478,16 +490,17 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             </h3>
             <input type="search" aria-label={find} placeholder={find} value={query} onChange={(e) => search(e.target.value)} />
             <section>
-              {matches.map((p) => (
-                <Row
-                  key={p.id}
+              {matches.map((p) => {
+                const source = sourceOf(p);
+                return <Row
+                  key={`${source.provider}:${p.id}`}
                   icon={'provider' in p ? Server : UserRound}
                   title={p.name}
                   sub={`${type(p)} · ${configured(p)}`}
-                  note={count(refs(p.id).length)}
-                  click={() => push({ person: p.id })}
-                />
-              ))}
+                  note={count(refs(source).length)}
+                  click={() => push({ person: source })}
+                />;
+              })}
             </section>
             {!matches.length && <p>{text('暂无匹配的供应商或账号', 'No matching providers or accounts')}</p>}
             <p>{text('状态仅表示本地是否保存凭据，未联网验证可用性。', 'Credential status reflects local storage only, not online verification.')}</p>
@@ -496,7 +509,8 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       </>
     );
   }
-  const closeLayer = () => (prompt || auth ? cancel() : stack.length > 1 ? back() : dismiss());
+  const adding = !!view.source && saving;
+  const closeLayer = () => !adding && (prompt || auth ? cancel() : stack.length > 1 ? back() : dismiss());
   return (
     <Drawer.Root
       opened={opened}
@@ -516,7 +530,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       <Drawer.Content>
         <header className="pwa-topbar">
           {stack.length > 1 && (
-            <button aria-label={t.common.back} onClick={back}>
+            <button aria-label={t.common.back} disabled={adding} onClick={back}>
               <ChevronLeft />
             </button>
           )}
@@ -524,9 +538,9 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             <Drawer.Title ref={heading} tabIndex={-1}>
               {title}
             </Drawer.Title>
-            <small>{view.search || view.model ? group?.name : computer}</small>
+            <small>{subtitle}</small>
           </div>
-          <button aria-label={t.common.close} onClick={dismiss}>
+          <button aria-label={t.common.close} disabled={adding} onClick={dismiss}>
             <X />
           </button>
         </header>
@@ -541,35 +555,33 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             )}
             {!snapshot ? (
               !error && text('正在加载…', 'Loading…')
-            ) : group && (view.search || view.model) ? (
-              <Routes
-                snapshot={snapshot}
-                group={group}
-                model={view.model}
-                query={query}
-                search={search}
-                open={(model) => push({ group: group.id, model })}
-                choose={(route, name) =>
-                  !route.providerId && !account?.configured
-                    ? chooseAccount(group, route)
-                    : ask({
-                        title: text('保存线路', 'Save route'),
-                        body: `${group.name} · ${route.modelId} → ${name}${route.providerId ? '' : ' · ' + account?.name}`,
-                        action: text('保存线路', 'Save route'),
-                        confirm: () => update({ kind: 'set_route', id: group.id, ...route }),
-                      })
-                }
-                remove={() =>
-                  (managed && model?.id === view.model) || (isDefault && group.routes.length === 1)
-                    ? block(text('请先切换正在使用的模型，默认组需保留至少一条线路。', 'Switch away from the current model and keep a route in the default group.'))
-                    : ask({
-                        title: text('移除模型', 'Remove model'),
-                        danger: true,
-                        body: `${group.name} · ${view.model}`,
-                        confirm: () => update({ kind: 'remove_route', id: group.id, modelId: view.model! }),
-                      })
-                }
-              />
+            ) : group && view.image ? (
+              <ImageAccounts snapshot={snapshot} group={group} saving={saving} choose={(next) => bindImage(group, next)} />
+            ) : group && view.source ? (
+              <AddModels snapshot={snapshot} group={group} source={view.source} saving={saving} needsReview={!!error}
+                add={(source, modelIds) => update({ kind: 'add_routes', id: group.id, ...source, modelIds })} />
+            ) : group && view.add ? (
+              <AddSources snapshot={snapshot} group={group} choose={(source) => push({ group: group.id, add: true, source })} />
+            ) : group && view.model ? (
+              <EditRoute snapshot={snapshot} route={route} saving={saving}
+                choose={(next: Route, name) => ask({
+                  title: text('更换模型线路', 'Change model route'),
+                  body: text(`「${group.name}」中的 ${title} 将改用「${name}」。共享此组的会话都会受影响。`,
+                    `Switch ${title} in ${group.name} to ${name}. This affects all sessions sharing this group.`),
+                  action: text('更换', 'Change route'),
+                  confirm: () => update({ kind: 'set_route', id: group.id, ...next }),
+                })}
+                remove={() => {
+                  if (!route) return;
+                  if ((managed && model?.id === route.modelId) || (isDefault && group.routes.length === 1))
+                    return block(text('请先切换正在使用的模型，默认组需保留至少一条线路。', 'Switch away from the current model and keep a route in the default group.'));
+                  ask({
+                    title: text('移除模型', 'Remove model'),
+                    danger: true,
+                    body: `${group.name} · ${title}`,
+                    confirm: () => update({ kind: 'remove_route', id: group.id, modelId: route.modelId }),
+                  });
+                }} />
             ) : group ? (
               groupDetail(group)
             ) : person ? (

@@ -3,7 +3,8 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import type { LaunchWireModel } from "@pi-deck/protocol/control";
 import { ControlClient, ControlResponseError } from "../control/control-client";
-import { useProjectLaunchCatalog } from "./use-project-launch-catalog";
+import { previewKey, storePreview, useProjectLaunchCatalog } from "./use-project-launch-catalog";
+import { draftChoice, savedPreview, switchLevel } from './project-model-choice';
 
 type Catalog = ReturnType<typeof useProjectLaunchCatalog>;
 type Scope = Parameters<typeof useProjectLaunchCatalog>[0];
@@ -57,6 +58,61 @@ async function mount(initialScope: Scope, getClient: GetClient) {
   const screen = await render(tree(initialScope));
   return { state: () => state, select: (selected: Scope) => screen.rerender(tree(selected)) };
 }
+
+test('缓存只预览相同配对与项目，刷新不覆盖手选，失败不伪造失效', async () => {
+  const pairedAt = '2026-12-17T00:00:00Z';
+  const key = previewKey(scope.deviceId, scope.projectId, pairedAt);
+  const saved = { provider: 'test', modelId: 'cached', groupId: null, thinkingLevel: 'medium' as const };
+  const prior = { project_default: saved, default_model: model(saved.modelId), thinking_level: saved.thinkingLevel, has_commands: false };
+  const { client, inspect } = stubClient();
+  const refresh = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
+  inspect.mockReturnValueOnce(refresh.promise);
+  await storePreview(key, prior);
+  try {
+    const app = await mount({ ...scope, pairedAt }, () => client);
+    await vi.waitFor(() => expect(app.state()).toMatchObject({ launch: prior, launchStatus: 'loading' }));
+    const chosen = model('manual');
+    const preset = { key, model: chosen, overrides: { model: chosen, thinkingLevel: 'off' as const } };
+    await act(async () => { refresh.resolve({ project_default: saved, default_unavailable: true, has_commands: false }); });
+    const actual = draftChoice(app.state().launch, preset);
+    expect(actual.model).toEqual(chosen);
+    expect(actual.invalidDefault).toBeUndefined();
+    expect(actual.start).toEqual({ model_choice: { ...saved, modelId: chosen.id, thinkingLevel: 'off' } });
+    inspect.mockRejectedValue(new Error('offline'));
+    for (const target of [{ ...scope, pairedAt: 're-paired' }, { ...otherProject, pairedAt }]) {
+      await app.select(target);
+      await vi.waitFor(() => expect(app.state()).toMatchObject({ launch: null, launchStatus: 'error' }));
+    }
+    await storePreview(key, prior);
+    await app.select({ ...scope, pairedAt });
+    await vi.waitFor(() => expect(app.state()).toMatchObject({ launch: prior, launchStatus: 'error' }));
+  } finally { await storePreview(key, null); }
+});
+
+test('已确认的星标抢先于旧预览，在线会话的真实档位也能直接用于缓存', async () => {
+  const { client, inspect } = stubClient();
+  const launch = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
+  inspect.mockReturnValueOnce(launch.promise);
+  const app = await mount(scope, () => client);
+  const choice = { provider: 'test', modelId: 'confirmed', groupId: null, thinkingLevel: 'medium' as const };
+  const live = { id: 'confirmed', provider: 'test', name: 'Confirmed', reasoning: true, context_window: 1000, vision: false };
+  expect(savedPreview(choice, 'a'.repeat(64), live, undefined)).toBeUndefined();
+  const saved = savedPreview(choice, 'a'.repeat(64), live, ['off', 'medium'])!;
+  await act(async () => {
+    app.state().confirmPreview(saved);
+    launch.resolve({ default_model: model('old'), has_commands: true });
+  });
+  expect(app.state().launch).toMatchObject({ project_default: choice, default_model: { id: live.id, thinking_level: 'medium' } });
+  expect(draftChoice(app.state().launch, { key: '', overrides: {} }).start).toEqual({ expected_default: choice });
+});
+
+test('手选思考档位保留原值，不可用时先向上，再退到最高支持档', () => {
+  const next = { ...model('new'), available_thinking_levels: ['high', 'medium'] as LaunchWireModel['available_thinking_levels'] };
+  expect(switchLevel(next, 'medium')).toBe('medium');
+  expect(switchLevel(next, 'low')).toBe('medium');
+  expect(switchLevel(next, 'xhigh')).toBe('high');
+  expect(switchLevel(next, null)).toBe(next.thinking_level);
+});
 
 test("inspects on selection, loads both menus lazily, and caches even empty results", async () => {
   const { client, inspect, models, commands } = stubClient();

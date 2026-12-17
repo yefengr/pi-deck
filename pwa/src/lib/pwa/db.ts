@@ -5,6 +5,7 @@ import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { ACTIVE_DEVICE_SETTING, ACTIVE_ENDPOINT_SETTING_PREFIX } from "./active-selection-keys";
 
 export const RELAY_SETTING = "relay_url";
+export const PROJECT_MODEL_PREFIX = "project-model:";
 
 const DATABASE_NAME = "pi-deck";
 const DATABASE_OPEN_TIMEOUT_MS = 10000;
@@ -322,6 +323,7 @@ export async function removePwaDeviceData(deviceId: string, deviceRecordId: stri
   await db.transaction("rw", [db.devices, db.endpoints, db.projects, db.slots, db.events, db.sessions, db.settings, db.toolDetails], async () => {
     await Promise.all([
       db.devices.delete(deviceRecordId),
+      db.settings.where('key').startsWith(`${PROJECT_MODEL_PREFIX}${deviceId}:`).delete(),
       db.projects.where("deviceId").equals(deviceId).delete(),
       db.slots.where("deviceId").equals(deviceId).delete(),
       db.toolDetails.where("deviceId").equals(deviceId).delete(),
@@ -347,6 +349,7 @@ export async function clearPwaData(): Promise<void> {
       db.sessions.clear(),
       db.settings.delete(ACTIVE_DEVICE_SETTING),
       db.settings.where("key").startsWith(ACTIVE_ENDPOINT_SETTING_PREFIX).delete(),
+      db.settings.where('key').startsWith(PROJECT_MODEL_PREFIX).delete(),
     ]);
   });
 }

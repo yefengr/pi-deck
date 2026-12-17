@@ -2,6 +2,9 @@ import { expect, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { messagesFor } from "@/lib/i18n";
+import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
+import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
+import { previewTextSize, resetTextSizeStateForTest } from "@/lib/ui/text-size";
 import {
   DEMO_MAC, DEMO_PROJECT, DEMO_PROJECT_ID, DeviceSceneRelay, EXTRA_PROJECT, EXTRA_PROJECT_ID, OFFLINE_REPLY, OFFLINE_TITLE, RESUMED_PI, RUNNING,
   RUNNING_PI, seedDeviceScene, STOPPED, STUDIO_MAC, STUDIO_PROJECT_ID, STUDIO_PROJECT_NAME, STUDIO_READY, TRAVEL_MAC, worktreeSceneOptions, type DeviceSceneHistory, type RelaySceneOptions,
@@ -15,14 +18,11 @@ vi.mock("@/lib/pi-deck/relay-client", async () => ({ RelayClient: (await import(
 const copy = messagesFor("zh-CN");
 const noStartOrResume = (relay: DeviceSceneRelay) => expect(relay.requests.filter(({ type }) => type === "start_slot" || type === "resume_slot")).toHaveLength(0);
 
-async function expectLaunchModel(layout: SceneLayout, relay: DeviceSceneRelay, projectId: string) {
+async function expectLaunchModel(relay: DeviceSceneRelay, projectId: string) {
   await expect.poll(() => relay.requests.some((request) => request.type === "inspect_project_launch" && request.project_id === projectId)).toBe(true);
   const { name, thinking_level } = DEMO_LAUNCH_MODEL;
   const chip = page.getByRole("button", { name: copy.commands.modelChipLabel(name, thinking_level), exact: true });
-  await expect.element(chip.getByText(name, { exact: true })).toBeVisible();
-  const thinking = expect.element(chip.getByText(`· ${thinking_level}`, { exact: true }));
-  if (layout === "desktop") await thinking.toBeVisible();
-  else await thinking.not.toBeVisible();
+  await expect.element(chip).toHaveTextContent(new RegExp(`^${name}$`));
 }
 
 const desktopNavigation = () => page.getByRole("complementary", { name: copy.navigation.workspaceNavigation });
@@ -31,8 +31,13 @@ const managementPanel = (layout: SceneLayout) => page.getByRole("dialog", {
   exact: layout === "mobile",
 });
 
-async function mountApp(layout: SceneLayout, options: RelaySceneOptions & { dark?: boolean } = {}, history?: DeviceSceneHistory) {
+async function mountApp(layout: SceneLayout, options: RelaySceneOptions & { dark?: boolean; draft?: string; extraLarge?: boolean } = {}, history?: DeviceSceneHistory) {
   await prepareScene(layout, { appearance: options.dark ? "dark" : "light" });
+  if (options.draft) writeStoredDrafts({ [NEW_SESSION_DRAFT_KEY]: options.draft });
+  if (options.extraLarge) {
+    previewTextSize("xlarge");
+    onTestFinished(resetTextSizeStateForTest);
+  }
   DeviceSceneRelay.current = null;
   DeviceSceneRelay.options = options;
   const removeMeta = await seedDeviceScene(history);
@@ -73,7 +78,7 @@ sceneTest("desktop", "desktop-new-session-target：顶托盘独立选择电脑�
   await menu.getByTestId("chat-computer").filter({ hasText: STUDIO_MAC.nickname! }).click();
   await expect.element(computer).toHaveTextContent(STUDIO_MAC.nickname!);
   await expect.element(page.getByTestId("chat-target-project")).toHaveTextContent(STUDIO_PROJECT_NAME);
-  await expectLaunchModel("desktop", relay, STUDIO_PROJECT_ID);
+  await expectLaunchModel(relay, STUDIO_PROJECT_ID);
   await computer.click();
   await expect.element(menu.getByTestId("chat-computer").filter({ hasText: TRAVEL_MAC.nickname! })).toBeDisabled();
   await expect.element(menu.getByText(copy.devices.status.offline, { exact: true })).toBeVisible();
@@ -92,7 +97,7 @@ sceneTest("mobile", "移动端新会话可选择在线目标，离线电脑不�
   await menu.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
   await expect.element(computer).toHaveTextContent(DEMO_MAC.nickname!);
   await expect.element(page.getByTestId("chat-first-send")).toBeDisabled();
-  await expectLaunchModel("mobile", relay, DEMO_PROJECT_ID);
+  await expectLaunchModel(relay, DEMO_PROJECT_ID);
   const project = page.getByTestId("chat-target-project");
   await project.click();
   await expect.element(menu.getByTestId("chat-project").filter({ hasText: DEMO_PROJECT })).toBeEnabled();
@@ -109,7 +114,7 @@ async function openWorktreeScene(layout: SceneLayout) {
   relay.publishDiscovery();
   await page.getByTestId("chat-target-computer").click();
   await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
-  await expectLaunchModel(layout, relay, DEMO_PROJECT_ID);
+  await expectLaunchModel(relay, DEMO_PROJECT_ID);
   return relay;
 }
 
@@ -180,7 +185,7 @@ async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOption
   await page.getByTestId("chat-target-computer").click();
   await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
   await expect.element(page.getByTestId("chat-target-project")).toHaveTextContent(DEMO_PROJECT);
-  await expectLaunchModel(layout, relay, DEMO_PROJECT_ID);
+  await expectLaunchModel(relay, DEMO_PROJECT_ID);
   const text = "请检查组件目录，列出需要补充的交互状态。";
   await page.getByTestId("chat-first-input").fill(text);
   if (withFiles) {
@@ -237,7 +242,7 @@ sceneTest("desktop", "新会话的模型面板从所选项目读取模型并内�
   relay.publishDiscovery();
   await page.getByTestId("chat-target-computer").click();
   await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
-  await expectLaunchModel("desktop", relay, DEMO_PROJECT_ID);
+  await expectLaunchModel(relay, DEMO_PROJECT_ID);
   const { name, thinking_level } = DEMO_LAUNCH_MODEL;
   await page.getByRole("button", { name: copy.commands.modelChipLabel(name, thinking_level), exact: true }).click();
   const panel = page.getByRole("region", { name: copy.commands.modelSettings, exact: true });
@@ -248,12 +253,64 @@ sceneTest("desktop", "新会话的模型面板从所选项目读取模型并内�
   await captureScene("desktop-new-session-models", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
+for (const layout of ["desktop", "mobile"] as const) {
+  sceneTest(layout, "失效默认隐藏草稿；手动恢复后可用单星保存新组合", async () => {
+    const mobile = layout === "mobile";
+    const projectDefault = { groupId: null, provider: "local", modelId: "Atlas Experimental International Preview", thinkingLevel: "high" } as const;
+    const draft = "请核对异常登录案例，暂不发送。";
+    const relay = await mountApp(layout, { projectDefault, draft, dark: mobile, extraLarge: mobile });
+    relay.publishDiscovery();
+    await page.getByTestId("chat-target-computer").click();
+    await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
+
+    const input = page.getByTestId("chat-first-input");
+    const send = page.getByTestId("chat-first-send");
+    const warning = page.getByText("默认模型不可用，请切换模型", { exact: true });
+    await expect.element(warning).toBeVisible();
+    expect(warning.element().scrollWidth).toBeLessThanOrEqual(warning.element().clientWidth);
+    await expect.element(input).not.toBeVisible();
+    await expect.element(input).toHaveValue("");
+    await expect.element(send).toBeDisabled();
+    input.element().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    (send.element() as HTMLButtonElement).click();
+    noStartOrResume(relay);
+    if (mobile) await captureScene("mobile-project-default-unavailable");
+    else await captureScene("desktop-project-default-unavailable");
+
+    await page.getByRole("button", { name: /^模型与思考设置.*Atlas Experimental/ }).click();
+    const panel = page.getByRole("region", { name: copy.commands.modelSettings, exact: true });
+    const models = panel.getByRole("group", { name: copy.commands.changeModel, exact: true });
+    await expect.element(models.getByRole("button", { name: /Atlas Experimental.*默认模型不可用/ })).toBeDisabled();
+    await expect.element(panel.getByRole("button", { name: /项目默认/ })).not.toBeInTheDocument();
+    await models.getByRole("button", { name: /^Atlas Pro/ }).click();
+    await expect.element(input).toHaveValue(draft);
+    await expect.element(input).not.toHaveAttribute("readonly");
+    await expect.element(send).toBeEnabled();
+    await expect.element(models).not.toBeInTheDocument();
+    await expect.element(panel.getByRole("slider", { name: "思考级别" })).toHaveAttribute("aria-valuetext", "high");
+    noStartOrResume(relay);
+    const star = panel.getByRole("button", { name: "设为项目默认", exact: true });
+    await expect.element(star).toHaveAttribute("aria-pressed", "false");
+    const saves = () => relay.requests.flatMap(request => request.type === "provider_manage" && request.operation.kind === "save_default" ? [request.operation] : []);
+    expect(saves()).toEqual([]);
+    await star.click();
+    const saved = panel.getByRole("button", { name: "已设为项目默认", exact: true });
+    await expect.element(saved).toHaveAttribute("aria-pressed", "true");
+    expect(panel.getByRole("button", { name: /项目默认/ }).elements()).toHaveLength(1);
+    if (mobile) await captureScene("mobile-project-default-saved");
+    else await captureScene("desktop-project-default-saved");
+    await saved.click();
+    expect(saves()).toMatchObject([{ revision: "a".repeat(64), choice: { groupId: null, provider: "demo", modelId: "atlas-pro", thinkingLevel: "high" } }]);
+    noStartOrResume(relay);
+  });
+}
+
 sceneTest("mobile", "新会话只展示项目静态命令，窄屏内嵌面板不遮挡顶托盘", async () => {
   const relay = await mountApp("mobile");
   relay.publishDiscovery();
   await page.getByTestId("chat-target-computer").click();
   await page.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
-  await expectLaunchModel("mobile", relay, DEMO_PROJECT_ID);
+  await expectLaunchModel(relay, DEMO_PROJECT_ID);
   await page.getByRole("button", { name: copy.commands.piCommands, exact: true }).click();
   const commands = page.getByRole("region", { name: copy.commands.piCommands, exact: true });
   await expect.element(commands.getByRole("button", { name: `/${DEMO_LAUNCH_PROMPT}`, exact: true })).toBeEnabled();
@@ -281,7 +338,7 @@ sceneTest("mobile", "新会话本地附件与文字在选项目时保持，不�
   const menu = page.getByRole("menu");
   await page.getByTestId("chat-target-computer").click();
   await menu.getByTestId("chat-computer").filter({ hasText: DEMO_MAC.nickname! }).click();
-  await expectLaunchModel("mobile", relay, DEMO_PROJECT_ID);
+  await expectLaunchModel(relay, DEMO_PROJECT_ID);
   const input = page.getByTestId("chat-first-input");
   const draft = "请结合这份材料检查界面。\n先确认目标，再整批发送。";
   await input.fill(draft);
@@ -298,7 +355,7 @@ sceneTest("mobile", "新会话本地附件与文字在选项目时保持，不�
   await menu.getByTestId("chat-project").filter({ hasText: EXTRA_PROJECT }).click();
   await expect.element(project).toHaveTextContent(EXTRA_PROJECT);
   await expect.element(menu).not.toBeInTheDocument();
-  await expectLaunchModel("mobile", relay, EXTRA_PROJECT_ID);
+  await expectLaunchModel(relay, EXTRA_PROJECT_ID);
   await expect.element(input).toHaveValue(draft);
   await expect.element(attachment).toHaveAttribute("data-status", "draft");
   await expect.element(page.getByTestId("chat-first-send")).toBeEnabled();
@@ -430,7 +487,7 @@ for (const layout of ["desktop", "mobile"] as const) {
     const computer = page.getByTestId("chat-target-computer");
     await computer.click();
     await page.getByTestId("chat-computer").filter({ hasText: STUDIO_MAC.nickname! }).click();
-    await expectLaunchModel(layout, relay, STUDIO_PROJECT_ID);
+    await expectLaunchModel(relay, STUDIO_PROJECT_ID);
     const panel = await openComputerManagement(layout);
     await panel.getByText(DEMO_MAC.nickname!, { exact: true }).click();
     await expect.element(panel).not.toBeInTheDocument();

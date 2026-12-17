@@ -49,6 +49,7 @@ export async function prepareContext(context: BrowserContext, world: World) {
 export async function observeWire(page: Page, world: World, options: {
   loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean; holdStopResult?: boolean;
   deliverHistory?: (result: SessionHistoryPage, deliver: () => void) => void;
+  deliverLaunchPreview?: (deliver: () => void) => void;
 } = {}) {
   const sent: Wire[] = []; const received: Wire[] = [];
   let dropped = false;
@@ -68,6 +69,10 @@ export async function observeWire(page: Page, world: World, options: {
       const frame = JSON.parse(String(message)) as Wire;
       received.push(frame);
       const payload = inner(frame);
+      if (options.deliverLaunchPreview && payload?.type === 'inspect_project_launch_result') {
+        options.deliverLaunchPreview(() => socket.send(message));
+        return;
+      }
       if (options.deliverHistory && payload?.type === "read_session_history_result" && payload.status === "ok") {
         options.deliverHistory(payload.result as SessionHistoryPage, () => socket.send(message));
         return;

@@ -1,4 +1,4 @@
-import {providerSelectionSchema,providerOperationSchema,providerResultSchema} from "./providers.js";
+import { projectModelChoiceSchema, providerSelectionSchema, providerOperationSchema, providerResultSchema } from "./providers.js";
 import { z } from "zod";
 import {
   commandNameSchema,
@@ -251,11 +251,18 @@ export const verifySessionHistoryRequestSchema = z.strictObject({
 });
 export const startSlotRequestSchema = z.strictObject({
   type: z.literal("start_slot"),
-  provider_selection:providerSelectionSchema.optional(),
+  provider_selection: providerSelectionSchema.optional(),
+  model_choice: projectModelChoiceSchema.optional(),
+  expected_default: projectModelChoiceSchema.optional(),
   ...requestBaseShape,
   project_id: uuidSchema,
   worktree_id: worktreeIdSchema.optional(),
-});
+}).refine(({ model_choice, expected_default, provider_selection }) => {
+  if (model_choice && expected_default) return false;
+  const choice = model_choice ?? expected_default;
+  return !choice || choice.groupId === (provider_selection?.groupId ?? null);
+}, "launch must contain one choice matching the selected group");
+export type StartModelOptions = Pick<z.infer<typeof startSlotRequestSchema>, 'provider_selection' | 'model_choice' | 'expected_default'>;
 export const resumeSlotRequestSchema = z.strictObject({
   type: z.literal("resume_slot"),
   ...requestBaseShape,
@@ -363,12 +370,15 @@ export const sessionHistoryPageSchema = z.strictObject({
 export type SessionHistoryPage = z.infer<typeof sessionHistoryPageSchema>;
 
 export const projectLaunchSchema = z.strictObject({
+  project_default: projectModelChoiceSchema.optional(),
+  default_unavailable: z.literal(true).optional(),
   provider_selection: providerSelectionSchema.optional(),
   default_model: launchWireModelSchema.optional(),
   thinking_level: thinkingLevelSchema.optional(),
   has_commands: z.boolean(),
 });
 export const projectModelsPageSchema = z.strictObject({
+  provider_selection: providerSelectionSchema.optional(),
   items: z.array(launchWireModelSchema).max(MAX_ARRAY_ITEMS),
   next_cursor: tokenSchema.optional(),
 });
