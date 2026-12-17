@@ -343,10 +343,31 @@ for (const added of [1, 161]) test(`缓存预览上翻后，迟到的最新页�
     const requests = wire.sent.slice(start).map(inner).filter(frame => frame?.type === "read_session_history");
     expect(requests.length).toBeGreaterThan(0);
     expect(requests[0]?.anchor_seq).toBeUndefined();
-    const returned = wire.received.slice(receivedStart).map(inner)
+    const pages = (frames: typeof wire.received) => frames.map(inner)
       .filter(frame => frame?.type === "read_session_history_result" && frame.status === "ok")
       .map(frame => frame!.result as SessionHistoryPage);
-    for (let index = 1; index < returned.length; index++) expect(returned[index].end_seq + 1).toBe(returned[index - 1].start_seq);
+    const cached = pages(wire.received.slice(0, receivedStart));
+    const returned = pages(wire.received.slice(receivedStart));
+    const head = cached[0].head_seq + added;
+    expect(returned[0]).toMatchObject({ checkpoint_match: true, head_seq: head, end_seq: head });
+    // 回包可以跨过已核实的本地段；逐条核对跨过的事件及最终正文，不能把网络页当成全部历史。
+    const ids = new Map(cached.flatMap(part => part.events.map(event => [event.event_seq!, event.event_id] as const)));
+    const firstCached = Math.min(...ids.keys());
+    let next = head;
+    for (const part of returned) {
+      expect(part.snapshot_id).toBe(returned[0].snapshot_id);
+      expect(part.end_seq).toBe(next);
+      for (const event of part.events) {
+        if (ids.has(event.event_seq!)) expect(event.event_id).toBe(ids.get(event.event_seq!));
+        ids.set(event.event_seq!, event.event_id);
+      }
+      next = part.start_seq - 1;
+      while (ids.has(next)) next--;
+    }
+    const expectedRows = Array.from({ length: head - firstCached + 1 }, (_, i) => ids.get(firstCached + i));
+    expect(expectedRows).not.toContain(undefined);
+    const rendered = await list.locator(".pwa-user-row").evaluateAll(rows => rows.map(row => row.getAttribute("data-viewport-row")));
+    expect(rendered.slice(-expectedRows.length)).toEqual(expectedRows);
     const beforeLatest = requests.length;
     await page.locator(".pwa-latest-button").click();
     await expect(newest).toBeInViewport();
@@ -686,7 +707,8 @@ test("弱网大事件：5 秒停止、迟到片不入库，主动重试从上一
     await selectSession(sessionRows(desktopNavigation(page), "stopped"));
     await expect(page.getByText("正在读取会话历史…", { exact: true })).toBeVisible();
     const retry = page.getByRole("button", { name: "重试", exact: true });
-    await expect(retry).toBeVisible({ timeout: 7500 });
+    // 5 秒预算到期与 Relay 回收未确认帧之间不足一秒，避免断言的退避间隔错过可见窗口。
+    await expect.poll(() => retry.isVisible(), { intervals: [50], timeout: 7500 }).toBe(true);
     const elapsed = Date.now() - started;
     expect(elapsed).toBeGreaterThanOrEqual(4900);
     expect(pieces).toEqual([0, 1, 2, 3]);

@@ -16,6 +16,7 @@ export class HistoryBudgetExceeded extends Error {
 /** 一次进入或主动续读共用；分片续取不会重新开始计时。 */
 export class HistoryReadBudget {
   private readonly deadline = performance.now() + HISTORY_READ_DURATION_MS;
+  private timedOut = false;
   private consumedEvents = 0;
   private requestCount = 0;
   private receivedFragments = 0;
@@ -89,11 +90,13 @@ export class HistoryReadBudget {
       const expire = () => {
         if (settled) return;
         settled = true;
+        // 定时器按整数毫秒调度。超时一经触发就结束本轮，不能因时钟仍有小数余量而自动续片。
+        this.timedOut = true;
         clearTimeout(timer);
         reject(new HistoryBudgetExceeded());
         controller.abort();
       };
-      const timer = setTimeout(expire, this.remainingTime);
+      const timer = setTimeout(expire, Math.ceil(this.remainingTime));
       const finish = (callback: () => void) => {
         if (settled) return;
         if (this.remainingTime <= 0) {
@@ -116,7 +119,7 @@ export class HistoryReadBudget {
   }
 
   get remainingTime(): number {
-    return this.deadline - performance.now();
+    return this.timedOut ? 0 : this.deadline - performance.now();
   }
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
+import { HistoryBudgetExceeded, HistoryReadBudget, readThroughFragments } from "./history-read-budget";
 
 afterEach(() => vi.useRealTimers());
 
@@ -92,6 +92,28 @@ test("waiting is bounded by the original five-second deadline and aborts an unco
   await expect(budget.run(operation)).rejects.toBeInstanceOf(HistoryBudgetExceeded);
   expect(operation).toHaveBeenCalledTimes(1);
   expect(() => budget.consumeEvents(0)).toThrow(HistoryBudgetExceeded);
+});
+
+test("a rounded timer firing just before the clock deadline cannot start another fragment round", async () => {
+  vi.useFakeTimers();
+  const budget = new HistoryReadBudget();
+  const read = vi.fn(async (round: HistoryReadBudget) => {
+    if (round !== budget) return "unexpected continuation";
+    round.retainFragment({});
+    return round.run(() => new Promise<string>(() => {}));
+  });
+  // 浏览器的定时器按整数毫秒调度，回调触发时 performance.now() 可能还差不到 1ms。
+  const now = vi.spyOn(performance, "now").mockReturnValue(0.25);
+  try {
+    const result = readThroughFragments(budget, read);
+    now.mockReturnValue(4_999.75);
+    await Promise.all([
+      expect(result).rejects.toBeInstanceOf(HistoryBudgetExceeded),
+      vi.advanceTimersByTimeAsync(5_000),
+    ]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(budget.exhausted).toBe(true);
+  } finally { now.mockRestore(); }
 });
 
 test("checks the deadline even if the timeout callback has not run yet", async () => {
