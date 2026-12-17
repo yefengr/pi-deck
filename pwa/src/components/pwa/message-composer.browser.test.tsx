@@ -92,6 +92,7 @@ function ComposerHarness({
   const [stopping, setStopping] = useState(false);
   const [sendingImage, setSendingImage] = useState(false);
   const [pendingAction, setPendingAction] = useState<"model_set" | null>(null);
+  const [thinking, setThinking] = useState<ThinkingLevel>("medium");
 
   const addFiles = (files: File[]) => {
     onAddFiles(files);
@@ -133,12 +134,12 @@ function ComposerHarness({
         commandModelsStatus={commandModelsStatus}
         commandCurrentModel={commandCurrentModel}
         commandCurrentModelFallback={commandCurrentModelFallback}
-        commandThinking="medium"
+        commandThinking={thinking} commandAvailableThinkingLevels={commandCurrentModel ? ["off", "low", "medium", "high", "xhigh"] : null}
         commandPendingAction={pendingAction}
         commands={commands}
         onCompactSession={onCompactSession}
         onSetModel={onSetModel}
-        onSetThinking={onSetThinking}
+        onSetThinking={level => { setThinking(level); onSetThinking(level); }}
         onCommandsOpen={onCommandsOpen}
       /></div>
     </>
@@ -289,8 +290,8 @@ test("scope changes synchronously discard the open panel and reset its view with
     const tray = screen.getByTestId("contract-tray").element();
     const chip = screen.getByRole("button", { name: /^Model and thinking settings/ });
     await chip.click();
-    await screen.getByRole("button", { name: /Thinking level/ }).click();
-    await expect.element(screen.getByRole("button", { name: "Back", exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: /Change model/ }).click();
+    await expect.element(screen.getByRole("button", { name: "Collapse model list", exact: true })).toBeVisible();
     input.focus();
     flushSync(() => (screen.getByRole("button", { name: "Switch scope" }).element() as HTMLButtonElement).click());
     expect(document.querySelector(".pwa-composer-panel-slot")).toBeNull();
@@ -299,7 +300,7 @@ test("scope changes synchronously discard the open panel and reset its view with
     expect(document.activeElement).toBe(input);
     await chip.click();
     await expect.element(screen.getByRole("button", { name: /Change model/ })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Back", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("group", { name: "Change model", exact: true })).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
@@ -319,22 +320,21 @@ test("keeps model pagination and retries inside the opened model chooser", async
   } finally { await screen.unmount(); }
 });
 
-test("a first message cannot submit the previous preset while the model menu is closing", async () => {
+test("chooses the new preset before a first message can submit during list collapse", async () => {
   const select = vi.fn();
   const send = vi.fn();
   const screen = await renderPwa(<ContractComposer overrides={{ newSession: true, draft: "First", onSetModel: select, onSend: send }} />);
   try {
     await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
     await screen.getByRole("button", { name: /Change model/ }).click();
-    const choice = screen.getByRole("region").getByRole("button", { name: new RegExp(model.name) }).element() as HTMLButtonElement;
+    const choice = screen.getByRole("group", { name: "Change model", exact: true }).getByRole("button", { name: new RegExp(model.name) }).element() as HTMLButtonElement;
     const input = screen.getByTestId("chat-first-input").element() as HTMLTextAreaElement;
     flushSync(() => choice.click());
-    expect(select).not.toHaveBeenCalled();
+    expect(select.mock.calls).toEqual([[model]]);
+    await expect.element(screen.getByRole("region", { name: "Model and thinking" })).toBeVisible();
     input.form!.requestSubmit();
-    expect(send).not.toHaveBeenCalled();
-    await expect.poll(() => select.mock.calls.length).toBe(1);
-    await screen.getByTestId("chat-first-send").click();
     expect(send).toHaveBeenCalledOnce();
+    expect(select.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]);
   } finally { await screen.unmount(); }
 });
 
@@ -911,13 +911,11 @@ test("keeps slash menu typing, button entry and model settings actions isolated"
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   await chip.click();
   expect(opens).toBe(1);
-  const thinkingEntry = screen.getByRole("button", { name: /Thinking level/ });
-  thinkingEntry.element().focus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(screen.getByRole("button", { name: "Back", exact: true })).toHaveFocus();
-  await screen.getByRole("button", { name: "high", exact: true }).click();
+  const slider = screen.getByRole("slider", { name: "Thinking level" });
+  slider.element().focus();
+  await userEvent.keyboard("{ArrowRight}");
   await expect.poll(() => thinking).toBe("high");
-  await expect.element(chip).toHaveFocus();
+  await expect.element(slider).toHaveFocus();
 
   const trigger = screen.getByRole("button", { name: "Pi commands" });
   trigger.element().focus();
@@ -1046,26 +1044,23 @@ test("navigates slash command keys and the model settings subviews without reque
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();
 
-  // 设置子视图的 Back 回到设置根并聚焦对应入口；切换子视图不重复请求模型。
+  // 设置列表收起时回焦模型入口；切换列表不重复请求模型。
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   chip.element().focus();
   await userEvent.keyboard("{ArrowDown}");
   expect(opens).toBe(1);
   const modelEntry = screen.getByRole("button", { name: /Change model/ });
-  const thinkingEntry = screen.getByRole("button", { name: /Thinking level/ });
   await expect.element(modelEntry).toHaveFocus();
-  await userEvent.keyboard("{End}");
-  await expect.element(thinkingEntry).toHaveFocus();
-  for (const entry of [thinkingEntry, modelEntry]) {
-    entry.element().focus();
-    await userEvent.keyboard("{Enter}");
-    const back = screen.getByRole("button", { name: "Back", exact: true });
-    await expect.element(back).toHaveFocus();
-    await userEvent.keyboard("{End}");
-    await expect.element(back).not.toHaveFocus();
-    await userEvent.keyboard("{Home}{Enter}");
-    await expect.element(entry).toHaveFocus();
-  }
+  await userEvent.keyboard("{Enter}");
+  const collapse = screen.getByRole("button", { name: "Collapse model list", exact: true });
+  await expect.element(collapse).toHaveFocus();
+  await userEvent.keyboard("{Home}");
+  const choice = screen.getByRole("group", { name: "Change model", exact: true }).getByRole("button", { name: /Claude Sonnet 4/ });
+  await expect.element(choice).toHaveFocus();
+  await userEvent.keyboard("{End}{Enter}");
+  await expect.element(modelEntry).toHaveFocus();
+  await userEvent.tab();
+  await expect.element(screen.getByRole("slider")).toHaveFocus();
   expect(opens).toBe(1);
   await userEvent.keyboard("{Escape}");
   await expect.element(chip).toHaveFocus();
@@ -1095,22 +1090,25 @@ test("uses 16px action text in composer menus and keeps the current model and th
   const modelEntry = screen.getByRole("button", { name: /Change model/ });
   await expect.element(modelEntry).toBeVisible();
   expect(getComputedStyle(modelEntry.element()).fontSize).toBe("16px");
-  expect(getComputedStyle(modelEntry.element().querySelector("small")!).fontSize).toBe("13px");
-
-  for (const [entry, current, alternative] of [[/Change model/, /Claude Sonnet 4/, /Other Model/], [/Thinking level/, /^medium/, /^high/]] as const) {
-    await screen.getByRole("button", { name: entry }).click();
-    const selected = screen.getByRole("region").getByRole("button", { name: current }).element() as HTMLElement;
-    const unselected = screen.getByRole("region").getByRole("button", { name: alternative }).element() as HTMLElement;
-    await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
-    expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).color).toBe(ink);
-    expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).fontSize).toBe("16px");
-    expect(getComputedStyle(unselected, "::before").backgroundColor).not.toBe(selectedBackground);
-    await userEvent.hover(unselected);
-    unselected.focus();
-    await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
-    expect(getComputedStyle(unselected, "::before").backgroundColor).not.toBe(selectedBackground);
-    await screen.getByRole("button", { name: "Back", exact: true }).click();
-  }
+  expect(getComputedStyle(modelEntry.element().querySelector(".pwa-composer-level-title")!).fontSize).toBe("18px");
+  const activeTick = document.querySelector<HTMLElement>(".pwa-composer-effort-ticks [data-current]")!;
+  expect(activeTick.textContent).toBe("Medium");
+  expect(getComputedStyle(activeTick).fontSize).toBe("13px");
+  expect(getComputedStyle(activeTick).fontWeight).toBe("600");
+  await modelEntry.click();
+  const list = screen.getByRole("group", { name: "Change model", exact: true });
+  const selected = list.getByRole("button", { name: /Claude Sonnet 4/ }).element() as HTMLElement;
+  const unselected = list.getByRole("button", { name: /Other Model/ }).element() as HTMLElement;
+  await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
+  expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).color).toBe(ink);
+  expect(getComputedStyle(selected.querySelector(".pwa-command-copy > span")!).fontSize).toBe("16px");
+  expect(getComputedStyle(selected.querySelector(".pwa-command-copy > small")!).fontSize).toBe("13px");
+  expect(getComputedStyle(unselected, "::before").backgroundColor).not.toBe(selectedBackground);
+  await userEvent.hover(unselected);
+  unselected.focus();
+  await expect.poll(() => getComputedStyle(selected, "::before").backgroundColor).toBe(selectedBackground);
+  expect(getComputedStyle(unselected, "::before").backgroundColor).not.toBe(selectedBackground);
+  await screen.getByRole("button", { name: "Collapse model list", exact: true }).click();
   probe.remove();
 });
 
@@ -1121,7 +1119,7 @@ test("uses standard row spacing and keeps Retry inside the model error menu", as
   try {
     await screen.getByRole("button", { name: /^Model and thinking settings, current/ }).click();
     const models = screen.getByRole("button", { name: /Change model/ });
-    const rowStyle = getComputedStyle(models.element());
+    const rowStyle = getComputedStyle(screen.getByRole("region", { name: "Model and thinking" }).element().querySelector(".pwa-composer-model-options .pwa-command-row")!);
     const spacing = [rowStyle.columnGap, rowStyle.paddingInlineStart, rowStyle.paddingBlockStart];
     await models.click();
     const retry = screen.getByRole("button", { name: "Retry" });
@@ -1148,10 +1146,10 @@ test.each([[1280, 900], [390, 844], [390, 500], [756, 413]])("keeps the Composer
     await screen.getByRole("button", { name: /Change model/ }).click();
     const menu = screen.getByRole("region", { name: "Model and thinking" });
     await expect.poll(() => menu.element().getBoundingClientRect().top >= 0).toBe(true);
-    const dropdown = menu.element().querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll")!;
-    const clip = menu.element().querySelector<HTMLElement>(".pwa-composer-inline-panel-clip")!;
-    // 高度动画只属于裁切层，滚区始终保有独立滚动。
-    await expect.poll(() => clip.getAnimations().filter(animation => animation.playState === "running").length).toBe(0);
+    const dropdown = menu.element().querySelector<HTMLElement>(".pwa-composer-model-options")!;
+    const settings = menu.element().querySelector<HTMLElement>(".pwa-composer-model-settings")!;
+    // 等模型列表收展动画结束，再测量独立滚区。
+    await expect.poll(() => settings.getAnimations().filter(animation => animation.playState === "running").length).toBe(0);
     const box = dropdown.getBoundingClientRect();
     const card = document.querySelector(".pwa-composer-card")!.getBoundingClientRect();
     expect(box.top).toBeGreaterThanOrEqual(card.top);
@@ -1171,7 +1169,8 @@ test.each([[1280, 900], [390, 844], [390, 500], [756, 413]])("keeps the Composer
     const last = dropdown.querySelector<HTMLElement>('[data-composer-panel-item]:last-child')!;
     const lastBox = last.getBoundingClientRect();
     expect(lastBox.bottom).toBeLessThanOrEqual(box.bottom + 1);
-    expect(last.contains(document.elementFromPoint(lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2))).toBe(true);
+    const visibleTop = Math.max(lastBox.top, box.top);
+    expect(last.contains(document.elementFromPoint(lastBox.x + lastBox.width / 2, (visibleTop + lastBox.bottom) / 2))).toBe(true);
     await page.screenshot({ path: `../../../.vitest/screenshots/menu-composer-${width}x${height}.png` });
     await userEvent.keyboard("{Escape}");
     await settleOverlayFocus();
@@ -1346,7 +1345,7 @@ test.each([1280, 390])("keeps the file input mounted after menu close and resets
   }
 });
 
-test("navigates model and thinking settings, reports opens once, and closes after each selection", async () => {
+test("collapses the list after choosing a model, then adjusts thinking without closing the panel", async () => {
   let commandOpens = 0;
   const selectedModels: WireModel[] = [];
   const selectedThinking: ThinkingLevel[] = [];
@@ -1367,18 +1366,15 @@ test("navigates model and thinking settings, reports opens once, and closes afte
   await modelGroup.getByRole("button", { name: /^Claude Sonnet 4 anthropic · claude-sonnet-4/ }).click();
   await expect.poll(() => selectedModels).toEqual([model]);
   await expect.element(modelGroup).not.toBeInTheDocument();
-  await expect.element(chip).toHaveFocus();
-
-  await chip.click();
-  expect(commandOpens).toBe(2);
-  await screen.getByRole("button", { name: /Thinking level/ }).click();
-  const thinkingGroup = screen.getByRole("group", { name: "Thinking level" });
-  await expect.element(thinkingGroup).toBeVisible();
-  await expect.element(screen.getByLabelText("Current thinking level")).toBeVisible();
-  await screen.getByRole("button", { name: "high", exact: true }).click();
+  await expect.element(screen.getByRole("button", { name: /Change model/ })).toHaveFocus();
+  await expect.element(chip).toHaveAttribute("aria-expanded", "true");
+  expect(commandOpens).toBe(1);
+  const slider = screen.getByRole("slider", { name: "Thinking level" });
+  slider.element().focus();
+  await userEvent.keyboard("{ArrowRight}");
   await expect.poll(() => selectedThinking).toEqual(["high"]);
-  await expect.element(thinkingGroup).not.toBeInTheDocument();
-  await expect.element(chip).toHaveFocus();
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "high");
+  await expect.element(slider).toHaveFocus();
 });
 
 test("resets a closing model settings subview even when reopened before the fade completes", async () => {
@@ -1386,12 +1382,12 @@ test("resets a closing model settings subview even when reopened before the fade
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   await chip.click();
   await screen.getByRole("button", { name: /Change model/ }).click();
-  await expect.element(screen.getByRole("button", { name: "Back", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Collapse model list", exact: true })).toBeVisible();
   (chip.element() as HTMLElement).click();
   await expect.element(chip).toHaveAttribute("aria-expanded", "false");
   (chip.element() as HTMLElement).click();
   await expect.element(screen.getByRole("button", { name: /Change model/ })).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Back", exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Collapse model list", exact: true })).not.toBeInTheDocument();
   await screen.unmount();
 });
 
@@ -1424,30 +1420,30 @@ test("gates session commands while working and disables model settings actions w
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   await chip.click();
   const changeModel = screen.getByRole("button", { name: /Change model/ });
-  const thinkingLevel = screen.getByRole("button", { name: /Thinking level/ });
+  const thinkingLevel = screen.getByRole("slider", { name: "Thinking level" });
   await expect.element(changeModel).toBeEnabled();
   await expect.element(thinkingLevel).toBeEnabled();
 
   screen.getByTestId("composer-set-command-pending").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   await expect.element(changeModel).toBeDisabled();
-  await expect.element(thinkingLevel).toBeDisabled();
+  await expect.element(thinkingLevel).not.toBeInTheDocument();
 });
 
-test("keeps Back enabled after thinking choices become pending", async () => {
+test("keeps list collapse enabled after model choices become pending", async () => {
   const screen = await renderPwa(<ComposerHarness />);
   const chip = screen.getByRole("button", { name: /^Model and thinking settings, current/ });
   chip.element().focus();
   await userEvent.keyboard("{ArrowUp}");
-  // 等菜单把焦点移到最后一项再确认，避免负载较高时 Enter 先于焦点移动到达。
-  await expect.element(screen.getByRole("button", { name: /Thinking level/ })).toHaveFocus();
+  await expect.element(screen.getByRole("button", { name: /Change model/ })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  const back = screen.getByRole("button", { name: "Back", exact: true });
-  await expect.element(back).toHaveFocus();
+  const collapse = screen.getByRole("button", { name: "Collapse model list", exact: true });
+  await expect.element(collapse).toHaveFocus();
   screen.getByTestId("composer-set-command-pending").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  await expect.element(screen.getByRole("button", { name: "high", exact: true })).toBeDisabled();
-  await expect.element(back).toBeEnabled();
+  const list = screen.getByRole("group", { name: "Change model", exact: true });
+  await expect.element(list.getByRole("button", { name: /Claude Sonnet 4/ })).toBeDisabled();
+  await expect.element(collapse).toBeEnabled();
   await userEvent.keyboard("{End}");
-  await expect.element(back).toHaveFocus();
+  await expect.element(collapse).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   expect(document.activeElement).not.toBe(document.body);
   await userEvent.keyboard("{Escape}");
@@ -1590,20 +1586,18 @@ test.each([[1280, 900], [390, 844]])("shows the current model beside Send and op
     await expect.element(chip).toBeVisible();
     const chipElement = chip.element();
     const send = screen.getByRole("button", { name: "Send message" }).element();
-    // 模型标签在发送按钮左侧、点击区 44px；桌面同时显示思考级别，手机只显示模型名。
+    // 工具栏只写模型名；读屏仍可读到已确认的思考级别。
     expect(chipElement.getBoundingClientRect().right).toBeLessThanOrEqual(send.getBoundingClientRect().left);
     expect(chipElement.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
-    const thinking = chipElement.querySelector<HTMLElement>(".pwa-composer-model-thinking")!;
-    expect(getComputedStyle(thinking).fontFamily).toContain("monospace");
+    expect(chipElement.textContent).toBe("Claude Sonnet 4");
+    expect(getComputedStyle(chipElement).fontFamily).toContain("monospace");
     expect(getComputedStyle(screen.getByRole("textbox").element()).fontFamily).toContain("sans-serif");
-    if (width < 768) expect(getComputedStyle(thinking).display).toBe("none");
-    else expect(getComputedStyle(thinking).display).not.toBe("none");
     await chip.click();
     await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
     expect(opens).toBe(1);
     const settings = screen.getByRole("region", { name: "Model and thinking" }).element();
-    expect(settings.querySelectorAll('[data-composer-panel-item]')).toHaveLength(2);
-    expect(getComputedStyle(settings.querySelector(".pwa-command-copy > span")!).fontFamily).toContain("sans-serif");
+    expect(settings.querySelectorAll('[data-composer-panel-item]:not([inert] *)')).toHaveLength(1);
+    expect(getComputedStyle(settings.querySelector(".pwa-composer-dial-model-name")!).fontFamily).toContain("sans-serif");
     expect(settings.textContent).not.toMatch(/\/new|\/compact/);
     await page.screenshot({ path: `../../../.vitest/screenshots/menu-settings-root-${width}x${height}.png` });
     await screen.getByRole("button", { name: /Change model/ }).click();
@@ -1611,23 +1605,21 @@ test.each([[1280, 900], [390, 844]])("shows the current model beside Send and op
     await screen.getByRole("button", { name: /^Other Model anthropic · / }).click();
     await expect.poll(() => modelChoices).toBe(1);
     await expect.element(screen.getByRole("group", { name: "Change model" })).not.toBeInTheDocument();
-    await expect.element(chip).toHaveFocus();
-
-    // 同一个唯一入口在桌面和移动都能进入思考级别列表，选择后焦点回到标签。
-    await chip.click();
-    await expect.element(screen.getByRole("group", { name: "Model and thinking" })).toBeVisible();
-    await screen.getByRole("button", { name: /Thinking level/ }).click();
-    await expect.element(screen.getByRole("group", { name: "Thinking level" })).toBeVisible();
-    await screen.getByRole("button", { name: "high", exact: true }).click();
+    await expect.element(screen.getByRole("button", { name: /Change model/ })).toHaveFocus();
+    const slider = screen.getByRole("slider", { name: "Thinking level" });
+    slider.element().focus();
+    await userEvent.keyboard("{ArrowRight}");
     await expect.poll(() => thinkingChoices).toBe(1);
-    await expect.element(chip).toHaveFocus();
+    await expect.element(slider).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("button", { name: "Model and thinking settings, current Claude Sonnet 4, thinking level high", exact: true })).toHaveFocus();
   } finally {
     await screen.unmount();
     await page.viewport(1280, 900);
   }
 });
 
-test.each([[1280, 900], [390, 844]])("keeps thinking settings reachable without model metadata at %ix%i", async (width, height) => {
+test.each([[1280, 900], [390, 844]])("keeps an empty catalog reachable without assuming thinking choices at %ix%i", async (width, height) => {
   await page.viewport(width, height);
   const chosen: ThinkingLevel[] = [];
   const screen = await renderPwa(<ComposerHarness commandModels={[]} commandCurrentModel={null} onSetThinking={(level) => chosen.push(level)} />);
@@ -1637,13 +1629,13 @@ test.each([[1280, 900], [390, 844]])("keeps thinking settings reachable without 
     await chip.click();
     await screen.getByRole("button", { name: /Change model/ }).click();
     await expect.element(screen.getByText("No models available.", { exact: true })).toBeVisible();
-    await screen.getByRole("button", { name: "Back", exact: true }).click();
+    await screen.getByRole("button", { name: "Collapse model list", exact: true }).click();
     const menu = screen.getByRole("region", { name: "Model and thinking" }).element();
-    expect(menu.querySelectorAll('[data-composer-panel-item]')).toHaveLength(2);
+    expect(menu.querySelectorAll('[data-composer-panel-item]:not([inert] *)')).toHaveLength(1);
     expect(menu.textContent).not.toMatch(/\/new|\/compact/);
-    await screen.getByRole("button", { name: /Thinking level/ }).click();
-    await screen.getByRole("button", { name: "high", exact: true }).click();
-    await expect.poll(() => chosen).toEqual(["high"]);
+    await expect.element(screen.getByRole("slider")).not.toBeInTheDocument();
+    expect(chosen).toEqual([]);
+    await userEvent.keyboard("{Escape}");
     await expect.element(screen.getByRole("region", { name: "Model and thinking" })).not.toBeInTheDocument();
     await expect.element(chip).toHaveFocus();
   } finally {

@@ -21,7 +21,7 @@ export async function runConversation({ page, url, layout, step }) {
     .getByRole("button", { name: /^撤回编辑/ });
   const commands = page.getByRole("region", { name: "Pi 命令", exact: true });
   const modelChip = main.getByRole("button", { name: /^模型与思考设置，当前 Atlas Pro/ });
-  const modelSettings = page.getByRole("group", { name: "模型与思考", exact: true });
+  const modelSettings = page.getByRole("region", { name: "模型与思考", exact: true });
   const models = page.getByRole("group", { name: "切换模型", exact: true });
   const audit = () => page.evaluate(() => window.__pwaRecording.snapshot());
   const send = async (text) => {
@@ -122,13 +122,13 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(commands).toHaveCount(0);
     await action(modelChip);
     await expect(modelSettings.getByRole("button", { name: /^切换模型/ })).toBeEnabled();
-    await expect(modelSettings.getByRole("button", { name: /^思考级别/ })).toBeVisible();
+    await expect(modelSettings.getByRole("slider", { name: "思考级别", exact: true })).toBeVisible();
   });
-  await step("进入切换模型二级页", async () => {
+  await step("在原面板展开模型列表，思考滑杆保留", async () => {
     await action(modelSettings.getByRole("button", { name: /^切换模型/ }));
     await expect(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
     await expect(models.getByRole("button", { name: /^Cedar Code/ })).toBeEnabled();
-    await expect(modelSettings).toHaveCount(0);
+    await expect(modelSettings.getByRole("slider", { name: "思考级别", exact: true })).toBeVisible();
   });
 
   await step("正文定稿，等待轮次结束前显示 Working", async () => {

@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { z } from "zod";
 import { LIMITS } from '@pi-deck/protocol/outer';
-import { workspaceKindSchema, worktreeRemovalSchema, worktreeSummarySchema, controlErrorCodeSchema } from '@pi-deck/protocol/control';
+import { projectModelChoiceSchema, workspaceKindSchema, worktreeRemovalSchema, worktreeSummarySchema, controlErrorCodeSchema } from '@pi-deck/protocol/control';
 import {
   DeckError,
   MAX_OPERATIONS,
@@ -78,6 +78,7 @@ const ownerSchema = strictObject({
 
 const projectSchema = strictObject({
   project_id: identifierSchema,
+  modelDefault: strictObject({ choice: projectModelChoiceSchema, route: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
   name: projectNameSchema,
   cwd: canonicalPathSchema,
   dev: devInoSchema,

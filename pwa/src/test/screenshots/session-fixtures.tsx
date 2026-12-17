@@ -4,7 +4,7 @@ import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
   MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus,
 } from "@pi-deck/protocol/session";
-import { decodeControlRequest, encodeControlResponse, type ControlResponse, type ProjectSummary, type SlotSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, encodeControlResponse, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuota, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute } from "@pi-deck/protocol/outer";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { getMessages } from "@/lib/i18n";
@@ -14,7 +14,7 @@ import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
 import { makePwaDeviceId, makePwaEndpointId, openPwaDatabase } from "@/lib/pwa/db";
 import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
-import { previewTextSize, resetTextSizeStateForTest } from "@/lib/ui/text-size";
+import { previewTextSize, resetTextSizeStateForTest, type PwaTextSize } from "@/lib/ui/text-size";
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
@@ -151,10 +151,16 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const failHistory = request.type === "read_session_history" && harness.failHistoryOnce;
       if (failHistory) harness.failHistoryOnce = false;
+      const operation = request.type === "provider_manage" ? request.operation : undefined;
+      const providers = harness.providers;
+      let providerResult: ProviderResult | undefined;
+      if (providers && operation?.kind === "read") providerResult = { snapshot: providers.snapshot };
+      if (operation?.kind === "quotas" && providers?.quotas) {
+        providerResult = { groupId: operation.groupId, quotas: providers.quotas(operation.groupId, operation.refresh ?? false) };
+      }
       const response: ControlResponse | null = failHistory
         ? { ...header, type: "read_session_history_result", status: "error", error: { code: "stale" } }
-        : request.type === 'provider_manage' && harness.providers
-        ? { ...header, type:'provider_manage_result', result: { snapshot: harness.providers.snapshot } } : request.type === "list_projects"
+        : providerResult ? { ...header, type: "provider_manage_result", result: providerResult } : request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
           items: harness.offlineSlot ? [...slots, offlineSlot(harness.offlineSlot)] : slots,
@@ -221,6 +227,13 @@ function demoReply(frame: ClientFrame): ServerFrame | undefined {
       return { ...header, type: "models_list", models, current: models[0], provider_binding:harness.providers?.binding, thinking_level: "medium",
         ...(frame.model_thinking_levels ? { available_thinking_levels: THINKING_LEVELS } : {}) };
     }
+    case "thinking_set": return { ...header, type: "action_ok", action: "thinking_set", thinking_level: frame.level };
+    case "model_set": {
+      const model = MODELS.find(item => item.provider === frame.provider && item.id === frame.model_id);
+      if (!model) return;
+      return { ...header, type: "action_ok", action: "model_set", model, thinking_level: model.reasoning ? "high" : "off",
+        ...(frame.model_thinking_levels ? { available_thinking_levels: model.reasoning ? ["off", "medium", "high"] : [] } : {}) };
+    }
     case "list_commands": return { ...header, type: "commands_list", truncated: false, commands: [
       { name: "skill:review", source: "skill" }, { name: "release-notes", source: "prompt" }, { name: "check-build", source: "extension" },
     ] };
@@ -249,6 +262,7 @@ beforeEach(() => {
   harness.acceptReconnect = true;
   harness.modelOutcome = "ready";
   harness.offlineSlot = undefined;
+  harness.providers = undefined;
   harness.context = undefined;
   harness.holdStop = false;
   harness.holdResume = false;
@@ -385,10 +399,11 @@ async function saveHistory(sessionId: string, timestamp: number, question: strin
 }
 
 type SessionWorkspaceOptions = {
-  providers?: { snapshot: import('@pi-deck/protocol/control').ProviderSnapshot; binding: import('@pi-deck/protocol/control').ProviderBinding; model: WireModel };
+  providers?: { snapshot: ProviderSnapshot; binding: ProviderBinding; model: WireModel; quotas?: (groupId: string, refresh: boolean) => ProviderQuota[] };
   context?: SessionStatus["context"];
   dark?: boolean;
   largeText?: boolean;
+  textSize?: PwaTextSize;
   offline?: boolean;
   evicted?: boolean;
   offlineSlot?: "stopped" | "unknown";
@@ -405,8 +420,8 @@ type SessionWorkspaceOptions = {
 
 export async function mountSessionWorkspace(layout: SceneLayout, options: SessionWorkspaceOptions = {}) {
   await prepareScene(layout, { appearance: options.dark ? "dark" : "light" });
-  if (options.largeText) {
-    previewTextSize("large");
+  if (options.textSize || options.largeText) {
+    previewTextSize(options.textSize ?? "large");
     onTestFinished(resetTextSizeStateForTest);
   }
   if (options.offline) vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);

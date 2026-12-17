@@ -157,7 +157,7 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 }
 
 export type ParentMessage =
-  | { type: 'init'; providerSelection?: import('@pi-deck/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
+  | { type: 'init'; modelChoice?: import('@pi-deck/protocol/control').ProjectModelChoice; providerSelection?: import('@pi-deck/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
   | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
   | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string; sessionName?: string }
   | { type: 'grant'; sessionPath: string }

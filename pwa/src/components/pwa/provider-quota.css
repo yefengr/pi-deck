@@ -1,0 +1,23 @@
+.pwa-root .pwa-provider-quota-head,
+.pwa-root .pwa-provider-quota-pair { display: flex; justify-content: space-between; gap: var(--pwa-space-status); }
+.pwa-root .pwa-provider-quota-head { align-items: center; }
+.pwa-root .pwa-provider-quota-head h3 { margin: 0; color: var(--pwa-ink); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-provider-quota-head h3 { margin: 0 0 0 var(--pwa-space-md); }
+.pwa-root .pwa-provider-quota-refresh { flex: none; }
+.pwa-root .pwa-provider-quota-refresh[aria-disabled="true"] { color: var(--pwa-secondary); cursor: default; }
+.pwa-root .pwa-provider-quota-list { margin: 0; padding: 0; list-style: none; }
+.pwa-root .pwa-provider-quota-item { position: relative; padding-block: var(--pwa-space-xs); overflow-wrap: anywhere; }
+.pwa-root .pwa-provider-quota-item + .pwa-provider-quota-item::before { content: ""; position: absolute; inset: 0 0 auto; height: var(--pwa-hairline); background: var(--pwa-separator); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-provider-quota-item { min-height: var(--pwa-hit-target); padding: var(--pwa-space-sm) var(--pwa-space-md); font-size: var(--pwa-text-list); }
+.pwa-root .pwa-session-status-content[data-mobile] .pwa-provider-quota-item + .pwa-provider-quota-item::before { inset-inline: var(--pwa-space-md); }
+.pwa-root .pwa-provider-quota-pair { align-items: baseline; flex-wrap: wrap; column-gap: var(--pwa-space-sm); row-gap: var(--pwa-space-2xs); font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-provider-quota-pair strong,
+.pwa-root .pwa-provider-quota-summary > :last-child:not(:first-child) { font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-provider-quota-detail,
+.pwa-root .pwa-provider-quota-window { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-provider-quota-detail { margin-top: var(--pwa-space-2xs); }
+.pwa-root .pwa-provider-quota-window { margin-top: var(--pwa-space-sm); }
+.pwa-root .pwa-provider-quota-window strong { color: var(--pwa-ink); }
+.pwa-root .pwa-provider-quota-meter { height: var(--pwa-space-2xs); margin-top: var(--pwa-space-2xs); border-radius: var(--pwa-radius-xs); background: var(--pwa-separator); }
+.pwa-root .pwa-provider-quota-meter span { display: block; height: 100%; border-radius: inherit; background: var(--pwa-secondary); }
+.pwa-root .pwa-provider-quota-meter[data-low] span { background: var(--pwa-running); }

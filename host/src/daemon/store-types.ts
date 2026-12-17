@@ -28,6 +28,7 @@ export type PersistentIdentity = {
 
 export type Project = {
   project_id: string;
+  modelDefault?: { choice: import('@pi-deck/protocol/control').ProjectModelChoice; route: string };
   name: string;
   cwd: string;
   dev: string;

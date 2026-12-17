@@ -8,7 +8,8 @@ import { LaunchComposer, NewSessionWorkspace, TargetSelectionTray, type NewSessi
 import { useWorkspaceComputers } from "./use-workspace-computers";
 import { useUnifiedSessions } from "@/lib/pwa/use-unified-sessions";
 import { useSessionLauncher } from "@/lib/pwa/use-session-launcher";
-import { useProjectLaunchCatalog } from "@/lib/pwa/use-project-launch-catalog";
+import { previewKey, storePreview, useProjectLaunchCatalog } from "@/lib/pwa/use-project-launch-catalog";
+import { draftChoice, modelInGroup, savedPreview, switchLevel, type DraftPreset } from '@/lib/pwa/project-model-choice';
 import { workspaceReadOnly, type UnifiedSession } from "@/lib/pwa/unified-sessions";
 import { SessionWorktreeContext, WorktreeSourceLink } from "./session-worktree-context";
 import { WorktreeManagement } from "./worktree-management";
@@ -68,7 +69,7 @@ import { NEW_SESSION_DRAFT_KEY, clearNewSessionDraft, newSessionDraftKey, recove
 import { useSessionWorktreeDraft } from "@/lib/pwa/session-worktree-draft";
 import { coldLaunchMessage, coldLaunchNavigation, launchTiles, type ColdLaunch } from "@/lib/pwa/cold-launch";
 import { handoffScopeMatches, launchDraftCanRollback, launchScopeMatches, type LaunchHandoff } from "@/lib/pwa/launch-handoff";
-import { confirmedLaunchConfig, launchConfigFrame, sameLaunchModel, type LaunchConfigStep, type LaunchOverrides } from "@/lib/pwa/launch-configuration";
+import { confirmedLaunchConfig, launchConfigFrame, sameLaunchModel, type LaunchConfigStep } from "@/lib/pwa/launch-configuration";
 import { useDraftPersistence } from "@/lib/pwa/use-draft-persistence";
 import { useTimeline } from "@/lib/pwa/use-timeline";
 import { useFirstOutput, useWaitingForFirstOutput } from "@/lib/pwa/use-first-output";
@@ -272,7 +273,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [offlineFallback, setOfflineFallback] = useState<UnifiedSession | null>(null);
   const [startupSessionKey, setStartupSessionKey] = useState<string | null>(null);
   const startupSelectionPending = useRef(true);
-  const [launchPreset, setLaunchPreset] = useState<{ key: string; overrides: LaunchOverrides }>({ key: "", overrides: {} });
+  const [launchPreset, setLaunchPreset] = useState<DraftPreset>({ key: "", overrides: {} });
   const legacyRecoverySelectionRef = useRef<string | undefined>(undefined);
   const [launchAttempt, setLaunchAttempt] = useState<LaunchAttempt | null>(null);
   const launchRef = useRef<LaunchAttempt | null>(null);
@@ -1077,9 +1078,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const preset = attempt.cold.configuration;
     const configuration = exchange.recheck ? { ...preset, expectedModel: preset.overrides.model ?? preset.expectedModel } : preset;
     const confirmed = confirmedLaunchConfig(exchange.step, configuration, frame);
+    const expected = attempt.cold.selection?.expected_default;
+    const choice = expected ?? attempt.cold.selection?.model_choice;
+    const binding = frame.type === 'models_list' || (frame.type === 'action_ok' && frame.action === 'model_set') ? frame.provider_binding : undefined;
+    const wrongDefault = (expected && (frame.type !== 'models_list' || frame.thinking_level !== expected.thinkingLevel))
+      || (choice && exchange.step !== 'thinking_set' && (binding?.stale || (binding?.groupId ?? null) !== choice.groupId));
     const wrongThinking = exchange.recheck && configuration.overrides.thinkingLevel !== undefined
       && (frame.type !== "models_list" || frame.thinking_level !== configuration.overrides.thinkingLevel);
-    if (!confirmed || wrongThinking || !launchScopeMatches(scope, attempt.deviceId, attempt.slot) || scope.channelId !== exchange.binding.scope.channelId
+    if (!confirmed || wrongThinking || wrongDefault || !launchScopeMatches(scope, attempt.deviceId, attempt.slot) || scope.channelId !== exchange.binding.scope.channelId
       || attachmentTargetKey(scope) !== attachmentTargetKey(exchange.binding.scope)) {
       failLaunch();
       return true;
@@ -1087,10 +1093,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const step = !exchange.recheck && exchange.step !== "thinking_set" && preset.overrides.thinkingLevel !== undefined ? "thinking_set" : null;
     storeLaunch({ ...attempt, configExchange: { ...exchange, step, requestId: undefined } });
     if (confirmed.type === "models_list") {
+      setPmBinding(confirmed.provider_binding);
       setModels(confirmed.models);
       setModelsStatus("success");
       confirmModelConfiguration(scope, { model: confirmed.current ?? null, thinking: confirmed.thinking_level, availableThinkingLevels: confirmed.available_thinking_levels ?? null });
     } else if (confirmed.action === "model_set") {
+      setPmBinding(confirmed.provider_binding);
       confirmModelConfiguration(scope, { model: confirmed.model, thinking: confirmed.thinking_level, availableThinkingLevels: confirmed.available_thinking_levels ?? null });
     } else {
       const previous = modelConfigurationRef.current;
@@ -1790,7 +1798,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     { text, files, draftVersion, coldVersion }: Pick<LaunchAttempt, "text" | "files" | "draftVersion" | "coldVersion">) => {
     const unsettledRequest = { id: null as string | null };
     const overrides = intent.configuration.overrides;
-    const firstStep = overrides.model ? 'model_set' : overrides.thinkingLevel !== undefined || intent.configuration.expectedModel?.provider === 'pm' ? 'list_models' : null;
+    const firstStep = overrides.model ? 'model_set' : overrides.thinkingLevel !== undefined || intent.selection?.expected_default || intent.configuration.expectedModel?.provider === 'pm' ? 'list_models' : null;
     const draftKey = newSessionDraftKey(deviceId, intent.projectId, intent.worktree?.id);
     const client = getControlClient(deviceId);
     if (intent.worktree && (!client || draftKey !== newDraftKey || worktreeChoice?.client !== client)) {
@@ -1803,11 +1811,20 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       cold: { ...intent, phase: "launching", unsettledRequest }, ...(firstStep ? { configExchange: { step: firstStep } } : {}) };
     void executeLaunch(attempt, () => launcher.start(deviceId, intent.projectId, (requestId, rejection) => {
       unsettledRequest.id = requestId;
-      if (!rejection || !worktreeChoice || launchRef.current !== attempt) return;
+      if (!rejection || launchRef.current !== attempt) return;
+      if (rejection === 'missing_credentials' || rejection === 'stale') {
+        cancelLaunch();
+        setPmChoice(undefined);
+        setLaunchPreset({ key: '', overrides: {} });
+        setPmVersion(v => v + 1);
+        operationNotifications.notify(t.controlErrors[rejection]);
+        return;
+      }
+      if (!worktreeChoice) return;
       // 明确拒绝发生在实例启动前，回到同一份草稿让用户重选；未知结果仍留在原气泡查账。
       selectWorktree({ ...worktreeChoice, rejection: rejection === "slot_active" ? "busy" : "stale" });
       cancelLaunch();
-    }, intent.worktree?.id, intent.providerSelection));
+    }, intent.worktree?.id, intent.selection));
   };
   const retryMessage = (requestId: string) => {
     const attempt = launchRef.current;
@@ -2181,6 +2198,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const newWorkspace = () => {
     if (navigationSourceRef.current !== navigationSource) return;
     leaveLaunch();
+    setPmChoice(undefined);
+    setLaunchPreset({ key: '', overrides: {} });
+    setPmVersion(v => v + 1);
     if (freshSelection) { selectWorktree(undefined); prepareNewSession(); restoreSwitchOut(); return; }
     navigate(() => {
       selectWorktree(undefined);
@@ -2215,30 +2235,30 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const hasLaunchTarget = Boolean(target?.projectId && targetDevice?.online && !targetDevice.error && controlRuntimeId);
   const canLaunchTarget = hasLaunchTarget && !targetDevice?.loading && choiceCurrent;
   // 普通新会话共用草稿键，分组选择还需限定在当前电脑与项目。
-  const pmDraftScope = JSON.stringify([target?.deviceId, target?.projectId, newDraftKey]);
+  const pmDraftScope = JSON.stringify([target?.deviceId, target?.projectId, newDraftKey, controlRuntimeId]);
+  // 分组和模型同属本次预选。切换目标后不能只复活旧分组，绕过新项目默认。
+  if (pmChoice && pmChoice.key !== pmDraftScope) setPmChoice(undefined);
   const pmSelection = pmChoice?.key === pmDraftScope ? pmChoice.value : undefined;
   const launchCatalog = useProjectLaunchCatalog(hasLaunchTarget && target?.projectId && controlRuntimeId && !liveTarget && !coldLaunch && !selectedHistory && !offlineKey && !settingsRoute.open
-    ? { deviceId: target.deviceId, projectId: target.projectId, controlRuntimeId,selection:pmSelection,version:pmVersion } : null, getControlClient);
-  const overrideKey = JSON.stringify([pmDraftScope, controlRuntimeId]);
+    ? { deviceId: target.deviceId, projectId: target.projectId, controlRuntimeId, selection: pmSelection, version: pmVersion,
+      pairedAt: targetDevice?.device.pairedAt } : null, getControlClient);
+  const overrideKey = pmDraftScope;
   if (launchPreset.key !== overrideKey) setLaunchPreset({ key: overrideKey, overrides: {} });
-  const launchOverrides = launchPreset.key === overrideKey ? launchPreset.overrides : {};
-  const defaultLaunchModel = launchCatalog.launch?.default_model ?? null;
-  const launchModel = launchOverrides.model ?? defaultLaunchModel;
-  const baselineThinking = launchOverrides.model?.thinking_level ?? launchCatalog.launch?.thinking_level ?? launchModel?.thinking_level ?? null;
-  const launchThinking = launchOverrides.thinkingLevel ?? baselineThinking;
+  const preset = launchPreset.key === overrideKey ? launchPreset : { key: overrideKey, overrides: {} };
+  const launchOverrides = preset.overrides;
+  const { model: launchModel, thinking: launchThinking, selection: launchSelection, start, invalidDefault, unavailableDefault } = draftChoice(launchCatalog.launch, preset, pmSelection);
   const setLaunchModel = (model: WireModel) => {
     if (launchRef.current || launcher.busy || sameLaunchModel(model, launchModel)) return;
     const selected = launchCatalog.models.find((candidate) => sameLaunchModel(candidate, model));
     if (!selected) return;
-    const thinking = launchOverrides.thinkingLevel;
-    setLaunchPreset({ key: overrideKey, overrides: {
-      model: sameLaunchModel(selected, defaultLaunchModel) ? undefined : selected,
-      thinkingLevel: thinking !== undefined && selected.available_thinking_levels.includes(thinking) ? thinking : undefined,
-    } });
+    const selection = launchCatalog.modelSelection ?? pmSelection;
+    if (selected.provider === 'pm' && !selection) return;
+    setLaunchPreset({ key: overrideKey, model: selected, selection, unavailableDefault,
+      overrides: { model: selected, thinkingLevel: switchLevel(selected, launchThinking ?? invalidDefault?.thinkingLevel ?? null) } });
   };
   const setLaunchThinking = (thinking: ThinkingLevel) => {
     if (launchRef.current || launcher.busy || !launchModel?.available_thinking_levels.includes(thinking)) return;
-    setLaunchPreset({ key: overrideKey, overrides: { ...launchOverrides, thinkingLevel: thinking === baselineThinking ? undefined : thinking } });
+    setLaunchPreset({ ...preset, model: launchModel, selection: launchSelection, overrides: { ...launchOverrides, thinkingLevel: thinking } });
   };
   useEffect(() => {
     if (worktreeChoice || liveTarget || selectedHistory || offlineKey || launchRef.current || coldAttachments.getFiles().length) return;
@@ -2418,8 +2438,20 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     shownLiveSession?.sessionId, pmProject]) : pmDraftScope;
   const pm = useProviderControls({
     scope: pmScope, project: pmProject, client: liveTarget ? getControlClient(liveTarget.deviceId) : targetClient,
-    model: pmModel, live: !!liveTarget, notify: operationNotifications.notify,
-    binding: liveTarget ? pmBinding ?? { groupId: null, stale: false } : pmSelection ? { groupId: pmSelection.groupId, stale: false } : undefined,
+    model: pmModel, live: !!liveTarget, notify: operationNotifications.notify, version: pmVersion,
+    binding: liveTarget ? pmBinding ?? { groupId: null, stale: false } : launchSelection ? { groupId: launchSelection.groupId, stale: false } : undefined,
+    saved(choice, revision) {
+      const device = liveTarget ? activeDevice : targetDevice?.device;
+      if (!device || !pmProject) return;
+      const key = previewKey(device.deviceId, pmProject, device.pairedAt);
+      const cached = savedPreview(choice, revision, pmModel, liveTarget ? availableThinkingLevels : launchModel?.available_thinking_levels);
+      if (!cached) return;
+      if (!liveTarget) {
+        launchCatalog.confirmPreview(cached);
+        setLaunchPreset(current => current.key === overrideKey && current.unavailableDefault ? { ...current, unavailableDefault: undefined } : current);
+      }
+      void storePreview(key, cached).catch(() => {});
+    },
     updated(snapshot) {
       setPmVersion(v => v + 1);
       if (liveTarget) requestModels();
@@ -2430,7 +2462,16 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     },
     async apply(selection) {
       if (!liveTarget) {
-        if (launchRef.current || launcher.busy) throw new Error();
+        if (launchRef.current || launcher.busy || !targetClient || !pmProject) throw new Error();
+        if (invalidDefault) {
+          setLaunchPreset({ key: overrideKey, overrides: {}, unavailableDefault: invalidDefault });
+        } else if (launchModel) {
+          const model = await modelInGroup(targetClient, pmProject, selection, launchModel);
+          if (launchRef.current || getControlClient(target!.deviceId) !== targetClient) throw new Error();
+          setLaunchPreset(current => current.key === overrideKey
+            ? { ...current, model, selection, overrides: { model, thinkingLevel: switchLevel(model, launchThinking) } }
+            : current);
+        }
         setPmChoice({ key: pmDraftScope, value: selection });
         return;
       }
@@ -2451,7 +2492,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       });
     },
   });
-  const providerContext = { ...pm, chooseModelRequest: pmModelRequest };
+  const providerContext = { ...pm, chooseModelRequest: pmModelRequest, invalidDefault: liveTarget ? undefined : invalidDefault,
+    unavailableDefault: liveTarget ? undefined : unavailableDefault };
   const setComposerModel = useCallback((model: WireModel) => { sendCommandAction({ action: "model_set", provider: model.provider, modelId: model.id }); }, [sendCommandAction]);
   const setComposerThinking = useCallback((level: ThinkingLevel) => { sendCommandAction({ action: "thinking_set", level }); }, [sendCommandAction]);
   const startupLoadingVisible = useDelayedVisibility(startupState === "loading");
@@ -2607,18 +2649,18 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         onMore={(deviceId) => { void unified.loadMoreProjects(deviceId); }} disabled={Boolean(launchAttempt) || launcher.busy} /> : null}
       draft={drafts[newDraftKey] ?? ""} onDraftChange={(value) => { if (!launchRef.current) setDraftFor(newDraftKey, value); }}
       attachments={coldAttachments.items} attachmentNotice={coldAttachments.notice} canAttach={canLaunchTarget && !launchAttempt && !launcher.busy} sendingAttachments={false}
-      isOnline={canLaunchTarget} sendReady={!switching && canLaunchTarget && !launcher.busy} isWorking={false} stopping={false}
+      isOnline={canLaunchTarget} sendReady={!invalidDefault && !switching && canLaunchTarget && !launcher.busy} isWorking={false} stopping={false}
       onAddFiles={(files) => { if (canLaunchTarget && !launchRef.current && !launcher.busy) coldAttachments.addFiles(files); }}
       onRemoveAttachment={(id) => { if (!launchRef.current && !launcher.busy) coldAttachments.remove(id); }} onRetryAttachment={() => {}}
       commandModels={launchCatalog.models} commandModelsStatus={launchCatalog.modelsStatus === "ready" ? "success" : launchCatalog.modelsStatus}
       commandModelsHasMore={launchCatalog.modelsHasMore} onMoreModels={launchCatalog.loadMoreModels} onRetryModels={launchCatalog.retryModels}
-      commandCurrentModel={launchModel} commandCurrentModelFallback={launchCatalog.launchStatus === "loading" || targetDevice?.loading ? t.commands.launchModelLoading : "—"}
+      commandCurrentModel={launchModel} commandCurrentModelFallback={invalidDefault?.modelId ?? (launchCatalog.launchStatus === "loading" || targetDevice?.loading ? t.commands.launchModelLoading : "—")}
       commandThinking={launchModel ? launchThinking : null} commandAvailableThinkingLevels={launchModel?.available_thinking_levels ?? null} commandPendingAction={null}
       commands={launchCatalog.commands} commandsStatus={launchCatalog.commandsStatus === "ready" ? "success" : launchCatalog.commandsStatus}
       commandsTruncated={launchCatalog.commandsTruncated} onCommandMenuOpen={launchCatalog.openCommands} onRetryCommands={launchCatalog.retryCommands}
       onStop={() => {}} onCompactSession={() => {}} onProvider={setPmPage} providerContext={providerContext} onSetModel={setLaunchModel} onSetThinking={setLaunchThinking} onCommandsOpen={launchCatalog.openModels}
       onSend={() => {
-        if (isSwitchPending() || !targetDevice || !canLaunchTarget || launcher.busy || launchRef.current) return false;
+        if (invalidDefault || isSwitchPending() || !targetDevice || !canLaunchTarget || launcher.busy || launchRef.current) return false;
         const project = targetDevice.projects.find((entry) => entry.project_id === target?.projectId);
         const text = draftsRef.current[newDraftKey] ?? "";
         const reload = parseSessionReloadCommand(text);
@@ -2632,7 +2674,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         }
         const files = coldAttachments.getFiles();
         if (!project || (!text.trim() && !files.length)) return false;
-        const intent: ColdLaunch = { providerSelection: pmSelection ?? launchCatalog.launch?.provider_selection, key: id(), createdAt: Date.now(), projectId: project.project_id, projectName: project.name,
+        const intent: ColdLaunch = { selection: start, key: id(), createdAt: Date.now(), projectId: project.project_id, projectName: project.name,
           worktree: worktreeChoice ? { id: worktreeChoice.tree.worktree_id, name: worktreeChoice.tree.name } : undefined,
           deviceName: displayDevice(targetDevice.device), configuration: { expectedModel: launchModel, overrides: launchOverrides }, thinking: launchThinking, phase: "launching" };
         startColdLaunch(targetDevice.device.deviceId, intent, { text, files,
@@ -2679,7 +2721,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         : devices.length === 0 ? <UnpairedWorkspace onPair={openPairing} /> : freshWorkspace;
   const sessionStatus = !coldLaunch && (selectedHistory || !stopPending && !detachedLive && activeDevice && displayEndpoint)
     ? { view: selectedHistory || exitedDisplay ? { kind: "offline" as const } : sessionStatusView, title: titleBar.title,
-      providerBinding: selectedHistory ? undefined : pmBinding, providerChannel: pm.channel, providerModel: currentModel?.id,
+      providerBinding: selectedHistory ? undefined : pmBinding, providerChannel: pm.channel, providerModel: currentModel?.name ?? currentModel?.id,
+      quotaSource: !selectedHistory && connection === 'online' && !settingsRoute.open ? pm.quotaSource : undefined,
       ...(workspace?.kind === "worktree"
         ? { deviceName: [computerName, projectLabel].filter(Boolean).join(" · "), worktree: workspace.name }
         : { deviceName: computerName, cwd: workspace?.name ?? (selectedHistory ? selectedRow?.projectName : displayEndpoint?.cwd) }) }

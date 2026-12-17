@@ -1,5 +1,6 @@
 import {
   authorizeProvider,
+  quotaCredentials,
   readProviders,
   updateProviders,
   type Protection,
@@ -10,6 +11,8 @@ import {
   type ProviderResult,
   type ProviderSnapshot,
 } from '@pi-deck/protocol/control';
+
+import { ProviderQuotas } from './provider-quota.js';
 
 const PAGE_SIZE = 240;
 function page(snapshot: ProviderSnapshot, start = 0): ProviderResult {
@@ -24,6 +27,8 @@ type Flow = { owner: string; channel: string; project: string; stop: () => void;
 const failed = { error: '授权未完成，请重试' };
 export class ProviderManager {
   private flows = new Map<string, Flow>();
+  private readonly queries = new Set<Pick<Flow, 'owner' | 'project' | 'stop'>>();
+  private readonly quotas = new ProviderQuotas((id, kind, revision, signal) => quotaCredentials(this.dir, id, kind, revision, signal));
   constructor(
     private dir: string,
     private changed: () => void,
@@ -32,27 +37,48 @@ export class ProviderManager {
     private ttlMs = 300_000,
   ) {}
   invalidateProject(project: string) {
-    for (const flow of this.flows.values()) if (flow.project === project) flow.stop();
+    for (const flow of [...this.flows.values(), ...this.queries]) if (flow.project === project) flow.stop();
   }
   revoke(owner: string) {
-    for (const flow of this.flows.values()) if (flow.owner === owner) flow.stop();
+    for (const flow of [...this.flows.values(), ...this.queries]) if (flow.owner === owner) flow.stop();
   }
   async run(
     owner: string,
     channel: string,
     project: string,
-    op: ProviderOperation,
+    op: Exclude<ProviderOperation, { kind: 'save_default' }>,
     signal?: AbortSignal,
     check?: () => void,
   ): Promise<ProviderResult> {
     signal?.throwIfAborted();
     if (op.kind === 'read') return page(await readProviders(this.dir), op.offset);
+    if (op.kind === 'quotas') {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      const query = { owner, project, stop };
+      this.queries.add(query);
+      signal?.addEventListener('abort', stop, { once: true });
+      try {
+        const snapshot = await readProviders(this.dir);
+        controller.signal.throwIfAborted();
+        check?.();
+        const quotas = await this.quotas.read(snapshot, op.groupId, op.refresh === true, controller.signal);
+        if (snapshot.revision !== (await readProviders(this.dir)).revision) return { error: '配置已变化，请刷新' };
+        controller.signal.throwIfAborted();
+        check?.();
+        return providerResultSchema.parse({ groupId: op.groupId, quotas });
+      } finally {
+        signal?.removeEventListener('abort', stop);
+        this.queries.delete(query);
+      }
+    }
     if (op.kind === 'update') {
       const snapshot = await updateProviders(this.dir, op.revision, op.mutation, () => {
         signal?.throwIfAborted();
         check?.();
         return this.protection();
       });
+      this.quotas.invalidate();
       this.changed();
       return page(snapshot);
     }
@@ -116,6 +142,7 @@ export class ProviderManager {
         }),
       )
         .then((snapshot) => {
+          this.quotas.invalidate();
           this.changed();
           flow.result = page(snapshot);
         })

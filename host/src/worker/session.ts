@@ -80,14 +80,17 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
     }
     case 'thinking_set': {
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
-      session.setThinkingLevel(frame.level);
+      session.setThinkingLevel(frame.level, { persist: false });
       return { ...direct, type: 'action_ok', action: 'thinking_set', thinking_level: session.thinkingLevel };
     }
     case 'model_set': {
       const models=await availableModels();
       const model = models.find((value) => value.provider === frame.provider && value.id === frame.model_id);
       if (!model) return sessionError(frame, 'invalid_message', '所选模型不可用');
-      await session.setModel(model, { persist: true });
+      const previous = session.thinkingLevel;
+      await session.setModel(model, { persist: false });
+      // Pi 的 setThinkingLevel 负责按新模型支持范围就近调整，不写终端默认设置。
+      session.setThinkingLevel(previous, { persist: false });
       const includeThinkingLevels = advanced && frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY;
       const current = session.model;
       return { ...direct, type: 'action_ok', action: 'model_set', provider_binding:await manager?.binding(), thinking_level: session.thinkingLevel,

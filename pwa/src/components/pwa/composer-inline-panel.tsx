@@ -86,7 +86,8 @@ export function focusComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
   revealComposerPanelItem(scroll, item);
 }
 
-function revealComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
+function revealComposerPanelItem(panel: HTMLElement, item: HTMLElement) {
+  const scroll = item.closest<HTMLElement>(".pwa-composer-model-options") ?? panel;
   const bounds = scroll.getBoundingClientRect();
   const row = item.getBoundingClientRect();
   const sticky = scroll.querySelector<HTMLElement>(".pwa-command-subview-header, .pwa-command-back");
@@ -100,7 +101,7 @@ function revealComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
 }
 
 function panelItems(scroll: HTMLElement | null) {
-  return [...scroll?.querySelectorAll<HTMLButtonElement>("[data-composer-panel-item]:not(:disabled)") ?? []];
+  return [...scroll?.querySelectorAll<HTMLButtonElement>("[data-composer-panel-item]:not(:disabled):not([inert] *)") ?? []];
 }
 
 function topComposerPanel(slot: HTMLElement) {
@@ -303,16 +304,25 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
       const from = animationRef.current?.playState === "running" ? clip.getBoundingClientRect().height : height;
       animationRef.current?.cancel();
       height = next;
-      if (!stable || pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
+      // 模型列表自己补间行高，外层不能对每一帧变化再启动一次高度动画。
+      const listMotion = panel.querySelector(".pwa-composer-model-settings")?.getAnimations().some(
+        animation => animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows",
+      );
+      if (!stable || listMotion || pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
       animationRef.current = clip.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: resizeDuration, easing: pwaContentEasing(clip) });
     };
     // React 提交与异步内容变高都在绘制前启动；只观察自然内容，并按目标高度去重，避免祖先补间递归。
     resizeRef.current = resize;
-    const observer = new ResizeObserver(resize);
+    let resizeFrame = 0;
+    const observer = new ResizeObserver(() => {
+      if (resizeFrame) return;
+      resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; resize(); });
+    });
     observer.observe(panel);
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(resizeFrame);
       resizeRef.current = null;
       observer.disconnect();
       animationRef.current?.cancel();
@@ -323,7 +333,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!opened || !scroll) return;
-    const selected = scroll.querySelector<HTMLElement>("[data-selected]");
+    const selected = scroll.querySelector<HTMLElement>("[data-selected]:not([inert] *)");
     if (selected) revealComposerPanelItem(scroll, selected);
     else scroll.scrollTop = 0;
     if (!pwaMotionShiftDisabled(scroll)) scroll.firstElementChild?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: viewDuration, easing: pwaContentEasing(scroll) });
@@ -338,7 +348,8 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
       <div ref={scrollRef} className="pwa-composer-inline-panel-scroll" onFocus={event => {
         if (event.target.matches("[data-composer-panel-item]:focus-visible")) revealComposerPanelItem(event.currentTarget, event.target);
       }} onKeyDown={event => {
-        if (ignoreShortcutEvent(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (ignoreShortcutEvent(event.nativeEvent) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+          || (event.target instanceof HTMLInputElement && event.target.type === "range")) return;
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         const scroll = event.currentTarget;
         const items = panelItems(scroll);

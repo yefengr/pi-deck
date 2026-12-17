@@ -65,11 +65,13 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     expect(world.inputs).toHaveLength(1);
     expect(world.inputs[0].text).toContain(LOST_DRAFT);
 
-    // 由迁入的模型面板发请求，Host 持久化模型；不注入任何协议请求。
+    // 普通切换只修改当前会话，不把本次选择写入 Pi 原生默认。
     await page.locator(".pwa-composer-model").click();
     await page.getByRole("button", { name: /切换模型/ }).click();
     await page.getByRole("button", { name: /synthetic-2/ }).click();
-    await expect.poll(() => JSON.parse(readFileSync(join(world.agentDir, "settings.json"), "utf8")).defaultModel).toBe("synthetic-2");
+    await expect.poll(() => received('action_ok').find(f => f?.action === 'model_set')?.model).toMatchObject({ id: 'synthetic-2' });
+    expect(JSON.parse(readFileSync(join(world.agentDir, 'settings.json'), 'utf8')).defaultModel).toBe('synthetic-1');
+    await page.keyboard.press('Escape');
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_status")).toBe(true);
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "attachment_capabilities")).toBe(true);
     await nav.getByTestId("chat-new").click();
@@ -508,11 +510,13 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await modelChip.click();
     await page.getByRole("button", { name: /^切换模型/ }).click();
     await page.getByRole("button", { name: /\bsynthetic-thinking\b/ }).click();
-    await expect(modelChip).toHaveAccessibleName(/Synthetic reasoning.*思考级别 low$/);
-    await modelChip.click();
-    await page.getByRole("button", { name: /^思考级别/ }).click();
-    await page.getByRole("group", { name: "思考级别", exact: true }).getByRole("button", { name: "medium", exact: true }).click();
+    await expect(modelChip).toHaveAccessibleName(/Synthetic reasoning.*思考级别 off$/);
+    const effort = page.getByRole('slider', { name: '思考级别', exact: true });
+    await effort.press('End');
+    await expect(effort).toHaveAttribute('aria-valuetext', 'high');
+    await effort.press('ArrowLeft');
     await expect(modelChip).toHaveAccessibleName(/Synthetic reasoning.*思考级别 medium$/);
+    await page.keyboard.press('Escape');
 
     await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
     await page.getByRole("group", { name: "提示模板", exact: true }).getByRole("button", { name: `/${templateName}`, exact: true }).click();

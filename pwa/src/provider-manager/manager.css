@@ -145,8 +145,28 @@
   color: var(--pwa-secondary);
   flex: none;
 }
+.pm-row[aria-pressed='true'] svg {
+  color: var(--pwa-accent);
+}
+.pm-batch-action {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0 max(8px, var(--pwa-safe-bottom));
+  background: var(--pwa-panel);
+}
+.pm-drawer .pm-batch-action button {
+  justify-content: center;
+  width: 100%;
+  padding-inline: 12px;
+  border-radius: var(--pwa-radius-md);
+  color: var(--pwa-on-accent);
+  background: var(--pwa-accent);
+}
+.pm-drawer .pm-batch-action button:active:not(:disabled) {
+  background: var(--pwa-accent-active);
+}
 @media (hover: hover) {
-  .pm-row:hover:not(:disabled) {
+  button.pm-row:hover:not(:disabled) {
     background: var(--pwa-hover);
   }
 }

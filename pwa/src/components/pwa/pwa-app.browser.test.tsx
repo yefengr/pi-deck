@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Profiler } from "react";
 import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
-import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type SlotSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import { MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
@@ -39,6 +39,18 @@ const BETA_LAUNCH: LaunchWireModel = { ...BETA, thinking_level: "off", available
 const GAMMA: WireModel = { ...ALPHA, id: "gamma", name: "Gamma" };
 const GAMMA_LAUNCH: LaunchWireModel = { ...GAMMA, thinking_level: "medium", available_thinking_levels: ["off", "medium", "high"] };
 const OTHER_PROJECT = "99999999-9999-4999-8999-999999999999";
+const DELTA_LAUNCH: LaunchWireModel = { ...ALPHA_LAUNCH, id: "delta", name: "Delta", available_thinking_levels: ["off", "medium", "xhigh"] };
+const MANAGED_ALPHA: LaunchWireModel = { ...ALPHA_LAUNCH, provider: "pm" };
+const MANAGED_GAMMA: LaunchWireModel = { ...GAMMA_LAUNCH, provider: "pm" };
+const MODEL_GROUP = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const MODEL_SOURCE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const MODEL_REVISION = "0".repeat(64);
+const MODEL_SELECTION = { groupId: MODEL_GROUP, revision: MODEL_REVISION };
+const MANAGED_SNAPSHOT: ProviderSnapshot = {
+  revision: MODEL_REVISION, activeGroupId: MODEL_GROUP, catalog: [], codexAccounts: [],
+  groups: [{ id: MODEL_GROUP, name: "Daily development", routes: [MANAGED_ALPHA, MANAGED_GAMMA].map(model => ({ modelId: model.id, provider: "openai", providerId: MODEL_SOURCE })) }],
+  providers: [{ id: MODEL_SOURCE, name: "Local test API", provider: "openai", configured: true, baseUrl: "http://127.0.0.1:8787/v1" }],
+};
 const slot: SlotSummary = { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "ready", runtime_instance_id: RUNTIME };
 const tree = { name: "feature-ui", worktree_id: "b".repeat(64), head: "a".repeat(40), status: "idle", locked: false, session_count: 0 } as const;
 const treeWorkspace = { kind: "worktree", name: tree.name, worktree_id: tree.worktree_id, available: true } as const;
@@ -50,10 +62,13 @@ type TestRelay = {
   close: () => void;
 };
 type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
+type LaunchPreview = Extract<ControlResponse, { type: "inspect_project_launch_result"; status: "ok" }>["result"];
+type ModelPage = Extract<ControlResponse, { type: "list_project_models_result"; status: "ok" }>["result"];
 const harness = vi.hoisted(() => ({
   relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, deferStop: false,
   secondProjects: "empty" as "empty" | "loading" | "error" | "ready", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
   launchCatalogFailure: false, deferOperationQuery: false, deferResume: false,
+  deferLaunchInspect: false, launchPreview: null as LaunchPreview | null, modelPage: null as ModelPage | null, providerSnapshot: null as ProviderSnapshot | null,
 }));
 
 function replyControl(relay: TestRelay, route: OwnerRoute, response: ControlResponse) {
@@ -111,22 +126,25 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           const items = [{ project_id: PROJECT, name: "Demo" }];
           if (harness.extraProject) items.push({ project_id: OTHER_PROJECT, name: "Other project" });
           response = { ...head, type: "list_projects_result", result: { items, ...(harness.paginate && !request.cursor ? { next_cursor: CURSOR } : {}) } };
-        } else if (request.type === 'provider_manage' && request.operation.kind === 'read') {
-          response = { ...head, type: 'provider_manage_result', result: { snapshot: {
-            revision: '0'.repeat(64), groups: [], providers: [], codexAccounts: [], catalog: [],
+        } else if (request.type === "provider_manage" && request.operation.kind === "read") {
+          response = { ...head, type: "provider_manage_result", result: { snapshot: harness.providerSnapshot ?? {
+            revision: MODEL_REVISION, groups: [], providers: [], codexAccounts: [], catalog: [],
           } } };
+        } else if (request.type === "provider_manage" && request.operation.kind === "save_default") {
+          return;
         } else if (request.type === "list_worktrees") {
           response = { ...head, type: "list_worktrees_result", result: { items: [tree] } };
         } else if (request.type === "read_session_history") {
           return;
         } else if (request.type === "inspect_project_launch") {
+          if (harness.deferLaunchInspect) return;
           const model = request.project_id === OTHER_PROJECT ? GAMMA_LAUNCH : ALPHA_LAUNCH;
           response = harness.launchCatalogFailure
             ? { ...head, type: "inspect_project_launch_result", status: "error", error: { code: "runtime_error" } }
-            : { ...head, type: "inspect_project_launch_result", result: { default_model: model, thinking_level: model.thinking_level, has_commands: true } };
+            : { ...head, type: "inspect_project_launch_result", result: harness.launchPreview ?? { default_model: model, thinking_level: model.thinking_level, has_commands: true } };
         } else if (request.type === "list_project_models") {
           if (harness.deferModelPages) return;
-          response = { ...head, type: "list_project_models_result", result: { items: [ALPHA_LAUNCH, BETA_LAUNCH, GAMMA_LAUNCH] } };
+          response = { ...head, type: "list_project_models_result", result: harness.modelPage ?? { items: [ALPHA_LAUNCH, BETA_LAUNCH, GAMMA_LAUNCH] } };
         } else if (request.type === "list_project_commands") {
           if (harness.deferLaunchCommands) return;
           response = { ...head, type: "list_project_commands_result", result: { commands: [], truncated: false } };
@@ -174,6 +192,7 @@ beforeEach(async () => {
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
   harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
   harness.deferOperationQuery = false; harness.deferStop = false; harness.deferResume = false;
+  harness.deferLaunchInspect = false; harness.launchPreview = null; harness.modelPage = null; harness.providerSnapshot = null;
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
@@ -268,7 +287,8 @@ async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledge
         ? { ...base, type: "attachment_state", status: "complete", received_bytes: bytes, attachment: descriptors.get(request.upload_id)! }
         : { ...base, type: "attachment_state", status: "receiving", received_bytes: bytes });
     }
-    expect(channel.frames.filter((frame) => frame.type === "user_message")).toHaveLength(1);
+    const messages = channel.frames.filter((frame) => frame.type === "user_message");
+    expect(messages, `Frames during upload: ${channel.frames.map(({ type }) => type).join(', ')}`).toHaveLength(1);
   }, { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, ...(vi.isFakeTimers() ? { interval: 0 } : {}) });
   return [...descriptors.values()];
 }
@@ -537,13 +557,12 @@ test.each(["bye", "reset"] as const)("remote replacement keeps source drafts sep
     await expect.element(screen.getByRole("button", { name: "Pi commands", exact: true })).toBeEnabled();
     await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
     await expect.poll(topStopDisabled).toBe(true);
-    await expect.element(modelSettings(screen)).toHaveTextContent("Alpha · medium");
-    await modelSettings(screen).click();
-    const settings = screen.getByRole("region", { name: "Model and thinking", exact: true });
-    await expect.element(settings).toBeVisible();
-    expect(settings.element().textContent).not.toContain("Alpha");
+    await expectModelChip(screen, "Alpha", "medium");
+    await showThinking(screen);
+    await expect.element(modelPanel(screen).getByRole("button", { name: "Change model · Current model unavailable", exact: true })).toBeVisible();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
     replyModels(replacement, modelLists(replacement).at(-1)!.id, BETA, "off");
-    await expect.element(modelSettings(screen)).toHaveTextContent("Beta · off");
+    await expectModelChip(screen, "Beta", "off");
     await userEvent.keyboard("{Escape}");
     harness.slots = [{ ...slot, session_id: NEW_SESSION }];
     await screen.getByRole("button", { name: "Refresh sessions", exact: true }).click();
@@ -844,25 +863,43 @@ function replyModels(channel: TestChannel, requestId: string, current: WireModel
 function modelSettings(screen: Awaited<ReturnType<typeof renderPwa>>) {
   return screen.getByRole("button", { name: /^Model and thinking settings, current/ });
 }
+function modelPanel(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  return screen.getByRole("region", { name: "Model and thinking", exact: true });
+}
+function thinkingSlider(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  return modelPanel(screen).getByRole("slider", { name: "Thinking level", exact: true });
+}
 async function showThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
-  await modelSettings(screen).click();
-  await screen.getByRole("button", { name: /^Thinking level/ }).click();
+  const chip = modelSettings(screen);
+  if (chip.element().getAttribute("aria-expanded") !== "true") await chip.click();
+  await expect.element(modelPanel(screen)).toBeVisible();
+}
+async function expectModelChip(screen: Awaited<ReturnType<typeof renderPwa>>, name: string, thinking: ThinkingLevel | null) {
+  const chip = modelSettings(screen);
+  await expect.element(chip).toHaveAccessibleName(`Model and thinking settings, current ${name}${thinking === null ? "" : `, thinking level ${thinking}`}`);
+  expect(chip.element().textContent).toBe(name);
 }
 async function expectLaunchPreset(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel, thinking: ThinkingLevel) {
-  await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", `Model and thinking settings, current ${model.name}, thinking level ${thinking}`);
+  await expectModelChip(screen, model.name, thinking);
 }
 async function showLaunchModels(screen: Awaited<ReturnType<typeof renderPwa>>) {
-  await modelSettings(screen).click();
-  await screen.getByRole("button", { name: /^Change model/ }).click();
+  await showThinking(screen);
+  await modelPanel(screen).getByRole("button", { name: /^Change model · / }).click();
 }
-function modelChoice(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel) {
-  const label = `${model.name} ${model.provider} · ${model.id}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return screen.getByRole("group", { name: "Change model", exact: true })
+function modelChoice(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel, source = `${model.provider} · ${model.id}`) {
+  const label = `${model.name} ${source}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return modelPanel(screen).getByRole("group", { name: "Change model", exact: true })
     .getByRole("button", { name: new RegExp(`^${label}(?: Current model)?$`) });
+}
+async function stepThinking(screen: Awaited<ReturnType<typeof renderPwa>>, key: "ArrowLeft" | "ArrowRight" | "Home") {
+  const slider = thinkingSlider(screen);
+  await expect.element(slider).toBeEnabled();
+  slider.element().focus();
+  await userEvent.keyboard(`{${key}}`);
 }
 async function chooseHighThinking(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await showThinking(screen);
-  await screen.getByRole("button", { name: "high", exact: true }).click();
+  await stepThinking(screen, "ArrowRight");
 }
 
 test.each(["silent", "protocol_error", "plain_pong"])("a %s legacy probe keeps model discovery and actions usable without opt-in", async (result) => {
@@ -877,20 +914,21 @@ test.each(["silent", "protocol_error", "plain_pong"])("a %s legacy probe keeps m
     if (result === "plain_pong") channel.emit({ protocol_version: 2, type: "pong", target_channel_id: channel.channelId, in_reply_to: probe.id });
     expect(modelLists(channel)).toHaveLength(1);
     replyModels(channel, initial.id, ALPHA, "medium");
-    await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Alpha, thinking level medium");
+    await expectModelChip(screen, "Alpha", "medium");
     await showThinking(screen);
-    await expect.element(screen.getByRole("button", { name: "max", exact: true })).toBeVisible();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     await expect.element(modelSettings(screen)).toHaveFocus();
-    await modelSettings(screen).click();
-    await screen.getByRole("button", { name: /^Change model/ }).click();
+    await showLaunchModels(screen);
     await modelChoice(screen, BETA).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
     expect(change).toMatchObject({ provider: "local", model_id: BETA.id });
     expect(change).not.toHaveProperty("model_thinking_levels");
     channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: change.id, action: "model_set", model: BETA, thinking_level: "off" });
-    await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Beta, thinking level off");
+    await expectModelChip(screen, "Beta", "off");
+    await expect.element(modelPanel(screen)).toBeVisible();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
     expect(modelLists(channel).every((request) => !request.model_thinking_levels)).toBe(true);
     expect(document.querySelector(".pwa-status-error")).toBeNull();
   } finally { await screen.unmount(); }
@@ -912,32 +950,38 @@ test("a correlated thinking probe enables the real ordered choices and preserves
     await showThinking(screen);
     const latest = modelLists(channel).at(-1)!;
     replyModels(channel, initial.id, BETA, "off");
-    await expect.element(screen.getByText("Available thinking levels not confirmed.", { exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "max", exact: true })).not.toBeInTheDocument();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
+    expect(modelPanel(screen).element().textContent).not.toContain(BETA.name);
     replyModels(channel, latest.id, ALPHA, "medium", ["xhigh", "off", "medium"]);
-    await expect.element(screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button", { name: /medium/ })).toHaveAttribute("data-selected", "true");
-    const group = screen.getByRole("group", { name: "Thinking level" }).element();
-    expect([...group.querySelectorAll(".pwa-command-choice")].map((choice) => choice.textContent)).toEqual(["xhigh", "off", "medium"]);
-    await screen.getByRole("button", { name: "xhigh", exact: true }).click();
+    const slider = thinkingSlider(screen);
+    await expect.element(slider).toHaveAttribute("aria-valuetext", "medium");
+    await expect.element(slider).toHaveAttribute("type", "range");
+    await expect.element(slider).toHaveAttribute("max", "2");
+    expect([...modelPanel(screen).element().querySelectorAll(".pwa-composer-effort-ticks > span")].map((tick) => tick.textContent)).toEqual(["XHigh", "Off", "Medium"]);
+    await stepThinking(screen, "Home");
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "thinking_set")).toMatchObject({ level: "xhigh" }));
     const update = channel.frames.find((frame) => frame.type === "thinking_set")!;
     expect(update).not.toHaveProperty("model_thinking_levels");
     channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: update.id, action: "thinking_set", thinking_level: "off" });
-    await showThinking(screen);
-    await expect.element(screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button", { name: /off/ })).toHaveAttribute("data-selected", "true");
-    await screen.getByRole("button", { name: "Back", exact: true }).click();
-    await screen.getByRole("button", { name: /^Change model/ }).click();
+    await expect.element(slider).toHaveAttribute("aria-valuetext", "off");
+    await expectModelChip(screen, "Alpha", "off");
+    await showLaunchModels(screen);
     const beforeSwitch = modelLists(channel).at(-1)!;
+    await expect.element(modelChoice(screen, ALPHA)).toHaveAttribute("aria-pressed", "true");
     await modelChoice(screen, BETA).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toMatchObject({ model_id: BETA.id, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY }));
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
+    await expect.element(modelSettings(screen)).toHaveAttribute("aria-busy", "true");
+    await expectModelChip(screen, "Alpha", "off");
+    await expect.element(modelPanel(screen)).toBeVisible();
+    await expect.element(slider).not.toBeInTheDocument();
     channel.emit({ protocol_version: 2, type: "action_ok", target_channel_id: channel.channelId, in_reply_to: change.id, action: "model_set", model: BETA, thinking_level: "off", available_thinking_levels: [] });
     expect(modelLists(channel).at(-1)?.id).toBe(beforeSwitch.id);
     replyModels(channel, beforeSwitch.id, ALPHA, "medium", ["medium", "high"]);
-    await expect.element(modelSettings(screen)).toHaveAttribute("aria-label", "Model and thinking settings, current Beta, thinking level off");
-    await showThinking(screen);
-    await expect.element(screen.getByText("No thinking levels available.", { exact: true })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "xhigh", exact: true })).not.toBeInTheDocument();
+    await expectModelChip(screen, "Beta", "off");
+    await expect.element(modelSettings(screen)).not.toHaveAttribute("aria-busy");
+    await expect.element(modelPanel(screen)).toBeVisible();
+    await expect.element(slider).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
@@ -945,8 +989,7 @@ test("defers probe refresh during a legacy model change and discards it across a
   const { screen, channel } = await enterSession(true);
   try {
     replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium");
-    await modelSettings(screen).click();
-    await screen.getByRole("button", { name: /^Change model/ }).click();
+    await showLaunchModels(screen);
     await modelChoice(screen, BETA).click();
     await vi.waitFor(() => expect(channel.frames.find((frame) => frame.type === "model_set")).toBeDefined());
     const change = channel.frames.find((frame) => frame.type === "model_set")!;
@@ -960,9 +1003,9 @@ test("defers probe refresh during a legacy model change and discards it across a
     const query = modelLists(channel).at(-1)!;
     expect(query).toMatchObject({ model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
     replyModels(channel, query.id, BETA, "off", ["off"]);
-    await showThinking(screen);
-    await expect.element(screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button", { name: /off/ })).toHaveAttribute("data-selected", "true");
-    await expect.element(screen.getByRole("button", { name: "max", exact: true })).not.toBeInTheDocument();
+    await expectModelChip(screen, "Beta", "off");
+    await expect.element(modelPanel(screen)).toBeVisible();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
 
     channel.emit({ protocol_version: 2, type: "bye", session_id: SESSION, leaf_id: null, reason: "session_replaced" });
@@ -977,8 +1020,9 @@ test("defers probe refresh during a legacy model change and discards it across a
     expect(modelLists(replacement)).toHaveLength(1);
     expect(modelLists(replacement)[0]).not.toHaveProperty("model_thinking_levels");
     replyModels(replacement, modelLists(replacement)[0].id, ALPHA, "medium");
+    await expectModelChip(screen, "Alpha", "medium");
     await showThinking(screen);
-    await expect.element(screen.getByRole("button", { name: "max", exact: true })).toBeVisible();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
@@ -1985,10 +2029,13 @@ test("launch catalog appends model pages and replaces them after invalid_cursor"
     const more = screen.getByRole("button", { name: "Load more models", exact: true });
     const alpha = modelChoice(screen, ALPHA);
     const beta = modelChoice(screen, BETA);
+    await expect.element(screen.getByText("Loading models…", { exact: true })).toBeVisible();
+    await expect.element(alpha).not.toBeInTheDocument();
     replyModelPage(first, [ALPHA_LAUNCH], "models-two");
     await expect.element(alpha).toBeVisible();
     await more.click();
     const second = await waitForControl(({ request }) => request.type === "list_project_models" && request.cursor === "models-two");
+    await expect.element(more).toBeDisabled();
     replyModelPage(second, [BETA_LAUNCH], "models-three");
     await expect.element(beta).toBeVisible();
     await expect.element(alpha).toBeVisible();
@@ -2005,8 +2052,9 @@ test("launch catalog appends model pages and replaces them after invalid_cursor"
   } finally { await screen.unmount(); }
 });
 
-test("launch catalog trims thinking for a changed model and restores a different project's default without clearing the draft", async () => {
+test("launch catalog preserves or clamps thinking on a model change and restores a different project's default without clearing the draft", async () => {
   harness.extraProject = true;
+  harness.modelPage = { items: [ALPHA_LAUNCH, BETA_LAUNCH, GAMMA_LAUNCH, DELTA_LAUNCH] };
   const screen = await mountNewWorkspace();
   try {
     const input = screen.getByTestId("chat-first-input");
@@ -2016,12 +2064,23 @@ test("launch catalog trims thinking for a changed model and restores a different
     await chooseHighThinking(screen);
     await expectLaunchPreset(screen, ALPHA, "high");
     await showLaunchModels(screen);
+    await modelChoice(screen, GAMMA).click();
+    await expectLaunchPreset(screen, GAMMA, "high");
+    await expect.element(thinkingSlider(screen)).toHaveAttribute("aria-valuetext", "high");
+    await expect.element(modelChoice(screen, GAMMA)).not.toBeInTheDocument();
+    await showLaunchModels(screen);
+    await modelChoice(screen, DELTA_LAUNCH).click();
+    await expectLaunchPreset(screen, DELTA_LAUNCH, "xhigh");
+    await expect.element(thinkingSlider(screen)).toHaveAttribute("aria-valuetext", "xhigh");
+    await showLaunchModels(screen);
+    await modelChoice(screen, GAMMA).click();
+    await expectLaunchPreset(screen, GAMMA, "high");
+    await showLaunchModels(screen);
     await modelChoice(screen, BETA).click();
     await expectLaunchPreset(screen, BETA, "off");
-    await showThinking(screen);
-    const levels = screen.getByRole("group", { name: "Thinking level", exact: true }).getByRole("button");
-    await expect.element(levels.filter({ hasText: /^off$/ })).toHaveAttribute("data-selected", "true");
-    await expect.element(levels.filter({ hasText: /^high$/ })).not.toBeInTheDocument();
+    await expect.element(modelPanel(screen)).toBeVisible();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
+    await expect.element(modelChoice(screen, BETA)).not.toBeInTheDocument();
     await screen.getByTestId("chat-target-project").click();
     await screen.getByTestId("chat-project").filter({ hasText: "Other project" }).click();
     await expectLaunchPreset(screen, GAMMA, "medium");
@@ -2058,6 +2117,237 @@ test("launch catalog resets overrides and drops a late model page from a replace
     await expect.element(gamma).toBeVisible();
     await expect.element(modelChoice(screen, BETA)).not.toBeInTheDocument();
     await expect.element(more).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+function defaultSaves() {
+  return controlTraffic().filter(({ request }) => request.type === "provider_manage" && request.operation.kind === "save_default");
+}
+function replyDefaultSave({ route, request }: ControlTicket, choice?: ProjectModelChoice) {
+  const head = { control_version: 1 as const, type: "provider_manage_result" as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+  replyControl(harness.relays[0], route, { ...head, status: "ok", result: choice ? { projectDefault: choice } : { error: "Model unavailable" } });
+}
+
+test("only a confirmed star save changes the project model, group and thinking used by a new workspace", async () => {
+  const original: ProjectModelChoice = { groupId: MODEL_GROUP, provider: "pm", modelId: MANAGED_ALPHA.id, thinkingLevel: "medium" };
+  const saved: ProjectModelChoice = { ...original, thinkingLevel: "high" };
+  const preview = { project_default: original, provider_selection: MODEL_SELECTION, default_model: MANAGED_ALPHA, thinking_level: original.thinkingLevel, has_commands: true };
+  harness.launchPreview = preview;
+  harness.providerSnapshot = { ...MANAGED_SNAPSHOT, projectDefault: original };
+  harness.modelPage = { items: [MANAGED_ALPHA, MANAGED_GAMMA], provider_selection: MODEL_SELECTION };
+  const screen = await mountNewWorkspace();
+  try {
+    const panel = modelPanel(screen);
+    const star = panel.getByRole("button", { name: "Set as project default", exact: true });
+    const filled = panel.getByRole("button", { name: "Already the project default", exact: true });
+    await expectLaunchPreset(screen, MANAGED_ALPHA, "medium");
+    await showLaunchModels(screen);
+    await expect.element(panel.getByRole("button", { name: "Switch group · Daily development", exact: true })).toBeVisible();
+    await expect.element(modelChoice(screen, MANAGED_ALPHA, "Local test API · API")).toHaveAttribute("aria-pressed", "true");
+    await expect.element(filled).toHaveAttribute("aria-pressed", "true");
+    await filled.click();
+    expect(defaultSaves()).toHaveLength(0);
+
+    await chooseHighThinking(screen);
+    await expectLaunchPreset(screen, MANAGED_ALPHA, "high");
+    expect(defaultSaves()).toHaveLength(0);
+    await star.click();
+    await expect.element(star).toBeDisabled();
+    await expect.element(star).toHaveAttribute("aria-pressed", "false");
+    await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(defaultSaves()).toHaveLength(1));
+    const [failed] = defaultSaves();
+    expect(failed.request).toMatchObject({ project_id: PROJECT, operation: { kind: "save_default", revision: MODEL_REVISION, choice: saved } });
+    replyDefaultSave(failed);
+    await expect.element(screen.getByText("Could not save. Check the model and try again.", { exact: true })).toBeVisible();
+    await expect.element(star).toHaveAttribute("aria-pressed", "false");
+    await stepThinking(screen, "ArrowLeft");
+    await expect.element(filled).toHaveAttribute("aria-pressed", "true");
+
+    await chooseHighThinking(screen);
+    await star.click();
+    await vi.waitFor(() => expect(defaultSaves()).toHaveLength(2));
+    const [, confirmed] = defaultSaves();
+    expect(confirmed.request).toMatchObject({ project_id: PROJECT, operation: { kind: "save_default", revision: MODEL_REVISION, choice: saved } });
+    harness.providerSnapshot = { ...MANAGED_SNAPSHOT, projectDefault: saved };
+    harness.launchPreview = { ...preview, project_default: saved, thinking_level: saved.thinkingLevel };
+    replyDefaultSave(confirmed, saved);
+    await expect.element(filled).toHaveAttribute("aria-pressed", "true");
+    await expect.element(screen.getByText("Project default saved", { exact: true })).toBeVisible();
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+
+  const other = await renderPwa(<PwaApp />);
+  const text = "Use the saved project choice";
+  try {
+    await vi.waitFor(() => expect(harness.relays[1]?.subscriptions).toContainEqual([DEVICE]));
+    const relay = harness.relays[1];
+    relay.emit("control", discovery(false));
+    await vi.waitFor(() => expect(controlTraffic(relay).some(({ request }) => request.type === "inspect_project_launch" && request.project_id === PROJECT)).toBe(true));
+    await expectLaunchPreset(other, MANAGED_ALPHA, "high");
+    await other.getByTestId("chat-first-input").fill(text);
+    await other.getByTestId("chat-first-send").click();
+    await vi.waitFor(() => expect(controlTraffic(relay).find(({ request }) => request.type === "start_slot")?.request)
+      .toMatchObject({ project_id: PROJECT, expected_default: saved, provider_selection: MODEL_SELECTION }));
+    expect(controlTraffic(relay).find(({ request }) => request.type === "start_slot")?.request).not.toHaveProperty("model_choice");
+    harness.slots = [slot]; relay.emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true);
+    acknowledgeThinkingLevels(channel, thinkingLevelsProbe(channel).id);
+    await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
+    expect(launchHandoffFrames(channel)).toHaveLength(0);
+    channel.emit({ protocol_version: 2, type: "models_list", target_channel_id: channel.channelId, in_reply_to: modelLists(channel)[0].id,
+      models: [MANAGED_ALPHA], current: MANAGED_ALPHA, thinking_level: "high", available_thinking_levels: MANAGED_ALPHA.available_thinking_levels,
+      provider_binding: { groupId: MODEL_GROUP, stale: false } });
+    await vi.waitFor(() => expect(launchHandoffFrames(channel)).toEqual([expect.objectContaining({ type: "user_message", text })]));
+    expect(launchWrites(channel)).toHaveLength(0);
+  } finally { await other.unmount(); }
+});
+
+test("an unavailable project default blocks first send and restores the hidden draft when manually replaced", async () => {
+  harness.deferLaunchInspect = true;
+  harness.providerSnapshot = MANAGED_SNAPSHOT;
+  harness.modelPage = { items: [MANAGED_GAMMA], provider_selection: MODEL_SELECTION };
+  const screen = await mountNewWorkspace();
+  const text = "Keep the draft across an unavailable default";
+  try {
+    const input = screen.getByTestId("chat-first-input");
+    const send = screen.getByTestId("chat-first-send");
+    await input.fill(text);
+    await expect.element(send).toBeEnabled();
+    const { request, route } = await waitForControl(({ request }) => request.type === "inspect_project_launch");
+    const choice: ProjectModelChoice = { groupId: MODEL_GROUP, provider: "pm", modelId: MANAGED_ALPHA.id, thinkingLevel: "high" };
+    replyControl(harness.relays[0], route, { control_version: 1, type: "inspect_project_launch_result", in_reply_to: request.request_id,
+      target_channel_id: request.channel_id, status: "ok", result: { default_unavailable: true, project_default: choice, provider_selection: MODEL_SELECTION, has_commands: true } });
+    await expect.element(screen.getByText("Default model unavailable. Choose another model.", { exact: true })).toBeVisible();
+    await expect.element(input).not.toBeVisible();
+    await expect.element(input).toHaveAttribute("readonly");
+    await expect.element(input).toHaveValue("");
+    await expect.element(send).toBeDisabled();
+    (send.element() as HTMLButtonElement).click();
+    input.element().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    (input.element() as HTMLTextAreaElement).form!.requestSubmit();
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+
+    await expectModelChip(screen, MANAGED_ALPHA.id, null);
+    await modelSettings(screen).click();
+    const panel = modelPanel(screen);
+    await expect.element(panel.getByRole("button", { name: /^alpha Default model unavailable/ })).toBeDisabled();
+    await expect.element(panel.getByRole("button", { name: "Set as project default", exact: true })).not.toBeInTheDocument();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
+    await modelChoice(screen, MANAGED_GAMMA, "Local test API · API").click();
+    await expectLaunchPreset(screen, MANAGED_GAMMA, "high");
+    await expect.element(input).toHaveValue(text);
+    await expect.element(input).not.toHaveAttribute("readonly");
+    await expect.element(send).toBeEnabled();
+    await expect.element(screen.getByText("Default model unavailable. Choose another model.", { exact: true })).not.toBeInTheDocument();
+    await expect.element(thinkingSlider(screen)).toHaveAttribute("aria-valuetext", "high");
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+    expect(defaultSaves()).toHaveLength(0);
+    expect(harness.channels).toHaveLength(0);
+
+    await send.click();
+    const start = await waitForControl(({ request }) => request.type === "start_slot");
+    expect(start.request).toMatchObject({ project_id: PROJECT, provider_selection: MODEL_SELECTION,
+      model_choice: { groupId: MODEL_GROUP, provider: "pm", modelId: MANAGED_GAMMA.id, thinkingLevel: "high" } });
+    expect(start.request).not.toHaveProperty("expected_default");
+    expect(defaultSaves()).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test.each(['draft only', 'save replacement'] as const)('an invalid default can be reselected on its current authorized line (%s)', async mode => {
+  const choice: ProjectModelChoice = { groupId: MODEL_GROUP, provider: 'pm', modelId: MANAGED_ALPHA.id, thinkingLevel: 'high' };
+  const selection = { groupId: MODEL_GROUP, revision: '1'.repeat(64) };
+  const source = { ...MANAGED_SNAPSHOT.providers[0], id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'Replacement API' };
+  const group = { ...MANAGED_SNAPSHOT.groups[0], routes: [{ ...MANAGED_SNAPSHOT.groups[0].routes[0], providerId: source.id }] };
+  harness.deferLaunchInspect = true;
+  harness.providerSnapshot = { ...MANAGED_SNAPSHOT, revision: selection.revision, projectDefault: choice, providers: [source], groups: [group] };
+  harness.modelPage = { items: [MANAGED_ALPHA], provider_selection: selection };
+  const screen = await mountNewWorkspace();
+  const text = 'Keep the draft on this model';
+  try {
+    const input = screen.getByTestId('chat-first-input');
+    const send = screen.getByTestId('chat-first-send');
+    await input.fill(text);
+    const { route, request } = await waitForControl(({ request }) => request.type === 'inspect_project_launch');
+    replyControl(harness.relays[0], route, { control_version: 1, type: 'inspect_project_launch_result', in_reply_to: request.request_id,
+      target_channel_id: request.channel_id, status: 'ok', result: { default_unavailable: true, project_default: choice, provider_selection: selection, has_commands: false } });
+    await expect.element(send).toBeDisabled();
+    await modelSettings(screen).click();
+    const panel = modelPanel(screen);
+    const currentLine = panel.getByRole('button', { name: 'Alpha Replacement API · API · Default model unavailable' });
+    await expect.element(currentLine).toBeEnabled();
+    await expect.element(currentLine).toHaveAttribute('aria-pressed', 'false');
+    await currentLine.click();
+    await expectLaunchPreset(screen, MANAGED_ALPHA, 'high');
+    const star = panel.getByRole('button', { name: 'Set as project default', exact: true });
+    await expect.element(star).toHaveAttribute('aria-pressed', 'false');
+    expect(defaultSaves()).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === 'start_slot')).toBe(false);
+    await expect.element(input).not.toHaveAttribute('readonly');
+    await expect.element(input).toHaveValue(text);
+    if (mode === 'save replacement') {
+      await star.click();
+      await vi.waitFor(() => expect(defaultSaves()).toHaveLength(1));
+      const [save] = defaultSaves();
+      expect(save.request).toMatchObject({ project_id: PROJECT, operation: { kind: 'save_default', revision: selection.revision, choice } });
+      harness.deferModelPages = true;
+      await panel.getByRole('button', { name: 'Switch group · Daily development' }).click();
+      await panel.getByRole('button', { name: /^Daily development/ }).click();
+      const groupModels = await waitForControl(({ request }) => request.type === 'list_project_models' && request.provider_selection?.groupId === MODEL_GROUP);
+      replyDefaultSave(save, choice);
+      await expect.element(screen.getByText('Project default saved', { exact: true })).toBeVisible();
+      harness.deferLaunchInspect = false;
+      harness.launchPreview = { project_default: choice, default_model: MANAGED_ALPHA, thinking_level: choice.thinkingLevel,
+        provider_selection: selection, has_commands: false };
+      replyModelPage(groupModels, [MANAGED_ALPHA]);
+      await expect.element(panel).not.toBeInTheDocument();
+      await modelSettings(screen).click();
+      await expect.element(panel.getByRole('button', { name: 'Already the project default', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      expect(controlTraffic().some(({ request }) => request.type === 'start_slot')).toBe(false);
+      return;
+    }
+    await send.click();
+    const start = await waitForControl(({ request }) => request.type === 'start_slot');
+    expect(start.request).toMatchObject({ project_id: PROJECT, model_choice: choice, provider_selection: selection });
+    expect(start.request).not.toHaveProperty('expected_default');
+    expect(defaultSaves()).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test('an unavailable default still requires an explicit model after switching groups in the open panel', async () => {
+  const replacement = { groupId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', revision: MODEL_REVISION };
+  const choice: ProjectModelChoice = { groupId: MODEL_GROUP, provider: 'pm', modelId: MANAGED_ALPHA.id, thinkingLevel: 'high' };
+  harness.providerSnapshot = { ...MANAGED_SNAPSHOT, projectDefault: choice, groups: [...MANAGED_SNAPSHOT.groups,
+    { ...MANAGED_SNAPSHOT.groups[0], id: replacement.groupId, name: 'Other account' }] };
+  harness.launchPreview = { default_unavailable: true, project_default: choice, provider_selection: MODEL_SELECTION, has_commands: false };
+  harness.modelPage = { items: [], provider_selection: MODEL_SELECTION };
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    const warning = screen.getByText('Default model unavailable. Choose another model.', { exact: true });
+    await expect.element(warning).toBeVisible();
+    await modelSettings(screen).click();
+    const panel = modelPanel(screen);
+    await panel.getByRole('button', { name: 'Switch group · Daily development' }).click();
+    harness.launchPreview = { default_model: MANAGED_ALPHA, provider_selection: replacement, has_commands: true };
+    harness.modelPage = { items: [MANAGED_ALPHA, MANAGED_GAMMA], provider_selection: replacement };
+    await panel.getByRole('button', { name: /^Other account/ }).click();
+    await expect.element(panel).not.toBeInTheDocument();
+    await expect.element(warning).toBeVisible();
+    await expectModelChip(screen, MANAGED_ALPHA.id, null);
+    await modelSettings(screen).click();
+    await expect.element(panel.getByRole('button', { name: 'Switch group · Other account' })).toBeVisible();
+    const gamma = modelChoice(screen, MANAGED_GAMMA, 'Local test API · API');
+    await expect.element(gamma).toBeEnabled();
+    await expect.element(warning).toBeVisible();
+    await expect.element(screen.getByTestId('chat-first-input')).toHaveAttribute('readonly');
+    await expect.element(screen.getByTestId('chat-first-send')).toBeDisabled();
+    await gamma.click();
+    await expectLaunchPreset(screen, MANAGED_GAMMA, 'high');
+    await expect.element(warning).not.toBeInTheDocument();
+    expect(defaultSaves()).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === 'start_slot')).toBe(false);
   } finally { await screen.unmount(); }
 });
 
@@ -2700,8 +2990,21 @@ function launchHandoffFrames(channel: TestChannel) {
   return channel.frames.filter((frame) => frame.type === "user_message"
     || (frame.type.startsWith("attachment_") && frame.type !== "attachment_capabilities_request"));
 }
-async function prepareOverrideSession(screen: Awaited<ReturnType<typeof renderPwa>>) {
+function expectManualStarts(model: WireModel, thinking: ThinkingLevel, count = 1) {
+  const starts = controlTraffic().filter(({ request }) => request.type === "start_slot");
+  expect(starts).toHaveLength(count);
+  for (const { route, request } of starts) {
+    expect(route.device_id).toBe(DEVICE);
+    expect(request).toMatchObject({ project_id: PROJECT,
+      model_choice: { groupId: null, provider: model.provider, modelId: model.id, thinkingLevel: thinking } });
+    expect(request).not.toHaveProperty("expected_default");
+    expect(request).not.toHaveProperty("provider_selection");
+  }
+  return starts;
+}
+async function prepareOverrideSession(screen: Awaited<ReturnType<typeof renderPwa>>, model: WireModel) {
   const channel = await beginColdLaunch(screen, OVERRIDE_DRAFT);
+  expectManualStarts(model, "high");
   readySession(channel, true);
   await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
   replyAttachmentCapabilities(channel);
@@ -2731,19 +3034,18 @@ test("launch override for thinking only requires the exact live model identity b
     await expectLaunchPreset(screen, ALPHA, "medium");
     await chooseHighThinking(screen);
     await expectLaunchPreset(screen, ALPHA, "high");
-    const channel = await prepareOverrideSession(screen);
+    const channel = await prepareOverrideSession(screen, ALPHA);
     await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
     const [readback] = modelLists(channel);
     expect(readback).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
     expect(launchWrites(channel)).toHaveLength(0);
     expect(launchHandoffFrames(channel)).toHaveLength(0);
-    replyModels(channel, readback.id, { ...ALPHA, provider: "other-provider" }, "medium", ["off", "medium", "high"]);
+    replyModels(channel, readback.id, { ...ALPHA, provider: "other-provider" }, "high", ALPHA_LAUNCH.available_thinking_levels);
     await expectOverrideDraftRetained(screen, channel, 0);
     const bubble = document.querySelector(".pwa-message.user");
     await screen.getByRole("button", RETRY_SEND).click();
     const restarted = await waitForHello(1);
-    const starts = controlTraffic().filter(({ request }) => request.type === "start_slot");
-    expect(starts.map(({ route, request }) => [route.device_id, "project_id" in request && request.project_id])).toEqual([[DEVICE, PROJECT], [DEVICE, PROJECT]]);
+    const starts = expectManualStarts(ALPHA, "high", 2);
     expect(starts[0].request.request_id).not.toBe(starts[1].request.request_id);
     await expectLaunchPreset(screen, ALPHA, "high");
     readySession(restarted, true);
@@ -2751,7 +3053,7 @@ test("launch override for thinking only requires the exact live model identity b
     replyAttachmentCapabilities(restarted);
     acknowledgeThinkingLevels(restarted, thinkingLevelsProbe(restarted).id);
     await vi.waitFor(() => expect(modelLists(restarted)).toHaveLength(1));
-    replyModels(restarted, modelLists(restarted)[0].id, ALPHA, "medium", ["off", "medium", "high"]);
+    replyModels(restarted, modelLists(restarted)[0].id, ALPHA, "high", ALPHA_LAUNCH.available_thinking_levels);
     await vi.waitFor(() => expect(launchWrites(restarted)).toHaveLength(1));
     const [thinking] = launchWrites(restarted);
     expect(thinking).toMatchObject({ type: "thinking_set", level: "high" });
@@ -2768,9 +3070,9 @@ test.each(["confirmed", "different"] as const)("branch rehello reads back in-fli
   try {
     await expectLaunchPreset(screen, ALPHA, "medium");
     await chooseHighThinking(screen);
-    const channel = await prepareOverrideSession(screen);
+    const channel = await prepareOverrideSession(screen, ALPHA);
     await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
-    replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium", ["off", "medium", "high"]);
+    replyModels(channel, modelLists(channel)[0].id, ALPHA, "high", ALPHA_LAUNCH.available_thinking_levels);
     await vi.waitFor(() => expect(launchWrites(channel).map(frame => frame.type)).toEqual(["thinking_set"]));
     resetSession(channel);
     await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
@@ -2801,7 +3103,7 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
     await expectLaunchPreset(screen, GAMMA, "medium");
     await chooseHighThinking(screen);
     await expectLaunchPreset(screen, GAMMA, "high");
-    const channel = await prepareOverrideSession(screen);
+    const channel = await prepareOverrideSession(screen, GAMMA);
     await vi.waitFor(() => expect(launchWrites(channel).map(({ type }) => type)).toEqual(["model_set"]));
     const [modelChange] = launchWrites(channel);
     expect(modelChange).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, provider: GAMMA.provider, model_id: GAMMA.id,
@@ -2809,7 +3111,7 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
     expect(modelLists(channel)).toHaveLength(0);
     expect(launchHandoffFrames(channel)).toHaveLength(0);
     const head = { protocol_version: 2 as const, type: "action_ok" as const, target_channel_id: channel.channelId };
-    const modelReceipt = { ...head, in_reply_to: modelChange.id, action: "model_set" as const, thinking_level: "medium" as const,
+    const modelReceipt = { ...head, in_reply_to: modelChange.id, action: "model_set" as const, thinking_level: "high" as const,
       model: { ...GAMMA, name: "Gamma from Worker" }, available_thinking_levels: GAMMA_LAUNCH.available_thinking_levels };
     channel.emit({ ...modelReceipt, in_reply_to: "unrelated-model-action" });
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveAttribute("readonly");
@@ -2849,12 +3151,8 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
       const uploaded = await completeLaunchUploads(restarted);
       expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
       expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) })]);
-      const starts = controlTraffic().filter(({ request }) => request.type === "start_slot");
-      expect(starts).toHaveLength(2);
-      for (const start of starts) {
-        expect(start.route.device_id).toBe(DEVICE);
-        expect(start.request).toMatchObject({ project_id: PROJECT });
-      }
+      const starts = expectManualStarts(GAMMA, "high", 2);
+      expect(starts[0].request.request_id).not.toBe(starts[1].request.request_id);
       expect(document.querySelector(".pwa-message.user")).toBe(bubble);
       return;
     }
@@ -2883,7 +3181,6 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
 
 test.each([0, 1_100])("cold uploads outlive the control handshake budget while each upload request stays responsive (chunk read delay: %i ms)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async (chunkReadDelayMs) => {
   const screen = await mountNewWorkspace();
-  const realSetTimeout = window.setTimeout.bind(window);
   try {
     // 在首发前接管时钟，让握手和后续每个上传请求使用同一条时间线。
     installLaunchClock();
@@ -2891,7 +3188,8 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
     readySession(channel, true);
     await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
     replyAttachmentCapabilities(channel);
-    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
+    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2),
+      { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, interval: 0 });
     // 两次均在逐请求 15s 超时内回应，总上传时间跨过控制阶段的 15s；不是假成功回执。
     const delay = Math.ceil(DEFAULT_CONTROL_TIMEOUT_MS / 2) + 250;
     await vi.advanceTimersByTimeAsync(delay);
@@ -2899,20 +3197,36 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
       channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
         in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
     }
-    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2));
+    const beforePreparation = Date.now();
+    // 整文件 Blob 读取、哈希都要等待真实浏览器，测试等待期间冻结上传时钟。
+    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2),
+      { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, interval: 0 });
+    expect(Date.now()).toBe(beforePreparation);
     await vi.advanceTimersByTimeAsync(delay);
     await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
     // 此时整文件哈希已完成，只延迟分片的真实读取结果。
+    const chunkReadsReady = Promise.withResolvers<void>();
+    let pendingReads = 0;
     const read = Blob.prototype.arrayBuffer;
     const slowRead = chunkReadDelayMs ? vi.spyOn(Blob.prototype, "arrayBuffer").mockImplementation(async function (this: Blob) {
       const bytes = await read.call(this);
-      await new Promise<void>((resolve) => realSetTimeout(resolve, chunkReadDelayMs));
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, chunkReadDelayMs);
+        if (++pendingReads === 2) chunkReadsReady.resolve();
+      });
       return bytes;
     }) : undefined;
     try {
       const beforeUpload = Date.now();
-      const uploaded = await completeLaunchUploads(channel);
-      expect(Date.now()).toBe(beforeUpload);
+      const finish = completeLaunchUploads(channel);
+      const [uploaded] = await Promise.all([finish, (async () => {
+        if (!slowRead) return;
+        await chunkReadsReady.promise;
+        expect(channel.frames.filter((frame) => frame.type === "attachment_chunk")).toHaveLength(0);
+        expect(Date.now()).toBe(beforeUpload);
+        await vi.advanceTimersByTimeAsync(chunkReadDelayMs);
+      })()]);
+      expect(Date.now()).toBe(beforeUpload + chunkReadDelayMs);
       if (slowRead) expect(slowRead).toHaveBeenCalledTimes(2);
       expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
     } finally { slowRead?.mockRestore(); }
@@ -3261,18 +3575,17 @@ test("resume shows the exact cached model and thinking only on the button until 
     harness.slots = [slot];
     harness.relays[0].emit("control", discovery(true));
     const channel = await waitForHello();
-    await expect.element(modelSettings(screen)).toHaveTextContent("Historic Alpha · high");
+    await expectModelChip(screen, "Historic Alpha", "high");
     readySession(channel, true);
-    await expect.element(modelSettings(screen)).toHaveTextContent("Historic Alpha · high");
-    await modelSettings(screen).click();
-    const settings = screen.getByRole("region", { name: "Model and thinking", exact: true });
-    await expect.element(settings).toBeVisible();
-    expect(settings.element().textContent).not.toContain("Historic Alpha");
+    await expectModelChip(screen, "Historic Alpha", "high");
+    await showThinking(screen);
+    await expect.element(modelPanel(screen).getByRole("button", { name: "Change model · Current model unavailable", exact: true })).toBeVisible();
+    await expect.element(thinkingSlider(screen)).not.toBeInTheDocument();
     const query = modelLists(channel).at(-1)!;
     replyModels(channel, "wrong-request", ALPHA, "medium");
-    await expect.element(modelSettings(screen)).toHaveTextContent("Historic Alpha · high");
+    await expectModelChip(screen, "Historic Alpha", "high");
     replyModels(channel, query.id, BETA, "off");
-    await expect.element(modelSettings(screen)).toHaveTextContent("Beta · off");
+    await expectModelChip(screen, "Beta", "off");
   } finally { await screen.unmount(); }
 });
 

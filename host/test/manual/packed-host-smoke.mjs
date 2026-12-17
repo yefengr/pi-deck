@@ -72,7 +72,7 @@ function prepareConsumer(directory, archive) {
 # 内置扩展例外固定到本次核验的版本，不随 Host 升级自动放行新版本。
 minimumReleaseAgeExclude:
 ${SDK_RELEASE_AGE_EXCLUDES.map((specifier) => `  - '${specifier}'`).join('\n')}
-  - '${PROVIDER_MANAGER}@0.1.1'
+  - '${PROVIDER_MANAGER}@0.2.0'
   - '${WORKTREE}@0.5.1'
 `);
   return directory;

@@ -1,4 +1,4 @@
-import { expect, test } from 'playwright/test';
+import { expect, test, type Page } from 'playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { composer, firstMessageSend, reply, firstMessageInput, inner, observeWire, pairPage, prepareContext, startWorld } from './fixture';
@@ -22,10 +22,10 @@ for (const width of [1280, 390])
       const page = await context.newPage();
       const wire = await observeWire(page, world);
       await pairPage(page, world, wire);
-      const chooseProject = async (name: string) => {
-        await page.getByTestId('chat-target-project').click();
-        await page.getByTestId('chat-project').filter({ hasText: name }).click();
-        await expect(page.getByTestId('chat-target-project')).toContainText(name);
+      const chooseProject = async (name: string, target: Page = page) => {
+        await target.getByTestId('chat-target-project').click();
+        await target.getByTestId('chat-project').filter({ hasText: name }).click();
+        await expect(target.getByTestId('chat-target-project')).toContainText(name);
       };
       await chooseProject(first.name);
       const draft = firstMessageInput(page);
@@ -132,13 +132,16 @@ for (const width of [1280, 390])
       await drawer.getByText('测试分组').click();
       await checkTransition(1);
       await button('添加模型').click();
-      await drawer.getByRole('searchbox').fill('测试线路');
-      await drawer.getByText('synthetic-1', { exact: false }).first().click();
       await drawer.getByRole('button', { name: /^测试线路/ }).click();
-      await modal.getByRole('button', { name: '保存线路' }).click();
-      await button('设为新会话默认').click();
+      await drawer.getByRole('searchbox').fill('synthetic-1');
+      await button('Synthetic 1').click();
+      await drawer.getByRole('searchbox').fill('synthetic-thinking');
+      await button('Synthetic reasoning').click();
+      await button('添加已选模型（2）').click();
+      await expect(drawer.getByRole('button', { name: /^Synthetic reasoning/ })).toContainText('测试线路 · API');
+      await button('设为默认分组').click();
       await confirm();
-      await expect(button('新会话默认组')).toBeDisabled();
+      await expect(button('默认分组')).toBeDisabled();
       await expect
         .poll(() =>
           wire.received
@@ -166,17 +169,47 @@ for (const width of [1280, 390])
         )
         .toContainEqual(expect.objectContaining({ provider_selection: expect.objectContaining({ groupId }) }));
       await expect(draft).toHaveValue('保留草稿');
+      await openModels();
+      await page.getByRole('button', { name: '设为项目默认', exact: true }).click();
+      await expect(page.getByRole('button', { name: '已设为项目默认', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('Escape');
+      if (width === 1280) {
+        // 另一台设备独立配对，不能靠复制浏览器存储来获得项目默认。
+        const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
+        try {
+          await prepareContext(phone, world);
+          const peer = await phone.newPage();
+          const remote = await observeWire(peer, world);
+          await pairPage(peer, world, remote);
+          expect(await world.cli('owners')).toHaveLength(2);
+          await chooseProject(first.name, peer);
+          await expect.poll(() => remote.received.map(inner).filter(f => f?.type === 'inspect_project_launch_result').map(f => f?.result))
+            .toContainEqual(expect.objectContaining({ project_default: { groupId, provider: 'pm', modelId: 'synthetic-1', thinkingLevel: 'off' } }));
+          await expect(firstMessageInput(peer)).toHaveValue('');
+          await peer.getByRole('button', { name: /^模型与思考设置/ }).click();
+          await expect(peer.getByRole('button', { name: '已设为项目默认', exact: true })).toHaveAttribute('aria-pressed', 'true');
+          await expect(peer.getByRole('button', { name: /^切换分组/ })).toContainText('本次首发');
+          expect(remote.sent.map(inner).some(f => f?.type === 'start_slot')).toBe(false);
+          expect(JSON.stringify(remote.received.map(inner))).not.toContain(marker);
+        } finally {
+          await phone.close();
+        }
+      }
       await chooseProject(other.name);
       await expect
         .poll(() => wire.sent.map(inner).find((frame) => frame?.type === 'inspect_project_launch' && frame.project_id === other.project_id))
         .toBeTruthy();
       expect(wire.sent.map(inner).filter((frame) => frame?.project_id === other.project_id && frame?.provider_selection)).toEqual([]);
       await chooseProject(first.name);
+      await expect.poll(() => wire.received.map(inner).filter(f => f?.type === 'inspect_project_launch_result').map(f => f?.result))
+        .toContainEqual(expect.objectContaining({ project_default: expect.objectContaining({ groupId }) }));
       await expect(draft).toHaveValue('保留草稿');
       expect(wire.sent.map(inner).some((f) => f?.type === 'start_slot')).toBe(false);
       await firstMessageSend(page).click();
       await expect(reply(page)).toBeVisible();
-      expect(wire.sent.map(inner).find((f) => f?.type === 'start_slot')?.provider_selection).toMatchObject({ groupId });
+      expect(wire.sent.map(inner).find((f) => f?.type === 'start_slot')).toMatchObject({
+        provider_selection: { groupId }, expected_default: { groupId, provider: 'pm', modelId: 'synthetic-1', thinkingLevel: 'off' },
+      });
       await composer(page).pressSequentially('/provider');
       await expect(page.getByText('没有匹配的命令。')).toBeVisible();
       await expect(page.getByRole('button', { name: /^\/provider/ })).toHaveCount(0);
@@ -197,7 +230,7 @@ for (const width of [1280, 390])
       await expect(composer(page)).toHaveValue('保留在线草稿');
       await openModels();
       await page.getByRole('button', { name: /^切换分组/ }).click();
-      await expect(page.getByRole('button', { name: /^临时分组/ })).toContainText('API Key · 测试线路');
+      await expect(page.getByRole('button', { name: /^临时分组/ })).toContainText('测试线路 · API');
       await page.keyboard.press('Escape');
       await expect(composer(page)).toHaveValue('保留在线草稿');
       await openModels();

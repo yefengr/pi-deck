@@ -377,8 +377,11 @@ test("a narrow Composer adapts to its own container even on desktop without shri
   const screen = await renderPwa(<ComposerFixture />);
   const container = screen.getByTestId("composer-container").element();
   const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
-  const thinking = document.querySelector<HTMLElement>(".pwa-composer-model-thinking")!;
-  expect(getComputedStyle(thinking).display).toBe("none");
+  const chip = screen.getByRole("button", { name: /Model and thinking settings.*thinking level high/ }).element();
+  expect(chip.textContent).toBe("A deliberately long model name for a narrow desktop panel");
+  const name = chip.querySelector<HTMLElement>(".pwa-composer-model-name")!;
+  expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
+  expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
   for (const button of card.querySelectorAll(".pwa-composer-footer button:not([hidden])")) {
     const bounds = button.getBoundingClientRect();
     expect(Math.round(bounds.width)).toBeGreaterThanOrEqual(44);
@@ -388,7 +391,8 @@ test("a narrow Composer adapts to its own container even on desktop without shri
   }
   expect(Math.round(card.getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(container.getBoundingClientRect().right));
   await screen.getByRole("button", { name: "Widen fixture" }).click();
-  await expect.poll(() => getComputedStyle(thinking).display).not.toBe("none");
+  await expect.poll(() => name.clientWidth).toBeGreaterThan(0);
+  expect(chip.textContent).not.toContain(" · high");
   expect((screen.getByRole("textbox").element() as HTMLTextAreaElement).value).toBe("Draft survives its container resizing");
 });
 

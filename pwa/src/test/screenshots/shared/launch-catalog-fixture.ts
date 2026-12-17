@@ -1,4 +1,4 @@
-import type { ControlRequest, ControlResponse, LaunchWireCommand, LaunchWireModel } from "@pi-deck/protocol/control";
+import type { ControlRequest, ControlResponse, LaunchWireCommand, LaunchWireModel, ProjectModelChoice } from "@pi-deck/protocol/control";
 
 export const DEMO_LAUNCH_MODEL: LaunchWireModel = {
   provider: "demo", id: "atlas-pro", name: "Atlas Pro", reasoning: true, context_window: 200_000, vision: true,
@@ -16,7 +16,7 @@ const commands: LaunchWireCommand[] = [
 ];
 
 /** 只模拟配对电脑已列出的项目，不创建槽位或接入 Session。 */
-export function replyWithLaunchCatalog(request: ControlRequest, projectIds: readonly string[]): ControlResponse | undefined {
+export function replyWithLaunchCatalog(request: ControlRequest, projectIds: readonly string[], projectDefault?: ProjectModelChoice): ControlResponse | undefined {
   if (request.type !== "inspect_project_launch" && request.type !== "list_project_models" && request.type !== "list_project_commands") return;
   const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
   if (!projectIds.includes(request.project_id)) {
@@ -24,8 +24,15 @@ export function replyWithLaunchCatalog(request: ControlRequest, projectIds: read
   }
   const ok = { ...header, status: "ok" as const };
   switch (request.type) {
-    case "inspect_project_launch":
-      return { ...ok, type: "inspect_project_launch_result", result: { default_model: DEMO_LAUNCH_MODEL, thinking_level: DEMO_LAUNCH_MODEL.thinking_level, has_commands: true } };
+    case "inspect_project_launch": {
+      const model = projectDefault ? [DEMO_LAUNCH_MODEL, DEMO_LAUNCH_ALTERNATIVE]
+        .find(item => item.provider === projectDefault.provider && item.id === projectDefault.modelId) : DEMO_LAUNCH_MODEL;
+      return { ...ok, type: "inspect_project_launch_result", result: {
+        ...(projectDefault && { project_default: projectDefault }),
+        ...(model ? { default_model: model, thinking_level: projectDefault?.thinkingLevel ?? model.thinking_level } : { default_unavailable: true }),
+        has_commands: true,
+      } };
+    }
     case "list_project_models":
       return request.cursor
         ? { ...header, type: "list_project_models_result", status: "error", error: { code: "invalid_cursor" } }

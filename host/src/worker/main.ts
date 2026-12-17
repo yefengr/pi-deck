@@ -1,4 +1,4 @@
-import { providerSelectionSchema } from '@pi-deck/protocol/control';
+import { projectModelChoiceSchema, providerSelectionSchema } from '@pi-deck/protocol/control';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -19,7 +19,7 @@ const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
 const ownerId = z.string().length(44);
 const ipc = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('init'), providerSelection:providerSelectionSchema.optional(), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
+  z.strictObject({ type: z.literal('init'), modelChoice: projectModelChoiceSchema.optional(), providerSelection: providerSelectionSchema.optional(), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
     delegation: delegationSchema.optional() }),
   z.strictObject({ type: z.literal('worktree_reply'), id: z.uuid(), text: z.string().min(1).max(SESSION_BYTES),
     details: z.record(z.string(), z.unknown()).optional() }),
@@ -160,7 +160,12 @@ class Worker {
     if (this.stopping) return;
     if (!this.runtime.session.model || this.runtime.session.model.provider==='openai-codex') throw new MissingCredentials();
     const binding=await this.reportProvider();
-    if(this.init?.providerSelection && (binding?.stale||binding?.groupId!==this.init.providerSelection.groupId))throw new MissingCredentials();
+    if (init.providerSelection && (binding?.stale || binding?.groupId !== init.providerSelection.groupId)) throw new MissingCredentials();
+    const choice = init.modelChoice;
+    if (choice && (this.runtime.session.model.provider !== choice.provider || this.runtime.session.model.id !== choice.modelId ||
+      this.runtime.session.thinkingLevel !== choice.thinkingLevel || binding?.groupId !== choice.groupId || binding.stale)) {
+      throw new MissingCredentials();
+    }
     if (init.delegation && !matchesDelegation(this.runtime.session, init.delegation)) throw new Error('delegation changed');
     this.ready = true;
     const sessionName = readSessionName(this.runtime.session);

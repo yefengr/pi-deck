@@ -354,10 +354,10 @@ export class ControlClient {
     return { ...response.result, valid_for_ms: remaining };
   }
 
-  async startSlot(projectId: string, requestId: string, worktreeId?: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OperationResult> {
+  async startSlot(projectId: string, requestId: string, worktreeId?: string, selection?: import("@pi-deck/protocol/control").StartModelOptions): Promise<OperationResult> {
     const response = await this.send(
       {
-        type: "start_slot", provider_selection,
+        type: "start_slot", ...selection,
         control_version: CONTROL_VERSION,
         request_id: assertToken(requestId, "requestId"),
         channel_id: this.channelIdValue,

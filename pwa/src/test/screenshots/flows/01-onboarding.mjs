@@ -98,10 +98,7 @@ export async function runOnboarding({ page, url, layout, step }) {
     await expect(main.getByTestId("chat-first-send")).toBeDisabled();
     const { name, thinking_level } = DEMO_LAUNCH_MODEL;
     const modelChip = main.getByRole("button", { name: `模型与思考设置，当前 ${name}，思考级别 ${thinking_level}`, exact: true });
-    await expect(modelChip.getByText(name, { exact: true })).toBeVisible();
-    const thinking = modelChip.getByText(`· ${thinking_level}`, { exact: true });
-    if (mobile) await expect(thinking).toBeHidden();
-    else await expect(thinking).toBeVisible();
+    await expect(modelChip).toHaveText(name);
     await expect(page).toHaveURL(url);
     const protocol = await audit();
     expect(protocol.control).toMatchObject({ requests: { resolve_pairing_code: 2, pair_request: 1 }, responses: { pairing_target: 2, pair_ok: 1 } });

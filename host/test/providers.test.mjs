@@ -43,9 +43,9 @@ test('空配置通过 Control 创建分组并在 Worker 绑定预选', async (t)
     apiKey: 'isolated-test-key-2',
   });
   await update({
-    kind: 'set_route',
+    kind: 'add_routes',
     id: s.groups[0].id,
-    modelId: 'synthetic-1',
+    modelIds: ['synthetic-1'],
     provider: 'fixture',
     providerId: s.providers[0].id,
   });
@@ -71,7 +71,16 @@ test('空配置通过 Control 创建分组并在 Worker 绑定预选', async (t)
   }
   const preview = await call('list_project_models', { provider_selection });
   assert.equal(preview.items?.[0]?.provider, 'pm', JSON.stringify(preview));
-  const started = await call('start_slot', { provider_selection });
+  const choice = { groupId: provider_selection.groupId, provider: 'pm', modelId: 'synthetic-1', thinkingLevel: 'off' };
+  const defaults = await call('provider_manage', { operation: { kind: 'save_default', choice, revision: s.revision } });
+  assert.deepEqual(defaults.projectDefault, choice, JSON.stringify(defaults));
+  assert.deepEqual((await manage({ kind: 'read' })).projectDefault, choice);
+  const launch = await call('inspect_project_launch', {});
+  assert.deepEqual(launch.project_default, choice, JSON.stringify(launch));
+  assert.equal(launch.default_model?.id, choice.modelId);
+  assert.deepEqual(launch.provider_selection, provider_selection);
+  assert.deepEqual((await call('provider_manage', { operation: { kind: 'quotas', groupId: choice.groupId } })).quotas, []);
+  const started = await call('start_slot', { expected_default: choice, provider_selection });
   assert.ok(started.slot, JSON.stringify(started));
   const slot = started.slot;
   const request = (type, fields) => session(owner, f, slot, sessionFrame(slot, type, fields));
@@ -125,6 +134,15 @@ test('空配置通过 Control 创建分组并在 Worker 绑定预选', async (t)
   const rejected = await request('model_set', { leaf_id: ready.leaf_id, provider: 'pm', model_id: 'synthetic-1' });
   assert.equal(rejected.type, 'protocol_error');
   assert.ok(logs.length > 0);
+  delete auth[`pm-${s.providers[1].id}`];
+  writeFileSync(authPath, JSON.stringify(auth));
+  const invalid = await call('inspect_project_launch', {});
+  assert.equal(invalid.default_unavailable, true, JSON.stringify(invalid));
+  assert.deepEqual(invalid.project_default, choice);
+  assert.equal(invalid.default_model, undefined);
+  const blocked = await call('start_slot', {});
+  assert.equal(blocked.error, 'missing_credentials', JSON.stringify(blocked));
+  assert.equal(f.state().slots.length, 1);
   const history = readFileSync(f.state().slots.find((x) => x.slot_id === slot.slot_id).sessionPath, 'utf8');
   assert.ok(history.includes('首发走预选'));
   for (const content of [history, ...logs, JSON.stringify(f.state()), JSON.stringify(f.inputs)]) {

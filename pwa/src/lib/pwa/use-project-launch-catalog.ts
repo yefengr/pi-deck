@@ -1,17 +1,21 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { LaunchWireCommand, LaunchWireModel } from "@pi-deck/protocol/control";
+import { projectLaunchSchema, type LaunchWireCommand, type LaunchWireModel, type ProviderSelection } from "@pi-deck/protocol/control";
+import { getPwaDatabase, PROJECT_MODEL_PREFIX } from './db';
 import { ControlResponseError, type ControlClient } from "../control/control-client";
 
-type LaunchScope = Readonly<{ selection?:import("@pi-deck/protocol/control").ProviderSelection; version?:number; deviceId: string; controlRuntimeId: string; projectId: string }>;
+type LaunchScope = Readonly<{ selection?: ProviderSelection; version?: number; pairedAt?: string; deviceId: string; controlRuntimeId: string; projectId: string }>;
 type GetControlClient = (deviceId: string) => ControlClient | null;
 type ReadStatus = "idle" | "loading" | "ready" | "error";
-type Launch = Awaited<ReturnType<ControlClient["inspectProjectLaunch"]>>;
+// 已有会话保存星标时只知道模型能力，不能据此推断项目是否有静态命令。
+const previewSchema = projectLaunchSchema.partial({ has_commands: true });
+export type LaunchPreview = ReturnType<typeof previewSchema.parse>;
 type Binding = { scope: LaunchScope | null; client: ControlClient | null; selectionSeq: number };
 
 type CatalogData = {
-  launch: Launch | null;
+  launch: LaunchPreview | null;
   launchStatus: ReadStatus;
   models: LaunchWireModel[];
+  modelSelection?: ProviderSelection;
   modelsStatus: ReadStatus;
   modelsHasMore: boolean;
   commands: LaunchWireCommand[];
@@ -21,6 +25,7 @@ type CatalogData = {
 
 type Catalog = CatalogData & {
   selectionSeq: number;
+  confirmPreview: (preview: LaunchPreview) => void;
   openModels: () => void;
   loadMoreModels: () => void;
   retryModels: () => void;
@@ -30,7 +35,7 @@ type Catalog = CatalogData & {
 
 const noop = () => {};
 const EMPTY_CATALOG: Catalog = {
-  selectionSeq: 0,
+  selectionSeq: 0, confirmPreview: noop,
   launch: null, launchStatus: "idle",
   models: [], modelsStatus: "idle", modelsHasMore: false,
   commands: [], commandsStatus: "idle", commandsTruncated: false,
@@ -39,20 +44,45 @@ const EMPTY_CATALOG: Catalog = {
 };
 
 function sameScope(a: LaunchScope | null, b: LaunchScope | null): boolean {
-  return a === b || Boolean(a && b && a.deviceId === b.deviceId && a.controlRuntimeId === b.controlRuntimeId && a.projectId === b.projectId&&a.selection===b.selection&&a.version===b.version);
+  return a === b || Boolean(a && b && a.deviceId === b.deviceId && a.controlRuntimeId === b.controlRuntimeId && a.projectId === b.projectId && a.pairedAt === b.pairedAt && a.selection === b.selection && a.version === b.version);
+}
+
+export function previewKey(device: string, project: string, pairedAt: string) {
+  return `${PROJECT_MODEL_PREFIX}${device}:${pairedAt}:${project}`;
+}
+
+async function cachedPreview(key: string): Promise<LaunchPreview | null> {
+  try {
+    const cached = await getPwaDatabase().settings.get(key);
+    const value = cached && previewSchema.safeParse(JSON.parse(cached.value)).data;
+    return value?.project_default ? value : null;
+  } catch { return null; }
+}
+
+export async function storePreview(key: string, launch: LaunchPreview | null) {
+  const settings = getPwaDatabase().settings;
+  if (!launch?.project_default) await settings.delete(key);
+  else await settings.put({ key, value: JSON.stringify(launch) });
 }
 
 function loadCatalog(
-  projectId: string,
+  { projectId, deviceId, pairedAt, selection }: LaunchScope,
   client: ControlClient,
   selectionSeq: number,
   isCurrent: () => boolean,
-  publish: (catalog: Catalog) => void, selection?:import("@pi-deck/protocol/control").ProviderSelection,
+  publish: (catalog: Catalog) => void,
 ): void {
   let nextCursor: string | undefined;
+  let saved = false;
   let catalog: Catalog = {
     ...EMPTY_CATALOG,
     selectionSeq,
+    confirmPreview(launch) {
+      if (!isCurrent()) return;
+      // 保存回执比本次打开时发出的预览新；忽略尚未返回的旧默认。
+      saved = true;
+      update({ launch, launchStatus: 'ready' });
+    },
     openModels: () => { if (catalog.modelsStatus === "idle") void readModels(); },
     loadMoreModels: () => { if (nextCursor !== undefined) void readModels(nextCursor); },
     retryModels: () => { if (catalog.modelsStatus === "error") void readModels(nextCursor); },
@@ -67,12 +97,22 @@ function loadCatalog(
   }
 
   async function inspect(): Promise<void> {
+    const key = !selection && pairedAt ? previewKey(deviceId, projectId, pairedAt) : undefined;
     update({ launchStatus: "loading" });
+    if (key) void cachedPreview(key).then((launch) => {
+      if (launch && isCurrent() && catalog.launchStatus !== 'ready') update({ launch });
+    });
     try {
       const launch = selection ? await client.inspectProjectLaunch(projectId, selection) : await client.inspectProjectLaunch(projectId);
-      if (isCurrent()) update({ launch, launchStatus: "ready" });
+      if (saved || !isCurrent()) return;
+      if (JSON.stringify(catalog.launch) === JSON.stringify(launch)) {
+        update({ launchStatus: 'ready' });
+        return;
+      }
+      if (key) void storePreview(key, launch).catch(() => {});
+      update({ launch, launchStatus: "ready" });
     } catch {
-      if (isCurrent()) update({ launchStatus: "error" });
+      if (!saved && isCurrent()) update({ launchStatus: "error" });
     }
   }
 
@@ -95,7 +135,7 @@ function loadCatalog(
         [...catalog.models, ...page.items].map((model) => [JSON.stringify([model.provider, model.id]), model]),
       ).values()];
       nextCursor = page.next_cursor;
-      update({ models, modelsStatus: "ready", modelsHasMore: nextCursor !== undefined });
+      update({ models, modelSelection: page.provider_selection, modelsStatus: "ready", modelsHasMore: nextCursor !== undefined });
     } catch {
       if (isCurrent()) update({ modelsStatus: "error" });
     }
@@ -115,7 +155,7 @@ function loadCatalog(
   void inspect();
 }
 
-/** 每轮选择只保留一份只读目录；不持久化，也不复用上一次选择的页或请求。 */
+/** 只缓存项目默认预览；可选模型、命令和授权始终从当前通道获取。 */
 export function useProjectLaunchCatalog(scope: LaunchScope | null, getControlClient: GetControlClient): Catalog {
   const mounted = useRef(false);
   const getClient = useRef(getControlClient);
@@ -140,7 +180,7 @@ export function useProjectLaunchCatalog(scope: LaunchScope | null, getControlCli
       return;
     }
     const isCurrent = () => mounted.current && binding.current === next && getClient.current(scope.deviceId) === client;
-    loadCatalog(scope.projectId, client, next.selectionSeq, isCurrent, publish,scope.selection);
+    loadCatalog(scope, client, next.selectionSeq, isCurrent, publish);
   });
 
   return sameScope(scope, snapshot.scope) ? snapshot.catalog : { ...EMPTY_CATALOG, selectionSeq: snapshot.catalog.selectionSeq + 1 };

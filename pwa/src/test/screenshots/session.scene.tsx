@@ -38,10 +38,13 @@ async function openLogin(layout: SceneLayout = DESKTOP, options?: Parameters<typ
   return { ...workspace, channel };
 }
 
-async function openModelView(name: RegExp) {
+const modelPanel = () => page.getByRole("region", { name: "模型与思考", exact: true });
+const thinkingSlider = () => modelPanel().getByRole("slider", { name: "思考级别", exact: true });
+const modelList = () => modelPanel().getByRole("group", { name: "切换模型", exact: true });
+
+async function openModelView(expanded = false) {
   await page.getByRole("button", { name: /^模型与思考设置/ }).click();
-  const panel = page.getByRole("region", { name: "模型与思考", exact: true });
-  await panel.getByRole("button", { name }).click();
+  if (expanded) await modelPanel().getByRole("button", { name: /^切换模型/ }).click();
 }
 
 async function closeOverlay() {
@@ -720,19 +723,37 @@ async function focusModelOption() {
 }
 
 sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
-  await openLogin(DESKTOP);
-  await openModelView(/^切换模型/);
-  const models = page.getByRole("group", { name: "切换模型", exact: true });
+  const { channel } = await openLogin(DESKTOP);
+  await openModelView(true);
+  const models = modelList();
   const selected = models.getByRole("button", { name: /^Atlas Pro/ });
   await expect.element(selected).toHaveAttribute("data-selected", "true");
   await expect.element(selected.getByText("demo · atlas-pro", { exact: true })).toBeVisible();
   await focusModelOption();
   await captureScene("desktop-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
   await closeOverlay();
-  await openModelView(/^思考级别/);
+  await openModelView();
+  const range = thinkingSlider();
+  await expect.element(range).toHaveAttribute("aria-valuetext", "medium");
+  (range.element() as HTMLInputElement).focus();
   await userEvent.keyboard("{End}");
-  await expect.element(page.getByRole("button", { name: "xhigh", exact: true })).toHaveFocus();
+  await expect.element(range).toHaveFocus();
+  await expect.element(range).toHaveAttribute("aria-valuetext", "xhigh");
+  expect(await request(channel, "thinking_set")).toMatchObject({ level: "xhigh" });
   await captureScene("desktop-thinking-levels", { settleSelector: '[data-composer-inline-panel="open"]' });
+
+  await modelPanel().getByRole("button", { name: /^切换模型/ }).click();
+  await expect.element(range).toHaveAttribute("aria-valuetext", "xhigh");
+  await modelList().getByRole("button", { name: /^Atlas Fast/ }).click();
+  await expect.element(modelPanel()).toBeVisible();
+  await expect.element(modelList()).not.toBeInTheDocument();
+  await expect.element(range).toHaveAttribute("aria-valuetext", "high");
+  await expect.element(range).toHaveAttribute("max", "2");
+  expect(await request(channel, "model_set")).toMatchObject({ model_id: "atlas-fast" });
+  await modelPanel().getByRole("button", { name: /^切换模型/ }).click();
+  await modelList().getByRole("button", { name: /^Cedar Code/ }).click();
+  await expect.element(modelPanel().getByRole("button", { name: /^切换模型.*Cedar Code/ })).toBeVisible();
+  await expect.element(range).not.toBeInTheDocument();
 });
 
 sceneTest(MOBILE, "shows inline slash commands on mobile", async () => {
@@ -773,29 +794,33 @@ sceneTest(MOBILE, "窄屏重载会话资源时保留草稿", async () => {
 });
 
 sceneTest(MOBILE, "shows available models and only the negotiated thinking levels at large text size", async () => {
-  const { channel } = await openLogin(MOBILE, { largeText: true });
-  await openModelView(/^切换模型/);
-  const models = page.getByRole("group", { name: "切换模型", exact: true });
+  const { channel } = await openLogin(MOBILE, { dark: true, textSize: "xlarge" });
+  await openModelView(true);
+  const models = modelList();
   await expect.element(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
   await expect.element(models.getByRole("button", { name: /^Cedar Code/ }).getByText("local · cedar-code", { exact: true })).toBeVisible();
   await focusModelOption();
   await captureScene("mobile-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
 
   await closeOverlay();
-  await openModelView(/^思考级别/);
-  const group = page.getByRole("group", { name: "思考级别", exact: true });
-  await expect.element(group.getByRole("button", { name: /medium/ })).toHaveAttribute("data-selected", "true");
-  expect([...group.element().querySelectorAll(".pwa-command-choice")].map((choice) => choice.textContent)).toEqual(THINKING_LEVELS);
+  await openModelView();
+  const range = thinkingSlider();
+  await expect.element(range).toHaveAttribute("aria-valuetext", "medium");
+  expect([...modelPanel().element().querySelectorAll(".pwa-composer-effort-ticks > span")].map((tick) => tick.textContent?.toLowerCase())).toEqual(THINKING_LEVELS);
   expect(await request(channel, "list_models")).toHaveProperty("model_thinking_levels", MODEL_THINKING_LEVELS_CAPABILITY);
+  (range.element() as HTMLInputElement).focus();
   await userEvent.keyboard("{End}");
-  await expect.element(group.getByRole("button", { name: "xhigh", exact: true })).toHaveFocus();
+  await expect.element(range).toHaveFocus();
+  await expect.element(range).toHaveAttribute("aria-valuetext", "xhigh");
+  expect(range.element().getBoundingClientRect().height).toBe(54);
   await captureScene("mobile-thinking-levels", { settleSelector: '[data-composer-inline-panel="open"]' });
 });
 
 async function showModelPickerState(modelOutcome: "loading" | "error", label: string) {
   await openLogin(MOBILE, { modelOutcome });
-  await openModelView(/^切换模型/);
-  await expect.element(page.getByRole("group", { name: "切换模型", exact: true }).getByText(label, { exact: true })).toBeVisible();
+  await openModelView(true);
+  await expect.element(modelList().getByText(label, { exact: true })).toBeVisible();
+  await expect.element(thinkingSlider()).not.toBeInTheDocument();
 }
 
 sceneTest(MOBILE, "shows the model picker loading state", async () => {

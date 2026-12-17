@@ -121,10 +121,7 @@ export async function runWorkspace({ page, url, layout, step }) {
     await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
     await expect(send).toBeDisabled();
     const chip = modelChip(DEMO_LAUNCH_MODEL);
-    await expect(chip.getByText(DEMO_LAUNCH_MODEL.name, { exact: true })).toBeVisible();
-    const thinking = chip.getByText(`· ${DEMO_LAUNCH_MODEL.thinking_level}`, { exact: true });
-    if (mobile) await expect(thinking).toBeHidden();
-    else await expect(thinking).toBeVisible();
+    await expect(chip).toHaveText(DEMO_LAUNCH_MODEL.name);
     expectNoWorkerRequests(await audit());
   });
   await step("打开顶托盘电脑菜单，查看两台在线电脑", async () => {
@@ -155,14 +152,16 @@ export async function runWorkspace({ page, url, layout, step }) {
   await step("预选目录中的模型，核对该模型支持的思考级别", async () => {
     const settings = page.getByRole("region", { name: "模型与思考", exact: true });
     await action(modelChip(DEMO_LAUNCH_MODEL));
+    const range = settings.getByRole("slider", { name: "思考级别", exact: true });
+    await expect(range).toHaveAttribute("aria-valuetext", DEMO_LAUNCH_MODEL.thinking_level);
     await action(settings.getByRole("button", { name: /^切换模型/ }));
-    await expect(settings.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-    await action(settings.getByRole("button", { name: /^Cedar Code/ }));
-    await action(modelChip(DEMO_LAUNCH_ALTERNATIVE));
-    await action(settings.getByRole("button", { name: /^思考级别/ }));
-    const levels = settings.getByRole("group", { name: "思考级别", exact: true });
-    await expect(levels.getByRole("button", { name: /^off/ })).toHaveAttribute("data-selected", "true");
-    await expect(levels.getByRole("button", { name: /^(medium|high)/ })).toHaveCount(0);
+    const models = settings.getByRole("group", { name: "切换模型", exact: true });
+    await expect(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+    await action(models.getByRole("button", { name: /^Cedar Code/ }));
+    await expect(settings).toBeVisible();
+    await expect(models).toHaveCount(0);
+    await expect(modelChip(DEMO_LAUNCH_ALTERNATIVE)).toHaveText(DEMO_LAUNCH_ALTERNATIVE.name);
+    await expect(range).toHaveCount(0);
     await action(modelChip(DEMO_LAUNCH_ALTERNATIVE));
     await expect(settings).toHaveCount(0);
     expectNoWorkerRequests(await audit());
