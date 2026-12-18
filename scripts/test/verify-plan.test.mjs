@@ -40,8 +40,8 @@ function fixture(t, path = 'app.js') {
   const run = { ...passed, id: 42, path: '.github/workflows/verify.yml', event: 'pull_request', run_attempt: 1,
     head_sha: head, head_branch: 'topic', repository: repo, head_repository: repo,
     pull_requests: [], created_at: '2026-01-01T00:01:00Z', updated_at: '2026-01-01T00:08:00Z' };
-  const jobs = ['Verify plan', 'Core (ubuntu-24.04)', 'Browser (ubuntu-24.04, e2e)', 'Browser (ubuntu-24.04, app)',
-    'Browser (ubuntu-24.04, layout)', 'Browser (ubuntu-24.04, remaining)'].map(name => ({
+  const jobs = ['Verify plan', 'Core (ubuntu-24.04)', 'Browser (ubuntu-24.04, e2e-preview)', 'Browser (ubuntu-24.04, e2e-host)',
+    'Browser (ubuntu-24.04, app)', 'Browser (ubuntu-24.04, layout)', 'Browser (ubuntu-24.04, remaining)', 'Verify required'].map(name => ({
     ...passed, name, run_id: 42, run_attempt: 1, head_sha: head, completed_at: run.updated_at,
     steps: [{ ...passed, name: `Checkout ${ref} @ ${merge}` }],
   }));
@@ -83,13 +83,17 @@ test('main 只复用同一 PR 合并前完整通过、检出一致且文件树�
     '合并时才完成': d => { d.run.updated_at = d.pr.merged_at; },
     '作业迟于合并': d => { d.jobs[0].completed_at = '2026-01-01T00:10:00Z'; },
     '时间缺失': d => { delete d.pr.merged_at; },
-    '缺组': d => { d.jobs.pop(); },
+    '缺少预览 E2E': d => { d.jobs = d.jobs.filter(job => job.name !== 'Browser (ubuntu-24.04, e2e-preview)'); },
+    '缺少真实 Host E2E': d => { d.jobs = d.jobs.filter(job => job.name !== 'Browser (ubuntu-24.04, e2e-host)'); },
+    '缺少汇总': d => { d.jobs = d.jobs.filter(job => job.name !== 'Verify required'); },
     '重名': d => { d.jobs[2].name = d.jobs[3].name; },
     '作业失败': d => { d.jobs[3].conclusion = 'failure'; },
+    '汇总失败': d => { d.jobs.find(job => job.name === 'Verify required').conclusion = 'failure'; },
     '跳过的组件组': d => { d.jobs[4].conclusion = 'skipped'; },
     '混入另一次作业': d => { d.jobs[2].run_id++; },
     '混入重试': d => { d.jobs[3].run_attempt++; },
     '缺失检出步骤': d => { d.jobs[0].steps = []; },
+    '汇总缺失检出步骤': d => { d.jobs.find(job => job.name === 'Verify required').steps = []; },
     '检出失败': d => { d.jobs[2].steps[0].conclusion = 'failure'; },
     '检出不一致': d => { d.jobs[1].steps[0].name = `Checkout ${ref} @ ${other}`; },
     '来自另一个 PR': d => { d.pr.number++; },

@@ -11,19 +11,24 @@ Pi Deck 通过 PWA 使用已配对电脑上的 Pi 会话。在线与离线会话
 
 ## 本地验证
 
-创建或更新 PR 时，先提交改动。除下述纯 Markdown 文档外，在干净检出上使用 `.node-version` 指定的 Node 启动本机验证；获准推送后，可同时推送该提交并创建或更新 PR，让 GitHub Actions 并行验证。按改动范围二选一：
+本机只验证本次改动直接影响的行为，GitHub Actions 承担通用全量回归。使用 `.node-version` 指定的 Node 和根目录锁定的 pnpm；获准推送后，本机验证与 PR 检查可并行进行，不把所有普通 PR 都送进 macOS 大套件。
 
-- 日常改动用 `pnpm verify:macos:pr`：验证快捷键、焦点与设置转场的定向浏览器回归（包含已知竞态）、Host 测试、真实 Host E2E 和仓库外安装冒烟。
-- 发布前，或改动布局、动画、Host 运行时或依赖时，改跑 `pnpm verify:macos`：构建后先验证协议、Relay 和 Host，再分组并行跑 PWA 单测、脚本测试、工作区浏览器测试和两套 E2E。全部通过后再做仓库外安装冒烟。完整模式通过后，无需为同一提交重复跑定向模式。
+| 改动 | 本机验证 |
+| --- | --- |
+| 普通 PWA 或独立业务 | 运行相关单测、组件或集成测试；界面改动按 [PWA 规则](pwa/AGENTS.md)验收交互并复拍受影响的桌面、窄屏场景 |
+| macOS 专属行为 | 额外核实受影响的实际安装、LaunchAgent、文件身份等平台行为 |
+| 协议、权限、会话一致性、持久化、关键运行时、依赖，或正式公开发布 | 在已提交的干净检出上运行 `pnpm verify:macos`，并完成必要的专项验证；影响范围不清时先扩大验证 |
 
-**合并前**在 PR 中记录本机命令输出的提交 SHA、模式、结果和用时。核对它与最新 PR head 一致，并确认该版本的 [Verify](.github/workflows/verify.yml) 中 `Verify plan` 及五个 Linux 作业（`Core` 和 `Browser` 的 `e2e`、`app`、`layout`、`remaining` 四组）全部通过。必需结果缺失、失败或被取消都不能合并；更新提交后重新验证。GitHub 不自动识别本机结果。
+`pnpm verify:macos:pr` 保留为可选的定向组合，覆盖快捷键、焦点、设置转场、Host 测试、真实 Host E2E 和仓库外安装冒烟；也要求已提交的干净检出。完整模式通过后，无需为同一提交再跑定向模式。
 
-**纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 和 `main` 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`，此时免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
+**合并前**在 PR 中记录本机验证对应的提交 SHA、命令、结果和用时；需要本机验证时，确认结果覆盖最新 PR head。代码 PR 的 [Verify](.github/workflows/verify.yml) 必须实际完成 `Verify plan`、`Core`、`Browser` 的 `e2e-preview`、`e2e-host`、`app`、`layout`、`remaining` 五组及 `Verify required` 汇总检查。两个 E2E 作业各自构建、并行执行，组件、生产模式、容器及仓库外安装冒烟继续保留。必需结果缺失、失败、取消或意外跳过都不能合并。确认分支与当前 `main` 基线一致；更新提交或基线后重新验证，不用旧绿灯放行。GitHub 不自动识别本机结果。
+
+**纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 和 `main` 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`、链接检查通过、`Verify required` 成功，此时允许业务作业跳过并免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
 
 - 本机先运行 `git fetch origin main`，再运行 `pnpm verify:macos:pr`。脚本从 `origin/main` 与当前提交的共同祖先检查整个分支。识别为 `docs` 时不安装依赖或浏览器；缺失基线、浅检出或空差异仍走 `pr`。`pnpm verify:macos`、Actions 手动触发和重跑始终执行完整验证。
 - 可单独运行 `node scripts/lib/verify-doc-links.mjs`。它检查 **HEAD 中全部文档** 的相对链接、图片和 Markdown 标题锚点，能发现未改动页面指向已删除目标的情况。检查按仓库常用的单行 Markdown 链接和 `#` 标题语法执行，不请求外部网址、不验证站点绝对路由。断链会使验证失败。
 
-**合入 `main` 后**，单次 squash 合入仅在同仓、同基线的 PR 已于合并前完整通过、各组检出的合并预览一致且其 Git tree 与实际合入完全相同时复用（`reuse`）。涉及 `host/package.json`、`.github/` 下的配置与脚本、验证分流脚本与测试，或缺少可信证据时仍跑全套（`full`）。需要强制全量时在 Actions 手动运行 Verify。复用不替代[正式发布验收](docs/DEPLOYMENT.md)。
+**合入 `main` 后的过渡保护仍保留。** 单次 squash 合入仅在同仓、同基线的 PR 已于合并前完整通过、各组（含汇总检查）检出的合并预览一致且其 Git tree 与实际合入完全相同时复用（`reuse`）。涉及 `host/package.json`、`.github/` 下的配置与脚本、验证分流脚本与测试，或缺少可信证据时仍跑全套（`full`）。需要强制全量时在 Actions 手动运行 Verify。只有单独获准将 `Verify required` 设为来自预期 GitHub Actions 的必需检查、启用最新基线限制，并用真实 PR 确认失败及过期检查不能合并后，才能移除 `main` 的重复验证和复用逻辑；切换步骤见[个人发版提速方案](docs/plans/active/20261218-release-simplification.md)。复用不替代[正式发布验收](docs/DEPLOYMENT.md)。
 
 单独运行本地检查时，使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
 

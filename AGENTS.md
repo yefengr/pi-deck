@@ -21,13 +21,14 @@
 | 根级类型/lint/测试/构建 | `pnpm verify` |
 | PWA 重新生成界面截图 | `pnpm --filter pwa screenshots:scenes`（也可按[截图索引](docs/assets/pwa-scenes/README.md#重新生成)只运行受影响场景） |
 | PWA 生产预览 + 真实 Host E2E | `pnpm --filter pwa test:e2e`（仅真实 Host：`pnpm --filter pwa test:e2e:host`） |
-| 日常 PR 的 macOS 定向验证 | `pnpm verify:macos:pr`（需先提交本地改动） |
-| 发布前或改动布局/动效/运行时/依赖 | `pnpm verify:macos`（完整 macOS 套件 + 仓库外 Host 安装冒烟） |
+| 可选的 macOS 定向组合 | `pnpm verify:macos:pr`（需先提交本地改动） |
+| 高风险改动或正式公开发布 | `pnpm verify:macos`（完整 macOS 套件 + 仓库外 Host 安装冒烟） |
 
-- 按 [PR 验证流程](README.md#本地验证)选择 macOS 验证；获准推送后可与 GitHub Actions 并行，合并前必须核对最新 PR head 的本机结果和完整 Verify 均通过。纯 Markdown 文档按该流程豁免业务测试，须核对 `Verify plan` 的范围和链接检查成功且摘要为 `docs`。本机 `pnpm verify:macos:pr` 以 `origin/main` 为基线自动分流，显式全量验证不豁免。
+- 本机按[改动范围](README.md#本地验证)运行直接相关的验证，普通 PR 不强制 macOS 组合；macOS 专属行为须实测，协议、权限、会话一致性、持久化、关键运行时、依赖及正式公开发布保留完整验证。获准推送后可与 GitHub Actions 并行，合并前核对最新 PR head、本机结果、当前基线及 `Verify required` 成功。纯 Markdown 文档须确认 `Verify plan` 成功、摘要为 `docs` 且链接检查通过，才豁免业务作业。`pnpm verify:macos:pr` 从 `origin/main` 的共同祖先检查整个分支，显式全量验证不豁免。
 - 所有自动化测试仅使用 loopback 服务与临时 `HOME` / `agentDir` / 假模型替身，不读取真实 `~/.pi/agent` 或 `~/.pi-deck`，不连接生产环境。
 - **PWA 截图随改动更新**：每次 PWA 有变更，都用真实界面组件和隔离演示数据重拍并检查受影响的桌面、窄屏场景；新页面或新状态没有截图就补充场景。把实际变化的截图和[索引](docs/assets/pwa-scenes/README.md)随改动放在同一个 PR；如果复拍确认界面没变，在 PR 里注明，不替换无关图片。
-- 不自动执行 `git push`、生产部署或 npm 公开上传；发版前须按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 核对配套版本、发布顺序和切换窗口。
+- 提交、push、创建 PR、合并、部署及 npm 上传须明确授权；一次授权包含的环节连续完成，不逐步重复询问。仅授权开发不表示允许发布，仅授权 PWA 不顺带更新 Host／Relay。合并前绑定已核对的 PR head，构建绑定实际合入 SHA；发布前按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 核对配套版本、目标、审批和切换窗口。范围扩大、迁移、任务可能中断或必要验证失败时停下说明，不绕过平台审批。
+- `main` 合入后的 Verify 暂时保留；须单独获准配置远端必需检查、验证最新基线及失败阻断生效后，再按[提速方案](docs/plans/active/20261218-release-simplification.md)移除，不能只删工作流触发器。
 
 ## 开发原则
 
