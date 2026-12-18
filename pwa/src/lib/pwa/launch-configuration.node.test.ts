@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { LaunchWireModel } from "@pi-deck/protocol/control";
-import { confirmedLaunchConfig, launchConfigFrame } from "./launch-configuration";
+import { confirmedLaunchConfig, launchConfigFrame, launchConfigurationNeedsReadback } from "./launch-configuration";
 import type { TimelineScope } from "./timeline-runtime";
 
 const model: LaunchWireModel = { provider: "fixture", id: "atlas", name: "Atlas", context_window: 4096, reasoning: true, vision: false,
@@ -8,34 +8,50 @@ const model: LaunchWireModel = { provider: "fixture", id: "atlas", name: "Atlas"
 const scope: TimelineScope = { deviceId: "device", endpointId: "slot", runtimeInstanceId: "runtime", sessionId: "session", leafId: null,
   channelId: "channel", selfSenderRef: "self" };
 const config = { expectedModel: model, overrides: { model, thinkingLevel: "high" as const } };
+const binding = { groupId: "group", stale: false };
 const reply = { protocol_version: 2 as const, in_reply_to: "request", target_channel_id: "channel" };
 
-describe("launch configuration receipts", () => {
-  test("qualifies only model requests and uses the current live scope", () => {
-    const live = { session_id: scope.sessionId, channel_id: scope.channelId, leaf_id: scope.leafId };
-    expect(launchConfigFrame("list_models", config, scope, "request")).toMatchObject({ ...live, type: "list_models", model_thinking_levels: 1 });
-    expect(launchConfigFrame("model_set", config, scope, "request")).toMatchObject({ ...live, type: "model_set", model_id: model.id, provider: model.provider, model_thinking_levels: 1 });
-    const setThinking = launchConfigFrame("thinking_set", config, scope, "request");
-    expect(setThinking).toMatchObject({ ...live, type: "thinking_set", level: "high" });
-    expect(setThinking).not.toHaveProperty("model_thinking_levels");
-    expect(launchConfigFrame("list_models", { ...config, expectedModel: null }, scope, "request")).toBeNull();
+function modelsList(overrides: Record<string, unknown> = {}) {
+  return { ...reply, type: "models_list" as const, models: [model], current: model, thinking_level: "high" as const,
+    provider_binding: binding, ...overrides };
+}
+
+describe("launch configuration readback", () => {
+  test("requires thinking-only readback even without a model or provider selection", () => {
+    expect(launchConfigurationNeedsReadback({ expectedModel: model, overrides: { thinkingLevel: "high" } })).toBe(true);
+    expect(launchConfigurationNeedsReadback({ expectedModel: null, overrides: {} })).toBe(false);
   });
 
-  test("requires an explicit matching model identity, not the name or an item in the list", () => {
-    const list = { ...reply, type: "models_list" as const, models: [model], thinking_level: "medium" as const };
-    expect(confirmedLaunchConfig("list_models", config, list)).toBeNull();
-    expect(confirmedLaunchConfig("list_models", config, { ...list, current: { ...model, provider: "other" } })).toBeNull();
-    expect(confirmedLaunchConfig("list_models", config, { ...list, current: { ...model, name: "Renamed" } })).not.toBeNull();
+  test("requires readback for a model-only override without selection metadata", () => {
+    expect(launchConfigurationNeedsReadback({ expectedModel: model, overrides: { model } })).toBe(true);
   });
 
-  test("a model or thinking request only accepts the corresponding matching action_ok", () => {
-    const modelOk = { ...reply, type: "action_ok" as const, action: "model_set" as const, model, thinking_level: "medium" as const };
-    const thinkingOk = { ...reply, type: "action_ok" as const, action: "thinking_set" as const, thinking_level: "high" as const };
-    expect(confirmedLaunchConfig("model_set", config, modelOk)).toBe(modelOk);
-    expect(confirmedLaunchConfig("model_set", config, { ...modelOk, model: { ...model, id: "other" } })).toBeNull();
-    expect(confirmedLaunchConfig("model_set", config, thinkingOk)).toBeNull();
-    expect(confirmedLaunchConfig("thinking_set", config, thinkingOk)).toBe(thinkingOk);
-    expect(confirmedLaunchConfig("thinking_set", config, { ...thinkingOk, thinking_level: "medium" })).toBeNull();
-    expect(confirmedLaunchConfig("thinking_set", config, { ...reply, type: "action_error", action: "thinking_set", error: "fixture" })).toBeNull();
+  test("confirms the selected model override even when it differs from the project default", () => {
+    const override = { ...model, id: "selected" };
+    const config = { expectedModel: model, overrides: { model: override } };
+    expect(confirmedLaunchConfig(config, modelsList({ current: override }), "high")).not.toBeNull();
+    expect(confirmedLaunchConfig(config, modelsList(), "high")).toBeNull();
+    expect(confirmedLaunchConfig({ expectedModel: null, overrides: { model: override } }, modelsList({ current: undefined }), "high")).toBeNull();
+  });
+
+  test("creates only a scoped readback request", () => {
+    expect(launchConfigFrame(scope, "request")).toMatchObject({ protocol_version: 2, type: "list_models", id: "request",
+      channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, model_thinking_levels: 1 });
+  });
+
+  test("confirms model identity, requested thinking level, and selected group", () => {
+    expect(confirmedLaunchConfig(config, modelsList(), "high", "group")).not.toBeNull();
+    expect(confirmedLaunchConfig(config, modelsList({ current: { ...model, provider: "other" } }), "high", "group")).toBeNull();
+    expect(confirmedLaunchConfig(config, modelsList({ thinking_level: "medium" }), "high", "group")).toBeNull();
+    expect(confirmedLaunchConfig(config, modelsList({ provider_binding: { ...binding, groupId: "other" } }), "high", "group")).toBeNull();
+    expect(confirmedLaunchConfig(config, modelsList({ provider_binding: { ...binding, stale: true } }), "high", "group")).toBeNull();
+    expect(confirmedLaunchConfig(config, modelsList({ provider_binding: { ...binding, stale: true } }), "high")).toBeNull();
+  });
+
+  test("can verify an explicit group even when no model was selected", () => {
+    expect(confirmedLaunchConfig({ expectedModel: null, overrides: {} }, modelsList({ current: undefined }), null, "group")).not.toBeNull();
+    expect(confirmedLaunchConfig({ expectedModel: null, overrides: {} }, modelsList({ current: undefined, provider_binding: undefined }), null, null)).not.toBeNull();
+    expect(confirmedLaunchConfig({ expectedModel: null, overrides: {} }, modelsList({ current: undefined,
+      provider_binding: { ...binding, groupId: "group" } }), null, null)).toBeNull();
   });
 });

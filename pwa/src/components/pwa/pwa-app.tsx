@@ -69,7 +69,7 @@ import { NEW_SESSION_DRAFT_KEY, clearNewSessionDraft, newSessionDraftKey, recove
 import { useSessionWorktreeDraft } from "@/lib/pwa/session-worktree-draft";
 import { coldLaunchMessage, coldLaunchNavigation, launchTiles, type ColdLaunch } from "@/lib/pwa/cold-launch";
 import { handoffScopeMatches, launchDraftCanRollback, launchScopeMatches, type LaunchHandoff } from "@/lib/pwa/launch-handoff";
-import { confirmedLaunchConfig, launchConfigFrame, sameLaunchModel, type LaunchConfigStep } from "@/lib/pwa/launch-configuration";
+import { confirmedLaunchConfig, launchConfigFrame, launchConfigurationNeedsReadback, sameLaunchModel, type LaunchConfigStep } from "@/lib/pwa/launch-configuration";
 import { useDraftPersistence } from "@/lib/pwa/use-draft-persistence";
 import { useTimeline } from "@/lib/pwa/use-timeline";
 import { useFirstOutput, useWaitingForFirstOutput } from "@/lib/pwa/use-first-output";
@@ -140,6 +140,13 @@ function resumeDraftKey({ deviceId, slotId, sessionId }: Pick<UnifiedSession, "d
 type PwaWorkspaceTitleBar = Omit<WorkspaceTitleBarProps, "onOpenNavigation" | "navigationExpanded">;
 function id(): string { return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 function safeThinkingLevel(value: unknown): ThinkingLevel | null { return typeof value === "string" && COMPOSER_THINKING_LEVELS.includes(value as ThinkingLevel) ? value as ThinkingLevel : null; }
+function launchExpectedGroupId(cold: ColdLaunch): string | null | undefined {
+  const choice = cold.selection?.expected_default ?? cold.selection?.model_choice;
+  return choice ? choice.groupId : cold.selection?.provider_selection?.groupId;
+}
+function launchReadback(cold: ColdLaunch): LaunchConfigExchange | undefined {
+  return launchConfigurationNeedsReadback(cold.configuration, cold.selection) ? { step: "list_models" } : undefined;
+}
 function resolveEndpointModel(models: readonly WireModel[], endpointModel: string | undefined): WireModel | undefined {
   if (!endpointModel) return undefined;
   const matches = models.filter((model) => model.id === endpointModel || model.name === endpointModel);
@@ -304,7 +311,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     if (cold.phase !== "launching" && !(settled && cold.phase === "unconfirmed")) return;
     rollbackLaunchRef.current(attempt);
-    if (attempt.slot) closeUncommittedLaunchRef.current();
+    if (attempt.slot) {
+      storeLaunch({ ...attempt, handoff: undefined, configExchange: launchReadback(cold),
+        cold: { ...cold, unsettledRequest: undefined, phase: "failed" } });
+      return;
+    }
     const unsettledRequest = settled ? undefined : cold.unsettledRequest;
     storeLaunch({ ...attempt, slot: undefined, handoff: undefined, configExchange: undefined,
       cold: { ...cold, unsettledRequest, phase: unsettledRequest?.id ? "unconfirmed" : "failed" } });
@@ -777,13 +788,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [clearSessionConnection, finishRetry, interruptLaunch, onlineRef]);
   const retryTargetDeviceId = activeDevice?.deviceId ?? null;
   const retryTargetEndpointId = activeEndpoint?.endpointId ?? null;
-  const retryCurrentSession = useCallback(() => {
-    if (retryPendingRef.current || connection === "connecting") return;
+  const retrySession = useCallback((force: boolean, deviceId?: string, endpointId?: string) => {
+    if (retryPendingRef.current && !force || connection === "connecting" && !force) return;
+    if (force) { retryPendingRef.current = false; setRetryPending(false); }
     if (!onlineRef.current) { finishRetry(); setConnectionFeedback("network"); setConnection("no_network"); return; }
     setError(null);
     retryPendingRef.current = true;
-    retryDeviceIdRef.current = retryTargetDeviceId;
-    retryEndpointIdRef.current = retryTargetEndpointId ?? liveEndpointSnapshot?.endpointId ?? null;
+    retryDeviceIdRef.current = deviceId ?? retryTargetDeviceId;
+    const targetEndpointId = endpointId ?? retryTargetEndpointId ?? liveEndpointSnapshot?.endpointId ?? null;
+    retryEndpointIdRef.current = targetEndpointId;
     setRetryPending(true);
     sessionRecoveryStateRef.current.userRecover();
     clearSessionConnection();
@@ -794,12 +807,13 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       reconnectRelayNow();
       return;
     }
-    if (!retryTargetEndpointId) {
+    if (!targetEndpointId) {
       if (!resubscribeRelay()) { finishRetry(); setConnection("offline"); }
       return;
     }
     setSessionRestartToken((token) => token + 1);
   }, [clearSessionConnection, connection, finishRetry, liveEndpointSnapshot?.endpointId, onlineRef, reconnectRelayNow, relayRef, resubscribeRelay, retryTargetDeviceId, retryTargetEndpointId, setError]);
+  const retryCurrentSession = useCallback(() => retrySession(false), [retrySession]);
   const { historySessions, historyListStatus, refreshHistory } = useHistorySessionList({
     deviceId: null,
     allDevices: true,
@@ -1072,38 +1086,23 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const receiveLaunchConfiguration = useCallback((frame: ServerFrame, channel: PeerChannel): boolean => {
     const attempt = launchRef.current;
     const exchange = attempt?.configExchange;
-    if (!attempt?.cold || !attempt.slot || !exchange?.step || !exchange.requestId || !exchange.binding
+    if (!attempt?.cold || !attempt.slot || exchange?.step !== "list_models" || !exchange.requestId || !exchange.binding
       || !("in_reply_to" in frame) || frame.in_reply_to !== exchange.requestId || channel !== exchange.binding.channel) return false;
     const scope = getCurrentLiveScope(channel);
     const preset = attempt.cold.configuration;
     const configuration = exchange.recheck ? { ...preset, expectedModel: preset.overrides.model ?? preset.expectedModel } : preset;
-    const confirmed = confirmedLaunchConfig(exchange.step, configuration, frame);
-    const expected = attempt.cold.selection?.expected_default;
-    const choice = expected ?? attempt.cold.selection?.model_choice;
-    const binding = frame.type === 'models_list' || (frame.type === 'action_ok' && frame.action === 'model_set') ? frame.provider_binding : undefined;
-    const wrongDefault = (expected && (frame.type !== 'models_list' || frame.thinking_level !== expected.thinkingLevel))
-      || (choice && exchange.step !== 'thinking_set' && (binding?.stale || (binding?.groupId ?? null) !== choice.groupId));
-    const wrongThinking = exchange.recheck && configuration.overrides.thinkingLevel !== undefined
-      && (frame.type !== "models_list" || frame.thinking_level !== configuration.overrides.thinkingLevel);
-    if (!confirmed || wrongThinking || wrongDefault || !launchScopeMatches(scope, attempt.deviceId, attempt.slot) || scope.channelId !== exchange.binding.scope.channelId
+    const confirmed = confirmedLaunchConfig(configuration, frame, attempt.cold.thinking, launchExpectedGroupId(attempt.cold));
+    if (!confirmed || !launchScopeMatches(scope, attempt.deviceId, attempt.slot) || scope.channelId !== exchange.binding.scope.channelId
       || attachmentTargetKey(scope) !== attachmentTargetKey(exchange.binding.scope)) {
       failLaunch();
       return true;
     }
-    const step = !exchange.recheck && exchange.step !== "thinking_set" && preset.overrides.thinkingLevel !== undefined ? "thinking_set" : null;
-    storeLaunch({ ...attempt, configExchange: { ...exchange, step, requestId: undefined } });
-    if (confirmed.type === "models_list") {
-      setPmBinding(confirmed.provider_binding);
-      setModels(confirmed.models);
-      setModelsStatus("success");
-      confirmModelConfiguration(scope, { model: confirmed.current ?? null, thinking: confirmed.thinking_level, availableThinkingLevels: confirmed.available_thinking_levels ?? null });
-    } else if (confirmed.action === "model_set") {
-      setPmBinding(confirmed.provider_binding);
-      confirmModelConfiguration(scope, { model: confirmed.model, thinking: confirmed.thinking_level, availableThinkingLevels: confirmed.available_thinking_levels ?? null });
-    } else {
-      const previous = modelConfigurationRef.current;
-      confirmModelConfiguration(scope, { ...previous, thinking: confirmed.thinking_level }, previous.modelConfirmed ? previous.model : null);
-    }
+    storeLaunch({ ...attempt, configExchange: { ...exchange, step: null, requestId: undefined } });
+    setPmBinding(confirmed.provider_binding);
+    setModels(confirmed.models);
+    setModelsStatus("success");
+    confirmModelConfiguration(scope, { model: confirmed.current ?? null, thinking: confirmed.thinking_level,
+      availableThinkingLevels: confirmed.available_thinking_levels ?? null }, confirmed.current ?? null);
     return true;
   }, [confirmModelConfiguration, failLaunch, getCurrentLiveScope, storeLaunch]);
 
@@ -1317,7 +1316,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (frame.in_reply_to !== helloRequestRef.current) return;
       const scope: TimelineScope = { deviceId: context.deviceId, endpointId: context.endpointId, runtimeInstanceId: context.runtimeInstanceId, sessionId: frame.session_id, leafId: frame.leaf_id, selfSenderRef: frame.self_sender_ref, channelId: context.channel.channelId };
       const coldAttempt = launchRef.current?.cold ? launchRef.current : null;
-      if (coldAttempt?.slot && !launchScopeMatches(scope, coldAttempt.deviceId, coldAttempt.slot)) { interruptLaunch(); return; }
+      if (coldAttempt?.slot && !launchScopeMatches(scope, coldAttempt.deviceId, coldAttempt.slot)) { failLaunch(); return; }
       helloRequestRef.current = null;
       clearCommandCatalog();
       clearModelThinkingLevels();
@@ -1504,7 +1503,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       },
       receiveRealtimeOutput, setError: reportSessionFailure, setLastSyncedAt, onHistoryChanged: refreshHistory,
     });
-  }, [workspaceTransition, advanceTimelineEntry, sessionStatusController, toolDetailsController, attachmentComposer, clearCommandCatalog, clearModelThinkingLevels, commitModelConfiguration, connectReadyAttachments, fileController, filesReadyRef, applyTimelineChange, confirmConfiguration, confirmModelConfiguration, disconnectSession, finishRetry, fragmentAssemblerRef, getCurrentLiveScope, handleActionReply, historyLoaderRef, interruptLaunch, invalidateTimelineScope, isCurrentReload, observeExecution, operationNotifications, pendingActionRef, probeModelThinkingLevels, receiveAgentRetry, receiveLaunchConfiguration, receiveModelThinkingLevels, receiveRealtimeOutput, refreshHistory, refreshSlots, relayRef, recordSessionName, rememberSessionDetails, reportSessionFailure, resetActions, restartSession, saveWorkspaceSession, sendCommandsRequest, sendExtensionInfoRequest, sendModelsRequest, setLastSyncedAt, setNegotiatedToolDetails, setPendingAction, setStopRequest, startLive, stopRequestRef, subscribeAgentRetry, timelineRuntimeRef]);
+  }, [workspaceTransition, advanceTimelineEntry, sessionStatusController, toolDetailsController, attachmentComposer, clearCommandCatalog, clearModelThinkingLevels, commitModelConfiguration, connectReadyAttachments, fileController, filesReadyRef, applyTimelineChange, confirmConfiguration, confirmModelConfiguration, disconnectSession, failLaunch, finishRetry, fragmentAssemblerRef, getCurrentLiveScope, handleActionReply, historyLoaderRef, interruptLaunch, invalidateTimelineScope, isCurrentReload, observeExecution, operationNotifications, pendingActionRef, probeModelThinkingLevels, receiveAgentRetry, receiveLaunchConfiguration, receiveModelThinkingLevels, receiveRealtimeOutput, refreshHistory, refreshSlots, relayRef, recordSessionName, rememberSessionDetails, reportSessionFailure, resetActions, restartSession, saveWorkspaceSession, sendCommandsRequest, sendExtensionInfoRequest, sendModelsRequest, setLastSyncedAt, setNegotiatedToolDetails, setPendingAction, setStopRequest, startLive, stopRequestRef, subscribeAgentRetry, timelineRuntimeRef]);
 
   // bridge、草稿范围与就绪 refs 均已在前面的 layout effects 更新，允许能力回调同步完成原批次交接。
   useLayoutEffect(() => { if (!stoppingLiveChannel) connectReadyAttachments(); }, [connectReadyAttachments, sendReady, connection, liveSession, stoppingLiveChannel]);
@@ -1784,7 +1783,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (launchRef.current !== attempt) return;
     if (!result?.runtime_instance_id) { failLaunch(); return; }
     const hasFirstMessage = Boolean(attempt.text.trim() || attempt.files.length);
-    storeLaunch(hasFirstMessage ? { ...attempt, slot: result } : null);
+    const launched = attempt.cold ? { ...attempt, slot: result, cold: { ...attempt.cold, unsettledRequest: undefined } } : { ...attempt, slot: result };
+    storeLaunch(hasFirstMessage ? launched : null);
     openLiveEndpoint(attempt.deviceId, result.slot_id, { keepOptimisticTimeline: hasFirstMessage && Boolean(attempt.cold) });
     if (!attempt.cold && result.session_id) {
       const target = { deviceId: attempt.deviceId, endpointId: result.slot_id, runtimeInstanceId: result.runtime_instance_id, sessionId: result.session_id };
@@ -1797,8 +1797,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const startColdLaunch = (deviceId: string, intent: ColdLaunch,
     { text, files, draftVersion, coldVersion }: Pick<LaunchAttempt, "text" | "files" | "draftVersion" | "coldVersion">) => {
     const unsettledRequest = { id: null as string | null };
-    const overrides = intent.configuration.overrides;
-    const firstStep = overrides.model ? 'model_set' : overrides.thinkingLevel !== undefined || intent.selection?.expected_default || intent.configuration.expectedModel?.provider === 'pm' ? 'list_models' : null;
     const draftKey = newSessionDraftKey(deviceId, intent.projectId, intent.worktree?.id);
     const client = getControlClient(deviceId);
     if (intent.worktree && (!client || draftKey !== newDraftKey || worktreeChoice?.client !== client)) {
@@ -1808,7 +1806,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     const attempt: LaunchAttempt = { deviceId, text, files, draftKey, draftVersion, coldVersion,
       controlClient: intent.worktree && client ? client : undefined,
-      cold: { ...intent, phase: "launching", unsettledRequest }, ...(firstStep ? { configExchange: { step: firstStep } } : {}) };
+      cold: { ...intent, phase: "launching", unsettledRequest }, ...(launchReadback(intent) ? { configExchange: launchReadback(intent) } : {}) };
     void executeLaunch(attempt, () => launcher.start(deviceId, intent.projectId, (requestId, rejection) => {
       unsettledRequest.id = requestId;
       if (!rejection || launchRef.current !== attempt) return;
@@ -1830,6 +1828,20 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const attempt = launchRef.current;
     if (!attempt?.cold) { retryFailed(requestId); return; }
     if (attempt.cold.key !== requestId || attempt.cold.phase !== "failed") return;
+    if (attempt.slot) {
+      const { slot, cold } = attempt;
+      const observedRuntime = deviceReads.get(attempt.deviceId)?.slots.find((row) => row.slot_id === slot.slot_id)?.runtime_instance_id;
+      const current = activeEndpoint?.deviceId === attempt.deviceId && activeEndpoint.endpointId === slot.slot_id ? activeEndpoint : null;
+      if ((observedRuntime && observedRuntime !== slot.runtime_instance_id) || (current && current.runtimeInstanceId !== slot.runtime_instance_id)) {
+        operationNotifications.notify(t.timeline.deliveryFailed.invalid_target, { kind: "info" });
+        return;
+      }
+      storeLaunch({ ...attempt, cold: { ...cold, unsettledRequest: undefined, phase: "launching" }, handoff: undefined,
+        configExchange: launchReadback(cold) });
+      openLiveEndpoint(attempt.deviceId, slot.slot_id, { keepOptimisticTimeline: true });
+      retrySession(true, attempt.deviceId, slot.slot_id);
+      return;
+    }
     startColdLaunch(attempt.deviceId, attempt.cold, attempt);
   };
   const checkColdLaunch = (requestId: string) => {
@@ -1841,32 +1853,44 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const launchSlot = launchAttempt?.slot;
   const launchHandoff = launchAttempt?.handoff;
   useEffect(() => {
-    if (!launchSlot || launchHandoff) return;
-    const timer = window.setTimeout(() => { if (launchRef.current?.slot === launchSlot && !launchRef.current.handoff) failLaunch(); }, DEFAULT_CONTROL_TIMEOUT_MS);
+    if (!launchSlot || launchHandoff || launchAttempt?.cold && launchAttempt.cold.phase !== "launching") return;
+    const timer = window.setTimeout(() => {
+      const current = launchRef.current;
+      if (current?.slot === launchSlot && !current.handoff && (!current.cold || current.cold.phase === "launching")) failLaunch();
+    }, DEFAULT_CONTROL_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [failLaunch, launchHandoff, launchSlot]);
+  }, [failLaunch, launchAttempt, launchHandoff, launchSlot]);
   useLayoutEffect(() => {
     const attempt = launchRef.current;
-    if (settingsRoute.open) cancelLaunch();
-    else if (attempt?.controlClient && getControlClient(attempt.deviceId) !== attempt.controlClient) interruptLaunch();
-    else if (catchupFailed || (attempt?.slot && (!onlineDevices.has(attempt.deviceId)
-      || (activeEndpoint?.deviceId === attempt.deviceId && activeEndpoint.endpointId === attempt.slot.slot_id
-        && activeEndpoint.runtimeInstanceId !== attempt.slot.runtime_instance_id)))) interruptLaunch();
-  }, [activeEndpoint, cancelLaunch, catchupFailed, deviceReads, getControlClient, interruptLaunch, launchAttempt, onlineDevices, settingsRoute.open]);
+    if (!attempt) return;
+    const slot = attempt.slot;
+    const observedRuntime = slot ? deviceReads.get(attempt.deviceId)?.slots.find((row) => row.slot_id === slot.slot_id)?.runtime_instance_id : undefined;
+    const runtimeChanged = slot && ((observedRuntime && observedRuntime !== slot.runtime_instance_id)
+      || (activeEndpoint?.deviceId === attempt.deviceId && activeEndpoint.endpointId === slot.slot_id
+        && activeEndpoint.runtimeInstanceId !== slot.runtime_instance_id));
+    if (settingsRoute.open && !attempt.slot) cancelLaunch();
+    else if (attempt.controlClient && getControlClient(attempt.deviceId) !== attempt.controlClient) interruptLaunch();
+    else if (runtimeChanged) failLaunch();
+    else if (catchupFailed || (slot && !onlineDevices.has(attempt.deviceId))) interruptLaunch();
+  }, [activeEndpoint, cancelLaunch, catchupFailed, deviceReads, failLaunch, getControlClient, interruptLaunch, launchAttempt, onlineDevices, settingsRoute.open]);
   const confirmLaunchOverrides = useCallback((attempt: LaunchAttempt, scope: TimelineScope, channel: PeerChannel): boolean => {
     const exchange = attempt.configExchange;
     if (!exchange || !attempt.cold) return true;
-    if (exchange.binding && (exchange.binding.channel !== channel || exchange.binding.scope.channelId !== scope.channelId
-      || attachmentTargetKey(exchange.binding.scope) !== attachmentTargetKey(scope))) { failLaunch(); return false; }
-    if (exchange.step === null) return true;
+    const scopeKey = attachmentTargetKey(scope);
+    let currentExchange = exchange;
+    if (exchange.binding) {
+      if (attachmentTargetKey(exchange.binding.scope) !== scopeKey) { failLaunch(); return false; }
+      if (exchange.binding.channel !== channel) {
+        currentExchange = { ...exchange, binding: { channel, scope }, requestId: undefined };
+        storeLaunch({ ...attempt, configExchange: currentExchange });
+      } else if (exchange.binding.scope.channelId !== scope.channelId) { failLaunch(); return false; }
+    }
+    if (currentExchange.step === null) return true;
     if (!toolDetailsSupportedRef.current) { failLaunch(); return false; }
-    if (!modelThinkingLevelsSupportedRef.current || exchange.requestId) return false;
+    if (!modelThinkingLevelsSupportedRef.current || currentExchange.requestId) return false;
     const requestId = id();
-    const preset = attempt.cold.configuration;
-    const configuration = exchange.recheck ? { ...preset, expectedModel: preset.overrides.model ?? preset.expectedModel } : preset;
-    const frame = launchConfigFrame(exchange.step, configuration, scope, requestId);
-    if (!frame) { failLaunch(); return false; }
-    storeLaunch({ ...attempt, configExchange: { ...exchange, binding: { channel, scope }, requestId } });
+    const frame = launchConfigFrame(scope, requestId);
+    storeLaunch({ ...attempt, configExchange: { ...currentExchange, binding: { channel, scope }, requestId } });
     if (!channel.send(frame)) failLaunch();
     return false;
   }, [failLaunch, storeLaunch]);
@@ -1874,7 +1898,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   useLayoutEffect(() => {
     const attempt = launchRef.current;
     const slot = attempt?.slot;
-    if (!attempt || !slot || !liveSession || !activeEndpoint || connection !== "online" || !sendReady
+    if (!attempt || !slot || attempt.cold && attempt.cold.phase !== "launching" || !liveSession || !activeEndpoint || connection !== "online" || !sendReady
       || settingsRoute.open || !sendReadyRef.current || timelineRuntimeRef.current.replacing) return;
     const channel = liveSession.channel;
     const scope = getCurrentLiveScope(channel);
@@ -2604,7 +2628,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const hasOnlineComputer = targets.some((entry) => entry.online);
   const freshWithComputer = hasOnlineComputer && !liveViewActive && !offlineKey && !selectedHistory;
   const showLiveSkeleton = !freshWithComputer && !coldLaunch;
-  const launchSource = coldLaunch && launchAttempt?.draftKey === newDraftKey && launchAttempt.coldVersion === getColdAttachmentVersion()
+  const launchSource = launchAttempt?.cold && launchAttempt.draftKey === newDraftKey && launchAttempt.coldVersion === getColdAttachmentVersion()
     ? coldAttachments.items : [];
   const liveTimeline = <MessageList sourceKey={liveSourceKey} entry={timelineEntry} timelineKey={coldLaunch?.key ?? currentOwnedLaunch?.cold.key} items={liveItems}
     coldMessage={projectedLaunch && launchPayload ? { clientRequestId: projectedLaunch.key,
