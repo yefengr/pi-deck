@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [e2e, app, layout, remaining]
+        suite: [e2e-preview, e2e-host, app, layout, remaining]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -98,17 +98,20 @@ jobs:
       - name: Install Chromium system dependencies
         run: bash .github/scripts/install-chromium-deps.sh
       - run: pnpm --filter pwa exec playwright install --only-shell chromium
-      # E2E 使用本作业的生产构建，组件组只需协议 dist。各组独立运行，组内保持焦点隔离。
-      - if: matrix.suite == 'e2e'
+      # E2E 使用各自作业的生产构建，组件组只需协议 dist。各组独立运行，组内保持焦点隔离。
+      - if: matrix.suite == 'e2e-preview' || matrix.suite == 'e2e-host'
         run: pnpm build
-      - name: Run PWA E2E tests
-        if: matrix.suite == 'e2e'
-        run: pnpm --filter pwa test:e2e
+      - name: Run PWA production preview E2E tests
+        if: matrix.suite == 'e2e-preview'
+        run: pnpm --filter pwa test:e2e:preview
         env:
           PLAYWRIGHT_E2E_PREBUILT: "1"
-      - if: matrix.suite != 'e2e'
+      - name: Run real Host E2E tests
+        if: matrix.suite == 'e2e-host'
+        run: pnpm --filter pwa test:e2e:host
+      - if: matrix.suite != 'e2e-preview' && matrix.suite != 'e2e-host'
         run: pnpm --filter @pi-deck/protocol build
-      - if: matrix.suite != 'e2e'
+      - if: matrix.suite != 'e2e-preview' && matrix.suite != 'e2e-host'
         run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
       - name: Test service worker registration in production mode
         if: matrix.suite == 'remaining'
@@ -124,3 +127,23 @@ jobs:
           docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
           node pwa/scripts/smoke-containers.mjs pi-deck-relay:ci pi-deck-pwa:ci
       - run: git diff --check
+
+  required:
+    name: Verify required
+    needs: [plan, core, browser]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Checkout ${{ github.ref }} @ ${{ github.sha }}
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Check required verification results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/lib/verify-required.mjs

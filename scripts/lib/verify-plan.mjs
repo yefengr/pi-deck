@@ -5,7 +5,8 @@ import { classifyCheckout } from './verify-changes.mjs';
 const requiredJobs = [
   'Verify plan',
   'Core (ubuntu-24.04)',
-  ...['e2e', 'app', 'layout', 'remaining'].map(suite => `Browser (ubuntu-24.04, ${suite})`),
+  ...['e2e-preview', 'e2e-host', 'app', 'layout', 'remaining'].map(suite => `Browser (ubuntu-24.04, ${suite})`),
+  'Verify required',
 ];
 const full = reason => ({ mode: 'full', reason });
 const success = item => item.status === 'completed' && item.conclusion === 'success';
