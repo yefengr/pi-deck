@@ -28,7 +28,7 @@ Pi Deck 通过 PWA 使用已配对电脑上的 Pi 会话。在线与离线会话
 - 本机先运行 `git fetch origin main`，再运行 `pnpm verify:macos:pr`。脚本从 `origin/main` 与当前提交的共同祖先检查整个分支。识别为 `docs` 时不安装依赖或浏览器；缺失基线、浅检出或空差异仍走 `pr`。`pnpm verify:macos`、Actions 手动触发和重跑始终执行完整验证。
 - 可单独运行 `node scripts/lib/verify-doc-links.mjs`。它检查 **HEAD 中全部文档** 的相对链接、图片和 Markdown 标题锚点，能发现未改动页面指向已删除目标的情况。检查按仓库常用的单行 Markdown 链接和 `#` 标题语法执行，不请求外部网址、不验证站点绝对路由。断链会使验证失败。
 
-**合入 `main` 后的过渡保护仍保留。** 单次 squash 合入仅在同仓、同基线的 PR 已于合并前完整通过、各组（含汇总检查）检出的合并预览一致且其 Git tree 与实际合入完全相同时复用（`reuse`）。涉及 `host/package.json`、`.github/` 下的配置与脚本、验证分流脚本与测试，或缺少可信证据时仍跑全套（`full`）。需要强制全量时在 Actions 手动运行 Verify。只有单独获准将 `Verify required` 设为来自预期 GitHub Actions 的必需检查、启用最新基线限制，并用真实 PR 确认失败及过期检查不能合并后，才能移除 `main` 的重复验证和复用逻辑；切换步骤见[个人发版提速方案](docs/plans/active/20261218-release-simplification.md)。复用不替代[正式发布验收](docs/DEPLOYMENT.md)。
+**合入 `main` 后的过渡保护仍保留。** 单次 squash 合入仅在同仓、同基线的 PR 已于合并前完整通过、各组（含汇总检查）检出的合并预览一致且其 Git tree 与实际合入完全相同时复用（`reuse`）。涉及 `host/package.json`、`.github/` 下的配置与脚本、验证分流脚本与测试，或缺少可信证据时仍跑全套（`full`）。需要强制全量时在 Actions 手动运行 Verify。`main` 已将 `Verify required` 设为来自 GitHub Actions 的必需检查（integration ID `15368`），启用最新基线限制且不设置绕过身份；[PR #73](https://github.com/yefengr/pi-deck/pull/73) 的八项检查通过后已按正常门禁合入。完成真实 PR 的失败、取消及过期检查阻断验收后，再移除 `main` 的重复验证和复用逻辑；切换步骤见[个人发版提速方案](docs/plans/active/20261218-release-simplification.md)。复用不替代[正式发布验收](docs/DEPLOYMENT.md)。
 
 单独运行本地检查时，使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
 
