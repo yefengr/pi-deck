@@ -650,22 +650,18 @@ function assertPeerLaunchHandoff(routes: ReturnType<typeof recordRouteOrder>, de
     sha256: createHash("sha256").update(content).digest("hex") };
   const model = { provider: "fixture", id: "synthetic-thinking" };
   const handoff = routes.filter(({ payload }) =>
-    ["model_set", "thinking_set", "attachment_begin", "attachment_finish", "user_message"].includes(String(payload.type)) ||
-    (payload.type === "action_ok" && ["model_set", "thinking_set"].includes(String(payload.action))) ||
+    ["list_models", "models_list", "attachment_begin", "attachment_finish", "user_message"].includes(String(payload.type)) ||
     (payload.type === "attachment_state" && payload.status === "complete"));
   expect(handoff).toMatchObject([
-    { direction: "sent", route: routeScope, payload: { ...scope, type: "model_set", provider: model.provider, model_id: model.id, model_thinking_levels: 1 } },
-    { direction: "received", route: routeScope, payload: { ...replyScope, type: "action_ok", action: "model_set", model } },
-    { direction: "sent", route: routeScope, payload: { ...scope, type: "thinking_set", level: "medium" } },
-    { direction: "received", route: routeScope, payload: { ...replyScope, type: "action_ok", action: "thinking_set", thinking_level: "medium" } },
+    { direction: "sent", route: routeScope, payload: { ...scope, type: "list_models", model_thinking_levels: 1 } },
+    { direction: "received", route: routeScope, payload: { ...replyScope, type: "models_list", current: model, thinking_level: "medium" } },
     { direction: "sent", route: routeScope, payload: { ...uploadScope, channel_id: scope.channel_id, type: "attachment_begin", ...attachment } },
     { direction: "sent", route: routeScope, payload: { ...uploadScope, channel_id: scope.channel_id, type: "attachment_finish" } },
     { direction: "received", route: routeScope, payload: { ...uploadScope, ...replyScope, type: "attachment_state", status: "complete", attachment } },
     { direction: "sent", route: routeScope, payload: { ...scope, type: "user_message", text } },
   ]);
-  const [modelSet, modelOk, thinkingSet, thinkingOk, begin, finish, complete, message] = handoff.map(({ payload }) => payload);
-  expect(modelOk.in_reply_to).toBe(modelSet.id);
-  expect(thinkingOk.in_reply_to).toBe(thinkingSet.id);
+  const [readbackRequest, readback, begin, finish, complete, message] = handoff.map(({ payload }) => payload);
+  expect(readback.in_reply_to).toBe(readbackRequest.id);
   expect(finish.upload_id).toBe(begin.upload_id);
   expect(complete.upload_id).toBe(begin.upload_id);
   expect(complete.in_reply_to).toBe(finish.id);

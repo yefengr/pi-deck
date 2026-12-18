@@ -2506,13 +2506,13 @@ const LIVE_INPUT = "Message your agent…";
 const LAUNCH_FAILURE = "Sending is currently unavailable";
 const RETRY_SEND = { name: "Retry send", exact: true };
 
-async function expectColdFailure(screen: Awaited<ReturnType<typeof renderPwa>>, text: string) {
+async function expectColdFailure(screen: Awaited<ReturnType<typeof renderPwa>>, text: string, { started = false }: { started?: boolean } = {}) {
   await expect.element(screen.getByText(LAUNCH_FAILURE, { exact: true })).toBeVisible();
   await expect.element(screen.getByText(text.trim(), { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", RETRY_SEND)).toBeEnabled();
   await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("");
   expect(document.querySelector(".pwa-turn-activity")).toBeNull();
-  expect(document.querySelector('[data-testid="chat-session-row"] [aria-current="true"]')).toBeNull();
+  if (!started) expect(document.querySelector('[data-testid="chat-session-row"] [aria-current="true"]')).toBeNull();
 }
 
 function installLaunchClock() {
@@ -2740,13 +2740,14 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
       const hello = channel.frames.find((frame) => frame.type === "session_hello")!;
       channel.emit({ protocol_version: 2, type: "protocol_error", code: "internal_error", message: "Handshake failed", in_reply_to: hello.id, target_channel_id: channel.channelId });
       readySession(channel, true);
-      await expectColdFailure(screen, draft);
-      expect(channel.closed).toBe(true);
+      await expectColdFailure(screen, draft, { started: true });
       expect(messages()).toHaveLength(0);
       const bubble = document.querySelector(".pwa-message.user");
       harness.deferStart = false;
       await screen.getByRole("button", RETRY_SEND).click();
       const restarted = await waitForHello(1);
+      expect(channel.closed).toBe(true);
+      expect(messages()).toHaveLength(0);
       readySession(restarted, true);
       await vi.waitFor(() => expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: draft })]));
       expect(document.querySelector(".pwa-message.user")).toBe(bubble);
@@ -2766,9 +2767,9 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
       await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
       expect(messages()).toHaveLength(1);
     }
-    const launchCount = mode === "handshake failure" ? 2 : 1;
+    const launchCount = 1;
     expect(starts()).toHaveLength(launchCount);
-    expect(harness.channels).toHaveLength(launchCount);
+    expect(harness.channels).toHaveLength(mode === "handshake failure" ? 2 : launchCount);
   } finally { await screen.unmount(); }
 });
 
@@ -2869,8 +2870,13 @@ test.each(["ready", "wrong session", "runtime replaced", "disconnect"] as const)
       expect(messages()[0]).toMatchObject({ text });
       expect(channel.frames.some(frame => frame.type === "model_set" || frame.type === "thinking_set")).toBe(false);
     } else {
-      await expectColdFailure(screen, text);
+      await expectColdFailure(screen, text, { started: true });
       expect(messages()).toHaveLength(0);
+      if (mode === "runtime replaced") {
+        await screen.getByRole("button", RETRY_SEND).click();
+        await expect.element(screen.getByText("The original target is no longer available", { exact: true })).toBeVisible();
+        expect(controlTraffic().filter(({ request }) => request.type === "start_slot")).toHaveLength(1);
+      }
     }
     await screen.getByTestId("chat-new").click();
     await expect.element(screen.getByTestId("chat-first-input")).toHaveValue(mode === "ready" ? "" : text);
@@ -2936,7 +2942,7 @@ test.each(["success", "sync failure", "branch reset", "session replaced", "sessi
       replyModels(channel, models.id, ALPHA, "medium");
       expect(messages()).toHaveLength(1);
     } else if (!succeeded) {
-      await expectColdFailure(screen, text);
+      await expectColdFailure(screen, text, { started: true });
       expect(messages()).toHaveLength(0);
     }
     await screen.getByTestId("chat-new").click();
@@ -3017,25 +3023,37 @@ async function prepareOverrideSession(screen: Awaited<ReturnType<typeof renderPw
   const probe = thinkingLevelsProbe(channel);
   expect(probe).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
   acknowledgeThinkingLevels(channel, probe.id);
+  await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
   return channel;
 }
+
+async function retryOverrideSession(screen: Awaited<ReturnType<typeof renderPwa>>) {
+  await screen.getByRole("button", RETRY_SEND).click();
+  const channel = await waitForHello(1);
+  readySession(channel, true);
+  await vi.waitFor(() => expect(thinkingLevelsProbe(channel)).toBeDefined());
+  acknowledgeThinkingLevels(channel, thinkingLevelsProbe(channel).id);
+  await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
+  replyAttachmentCapabilities(channel);
+  await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
+  return channel;
+}
+
 async function expectOverrideDraftRetained(screen: Awaited<ReturnType<typeof renderPwa>>, channel: TestChannel, expectedWrites: number) {
-  await expectColdFailure(screen, OVERRIDE_DRAFT);
+  await expectColdFailure(screen, OVERRIDE_DRAFT, { started: true });
   expect(launchHandoffFrames(channel)).toHaveLength(0);
   expect(launchWrites(channel)).toHaveLength(expectedWrites);
   await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
   await expect.element(screen.getByRole("group", { name: "two.txt", exact: true })).toBeVisible();
-  expect(channel.closed).toBe(true);
+  expect(channel.closed).toBe(false);
 }
 
-test("launch override for thinking only requires the exact live model identity before any mutation", async () => {
+test("launch override readback failure retries on the started session without another start", async () => {
   const screen = await mountNewWorkspace();
   try {
     await expectLaunchPreset(screen, ALPHA, "medium");
     await chooseHighThinking(screen);
-    await expectLaunchPreset(screen, ALPHA, "high");
     const channel = await prepareOverrideSession(screen, ALPHA);
-    await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
     const [readback] = modelLists(channel);
     expect(readback).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
     expect(launchWrites(channel)).toHaveLength(0);
@@ -3043,37 +3061,26 @@ test("launch override for thinking only requires the exact live model identity b
     replyModels(channel, readback.id, { ...ALPHA, provider: "other-provider" }, "high", ALPHA_LAUNCH.available_thinking_levels);
     await expectOverrideDraftRetained(screen, channel, 0);
     const bubble = document.querySelector(".pwa-message.user");
-    await screen.getByRole("button", RETRY_SEND).click();
-    const restarted = await waitForHello(1);
-    const starts = expectManualStarts(ALPHA, "high", 2);
-    expect(starts[0].request.request_id).not.toBe(starts[1].request.request_id);
-    await expectLaunchPreset(screen, ALPHA, "high");
-    readySession(restarted, true);
-    await vi.waitFor(() => expect(restarted.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
-    replyAttachmentCapabilities(restarted);
-    acknowledgeThinkingLevels(restarted, thinkingLevelsProbe(restarted).id);
-    await vi.waitFor(() => expect(modelLists(restarted)).toHaveLength(1));
-    replyModels(restarted, modelLists(restarted)[0].id, ALPHA, "high", ALPHA_LAUNCH.available_thinking_levels);
-    await vi.waitFor(() => expect(launchWrites(restarted)).toHaveLength(1));
-    const [thinking] = launchWrites(restarted);
-    expect(thinking).toMatchObject({ type: "thinking_set", level: "high" });
-    restarted.emit({ protocol_version: 2, type: "action_ok", target_channel_id: restarted.channelId, in_reply_to: thinking.id, action: "thinking_set", thinking_level: "high" });
+    const restarted = await retryOverrideSession(screen);
+    expectManualStarts(ALPHA, "high", 1);
+    const retryReadback = modelLists(restarted)[0];
+    replyModels(restarted, retryReadback.id, ALPHA, "high", ALPHA_LAUNCH.available_thinking_levels);
     const uploaded = await completeLaunchUploads(restarted);
     expect(uploaded.map(item => item.file_name)).toEqual(["one.txt", "two.txt"]);
     expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(item => item.attachment_id) })]);
     expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+    expect(launchWrites(channel)).toHaveLength(0);
   } finally { await screen.unmount(); }
 });
 
-test.each(["confirmed", "different"] as const)("branch rehello reads back in-flight launch overrides without repeating a write (%s)", async mode => {
+
+test.each(["confirmed", "different"] as const)("branch rehello repeats only the launch configuration readback (%s)", async mode => {
   const screen = await mountNewWorkspace();
   try {
     await expectLaunchPreset(screen, ALPHA, "medium");
     await chooseHighThinking(screen);
     const channel = await prepareOverrideSession(screen, ALPHA);
-    await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
-    replyModels(channel, modelLists(channel)[0].id, ALPHA, "high", ALPHA_LAUNCH.available_thinking_levels);
-    await vi.waitFor(() => expect(launchWrites(channel).map(frame => frame.type)).toEqual(["thinking_set"]));
+    expect(launchWrites(channel)).toHaveLength(0);
     resetSession(channel);
     await vi.waitFor(() => expect(harness.channels).toHaveLength(2));
     const replacement = harness.channels[1];
@@ -3085,16 +3092,19 @@ test.each(["confirmed", "different"] as const)("branch rehello reads back in-fli
     await vi.waitFor(() => expect(modelLists(replacement)).toHaveLength(1));
     replyModels(replacement, modelLists(replacement)[0].id, ALPHA, mode === "confirmed" ? "high" : "medium", ["off", "medium", "high"]);
     if (mode === "confirmed") {
-      await completeLaunchUploads(replacement);
-      expect(replacement.frames.filter(frame => frame.type === "user_message")).toHaveLength(1);
+      const uploaded = await completeLaunchUploads(replacement);
+      expect(replacement.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({
+        text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(item => item.attachment_id),
+      })]);
       expect(document.body.textContent).not.toContain(LAUNCH_FAILURE);
     } else await expectOverrideDraftRetained(screen, replacement, 0);
     expect(launchWrites(replacement)).toHaveLength(0);
-    expect(launchWrites(channel)).toHaveLength(1);
+    expect(launchWrites(channel)).toHaveLength(0);
+    expectManualStarts(ALPHA, "high", 1);
   } finally { await screen.unmount(); }
 });
 
-test.each(["success", "wrong model provider", "wrong thinking level"] as const)("launch override waits for matching model then thinking receipts (%s)", async (mode) => {
+test.each(["success", "wrong model provider", "wrong thinking level"] as const)("launch override requires a matching model and thinking readback (%s)", async mode => {
   const screen = await mountNewWorkspace();
   try {
     await expectLaunchPreset(screen, ALPHA, "medium");
@@ -3103,62 +3113,28 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
     await expectLaunchPreset(screen, GAMMA, "medium");
     await chooseHighThinking(screen);
     await expectLaunchPreset(screen, GAMMA, "high");
-    const channel = await prepareOverrideSession(screen, GAMMA);
-    await vi.waitFor(() => expect(launchWrites(channel).map(({ type }) => type)).toEqual(["model_set"]));
-    const [modelChange] = launchWrites(channel);
-    expect(modelChange).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, provider: GAMMA.provider, model_id: GAMMA.id,
-      model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
-    expect(modelLists(channel)).toHaveLength(0);
+    let channel = await prepareOverrideSession(screen, GAMMA);
+    const [readback] = modelLists(channel);
+    expect(readback).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY });
+    expect(launchWrites(channel)).toHaveLength(0);
     expect(launchHandoffFrames(channel)).toHaveLength(0);
-    const head = { protocol_version: 2 as const, type: "action_ok" as const, target_channel_id: channel.channelId };
-    const modelReceipt = { ...head, in_reply_to: modelChange.id, action: "model_set" as const, thinking_level: "high" as const,
-      model: { ...GAMMA, name: "Gamma from Worker" }, available_thinking_levels: GAMMA_LAUNCH.available_thinking_levels };
-    channel.emit({ ...modelReceipt, in_reply_to: "unrelated-model-action" });
+    replyModels(channel, "unrelated-request", GAMMA, "high", GAMMA_LAUNCH.available_thinking_levels);
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveAttribute("readonly");
-    await expectLaunchPreset(screen, GAMMA, "high");
-    expect(launchWrites(channel)).toHaveLength(1);
     expect(launchHandoffFrames(channel)).toHaveLength(0);
-    channel.emit(mode === "wrong model provider" ? { ...modelReceipt, model: { ...GAMMA, provider: "other-provider" } } : modelReceipt);
-    if (mode === "wrong model provider") {
-      await expectOverrideDraftRetained(screen, channel, 1);
-      return;
-    }
 
-    await vi.waitFor(() => expect(launchWrites(channel).map(({ type }) => type)).toEqual(["model_set", "thinking_set"]));
-    const [, thinkingChange] = launchWrites(channel);
-    expect(thinkingChange).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, level: "high" });
-    expect(thinkingChange).not.toHaveProperty("model_thinking_levels");
-    expect(launchHandoffFrames(channel)).toHaveLength(0);
-    channel.emit({ ...head, in_reply_to: thinkingChange.id, action: "thinking_set", thinking_level: mode === "wrong thinking level" ? "medium" : "high" });
-    if (mode === "wrong thinking level") {
-      await expectOverrideDraftRetained(screen, channel, 2);
+    const mismatched = mode === "wrong model provider" ? { ...GAMMA, provider: "other-provider" } : GAMMA;
+    const thinking = mode === "wrong thinking level" ? "medium" : "high";
+    replyModels(channel, readback.id, mismatched, thinking, GAMMA_LAUNCH.available_thinking_levels);
+    if (mode !== "success") {
+      await expectOverrideDraftRetained(screen, channel, 0);
       const bubble = document.querySelector(".pwa-message.user");
-      await screen.getByRole("button", RETRY_SEND).click();
-      const restarted = await waitForHello(1);
-      readySession(restarted, true);
-      await vi.waitFor(() => expect(restarted.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
-      replyAttachmentCapabilities(restarted);
-      acknowledgeThinkingLevels(restarted, thinkingLevelsProbe(restarted).id);
-      await vi.waitFor(() => expect(launchWrites(restarted)).toHaveLength(1));
-      const [retryModel] = launchWrites(restarted);
-      expect(retryModel).toMatchObject({ type: "model_set", provider: GAMMA.provider, model_id: GAMMA.id });
-      const retryHead = { ...head, target_channel_id: restarted.channelId };
-      restarted.emit({ ...modelReceipt, ...retryHead, in_reply_to: retryModel.id });
-      await vi.waitFor(() => expect(launchWrites(restarted)).toHaveLength(2));
-      const [, retryThinking] = launchWrites(restarted);
-      expect(retryThinking).toMatchObject({ type: "thinking_set", level: "high" });
-      restarted.emit({ ...retryHead, in_reply_to: retryThinking.id, action: "thinking_set", thinking_level: "high" });
-      const uploaded = await completeLaunchUploads(restarted);
-      expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
-      expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) })]);
-      const starts = expectManualStarts(GAMMA, "high", 2);
-      expect(starts[0].request.request_id).not.toBe(starts[1].request.request_id);
+      channel = await retryOverrideSession(screen);
+      replyModels(channel, modelLists(channel)[0].id, GAMMA, "high", GAMMA_LAUNCH.available_thinking_levels);
       expect(document.querySelector(".pwa-message.user")).toBe(bubble);
-      return;
     }
 
     await vi.waitFor(() => expect(launchHandoffFrames(channel).map(({ type }) => type)).toEqual(["attachment_status_request", "attachment_status_request"]));
-    const liveInput = screen.getByPlaceholder("Message your agent…");
+    const liveInput = screen.getByPlaceholder(LIVE_INPUT);
     await expect.element(liveInput).toHaveAttribute("readonly");
     await expect.element(liveInput).toHaveValue("");
     await expect.element(screen.getByText(OVERRIDE_DRAFT.trim(), { exact: true })).toBeVisible();
@@ -3166,11 +3142,13 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
     await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).not.toBeInTheDocument();
     (liveInput.element() as HTMLTextAreaElement).form!.requestSubmit();
     addColdFiles([new File(["unwanted"], "extra.txt", { type: "text/plain" })]);
-    expect(launchHandoffFrames(channel).map(({ type }) => type)).toEqual(["attachment_status_request", "attachment_status_request"]);
+    expect(launchHandoffFrames(channel).filter(({ type }) => type === "attachment_status_request")).toHaveLength(2);
     const uploaded = await completeLaunchUploads(channel);
     expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
     expect(channel.frames.find((frame) => frame.type === "user_message")).toMatchObject({ text: OVERRIDE_DRAFT, attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
-    expect(modelLists(channel)).toHaveLength(0);
+    expect(modelLists(channel)).toHaveLength(1);
+    expect(launchWrites(channel)).toHaveLength(0);
+    expectManualStarts(GAMMA, "high", 1);
     await expect.element(liveInput).not.toHaveAttribute("readonly");
     await screen.getByTestId("chat-new").click();
     await expect.element(screen.getByTestId("chat-first-input")).toHaveValue("");
@@ -3343,7 +3321,7 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
       await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
       expect(document.querySelector(".pwa-message.user")).toBeNull();
     } else {
-      await expectColdFailure(screen, "Whole batch");
+      await expectColdFailure(screen, "Whole batch", { started: true });
       await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
       await expect.element(screen.getByRole("group", { name: "two.txt", exact: true })).toBeVisible();
     }
