@@ -2,7 +2,7 @@
 
 **目标：普通改动只等一轮完整 CI，一次明确授权后连续完成合入和指定上线。** 先消除重复验证和人为等待，不另建发布平台，不降低会话、配对和公开发包的安全要求。
 
-本轮先实现仓库内的 E2E 并行、`Verify required` 汇总、本机按需验证与一次授权执行规则；保留 `main` 推送验证及 `reuse` 作为切换期保护。远端规则修改、真实 PR 验收、提交推送和生产发布另按明确授权执行。后续移除重复验证前须满足下述门禁条件，不能将仓库内汇总作业视为已经生效的 GitHub 合并限制。当前执行规则见[本地验证](../../../README.md#本地验证)、[协作规则](../../../AGENTS.md)和[部署说明](../../DEPLOYMENT.md)，项目状态以[路线图](../../ROADMAP.md)为准。
+本文保留改造方案、切换顺序和真实门禁验收证据；切换期保留 `main` 验证及 `reuse` 的步骤属于历史过程，不是当前执行要求。生效规则见[本地验证](../../../README.md#本地验证)、[协作规则](../../../AGENTS.md)和[部署说明](../../DEPLOYMENT.md)，项目状态以[路线图](../../ROADMAP.md)为准。此次只调整验证与合入流程，不部署生产或公开 npm。
 
 ## 先解决哪段等待
 
@@ -11,7 +11,7 @@
 | 环节 | 实际耗时 | 判断 |
 | --- | ---: | --- |
 | 本机完整 macOS 验证 | 14 分 20 秒 | 和 PR 验证可以并行，不应把两者直接相加 |
-| [PR Verify](https://github.com/yefengr/pi-deck/actions/runs/50055804183) | 11 分 40 秒 | 最慢的是 E2E，生产预览和真实 Host 当前串行执行 |
+| [PR Verify](https://github.com/yefengr/pi-deck/actions/runs/50055804183) | 11 分 40 秒 | 当时最慢的是 E2E，生产预览和真实 Host 串行执行 |
 | [合入 main 后 Verify](https://github.com/yefengr/pi-deck/actions/runs/50058040759) | 15 分 53 秒 | 合并前后文件树一致，但 `host/package.json` 仅改版本号也会触发全量验证 |
 | [Host npm 待审构建](https://github.com/yefengr/pi-deck/actions/runs/50058040767) | 6 分 08 秒 | 与合入后的 Verify 并行，完成不等于 npm 已公开 |
 
@@ -23,7 +23,7 @@
 
 目标流程：**本机针对性验收 → PR 验证 → 核对最新提交和基线 → squash 合并 → 按授权部署。** 本机和 CI 能并行的部分同时做。正常合入 `main` 后不再触发第二轮 Verify；保留手动全量验证入口。提交变化、基线推进或修复失败后重新验证，不算重复运行。
 
-**先设门禁，再删重复验证。** 截至 2026-12-18，`main` 已要求 PR，但生效规则中没有必需状态检查。只删除 `push: main` 触发器会留下未验证合入的缺口。按以下顺序切换：
+**先设门禁，再删重复验证。** 改造前，`main` 已要求 PR，但生效规则中没有必需状态检查。只删除 `push: main` 触发器会留下未验证合入的缺口。实施采用以下顺序：
 
 1. **先保留原流程。** 完成下节 E2E 拆分后，使用稳定、唯一的 PR 检查名称。建议以一个只汇总结果的 `Verify required` 作为必需检查，避免仓库规则依赖多组矩阵名称。汇总作业无论依赖成功、失败或跳过都要结算，不把缺失结果当作通过。
 2. **明确成功条件。** 纯文档只在 `Verify plan` 成功、确认为 `docs` 且链接检查通过时允许跳过业务作业。代码改动必须实际跑完 Core、组件测试各组、两组 E2E 和现有容器及安装冒烟。任何必需项失败、取消、意外跳过或缺失均不可合并。无法判定范围时跑全量；分流本身报错不能放行。
@@ -84,4 +84,19 @@
 | 仅授权上线 PWA | 不更新 Host 或 Relay，不触发无关公开发布；确认生产容器、公开资源和目标版本一致 |
 | 高风险改动或中途失败 | 保留必要本机与配套验证；明确停在哪一步、哪些组件已生效及如何恢复 |
 
-实施时同步 [README](../../../README.md#本地验证)、[AGENTS.md](../../../AGENTS.md) 和受影响的发布说明。用后续 3～5 个实际 PR 对比最终提交到可用的耗时、最长 CI 作业、重复全量次数和人工介入次数。先看这些数据，再决定是否继续优化 Host 安装与分发。
+规则同步至 [README](../../../README.md#本地验证)、[AGENTS.md](../../../AGENTS.md) 和发布说明。后续用 3～5 个实际 PR 对比最终提交到可用的耗时、最长 CI 作业、重复全量次数和人工介入次数，再决定是否继续优化 Host 安装与分发；这些可选优化不作为本轮交付前置条件。
+
+## 四、真实门禁验收记录
+
+2026-12-18 在 `yefengr/pi-deck` 的 `Protect main` 规则中配置必需检查，随后用真实 PR 验收。GitHub 上的生效配置与当前执行要求以 [README](../../../README.md#本地验证)为准；下表记录切换时的证据，不作为额外发布门禁。
+
+| 场景 | 证据与实际结果 |
+| --- | --- |
+| 正常代码 | [PR #73](https://github.com/yefengr/pi-deck/pull/73) 的 [Verify](https://github.com/yefengr/pi-deck/actions/runs/50236204139) 八项检查成功，按正常门禁 squash 合入；两套 E2E 并行 |
+| 纯文档 | [PR #74](https://github.com/yefengr/pi-deck/pull/74) 与[临时 PR #75](https://github.com/yefengr/pi-deck/pull/75) 首次检查中 plan、required 成功，业务作业按预期跳过，GitHub 状态为 `CLEAN` |
+| 基线过期 | #74 合入使 `main` 推进后，#75 保留成功检查但变为 `BEHIND`；没有沿用旧绿灯合入 |
+| 新提交缺少成功检查 | #75 更新基线产生新 head 后，没有对应成功检查时为 `BLOCKED` |
+| 验证失败 | #75 临时坏链接使 [Verify attempt 1](https://github.com/yefengr/pi-deck/actions/runs/50238162810/attempts/1) 的 plan 和 required 都失败；业务跳过不能掩盖错误，PR 为 `BLOCKED` |
+| 运行取消 | 同一 head 的 [attempt 2](https://github.com/yefengr/pi-deck/actions/runs/50238162810/attempts/2) 被取消，required 未通过，PR 仍为 `BLOCKED` |
+
+上述失败场景通过 GitHub 的实际 PR 合并状态核验，没有尝试绕过门禁强行合并。#75 已关闭并删除临时远端分支，验收文件未进入 `main`。门禁验收后，删除 Verify 的 `main` 推送触发、REST 反查与 `reuse` 专属权限、条件分支和测试；保留 PR 文档分流、手动及重跑全量、所有业务套件和独立公开发布流程。

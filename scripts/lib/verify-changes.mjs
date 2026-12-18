@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 
 const markdownPath = /^(?:[^/\\\p{Cc}]+\/)*[^/\\\p{Cc}]+\.md$/iu;
 const fixturePath = /(?:^|\/)fixtures?\//i;
-const verifyScript = /^scripts\/(?:lib\/verify-[^/]*\.mjs|test\/verify-[^/]*\.test\.mjs)$/;
 const rawEntry = /^:([0-7]{6} [0-7]{6}) [0-9a-f]{40} [0-9a-f]{40} ([ADMT])$/;
 const docModes = { A: '000000 100644', D: '100644 000000', M: '100644 100644' };
 
@@ -40,11 +39,8 @@ function classifyDiff(diff) {
     const path = fields[i + 1];
     if (!entry || !path) return 'full';
     const [, modes, status] = entry;
-    // 测试输入即使是 Markdown 也不能当作文档；CI 配置和脚本保持强制全量。
+    // 测试输入和 CI 文件即使是 Markdown 也不能当作文档。
     if (isMarkdownDocument(path) && modes === docModes[status]) continue;
-    if (path === 'host/package.json' || path.startsWith('.github/') ||
-        path === 'scripts/verify-macos.sh' || verifyScript.test(path)) return 'full';
-    // 即使已看到业务文件，也要继续检查后面是否有必须完整验证的路径。
     result = 'code';
   }
   return result;

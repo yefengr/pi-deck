@@ -13,7 +13,6 @@
 | --- | --- | --- | --- | --- |
 | B1 | 非阻塞扩展反馈 | P1 | 待开始 | [通知、状态、Widget 与工作提示](plans/active/20261203-pi-parity-guide.md#b1-非阻塞扩展反馈notify--setstatus--setwidget--setworkingmessage) |
 | B2 | 阻塞式扩展交互 | P1 | 待开始 | [选择、确认、输入与编辑](plans/active/20261203-pi-parity-guide.md#b2-阻塞式扩展交互弹窗select--confirm--input--editor)，仅发起 Owner 可响应 |
-| M6 | 个人发版提速与合并前门禁 | P1 | 进行中 | [实施方案](plans/active/20261218-release-simplification.md)：先落地 E2E 并行、统一汇总和本机按需验证；远端门禁经单独授权与真实 PR 验收后，再移除合入后的重复验证 |
 | W13 | 会话体验返修与回归验收 | P1 | 进行中 | [第三批：会话返回、历史与首屏](plans/active/20261213-pwa-session-experience.md#第三批返回会话时继续阅读不重新看一遍加载过程)：在线与只读正文仅向上自动加载，取消手动分页和分页重试按钮，重进按距最新的总距离定位；附件和按钮专项为 P2 |
 | C1 | 会话树查看、分支切换与分叉 | P2 | 待开始 | [`/tree`、`/fork`、`/clone`](plans/active/20261203-pi-parity-guide.md#c1-会话树查看与分支切换treeforkclone) |
 | C2b | 授权项目下终端 Pi 会话的浏览与接管 | P2 | 待开始 | [终端历史与 `/resume`](plans/active/20261203-pi-parity-guide.md#c2b-终端会话浏览与接管)，不作为本轮会话体验返修的前置条件 |
@@ -28,6 +27,7 @@
 | M3 | 原生会话历史与实时交互等价 | 已完成 | 分页历史、投递证明、流式输出、排队、附件与文件、工具详情、状态栏 |
 | M4 | macOS LaunchAgent、Host 打包、自托管部署与 npm 0.1.0 首发 | 已完成 | 运维与发版见 [DEPLOYMENT](DEPLOYMENT.md) |
 | M5 | CI 并行化与本机 macOS PR 门禁 | 已完成 | `pnpm verify:macos:pr` / `pnpm verify:macos` |
+| M6 | 个人发版提速与合并前门禁 | 已完成 | [方案与验收记录](plans/completed/20261218-release-simplification.md)：E2E 并行、必需汇总检查、最新基线与无绕过门禁、本机按需验证；移除合入后重复 Verify 与 `reuse` |
 
 ## 已交付的 Pi 能力与宿主接入
 

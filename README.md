@@ -23,12 +23,12 @@ Pi Deck 通过 PWA 使用已配对电脑上的 Pi 会话。在线与离线会话
 
 **合并前**在 PR 中记录本机验证对应的提交 SHA、命令、结果和用时；需要本机验证时，确认结果覆盖最新 PR head。代码 PR 的 [Verify](.github/workflows/verify.yml) 必须实际完成 `Verify plan`、`Core`、`Browser` 的 `e2e-preview`、`e2e-host`、`app`、`layout`、`remaining` 五组及 `Verify required` 汇总检查。两个 E2E 作业各自构建、并行执行，组件、生产模式、容器及仓库外安装冒烟继续保留。必需结果缺失、失败、取消或意外跳过都不能合并。确认分支与当前 `main` 基线一致；更新提交或基线后重新验证，不用旧绿灯放行。GitHub 不自动识别本机结果。
 
-**纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 和 `main` 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`、链接检查通过、`Verify required` 成功，此时允许业务作业跳过并免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
+**纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`、链接检查通过、`Verify required` 成功，此时允许业务作业跳过并免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
 
 - 本机先运行 `git fetch origin main`，再运行 `pnpm verify:macos:pr`。脚本从 `origin/main` 与当前提交的共同祖先检查整个分支。识别为 `docs` 时不安装依赖或浏览器；缺失基线、浅检出或空差异仍走 `pr`。`pnpm verify:macos`、Actions 手动触发和重跑始终执行完整验证。
 - 可单独运行 `node scripts/lib/verify-doc-links.mjs`。它检查 **HEAD 中全部文档** 的相对链接、图片和 Markdown 标题锚点，能发现未改动页面指向已删除目标的情况。检查按仓库常用的单行 Markdown 链接和 `#` 标题语法执行，不请求外部网址、不验证站点绝对路由。断链会使验证失败。
 
-**合入 `main` 后的过渡保护仍保留。** 单次 squash 合入仅在同仓、同基线的 PR 已于合并前完整通过、各组（含汇总检查）检出的合并预览一致且其 Git tree 与实际合入完全相同时复用（`reuse`）。涉及 `host/package.json`、`.github/` 下的配置与脚本、验证分流脚本与测试，或缺少可信证据时仍跑全套（`full`）。需要强制全量时在 Actions 手动运行 Verify。`main` 已将 `Verify required` 设为来自 GitHub Actions 的必需检查（integration ID `15368`），启用最新基线限制且不设置绕过身份；[PR #73](https://github.com/yefengr/pi-deck/pull/73) 的八项检查通过后已按正常门禁合入。完成真实 PR 的失败、取消及过期检查阻断验收后，再移除 `main` 的重复验证和复用逻辑；切换步骤见[个人发版提速方案](docs/plans/active/20261218-release-simplification.md)。复用不替代[正式发布验收](docs/DEPLOYMENT.md)。
+**合并门禁与去重。** `main` 必须通过 PR 合入，必需检查 `Verify required` 绑定 GitHub Actions（integration ID `15368`），启用最新基线限制且不设置绕过身份。[真实 PR 验收](docs/plans/completed/20261218-release-simplification.md#四真实门禁验收记录)已确认失败、取消、新提交缺少成功检查以及过期基线都会被阻止。Verify 只由 PR 和手动操作触发，正常合入 `main` 后不再重复验证，也不再反查旧 PR 或复用作业凭据。需要强制全量时，在 Actions 手动运行 Verify。Host npm 等独立流程及[正式发布验收](docs/DEPLOYMENT.md)继续保留。
 
 单独运行本地检查时，使用 `.node-version` 指定的 Node 和 `package.json` 锁定的 pnpm：
 

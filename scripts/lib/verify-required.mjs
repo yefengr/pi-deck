@@ -1,4 +1,4 @@
-export function verificationPassed(needsJson, { event, ref }) {
+export function verificationPassed(needsJson, { event }) {
   let needs;
   try {
     needs = JSON.parse(needsJson);
@@ -8,18 +8,16 @@ export function verificationPassed(needsJson, { event, ref }) {
   if (needs?.plan?.result !== 'success') return false;
 
   const businessIs = result => needs.core?.result === result && needs.browser?.result === result;
-  const mainPush = event === 'push' && ref === 'refs/heads/main';
   switch (needs.plan.outputs?.mode) {
     case 'full': return businessIs('success');
-    case 'docs': return (event === 'pull_request' || mainPush) && businessIs('skipped');
-    case 'reuse': return mainPush && businessIs('skipped');
+    case 'docs': return event === 'pull_request' && businessIs('skipped');
     default: return false;
   }
 }
 
 if (import.meta.main) {
-  const { NEEDS_JSON, GITHUB_EVENT_NAME, GITHUB_REF } = process.env;
-  if (!verificationPassed(NEEDS_JSON, { event: GITHUB_EVENT_NAME, ref: GITHUB_REF })) {
+  const { NEEDS_JSON, GITHUB_EVENT_NAME } = process.env;
+  if (!verificationPassed(NEEDS_JSON, { event: GITHUB_EVENT_NAME })) {
     console.error('Verify required：必需作业未通过，或分流与作业结果不一致。');
     process.exitCode = 1;
   } else {
