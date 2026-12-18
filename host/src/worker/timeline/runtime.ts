@@ -624,12 +624,12 @@ export class TimelineRuntime {
     return marker.kind === "assistant" ? "assistant" : "toolResult";
   }
 
-  /** recover 与发布门槛共用同一判定；只跨过透明 custom。 */
+  /** recover 与发布门槛共用同一判定；只跨过透明 custom 和模型切换记录。 */
   private scanTargetAfterMarker(branch: readonly SessionEntry[], markerIndex: number, role: MessageRole): MarkerScan {
     for (let index = markerIndex + 1; index < branch.length; index += 1) {
       const entry = branch[index]!;
       if (entry.type === "custom" && entry.customType === TIMELINE_MARKER) return { status: "orphaned" };
-      if (entry.type === "custom") continue;
+      if (entry.type === "custom" || entry.type === "model_change") continue;
       if (entry.type !== "message") return { status: "orphaned" };
       return this.messageRole(entry.message) === role ? { status: "matched", entry } : { status: "orphaned" };
     }

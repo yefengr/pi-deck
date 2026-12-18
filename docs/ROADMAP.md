@@ -61,6 +61,7 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | C2a | PWA / Host / 协议 | 已停止受管会话按需分页回查，无需启动 Worker | P0 | 已完成 | [只读回查与验收记录](plans/active/20261203-pi-parity-guide.md#c2a-受管会话只读回查) |
 | W14 | PWA / Host / 协议 | 统一新建入口，移除 Deck `/new`，保留扩展迁移与存量历史 | P0 | 已完成 | [会话体验前置批](plans/active/20261213-pwa-session-experience.md#前置批统一新建入口) |
 | W16 | PWA | 新建会话首条消息可靠交接与原会话重试 | P1 | 已完成 | [归档方案与验收记录](plans/completed/20261218-pwa-first-message.md) |
+| W17 | PWA / Host | 切模型后的过程组闪烁修复 | P1 | 已完成 | [关联修复、完整工具身份与验证记录](plans/completed/20261218-model-switch-process-flicker.md)，保留现有 300ms 展示时长 |
 
 ## 状态流转约定
 

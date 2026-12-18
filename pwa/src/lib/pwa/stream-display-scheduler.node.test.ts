@@ -99,21 +99,23 @@ test.each(["cancel", "reset"] as const)("%s invalidates even a queued old timer 
 
 test("tool argument updates are coalesced without serializing the argument tree", () => {
   const { scheduler, publish } = fixture();
+  const serializeArguments = vi.fn();
   const tool = (command: string): TimelineViewItem => {
     const item = partial("same output", "tool", "running");
     if (item.kind !== "partial" || item.partial.kind !== "tool") throw new Error("Invalid fixture");
-    return { ...item, partial: { ...item.partial, args: { command, config: { nested: "x".repeat(1000) } } } };
+    const config = { nested: "x".repeat(1000) };
+    const args = { command, config };
+    // 身份元组可正常编码；只禁止序列化参数树及其子树。
+    for (const value of [args, config]) Object.defineProperty(value, "toJSON", { value: serializeArguments });
+    return { ...item, partial: { ...item.partial, args } };
   };
-  const stringify = vi.spyOn(JSON, "stringify");
-  try {
-    scheduler.update([tool("first")]);
-    for (let i = 0; i < 20; i += 1) scheduler.update([tool(`updated-${i}`)]);
-    expect(publish).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(33);
-    expect(publish).toHaveBeenCalledTimes(2);
-    expect(publish.mock.calls.at(-1)![0][0]).toMatchObject({ partial: { args: { command: "updated-19" } } });
-    expect(stringify).not.toHaveBeenCalled();
-  } finally { stringify.mockRestore(); }
+  scheduler.update([tool("first")]);
+  for (let i = 0; i < 20; i += 1) scheduler.update([tool(`updated-${i}`)]);
+  expect(publish).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(33);
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(publish.mock.calls.at(-1)![0][0]).toMatchObject({ partial: { args: { command: "updated-19" } } });
+  expect(serializeArguments).not.toHaveBeenCalled();
 });
 
 test("an already scheduled display uses the latest committed publisher", () => {

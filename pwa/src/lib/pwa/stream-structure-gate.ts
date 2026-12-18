@@ -1,7 +1,8 @@
 import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
 import { itemId } from "./stream-display-items";
-import { matchesFormalMessage } from "./timeline-identity";
+import { timelineToolKey } from "./timeline-presentation";
 import type { TimelinePartialView, TimelineViewItem } from "./timeline-runtime";
+import { matchesToolFormalMessage } from "./tool-details-inline";
 
 /** 同一轮新出现的行（过程组成员、正文、正式记录）之间的最小间隔，避免一帧插入多行。 */
 export const STRUCTURE_GAP_MS = 120;
@@ -38,7 +39,7 @@ export class StreamStructureGate {
   private readonly releasedPartials = new Map<string, TimelinePartial>();
   private readonly arrivedAt = new Map<string, number>();
   private lastStructureAt = -Infinity;
-  /** 工具进行中首次呈现的时间与最后呈现的进行中视图，供最短运行展示期间代替正式结果。 */
+  /** 按工具展示身份记录首次呈现时间与最近的进行中视图，供最短运行展示期间代替正式结果。 */
   private readonly toolShown = new Map<string, { at: number; view: TimelinePartialView }>();
   /** 上次构建快照时仍在保持期、由进行中视图代替正式结果的工具。 */
   private readonly held = new Set<string>();
@@ -93,8 +94,8 @@ export class StreamStructureGate {
 
   /** 是否有保持期在此刻到期：到期需要重新构建快照交接正式结果。 */
   holdsExpired(): boolean {
-    for (const id of this.held) {
-      const shown = this.toolShown.get(id);
+    for (const key of this.held) {
+      const shown = this.toolShown.get(key);
       if (!shown || this.clock - shown.at >= TOOL_MIN_RUNNING_MS) return true;
     }
     return false;
@@ -108,25 +109,27 @@ export class StreamStructureGate {
   /** 工具 partial 呈现时登记进行中视图；正式结果在保持期内由该视图代替。 */
   toolView(item: TimelineViewItem): TimelineViewItem {
     if (item.kind === "partial" && item.partial.kind === "tool") {
-      const shown = this.toolShown.get(item.partial.tool_call_id);
-      this.toolShown.set(item.partial.tool_call_id, { at: shown?.at ?? this.clock, view: item });
+      const key = timelineToolKey(item.partial);
+      const shown = this.toolShown.get(key);
+      this.toolShown.set(key, { at: shown?.at ?? this.clock, view: item });
       return item;
     }
     if (item.kind !== "event" || item.event.kind !== "tool") return item;
-    const shown = this.toolShown.get(item.event.tool_call_id);
-    if (!shown || shown.view.partial.group_id !== item.event.group_id) return item;
+    const key = timelineToolKey(item.event);
+    const shown = this.toolShown.get(key);
+    if (!shown) return item;
     if (this.clock - shown.at >= TOOL_MIN_RUNNING_MS) {
-      this.toolShown.delete(item.event.tool_call_id);
+      this.toolShown.delete(key);
       return item;
     }
-    this.held.add(item.event.tool_call_id);
+    this.held.add(key);
     return shown.view;
   }
 
   /** 保持期内的正式工具结果仍算未放完，后续新行与 `run_end` 等待它交接。 */
   private toolHeld(item: TimelineViewItem): boolean {
     if (item.kind !== "event" || item.event.kind !== "tool") return false;
-    const shown = this.toolShown.get(item.event.tool_call_id);
+    const shown = this.toolShown.get(timelineToolKey(item.event));
     return shown !== undefined && this.clock - shown.at < TOOL_MIN_RUNNING_MS;
   }
 
@@ -268,7 +271,7 @@ export class StreamStructureGate {
 
   private takesOver(event: TimelineEvent): boolean {
     for (const partial of this.releasedPartials.values()) {
-      if (matchesFormalMessage(partial, event)) return true;
+      if (matchesToolFormalMessage(partial, event)) return true;
     }
     return false;
   }
@@ -290,12 +293,15 @@ export class StreamStructureGate {
     for (const [id, partial] of this.releasedPartials) {
       if (present.has(id)) continue;
       // 正式版本已到达但尚未放出时保留，用于判定原位接管；其余（已接管或被撤回）即可移除。
-      const takeover = events.find(event => matchesFormalMessage(partial, event));
+      const takeover = events.find(event => matchesToolFormalMessage(partial, event));
       if (takeover !== undefined && !this.released.has(takeover.event_id)) continue;
       this.releasedPartials.delete(id);
     }
-    const tools = new Set(items.flatMap(item => item.kind === "partial" && item.partial.kind === "tool" ? [item.partial.tool_call_id]
-      : item.kind === "event" && item.event.kind === "tool" ? [item.event.tool_call_id] : []));
-    for (const id of this.toolShown.keys()) if (!tools.has(id)) this.toolShown.delete(id);
+    const tools = new Set(items.flatMap(item => {
+      if (item.kind === "pending") return [];
+      const value = item.kind === "event" ? item.event : item.partial;
+      return value.kind === "tool" ? [timelineToolKey(value)] : [];
+    }));
+    for (const key of this.toolShown.keys()) if (!tools.has(key)) this.toolShown.delete(key);
   }
 }

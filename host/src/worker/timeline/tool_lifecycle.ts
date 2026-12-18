@@ -35,7 +35,7 @@ export function nativeToolCalls(content: unknown): Array<{ id: string; tool: str
   });
 }
 
-/** 与 runtime marker 扫描一致：透明 custom 可跨过，其他 entry 是硬边界。 */
+/** 与 runtime marker 扫描一致：只跨过透明 custom 和模型切换记录。 */
 export function assistantCallEntries(branch: readonly SessionEntry[]): Map<string, string> {
   const ids = new Map<string, string>();
   let markerId: string | undefined;
@@ -47,6 +47,7 @@ export function assistantCallEntries(branch: readonly SessionEntry[]): Map<strin
       }
       continue;
     }
+    if (entry.type === "model_change") continue;
     if (entry.type === "message" && entry.message.role === "assistant") ids.set(entry.id, markerId ?? entry.id);
     markerId = undefined;
   }

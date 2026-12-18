@@ -6,6 +6,8 @@ import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
 import { WorkerConversation } from '../dist/worker/conversation.js';
+import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
+import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 
 const extension = `import { existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
@@ -80,6 +82,61 @@ const linearAttachmentMetadata = {
   version: 1, client_request_id: 'history-linear-request', sender_ref: 'fixture-owner', text: 'history fixture',
   attachments: [{ attachment_id: 'history-linear-image', file_name: 'fixture.png', mime_type: 'image/png', byte_length: 1, sha256: 'a'.repeat(64) }],
 };
+
+const assistantForMarker = () => ({
+  role: 'assistant', content: [{ type: 'text', text: 'fixture reply' }], stopReason: 'stop',
+  api: 'fixture', provider: 'fixture', model: 'fixture-model', timestamp: 100,
+});
+
+test('marker 后只有透明模型设置时，后续可见事件仍要等原生消息', () => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const published = [];
+  const timeline = new TimelineRuntime({ onPublished: (event) => published.push(event) });
+  const assistant = assistantForMarker();
+  const started = timeline.onMessageStart(assistant, manager);
+  manager.appendModelChange('fixture', 'fixture-model');
+  const laterId = timeline.appendDeferredCustom(manager, ATTACHMENT_METADATA_TYPE, linearAttachmentMetadata);
+  timeline.onMessageEnd(assistant, manager);
+  timeline.onTurnEnd(manager);
+  assert.deepEqual(new TimelineRuntime().recover(manager).map(({ event_id }) => event_id), [laterId]);
+  assert.deepEqual(published, []);
+
+  manager.appendMessage(assistant);
+  timeline.onTurnEnd(manager);
+  assert.deepEqual(published.map(({ event_id }) => event_id), [laterId, started.eventId]);
+  assert.deepEqual(published, new TimelineRuntime().recover(manager));
+});
+
+test('透明模型设置不会绕过真正的 marker 边界', async (t) => {
+  const boundaries = [
+    ['下一 Deck marker', (manager) => manager.appendCustomEntry(TIMELINE_MARKER_NAME,
+      { version: 2, kind: 'run_end', group_id: 'other-run', status: 'complete' })],
+    ['角色不符的原生消息', (manager) => manager.appendMessage({ role: 'user', content: 'other user', timestamp: 101 })],
+    ['其他非透明设置', (manager) => manager.appendThinkingLevelChange('low')],
+  ];
+  for (const [label, appendBoundary] of boundaries) {
+    await t.test(label, () => {
+      const manager = SessionManager.inMemory(process.cwd());
+      const published = [];
+      const timeline = new TimelineRuntime({ onPublished: (event) => published.push(event) });
+      const assistant = assistantForMarker();
+      const started = timeline.onMessageStart(assistant, manager);
+      manager.appendModelChange('fixture', 'fixture-model');
+      appendBoundary(manager);
+      timeline.onMessageEnd(assistant, manager);
+      const laterId = timeline.appendDeferredCustom(manager, ATTACHMENT_METADATA_TYPE, linearAttachmentMetadata);
+      timeline.onTurnEnd(manager);
+      assert.deepEqual(published.map(({ event_id }) => event_id), [laterId]);
+
+      const nativeId = manager.appendMessage(assistant);
+      timeline.onTurnEnd(manager);
+      const recovered = new TimelineRuntime().recover(manager);
+      assert.equal(recovered.find(({ kind }) => kind === 'assistant')?.event_id, nativeId);
+      assert.equal(recovered.some(({ event_id }) => event_id === started.eventId), false);
+      assert.deepEqual(published.map(({ event_id }) => event_id), [laterId]);
+    });
+  }
+});
 
 test('Worker 会话集成：空叶 ready 后异步追加附件记录，旧空叶 sync 不 reset', async (t) => {
   const manager = SessionManager.inMemory(process.cwd());
