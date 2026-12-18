@@ -27,6 +27,23 @@ function toolDone(id: string, group: string): TimelineViewItem {
   return { kind: "event", event };
 }
 
+function summaryToolFields(callEntryId: string, toolCallId: string) {
+  return {
+    ...scope, group_id: "g", kind: "tool", tool: "bash", tool_call_id: toolCallId, representation: "summary",
+    tool_ref: { call_entry_id: callEntryId, tool_call_id: toolCallId }, summary: { action: "execute", command: `echo ${callEntryId}` },
+  } as const;
+}
+
+function summaryTool(callEntryId: string, toolCallId: string, status: "preparing" | "running" = "running") {
+  const partial = { ...summaryToolFields(callEntryId, toolCallId), protocol_version: 2, type: "timeline_partial", partial_id: `tool:${callEntryId}`, status } as const;
+  return { kind: "partial", partial, createdAt: 1 } as const;
+}
+
+function summaryDone(callEntryId: string, toolCallId: string) {
+  const event = { ...summaryToolFields(callEntryId, toolCallId), event_id: `event-${callEntryId}`, timestamp: 2, status: "complete" } as const;
+  return { kind: "event", event } as const;
+}
+
 function runEnd(group: string): TimelineViewItem {
   const event: TimelineEvent = { ...scope, event_id: `end-${group}`, timestamp: 3, group_id: group, kind: "run_end", status: "complete" };
   return { kind: "event", event };
@@ -115,6 +132,111 @@ test("preparing and running keep one hold that starts at the first in-progress v
   buffer.ingest([user("g"), tool("a", "g", "running")]);
   expect(ids(buffer.ingest([user("g"), toolDone("a", "g")]).items)).toEqual(["user-g", "tool:a"]);
   expect(ids(buffer.advance(TOOL_MIN_RUNNING_MS / 2).items)).toEqual(["user-g", "event-a"]);
+});
+
+test("tools sharing a call ID keep separate views and hold deadlines for each call entry", () => {
+  const buffer = watching();
+  const message = user("g");
+  const first = summaryTool("first", "reused-call");
+  const second = summaryTool("second", "reused-call");
+  const firstDone = summaryDone("first", "reused-call");
+  const secondDone = summaryDone("second", "reused-call");
+  buffer.ingest([message, first]);
+  buffer.advance(STRUCTURE_GAP_MS);
+  expect(buffer.ingest([message, first, second]).items).toEqual([message, first, second]);
+  expect(buffer.ingest([message, firstDone, second]).items).toEqual([message, first, second]);
+  buffer.advance(STRUCTURE_GAP_MS);
+  expect(buffer.ingest([message, firstDone, secondDone]).items).toEqual([message, first, second]);
+
+  expect(buffer.advance(TOOL_MIN_RUNNING_MS - 2 * STRUCTURE_GAP_MS - 1).items).toEqual([message, first, second]);
+  expect(buffer.advance(1).items).toEqual([message, firstDone, second]);
+  expect(buffer.advance(STRUCTURE_GAP_MS - 1).items).toEqual([message, firstDone, second]);
+  expect(buffer.advance(1)).toMatchObject({ items: [message, firstDone, secondDone], hasPending: false });
+});
+
+test.each([{ session_id: "other-session" }, { group_id: "other-turn" }])(
+  "a tool result does not borrow a running view from %j",
+  location => {
+    const buffer = watching();
+    const message = user("g");
+    const running = summaryTool("entry", "call");
+    const stale = { ...running, partial: { ...running.partial, ...location } };
+    const done = summaryDone("entry", "call");
+    buffer.reset([message, stale]);
+    expect(buffer.ingest([message, done, stale])).toMatchObject({ items: [message, done, stale], hasPending: false });
+  },
+);
+
+test("staggered results stay settled across frames despite two lingering partials for other call entries", () => {
+  const buffer = watching();
+  const message = user("g");
+  const staleFirst = summaryTool("stale-first", "call-a");
+  const staleSecond = summaryTool("stale-second", "call-b");
+  const firstDone = summaryDone("first", "call-a");
+  const secondDone = summaryDone("second", "call-b");
+  buffer.ingest([message, staleFirst]);
+  buffer.advance(STRUCTURE_GAP_MS);
+  buffer.ingest([message, staleFirst, staleSecond]);
+  buffer.advance(STRUCTURE_GAP_MS);
+  const afterFirst = buffer.ingest([message, firstDone, staleFirst, staleSecond]);
+  buffer.advance(STRUCTURE_GAP_MS / 3);
+  const settled = [message, firstDone, secondDone, staleFirst, staleSecond];
+  const afterSecond = buffer.ingest(settled);
+
+  // 两个保持期错开：停止送入上游快照后，错误实现也会在帧推进中交替重登保持。
+  const renders: string[][] = [];
+  for (let frame = 0; frame < 240; frame += 1) {
+    const next = buffer.advance(16);
+    if (next.shouldRender) renders.push(ids(next.items));
+  }
+  expect(renders).toEqual([]);
+  expect(afterFirst.items).toEqual([message, firstDone, staleFirst, staleSecond]);
+  expect(afterSecond).toMatchObject({ items: settled, hasPending: false });
+  expect(buffer.snapshot()).toEqual(settled);
+  expect(buffer.hasPending()).toBe(false);
+});
+
+test("a tool summary keeps its first shown time across preparing, argument changes and leaf advances", () => {
+  const buffer = watching();
+  const message = user("g");
+  const preparing = summaryTool("entry", "call", "preparing");
+  const running = {
+    ...preparing, partial: { ...preparing.partial, status: "running", leaf_id: "next-leaf", summary: { action: "execute", command: "echo updated" } },
+  } as const;
+  const result = summaryDone("entry", "call");
+  const done = { ...result, event: { ...result.event, leaf_id: "result-leaf" } };
+  buffer.ingest([message, preparing]);
+  buffer.advance(TOOL_MIN_RUNNING_MS / 2);
+  expect(buffer.ingest([message, running]).items).toEqual([message, running]);
+  expect(buffer.ingest([message, done]).items).toEqual([message, running]);
+  expect(buffer.advance(TOOL_MIN_RUNNING_MS / 2 - 1).items).toEqual([message, running]);
+  expect(buffer.advance(1)).toMatchObject({ items: [message, done], shouldRender: true, hasPending: false });
+  expect(buffer.advance(TOOL_MIN_RUNNING_MS * 10)).toMatchObject({ items: [message, done], shouldRender: false, hasPending: false });
+});
+
+test("a result for another call entry waits as a new row but does not hold run_end", () => {
+  const buffer = watching();
+  const message = user("g");
+  const stale = summaryTool("stale", "call");
+  const done = summaryDone("actual", "call");
+  const end = runEnd("g");
+  buffer.ingest([message, stale]);
+  expect(buffer.ingest([message, stale, done, end]).items).toEqual([message, stale]);
+  expect(buffer.advance(STRUCTURE_GAP_MS).items).toEqual([message, stale, done]);
+  expect(buffer.advance(STRUCTURE_GAP_MS).items).toEqual([message, stale, done, end]);
+});
+
+test("a withdrawn partial is not kept for takeover by a result for another call entry", () => {
+  const buffer = watching();
+  const message = user("g");
+  const running = summaryTool("first", "call");
+  const mismatch = summaryDone("other", "call");
+  const done = summaryDone("first", "call");
+  buffer.ingest([message, running]);
+  buffer.ingest([message, mismatch]);
+  // 错配快照已撤回原 partial；之后到达的结果不能借这条残留的登记绕过结构间隔或重播运行态。
+  expect(buffer.ingest([message, done]).items).toEqual([message]);
+  expect(buffer.advance(STRUCTURE_GAP_MS).items).toEqual([message, done]);
 });
 
 test("a burst larger than the bulk limit is treated as catch-up", () => {

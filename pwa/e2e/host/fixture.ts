@@ -8,10 +8,13 @@ import { parseTimelineEventV2 } from "@pi-deck/protocol/session";
 import { fixture, eventually } from "../../../host/test/fixture.mjs";
 import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
 
-export async function startWorld() {
+export async function startWorld(options: {
+  modelToolCall?: (body: { messages?: { role?: string; content?: unknown }[] }, count: number) =>
+    { name: string; args: Record<string, unknown> } | undefined;
+} = {}) {
   const cleanups: (() => Promise<void>)[] = [];
   const hooks = { after: (fn: () => Promise<void>) => cleanups.push(fn) };
-  const f = await fixture(hooks, { hostname: "deck-browser-host" });
+  const f = await fixture(hooks, { ...options, hostname: "deck-browser-host" });
   const preview = await startStaticPreview({ host: "127.0.0.1", port: 0 });
   const address = preview.httpServer.address();
   if (!address || typeof address === "string") throw new Error("preview address missing");

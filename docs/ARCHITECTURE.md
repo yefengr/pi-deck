@@ -80,7 +80,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ### 3.3 实时会话与精确投递证明
 
-1. **历史与实时分离**：握手（`session_hello` → `session_ready`）携带 `session_id`、`leaf_id`、`head_seq` 与能力位；历史由 `TimelineHistoryPager` 按密排 `event_seq` 分页同步并支持超大分片，实时输出经有界队列推送，背压过载时下发 `reset` 引导重同步。
+1. **历史与实时分离**：握手（`session_hello` → `session_ready`）携带 `session_id`、`leaf_id`、`head_seq` 与能力位；历史由 `TimelineHistoryPager` 按密排 `event_seq` 分页同步并支持超大分片，实时输出经有界队列推送，背压过载时下发 `reset` 引导重同步。Deck 标记与原生消息、工具入口的关联可跨过透明 `custom` 与 `model_change`，但不跨过下一 Deck 标记、角色不符的真实消息或其他硬边界；尾部尚无目标时继续等待。
 2. **首条消息交接**：只在本次启动／恢复收到与原意图匹配的直接成功回包，而且设备、槽位端点、运行代、`session_id` 和 Session 发送门槛均匹配时，才沿用现有发送路径交接一次；若首发带手选组合或已预览的项目默认，先核对 `action_ok` / `models_list` 返回的模型、档位和实际分组，含冷草稿附件时须等附件能力确认并整批原子移交，直到进入投递账本（`handled`）才清空新会话草稿源。尚未接管时，超时、离开、配置回执失败或身份不符等情况保留完整草稿与原件，等待用户确认；接管后按普通投递处理，不恢复为可重发草稿。
 3. **控制结果与投递回执分离**：启动／恢复结果未知时不自动重发，只由同一设备和认证 Owner 使用原请求 ID 查询 `get_operation_result`。查询只结算并刷新列表，所附槽位不是操作完成快照，也不是投递凭据。收到 `user_message` 后，Host 先写入私有 `DeliveryJournal`；仅在观察到公开 SDK 事件对应的原生用户记录落地后才返回 `committed`。无法证明时保守报告 `unknown_delivery`，日志满额或损坏时拒绝新投递而不淘汰既有幂等记录。
 4. **空闲直投与真实排队**：Worker 空闲且等待队列为空时，普通 `user_message` 直接预约 `inFlight`，只向发起 Owner 广播一次 `editable: false` 的在途快照，不先显示为可编辑队列项。真实忙队列仍按 FIFO 从 `editable: true` 进入 `false`、再从快照清除；快照不是投递确认。
@@ -98,6 +98,8 @@ Host 锁定 `@yefengr/pi-provider-manager`。Worker 始终注册受管入口，�
 实时会话状态可见时，PWA 按当前组请求额度。Host 按账号或供应商去重（含独立生图账号），只访问固定官方接口或配置的 Sub2API 公网 HTTPS 目标，不跟随重定向。成功结果在 Host 内存缓存 5 分钟，按配置版本、模板、目标及凭据隔离。强刷失败不保留旧值，PWA 不持久化余额或认证材料。
 
 ### 3.5 PWA 本地状态
+
+**工具条目身份。** 当前工具摘要按会话、轮次、调用入口 `tool_ref.call_entry_id` 与 `tool_call_id` 关联流式记录及正式结果；正常推进的 `leaf_id` 不改变展示身份。结构门控复用同一身份做正式接管、保持计时与清理，准备转运行或参数更新沿用首次呈现时间。展示时长及动效规则见 [DESIGN](DESIGN.md#组件规则)。
 
 #### PWA 反馈状态所有权
 

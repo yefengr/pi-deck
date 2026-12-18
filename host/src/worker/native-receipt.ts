@@ -30,8 +30,9 @@ export function confirmsNativeUser(manager: SessionManager, message: object, mar
   const branch = manager.getBranch();
   const index = branch.findIndex((entry) => entry.id === markerId && entry.type === 'custom' && entry.customType === TIMELINE_MARKER_NAME);
   if (!path || index < 0) return false;
-  // 与恢复投影一致：只跨过透明 custom，禁止文本、时间戳或角色近似匹配。
-  const entry = branch.slice(index + 1).find((item) => item.type !== 'custom' || item.customType === TIMELINE_MARKER_NAME);
+  // 与恢复投影一致：只跨过透明 custom 和模型切换记录，禁止近似匹配。
+  const entry = branch.slice(index + 1).find((item) =>
+    item.type !== 'model_change' && (item.type !== 'custom' || item.customType === TIMELINE_MARKER_NAME));
   if (entry?.type !== 'message' || entry.message.role !== 'user' || entry.message !== message) return false;
   let fd: number | undefined;
   try {

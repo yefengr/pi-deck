@@ -234,6 +234,57 @@ test('第三方 user、assistant 和 run_end 标记不劫持对话 ID 或产生�
   assert.deepEqual(pushed, recovered);
 });
 
+test('模型设置不改变助手与工具结果的 marker、过程组及工具引用', async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), 'deck-native-model-timeline-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const manager = SessionManager.create(scratch, scratch);
+  const partials = [];
+  const published = [];
+  const runtime = new TimelineRuntime({ onPartial: (partial) => partials.push(partial), onPublished: (event) => published.push(event) });
+  const user = messageUser('read fixture', 101);
+  const userStart = runtime.onMessageStart(user, manager);
+  runtime.onMessageEnd(user, manager);
+  manager.appendMessage(user);
+
+  const call = { type: 'toolCall', id: 'call-read', name: 'read', arguments: { path: 'sample.txt' } };
+  const assistant = { ...messageAssistant('reading fixture', 102), stopReason: 'toolUse' };
+  assistant.content.push(call);
+  const assistantStart = runtime.onMessageStart(assistant, manager);
+  manager.appendModelChange('fixture', 'first-model');
+  manager.appendModelChange('fixture', 'second-model');
+  runtime.onMessageEnd(assistant, manager);
+  manager.appendMessage(assistant);
+  runtime.onToolExecutionStart({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments }, manager);
+  const partial = partials.find((event) => event.kind === 'tool' && event.status === 'running');
+  const expectedRef = { call_entry_id: assistantStart.eventId, tool_call_id: call.id };
+  assert.deepEqual(partial?.tool_ref, expectedRef);
+
+  const result = { role: 'toolResult', toolCallId: call.id, toolName: call.name,
+    content: [{ type: 'text', text: 'fixture file content' }], isError: false, timestamp: 103 };
+  const resultStart = runtime.onMessageStart(result, manager);
+  manager.appendModelChange('fixture', 'first-model');
+  runtime.onMessageEnd(result, manager);
+  manager.appendMessage(result);
+  runtime.onTurnEnd(manager);
+
+  const file = manager.getSessionFile();
+  const bytes = readFileSync(file, 'utf8');
+  const fresh = new TimelineRuntime();
+  const recovered = fresh.recover(SessionManager.open(file));
+  assert.deepEqual(recovered.map(({ kind, event_id, group_id, tool_ref }) => [kind, event_id, group_id, tool_ref]), [
+    ['user', userStart.eventId, userStart.groupId, undefined],
+    ['assistant', assistantStart.eventId, userStart.groupId, undefined],
+    ['tool', resultStart.eventId, partial.group_id, expectedRef],
+  ]);
+  assert.deepEqual(published, recovered);
+  for (const view of [runtime, fresh]) {
+    assert.partialDeepStrictEqual(view.details(partial.tool_ref, partial.group_id), {
+      content: { source: 'session', status: 'complete', tool_ref: expectedRef, args: call.arguments },
+    });
+  }
+  assert.equal(readFileSync(file, 'utf8'), bytes);
+});
+
 test('系统事件不投影旧前缀的附件元信息、附件绑定或发布文件', () => {
   const manager = SessionManager.inMemory(process.cwd());
   const attachment = { version: 1, client_request_id: 'request-1', sender_ref: 'owner-a' };
