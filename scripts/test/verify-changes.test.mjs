@@ -133,7 +133,7 @@ test('push: executable bits and symlinks on either side disqualify Markdown docu
   f.expectPush('code', 'deleted symlink');
 });
 
-test('protected paths override code, including renames into and out of Markdown documents', (t) => {
+test('代码、发布和验证配置改名到文档或从文档改名时都不能豁免', (t) => {
   const f = fixture(t);
   f.write(roadmap);
   f.expectPush('docs');
@@ -149,9 +149,9 @@ test('protected paths override code, including renames into and out of Markdown 
   ]) {
     f.move(roadmap, path);
     f.write('README.md', path);
-    f.expectPush('full', `to ${path}`);
+    f.expectPush('code', `to ${path}`);
     f.move(path, roadmap);
-    f.expectPush('full', `from ${path}`);
+    f.expectPush('code', `from ${path}`);
   }
 });
 
