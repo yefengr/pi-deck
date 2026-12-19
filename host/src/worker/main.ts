@@ -1,6 +1,7 @@
 import { projectModelChoiceSchema, providerSelectionSchema } from '@pi-deck/protocol/control';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { parentPort, workerData } from 'node:worker_threads';
 import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
@@ -14,6 +15,7 @@ import { readSessionName } from './session-name.js';
 import { PushQueue } from './push-queue.js';
 import { LAUNCH_INSPECT_ARG } from '../launch-inspect-ipc.js';
 import { startLaunchInspect } from './launch-inspect.js';
+import { QUOTA_AUTH_THREAD, runQuotaAuthThread } from './provider-quota-auth.js';
 
 const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
@@ -344,8 +346,11 @@ class Worker {
   }
 }
 
-if (!process.send || !process.connected) process.exit(1);
-if (process.argv[2] === LAUNCH_INSPECT_ARG) {
+if (parentPort && workerData?.kind === QUOTA_AUTH_THREAD) {
+  void runQuotaAuthThread(workerData, parentPort);
+} else if (!process.send || !process.connected) {
+  process.exit(1);
+} else if (process.argv[2] === LAUNCH_INSPECT_ARG) {
   startLaunchInspect();
 } else {
   const worker = new Worker();

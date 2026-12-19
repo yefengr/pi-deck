@@ -1,9 +1,12 @@
 import { expect, test } from 'vitest';
-import { controlRequestSchema, providerResultSchema, providerSelectionSchema } from './index.js';
+import {
+  controlRequestSchema, decodeControlRequest, decodeControlResponse, encodeControlRequest,
+  encodeControlResponse, providerResultSchema, providerSelectionSchema,
+} from './index.js';
 
 const id = '10000000-0000-4000-8000-000000000001';
 const revision = 'a'.repeat(64);
-const head = { type: 'provider_manage', control_version: 1, request_id: 'request', channel_id: 'page', project_id: id };
+const head = { type: 'provider_manage', control_version: 1, request_id: 'request', channel_id: 'page', project_id: id } as const;
 
 test('分组按模型唯一，订阅和 API 来源互斥，不接受旧组账号或重复批次', () => {
   const accepts = (mutation: object) => controlRequestSchema.safeParse({ ...head, operation: { kind: 'update', revision, mutation } }).success;
@@ -29,17 +32,31 @@ test('启动手选和项目默认互斥，必须与选定分组匹配', () => {
   expect(accepts({ model_choice: { ...choice, groupId: null }, provider_selection: undefined })).toBe(false);
 });
 
-test('额度请求禁止自带目标，失败不能夹带上次数值或原始回包', () => {
-  const operation = { kind: 'quotas', groupId: id, refresh: true };
-  expect(controlRequestSchema.safeParse({ ...head, operation }).success).toBe(true);
-  expect(controlRequestSchema.safeParse({ ...head, operation: { ...operation, url: 'https://example.invalid' } }).success).toBe(false);
-  const accepts = (value: object) => providerResultSchema.safeParse({ groupId: id, quotas: [{ id, name: '测试', value }] }).success;
-  expect(accepts({ kind: 'failed' })).toBe(true);
-  expect(accepts({ kind: 'failed', balance: 5 })).toBe(false);
-  expect(accepts({ kind: 'sub2api', plan: '不限量' })).toBe(true);
-  expect(accepts({ kind: 'sub2api', raw: 'payload' })).toBe(false);
-  expect(accepts({ kind: 'deepseek', balances: [{ balance: 0, currency: 'CNY' }] })).toBe(true);
-  expect(accepts({ kind: 'codex', windows: [{ period: '5h', remainingPercent: 101 }] })).toBe(false);
+test('额度指令仅接受订阅、续租、取消和刷新，不接受旧字段或自带目标', () => {
+  const quota = { kind: 'quotas', groupId: id, subscriptionId: id } as const;
+  for (const action of ['subscribe', 'renew', 'unsubscribe', 'refresh'] as const) {
+    const request = { ...head, operation: { ...quota, action } } as const;
+    expect(decodeControlRequest(encodeControlRequest(request))).toEqual(request);
+  }
+  const accepts = (operation: unknown) => controlRequestSchema.safeParse({ ...head, operation }).success;
+  expect(accepts(quota)).toBe(false);
+  expect(accepts({ kind: 'quotas', groupId: id, refresh: true })).toBe(false);
+  expect(accepts({ ...quota, action: 'read' })).toBe(false);
+  expect(accepts({ ...quota, action: 'subscribe', url: 'https://example.invalid' })).toBe(false);
+  expect(accepts({ ...quota, action: 'refresh', refresh: true })).toBe(false);
+  expect(accepts({ ...quota, action: 'renew', subscriptionId: 'not-a-uuid' })).toBe(false);
+});
+
+test('额度请求的成功结果只回执订阅 UUID，不返回整组额度', () => {
+  const receipt = { quotaSubscriptionId: id };
+  const response = {
+    type: 'provider_manage_result', control_version: 1, target_channel_id: 'page',
+    in_reply_to: 'request', status: 'ok', result: receipt,
+  } as const;
+  expect(decodeControlResponse(encodeControlResponse(response))).toEqual(response);
+  expect(providerResultSchema.safeParse({ groupId: id, quotas: [] }).success).toBe(false);
+  expect(providerResultSchema.safeParse({ ...receipt, quotas: [] }).success).toBe(false);
+  expect(providerResultSchema.safeParse({ quotaSubscriptionId: 'not-a-uuid' }).success).toBe(false);
 });
 
 test('供应商密钥仅允许出现在专用写请求，读取与授权不接受额外字段', () => {

@@ -83,6 +83,7 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
       if (stopping) return;
       stopping = true;
       const closeLaunch = projectLaunch.close();
+      providers.close();
       bindings.close();
       link.close();
       void Promise.all([closeLaunch, service.close(), supervisor.shutdown()]).then(() => done(), fail);
@@ -90,6 +91,7 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
     link.start();
+    providers.start();
     process.stderr.write('{"event":"host_listening"}\n');
   });
 }

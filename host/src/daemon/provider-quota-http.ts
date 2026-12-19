@@ -1,91 +1,117 @@
-import { lookup } from 'node:dns/promises';
-import type { ClientRequest, IncomingMessage } from 'node:http';
-import { request, type RequestOptions } from 'node:https';
-import { BlockList, isIP } from 'node:net';
+import { addAbortListener } from 'node:events';
+import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
+import type { QuotaFailureReason } from '@pi-deck/protocol/control';
+import { parseHttpProxyUrl } from '../proxy-url.js';
+import { QuotaRequestError, quotaFailureReason } from './provider-quota-errors.js';
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
-const nonPublic = new BlockList();
-for (const [address, prefix] of [
-  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['168.63.129.16', 32], ['169.254.0.0', 16],
-  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
-  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
-] as const) nonPublic.addSubnet(address, prefix, 'ipv4');
-for (const [address, prefix] of [['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20]] as const) {
-  nonPublic.addSubnet(address, prefix, 'ipv6');
-}
-const ipv6Global = new BlockList();
-ipv6Global.addSubnet('2000::', 3, 'ipv6');
 
-function hostnameOf(url: URL) {
-  return url.hostname.replace(/^\[|\]$/g, '');
-}
-
-function publicAddress(address: string) {
-  const family = isIP(address);
-  if (family === 4) return !nonPublic.check(address, 'ipv4');
-  return family === 6 && !address.includes('%') && ipv6Global.check(address, 'ipv6') && !nonPublic.check(address, 'ipv6');
-}
-
-export function httpsBase(raw: string): URL | undefined {
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(url.href)) return;
-    const host = hostnameOf(url);
-    if (isIP(host)) return publicAddress(host) ? url : undefined;
-    const domain = host.replace(/\.$/, '');
-    if (!domain.includes('.') || /(?:^|\.)(?:localhost|local|internal|home\.arpa)$/.test(domain)) return;
-    return url;
-  } catch {
-    return undefined;
-  }
+export function httpBase(raw: string): URL | undefined {
+  const url = URL.parse(raw);
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || /[?#]/.test(url.href)) return;
+  return url;
 }
 
 export type QuotaTransport = (url: URL, headers: Record<string, string>, signal: AbortSignal) => Promise<unknown>;
-type Resolve = (name: string, options: { all: true }) => Promise<{ address: string; family: number }[]>;
-type Send = (url: URL, options: RequestOptions, onResponse: (response: IncomingMessage) => void) => ClientRequest;
-const failed = () => new Error('额度查询失败');
 
-async function readBody(response: IncomingMessage): Promise<unknown> {
-  if (response.statusCode !== 200 || Number(response.headers['content-length']) > MAX_RESPONSE_BYTES) {
+function responseReason(status: number | undefined, codex: boolean): QuotaFailureReason {
+  if (status === 401) return codex ? 'reauthorize' : 'invalid_key';
+  if (status === 403) return 'forbidden';
+  if (status === 407) return 'connection_failed';
+  if (status === 429) return 'rate_limited';
+  if (status && status >= 500 && status <= 599) return 'unavailable';
+  return 'query_failed';
+}
+
+async function readBody(response: IncomingMessage, viaProxy: boolean, codex: boolean): Promise<unknown> {
+  const status = response.statusCode;
+  const metadata = { phase: 'response' as const, status, viaProxy };
+  const invalid = () => new QuotaRequestError('invalid_data', metadata);
+  if (status !== 200 || Number(response.headers['content-length']) > MAX_RESPONSE_BYTES) {
     response.destroy();
-    throw failed();
+    throw status === 200 ? invalid() : new QuotaRequestError(responseReason(status, codex), metadata);
   }
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of response) {
     size += chunk.length;
-    if (size > MAX_RESPONSE_BYTES) throw failed();
+    if (size > MAX_RESPONSE_BYTES) throw invalid();
     chunks.push(chunk);
   }
-  return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+  try { return JSON.parse(Buffer.concat(chunks, size).toString('utf8')); }
+  catch { throw invalid(); }
 }
 
-export function createQuotaTransport(resolve: Resolve = lookup, send: Send = request): QuotaTransport {
+class QuotaProxyAgent extends HttpsAgent {
+  private pendingSocket?: ReturnType<HttpsAgent['createConnection']>;
+
+  override createConnection(...args: Parameters<HttpsAgent['createConnection']>) {
+    return this.pendingSocket = super.createConnection(...args);
+  }
+
+  override destroy() {
+    // CONNECT 与目标 TLS 完成前，内置 Agent 尚未将套接字放入自身的连接池。
+    this.pendingSocket?.destroy();
+    super.destroy();
+  }
+}
+
+function connectionFailure(error: unknown, viaProxy: boolean) {
+  const { code, statusCode, proxyTunnelTimeout, syscall } = (error ?? {}) as {
+    code?: string; statusCode?: number; proxyTunnelTimeout?: number; syscall?: string;
+  };
+  const tls = code === 'INVALID_PURPOSE' || (typeof code === 'string' && /^(?:ERR_(?:TLS|SSL)_|CERT_|DEPTH_ZERO_|SELF_SIGNED_|UNABLE_TO_)/.test(code));
+  if (viaProxy && code === 'ERR_PROXY_TUNNEL') {
+    const status = statusCode !== undefined && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : undefined;
+    return new QuotaRequestError(proxyTunnelTimeout ? 'timeout' : 'connection_failed', { phase: 'proxy', status, viaProxy });
+  }
+  if (tls) return new QuotaRequestError('connection_failed', { phase: 'tls', viaProxy });
+  return new QuotaRequestError('connection_failed', { phase: !viaProxy && syscall === 'getaddrinfo' ? 'dns' : 'connect', viaProxy });
+}
+
+export function createQuotaTransport(options: { proxy?: URL } = {}): QuotaTransport {
+  const viaProxy = options.proxy !== undefined;
+  const proxy = options.proxy && parseHttpProxyUrl(options.proxy.href);
   return async (url, headers, signal) => {
+    if (viaProxy && !proxy) throw new QuotaRequestError('connection_failed', { phase: 'proxy', viaProxy });
+    if (!httpBase(url.href)) throw new QuotaRequestError('invalid_data', { phase: 'dns', viaProxy });
+    const cancelledError = () => new QuotaRequestError(quotaFailureReason(signal.reason), { viaProxy });
+    if (signal.aborted) throw cancelledError();
+    let dispose = () => {};
+    const cancelled = new Promise<never>((_, reject) => {
+      const abort = addAbortListener(signal, () => reject(cancelledError()));
+      dispose = () => abort[Symbol.dispose]();
+    });
+    let agent: HttpAgent | undefined;
     try {
-      if (!httpsBase(url.href)) throw failed();
-      signal.throwIfAborted();
-      const host = hostnameOf(url);
-      const ip = isIP(host);
-      const addresses = ip ? [{ address: host }] : await resolve(host, { all: true });
-      if (!addresses.length || addresses.some(({ address }) => !publicAddress(address))) throw failed();
-      signal.throwIfAborted();
-      return await new Promise((finish, reject) => {
-        // TCP 只连已校验的 IP；Host、SNI 与证书校验仍使用配置中的站点名。
-        const req = send(url, {
-          hostname: addresses[0].address,
-          ...(ip ? {} : { servername: host }),
+      const secure = url.protocol === 'https:';
+      const request = secure ? httpsRequest : httpRequest;
+      // 即使直连也使用本次请求的 Agent，不继承进程的代理环境。
+      agent = secure
+        ? proxy ? new QuotaProxyAgent({ proxyEnv: { HTTPS_PROXY: proxy.href } }) : new HttpsAgent()
+        : new HttpAgent(proxy && { proxyEnv: { HTTP_PROXY: proxy.href } });
+      const outgoing = Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== 'proxy-authorization'));
+      const codex = Object.keys(outgoing).some((key) => key.toLowerCase() === 'chatgpt-account-id');
+      const body = new Promise<unknown>((finish, reject) => {
+        const req = request(url, {
           method: 'GET',
-          agent: false,
+          agent,
           rejectUnauthorized: true,
-          headers: { ...headers, Host: url.host, Accept: 'application/json' },
+          headers: { ...outgoing, Host: url.host, Accept: 'application/json' },
           signal,
-        }, (response) => void readBody(response).then(finish, reject));
+        }, (response) => void readBody(response, viaProxy, codex).then(finish, reject));
         req.once('error', reject);
         req.end();
       });
-    } catch {
-      throw failed();
+      return await Promise.race([body, cancelled]);
+    } catch (error) {
+      if (signal.aborted) throw cancelledError();
+      if (error instanceof QuotaRequestError) throw error;
+      throw connectionFailure(error, viaProxy);
+    } finally {
+      dispose();
+      agent?.destroy();
     }
   };
 }

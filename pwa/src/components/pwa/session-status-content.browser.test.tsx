@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { ProviderQuota } from "@pi-deck/protocol/control";
+import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/control";
 import { cleanup, render } from "vitest-browser-react";
 import { renderPwa } from "@/test/browser/render";
 import type { SessionStatus } from "@pi-deck/protocol/session";
@@ -33,39 +33,48 @@ for (const mobile of [false, true]) test(`provider binding rows and expired stat
 });
 
 test("quota results stay scoped to the current client, group and ready binding", async () => {
-  const oldClient = Promise.withResolvers<ProviderQuota[]>();
-  const oldGroup = Promise.withResolvers<ProviderQuota[]>();
-  const interrupted = Promise.withResolvers<ProviderQuota[]>();
-  const result = (name: string): ProviderQuota[] => [{ id: "00000000-0000-4000-8000-000000000001", name, value: { kind: "deepseek", balances: [{ currency: "USD", balance: 4 }] } }];
-  const read = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["read"]>()
-    .mockReturnValueOnce(oldClient.promise).mockReturnValueOnce(oldGroup.promise).mockReturnValueOnce(interrupted.promise).mockResolvedValue(result("Current quota"));
-  const firstSource = { scope: "client-1", read };
-  const secondSource = { scope: "client-2", read };
+  const entry = (name: string): ProviderQuota => ({ id: "00000000-0000-4000-8000-000000000001", name, value: { kind: "deepseek", balances: [{ currency: "USD", balance: 4 }] } });
+  const deliver = (update: (event: ProviderQuotaEvent["update"]) => void, name: string) => {
+    const quota = entry(name);
+    update({ kind: "reset", ids: [quota.id] });
+    update({ kind: "item", entry: quota, refreshing: false });
+  };
+  const close = vi.fn();
+  const handle = { close, async refresh() {} };
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>((_group, update) => {
+    deliver(update, "Current quota");
+    return handle;
+  }).mockReturnValueOnce(handle).mockReturnValueOnce(handle).mockReturnValueOnce(handle);
+  const firstSource = { scope: "client-1", subscribe };
+  const secondSource = { scope: "client-2", subscribe };
   const content = (props: Partial<SessionStatusProps> = {}) => <PwaUiProvider><div className="pwa-root">
     <SessionStatusContent {...base} view={view()} providerBinding={{ groupId: "a", stale: false }} quotaSource={firstSource} {...props} />
   </div></PwaUiProvider>;
   const screen = await render(content());
-  await expect.poll(() => read.mock.calls).toEqual([["a", false]]);
+  const groups = () => subscribe.mock.calls.map(([group]) => group);
+  await expect.poll(groups).toEqual(["a"]);
   await screen.rerender(content({ quotaSource: secondSource }));
-  await expect.poll(() => read.mock.calls).toEqual([["a", false], ["a", false]]);
+  await expect.poll(groups).toEqual(["a", "a"]);
   const binding = { groupId: "b", stale: false };
   await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
-  await expect.poll(() => read.mock.calls).toEqual([["a", false], ["a", false], ["b", false]]);
-  oldClient.resolve(result("Old client"));
-  oldGroup.resolve(result("Old group"));
+  await expect.poll(groups).toEqual(["a", "a", "b"]);
+  expect(close).toHaveBeenCalledTimes(2);
+  deliver(subscribe.mock.calls[0][1], "Old client");
+  deliver(subscribe.mock.calls[1][1], "Old group");
   await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
   expect(screen.getByText("Old client").query()).toBeNull();
   expect(screen.getByText("Old group").query()).toBeNull();
   await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding, view: { kind: "offline" } }));
-  interrupted.resolve(result("Interrupted"));
+  expect(close).toHaveBeenCalledTimes(3);
+  deliver(subscribe.mock.calls[2][1], "Interrupted");
   expect(screen.getByText("Interrupted").query()).toBeNull();
   await screen.rerender(content({ quotaSource: secondSource, providerBinding: { ...binding, stale: true } }));
-  expect(read).toHaveBeenCalledTimes(3);
+  expect(subscribe).toHaveBeenCalledTimes(3);
   await expect.element(screen.getByRole("region", { name: "Provider quotas" })).not.toBeInTheDocument();
   await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
   await expect.element(screen.getByText("Current quota")).toBeVisible();
   await screen.rerender(content({ quotaSource: secondSource, providerBinding: binding }));
-  expect(read).toHaveBeenCalledTimes(4);
+  expect(subscribe).toHaveBeenCalledTimes(4);
 });
 
 test("desktop card has no block headings and reads as one flow with hairline separators", async () => {

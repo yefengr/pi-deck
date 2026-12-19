@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **229 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **233 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -76,7 +76,7 @@
 | 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
 | 会话热重载 | [重载中保留草稿](session/desktop-session-reload-pending.png) | [重载中保留草稿](session/mobile-session-reload-pending.png) |
 | 模型与思考 | [展开列表与外焦点框](session/desktop-model-picker.png) · [键盘调整分档滑杆](session/desktop-thinking-levels.png) | [展开列表与外焦点框（深色、特大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考档位（深色、特大字号）](session/mobile-thinking-levels.png) |
-| 供应商额度 | [会话状态卡显示账号和供应商额度](session/desktop-provider-quota.png) · [刷新失败仅清除单项额度](session/desktop-provider-quota-failed.png) | [状态抽屉显示额度（深色）](session/mobile-provider-quota.png) · [单项失败可手动重试（深色）](session/mobile-provider-quota-failed.png) |
+| 供应商额度 | [会话状态卡显示账号和供应商额度](session/desktop-provider-quota.png) · [快项已到、慢项正在查询](session/desktop-provider-quota-partial.png) · [刷新失败仅清除单项额度](session/desktop-provider-quota-failed.png) · [订阅失败后可在原卡片重试](session/desktop-provider-quota-subscription-failed.png) | [状态抽屉显示额度（深色）](session/mobile-provider-quota.png) · [快项已到、慢项正在查询（深色）](session/mobile-provider-quota-partial.png) · [单项失败可手动重试（深色）](session/mobile-provider-quota-failed.png) · [订阅失败后可在原抽屉重试（深色）](session/mobile-provider-quota-subscription-failed.png) |
 
 ## 4. 阅读器与文件
 

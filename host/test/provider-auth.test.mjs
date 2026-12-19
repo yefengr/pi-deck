@@ -1,12 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ProviderManager } from '../dist/daemon/providers.js';
 const start = { kind: 'authorize', flowId: crypto.randomUUID(), revision: 'a'.repeat(64), name: '测试' };
 
-test('设备码返回前可取消，旧流程不会占用通道或覆盖新授权', async () => {
+function managerFor(t, login, ttlMs) {
+  const dir = mkdtempSync(join(tmpdir(), 'deck-provider-auth-'));
+  const manager = new ProviderManager(dir, () => {}, () => [], login, ttlMs);
+  t.after(async () => {
+    manager.close();
+    await delay(0);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return manager;
+}
+
+test('设备码返回前可取消，旧流程不会占用通道或覆盖新授权', async (t) => {
   const pending = [];
-  const manager = new ProviderManager('unused', () => {}, () => [], async (_dir, _rev, _account, notify, signal) => {
+  const manager = managerFor(t, async (_dir, _rev, _account, notify, signal) => {
     const login = Promise.withResolvers();
     pending.push({ notify, signal, login });
     return login.promise;
@@ -31,14 +45,12 @@ test('设备码返回前可取消，旧流程不会占用通道或覆盖新授�
 });
 const snapshot = { revision: start.revision, providers: [], codexAccounts: [], groups: [], catalog: [] };
 for (const mode of ['success', 'failure', 'cancel', 'timeout', 'disconnect', 'revoke', 'project_removed'])
-  test(`隔离设备授权 ${mode}`, async () => {
+  test(`隔离设备授权 ${mode}`, async (t) => {
     const disconnected = new AbortController();
     const login = Promise.withResolvers();
     let signal;
-    const manager = new ProviderManager(
-      'unused',
-      () => {},
-      () => [],
+    const manager = managerFor(
+      t,
       async (_dir, _rev, _account, notify, abort, check, awaitInitiator) => {
         signal = abort;
         notify('ABCD-1234', 'https://auth.openai.com/codex/device');

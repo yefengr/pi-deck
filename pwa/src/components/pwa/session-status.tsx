@@ -92,7 +92,7 @@ export function SessionStatusContent({ view, title, deviceName, cwd, worktree, p
     {mobile ? <section className="pwa-session-status-section"><h3>{copy.session}</h3><dl className="pwa-session-status-group">{sessionInfo}</dl></section> : null}
   </div>;
   const quotaGroupId = providerBinding?.stale ? null : providerBinding?.groupId;
-  const quota = quotaSource && quotaGroupId && (quotaVisible || mobile) ? <ProviderQuotaSection key={JSON.stringify([quotaSource.scope, quotaGroupId])} groupId={quotaGroupId} read={quotaSource.read} active={quotaVisible} mobile={mobile} /> : null;
+  const quota = quotaSource && quotaGroupId && (quotaVisible || mobile) ? <ProviderQuotaSection key={JSON.stringify([quotaSource.scope, quotaGroupId])} groupId={quotaGroupId} subscribe={quotaSource.subscribe} active={quotaVisible} mobile={mobile} /> : null;
   const cacheHitRows = status.usage.cache_read + status.usage.cache_write > 0 ? <>
     {status.usage.cache_hit_rate_session !== null ? row(copy.cacheHit, `${status.usage.cache_hit_rate_session.toFixed(1)}%`) : null}
     {status.usage.cache_hit_rate_latest !== null ? row(copy.cacheHitLatest, `${status.usage.cache_hit_rate_latest.toFixed(1)}%`) : null}

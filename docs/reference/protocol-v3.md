@@ -105,13 +105,25 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 
 ### 供应商管理与会话选择
 
-`provider_manage` 携带已授权的 `project_id` 和 `operation`。`read` 读取快照，按返回的 `next` 作为下一页 `offset`，仅合并同一 `revision` 的目录。`update` 需要 `revision` 和 `mutation`。仅 `add_provider` 与 `set_key` 可提交新的 `apiKey`。`provider_manage_result` 只返回脱敏快照、已保存的项目默认、额度摘要、临时授权交互或安全错误。字段、动作与预算以 [Control schema](../../packages/protocol/src/control/providers.ts) 和帧编码器为准。
+`provider_manage` 携带已授权的 `project_id` 和 `operation`。`read` 读取快照，按返回的 `next` 作为下一页 `offset`，仅合并同一 `revision` 的目录。`update` 需要 `revision` 和 `mutation`。仅 `add_provider` 与 `set_key` 可提交新的 `apiKey`。`provider_manage_result` 只返回脱敏快照、已保存的项目默认、额度订阅回执、临时授权交互或安全错误。字段、动作与预算以 [Control schema](../../packages/protocol/src/control/providers.ts) 和帧编码器为准。
 
 `authorize` 使用 Pi 设备码。页面发起时生成一次性 `flowId`（UUID），等待设备码期间关闭或卸载也能按此 ID 取消。Host 拒绝重复使用进行中的 ID，返回 `flowId`、`userCode` 和官方 `url`。仅发起 Owner、通道、项目可 `poll` 或 `cancel`。Pi 返回授权结果后，Host 等发起通道下一次 `poll`，再复核项目、Owner 和配置并保存。以返回的快照确认成功。Host 与 Relay 断连、撤销、项目移除、取消或超时都会清理等待。手机离线后若不再轮询，Host 不提交待保存的授权。可信 Relay 可见提交内容，禁止记录载荷。通用登录、退出登录及信任授权不在此接口内。
 
 快照中 `catalog` 给出 `provider`、`modelId` 和显示名 `name`。组内模型 ID 唯一，订阅线路只带 `accountId`，API 线路只带 `providerId`。`add_routes` 接受同一来源和 1–100 个互异的 `modelIds`，全批校验后一次提交；`set_route` 只改已有模型。`bind_image` 用 `accountId` 独立设置 `imageAccountId`，传 `null` 解绑。API 供应商在新增或编辑时可选 `quotaTemplate: deepseek | sub2api`，省略表示关闭。
 
-`save_default` 携带 `revision` 和 `choice:{groupId,provider,modelId,thinkingLevel}`。非受管模型可在未选组时使用 `groupId:null`；受管模型使用 `provider:pm` 和有效组 ID。Host 在项目授权下重新核对线路和档位，成功返回 `projectDefault`；`read` 快照也按项目附带此值。`quotas` 只接受 `groupId` 及可选 `refresh`，不接受 URL、密钥、脚本或请求头。回执为 `groupId` 和 `quotas:[{id,name,value}]`；[额度类型](../../packages/protocol/src/control/provider-quota.ts) 区分 `codex`、`deepseek`、`sub2api` 和 `failed`，失败项不得带数值或原始错误。重置时间为 Unix 毫秒。
+`save_default` 携带 `revision` 和 `choice:{groupId,provider,modelId,thinkingLevel}`。非受管模型可在未选组时使用 `groupId:null`；受管模型使用 `provider:pm` 和有效组 ID。Host 在项目授权下重新核对线路和档位，成功返回 `projectDefault`；`read` 快照也按项目附带此值。
+
+`quotas` 操作为 `{kind:'quotas',action:'subscribe'|'renew'|'unsubscribe'|'refresh',groupId,subscriptionId}`，不接受 URL、密钥、脚本或请求头；不保留旧 `refresh?:boolean` 格式。一次性回执 `{quotaSubscriptionId}` 仅表示指令已接受，不包含额度，也不等待查询结束。订阅和刷新绑定发起 Owner、控制连接、通道、项目与组；续租和取消只能作用于同一归属。租期 30 分钟，页面每 10 分钟续租；续租不返回快照、不触发查询。打开、切组和重连仅订阅 Host 当前内存结果，手动刷新才立即查询当前组。
+
+额度另用独立 Control 事件 `{type:'provider_quota',control_version:1,target_channel_id,subscription_id,project_id,group_id,sequence,update}`，不能重复结算原请求。`sequence` 是当前订阅严格递增的安全整数；`update` 为：
+
+- `{kind:'reset',ids:UUID[]}`：最多 256 个互异目标 ID，给出当前组展示顺序；首批和成员变化先重置，再逐项发送。
+- `{kind:'item',entry:{id,name,value},refreshing:boolean}`：单项当前值及刷新状态。刷新开始可保留已有值，完成后即使数值未变也发送 `refreshing:false`。
+- `{kind:'closed'}`：当前订阅已结束，客户端丢弃其后事件。
+
+[额度类型](../../packages/protocol/src/control/provider-quota.ts) 区分 `pending`、`codex`、`deepseek`、`sub2api` 和 `failed`。Codex 带可选安全套餐名 `plan` 及 1–2 个常规窗口 `{windowSeconds,remainingPercent,resetAt?}`，按实际正整数秒显示周期，不使用固定周期枚举；`resetAt` 为 Unix 毫秒。`failed` 必须带固定 `reason`：`connection_failed`、`timeout`、`reauthorize`、`invalid_key`、`forbidden`、`rate_limited`、`unavailable`、`invalid_data` 或 `query_failed`，不得带旧数值、原始错误或认证材料。
+
+事件由独立 `encodeControlEvent` / `decodeControlEvent` 严格编解码，与一次性响应分开分派。Host 仅发送已授权项目、组的投影，沿用外层按 Owner 路由与内层通道匹配，不向页面发送全部缓存。首批与增量统一逐项传送，均经 `controlEventFitsRelayFrame` 校验含 Relay `delivery_id` 的完整下行帧预算；不增加快照分页、补片或历史补播。
 
 `inspect_project_launch`、`list_project_models` 和 `start_slot` 可带 `provider_selection`（`groupId` 与 `revision`）。预览和模型页返回实际 `provider_selection`。预览中的 `project_default` 表示保存的组合；`default_unavailable:true` 时保留该组合，不下发替代模型或档位。首发手选传 `model_choice`，使用已预览的项目默认传 `expected_default`，两者互斥且分组与 `provider_selection` 一致；无预览时仍由 Host 解析项目默认。版本或目标变化须重新选择，不能改走其他计费渠道。
 

@@ -1,17 +1,32 @@
 import { z } from 'zod';
+import { safeIntegerSchema } from '../outer/fields.js';
+
+export const QUOTA_SUBSCRIPTION_LEASE_MS = 30 * 60_000;
+export const QUOTA_SUBSCRIPTION_RENEW_MS = 10 * 60_000;
 
 export const quotaTemplateSchema = z.enum(['deepseek', 'sub2api']);
+export const quotaFailureReasonSchema = z.enum([
+  'connection_failed', 'timeout', 'reauthorize', 'invalid_key', 'forbidden',
+  'rate_limited', 'unavailable', 'invalid_data', 'query_failed',
+]);
+export type QuotaFailureReason = z.infer<typeof quotaFailureReasonSchema>;
+
 const amount = z.number().finite();
 const currency = z.string().regex(/^[A-Z]{3,8}$/);
 const period = z.enum(['5h', 'day', 'week', 'month', 'total']);
+const positiveInteger = safeIntegerSchema.min(1);
+const MAX_PLAN_CHARS = 100;
+const safePlanCharacters = /^[^\\/\x00-\x1f\x7f-\x9f]+$/;
 const quota = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('failed') }),
+  z.strictObject({ kind: z.literal('pending') }),
+  z.strictObject({ kind: z.literal('failed'), reason: quotaFailureReasonSchema }),
   z.strictObject({
     kind: z.literal('codex'),
+    plan: z.string().max(MAX_PLAN_CHARS).regex(safePlanCharacters).trim().min(1).optional(),
     windows: z.array(z.strictObject({
-      period: z.enum(['5h', 'week']),
+      windowSeconds: positiveInteger,
       remainingPercent: amount.min(0).max(100),
-      resetAt: z.number().int().positive().optional(),
+      resetAt: positiveInteger.optional(),
     })).min(1).max(2),
   }),
   z.strictObject({
@@ -20,7 +35,7 @@ const quota = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     kind: z.literal('sub2api'),
-    plan: z.string().trim().min(1).max(100).regex(/^[^\\/\x00-\x1f\x7f-\x9f]+$/).optional(),
+    plan: z.string().trim().min(1).max(MAX_PLAN_CHARS).regex(safePlanCharacters).optional(),
     currency: currency.optional(),
     balance: amount.optional(),
     remaining: amount.optional(),

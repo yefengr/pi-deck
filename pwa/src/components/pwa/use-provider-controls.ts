@@ -8,6 +8,7 @@ import type {
 } from '@pi-deck/protocol/control';
 import type { ControlClient } from '@/lib/control/control-client';
 import { useI18n } from '@/lib/i18n';
+import type { ProviderQuotaSource } from './provider-quota';
 
 type Model = { provider: string; id: string };
 type Options = {
@@ -74,14 +75,10 @@ export function useProviderControls({ scope, project, client, model, binding, li
     if (op.kind !== 'read' && 'snapshot' in result) updated(result.snapshot);
     return result;
   }
-  const quotaSource = useMemo(() => live && project && client ? {
+  const quotaSource = useMemo<ProviderQuotaSource | undefined>(() => live && project && client ? {
     scope: JSON.stringify([scope, version, client.channelId]),
-    async read(groupId: string, refresh: boolean) {
-      const response = await request({ kind: 'quotas', groupId, refresh });
-      if (!('quotas' in response) || response.groupId !== groupId) throw new Error(unavailable);
-      return response.quotas;
-    },
-  } : undefined, [scope, live, version, project, client, request, unavailable]);
+    subscribe: (groupId, onUpdate, onError) => client.subscribeProviderQuota(project, groupId, onUpdate, onError),
+  } : undefined, [scope, live, version, project, client]);
   async function saveDefault(choice: ProjectModelChoice, revision: string) {
     try {
       const result = await request({ kind: 'save_default', choice, revision });

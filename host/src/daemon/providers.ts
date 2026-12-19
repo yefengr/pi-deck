@@ -1,6 +1,5 @@
 import {
   authorizeProvider,
-  quotaCredentials,
   readProviders,
   updateProviders,
   type Protection,
@@ -13,6 +12,7 @@ import {
 } from '@pi-deck/protocol/control';
 
 import { ProviderQuotas } from './provider-quota.js';
+import { ProviderQuotaSubscriptions, type QuotaPush } from './provider-quota-subscriptions.js';
 
 const PAGE_SIZE = 240;
 function page(snapshot: ProviderSnapshot, start = 0): ProviderResult {
@@ -27,20 +27,33 @@ type Flow = { owner: string; channel: string; project: string; stop: () => void;
 const failed = { error: '授权未完成，请重试' };
 export class ProviderManager {
   private flows = new Map<string, Flow>();
-  private readonly queries = new Set<Pick<Flow, 'owner' | 'project' | 'stop'>>();
-  private readonly quotas = new ProviderQuotas((id, kind, revision, signal) => quotaCredentials(this.dir, id, kind, revision, signal));
+  private readonly quotas: ProviderQuotas;
+  private readonly subscriptions: ProviderQuotaSubscriptions;
   constructor(
     private dir: string,
     private changed: () => void,
     private protection: () => Protection[],
     private login = authorizeProvider,
     private ttlMs = 300_000,
-  ) {}
+  ) {
+    this.quotas = new ProviderQuotas(dir, (change) => this.subscriptions.changed(change));
+    this.subscriptions = new ProviderQuotaSubscriptions(this.quotas);
+  }
+  start(): void {
+    this.quotas.start();
+  }
+  close(): void {
+    this.subscriptions.close();
+    this.quotas.close();
+    for (const flow of this.flows.values()) flow.stop();
+  }
   invalidateProject(project: string) {
-    for (const flow of [...this.flows.values(), ...this.queries]) if (flow.project === project) flow.stop();
+    this.subscriptions.invalidateProject(project);
+    for (const flow of this.flows.values()) if (flow.project === project) flow.stop();
   }
   revoke(owner: string) {
-    for (const flow of [...this.flows.values(), ...this.queries]) if (flow.owner === owner) flow.stop();
+    this.subscriptions.revoke(owner);
+    for (const flow of this.flows.values()) if (flow.owner === owner) flow.stop();
   }
   async run(
     owner: string,
@@ -49,36 +62,18 @@ export class ProviderManager {
     op: Exclude<ProviderOperation, { kind: 'save_default' }>,
     signal?: AbortSignal,
     check?: () => void,
+    push?: QuotaPush,
   ): Promise<ProviderResult> {
     signal?.throwIfAborted();
     if (op.kind === 'read') return page(await readProviders(this.dir), op.offset);
-    if (op.kind === 'quotas') {
-      const controller = new AbortController();
-      const stop = () => controller.abort();
-      const query = { owner, project, stop };
-      this.queries.add(query);
-      signal?.addEventListener('abort', stop, { once: true });
-      try {
-        const snapshot = await readProviders(this.dir);
-        controller.signal.throwIfAborted();
-        check?.();
-        const quotas = await this.quotas.read(snapshot, op.groupId, op.refresh === true, controller.signal);
-        if (snapshot.revision !== (await readProviders(this.dir)).revision) return { error: '配置已变化，请刷新' };
-        controller.signal.throwIfAborted();
-        check?.();
-        return providerResultSchema.parse({ groupId: op.groupId, quotas });
-      } finally {
-        signal?.removeEventListener('abort', stop);
-        this.queries.delete(query);
-      }
-    }
+    if (op.kind === 'quotas') return this.subscriptions.run(owner, channel, project, op, signal, check, push);
     if (op.kind === 'update') {
       const snapshot = await updateProviders(this.dir, op.revision, op.mutation, () => {
         signal?.throwIfAborted();
         check?.();
         return this.protection();
       });
-      this.quotas.invalidate();
+      this.quotas.configurationChanged();
       this.changed();
       return page(snapshot);
     }
@@ -142,7 +137,7 @@ export class ProviderManager {
         }),
       )
         .then((snapshot) => {
-          this.quotas.invalidate();
+          this.quotas.configurationChanged();
           this.changed();
           flow.result = page(snapshot);
         })

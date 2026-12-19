@@ -194,17 +194,34 @@ for (const layout of ['desktop', 'mobile'] as const) {
     await click('仍然保存');
     expect(writes[1]).toMatchObject({ mutation: { kind: 'edit_provider', baseUrl: 'http://fixture.invalid/v1', quotaTemplate: 'sub2api' } });
   });
-  sceneTest(layout, '会话额度按需显示，单项刷新失败不保留旧余额', async () => {
-    const calls: { groupId: string; refresh: boolean }[] = [];
+  sceneTest(layout, '会话额度逐项显示，单项刷新失败不保留旧余额', async () => {
+    const calls: { groupId: string; action: string }[] = [];
+    const slowQuota = Promise.withResolvers<void>();
+    let closeQuota: (() => void) | undefined;
     const demoQuotas: ProviderQuota[] = [
-      { id: id(5), name: '个人账号', value: { kind: 'codex', windows: [{ period: '5h', remainingPercent: 92 }, { period: 'week', remainingPercent: 68 }] } },
-      { id: id(7), name: '团队账号', value: { kind: 'codex', windows: [{ period: 'week', remainingPercent: 17 }] } },
+      { id: id(5), name: '个人账号', value: { kind: 'codex', plan: 'Plus', windows: [{ windowSeconds: 18_000, remainingPercent: 92 }, { windowSeconds: 604_800, remainingPercent: 68 }] } },
+      { id: id(7), name: '团队账号', value: { kind: 'codex', plan: 'Team', windows: [{ windowSeconds: 604_800, remainingPercent: 17 }] } },
       { id: id(9), name: 'DeepSeek 官方', value: { kind: 'deepseek', balances: [{ currency: 'CNY', balance: 36.5 }] } },
       { id: id(6), name: '北辰 API', value: { kind: 'sub2api', plan: '开发套餐', currency: 'USD', balance: 21.5 } },
     ];
-    await mountSessionWorkspace(layout, { dark, providers: { snapshot, model, binding, quotas: (groupId, refresh) => {
-      calls.push({ groupId, refresh });
-      return refresh ? demoQuotas.map(entry => entry.id === id(6) ? { ...entry, value: { kind: 'failed' } } : entry) : demoQuotas;
+    await mountSessionWorkspace(layout, { dark, providers: { snapshot, model, binding, quotaUpdates: (groupId, action, emit) => {
+      calls.push({ groupId, action });
+      const update = (entry: ProviderQuota, refreshing = false) => emit({ kind: 'item', entry, refreshing });
+      if (action === 'subscribe') {
+        closeQuota = () => emit({ kind: 'closed' });
+        emit({ kind: 'reset', ids: demoQuotas.map(({ id }) => id) });
+        for (const entry of demoQuotas) {
+          if (entry.id === id(6)) {
+            update({ ...entry, value: { kind: 'pending' } });
+            void slowQuota.promise.then(() => update(entry));
+          } else update(entry);
+        }
+      } else {
+        for (const entry of demoQuotas) update(entry, true);
+        queueMicrotask(() => {
+          for (const entry of demoQuotas) update(entry.id === id(6) ? { ...entry, value: { kind: 'failed', reason: 'timeout' } } : entry);
+        });
+      }
     } } });
     await ready(await defaultSession(), loginConversation());
     if (dark) {
@@ -212,21 +229,37 @@ for (const layout of ['desktop', 'mobile'] as const) {
       await click('会话状态');
     }
     const quotas = browser.getByRole('region', { name: '供应商额度', exact: true });
-    await expect.poll(() => calls, { timeout: 3000 }).toEqual([{ groupId: id(1), refresh: false }]);
+    await expect.poll(() => calls, { timeout: 3000 }).toEqual([{ groupId: id(1), action: 'subscribe' }]);
+    await expect.element(quotas.getByText('36.50 CNY', { exact: true })).toBeVisible();
+    await expect.element(quotas.getByText('正在查询…', { exact: true })).toBeVisible();
+    if (dark) {
+      quotas.element().scrollIntoView({ block: 'end', behavior: 'instant' });
+      await captureScene('mobile-provider-quota-partial', { settleSelector: '.pwa-session-status-drawer' });
+    } else await captureScene('desktop-provider-quota-partial');
+    slowQuota.resolve();
     // 钱包金额还包含给读屏器的「钱包余额」前缀。
-    await expect.element(quotas.getByText(/21\.5 USD$/), { timeout: 3000 }).toBeVisible();
+    await expect.element(quotas.getByText(/21\.50 USD$/), { timeout: 3000 }).toBeVisible();
     expect(quotas.getByText('个人账号', { exact: true }).elements()).toHaveLength(1);
     if (dark) {
       quotas.element().scrollIntoView({ block: 'end', behavior: 'instant' });
       await captureScene('mobile-provider-quota', { settleSelector: '.pwa-session-status-drawer' });
     } else await captureScene('desktop-provider-quota');
     await quotas.getByRole('button', { name: '刷新额度', exact: true }).click();
-    await expect.element(quotas.getByText('查询失败', { exact: true })).toBeVisible();
-    await expect.element(quotas.getByText(/21\.5 USD$/)).not.toBeInTheDocument();
-    await expect.element(quotas.getByText('36.5 CNY', { exact: true })).toBeVisible();
-    expect(calls).toEqual([{ groupId: id(1), refresh: false }, { groupId: id(1), refresh: true }]);
+    await expect.element(quotas.getByText('查询超时', { exact: true })).toBeVisible();
+    await expect.element(quotas.getByText(/21\.50 USD$/)).not.toBeInTheDocument();
+    await expect.element(quotas.getByText('36.50 CNY', { exact: true })).toBeVisible();
+    expect(calls).toEqual([{ groupId: id(1), action: 'subscribe' }, { groupId: id(1), action: 'refresh' }]);
     if (dark) await captureScene('mobile-provider-quota-failed', { settleSelector: '.pwa-session-status-drawer' });
     else await captureScene('desktop-provider-quota-failed');
+    closeQuota?.();
+    const retry = quotas.getByRole('button', { name: '重试额度', exact: true });
+    await expect.element(retry).not.toBeDisabled();
+    await expect.element(quotas.getByText('查询失败', { exact: true })).toBeVisible();
+    if (dark) await captureScene('mobile-provider-quota-subscription-failed', { settleSelector: '.pwa-session-status-drawer' });
+    else await captureScene('desktop-provider-quota-subscription-failed');
+    await retry.click();
+    await expect.element(quotas.getByText(/21\.50 USD$/)).toBeVisible();
+    expect(calls.map(({ action }) => action)).toEqual(['subscribe', 'refresh', 'subscribe']);
   });
   sceneTest(layout, '设备码返回前关闭或卸载会取消原请求', async () => {
     await prepareScene(layout);

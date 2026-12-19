@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MAX_ID_CHARS, thinkingLevelSchema } from '../session/schema.js';
-import { providerQuotaSchema, quotaTemplateSchema } from './provider-quota.js';
+import { uuidSchema } from '../outer/fields.js';
+import { quotaTemplateSchema } from './provider-quota.js';
 export * from './provider-quota.js';
 const id = z.uuid(),
   name = z
@@ -70,13 +71,18 @@ export const providerOperationSchema = z.union([
   z.strictObject({ kind: z.literal('read'), offset: z.number().int().nonnegative().max(5000).optional() }),
   z.strictObject({ kind: z.literal('update'), revision, mutation }),
   z.strictObject({ kind: z.literal('save_default'), revision, choice: projectModelChoiceSchema }),
-  z.strictObject({ kind: z.literal('quotas'), groupId: id, refresh: z.boolean().optional() }),
+  z.strictObject({
+    kind: z.literal('quotas'),
+    action: z.enum(['subscribe', 'renew', 'unsubscribe', 'refresh']),
+    groupId: id,
+    subscriptionId: uuidSchema,
+  }),
   z.strictObject({ kind: z.literal('authorize'), flowId: id, revision, name, id: id.optional() }),
   z.strictObject({ kind: z.enum(['poll', 'cancel']), flowId: id }),
 ]);
 export const providerResultSchema = z.union([
   z.strictObject({ projectDefault: projectModelChoiceSchema }),
-  z.strictObject({ groupId: id, quotas: z.array(providerQuotaSchema).max(256) }),
+  z.strictObject({ quotaSubscriptionId: uuidSchema }),
   z.strictObject({ snapshot: providerSnapshotSchema, next: z.number().int().positive().optional() }),
   z.strictObject({
     authorization: z.strictObject({

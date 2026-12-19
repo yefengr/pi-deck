@@ -1,90 +1,65 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { Readable } from 'node:stream';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { createQuotaTransport, httpsBase } from '../dist/daemon/provider-quota-http.js';
+import { httpBase } from '../dist/daemon/provider-quota-http.js';
+import { BLOCK_LOG, LOOPBACK, guardedNode, targetServer, tempHome } from './quota-network-fixture.mjs';
 
-const ip = (address, family = 4) => ({ address, family });
-const url = new URL('https://quota.example.org:8443/prefix/v1/usage');
-const secret = 'Bearer fake-transport-secret';
-const headers = { Authorization: secret };
-const signal = new AbortController().signal;
-const generic = { message: '额度查询失败' };
+const TIMEOUT = 20_000;
 
-function fakeResponse(chunks, statusCode = 200, headers = {}) {
-  return Object.assign(Readable.from(chunks), { statusCode, headers });
-}
-
-function sender(response, optionsUsed) {
-  return (input, options, callback) => {
-    const req = new EventEmitter();
-    req.end = () => {
-      optionsUsed.push([input.href, options]);
-      if (response instanceof Error) req.emit('error', response);
-      else callback(response);
-    };
-    return req;
-  };
-}
-
-test('HTTPS URL 拒绝凭据、查询参数、本机和非公网字面地址', () => {
+test('额度 URL 接受普通 HTTP(S) 地址，拒绝其他协议、凭据、查询参数及片段', () => {
   for (const input of [
-    'http://quota.example.org', 'https://user:pass@quota.example.org', 'https://quota.example.org/?key=fake',
-    'https://quota.example.org/#', 'https://sub.localhost./', 'https://quota.local/', 'https://instance.home.arpa/',
-    'https://quota/', 'https://0.0.0.0', 'https://0177.0.0.1', 'https://0xa9fea9fe', 'https://[::1]',
-    'https://192.168.2.1/', 'https://100.100.100.200/', 'https://[::ffff:8.8.8.8]/', 'https://[64:ff9b::7f00:1]/',
-    'https://[fc00::1]/', 'https://[fe80::1]/', 'https://[2001:db8::1]/', 'https://[2002:a00:1::1]/',
-    'https://[3fff::1]/', 'https://192.0.2.1/', 'https://198.18.0.1/', 'https://224.1.1.1/',
-  ]) assert.equal(httpsBase(input), undefined, input);
-  assert.equal(httpsBase('https://9.9.9.9/v1')?.hostname, '9.9.9.9');
-  assert.equal(httpsBase('https://[2606:4700:4700::1111]/v1')?.hostname, '[2606:4700:4700::1111]');
+    'http://quota.example.org/v1', 'http://127.0.0.1:8000/v1', 'https://192.168.2.1', 'https://[fd00::1]/',
+    'http://localhost', 'https://[::1]', 'https://api.example.internal', 'https://quota',
+  ]) assert.equal(httpBase(input)?.href, new URL(input).href);
+  for (const input of [
+    'https://user:pass@quota.example.org', 'https://quota.example.org/?key=fake', 'https://quota.example.org/?',
+    'http://quota.example.org/#section', 'https://quota.example.org/#', 'ftp://quota.example.org', 'file:///etc/hosts', 'not a URL',
+  ]) assert.equal(httpBase(input), undefined, input);
 });
 
-test('TLS 连接固定使用已核验公网 IP，证书和 Host 仍验证原站点且无代理', async () => {
-  const optionsUsed = [], names = [];
-  const resolve = async (host, options) => { names.push([host, options]); return [ip('9.9.9.9'), ip('2606:4700:4700::1111', 6)]; };
-  const transport = createQuotaTransport(resolve, sender(fakeResponse([Buffer.from('{"balance":0}')]), optionsUsed));
-  assert.deepEqual(await transport(url, headers, signal), { balance: 0 });
-  assert.deepEqual(names, [['quota.example.org', { all: true }]]);
-  assert.deepEqual(optionsUsed, [[url.href, {
-    hostname: '9.9.9.9', servername: 'quota.example.org', agent: false, rejectUnauthorized: true,
-    method: 'GET', headers: { Authorization: secret, Host: 'quota.example.org:8443', Accept: 'application/json' }, signal,
-  }]]);
+test('无效 URL 及已取消请求不向网络投递凭据', { timeout: TIMEOUT }, async (t) => {
+  const home = await tempHome(t);
+  await guardedNode(home, undefined, async () => {
+    const { createQuotaTransport } = await import('../dist/daemon/provider-quota-http.js');
+    const transport = createQuotaTransport();
+    const headers = { Authorization: 'Bearer fake-token' };
+    await assert.rejects(transport(new URL('http://quota.example.invalid/?key=fake'), headers, AbortSignal.timeout(2500)),
+      { message: '额度查询失败', reason: 'invalid_data' });
+    await assert.rejects(transport(new URL('https://quota.example.invalid/'), headers, AbortSignal.abort()),
+      { message: '额度查询失败', reason: 'query_failed', viaProxy: false });
+  });
+  await assert.rejects(readFile(join(home, BLOCK_LOG)), { code: 'ENOENT' });
 });
 
-test('DNS 没有公网结果、混有内网、返回映射地址或取消时，凭据不进入请求', async () => {
-  for (const resolved of [[], [ip('127.0.0.1')], [ip('9.9.9.9'), ip('10.0.0.1')], [ip('::ffff:127.0.0.1', 6)],
-    [ip('fe80::1%ip', 6)], [ip('168.63.129.16')], [ip('169.254.169.254')]]) {
-    const optionsUsed = [];
-    const transport = createQuotaTransport(async () => resolved, sender(fakeResponse([]), optionsUsed));
-    await assert.rejects(transport(url, headers, signal), generic);
-    assert.deepEqual(optionsUsed, []);
-  }
-  const controller = new AbortController();
-  const dns = Promise.withResolvers();
-  const optionsUsed = [];
-  const transport = createQuotaTransport(() => dns.promise, sender(fakeResponse([]), optionsUsed));
-  const task = assert.rejects(transport(url, headers, controller.signal), generic);
-  controller.abort();
-  dns.resolve([ip('9.9.9.9')]);
-  await task;
-  assert.deepEqual(optionsUsed, []);
-});
-
-test('拒绝重定向、非成功响应及超限或坏 JSON；不转发响应体或系统错误', async () => {
+test('非成功、超限或坏 JSON 返回固定错误，不泄露响应体或请求凭据', { timeout: TIMEOUT }, async (t) => {
+  const home = await tempHome(t);
   const overLimit = 256 * 1024 + 1;
-  for (const response of [
-    fakeResponse([Buffer.from('secret')], 302, { location: 'https://other.example.org/leak' }),
-    fakeResponse([Buffer.from('secret')], 401),
-    fakeResponse([Buffer.from('secret')], 200, { 'content-length': String(overLimit) }),
-    fakeResponse([Buffer.alloc(overLimit - 1), Buffer.from('x')]),
-    fakeResponse([Buffer.from('private malformed body')]),
-    new Error('system error with token or path'),
-  ]) {
-    const optionsUsed = [];
-    const transport = createQuotaTransport(async () => [ip('9.9.9.9')], sender(response, optionsUsed));
-    await assert.rejects(transport(url, headers, signal), generic);
-    assert.equal(optionsUsed.length, 1);
-    assert.equal(optionsUsed[0][0], url.href);
-  }
+  const target = await targetServer(t, undefined, (req, res) => {
+    const status = Number(req.url.slice(1));
+    if (status) return res.writeHead(status).end('fake-private-body');
+    if (req.url === '/size-header') return res.writeHead(200, { 'content-length': overLimit }).end(Buffer.alloc(overLimit));
+    res.end('fake-private-body');
+  });
+  await guardedNode(home, undefined, async ({ origin }) => {
+    const { createQuotaTransport } = await import('../dist/daemon/provider-quota-http.js');
+    const transport = createQuotaTransport();
+    for (const [path, reason, status, codex] of [
+      ['/401', 'invalid_key', 401], ['/401', 'reauthorize', 401, true], ['/403', 'forbidden', 403],
+      ['/429', 'rate_limited', 429], ['/503', 'unavailable', 503], ['/size-header', 'invalid_data', 200], ['/bad-json', 'invalid_data', 200],
+    ]) {
+      const headers = { Authorization: 'Bearer fake-private-token', ...(codex ? { 'ChatGPT-Account-Id': 'fake-account' } : {}) };
+      await assert.rejects(transport(new URL(path, origin), headers, AbortSignal.timeout(2500)), (error) => {
+        assert.equal(error.message, '额度查询失败');
+        assert.equal(error.phase, 'response');
+        assert.equal(error.status, status);
+        assert.equal(error.reason, reason);
+        assert.equal(error.cause, undefined);
+        assert.doesNotMatch(JSON.stringify(error), /fake-private|fake-account/);
+        return true;
+      });
+    }
+  }, { origin: `http://${LOOPBACK}:${target.port}` });
+  assert.equal(target.requests.length, 7);
+  await assert.rejects(readFile(join(home, BLOCK_LOG)), { code: 'ENOENT' });
 });

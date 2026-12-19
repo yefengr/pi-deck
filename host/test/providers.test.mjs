@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { decodeControlEvent, encodeControlRequest } from '@pi-deck/protocol/control';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { controlRoute } from '../../relay/test/client.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -79,7 +81,17 @@ test('空配置通过 Control 创建分组并在 Worker 绑定预选', async (t)
   assert.deepEqual(launch.project_default, choice, JSON.stringify(launch));
   assert.equal(launch.default_model?.id, choice.modelId);
   assert.deepEqual(launch.provider_selection, provider_selection);
-  assert.deepEqual((await call('provider_manage', { operation: { kind: 'quotas', groupId: choice.groupId } })).quotas, []);
+  const subscriptionId = crypto.randomUUID();
+  const quotaRequest = { type: 'provider_manage', control_version: 1, request_id: crypto.randomUUID(), channel_id: 'provider-panel',
+    project_id, operation: { kind: 'quotas', action: 'subscribe', groupId: choice.groupId, subscriptionId } };
+  assert.equal(await owner.route(controlRoute(f.device, generation, encodeControlRequest(quotaRequest))), 'accepted');
+  const quotaPacket = await owner.next((packet) => {
+    if (packet.type !== 'route' || packet.purpose !== 'control') return false;
+    try { return decodeControlEvent(packet.ct).subscription_id === subscriptionId; } catch { return false; }
+  });
+  const event = decodeControlEvent(quotaPacket.ct);
+  assert.equal(event.target_channel_id, 'provider-panel');
+  assert.deepEqual(event.update, { kind: 'reset', ids: [] });
   const started = await call('start_slot', { expected_default: choice, provider_selection });
   assert.ok(started.slot, JSON.stringify(started));
   const slot = started.slot;

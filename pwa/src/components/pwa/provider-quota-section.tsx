@@ -1,7 +1,7 @@
 import { ActionIcon } from "@mantine/core";
 import { RefreshCw } from "lucide-react";
 import { memo, useId, type ReactNode } from "react";
-import type { ProviderQuota } from "@pi-deck/protocol/control";
+import type { ProviderQuota, QuotaFailureReason } from "@pi-deck/protocol/control";
 import { useI18n, type Locale } from "@/lib/i18n";
 import { useProviderQuota, type ProviderQuotaSource } from "./provider-quota";
 import "./provider-quota.css";
@@ -9,42 +9,67 @@ import "./provider-quota.css";
 const lowQuotaPercent = 20;
 const labels = {
   en: {
-    heading: "Provider quotas", refresh: "Refresh quotas", pending: "Checking quotas…", failed: "Query failed",
+    heading: "Provider quotas", refresh: "Refresh quotas", retry: "Retry quotas", pending: "Checking quotas…", failed: "Query failed",
     codex: "Codex subscription", reset: "Resets", percentLeft: (percent: string) => `${percent} left`, balance: "Wallet balance", remaining: "Available", used: "Used",
     periods: { "5h": "5 hours", day: "Daily", week: "Weekly", month: "Monthly", total: "Total" },
   },
   "zh-CN": {
-    heading: "供应商额度", refresh: "刷新额度", pending: "正在查询…", failed: "查询失败",
+    heading: "供应商额度", refresh: "刷新额度", retry: "重试额度", pending: "正在查询…", failed: "查询失败",
     codex: "Codex 订阅", reset: "重置：", percentLeft: (percent: string) => `剩余 ${percent}`, balance: "钱包余额", remaining: "可用额度", used: "已用",
     periods: { "5h": "5 小时", day: "每日", week: "每周", month: "每月", total: "总额" },
   },
 };
 type QuotaLabels = typeof labels.en;
+const failureLabels: Record<Locale, Record<QuotaFailureReason, string>> = {
+  en: {
+    connection_failed: "Connection failed", timeout: "Query timed out", reauthorize: "Reauthorization required",
+    invalid_key: "Invalid API key", forbidden: "Access denied", rate_limited: "Rate limited",
+    unavailable: "Service unavailable", invalid_data: "Invalid quota data", query_failed: "Query failed",
+  },
+  "zh-CN": {
+    connection_failed: "连接失败", timeout: "查询超时", reauthorize: "需要重新授权",
+    invalid_key: "密钥无效", forbidden: "无访问权限", rate_limited: "查询过于频繁",
+    unavailable: "服务暂不可用", invalid_data: "额度数据异常", query_failed: "查询失败",
+  },
+};
+const windowUnits = [[604_800, "week"], [86_400, "day"], [3_600, "hour"], [60, "minute"], [1, "second"]] as const;
 
 function quotaFormat(locale: Locale, dateTime: (timestamp: number) => string) {
-  const number = new Intl.NumberFormat(locale, { maximumSignificantDigits: 15 });
+  const number = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const percent = new Intl.NumberFormat(locale, { style: "percent", maximumSignificantDigits: 15 });
   return {
     amount: (value: number, currency?: string) => `${number.format(value)}${currency ? ` ${currency}` : ""}`,
     percentage: (value: number) => percent.format(value / 100),
+    window: (seconds: number) => {
+      const periods = labels[locale].periods;
+      if (seconds === 5 * 3_600) return periods["5h"];
+      if (seconds === 86_400) return periods.day;
+      if (seconds === 604_800) return periods.week;
+      const [size, unit] = windowUnits.find(([size]) => seconds % size === 0) ?? windowUnits[4];
+      return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(seconds / size);
+    },
+    failed: (reason: QuotaFailureReason) => failureLabels[locale][reason],
     dateTime,
   };
 }
 
-function QuotaItem({ entry, copy, format: { amount, percentage, dateTime } }: { entry: ProviderQuota; copy: QuotaLabels; format: ReturnType<typeof quotaFormat> }) {
+function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, dateTime } }: { entry: ProviderQuota; copy: QuotaLabels; format: ReturnType<typeof quotaFormat> }) {
   const value = entry.value;
   let summary: ReactNode;
   let detail: ReactNode;
   switch (value.kind) {
+    case "pending":
+      summary = <span className="pwa-provider-quota-pending" role="status">{copy.pending}</span>;
+      break;
     case "failed":
-      summary = <span data-tone="error">{copy.failed}</span>;
+      summary = <span data-tone="error">{failed(value.reason)}</span>;
       break;
     case "codex": {
-      summary = copy.codex;
-      detail = value.windows.map(({ period, remainingPercent, resetAt }, index) => {
+      summary = value.plan ? `${copy.codex} · ${value.plan}` : copy.codex;
+      detail = value.windows.map(({ windowSeconds, remainingPercent, resetAt }, index) => {
         const date = resetAt === undefined ? undefined : new Date(resetAt);
-        return <div className="pwa-provider-quota-window" key={`${period}-${index}`}>
-          <div className="pwa-provider-quota-pair"><span>{copy.periods[period]}</span><strong>{copy.percentLeft(percentage(remainingPercent))}</strong></div>
+        return <div className="pwa-provider-quota-window" key={`${windowSeconds}-${index}`}>
+          <div className="pwa-provider-quota-pair"><span>{window(windowSeconds)}</span><strong>{copy.percentLeft(percentage(remainingPercent))}</strong></div>
           <div className="pwa-provider-quota-meter" aria-hidden="true" data-low={remainingPercent < lowQuotaPercent || undefined}><span style={{ width: `${remainingPercent}%` }} /></div>
           {date && Number.isFinite(date.getTime()) ? <div className="pwa-provider-quota-detail">{copy.reset} <time dateTime={date.toISOString()}>{dateTime(date.getTime())}</time></div> : null}
         </div>;
@@ -72,24 +97,26 @@ function QuotaItem({ entry, copy, format: { amount, percentage, dateTime } }: { 
   </li>;
 }
 
-export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId, read, active, mobile }: { groupId: string; read: ProviderQuotaSource["read"]; active: boolean; mobile: boolean }) {
+export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId, subscribe, active, mobile }: { groupId: string; subscribe: ProviderQuotaSource["subscribe"]; active: boolean; mobile: boolean }) {
   const { locale, format } = useI18n();
   const titleId = useId();
   const copy = labels[locale];
-  const { result, pending, refresh } = useProviderQuota(groupId, read, active);
-  if (result?.length === 0 || (!pending && result === undefined)) return null;
-  const canRefresh = active && !pending;
+  const { rows, initial, pending, error, refresh } = useProviderQuota(groupId, subscribe, active);
+  if (rows?.size === 0 || (!initial && !rows && !error)) return null;
+  const canRefresh = active && !pending && (Boolean(rows?.size) || error === "subscription");
+  const actionLabel = error === "subscription" ? copy.retry : copy.refresh;
   const display = quotaFormat(locale, format.dateTime);
   return <section className={`pwa-provider-quota ${mobile ? "pwa-session-status-section" : "pwa-session-status-block"}`} aria-labelledby={titleId}>
     <div className="pwa-provider-quota-head">
       <h3 id={titleId}>{copy.heading}</h3>
-      <ActionIcon className="pwa-icon-button pwa-provider-quota-refresh" type="button" aria-label={copy.refresh} title={copy.refresh} aria-disabled={!canRefresh} data-disabled={!canRefresh || undefined} onClick={() => { if (canRefresh) refresh(); }}>
+      <ActionIcon className="pwa-icon-button pwa-provider-quota-refresh" type="button" aria-label={actionLabel} title={actionLabel} aria-disabled={!canRefresh} data-disabled={!canRefresh || undefined} onClick={() => { if (canRefresh) refresh(); }}>
         <RefreshCw size={20} className={pending ? "pwa-spin" : undefined} aria-hidden="true" />
       </ActionIcon>
     </div>
-    {result?.length ? <ul className={`pwa-provider-quota-list${mobile ? " pwa-session-status-group" : ""}`} role="list">
-      {result.map((entry) => <QuotaItem key={entry.id} entry={entry} copy={copy} format={display} />)}
+    {rows ? <ul className={`pwa-provider-quota-list${mobile ? " pwa-session-status-group" : ""}`} role="list">
+      {Array.from(rows, ([id, row]) => row ? <QuotaItem key={id} entry={row.entry} copy={copy} format={display} />
+        : <li key={id} className="pwa-provider-quota-item pwa-provider-quota-pending" role="listitem"><span role="status">{copy.pending}</span></li>)}
     </ul> : null}
-    {pending || result === null ? <p className="pwa-session-status-note" role="status" data-tone={pending ? undefined : "error"}>{pending ? copy.pending : copy.failed}</p> : null}
+    {initial || error ? <p className="pwa-session-status-note" role="status" data-tone={error ? "error" : undefined}>{error ? copy.failed : copy.pending}</p> : null}
   </section>;
 });

@@ -1,10 +1,19 @@
-import { useLayoutEffect, useState } from "react";
-import type { ProviderQuota } from "@pi-deck/protocol/control";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ProviderQuotaEvent } from "@pi-deck/protocol/control";
+import type { ProviderQuotaHandle } from "@/lib/control/provider-quota-subscription";
 
-export type ProviderQuotaSource = { scope: string; read: (groupId: string, refresh: boolean) => Promise<ProviderQuota[]> };
+type Update = ProviderQuotaEvent["update"];
+type Item = Extract<Update, { kind: "item" }>;
+export type ProviderQuotaSource = {
+  scope: string;
+  subscribe: (groupId: string, onUpdate: (update: Update) => void, onError: (error: unknown) => void) => ProviderQuotaHandle;
+};
 
-type Request = "read" | "refresh" | null;
-type QuotaView = { active: boolean; request: Request; result: ProviderQuota[] | null | undefined };
+type QuotaView = {
+  rows?: Map<string, Item | undefined>;
+  error?: "subscription" | "refresh";
+  command?: symbol;
+};
 
 /** 卡片可能仍挂载，但主区宽度不足，或工作区已被设置页收为 inert。 */
 export function useProviderQuotaCardVisibility(surface: HTMLElement | null, enabled: boolean): boolean {
@@ -24,31 +33,85 @@ export function useProviderQuotaCardVisibility(surface: HTMLElement | null, enab
   return enabled && visible;
 }
 
-/** 数据随当前可见期读取，不跨打开保留缓存；退出动效期间只保留已展示的结果。 */
-export function useProviderQuota(groupId: string, read: ProviderQuotaSource["read"], active: boolean) {
-  const [view, setView] = useState<QuotaView>(() => ({ active, request: active ? "read" : null, result: undefined }));
-  if (active !== view.active) setView(active ? { active, request: "read", result: undefined } : { ...view, active });
-  const { request } = view;
+/** 新打开时重新订阅；退出动效只保留已展示的结果，不再接收事件。 */
+export function useProviderQuota(groupId: string, subscribe: ProviderQuotaSource["subscribe"], active: boolean) {
+  const target = useMemo(() => ({ groupId, subscribe }), [groupId, subscribe]);
+  const [view, setView] = useState<QuotaView & { target: typeof target; active: boolean }>({ target, active });
+  if (target !== view.target || active !== view.active) {
+    setView(!active && target === view.target ? { ...view, active, command: undefined } : { target, active });
+  }
+  const refreshAction = useRef<() => void>(null);
   useLayoutEffect(() => {
-    if (!active || request === null) return;
+    if (!active) return;
     let expired = false;
-    const load = async () => {
+    let handle: ProviderQuotaHandle | undefined;
+    let command: symbol | undefined;
+    let attempt = 0;
+    let subscriptionFailed = false;
+    const failSubscription = () => {
       if (expired) return;
-      let result: QuotaView["result"];
-      try {
-        result = await read(groupId, request === "refresh");
-      } catch {
-        result = null;
-      }
-      if (!expired) setView({ active: true, request: null, result });
+      subscriptionFailed = true;
+      command = undefined;
+      setView({ target, active, error: "subscription" });
     };
-    // 同一帧内撤销打开时不发请求；清理同时屏蔽旧目标的迟到回包。
-    queueMicrotask(() => { void load(); });
-    return () => { expired = true; };
-  }, [active, groupId, read, request]);
-  return {
-    result: view.result,
-    pending: request !== null,
-    refresh: () => setView((current) => current.active && current.request === null ? { ...current, request: "refresh" } : current),
-  };
+    const update = (event: Update) => {
+      if (expired) return;
+      if (event.kind === "closed") {
+        failSubscription();
+        return;
+      }
+      if (event.kind === "reset") subscriptionFailed = false;
+      setView((current) => {
+        if (event.kind === "reset") return { ...current, error: undefined, rows: new Map(event.ids.map((id) => [id, undefined])) };
+        if (!current.rows?.has(event.entry.id)) return current;
+        return { ...current, rows: new Map(current.rows).set(event.entry.id, event) };
+      });
+    };
+    const open = () => {
+      if (expired) return;
+      const current = ++attempt;
+      handle?.close();
+      handle = undefined;
+      subscriptionFailed = false;
+      try {
+        handle = subscribe(groupId, (event) => { if (current === attempt) update(event); },
+          () => { if (current === attempt) failSubscription(); });
+      } catch {
+        failSubscription();
+      }
+    };
+    const refresh = async () => {
+      if (subscriptionFailed) {
+        setView({ target, active });
+        open();
+        return;
+      }
+      if (!handle || command) return;
+      const id = Symbol();
+      command = id;
+      setView((current) => ({ ...current, error: undefined, command: id }));
+      try {
+        await handle.refresh();
+        if (!expired && command === id) setView((current) => ({ ...current, command: undefined }));
+      } catch {
+        if (!expired && command === id) setView((current) => ({
+          ...current, command: undefined, error: "refresh",
+          rows: current.rows && new Map(Array.from(current.rows, ([key, value]) => [key, value && { ...value, refreshing: false }])),
+        }));
+      } finally {
+        if (command === id) command = undefined;
+      }
+    };
+    // 同一帧内撤销打开时不发送订阅。
+    queueMicrotask(open);
+    refreshAction.current = () => { void refresh(); };
+    return () => {
+      expired = true;
+      refreshAction.current = null;
+      handle?.close();
+    };
+  }, [active, groupId, subscribe, target]);
+  const initial = active && !view.rows && !view.error;
+  const pending = active && (initial || Boolean(view.command) || Array.from(view.rows?.values() ?? []).some((row) => row?.refreshing));
+  return { ...view, initial, pending, refresh: () => refreshAction.current?.() };
 }

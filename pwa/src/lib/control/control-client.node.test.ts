@@ -2,9 +2,11 @@ import { describe, expect, test, vi } from "vitest";
 import {
   CONTROL_VERSION,
   decodeControlRequest,
+  encodeControlEvent,
   encodeControlResponse,
+  QUOTA_SUBSCRIPTION_RENEW_MS,
 } from "@pi-deck/protocol/control";
-import type { ControlRequest, ControlResponse, LaunchWireModel, SlotSummary, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { ControlRequest, ControlResponse, LaunchWireModel, ProviderQuotaEvent, SlotSummary, WorktreeSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import {
   ControlClient,
@@ -181,6 +183,206 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
 }
+
+function quotaRequest(transport: FakeTransport) {
+  const request = lastRequest(transport);
+  if (request.type !== "provider_manage" || request.operation.kind !== "quotas") throw new Error("no quota request");
+  return { request, operation: request.operation };
+}
+
+type QuotaTicket = ReturnType<typeof quotaRequest>;
+function quotaAck(transport: FakeTransport, { request, operation }: QuotaTicket, options?: { code?: "unauthorized"; id?: string }) {
+  const header = { type: "provider_manage_result" as const, control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id };
+  transport.emitRoute(routeFor(encodeControlResponse(options?.code
+    ? { ...header, status: "error", error: { code: options.code } }
+    : { ...header, status: "ok", result: { quotaSubscriptionId: options?.id ?? operation.subscriptionId } })));
+}
+
+function quotaEvent({ request, operation }: QuotaTicket, sequence: number, update: ProviderQuotaEvent["update"]): ProviderQuotaEvent {
+  return { type: "provider_quota", control_version: CONTROL_VERSION, project_id: request.project_id, group_id: operation.groupId,
+    subscription_id: operation.subscriptionId, target_channel_id: request.channel_id, sequence, update };
+}
+
+const quotaItem = (id = SLOT_ID, refreshing = false): ProviderQuotaEvent["update"] => ({
+  kind: "item", entry: { id, name: "Quota test", value: { kind: "pending" } }, refreshing,
+});
+
+function pushQuota(transport: FakeTransport, event: ProviderQuotaEvent, overrides?: Partial<RouteToOwner>) {
+  transport.emitRoute(routeFor(encodeControlEvent(event), overrides));
+}
+
+describe("ControlClient quota subscription", () => {
+  test("accepts initial events ahead of the matching receipt and rejects every stale scope, sequence and non-member", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const update = vi.fn();
+      const error = vi.fn();
+      const handle = client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, update, error);
+      const first = quotaRequest(transport);
+      expect(first.operation).toMatchObject({ action: "subscribe", groupId: NEXT_CURSOR });
+      const reset = quotaEvent(first, 1, { kind: "reset", ids: [SLOT_ID] });
+      for (const invalid of [
+        { ...reset, target_channel_id: "other-channel" }, { ...reset, project_id: SESSION_ID },
+        { ...reset, group_id: SESSION_ID }, { ...reset, subscription_id: SESSION_ID },
+      ]) pushQuota(transport, invalid);
+      pushQuota(transport, reset, { target_owner_id: "other-owner" });
+      pushQuota(transport, reset, { device_id: OTHER_DEVICE_ID });
+      pushQuota(transport, reset, { target: { kind: "control", control_runtime_id: OTHER_CONTROL_RUNTIME_ID } });
+      transport.emitRoute(routeFor(btoa(JSON.stringify({ ...reset, update: { kind: "reset", ids: [SLOT_ID, SLOT_ID] } }))));
+      transport.emitRoute(routeFor(btoa(JSON.stringify({ ...reset, in_reply_to: first.request.request_id }))));
+      pushQuota(transport, quotaEvent(first, 3, quotaItem()));
+      expect(update).not.toHaveBeenCalled();
+      pushQuota(transport, reset);
+      pushQuota(transport, quotaEvent(first, 30, quotaItem(SESSION_ID)));
+      pushQuota(transport, quotaEvent(first, 2, quotaItem()));
+      pushQuota(transport, reset);
+      pushQuota(transport, quotaEvent(first, 2, quotaItem(SLOT_ID, true)));
+      pushQuota(transport, quotaEvent(first, 3, { kind: "reset", ids: [SESSION_ID] }));
+      pushQuota(transport, quotaEvent(first, 4, quotaItem()));
+      pushQuota(transport, quotaEvent(first, 4, quotaItem(SESSION_ID)));
+      expect(update.mock.calls).toEqual([[reset.update], [quotaItem()], [{ kind: "reset", ids: [SESSION_ID] }], [quotaItem(SESSION_ID)]]);
+      const refreshing = handle.refresh();
+      quotaAck(transport, first, { id: SESSION_ID });
+      await flushMicrotasks();
+      expect(transport.sent).toHaveLength(1);
+      quotaAck(transport, first);
+      await vi.advanceTimersByTimeAsync(0);
+      const refresh = quotaRequest(transport);
+      expect(refresh.operation).toEqual({ ...first.operation, action: "refresh" });
+      quotaAck(transport, refresh);
+      await expect(refreshing).resolves.toBeUndefined();
+      expect(update).toHaveBeenCalledTimes(4);
+      expect(error).not.toHaveBeenCalled();
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+
+  test("renews without fetching data and reconnects with only a fresh read-only subscription", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const update = vi.fn();
+      const error = vi.fn();
+      const handle = client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, update, error);
+      const first = quotaRequest(transport);
+      quotaAck(transport, first);
+      pushQuota(transport, quotaEvent(first, 1, { kind: "reset", ids: [SLOT_ID] }));
+      await vi.advanceTimersByTimeAsync(QUOTA_SUBSCRIPTION_RENEW_MS - 1);
+      expect(transport.sent).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const renew = quotaRequest(transport);
+      expect(renew.operation).toEqual({ ...first.operation, action: "renew" });
+      quotaAck(transport, renew);
+      expect(update).toHaveBeenCalledTimes(1);
+      const outcome = expect(handle.refresh()).rejects.toMatchObject({ code: "stale" });
+      await vi.advanceTimersByTimeAsync(0);
+      const refresh = quotaRequest(transport);
+      expect(refresh.operation.action).toBe("refresh");
+      transport.setState("reconnecting");
+      transport.setState("closed");
+      await outcome;
+      expect(error).toHaveBeenCalledTimes(1);
+      transport.setState("open");
+      transport.setState("open");
+      const reconnected = quotaRequest(transport);
+      expect(reconnected.operation.action).toBe("subscribe");
+      expect(reconnected.operation.subscriptionId).not.toBe(first.operation.subscriptionId);
+      quotaAck(transport, refresh);
+      pushQuota(transport, quotaEvent(first, 2, quotaItem()));
+      expect(update).toHaveBeenCalledTimes(1);
+      quotaAck(transport, reconnected);
+      pushQuota(transport, quotaEvent(reconnected, 1, { kind: "reset", ids: [] }));
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(transport.sent).toHaveLength(4);
+      handle.close();
+      const unsubscribe = quotaRequest(transport);
+      expect(unsubscribe.operation).toEqual({ ...reconnected.operation, action: "unsubscribe" });
+      quotaAck(transport, unsubscribe);
+      pushQuota(transport, quotaEvent(reconnected, 2, { kind: "reset", ids: [SLOT_ID] }));
+      await vi.advanceTimersByTimeAsync(2 * QUOTA_SUBSCRIPTION_RENEW_MS);
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(transport.sent).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { client.close(); vi.useRealTimers(); }
+    expect(transport.listenerCounts()).toEqual({ route: 0, state: 0 });
+  });
+
+  test("revoked refresh and denied subscription invalidate early data without retrying", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const update = vi.fn();
+      const error = vi.fn();
+      const handle = client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, update, error);
+      const first = quotaRequest(transport);
+      quotaAck(transport, first);
+      pushQuota(transport, quotaEvent(first, 1, { kind: "reset", ids: [SLOT_ID] }));
+      const rejection = expect(handle.refresh()).rejects.toMatchObject({ code: "unauthorized" });
+      await vi.waitFor(() => expect(quotaRequest(transport).operation.action).toBe("refresh"));
+      quotaAck(transport, quotaRequest(transport), { code: "unauthorized" });
+      await rejection;
+      pushQuota(transport, quotaEvent(first, 2, quotaItem()));
+      expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "unauthorized" }));
+      expect(update).toHaveBeenCalledTimes(1);
+      handle.close();
+      client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, update, error);
+      const denied = quotaRequest(transport);
+      pushQuota(transport, quotaEvent(denied, 1, { kind: "reset", ids: [SLOT_ID] }));
+      quotaAck(transport, denied, { code: "unauthorized" });
+      await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(2));
+      pushQuota(transport, quotaEvent(denied, 2, quotaItem()));
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(transport.sent).toHaveLength(4);
+      expect(quotaRequest(transport).operation.action).toBe("unsubscribe");
+      quotaAck(transport, quotaRequest(transport));
+    } finally { client.close(); }
+  });
+
+  test("a timed-out subscribe clears early state and client close leaves no timers or route listeners", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const client = createClient(transport, { timeoutMs: 100 });
+    try {
+      const update = vi.fn();
+      const error = vi.fn();
+      client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, update, error);
+      const first = quotaRequest(transport);
+      pushQuota(transport, quotaEvent(first, 1, { kind: "reset", ids: [SLOT_ID] }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "timeout" }));
+      expect(quotaRequest(transport).operation).toEqual({ ...first.operation, action: "unsubscribe" });
+      quotaAck(transport, first);
+      pushQuota(transport, quotaEvent(first, 2, quotaItem()));
+      expect(update).toHaveBeenCalledTimes(1);
+      client.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(transport.listenerCounts()).toEqual({ route: 0, state: 0 });
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+
+  test("a closed event ends the subscription and cancels the renewal timer", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const update = vi.fn();
+      client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, update, vi.fn());
+      const first = quotaRequest(transport);
+      quotaAck(transport, first);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      pushQuota(transport, quotaEvent(first, 1, { kind: "closed" }));
+      pushQuota(transport, quotaEvent(first, 2, { kind: "reset", ids: [] }));
+      expect(update).toHaveBeenCalledExactlyOnceWith({ kind: "closed" });
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2 * QUOTA_SUBSCRIPTION_RENEW_MS);
+      expect(transport.sent).toHaveLength(1);
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+});
 
 describe("ControlClient", () => {
   test("sends a control route bound to device, control generation and its own channel", async () => {
