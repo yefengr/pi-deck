@@ -4,7 +4,7 @@ import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
   MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus,
 } from "@pi-deck/protocol/session";
-import { decodeControlRequest, encodeControlResponse, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuota, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
+import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuotaEvent, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute } from "@pi-deck/protocol/outer";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { getMessages } from "@/lib/i18n";
@@ -117,6 +117,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
     relayUrl = RELAY_URL;
     subscribed = false;
     listeners = new Map<string, Set<Listener>>();
+    quotaSequences = new Map<string, number>();
     constructor(options: { identity: OwnerKeyPair }) {
       this.ownerId = publicKeyToRelayId(options.identity.publicKey);
       harness.relays.push(this);
@@ -155,8 +156,22 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       const providers = harness.providers;
       let providerResult: ProviderResult | undefined;
       if (providers && operation?.kind === "read") providerResult = { snapshot: providers.snapshot };
-      if (operation?.kind === "quotas" && providers?.quotas) {
-        providerResult = { groupId: operation.groupId, quotas: providers.quotas(operation.groupId, operation.refresh ?? false) };
+      if (request.type === "provider_manage" && operation?.kind === "quotas" && providers?.quotaUpdates) {
+        const { action, subscriptionId, groupId } = operation;
+        if (action === "subscribe") this.quotaSequences.set(subscriptionId, 0);
+        if (action === "unsubscribe") this.quotaSequences.delete(subscriptionId);
+        if (action === "subscribe" || action === "refresh") {
+          queueMicrotask(() => providers.quotaUpdates!(groupId, action, (update) => {
+            const sequence = this.quotaSequences.get(subscriptionId);
+            if (sequence === undefined || this.state !== "open") return;
+            this.quotaSequences.set(subscriptionId, sequence + 1);
+            const ct = encodeControlEvent({ type: "provider_quota", control_version: CONTROL_VERSION,
+              target_channel_id: request.channel_id, project_id: request.project_id, group_id: groupId,
+              subscription_id: subscriptionId, sequence: sequence + 1, update });
+            this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct });
+          }));
+        }
+        providerResult = { quotaSubscriptionId: subscriptionId };
       }
       const response: ControlResponse | null = failHistory
         ? { ...header, type: "read_session_history_result", status: "error", error: { code: "stale" } }
@@ -173,7 +188,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       queueMicrotask(() => this.emit("route", { ...route, target_owner_id: this.ownerId, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response) }));
       return true;
     }
-    close() { this.state = "closed"; this.subscribed = false; this.emit("state", "closed"); }
+    close() { this.state = "closed"; this.subscribed = false; this.quotaSequences.clear(); this.emit("state", "closed"); }
   },
 }));
 
@@ -399,7 +414,8 @@ async function saveHistory(sessionId: string, timestamp: number, question: strin
 }
 
 type SessionWorkspaceOptions = {
-  providers?: { snapshot: ProviderSnapshot; binding: ProviderBinding; model: WireModel; quotas?: (groupId: string, refresh: boolean) => ProviderQuota[] };
+  providers?: { snapshot: ProviderSnapshot; binding: ProviderBinding; model: WireModel;
+    quotaUpdates?: (groupId: string, action: "subscribe" | "refresh", emit: (event: ProviderQuotaEvent["update"]) => void) => void };
   context?: SessionStatus["context"];
   dark?: boolean;
   largeText?: boolean;

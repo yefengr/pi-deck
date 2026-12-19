@@ -1,4 +1,5 @@
 import { projectModelChoiceSchema, providerSelectionSchema, providerOperationSchema, providerResultSchema } from "./providers.js";
+import { providerQuotaSchema } from "./provider-quota.js";
 import { z } from "zod";
 import {
   commandNameSchema,
@@ -76,6 +77,29 @@ export const launchWireCommandSchema = z.strictObject({
 export type LaunchWireCommand = z.infer<typeof launchWireCommandSchema>;
 
 const controlVersionSchema = z.literal(CONTROL_VERSION);
+const MAX_QUOTA_MEMBERS = 256;
+
+export const providerQuotaEventSchema = z.strictObject({
+  type: z.literal("provider_quota"),
+  control_version: controlVersionSchema,
+  target_channel_id: tokenSchema,
+  subscription_id: uuidSchema,
+  project_id: uuidSchema,
+  group_id: providerSelectionSchema.shape.groupId,
+  sequence: safeIntegerSchema.min(1),
+  update: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("reset"),
+      ids: z.array(providerQuotaSchema.shape.id).max(MAX_QUOTA_MEMBERS)
+        .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, "quota members must be unique"),
+    }),
+    z.strictObject({ kind: z.literal("item"), entry: providerQuotaSchema, refreshing: z.boolean() }),
+    z.strictObject({ kind: z.literal("closed") }),
+  ]),
+});
+export type ProviderQuotaEvent = z.infer<typeof providerQuotaEventSchema>;
+export const controlEventSchema = providerQuotaEventSchema;
+export type ControlEvent = ProviderQuotaEvent;
 
 export const slotStateSchema = z.enum([
   "starting",

@@ -1,308 +1,101 @@
 import assert from 'node:assert/strict';
-import { setImmediate as turn } from 'node:timers/promises';
 import { test } from 'node:test';
-import { providerResultSchema, providerSnapshotSchema } from '@pi-deck/protocol/control';
-import { ProviderQuotas } from '../dist/daemon/provider-quota.js';
+import { providerSnapshotSchema } from '@pi-deck/protocol/control';
+import { quotaTargets } from '../dist/daemon/provider-quota-targets.js';
+import { quotaValue } from '../dist/daemon/provider-quota-values.js';
+import { id, api, apiRoute, codexRoute, group, balance } from './quota-business-fixture.mjs';
 
-const id = (n) => `48368e3a-cee8-4526-a687-${n.toString().padStart(12, '0')}`;
-const groupId = id(1), deepId = id(2), subId = id(3), codexId = id(4), imageId = id(5), offId = id(6);
-const revision = 'a'.repeat(64);
-const balance = (value) => ({ balance_infos: [{ currency: 'USD', total_balance: String(value) }] });
-const provider = (id, quotaTemplate, baseUrl, extra = {}) => ({ id, name: '同名线路', provider: 'custom', configured: true, baseUrl, quotaTemplate, ...extra });
-const account = (id) => ({ id, name: '同名账号', configured: true });
-const route = (providerId, modelId = 'model') => ({ providerId, provider: 'custom', modelId });
-const codexRoute = (accountId) => ({ accountId, provider: 'openai-codex', modelId: 'codex-model' });
-const snapshot = (overrides = {}) => providerSnapshotSchema.parse({
-  revision,
-  providers: [provider(deepId, 'deepseek', 'https://api.deepseek.com/v1')],
-  codexAccounts: [], groups: [{ id: groupId, name: '分组', routes: [route(deepId)] }], catalog: [], ...overrides,
-});
-const only = (options) => snapshot(options);
-const failed = { kind: 'failed' };
-const deepValue = (amount) => ({ kind: 'deepseek', balances: [{ currency: 'USD', balance: amount }] });
-const deferred = () => Promise.withResolvers();
+const credentials = { token: 'fake-secret', accountId: 'local-account' };
+const failed = (reason) => ({ kind: 'failed', reason });
+const parse = (kind, value) => quotaValue(kind, value, credentials);
 
-async function values(quotas, source = only(), refresh = false, signal) {
-  const result = await quotas.read(source, groupId, refresh, signal);
-  providerResultSchema.parse({ groupId, quotas: result });
-  return result.map(({ value }) => value);
+function targets(overrides) {
+  return quotaTargets(providerSnapshotSchema.parse({
+    revision: 'a'.repeat(64), catalog: [], providers: [], groups: [], codexAccounts: [], ...overrides,
+  }));
 }
 
-test('按实际 ID 合并聊天与生图；仅查询已启用模板和绑定的 Codex 账号', async () => {
-  const source = snapshot({
-    providers: [
-      provider(deepId, 'deepseek', 'https://api.deepseek.com/v1'),
-      provider(subId, 'sub2api', 'https://partner.example.org/prefix/v1/'),
-      provider(offId, undefined, 'https://partner.example.org'),
-    ],
-    codexAccounts: [account(codexId), account(imageId)],
-    groups: [{
-      id: groupId, name: '工作', imageAccountId: codexId,
-      routes: [route(deepId, 'a'), route(deepId, 'b'), route(subId), codexRoute(codexId), route(offId)],
-    }, { id: id(9), name: '生图', routes: [], imageAccountId: imageId }],
+test('按组实际引用去重；只保留启用模板和聊天/生图绑定的账号', () => {
+  const a = id(1), b = id(2), c = id(3), disabled = id(4), unused = id(5), image = id(6);
+  const { groups, targets: refs } = targets({
+    providers: [api(a), api(b, 'sub2api', 'https://partner.example.org/prefix/v1/'), api(disabled, null), api(unused)],
+    codexAccounts: [c, image].map((id) => ({ id, name: '同名账号', configured: true })),
+    groups: [group(id(11), [apiRoute(a, 'first'), apiRoute(a, 'second'), apiRoute(b), apiRoute(disabled), codexRoute(c)], c),
+      group(id(12), [apiRoute(a)], image), group(id(13), [])],
   });
-  const asked = [], called = [];
-  const quotas = new ProviderQuotas(async (id, kind, rev) => {
-    asked.push([id, kind, rev]);
-    return { token: `secret-${kind}`, accountId: `remote-${id}` };
-  }, {
-    transport: async (url, headers) => {
-      called.push([url.href, headers]);
-      switch (url.hostname) {
-        case 'api.deepseek.com': return balance(1);
-        case 'chatgpt.com': return { rate_limit: { primary_window: { limit_window_seconds: 18_000, used_percent: 0 } } };
-        default: return { mode: 'unrestricted', isValid: true, planName: '演示套餐' };
-      }
-    },
-  });
-  const results = await quotas.read(source, groupId, false);
-  assert.deepEqual(results.map(({ id, name }) => [id, name]), [[deepId, '同名线路'], [subId, '同名线路'], [codexId, '同名账号']]);
-  assert.equal(results[1].value.plan, '演示套餐');
-  assert.deepEqual((await quotas.read(source, id(9), false)).map(({ id }) => id), [imageId]);
-  assert.deepEqual(await quotas.read(source, id(10), false), []);
-  assert.deepEqual(asked, [[deepId, 'deepseek', revision], [subId, 'sub2api', revision], [codexId, 'codex', revision], [imageId, 'codex', revision]]);
-  assert.deepEqual(called, [
-    ['https://api.deepseek.com/user/balance', { Authorization: 'Bearer secret-deepseek' }],
-    ['https://partner.example.org/prefix/v1/usage', { Authorization: 'Bearer secret-sub2api' }],
-    ['https://chatgpt.com/backend-api/wham/usage', { Authorization: 'Bearer secret-codex', 'ChatGPT-Account-Id': `remote-${codexId}` }],
-    ['https://chatgpt.com/backend-api/wham/usage', { Authorization: 'Bearer secret-codex', 'ChatGPT-Account-Id': `remote-${imageId}` }],
-  ]);
+  assert.deepEqual(groups.get(id(11)), [a, b, c]);
+  assert.deepEqual(groups.get(id(12)), [a, image]);
+  assert.deepEqual(groups.get(id(13)), []);
+  assert.deepEqual([...refs], [a, b, c, image].map((id, i) => [id, {
+    id, name: i < 2 ? '同名线路' : '同名账号', kind: ['deepseek', 'sub2api', 'codex', 'codex'][i],
+    url: new URL(['https://api.deepseek.com/user/balance', 'https://partner.example.org/prefix/v1/usage',
+      'https://chatgpt.com/backend-api/wham/usage', 'https://chatgpt.com/backend-api/wham/usage'][i]),
+  }]));
 });
 
-test('Codex 按实际周期换算，拒绝账号不匹配且不回传套餐、账号和其他窗口', async () => {
-  const source = only({
-    providers: [], codexAccounts: [account(codexId)],
-    groups: [{ id: groupId, name: '订阅', routes: [codexRoute(codexId)] }],
-  });
+test('Sub2API 支持配置的 HTTP(S) 本机和内网服务，DeepSeek 仍只允许官方 HTTPS 来源', () => {
+  const cases = [
+    ['deepseek', 'https://api.deepseek.com.evil.example.org', undefined],
+    ['deepseek', 'https://api.deepseek.com:444', undefined],
+    ['deepseek', 'http://api.deepseek.com/v1', undefined],
+    ['sub2api', 'http://127.0.0.1:8000/v1', 'http://127.0.0.1:8000/v1/usage'],
+    ['sub2api', 'https://[::1]:8443/prefix/v1/', 'https://[::1]:8443/prefix/v1/usage'],
+    ['sub2api', 'https://api.example.internal/prefix', 'https://api.example.internal/prefix/v1/usage'],
+  ];
+  const providers = cases.map(([template, url], i) => api(id(i + 1), template, url));
+  const { targets: refs, groups } = targets({ providers, groups: [group(id(9), providers.map(({ id }) => apiRoute(id)))] });
+  assert.equal(groups.get(id(9)).length, cases.length);
+  assert.deepEqual([...refs.values()].map(({ url }) => url?.href), cases.map(([, , url]) => url));
+});
+
+test('Codex 采用实际窗口长度；拒绝不同账号、过滤敏感套餐名，不带其他用量', () => {
   const five = { used_percent: 100, limit_window_seconds: 18_000, reset_at: 2_000_000_001 };
-  const week = { used_percent: 12, limit_window_seconds: 604_800, reset_at: 2_000_000_002 };
+  const day = { used_percent: 12, limit_window_seconds: 86_400, reset_at: 2_000_000_002 };
   const payload = {
-    account_id: 'canonical', plan_type: 'private-plan', user_id: 'private-user', credits: { balance: 10 },
-    additional_rate_limits: [{ metered_feature: 'some-feature', rate_limit: { primary_window: five } }],
-    rate_limit: { primary_window: week, secondary_window: five },
+    account_id: credentials.accountId, plan_type: 'plus', user_id: 'private-user', credits: { balance: 10 },
+    additional_rate_limits: [{ rate_limit: { primary_window: five } }],
+    rate_limit: { primary_window: day, secondary_window: five },
   };
-  let creds = { token: 'fake-token', accountId: 'canonical' };
-  let requests = 0;
-  const quotas = new ProviderQuotas(async () => creds, { transport: async () => { requests++; return payload; } });
-  assert.deepEqual(await values(quotas, source), [{ kind: 'codex', windows: [
-    { period: 'week', remainingPercent: 88, resetAt: 2_000_000_002_000 },
-    { period: '5h', remainingPercent: 0, resetAt: 2_000_000_001_000 },
-  ] }]);
-  payload.rate_limit = { primary_window: { ...week, limit_window_seconds: 86_400 }, secondary_window: null };
-  assert.deepEqual(await values(quotas, source, true), [failed]);
-  payload.rate_limit = { primary_window: week, secondary_window: null };
-  payload.account_id = 'another-account';
-  assert.deepEqual(await values(quotas, source), [failed]);
-  creds = { token: 'fake-token' };
-  assert.deepEqual(await values(quotas, source), [failed]);
-  assert.equal(requests, 3);
+  assert.deepEqual(parse('codex', payload), { kind: 'codex', plan: 'plus', windows: [
+    { windowSeconds: 86_400, remainingPercent: 88, resetAt: 2_000_000_002_000 },
+    { windowSeconds: 18_000, remainingPercent: 0, resetAt: 2_000_000_001_000 },
+  ] });
+  assert.deepEqual(parse('codex', { ...payload, plan_type: credentials.token,
+    rate_limit: { primary_window: { ...day, reset_at: 1.5 }, secondary_window: null } }),
+  { kind: 'codex', windows: [{ windowSeconds: 86_400, remainingPercent: 88 }] });
+  assert.deepEqual(parse('codex', { ...payload, account_id: 'another-account' }), failed('reauthorize'));
+  assert.deepEqual(parse('codex', { ...payload, rate_limit: { primary_window: { ...day, limit_window_seconds: 0 } } }), failed('invalid_data'));
 });
 
-test('DeepSeek 保留真实零值和多币种，过滤坏行；空余额不是成功', async () => {
-  const payload = { is_available: false, balance_infos: [
-    { currency: 'CNY', total_balance: '0.00', granted_balance: 'private' },
-    { currency: 'USD', total_balance: '-0.25' },
-    { currency: 'EUR', total_balance: '1e99' },
-    { currency: 'bad name', total_balance: '3' },
-    { currency: 'JPY', total_balance: 2 },
-    { currency: 'CNY', total_balance: '10' },
-  ] };
-  const quotas = new ProviderQuotas(async () => ({ token: 'fake' }), { transport: async () => payload });
-  assert.deepEqual(await values(quotas), [{ kind: 'deepseek', balances: [
-    { currency: 'CNY', balance: 0 }, { currency: 'USD', balance: -0.25 },
-  ] }]);
-  payload.balance_infos = [];
-  assert.deepEqual(await values(quotas, only(), true), [failed]);
+test('DeepSeek 保留真实零值和多币种，过滤坏行；空余额不是成功', () => {
+  const rows = [...balance(0).balance_infos, { currency: 'CNY', total_balance: '-0.25' },
+    { currency: 'EUR', total_balance: '1e99' }, { currency: 'bad name', total_balance: '3' },
+    { currency: 'JPY', total_balance: 2 }, { currency: 'USD', total_balance: '10' }];
+  assert.deepEqual(parse('deepseek', { is_available: false, balance_infos: rows }), { kind: 'deepseek', balances: [
+    { currency: 'USD', balance: 0 }, { currency: 'CNY', balance: -0.25 },
+  ] });
+  assert.deepEqual(parse('deepseek', { balance_infos: [] }), failed('invalid_data'));
 });
 
-test('Sub2API 支持钱包、套餐和 key 周期；只允许已核对的字段', async () => {
-  const source = only({ providers: [provider(deepId, 'sub2api', 'https://partner.example.org/v1')] });
-  const secret = 'local-fake-credential';
-  let payload;
-  const quotas = new ProviderQuotas(async () => ({ token: secret }), { transport: async () => payload });
-  payload = { mode: 'unrestricted', isValid: true, planName: '钱包余额', unit: 'USD', balance: 0, remaining: 0, usage: { arbitrary: secret } };
-  assert.deepEqual(await values(quotas, source), [{ kind: 'sub2api', plan: '钱包余额', currency: 'USD', balance: 0 }]);
-  payload = { mode: 'unrestricted', isValid: true, planName: '不限量' };
-  assert.deepEqual(await values(quotas, source, true), [{ kind: 'sub2api', plan: '不限量' }]);
-  payload = { mode: 'unrestricted', isValid: true, planName: `credential: ${secret}`, unit: 'USD', remaining: 0,
-    subscription: { daily_usage_usd: 1, daily_limit_usd: 2, weekly_usage_usd: 7, weekly_limit_usd: 8, monthly_usage_usd: 12, monthly_limit_usd: 50 } };
-  assert.deepEqual(await values(quotas, source, true), [{ kind: 'sub2api', currency: 'USD', remaining: 0, limits: [
+test('Sub2API 区分钱包、套餐、无上限与耗尽；过期或禁用不展示可用额度', () => {
+  const wallet = { mode: 'unrestricted', isValid: true, planName: '钱包余额', unit: 'USD', balance: 0, remaining: 0 };
+  assert.deepEqual(parse('sub2api', wallet), { kind: 'sub2api', plan: '钱包余额', currency: 'USD', balance: 0 });
+  const subscription = { mode: 'unrestricted', isValid: true, planName: '不限量', unit: 'USD' };
+  assert.deepEqual(parse('sub2api', { ...subscription, remaining: -1 }), { kind: 'sub2api', plan: '不限量', currency: 'USD' });
+  assert.deepEqual(parse('sub2api', { ...subscription, planName: `credential: ${credentials.token}`, remaining: 0,
+    subscription: { daily_usage_usd: 1, daily_limit_usd: 2, weekly_usage_usd: 7, weekly_limit_usd: 8, monthly_usage_usd: 12, monthly_limit_usd: 50 } }),
+  { kind: 'sub2api', currency: 'USD', remaining: 0, limits: [
     { period: 'day', used: 1, total: 2 }, { period: 'week', used: 7, total: 8 }, { period: 'month', used: 12, total: 50 },
-  ] }]);
-  payload = { mode: 'quota_limited', isValid: true, quota: { limit: 5, used: 5, remaining: 0 }, rate_limits: [
+  ] });
+  const quota = { mode: 'quota_limited', isValid: true, status: 'quota_exhausted', quota: { limit: 5, used: 5, remaining: 0, unit: 'USD' }, rate_limits: [
     { window: '5h', used: 0, limit: 1 }, { window: '1d', used: 3, limit: 2 }, { window: '7d', used: 4, limit: 6 },
     { window: '2d', used: 1, limit: 2 },
   ] };
-  assert.deepEqual(await values(quotas, source, true), [{ kind: 'sub2api', currency: 'USD', remaining: 0, limits: [
+  assert.deepEqual(parse('sub2api', quota), { kind: 'sub2api', currency: 'USD', remaining: 0, limits: [
     { period: 'total', used: 5, total: 5 }, { period: '5h', used: 0, total: 1 },
     { period: 'day', used: 3, total: 2 }, { period: 'week', used: 4, total: 6 },
-  ] }]);
-  payload = { mode: 'unrestricted', isValid: true, planName: secret };
-  assert.deepEqual(await values(quotas, source, true), [failed]);
-  payload = { mode: 'unrestricted', isValid: false, balance: 0 };
-  assert.deepEqual(await values(quotas, source, true), [failed]);
+  ] });
+  assert.deepEqual(parse('sub2api', { ...quota, status: 'expired' }), failed('invalid_key'));
+  assert.deepEqual(parse('sub2api', { ...quota, status: 'disabled', isValid: false }), failed('forbidden'));
+  assert.deepEqual(parse('sub2api', { ...subscription, planName: credentials.token }), failed('invalid_data'));
 });
-
-test('错误模板、明文或非公网 URL 在读取认证前失败，不影响其他项', async () => {
-  const providers = [
-    provider(id(10), 'deepseek', 'https://api.deepseek.com.evil.example.org'),
-    provider(id(11), 'deepseek', 'https://api.deepseek.com:444'),
-    provider(id(12), 'sub2api', 'http://partner.example.org/v1'),
-    provider(id(13), 'sub2api', 'https://2130706433/v1'),
-    provider(id(14), 'sub2api', 'https://[::ffff:127.0.0.1]/v1'),
-    provider(id(15), 'sub2api', 'https://api.example.internal/v1'),
-    provider(deepId, 'deepseek', 'https://api.deepseek.com'),
-    provider(subId, 'sub2api', 'https://partner.example.org', { configured: false }),
-  ];
-  const source = only({ providers, groups: [{ id: groupId, name: '含无效项', routes: providers.map(({ id }) => route(id)) }] });
-  const asked = [];
-  const quotas = new ProviderQuotas(async (id) => { asked.push(id); return { token: 'fake' }; }, { transport: async () => balance(0) });
-  assert.deepEqual(await values(quotas, source), [...Array(6).fill(failed), deepValue(0), failed]);
-  assert.deepEqual(asked, [deepId]);
-});
-
-test('成功只缓存 5 分钟；强刷或凭据读取失败清除旧数值，失败不缓存', async () => {
-  let now = 0, calls = 0, broken = false, configured = true;
-  const quotas = new ProviderQuotas(async () => configured ? { token: 'fake' } : undefined, {
-    now: () => now,
-    transport: async () => { calls++; if (broken) throw new Error('private raw response'); return balance(calls); },
-  });
-  assert.deepEqual(await values(quotas), [deepValue(1)]);
-  now = 299_999;
-  assert.deepEqual(await values(quotas), [deepValue(1)]);
-  now = 300_000;
-  assert.deepEqual(await values(quotas), [deepValue(2)]);
-  broken = true;
-  assert.deepEqual(await values(quotas, only(), true), [failed]);
-  assert.deepEqual(await values(quotas), [failed]);
-  broken = false;
-  assert.deepEqual(await values(quotas), [deepValue(5)]);
-  configured = false;
-  assert.deepEqual(await values(quotas), [failed]);
-  configured = true;
-  assert.deepEqual(await values(quotas), [deepValue(6)]);
-});
-
-test('缓存按配置根、账号 ID、修订、模板、目标和凭据隔离', async () => {
-  let token = 'fake-A';
-  const calls = [];
-  const options = { transport: async (url, headers) => {
-    calls.push([url.href, headers.Authorization]);
-    return { ...balance(calls.length), mode: 'unrestricted', isValid: true, balance: calls.length };
-  } };
-  const quotas = new ProviderQuotas(async () => ({ token }), options);
-  assert.deepEqual(await values(quotas), [deepValue(1)]);
-  token = 'fake-B';
-  assert.deepEqual(await values(quotas), [deepValue(2)]);
-  assert.deepEqual(await values(quotas, only({ revision: 'b'.repeat(64) })), [deepValue(3)]);
-  assert.deepEqual(await values(quotas, only({ providers: [provider(deepId, 'sub2api', 'https://api.deepseek.com')] })), [{ kind: 'sub2api', balance: 4 }]);
-  assert.deepEqual(await values(quotas, only({ providers: [provider(deepId, 'sub2api', 'https://partner.example.org')] })), [{ kind: 'sub2api', balance: 5 }]);
-  assert.deepEqual(await values(quotas, only({
-    providers: [provider(subId, 'deepseek', 'https://api.deepseek.com')], groups: [{ id: groupId, name: '另一账号', routes: [route(subId)] }],
-  })), [deepValue(6)]);
-  assert.deepEqual(await values(new ProviderQuotas(async () => ({ token }), options)), [deepValue(7)]);
-  assert.deepEqual(calls.slice(3, 5).map(([url]) => url), ['https://api.deepseek.com/v1/usage', 'https://partner.example.org/v1/usage']);
-});
-
-test('同一凭据的并发请求合并；强刷不回旧数据，一个读者退出不会取消其他读者', async () => {
-  const response = deferred();
-  const requests = [];
-  let loads = 0;
-  const quotas = new ProviderQuotas(async () => { loads++; return { token: 'fake' }; }, {
-    transport: async (_url, _headers, signal) => { requests.push(signal); return requests.length === 1 ? balance(1) : response.promise; },
-  });
-  assert.deepEqual(await values(quotas), [deepValue(1)]);
-  const controller = new AbortController();
-  const first = assert.rejects(values(quotas, only(), true, controller.signal), { name: 'AbortError' });
-  await turn();
-  const second = values(quotas);
-  await turn();
-  assert.equal(loads, 3);
-  assert.equal(requests.length, 2);
-  controller.abort();
-  await first;
-  assert.equal(requests[1].aborted, false);
-  response.resolve(balance(2));
-  assert.deepEqual(await second, [deepValue(2)]);
-  assert.deepEqual(await values(quotas), [deepValue(2)]);
-});
-
-test('最后一个读者取消或配置失效会终止旧查询；迟到的结果不能回填缓存', async () => {
-  const requests = [];
-  const quotas = new ProviderQuotas(async () => ({ token: 'fake' }), {
-    transport: async (_url, _headers, signal) => {
-      const response = deferred(); requests.push({ response, signal }); return response.promise;
-    },
-  });
-  const controller = new AbortController();
-  const abandoned = assert.rejects(values(quotas, only(), false, controller.signal), { name: 'AbortError' });
-  await turn();
-  controller.abort();
-  await abandoned;
-  assert.equal(requests[0].signal.aborted, true);
-  const stale = assert.rejects(values(quotas), { name: 'AbortError' });
-  await turn();
-  quotas.invalidate();
-  await stale;
-  assert.equal(requests[1].signal.aborted, true);
-  const current = values(quotas);
-  await turn();
-  requests[2].response.resolve(balance(3));
-  assert.deepEqual(await current, [deepValue(3)]);
-  requests[0].response.resolve(balance(0));
-  requests[1].response.resolve(balance(1));
-  await turn();
-  assert.deepEqual(await values(quotas), [deepValue(3)]);
-  assert.equal(requests.length, 3);
-});
-
-test('同实例最大并发受限，超时请求只返回固定失败', async () => {
-  const providers = Array.from({ length: 12 }, (_, i) => provider(id(20 + i), 'deepseek', 'https://api.deepseek.com'));
-  const source = only({ providers, groups: [{ id: groupId, name: '多供应商', routes: providers.map(({ id }) => route(id)) }] });
-  const requests = [];
-  const quotas = new ProviderQuotas(async () => ({ token: 'fake' }), { transport: async () => {
-    const response = deferred(); requests.push(response); return response.promise;
-  } });
-  const results = values(quotas, source);
-  await turn();
-  assert.equal(requests.length, 6);
-  requests.slice().forEach((response) => response.resolve(balance(1)));
-  await turn();
-  assert.equal(requests.length, 12);
-  requests.slice(6).forEach((response) => response.resolve(balance(2)));
-  assert.equal((await results).filter((value) => value.kind === 'deepseek').length, 12);
-
-  let transportSignal;
-  const timeout = new ProviderQuotas(async () => ({ token: 'fake' }), { timeoutMs: 25, transport: async (_url, _headers, signal) => {
-    transportSignal = signal;
-    return waitOnAbort(signal);
-  } });
-  const keepAlive = setTimeout(() => {}, 500);
-  try {
-    assert.deepEqual(await values(timeout), [failed]);
-    assert.equal(transportSignal.aborted, true);
-  } finally {
-    clearTimeout(keepAlive);
-  }
-});
-
-test('单组行数和配置根请求速率超限时显式失败，不伪造成功', async () => {
-  let now = 0, requests = 0;
-  const quotas = new ProviderQuotas(async () => ({ token: 'fake' }), { now: () => now, transport: async () => {
-    requests++;
-    return balance(requests);
-  } });
-  const providers = Array.from({ length: 257 }, (_, i) => provider(id(20 + i), 'deepseek', 'https://api.deepseek.com'));
-  const group = (count) => snapshot({ providers, groups: [{ id: groupId, name: '多供应商', routes: providers.slice(0, count).map(({ id }) => route(id)) }] });
-  await assert.rejects(values(quotas, group(257)), { message: '分组额度项目过多' });
-  assert.equal(requests, 0);
-  assert.equal((await values(quotas, group(256))).filter(({ kind }) => kind === 'deepseek').length, 256);
-  assert.deepEqual(await values(quotas, group(1), true), [failed]);
-  assert.equal(requests, 256);
-  now = 10_000;
-  assert.deepEqual(await values(quotas, group(1)), [deepValue(257)]);
-});
-
-function waitOnAbort(signal) {
-  return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('fake raw timeout')), { once: true }));
-}

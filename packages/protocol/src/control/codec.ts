@@ -3,12 +3,13 @@ import { encodeBase64, encodeUtf8 } from "../encoding.js";
 import { canonicalBase64Bytes } from "../outer/fields.js";
 import { LIMITS } from "../outer/limits.js";
 import {
+  controlEventSchema,
   controlRequestSchema,
   controlResponseSchema,
   pairOkSchema,
   pairRequestSchema,
 } from "./schema.js";
-import type { ControlRequest, ControlResponse, PairOk, PairRequest } from "./schema.js";
+import type { ControlEvent, ControlRequest, ControlResponse, PairOk, PairRequest } from "./schema.js";
 
 export const CONTROL_CODEC_ERROR_CODES = {
   invalid: "invalid",
@@ -94,6 +95,14 @@ export function encodeControlResponse(response: ControlResponse): string {
 
 export function decodeControlResponse(ct: string): ControlResponse {
   return decodeWith(controlResponseSchema, decodePayload(ct, LIMITS.controlDownBytes));
+}
+
+export function encodeControlEvent(event: ControlEvent): string {
+  return encodePayload(decodeWith(controlEventSchema, event), LIMITS.controlDownBytes);
+}
+
+export function decodeControlEvent(ct: string): ControlEvent {
+  return decodeWith(controlEventSchema, decodePayload(ct, LIMITS.controlDownBytes));
 }
 
 export function encodePairRequest(request: PairRequest): string {

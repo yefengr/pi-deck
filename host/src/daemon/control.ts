@@ -6,6 +6,7 @@ import { pageSlots, readSlotCursor } from './slot-list.js';
 import type { Supervisor } from './supervisor.js';
 import { slotSummary } from './supervisor-journal.js';
 import type { ProjectLaunchInspector } from './project-launch-inspect.js';
+import type { QuotaPush } from './provider-quota-subscriptions.js';
 
 export interface ControlContext {
   store: Store;
@@ -73,7 +74,9 @@ async function listSlots(ctx: ControlContext, owner: string, request: Extract<Co
   }) };
 }
 
-export async function executeControl(ctx: ControlContext, owner: string, request: ControlRequest, signal?: AbortSignal): Promise<ControlResponse> {
+export async function executeControl(
+  ctx: ControlContext, owner: string, request: ControlRequest, signal?: AbortSignal, push?: QuotaPush,
+): Promise<ControlResponse> {
   const { store, supervisor } = ctx;
   const common = { control_version: CONTROL_VERSION, in_reply_to: request.request_id, target_channel_id: request.channel_id };
   const ok = { ...common, status: 'ok' as const };
@@ -103,7 +106,7 @@ export async function executeControl(ctx: ControlContext, owner: string, request
           });
           return { ...ok, type: 'provider_manage_result', result: { projectDefault: saved.choice } };
         }
-        const result = await ctx.providers.run(owner, request.channel_id, request.project_id, op, signal, check);
+        const result = await ctx.providers.run(owner, request.channel_id, request.project_id, op, signal, check, push);
         check();
         const saved = bindings.modelDefault(request.project_id);
         if ('snapshot' in result && saved) result.snapshot.projectDefault = saved.choice;

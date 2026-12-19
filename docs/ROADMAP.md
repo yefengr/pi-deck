@@ -3,7 +3,7 @@
 本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-18（仓库基线：Host `0.12.0` / PWA `0.0.77` / Pi SDK `1.10.0`）
+> 更新日期：2026-12-19（仓库基线：Host `0.12.0` / PWA `0.0.77` / Pi SDK `1.10.0`）
 >
 > 「已完成」指仓库内的开发交付。发布和部署按 [配套切换说明](DEPLOYMENT.md) 单独核对。
 
@@ -60,6 +60,7 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W12 | PWA / Host / 扩展 | 供应商与账号管理、新会话预选和按会话切组 | P1 | 已完成 | [归档方案](plans/completed/20261214-provider-manager.md) · [配套切换](DEPLOYMENT.md#供应商管理配套切换) |
 | C2a | PWA / Host / 协议 | 已停止受管会话按需分页回查，无需启动 Worker | P0 | 已完成 | [只读回查与验收记录](plans/active/20261203-pi-parity-guide.md#c2a-受管会话只读回查) |
 | W14 | PWA / Host / 协议 | 统一新建入口，移除 Deck `/new`，保留扩展迁移与存量历史 | P0 | 已完成 | [会话体验前置批](plans/active/20261213-pwa-session-experience.md#前置批统一新建入口) |
+| W15 | PWA / Host / 协议 | 供应商额度后台刷新与 PWA 实时展示 | P1 | 已完成 | [归档方案与验收记录](plans/completed/20261218-provider-quota.md) · [配套切换](DEPLOYMENT.md#供应商管理配套切换) |
 | W16 | PWA | 新建会话首条消息可靠交接与原会话重试 | P1 | 已完成 | [归档方案与验收记录](plans/completed/20261218-pwa-first-message.md) |
 | W17 | PWA / Host | 切模型后的过程组闪烁修复 | P1 | 已完成 | [关联修复、完整工具身份与验证记录](plans/completed/20261218-model-switch-process-flicker.md)，保留现有 300ms 展示时长 |
 

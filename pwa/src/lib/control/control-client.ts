@@ -1,5 +1,6 @@
 import {
   CONTROL_VERSION,
+  decodeControlEvent,
   decodeControlResponse,
   encodeControlRequest,
   matchesControlResponse,
@@ -11,6 +12,7 @@ import type {
   SessionHistoryVerification,
   OperationResult,
   ProjectPage,
+  ProviderQuotaEvent,
   SessionHistoryPage,
   SlotPage,
   SlotSummary,
@@ -21,6 +23,7 @@ import type {
 } from "@pi-deck/protocol/control";
 import { identitySchema, tokenSchema, uuidSchema } from "@pi-deck/protocol/outer";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { ProviderQuotaSubscription, type ProviderQuotaHandle } from "./provider-quota-subscription";
 
 /** 单次控制请求的等待上限；超时只表示结果未知，调用方应通过 operation ledger 查询。 */
 export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
@@ -79,6 +82,11 @@ type PendingRequest = {
 function matchesTarget(request: ControlRequest, response: ControlResponse): boolean {
   if (response.status === "error") return true;
   switch (response.type) {
+    case "provider_manage_result":
+      if (request.type !== "provider_manage") return false;
+      return request.operation.kind === "quotas"
+        ? "quotaSubscriptionId" in response.result && response.result.quotaSubscriptionId === request.operation.subscriptionId
+        : !("quotaSubscriptionId" in response.result);
     case "read_session_history_result":
       return request.type === "read_session_history" && response.result.session_id === request.session_id
         && response.result.slot_id === request.slot_id && !!request.checkpoint === (response.result.checkpoint_match !== undefined);
@@ -126,7 +134,7 @@ function assertToken(value: string, field: string): string {
 
 /**
  * 单页面标签的控制客户端：绑定一个设备控制代次和一个专属 channel_id。
- * 只登记、发送、匹配并结算请求；自身从不重试，也不缓存业务结果。
+ * 单次请求只发送一次；仅额度只读订阅可随传输恢复，自身不缓存业务结果。
  */
 export class ControlClient {
   private readonly relay: ControlTransport;
@@ -135,6 +143,7 @@ export class ControlClient {
   private readonly channelIdValue: string;
   private readonly timeoutMs: number;
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly quotaSubscriptions = new Set<ProviderQuotaSubscription>();
   private readonly unsubscribeRoute: () => void;
   private readonly unsubscribeState: () => void;
   private closed = false;
@@ -160,10 +169,14 @@ export class ControlClient {
   /** 只释放本客户端的监听与 pending；共享的 Relay 传输由上层管理。 */
   close(): void {
     if (this.closed) return;
+    const subscriptions = [...this.quotaSubscriptions];
+    this.quotaSubscriptions.clear();
+    for (const subscription of subscriptions) subscription.close();
     this.closed = true;
     this.unsubscribeRoute();
     this.unsubscribeState();
     this.failPending("closed", "control client is closed");
+    for (const subscription of subscriptions) subscription.disconnect(true);
   }
 
   async listProjects(cursor?: string): Promise<ProjectPage> {
@@ -198,6 +211,44 @@ export class ControlClient {
     }
     return result;
   }
+
+  subscribeProviderQuota(
+    projectId: string,
+    groupId: string,
+    onUpdate: (update: ProviderQuotaEvent["update"]) => void,
+    onError: (error: unknown) => void,
+  ): ProviderQuotaHandle {
+    assertUuid(projectId, "projectId");
+    assertUuid(groupId, "groupId");
+    if (this.closed) throw new ControlClientError("closed", "control client is closed");
+    const subscription = new ProviderQuotaSubscription(projectId, groupId, async (operation, signal) => {
+      const response = await this.send({
+        type: "provider_manage",
+        operation,
+        project_id: projectId,
+        control_version: CONTROL_VERSION,
+        request_id: newToken("request"),
+        channel_id: this.channelIdValue,
+      }, "provider_manage_result", signal);
+      if (response.status === "ok") return;
+      const error = new ControlResponseError(response.error.code, "quota operation failed");
+      if (operation.action === "refresh" && (error.code === "unauthorized" || error.code === "not_found" || error.code === "stale")) {
+        if (!signal?.aborted) subscription.invalidate(error);
+      }
+      throw error;
+    }, onUpdate, onError);
+    this.quotaSubscriptions.add(subscription);
+    if (this.relay.state === "open") subscription.connect();
+    else onError(new ControlClientError("offline", "relay is not open"));
+    return {
+      refresh: () => subscription.refresh(),
+      close: () => {
+        if (!this.quotaSubscriptions.delete(subscription)) return;
+        subscription.close();
+      },
+    };
+  }
+
   async inspectProjectLaunch(projectId: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OkResult<"inspect_project_launch_result">> {
     const response = await this.send(
       {
@@ -496,7 +547,7 @@ export class ControlClient {
 
   private handleRoute(route: RouteToOwner): void {
     // 只处理本设备控制代次的 control 路由；其余目的、目标和 Owner 一律丢弃。
-    if (route.purpose !== "control" || route.target.kind !== "control") return;
+    if (this.closed || this.relay.state !== "open" || route.purpose !== "control" || route.target.kind !== "control") return;
     if (route.device_id !== this.deviceId) return;
     if (route.target.control_runtime_id !== this.controlRuntimeId) return;
     if (route.target_owner_id !== this.relay.ownerId) return;
@@ -505,6 +556,7 @@ export class ControlClient {
     try {
       response = decodeControlResponse(route.ct);
     } catch {
+      if (this.quotaSubscriptions.size > 0) this.handleQuotaEvent(route.ct);
       return;
     }
     if (response.target_channel_id !== this.channelIdValue) return;
@@ -531,10 +583,26 @@ export class ControlClient {
     pending.resolve(response);
   }
 
+  private handleQuotaEvent(ct: string): void {
+    let event: ProviderQuotaEvent;
+    try {
+      event = decodeControlEvent(ct);
+    } catch {
+      return;
+    }
+    if (event.target_channel_id !== this.channelIdValue) return;
+    for (const subscription of this.quotaSubscriptions) subscription.receive(event);
+  }
+
   private handleState(state: string): void {
-    // 传输离开 open 后，等待中的绑定已失去意义；只清理，不自动重发业务请求。
-    if (state === "open") return;
+    if (this.closed) return;
+    if (state === "open") {
+      for (const subscription of this.quotaSubscriptions) subscription.connect();
+      return;
+    }
+    // 传输离开 open 后，等待中的绑定已失去意义；不自动重发单次业务请求。
     this.failPending("stale", `relay left open state (${state})`);
+    for (const subscription of this.quotaSubscriptions) subscription.disconnect();
   }
 
   private failPending(code: string, message: string): void {

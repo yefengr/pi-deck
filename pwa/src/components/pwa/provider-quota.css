@@ -14,6 +14,7 @@
 .pwa-root .pwa-provider-quota-pair strong,
 .pwa-root .pwa-provider-quota-summary > :last-child:not(:first-child) { font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-provider-quota-detail,
+.pwa-root .pwa-provider-quota-pending,
 .pwa-root .pwa-provider-quota-window { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
 .pwa-root .pwa-provider-quota-detail { margin-top: var(--pwa-space-2xs); }
 .pwa-root .pwa-provider-quota-window { margin-top: var(--pwa-space-sm); }

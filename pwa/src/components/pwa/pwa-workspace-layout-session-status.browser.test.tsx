@@ -318,48 +318,63 @@ test("mobile status keeps its top-bar trigger and drawer with the desktop card s
   await expect.element(page.getByRole("dialog", { name: "Session status", exact: true })).toBeVisible();
 });
 
-test("desktop card reads quotas only in the visible lane and rechecks after settings", async () => {
+test("desktop card subscribes only in the visible lane and reopens after settings", async () => {
   await page.viewport(1200, 900);
-  const read = vi.fn(async () => [quotaEntry("Account quota")]);
-  const screen = await renderLayout({ realSettings: true, quotaSource: { scope: "session", read } });
+  const entry = quotaEntry("Account quota");
+  const close = vi.fn();
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>((_group, update) => {
+    update({ kind: "reset", ids: [entry.id] });
+    update({ kind: "item", entry, refreshing: false });
+    return { close, async refresh() {} };
+  });
+  const screen = await renderLayout({ realSettings: true, quotaSource: { scope: "session", subscribe } });
   await expectLane(false);
-  expect(read).not.toHaveBeenCalled();
+  expect(subscribe).not.toHaveBeenCalled();
   await page.viewport(1600, 900);
   await expect.element(screen.getByText("Account quota")).toBeVisible();
-  expect(read.mock.calls).toEqual([[quotaGroupId, false]]);
+  expect(subscribe.mock.calls.map(([group]) => group)).toEqual([quotaGroupId]);
   await screen.getByRole("button", { name: "Open settings", exact: true }).click();
   await expect.poll(() => layoutElement(".pwa-workspace-view").inert).toBe(true);
-  expect(read).toHaveBeenCalledTimes(1);
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  expect(close).toHaveBeenCalledTimes(1);
   window.history.back();
-  await expect.poll(() => read.mock.calls).toEqual([[quotaGroupId, false], [quotaGroupId, false]]);
+  await expect.poll(() => subscribe.mock.calls.map(([group]) => group)).toEqual([quotaGroupId, quotaGroupId]);
 });
 
-test("drawer preserves displayed quotas through exit and drops a refresh resolving after close", async () => {
+test("drawer preserves displayed quotas through exit and drops quota updates after close", async () => {
   await page.viewport(390, 700);
-  const refreshing = Promise.withResolvers<ProviderQuota[]>();
-  const read = vi.fn(async () => [quotaEntry("Current account")]).mockReturnValueOnce(Promise.resolve([quotaEntry("Current account")])).mockReturnValueOnce(refreshing.promise);
-  const screen = await renderLayout({ chatMode: true, quotaSource: { scope: "session", read } });
+  const entry = quotaEntry("Current account");
+  const accepted = Promise.withResolvers<void>();
+  const refresh = vi.fn(() => accepted.promise);
+  const close = vi.fn();
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>((_group, update) => {
+    update({ kind: "reset", ids: [entry.id] });
+    update({ kind: "item", entry, refreshing: false });
+    return { close, refresh };
+  });
+  const screen = await renderLayout({ chatMode: true, quotaSource: { scope: "session", subscribe } });
   const trigger = screen.getByRole("button", { name: "Session status", exact: true });
   await expect.element(trigger).toBeVisible();
-  expect(read).not.toHaveBeenCalled();
+  expect(subscribe).not.toHaveBeenCalled();
   await trigger.click();
   const drawer = page.getByRole("dialog", { name: "Session status", exact: true });
   await expect.element(drawer.getByText("Current account")).toBeVisible();
   await drawer.getByRole("button", { name: "Refresh quotas" }).click();
-  await expect.poll(() => read.mock.calls).toEqual([[quotaGroupId, false], [quotaGroupId, true]]);
+  expect(refresh).toHaveBeenCalledTimes(1);
   const element = drawer.element();
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await expect.poll(() => element.getAnimations().some((animation) => animation instanceof CSSTransition && animation.transitionProperty === "transform")).toBe(true);
-  refreshing.resolve([quotaEntry("Late account")]);
+  expect(close).toHaveBeenCalledTimes(1);
+  subscribe.mock.calls[0][1]({ kind: "item", entry: quotaEntry("Late account"), refreshing: false });
+  accepted.resolve();
   await Promise.resolve();
   expect(element.textContent).toContain("Current account");
-  expect(element.textContent).toContain("Checking quotas…");
   expect(element.textContent).not.toContain("Late account");
   await expect.element(drawer).not.toBeInTheDocument();
   await expect.element(trigger).toHaveFocus();
   await trigger.click();
   await expect.element(drawer.getByText("Current account")).toBeVisible();
-  expect(read.mock.calls).toEqual([[quotaGroupId, false], [quotaGroupId, true], [quotaGroupId, false]]);
+  expect(subscribe.mock.calls.map(([group]) => group)).toEqual([quotaGroupId, quotaGroupId]);
 });
 
 test("empty state keeps measuring the width latch and leaving a session fades before unmount", async () => {
@@ -499,8 +514,11 @@ test("desktop chat heading follows the reading lane as sidebar and status card v
 test("mobile left-swipe preview rolls back without history, then commits and closes by system Back", async () => {
   await page.viewport(390, 700);
   await enableTouch();
-  const read = vi.fn(async () => []);
-  await renderLayout({ quotaSource: { scope: "session", read } });
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>((_group, update) => {
+    update({ kind: "reset", ids: [] });
+    return { close() {}, async refresh() {} };
+  });
+  await renderLayout({ quotaSource: { scope: "session", subscribe } });
   const point = { x: 300, y: 350, id: 1 };
   const move = async (x: number) => {
     await touch("touchMove", [{ ...point, x }]);
@@ -514,14 +532,14 @@ test("mobile left-swipe preview rolls back without history, then commits and clo
   expect(document.querySelector(".pwa-session-status-drawer")?.contains(document.activeElement)).toBe(false);
   await touchReleaseAtRest();
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
-  expect(read).not.toHaveBeenCalled();
+  expect(subscribe).not.toHaveBeenCalled();
   await touch("touchStart", [point]);
   await move(285);
   await move(70);
   await touchReleaseAtRest();
   await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")?.hasAttribute("data-swipe-drag")).toBe(false);
-  await expect.poll(() => read.mock.calls).toEqual([[quotaGroupId, false]]);
+  await expect.poll(() => subscribe.mock.calls.map(([group]) => group)).toEqual([quotaGroupId]);
   window.history.back();
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
 });

@@ -3,7 +3,7 @@ import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import { hostname } from 'node:os';
 import WebSocket from 'ws';
-import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk } from '@pi-deck/protocol/control';
+import { CONTROL_VERSION, decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk } from '@pi-deck/protocol/control';
 import { decodeOuter, encodeOuter, LIMITS, PAIRING_TTL_MAX_MS, PAIRING_TTL_MIN_MS, PROTOCOL_VERSION, type Endpoint, type OuterFrame, type RouteToHost } from '@pi-deck/protocol/outer';
 import { encodeServerFrameV2, TOOL_DETAILS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 import { decodeSession, sessionError } from '../worker/session.js';
@@ -280,7 +280,9 @@ export class RelayLink {
         }));
       }
       this.controlPending++;
-      return executeControl(this.ctx, route.source_owner_id, request, gen.disconnected.signal).then(encodeControlResponse).finally(() => this.controlPending--);
+      return executeControl(this.ctx, route.source_owner_id, request, gen.disconnected.signal, (event) =>
+        this.output(gen, route, permit, 'control', encodeControlEvent(event)),
+      ).then(encodeControlResponse).finally(() => this.controlPending--);
     }
     if (route.target.kind === 'session' && route.traffic_class !== 'control') {
       const request = decodeSession(route.ct);
