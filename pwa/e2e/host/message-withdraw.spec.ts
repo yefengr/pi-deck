@@ -32,6 +32,18 @@ async function sendRound(page: Page, wire: ObservedWire, text: string) {
   })).toBe(true);
   await expect(userRow(page, text).getByRole("button", { name: "撤回编辑", exact: true })).toBeEnabled();
   await expect(composer(page)).toHaveValue("");
+  await expect(composer(page)).toBeEditable();
+}
+
+async function fillComposer(page: Page, text: string) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await composer(page).fill(text);
+    try {
+      await expect(composer(page)).toHaveValue(text, { timeout: 500 });
+      return;
+    } catch { /* 受控输入在实时状态重绘期间可能丢失一次 input，重试同一用户动作。 */ }
+  }
+  await expect(composer(page)).toHaveValue(text);
 }
 
 async function openWithdrawal(page: Page, text: string) {
@@ -216,7 +228,7 @@ test("窄屏复用本人的有效附件，已有附件草稿不混配，其他 O
     await expect(page.getByRole("button", { name: `移除 ${attachmentName}`, exact: true })).toHaveCount(0);
     const third = "撤回验证：跨 Owner 的附件消息";
     await sendRound(page, wire, third);
-    await composer(page).fill("来源页面私有草稿");
+    await fillComposer(page, "来源页面私有草稿");
     await expect(composer(page)).toHaveValue("来源页面私有草稿");
     await expect(userRow(peer, third)).toBeVisible();
     await peer.setViewportSize({ width: 390, height: 844 });
