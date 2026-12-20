@@ -48,9 +48,19 @@ test("窄屏高速流式输出中确认撤回：慢确认不触发冲突，继�
       const body = page.locator(".pwa-message-list").getByText(new RegExp(`^${BODY_PREFIX} `));
       await expect(body).toBeVisible({ timeout: 3500 });
       const row = page.locator(".pwa-user-row").filter({ has: page.getByText(WITHDRAWN, { exact: true }) });
-      await row.getByRole("button", { name: "撤回编辑", exact: true }).click();
+      const trigger = row.getByRole("button", { name: "撤回编辑", exact: true });
+      // 正文会把入口推离视口。先主动上滚退出末尾跟随，否则自动定位可能一直等到生成结束。
+      await expect(trigger).toBeVisible();
+      await expect(trigger).not.toBeInViewport({ timeout: 3500 });
+      await page.locator(".pwa-message-list").evaluate(list => {
+        list.dispatchEvent(new WheelEvent("wheel", { deltaY: -list.scrollHeight }));
+        list.scrollTop = 0;
+      });
+      await expect(trigger).toBeInViewport({ timeout: 3500 });
+      await trigger.click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toBeVisible();
+      expect(input()?.outputClosed).toBe(false);
 
       const deltas = () => received().filter(frame => frame?.type === "timeline_partial"
         && frame.group_id === group_id && frame.status === "delta" && typeof frame.delta === "string");
