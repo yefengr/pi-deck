@@ -9,7 +9,7 @@ import {
   API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, READING_LATEST_QUESTION, READING_LATEST_REPLY, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
   UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, simulateEarlierHistory, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, readyReadingWindow,
-  replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation,
+  replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
 } from "./session-fixtures";
 
 const DESKTOP = "desktop";
@@ -36,6 +36,29 @@ async function openLogin(layout: SceneLayout = DESKTOP, options?: Parameters<typ
   await ready(channel, loginConversation());
   await expect.element(liveReply()).toBeVisible();
   return { ...workspace, channel };
+}
+
+for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, `${layout} 从中间一条正式消息进入撤回编辑确认`, async () => {
+    await mountSessionWorkspace(layout, { history: false, dark: layout === MOBILE });
+    const channel = await defaultSession();
+    await ready(channel, messageWithdrawConversation());
+    if (layout === MOBILE) channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
+    const trigger = page.getByText(WITHDRAW_QUESTION, { exact: true });
+    await expect.element(trigger).toBeVisible();
+    const row = trigger.element().closest<HTMLElement>(".pwa-user-row")!;
+    row.scrollIntoView({ block: "center" });
+    const button = page.elementLocator(row).getByRole("button", { name: "撤回编辑", exact: true });
+    await expect.element(button).toBeEnabled();
+    if (layout === DESKTOP) await captureScene("desktop-message-withdraw-action");
+    else await captureScene("mobile-message-withdraw-action");
+    await button.click();
+    const dialog = page.getByRole("dialog", { name: "撤回这条消息并编辑？" });
+    await expect.element(dialog.getByRole("button", { name: "撤回编辑", exact: true })).toBeVisible();
+    if (layout === MOBILE) await expect.element(dialog.getByText(/正在运行的任务会先停止/)).toBeVisible();
+    if (layout === DESKTOP) await captureScene("desktop-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
+    else await captureScene("mobile-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
+  });
 }
 
 const modelPanel = () => page.getByRole("region", { name: "模型与思考", exact: true });

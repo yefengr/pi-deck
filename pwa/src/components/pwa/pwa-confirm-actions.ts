@@ -69,38 +69,49 @@ function canFocus(element: HTMLElement): boolean {
   return element.isConnected && !element.matches(":disabled") && element.getClientRects().length > 0 && !element.closest('[aria-hidden="true"]');
 }
 
-export function useConfirmationOverlay(
-  setAction: (action: ConfirmActionRequest | null) => void,
+export function useConfirmationOverlay<Action>(
+  setAction: (action: Action | null) => void,
   setError: (error: string | null) => void,
   pendingRef: { current: boolean },
 ) {
   const focusOriginRef = useRef<HTMLElement | null>(null);
+  const focusAfterExitRef = useRef<(() => HTMLElement | null) | null>(null);
   const openRef = useRef(false);
-  const requestConfirmation = useCallback((action: ConfirmActionRequest) => {
-    focusOriginRef.current = focusedElement();
+  const isConfirmationOpen = useCallback(() => openRef.current, []);
+  const requestConfirmation = useCallback((action: Action, origin = focusedElement()) => {
+    focusOriginRef.current = origin;
+    focusAfterExitRef.current = null;
     openRef.current = true;
     setError(null);
     setAction(action);
   }, [setAction, setError]);
+  const focusAfterConfirmation = useCallback((resolveTarget: () => HTMLElement | null) => {
+    focusAfterExitRef.current = resolveTarget;
+  }, []);
   const closeBackgroundOverlay = useCallback((close: () => void) => {
     if (canCloseBackgroundOverlay(openRef.current, pendingRef.current)) close();
   }, [pendingRef]);
   const finishConfirmationTransition = useCallback(() => {
     const dialog = document.querySelector<HTMLElement>(".pwa-confirm-dialog");
+    const origin = focusOriginRef.current;
+    const resolveTarget = focusAfterExitRef.current;
+    focusOriginRef.current = null;
+    focusAfterExitRef.current = null;
+    openRef.current = false;
+    if (resolveTarget && [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')]
+      .some((element) => element !== dialog && canFocus(element))) return;
     const fallback = pickConfirmationFocusFallback(
       focusedElement(),
-      [
-        focusOriginRef.current,
+      resolveTarget ? [resolveTarget()] : [
+        origin,
         document.querySelector<HTMLElement>(".pwa-session-sheet .pwa-navigation-close"),
         document.querySelector<HTMLElement>(".pwa-sidebar .pwa-nav-settings"),
         document.querySelector<HTMLElement>(".pwa-session-trigger"),
       ],
       (element) => canFocus(element) && !dialog?.contains(element),
-      canFocus,
+      (element) => canFocus(element) && (!resolveTarget || !element.closest("[inert]")),
     );
     fallback?.focus({ preventScroll: true });
-    focusOriginRef.current = null;
-    openRef.current = false;
   }, []);
-  return { requestConfirmation, closeBackgroundOverlay, finishConfirmationTransition };
+  return { requestConfirmation, isConfirmationOpen, focusAfterConfirmation, closeBackgroundOverlay, finishConfirmationTransition };
 }

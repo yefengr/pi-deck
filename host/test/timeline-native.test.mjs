@@ -204,6 +204,30 @@ function assertFormalEvents(label, events, fixture) {
       fixture.ids.publicationCustomId].every((id) => ids.includes(id)));
 }
 
+test('撤回目标严格使用当前分支上的展示 ID，覆盖孤立 marker、透明条目、压缩前消息和原生图片', () => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const runtime = new TimelineRuntime();
+  const orphan = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser('first-group', 'owner-a'));
+  const marker = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser('second-group', 'owner-a'));
+  const parent = manager.appendCustomEntry('fixture:transparent', {});
+  const native = manager.appendMessage(messageUser('重复消息', 1));
+  const legacy = manager.appendMessage(messageUser([
+    { type: 'text', text: '重复消息' }, { type: 'image', mimeType: 'image/png', data: 'AA==' },
+  ], 2));
+  manager.appendCompaction('收敛历史', legacy, 1234, {}, false);
+  assert.equal(runtime.resolveUserMessage(manager, orphan), undefined);
+  assert.equal(runtime.resolveUserMessage(manager, native), undefined);
+  assert.equal(runtime.resolveUserMessage(manager, parent), undefined);
+  assert.partialDeepStrictEqual(runtime.resolveUserMessage(manager, marker), {
+    nativeId: native, parentId: parent, hasInlineImages: false, senderRef: 'owner-a',
+  });
+  assert.partialDeepStrictEqual(runtime.resolveUserMessage(manager, legacy), {
+    nativeId: legacy, parentId: native, hasInlineImages: true,
+  });
+  manager.branch(native);
+  assert.equal(runtime.resolveUserMessage(manager, legacy), undefined);
+});
+
 test('第三方 user、assistant 和 run_end 标记不劫持对话 ID 或产生重复事件', () => {
   const manager = SessionManager.inMemory(process.cwd());
   const pushed = [];
