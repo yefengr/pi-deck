@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { actionReply, blockingSessionAction, stopStillPending, reloadBlocksChat, stopHasEnded, type PendingSessionAction, type PendingStop } from "./operation-feedback";
+import { actionReply, blockingSessionAction, stopStillPending, reloadBlocksChat, stopHasEnded, withdrawBlocksChat, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 import type { TimelineViewItem } from "./timeline-runtime";
 
 const fresh = (): PendingSessionAction => ({ id: "request", sessionId: "source", action: "session_compact", phase: "pending", startedAt: 1 });
@@ -36,6 +36,22 @@ test("reload finishes only for the pending session and its unknown state release
   expect(blockingSessionAction(unknown)).toBeNull();
   expect(actionReply(unknown, accepted)).toBe(unknown);
   expect(actionReply(unknown, completed)).toBe(unknown);
+});
+
+test("withdraw keeps the old connection blocked after completion, but an unconfirmed result cannot lock a new connection", () => {
+  const request = { messageId: "old-user", sessionId: "source", text: "old message", channelId: "channel", connectionGeneration: 4, draftKey: "draft" };
+  const pending: PendingSessionAction = { ...fresh(), action: "session_message_withdraw", withdrawRequest: request };
+  const accepted = { ...result, action: "session_message_withdraw", phase: "accepted", session_id: request.sessionId, message_id: request.messageId } as const;
+  const waiting = actionReply(pending, accepted)!;
+  const completed = actionReply(waiting, { ...accepted, phase: "completed", draft: { attachments_unavailable: false } })!;
+  expect(completed.withdrawRequest?.completed).toBe(true);
+  expect(withdrawBlocksChat(completed, 4)).toBe(true);
+  expect(actionReply(completed, { ...accepted, phase: "cancelled" })).toBe(completed);
+  const unknown = { ...waiting, phase: "unknown" } as const;
+  expect(withdrawBlocksChat(unknown, 4)).toBe(true);
+  expect(withdrawBlocksChat(unknown, 5)).toBe(false);
+  expect(blockingSessionAction(unknown)).toBeNull();
+  expect(actionReply(unknown, accepted)).toBe(unknown);
 });
 
 test("correlated errors settle unknown operations, without inventing rollback state", () => {

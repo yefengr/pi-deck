@@ -24,7 +24,8 @@ import type { PendingSessionAction, SubmittedCommandDraft } from "@/lib/pwa/oper
 import { parseCompactCommand, parseSessionNameCommand, parseSessionReloadCommand } from "@/lib/pwa/composer-slash-commands";
 import { useSessionActions } from "@/lib/pwa/use-session-actions";
 import { useAgentRetry } from "@/lib/pwa/use-agent-retry";
-import { blockingSessionAction, compactionTerminalKind, OPERATION_CONFIRMATION_TIMEOUT_MS, operationHint, reloadBlocksChat, stopHasEnded, type CompactionActivity, type CompactionNotice, type OperationHint } from "@/lib/pwa/operation-feedback";
+import { blockingSessionAction, compactionTerminalKind, OPERATION_CONFIRMATION_TIMEOUT_MS, operationHint, reloadBlocksChat, stopHasEnded, withdrawBlocksChat, type CompactionActivity, type CompactionNotice, type OperationHint } from "@/lib/pwa/operation-feedback";
+import { canRestoreWithdrawDraft, matchesMessageWithdrawReply, type MessageWithdrawTarget } from "@/lib/pwa/message-withdraw";
 import type { ModelListStatus } from "./composer-command-menu";
 import { RenamePairingDialog } from "@/components/pwa/rename-pairing-dialog";
 import { RenameSessionDialog } from "./rename-session-dialog";
@@ -88,7 +89,7 @@ import { actionErrorFeedback, actionSendFailureFeedback, createOperationNotifica
 import { LAUNCH_FAILED_FEEDBACK, safeFeedbackMessage, type FeedbackSource } from "@/lib/pwa/feedback-messages";
 import { recoverServerFrame } from "@/lib/pwa/server-frame-recovery";
 import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
-import { MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import { MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import { getMessages, useI18n } from "@/lib/i18n";
 import {
@@ -109,6 +110,7 @@ type ComposerCommandRequest =
   | { action: "session_reload"; draft?: SubmittedCommandDraft }
   | { action: "model_set"; provider: string; modelId: string }
   | { action: "thinking_set"; level: ThinkingLevel };
+type WithdrawConfirmation = MessageWithdrawTarget & { kind: "withdraw-message"; connectionGeneration: number };
 type SessionCommandCatalog = Pick<Extract<ServerFrame, { type: "commands_list" }>, "commands" | "truncated"> & { scope: TimelineScope };
 type LiveTarget = { deviceId: string; endpointId: string };
 type LiveSession = LiveTarget & { runtimeInstanceId: string; sessionId: string; channel: PeerChannel; readyHeadSeq: number };
@@ -162,7 +164,7 @@ type ModelConfiguration = {
   availableThinkingLevels: readonly ThinkingLevel[] | null | undefined;
 };
 const EMPTY_MODEL_CONFIGURATION: ModelConfiguration = { model: null, thinking: null, availableThinkingLevels: undefined };
-function isConfigurationAction(action: ComposerCommandRequest["action"] | undefined): boolean {
+function isConfigurationAction(action: PendingSessionAction["action"] | undefined): boolean {
   return action === "model_set" || action === "thinking_set";
 }
 
@@ -270,7 +272,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const sessionNameRevisionRef = useRef(0);
   const helloNameRevisionRef = useRef(0);
   const [sessionNames, setSessionNames] = useState<ReadonlyMap<string, { scope: SessionNameScope; name?: string; revision: number }>>(() => new Map());
-  const [confirmAction, setConfirmAction] = useState<ConfirmActionRequest | null>(null); const [confirmPending, setConfirmPending] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionRequest | WithdrawConfirmation | null>(null); const [confirmPending, setConfirmPending] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null); const [error, setError] = useState<string | null>(null);
   const [startupState, setStartupState] = useState<StartupState>("loading"); const [startupError, setStartupError] = useState<StartupError | null>(null);
   const [selectedHistory, setSelectedHistory] = useState<TimelineSessionSummary | null>(null);
@@ -524,7 +526,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const outcome = submitMessage({
       text: message.text, attachments: message.attachments, scope, channel: channelRef.current, clientRequestId: attempt?.cold?.key,
       online: connectionRef.current === "online", historyOpen: selectedHistoryRef.current !== null,
-      reloadPending: reloadBlocksChat(pendingActionRef.current), runtime: timelineRuntimeRef.current,
+      reloadPending: reloadBlocksChat(pendingActionRef.current) || withdrawBlocksChat(pendingActionRef.current, connectionGenerationRef.current), runtime: timelineRuntimeRef.current,
       queueExpected: !attempt?.cold && piWorkingRef.current, following: followingNow,
       capture: captureOwnSend, follow: followOwnSend, apply: applyTimelineChange, onSent: beginFirstOutput,
       onPrepareError: (error) => reportSessionFailure(error instanceof PendingCapacityError ? error.message
@@ -1127,9 +1129,47 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       && pending.phase !== "unknown" && Date.now() - pending.startedAt < OPERATION_CONFIRMATION_TIMEOUT_MS;
   }, [getCurrentLiveScope]);
 
+  const receiveWithdrawReply = useCallback((frame: Extract<ServerFrame, { type: "action_ok" | "action_error" }>, channel: PeerChannel, pending: PendingSessionAction) => {
+    const request = pending.withdrawRequest;
+    const scope = getCurrentLiveScope(channel);
+    const context = channelContextRef.current;
+    if (!request || !scope || !context || helloRequestRef.current !== null || pending.phase === "unknown"
+      || Date.now() - pending.startedAt >= OPERATION_CONFIRMATION_TIMEOUT_MS
+      || !matchesMessageWithdrawReply(request, pending.id, frame, { ...scope, connectionGeneration: context.generation })) return;
+    // 先同步结算旧连接的请求，再回填；紧随其后的 reset 只重建分支投影。
+    receiveAction(frame);
+    if (frame.type === "action_ok" && frame.phase === "accepted") return;
+    const feedback = getMessages().operationFeedback;
+    operationNotifications.clearAction(pending.action);
+    if (frame.type === "action_error") {
+      if (frame.error === SESSION_WITHDRAW_QUEUE_NOT_EMPTY) operationNotifications.show("withdraw-queue-not-empty");
+      else if (frame.error === SESSION_WITHDRAW_BUSY || frame.error === SESSION_WITHDRAW_INVALID_TARGET) {
+        operationNotifications.notify(frame.error === SESSION_WITHDRAW_BUSY ? feedback.withdrawBusy : feedback.withdrawInvalidTarget, { kind: "info", sessionScoped: true });
+      } else operationNotifications.show(actionErrorFeedback(pending.action));
+      return;
+    }
+    if (frame.phase === "cancelled") {
+      operationNotifications.notify(feedback.withdrawCancelled, { kind: "info", sessionScoped: true });
+      return;
+    }
+    const snapshot = attachmentComposer.snapshot();
+    const fill = draftKeyRef.current === request.draftKey && canRestoreWithdrawDraft(draftsRef.current[request.draftKey] ?? "", snapshot);
+    const reusable = frame.draft.attachments;
+    let missing = frame.draft.attachments_unavailable;
+    if (fill) {
+      if (reusable && (snapshot.target !== attachmentTargetKey(scope) || snapshot.capability.status !== "supported"
+        || snapshot.capability.uploadScope !== reusable.upload_scope || !attachmentComposer.restoreAttachments(reusable.items))) missing = true;
+      setDraftFor(request.draftKey, request.text);
+    }
+    // 这是发起端的已确认结果，不能被同批 branch reset 的会话通知清理吞掉。
+    operationNotifications.notify(missing ? feedback.withdrawAttachmentsUnavailable : fill ? feedback.withdrawCompleted : feedback.withdrawDraftKept,
+      { kind: missing || !fill ? "info" : "success" });
+  }, [attachmentComposer, getCurrentLiveScope, operationNotifications, receiveAction, setDraftFor]);
+
   const handleActionReply = useCallback((frame: Extract<ServerFrame, { type: "action_ok" | "action_error" }>, channel: PeerChannel) => {
     const pending = pendingActionRef.current;
     if (pending?.id !== frame.in_reply_to || pending.action !== frame.action) return;
+    if (pending.action === "session_message_withdraw") { receiveWithdrawReply(frame, channel, pending); return; }
     const submitted = pending.compactDraft;
     const scope = timelineRuntimeRef.current.currentScope;
     if (isConfigurationAction(pending.action) && (scope?.sessionId !== pending.sessionId || scope.channelId !== channel.channelId)) return;
@@ -1200,7 +1240,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         setDraftFor(submitted.key, "");
       }
     }
-  }, [confirmConfiguration, confirmModelConfiguration, isCurrentReload, operationNotifications, pendingActionRef, receiveAction, sendCommandsRequest, sendModelsRequest, setDraftFor, timelineRuntimeRef]);
+  }, [confirmConfiguration, confirmModelConfiguration, isCurrentReload, operationNotifications, pendingActionRef, receiveAction, receiveWithdrawReply, sendCommandsRequest, sendModelsRequest, setDraftFor, timelineRuntimeRef]);
 
   const handleServerFrame = useCallback((frame: ServerFrame, context: ConnectionContext) => {
     const current = channelContextRef.current;
@@ -1350,7 +1390,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         operationNotifications.clearSession();
         setSessionSwitched(true);
       }
-      emptySessionFocusRef.current = frame.head_seq === 0 ? `${context.deviceId}\u0000${context.endpointId}\u0000${frame.session_id}` : null;
+      // 同会话仅换分支时不自动聚焦；没有发起撤回的页面继续原来的操作。
+      emptySessionFocusRef.current = frame.head_seq === 0 && previousSession !== frame.session_id
+        ? `${context.deviceId}\u0000${context.endpointId}\u0000${frame.session_id}` : null;
       // 握手回调可同步触发附件交接；在 React 提交恢复 flags 前先关闭入口。
       sendReadyRef.current = false;
       startLive({ scope, headSeq: frame.head_seq, send: (request) => context.channel.send(request), onHistoryChanged: () => { void refreshHistory(); }, onBranchMismatch: () => {
@@ -1528,6 +1570,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const scope = timelineRuntimeRef.current.currentScope;
     if (channel && scope?.sessionId === pendingAction.sessionId && scope.channelId === channel.channelId) confirmConfiguration(channel);
   }, [connection, confirmConfiguration, pendingAction, pendingActionRef, timelineRuntimeRef]);
+  useLayoutEffect(() => {
+    const request = pendingAction?.withdrawRequest;
+    const context = channelContextRef.current;
+    if (pendingAction?.phase !== "unknown" || pendingActionRef.current !== pendingAction
+      || !context || request?.connectionGeneration !== context.generation) return;
+    // 回执或预期的 reset 丢失时，只重新读实际分支；绝不重发撤回或在新连接补回填。
+    invalidateTimelineScope();
+    restartSession("branch_changed");
+  }, [invalidateTimelineScope, pendingAction, pendingActionRef, restartSession]);
   useEffect(() => {
     if (stopRequest && stopHasEnded(stopRequest, timelineItems)) { setStopRequest(null); operationNotifications.clearStop(); }
   }, [operationNotifications, setStopRequest, stopRequest, timelineItems]);
@@ -1605,9 +1656,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       const contextBase = { generation, deviceId: sessionDeviceId, endpointId: sessionEndpointId, runtimeInstanceId: sessionRuntimeInstanceId, relay };
       let channel: PeerChannel | null = null;
       channel = new PeerChannel({ relay, endpoint: contextBase, channelId: sessionChannelIdRef.current,
-        canSend: (frame) => !blocksWritesRef.current({ ...contextBase, sessionId: "session_id" in frame ? frame.session_id : undefined })
-          || frame.type === "session_hello" || frame.type === "session_sync" || frame.type === "user_message_observed"
-          || frame.type === "file_close" || frame.type === "tool_details_close",
+        canSend: (frame) => {
+          if ((frame.type === "user_message" || frame.type === "queued_message_steer") && withdrawBlocksChat(pendingActionRef.current, generation)) return false;
+          return !blocksWritesRef.current({ ...contextBase, sessionId: "session_id" in frame ? frame.session_id : undefined })
+            || frame.type === "session_hello" || frame.type === "session_sync" || frame.type === "user_message_observed"
+            || frame.type === "file_close" || frame.type === "tool_details_close";
+        },
         onFrame: (frame) => {
         if (channel) handleServerFrame(frame, { ...contextBase, channel });
       }, onMalformed: reportProtocolFailure });
@@ -1682,7 +1736,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const scope = timelineRuntimeRef.current.currentScope;
     if (scope && blocksWritesRef.current(scope)) return "not-handled";
     const outcome = submitMessage({ text, clientRequestId, scope, channel: channelRef.current, online: connectionRef.current === "online",
-      historyOpen: selectedHistoryRef.current !== null, reloadPending: reloadBlocksChat(pendingActionRef.current),
+      historyOpen: selectedHistoryRef.current !== null,
+      reloadPending: reloadBlocksChat(pendingActionRef.current) || withdrawBlocksChat(pendingActionRef.current, connectionGenerationRef.current),
       runtime: timelineRuntimeRef.current, queueExpected: !clientRequestId && piWorkingRef.current, following: followingNow,
       capture: captureOwnSend, follow: followOwnSend, apply: applyTimelineChange, onSent: beginFirstOutput,
       onPrepareError: (error) => { prepareReported = true; reportSessionFailure(error instanceof PendingCapacityError ? error.message
@@ -1744,7 +1799,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (isSwitchPending() || launchRef.current || !sendReadyRef.current || timelineRuntimeRef.current.replacing) return false;
     if ((!text && attachmentComposer.snapshot().items.length === 0) || !scope || blocksWritesRef.current(scope) || !channel || connectionRef.current !== "online" || selectedHistoryRef.current !== null || channel.closed || attachmentComposer.snapshot().active) return false;
     setError(null);
-    if (reloadBlocksChat(pendingActionRef.current)) return false;
+    if (reloadBlocksChat(pendingActionRef.current) || withdrawBlocksChat(pendingActionRef.current, connectionGenerationRef.current)) return false;
     const reload = parseSessionReloadCommand(draft);
     if (reload !== null) {
       if (reload === "usage") operationNotifications.notify(getMessages().operationFeedback.reloadUsage, { kind: "info", sessionScoped: true });
@@ -1963,7 +2018,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const scope = runtime.currentScope;
     const channel = channelRef.current;
     if (launchRef.current || !scope || blocksWritesRef.current(scope) || !channel || channel.closed || connectionRef.current !== "online" || selectedHistoryRef.current
-      || reloadBlocksChat(pendingActionRef.current)) return;
+      || reloadBlocksChat(pendingActionRef.current) || withdrawBlocksChat(pendingActionRef.current, connectionGenerationRef.current)) return;
     const pending = runtime.findPendingOrUnknown(clientRequestId);
     if (!pending || pending.delivery !== "failed" || !pending.deliveryFailure?.retryable) return;
     if (pending.attachments?.length) {
@@ -2155,9 +2210,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     return true;
   }, [addAttachmentFiles, attachmentComposer, draftKey]);
   useLayoutEffect(() => { restoreQueuedRef.current = restoreQueuedMessages; }, [restoreQueuedMessages]);
-  const { requestConfirmation, closeBackgroundOverlay, finishConfirmationTransition } = useConfirmationOverlay(setConfirmAction, setConfirmError, confirmPendingRef);
+  const { requestConfirmation, isConfirmationOpen, focusAfterConfirmation, closeBackgroundOverlay, finishConfirmationTransition } =
+    useConfirmationOverlay(setConfirmAction, setConfirmError, confirmPendingRef);
   const confirmRequestedAction = useCallback(async () => {
-    if (!confirmAction || confirmPendingRef.current) return;
+    if (!confirmAction || confirmAction.kind === "withdraw-message" || confirmPendingRef.current) return;
     if (confirmAction.kind === "leave-attachments" && confirmNavigationSourceRef.current !== navigationSourceRef.current) {
       setConfirmAction(null);
       return;
@@ -2531,7 +2587,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       || !row.slot?.runtime_instance_id || row.endpoint?.endpoint_id !== row.slotId || row.endpoint.runtime_instance_id !== row.slot.runtime_instance_id
       || !discovered || launcher.busy || launchAttempt || switching || blocksSessionWrites({ deviceId: row.deviceId,
         endpointId: row.slotId, runtimeInstanceId: row.slot.runtime_instance_id, sessionId: row.sessionId })) return null;
-    if (findRuntimeRow(row) && (pendingAction || stopRequest || !currentLiveSessionOnline || row.sessionId !== liveSession?.sessionId)) return null;
+    if (findRuntimeRow(row) && ((pendingAction?.action === "session_message_withdraw" ? blockingSessionAction(pendingAction) : pendingAction)
+      || stopRequest || !currentLiveSessionOnline || row.sessionId !== liveSession?.sessionId)) return null;
     return { deviceId: row.deviceId, endpointId: row.slotId, runtimeInstanceId: row.slot.runtime_instance_id,
       sessionId: row.sessionId, generation: relayConnectionGeneration, controlRuntimeId: discovered.controlRuntimeId };
   };
@@ -2621,6 +2678,44 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const projectedLaunch = coldLaunch ?? fallbackLaunch?.cold;
   const launchPayload = coldLaunch ? launchAttempt : fallbackLaunch?.fallback;
   const optimisticMessage = projectedLaunch && launchPayload ? coldLaunchMessage(projectedLaunch, launchPayload.text) : null;
+  const withdrawBlocksSending = withdrawBlocksChat(pendingAction);
+  const canWithdraw = !coldLaunch && !launchAttempt && !selectedHistory && !offlineKey && !exitedDisplay && !detachedLive && !stopPending && !liveReadOnly
+    && currentLiveSessionOnline && toolDetailsSupported;
+  const withdrawDisabled = !sendReady || switching || withdrawBlocksSending || blockingSessionAction(pendingAction) !== null;
+  const getWithdrawBinding = (target: MessageWithdrawTarget) => {
+    if (!canWithdraw || withdrawDisabled || isSwitchPending() || launchRef.current || !sendReadyRef.current || timelineRuntimeRef.current.replacing
+      || !toolDetailsSupportedRef.current || helloRequestRef.current !== null || blockingSessionAction(pendingActionRef.current)) return null;
+    const channel = channelRef.current;
+    const scope = channel && getCurrentLiveScope(channel);
+    if (!channel || channel.closed || !scope || scope.sessionId !== target.sessionId || blocksWritesRef.current(scope)) return null;
+    const connectionGeneration = connectionGenerationRef.current;
+    const key = JSON.stringify([scope.deviceId, scope.endpointId, scope.runtimeInstanceId, scope.sessionId]);
+    return key === draftKeyRef.current ? { channel, scope, connectionGeneration, draftKey: key } : null;
+  };
+  const requestWithdraw = (target: MessageWithdrawTarget, origin: HTMLButtonElement) => {
+    const binding = getWithdrawBinding(target);
+    if (!binding || isConfirmationOpen() || confirmPendingRef.current) return;
+    requestConfirmation({ ...target, kind: "withdraw-message", connectionGeneration: binding.connectionGeneration }, origin);
+  };
+  const confirmWithdraw = (action: WithdrawConfirmation) => {
+    setConfirmAction(null);
+    const binding = getWithdrawBinding(action);
+    if (!binding || binding.connectionGeneration !== action.connectionGeneration) return;
+    const { channel, scope, connectionGeneration, draftKey } = binding;
+    const requestId = id();
+    const type = "session_message_withdraw";
+    operationNotifications.clearAction(type);
+    setPendingAction({ id: requestId, sessionId: scope.sessionId, action: type, phase: "pending", startedAt: Date.now(),
+      withdrawRequest: { sessionId: scope.sessionId, messageId: action.messageId, text: action.text, channelId: scope.channelId, connectionGeneration, draftKey } });
+    if (!channel.send({ protocol_version: 2, type, id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, message_id: action.messageId })) {
+      setPendingAction(null);
+      operationNotifications.show(actionSendFailureFeedback(type));
+      return;
+    }
+    // 交接只发生在确认退出时，不随 Host 回执或重握手再次抢焦点。
+    focusAfterConfirmation(() => navigationSourceRef.current === navigationSource && draftKeyRef.current === draftKey && !isSwitchPending()
+      ? document.querySelector<HTMLTextAreaElement>(".pwa-workspace-view .pwa-composer-input:not([readonly])") : null);
+  };
   const liveItems = coldLaunch && optimisticMessage ? [optimisticMessage] : timelineItems
     .filter((item): boolean => !isQueuedMessage(item) && belongsToShownSession(item));
   if (!coldLaunch && optimisticMessage) liveItems.push(optimisticMessage);
@@ -2645,7 +2740,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     compacting={!coldLaunch && compactingNow} notices={coldLaunch ? undefined : compactionLedger.notices} onReadingChange={onToolReading}
     loading={showLiveSkeleton && (sessionLoading || sessionSkeletonVisible)}
     skeletonVisible={showLiveSkeleton && sessionSkeletonVisible} topNotice={!coldLaunch && sessionSwitched ? t.workspace.sessionSwitched : null}
-    onRetryFailed={retryMessage} onCheckStatus={coldLaunch ? checkColdLaunch : toolDetailsSupported ? checkDeliveryStatus : undefined} />;
+    onRetryFailed={retryMessage} onCheckStatus={coldLaunch ? checkColdLaunch : toolDetailsSupported ? checkDeliveryStatus : undefined}
+    onWithdrawMessage={canWithdraw ? requestWithdraw : undefined} withdrawDisabled={withdrawDisabled} />;
   const recoveryComposer = offlineRow && (offlineRow.canResume && selectedRow?.canResume || offlineRow.stopPending) ? <LaunchComposer
     draft={drafts[resumeDraftKey(offlineRow)] ?? ""} onDraftChange={(value) => setDraftFor(resumeDraftKey(offlineRow), value)}
     onSend={() => { if (!isSwitchPending()) resumeRow(offlineRow, true); }}
@@ -2726,10 +2822,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         {!coldLaunch ? <PwaMessageActions inlinePanelActive={(inlinePanel.scopeKey === draftKey && inlinePanel.active) || activeQueueScope === draftKey} show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} /> : null}
         {!coldLaunch && showMinimalSessionControls ? <MinimalSessionControls key={liveSourceKey} online currentModel={currentModel} modelPending={pendingAction?.action === "model_set" ? pendingAction.phase : null} modelFeedback={modelFeedback} pingState={pingState} onSetModel={(provider, modelId) => sendCommandAction({ action: "model_set", provider, modelId })} onPing={sendPing} /> : null}
         <MessageComposer onInlinePanelActiveChange={onInlinePanelActiveChange} launchPending={Boolean(launchAttempt && (!coldLaunch || coldLaunch.phase === "launching"))} readOnly={Boolean(coldLaunch)} menuScopeKey={draftKey}
-          queuedDrawer={!coldLaunch && toolDetailsSupported ? <QueuedMessagesPanel items={timelineItems} onCommit={reportQueueCommit} onActiveChange={onQueuedDrawerActiveChange} isOnline={connection === "online" && !reloadBlocksChat(pendingAction)} isWorking={piWorking} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null}
+          queuedDrawer={!coldLaunch && toolDetailsSupported ? <QueuedMessagesPanel items={timelineItems} onCommit={reportQueueCommit} onActiveChange={onQueuedDrawerActiveChange} isOnline={connection === "online" && !reloadBlocksChat(pendingAction) && !withdrawBlocksSending} isWorking={piWorking} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null}
           attachments={coldLaunch ? [] : attachments.items} canAttach={canAttach} sendingAttachments={!coldLaunch && attachments.snapshot.active}
           attachmentNotice={coldLaunch ? null : attachments.notice} operationHint={coldLaunch || showReloadConnectionHint ? null : workspaceHint ?? operationNotice ?? composerRetryHint ?? composerRecoveryHint ?? resumeDraftHint}
-          connectionHint={coldLaunch ? null : composerConnectionHint} sendReady={!switching && !coldLaunch && sendReady} isOnline={!coldLaunch && connection === "online"} isWorking={!coldLaunch && piWorking}
+          connectionHint={coldLaunch ? null : composerConnectionHint} sendReady={!switching && !coldLaunch && sendReady && !withdrawBlocksSending} isOnline={!coldLaunch && connection === "online"} isWorking={!coldLaunch && piWorking}
           canStop={!coldLaunch && canStop} stopping={stopRequest?.unknown === false} draft={coldLaunch ? "" : draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask}
           onAddFiles={addAttachmentFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} commandModels={models} commandModelsStatus={modelsStatus}
           commandCurrentModel={coldLaunch ? composerLaunchModel : currentModel} commandCurrentModelFallback={coldLaunch ? null : modelFallback}
@@ -2773,7 +2869,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     {renameSession ? <RenameSessionDialog initialName={renameSession.initialName} focusOrigin={renameSession.origin}
       onSave={(name) => renameSessionOnHost(renameSession.scope, name)} onClose={() => setRenameSession(null)} /> : null}
     <PairingDialog opened={pairing.state !== "idle"} connecting={pairing.state === "pairing"} error={pairing.error} onSubmit={(code) => { void pairing.pairFromCode(code); }} onClearError={pairing.clearError} onClose={pairing.close} focusOrigin={pairingFocusOrigin} focusFallbackSelectors={[".pwa-session-trigger"]} />
-    <ConfirmActionDialog action={confirmAction?.kind === "remove-pairing" ? { kind: "remove-pairing", label: confirmAction.label } : confirmAction} fetchingFiles={fileView.active && (confirmAction?.kind !== "remove-pairing" || activeDeviceId === confirmAction.device.id)} pending={confirmPending} error={confirmError} onConfirm={() => { void confirmRequestedAction(); }} onClose={() => { if (!confirmPendingRef.current) { setConfirmAction(null); setConfirmError(null); } }} onExitTransitionEnd={finishConfirmationTransition} /></>} closeBackgroundOverlay={closeBackgroundOverlay}>
+    <ConfirmActionDialog action={confirmAction?.kind === "remove-pairing" ? { kind: "remove-pairing", label: confirmAction.label }
+      : confirmAction?.kind === "withdraw-message" ? { kind: "withdraw-message", running: piWorking || canStop } : confirmAction}
+      fetchingFiles={fileView.active && confirmAction?.kind !== "withdraw-message" && (confirmAction?.kind !== "remove-pairing" || activeDeviceId === confirmAction.device.id)}
+      pending={confirmPending} error={confirmError} onConfirm={() => { if (confirmAction?.kind === "withdraw-message") confirmWithdraw(confirmAction); else void confirmRequestedAction(); }}
+      onClose={() => { if (!confirmPendingRef.current) { setConfirmAction(null); setConfirmError(null); } }}
+      onExitTransitionEnd={finishConfirmationTransition} /></>} closeBackgroundOverlay={closeBackgroundOverlay}>
       <SessionWorktreeContext current={coldLaunch ? null : titleRow} sessions={[...displayedOnline, ...displayedOffline]}
         items={selectedHistory ? timelineItems : liveItems} onSelect={selectRow}>
         {mainContent}

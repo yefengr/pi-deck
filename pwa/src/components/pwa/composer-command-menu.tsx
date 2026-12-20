@@ -56,7 +56,7 @@ export function ComposerCommandMenuPanel({
       {showReload ? <ComposerPanelItem className="pwa-command-row" disabled={disabled} leftSection={<RefreshCw size={16} />} onClick={onReloadSession}>
         <span className="pwa-command-copy"><code>/{SESSION_RELOAD_COMMAND}</code><small>{c.reloadSession}</small></span>
       </ComposerPanelItem> : null}
-      {showName ? <ComposerPanelItem className="pwa-command-row" disabled={!isOnline || pendingAction === "session_reload" || !canInsert || !onSelect} leftSection={<Pencil size={16} />} onClick={() => onSelect?.(SESSION_NAME_COMMAND)}>
+      {showName ? <ComposerPanelItem className="pwa-command-row" disabled={!isOnline || pendingAction === "session_reload" || pendingAction === "session_message_withdraw" || !canInsert || !onSelect} leftSection={<Pencil size={16} />} onClick={() => onSelect?.(SESSION_NAME_COMMAND)}>
         <span className="pwa-command-copy"><code>/name</code><small>{t.chat.renameSession}</small></span>
       </ComposerPanelItem> : null}
     </div> : null}

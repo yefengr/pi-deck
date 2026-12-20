@@ -342,6 +342,11 @@ export function loginConversationWithFollowups() {
     turn(SESSION, DEMO_BASE_MS + index * MINUTE, question, reply, true, 3 * (index + 1)))];
 }
 
+export const WITHDRAW_QUESTION = "也看一下网关超时日志的分布。";
+export function messageWithdrawConversation() {
+  return loginConversationWithFollowups().slice(0, 9);
+}
+
 export function emitLoginReply(channel: DemoChannel, eventSeq: number, text: string) {
   const scope = { session_id: SESSION, leaf_id: LEAF };
   const eventId = `login-output-${eventSeq}`;

@@ -1,0 +1,371 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { decodeServerFrameV2, PUBLISHED_FILE_TYPE, SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY } from '@pi-deck/protocol/session';
+import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+
+function inner(packet) {
+  return packet.type === 'route' && packet.purpose === 'session' ? decodeServerFrameV2(Buffer.from(packet.ct, 'base64')) : undefined;
+}
+
+async function connect(t, f) {
+  const owner = await Client.connect(f.server.port, 'owner');
+  t.after(() => owner.close());
+  const { generation } = await pair(f, owner);
+  await subscribe(owner, f.device);
+  return { owner, generation };
+}
+
+async function world(t, { configureFixture, ...options } = {}) {
+  const f = await fixture(t, options);
+  await configureFixture?.(f);
+  const project = await f.cli('project', 'add', f.project);
+  await f.host();
+  await eventually(async () => (await f.cli('status')).relay_online);
+  const { owner, generation } = await connect(t, f);
+  const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
+  assert.ok(slot);
+  const first = endpoint(f, slot, owner, 'first');
+  return { f, slot, first, second: async () => endpoint(f, slot, (await connect(t, f)).owner, 'second'),
+    entries: () => readFileSync(f.state().slots.find(({ slot_id }) => slot_id === slot.slot_id).sessionPath, 'utf8').trim().split('\n').map(JSON.parse) };
+}
+
+function endpoint(f, slot, owner, channel_id) {
+  const request = (type, fields = {}) => sessionFrame(slot, type, { channel_id, ...fields });
+  const send = (frame, options) => session(owner, f, slot, frame, options);
+  const pull = async (match, timeout = 8000) => inner(await owner.next((packet) => {
+    const frame = inner(packet);
+    return frame && match(frame);
+  }, timeout));
+  const reply = (query) => pull((frame) => frame.in_reply_to === query.id);
+  const reset = (frame) => frame.type === 'reset' && frame.target_channel_id === channel_id && frame.reason === 'branch_changed';
+  const hello = () => send(request('session_hello', { tool_details: 1 }));
+  const message = (text, leaf_id, fields) => request('user_message', { text, leaf_id, client_request_id: randomUUID(), ...fields });
+  const end = ({ group_id }) => pull((frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === group_id);
+  const submit = async (text, leaf_id, fields) => {
+    const msg = message(text, leaf_id, fields);
+    assert.equal((await send(msg)).status, 'received');
+    const receipt = await reply(msg);
+    assert.equal(receipt.status, 'committed');
+    return { msg, receipt };
+  };
+  const start = async (message_id, leaf_id) => {
+    const query = request('session_message_withdraw', { message_id, leaf_id });
+    assert.partialDeepStrictEqual(await send(query), { type: 'action_ok', action: 'session_message_withdraw', phase: 'accepted', message_id });
+    return query;
+  };
+  const done = async (query, draft, { maxBytes } = {}) => {
+    const terminal = await pull((frame) => frame.in_reply_to === query.id || reset(frame));
+    assert.partialDeepStrictEqual(terminal, { type: 'action_ok', action: 'session_message_withdraw', phase: 'completed',
+      target_channel_id: channel_id, in_reply_to: query.id, session_id: slot.session_id, message_id: query.message_id });
+    assert.deepEqual(terminal.draft, draft);
+    if (maxBytes !== undefined) assert.ok(Buffer.byteLength(JSON.stringify(terminal)) < maxBytes);
+    const changed = await pull(reset);
+    assert.equal(changed.session_id, slot.session_id);
+    return changed;
+  };
+  const history = async (leaf_id) => {
+    const query = request('session_sync', { leaf_id, before: null });
+    const events = [];
+    assert.equal(await send(query, { awaitResult: false }), 'accepted');
+    for (let index = 0; index < 20; index++) {
+      const chunk = await reply(query);
+      assert.equal(chunk.type, 'session_history_chunk');
+      events.push(...chunk.events);
+      if (chunk.final_chunk) return events;
+    }
+    assert.fail('History missing terminal chunk');
+  };
+  const resource = (type, fields = {}) => send({ protocol_version: 2, type, id: randomUUID(), channel_id, session_id: slot.session_id, ...fields });
+  return { owner, request, send, pull, reply, reset, hello, message, end, submit, start, done, history, resource };
+}
+
+const plain = { attachments_unavailable: false };
+const userEvent = (events, id) => events.find(({ kind, message_id }) => kind === 'user' && message_id === id);
+const users = (events) => events.filter(({ kind }) => kind === 'user').map(({ message_id }) => message_id);
+
+test('真实 Host 撤回最后、中间、首条，按新分支发送并保留原生旧分支', async (t) => {
+  const contexts = [];
+  const { first, entries, slot } = await world(t, { modelToolCall: (body) => { contexts.push(JSON.stringify(body.messages)); } });
+  let { leaf_id: leaf } = await first.hello();
+  const delivered = [];
+  for (const text of ['withdraw-alpha', 'withdraw-beta', 'withdraw-gamma']) {
+    const delivery = await first.submit(text, leaf);
+    delivered.push(delivery);
+    leaf = (await first.end(delivery.receipt)).leaf_id;
+  }
+  const [alpha, beta, gamma] = delivered.map(({ receipt }) => receipt.message_id);
+  const nativeBefore = entries();
+  const gammaNative = nativeBefore.find((entry) => entry.type === 'message' && JSON.stringify(entry.message).includes('withdraw-gamma') && entry.message.role === 'user');
+  assert.ok(gammaNative);
+  for (const message_id of [gammaNative.id, 'missing-message']) {
+    assert.partialDeepStrictEqual(await first.send(first.request('session_message_withdraw', { message_id, leaf_id: leaf })),
+      { type: 'action_error', error: SESSION_WITHDRAW_INVALID_TARGET });
+  }
+  const initial = await first.history(leaf);
+  assert.deepEqual(users(initial), [alpha, beta, gamma]);
+  for (const { receipt, msg } of delivered) assert.deepEqual(userEvent(initial, receipt.message_id).blocks, [{ type: 'text', text: msg.text }]);
+  const rewind = async (id, retained) => {
+    const changed = await first.done(await first.start(id, leaf), plain);
+    assert.equal(await first.send(first.request('ping', { leaf_id: changed.leaf_id }), { awaitResult: false }), 'accepted');
+    assert.equal((await first.pull(first.reset)).leaf_id, changed.leaf_id);
+    const ready = await first.hello();
+    assert.equal(ready.session_id, slot.session_id);
+    assert.equal(ready.leaf_id, changed.leaf_id);
+    assert.deepEqual(users(await first.history(ready.leaf_id)), retained);
+    leaf = ready.leaf_id;
+  };
+  await rewind(gamma, [alpha, beta]);
+  const edited = await first.submit('withdraw-edited', leaf);
+  leaf = (await first.end(edited.receipt)).leaf_id;
+  assert.match(contexts.at(-1), /withdraw-alpha.*withdraw-beta.*withdraw-edited/);
+  assert.doesNotMatch(contexts.at(-1), /withdraw-gamma/);
+  await rewind(beta, [alpha]);
+  await rewind(alpha, []);
+  const afterFirst = await first.submit('withdraw-root-edit', leaf);
+  await first.end(afterFirst.receipt);
+  assert.match(contexts.at(-1), /withdraw-root-edit/);
+  assert.doesNotMatch(contexts.at(-1), /withdraw-alpha|withdraw-beta|withdraw-gamma|withdraw-edited/);
+  const nativeAfter = entries();
+  assert.deepEqual(nativeAfter.slice(0, nativeBefore.length), nativeBefore);
+  const byId = new Map(nativeAfter.map((entry) => [entry.id, entry]));
+  const editedNative = nativeAfter.find((entry) => entry.type === 'message' && entry.message.role === 'user'
+    && JSON.stringify(entry.message.content).includes('withdraw-edited'));
+  assert.ok(editedNative);
+  const ancestry = new Set();
+  for (let entry = editedNative; entry; entry = byId.get(entry.parentId)) ancestry.add(entry.id);
+  assert.ok(ancestry.has(gammaNative.parentId));
+  assert.ok(!ancestry.has(gammaNative.id));
+});
+
+test('拒绝跨 Owner 排队但不停止当前轮；排队清除后等待停机、追加旧叶，再定向回填和重同步', async (t) => {
+  const { f, first, second } = await world(t);
+  const other = await second();
+  const ready = await first.hello();
+  await other.hello();
+  const held = await first.submit('fixture-hold withdraw running', ready.leaf_id);
+  await eventually(() => f.inputs[0]?.release);
+  const pending = other.message('queued by other owner', ready.leaf_id);
+  assert.equal((await other.send(pending)).status, 'received');
+  assert.partialDeepStrictEqual(await first.send(first.request('session_message_withdraw', { leaf_id: ready.leaf_id, message_id: held.receipt.message_id })),
+    { type: 'action_error', error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY });
+  assert.equal(f.inputs[0].outputClosed, false);
+  assert.equal((await other.send(other.request('queued_message_clear', { target_id: pending.client_request_id, leaf_id: ready.leaf_id }))).status, 'cancelled');
+  const query = await other.start(held.receipt.message_id, held.receipt.leaf_id);
+  const oldEnd = await first.end(held.receipt);
+  assert.notEqual(oldEnd.leaf_id, held.receipt.leaf_id);
+  assert.equal(oldEnd.event.status, 'interrupted');
+  await eventually(() => f.inputs[0].outputClosed);
+  const changed = await other.done(query, plain);
+  const observer = await first.pull((frame) => first.reset(frame) || frame.in_reply_to === query.id);
+  assert.ok(first.reset(observer), '其他 Owner 只收到重同步');
+  assert.equal(observer.leaf_id, changed.leaf_id);
+  assert.equal(f.inputs.length, 1);
+});
+
+const gatedTree = `
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+export default (pi) => pi.on('session_before_tree', async ({ preparation, signal }, ctx) => {
+  writeFileSync(join(ctx.cwd, 'tree-enter'), String(preparation.userWantsSummary));
+  for (let i = 0; i < 200; i++) {
+    if (signal.aborted) writeFileSync(join(ctx.cwd, 'tree-abort'), 'observed');
+    if (existsSync(join(ctx.cwd, 'tree-release'))) return { cancel: existsSync(join(ctx.cwd, 'tree-cancel')) };
+    await delay(20);
+  }
+  return { cancel: true };
+});`;
+
+test('原生扩展可取消；导航期间拒绝新投递；重握手后撤销协议回填但其他端跟随实际分支', async (t) => {
+  const { f, first, second } = await world(t, { extension: gatedTree });
+  const other = await second();
+  const ready = await first.hello(); await other.hello();
+  const delivery = await first.submit('withdraw hook cancellation', ready.leaf_id);
+  const { leaf_id: leaf } = await first.end(delivery.receipt);
+  const enter = join(f.project, 'tree-enter');
+  const release = join(f.project, 'tree-release');
+  const cancel = join(f.project, 'tree-cancel');
+  const query = await first.start(delivery.receipt.message_id, leaf);
+  try {
+    await eventually(() => existsSync(enter));
+    assert.equal(readFileSync(enter, 'utf8'), 'false');
+    assert.partialDeepStrictEqual(await other.send(other.message('must not start during tree hook', leaf)),
+      { type: 'user_message_status', status: 'rejected', code: 'unavailable' });
+    writeFileSync(cancel, 'cancel');
+  } finally { writeFileSync(release, 'release'); }
+  const cancelled = await first.pull((frame) => frame.in_reply_to === query.id || first.reset(frame));
+  assert.partialDeepStrictEqual(cancelled, { type: 'action_ok', phase: 'cancelled', message_id: delivery.receipt.message_id });
+  assert.deepEqual(users(await other.history(leaf)), [delivery.receipt.message_id]);
+  for (const path of [enter, release, cancel]) rmSync(path);
+  const obsolete = await first.start(delivery.receipt.message_id, leaf);
+  try {
+    await eventually(() => existsSync(enter));
+    assert.equal((await first.hello()).leaf_id, leaf);
+    await eventually(() => existsSync(join(f.project, 'tree-abort')));
+  } finally { writeFileSync(release, 'release'); }
+  await other.pull(other.reset);
+  const reset = await first.pull((frame) => first.reset(frame) || frame.in_reply_to === obsolete.id);
+  assert.ok(first.reset(reset));
+  assert.deepEqual(users(await other.history((await other.hello()).leaf_id)), []);
+});
+
+const gatedPostTree = `
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+export default (pi) => pi.on('session_tree', async (_event, ctx) => {
+  writeFileSync(join(ctx.cwd, 'post-tree-enter'), 'entered');
+  for (let i = 0; i < 400 && !existsSync(join(ctx.cwd, 'post-tree-release')); i++) await delay(20);
+});`;
+
+test('后置树钩子等待时 ping 和历史不会抢先 reset，也不阻塞写请求立即被拒绝', async (t) => {
+  const { f, first, second, entries } = await world(t, { extension: gatedPostTree });
+  const other = await second();
+  const ready = await first.hello(); await other.hello();
+  const sent = await first.submit('withdraw post-tree gating', ready.leaf_id);
+  const { leaf_id } = await first.end(sent.receipt);
+  const query = await first.start(sent.receipt.message_id, leaf_id);
+  try {
+    await eventually(() => existsSync(join(f.project, 'post-tree-enter')));
+    const during = async (type, fields) => {
+      const request = first.request(type, fields);
+      assert.equal(await first.send(request, { awaitResult: false }), 'accepted');
+      const reply = await first.pull((frame) => first.reset(frame) || frame.in_reply_to === request.id, 2500);
+      assert.ok(!first.reset(reply), `${type} 抢先触发旧通道 reset`);
+      return reply;
+    };
+    assert.equal((await during('ping', { leaf_id })).type, 'pong');
+    assert.partialDeepStrictEqual(await during('session_sync', { leaf_id, before: null }),
+      { type: 'protocol_error', message: SESSION_WITHDRAW_BUSY });
+    assert.partialDeepStrictEqual(await during('session_sync', { leaf_id: null, before: 2000 }),
+      { type: 'protocol_error', message: SESSION_WITHDRAW_BUSY });
+    assert.partialDeepStrictEqual(await other.send(other.message('post-tree must never execute', leaf_id)),
+      { type: 'user_message_status', status: 'rejected', code: 'unavailable' });
+    assert.partialDeepStrictEqual(await during('session_message_withdraw', { leaf_id, message_id: sent.receipt.message_id }),
+      { type: 'action_error', error: SESSION_WITHDRAW_BUSY });
+  } finally { writeFileSync(join(f.project, 'post-tree-release'), 'release'); }
+  await first.done(query, plain);
+  await other.pull(other.reset);
+  assert.equal(f.inputs.length, 1);
+  assert.ok(!entries().some(({ type, message }) => type === 'message' && JSON.stringify(message.content).includes('post-tree must never execute')));
+});
+
+test('400 KiB 合法正文保留正式安全投影，轻量撤回终态可经现有推送链路承载', async (t) => {
+  const { first } = await world(t, { configureFixture: ({ agentDir }) => {
+    const path = join(agentDir, 'models.json');
+    const models = JSON.parse(readFileSync(path, 'utf8'));
+    models.providers.fixture.models[0].contextWindow = 1024 * 1024;
+    writeFileSync(path, JSON.stringify(models));
+  } });
+  const { leaf_id } = await first.hello();
+  const text = 'x'.repeat(400 * 1024);
+  const sent = await first.submit(text, leaf_id);
+  const end = await first.end(sent.receipt);
+  assert.deepEqual(userEvent(await first.history(end.leaf_id), sent.receipt.message_id).blocks, [{ type: 'text', text }]);
+  await first.done(await first.start(sent.receipt.message_id, end.leaf_id), plain, { maxBytes: 1024 });
+  assert.deepEqual(users(await first.history((await first.hello()).leaf_id)), []);
+});
+
+test('撤回清理两位 Owner 的旧文件传输和共享额度，重新握手仍能打开保留分支的原件', async (t) => {
+  const { f, first, second } = await world(t);
+  const other = await second();
+  const path = join(f.project, 'phase3-sample.txt');
+  const content = 'fixture publication survives withdrawal';
+  writeFileSync(path, content);
+  const ready = await first.hello(); await other.hello();
+  const published = await first.submit('fixture-publish', ready.leaf_id);
+  const publishedEnd = await first.end(published.receipt);
+  const events = await first.history(publishedEnd.leaf_id);
+  const publication = events.find(({ kind, payload }) => kind === 'custom' && payload.custom_type === PUBLISHED_FILE_TYPE);
+  assert.ok(publication);
+  const open = (ep) => ep.resource('file_open', { publication_id: publication.event_id });
+  const transfers = [];
+  for (let i = 0; i < 8; i++) {
+    const ep = i % 2 === 0 ? first : other;
+    const opened = await open(ep);
+    assert.equal(opened.type, 'file_opened');
+    transfers.push({ ep, id: opened.transfer_id });
+  }
+  assert.partialDeepStrictEqual(await open(first), { type: 'file_error', code: 'busy' });
+  const removed = await first.submit('withdraw after publication', publishedEnd.leaf_id);
+  const removedEnd = await first.end(removed.receipt);
+  await first.done(await first.start(removed.receipt.message_id, removedEnd.leaf_id), plain);
+  await other.pull(other.reset);
+  await first.hello(); await other.hello();
+  for (const { ep, id } of transfers) {
+    assert.partialDeepStrictEqual(await ep.resource('file_read', { transfer_id: id, offset: 0 }),
+      { type: 'file_error', code: 'invalid_transfer', transfer_id: id });
+  }
+  const reopened = [];
+  for (const { ep } of transfers) {
+    const result = await open(ep);
+    assert.equal(result.type, 'file_opened');
+    reopened.push({ ep, id: result.transfer_id });
+  }
+  const chunk = await reopened[0].ep.resource('file_read', { transfer_id: reopened[0].id, offset: 0 });
+  assert.equal(chunk.type, 'file_chunk');
+  assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), content);
+  assert.equal(readFileSync(path, 'utf8'), content);
+});
+
+async function upload(ep, upload_scope, file_name, preview) {
+  const data = Buffer.from(`fixture file ${file_name}`);
+  const upload_id = randomUUID();
+  assert.equal((await ep.resource('attachment_begin', { upload_scope, upload_id, file_name, mime_type: preview ? 'image/jpeg' : 'text/plain', byte_length: data.length,
+    sha256: createHash('sha256').update(data).digest('hex'), ...(preview ? { preview } : {}) })).status, 'receiving');
+  assert.equal((await ep.resource('attachment_chunk', { upload_scope, upload_id, offset: 0, data_base64: data.toString('base64') })).status, 'receiving');
+  const result = await ep.resource('attachment_finish', { upload_scope, upload_id });
+  assert.equal(result.status, 'complete');
+  return result.attachment;
+}
+
+test('附件只回填发起 Owner 仍持有的合法引用，部分不可用和跨 Owner 均可继续导航', async (t) => {
+  const { f, first, second, entries } = await world(t);
+  const other = await second();
+  const ready = await first.hello(); await other.hello();
+  const { upload_scope } = await first.send(first.request('attachment_capabilities_request', { leaf_id: ready.leaf_id }));
+  const preview = { mime_type: 'image/jpeg', data: 'AA==', byte_length: 1, width: 1, height: 1 };
+  const { preview: keptPreview, ...kept } = await upload(first, upload_scope, 'kept.jpg', preview);
+  assert.deepEqual(keptPreview, preview);
+  const removed = await upload(first, upload_scope, 'removed.txt');
+  const text = 'public attachment draft';
+  const sent = await first.submit(text, ready.leaf_id, { attachment_ids: [kept.attachment_id, removed.attachment_id] });
+  const { leaf_id } = await first.end(sent.receipt);
+  const nativeEntry = entries().findLast((entry) => entry.type === 'message' && entry.message.role === 'user');
+  const nativeText = typeof nativeEntry.message.content === 'string' ? nativeEntry.message.content : nativeEntry.message.content.find(({ type }) => type === 'text').text;
+  const path = nativeText.split('\n').slice(1).map(JSON.parse).find(({ file_name }) => file_name === removed.file_name).path;
+  assert.ok(path.startsWith(f.scratch + '/'));
+  rmSync(path);
+  const projected = userEvent(await first.history(leaf_id), sent.receipt.message_id);
+  assert.deepEqual(projected.blocks, [{ type: 'text', text: `${text}\n${kept.file_name}\n${removed.file_name}` }]);
+  const user = await first.start(sent.receipt.message_id, leaf_id);
+  await first.done(user, { attachments_unavailable: true, attachments: { upload_scope, items: [kept] } });
+  await other.pull(other.reset);
+  const fresh = await first.hello(); await other.hello();
+  const resent = await first.submit(text, fresh.leaf_id, { attachment_ids: [kept.attachment_id] });
+  const resentEnd = await first.end(resent.receipt);
+  const foreign = await other.start(resent.receipt.message_id, resentEnd.leaf_id);
+  await other.done(foreign, { attachments_unavailable: true });
+  assert.ok(first.reset(await first.pull((frame) => first.reset(frame) || frame.in_reply_to === foreign.id)));
+  assert.equal(f.inputs.length, 2);
+});
+
+test('真实 Skill 回填使用展示投影，不下发原生路径和 Skill 文件内容', async (t) => {
+  const { f, first } = await world(t);
+  const skill = join(f.agentDir, 'skills', 'withdraw-fixture');
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: withdraw-fixture\ndescription: isolated fixture skill\n---\nPrivate fixture skill definition\n');
+  const ready = await first.hello();
+  assert.equal((await first.send(first.request('session_reload', { leaf_id: ready.leaf_id }))).phase, 'accepted');
+  await first.pull(({ type }) => type === 'session_reloaded');
+  const input = '/skill:withdraw-fixture with args';
+  const sent = await first.submit(input, ready.leaf_id);
+  const end = await first.end(sent.receipt);
+  assert.match(f.inputs[0].text, /Private fixture skill definition/);
+  const event = userEvent(await first.history(end.leaf_id), sent.receipt.message_id);
+  assert.deepEqual(event.blocks, [{ type: 'text', text: input }]);
+  await first.done(await first.start(sent.receipt.message_id, end.leaf_id), plain);
+});

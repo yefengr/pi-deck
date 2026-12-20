@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
@@ -9,7 +10,8 @@ export type ConfirmActionDialogAction =
   | { kind: "remove-pairing"; label: string }
   | { kind: "clear-local-data" }
   | { kind: "reset-settings" }
-  | { kind: "leave-attachments"; uploads?: boolean; files?: boolean };
+  | { kind: "leave-attachments"; uploads?: boolean; files?: boolean }
+  | { kind: "withdraw-message"; running: boolean };
 
 type ConfirmActionDialogProps = {
   action: ConfirmActionDialogAction | null;
@@ -32,6 +34,12 @@ type DialogCopy = {
 
 function dialogCopy(action: ConfirmActionDialogAction, t: Messages["confirm"], attachments: Messages["attachments"], files: Messages["files"]): DialogCopy {
   switch (action.kind) {
+    case "withdraw-message":
+      return {
+        title: t.withdrawTitle,
+        description: action.running ? `${t.withdrawBody} ${t.withdrawRunning}` : t.withdrawBody,
+        confirmLabel: t.withdrawConfirm, pendingLabel: t.withdrawConfirm, destructive: false,
+      };
     case "leave-attachments":
       if (action.files) return {
         title: action.uploads ? files.mixedLeaveTitle : files.leaveTitle,
@@ -68,7 +76,11 @@ function dialogCopy(action: ConfirmActionDialogAction, t: Messages["confirm"], a
 
 export function ConfirmActionDialog({ action, pending, error, onConfirm, onClose, onExitTransitionEnd, withinPortal = true, fetchingFiles = false }: ConfirmActionDialogProps) {
   const { t, locale } = useI18n();
-  const visibleAction = action ?? { kind: "clear-local-data" };
+  const running = action?.kind === "withdraw-message" ? action.running : null;
+  const [lastWithdrawRunning, setLastWithdrawRunning] = useState(running);
+  if (action && running !== lastWithdrawRunning) setLastWithdrawRunning(running);
+  // 退出过渡中仍显示已确认的操作，不在遮罩消失前换成清理数据文案。
+  const visibleAction = action ?? (lastWithdrawRunning === null ? { kind: "clear-local-data" } : { kind: "withdraw-message", running: lastWithdrawRunning });
   const copy = dialogCopy(visibleAction, t.confirm, t.attachments, t.files);
   // 危险确认是确认弹窗的最后一步，使用实心错误色；其余确认为主操作。
   const confirmButtonProps = copy.destructive ? { variant: "filled" as const, className: "pwa-danger-confirm" } : {};
@@ -92,7 +104,7 @@ export function ConfirmActionDialog({ action, pending, error, onConfirm, onClose
     portalProps={{ target: ".pwa-root" }}
     zIndex="var(--pwa-z-modal-top)"
     trapFocus
-    returnFocus
+    returnFocus={visibleAction.kind !== "withdraw-message" || !onExitTransitionEnd}
     onExitTransitionEnd={onExitTransitionEnd}
     closeOnClickOutside={!pending}
     closeOnEscape={!pending}

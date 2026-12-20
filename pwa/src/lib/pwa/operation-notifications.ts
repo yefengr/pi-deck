@@ -17,7 +17,8 @@ export type OperationFeedback =
   | "preference-save"
   | `${OperationAction}-error`
   | `${OperationAction}-send-failed`
-  | "stop-send-failed";
+  | "stop-send-failed"
+  | "withdraw-queue-not-empty";
 
 export type OperationNotificationController = {
   readonly store: NotificationsStore;
@@ -41,6 +42,7 @@ function operationAction(operation: OperationFeedback): OperationAction | "stop"
   if (operation === "registry-save") return null;
   if (operation === "preference-save") return "preference";
   if (operation === "stop-send-failed") return "stop";
+  if (operation === "withdraw-queue-not-empty") return "session_message_withdraw";
   return operation.split("-")[0] as OperationAction;
 }
 

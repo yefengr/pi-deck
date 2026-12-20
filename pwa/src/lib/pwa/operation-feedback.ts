@@ -1,7 +1,8 @@
 import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { TimelineViewItem } from "./timeline-runtime";
+import type { MessageWithdrawRequest } from "./message-withdraw";
 
-export type OperationAction = "session_compact" | "session_reload" | "model_set" | "thinking_set";
+export type OperationAction = "session_compact" | "session_reload" | "model_set" | "thinking_set" | "session_message_withdraw";
 export const OPERATION_CONFIRMATION_TIMEOUT_MS = 30_000;
 export type SubmittedCommandDraft = { key: string; version: number; connectionGeneration: number };
 export type PendingSessionAction = {
@@ -15,6 +16,7 @@ export type PendingSessionAction = {
   compactDraft?: SubmittedCommandDraft;
   /** 重载回执仅在发起时的连接代次有效，菜单操作不提交草稿。 */
   reloadRequest?: { connectionGeneration: number; draft?: SubmittedCommandDraft };
+  withdrawRequest?: MessageWithdrawRequest;
 };
 export type PendingStop = { id: string; groupId?: string; sessionId: string; leafId: string | null; startedAt: number; unknown: boolean; accepted?: boolean };
 export type CompactionActivity = { sessionId: string; status: "running" | "completed" | "failed" | "cancelled" | "unknown" };
@@ -40,6 +42,7 @@ type OperationHintMessages = {
   compactCancelled: string; compactFailed: string; unknown: string;
   configUnknown: string; stopUnknown: string;
   reloadingSession: string; reloadUnknown: string;
+  withdrawingMessage: string; withdrawUnknown: string;
 };
 
 /** 重载、停止与配置确认的提示；进行中的压缩由时间线负责。 */
@@ -51,6 +54,9 @@ export function operationHint(pending: PendingSessionAction | null, stop: Pendin
   if (pending.action === "session_reload") return pending.phase === "unknown"
     ? { text: messages.reloadUnknown, tone: "neutral", busy: false, transitionKey: "operation:reload-unknown" }
     : { text: messages.reloadingSession, tone: "running", busy: true, transitionKey: "operation:reload-pending" };
+  if (pending.action === "session_message_withdraw") return pending.phase === "unknown"
+    ? { text: messages.withdrawUnknown, tone: "neutral", busy: false, transitionKey: "operation:withdraw-unknown" }
+    : { text: messages.withdrawingMessage, tone: "running", busy: true, transitionKey: "operation:withdraw-pending" };
   if ((pending.action === "model_set" || pending.action === "thinking_set") && pending.phase === "unknown") {
     return { text: messages.configUnknown, tone: "neutral", busy: false, transitionKey: "operation:config-unknown" };
   }
@@ -66,6 +72,15 @@ export function compactionTerminalKind(activity: CompactionActivity | null): Com
 export function actionReply(pending: PendingSessionAction | null, frame: Extract<ServerFrame, { type: "action_ok" | "action_error" }>): PendingSessionAction | null {
   if (!pending || frame.in_reply_to !== pending.id || frame.action !== pending.action) return pending;
   if (pending.action === "session_reload" && (pending.phase === "unknown" || (frame.type === "action_ok" && frame.action === "session_reload" && frame.session_id !== pending.sessionId))) return pending;
+  if (pending.action === "session_message_withdraw") {
+    const request = pending.withdrawRequest;
+    if (!request || request.completed || pending.phase === "unknown" || frame.target_channel_id !== request.channelId) return pending;
+    if (frame.type === "action_error") return null;
+    if (frame.action !== "session_message_withdraw" || frame.session_id !== request.sessionId || frame.message_id !== request.messageId) return pending;
+    if (frame.phase === "cancelled") return null;
+    // completed 和 reset 是两帧；结果已消费，但新分支尚不可写。
+    return { ...pending, phase: "accepted", withdrawRequest: frame.phase === "completed" ? { ...request, completed: true } : request };
+  }
   if (frame.type === "action_error") return null;
   if (frame.action === "session_reload") return frame.phase === "accepted" ? { ...pending, phase: "accepted" } : null;
   if (frame.action === "session_compact") return frame.phase === "accepted" ? { ...pending, phase: "accepted" } : null;
@@ -76,9 +91,15 @@ export function reloadBlocksChat(pending: PendingSessionAction | null): boolean 
   return pending?.action === "session_reload" && pending.phase !== "unknown";
 }
 
-/** 重载结果未知只保留提示，不占用后续会话操作。 */
+export function withdrawBlocksChat(pending: PendingSessionAction | null, connectionGeneration?: number): boolean {
+  return pending?.action === "session_message_withdraw" && (pending.phase !== "unknown" || pending.withdrawRequest?.completed === true
+    || (connectionGeneration !== undefined && pending.withdrawRequest?.connectionGeneration === connectionGeneration));
+}
+
+/** 重载、撤回结果未知只保留提示，不占用后续会话操作。 */
 export function blockingSessionAction(pending: PendingSessionAction | null): OperationAction | null {
-  return pending?.action === "session_reload" && pending.phase === "unknown" ? null : pending?.action ?? null;
+  if (pending?.phase === "unknown" && (pending.action === "session_reload" || (pending.action === "session_message_withdraw" && !withdrawBlocksChat(pending)))) return null;
+  return pending?.action ?? null;
 }
 
 export type ExecutionSnapshot = Extract<ServerFrame, { type: "session_ready" | "execution_state" }>;

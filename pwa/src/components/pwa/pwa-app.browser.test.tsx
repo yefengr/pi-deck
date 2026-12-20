@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
 import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import { MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import { MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { OwnerKeyPair } from "@/lib/pi-deck/types";
@@ -15,7 +15,7 @@ import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
 import { DRAFT_STORAGE_KEY, readStoredDrafts, readStoredDraftMetadata } from "@/lib/pwa/draft-storage";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
-import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, type AttachmentDescriptor } from "@pi-deck/protocol/session";
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
@@ -817,6 +817,247 @@ test("/name reports usage or the confirmed name without sending a user message",
 function resetSession(channel: TestChannel) {
   channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
 }
+const WITHDRAW_MIDDLE = "The middle original question";
+const WITHDRAW_METADATA_TEXT = "  The displayed attachment message\n";
+const WITHDRAW_LARGE_PARTS = [`  ${"alpha beta note ".repeat(400 * 64)} `, " Second paragraph \n"];
+const WITHDRAW_LABEL = "Withdraw and edit";
+const WITHDRAWN_ATTACHMENT: AttachmentDescriptor = {
+  attachment_id: "existing-withdraw-file", file_name: "original.txt", mime_type: "text/plain", byte_length: 4, sha256: "a".repeat(64),
+};
+
+function withdrawRecords(channel: TestChannel, { large = false, metadata = false } = {}) {
+  const anchor = { session_id: SESSION, leaf_id: null };
+  for (const [index, text] of ["First question", WITHDRAW_MIDDLE, "Latest question"].entries()) {
+    const message_id = `withdraw-${index}`;
+    const middle = index === 1;
+    channel.emit({ ...anchor, protocol_version: 2, type: "timeline_event", event: {
+      ...anchor, kind: "user", status: "committed", delivery: "normal",
+      ...(middle && metadata ? { origin: "pwa", sender_ref: "self" } : { origin: "extension" }),
+      event_id: message_id, message_id, group_id: `group-${index}`, event_seq: index + 1, timestamp: index,
+      blocks: (middle && large ? WITHDRAW_LARGE_PARTS : [text]).map((part) => ({ type: "text", text: part })),
+    } });
+  }
+  if (!metadata) return;
+  const identity = { version: 1, client_request_id: "attachment-request", sender_ref: "self" };
+  for (const [index, payload] of [
+    { custom_type: ATTACHMENT_METADATA_TYPE, data: { ...identity, text: WITHDRAW_METADATA_TEXT, attachments: [WITHDRAWN_ATTACHMENT] } },
+    { custom_type: ATTACHMENT_MESSAGE_TYPE, data: { ...identity, message_id: "withdraw-1" } },
+  ].entries()) {
+    channel.emit({ ...anchor, protocol_version: 2, type: "timeline_event", event: {
+      ...anchor, event_id: `withdraw-custom-${index}`, event_seq: 4 + index, timestamp: 3 + index, kind: "custom", payload, truncated: false,
+    } });
+  }
+}
+
+async function withdrawTrigger() {
+  const row = () => document.querySelector<HTMLElement>('.pwa-user-row[data-viewport-row="withdraw-1"]');
+  const trigger = page.getByRole("button", { name: WITHDRAW_LABEL, exact: true }).nth(1);
+  await expect.element(trigger).toBeEnabled();
+  expect(trigger.element().closest(".pwa-user-row")).toBe(row());
+  return trigger;
+}
+
+async function beginWithdraw(screen: Awaited<ReturnType<typeof renderPwa>>, channel: TestChannel, large = false) {
+  const requests = () => channel.frames.filter((frame) => frame.type === "session_message_withdraw");
+  const count = requests().length;
+  const trigger = await withdrawTrigger();
+  // 大正文用 DOM 点击避免自动滚动改变历史读取锚点；键盘和可触摸入口由常规正文用例验证。
+  if (large) (trigger.element() as HTMLButtonElement).click();
+  else await trigger.click();
+  const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
+  await dialog.getByRole("button", { name: WITHDRAW_LABEL, exact: true }).click();
+  await expect.poll(() => requests().length).toBe(count + 1);
+  const request = requests().at(-1)!;
+  expect(request).toEqual({ protocol_version: 2, type: "session_message_withdraw", id: request.id,
+    channel_id: channel.channelId, session_id: SESSION, leaf_id: null, message_id: "withdraw-1" });
+  return { protocol_version: 2, type: "action_ok", action: "session_message_withdraw", in_reply_to: request.id,
+    target_channel_id: channel.channelId, session_id: request.session_id, message_id: request.message_id } as const;
+}
+
+function userWrites(channel: TestChannel) {
+  return channel.frames.filter((frame) => frame.type === "user_message" || frame.type === "attachment_begin");
+}
+
+test("a middle message from Pi has a keyboard-accessible withdrawal confirmation; cancelling sends nothing", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    withdrawRecords(channel);
+    const trigger = await withdrawTrigger();
+    channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "running-now", background_active: false });
+    const rect = trigger.element().getBoundingClientRect();
+    expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(44);
+    (trigger.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
+    await expect.element(dialog.getByText(/Later messages will stay on the old branch.*File changes and executed commands will not be undone/)).toBeVisible();
+    await expect.element(dialog.getByText(/The current task will stop first/)).toBeVisible();
+    expect(dialog.element().closest(".pwa-root")).not.toBeNull();
+    expect(dialog.element().closest(".pwa-user-row")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+    expect(channel.frames.filter((frame) => frame.type === "session_message_withdraw")).toEqual([]);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1280, 390])("withdraw hands off focus to the composer across an immediate reset at %ipx", async (width) => {
+  await page.viewport(width, 844);
+  const { screen, channel } = await enterSession(true);
+  try {
+    withdrawRecords(channel);
+    const input = screen.getByPlaceholder("Message your agent…");
+    const reply = await beginWithdraw(screen, channel);
+    channel.emit({ ...reply, phase: "completed", draft: { attachments_unavailable: false } });
+    resetSession(channel);
+    readySession(await waitForHello(1), true);
+    await expect.element(input).toHaveValue(WITHDRAW_MIDDLE);
+    await expect.element(input).toHaveFocus();
+  } finally { await screen.unmount(); }
+});
+
+test("withdraw lets the user move focus during the Host operation without stealing it back", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    withdrawRecords(channel);
+    const input = screen.getByPlaceholder("Message your agent…");
+    const other = screen.getByRole("button", { name: "Collapse sidebar", exact: true });
+    const reply = await beginWithdraw(screen, channel);
+    channel.emit({ ...reply, phase: "accepted" });
+    await expect.element(input).toHaveFocus();
+    (other.element() as HTMLButtonElement).focus();
+    await expect.element(other).toHaveFocus();
+    channel.emit({ ...reply, phase: "completed", draft: { attachments_unavailable: false } });
+    resetSession(channel);
+    readySession(await waitForHello(1), true);
+    await expect.element(input).toHaveValue(WITHDRAW_MIDDLE);
+    await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+    await expect.element(other).toHaveFocus();
+  } finally { await screen.unmount(); }
+});
+
+test.each(["empty", "existing text", "existing attachment", "typed while waiting", "expired scope", "unavailable", "metadata text", "large empty", "large existing attachment"] as const)(
+  "withdraw completed → reset restores only an untouched empty draft (%s)", async (mode) => {
+    const { screen, channel } = await enterSession(true);
+    const large = mode === "large empty" || mode === "large existing attachment";
+    const withExistingAttachment = mode === "existing attachment" || mode === "large existing attachment";
+    const withRestoredAttachment = mode === "empty" || mode === "large empty" || mode === "metadata text";
+    try {
+      withdrawRecords(channel, { large, metadata: mode === "metadata text" });
+      if (mode === "metadata text") await expect.element(screen.getByText(WITHDRAW_METADATA_TEXT.trim(), { exact: true })).toBeVisible();
+      replyAttachmentCapabilities(channel);
+      const input = screen.getByPlaceholder("Message your agent…");
+      const send = screen.getByRole("button", { name: "Send message", exact: true });
+      await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeEnabled();
+      if (mode === "empty") await input.fill("   ");
+      if (mode === "existing text") await input.fill("keep existing text");
+      if (withExistingAttachment) addColdFiles([new File(["file"], "keep.txt", { type: "text/plain" })]);
+      const reply = await beginWithdraw(screen, channel, large);
+      channel.emit({ ...reply, phase: "accepted" });
+      await expect.element(screen.getByText("Withdrawing message…", { exact: true })).toBeVisible();
+      await expect.element(send).toBeDisabled();
+      await expect.element(input).toHaveValue(mode === "existing text" ? "keep existing text" : mode === "empty" ? "   " : "");
+      if (mode === "typed while waiting") await input.fill("keep text entered while waiting");
+      const draft = { attachments_unavailable: mode === "unavailable",
+        ...(mode === "unavailable" ? {} : { attachments: { upload_scope: mode === "expired scope" ? "expired-lease" : "launch-lease", items: [WITHDRAWN_ATTACHMENT] } }) };
+      // 先验证不关联的回执，再在一次同步调用里收到完成帧及随后 reset。
+      channel.emit({ ...reply, phase: "completed", message_id: "withdraw-2", draft });
+      channel.emit({ ...reply, phase: "completed", in_reply_to: "old-request", draft });
+      channel.emit({ ...reply, phase: "completed", target_channel_id: "old-channel", draft });
+      await expect.element(send).toBeDisabled();
+      channel.emit({ ...reply, phase: "completed", draft });
+      resetSession(channel);
+      const next = await waitForHello(1);
+      expect(userWrites(channel)).toEqual([]);
+      await expect.element(send).toBeDisabled();
+      const retainedPrefix = mode === "empty" || large;
+      readySession(next, true, SESSION, undefined, retainedPrefix ? 1 : 0);
+      replyAttachmentCapabilities(next);
+      if (retainedPrefix) {
+        await vi.waitFor(() => expect(next.frames.some((frame) => frame.type === "session_sync")).toBe(true));
+        await expect.element(send).toBeDisabled();
+        const sync = next.frames.find((frame) => frame.type === "session_sync")!;
+        next.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: next.channelId,
+          in_reply_to: sync.id, chunk_index: 0, fragments: [], final_chunk: true, eos: true, events: [{
+            session_id: SESSION, leaf_id: null, kind: "user", origin: "extension", status: "committed", delivery: "normal",
+            event_id: "withdraw-0", message_id: "withdraw-0", group_id: "group-0", event_seq: 1, timestamp: 0,
+            blocks: [{ type: "text", text: "First question" }],
+          }] });
+        await expect.element(screen.getByRole("article").getByText("First question", { exact: true })).toBeVisible();
+      }
+      const expected = mode === "existing text" ? "keep existing text" : mode === "typed while waiting" ? "keep text entered while waiting"
+        : withExistingAttachment ? "" : large ? WITHDRAW_LARGE_PARTS.join("\n") : mode === "metadata text" ? WITHDRAW_METADATA_TEXT : WITHDRAW_MIDDLE;
+      const actual = () => (input.element() as HTMLTextAreaElement).value;
+      await expect.poll(() => actual().length).toBe(expected.length);
+      expect(actual() === expected).toBe(true);
+      await expect.element(send).toBeEnabled();
+      await expect.element(screen.getByText("Latest question", { exact: true })).not.toBeInTheDocument();
+      const restored = screen.getByRole("button", { name: "Remove original.txt", exact: true });
+      if (withRestoredAttachment) await expect.element(restored).toBeVisible();
+      else await expect.element(restored).not.toBeInTheDocument();
+      if (withExistingAttachment) await expect.element(screen.getByRole("button", { name: "Remove keep.txt", exact: true })).toBeVisible();
+      if (mode === "expired scope" || mode === "unavailable") await expect.element(screen.getByText(/The original attachments could not be restored/)).toBeVisible();
+      expect(userWrites(next)).toEqual([]);
+      if (mode === "empty") {
+        await expect.element(input).toHaveFocus();
+        await send.click();
+        await vi.waitFor(() => expect(userWrites(next)).toMatchObject([{ type: "user_message", text: WITHDRAW_MIDDLE, attachment_ids: [WITHDRAWN_ATTACHMENT.attachment_id] }]));
+      }
+    } finally { await screen.unmount(); }
+  },
+);
+
+test("withdraw cancellation and queue errors release the send gate without replacing the draft", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    withdrawRecords(channel);
+    const input = screen.getByPlaceholder("Message your agent…");
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    await input.fill("keep my draft");
+    const first = await beginWithdraw(screen, channel);
+    const error = { protocol_version: 2, type: "action_error", action: first.action, target_channel_id: channel.channelId, in_reply_to: "old-request", error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY } as const;
+    channel.emit(error);
+    await expect.element(send).toBeDisabled();
+    channel.emit({ ...first, phase: "cancelled" });
+    await expect.element(screen.getByText(/Withdrawal cancelled/)).toBeVisible();
+    await expect.element(send).toBeEnabled();
+    const second = await beginWithdraw(screen, channel);
+    channel.emit({ ...error, in_reply_to: second.in_reply_to });
+    await expect.element(screen.getByText("Handle the queued messages before withdrawing this message.")).toBeVisible();
+    await expect.element(send).toBeEnabled();
+    await expect.element(input).toHaveValue("keep my draft");
+    expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each([false, true])("withdraw branch reset and old replies cannot rewrite noninitiator or unconfirmed drafts (initiator=%s)", async (initiator) => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    withdrawRecords(channel);
+    const input = screen.getByPlaceholder("Message your agent…");
+    const draft = initiator ? "" : "another tab's draft";
+    const other = screen.getByRole("button", { name: "Collapse sidebar", exact: true });
+    await input.fill(draft);
+    const reply = initiator ? await beginWithdraw(screen, channel) : null;
+    if (!initiator) (other.element() as HTMLButtonElement).focus();
+    resetSession(channel);
+    const next = await waitForHello(1);
+    readySession(next, true);
+    await expect.element(input).toHaveValue(draft);
+    if (reply) {
+      const late = { ...reply, phase: "completed", draft: { attachments_unavailable: false } } as const;
+      channel.emit(late);
+      next.emit({ ...late, target_channel_id: next.channelId });
+      await expect.element(screen.getByText(/Withdrawal not confirmed/)).toBeVisible();
+      await expect.element(input).toHaveValue(draft);
+      await input.fill("new text on the actual branch");
+    }
+    await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+    if (!initiator) await expect.element(other).toHaveFocus();
+    expect(next.frames.some((frame) => frame.type === "session_message_withdraw")).toBe(false);
+    expect(userWrites(next)).toEqual([]);
+  } finally { await screen.unmount(); }
+});
+
 function retrySubscriptions(channel: TestChannel) {
   return channel.frames.filter((frame) => frame.type === "retry_subscribe");
 }

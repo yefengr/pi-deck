@@ -86,6 +86,14 @@ test("shows /reload only as an online managed built-in and disables it while bus
   }
 });
 
+test("withdraw is only an operation gate, not a slash command", () => {
+  const html = renderSession({ pendingAction: "session_message_withdraw", showSessionNameCommand: true, canInsert: true, onSelect: () => {}, onReloadSession: () => {} });
+  const buttons = html.match(/<button\b[^>]*>/g) ?? [];
+  expect(buttons).toHaveLength(3);
+  expect(buttons.every((button) => button.includes('disabled=""'))).toBe(true);
+  expect(html).not.toMatch(/\/withdraw|\/session_message_withdraw/i);
+});
+
 test("groups discovered commands by source, preserves spelling and reports truncation", () => {
   const commands: WireCommand[] = [
     { name: "skill:Review", source: "skill" }, { name: "Daily", source: "prompt" }, { name: "ReviewNow", source: "extension" },

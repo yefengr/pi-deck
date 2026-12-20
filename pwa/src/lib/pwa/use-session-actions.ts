@@ -31,9 +31,8 @@ export function useSessionActions() {
   }, [setPendingAction]);
   const disconnectActions = useCallback(() => {
     const pending = pendingActionRef.current;
-    if (pending && pending.phase !== "unknown") {
-      setPendingAction({ ...pending, phase: "unknown" });
-    }
+    if (pending?.withdrawRequest?.completed) setPendingAction(null);
+    else if (pending && pending.phase !== "unknown") setPendingAction({ ...pending, phase: "unknown" });
     observeExecution(null);
     const stop = stopRequestRef.current;
     if (stop && !stop.unknown) setStopRequest({ ...stop, unknown: true });

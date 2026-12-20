@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
-import { type AttachmentMetadata, type ClientFrame, MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
+import { type AttachmentMetadata, type ClientFrame, MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY,
+  SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_FAILED, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY,
+  type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
 import { AgentRetry } from './agent-retry.js';
 import { getExtensionCommand, isSessionReloadCommand, listCommands } from './commands.js';
 import { ExtensionCommandRun, type CommandDisposition } from './extension-command-run.js';
@@ -14,6 +16,7 @@ import { SessionExecution } from './session-execution.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
 import { isAttachmentFrame, isFileFrame, SessionResources } from './session-resources.js';
+import { prepareWithdrawDraft, SessionWithdrawTask, type WithdrawOutcome, type WithdrawRequest } from './session-withdraw.js';
 import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
 import { TimelineRuntime, type Correlation, type TimelineStarted } from './timeline/runtime.js';
@@ -26,6 +29,7 @@ const MAX_CHANNELS = 256;
 const CHANNEL_TTL_MS = 30 * 60_000;
 const MAX_QUEUED_MESSAGES = 24;
 const MAX_QUEUED_BYTES = 512 * 1024;
+const WITHDRAW_BACKGROUND_STOP_TIMEOUT_MS = 30_000;
 
 type UserMessage = Extract<ClientFrame, { type: 'user_message' }>;
 type StatusRequest = Extract<ClientFrame, { type: 'user_message_status_request' }>;
@@ -65,6 +69,8 @@ export class WorkerConversation {
   private readonly compactionScope = new AsyncLocalStorage<ManualCompaction>();
   private manualCompaction?: ManualCompaction;
   private reloadTask?: SessionReloadTask;
+  private withdrawTask?: SessionWithdrawTask;
+  private withdrawRun?: Promise<void>;
   private run?: Promise<void>;
   private closed = false;
   private readonly history: TimelineHistoryPager;
@@ -131,7 +137,7 @@ export class WorkerConversation {
   }
 
   lockSwitch(allowActiveTool = false): boolean {
-    if (!this.run || this.closed || this.manualCompaction || this.reloadTask || this.queue.length || this.steered.size ||
+    if (!this.run || this.closed || this.manualCompaction || this.reloadTask || this.withdrawTask || this.queue.length || this.steered.size ||
         this.execution?.pendingSteers?.size || sdkReloadBusy(this.session, allowActiveTool) || !this.commandRun.activity.canSwitch) return false;
     this.commandRun.activity.lock(true);
     return true;
@@ -157,7 +163,9 @@ export class WorkerConversation {
   }
 
   subscribers(): Set<string> { return this.owners(); }
-  private get canStartTurn(): boolean { return !this.closed && !this.run && !this.reloadTask && !this.session.isStreaming && !this.session.isCompacting; }
+  private get canStartTurn(): boolean {
+    return !this.closed && !this.run && !this.reloadTask && !this.withdrawTask && !this.session.isStreaming && !this.session.isCompacting;
+  }
   private get isIdle(): boolean { return this.canStartTurn && !this.inFlight; }
   get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
 
@@ -356,14 +364,29 @@ export class WorkerConversation {
       return sessionError(frame, 'unsupported_type', '请使用不带参数的会话重载操作');
     }
     if (!channel.advanced) {
-      if (this.reloadTask && frame.session_id === this.session.sessionId && 'leaf_id' in frame && frame.leaf_id === null) {
+      if ((this.reloadTask || this.withdrawTask) && frame.session_id === this.session.sessionId && 'leaf_id' in frame && frame.leaf_id === null) {
         if (frame.type === 'user_message') return this.reloadDeliveryRejected(frame, null);
-        if (frame.type === 'provider_select' || frame.type === 'model_set') return sessionError(frame, 'unsupported_type', SESSION_RELOAD_BUSY);
+        if (frame.type === 'provider_select' || frame.type === 'model_set') {
+          return sessionError(frame, 'unsupported_type', this.withdrawTask ? SESSION_WITHDRAW_BUSY : SESSION_RELOAD_BUSY);
+        }
       }
       return;
     }
     if (frame.session_id !== this.session.sessionId) return sessionError(frame, 'invalid_leaf', '会话已变更');
+    const withdraw = this.withdrawTask;
+    if (withdraw) {
+      // 不让 SDK 后置钩子暴露半切换的历史，也不占住单请求 IPC 等它返回。
+      // 仅撤回终态负责发布 branch_changed；期间的请求按当下状态拒绝，不能留到新分支执行。
+      if (frame.type === 'user_message') return this.reloadDeliveryRejected(frame, frame.leaf_id);
+      if (frame.type === 'session_message_withdraw') return new SessionWithdrawTask(frame, owner).reply(SESSION_WITHDRAW_BUSY);
+      if (frame.type === 'session_reload') return this.startReload(frame, owner);
+      if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
+      if (frame.type === 'provider_select' || frame.type === 'model_set' || frame.type === 'thinking_set' || frame.type === 'session_name_set'
+        || (withdraw.started && (frame.type === 'session_sync' || isFileFrame(frame)))) return sessionError(frame, 'unsupported_type', SESSION_WITHDRAW_BUSY);
+    }
     if (frame.type === 'session_sync') {
+      const invalid = this.requestScope.invalidReason(frame.channel_id, { sessionId: frame.session_id });
+      if (invalid) return this.requestScope.resetFrame(frame.channel_id, invalid);
       const frames = this.history.sync({ requestId: frame.id, targetChannelId: frame.channel_id,
         leafId: frame.leaf_id, before: frame.before, limit: frame.limit });
       for (const outgoing of frames) if (!await emit(outgoing)) return sessionError(frame, 'reset_required', '历史传输未完成，请重新同步');
@@ -371,14 +394,18 @@ export class WorkerConversation {
     }
     const invalid = this.requestScope.invalidReason(frame.channel_id, { sessionId: frame.session_id,
       ...('leaf_id' in frame ? { leafId: frame.leaf_id } : {}) });
-    if (invalid) return this.requestScope.resetFrame(frame.channel_id, invalid);
+    if (invalid && !withdraw?.started) return this.requestScope.resetFrame(frame.channel_id, invalid);
     if (frame.type === 'ping') {
-      this.statusBinding.renew(frame.channel_id);
-      this.details.renew(frame.channel_id);
+      if (!invalid) {
+        this.statusBinding.renew(frame.channel_id);
+        this.details.renew(frame.channel_id);
+      }
       return { ...direct, type: 'pong', ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
         ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
     }
     if (frame.type === 'session_reload') return this.startReload(frame, owner);
+    if (invalid) return sessionError(frame, 'unsupported_type', SESSION_WITHDRAW_BUSY);
+    if (frame.type === 'session_message_withdraw') return this.startWithdraw(frame, owner);
     if (this.reloadTask && (frame.type === 'list_commands' || frame.type === 'list_models' || frame.type === 'provider_select' || frame.type === 'model_set'
       || frame.type === 'thinking_set' || frame.type === 'session_name_set')) return sessionError(frame, 'unsupported_type', SESSION_RELOAD_BUSY);
     if (frame.type === 'list_commands') return { ...direct, type: 'commands_list', ...listCommands(this.session) };
@@ -400,7 +427,7 @@ export class WorkerConversation {
       const valid = frame.group_id !== undefined ? frame.group_id === group
         : !group && this.activity.backgroundActive && !this.inFlight && !this.execution && !this.session.isStreaming
           && !this.commandRun.activity.hasPendingRun;
-      if (!valid || this.reloadTask) return sessionError(frame, 'invalid_message', '当前任务不可停止');
+      if (!valid || this.reloadTask || this.withdrawTask) return sessionError(frame, 'invalid_message', '当前任务不可停止');
       // 扩展必须先同步撤下待发通知。只确认已发出中断，不让 SDK 的等待占住下一条 IPC。
       this.activity.stopBackground();
       if (group) {
@@ -433,6 +460,7 @@ export class WorkerConversation {
     this.cancel();
     this.shutdownBindings();
     await this.run;
+    await this.withdrawRun;
     await this.resources.dispose();
   }
 
@@ -470,6 +498,7 @@ export class WorkerConversation {
     this.commandRun.cancel();
     this.cancelCompaction();
     if (this.reloadTask) this.reloadTask.cancelled = true;
+    this.withdrawTask?.cancel(this.session);
   }
 
   private cancelCompaction(): void {
@@ -487,6 +516,7 @@ export class WorkerConversation {
 
   private closeChannel(id: string): void {
     if (this.reloadTask?.request.channel_id === id) this.reloadTask.cancelled = true;
+    if (this.withdrawTask?.request.channel_id === id) this.withdrawTask.cancel(this.session);
     this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.details.closeChannel(id); this.retry.close(id);
   }
 
@@ -591,12 +621,12 @@ export class WorkerConversation {
 
   private offer(frame: UserMessage, owner: string, delegated?: Queued['delegated'], sessionName?: string): ServerFrame {
     if (frame.images?.length || (frame.attachment_ids?.length && frame.streaming_behavior)) {
-      return this.reloadTask ? this.reloadDeliveryRejected(frame) : sessionError(frame, 'unsupported_type', '该消息类型不可插入运行中任务');
+      return this.reloadTask || this.withdrawTask ? this.reloadDeliveryRejected(frame) : sessionError(frame, 'unsupported_type', '该消息类型不可插入运行中任务');
     }
     const fingerprint = createHash('sha256').update(JSON.stringify([frame.text, frame.attachment_ids ?? [], frame.streaming_behavior])).digest('hex');
     const previous = this.knownReceipt(owner, frame.client_request_id);
     if (previous) return previous.fingerprint === fingerprint ? this.status(frame, previous) : sessionError(frame, 'invalid_message', '投递标识冲突');
-    if (this.reloadTask) return this.reloadDeliveryRejected(frame);
+    if (this.reloadTask || this.withdrawTask) return this.reloadDeliveryRejected(frame);
     const insert = this.execution?.owner === owner && frame.streaming_behavior === 'steer';
     if (insert && getExtensionCommand(this.session, frame.text)) return sessionError(frame, 'unsupported_type', '扩展命令不能插入运行中任务');
     if (insert && this.cannotAcceptSteer()) return sessionError(frame, 'unsupported_type', '当前没有可插入的运行任务');
@@ -654,7 +684,7 @@ export class WorkerConversation {
   }
 
   private cannotAcceptSteer(): boolean {
-    if (this.execution?.steeringClosed || this.isCancelling) return true;
+    if (this.withdrawTask || this.execution?.steeringClosed || this.isCancelling) return true;
     return this.execution?.extension === true && (!this.session.agent.state.isStreaming || this.timeline.currentGroupId === null);
   }
 
@@ -727,6 +757,86 @@ export class WorkerConversation {
     if (this.inFlight !== item) return;
     this.inFlight = undefined;
     this.queueChanged();
+  }
+
+  private startWithdraw(frame: WithdrawRequest, owner: string): ServerFrame {
+    const task = new SessionWithdrawTask(frame, owner);
+    if (this.hasWaitingInput()) return task.reply(SESSION_WITHDRAW_QUEUE_NOT_EMPTY);
+    if (this.withdrawTask || this.reloadTask || this.manualCompaction || (this.session.isCompacting && !this.session.isStreaming)) {
+      return task.reply(SESSION_WITHDRAW_BUSY);
+    }
+    if (!this.timeline.resolveUserMessage(this.session.sessionManager, frame.message_id)) return task.reply(SESSION_WITHDRAW_INVALID_TARGET);
+    this.withdrawTask = task;
+    this.withdrawRun = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.finishWithdraw(task)).finally(() => {
+      this.withdrawTask = undefined;
+      this.withdrawRun = undefined;
+      this.schedule();
+    });
+    return task.reply('accepted');
+  }
+
+  private hasWaitingInput(): boolean {
+    return !!(this.queue.length || (this.inFlight && this.inFlight !== this.attempt?.item) || this.steered.size
+      || this.execution?.pendingSteers?.size || this.session.getSteeringMessages().length || this.session.getFollowUpMessages().length);
+  }
+
+  private async finishWithdraw(task: SessionWithdrawTask): Promise<void> {
+    const { request, owner } = task;
+    const channelIsCurrent = () => !this.closed && !task.cancelled && this.isAdvanced(request.channel_id, owner);
+    const scopeIsCurrent = () => channelIsCurrent() && !this.requestScope.invalidReason(request.channel_id,
+      { sessionId: request.session_id, leafId: request.leaf_id });
+    let outcome: WithdrawOutcome = SESSION_WITHDRAW_FAILED;
+    try {
+      if (!scopeIsCurrent()) outcome = SESSION_WITHDRAW_INVALID_TARGET;
+      else if (this.hasWaitingInput()) outcome = SESSION_WITHDRAW_QUEUE_NOT_EMPTY;
+      else {
+        // 不清队列，不取消已落盘的投递事实；旧轮仍按原流程核对回执并 flush。
+        this.activity.stopBackground();
+        const backgroundIdle = this.activity.waitForBackgroundIdle(AbortSignal.any([
+          task.signal, AbortSignal.timeout(WITHDRAW_BACKGROUND_STOP_TIMEOUT_MS),
+        ]));
+        if (this.execution) this.execution.steeringClosed = true;
+        if (this.continuation) this.continuation.cancelled = true;
+        this.commandRun.cancel();
+        const run = this.run;
+        const abort = run || this.session.isStreaming || this.session.isRetrying ? this.session.abort() : undefined;
+        const [backgroundStopped] = await Promise.all([backgroundIdle, abort, run]);
+        this.timeline.onTurnEnd(this.session.sessionManager);
+        await this.liveOutput.flush();
+        if (!scopeIsCurrent()) outcome = SESSION_WITHDRAW_INVALID_TARGET;
+        else if (!backgroundStopped) outcome = SESSION_WITHDRAW_BUSY;
+        else await this.permitTurn(owner, async () => {
+          if (!scopeIsCurrent()) { outcome = SESSION_WITHDRAW_INVALID_TARGET; return; }
+          if (this.hasWaitingInput()) { outcome = SESSION_WITHDRAW_QUEUE_NOT_EMPTY; return; }
+          if (this.activity.backgroundActive || !this.session.isIdle || this.commandRun.activity.hasPendingRun) {
+            outcome = SESSION_WITHDRAW_BUSY;
+            return;
+          }
+          const target = this.timeline.resolveUserMessage(this.session.sessionManager, request.message_id);
+          if (!target) { outcome = SESSION_WITHDRAW_INVALID_TARGET; return; }
+          const draft = prepareWithdrawDraft(target, owner, senderRef(owner), request.session_id, this.resources);
+          if (draft) outcome = await task.navigate(this.session, target, draft);
+        });
+      }
+    } catch { /* 终态只使用固定错误文本，该分支是否改变由任务单独记录。 */ }
+    if (this.closed) return;
+    if (task.changed) {
+      await this.liveOutput.flush();
+      if (this.closed) return;
+      this.timeline.resetSession(this.session.sessionManager);
+      this.liveOutput.stop();
+      this.liveOutput = this.createLiveOutput();
+      this.statusService.invalidate();
+      this.details.dispose();
+      this.retry.dispose();
+      this.requestScope.invalidate();
+      await this.resources.files.closeWhere(() => true);
+    }
+    // 只等既有的 Host push ACK，不等浏览器确认；失效发起端不能阻止其他订阅者完成同步。
+    if (channelIsCurrent()) await this.push(owner, task.reply(outcome)).catch(() => false);
+    if (task.changed) for (const [id, channel] of this.channels) {
+      if (channel.advanced) this.pushToChannel(this.requestScope.resetFrame(id, 'branch_changed'));
+    }
   }
 
   private startReload(frame: ReloadRequest, owner: string): ServerFrame {

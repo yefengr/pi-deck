@@ -1,6 +1,6 @@
 import { useContext, useState } from "react";
 import { ActionIcon, Button } from "@mantine/core";
-import { RefreshCw } from "lucide-react";
+import { Pencil, RefreshCw } from "lucide-react";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
 import type { AttachmentMetadata } from "@pi-deck/protocol/session";
@@ -10,6 +10,8 @@ import { LaunchAttachmentTiles } from "./composer-attachment-tiles";
 import type { PublishedFileRead } from "./published-file";
 import { SentAttachmentCards } from "./sent-attachment-cards";
 import { EmptyHintExitContext } from "./empty-hint-exit";
+import { captureWithdrawText, type MessageWithdrawTarget } from "@/lib/pwa/message-withdraw";
+import "./message-withdraw.css";
 
 type UserEvent = Extract<TimelineEvent, { kind: "user" }>;
 export type ColdMessagePresentation = { clientRequestId: string; tiles: readonly ComposerAttachmentItem[]; unconfirmed: boolean };
@@ -26,6 +28,8 @@ type Props = {
   canCheckStatus?: boolean;
   /** 仅在线会话的正式消息提供；缺省时附件保持只读卡片。 */
   onReadFile?: PublishedFileRead;
+  onWithdraw?: (target: MessageWithdrawTarget, origin: HTMLButtonElement) => void;
+  withdrawDisabled?: boolean;
 };
 
 /** 未知原因码统一退到 unavailable，不为未映射的代码留空行。 */
@@ -34,7 +38,7 @@ function failureReason(reasons: Messages["timeline"]["deliveryFailed"], code: st
 }
 
 /** pending 与正式记录共用同一节点；确认只替换内容与状态，不重启动效。 */
-export function UserMessage({ value, metadata, entering, timelineKey, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, onReadFile, cold }: Props) {
+export function UserMessage({ value, metadata, entering, timelineKey, onRetryFailed, onCheckStatus, onCancelQueued, canCheckStatus = true, onReadFile, onWithdraw, withdrawDisabled, cold }: Props) {
   const { t, format } = useI18n();
   // 入场资格仅在气泡创建时确定，离线／重连不能撤下再添加动画 class。
   const emptyHintExiting = useContext(EmptyHintExitContext);
@@ -63,7 +67,13 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
   const text = pending?.text ?? metadata?.text;
   const label = event?.origin === "extension" ? t.timeline.srRemote : t.timeline.srYou;
   // 气泡沿用 pending 的 React key 保持动效；跨页面的定位只认已提交事件的稳定身份。
-  return <div className={`pwa-user-row${pending ? " pwa-pending" : ""}`} data-viewport-row={event?.event_id ?? timelineKey}>
+  const withdrawable = event && onWithdraw;
+  return <div className={`pwa-user-row${pending ? " pwa-pending" : ""}${withdrawable ? " pwa-user-row-withdraw" : ""}`} data-viewport-row={event?.event_id ?? timelineKey}>
+    {event && onWithdraw ? <ActionIcon className="pwa-icon-button pwa-message-withdraw" variant="subtle" type="button" disabled={withdrawDisabled}
+      aria-label={t.confirm.withdrawConfirm} title={t.confirm.withdrawConfirm}
+      onClick={(click) => onWithdraw({ sessionId: event.session_id, messageId: event.message_id, text: captureWithdrawText(event.blocks, metadata?.text) }, click.currentTarget)}>
+      <Pencil size={16} aria-hidden="true" />
+    </ActionIcon> : null}
     <div className="pwa-user-bubble-frame">
     <article className={`pwa-message user${pending ? " pending" : ""}${animateEntrance ? " pwa-user-message-in" : ""}`}>
       <span className="pwa-sr-only">{label}</span>

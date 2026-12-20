@@ -3,7 +3,7 @@ import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
   ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE, attachmentMetadataSchema, attachmentMessageBindingSchema,
-  type AttachmentMetadata, type ClientFrame, type ServerFrame,
+  type AttachmentMetadata, type ClientFrame, type MessageWithdrawDraft, type ServerFrame,
 } from '@pi-deck/protocol/session';
 import { AttachmentStore, AttachmentStoreError } from './attachments/store.js';
 import { AttachmentSourceResolver } from './files/attachment-source.js';
@@ -93,6 +93,16 @@ export class SessionResources {
       version: 1, client_request_id: metadata.client_request_id, sender_ref: metadata.sender_ref, message_id: started.eventId,
     }));
     return { ...started, blocks: attachmentDisplayBlocks(metadata) };
+  }
+
+  reusableAttachments(ownerId: string, sessionId: string, metadata: AttachmentMetadata): MessageWithdrawDraft['attachments'] {
+    const uploadScope = this.uploads.scopeFor(sessionId);
+    const scope = { ownerId, sessionId, uploadScope };
+    const items = metadata.attachments.flatMap(({ attachment_id }) => {
+      try { return this.uploads.resolve(scope, [attachment_id]).map(({ descriptor: { preview: _preview, ...descriptor } }) => descriptor); }
+      catch { return []; }
+    });
+    return items.length ? { upload_scope: uploadScope, items } : undefined;
   }
 
   async revoke(owner: string): Promise<void> { await Promise.all([this.uploads.cancelOwner(owner), this.files.cancelOwner(owner)]); }

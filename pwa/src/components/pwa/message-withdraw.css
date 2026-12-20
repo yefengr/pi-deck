@@ -1,0 +1,14 @@
+.pwa-user-row-withdraw {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+.pwa-user-row-withdraw > .pwa-user-bubble-frame { margin-left: 0; }
+
+.pwa-ui-scope .pwa-icon-button.pwa-message-withdraw {
+  flex: none;
+  inline-size: var(--pwa-hit-target);
+  block-size: var(--pwa-hit-target);
+  color: var(--pwa-secondary);
+}

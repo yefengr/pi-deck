@@ -74,6 +74,14 @@ type MarkerScan =
   | { status: "waiting" }
   | { status: "orphaned" };
 
+export type TimelineUserTarget = {
+  nativeId: string;
+  parentId: string | null;
+  hasInlineImages: boolean;
+  attachment?: AttachmentMetadata;
+  senderRef?: string;
+};
+
 export type TimelineStarted = {
   eventId: string;
   groupId: string;
@@ -475,6 +483,40 @@ export class TimelineRuntime {
     if (!event) return { code: "not_found", terminal: true };
     const final = sessionToolDetails(manager, ref);
     return "content" in final ? final : { ...final, terminal: true };
+  }
+
+  resolveUserMessage(manager: SessionManager, messageId: string): TimelineUserTarget | undefined {
+    const branch = manager.getBranch();
+    const index = branch.findIndex((entry) => entry.id === messageId);
+    const entry = branch[index];
+    if (!entry) return;
+    let target: MessageEntry;
+    let senderRef: string | undefined;
+    if (entry.type === "custom" && entry.customType === TIMELINE_MARKER) {
+      const marker = this.parseMarker(entry.data);
+      if (marker?.kind !== "user") return;
+      const scan = this.scanTargetAfterMarker(branch, index, "user");
+      if (scan.status !== "matched") return;
+      target = scan.entry;
+      senderRef = marker.sender_ref;
+    } else if (entry.type === "message" && entry.message.role === "user") {
+      // 已有 marker 的消息不同时接受隐藏的原生 ID；孤立 marker 与历史恢复使用同一判定。
+      for (let previous = index - 1; previous >= 0; previous -= 1) {
+        const candidate = branch[previous]!;
+        if (candidate.type === "custom" && candidate.customType === TIMELINE_MARKER) {
+          if (this.parseMarker(candidate.data)?.kind === "user" && this.scanTargetAfterMarker(branch, previous, "user").status === "matched") return;
+          break;
+        }
+        if (candidate.type !== "custom" && candidate.type !== "model_change") break;
+      }
+      target = entry;
+    } else return;
+    if (target.message.role !== "user") return;
+    const metadata = attachmentRecords(manager).get(messageId);
+    const attachment = metadata?.sender_ref === senderRef ? metadata : undefined;
+    const content = target.message.content;
+    const hasInlineImages = Array.isArray(content) && content.some(({ type }) => type === "image");
+    return { nativeId: target.id, parentId: target.parentId, hasInlineImages, attachment, senderRef };
   }
 
   recover(sessionManager: SessionManager): TimelineEvent[] {

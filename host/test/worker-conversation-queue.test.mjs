@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { createEventBus, SessionManager } from '@earendil-works/pi-coding-agent';
+import { SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_QUEUE_NOT_EMPTY } from '@pi-deck/protocol/session';
 import { sessionBuses } from '../dist/worker/runtime.js';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { DeliveryJournal } from '../dist/worker/delivery-journal.js';
@@ -15,7 +16,7 @@ const owner = Buffer.alloc(32, 1).toString('base64');
 const other = Buffer.alloc(32, 2).toString('base64');
 const channel = (sender) => sender === owner ? 'first' : 'second';
 
-async function worker(t, { denied, persistent = false } = {}) {
+async function worker(t, { denied, permitGate, persistent = false } = {}) {
   const manager = SessionManager.inMemory(process.cwd());
   const slot = { session_id: manager.getSessionId() };
   const pushed = [], permits = [], inputs = [];
@@ -28,6 +29,7 @@ async function worker(t, { denied, persistent = false } = {}) {
     root, async (sender, execute) => {
       permits.push(sender);
       if (sender === denied) return false;
+      if (permitGate) await permitGate;
       await execute();
       return true;
     });
@@ -132,6 +134,159 @@ test('无投递请求的主轮在首个分片前即可跨端停止，先同步�
   assert.notEqual((await w.hello()).group_id, group_id);
   assert.equal((await cancel({ group_id })).code, 'invalid_message');
   assert.deepEqual(calls, ['stop', 'clear', 'abort']);
+});
+
+function backgroundWithdrawal(w, streaming = false) {
+  const manager = w.sdk.sessionManager;
+  const target = manager.appendMessage({ role: 'user', content: 'previous', timestamp: Date.now() });
+  const request = sessionFrame(w.slot, 'session_message_withdraw', { channel_id: channel(owner), message_id: target });
+  const calls = [];
+  w.sdk.isIdle = !streaming;
+  w.sdk.isStreaming = streaming;
+  w.sdk.getSteeringMessages = w.sdk.getFollowUpMessages = () => [];
+  w.sdk.abort = async () => { calls.push('abort'); w.sdk.isIdle = true; w.sdk.isStreaming = false; };
+  w.sdk.waitForIdle = async () => {};
+  w.sdk.navigateTree = async (id) => {
+    assert.equal(id, target);
+    calls.push('navigate');
+    manager.resetLeaf();
+    return { cancelled: false };
+  };
+  w.bus.on('pi:background:stop', () => calls.push('stop'));
+  return { request, calls, target, leaf: () => manager.getLeafId(),
+    state: (source, active) => w.bus.emit('pi:background:state', { source, active }),
+    terminal: () => w.pushed.find(({ frame }) => frame.in_reply_to === request.id)?.frame };
+}
+
+for (const streaming of [false, true]) {
+  test(`撤回等待所有后台来源异步退出再继续同一次导航（${streaming ? '主轮与后台' : '仅后台'}）`, async (t) => {
+    const w = await worker(t);
+    const bg = backgroundWithdrawal(w, streaming);
+    bg.state('one', true); bg.state('two', true);
+    assert.equal((await w.handle(bg.request)).phase, 'accepted');
+    await nextTick();
+    const stopping = streaming ? ['stop', 'abort'] : ['stop'];
+    assert.deepEqual(bg.calls, stopping);
+    assert.equal(bg.leaf(), bg.target);
+    assert.deepEqual(w.permits, []);
+    bg.state('one', false);
+    await nextTick();
+    assert.deepEqual(bg.calls, stopping);
+    bg.state('two', false);
+    await nextTick();
+    assert.deepEqual(bg.calls, [...stopping, 'navigate']);
+    assert.equal(bg.terminal()?.phase, 'completed');
+    assert.equal(bg.leaf(), null);
+  });
+}
+
+test('后台超时未确认停止时撤回返回 busy，不取得导航许可', async (t) => {
+  const w = await worker(t);
+  const bg = backgroundWithdrawal(w);
+  const timeout = new AbortController();
+  const mock = t.mock.method(AbortSignal, 'timeout', (ms) => {
+    assert.equal(ms, 30_000);
+    return timeout.signal;
+  });
+  bg.state('non-cooperative', true);
+  assert.equal((await w.handle(bg.request)).phase, 'accepted');
+  await nextTick();
+  assert.equal(mock.mock.callCount(), 1);
+  assert.deepEqual(bg.calls, ['stop']);
+  timeout.abort();
+  await nextTick();
+  assert.equal(bg.terminal()?.error, SESSION_WITHDRAW_BUSY);
+  assert.deepEqual(w.permits, []);
+  assert.equal(bg.leaf(), bg.target);
+  bg.state('non-cooperative', false);
+  await nextTick();
+  assert.deepEqual(bg.calls, ['stop']);
+});
+
+for (const reason of ['Owner 撤销', '发起通道重握手', '会话关闭']) {
+  test(`等待后台停止可被${reason}取消，不导航或回填旧请求`, async (t) => {
+    const w = await worker(t);
+    const bg = backgroundWithdrawal(w);
+    bg.state('pending', true);
+    assert.equal((await w.handle(bg.request)).phase, 'accepted');
+    await nextTick();
+    assert.deepEqual(bg.calls, ['stop']);
+    if (reason === 'Owner 撤销') w.conversation.revoke(owner);
+    else if (reason === '发起通道重握手') await w.hello();
+    else await w.dispose();
+    await nextTick();
+    assert.equal(w.conversation.canReplace, reason !== '会话关闭');
+    bg.state('pending', false);
+    await nextTick();
+    assert.deepEqual(w.permits, []);
+    assert.deepEqual(bg.calls, ['stop']);
+    assert.equal(bg.terminal(), undefined);
+    assert.equal(bg.leaf(), bg.target);
+  });
+}
+
+test('撤回取得许可后仍复核后台状态，等待许可期间再次启动后台时拒绝导航', async (t) => {
+  const permit = Promise.withResolvers();
+  const w = await worker(t, { permitGate: permit.promise });
+  const bg = backgroundWithdrawal(w);
+  try {
+    assert.equal((await w.handle(bg.request)).phase, 'accepted');
+    await nextTick();
+    assert.deepEqual(w.permits, [owner]);
+    bg.state('started-during-permit', true);
+  } finally { permit.resolve(); }
+  await nextTick();
+  assert.equal(bg.terminal()?.error, SESSION_WITHDRAW_BUSY);
+  assert.deepEqual(bg.calls, ['stop']);
+  assert.equal(bg.leaf(), bg.target);
+});
+
+test('撤回拒绝尚待准入的 inFlight 与 SDK steering/follow-up，不触发停止或丢弃队列', async (t) => {
+  const permit = Promise.withResolvers();
+  const w = await worker(t, { permitGate: permit.promise });
+  const calls = [];
+  const target = w.sdk.sessionManager.appendMessage({ role: 'user', content: 'previous', timestamp: Date.now() });
+  const request = () => w.handle(sessionFrame(w.slot, 'session_message_withdraw', { channel_id: channel(owner), message_id: target }));
+  let steering = [], followUp = [];
+  w.sdk.getSteeringMessages = () => steering;
+  w.sdk.getFollowUpMessages = () => followUp;
+  w.sdk.abort = () => calls.push('abort');
+  w.sdk.clearQueue = () => calls.push('clear');
+  w.bus.on('pi:background:stop', () => calls.push('background'));
+  try {
+    steering = ['queued steer'];
+    assert.equal((await request()).error, SESSION_WITHDRAW_QUEUE_NOT_EMPTY);
+    steering = []; followUp = ['queued followup'];
+    assert.equal((await request()).error, SESSION_WITHDRAW_QUEUE_NOT_EMPTY);
+    followUp = [];
+    await w.send('reserved');
+    assert.equal((await request()).error, SESSION_WITHDRAW_QUEUE_NOT_EMPTY);
+    await nextTick();
+    assert.deepEqual(w.permits, [owner]);
+    assert.equal((await request()).error, SESSION_WITHDRAW_QUEUE_NOT_EMPTY);
+    assert.deepEqual(calls, []);
+  } finally { permit.resolve(); }
+});
+
+test('撤回在许可等待期间的撤销不会开始 SDK 导航或推送私有结果', async (t) => {
+  const permit = Promise.withResolvers();
+  const w = await worker(t, { permitGate: permit.promise });
+  const target = w.sdk.sessionManager.appendMessage({ role: 'user', content: 'previous', timestamp: Date.now() });
+  const request = sessionFrame(w.slot, 'session_message_withdraw', { channel_id: channel(owner), message_id: target });
+  w.sdk.isIdle = true;
+  w.sdk.getSteeringMessages = w.sdk.getFollowUpMessages = () => [];
+  let calls = 0;
+  w.sdk.navigateTree = () => { calls++; };
+  try {
+    assert.equal((await w.handle(request)).phase, 'accepted');
+    await nextTick();
+    assert.deepEqual(w.permits, [owner]);
+    w.conversation.revoke(owner);
+  } finally { permit.resolve(); }
+  await nextTick();
+  assert.equal(calls, 0);
+  assert.equal(w.sdk.sessionManager.getLeafId(), target);
+  assert.ok(!w.pushed.some(({ frame }) => frame.in_reply_to === request.id || frame.type === 'reset'));
 });
 
 test('新启动及已复用的空闲 Worker 直投只发不可编辑快照，再清空', async (t) => {
