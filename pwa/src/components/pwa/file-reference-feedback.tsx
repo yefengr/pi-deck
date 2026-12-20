@@ -14,13 +14,16 @@ export function FileReferenceFeedback({ state, canFetch, onDownload, onRetry }: 
   onRetry: () => void;
 }) {
   const { t, locale } = useI18n();
+  const action = useRef<HTMLButtonElement>(null);
   const save = useRef<HTMLAnchorElement>(null);
-  const focusSave = useRef(false);
+  const restoreFocus = useRef(false);
   useLayoutEffect(() => {
-    if (!focusSave.current || !save.current) return;
-    focusSave.current = false;
-    if (document.activeElement === document.body && readerFocusable(save.current)) save.current.focus({ preventScroll: true });
-  }, [state?.url]);
+    // 加载时按钮会卸载；只有焦点仍落在 body 时，才交给本次结果的操作入口。
+    const target = save.current ?? action.current;
+    if (!restoreFocus.current || !target) return;
+    restoreFocus.current = false;
+    if (document.activeElement === document.body && readerFocusable(target)) target.focus({ preventScroll: true });
+  }, [state?.phase]);
 
   if (state?.phase === "opening" || state?.phase === "reading") {
     const percent = state.byteLength && state.receivedBytes > 0 && state.receivedBytes < state.byteLength
@@ -33,8 +36,8 @@ export function FileReferenceFeedback({ state, canFetch, onDownload, onRetry }: 
   const size = state?.byteLength !== undefined && attachmentSizeLabel(state.byteLength, locale);
   if (state?.phase === "manual") return <div className="pwa-file-feedback">
     <span role="status">{t.files.noPreview}</span>
-    <Button variant="light" disabled={!canFetch} leftSection={<Download size={16} />} onClick={event => {
-      focusSave.current = event.currentTarget === document.activeElement;
+    <Button ref={action} variant="light" disabled={!canFetch} leftSection={<Download size={16} />} onClick={event => {
+      restoreFocus.current = event.currentTarget === document.activeElement;
       onDownload();
     }}>{t.files.downloadOriginal}</Button>
     {size}
@@ -49,8 +52,8 @@ export function FileReferenceFeedback({ state, canFetch, onDownload, onRetry }: 
     : canFetch ? t.files.failed : t.files.offline;
   return <div className="pwa-file-feedback">
     <span role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</span>
-    <Button variant="transparent" disabled={!canFetch} onClick={event => {
-      focusSave.current = event.currentTarget === document.activeElement;
+    <Button ref={action} variant="transparent" disabled={!canFetch} onClick={event => {
+      restoreFocus.current = event.currentTarget === document.activeElement;
       onRetry();
     }}>{t.common.retry}</Button>
   </div>;

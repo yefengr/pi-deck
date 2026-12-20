@@ -199,6 +199,33 @@ test("manual file references fetch only after explicit download and present a sa
   await h.screen.unmount();
 });
 
+test("keyboard retries keep focus across repeated failures unless the user moves it", async () => {
+  const h = await harness({ items: [linkedReply] });
+  const failed = { phase: "error", error: "timeout", receivedBytes: 0 } as const;
+  h.refreshReference.mockImplementationOnce(async () => h.publish(failed));
+  await h.screen.getByRole("button", { name: "Linked file" }).click();
+  await waitForFileDrawer();
+  const retry = h.screen.getByRole("button", { name: "Retry" });
+  const close = h.screen.getByRole("button", { name: "Close file reader" });
+  (retry.element() as HTMLButtonElement).focus();
+  for (const moveFocus of [false, false, true]) {
+    const pending = deferredLoad();
+    h.refreshReference.mockImplementationOnce(() => {
+      h.publish({ phase: "opening", receivedBytes: 0 });
+      return pending.result;
+    });
+    await userEvent.keyboard("{Enter}");
+    await expect.element(h.screen.getByText("Fetching…", { exact: true })).toBeVisible();
+    if (moveFocus) (close.element() as HTMLButtonElement).focus();
+    h.publish(failed);
+    pending.finish();
+    await expect.element(retry).toBeVisible();
+    await expect.element(moveFocus ? close : retry).toHaveFocus();
+  }
+  expect(h.refreshReference).toHaveBeenCalledTimes(4);
+  await h.screen.unmount();
+});
+
 test("an unavailable reference is inert and stale results do not steal focus or reopen a reader", async () => {
   const offline = await harness({ items: [linkedReply], live: false });
   await expect.element(offline.screen.getByText("Linked file", { exact: true })).toBeVisible();
