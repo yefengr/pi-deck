@@ -102,6 +102,7 @@ pi-deck service uninstall    # 不再自动启动，保留身份、配对与会�
 
 - `pi-deck service stop`、前台退出和只停止当前任务都不阻止下次重开。想让实例保持停止，用 `pi-deck stop <slot-id>`；`pi-deck stop --all` 还会跳过尚未轮到的恢复项。手动重开成功后才重新参与自动恢复。
 - 只有在支持自动恢复的 Host 上成功上线过的实例才参与。空会话、原启动 Owner 已撤销、项目或文件身份不符、租约未结算和 `unknown` 都不会自动重开。不要同时用独立 Pi 写入同一文件。
+- Host 正常停机时，默认给每个 Worker 15 秒并行收尾，让扩展完成清理。超过这段时间仍未退出，Host 会尝试终止进程；无法确认清理完成、进程组已退出或原件身份时，实例保留为 `unknown`。排查时查看 Host 错误日志中 `worker_lifecycle_error` 的 `reason`，不要删除登记来强行恢复。
 - 用 `pi-deck ps` 查看结果。普通启动失败可在修好配置后手动恢复，或等下次启动重新检查；Relay 重连和浏览器刷新不会触发重试。首次升级和回退见[切换说明](../docs/DEPLOYMENT.md#host-会话自动恢复)。
 
 ## macOS 重启后修复旧项目登记

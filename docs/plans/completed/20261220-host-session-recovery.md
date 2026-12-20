@@ -20,13 +20,13 @@
 
 ## 2. 停止意图与进程状态分开
 
-现有 [Supervisor.shutdown](../../../host/src/daemon/supervisor.ts) 和单实例停止最终都走 `stopRuntime`，干净退出后均为 `stopped`。因此 **`stopped` 只能说明已经停下，不能说明用户要求它保持停止**。沿用现有槽位状态，只给 Host 私有 [Slot](../../../host/src/daemon/store-types.ts) 补以下信息，字段名为建议：
+现有 [Supervisor.shutdown](../../../host/src/daemon/supervisor.ts) 和单实例停止最终都走 `stopRuntime`，干净退出后均为 `stopped`。因此 **`stopped` 只能说明已经停下，不能说明用户要求它保持停止**。沿用现有槽位状态，在 Host 私有 [Slot](../../../host/src/daemon/store-types.ts) 中记录以下信息：
 
 | 信息 | 写入与用途 |
 | --- | --- |
 | `stopRequested?: true` | 唯一的停止意图标记。未标记时省略，不记录停止时间、原因枚举、重试次数或下次执行时间 |
 | `lastOwnerId` | 在首次及后续成功 `ready` 时，保存此次启动实例的授权 Owner。用于区分成功上线与未完成启动，并在恢复时检查原授权。没有此记录的历史不自动启动，不从旧操作台账反推 |
-| `bootId`、`pgid` | 仅异常退出核验需要。与当前 Worker 运行代一起登记，确认退出后清除，不替代会话 ID、文件身份和写租约 |
+| `workerGroup` | 记录 `bootId`、`pgid` 和 `runtimeId`，用于核验异常退出的 Worker。结算后清除，不替代会话 ID、文件身份和写租约 |
 
 复用现有 `slot_id + project_id + session_id`、实际工作区、原生路径及身份。用 [Store.update](../../../host/src/daemon/store.ts) 随槽位原子写入，由 [store-state](../../../host/src/daemon/store-state.ts) 严格校验；不把私有字段带入 `slotSummary`、协议或日志。不另设恢复状态机、持久化待恢复清单或停机快照。
 
@@ -36,16 +36,18 @@
 
 ## 3. 一条启动流程，两种退出证据
 
-[CLI `foreground`](../../../host/src/cli/main.ts) 取得 Host 排他锁后，先结算上次遗留的活动状态，再向外发布设备快照。当前 Supervisor 构造时会直接把上一代活动槽位改为 `unknown`；异常核验要放在这一步，不能事后从 `unknown` 批量恢复。
+[CLI `foreground`](../../../host/src/cli/main.ts) 取得 Host 排他锁后，先结算上次遗留的活动状态，再向外发布设备快照。[启动结算](../../../host/src/daemon/supervisor-restart.ts)只核验上一代仍登记为活动的槽位，不重新判定历史 `unknown`。
 
 ### 3.1 确认旧实例已退出
 
 **正常停机**沿用 [Worker 停机](../../../host/src/worker/main.ts) 与 [进程监督](../../../host/src/daemon/supervisor-process.ts)：SDK 已释放、子进程已退出且进程组已空，才记 `stopped`。不在停机时扫描对话内容，不为恢复另建后台等待流程。`service stop → install → start` 保留未标记会话；升级前执行 `pi-deck stop --all` 则明确表示这批实例不再自动重开。
 
+Host 正常停机时并行通知 Worker 退出，将默认等待时间从 5 秒延长到 15 秒，给 SDK 的 `session_shutdown` 扩展留出收尾时间。主动停止实例和故障处置仍沿用原有时限。等待超时后按原流程尝试 `SIGTERM`、`SIGKILL`，最终依据清理确认、退出、进程组和文件身份判定结果。无法确认时保留 `unknown`，通过 `worker_lifecycle_error` 记录固定原因，不输出原始异常或路径。
+
 **异常退出**时，Host 锁释放和 IPC 断开都不能单独证明 Worker 已退出。Worker 已监听 `disconnect` 自行停止，但新 Host 可能先启动。对残留 `ready/running` 和已上线实例的 `stopping`，按当前登记的运行代核验：
 
 1. 同一台机器、数据根和进程可见范围内，若两次可信系统启动标识不同，旧系统的进程已经消失。macOS 读取 `kern.bootsessionuuid`，Linux 读取 `/proc/sys/kernel/random/boot_id`，每次 Host 启动读一次。
-2. 同一次系统启动内，仅对本次受管 Worker 记录的独立进程组（PGID 大于 1）作信号 `0` 的存在性探测。只有 `ESRCH` 证明该组已消失。沿用现有停机预算并行短暂复查尚在退出的组；不得按旧 PID 或 PGID 发送终止信号。现有 `groupAlive` 将部分探测错误视为不存在，实施时要区分探测失败与明确消失。
+2. 同一次系统启动内，仅对本次受管 Worker 记录的独立进程组（PGID 大于 1）作信号 `0` 的存在性探测。只有 `ESRCH` 证明该组已消失。默认并行复查最多 5 秒，不向旧 PID 或 PGID 发送终止信号。探测失败不视为进程组已消失。
 3. 确认退出且无未决租约后，清除旧运行代及进程证据，异常退出记 `crashed`。即使有停止标记，也要先安全结算旧实例，再跳过自动启动。未完成的 `starting`、证据缺失、组仍存在、权限错误或无法确认退出时保留 `unknown` 保护，不持续轮询、不接管。
 
 沿用 [现有写入边界](../../../host/README.md)：独立 Pi TUI 不参与 Host 租约，进程组探测不能证明脱组的外部程序已停止。不得允许额外写入者绕过租约。单个 Worker 在 Host 存活期间意外退出仍走原有处理，不增加运行中自动拉起功能。
@@ -89,9 +91,22 @@ Pi SDK `1.10.0` 的 `SessionManager._persist` 在首次出现用户或助手消�
 
 ## 6. 本地验收记录
 
-2026-12-20，macOS arm64、Node 24.22.3、pnpm 11.20.0。使用临时数据目录、回环 Relay 和假模型。业务变更限 Host 和配套 Worker；浏览器侧仅增加真实 Host 验收用例，未改 PWA 运行逻辑、线上协议、Relay 或 Pi SDK。
+2026-12-20，macOS arm64、Node 24.22.3、pnpm 11.20.0。业务变更限 Host 和配套 Worker；浏览器侧仅增加真实 Host 验收用例，未改 PWA 运行逻辑、线上协议、Relay 或 Pi SDK。
 
-- `pnpm verify` 最终通过，Host 366 项全部通过。覆盖[停止意图、并发及满台账](../../../host/test/restart-supervisor.test.mjs)、[只读文件资格](../../../host/test/restart-file.test.mjs)、[进程组证据](../../../host/test/restart-process.test.mjs)、[强杀与首轮落盘](../../../host/test/crash.test.mjs)、[重试等待](../../../host/test/session-retry.test.mjs)和[独立工作树](../../../host/test/managed-worktree-flow.test.mjs)。首轮落盘断言核对实际文件身份；跨重启握手等待 Relay 发现新端点，不以本地 `ready` 代替端点已发布。
+### 隔离验证
+
+包含停机修复的代码在干净检出中通过 `pnpm verify:macos`。自动化测试使用临时数据目录、回环 Relay 和假模型。
+
+- Host 测试 371 项全部通过。覆盖[停止意图、并发及满台账](../../../host/test/restart-supervisor.test.mjs)、[只读文件资格](../../../host/test/restart-file.test.mjs)、[进程组证据](../../../host/test/restart-process.test.mjs)、[强杀与首轮落盘](../../../host/test/crash.test.mjs)、[重试等待](../../../host/test/session-retry.test.mjs)和[独立工作树](../../../host/test/managed-worktree-flow.test.mjs)。首轮落盘断言核对实际文件身份；跨重启握手等待 Relay 发现新端点，不以本地 `ready` 代替端点已发布。
 - 真实 Host E2E 43 项、生产预览 E2E 78 项通过。[双 Owner 重启测试](../../../pwa/e2e/host/session-restart.spec.ts)核对原会话换代、页面选择和草稿、原生消息及模型请求次数，确认不补发旧消息且能继续发送。
 - `node host/test/manual/packed-host-smoke.mjs --launch-agent` 通过，覆盖仓库外离线安装、隔离 LaunchAgent 的 `stop → install → start` 和 KeepAlive 重拉。首次切换及回退见[部署说明](../../DEPLOYMENT.md#host-会话自动恢复)，日常操作见 [Host 使用说明](../../../host/README.md#host-重启后会恢复什么)。
-- `pnpm verify:macos` 在已提交、干净检出前置检查处停止，正式门禁待提交后执行。已模拟 APFS 设备号和系统启动标识变化，未重启实体电脑。
+- [慢扩展回归](../../../host/test/slow-shutdown.test.mjs)让真实 SDK 扩展收尾 7 秒，确认退出后记为 `stopped`、重开原会话且模型只收到一次请求。扩展异常退出、未确认清理时，保留 `unknown` 并记录 `disposed_missing`。
+
+### 本机服务重启实测
+
+首次从旧版切换时，离线备份后安装本地构建的 Host，配对、项目授权和原登记不变。旧版未记录启动 Owner 的会话保持停止。随后在新版中新建会话，完成一轮对话，空闲后重启 LaunchAgent 服务。
+
+- 19:15:16 Host 启动，19:15:17 新 Worker 启动，19:15:26 用户才发出下一条消息。该次恢复发生在用户输入之前，未新增手动恢复请求。
+- Host 和 Worker 均已换进程，仍使用原槽位和原生会话文件。重启前后登记总数、历史 `unknown` 集合、配对和项目授权均未变化。会话历史中没有自动补发的消息。
+
+本次实测重启的是 Host 服务。系统启动标识变化和 APFS 设备号变化由隔离测试覆盖，未重启实体电脑。
