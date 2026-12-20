@@ -495,8 +495,8 @@ async function waitForChannel(endpoint: typeof SHOP, count: number): Promise<Dem
   return channel;
 }
 
-export function defaultSession() {
-  return waitForChannel(SHOP, 1);
+export function defaultSession(count = 1) {
+  return waitForChannel(SHOP, count);
 }
 
 export function replaceDefaultSession(channel: DemoChannel, nextSessionId?: string) {

@@ -1,4 +1,4 @@
-const MAX_PARTIAL_DELTA_CHARS = 64 * 1024;
+export const MAX_PARTIAL_DELTA_CHARS = 64 * 1024;
 
 /** 按字符上限切分流式增量，不拆开 UTF-16 代理对。 */
 export function partialDeltaChunks(delta: string): string[] {

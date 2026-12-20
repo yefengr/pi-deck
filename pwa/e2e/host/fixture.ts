@@ -6,6 +6,7 @@ import { DEFAULT_CONTROL_TIMEOUT_MS } from "../../src/lib/control/control-client
 import type { SessionHistoryPage } from "@pi-deck/protocol/control";
 import { parseTimelineEventV2 } from "@pi-deck/protocol/session";
 import { fixture, eventually } from "../../../host/test/fixture.mjs";
+import { delayHostRouteAcks } from "../../../host/test/relay-ack-gate.mjs";
 import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
 
 export async function startWorld(options: {
@@ -21,6 +22,7 @@ export async function startWorld(options: {
   const baseURL = `http://127.0.0.1:${address.port}`;
   const relayUrl = `ws://127.0.0.1:${f.server!.port}`;
   return { ...f, baseURL, relayUrl,
+    delayHostRouteAcks: (delayMs: number) => delayHostRouteAcks(hooks, f.server!.port, delayMs),
     online: async () => eventually(async () => (await f.cli("status")).relay_online),
     createPeer: async (hostname: string) => {
       const peer = await fixture(hooks, { hostname, relay: false });

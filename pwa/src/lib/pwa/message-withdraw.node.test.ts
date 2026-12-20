@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { canRestoreWithdrawDraft, captureWithdrawText, matchesMessageWithdrawReply } from "./message-withdraw";
+import { canRestoreWithdrawDraft, captureWithdrawText, matchesMessageWithdrawReply, withWithdrawPreviews } from "./message-withdraw";
 
 const request = { messageId: "original", sessionId: "session", text: "Original text", channelId: "channel", connectionGeneration: 3, draftKey: "draft" };
 const reply = { protocol_version: 2, type: "action_ok", action: "session_message_withdraw", phase: "completed", target_channel_id: "channel",
@@ -19,6 +19,19 @@ test("captures only text blocks, in display order, byte-for-byte except for bloc
   const expected = `${line}\n  second block \n`;
   expect(actual.length).toBe(expected.length);
   expect(actual === expected).toBe(true);
+});
+
+test("only matching reusable attachments recover their displayed previews, even with duplicate names and missing files", () => {
+  const file = { attachment_id: "first", file_name: "image.png", mime_type: "image/png", byte_length: 4, sha256: "a".repeat(64) };
+  const preview = { mime_type: "image/jpeg", data: "YWJj", byte_length: 3, width: 1, height: 1 } as const;
+  const other = { ...file, attachment_id: "other" };
+  const displayed = [{ ...other, preview }, { ...file, preview: { ...preview, data: "ZGVm" } }];
+  expect(withWithdrawPreviews([file], displayed)).toEqual([displayed[1]]);
+  const changed = { ...file, sha256: "b".repeat(64) };
+  const missing = { ...file, attachment_id: "missing" };
+  expect(withWithdrawPreviews([changed, missing], displayed)).toEqual([changed, missing]);
+  expect(withWithdrawPreviews([], displayed)).toEqual([]);
+  expect(file).not.toHaveProperty("preview");
 });
 
 test("withdraw results only match the original operation, target and connection generation", () => {

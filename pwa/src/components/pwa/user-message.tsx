@@ -71,7 +71,8 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
   return <div className={`pwa-user-row${pending ? " pwa-pending" : ""}${withdrawable ? " pwa-user-row-withdraw" : ""}`} data-viewport-row={event?.event_id ?? timelineKey}>
     {event && onWithdraw ? <ActionIcon className="pwa-icon-button pwa-message-withdraw" variant="subtle" type="button" disabled={withdrawDisabled}
       aria-label={t.confirm.withdrawConfirm} title={t.confirm.withdrawConfirm}
-      onClick={(click) => onWithdraw({ sessionId: event.session_id, messageId: event.message_id, text: captureWithdrawText(event.blocks, metadata?.text) }, click.currentTarget)}>
+      onClick={(click) => onWithdraw({ sessionId: event.session_id, messageId: event.message_id,
+        text: captureWithdrawText(event.blocks, metadata?.text), attachments: metadata?.attachments }, click.currentTarget)}>
       <Pencil size={16} aria-hidden="true" />
     </ActionIcon> : null}
     <div className="pwa-user-bubble-frame">

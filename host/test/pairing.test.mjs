@@ -1,49 +1,21 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import test from 'node:test';
-import WebSocket, { WebSocketServer } from 'ws';
 import { decodePairOk, encodePairRequest } from '@pi-deck/protocol/control';
 import { controlRoute } from '../../relay/test/client.mjs';
 import { Client, eventually, fixture, pair, subscribe } from './fixture.mjs';
-
-async function gateAcknowledgements(t, port) {
-  const tunnel = new WebSocketServer({ host: '127.0.0.1', port: 0, perMessageDeflate: false });
-  const sockets = new Set();
-  const pending = [];
-  t.after(async () => {
-    for (const socket of sockets) socket.terminate();
-    await new Promise((done) => tunnel.close(done));
-  });
-  tunnel.on('connection', (host) => {
-    const relay = new WebSocket(`ws://127.0.0.1:${port}`);
-    sockets.add(host); sockets.add(relay);
-    const forward = [];
-    relay.on('open', () => { for (const text of forward.splice(0)) relay.send(text); });
-    host.on('message', (text) => {
-      if (relay.readyState === WebSocket.OPEN) relay.send(text.toString());
-      else forward.push(text.toString());
-    });
-    relay.on('message', (data) => {
-      const text = data.toString();
-      const value = JSON.parse(text);
-      if (value.type === 'acl_ack') pending.push({ host, value });
-      else host.send(text);
-    });
-    host.on('error', () => relay.terminate());
-    relay.on('error', () => host.terminate());
-    host.on('close', () => { sockets.delete(host); relay.terminate(); });
-    relay.on('close', () => { sockets.delete(relay); host.terminate(); });
-  });
-  await once(tunnel, 'listening');
-  return { port: tunnel.address().port, pending };
-}
+import { hostRelayTunnel } from './relay-ack-gate.mjs';
 
 test('真实 Host 只在持久 ACL 确认且连接、代次、revision 均匹配后返回设备配对结果', async (t) => {
   const f = await fixture(t, { hostname: `  de/ck\\\u0000\u007f\u0085-${'界'.repeat(40)}  ` });
   const expectedHostname = `deck-${'界'.repeat(30)}`;
-  const tunnel = await gateAcknowledgements(t, f.server.port);
-  await f.host(tunnel.port);
+  const pending = [];
+  const tunnelPort = await hostRelayTunnel(t, f.server.port, (host, value) => {
+    if (value.type !== 'acl_ack') return false;
+    pending.push({ host, value });
+    return true;
+  });
+  await f.host(tunnelPort);
   await eventually(async () => (await f.cli('status')).relay_online);
   const c = await Client.connect(f.server.port, 'owner');
   assert.equal((await subscribe(c, f.device)).online, false);
@@ -57,7 +29,7 @@ test('真实 Host 只在持久 ACL 确认且连接、代次、revision 均匹配
     ct: encodePairRequest({ type: 'pair_request', control_version: 1, request_id: resolveId, code }) };
   const result = (frame) => frame.type === 'route' && frame.purpose === 'pairing';
   assert.equal(await c.route(packet), 'accepted');
-  const { host, value } = await eventually(() => tunnel.pending[0]);
+  const { host, value } = await eventually(() => pending[0]);
   assert.equal(value.applied, true);
   assert.equal(f.state().aclRevision, 1);
   for (const invalid of [

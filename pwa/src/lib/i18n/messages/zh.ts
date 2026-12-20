@@ -26,6 +26,7 @@ export const zh: Messages = {
     withdrawUnknown: "撤回结果尚未确认，请查看重连后的分支。",
     withdrawBusy: "会话正忙，请稍后再撤回。",
     withdrawInvalidTarget: "这条消息已不在当前分支，无法撤回。",
+    withdrawNotSent: "未能确认目标消息，撤回请求未发送。请在同步完成后重新选择消息。",
     withdrawCancelled: "已取消撤回，当前分支未变。",
     withdrawCompleted: "已回到这条消息发送前",
     withdrawDraftKept: "已回到这条消息发送前，当前草稿未改动。",

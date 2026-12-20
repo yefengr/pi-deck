@@ -1,8 +1,14 @@
+import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 
 type UserBlocks = Extract<TimelineEvent, { kind: "user" }>["blocks"];
-export type MessageWithdrawTarget = { sessionId: string; messageId: string; text: string };
+export type MessageWithdrawTarget = {
+  sessionId: string;
+  messageId: string;
+  text: string;
+  attachments?: readonly AttachmentDescriptor[];
+};
 export type MessageWithdrawRequest = MessageWithdrawTarget & {
   channelId: string;
   connectionGeneration: number;
@@ -13,6 +19,14 @@ export type MessageWithdrawRequest = MessageWithdrawTarget & {
 /** 和气泡正文使用相同来源；存在附件元信息时，空正文也是实际展示内容。 */
 export function captureWithdrawText(blocks: Readonly<UserBlocks>, metadataText?: string): string {
   return metadataText ?? blocks.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
+}
+
+/** 只为 Host 确认可复用的原件补上气泡已有的缩略图，不能按位置或文件名配对。 */
+export function withWithdrawPreviews(reusable: readonly AttachmentDescriptor[], displayed?: readonly AttachmentDescriptor[]): AttachmentDescriptor[] {
+  return reusable.map(item => {
+    const preview = displayed?.find(source => source.attachment_id === item.attachment_id && source.sha256 === item.sha256)?.preview;
+    return preview ? { ...item, preview } : item;
+  });
 }
 
 type ActionReply = Extract<ServerFrame, { type: "action_ok" | "action_error" }>;

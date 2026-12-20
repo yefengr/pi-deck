@@ -19,6 +19,31 @@ const CLI = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url));
 const exec = promisify(execFile);
 const requestTimeout = 12_000;
 const retryMarker = 'fixture-retry-twice';
+const fastStreamMarker = 'fixture-stream-withdraw';
+const fastStreamTickMs = 27;
+const fastStreamBurst = 5;
+const fastStreamThinkingTicks = 30;
+const fastStreamMaxTicks = 450;
+
+function fastStream(res, sse) {
+  let tick = 0;
+  sse({ role: 'assistant' }, null);
+  const timer = setInterval(() => {
+    if (tick === fastStreamThinkingTicks) sse({ content: '高速流式正文 ' }, null);
+    const isThinking = tick < fastStreamThinkingTicks;
+    for (let index = 0; index < fastStreamBurst; index++) {
+      const sequence = (isThinking ? tick : tick - fastStreamThinkingTicks) * fastStreamBurst + index;
+      sse({ [isThinking ? 'reasoning_content' : 'content']: `${sequence} ` }, null);
+    }
+    if (++tick >= fastStreamMaxTicks) {
+      // 只作为用例失败时的收尾；成功的撤回必须主动关闭仍在工作的 HTTP 响应。
+      clearInterval(timer);
+      sse({}, 'stop');
+      res.end('data: [DONE]\n\n');
+    }
+  }, fastStreamTickMs);
+  res.once('close', () => clearInterval(timer));
+}
 
 export async function eventually(fn, timeout = 6000) {
   const until = Date.now() + timeout;
@@ -90,6 +115,7 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
       sse({}, publish || call ? 'tool_calls' : 'stop');
       res.end('data: [DONE]\n\n');
     };
+    if (text.includes(fastStreamMarker)) { fastStream(res, sse); return; }
     if (text.includes('fixture-hold')) { input.release = reply; return; } // 也可验证真实 AbortSignal 关闭连接。
     reply();
   });
