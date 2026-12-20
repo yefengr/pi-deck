@@ -25,7 +25,7 @@ import { parseCompactCommand, parseSessionNameCommand, parseSessionReloadCommand
 import { useSessionActions } from "@/lib/pwa/use-session-actions";
 import { useAgentRetry } from "@/lib/pwa/use-agent-retry";
 import { blockingSessionAction, compactionTerminalKind, OPERATION_CONFIRMATION_TIMEOUT_MS, operationHint, reloadBlocksChat, stopHasEnded, withdrawBlocksChat, type CompactionActivity, type CompactionNotice, type OperationHint } from "@/lib/pwa/operation-feedback";
-import { canRestoreWithdrawDraft, matchesMessageWithdrawReply, type MessageWithdrawTarget } from "@/lib/pwa/message-withdraw";
+import { canRestoreWithdrawDraft, matchesMessageWithdrawReply, withWithdrawPreviews, type MessageWithdrawTarget } from "@/lib/pwa/message-withdraw";
 import type { ModelListStatus } from "./composer-command-menu";
 import { RenamePairingDialog } from "@/components/pwa/rename-pairing-dialog";
 import { RenameSessionDialog } from "./rename-session-dialog";
@@ -110,7 +110,7 @@ type ComposerCommandRequest =
   | { action: "session_reload"; draft?: SubmittedCommandDraft }
   | { action: "model_set"; provider: string; modelId: string }
   | { action: "thinking_set"; level: ThinkingLevel };
-type WithdrawConfirmation = MessageWithdrawTarget & { kind: "withdraw-message"; connectionGeneration: number };
+type WithdrawConfirmation = { kind: "withdraw-message"; target: MessageWithdrawTarget; draftKey: string; selfSenderRef: string };
 type SessionCommandCatalog = Pick<Extract<ServerFrame, { type: "commands_list" }>, "commands" | "truncated"> & { scope: TimelineScope };
 type LiveTarget = { deviceId: string; endpointId: string };
 type LiveSession = LiveTarget & { runtimeInstanceId: string; sessionId: string; channel: PeerChannel; readyHeadSeq: number };
@@ -1158,7 +1158,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     let missing = frame.draft.attachments_unavailable;
     if (fill) {
       if (reusable && (snapshot.target !== attachmentTargetKey(scope) || snapshot.capability.status !== "supported"
-        || snapshot.capability.uploadScope !== reusable.upload_scope || !attachmentComposer.restoreAttachments(reusable.items))) missing = true;
+        || snapshot.capability.uploadScope !== reusable.upload_scope
+        || !attachmentComposer.restoreAttachments(withWithdrawPreviews(reusable.items, request.attachments)))) missing = true;
       setDraftFor(request.draftKey, request.text);
     }
     // 这是发起端的已确认结果，不能被同批 branch reset 的会话通知清理吞掉。
@@ -2695,19 +2696,25 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const requestWithdraw = (target: MessageWithdrawTarget, origin: HTMLButtonElement) => {
     const binding = getWithdrawBinding(target);
     if (!binding || isConfirmationOpen() || confirmPendingRef.current) return;
-    requestConfirmation({ ...target, kind: "withdraw-message", connectionGeneration: binding.connectionGeneration }, origin);
+    requestConfirmation({ target, kind: "withdraw-message", draftKey: binding.draftKey, selfSenderRef: binding.scope.selfSenderRef }, origin);
   };
   const confirmWithdraw = (action: WithdrawConfirmation) => {
     setConfirmAction(null);
-    const binding = getWithdrawBinding(action);
-    if (!binding || binding.connectionGeneration !== action.connectionGeneration) return;
+    const { target } = action;
+    const binding = getWithdrawBinding(target);
+    // 弹窗期间可能重握手。首次发送前重新核对电脑、槽位、运行实例、会话、Owner 与当前分支；已发出的请求仍只认原连接。
+    if (!binding || binding.draftKey !== action.draftKey || binding.scope.selfSenderRef !== action.selfSenderRef
+      || !timelineRuntimeRef.current.formalEvents().some(event => event.kind === "user" && event.session_id === target.sessionId && event.message_id === target.messageId)) {
+      operationNotifications.notify(t.operationFeedback.withdrawNotSent, { kind: "info" });
+      return;
+    }
     const { channel, scope, connectionGeneration, draftKey } = binding;
     const requestId = id();
     const type = "session_message_withdraw";
     operationNotifications.clearAction(type);
     setPendingAction({ id: requestId, sessionId: scope.sessionId, action: type, phase: "pending", startedAt: Date.now(),
-      withdrawRequest: { sessionId: scope.sessionId, messageId: action.messageId, text: action.text, channelId: scope.channelId, connectionGeneration, draftKey } });
-    if (!channel.send({ protocol_version: 2, type, id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, message_id: action.messageId })) {
+      withdrawRequest: { ...target, channelId: scope.channelId, connectionGeneration, draftKey } });
+    if (!channel.send({ protocol_version: 2, type, id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, message_id: target.messageId })) {
       setPendingAction(null);
       operationNotifications.show(actionSendFailureFeedback(type));
       return;

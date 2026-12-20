@@ -940,6 +940,51 @@ test.each(["cancelled", "error"] as const)("withdraw blocks duplicate stop until
   }
 });
 
+test.each(["same target", "still syncing", "gone", "other session", "other owner"] as const)(
+  "withdraw confirmation after a stream reset: %s", async mode => {
+    const { screen, channel } = await enterSession(true);
+    try {
+      withdrawRecords(channel);
+      await (await withdrawTrigger()).click();
+      const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
+      await expect.element(dialog).toBeVisible();
+      channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "conflict" });
+      const next = await waitForHello(1);
+      const sessionId = mode === "other session" ? NEW_SESSION : SESSION;
+      const leaf = "current-leaf";
+      const hello = next.frames.find(frame => frame.type === "session_hello")!;
+      const base = { protocol_version: 2, target_channel_id: next.channelId, session_id: sessionId, leaf_id: leaf } as const;
+      next.emit({ ...base, type: "session_ready", in_reply_to: hello.id, head_seq: 1, tool_details: 1, background_active: false,
+        group_id: "running", self_sender_ref: mode === "other owner" ? "other" : "self" });
+      await vi.waitFor(() => expect(next.frames.some(frame => frame.type === "session_sync")).toBe(true));
+      const sync = next.frames.find(frame => frame.type === "session_sync")!;
+      const messageId = mode === "gone" ? "different-message" : "withdraw-1";
+      if (mode !== "still syncing") {
+        next.emit({ ...base, type: "session_history_chunk", in_reply_to: sync.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [], events: [{
+          session_id: sessionId, leaf_id: leaf, event_id: messageId, message_id: messageId, group_id: "group-1", event_seq: 1, timestamp: 1,
+          kind: "user", status: "committed", delivery: "normal", origin: "extension", blocks: [{ type: "text", text: WITHDRAW_MIDDLE }],
+        }] });
+        await expect.poll(() => document.querySelector<HTMLButtonElement>(`[data-viewport-row="${messageId}"] .pwa-message-withdraw`)?.disabled).toBe(false);
+      }
+      await dialog.getByRole("button", { name: WITHDRAW_LABEL, exact: true }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(channel.frames.some(frame => frame.type === "session_message_withdraw")).toBe(false);
+      const sent = next.frames.filter(frame => frame.type === "session_message_withdraw");
+      const input = screen.getByPlaceholder("Message your agent…");
+      if (mode !== "same target") {
+        expect(sent).toHaveLength(0);
+        await expect.element(screen.getByText(/No withdrawal request was sent/)).toBeVisible();
+        await expect.element(input).toHaveValue("");
+        return;
+      }
+      expect(sent).toMatchObject([{ channel_id: next.channelId, session_id: SESSION, leaf_id: leaf, message_id: messageId }]);
+      next.emit({ protocol_version: 2, target_channel_id: next.channelId, type: "action_ok", action: "session_message_withdraw",
+        phase: "completed", in_reply_to: sent[0]!.id, session_id: SESSION, message_id: messageId, draft: { attachments_unavailable: false } });
+      await expect.element(input).toHaveValue(WITHDRAW_MIDDLE);
+    } finally { await screen.unmount(); }
+  },
+);
+
 test.each([1280, 390])("withdraw hands off focus to the composer across an immediate reset at %ipx", async (width) => {
   await page.viewport(width, 844);
   const { screen, channel } = await enterSession(true);

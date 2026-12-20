@@ -64,11 +64,12 @@ async function withdraw(page: Page, wire: ObservedWire, text: string, beforeConf
   await expect(composer(page)).toBeEditable();
 }
 
-async function pickFile(page: Page, name: string, text: string) {
+async function pickFile(page: Page, name: string, content: string | Buffer) {
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"), page.getByRole("button", { name: "添加附件", exact: true }).click(),
   ]);
-  await chooser.setFiles({ name, mimeType: "text/plain", buffer: Buffer.from(text) });
+  await chooser.setFiles(typeof content === "string" ? { name, mimeType: "text/plain", buffer: Buffer.from(content) }
+    : { name, mimeType: "image/png", buffer: content });
   await expect(page.getByRole("button", { name: `移除 ${name}`, exact: true })).toBeVisible();
 }
 
@@ -207,10 +208,17 @@ test("窄屏复用本人的有效附件，已有附件草稿不混配，其他 O
     await selectSession(sessionRows(desktopNavigation(peer), "online"));
     await expect(composer(peer)).toBeEditable();
     await page.setViewportSize({ width: 390, height: 844 });
-    const attachmentName = "withdraw-attachment.txt";
-    await pickFile(page, attachmentName, "synthetic attachment bytes\n");
+    const attachmentName = "withdraw-attachment.png";
+    await pickFile(page, attachmentName, await userRow(page, A).screenshot());
     await sendRound(page, wire, B);
+    const preview = await userRow(page, B).locator(".pwa-attachment-card img").getAttribute("src");
+    expect(preview).toMatch(/^data:image\/jpeg;base64,/);
+    const offset = wire.sent.length;
     await withdraw(page, wire, B);
+    const tile = page.locator(".pwa-composer .pwa-attachment-tile-image");
+    await expect(tile).toHaveAttribute("src", preview!);
+    await expect.poll(() => tile.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    expect(JSON.stringify(withdrawn(wire).at(-1)?.draft)).not.toContain('"preview"');
     await expect(composer(page)).toHaveValue(B);
     await expect(composer(page)).toBeFocused();
     await expect(page.getByRole("button", { name: `移除 ${attachmentName}`, exact: true })).toBeVisible();
@@ -220,6 +228,8 @@ test("窄屏复用本人的有效附件，已有附件草稿不混配，其他 O
 
     const second = "撤回验证：复用附件后再次发送";
     await sendRound(page, wire, second);
+    expect(wire.sent.slice(offset).map(inner).filter(frame => frame?.type === "attachment_begin" || frame?.type === "file_open")).toEqual([]);
+    await expect(userRow(page, second).locator(".pwa-attachment-card img")).toHaveAttribute("src", preview!);
     const draftName = "unrelated-draft.txt";
     await pickFile(page, draftName, "keep this unsent local file\n");
     await withdraw(page, wire, second);

@@ -24,6 +24,7 @@ export const en = {
     withdrawUnknown: "Withdrawal not confirmed. Check the current branch after reconnecting.",
     withdrawBusy: "The session is busy. Wait a moment and try again.",
     withdrawInvalidTarget: "This message is no longer on the current branch.",
+    withdrawNotSent: "Could not verify the message. No withdrawal request was sent. Select the message again after syncing.",
     withdrawCancelled: "Withdrawal cancelled. The current branch is unchanged.",
     withdrawCompleted: "Returned to before this message was sent",
     withdrawDraftKept: "Returned to before this message was sent. Your current draft is unchanged.",
