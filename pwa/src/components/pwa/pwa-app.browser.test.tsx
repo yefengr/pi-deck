@@ -61,7 +61,7 @@ type TestRelay = {
   emit: (event: string, value: unknown) => void;
   close: () => void;
 };
-type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; emit: (frame: ServerFrame) => void };
+type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; send: (frame: ClientFrame) => boolean; emit: (frame: ServerFrame) => void };
 type LaunchPreview = Extract<ControlResponse, { type: "inspect_project_launch_result"; status: "ok" }>["result"];
 type ModelPage = Extract<ControlResponse, { type: "list_project_models_result"; status: "ok" }>["result"];
 const harness = vi.hoisted(() => ({
@@ -898,6 +898,46 @@ test("a middle message from Pi has a keyboard-accessible withdrawal confirmation
     await expect.element(trigger).toHaveFocus();
     expect(channel.frames.filter((frame) => frame.type === "session_message_withdraw")).toEqual([]);
   } finally { await screen.unmount(); }
+});
+
+test.each(["cancelled", "error"] as const)("withdraw blocks duplicate stop until %s", async (outcome) => {
+  const { screen, channel } = await enterSession(true);
+  const stop = screen.getByRole("button", { name: "Stop current task", exact: true });
+  const stopping = screen.getByRole("button", { name: "Stopping current task", exact: true });
+  const cancels = () => channel.frames.filter((frame) => frame.type === "cancel");
+  const send = channel.send.bind(channel);
+  const sendSpy = vi.spyOn(channel, "send");
+  try {
+    withdrawRecords(channel);
+    channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "running-now", background_active: false });
+    await expect.element(stop).toBeEnabled();
+    const stopButton = stop.element() as HTMLButtonElement;
+    // 在 React 把按钮渲染为禁用前触发停止，确认同步门禁也不放行。
+    sendSpy.mockImplementation((frame) => {
+      if (frame.type === "session_message_withdraw") {
+        expect(stopButton.disabled).toBe(false);
+        stopButton.click();
+        expect(cancels()).toHaveLength(0);
+      }
+      return send(frame);
+    });
+    const reply = await beginWithdraw(screen, channel);
+    await expect.element(stopping).toBeDisabled();
+    flushSync(() => channel.emit({ ...reply, phase: "accepted" }));
+    await expect.element(stopping).toBeDisabled();
+    (stopping.element() as HTMLButtonElement).click();
+    expect(cancels()).toHaveLength(0);
+
+    if (outcome === "cancelled") channel.emit({ ...reply, phase: "cancelled" });
+    else channel.emit({ protocol_version: 2, type: "action_error", action: reply.action, target_channel_id: channel.channelId,
+      in_reply_to: reply.in_reply_to, error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY });
+    await expect.element(stop).toBeEnabled();
+    await stop.click();
+    expect(cancels()).toEqual([expect.objectContaining({ session_id: SESSION, group_id: "running-now" })]);
+  } finally {
+    sendSpy.mockRestore();
+    await screen.unmount();
+  }
 });
 
 test.each([1280, 390])("withdraw hands off focus to the composer across an immediate reset at %ipx", async (width) => {

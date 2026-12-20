@@ -776,7 +776,9 @@ export class WorkerConversation {
   }
 
   private hasWaitingInput(): boolean {
-    return !!(this.queue.length || (this.inFlight && this.inFlight !== this.attempt?.item) || this.steered.size
+    // 普通 prompt 在输入钩子和鉴权期间已有 attempt，但 Pi 尚未进入可被 abort 的运行阶段。
+    const waiting = this.inFlight && (this.inFlight !== this.attempt?.item || (!this.attempt.extension && !this.session.isStreaming));
+    return !!(this.queue.length || waiting || this.steered.size
       || this.execution?.pendingSteers?.size || this.session.getSteeringMessages().length || this.session.getFollowUpMessages().length);
   }
 

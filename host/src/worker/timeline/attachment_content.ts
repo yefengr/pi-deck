@@ -1,4 +1,5 @@
-import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { MarkerSchemaV2, scanTargetAfterMarker, TIMELINE_MARKER_NAME } from "./marker.js";
 import {
   ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE,
   attachmentMetadataSchema, attachmentMessageBindingSchema,
@@ -51,23 +52,39 @@ export function attachmentContent(text: string, files: readonly { descriptor: At
   }))].filter(Boolean).join("\n");
 }
 
-/** 仅关联当前 branch 中先于 binding 的合法元信息；路径从不进入展示投影。 */
-export function attachmentRecords(manager: SessionManager): Map<string, AttachmentMetadata> {
-  const metadata = new Map<string, AttachmentMetadata>();
+/** 撤回会留下 user 之前的元信息、marker 和 binding。只隐藏失去正式消息的那一对，保留尚未绑定的独立记录。 */
+export function collectBranchAttachments(branch: readonly SessionEntry[], positions = new Map(branch.map((entry, index) => [entry.id, index]))) {
+  const metadata = new Map<string, { id: string; data: AttachmentMetadata }>();
   const messages = new Map<string, AttachmentMetadata>();
-  for (const entry of manager.getBranch()) {
+  const hidden = new Set<string>();
+  for (const entry of branch) {
     if (entry.type !== "custom") continue;
     if (entry.customType === ATTACHMENT_METADATA_TYPE) {
       const parsed = attachmentMetadataSchema.safeParse(entry.data);
-      if (parsed.success) metadata.set(recordKey(parsed.data), parsed.data);
+      if (parsed.success) metadata.set(recordKey(parsed.data), { id: entry.id, data: parsed.data });
     } else if (entry.customType === ATTACHMENT_MESSAGE_TYPE) {
       const parsed = attachmentMessageBindingSchema.safeParse(entry.data);
       if (!parsed.success) continue;
       const value = metadata.get(recordKey(parsed.data));
-      if (value && !messages.has(parsed.data.message_id)) messages.set(parsed.data.message_id, value);
+      if (!value) continue;
+      const { message_id, sender_ref } = parsed.data;
+      const index = positions.get(message_id);
+      const marker = index === undefined ? undefined : branch[index];
+      const data = marker?.type === "custom" && marker.customType === TIMELINE_MARKER_NAME
+        ? MarkerSchemaV2.safeParse(marker.data).data : undefined;
+      if (index === undefined || data?.kind !== "user" || data.sender_ref !== sender_ref || scanTargetAfterMarker(branch, index, "user").status !== "matched") {
+        hidden.add(value.id);
+        hidden.add(entry.id);
+        continue;
+      }
+      if (!messages.has(message_id)) messages.set(message_id, value.data);
     }
   }
-  return messages;
+  return { messages, hidden };
+}
+
+export function attachmentRecords(manager: SessionManager): Map<string, AttachmentMetadata> {
+  return collectBranchAttachments(manager.getBranch()).messages;
 }
 
 export function normalizeAttachmentEvents(events: TimelineEvent[], manager: SessionManager): TimelineEvent[] {

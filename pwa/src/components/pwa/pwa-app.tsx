@@ -2087,7 +2087,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const scope = timelineRuntimeRef.current.currentScope; const channel = channelRef.current;
     const active = executionRef.current;
     if (!scope || blocksWritesRef.current(scope) || !channel || stopRequestRef.current?.unknown === false || connectionRef.current !== "online"
-      || reloadBlocksChat(pendingActionRef.current)) return;
+      || reloadBlocksChat(pendingActionRef.current) || withdrawBlocksChat(pendingActionRef.current)) return;
     if (active?.session_id !== scope.sessionId || scope.channelId !== channel.channelId || (!active.group_id && !active.background_active)) return;
     const groupId = active.group_id;
     if (groupId && timelineRuntimeRef.current.formalEvents().some((event) => event.kind === "run_end" && event.group_id === groupId)) return;
@@ -2678,10 +2678,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const projectedLaunch = coldLaunch ?? fallbackLaunch?.cold;
   const launchPayload = coldLaunch ? launchAttempt : fallbackLaunch?.fallback;
   const optimisticMessage = projectedLaunch && launchPayload ? coldLaunchMessage(projectedLaunch, launchPayload.text) : null;
-  const withdrawBlocksSending = withdrawBlocksChat(pendingAction);
+  const withdrawInProgress = withdrawBlocksChat(pendingAction);
   const canWithdraw = !coldLaunch && !launchAttempt && !selectedHistory && !offlineKey && !exitedDisplay && !detachedLive && !stopPending && !liveReadOnly
     && currentLiveSessionOnline && toolDetailsSupported;
-  const withdrawDisabled = !sendReady || switching || withdrawBlocksSending || blockingSessionAction(pendingAction) !== null;
+  const withdrawDisabled = !sendReady || switching || withdrawInProgress || blockingSessionAction(pendingAction) !== null;
   const getWithdrawBinding = (target: MessageWithdrawTarget) => {
     if (!canWithdraw || withdrawDisabled || isSwitchPending() || launchRef.current || !sendReadyRef.current || timelineRuntimeRef.current.replacing
       || !toolDetailsSupportedRef.current || helloRequestRef.current !== null || blockingSessionAction(pendingActionRef.current)) return null;
@@ -2822,11 +2822,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         {!coldLaunch ? <PwaMessageActions inlinePanelActive={(inlinePanel.scopeKey === draftKey && inlinePanel.active) || activeQueueScope === draftKey} show={recoveryFailed || latestEntryVisible} showRetry={recoveryFailed} showLatest={latestEntryVisible} unreadOutput={unreadOutput} onRetry={() => { void retryCatchup(); }} onLatest={showLatest} /> : null}
         {!coldLaunch && showMinimalSessionControls ? <MinimalSessionControls key={liveSourceKey} online currentModel={currentModel} modelPending={pendingAction?.action === "model_set" ? pendingAction.phase : null} modelFeedback={modelFeedback} pingState={pingState} onSetModel={(provider, modelId) => sendCommandAction({ action: "model_set", provider, modelId })} onPing={sendPing} /> : null}
         <MessageComposer onInlinePanelActiveChange={onInlinePanelActiveChange} launchPending={Boolean(launchAttempt && (!coldLaunch || coldLaunch.phase === "launching"))} readOnly={Boolean(coldLaunch)} menuScopeKey={draftKey}
-          queuedDrawer={!coldLaunch && toolDetailsSupported ? <QueuedMessagesPanel items={timelineItems} onCommit={reportQueueCommit} onActiveChange={onQueuedDrawerActiveChange} isOnline={connection === "online" && !reloadBlocksChat(pendingAction) && !withdrawBlocksSending} isWorking={piWorking} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null}
+          queuedDrawer={!coldLaunch && toolDetailsSupported ? <QueuedMessagesPanel items={timelineItems} onCommit={reportQueueCommit} onActiveChange={onQueuedDrawerActiveChange} isOnline={connection === "online" && !reloadBlocksChat(pendingAction) && !withdrawInProgress} isWorking={piWorking} runtimeRef={timelineRuntimeRef} channelRef={channelRef} applyChange={applyTimelineChange} onError={setError} /> : null}
           attachments={coldLaunch ? [] : attachments.items} canAttach={canAttach} sendingAttachments={!coldLaunch && attachments.snapshot.active}
           attachmentNotice={coldLaunch ? null : attachments.notice} operationHint={coldLaunch || showReloadConnectionHint ? null : workspaceHint ?? operationNotice ?? composerRetryHint ?? composerRecoveryHint ?? resumeDraftHint}
-          connectionHint={coldLaunch ? null : composerConnectionHint} sendReady={!switching && !coldLaunch && sendReady && !withdrawBlocksSending} isOnline={!coldLaunch && connection === "online"} isWorking={!coldLaunch && piWorking}
-          canStop={!coldLaunch && canStop} stopping={stopRequest?.unknown === false} draft={coldLaunch ? "" : draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask}
+          connectionHint={coldLaunch ? null : composerConnectionHint} sendReady={!switching && !coldLaunch && sendReady && !withdrawInProgress} isOnline={!coldLaunch && connection === "online"} isWorking={!coldLaunch && piWorking}
+          canStop={!coldLaunch && canStop} stopping={stopRequest?.unknown === false || withdrawInProgress} draft={coldLaunch ? "" : draft} onDraftChange={changeComposerDraft} onSend={sendMessage} onStop={stopCurrentTask}
           onAddFiles={addAttachmentFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} commandModels={models} commandModelsStatus={modelsStatus}
           commandCurrentModel={coldLaunch ? composerLaunchModel : currentModel} commandCurrentModelFallback={coldLaunch ? null : modelFallback}
           commandThinking={coldLaunch ? coldLaunch.thinking : activeThinking ?? currentOwnedLaunch?.cold.thinking ?? null} commandAvailableThinkingLevels={availableThinkingLevels}
