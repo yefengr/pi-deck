@@ -4,8 +4,8 @@ import { detailToolItems, galleryItems } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import {
   ReaderWorkspace, assistantText, navigationDiff, publicationEvent, publishedCode, publishedError,
-  publishedImage, publishedMarkdown, publishedNotes, publishedWaiting, readerEventBase, sentAttachmentItems, timelineItem,
-  thoughtItems, toolResult, verificationGuide, verificationLog, verificationSource, type ReaderSceneOptions,
+  publishedImage, publishedMarkdown, publishedNotes, publishedWaiting, readerEventBase, referenceArchiveName, sentAttachmentItems,
+  thoughtItems, timelineItem, toolResult, verificationGuide, verificationLog, verificationSource, type ReaderSceneOptions,
 } from "./readers-fixtures";
 import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } from "./scenes";
 
@@ -214,18 +214,43 @@ scene("mobile", "document-contents", { items: documentItems }, async () => {
 }, () => captureScene("mobile-document-contents"));
 
 const links = [assistantText("已整理好工作区导航的验收材料。你可以先看 [验收指南](docs/checklist.md)，再对照 [导航源码](src/navigation.ts)。\n\n运行 `pnpm test` 可复查项目排序。")];
-const linkStates = [
-  assistantText("[旧版验收记录](docs/old.md)", "missing"),
-  assistantText("[验收材料.zip](docs/evidence.zip)", "archive"),
-  assistantText("[最新验收指南](docs/checklist.md)", "loading"),
-];
-async function checkLinkStates() {
-  await click(".pwa-file-reference", 0);
-  await visible(".pwa-message-list [role=alert]", getMessages().files.unavailable);
-  await click(".pwa-file-reference", 1);
-  await visible(".pwa-message-list [role=status]", getMessages().files.noPreview);
-  await click(".pwa-file-reference", 3);
-  await visible(".pwa-message-list [role=status]", getMessages().files.fetching);
+const LINK_READER = ".pwa-file-reader";
+const loadingTitle = "最新验收指南";
+const errorTitle = "旧版验收记录";
+const referenceOptions = (text: string, id: string): ReaderSceneOptions => ({ items: [assistantText(text, id)], files: "references" });
+const loadingLink = referenceOptions(`可以打开 [${loadingTitle}](docs/checklist.md) 核对桌面与手机上的导航路径。`, "loading");
+const errorLink = referenceOptions(`可用 [${errorTitle}](docs/old.md) 对照上次的检查结果。`, "missing");
+const archiveLink = referenceOptions("我把验收记录打包了，原件见 [验收材料压缩包](docs/evidence.zip)。", "archive");
+
+async function openLinkReader(layout: SceneLayout, title: string) {
+  await click(".pwa-file-reference");
+  await reader(layout, title);
+  await expect.poll(() => document.querySelectorAll(LINK_READER).length).toBe(1);
+  return page.elementLocator(document.querySelector(LINK_READER)!);
+}
+
+async function inspectLinkLoading(layout: SceneLayout) {
+  await openLinkReader(layout, loadingTitle);
+  await visible(`${LINK_READER} [role="status"]`, getMessages().files.fetching);
+}
+
+async function inspectLinkError(layout: SceneLayout) {
+  const drawer = await openLinkReader(layout, errorTitle);
+  await visible(`${LINK_READER} [role="alert"]`, getMessages().files.unavailable);
+  await expect.element(drawer.getByRole("button", { name: getMessages().common.retry, exact: true })).toBeEnabled();
+}
+
+async function inspectArchiveLink(layout: SceneLayout, save = false) {
+  const { files } = getMessages();
+  const drawer = await openLinkReader(layout, referenceArchiveName);
+  await visible(`${LINK_READER} [role="status"]`, files.noPreview);
+  const download = drawer.getByRole("button", { name: files.downloadOriginal, exact: true });
+  await expect.element(download).toBeEnabled();
+  if (!save) return;
+  await download.click();
+  const saveLink = drawer.getByRole("link", { name: files.save, exact: true });
+  await expect.element(saveLink).toBeVisible();
+  await expect.element(saveLink).toHaveAttribute("href", expect.stringMatching(/^blob:/));
 }
 scene("desktop", "file-links", { items: links, files: "ready" }, async () => {
   await visible(".pwa-file-reference", "导航源码");
@@ -233,8 +258,14 @@ scene("desktop", "file-links", { items: links, files: "ready" }, async () => {
 scene("mobile", "file-links", { items: links, files: "ready" }, async () => {
   await visible(".pwa-file-reference", "验收指南");
 }, () => captureScene("mobile-file-links"));
-scene("desktop", "file-link-states", { items: linkStates, files: "ready" }, checkLinkStates, () => captureScene("desktop-file-link-states"));
-scene("mobile", "file-link-states", { items: linkStates, files: "ready" }, checkLinkStates, () => captureScene("mobile-file-link-states"));
+scene("desktop", "file-link-states", loadingLink, () => inspectLinkLoading("desktop"), () => captureScene("desktop-file-link-states"));
+scene("mobile", "file-link-states", loadingLink, () => inspectLinkLoading("mobile"), () => captureScene("mobile-file-link-states"));
+scene("desktop", "file-link-error", errorLink, () => inspectLinkError("desktop"), () => captureScene("desktop-file-link-error"));
+scene("mobile", "file-link-error", errorLink, () => inspectLinkError("mobile"), () => captureScene("mobile-file-link-error"));
+scene("desktop", "file-link-download", archiveLink, () => inspectArchiveLink("desktop"), () => captureScene("desktop-file-link-download"));
+scene("mobile", "file-link-download", archiveLink, () => inspectArchiveLink("mobile"), () => captureScene("mobile-file-link-download"));
+scene("desktop", "file-link-save", archiveLink, () => inspectArchiveLink("desktop", true), () => captureScene("desktop-file-link-save"));
+scene("mobile", "file-link-save", archiveLink, () => inspectArchiveLink("mobile", true), () => captureScene("mobile-file-link-save"));
 
 scene("mobile", "published-markdown", { items: fileItems(publishedMarkdown, "示例已经发布，可以直接打开对照 Markdown 排版。"), files: "ready" }, async () => {
   await openFile(publishedMarkdown.publication_id);

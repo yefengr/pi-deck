@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { MarkdownContent } from "./timeline-content";
 import { WorktreeTurnLinks } from "./session-worktree-context";
@@ -21,7 +21,7 @@ import { FileReferenceActions } from "./file-reference";
 import { usePublishedFilesView } from "./published-files-context";
 import { readerFocusable, useReaderIntent, useReaderSelection, type ProcessReaderSelection } from "./reader-shared";
 import type { PublishedFileRead } from "./published-file";
-import { fileKey, type FileReaderSource } from "@/lib/pwa/file-source";
+import { fileKey, type FileSource } from "@/lib/pwa/file-source";
 import { entryGroupId, projectTimelineGaps, isPiOutputEntry, projectTimeline, type PresentationEntry, type PresentationSnapshot, type TextEntry } from "@/lib/pwa/timeline-presentation";
 import type { RunCompletion } from "@/lib/pwa/run-completion";
 import type { CompactionNotice } from "@/lib/pwa/operation-feedback";
@@ -222,7 +222,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   const { changeSelection, acceptsSelection } = useReaderIntent();
   const process = useReaderSelection<ProcessReaderSelection>();
   const summary = useReaderSelection<{ key: string; sessionId: string; trigger: HTMLButtonElement }>();
-  const file = useReaderSelection<{ file: FileReaderSource; trigger: HTMLButtonElement; scopeToken: object }>();
+  const file = useReaderSelection<{ file: FileSource; trigger: HTMLButtonElement; scopeToken: object }>();
   const reader = process.state;
   const summaryReader = summary.state;
   const files = usePublishedFilesView();
@@ -372,7 +372,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
     restoreReadingFocus(trigger);
     notifyReading();
   };
-  const openFileReader = (descriptor: FileReaderSource, trigger: HTMLButtonElement) => {
+  const openFileReader = (descriptor: FileSource, trigger: HTMLButtonElement) => {
     // acquire 的旧选择即使迟到，也不能抢占当前或正在退出的阅读器。
     if (!files || !acceptsSelection() || holdsReader()) return;
     changeSelection();
@@ -381,6 +381,19 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   };
   const ownsFileReader = () => scopedFileReader !== null && currentFileReader.current?.token === scopedFileReader.token
     && files?.scopeToken === scopedFileReader.selection.scopeToken;
+  // 关闭、撤回最后一条消息（整条时间线卸载）都释放本次读取。进度更新不更换选择。
+  const activeFile = scopedFileReader?.closing ? null : scopedFileReader?.selection;
+  const cancelReference = useEffectEvent((key: string, scope: object) => {
+    // cancel 针对通道当前任务；先核对作用域和该引用的实时状态，不能取消已接手的其他文件。
+    if (!files || files.scopeToken !== scope) return;
+    const phase = files.getState(key)?.phase;
+    if (phase === "opening" || phase === "reading") files.cancel();
+  });
+  useLayoutEffect(() => {
+    if (!activeFile || !("reference" in activeFile.file)) return;
+    const key = fileKey(activeFile.file);
+    return () => cancelReference(key, activeFile.scopeToken);
+  }, [activeFile]);
   const closeFileReader = () => { if (ownsFileReader()) file.close(scopedFileReader!.token); };
   const finishFileReader = () => {
     if (!ownsFileReader() || !file.finish(scopedFileReader!.token)) return;

@@ -28,7 +28,7 @@ beforeEach(async () => {
   await page.viewport(390, 844);
   await enableTouch();
   // 不触发图片 inline 自动 pin；阅读器本身仍使用真实 Provider 和生命周期。
-  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 afterEach(async () => {
   await resetTouch();
@@ -247,6 +247,31 @@ test("G5 image single pan and two-finger pinch do not close", async () => {
   expect(window.history.state?.piDeckFileReader).toBeTruthy();
   expect(h.unpin).not.toHaveBeenCalled();
 });
+test("swiping the loading file link reader closed cancels the read and restores the link", async () => {
+  const reply: TimelineViewItem = { kind: "event", event: {
+    session_id: "session", leaf_id: "leaf", event_id: "answer", group_id: "group", timestamp: 10, kind: "assistant", status: "complete",
+    blocks: [{ type: "text", text: "[Open notes](notes.md)" }],
+  } };
+  const pending = Promise.withResolvers<void>();
+  const cancel = vi.fn(() => pending.resolve());
+  const view: PublishedFilesView = {
+    scopeToken: {}, canFetch: true, active: true, open: vi.fn(), pin: vi.fn(), unpin: vi.fn(), cancel,
+    refreshReference: () => pending.promise, getState: () => ({ phase: "opening", receivedBytes: 0 }),
+  };
+  mounted = await renderPwa(<PublishedFilesProvider value={view}><MessageList items={[reply]} hasEarlier={false}
+    listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} /></PublishedFilesProvider>);
+  const link = mounted.getByRole("button", { name: "Open notes" });
+  await link.click();
+  await expect.element(mounted.getByRole("dialog").getByText("Fetching…")).toBeVisible();
+  await expect.poll(() => element(".pwa-file-reader").hasAttribute("data-pwa-moving")).toBe(false);
+  expect(cancel).not.toHaveBeenCalled();
+  // 滑过半屏，结果不依赖 CDP 的松手速度。
+  await touchDrag(touchOrigin(element(".pwa-file-reader-body"), 50, 240), 270, 0);
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(link.element());
+});
+
 test("G5 CDP Markdown child closes through the MessageList lifecycle", async () => {
   const h = await fileHarness({ text: "Body **child text**.", markdown: true, synthetic: false });
   await touchDrag(touchOrigin(element(".pwa-file-markdown strong"), 10), 110, 0);

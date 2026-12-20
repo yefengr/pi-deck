@@ -77,7 +77,7 @@ async function harness({ file = descriptor, initial, canFetch = true, active = f
   const reading = vi.fn();
   const open = vi.fn<PublishedFilesView["open"]>().mockResolvedValue(undefined);
   const refreshReference = vi.fn<NonNullable<PublishedFilesView["refreshReference"]>>().mockResolvedValue(undefined);
-  const cancel = vi.fn(() => { state = undefined; update(); });
+  const cancel = vi.fn(() => { state = undefined; notify(); });
   const getState = () => state;
   function Harness() {
     const [, refresh] = useState(0);
@@ -98,6 +98,11 @@ const linkedReply = event({ ...base, kind: "assistant", event_id: "reply", statu
 const linkedSource = { reference: { event_id: "reply", block_index: 1, offset: linkedText.indexOf("[") } };
 const linkedReady: PublishedFileViewState = { phase: "ready", receivedBytes: 6, byteLength: 6, fileName: "actual.txt", mimeType: "text/plain", preview: { kind: "text" }, text: "result" };
 
+// 首帧已可访问，但按钮仍随抽屉移动；触发抽屉内操作前等面板停稳。
+async function waitForFileDrawer() {
+  await expect.poll(() => document.querySelector('.pwa-file-reader:not([data-pwa-moving])')).not.toBeNull();
+}
+
 function deferredLoad() {
   let finish!: () => void;
   const result = new Promise<void>(resolve => { finish = resolve; });
@@ -110,7 +115,8 @@ test("unchanged streaming text takes its formal block position, then opens and r
   const h = await harness({ items: [partial] });
   const button = h.screen.getByRole("button", { name: "Linked file", exact: true });
   await expect.element(h.screen.getByText("Linked file", { exact: true })).toBeVisible();
-  const row = document.querySelector(".pwa-message.assistant");
+  const row = document.querySelector(".pwa-message.assistant")!;
+  expect(row).not.toBeNull();
   expect(document.querySelector(".pwa-markdown a, .pwa-file-reference")).toBeNull();
   h.setItems([linkedReply]);
   await expect.element(button).toBeVisible();
@@ -118,25 +124,53 @@ test("unchanged streaming text takes its formal block position, then opens and r
   expect(h.refreshReference).not.toHaveBeenCalled();
 
   const pending = deferredLoad();
-  h.refreshReference.mockReturnValueOnce(pending.result);
+  const before = row.textContent;
+  const height = row.getBoundingClientRect().height;
+  h.refreshReference.mockImplementationOnce(() => {
+    h.publish({ phase: "opening", receivedBytes: 0 });
+    return pending.result;
+  });
   (button.element() as HTMLButtonElement).focus();
   await userEvent.keyboard("{Enter}");
-  await expect.element(h.screen.getByText("Fetching…", { exact: true })).toBeVisible();
+  const reader = h.screen.getByRole("dialog", { name: "Linked file" });
+  await expect.element(reader.getByText("Fetching…", { exact: true })).toBeVisible();
+  const drawer = reader.element();
   expect(h.refreshReference).toHaveBeenCalledWith(linkedSource, "view");
-  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(h.reading).toHaveBeenLastCalledWith(true);
+  expect(row.textContent).toBe(before);
+  expect(row.getBoundingClientRect().height).toBe(height);
+  h.publish({ phase: "reading", receivedBytes: 3, byteLength: 6, fileName: "actual.txt" });
+  await expect.poll(() => drawer.textContent).toContain("50%");
   h.publish({ ...linkedReady, url: blobUrl() });
   pending.finish();
   await expect.element(h.screen.getByRole("dialog", { name: "actual.txt" })).toBeVisible();
   await expect.element(h.screen.getByText("result", { exact: true })).toBeVisible();
+  expect(document.querySelector(".pwa-file-reader")).toBe(drawer);
+  expect(row.textContent).toBe(before);
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
   expect(document.activeElement).toBe(button.element());
 
-  h.refreshReference.mockImplementationOnce(async () => h.publish({ ...linkedReady, fileName: "new.png", mimeType: "image/png", preview: imagePreview, url: blobUrl(imageBlob) }));
+  const imageLoad = deferredLoad();
+  h.refreshReference.mockImplementationOnce(() => {
+    h.publish({ phase: "opening", receivedBytes: 0 });
+    return imageLoad.result;
+  });
   await button.click();
+  await expect.element(reader.getByText("Fetching…", { exact: true })).toBeVisible();
+  const imageDrawer = reader.element();
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  expect(imageDrawer.textContent).not.toContain("result");
+  h.publish({ ...linkedReady, fileName: "new.png", mimeType: "image/png", text: undefined, preview: imagePreview, url: blobUrl(imageBlob) });
+  imageLoad.finish();
   await expect.element(h.screen.getByRole("img", { name: "new.png" })).toBeVisible();
+  expect(document.querySelector(".pwa-file-reader")).toBe(imageDrawer);
   expect(h.refreshReference).toHaveBeenCalledTimes(2);
   expect(h.open).not.toHaveBeenCalled();
+  history.back();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(document.activeElement).toBe(button.element());
+  expect(h.cancel).not.toHaveBeenCalled();
   await h.screen.unmount();
 });
 
@@ -148,7 +182,10 @@ test("manual file references fetch only after explicit download and present a sa
   const download = h.screen.getByRole("button", { name: "Download original" });
   await expect.element(download).toBeVisible();
   expect(h.refreshReference.mock.calls).toEqual([[linkedSource, "view"]]);
-  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+  const drawer = h.screen.getByRole("dialog", { name: "当前.zip" }).element();
+  expect(drawer.contains(download.element())).toBe(true);
+  expect(drawer.querySelector("a[download]")).toBeNull();
+  await waitForFileDrawer();
 
   const url = blobUrl();
   h.refreshReference.mockImplementationOnce(async () => h.publish({ ...nonPreview, url }));
@@ -157,7 +194,35 @@ test("manual file references fetch only after explicit download and present a sa
   await expect.element(save).toHaveAttribute("href", url);
   await expect.element(save).toHaveAttribute("download", "当前.zip");
   expect(document.activeElement).toBe(save.element());
+  expect(drawer.contains(save.element())).toBe(true);
   expect(h.refreshReference.mock.calls).toEqual([[linkedSource, "view"], [linkedSource, "download"]]);
+  await h.screen.unmount();
+});
+
+test("keyboard retries keep focus across repeated failures unless the user moves it", async () => {
+  const h = await harness({ items: [linkedReply] });
+  const failed = { phase: "error", error: "timeout", receivedBytes: 0 } as const;
+  h.refreshReference.mockImplementationOnce(async () => h.publish(failed));
+  await h.screen.getByRole("button", { name: "Linked file" }).click();
+  await waitForFileDrawer();
+  const retry = h.screen.getByRole("button", { name: "Retry" });
+  const close = h.screen.getByRole("button", { name: "Close file reader" });
+  (retry.element() as HTMLButtonElement).focus();
+  for (const moveFocus of [false, false, true]) {
+    const pending = deferredLoad();
+    h.refreshReference.mockImplementationOnce(() => {
+      h.publish({ phase: "opening", receivedBytes: 0 });
+      return pending.result;
+    });
+    await userEvent.keyboard("{Enter}");
+    await expect.element(h.screen.getByText("Fetching…", { exact: true })).toBeVisible();
+    if (moveFocus) (close.element() as HTMLButtonElement).focus();
+    h.publish(failed);
+    pending.finish();
+    await expect.element(retry).toBeVisible();
+    await expect.element(moveFocus ? close : retry).toHaveFocus();
+  }
+  expect(h.refreshReference).toHaveBeenCalledTimes(4);
   await h.screen.unmount();
 });
 
@@ -177,26 +242,107 @@ test("an unavailable reference is inert and stale results do not steal focus or 
   await button.click();
   await expect.element(h.screen.getByRole("alert")).toHaveTextContent("The file on the computer is missing or unreadable");
 
+  const drawer = h.screen.getByRole("dialog").element();
+  expect(drawer.contains(h.screen.getByRole("alert").element())).toBe(true);
   const focusPending = deferredLoad();
-  h.refreshReference.mockReturnValueOnce(focusPending.result);
-  await button.click();
+  h.refreshReference.mockImplementationOnce(() => {
+    h.publish({ phase: "opening", receivedBytes: 0 });
+    return focusPending.result;
+  });
+  await waitForFileDrawer();
+  await h.screen.getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => drawer.textContent).toContain("Fetching…");
   h.showModal(true);
   await expect.element(h.screen.getByRole("dialog", { name: "Top confirmation" })).toBeVisible();
   const focused = document.activeElement;
   h.publish(linkedReady);
   await act(async () => focusPending.finish());
-  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(document.querySelector(".pwa-file-reader")).toBe(drawer);
   expect(document.activeElement).toBe(focused);
-  h.showModal(false);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.querySelectorAll('[role="dialog"]').length).toBe(1);
+  await expect.poll(() => drawer.textContent).toContain("result");
+  await userEvent.keyboard("{Escape}");
   await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
 
   const scopePending = deferredLoad();
-  h.refreshReference.mockReturnValueOnce(scopePending.result);
+  h.refreshReference.mockImplementationOnce(() => {
+    h.publish({ phase: "opening", receivedBytes: 0 });
+    return scopePending.result;
+  });
   await button.click();
+  await expect.element(h.screen.getByRole("dialog")).toBeVisible();
   h.replaceScope();
+  expect(h.cancel).not.toHaveBeenCalled();
   await act(async () => scopePending.finish());
   expect(document.querySelector(".pwa-file-reader")).toBeNull();
   expect(h.screen.getByText("Fetching…", { exact: true }).query()).toBeNull();
+  await h.screen.unmount();
+});
+
+test.each(["opening", "reading"] as const)("closing during %s cancels only this reference and never reopens on a late result", async phase => {
+  const h = await harness({ items: [linkedReply] });
+  const button = h.screen.getByRole("button", { name: "Linked file" });
+  const pending = deferredLoad();
+  h.refreshReference.mockImplementationOnce(() => {
+    h.publish({ phase, receivedBytes: 0 });
+    return pending.result;
+  });
+  await button.click();
+  await expect.element(h.screen.getByRole("dialog").getByText("Fetching…")).toBeVisible();
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
+  if (phase === "opening") await userEvent.keyboard("{Escape}");
+  else history.back();
+  await expect.poll(() => h.cancel.mock.calls.length).toBe(1);
+  await act(async () => { h.publish(linkedReady); pending.finish(); });
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(document.activeElement).toBe(button.element());
+  expect(h.reading).toHaveBeenLastCalledWith(false);
+  expect(h.unpin).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".pwa-markdown [role='alert'], .pwa-markdown [role='status']")).toBeNull();
+  await h.screen.unmount();
+});
+
+test("withdrawing the reference during a download releases the reader and cancels only its active read", async () => {
+  const h = await harness({ items: [linkedReply] });
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "manual", receivedBytes: 0, fileName: "current.zip", preview: { kind: "none" } }));
+  await h.screen.getByRole("button", { name: "Linked file" }).click();
+  const pending = deferredLoad();
+  h.refreshReference.mockImplementationOnce(() => {
+    h.publish({ phase: "reading", receivedBytes: 25, byteLength: 100 });
+    return pending.result;
+  });
+  await waitForFileDrawer();
+  await h.screen.getByRole("button", { name: "Download original" }).click();
+  const drawer = h.screen.getByRole("dialog", { name: "current.zip" });
+  await expect.element(drawer.getByRole("status")).toHaveTextContent("25%");
+  h.setItems([]);
+  await act(async () => pending.finish());
+  expect(h.cancel).toHaveBeenCalledTimes(1);
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await expect.poll(() => window.history.state?.piDeckFileReader).toBeUndefined();
+  expect(h.reading).toHaveBeenLastCalledWith(false);
+  await h.screen.unmount();
+});
+
+test("a failed original download retries the download in place and closes without cancelling unrelated work", async () => {
+  const h = await harness({ items: [linkedReply] });
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "manual", receivedBytes: 0, fileName: "data.zip", preview: { kind: "none" } }));
+  await h.screen.getByRole("button", { name: "Linked file" }).click();
+  const drawer = h.screen.getByRole("dialog");
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "error", error: "timeout", receivedBytes: 0 }));
+  await waitForFileDrawer();
+  await drawer.getByRole("button", { name: "Download original" }).click();
+  await expect.element(drawer.getByRole("alert")).toBeVisible();
+  await expect.element(drawer.getByRole("heading", { name: "data.zip" })).toBeVisible();
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "ready", receivedBytes: 20, fileName: "data.zip", preview: { kind: "none" }, url: blobUrl() }));
+  await drawer.getByRole("button", { name: "Retry" }).click();
+  expect(h.refreshReference.mock.calls.map(([, intent]) => intent)).toEqual(["view", "download", "download"]);
+  await expect.element(drawer.getByRole("link", { name: "Save file" })).toBeVisible();
+  h.update(undefined, { active: true });
+  await drawer.getByRole("button", { name: "Close file reader" }).click();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(h.cancel).not.toHaveBeenCalled();
   await h.screen.unmount();
 });
 

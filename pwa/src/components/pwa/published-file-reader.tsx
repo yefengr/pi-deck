@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Poin
 import { ActionIcon, Button, Drawer } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { ChevronLeft, Download, Minus, Plus, RotateCcw, X } from "lucide-react";
-import { fileKey, isAttachmentFile, type FileReaderSource } from "@/lib/pwa/file-source";
+import { fileKey, isAttachmentFile, type FileSource, type FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { useI18n } from "@/lib/i18n";
 import { FILE_TEXT_PREVIEW_BYTES, fileSaveName, textFilePreview } from "@/lib/pwa/file-preview";
 import { FileTextContent, type DocumentHeading } from "./file-text-content";
@@ -11,7 +11,8 @@ import { ReaderToc } from "./reader-toc";
 import { attachmentSizeLabel } from "./attachment-cards";
 import { useSwipe } from "./use-swipe";
 import { useDrawerSwipeClose } from "./use-drawer-swipe-close";
-import { usePublishedFilesView } from "./published-files-context";
+import { usePublishedFilesView, type PublishedFileViewState } from "./published-files-context";
+import { FileReferenceFeedback } from "./file-reference-feedback";
 import { doubleTapImage, IMAGE_DOUBLE_TAP_MS, IMAGE_DOUBLE_TAP_RADIUS_PX, IMAGE_MAX_ZOOM, IMAGE_PULL_DISMISS_PX, IMAGE_RESET, IMAGE_TAP_SLOP_PX, imageGesture, pullScale, zoomImage, type ImagePoint, type ImageTransform } from "./published-image-gesture";
 import { beginSwipe, finishSwipe, IDLE_SWIPE, moveSwipe, projectedStop, trackedDistance, type SwipeState } from "./swipe-gesture";
 import { PWA_DRAWER_EASE, pwaContentEasing, pwaDrawerTransitions, pwaFadeTransition, pwaMotionShiftDisabled, usePwaMotionDuration, useDrawerMoving } from "./use-pwa-motion";
@@ -26,9 +27,9 @@ const imageTransform = (value: ImageTransform) => `translate(${value.x}px, ${val
 // 手动缩放仍用 transform；反向补偿圆角，避免屏幕半径随图片放大。
 const imageRadiusFor = (scale: number) => `calc(var(--pwa-radius-lg) / ${scale})`;
 
-function PublishedImage({ url, name, onRetry, canRetry, source, surface, opened, instant, allowEnter, enterDuration, exitDuration, onDismiss }: {
+function PublishedImage({ url, name, onRetry, canRetry, source, surface = null, opened, instant = false, allowEnter = false, enterDuration = 0, exitDuration, onDismiss }: {
   url: string; name: string; onRetry: () => void; canRetry: boolean; source?: HTMLButtonElement;
-  surface: HTMLDivElement | null; opened: boolean; instant: boolean; allowEnter: boolean; enterDuration: number; exitDuration: number;
+  surface?: HTMLDivElement | null; opened: boolean; instant?: boolean; allowEnter?: boolean; enterDuration?: number; exitDuration: number;
   /** 下拉关闭：与关闭按钮同一入口，可能被上层门禁拒绝。 */
   onDismiss: () => void;
 }) {
@@ -161,38 +162,56 @@ function PublishedImage({ url, name, onRetry, canRetry, source, surface, opened,
 /** 阅读器之上存在其他模态（确认框等）时，返回与关闭交给上层处理。 */
 const hasOtherModal = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]:not(.pwa-file-reader)')].some(element => !element.closest('[inert], [aria-hidden="true"]') && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
 
-type PublishedFileReaderProps = { file: FileReaderSource; opened: boolean; onClose: () => void; onExitTransitionEnd: () => void; source?: HTMLButtonElement };
+type PublishedFileReaderProps = { file: FileSource; opened: boolean; onClose: () => void; onExitTransitionEnd: () => void; source?: HTMLButtonElement };
 
 /** pin 由业务选择持有，布局迁移或 opened=false 不提前释放。 */
 export function PublishedFileReader(props: PublishedFileReaderProps) {
   const files = usePublishedFilesView();
   const key = fileKey(props.file);
+  // 已有缩略图走原灯箱转场；正文链接类型未知，整次查看只挂载一个外壳、占用一条 history。
   const [image] = useState(() => files?.getState(key)?.preview?.kind === "image");
   const pin = files?.pin;
   const unpin = files?.unpin;
   useEffect(() => { pin?.(key); return () => unpin?.(key); }, [pin, unpin, key]);
-  return image ? <PublishedModalFileReader {...props} /> : <PublishedTextReader {...props} />;
+  return image && !("reference" in props.file) ? <PublishedModalFileReader {...props} file={props.file} /> : <FileDrawer {...props} />;
 }
 
-function PublishedTextReader({ file, opened, onClose, onExitTransitionEnd }: PublishedFileReaderProps) {
+function FileDrawer({ file, opened, onClose, onExitTransitionEnd, source }: PublishedFileReaderProps) {
   const { t, locale } = useI18n();
   const files = usePublishedFilesView();
-  const state = files?.getState(fileKey(file));
-  const name = state?.fileName ?? file.file_name;
+  const reference = "reference" in file ? file : undefined;
+  const [download, setDownload] = useState(false);
+  const [exitState, setExitState] = useState<PublishedFileViewState>();
+  const state = exitState ?? files?.getState(fileKey(file));
+  const [label, setLabel] = useState(() => reference ? source?.textContent?.trim() : undefined);
+  const name = state?.fileName ?? ("file_name" in file ? file.file_name : label || t.files.preview);
+  const imageOut = usePwaMotionDuration("--pwa-duration-image-out");
+  const close = () => {
+    // 取消会同步发布错误状态，退出期间仍保留关闭前的画面。
+    if (reference) setExitState(state);
+    onClose();
+  };
+  const acquire = (intent: "view" | "download") => {
+    if (!reference || !opened || !files?.canFetch || !files.refreshReference) return;
+    // 重试或主动下载会重新打开原件；新元数据返回前不把标题切回链接文案。
+    setLabel(name);
+    setDownload(intent === "download");
+    void files.refreshReference(reference, intent);
+  };
   // 条件挂载的已打开 Drawer 不会触发进入结束回调。
   const [entered, setEntered] = useState(opened);
   const [scroll, setScroll] = useState<HTMLDivElement | null>(null);
   const [headings, setHeadings] = useState<readonly DocumentHeading[]>([]);
   const [documentPreview, setDocumentPreview] = useState(false);
-  const text = state?.text;
-  const size = state?.byteLength ?? file.byte_length;
+  const text = state?.phase === "ready" && !download ? state.text : undefined;
+  const size = state?.byteLength ?? ("byte_length" in file ? file.byte_length : undefined);
   const preview = useMemo(() => {
     if (!entered || text === undefined) return null;
     const bytes = new TextEncoder().encode(text.slice(0, FILE_TEXT_PREVIEW_BYTES + 1));
     const result = textFilePreview(bytes);
     return result && { ...result, truncated: result.truncated || (size ?? 0) > bytes.byteLength };
   }, [entered, text, size]);
-  const mime = state?.mimeType ?? file.mime_type;
+  const mime = state?.mimeType ?? ("mime_type" in file ? file.mime_type : undefined);
   const markdown = mime === "text/markdown" || mime === "text/plain" && /\.(md|markdown)$/i.test(name);
   useLayoutEffect(() => {
     if (!scroll) return;
@@ -204,19 +223,24 @@ function PublishedTextReader({ file, opened, onClose, onExitTransitionEnd }: Pub
     if (content) observer.observe(content);
     return () => observer.disconnect();
   }, [scroll, preview]);
-  return <ReaderShell opened={opened} onClose={onClose} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)} title={name} closeLabel={t.files.closeReader} historyKey="piDeckFileReader" className="pwa-file-reader" actions={<>
+  return <ReaderShell opened={opened} onClose={close} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)} title={name} closeLabel={t.files.closeReader} historyKey="piDeckFileReader" className="pwa-file-reader" actions={<>
     {documentPreview ? <ReaderToc headings={headings} scroll={scroll} partial={preview?.truncated} /> : null}
-    {state?.phase === "ready" && state.url ? <ActionIcon component="a" className="pwa-icon-button" href={state.url} download={fileSaveName(name)} aria-label={t.files.save} title={t.files.save}><Download size={20} aria-hidden="true" /></ActionIcon> : null}
+    {!download && state?.phase === "ready" && state.url ? <ActionIcon component="a" className="pwa-icon-button" href={state.url} download={fileSaveName(name)} aria-label={t.files.save} title={t.files.save}><Download size={20} aria-hidden="true" /></ActionIcon> : null}
   </>}>
-    {!entered && text !== undefined ? <div className="pwa-file-reader-scroll" aria-busy="true" /> : preview ? <div ref={setScroll} className="pwa-file-reader-scroll">
+    {reference && !download && state?.phase === "ready" && state.preview?.kind === "image" && state.url ?
+      <PublishedImage key={state.url} url={state.url} name={name} opened={opened} exitDuration={imageOut}
+        onDismiss={() => { if (!hasOtherModal()) close(); }} canRetry={files?.canFetch === true} onRetry={() => acquire("view")} />
+    : !entered && text !== undefined ? <div className="pwa-file-reader-scroll" aria-busy="true" /> : preview && size !== undefined ? <div ref={setScroll} className="pwa-file-reader-scroll">
       <ReaderDocument text={preview.text} markdown={markdown} fileInfo={`${markdown ? t.files.markdown : t.files.plainText} · ${attachmentSizeLabel(size, locale)}${preview.truncated ? ` · ${t.files.partialPreview}` : ""}`} partial={preview.truncated} onHeadings={setHeadings} onPreviewChange={setDocumentPreview} />
       {preview.truncated ? <p className="pwa-published-meta" role="status">{t.files.truncated}</p> : null}
-    </div> : <p className="pwa-published-meta">{t.files.noPreview}</p>}
+    </div> : reference ? <FileReferenceFeedback state={state} canFetch={files?.canFetch === true}
+      onDownload={() => acquire("download")} onRetry={() => acquire(download ? "download" : "view")} />
+    : <p className="pwa-published-meta">{t.files.noPreview}</p>}
   </ReaderShell>;
 }
 
 /** 图片保留阶段 C 的模态几何、history 与跟手生命周期。 */
-function PublishedModalFileReader({ file, opened, onClose, onExitTransitionEnd, source }: PublishedFileReaderProps) {
+function PublishedModalFileReader({ file, opened, onClose, onExitTransitionEnd, source }: PublishedFileReaderProps & { file: FileSourceDescriptor }) {
   const { t } = useI18n();
   const files = usePublishedFilesView();
   const state = files?.getState(fileKey(file));
@@ -283,7 +307,7 @@ function PublishedModalFileReader({ file, opened, onClose, onExitTransitionEnd, 
         {mobile ? null : <Drawer.CloseButton className="pwa-icon-button" aria-label={t.files.closeReader} icon={<X size={20} />} />}
       </Drawer.Header>
       <Drawer.Body className="pwa-file-reader-body">
-        {state?.phase === "ready" && state.preview?.kind === "image" && state.url ? <PublishedImage key={state.url} url={state.url} name={name} source={source} surface={surface} opened={opened} instant={instant} allowEnter={allowImageEnter && !entered} enterDuration={imageIn} exitDuration={imageOut} onDismiss={requestClose} canRetry={files?.canFetch === true} onRetry={() => { void Promise.resolve().then(() => "reference" in file ? files?.refreshReference?.(file, "view") : files?.retry?.(file, "view") ?? files?.open(file, "view")).catch(() => undefined); }} /> : textPending ? <div className="pwa-file-reader-scroll" aria-busy="true" /> : preview ? <div ref={setScroll} className="pwa-file-reader-scroll"><FileTextContent text={preview.text} markdown={markdown} />{preview.truncated ? <p className="pwa-published-meta" role="status">{t.files.truncated}</p> : null}</div> : state?.phase === "opening" || state?.phase === "reading" ? <p className="pwa-published-meta" role="status">{t.files.fetching}</p> : <p className="pwa-published-meta">{t.files.noPreview}</p>}
+        {state?.phase === "ready" && state.preview?.kind === "image" && state.url ? <PublishedImage key={state.url} url={state.url} name={name} source={source} surface={surface} opened={opened} instant={instant} allowEnter={allowImageEnter && !entered} enterDuration={imageIn} exitDuration={imageOut} onDismiss={requestClose} canRetry={files?.canFetch === true} onRetry={() => { void Promise.resolve().then(() => files?.retry?.(file, "view") ?? files?.open(file, "view")).catch(() => undefined); }} /> : textPending ? <div className="pwa-file-reader-scroll" aria-busy="true" /> : preview ? <div ref={setScroll} className="pwa-file-reader-scroll"><FileTextContent text={preview.text} markdown={markdown} />{preview.truncated ? <p className="pwa-published-meta" role="status">{t.files.truncated}</p> : null}</div> : state?.phase === "opening" || state?.phase === "reading" ? <p className="pwa-published-meta" role="status">{t.files.fetching}</p> : <p className="pwa-published-meta">{t.files.noPreview}</p>}
       </Drawer.Body>
     </Drawer.Content>
   </Drawer.Root>;

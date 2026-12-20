@@ -9,7 +9,6 @@ export type FileSourceDescriptor = PublishedFileDescriptor | AttachmentFileDescr
 /** 链接打开前只有定位，不预测文件名、类型或大小。 */
 export type FileReferenceSource = { reference: FileReference };
 export type FileSource = FileSourceDescriptor | FileReferenceSource;
-export type FileReaderSource = FileSourceDescriptor | (FileReferenceSource & Pick<PublishedFileDescriptor, "file_name" | "mime_type" | "byte_length">);
 export type FileOpenOperation = { type: "file_open"; publication_id: string } | { type: "file_attachment_open"; attachment_id: string }
   | { type: "file_reference_open"; reference: FileReference };
 

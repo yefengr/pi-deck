@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **247 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **253 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -88,7 +88,11 @@
 | 压缩分隔线 | [点击「上下文已压缩」阅读摘要](readers/desktop-compaction-divider.png) | [窄屏压缩记录与工具组](readers/mobile-compaction-divider.png) |
 | 思考与摘要 | [上下文压缩摘要](readers/desktop-compaction-summary.png) | [思考正文](readers/mobile-thinking-reader.png) · [分支摘要](readers/mobile-branch-summary.png) |
 | 文档阅读 | [Markdown、代码块与表格](readers/desktop-document-markdown.png) | [文档目录](readers/mobile-document-contents.png) |
-| 会话文件链接 | [正文中的文件链接](readers/desktop-file-links.png) · [获取、下载与失败](readers/desktop-file-link-states.png) | [正文中的文件链接](readers/mobile-file-links.png) · [获取、下载与失败](readers/mobile-file-link-states.png) |
+| 会话文件链接 | [正文中的文件链接](readers/desktop-file-links.png) | [正文中的文件链接](readers/mobile-file-links.png) |
+| 会话文件链接：加载中 | [阅读器内正在获取](readers/desktop-file-link-states.png) | [阅读器内正在获取](readers/mobile-file-link-states.png) |
+| 会话文件链接：读取失败 | [文件不可用，可重试](readers/desktop-file-link-error.png) | [文件不可用，可重试](readers/mobile-file-link-error.png) |
+| 会话文件链接：无预览 | [下载压缩包原件](readers/desktop-file-link-download.png) | [下载压缩包原件](readers/mobile-file-link-download.png) |
+| 会话文件链接：下载完成 | [原件可保存](readers/desktop-file-link-save.png) | [原件可保存](readers/mobile-file-link-save.png) |
 | 发布文件 | [发布的源码](readers/desktop-published-code.png) · [离线历史中的原件不可用](readers/desktop-published-offline-original.png) | [Markdown](readers/mobile-published-markdown.png) · [纯文本](readers/mobile-published-plain-text.png) · [图片查看器](readers/mobile-published-image.png) · [文件获取中与失败](readers/mobile-published-fetch-states.png) |
 | 已发送附件 | [查看图片原件](readers/desktop-sent-image-original.png) | [图片与文档附件卡](readers/mobile-sent-attachment-cards.png) |
 
