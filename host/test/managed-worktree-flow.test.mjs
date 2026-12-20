@@ -131,6 +131,7 @@ test('仅内置工具：独立任务只投递一次，来源同时在线，按�
   assert.equal(history.session_id, child.session_id, JSON.stringify(history));
   assert.deepEqual(history.events.filter(event => event.kind === 'user').map(event => event.blocks[0].text), [task, remove]);
   assert.equal(state().state, 'stopped');
+  assert.equal(state().stopRequested, true);
   assert.deepEqual(await w.listTrees(), []);
   assert.equal(w.slot.session_id, source.session_id);
   assert.equal(w.state().runtime_instance_id, source.runtime_instance_id);
@@ -152,6 +153,19 @@ test('接收首条任务后停止来源实例，目标保留原运行代并独�
   assert.equal(state().runtime_instance_id, child.runtime_instance_id);
   assert.equal(w.f.inputs.filter(input => input.text.includes(task)).length, 1);
   assert.equal(w.state().state, 'stopped');
+  const before = state();
+  const inputs = w.f.inputs.length;
+  assert.deepEqual(await w.host.stop(), [0, null]);
+  await w.f.host();
+  await eventually(() => state().state === 'ready', 15_000);
+  assert.equal(w.state().state, 'stopped');
+  assert.equal(w.state().stopRequested, true);
+  assert.notEqual(state().runtime_instance_id, child.runtime_instance_id);
+  assert.equal(state().session_id, child.session_id);
+  assert.equal(state().sessionPath, before.sessionPath);
+  assert.equal(state().sourceSessionId, source.session_id);
+  assert.equal(state().workspace.cwd, w.target);
+  assert.equal(w.f.inputs.length, inputs);
 });
 
 test('用户全局也安装原生包：启动和重载保持内置工具，仅创建时新会话等待输入', async (t) => {

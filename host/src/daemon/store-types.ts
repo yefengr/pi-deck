@@ -63,6 +63,10 @@ export type Slot = {
   sourceSessionId?: string;
   runtime_instance_id?: string;
   state: SlotState;
+  /** 用户停止实例与 Host 整体停机都会变成 stopped，只有前者要求保持离线。 */
+  stopRequested?: true;
+  lastOwnerId?: string;
+  workerGroup?: { bootId: string; pgid: number; runtimeId: string };
   workspace?: Workspace;
   workspaceLease?: WorkspaceLease;
   sessionPath?: string;

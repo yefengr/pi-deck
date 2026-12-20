@@ -101,7 +101,9 @@ test('真实 Host：名称走授权动作和 Owner 广播，不进模型、不�
   assert.equal((await session(owner, f, slot, message)).status, 'received');
   const end = await pushed(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end');
   assert.equal(f.inputs.length, 1);
-  assert.equal(f.state().slots.find((item) => item.slot_id === slot.slot_id).fileIdentity, undefined);
+  // 改名没有创建原件；首条对话落盘后即登记身份，不再等到停机。
+  const { dev, ino } = statSync(slotPath, { bigint: true });
+  assert.equal(f.state().slots.find((item) => item.slot_id === slot.slot_id).fileIdentity, `${dev}:${ino}`);
   const future = new Date(Date.now() + 60_000);
   utimesSync(slotPath, future, future);
   assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).last_activity_at, fileTime(slotPath));

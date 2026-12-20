@@ -134,6 +134,7 @@ const workerMessageSchema = z.union([
   planSchema,
   readySchema,
   sessionNameSchema,
+  z.strictObject({ type: z.literal('session_created'), sessionId: z.uuid() }),
   failedSchema,
   resultSchema,
   outputSchema,

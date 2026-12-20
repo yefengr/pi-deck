@@ -102,6 +102,8 @@ pi-deck project remove <project-id> --force
 
 ## macOS 常驻
 
+重启 Host 会[自动重开符合条件的非空会话](host/README.md#host-重启后会恢复什么)，只恢复已保存的上下文，不续跑任务。日常重启用 `pi-deck service stop` 再 `pi-deck service start`。**不要先执行 `pi-deck stop --all`**，那会让实例在重启后保持停止。
+
 当前用户登录 GUI 后可使用 LaunchAgent，无需 root 或 macOS 钥匙串。先 `pi-deck init`、配置本机 Pi profile，并停止占用同一个数据目录的前台 Host。示例（换成自己的 WSS Relay；本地默认地址可省略 `--relay`）：
 
 ```sh

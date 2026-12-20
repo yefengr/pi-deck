@@ -24,14 +24,14 @@ async function start(t) {
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')),
     compaction: { enabled: false }, retry: { enabled: true, maxRetries: 2, baseDelayMs, maxAgentDelayMs: 2_500, provider: { maxRetries: 0 } } }));
   const project = await f.cli('project', 'add', f.project);
-  await f.host();
+  const host = await f.host();
   await eventually(async () => (await f.cli('status')).relay_online);
   const owner = await Client.connect(f.server.port, 'owner');
   t.after(() => owner.close());
   const { generation } = await pair(f, owner);
   await subscribe(owner, f.device);
   const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
-  return { owner, f, slot };
+  return { owner, f, slot, host };
 }
 
 function hello(client, f, slot, channel_id, fields = { tool_details: 1 }) {
@@ -84,6 +84,31 @@ async function history(client, f, slot, channelId) {
   assert.equal(result.final_chunk, true);
   return result.events;
 }
+
+test('重试等待期间重启 Host：只打开历史，新运行代没有等待项也不再请求模型', async (t) => {
+  const { owner, f, slot, host } = await start(t);
+  const channel_id = 'retry-restart';
+  const scope = { channel_id, leaf_id: (await hello(owner, f, slot, channel_id)).leaf_id };
+  const idle = await watch(owner, f, slot, scope);
+  const request = await message(owner, f, slot, scope, retryMarker);
+  await committed(owner, request);
+  await activity(owner, idle, 'waiting', 1);
+  assert.deepEqual(await host.stop(), [0, null]);
+  assert.equal(f.inputs.length, 1);
+  await f.host();
+  const next = await eventually(() => f.state().slots.find(item => item.slot_id === slot.slot_id && item.state === 'ready'), 15_000);
+  assert.notEqual(next.runtime_instance_id, slot.runtime_instance_id);
+  assert.equal(next.session_id, slot.session_id);
+  // 本地 ready 先于 Relay 发布。与浏览器一样，只在发现新端点后握手。
+  const matches = ep => ep.endpoint_id === slot.slot_id && ep.runtime_instance_id === next.runtime_instance_id;
+  await owner.next(frame => frame.device_id === f.device && (
+    (frame.type === 'device_state' && frame.online && frame.endpoints.some(matches)) ||
+    (frame.type === 'endpoint_upserted' && matches(frame.endpoint))
+  ));
+  const ready = await hello(owner, f, next, channel_id);
+  assert.equal((await watch(owner, f, next, { channel_id, leaf_id: ready.leaf_id })).status, 'idle');
+  assert.equal(f.inputs.length, 1);
+});
 
 test('真实 SDK 重试订阅隔离、重连和过期 ID；只取消等待，保留后续排队消息', async (t) => {
   const { owner, f, slot } = await start(t);

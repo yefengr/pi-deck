@@ -7,6 +7,7 @@ import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-dec
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
+import { restartSessions, settlePreviousWorkers } from './supervisor-restart.js';
 import { WorktreeService } from './worktree-service.js';
 import { resolveLaunch, type LaunchSelection } from './project-model.js';
 import { runWorktreeTool, type WorktreeCall } from './worktree-delegation.js';
@@ -31,15 +32,23 @@ import {
   type WorkerMessage,
 } from './supervisor-ipc.js';
 import { TaskQueue, type QueuedTask } from './supervisor-queue.js';
-import { deferred, resolveWorkerEntry, spawnWorker, terminateWorker, withTimeout, type Deferred } from './supervisor-process.js';
+import { deferred, readBootId, resolveWorkerEntry, spawnWorker, terminateWorker, terminationFailure, withTimeout, type Deferred } from './supervisor-process.js';
 import { SlotJournal, LIVE_STATES, slotSummary, type StartPlan, type StartRequest } from './supervisor-journal.js';
+
+type StopCause = 'requested' | 'shutdown' | 'fault';
+type StopFailure = NonNullable<ReturnType<typeof terminationFailure>> | 'session_identity_failed';
+
+/** 仅在 Host 内部区分失败原因，对外仍是 runtime_error。 */
+class WorkerStopError extends DeckError {
+  constructor(readonly reason: StopFailure) { super('runtime_error'); }
+}
 
 export type SupervisorOptions = {
   /** Pi agent 目录；Worker 只允许在其 sessions 子树写会话。 */
   agentDir: string;
   /** 槽位公开状态或运行实例变化时回调；实现方负责端点注册/展示。 */
   onEndpoint: (slot: Slot) => void;
-  onError?: () => void;
+  onError?: (reason?: StopFailure) => void;
   /** 基于全端点快照阻断超预算启动；抛出即拒绝启动。 */
   validateStart?: (slots: Slot[]) => void;
   /** Worker 会话主动推送；返回 false 表示未送达任何当前订阅方。 */
@@ -87,6 +96,8 @@ type Runtime = {
 const TASK_STATES: ReadonlySet<Slot['state']> = new Set(['ready', 'running']);
 const DEFAULT_STARTUP_TIMEOUT_MS = 20_000;
 const DEFAULT_STOP_TIMEOUT_MS = 5_000;
+// SDK 退出会等待扩展的 session_shutdown；在 LaunchAgent 的 20 秒内给信号升级和进程组核验留余量。
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 15_000;
 const REVOKE_STOP_MS = 2_000;
 const SLOT_NAME_PAGE_TIMEOUT_MS = 4_000;
 const HOST_IPC_BYTES_PER_CLASS = 32 * 1024 * 1024;
@@ -119,16 +130,19 @@ export class Supervisor {
   private readonly onSessionPush:
     | ((slotId: string, runtimeId: string, ownerId: string, ct: string) => Promise<boolean>)
     | undefined;
-  private readonly onError: (() => void) | undefined;
+  private readonly onError: SupervisorOptions['onError'];
   private readonly validateStart: ((slots: Slot[]) => void) | undefined;
   private readonly childEnv: NodeJS.ProcessEnv;
   private readonly workerEntry: string;
   private readonly stopTimeoutMs: number;
+  private readonly shutdownTimeoutMs: number;
   private readonly startupTimeoutMs: number;
   private readonly runtimes = new Map<string, Runtime>();
   private readonly inflight = new Map<string, { params: string; promise: Promise<OperationResult> }>();
   private readonly ipcUsage = { normal: { bytes: 0, tasks: 0 }, bulk: { bytes: 0, tasks: 0 } };
   private shuttingDown = false;
+  private readonly bootId = readBootId();
+  readonly settled: Promise<void>;
 
   constructor(store: Store, options: SupervisorOptions) {
     this.store = store;
@@ -143,16 +157,14 @@ export class Supervisor {
     this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities);
     this.workerEntry = resolveWorkerEntry(options.workerEntry);
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+    this.shutdownTimeoutMs = options.stopTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
-    // 无法从落盘状态证明上一代 Host 已释放槽位：一律保守 unknown，不按 PID 猜测。
-    if (!this.store.state.slots.some((slot) => LIVE_STATES.has(slot.state))) return;
-    this.store.update((draft) => {
-      for (const slot of draft.slots) {
-        if (!LIVE_STATES.has(slot.state)) continue;
-        slot.state = 'unknown';
-        delete slot.runtime_instance_id;
-      }
-    });
+    this.settled = settlePreviousWorkers(store, this.bootId, this.stopTimeoutMs);
+  }
+
+  restart(unavailableProjects: ReadonlySet<string>): Promise<void> {
+    return restartSessions(this.store, this.journal, unavailableProjects, () => this.shuttingDown,
+      (owner, plan) => this.launch(owner, plan, {}), () => this.safeOnError());
   }
 
   checkProject(projectId: string) { return this.journal.checkProject(projectId); }
@@ -241,7 +253,7 @@ export class Supervisor {
         samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity));
   }
 
-  async stop(slotId: string, runtimeId?: string): Promise<SlotSummary> {
+  async stop(slotId: string, runtimeId?: string, cause: StopCause = 'requested'): Promise<SlotSummary> {
     const slot = this.journal.requireSlot(slotId);
     if (slot.state === 'unknown') throw new DeckError('slot_unknown');
     if (runtimeId !== undefined && slot.runtime_instance_id !== runtimeId) {
@@ -249,12 +261,17 @@ export class Supervisor {
     }
     const runtime = this.runtimes.get(slotId);
     if (!runtime || runtime.phase === 'dead') throw new DeckError('slot_unknown');
-    if (runtime.stopPromise) return runtime.stopPromise;
-    runtime.stopPromise = this.stopRuntime(runtime);
+    if (runtime.stopPromise) {
+      if (cause === 'requested' && !slot.stopRequested) {
+        this.store.update(draft => { draft.slots.find(item => item.slot_id === slotId)!.stopRequested = true; });
+      }
+      return runtime.stopPromise;
+    }
+    runtime.stopPromise = this.stopRuntime(runtime, cause);
     return runtime.stopPromise;
   }
 
-  private async stopRuntime(runtime: Runtime): Promise<SlotSummary> {
+  private async stopRuntime(runtime: Runtime, cause: StopCause): Promise<SlotSummary> {
     const slotId = runtime.slotId;
     runtime.worktree?.cancel.abort();
     runtime.phase = 'stopping';
@@ -266,6 +283,7 @@ export class Supervisor {
       const target = draft.slots.find((candidate) => candidate.slot_id === slotId);
       if (!target || !LIVE_STATES.has(target.state)) return;
       target.state = 'stopping';
+      if (cause === 'requested') target.stopRequested = true;
     });
     this.emitEndpoint(slotId);
     runtime.queue.clear();
@@ -274,10 +292,11 @@ export class Supervisor {
       child: runtime.child,
       pid: runtime.pid,
       isDisposed: () => runtime.disposedSeen,
-      timeoutMs: this.stopTimeoutMs,
+      timeoutMs: cause === 'shutdown' ? this.shutdownTimeoutMs : this.stopTimeoutMs,
     });
     this.releaseRuntime(runtime);
-    const clean = outcome.disposedSeen && outcome.exited && outcome.groupEmpty;
+    const failure = terminationFailure(outcome);
+    const clean = failure === undefined;
     const updated = this.store.update((draft) => {
       const target = draft.slots.find((candidate) => candidate.slot_id === slotId);
       if (!target) return undefined;
@@ -288,11 +307,12 @@ export class Supervisor {
         catch { target.state = 'unknown'; }
       }
       delete target.runtime_instance_id;
+      delete target.workerGroup;
       return { ...target };
     });
     this.emitEndpoint(slotId);
     if (updated === undefined) throw new DeckError('not_found');
-    if (updated.state === 'unknown') throw new DeckError('runtime_error');
+    if (updated.state === 'unknown') throw new WorkerStopError(failure ?? 'session_identity_failed');
     return slotSummary(updated);
   }
 
@@ -343,7 +363,7 @@ export class Supervisor {
       if (runtime.turn?.ownerId === ownerId) runtime.worktree?.cancel.abort();
       runtime.queue.cancelOwner(ownerId);
       if (runtime.ownerId === ownerId && runtime.phase === 'starting') {
-        void this.stop(runtime.slotId).catch(() => this.safeOnError());
+        void this.stop(runtime.slotId, runtime.runtimeId, 'fault').catch(() => this.safeOnError());
       }
       if (runtime.phase !== 'ready') continue;
       const inFlight = runtime.queue.inFlight;
@@ -361,7 +381,7 @@ export class Supervisor {
         const turnStillActive =
           revokedTurnId !== undefined && runtime.turn?.id === revokedTurnId && runtime.turn.ownerId === ownerId;
         if (!taskStillActive && !turnStillActive) return;
-        void this.stop(runtime.slotId).catch(() => this.safeOnError());
+        void this.stop(runtime.slotId, runtime.runtimeId, 'fault').catch(() => this.safeOnError());
       };
       const active = revokedTaskId !== undefined || revokedTurnId !== undefined;
       // 每个 ready Worker 都收到 revoke：即使没有活动执行，也要清掉该 Owner 的异步资源。
@@ -389,9 +409,9 @@ export class Supervisor {
     await Promise.all(
       slotIds.map(async (slotId) => {
         try {
-          await this.stop(slotId);
-        } catch {
-          this.safeOnError();
+          await this.stop(slotId, undefined, 'shutdown');
+        } catch (error) {
+          this.safeOnError(error instanceof WorkerStopError ? error.reason : undefined);
         }
       }),
     );
@@ -431,20 +451,25 @@ export class Supervisor {
       plan.sourceSessionId = source.sessionId;
       plan.delegation = source.model;
     }
+    return this.launch(ownerId, plan, selection, request.request_id, params);
+  }
+
+  private async launch(ownerId: string, plan: StartPlan, selection: LaunchSelection, requestId?: string, params = ''): Promise<OperationResult> {
+    if (this.shuttingDown) throw new DeckError('shutting_down');
     const runtimeId = randomUUID();
     this.validateStart?.([
       ...this.store.state.slots.filter((slot) => slot.slot_id !== plan.slotId).map(cloneSlot),
       { slot_id: plan.slotId, project_id: plan.project.project_id, session_id: plan.sessionId, runtime_instance_id: runtimeId, state: 'starting' },
     ]);
-    this.journal.persistIntent(ownerId, request.request_id, params, plan, runtimeId);
+    this.journal.persistIntent(ownerId, requestId, params, plan, runtimeId);
     let runtime: Runtime | undefined;
     try {
       runtime = this.spawnRuntime(plan, runtimeId, ownerId);
       const claim = await this.establishSession(runtime, plan, selection);
-      return this.completeStart(runtime, plan, claim, request.request_id);
+      return this.completeStart(runtime, plan, claim, requestId);
     } catch (error) {
       if (runtime?.stopPromise) await runtime.stopPromise.catch(() => undefined);
-      else if (runtime) await this.abortStart(runtime, plan, request.request_id, error);
+      else if (runtime) await this.abortStart(runtime, plan, requestId, error);
       else this.markUnknown(plan.slotId, runtimeId);
       throw error instanceof DeckError ? error : new DeckError('runtime_error');
     }
@@ -500,6 +525,7 @@ export class Supervisor {
     };
     if (!sendToWorker(runtime.child, init)) throw new DeckError('runtime_error');
     const planned = await withTimeout(runtime.plan.promise, this.startupTimeoutMs);
+    this.journal.assertOwner(runtime.ownerId);
     const claim = this.claimSessionFile(plan, planned.sessionPath, runtime);
     this.journal.persistClaim(plan.slotId, runtime.runtimeId, claim);
     runtime.session.path = claim.path;
@@ -542,8 +568,8 @@ export class Supervisor {
     }
   }
 
-  private completeStart(runtime: Runtime, plan: StartPlan, claim: SessionFile, requestId: string): OperationResult {
-    if (runtime.phase !== 'starting' || !this.journal.isOwnerAllowed(runtime.ownerId) || runtime.child.exitCode !== null || runtime.child.signalCode !== null) {
+  private completeStart(runtime: Runtime, plan: StartPlan, claim: SessionFile, requestId?: string): OperationResult {
+    if (this.shuttingDown || runtime.phase !== 'starting' || !this.journal.isOwnerAllowed(runtime.ownerId) || runtime.child.exitCode !== null || runtime.child.signalCode !== null) {
       throw new DeckError('runtime_error');
     }
     // 已占用的恢复文件在租约前已验证；这里仅保持就绪时的文件类型检查。
@@ -555,9 +581,12 @@ export class Supervisor {
         throw new DeckError('slot_unknown');
       }
       slot.state = 'ready';
+      slot.lastOwnerId = runtime.ownerId;
+      delete slot.stopRequested;
+      if (this.bootId) slot.workerGroup = { bootId: this.bootId, pgid: runtime.pid, runtimeId: runtime.runtimeId };
       slot.sessionPath = claim.path;
       if (claim.identity === undefined) this.journal.captureSessionIdentity(slot, claim.path, 'runtime_error');
-      const operation = draft.operations.find(
+      const operation = requestId && draft.operations.find(
         (candidate) => candidate.ownerId === runtime.ownerId && candidate.requestId === requestId,
       );
       if (operation && 'slotId' in operation) operation.status = 'started';
@@ -573,7 +602,7 @@ export class Supervisor {
   private async abortStart(
     runtime: Runtime,
     plan: StartPlan,
-    requestId: string,
+    requestId: string | undefined,
     error: unknown,
   ): Promise<void> {
     const code = error instanceof DeckError ? error.code : 'runtime_error';
@@ -589,9 +618,9 @@ export class Supervisor {
     });
     this.releaseRuntime(runtime);
     const reported = runtime.failedCode ?? code;
-    const clean = outcome.disposedSeen && outcome.exited && outcome.groupEmpty;
+    const clean = terminationFailure(outcome) === undefined;
     this.store.update((draft) => {
-      const operation = draft.operations.find(
+      const operation = requestId && draft.operations.find(
         (candidate) => candidate.ownerId === runtime.ownerId && candidate.requestId === requestId,
       );
       if (operation && 'slotId' in operation && clean) {
@@ -623,6 +652,12 @@ export class Supervisor {
       case 'ready':
         runtime.ready.resolve(message);
         break;
+      case 'session_created': {
+        const slot = this.currentRuntimeSlot(runtime);
+        if (slot?.session_id !== message.sessionId) break;
+        try { this.journal.captureCreatedFile(slot); } catch { this.safeOnError(); }
+        break;
+      }
       case 'session_name':
         if (this.currentRuntimeSlot(runtime)?.session_id === message.sessionId) {
           runtime.sessionName = message.sessionName === undefined ? undefined : { sessionId: message.sessionId, name: message.sessionName };
@@ -675,7 +710,7 @@ export class Supervisor {
         this.handleWorkspace(runtime, message);
         break;
       case 'workspace_fault':
-        if (this.currentRuntimeSlot(runtime)) void this.stop(runtime.slotId, runtime.runtimeId).catch(() => this.safeOnError());
+        if (this.currentRuntimeSlot(runtime)) void this.stop(runtime.slotId, runtime.runtimeId, 'fault').catch(() => this.safeOnError());
         break;
       case 'turn_start':
         this.handleTurnStart(runtime, message);
@@ -926,6 +961,7 @@ export class Supervisor {
       if (!slot || !LIVE_STATES.has(slot.state) || slot.runtime_instance_id !== runtimeId) return;
       slot.state = 'unknown';
       delete slot.runtime_instance_id;
+      delete slot.workerGroup;
     });
     this.emitEndpoint(slotId);
   }
@@ -970,10 +1006,10 @@ export class Supervisor {
     }
   }
 
-  private safeOnError(): void {
+  private safeOnError(reason?: StopFailure): void {
     if (!this.onError) return;
     try {
-      this.onError();
+      this.onError(reason);
     } catch {
       // onError 自身失败不能影响监督状态机。
     }
