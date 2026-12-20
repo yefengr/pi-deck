@@ -17,6 +17,9 @@ async function sendRound(page: Page, wire: ObservedWire, text: string) {
   // 前一轮结束与冷启动交接都完成后再编辑，避免把上一轮的结束事件算作本轮完成。
   await expect(page.locator(".pwa-composer-stop")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "撤回编辑", exact: true }).last()).toBeEnabled();
+  // run_end 早于输入框收起动画结束，等待上一轮交接完成，不能重试填值掩盖草稿丢失。
+  await expect(page.locator(".pwa-chat-footer[data-own-send]")).toHaveCount(0);
+  await expect(composer(page)).toBeEditable();
   const sentFrom = wire.sent.length;
   await composer(page).fill(text);
   await expect(composer(page)).toHaveValue(text);
