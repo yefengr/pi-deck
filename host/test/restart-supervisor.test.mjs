@@ -25,7 +25,13 @@ process.on('message', msg => {
     if (existsSync(join(init.agentDir, 'hold'))) return;
     process.send(existsSync(join(init.agentDir, init.sessionId)) ? { type: 'failed', code: 'missing_credentials' } :
       { type: 'ready', sessionId: init.sessionId, sessionPath: msg.sessionPath });
-  } else if (msg.type === 'stop') process.send({ type: 'disposed' }, () => process.exit(0));
+  } else if (msg.type === 'stop') {
+    if (existsSync(join(init.agentDir, 'hang-on-stop'))) {
+      process.once('SIGTERM', () => {});
+      return;
+    }
+    process.send({ type: 'disposed' }, () => process.exit(0));
+  }
 });`;
 
 async function setup(t) {
@@ -43,8 +49,8 @@ async function setup(t) {
   let supervisor;
   const unavailableProjects = new Set();
   const local = cmd => executeLocal({ store, agentDir: f.agentDir, supervisor, unavailableProjects, accepting: () => true }, cmd);
-  const boot = async () => {
-    supervisor = new Supervisor(store, { agentDir: f.agentDir, env: f.world, workerEntry, onEndpoint() {} });
+  const boot = async ({ stopTimeoutMs, onError } = {}) => {
+    supervisor = new Supervisor(store, { agentDir: f.agentDir, env: f.world, workerEntry, onEndpoint() {}, stopTimeoutMs, onError });
     await supervisor.settled;
     return supervisor;
   };
@@ -65,7 +71,8 @@ async function setup(t) {
   const starts = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
   // fixture 先注册清理；测试退出前需先释放 Store 和 Worker。
   const close = async () => { await supervisor?.shutdown(); store.close(); };
-  return { store, add, boot, local, starts, close, unavailableProjects, hold: join(f.agentDir, 'hold') };
+  return { store, add, boot, local, starts, close, unavailableProjects,
+    hold: join(f.agentDir, 'hold'), hangOnStop: join(f.agentDir, 'hang-on-stop') };
 }
 
 test('手动重开失败保留停止标记，成功才换 Owner；旧运行代不能标记新实例', async t => {
@@ -146,6 +153,31 @@ for (const shutdown of [false, true]) test(`${shutdown ? '服务关停' : 'stop 
     assert.deepEqual(f.starts(), [a.session_id]);
   } finally { await f.close(); }
 });
+
+for (const reason of ['stop_timeout', 'session_identity_failed']) {
+  test(`服务停机失败保留 unknown，报告 ${reason} 且重启不接管`, { timeout: 10_000 }, async t => {
+    const f = await setup(t);
+    try {
+      const errors = [];
+      const a = f.add();
+      const s = await f.boot({ stopTimeoutMs: 250, onError: code => errors.push(code) });
+      await a.resume();
+      if (reason === 'stop_timeout') writeFileSync(f.hangOnStop, '');
+      else {
+        rmSync(a.file);
+        mkdirSync(a.file);
+      }
+      await s.shutdown();
+      assert.equal(a.current().state, 'unknown');
+      assert.equal(a.current().stopRequested, undefined);
+      assert.deepEqual(errors, [reason]);
+      const next = await f.boot();
+      await next.restart(f.unavailableProjects);
+      assert.equal(a.current().state, 'unknown');
+      assert.deepEqual(f.starts(), [a.session_id]);
+    } finally { await f.close(); }
+  });
+}
 
 test('本机停止覆盖失败项和离线残留的已上线实例，不冒认活跃进程已退出', async t => {
   const f = await setup(t);

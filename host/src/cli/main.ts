@@ -66,7 +66,7 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
     onEndpoint: () => link.syncEndpoints(),
     onSessionPush: (slotId, runtimeId, ownerId, ct) => link.pushSession(slotId, runtimeId, ownerId, ct),
     validateStart: (slots) => link.validateCapacity(slots),
-    onError: () => process.stderr.write('{"event":"worker_lifecycle_error"}\n'),
+    onError: (reason) => process.stderr.write(`${JSON.stringify({ event: 'worker_lifecycle_error', reason })}\n`),
   });
   // 先结算上一代进程，不能把残留的 ready/running 当成本次在线端点发布。
   await supervisor.settled;

@@ -22,6 +22,8 @@ const NIL_BOOT_ID = '00000000-0000-0000-0000-000000000000';
 const MAX_PGID = 0x7fff_ffff;
 
 export type TerminationOutcome = {
+  /** 首次等待退出超时；后续仍可能在宽限期内完成清理。 */
+  timedOut: boolean;
   /** 观察到了直接子进程真实退出。 */
   exited: boolean;
   /** 进程组已无成员。 */
@@ -139,6 +141,7 @@ export async function terminateWorker(params: {
   const { child, pid, isDisposed, timeoutMs } = params;
   sendToWorker(child, { type: 'stop' });
   let exited = await waitForExit(child, timeoutMs);
+  const timedOut = !exited;
   // 不向已退出的组长 PID 发信号：PID/PGID 可能被复用；残余不能核对时保留 unknown。
   if (!exited && child.exitCode === null && child.signalCode === null) {
     signalGroup(pid, 'SIGTERM');
@@ -150,7 +153,15 @@ export async function terminateWorker(params: {
   }
   if (!exited) exited = await waitForExit(child, FINAL_EXIT_MS);
   if (exited) await waitForGroupGone(pid, KILL_GRACE_MS);
-  return { exited, groupEmpty: !groupAlive(pid), disposedSeen: isDisposed() };
+  return { timedOut, exited, groupEmpty: !groupAlive(pid), disposedSeen: isDisposed() };
+}
+
+/** 只返回固定原因；超时本身不推翻最终收到的清理和退出证据。 */
+export function terminationFailure(outcome: TerminationOutcome) {
+  if (!outcome.exited) return 'exit_unconfirmed';
+  if (!outcome.groupEmpty) return 'group_unconfirmed';
+  if (!outcome.disposedSeen) return outcome.timedOut ? 'stop_timeout' : 'disposed_missing';
+  return undefined;
 }
 
 export type Deferred<T> = {

@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
-import { groupAlive, previousGroupGone, readBootId } from '../dist/daemon/supervisor-process.js';
+import { groupAlive, previousGroupGone, readBootId, terminationFailure } from '../dist/daemon/supervisor-process.js';
 
 const OLD_BOOT = 'a13746be-337d-4c63-8db0-12973b389c9a';
 const NEW_BOOT = 'cf9e44c1-8070-4ca4-8fb3-e77025544e54';
@@ -25,6 +25,16 @@ function spawnDetached(t, script, args = []) {
   });
   return { child, exited };
 }
+
+test('退出诊断以最终证据为准，宽限期内完成清理不误报超时', () => {
+  const clean = { timedOut: false, exited: true, groupEmpty: true, disposedSeen: true };
+  assert.equal(terminationFailure(clean), undefined);
+  assert.equal(terminationFailure({ ...clean, timedOut: true }), undefined);
+  assert.equal(terminationFailure({ ...clean, exited: false }), 'exit_unconfirmed');
+  assert.equal(terminationFailure({ ...clean, groupEmpty: false }), 'group_unconfirmed');
+  assert.equal(terminationFailure({ ...clean, disposedSeen: false }), 'disposed_missing');
+  assert.equal(terminationFailure({ ...clean, disposedSeen: false, timedOut: true }), 'stop_timeout');
+});
 
 test('从本机系统来源读取规范小写启动标识', { skip: !POSIX_HOST }, () => {
   const id = readBootId();

@@ -32,15 +32,23 @@ import {
   type WorkerMessage,
 } from './supervisor-ipc.js';
 import { TaskQueue, type QueuedTask } from './supervisor-queue.js';
-import { deferred, readBootId, resolveWorkerEntry, spawnWorker, terminateWorker, withTimeout, type Deferred } from './supervisor-process.js';
+import { deferred, readBootId, resolveWorkerEntry, spawnWorker, terminateWorker, terminationFailure, withTimeout, type Deferred } from './supervisor-process.js';
 import { SlotJournal, LIVE_STATES, slotSummary, type StartPlan, type StartRequest } from './supervisor-journal.js';
+
+type StopCause = 'requested' | 'shutdown' | 'fault';
+type StopFailure = NonNullable<ReturnType<typeof terminationFailure>> | 'session_identity_failed';
+
+/** 仅在 Host 内部区分失败原因，对外仍是 runtime_error。 */
+class WorkerStopError extends DeckError {
+  constructor(readonly reason: StopFailure) { super('runtime_error'); }
+}
 
 export type SupervisorOptions = {
   /** Pi agent 目录；Worker 只允许在其 sessions 子树写会话。 */
   agentDir: string;
   /** 槽位公开状态或运行实例变化时回调；实现方负责端点注册/展示。 */
   onEndpoint: (slot: Slot) => void;
-  onError?: () => void;
+  onError?: (reason?: StopFailure) => void;
   /** 基于全端点快照阻断超预算启动；抛出即拒绝启动。 */
   validateStart?: (slots: Slot[]) => void;
   /** Worker 会话主动推送；返回 false 表示未送达任何当前订阅方。 */
@@ -88,6 +96,8 @@ type Runtime = {
 const TASK_STATES: ReadonlySet<Slot['state']> = new Set(['ready', 'running']);
 const DEFAULT_STARTUP_TIMEOUT_MS = 20_000;
 const DEFAULT_STOP_TIMEOUT_MS = 5_000;
+// SDK 退出会等待扩展的 session_shutdown；在 LaunchAgent 的 20 秒内给信号升级和进程组核验留余量。
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 15_000;
 const REVOKE_STOP_MS = 2_000;
 const SLOT_NAME_PAGE_TIMEOUT_MS = 4_000;
 const HOST_IPC_BYTES_PER_CLASS = 32 * 1024 * 1024;
@@ -120,11 +130,12 @@ export class Supervisor {
   private readonly onSessionPush:
     | ((slotId: string, runtimeId: string, ownerId: string, ct: string) => Promise<boolean>)
     | undefined;
-  private readonly onError: (() => void) | undefined;
+  private readonly onError: SupervisorOptions['onError'];
   private readonly validateStart: ((slots: Slot[]) => void) | undefined;
   private readonly childEnv: NodeJS.ProcessEnv;
   private readonly workerEntry: string;
   private readonly stopTimeoutMs: number;
+  private readonly shutdownTimeoutMs: number;
   private readonly startupTimeoutMs: number;
   private readonly runtimes = new Map<string, Runtime>();
   private readonly inflight = new Map<string, { params: string; promise: Promise<OperationResult> }>();
@@ -146,6 +157,7 @@ export class Supervisor {
     this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities);
     this.workerEntry = resolveWorkerEntry(options.workerEntry);
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+    this.shutdownTimeoutMs = options.stopTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     this.settled = settlePreviousWorkers(store, this.bootId, this.stopTimeoutMs);
   }
@@ -241,7 +253,7 @@ export class Supervisor {
         samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity));
   }
 
-  async stop(slotId: string, runtimeId?: string, cause: 'requested' | 'shutdown' | 'fault' = 'requested'): Promise<SlotSummary> {
+  async stop(slotId: string, runtimeId?: string, cause: StopCause = 'requested'): Promise<SlotSummary> {
     const slot = this.journal.requireSlot(slotId);
     if (slot.state === 'unknown') throw new DeckError('slot_unknown');
     if (runtimeId !== undefined && slot.runtime_instance_id !== runtimeId) {
@@ -255,11 +267,11 @@ export class Supervisor {
       }
       return runtime.stopPromise;
     }
-    runtime.stopPromise = this.stopRuntime(runtime, cause === 'requested');
+    runtime.stopPromise = this.stopRuntime(runtime, cause);
     return runtime.stopPromise;
   }
 
-  private async stopRuntime(runtime: Runtime, requested: boolean): Promise<SlotSummary> {
+  private async stopRuntime(runtime: Runtime, cause: StopCause): Promise<SlotSummary> {
     const slotId = runtime.slotId;
     runtime.worktree?.cancel.abort();
     runtime.phase = 'stopping';
@@ -271,7 +283,7 @@ export class Supervisor {
       const target = draft.slots.find((candidate) => candidate.slot_id === slotId);
       if (!target || !LIVE_STATES.has(target.state)) return;
       target.state = 'stopping';
-      if (requested) target.stopRequested = true;
+      if (cause === 'requested') target.stopRequested = true;
     });
     this.emitEndpoint(slotId);
     runtime.queue.clear();
@@ -280,10 +292,11 @@ export class Supervisor {
       child: runtime.child,
       pid: runtime.pid,
       isDisposed: () => runtime.disposedSeen,
-      timeoutMs: this.stopTimeoutMs,
+      timeoutMs: cause === 'shutdown' ? this.shutdownTimeoutMs : this.stopTimeoutMs,
     });
     this.releaseRuntime(runtime);
-    const clean = outcome.disposedSeen && outcome.exited && outcome.groupEmpty;
+    const failure = terminationFailure(outcome);
+    const clean = failure === undefined;
     const updated = this.store.update((draft) => {
       const target = draft.slots.find((candidate) => candidate.slot_id === slotId);
       if (!target) return undefined;
@@ -299,7 +312,7 @@ export class Supervisor {
     });
     this.emitEndpoint(slotId);
     if (updated === undefined) throw new DeckError('not_found');
-    if (updated.state === 'unknown') throw new DeckError('runtime_error');
+    if (updated.state === 'unknown') throw new WorkerStopError(failure ?? 'session_identity_failed');
     return slotSummary(updated);
   }
 
@@ -397,8 +410,8 @@ export class Supervisor {
       slotIds.map(async (slotId) => {
         try {
           await this.stop(slotId, undefined, 'shutdown');
-        } catch {
-          this.safeOnError();
+        } catch (error) {
+          this.safeOnError(error instanceof WorkerStopError ? error.reason : undefined);
         }
       }),
     );
@@ -605,7 +618,7 @@ export class Supervisor {
     });
     this.releaseRuntime(runtime);
     const reported = runtime.failedCode ?? code;
-    const clean = outcome.disposedSeen && outcome.exited && outcome.groupEmpty;
+    const clean = terminationFailure(outcome) === undefined;
     this.store.update((draft) => {
       const operation = requestId && draft.operations.find(
         (candidate) => candidate.ownerId === runtime.ownerId && candidate.requestId === requestId,
@@ -993,10 +1006,10 @@ export class Supervisor {
     }
   }
 
-  private safeOnError(): void {
+  private safeOnError(reason?: StopFailure): void {
     if (!this.onError) return;
     try {
-      this.onError();
+      this.onError(reason);
     } catch {
       // onError 自身失败不能影响监督状态机。
     }
