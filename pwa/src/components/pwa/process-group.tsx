@@ -110,8 +110,9 @@ type HeadLayersProps = {
 };
 type HeadLayersState = { expanded: boolean; live: HeadVisual; held: HeadVisual | null; heldThinkingTitle: string | null };
 
-function headFadeSlot() {
+function headFadeSlot(text = false) {
   return {
+    text,
     live: createRef<HTMLSpanElement>(), exit: createRef<HTMLSpanElement>(),
     enterMotion: null as Animation | null, exitMotion: null as Animation | null, exitKey: null as string | null,
   };
@@ -145,7 +146,7 @@ function readHeadFade(slot: HeadFadeSlot, previous: string, next: string): HeadF
     }
     for (const node of drop.querySelectorAll("[role]")) node.removeAttribute("role");
   }
-  return { drop, dropKey, opacity, enterFrom: next === slot.exitKey ? exitOpacity : 1 - opacity };
+  return { drop, dropKey, opacity, enterFrom: next === slot.exitKey ? exitOpacity : slot.text ? 0 : 1 - opacity };
 }
 
 function playHeadFade(slot: HeadFadeSlot, fade: HeadFade | null, duration: number) {
@@ -158,11 +159,15 @@ function playHeadFade(slot: HeadFadeSlot, fade: HeadFade | null, duration: numbe
   slot.exitMotion = null;
   exit.replaceChildren();
   slot.exitKey = null;
-  slot.enterMotion = fade.enterFrom === 1 ? null : live.animate([{ opacity: fade.enterFrom }, { opacity: 1 }], timing);
+  // 文字按同一淡化进度在半透明处交棒，避免两个字形同时可见。反向时直接从当前透明度继续。
+  const handoff = slot.text && fade.drop !== null;
+  const enter = { opacity: fade.enterFrom, easing: handoff ? "linear(0, 0 50%, 0.5 50%, 1)" : "linear" };
+  slot.enterMotion = fade.enterFrom === 1 ? null : live.animate([enter, { opacity: 1 }], timing);
   if (!fade.drop) return;
   exit.append(fade.drop);
   slot.exitKey = fade.dropKey;
-  const motion = fade.drop.animate([{ opacity: fade.opacity }, { opacity: 0 }], { ...timing, fill: "both" });
+  const leave = { opacity: fade.opacity, easing: handoff ? "linear(0, 0.5 50%, 1 50%, 1)" : "linear" };
+  const motion = fade.drop.animate([leave, { opacity: 0 }], { ...timing, fill: "both" });
   slot.exitMotion = motion;
   void motion.finished.then(() => {
     if (slot.exitMotion !== motion) return;
@@ -177,7 +182,7 @@ function playHeadFade(slot: HeadFadeSlot, fade: HeadFade | null, duration: numbe
 class ProcessGroupHeadLayers extends Component<HeadLayersProps, HeadLayersState> {
   state: HeadLayersState = { expanded: this.props.expanded, live: this.props.visual, held: null, heldThinkingTitle: null };
   private icon = headFadeSlot();
-  private copy = headFadeSlot();
+  private copy = headFadeSlot(true);
 
   static getDerivedStateFromProps(props: HeadLayersProps, state: HeadLayersState): HeadLayersState {
     const held = props.expanded ? null

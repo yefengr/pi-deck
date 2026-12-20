@@ -2,10 +2,11 @@
 // 监督器只持有 canonical 绝对路径和 dev:ino 身份；任何不合法类型或悬空符号链接
 // 都按调用方给定的保守错误码 fail closed，不回显路径。
 
-import { lstatSync, realpathSync, statSync } from 'node:fs';
-import type { BigIntStats } from 'node:fs';
+import { constants, lstatSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { firstLineAsync, parseSessionCreatedAt } from './session-header.js';
 import { DeckError, type Project, type Slot } from './store.js';
 
 export type DirectoryIdentity = {
@@ -68,7 +69,7 @@ export function readDirectoryIdentity(dir: string, code: string): DirectoryIdent
   return { path, dev: String(stat.dev), ino: String(stat.ino) };
 }
 
-/** 仅用于列表活动时间的元数据预检，不代替租约所需的查卷。 */
+/** 仅用于列表创建时间的元数据预检，不代替租约所需的查卷。 */
 export function isRegisteredProjectDirectory(project: Project): boolean {
   try {
     const { path, stat } = readDirectoryStat(project.cwd, 'project_unavailable');
@@ -158,21 +159,49 @@ export function canonicalizeSessionFile(
   return { path: canonical };
 }
 
-/** 不查卷或读取正文；无法从原件或当前租约证明的时间不用于列表。 */
-export function readSessionMtime(slot: Slot, sessionsRoot: string, heldByRuntime: boolean): number | undefined {
+export type SlotCreationTime = { milliseconds: number; isCurrent: () => boolean };
+
+/** 仅读已登记原件的首行；未落盘只接受当前新建租约提供的原生头时间。 */
+export async function readSessionCreatedAt(slot: Slot, sessionsRoot: string, pending: number | undefined,
+  canRead: () => boolean): Promise<SlotCreationTime | undefined> {
   const { sessionPath, fileIdentity, persistentFileIdentity } = slot;
-  if (!sessionPath || (fileIdentity === undefined && (!heldByRuntime || persistentFileIdentity !== undefined))) return undefined;
+  if (!sessionPath || !canRead()) return undefined;
   try {
     assertInside(sessionsRoot, sessionPath, 'stale');
+    if (fileIdentity === undefined) {
+      if (pending === undefined || persistentFileIdentity !== undefined) return undefined;
+      const isCurrent = () => {
+        try {
+          const file = canonicalizeSessionFile(sessionPath, sessionsRoot, 'stale');
+          return file.path === sessionPath && file.identity === undefined;
+        } catch { return false; }
+      };
+      return isCurrent() ? { milliseconds: pending, isCurrent } : undefined;
+    }
     const file = canonicalSessionStat(sessionPath, sessionsRoot, 'stale');
-    if (!file || file.path !== sessionPath || (fileIdentity !== undefined && identityOf(file.stat) !== fileIdentity)) return undefined;
-    const { mtimeMs, mtimeNs, ino, birthtimeNs } = file.stat;
+    if (!file || file.path !== sessionPath || identityOf(file.stat) !== fileIdentity) return undefined;
+    const { ino, birthtimeNs } = file.stat;
     if (persistentFileIdentity !== undefined &&
         (String(ino) !== persistentFileIdentity.ino || String(birthtimeNs) !== persistentFileIdentity.birthtimeNs)) return undefined;
-    const milliseconds = Number(mtimeMs);
-    if (mtimeNs >= 0n && Number.isSafeInteger(milliseconds)) return milliseconds;
-  } catch { /* 单个槽位不可确认不影响列表。 */ }
-  return undefined;
+    const matches = (stat: BigIntStats) => stat.isFile() && identityOf(stat) === fileIdentity && stat.birthtimeNs === birthtimeNs;
+    const isCurrent = () => {
+      try {
+        const current = canonicalSessionStat(sessionPath, sessionsRoot, 'stale');
+        return current?.path === sessionPath && matches(current.stat);
+      } catch { return false; }
+    };
+    const handle = await open(sessionPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!canRead() || !matches(opened) || !isCurrent()) return undefined;
+      const line = await firstLineAsync(handle, opened.size, canRead);
+      if (!line || !canRead() || !isCurrent()) return undefined;
+      const header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line));
+      if (header?.type !== 'session' || header.id !== slot.session_id) return undefined;
+      const milliseconds = parseSessionCreatedAt(header.timestamp);
+      return milliseconds === undefined ? undefined : { milliseconds, isCurrent };
+    } finally { await handle.close(); }
+  } catch { return undefined; }
 }
 
 /** 读取已存在会话文件的 dev:ino；不存在返回 undefined，类型不合法则 fail closed。 */

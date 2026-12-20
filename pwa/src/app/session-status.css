@@ -14,6 +14,7 @@
 @starting-style {
   .pwa-root :is([data-session-status-card], [data-chat-status-card]) > .pwa-session-status-card:not([data-presence="leaving"]) { opacity: 0; }
 }
+.pwa-root .pwa-session-status-card[aria-busy="true"] { height: var(--pwa-status-ready-height, auto); }
 .pwa-root .pwa-session-status-card h2 { margin: 0 0 var(--pwa-space-xs); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
 
 /* 桌面卡片：只保留总标题，上下文、用量与扩展行读作同一块信息；块间用发丝线分隔。 */

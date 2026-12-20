@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
 import { StreamDisplayScheduler } from "./stream-display-scheduler";
+import { STRUCTURE_GAP_MS } from "./stream-structure-gate";
 import type { TimelinePartial } from "../pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "./timeline-runtime";
 
@@ -60,6 +61,27 @@ test("status changes, pending actions and formal takeover bypass the content tim
   const count = publish.mock.calls.length;
   vi.runAllTimers();
   expect(publish).toHaveBeenCalledTimes(count);
+});
+
+test.each([STRUCTURE_GAP_MS - 1, STRUCTURE_GAP_MS, 1_000])("idle time counts towards the row gap, not text progress (%ims)", idle => {
+  const { scheduler, buffer } = fixture();
+  const user: TimelineViewItem = { kind: "event", event: { event_id: "prompt", session_id: "s", leaf_id: "l", group_id: "g",
+    timestamp: 1, kind: "user", message_id: "prompt", origin: "extension", delivery: "normal", status: "committed", blocks: [{ type: "text", text: "hi" }] } };
+  const tool: TimelineViewItem = { kind: "event", event: { event_id: "tool", session_id: "s", leaf_id: "l", group_id: "g",
+    timestamp: 2, kind: "tool", tool_call_id: "read", tool: "read", args: {}, truncated: false, result: "ok", status: "complete" } };
+  scheduler.update([user], true);
+  scheduler.update([user, tool]);
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(idle);
+  const reply = "After tools. ".repeat(25);
+  scheduler.update([user, tool, partial(reply)]);
+  expect(buffer.snapshot()).toHaveLength(idle < STRUCTURE_GAP_MS ? 2 : 3);
+  if (idle < STRUCTURE_GAP_MS) vi.advanceTimersToNextTimer();
+  const first = text(buffer.snapshot().slice(2));
+  expect(first).toMatch(/^Af/);
+  expect(first).not.toContain("After tools.");
+  vi.runAllTimers();
+  expect(text(buffer.snapshot().slice(2))).toBe(reply);
 });
 
 test("hidden pages keep only the newest content and resume without replaying any tail", () => {

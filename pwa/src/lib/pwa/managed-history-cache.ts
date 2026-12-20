@@ -72,7 +72,8 @@ async function inspect(scope: TimelineScope): Promise<ManagedHistoryStamp> {
       && witness.event.event_seq === checkpoint.event_seq));
   return {
     ...(checkpoint ? { checkpoint } : {}), count,
-    revision: JSON.stringify([key(scope), scope.leafId, summary && { ...summary, lastAccessedAt: undefined, cacheEventBytes: undefined },
+    revision: JSON.stringify([key(scope), scope.leafId,
+      summary && { ...summary, lastAccessedAt: undefined, cacheEventBytes: undefined, createdAt: undefined },
       count, numberedCount, eventRevision(latest), witnesses.map(eventRevision)]),
     ...(highest ? { highest } : {}), ...(pending ? { pending } : {}),
     splitCheckpoint: Boolean(pending && !samePoint(pending, highest)), usable,

@@ -1,7 +1,6 @@
 import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
 import { itemId } from "./stream-display-items";
-import { timelineToolKey } from "./timeline-presentation";
-import type { TimelinePartialView, TimelineViewItem } from "./timeline-runtime";
+import type { TimelineViewItem } from "./timeline-runtime";
 import { matchesToolFormalMessage } from "./tool-details-inline";
 
 /** 同一轮新出现的行（过程组成员、正文、正式记录）之间的最小间隔，避免一帧插入多行。 */
@@ -10,8 +9,6 @@ export const STRUCTURE_GAP_MS = 120;
 export const STRUCTURE_MAX_LAG_MS = 1000;
 /** 单次到达的新行超过该数量视为补齐（重连、补拉、恢复），整体放出不排队。 */
 export const STRUCTURE_BULK_LIMIT = 6;
-/** 工具以运行或准备中呈现后，至少保持该时长再显示结果，快速调用也有可感知的运行态。 */
-export const TOOL_MIN_RUNNING_MS = 300;
 
 /** 条目在显示中是否仍有未放完的内容（正文 lane 或收尾 lane）。 */
 export type LaneBusy = (item: TimelineViewItem) => boolean;
@@ -39,10 +36,6 @@ export class StreamStructureGate {
   private readonly releasedPartials = new Map<string, TimelinePartial>();
   private readonly arrivedAt = new Map<string, number>();
   private lastStructureAt = -Infinity;
-  /** 按工具展示身份记录首次呈现时间与最近的进行中视图，供最短运行展示期间代替正式结果。 */
-  private readonly toolShown = new Map<string, { at: number; view: TimelinePartialView }>();
-  /** 上次构建快照时仍在保持期、由进行中视图代替正式结果的工具。 */
-  private readonly held = new Set<string>();
   /** 上次规划时，正在观看的一轮尚未呈现完而有后续轮次在等待，或其 run_end 已到达尚未放出。 */
   private turnHandoffPending = false;
   /** 最近一次放出 run_end 的时刻：其后 STRUCTURE_GAP_MS 内仍算交接，下一轮与出队不与完成时间同帧出现。 */
@@ -52,14 +45,12 @@ export class StreamStructureGate {
     this.clock += Math.max(0, elapsedMs);
   }
 
-  /** 重置、前台恢复与本端发送：当前全部条目立即可见，不保留排队与运行保持。 */
+  /** 重置、前台恢复与本端发送：当前全部条目立即可见，不保留排队。 */
   reset(items: readonly TimelineViewItem[]): void {
     this.seeded = true;
     this.released.clear();
     this.releasedPartials.clear();
     this.arrivedAt.clear();
-    this.toolShown.clear();
-    this.held.clear();
     this.turnHandoffPending = false;
     this.lastStructureAt = -Infinity;
     for (const item of items) this.release(item);
@@ -87,52 +78,6 @@ export class StreamStructureGate {
     return this.turnHandoffPending;
   }
 
-  /** 上次构建快照时是否有工具处于最短运行展示期。 */
-  holdingTools(): boolean {
-    return this.held.size > 0;
-  }
-
-  /** 是否有保持期在此刻到期：到期需要重新构建快照交接正式结果。 */
-  holdsExpired(): boolean {
-    for (const key of this.held) {
-      const shown = this.toolShown.get(key);
-      if (!shown || this.clock - shown.at >= TOOL_MIN_RUNNING_MS) return true;
-    }
-    return false;
-  }
-
-  /** 构建快照前调用：清理保持状态，随后由 `toolView` 重新登记仍在保持的工具。 */
-  beginBuild(): void {
-    this.held.clear();
-  }
-
-  /** 工具 partial 呈现时登记进行中视图；正式结果在保持期内由该视图代替。 */
-  toolView(item: TimelineViewItem): TimelineViewItem {
-    if (item.kind === "partial" && item.partial.kind === "tool") {
-      const key = timelineToolKey(item.partial);
-      const shown = this.toolShown.get(key);
-      this.toolShown.set(key, { at: shown?.at ?? this.clock, view: item });
-      return item;
-    }
-    if (item.kind !== "event" || item.event.kind !== "tool") return item;
-    const key = timelineToolKey(item.event);
-    const shown = this.toolShown.get(key);
-    if (!shown) return item;
-    if (this.clock - shown.at >= TOOL_MIN_RUNNING_MS) {
-      this.toolShown.delete(key);
-      return item;
-    }
-    this.held.add(key);
-    return shown.view;
-  }
-
-  /** 保持期内的正式工具结果仍算未放完，后续新行与 `run_end` 等待它交接。 */
-  private toolHeld(item: TimelineViewItem): boolean {
-    if (item.kind !== "event" || item.event.kind !== "tool") return false;
-    const shown = this.toolShown.get(timelineToolKey(item.event));
-    return shown !== undefined && this.clock - shown.at < TOOL_MIN_RUNNING_MS;
-  }
-
   /**
    * 按权威顺序决定本次放出哪些条目；返回是否有新放出的条目。
    * `busy` 由 lane 所有者提供：已放出条目仍在放文字时，其后的新行等待。
@@ -150,8 +95,7 @@ export class StreamStructureGate {
       this.reset(items);
       return items.length > 0;
     }
-    const held = (item: TimelineViewItem) => busy(item) || this.toolHeld(item);
-    const { liveGroup, appendFrom, waiting } = this.watch(items, held);
+    const { liveGroup, appendFrom, waiting } = this.watch(items, busy);
     let changed = false;
     const candidates: TimelineViewItem[] = [];
     let arrivals = 0;
@@ -181,14 +125,14 @@ export class StreamStructureGate {
     const pending = new Set(candidates);
     for (const item of items) {
       if (!pending.has(item)) {
-        // 已放出的同轮条目仍在放文字或保持运行态：其后的新行等待，保证出现顺序与事件顺序一致。
-        if (groupOf(item) === liveGroup && this.released.has(itemId(item)) && held(item)) break;
+        // 已放出的同轮条目仍在放文字：其后的新行等待，保证出现顺序与事件顺序一致。
+        if (groupOf(item) === liveGroup && this.released.has(itemId(item)) && busy(item)) break;
         continue;
       }
       if (isRunEnd(item)) {
         // 运行结束标记在本轮其他内容全部呈现后放出；partial 位于正式事件之后，须检查整组而非前缀。
         const settled = items.every(other => other === item || groupOf(other) !== liveGroup
-          || (this.released.has(itemId(other)) && !held(other)));
+          || (this.released.has(itemId(other)) && !busy(other)));
         if (!settled) continue;
       }
       const lagging = this.clock - (this.arrivedAt.get(itemId(item)) ?? this.clock) >= STRUCTURE_MAX_LAG_MS;
@@ -204,11 +148,10 @@ export class StreamStructureGate {
 
   /**
    * 正在观看的一轮：已有条目放出的最后一轮（按各轮首次出现的顺序）。其后的轮次须等它全部呈现
-   * （全部放出、文字放完、工具最短运行展示结束），并在最后一次结构放出后间隔 STRUCTURE_GAP_MS，
-   * 下一轮才成为正在观看的一轮，其条目从第一条起按追加排队。
-   * 返回正在观看的一轮、按追加处理的起始下标与仍需等待的后续轮次。
+   * （全部放出、文字放完），并在最后一次结构放出后间隔 STRUCTURE_GAP_MS，下一轮才成为正在观看的一轮，
+   * 其条目从第一条起按追加排队。返回正在观看的一轮、按追加处理的起始下标与仍需等待的后续轮次。
    */
-  private watch(items: readonly TimelineViewItem[], held: (item: TimelineViewItem) => boolean): { liveGroup: string | undefined; appendFrom: number; waiting: ReadonlySet<string> } {
+  private watch(items: readonly TimelineViewItem[], busy: LaneBusy): { liveGroup: string | undefined; appendFrom: number; waiting: ReadonlySet<string> } {
     const order: string[] = [];
     const position = new Map<string, number>();
     let watchedAt = -1;
@@ -231,7 +174,7 @@ export class StreamStructureGate {
     }
     const watched = order[watchedAt]!;
     const next = order[watchedAt + 1];
-    const settled = items.every(item => groupOf(item) !== watched || (this.released.has(itemId(item)) && !held(item)));
+    const settled = items.every(item => groupOf(item) !== watched || (this.released.has(itemId(item)) && !busy(item)));
     if (next === undefined) return { liveGroup: watched, appendFrom: appendAfter(lastShownIn(watched)), waiting: new Set() };
     if (!settled || this.clock - this.lastStructureAt < STRUCTURE_GAP_MS) {
       return { liveGroup: watched, appendFrom: appendAfter(lastShownIn(watched)), waiting: new Set(order.slice(watchedAt + 1)) };
@@ -297,11 +240,5 @@ export class StreamStructureGate {
       if (takeover !== undefined && !this.released.has(takeover.event_id)) continue;
       this.releasedPartials.delete(id);
     }
-    const tools = new Set(items.flatMap(item => {
-      if (item.kind === "pending") return [];
-      const value = item.kind === "event" ? item.event : item.partial;
-      return value.kind === "tool" ? [timelineToolKey(value)] : [];
-    }));
-    for (const key of this.toolShown.keys()) if (!tools.has(key)) this.toolShown.delete(key);
   }
 }

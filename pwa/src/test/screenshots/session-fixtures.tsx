@@ -38,13 +38,16 @@ const PROJECTS: ProjectSummary[] = [
   { project_id: "88888888-8888-4888-8888-888888888888", name: "商店服务" },
   { project_id: "99999999-9999-4999-8999-999999999999", name: "订单 API" },
 ];
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const STOPPED_AT = DEMO_BASE_MS - HOUR;
 const SLOTS: SlotSummary[] = [
-  { slot_id: SHOP.endpoint_id, project_id: PROJECTS[0].project_id, session_id: SESSION, runtime_instance_id: SHOP.runtime_instance_id, state: "ready", session_name: SHOP.metadata.name },
-  { slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, runtime_instance_id: API.runtime_instance_id, state: "running", session_name: API.metadata.name },
+  { slot_id: SHOP.endpoint_id, project_id: PROJECTS[0].project_id, session_id: SESSION, runtime_instance_id: SHOP.runtime_instance_id, state: "ready", created_at: DEMO_BASE_MS - 5 * MINUTE, session_name: SHOP.metadata.name },
+  { slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, runtime_instance_id: API.runtime_instance_id, state: "running", created_at: DEMO_BASE_MS - 2 * MINUTE, session_name: API.metadata.name },
 ];
 const OFFLINE_SLOT: SlotSummary = {
   slot_id: "bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbbb", project_id: PROJECTS[0].project_id,
-  session_id: "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbbb", state: "stopped",
+  session_id: "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbbb", state: "stopped", created_at: STOPPED_AT,
 };
 export const LONG_WORKTREE = "login-redirect-after-session-timeout-fix";
 export const STOPPED_TITLE = "检查会话锁释放路径";
@@ -52,9 +55,6 @@ export const STOPPED_REPLY = "已核对所有提前返回分支，锁都在 fina
 export const NO_CACHE_TITLE = PROJECTS[0].name;
 export const LEAF = "leaf-demo";
 const SENDER = "demo-sender";
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const STOPPED_AT = DEMO_BASE_MS - HOUR;
 const defaultConnectionTiming = { ...CONNECTION_HINT_TIMING };
 export const HISTORY_TITLE = "给 README 补充自托管说明";
 export const HISTORY_REPLY = "已补充自托管步骤，重新部署时可沿用现有数据卷。";
@@ -398,6 +398,8 @@ async function seedWorkspace({ history = true, offlineSlot, worktree, failHistor
   const identity = await generateOwnerKeyPair();
   await db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: DEMO_BASE_MS });
   await db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, nickname: "工作电脑", relayUrl: RELAY_URL, pairedAt: new Date(DEMO_BASE_MS).toISOString() });
+  // 最近打开的是较早创建的会话；恢复选择不应改变组内顺序。
+  await db.settings.put({ key: "workspace_session", value: [DEVICE, SHOP.endpoint_id, SESSION].join("\u0000") });
   if (evicted) await db.slots.put({ ...OFFLINE_SLOT, id: makePwaEndpointId(DEVICE, OFFLINE_SLOT.slot_id), deviceId: DEVICE,
     state: "stopped", session_name: STOPPED_TITLE, updatedAt: STOPPED_AT });
   // 移除场景从空缓存点击来源链接，经真实控制客户端只读回查。

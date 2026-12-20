@@ -96,10 +96,10 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | `stop_slot` | `slot_id,runtime_instance_id` | `Slot` |
 | `resume_slot` | `slot_id,session_id` | `{operation:'resume_slot',slot:Slot}` |
 
-`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,last_activity_at?,workspace?,source_session_id?}`。`workspace {kind,name,available,worktree_id?,removed?,busy?,branch_status?,cleanup_error?}` 仅在工作区已登记时提供。`kind` 由 Host 核验 Git 登记后确定：`main` 的 `name` 是实际工作目录末级名；`worktree` 的 `name` 是工作树根目录末级名，不随子目录或分支变化。两者均使用安全显示名。`available:false` 时禁用恢复，保留本地历史阅读。摘要不授予执行权限；进入时 Host 仍复核目录、仓库和会话原件。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `last_activity_at`（Unix 时间戳，毫秒，非负安全整数）。活动时间取可核对的原生会话文件修改时间与当前 Worker 的会话开始时间中的较新值；没有可信值就省略。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
+`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,created_at?,workspace?,source_session_id?}`。`workspace {kind,name,available,worktree_id?,removed?,busy?,branch_status?,cleanup_error?}` 仅在工作区已登记时提供。`kind` 由 Host 核验 Git 登记后确定：`main` 的 `name` 是实际工作目录末级名；`worktree` 的 `name` 是工作树根目录末级名，不随子目录或分支变化。两者均使用安全显示名。`available:false` 时禁用恢复，保留本地历史阅读。摘要不授予执行权限；进入时 Host 仍复核目录、仓库和会话原件。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `created_at`（Unix 时间戳，毫秒，非负安全整数）。创建时间来自身份已核验的 Pi 原生会话头 `timestamp`；新会话首次落盘前取当前新建租约下 Worker 提供的同一会话头。无法核实时省略，不用文件修改时间、最近消息或本次启动时间替代。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
 
 - `list_projects` 与 `list_slots` 每页最多 32 项。项目仍按小写 UUID 升序，游标是上一页最后一项 UUID。
-- 槽位分页前先排 `starting`／`ready`／`running`／`stopping`，组内按 `last_activity_at` 倒序（无值按 `0`），再按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
+- 槽位分页前先排 `starting`／`ready`／`running`／`stopping`，组内按 `created_at` 倒序，未知排在所有已知时间（含 `0`）之后，同时间按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
 - `slot_ids` 用于查询已发现端点对应的确切会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
 - 不能从远端传入本机路径、命令或环境参数。
 

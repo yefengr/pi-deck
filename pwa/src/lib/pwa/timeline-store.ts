@@ -2,7 +2,7 @@ import Dexie from "dexie";
 import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, attachmentMessageBindingSchema } from "@pi-deck/protocol/session";
 import { preserveToolInline } from "./tool-details-inline";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
-import { getPwaDatabase, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
+import { getPwaDatabase, makePwaDeviceId, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
 import { compareSavedTimelineEvents } from "./timeline-order";
 import { deriveFirstUserPreview } from "./session-first-user-preview";
 import { historyRecordBytes } from "./history-cache-usage";
@@ -18,6 +18,8 @@ export type TimelineScope = {
 
 export type TimelineSessionSummary = TimelineScope & {
   id: string;
+  cacheGeneration?: string;
+  createdAt?: number;
   startedAt: number;
   updatedAt: number;
   eventCount: number;
@@ -30,6 +32,7 @@ export type TimelineSessionSummary = TimelineScope & {
 
 /** 会话在线时从 Pi 状态记下的信息；摘要按记录重建时原样保留。 */
 export type TimelineSessionDetails = Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking">;
+type SavedSessionDetails = TimelineSessionDetails & Pick<PwaTimelineSessionRecord, "createdAt">;
 const SESSION_DETAIL_KEYS = ["name", "model", "thinking"] as const;
 const FIRST_USER_PREFIX_READ_LIMIT = 32;
 type FirstUserPreviewFields = Pick<PwaTimelineSessionRecord, "firstUserPreview" | "firstUserPreviewState">;
@@ -271,6 +274,7 @@ export async function listTimelineSessions(deviceId?: string): Promise<TimelineS
       endpointId: record.endpointId,
       sessionId: record.sessionId,
       leafId: record.leafId,
+      ...(record.cacheGeneration === undefined ? {} : { cacheGeneration: record.cacheGeneration }),
       startedAt: record.startedAt,
       updatedAt: record.updatedAt,
       eventCount: record.eventCount,
@@ -281,8 +285,8 @@ export async function listTimelineSessions(deviceId?: string): Promise<TimelineS
     .sort((left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id));
 }
 
-function savedSessionDetails(record: TimelineSessionDetails | undefined): TimelineSessionDetails {
-  const details: TimelineSessionDetails = {};
+function savedSessionDetails(record: SavedSessionDetails | undefined): SavedSessionDetails {
+  const details: SavedSessionDetails = record?.createdAt === undefined ? {} : { createdAt: record.createdAt };
   for (const key of SESSION_DETAIL_KEYS) {
     const value = record?.[key];
     if (value !== undefined) details[key] = value;
@@ -420,6 +424,26 @@ export function bindLiveHistory(scope: TimelineScope) {
     await putHistoryRecord(previous ?? summarizeSession(scope, [], undefined), previous);
     return (await db.sessions.get(id))?.cacheGeneration;
   }));
+}
+
+/** 只为仍配对且未被替换的现有正文摘要补存 Host 给出的创建时间，不触发访问计时。 */
+export async function backfillTimelineSessionCreation(entries: readonly { history: TimelineSessionSummary; createdAt: number }[]): Promise<boolean> {
+  const db = getPwaDatabase();
+  return db.transaction("rw", [db.devices, db.sessions], async () => {
+    const paired = await db.devices.bulkGet([...new Set(entries.map(({ history }) => makePwaDeviceId(history.deviceId)))]);
+    const deviceIds = new Set(paired.map(device => device?.deviceId));
+    const records = await db.sessions.bulkGet(entries.map(({ history }) => makeTimelineScopeId(history)));
+    let changed = false;
+    for (const [index, { history, createdAt }] of entries.entries()) {
+      const record = records[index];
+      if (!deviceIds.has(history.deviceId) || !record?.eventCount || record.createdAt !== undefined
+        || record.deviceId !== history.deviceId || record.endpointId !== history.endpointId || record.sessionId !== history.sessionId
+        || record.cacheGeneration !== history.cacheGeneration) continue;
+      await db.sessions.update(record.id, { createdAt });
+      changed = true;
+    }
+    return changed;
+  });
 }
 
 export async function saveTimelineSessionName(scope: TimelineScope, name: string | undefined): Promise<void> {

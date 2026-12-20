@@ -50,9 +50,9 @@ test.each(["stopped", "failed", "crashed"] as const)("unavailable workspace keep
 test("busy and removed worktree slots remain visible in normal order but cannot resume", () => {
   const workspace = { kind: "worktree" as const, name: "feature", available: true, worktree_id: "a".repeat(64) };
   const slots = [
-    { ...slot("stopped"), last_activity_at: 1, workspace: { ...workspace, busy: true } },
-    { ...slot("stopped", "second", "older-tree"), last_activity_at: 2, workspace: { ...workspace, worktree_id: "b".repeat(64), available: false, removed: true } },
-    { ...slot("stopped", "main", "main-session"), last_activity_at: 3 },
+    { ...slot("stopped"), created_at: 1, workspace: { ...workspace, busy: true } },
+    { ...slot("stopped", "second", "older-tree"), created_at: 2, workspace: { ...workspace, worktree_id: "b".repeat(64), available: false, removed: true } },
+    { ...slot("stopped", "main", "main-session"), created_at: 3 },
   ];
   const list = build({ onlineDevices: new Map([[DEVICE, found([])]]), reads: new Map([[DEVICE, read(slots)]]) });
   expect(list.offline.map((row) => [row.slotId, row.canResume])).toEqual([["main", true], ["second", false], [SLOT, false]]);
@@ -60,9 +60,9 @@ test("busy and removed worktree slots remain visible in normal order but cannot 
 
 test("pairs history only by wire device, slot and session, without exposing unpaired records", () => {
   const exact = { ...history(DEVICE, SLOT, SESSION, 1, "  Local title  "), firstUserPreview: "First prompt for this slot" };
-  const oldSession = { ...history(DEVICE, SLOT, "previous-session", 4), firstUserPreview: "Old session prompt" };
-  const otherSlot = history(DEVICE, "other-slot", SESSION, 3);
-  const anotherDevice = history(OTHER, SLOT, SESSION, 2);
+  const oldSession = { ...history(DEVICE, SLOT, "previous-session", 4), createdAt: 4, firstUserPreview: "Old session prompt" };
+  const otherSlot = { ...history(DEVICE, "other-slot", SESSION, 3), createdAt: 3 };
+  const anotherDevice = { ...history(OTHER, SLOT, SESSION, 2), createdAt: 2 };
   const stopped = slot("stopped");
   const list = build({
     reads: new Map([[DEVICE, read([stopped])], [UNPAIRED, read([stopped])]]),
@@ -73,7 +73,7 @@ test("pairs history only by wire device, slot and session, without exposing unpa
   expect(list.offline.map((row) => row.history)).toEqual([oldSession, otherSlot, anotherDevice, exact]);
   expect(list.offline.slice(0, 3).every((row) => row.liveness === "history_only" && !row.canResume && !row.slot)).toBe(true);
   expect(list.offline.slice(0, 3).map((row) => row.title)).toEqual([oldSession.firstUserPreview, otherSlot.sessionId.slice(0, 8), anotherDevice.sessionId.slice(0, 8)]);
-  expect(list.offline[3]).toMatchObject({ key: `${DEVICE}\0${SLOT}\0${SESSION}`, title: exact.firstUserPreview, fallbackTitle: "Demo", sessionName: undefined, history: exact, slot: stopped, canResume: true, liveness: "stopped" });
+  expect(list.offline[3]).toMatchObject({ key: `${DEVICE}\0${SLOT}\0${SESSION}`, title: exact.firstUserPreview, fallbackTitle: "Demo", sessionName: undefined, history: exact, slot: stopped, canResume: true, liveness: "stopped", createdAt: undefined });
 });
 
 test.each(["ready", "stopped"] as const)("uses the control name (including absence) for a %s slot, and cache only while disconnected", (state) => {
@@ -95,7 +95,7 @@ test("keeps failed, crashed and stopped slots actionable only with successful co
   const local = history(DEVICE, SLOT, SESSION, 8);
   const offline = build({ reads: new Map([[DEVICE, read(slots)]]), histories: [local] });
   expect(offline.offline).toHaveLength(4);
-  expect(offline.offline[0]).toMatchObject({ liveness: "device_offline", history: local });
+  expect(offline.offline.find(row => row.sessionId === local.sessionId && row.slotId === SLOT)).toMatchObject({ liveness: "device_offline", history: local });
   expect(offline.offline.every((row) => !row.canResume && !row.canStop)).toBe(true);
   const onlineDevices = new Map([[DEVICE, found([])]]);
   const unavailable = build({ reads: new Map([[DEVICE, read(slots, false)]]), onlineDevices });
@@ -133,36 +133,77 @@ test("uses a trimmed name and keeps the short ID only when there is no usable na
   expect(list.online.map(({ title }) => title)).toEqual(["blank-12", "Named Pi"]);
 });
 
-test("keeps completion and working ranks ahead of host activity, with local activity and stable key as fallbacks", () => {
-  const slots = [slot("running", "working"), { ...slot("ready", "done"), last_activity_at: 1 },
-    { ...slot("ready", "idle-old"), last_activity_at: 20 }, slot("ready", "idle-new"), slot("ready", "a"), slot("ready", "b")];
-  const list = build({
+test("sorts online by creation and stable key without moving running or unread sessions", () => {
+  const slots = [slot("running", "working"), { ...slot("ready", "done"), created_at: 0 },
+    { ...slot("ready", "idle-host"), created_at: 20 }, slot("ready", "idle-saved"), slot("ready", "a"), slot("ready", "b")];
+  const histories = [history(DEVICE, "a", SESSION, 999), { ...history(DEVICE, "idle-saved", SESSION, 10), createdAt: 20 }];
+  const make = (working: boolean, unread: boolean, updatedAt: number) => build({
     reads: new Map([[DEVICE, read(slots)]]),
     onlineDevices: new Map([
-      [DEVICE, found([endpoint("b", RUNTIME, false, 999), endpoint("idle-old", RUNTIME, false, 99), endpoint("idle-new"), endpoint("a"), endpoint("working", RUNTIME, true), endpoint("done")])],
+      [DEVICE, found([endpoint("b", RUNTIME, false, 999), endpoint("idle-host", RUNTIME, false, 99), endpoint("idle-saved"), endpoint("a"), endpoint("working", RUNTIME, working), endpoint("done", RUNTIME, working)])],
       [OTHER, found([endpoint("done", RUNTIME, true)], OTHER)],
     ]),
-    histories: [history(DEVICE, "idle-old", SESSION, 5), history(DEVICE, "idle-new", SESSION, 10)],
-    completedEndpoints: new Map([[DEVICE, new Set(["working", "done"])]]),
+    histories: histories.map(row => ({ ...row, updatedAt })),
+    completedEndpoints: new Map([[DEVICE, new Set(unread ? ["done"] : [])]]),
   });
-  expect(list.online.map((row) => `${row.deviceId}:${row.endpointId}`)).toEqual([
-    `${DEVICE}:done`, `${OTHER}:done`, `${DEVICE}:working`, `${DEVICE}:idle-old`, `${DEVICE}:idle-new`, `${DEVICE}:a`, `${DEVICE}:b`,
+  const running = make(true, false, 10);
+  const completed = make(false, true, 5000);
+  const seen = make(false, false, 5000);
+  expect(running.online.map(row => [row.deviceId, row.endpointId, row.createdAt])).toEqual([
+    [DEVICE, "idle-host", 20], [DEVICE, "idle-saved", 20], [DEVICE, "done", 0],
+    [OTHER, "done", undefined], [DEVICE, "a", undefined], [DEVICE, "b", undefined], [DEVICE, "working", undefined],
   ]);
-  expect(list.online.filter((row) => row.completedUnseen).map((row) => row.key)).toEqual([`${DEVICE}\0done\0${SESSION}`]);
-  expect(list.online[0]).toMatchObject({ title: "Demo", updatedAt: 1 });
-  expect(list.online[1].title).toBe("Discovered Pi");
-  expect(list.online[1].updatedAt).toBeUndefined();
-  expect(list.online.slice(3, 5).map((row) => row.updatedAt)).toEqual([20, 10]);
+  expect(completed.online.map(row => row.key)).toEqual(running.online.map(row => row.key));
+  expect(seen.online.map(row => row.key)).toEqual(running.online.map(row => row.key));
+  expect(running.online.filter(row => row.deviceId === DEVICE && row.working).map(row => row.endpointId)).toEqual(["done", "working"]);
+  expect(completed.online.filter(row => row.completedUnseen).map(row => row.key)).toEqual([`${DEVICE}\0done\0${SESSION}`]);
+  expect(seen.online.some(row => row.completedUnseen)).toBe(false);
 });
 
-test("sorts stopped and history-only rows together using host activity when present", () => {
-  const known = { ...slot("stopped", "known"), last_activity_at: 5 };
-  const hostOnly = { ...slot("stopped", "host-only"), last_activity_at: 20 };
-  const localOnly = history(DEVICE, "local-only", SESSION, 10);
+test("a resumed session rejoins the online group at its original creation position", () => {
+  const recent = { ...slot("ready", "recent"), created_at: 30 };
+  const firstRun = { ...slot("running", "resumable"), created_at: 20 };
+  const older = { ...slot("ready", "older"), created_at: 10 };
+  const saved = { ...history(DEVICE, firstRun.slot_id, firstRun.session_id, 1000), createdAt: firstRun.created_at };
+  const list = (target: SlotSummary) => {
+    const live = [endpoint("recent"), endpoint("older")];
+    if (target.runtime_instance_id) live.push(endpoint(target.slot_id, target.runtime_instance_id, true, 9999));
+    return build({ reads: new Map([[DEVICE, read([recent, target, older])]]),
+      onlineDevices: new Map([[DEVICE, found(live)]]), histories: [saved] });
+  };
+  const original = list(firstRun);
+  const ended = list(slot("stopped", firstRun.slot_id));
+  expect(ended.online.map(row => row.slotId)).toEqual(["recent", "older"]);
+  expect(ended.offline[0]).toMatchObject({ key: original.online[1].key, createdAt: 20, canResume: true });
+  const resumed = list({ ...slot("starting", firstRun.slot_id), runtime_instance_id: "new-runtime" });
+  expect(resumed.online.map(row => row.key)).toEqual(original.online.map(row => row.key));
+  expect(resumed.online[1]).toMatchObject({ createdAt: 20, canResume: false, working: true });
+  expect(resumed.offline).toEqual([]);
+});
+
+test("sorts stopped, saved-only and unknown-date rows together without using event timestamps", () => {
+  const known = { ...slot("stopped", "known"), created_at: 5 };
+  const hostOnly = { ...slot("stopped", "host-only"), created_at: 20 };
+  const localOnly = { ...history(DEVICE, "local-only", SESSION, 10), createdAt: 10 };
+  const unknownDate = { ...history(DEVICE, "a", SESSION, 9999), startedAt: 9990 };
   const list = build({
     reads: new Map([[DEVICE, read([known, hostOnly])]]),
     onlineDevices: new Map([[DEVICE, found([])]]),
-    histories: [history(DEVICE, "known", SESSION, 99), localOnly],
+    histories: [history(DEVICE, "known", SESSION, 99), localOnly, unknownDate],
   });
-  expect(list.offline.map((row) => [row.endpointId, row.updatedAt])).toEqual([["host-only", 20], ["local-only", 10], ["known", 5]]);
+  expect(list.offline.map(row => [row.endpointId, row.createdAt, row.canResume])).toEqual([
+    ["host-only", 20, true], ["local-only", 10, false], ["known", 5, true], ["a", undefined, false],
+  ]);
+});
+
+test("offline entries left by reclamation retain creation time without adding control permissions", () => {
+  const exact = history(DEVICE, SLOT, SESSION, 50);
+  const removed = { ...slot("stopped", "a"), created_at: 0, deviceId: DEVICE, id: "a", updatedAt: 1000 };
+  const sameSlot = { ...slot("stopped"), created_at: 2, deviceId: DEVICE, id: SLOT, updatedAt: 1 };
+  const unknown = { ...history(DEVICE, SLOT, "other-session", 99999), startedAt: 99998 };
+  const list = build({ histories: [exact, unknown], offlineSlots: [removed, sameSlot] });
+  expect(list.offline.map(row => [row.sessionId, row.createdAt, row.hasLocalHistory])).toEqual([
+    [SESSION, 2, true], [SESSION, 0, false], ["other-session", undefined, true],
+  ]);
+  expect(list.offline.every(row => row.liveness === "device_offline" && !row.slot && !row.canResume && !row.canStop)).toBe(true);
 });

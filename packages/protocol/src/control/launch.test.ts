@@ -54,17 +54,19 @@ const route = (reply: ControlResponse): RouteToOwner => ({
   delivery_id: "d".repeat(96),
 });
 
-test("slot names and activity are safe and a full page stays within the Relay frame budget", () => {
+test("slot names and creation timestamps are safe and a full page stays within the Relay frame budget", () => {
   const next_cursor = `0:${Number.MAX_SAFE_INTEGER}:${uuid}`;
-  const result = (session_name: string, last_activity_at = Number.MAX_SAFE_INTEGER) => ({
+  const result = (session_name: string, created_at = Number.MAX_SAFE_INTEGER) => ({
     ...responseHead, type: "list_slots_result", result: { items: Array.from({ length: MAX_CONTROL_PAGE_ITEMS }, (_, index) => ({
       slot_id: `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`, project_id: uuid, session_id: uuid,
-      state: "running" as const, runtime_instance_id: uuid, session_name, last_activity_at,
+      state: "running" as const, runtime_instance_id: uuid, session_name, created_at,
       workspace: { kind: "worktree" as const, name: '"'.repeat(96), available: false },
     })), next_cursor },
   } as const);
   const named = result('"'.repeat(96));
   expect(controlResponseFitsRelayFrame(named)).toBe(true);
+  const legacy = { ...named, result: { items: [{ ...named.result.items[0], last_activity_at: 1 }] } };
+  expect(controlResponseFitsRelayFrame(legacy)).toBe(false);
   expect(decodeControlResponse(encodeControlResponse(named))).toEqual(named);
   for (const invalid of ["", "/tmp/file", "换\n行", "字".repeat(33)]) {
     expect(controlResponseFitsRelayFrame(result(invalid))).toBe(false);

@@ -87,8 +87,8 @@ test('项目和槽位分页覆盖大列表与 unknown，服务不暴露本机路
   assert.equal(secondSlots.next_cursor, undefined);
   const slots = [...firstSlots.items, ...secondSlots.items];
   assert.deepEqual(new Set(slots.map((slot) => slot.slot_id)), slotIds);
-  assert.ok(slots.every((slot) => slot.state === 'unknown' && slot.runtime_instance_id === undefined && slot.last_activity_at === undefined));
-  assert.equal(firstSlots.next_cursor, `1:0:${firstSlots.items.at(-1).slot_id}`);
-  assert.deepEqual(await control(owner, f, generation, 'list_slots', { cursor: `1:0:${randomUUID()}` }), { error: 'invalid_cursor' });
+  assert.ok(slots.every((slot) => slot.state === 'unknown' && slot.runtime_instance_id === undefined && !('created_at' in slot)));
+  assert.equal(firstSlots.next_cursor, `1:-:${firstSlots.items.at(-1).slot_id}`);
+  assert.deepEqual(await control(owner, f, generation, 'list_slots', { cursor: `1:-:${randomUUID()}` }), { error: 'invalid_cursor' });
   assert.deepEqual(await control(owner, f, generation, 'list_projects', { cursor: '12345678-0000-4000-8000-000000000000' }), { error: 'invalid_cursor' });
 });

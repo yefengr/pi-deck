@@ -346,6 +346,12 @@ test.each(["no-preference", "reduce"])("only changed heading layers crossfade on
   const tracks = [status, oldStatus, copy, oldCopy].map(node => node.getAnimations()[0]!);
   const duration = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--pwa-duration-fade"));
   expect(tracks.map(track => track.effect?.getTiming().duration)).toEqual(Array(4).fill(duration));
+  for (const track of tracks) track.pause();
+  for (let step = 1; step < 20; step++) {
+    for (const track of tracks) track.currentTime = duration * step / 20;
+    expect([opacity(copy), opacity(oldCopy)].filter(value => value > 0)).toHaveLength(1);
+    expect(Math.max(opacity(copy), opacity(oldCopy))).toBeGreaterThanOrEqual(0.49);
+  }
   for (const [index, track] of tracks.entries()) {
     const effect = track.effect as KeyframeEffect;
     expect(effect.getTiming().easing).toBe(getComputedStyle(head).getPropertyValue("--pwa-ease-standard").trim());
@@ -374,12 +380,12 @@ test("rapid retargeting keeps the most visible exit and reverses from the curren
   expect(view.head().textContent).not.toContain("pnpm second");
   expect(copy.textContent).toContain("pnpm third");
   expect(opacity(outgoing(copy)!)).toBeCloseTo(firstOpacity, 3);
-  const currentOpacity = opacity(copy);
+  // 第三个目标还没画出来就反向，不能克隆一层从未可见的文字。
+  expect(opacity(copy)).toBe(0);
   view.update({ entries: [tool("first"), tool("second", "complete"), tool("third", "complete")] });
   expect(copy.textContent).toContain("pnpm first");
-  expect(outgoing(copy)?.textContent).toContain("pnpm third");
+  expect(outgoing(copy)).toBeNull();
   expect(opacity(copy)).toBeCloseTo(firstOpacity, 3);
-  expect(opacity(outgoing(copy)!)).toBeCloseTo(currentOpacity, 3);
   expect(status.querySelector("svg")).toBe(spinner);
   expect(status.getAnimations()).toHaveLength(0);
   expect(outgoing(status)).toBeNull();

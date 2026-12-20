@@ -35,6 +35,7 @@ const pushCtSchema = z.string().min(1).max(MAX_PUSH_CT_CHARS);
 const planSchema = z.strictObject({
   type: z.literal('plan'),
   sessionPath: sessionPathSchema,
+  created: z.strictObject({ sessionId: z.uuid(), milliseconds: seqSchema }).optional(),
 });
 
 const readySchema = z.strictObject({

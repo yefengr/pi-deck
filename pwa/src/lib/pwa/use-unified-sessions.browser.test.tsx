@@ -1,10 +1,11 @@
-import { useLayoutEffect } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
-import type { TimelineSessionSummary } from "./timeline-store";
+import { getPwaDatabase, makePwaDeviceId } from "./db";
+import { listTimelineSessions, mergeTimelineEvents, type TimelineSessionSummary } from "./timeline-store";
 import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";
 
 const identity = (n: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(n)));
@@ -14,9 +15,9 @@ const first = uuid(1), second = uuid(2), third = uuid(3), project = uuid(4);
 const devices = [{ deviceId: a }, { deviceId: b }];
 const stopped = (n: number): SlotSummary => ({ slot_id: uuid(n), session_id: uuid(n + 100), project_id: project, state: "stopped" });
 const discovery = (id: string, runtime: string): DiscoveredDevice => ({ deviceId: id, controlRuntimeId: runtime, endpoints: [] });
-const liveSlot = (n: number) => ({ ...stopped(n), state: "running" as const, runtime_instance_id: uuid(n + 200), last_activity_at: 1_700_000_000_000 - n });
+const liveSlot = (n: number) => ({ ...stopped(n), state: "running" as const, runtime_instance_id: uuid(n + 200), created_at: 1_700_000_000_000 - n });
 type LiveSlot = ReturnType<typeof liveSlot>;
-const liveCursor = (slot: LiveSlot) => `0:${slot.last_activity_at}:${slot.slot_id}`;
+const liveCursor = (slot: LiveSlot) => `0:${slot.created_at}:${slot.slot_id}`;
 const discoverSlots = (slots: readonly LiveSlot[]): DiscoveredDevice => ({
   ...discovery(a, first),
   endpoints: slots.map((slot) => ({ endpoint_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id, metadata: { name: "Session" } })),
@@ -56,16 +57,19 @@ class LoopbackControl {
   }
 }
 
-async function mount(relay: LoopbackControl, deviceList: readonly DiscoveredDevice[], histories: readonly TimelineSessionSummary[] = []) {
+async function mount(relay: LoopbackControl, deviceList: readonly DiscoveredDevice[], initialHistories: readonly TimelineSessionSummary[] = [], persistent = false) {
   let state!: UnifiedSessions;
   function Harness({ discovered }: { discovered: ReadonlyMap<string, DiscoveredDevice> }) {
-    const result = useUnifiedSessions({ relay, devices, onlineDevices: discovered, histories });
+    const [histories, setHistories] = useState(initialHistories);
+    const refreshHistory = useCallback(async () => { setHistories(await listTimelineSessions()); }, []);
+    const result = useUnifiedSessions({ relay, devices, onlineDevices: discovered, histories,
+      onHistoryCreatedAtSaved: persistent ? refreshHistory : undefined });
     useLayoutEffect(() => { state = result; }, [result]);
     return null;
   }
   const element = (list: readonly DiscoveredDevice[]) => <Harness discovered={new Map(list.map((device) => [device.deviceId, device]))} />;
   const screen = await render(element(deviceList));
-  return { state: () => state, update: (list: readonly DiscoveredDevice[]) => screen.rerender(element(list)) };
+  return { state: () => state, update: (list: readonly DiscoveredDevice[]) => screen.rerender(element(list)), unmount: () => screen.unmount() };
 }
 
 test("pages independently and refreshes just the requested computer", async () => {
@@ -227,7 +231,7 @@ test("keeps one follow-up refresh and honors continuation during an in-flight fi
 
 test("a paged optimistic stop is not removed by a first-page refresh or reversed by a pre-ack read", async () => {
   const relay = new LoopbackControl();
-  const running: SlotSummary = { ...stopped(50), state: "running", runtime_instance_id: second };
+  const running: SlotSummary = { ...stopped(50), state: "running", runtime_instance_id: second, created_at: 100 };
   const device = { ...discovery(a, first), endpoints: [{ endpoint_id: running.slot_id, runtime_instance_id: second, metadata: { name: "Session" } }] };
   const app = await mount(relay, [device]);
   await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
@@ -252,15 +256,58 @@ test("a paged optimistic stop is not removed by a first-page refresh or reversed
   const read = app.state().refresh(a);
   await vi.waitFor(() => {
     expect(relay.requests).toHaveLength(9);
-    expect(app.state().offline.find((row) => row.slotId === running.slot_id)).toMatchObject({ liveness: "stopped", stopPending: true, canResume: false });
+    expect(app.state().offline.find((row) => row.slotId === running.slot_id)).toMatchObject({ liveness: "stopped", stopPending: true, canResume: false, createdAt: 100 });
   });
   pending(stopped(50));
   for (const sent of relay.requests.slice(7)) relay.reply(sent, { items: [running] });
   await read;
   await vi.waitFor(() => {
     expect(app.state().online).toEqual([]);
-    expect(app.state().offline.find((row) => row.slotId === running.slot_id)).toMatchObject({ liveness: "stopped", canResume: true });
+    expect(app.state().offline.find((row) => row.slotId === running.slot_id)).toMatchObject({ liveness: "stopped", canResume: true, createdAt: 100 });
   });
+  const sameSession = app.state().refresh(a);
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(11));
+  for (const sent of relay.requests.slice(9)) relay.reply(sent, { items: [stopped(40), stopped(50)] });
+  await sameSession;
+  await vi.waitFor(() => expect(app.state().offline.map(row => [row.slotId, row.createdAt])).toEqual([[running.slot_id, 100], [uuid(40), undefined]]));
+
+  const replacement = app.state().refresh(a);
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(13));
+  for (const sent of relay.requests.slice(11)) relay.reply(sent, { items: [stopped(40), { ...stopped(50), session_id: uuid(900) }] });
+  await replacement;
+  await vi.waitFor(() => expect(app.state().offline.map(row => [row.sessionId, row.createdAt])).toEqual([[uuid(140), undefined], [uuid(900), undefined]]));
+});
+
+test("retains Host creation times on disconnected history without copying them to another session or computer", async () => {
+  const relay = new LoopbackControl();
+  const newer = liveSlot(20);
+  const older = liveSlot(21);
+  const db = getPwaDatabase();
+  await Promise.all([db.devices.clear(), db.events.clear(), db.sessions.clear()]);
+  for (const deviceId of [a, b]) await db.devices.put({ id: makePwaDeviceId(deviceId), deviceId, relayUrl: "ws://127.0.0.1", pairedAt: "2026-01-01" });
+  const saved = [cached(newer), cached(older), cached(newer, uuid(901)), { ...cached(newer), deviceId: b }];
+  for (const [index, record] of saved.entries()) {
+    await mergeTimelineEvents(record, [{ kind: "run_end", event_id: `end-${index}`, event_seq: 1, session_id: record.sessionId,
+      leaf_id: null, timestamp: index + 1, group_id: "group", status: "complete" }]);
+  }
+  const app = await mount(relay, [discoverSlots([newer, older])], await listTimelineSessions(), true);
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests.slice()) relay.reply(sent, { items: [older, newer] });
+    await vi.waitFor(() => expect(app.state().online.map(row => [row.sessionId, row.history?.createdAt, row.canStop])).toEqual([
+      [newer.session_id, newer.created_at, true], [older.session_id, older.created_at, true],
+    ]));
+    await app.update([]);
+    expect(app.state().online).toEqual([]);
+    expect(app.state().offline.map(row => [row.deviceId, row.sessionId, row.createdAt])).toEqual([
+      [a, newer.session_id, newer.created_at], [a, older.session_id, older.created_at], [a, uuid(901), undefined], [b, newer.session_id, undefined],
+    ]);
+    expect(app.state().offline.every(row => row.liveness === "device_offline" && row.hasLocalHistory && !row.canStop && !row.canResume)).toBe(true);
+    expect(relay.requests).toHaveLength(2);
+  } finally {
+    await app.unmount();
+    await Promise.all([db.devices.clear(), db.events.clear(), db.sessions.clear()]);
+  }
 });
 
 test("drops late lookup replies from a replaced control generation", async () => {

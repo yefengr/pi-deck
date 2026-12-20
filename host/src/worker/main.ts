@@ -7,6 +7,7 @@ import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-codin
 import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
 import { encodeServerFrameV2, type ServerFrame } from '@pi-deck/protocol/session';
 import { delegationSchema, SESSION_BYTES, worktreeTaskSchema, type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
+import { parseSessionCreatedAt } from '../daemon/session-header.js';
 import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError } from './session.js';
 import { WorkerConversation } from './conversation.js';
@@ -80,7 +81,13 @@ class Worker {
         if (this.init) { void this.stop(); return; }
         this.init = msg;
         this.planning = planSession(msg);
-        void this.planning.then(({ planned }) => { if (!this.stopping) void this.send({ type: 'plan', sessionPath: planned }); }, (error) => this.fail(error));
+        void this.planning.then(({ planned, fresh }) => {
+          if (this.stopping) return;
+          const header = fresh?.getHeader();
+          const milliseconds = parseSessionCreatedAt(header?.timestamp);
+          const created = header?.id === msg.sessionId && milliseconds !== undefined ? { sessionId: header.id, milliseconds } : undefined;
+          void this.send({ type: 'plan', sessionPath: planned, ...(created ? { created } : {}) });
+        }, (error) => this.fail(error));
         return;
       }
       case 'grant':
