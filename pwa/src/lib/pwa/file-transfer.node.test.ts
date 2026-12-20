@@ -2,7 +2,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FILE_AUTO_IMAGE_BYTES, FILE_CHUNK_BYTES, FILE_MAX_BYTES,
-  type ClientFrame, type FilePreview, type PublishedFileDescriptor, type ServerFrame,
+  type ClientFrame, type FilePreview, type FileReference, type PublishedFileDescriptor, type ServerFrame,
 } from "@pi-deck/protocol/session";
 import { FileTransferController, type FileOpened, type FileTransferOptions } from "./file-transfer";
 import type { TimelineScope } from "./timeline-runtime";
@@ -46,6 +46,12 @@ function harness(options: FileTransferOptions = {}) {
     };
     return response;
   }
+  function referenceOpened(patch: Partial<FileReference> = {}): FileOpened {
+    const request = last("file_reference_open");
+    return { protocol_version: 2, type: "file_opened", in_reply_to: request.id, target_channel_id: request.channel_id,
+      session_id: request.session_id, reference: { ...request.reference, ...patch }, transfer_id: `transfer-${request.id}`,
+      file_name: "current.txt", mime_type: "text/plain", byte_length: bytes.byteLength, preview: { kind: "text" } };
+  }
   function chunk(data = bytes, final = true, patch: Record<string, unknown> = {}) {
     const request = last("file_read");
     const common = {
@@ -72,12 +78,86 @@ function harness(options: FileTransferOptions = {}) {
     await promise;
     return controller.snapshot().files.get(id)!;
   }
-  return { controller, frames, create, revoke, last, opened, chunk, acquire };
+  return { controller, frames, create, revoke, last, opened, referenceOpened, chunk, acquire };
 }
 
 afterEach(() => { vi.useRealTimers(); });
 
 describe("FileTransferController", () => {
+  it("opens only the reference position, checks all echo fields, and refreshes current metadata and bytes", async () => {
+    const h = harness();
+    const source = { reference: { event_id: "assistant", block_index: 1, offset: 6 } };
+    const key = fileKey(source);
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    expect(fileKey({ reference: { ...source.reference, block_index: 2 } })).not.toBe(key);
+    expect(fileKey({ reference: { ...source.reference, offset: 7 } })).not.toBe(key);
+    expect(fileKey(descriptor(source.reference.event_id))).not.toBe(key);
+    const first = view.refreshReference!(source, "view");
+    await drain();
+    expect(h.last("file_reference_open")).toEqual({
+      protocol_version: 2, type: "file_reference_open", id: "request-1", channel_id: scope.channelId,
+      session_id: scope.sessionId, reference: source.reference,
+    });
+    expect(h.controller.receive(h.referenceOpened({ event_id: "other" }))).toBe(false);
+    expect(h.controller.receive(h.referenceOpened({ block_index: 2 }))).toBe(false);
+    expect(h.controller.receive(h.referenceOpened({ offset: 7 }))).toBe(false);
+    const { reference, ...reply } = h.referenceOpened() as FileOpened & { reference: FileReference };
+    expect(h.controller.receive({ ...reply, publication_id: reference.event_id })).toBe(false);
+    expect(h.controller.receive(h.referenceOpened())).toBe(true);
+    await drain();
+    expect(h.controller.receive(h.chunk())).toBe(true);
+    await first;
+    expect(view.getState(key)).toMatchObject({ phase: "ready", fileName: "current.txt", text: "hello", url: "blob:test-1" });
+
+    const second = view.refreshReference!(source, "view");
+    await drain();
+    expect(h.frames.filter(frame => frame.type === "file_reference_open")).toHaveLength(2);
+    const changed = new TextEncoder().encode("updated file");
+    expect(h.controller.receive({ ...h.referenceOpened(), file_name: "renamed.md", mime_type: "text/markdown", byte_length: changed.length })).toBe(true);
+    await drain();
+    expect(h.controller.receive(h.chunk(changed))).toBe(true);
+    await second;
+    expect(view.getState(key)).toMatchObject({ phase: "ready", fileName: "renamed.md", text: "updated file", url: "blob:test-2" });
+    expect(h.revoke).toHaveBeenCalledWith("blob:test-1");
+    h.controller.dispose();
+  });
+
+  it("switching file links settles the first as cancelled without rejecting the user's click", async () => {
+    const h = harness();
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    const source = { reference: { event_id: "reply", block_index: 0, offset: 3 } };
+    const next = { reference: { ...source.reference, offset: 12 } };
+    const first = view.refreshReference!(source, "view");
+    await drain();
+    const late = h.referenceOpened();
+    const second = view.refreshReference!(next, "view");
+    await expect(first).resolves.toBeUndefined();
+    expect(view.getState(fileKey(source))?.error).toBe("cancelled");
+    expect(h.controller.receive(late)).toBe(true);
+    expect(h.last("file_close").transfer_id).toBe(late.transfer_id);
+    expect(h.controller.receive(h.referenceOpened())).toBe(true);
+    await drain();
+    expect(h.controller.receive(h.chunk())).toBe(true);
+    await second;
+    expect(view.getState(fileKey(next))).toMatchObject({ phase: "ready", text: "hello" });
+    h.controller.dispose();
+  });
+
+  it("only closes a late reference transfer when its retired opening echoes the same position", async () => {
+    const h = harness();
+    const source = { reference: { event_id: "assistant", block_index: 0, offset: 5 } };
+    const pending = h.controller.retry(source, "view");
+    await drain();
+    h.controller.cancel();
+    await pending;
+    expect(h.controller.receive(h.referenceOpened({ offset: 6 }))).toBe(false);
+    expect(h.controller.receive(h.referenceOpened())).toBe(true);
+    expect(h.last("file_close").transfer_id).toBe(h.referenceOpened().transfer_id);
+    expect(h.frames.some(frame => frame.type === "file_read")).toBe(false);
+    expect(h.controller.snapshot().files.get(fileKey(source))).toMatchObject({ phase: "error", error: "cancelled" });
+    h.controller.dispose();
+  });
+
   it("keeps cache ownership through transfer state, retries and same-target reconnection", async () => {
     const h = harness();
     const token = h.controller.snapshot().scopeToken;
@@ -162,7 +242,7 @@ describe("FileTransferController", () => {
     expect(state.active).toBe(false);
     expect(file.phase).toBe("ready");
     expect(file.current?.file_name).toBe("current.txt");
-    expect(file.descriptor.file_name).toBe("original.txt");
+    expect(file.descriptor).toMatchObject({ file_name: "original.txt" });
     expect(file.receivedBytes).toBe(bytes.byteLength);
     expect(file.result?.text).toBe("hello");
     expect(file.result?.blob.type).toBe("application/octet-stream");

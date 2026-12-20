@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { FilePreview } from "@pi-deck/protocol/session";
-import type { FileSourceDescriptor } from "@/lib/pwa/file-source";
+import type { FileReferenceSource, FileSourceDescriptor } from "@/lib/pwa/file-source";
 
 export type PublishedFileViewState = {
   phase: "idle" | "opening" | "manual" | "reading" | "ready" | "error";
@@ -20,6 +20,7 @@ export type PublishedFilesView = {
   getState: (id: string) => PublishedFileViewState | undefined;
   open: (descriptor: FileSourceDescriptor, intent: "auto" | "view" | "download") => Promise<void>;
   retry?: (descriptor: FileSourceDescriptor, intent: "view" | "download") => Promise<void>;
+  refreshReference?: (source: FileReferenceSource, intent: "view" | "download") => Promise<void>;
   cancel: () => void;
   pin: (id: string) => void;
   unpin: (id: string) => void;

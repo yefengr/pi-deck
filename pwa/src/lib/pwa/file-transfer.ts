@@ -2,8 +2,8 @@ import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ClientFrame, type ServerFra
 import type { TimelineScope } from "./timeline-runtime";
 import { textFilePreview } from "./file-preview";
 import { FILE_CACHE_BYTES, FileTransferCache } from "./file-transfer-cache";
-import { FileTransferRequests } from "./file-transfer-requests";
-import { fileKey, fileOpenOperation, isAttachmentFile, validFileSource, type FileOpenOperation, type FileSourceDescriptor } from "./file-source";
+import { FileTransferRequests, isOpenRequest } from "./file-transfer-requests";
+import { fileKey, fileOpenOperation, isAttachmentFile, validFileSource, type FileOpenOperation, type FileSource } from "./file-source";
 import {
   FileTransferError, type FileOpenRequest, type FileOpened, type FileTransferErrorCode, type FileTransferIntent,
   type FileTransferOptions, type FileTransferRequest, type FileTransferResult, type FileTransferSnapshot,
@@ -16,7 +16,7 @@ export type {
 } from "./file-transfer-types";
 
 type Task = {
-  descriptor: FileSourceDescriptor;
+  descriptor: FileSource;
   key: string;
   intent: FileTransferIntent;
   scope: TimelineScope;
@@ -115,8 +115,8 @@ export class FileTransferController {
   }
   receive(frame: ServerFrame): boolean { return !this.disposed && this.requests.receive(frame); }
   cancel(): void { this.stop("cancelled"); }
-  /** 解码失败后的明确重试从原件重新获取，不循环复用损坏的 Blob。 */
-  retry(descriptor: FileSourceDescriptor, intent: FileTransferIntent): Promise<void> {
+  /** 文件链接重新点击或解码失败后的明确重试，从原件重新获取。 */
+  retry(descriptor: FileSource, intent: FileTransferIntent): Promise<void> {
     if (this.disposed || !validFileSource(descriptor)) return Promise.resolve();
     if (!this.scope || !this.send) return Promise.resolve();
     this.cache.drop(fileKey(descriptor));
@@ -124,7 +124,7 @@ export class FileTransferController {
   }
 
   /** 失败在 snapshot 中呈现；Promise 在成功、manual、取消或错误时均结束，无自动重试。 */
-  open(descriptor: FileSourceDescriptor, intent: FileTransferIntent): Promise<void> {
+  open(descriptor: FileSource, intent: FileTransferIntent): Promise<void> {
     if (this.disposed || !validFileSource(descriptor)) return Promise.resolve();
     const key = fileKey(descriptor);
     const existing = this.state.files.get(key);
@@ -141,7 +141,8 @@ export class FileTransferController {
       return Promise.resolve();
     }
     const task: Task = {
-      descriptor: { ...descriptor }, key, intent, scope: { ...this.scope }, send: this.send,
+      descriptor: "reference" in descriptor ? { reference: { ...descriptor.reference } } : { ...descriptor },
+      key, intent, scope: { ...this.scope }, send: this.send,
       valid: true, generation: this.generation, received: 0, promise: Promise.resolve(),
     };
     this.task = task;
@@ -230,7 +231,7 @@ export class FileTransferController {
       protocol_version: 2, id: this.requestId(), channel_id: task.scope.channelId, session_id: task.scope.sessionId, ...operation,
     };
     return this.requests.request(frame, (sent) => {
-      if (sent.type === "file_open" || sent.type === "file_attachment_open") task.openRequest = sent;
+      if (isOpenRequest(sent)) task.openRequest = sent;
       task.send(sent);
     }, () => { if (this.isCurrent(task)) this.stop("timeout"); });
   }

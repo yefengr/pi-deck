@@ -2,16 +2,17 @@ import { createHash, randomUUID, type Hash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, parse } from 'node:path';
-import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type ClientFrame, type FileErrorCode, type ServerFrame } from '@pi-deck/protocol/session';
+import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-deck/protocol/session';
 import { inspectFile } from './content-type.js';
 import { FileAccessError, openSourceFile } from './safe-open.js';
 
 export type FileScope = { ownerId: string; channelId: string; runtimeId: string; sessionId: string; generation: number };
-type Request = Extract<ClientFrame, { type: 'file_open' | 'file_attachment_open' | 'file_read' | 'file_close' }>;
-type OpenRequest = Extract<Request, { type: 'file_open' | 'file_attachment_open' }>;
+type OpenType = 'file_open' | 'file_attachment_open' | 'file_reference_open';
+type Request = Extract<ClientFrame, { type: OpenType | 'file_read' | 'file_close' }>;
+type OpenRequest = Extract<Request, { type: OpenType }>;
 type Response = Extract<ServerFrame, { type: 'file_opened' | 'file_chunk' | 'file_closed' | 'file_error' }>;
 type Opened = Extract<Response, { type: 'file_opened' }>;
-export type FileSource = { kind: 'publication' | 'attachment'; id: string };
+export type FileSource = { kind: 'publication' | 'attachment'; id: string } | { kind: 'reference'; reference: FileReference };
 /** 附件来源另带上传时记录的名称、长度和摘要；发布文件只有源路径。 */
 export type ResolvedFile = { sourcePath: string; fileName?: string; byteLength?: number; sha256?: string };
 type Options = {
@@ -41,7 +42,23 @@ function errorCode(error: unknown): FileErrorCode {
   return error instanceof FileAccessError ? error.code : 'io_error';
 }
 function requestSource(frame: OpenRequest): FileSource {
-  return frame.type === 'file_open' ? { kind: 'publication', id: frame.publication_id } : { kind: 'attachment', id: frame.attachment_id };
+  switch (frame.type) {
+    case 'file_open': return { kind: 'publication', id: frame.publication_id };
+    case 'file_attachment_open': return { kind: 'attachment', id: frame.attachment_id };
+    case 'file_reference_open': return { kind: 'reference', reference: { ...frame.reference } };
+  }
+}
+function sameSource(a: FileSource | undefined, b: FileSource): boolean {
+  if (a?.kind !== b.kind) return false;
+  if (a.kind === 'reference' && b.kind === 'reference') {
+    return a.reference.event_id === b.reference.event_id && a.reference.block_index === b.reference.block_index
+      && a.reference.offset === b.reference.offset;
+  }
+  return 'id' in a && 'id' in b && a.id === b.id;
+}
+function replySource(source: FileSource) {
+  if (source.kind === 'reference') return { reference: source.reference };
+  return source.kind === 'publication' ? { publication_id: source.id } : { attachment_id: source.id };
 }
 function scopeKey(scope: FileScope): string {
   return JSON.stringify([scope.ownerId, scope.channelId, scope.runtimeId, scope.sessionId, scope.generation]);
@@ -125,6 +142,8 @@ export class FileReaderRuntime {
   private async eligible(resource: Resource): Promise<void> {
     this.assertCurrent(resource);
     if (!resource.scope || !resource.source) return;
+    // 引用仅在初次 openTask 中恢复时间线，重放等待同一任务，后续仍受 scope 和磁盘核验约束。
+    if (resource.source.kind === 'reference' && resource.expected) return;
     const resolved = await this.options.resolve(resource.scope, resource.source);
     this.assertCurrent(resource);
     if (!resolved) throw new FileAccessError('not_available');
@@ -191,7 +210,9 @@ export class FileReaderRuntime {
     const scope = { ...suppliedScope };
     try {
       if (this.disposed || !this.options.isCurrent(scope)) throw new ReaderError('invalid_transfer');
-      if (frame.type === 'file_open' || frame.type === 'file_attachment_open') return await this.open(frame, scope);
+      if (frame.type === 'file_open' || frame.type === 'file_attachment_open' || frame.type === 'file_reference_open') {
+        return await this.open(frame, scope);
+      }
       const resource = [...this.resources].find((item) => item.transferId === frame.transfer_id
         && item.scope && scopeKey(item.scope) === scopeKey(scope));
       if (!resource) throw new ReaderError('invalid_transfer');
@@ -220,9 +241,14 @@ export class FileReaderRuntime {
     const existing = this.opens.get(key);
     const source = requestSource(frame);
     if (existing) {
-      if (existing.source?.kind !== source.kind || existing.source.id !== source.id) throw new ReaderError('invalid_transfer');
+      if (!sameSource(existing.source, source)) throw new ReaderError('invalid_transfer');
       this.assertCurrent(existing);
       const replay = async () => {
+        if (source.kind === 'reference') {
+          if (!existing.opened) return existing.pending!;
+          await this.verify(existing, 'scope');
+          return existing.opened;
+        }
         await this.eligible(existing);
         return existing.opened ?? await existing.pending!;
       };
@@ -267,8 +293,7 @@ export class FileReaderRuntime {
       const inspection = await this.checked(resource, () => inspectFile(opened.handle, Number(opened.stat.size), fileName));
       await this.verify(resource);
       this.assertCurrent(resource);
-      const source = frame.type === 'file_open' ? { publication_id: frame.publication_id } : { attachment_id: frame.attachment_id };
-      resource.opened = { ...this.reply(frame, scope), type: 'file_opened', ...source,
+      resource.opened = { ...this.reply(frame, scope), type: 'file_opened', ...replySource(resource.source!),
         transfer_id: resource.transferId, file_name: fileName, byte_length: Number(opened.stat.size),
         mime_type: inspection.mimeType, preview: inspection.preview };
       return resource.opened;
@@ -306,7 +331,7 @@ export class FileReaderRuntime {
 
   private async readTask(resource: Resource, frame: Extract<Request, { type: 'file_read' }>, scope: FileScope): Promise<Response> {
     try {
-      // 分支发布索引只在请求入口和响应出口重建；底层 I/O 仍逐次检查 scope 和磁盘身份。
+      // 发布/附件资格只在请求入口和响应出口重查；底层 I/O 仍逐次检查 scope 和磁盘身份。
       await this.eligible(resource);
       const response = await this.read(resource, frame, scope);
       if (response.type !== 'file_error') await this.eligible(resource);
@@ -371,8 +396,8 @@ export class FileReaderRuntime {
     } finally { await this.finish(resource); }
   }
 
-  async closeWhere(predicate: (scope: FileScope) => boolean): Promise<void> {
-    const matches = [...this.resources].filter((resource) => resource.scope && predicate({ ...resource.scope }));
+  async closeWhere(predicate: (scope: FileScope, source?: FileSource) => boolean): Promise<void> {
+    const matches = [...this.resources].filter((resource) => resource.scope && predicate({ ...resource.scope }, resource.source));
     for (const resource of matches) this.invalidate(resource);
     await Promise.all(matches.filter((resource) => !resource.active).map((resource) => this.cleanup(resource)));
   }

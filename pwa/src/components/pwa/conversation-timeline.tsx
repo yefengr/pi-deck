@@ -17,10 +17,11 @@ import { usePwaMotionDuration } from "./use-pwa-motion";
 import { SummaryEntry, SummaryReader } from "./summary-reader";
 import { isSummaryEvent } from "./summary-presentation";
 import { PublishedFileReader } from "./published-file-reader";
+import { FileReferenceActions } from "./file-reference";
 import { usePublishedFilesView } from "./published-files-context";
 import { readerFocusable, useReaderIntent, useReaderSelection, type ProcessReaderSelection } from "./reader-shared";
 import type { PublishedFileRead } from "./published-file";
-import { fileKey, type FileSourceDescriptor } from "@/lib/pwa/file-source";
+import { fileKey, type FileReaderSource } from "@/lib/pwa/file-source";
 import { entryGroupId, projectTimelineGaps, isPiOutputEntry, projectTimeline, type PresentationEntry, type PresentationSnapshot, type TextEntry } from "@/lib/pwa/timeline-presentation";
 import type { RunCompletion } from "@/lib/pwa/run-completion";
 import type { CompactionNotice } from "@/lib/pwa/operation-feedback";
@@ -74,7 +75,7 @@ function TextRow({ entry, entering, afterSettle }: { entry: TextEntry; entering:
   useStreamRevealAnimation(row, reveal);
   return <article ref={row} className={`pwa-message assistant${entry.streaming ? " partial" : ""}${entering ? " pwa-row-enter" : ""}${delayed ? " pwa-enter-after-settle" : ""}`} data-timeline-key={entry.key} data-viewport-row={entry.key} data-viewport-turn={entry.groupId}>
     <span className="pwa-sr-only">{t.timeline.srPi}</span>
-    <MarkdownContent text={entry.text} reveal={reveal} streaming={entry.streaming} />
+    <MarkdownContent text={entry.text} reveal={reveal} streaming={entry.streaming} fileOrigin={entry.fileOrigin ?? null} />
   </article>;
 }
 
@@ -221,16 +222,19 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   const { changeSelection, acceptsSelection } = useReaderIntent();
   const process = useReaderSelection<ProcessReaderSelection>();
   const summary = useReaderSelection<{ key: string; sessionId: string; trigger: HTMLButtonElement }>();
-  const file = useReaderSelection<{ file: FileSourceDescriptor; trigger: HTMLButtonElement; scopeToken: object }>();
+  const file = useReaderSelection<{ file: FileReaderSource; trigger: HTMLButtonElement; scopeToken: object }>();
   const reader = process.state;
   const summaryReader = summary.state;
   const files = usePublishedFilesView();
   const worktreeLinks = useContext(WorktreeTurnLinks);
   const fileReadingChange = files?.onReadingChange;
-  const scopedFileReader = file.state?.selection.scopeToken === files?.scopeToken ? file.state : null;
   const currentFileReader = file.current;
 
   const { view, observed, gapKeys, projectedGapAtEnd, groups, groupOf } = useProjectedTimeline(items, gapBefore, notices, enterInitialPending);
+  const selectedFile = file.state?.selection.file;
+  const reference = selectedFile && "reference" in selectedFile ? selectedFile.reference : undefined;
+  const referencePresent = !reference || view.entries.some(entry => entry.kind === "text" && entry.fileOrigin?.event_id === reference.event_id && entry.fileOrigin.block_index === reference.block_index);
+  const scopedFileReader = file.state?.selection.scopeToken === files?.scopeToken && referencePresent ? file.state : null;
   const readerEntry = reader ? view.entries.find((entry): entry is ProcessEntry => entry.kind === reader.selection.kind && entry.key === reader.selection.entryKey && (entry.kind !== "thinking" || !!entry.text.trim())) ?? null : null;
   const summaryItem = summaryReader ? view.entries.find(entry => entry.kind === "record" && entry.key === summaryReader.selection.key) : null;
   const summaryEvent = summaryItem?.kind === "record" && summaryItem.item.kind === "event" && summaryItem.item.event.session_id === summaryReader?.selection.sessionId && isSummaryEvent(summaryItem.item.event) ? summaryItem.item.event : null;
@@ -368,7 +372,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
     restoreReadingFocus(trigger);
     notifyReading();
   };
-  const openFileReader: PublishedFileRead = (descriptor, trigger) => {
+  const openFileReader = (descriptor: FileReaderSource, trigger: HTMLButtonElement) => {
     // acquire 的旧选择即使迟到，也不能抢占当前或正在退出的阅读器。
     if (!files || !acceptsSelection() || holdsReader()) return;
     changeSelection();
@@ -434,7 +438,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
     afterSettle: (groupId) => settlingTurns.has(groupId),
   });
 
-  return <>
+  return <FileReferenceActions.Provider value={{ live, canOpen: () => acceptsSelection() && !holdsReader(), onRead: openFileReader }}>
     {rows}
     {gapAtEnd || projectedGapAtEnd ? <GapNotice /> : null}
     {compacting ? <CompactionStatus /> : slotPresent ? <TurnActivitySlot working={immediateWorking || workingVisible} /> : null}
@@ -447,5 +451,5 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
     {summaryReader && summaryEvent ? <SummaryReader key={summaryReader.generation} event={summaryEvent} opened={summaryReader.opened}
       onClose={() => summary.close(summaryReader.token)} onExitTransitionEnd={() => finishSummaryReader(summaryReader.token, summaryReader.selection.trigger)} /> : null}
     {scopedFileReader ? <PublishedFileReader key={`${fileKey(scopedFileReader.selection.file)}:${scopedFileReader.generation}`} file={scopedFileReader.selection.file} source={scopedFileReader.selection.trigger} opened={scopedFileReader.opened} onClose={closeFileReader} onExitTransitionEnd={finishFileReader} /> : null}
-  </>;
+  </FileReferenceActions.Provider>;
 }

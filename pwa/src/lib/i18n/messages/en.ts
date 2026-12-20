@@ -74,6 +74,7 @@ export const en = {
     tooLarge: "Files larger than 50 MiB aren't supported",
     decodeError: "Couldn't display the image. Retry manually.",
     noPreview: "Preview unavailable. Download the original file.",
+    downloadOriginal: "Download original",
     truncated: "Only part of the content is shown. Save the file for the complete original.",
     contents: "Contents",
     partialContents: "Contents of the preview only",

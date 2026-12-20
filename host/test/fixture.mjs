@@ -55,7 +55,7 @@ export async function eventually(fn, timeout = 6000) {
   }
 }
 
-export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin, modelToolCall, onHostLog } = {}) {
+export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin, modelToolCall, modelReply, onHostLog } = {}) {
   const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-'));
   const root = join(scratch, 'host');
   const agentDir = join(scratch, 'agent');
@@ -110,7 +110,7 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
         function: { name: 'publish_file', arguments: JSON.stringify({ path: 'phase3-sample.txt' }) } }] }, null);
       else {
         if (text.includes('fixture-reasoning')) sse({ role: 'assistant', reasoning_content: 'synthetic reasoning trace' }, null);
-        sse({ role: 'assistant', content: 'local fixture' }, null);
+        sse({ role: 'assistant', content: modelReply?.(body) ?? 'local fixture' }, null);
       }
       sse({}, publish || call ? 'tool_calls' : 'stop');
       res.end('data: [DONE]\n\n');

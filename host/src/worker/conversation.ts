@@ -93,7 +93,6 @@ export class WorkerConversation {
     this.receipts = new DeliveryJournal(dataRoot, session.sessionId);
     this.commandRun = new ExtensionCommandRun(session);
     this.liveOutput = this.createLiveOutput();
-    this.resources = new SessionResources(session.sessionManager, attachmentRoot, (id, owner) => this.isAdvanced(id, owner));
     this.timeline = new TimelineRuntime({
       prepareStarted: (started, _manager, timeline) => {
         const active = this.attempt;
@@ -103,6 +102,7 @@ export class WorkerConversation {
       onPublished: (event, correlation) => this.onPublished(event, correlation),
       onPartial: (partial) => this.liveOutput.output(partial),
     });
+    this.resources = new SessionResources(session.sessionManager, attachmentRoot, this.timeline, (id, owner) => this.isAdvanced(id, owner));
     this.timeline.attach(session.sessionManager);
     this.activity = new SessionExecution(this.timeline, sessionBuses.get(session), (frame) => this.liveOutput.output(frame));
     this.history = new TimelineHistoryPager(session.sessionManager, () => this.timeline.recover(session.sessionManager));
@@ -518,6 +518,7 @@ export class WorkerConversation {
     if (this.reloadTask?.request.channel_id === id) this.reloadTask.cancelled = true;
     if (this.withdrawTask?.request.channel_id === id) this.withdrawTask.cancel(this.session);
     this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.details.closeChannel(id); this.retry.close(id);
+    void this.resources.files.closeWhere((scope, source) => scope.channelId === id && source?.kind === 'reference');
   }
 
   private openChannel(id: string, owner: string, advanced: boolean): boolean {
@@ -817,7 +818,11 @@ export class WorkerConversation {
           const target = this.timeline.resolveUserMessage(this.session.sessionManager, request.message_id);
           if (!target) { outcome = SESSION_WITHDRAW_INVALID_TARGET; return; }
           const draft = prepareWithdrawDraft(target, owner, senderRef(owner), request.session_id, this.resources);
-          if (draft) outcome = await task.navigate(this.session, target, draft);
+          if (draft) {
+            // 导航的 SDK 钩子可能尚未返回；先同步标记引用传输失效，不能等撤回终态才关。
+            void this.resources.files.closeWhere((_scope, source) => source?.kind === 'reference');
+            outcome = await task.navigate(this.session, target, draft);
+          }
         });
       }
     } catch { /* 终态只使用固定错误文本，该分支是否改变由任务单独记录。 */ }

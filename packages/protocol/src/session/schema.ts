@@ -395,7 +395,7 @@ export const CLIENT_FRAME_TYPES = [
   "session_compact", "session_name_set", "session_reload", "session_message_withdraw", "model_set", "provider_select", "thinking_set", "list_models", "list_commands", "queued_message_set",
   "queued_message_clear", "queued_message_steer", "approve_tool", "extension_info_request",
   "attachment_capabilities_request", "attachment_begin", "attachment_chunk", "attachment_finish", "attachment_status_request", "attachment_cancel", "attachment_discard",
-  "file_open", "file_attachment_open", "file_read", "file_close",
+  "file_open", "file_attachment_open", "file_reference_open", "file_read", "file_close",
   "tool_details_open", "tool_details_close", "session_status_subscribe", "retry_subscribe", "retry_cancel",
 ] as const;
 export const SERVER_FRAME_TYPES = [

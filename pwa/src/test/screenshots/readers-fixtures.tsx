@@ -226,6 +226,19 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: "ready" | 
   }, [mode]);
   const view = useMemo<PublishedFilesView>(() => ({
     scopeToken, canFetch: mode !== "offline", active: false, getState: id => files.get(id),
+    refreshReference: async (file) => {
+      const id = fileKey(file);
+      const { event_id } = file.reference;
+      if (event_id === "missing") files.set(id, { phase: "error", error: "not_available", receivedBytes: 0 });
+      else if (event_id === "archive") files.set(id, { phase: "manual", preview: { kind: "none" }, receivedBytes: 0 });
+      else if (event_id === "loading") return new Promise<void>(() => {});
+      else {
+        const source = files.get(publishedCode.publication_id);
+        if (!source) throw new Error("示例文件尚未就绪");
+        files.set(id, { ...source, fileName: publishedCode.file_name, mimeType: publishedCode.mime_type, byteLength: publishedCode.byte_length });
+      }
+      setFiles(new Map(files));
+    },
     open: async (file, intent) => {
       // 已发送附件只在点击后取得现成内存内容，模拟原件状态交接，不下载任何文件。
       if (intent !== "view" || !("attachment_id" in file)) return;

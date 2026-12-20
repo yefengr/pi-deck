@@ -59,6 +59,7 @@ import {
   fileMimeSchema,
   fileOffsetSchema,
   filePreviewSchema,
+  fileReferenceSchema,
   fileSha256Schema,
 } from "./files.js";
 import type { TimelineEvent, TimelinePartial } from "./schema.js";
@@ -125,6 +126,7 @@ export const attachmentDiscardFrameSchema = strictObject({ ...protocol, type: z.
 export const fileOpenFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_open"), id: idSchema, publication_id: idSchema });
 /** Opens a sent attachment original; the id is only a lookup key, never a path component. */
 export const fileAttachmentOpenFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_attachment_open"), id: idSchema, attachment_id: idSchema });
+export const fileReferenceOpenFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_reference_open"), id: idSchema, reference: fileReferenceSchema });
 export const fileReadFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_read"), id: idSchema, transfer_id: idSchema, offset: fileOffsetSchema });
 export const fileCloseFrameSchema = strictObject({ ...fileChannelRequest, type: z.literal("file_close"), id: idSchema, transfer_id: idSchema });
 
@@ -263,10 +265,11 @@ const fileOpenedFields = {
   byte_length: fileByteLengthSchema,
   preview: filePreviewSchema,
 };
-/** Exactly one source id echoes the open request; both or neither fail closed. */
+/** Exactly one source echoes the open request. */
 export const fileOpenedFrameSchema = z.union([
   strictObject({ ...fileOpenedFields, publication_id: idSchema }),
   strictObject({ ...fileOpenedFields, attachment_id: idSchema }),
+  strictObject({ ...fileOpenedFields, reference: fileReferenceSchema }),
 ]);
 
 const fileChunkFields = {
@@ -323,7 +326,7 @@ export const sessionStatusFrameSchema = strictObject({
   subscription_id: idSchema, in_reply_to: idSchema.optional(), status: sessionStatusSchema,
 }).refine((frame) => frame.in_reply_to === undefined || frame.in_reply_to === frame.subscription_id, { path: ["in_reply_to"], message: "must match subscription_id" });
 
-export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionCompactFrameSchema, sessionNameSetFrameSchema, sessionReloadFrameSchema, sessionMessageWithdrawFrameSchema, modelSetFrameSchema, strictObject({...protocol,type:z.literal("provider_select"),id:idSchema,...channelRequest,provider_selection:providerSelectionSchema}), thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentChunkFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReadFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema, retrySubscribeFrameSchema, retryCancelFrameSchema]);
+export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionCompactFrameSchema, sessionNameSetFrameSchema, sessionReloadFrameSchema, sessionMessageWithdrawFrameSchema, modelSetFrameSchema, strictObject({...protocol,type:z.literal("provider_select"),id:idSchema,...channelRequest,provider_selection:providerSelectionSchema}), thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentChunkFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReferenceOpenFrameSchema, fileReadFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema, retrySubscribeFrameSchema, retryCancelFrameSchema]);
 export const serverFrameSchema = z.union([sessionReadyFrameSchema, executionStateFrameSchema, sessionNameChangedFrameSchema, sessionReloadedFrameSchema, workspaceSwitchFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
 
 export const ClientFrameSchema = clientFrameSchema;

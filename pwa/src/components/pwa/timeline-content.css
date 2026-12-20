@@ -98,7 +98,13 @@
 .pwa-markdown ol { list-style: decimal; }
 .pwa-markdown li + li { margin-top: 4px; }
 .pwa-markdown li > p { margin: 4px 0; }
-.pwa-markdown a { color: var(--pwa-accent); text-decoration: underline; text-underline-offset: 2px; }
+.pwa-markdown a, .pwa-markdown button.pwa-file-reference { color: var(--pwa-accent); text-decoration: underline; text-underline-offset: 2px; }
+.pwa-markdown button.pwa-file-reference { display: inline; max-width: 100%; padding: 0; border: 0; border-radius: var(--pwa-radius-xs); background: none; font: inherit; text-align: start; overflow-wrap: inherit; cursor: pointer; }
+.pwa-markdown button.pwa-file-reference[aria-busy="true"] { cursor: progress; }
+.pwa-markdown button.pwa-file-reference:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 2px; }
+.pwa-file-reference-status { margin-inline-start: var(--pwa-space-xs); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-file-reference-status[role="alert"] { color: var(--pwa-error); }
+.pwa-file-reference-action { margin-inline-start: var(--pwa-space-xs); }
 .pwa-markdown blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid var(--pwa-control-line); color: var(--pwa-soft-ink); }
 .pwa-markdown code { padding: 1px 4px; border-radius: var(--pwa-radius-xs); color: var(--pwa-soft-ink); background: var(--pwa-panel); font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); }
 .pwa-markdown hr { margin: 16px 0; border: 0; border-top: var(--pwa-hairline) solid var(--pwa-separator); }

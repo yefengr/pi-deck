@@ -304,6 +304,36 @@ test('400 KiB 合法正文保留正式安全投影，轻量撤回终态可经现
   assert.deepEqual(users(await first.history((await first.hello()).leaf_id)), []);
 });
 
+test('文件链接只接受当前分支正式助手原文的精确位置，撤回同时作废引用与在途传输', async (t) => {
+  const text = '🔎 [脚本](<中文 脚本.py>) 与 [同名](../other.py)\n\n`[内联](../other.py)`\n\n[网页](https://example.com)';
+  const { f, first } = await world(t, { modelReply: () => text });
+  writeFileSync(join(f.project, '中文 脚本.py'), 'first');
+  writeFileSync(join(f.scratch, 'other.py'), 'second');
+  const ready = await first.hello();
+  const { receipt } = await first.submit(text, ready.leaf_id);
+  const end = await first.end(receipt);
+  const events = await first.history(end.leaf_id);
+  const event = events.find(item => item.kind === 'assistant');
+  assert.equal(event.blocks[0].text, text);
+  const reference = { event_id: event.event_id, block_index: 0, offset: text.indexOf('[脚本]') };
+  const open = (fields = {}) => first.resource('file_reference_open', { reference: { ...reference, ...fields } });
+  for (const fields of [{ event_id: receipt.message_id }, { block_index: 1 }, { offset: reference.offset + 1 },
+    { offset: text.indexOf('[内联]') }, { offset: text.indexOf('[网页]') }]) {
+    assert.partialDeepStrictEqual(await open(fields), { type: 'file_error', code: 'not_available' });
+  }
+  const other = await open({ offset: text.indexOf('[同名]') });
+  assert.equal(other.file_name, 'other.py');
+  const chunk = await first.resource('file_read', { transfer_id: other.transfer_id, offset: 0 });
+  assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), 'second');
+  const opened = await open();
+  assert.partialDeepStrictEqual(opened, { type: 'file_opened', file_name: '中文 脚本.py', reference });
+  await first.done(await first.start(receipt.message_id, end.leaf_id), plain);
+  await first.hello();
+  assert.partialDeepStrictEqual(await first.resource('file_read', { transfer_id: opened.transfer_id, offset: 0 }),
+    { type: 'file_error', code: 'invalid_transfer' });
+  assert.partialDeepStrictEqual(await open(), { type: 'file_error', code: 'not_available' });
+});
+
 test('撤回清理两位 Owner 的旧文件传输和共享额度，重新握手仍能打开保留分支的原件', async (t) => {
   const { f, first, second } = await world(t);
   const other = await second();

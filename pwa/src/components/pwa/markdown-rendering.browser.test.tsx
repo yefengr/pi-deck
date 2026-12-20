@@ -3,6 +3,8 @@ import { setLanguagePreference } from "@/lib/i18n";
 import { renderPwa } from "@/test/browser/render";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { MarkdownContent } from "./timeline-content";
+import { FileReferenceActions } from "./file-reference";
+import { PublishedFilesProvider, type PublishedFilesView } from "./published-files-context";
 
 const markdownProbe = vi.hoisted(() => ({ parse: vi.fn() }));
 const copyProbe = vi.hoisted(() => ({ render: vi.fn() }));
@@ -101,6 +103,44 @@ test("changing code text or language still updates the code block", async () => 
   await expect.poll(() => document.querySelector(".pwa-code-language")?.textContent).toBe("js");
   await expect.poll(() => document.querySelector(".pwa-code-block code")?.textContent).toContain("const answer = 2;");
   expect(copyProbe.render.mock.calls.length).toBeGreaterThan(renders);
+});
+
+test("assistant links use Markdown node positions across chunks, tables, CRLF and UTF-16", async () => {
+  const text = ["说明 😀 [首项](./README.md)", "", "```sh", "[命令](./README.md)", "```", "", "| 链接 |", "| --- |", "| 😀 [报告](<docs/中文 报告.md>) |", "", "[首项](./README.md) · [官网](https://example.com) · [目录](#section) · `./README.md`"].join("\r\n");
+  const refreshReference = vi.fn<NonNullable<PublishedFilesView["refreshReference"]>>().mockResolvedValue(undefined);
+  const files: PublishedFilesView = { scopeToken: {}, canFetch: true, active: false, refreshReference, getState: () => undefined,
+    open: vi.fn(), cancel: vi.fn(), pin: vi.fn(), unpin: vi.fn() };
+  const fileOrigin = { event_id: "answer", block_index: 3 };
+  const body = (mode: "streaming" | "formal" | "offline" | "other") => <PublishedFilesProvider value={files}>
+    <FileReferenceActions.Provider value={{ live: mode !== "offline", canOpen: () => true, onRead: vi.fn() }}>
+      <MarkdownContent text={text} streaming={mode === "streaming"} fileOrigin={mode === "streaming" ? null : mode === "other" ? undefined : fileOrigin} />
+    </FileReferenceActions.Provider>
+  </PublishedFilesProvider>;
+  const render = (mode: Parameters<typeof body>[0]) => <PwaUiProvider><div className="pwa-root">{body(mode)}</div></PwaUiProvider>;
+  const screen = await renderPwa(body("streaming"));
+  await expect.element(screen.getByText("报告", { exact: true })).toBeVisible();
+  expect(document.querySelectorAll(".pwa-markdown a, .pwa-file-reference")).toHaveLength(2);
+  expect(refreshReference).not.toHaveBeenCalled();
+
+  await screen.rerender(render("formal"));
+  const first = screen.getByRole("button", { name: "首项" }).first();
+  const last = screen.getByRole("button", { name: "首项" }).last();
+  await first.click();
+  await screen.getByRole("button", { name: "报告" }).click();
+  await last.click();
+  expect(refreshReference.mock.calls).toEqual([
+    [{ reference: { ...fileOrigin, offset: text.indexOf("[首项]") } }, "view"],
+    [{ reference: { ...fileOrigin, offset: text.indexOf("[报告]") } }, "view"],
+    [{ reference: { ...fileOrigin, offset: text.lastIndexOf("[首项]") } }, "view"],
+  ]);
+  await expect.element(screen.getByRole("link", { name: "官网" })).toHaveAttribute("href", "https://example.com");
+  await expect.element(screen.getByRole("link", { name: "目录" })).toHaveAttribute("href", "#section");
+  expect(document.querySelectorAll(".pwa-file-reference")).toHaveLength(3);
+  await screen.rerender(render("offline"));
+  expect(document.querySelectorAll(".pwa-markdown a, .pwa-file-reference")).toHaveLength(2);
+  await screen.rerender(render("other"));
+  await expect.element(screen.getByRole("link", { name: "首项" }).first()).toHaveAttribute("href", "./README.md");
+  expect(refreshReference).toHaveBeenCalledTimes(3);
 });
 
 test("locale updates still reach controls inside unchanged markdown", async () => {

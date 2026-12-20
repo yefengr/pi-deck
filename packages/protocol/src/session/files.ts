@@ -13,6 +13,23 @@ export const FILE_AUTO_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Total decoded pixels allowed for an image preview. */
 export const FILE_MAX_IMAGE_PIXELS = 20_000_000;
 
+/** 位置相对于正式助手事件的原文块，不依赖渲染分块、DOM 或链接排序。 */
+export const fileReferenceSchema = strictObject({
+  event_id: idSchema,
+  block_index: z.int().nonnegative(),
+  offset: z.int().nonnegative(),
+});
+export type FileReference = z.infer<typeof fileReferenceSchema>;
+
+/** 输入是 Markdown 渲染器的 href，不是浏览器补齐站点后的绝对 URL。 */
+export function fileReferencePath(href: string): string | null {
+  if (!href || /[?#]/u.test(href)) return null;
+  let path: string;
+  try { path = decodeURIComponent(href); } catch { return null; }
+  if (/^(?:[a-z][a-z\d+.\-]*:|\/\/|~|\$)|[\\\p{Cc}]|\/$/iu.test(path)) return null;
+  return path;
+}
+
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const BINARY_STRING_CHUNK = 8192;
 
