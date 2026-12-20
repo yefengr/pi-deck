@@ -76,6 +76,7 @@ export const zh: Messages = {
     tooLarge: "文件超过 50 MiB，暂不支持获取",
     decodeError: "无法显示图片，请手动重试。",
     noPreview: "无法预览，可下载原件。",
+    downloadOriginal: "下载原件",
     truncated: "仅显示部分内容，保存文件可获取完整原件。",
     contents: "目录",
     partialContents: "仅显示预览部分的目录",

@@ -1,23 +1,28 @@
 import {
-  attachmentDescriptorSchema, publishedFileDescriptorSchema,
-  type AttachmentDescriptor, type PublishedFileDescriptor,
+  attachmentDescriptorSchema, fileReferenceSchema, publishedFileDescriptorSchema,
+  type AttachmentDescriptor, type FileReference, type PublishedFileDescriptor,
 } from "@pi-deck/protocol/session";
 
 /** 已发送附件的取回描述；缩略图不随任务保存，摘要用于校验取回的原件。 */
 export type AttachmentFileDescriptor = Pick<AttachmentDescriptor, "attachment_id" | "file_name" | "mime_type" | "byte_length" | "sha256">;
-/** 发布文件与已发送附件共用获取、缓存和阅读器；来源只决定打开请求。 */
 export type FileSourceDescriptor = PublishedFileDescriptor | AttachmentFileDescriptor;
-export type FileOpenOperation = { type: "file_open"; publication_id: string } | { type: "file_attachment_open"; attachment_id: string };
+/** 链接打开前只有定位，不预测文件名、类型或大小。 */
+export type FileReferenceSource = { reference: FileReference };
+export type FileSource = FileSourceDescriptor | FileReferenceSource;
+export type FileReaderSource = FileSourceDescriptor | (FileReferenceSource & Pick<PublishedFileDescriptor, "file_name" | "mime_type" | "byte_length">);
+export type FileOpenOperation = { type: "file_open"; publication_id: string } | { type: "file_attachment_open"; attachment_id: string }
+  | { type: "file_reference_open"; reference: FileReference };
 
-// 发布文件沿用 event ID 作为键；附件加前缀，两类 ID 不会互相覆盖缓存或阅读器 pin。
-const ATTACHMENT_KEY_PREFIX = "attachment:";
-
-export function isAttachmentFile(descriptor: FileSourceDescriptor): descriptor is AttachmentFileDescriptor {
+export function isAttachmentFile(descriptor: FileSource): descriptor is AttachmentFileDescriptor {
   return "attachment_id" in descriptor;
 }
 
-export function fileKey(descriptor: FileSourceDescriptor): string {
-  return isAttachmentFile(descriptor) ? `${ATTACHMENT_KEY_PREFIX}${descriptor.attachment_id}` : descriptor.publication_id;
+export function fileKey(descriptor: FileSource): string {
+  if ("reference" in descriptor) {
+    const { event_id, block_index, offset } = descriptor.reference;
+    return `reference:${JSON.stringify([event_id, block_index, offset])}`;
+  }
+  return isAttachmentFile(descriptor) ? `attachment:${descriptor.attachment_id}` : descriptor.publication_id;
 }
 
 export function attachmentFile(descriptor: AttachmentDescriptor): AttachmentFileDescriptor {
@@ -25,13 +30,15 @@ export function attachmentFile(descriptor: AttachmentDescriptor): AttachmentFile
   return { attachment_id, file_name, mime_type, byte_length, sha256 };
 }
 
-export function validFileSource(descriptor: FileSourceDescriptor): boolean {
+export function validFileSource(descriptor: FileSource): boolean {
+  if ("reference" in descriptor) return fileReferenceSchema.safeParse(descriptor.reference).success;
   return isAttachmentFile(descriptor)
     ? attachmentDescriptorSchema.safeParse(descriptor).success
     : publishedFileDescriptorSchema.safeParse(descriptor).success;
 }
 
-export function fileOpenOperation(descriptor: FileSourceDescriptor): FileOpenOperation {
+export function fileOpenOperation(descriptor: FileSource): FileOpenOperation {
+  if ("reference" in descriptor) return { type: "file_reference_open", reference: descriptor.reference };
   return isAttachmentFile(descriptor)
     ? { type: "file_attachment_open", attachment_id: descriptor.attachment_id }
     : { type: "file_open", publication_id: descriptor.publication_id };

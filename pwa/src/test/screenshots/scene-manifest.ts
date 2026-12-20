@@ -89,6 +89,7 @@ export const PWA_SCENE_GROUPS = [
     row("压缩分隔线", scene("desktop-compaction-divider", "点击「上下文已压缩」阅读摘要"), scene("mobile-compaction-divider", "窄屏压缩记录与工具组")),
     row("思考与摘要", scene("desktop-compaction-summary", "上下文压缩摘要"), scene("mobile-thinking-reader", "思考正文"), scene("mobile-branch-summary", "分支摘要")),
     row("文档阅读", scene("desktop-document-markdown", "Markdown、代码块与表格"), scene("mobile-document-contents", "文档目录")),
+    row("会话文件链接", scene("desktop-file-links", "正文中的文件链接"), scene("desktop-file-link-states", "获取、下载与失败"), scene("mobile-file-links", "正文中的文件链接"), scene("mobile-file-link-states", "获取、下载与失败")),
     row("发布文件", scene("desktop-published-code", "发布的源码"), scene("desktop-published-offline-original", "离线历史中的原件不可用"), scene("mobile-published-markdown", "Markdown"), scene("mobile-published-plain-text", "纯文本"), scene("mobile-published-image", "图片查看器"), scene("mobile-published-fetch-states", "文件获取中与失败")),
     row("已发送附件", scene("desktop-sent-image-original", "查看图片原件"), scene("mobile-sent-attachment-cards", "图片与文档附件卡")),
   ),

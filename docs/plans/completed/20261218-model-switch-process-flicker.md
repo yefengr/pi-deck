@@ -1,8 +1,8 @@
 # 切模型后的过程组闪烁修复方案与验证记录
 
-> 2026-12-18 · 实施基线为 `origin/main` 的 `a2b9e8e`。项目级状态见 [ROADMAP](../../ROADMAP.md)（W17），本地实施与验证记录见第八节。
+> 2026-12-18 实施，2026-12-19 合入 · 实施基线为 `origin/main` 的 `a2b9e8e`。项目级状态见 [ROADMAP](../../ROADMAP.md)（W17），实施、验证与合入记录见第八节。
 >
-> **移除工具最短 300ms 准备／运行展示期已拆为[独立待办](../../BACKLOG.md#p2体验增强)**；本修复保留现有时长，只修消息关联、工具身份与保持计时反复重入。现行规则仍以 [DESIGN](../../DESIGN.md#组件规则) 和代码为准。
+> **移除工具最短 300ms 准备／运行展示期已拆为[独立收口项（W21）](../../ROADMAP.md#已确认尚未完成的事项)**；本修复保留现有时长，只修消息关联、工具身份与保持计时反复重入。现行规则仍以 [DESIGN](../../DESIGN.md#组件规则) 和代码为准。
 
 ## 一、当前展示机制与任务边界
 
@@ -115,7 +115,7 @@ Host 测试读取 `host/dist`，执行前必须重建协议和 Host，避免验�
 
 ## 七、与独立待办的关系
 
-[移除工具最短 300ms 准备／运行展示期](../../BACKLOG.md#p2体验增强) 单独排期和实施，不与本缺陷捆绑。闪烁修复须在保留现行时长的情况下成立，后续移除固定等待时也继续保留完整工具身份和正确的消息关联。
+[移除工具最短 300ms 准备／运行展示期（W21）](../../ROADMAP.md#已确认尚未完成的事项) 单独排期和实施，不与本缺陷捆绑。闪烁修复须在保留现行时长的情况下成立，后续移除固定等待时也继续保留完整工具身份和正确的消息关联。
 
 ## 八、实施与验证记录
 
@@ -144,7 +144,7 @@ Host 定向测试先出现 3 项预期失败，修复后 36 项全部通过。PW
 | PWA / 根脚本 | 34 项 / 47 项通过 |
 | 仓库外 Host 打包安装冒烟 | 1 项通过，冷查询与真实 SDK 会话可用 |
 
-实际依次执行 `pnpm typecheck`、`pnpm lint`、`pnpm build`、非 PWA 包全量测试、`node scripts/lib/verify-macos-tests.mjs` 和 `node host/test/manual/packed-host-smoke.mjs --prefetch`，所有阶段退出码均为 0。这覆盖 macOS 全量脚本的业务验证内容；当前保留既有未提交工作区，未获提交授权，因此未执行要求干净提交的入口，也不作为绑定提交 SHA 的门禁记录。
+本地验收阶段依次执行 `pnpm typecheck`、`pnpm lint`、`pnpm build`、非 PWA 包全量测试、`node scripts/lib/verify-macos-tests.mjs` 和 `node host/test/manual/packed-host-smoke.mjs --prefetch`，所有阶段退出码均为 0。这覆盖 macOS 全量脚本的业务验证内容；当时保留既有未提交工作区且尚未获得提交授权，因此未执行要求干净提交的入口。获准提交后，已核对提交中的 11 个源码／测试文件与上述验收及独立审查的冻结哈希完全一致；对应提交的 CI 结果见下节。
 
 ### 连续画面、截图与独立审查
 
@@ -152,4 +152,10 @@ Host 定向测试先出现 3 项预期失败，修复后 36 项全部通过。PW
 - 复拍桌面、手机触屏仿真的折叠运行组与展开思考预览，共 4 张现有场景图。布局、内容与样式未变，不替换无关图片；窄屏验证不代替真机验收。
 - DeepSeek 独立只读审查覆盖冻结的 11 个源码／测试文件、全部通用与项目专项风险矩阵，未发现 P0–P3 问题；最终源码哈希与审查版本一致。
 
-当前消息关联与工具身份事实已同步至 [ARCHITECTURE](../../ARCHITECTURE.md#33-实时会话与精确投递证明)。未改协议、Relay、原生文件格式、授权或租约规则，未提交、推送、发布或升级本机服务。
+### 提交、CI 与合入
+
+- 用户授权提交并合并后，提交并推送修复版本 [`1ec73bc`](https://github.com/yefengr/pi-deck/commit/1ec73bc47d2d86b6007f87da9b62c1388f82aa5d)，通过 [PR #78](https://github.com/yefengr/pi-deck/pull/78) 合入 `main`。仅包含本修复及必要文档，其他既有未提交改动仍保留在工作区。
+- [CI Verify #50356509960](https://github.com/yefengr/pi-deck/actions/runs/50356509960) 首次运行的 Verify plan、Core、五组 Browser 与 Verify required 共 8 个作业全部成功。合并前已核对最新 PR head、本机验收源码、最新 `main` 基线及实际门禁，未绕过检查。
+- 2026-12-19 02:16:48（Asia/Shanghai）完成 squash 合并，合入提交为 [`b762e35`](https://github.com/yefengr/pi-deck/commit/b762e355a022979615a5dba5dc83afe50d7e5ffa)，文件树与通过验证的 PR head 完全一致。
+
+当前消息关联与工具身份事实已同步至 [ARCHITECTURE](../../ARCHITECTURE.md#33-实时会话与精确投递证明)。协议、Relay、原生文件格式、授权与租约规则保持不变。代码已合入，发布、部署及本机服务升级尚未执行。

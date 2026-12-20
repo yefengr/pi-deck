@@ -84,6 +84,8 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       // 宿主持有总线，先绑定再加载扩展；/reload 仅注销旧扩展的订阅，不会注销宿主。
       resourceLoaderOptions: {
         ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
+        appendSystemPromptOverride: (base) => [...base,
+          '在 Pi Deck 回复中提供可查看的文件时，使用 Markdown 文件链接，如 [说明](docs/guide.md)，项目内优先相对路径，含空格的路径用尖括号包裹。普通提及不调用 publish_file；仅在明确交付文件卡片或展示图片时使用。'],
         eventBus,
         extensionFactories: [
           registerDeckWorktree,

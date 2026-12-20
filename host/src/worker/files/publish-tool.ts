@@ -27,7 +27,7 @@ export function createPublishFileTool(options: PublishFileToolOptions): ToolDefi
   return {
     name: PUBLISHED_FILE_TOOL_NAME,
     label: '发布文件',
-    description: '仅发布面向用户交付的成果，或用户明确要求的文件；不要自动发布所有读取、修改或临时文件。已授权 PWA 可能自动获取受支持的小图片。path 相对当前工作目录或为绝对路径，允许项目外的普通文件；只保存引用，不复制原件。',
+    description: '仅在明确交付文件卡片或展示图片时使用；普通文件引用请在回复中使用 Markdown 文件链接。已授权 PWA 可能自动获取受支持的小图片。path 相对当前工作目录或为绝对路径，允许项目外的普通文件；只保存引用，不复制原件。',
     parameters,
     executionMode: 'sequential',
     async execute(toolCallId, args, signal, _onUpdate, ctx) {

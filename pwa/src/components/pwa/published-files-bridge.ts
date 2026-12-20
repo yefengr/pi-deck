@@ -23,6 +23,7 @@ export function publishedFilesView(controller: FileTransferController, _state: F
       return Promise.resolve();
     },
     retry: (descriptor, intent) => canFetchNow() ? controller.retry(descriptor, intent) : Promise.resolve(),
+    refreshReference: (source, intent) => canFetchNow() ? controller.retry(source, intent) : Promise.resolve(),
     cancel: () => controller.cancel(), pin: (id) => controller.pin(id), unpin: (id) => controller.unpin(id),
   };
 }

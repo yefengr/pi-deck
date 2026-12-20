@@ -10,6 +10,7 @@ import { delayHostRouteAcks } from "../../../host/test/relay-ack-gate.mjs";
 import { startStaticPreview } from "../../scripts/start-e2e-server.mjs";
 
 export async function startWorld(options: {
+  modelReply?: (body: { messages: { role: string; content: unknown }[] }) => string;
   modelToolCall?: (body: { messages?: { role?: string; content?: unknown }[] }, count: number) =>
     { name: string; args: Record<string, unknown> } | undefined;
 } = {}) {

@@ -29,6 +29,10 @@ catalog:
   vite: 8.2.4
   '@types/node': 25.9.4
   '@types/ws': 8.18.1
+  remark-gfm: 4.0.1
+  remark-parse: 11.0.0
+  remark-rehype: 11.1.2
+  unified: 11.0.5
   typescript: 6.0.3
   vitest: 4.1.12
   ws: 8.21.3

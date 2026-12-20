@@ -76,6 +76,7 @@ async function harness({ file = descriptor, initial, canFetch = true, active = f
   const unpin = vi.fn();
   const reading = vi.fn();
   const open = vi.fn<PublishedFilesView["open"]>().mockResolvedValue(undefined);
+  const refreshReference = vi.fn<NonNullable<PublishedFilesView["refreshReference"]>>().mockResolvedValue(undefined);
   const cancel = vi.fn(() => { state = undefined; update(); });
   const getState = () => state;
   function Harness() {
@@ -85,12 +86,119 @@ async function harness({ file = descriptor, initial, canFetch = true, active = f
     // 真实控制器在事件之外通知，React 按普通优先级调度，不同步提交。
     notify = () => refresh(value => value + 1);
     showModal = value => flushSync(() => setModalOpened(value));
-    const view: PublishedFilesView = { scopeToken, canFetch: fetch, active: busy, getState, open, cancel, pin, unpin, onReadingChange: reading };
+    const view: PublishedFilesView = { scopeToken, canFetch: fetch, active: busy, getState, open, refreshReference, cancel, pin, unpin, onReadingChange: reading };
     return <PublishedFilesProvider value={provided ? view : null!}>{records ? <MessageList items={records} hasEarlier={false} listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} isLive={live} /> : <PublishedFile file={file} live={live} onRead={onRead} />}{modal ? <Modal opened={modalOpened} onClose={() => setModalOpened(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><button>Confirm</button></Modal> : null}</PublishedFilesProvider>;
   }
   const screen = await renderPwa(<Harness />);
-  return { screen, publish: (value: PublishedFileViewState) => { state = value; notify(); }, open, cancel, pin, unpin, reading, onRead, showModal, replaceScope: () => { scopeToken = {}; update(); }, removeProvider: () => { provided = false; update(); }, removeState: () => { state = undefined; update(); }, setItems: (next: TimelineViewItem[]) => { records = next; update(); }, update: (value: PublishedFileViewState | undefined = state, options: { canFetch?: boolean; active?: boolean } = {}) => { state = value; fetch = options.canFetch ?? fetch; busy = options.active ?? busy; update(); } };
+  return { screen, publish: (value: PublishedFileViewState) => { state = value; notify(); }, open, refreshReference, cancel, pin, unpin, reading, onRead, showModal, replaceScope: () => { scopeToken = {}; update(); }, removeProvider: () => { provided = false; update(); }, removeState: () => { state = undefined; update(); }, setItems: (next: TimelineViewItem[]) => { records = next; update(); }, update: (value: PublishedFileViewState | undefined = state, options: { canFetch?: boolean; active?: boolean } = {}) => { state = value; fetch = options.canFetch ?? fetch; busy = options.active ?? busy; update(); } };
 }
+
+const linkedText = "正文 😀 [Linked file](./report.md)";
+const linkedReply = event({ ...base, kind: "assistant", event_id: "reply", status: "complete", blocks: [{ type: "thinking", text: "Reasoning" }, { type: "text", text: linkedText }] });
+const linkedSource = { reference: { event_id: "reply", block_index: 1, offset: linkedText.indexOf("[") } };
+const linkedReady: PublishedFileViewState = { phase: "ready", receivedBytes: 6, byteLength: 6, fileName: "actual.txt", mimeType: "text/plain", preview: { kind: "text" }, text: "result" };
+
+function deferredLoad() {
+  let finish!: () => void;
+  const result = new Promise<void>(resolve => { finish = resolve; });
+  return { result, finish };
+}
+
+test("unchanged streaming text takes its formal block position, then opens and refreshes using current metadata", async () => {
+  const partial: TimelineViewItem = { kind: "partial", createdAt: 1, partial: { ...base, protocol_version: 2, type: "timeline_partial",
+    partial_id: "reply:assistant:1", kind: "assistant", status: "delta", delta: linkedText } };
+  const h = await harness({ items: [partial] });
+  const button = h.screen.getByRole("button", { name: "Linked file", exact: true });
+  await expect.element(h.screen.getByText("Linked file", { exact: true })).toBeVisible();
+  const row = document.querySelector(".pwa-message.assistant");
+  expect(document.querySelector(".pwa-markdown a, .pwa-file-reference")).toBeNull();
+  h.setItems([linkedReply]);
+  await expect.element(button).toBeVisible();
+  expect(document.querySelector(".pwa-message.assistant")).toBe(row);
+  expect(h.refreshReference).not.toHaveBeenCalled();
+
+  const pending = deferredLoad();
+  h.refreshReference.mockReturnValueOnce(pending.result);
+  (button.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(h.screen.getByText("Fetching…", { exact: true })).toBeVisible();
+  expect(h.refreshReference).toHaveBeenCalledWith(linkedSource, "view");
+  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+  h.publish({ ...linkedReady, url: blobUrl() });
+  pending.finish();
+  await expect.element(h.screen.getByRole("dialog", { name: "actual.txt" })).toBeVisible();
+  await expect.element(h.screen.getByText("result", { exact: true })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(document.activeElement).toBe(button.element());
+
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ ...linkedReady, fileName: "new.png", mimeType: "image/png", preview: imagePreview, url: blobUrl(imageBlob) }));
+  await button.click();
+  await expect.element(h.screen.getByRole("img", { name: "new.png" })).toBeVisible();
+  expect(h.refreshReference).toHaveBeenCalledTimes(2);
+  expect(h.open).not.toHaveBeenCalled();
+  await h.screen.unmount();
+});
+
+test("manual file references fetch only after explicit download and present a save action", async () => {
+  const h = await harness({ items: [linkedReply] });
+  const nonPreview = { ...linkedReady, fileName: "当前.zip", mimeType: "application/zip", preview: { kind: "none" as const }, text: undefined };
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ ...nonPreview, phase: "manual" }));
+  await h.screen.getByRole("button", { name: "Linked file" }).click();
+  const download = h.screen.getByRole("button", { name: "Download original" });
+  await expect.element(download).toBeVisible();
+  expect(h.refreshReference.mock.calls).toEqual([[linkedSource, "view"]]);
+  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+
+  const url = blobUrl();
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ ...nonPreview, url }));
+  await download.click();
+  const save = h.screen.getByRole("link", { name: "Save file" });
+  await expect.element(save).toHaveAttribute("href", url);
+  await expect.element(save).toHaveAttribute("download", "当前.zip");
+  expect(document.activeElement).toBe(save.element());
+  expect(h.refreshReference.mock.calls).toEqual([[linkedSource, "view"], [linkedSource, "download"]]);
+  await h.screen.unmount();
+});
+
+test("an unavailable reference is inert and stale results do not steal focus or reopen a reader", async () => {
+  const offline = await harness({ items: [linkedReply], live: false });
+  await expect.element(offline.screen.getByText("Linked file", { exact: true })).toBeVisible();
+  expect(document.querySelector(".pwa-markdown a, .pwa-file-reference")).toBeNull();
+  expect(offline.refreshReference).not.toHaveBeenCalled();
+  await offline.screen.unmount();
+
+  const h = await harness({ items: [linkedReply], modal: true, canFetch: false });
+  await expect.element(h.screen.getByText("Linked file", { exact: true })).toBeVisible();
+  expect(document.querySelector(".pwa-markdown a, .pwa-file-reference")).toBeNull();
+  h.update(undefined, { canFetch: true });
+  const button = h.screen.getByRole("button", { name: "Linked file" });
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "error", error: "not_available", receivedBytes: 0 }));
+  await button.click();
+  await expect.element(h.screen.getByRole("alert")).toHaveTextContent("The file on the computer is missing or unreadable");
+
+  const focusPending = deferredLoad();
+  h.refreshReference.mockReturnValueOnce(focusPending.result);
+  await button.click();
+  h.showModal(true);
+  await expect.element(h.screen.getByRole("dialog", { name: "Top confirmation" })).toBeVisible();
+  const focused = document.activeElement;
+  h.publish(linkedReady);
+  await act(async () => focusPending.finish());
+  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(document.activeElement).toBe(focused);
+  h.showModal(false);
+  await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+  const scopePending = deferredLoad();
+  h.refreshReference.mockReturnValueOnce(scopePending.result);
+  await button.click();
+  h.replaceScope();
+  await act(async () => scopePending.finish());
+  expect(document.querySelector(".pwa-file-reader")).toBeNull();
+  expect(h.screen.getByText("Fetching…", { exact: true }).query()).toBeNull();
+  await h.screen.unmount();
+});
 
 test("legal custom is independent output and a summary boundary with one group completion", async () => {
   const tool = (id: string): TimelineEvent => ({ ...base, kind: "tool", event_id: id, tool_call_id: id, tool: "read", args: { path: `${id}.txt` }, status: "complete", truncated: false, result: {} });

@@ -213,6 +213,29 @@ scene("mobile", "document-contents", { items: documentItems }, async () => {
   await visible(".pwa-reader-toc [aria-current='location']", "工作区导航验收指南");
 }, () => captureScene("mobile-document-contents"));
 
+const links = [assistantText("已整理好工作区导航的验收材料。你可以先看 [验收指南](docs/checklist.md)，再对照 [导航源码](src/navigation.ts)。\n\n运行 `pnpm test` 可复查项目排序。")];
+const linkStates = [
+  assistantText("[旧版验收记录](docs/old.md)", "missing"),
+  assistantText("[验收材料.zip](docs/evidence.zip)", "archive"),
+  assistantText("[最新验收指南](docs/checklist.md)", "loading"),
+];
+async function checkLinkStates() {
+  await click(".pwa-file-reference", 0);
+  await visible(".pwa-message-list [role=alert]", getMessages().files.unavailable);
+  await click(".pwa-file-reference", 1);
+  await visible(".pwa-message-list [role=status]", getMessages().files.noPreview);
+  await click(".pwa-file-reference", 3);
+  await visible(".pwa-message-list [role=status]", getMessages().files.fetching);
+}
+scene("desktop", "file-links", { items: links, files: "ready" }, async () => {
+  await visible(".pwa-file-reference", "导航源码");
+}, () => captureScene("desktop-file-links"));
+scene("mobile", "file-links", { items: links, files: "ready" }, async () => {
+  await visible(".pwa-file-reference", "验收指南");
+}, () => captureScene("mobile-file-links"));
+scene("desktop", "file-link-states", { items: linkStates, files: "ready" }, checkLinkStates, () => captureScene("desktop-file-link-states"));
+scene("mobile", "file-link-states", { items: linkStates, files: "ready" }, checkLinkStates, () => captureScene("mobile-file-link-states"));
+
 scene("mobile", "published-markdown", { items: fileItems(publishedMarkdown, "示例已经发布，可以直接打开对照 Markdown 排版。"), files: "ready" }, async () => {
   await openFile(publishedMarkdown.publication_id);
   await reader("mobile", publishedMarkdown.file_name);

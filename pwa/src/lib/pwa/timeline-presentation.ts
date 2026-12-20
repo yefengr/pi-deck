@@ -1,3 +1,4 @@
+import type { FileReference } from "@pi-deck/protocol/session";
 import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelineViewItem } from "./timeline-runtime";
 import { partialMessageIdentity } from "./timeline-identity";
@@ -7,7 +8,7 @@ type Grouped = { session_id: string; leaf_id: string | null; group_id: string };
 export type TimelineToolValue = Extract<TimelineEvent, { kind: "tool" }> | Extract<TimelinePartial, { kind: "tool" }>;
 export type ToolEntry = { kind: "tool"; key: string; value: TimelineToolValue; seq?: number };
 export type ThinkingEntry = { kind: "thinking"; key: string; groupId: string; text: string; streaming: boolean; seq?: number; thinkingTextEpoch?: object };
-export type TextEntry = { kind: "text"; key: string; groupId: string; text: string; streaming: boolean; interrupted: boolean; seq?: number; timestamp?: number };
+export type TextEntry = { kind: "text"; key: string; groupId: string; text: string; streaming: boolean; interrupted: boolean; seq?: number; timestamp?: number; fileOrigin?: Omit<FileReference, "offset"> };
 export type RecordEntry = { kind: "record"; key: string; item: TimelineViewItem; seq?: number; userMessageIn?: boolean };
 export type PresentationEntry = ToolEntry | ThinkingEntry | TextEntry | RecordEntry;
 export type PresentationSnapshot = { items: readonly TimelineViewItem[]; entries: PresentationEntry[] };
@@ -50,6 +51,7 @@ function assistantEntries(item: Exclude<TimelineViewItem, { kind: "pending" }>):
     }];
     return [{ kind: "text", key, groupId: value.group_id, text: block.text, streaming, ...(seq === undefined ? {} : { seq }),
       interrupted: "event_id" in value && value.status === "interrupted",
+      ...("event_id" in value && value.kind === "assistant" && value.blocks ? { fileOrigin: { event_id: sourceId, block_index: index } } : {}),
       ...("timestamp" in value ? { timestamp: value.timestamp } : {}),
     }];
   });
@@ -149,7 +151,8 @@ function sameEntry(previous: PresentationEntry, next: PresentationEntry): boolea
   switch (next.kind) {
     case "text":
       return previous.kind === "text" && previous.text === next.text && previous.streaming === next.streaming
-        && previous.interrupted === next.interrupted && previous.groupId === next.groupId && previous.timestamp === next.timestamp;
+        && previous.interrupted === next.interrupted && previous.groupId === next.groupId && previous.timestamp === next.timestamp
+        && previous.fileOrigin?.event_id === next.fileOrigin?.event_id && previous.fileOrigin?.block_index === next.fileOrigin?.block_index;
     case "thinking":
       return previous.kind === "thinking" && previous.text === next.text && previous.streaming === next.streaming
         && previous.groupId === next.groupId && previous.thinkingTextEpoch === next.thinkingTextEpoch;

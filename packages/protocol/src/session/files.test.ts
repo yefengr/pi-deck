@@ -12,6 +12,7 @@ import {
   encodeClientFrameTextV2,
   encodeServerFrameTextV2,
   filePreviewSchema,
+  fileReferencePath,
   parseTimelineEventV2,
   publishedFileDescriptorSchema,
   publishedFileFromEvent,
@@ -191,6 +192,31 @@ describe("published file frames", () => {
     expect(decodeServerFrameV2(opened)).toEqual(opened);
     expectCode(() => decodeServerFrameV2({ ...opened, publication_id: "event-1" }), "schema");
     expectCode(() => decodeServerFrameV2(base), "schema");
+  });
+
+  test("a file reference identifies a link position, never an arbitrary path", () => {
+    const reference = { event_id: "assistant", block_index: 1, offset: 0 };
+    const request = { ...version, ...channel, type: "file_reference_open" as const, id: "req", reference };
+    const reply = { ...version, ...direct, session_id: channel.session_id, type: "file_opened" as const, in_reply_to: "req",
+      transfer_id: "transfer", file_name: "readme.md", mime_type: "text/markdown", byte_length: 3, preview: { kind: "text" as const }, reference };
+    expect(decodeClientFrameV2(encodeClientFrameTextV2(request))).toEqual(request);
+    expect(decodeServerFrameV2(encodeServerFrameTextV2(reply))).toEqual(reply);
+    for (const extra of [{ path: "/tmp/x" }, { publication_id: "p" }, { attachment_id: "a" }]) {
+      expectCode(() => decodeClientFrameV2({ ...request, ...extra }), "schema");
+      expectCode(() => decodeServerFrameV2({ ...reply, ...extra }), "schema");
+    }
+    for (const bad of [{ path: "x" }, { event_id: "" }, { offset: -1 }, { offset: 1.5 }, { block_index: -1 }, { block_index: 2 ** 54 }]) {
+      expectCode(() => decodeClientFrameV2({ ...request, reference: { ...reference, ...bad } }), "schema");
+    }
+  });
+
+  test("only local Markdown link targets resolve; URI escapes are decoded once", () => {
+    for (const path of ["/tmp/fix.py", "docs/README.md", "./a", "../report", "README.md", "中 文.md", "a%20b", "a#b"]) {
+      expect(fileReferencePath(path.split("/").map(encodeURIComponent).join("/"))).toBe(path);
+    }
+    for (const href of ["", "https://example.com/Users/a", "//example.com", "mailto:x", "file:///tmp/a", "#x", "a#L9", "?q", "~/a", "dir/", "C:/file", "a%00b", "a%5Cb", "a%FF"]) {
+      expect(fileReferencePath(href)).toBeNull();
+    }
   });
 
   test("decodes file_closed and fixed-code file_error responses", () => {

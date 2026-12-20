@@ -2,6 +2,7 @@
 
 > 状态来源：[ROADMAP](../../ROADMAP.md)（本方案不独立维护项目级状态）
 > 创建日期：2026-12-03（基线：Pi SDK `1.7.0`、Protocol v3 / Control v1 / Session v2）
+> 收敛说明（2026-12-20）：`A1`、`A2`、`A3`、`C2a` 已交付；`B1`、`B2`、`C1`、`C2b` 已按新产品定位取消（见 [ROADMAP 已取消事项](../../ROADMAP.md#已取消事项)），本文仅保留历史设计参考。
 
 本文保留方案创建时的 SDK 基线。后续实施以 [Host 锁定的 Pi SDK](../../../host/package.json) 和现有协议为准。候选拓展项见 [BACKLOG](../../BACKLOG.md)，系统架构与安全红线见 [ARCHITECTURE](../../ARCHITECTURE.md) 与 [AGENTS.md](../../../AGENTS.md)。
 

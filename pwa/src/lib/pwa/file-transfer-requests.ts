@@ -12,11 +12,15 @@ const RETIRED_OPEN_LIMIT = 8;
 const LOCAL_PROTOCOL_ERRORS: Readonly<Record<string, FileTransferErrorCode>> = {
   unsupported_type: "unsupported", invalid_message: "invalid_message", too_large: "too_large", internal_error: "io_error",
 };
-function isOpenRequest(request: FileTransferRequest): request is FileOpenRequest {
-  return request.type === "file_open" || request.type === "file_attachment_open";
+export function isOpenRequest(request: FileTransferRequest): request is FileOpenRequest {
+  return request.type !== "file_read";
 }
-/** 打开回执必须回显同一来源 ID；发布文件与附件互不承认。 */
+/** 打开回执必须回显同一来源；三类来源互不承认。 */
 function echoesSource(request: FileOpenRequest, opened: FileOpened): boolean {
+  if (request.type === "file_reference_open") {
+    return "reference" in opened && opened.reference.event_id === request.reference.event_id
+      && opened.reference.block_index === request.reference.block_index && opened.reference.offset === request.reference.offset;
+  }
   return request.type === "file_open"
     ? "publication_id" in opened && opened.publication_id === request.publication_id
     : "attachment_id" in opened && opened.attachment_id === request.attachment_id;
@@ -80,8 +84,8 @@ export class FileTransferRequests {
       return true;
     }
     if (isOpenRequest(request)) {
-      if (input.type !== "file_opened" || !echoesSource(request, input)
-        || !fileOpenedFrameSchema.safeParse(input).success) return false;
+      if (input.type !== "file_opened" || !fileOpenedFrameSchema.safeParse(input).success
+        || !echoesSource(request, input)) return false;
     } else if (input.type !== "file_chunk" || input.transfer_id !== request.transfer_id
       || input.offset !== request.offset || !fileChunkFrameSchema.safeParse(input).success) return false;
     this.pending = undefined;
@@ -112,8 +116,8 @@ export class FileTransferRequests {
     if (input.type !== "file_opened") return false;
     const retired = this.retired.get(input.in_reply_to);
     if (!retired || input.target_channel_id !== retired.request.channel_id
-      || input.session_id !== retired.request.session_id || !echoesSource(retired.request, input)
-      || !fileOpenedFrameSchema.safeParse(input).success) return false;
+      || input.session_id !== retired.request.session_id || !fileOpenedFrameSchema.safeParse(input).success
+      || !echoesSource(retired.request, input)) return false;
     this.settleOpen(input.in_reply_to);
     retired.settle(input);
     return true;

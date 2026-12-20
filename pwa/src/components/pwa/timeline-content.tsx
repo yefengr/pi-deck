@@ -1,9 +1,11 @@
 import { Fragment, isValidElement, memo, useMemo, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type Options as MarkdownOptions } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { fileReferencePath, type FileReference } from "@pi-deck/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import { highlightCode, languageForFence } from "@/lib/pwa/code-highlight";
 import { CopyButton } from "./copy-button";
+import { FileReferenceLink } from "./file-reference";
 import { markdownTableComponents } from "./markdown-table";
 import { closeStreamingInline, rehypeStreamReveal, splitMarkdownChunks, type MarkdownChunk } from "@/lib/pwa/markdown-stream";
 import "./timeline-content.css";
@@ -24,9 +26,11 @@ const CodeBlock = memo(function CodeBlock({ text, language, label }: { text: str
 
 const remarkPlugins = [remarkGfm];
 
+// 网页链接在新标签页打开，不向目标页暴露来源窗口。
+const WebLink: NonNullable<Components["a"]> = ({ href, title, children }) => <a href={href} title={title} target="_blank" rel="noopener noreferrer">{children}</a>;
+
 const markdownComponents: Components = {
-  // 链接在新标签页打开，不向目标页暴露来源窗口。
-  a: ({ href, title, children }) => <a href={href} title={title} target="_blank" rel="noopener noreferrer">{children}</a>,
+  a: WebLink,
   pre: ({ children }) => {
     const code = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children.props : null;
     const text = String(code?.children ?? "").replace(/\n$/, "");
@@ -49,23 +53,34 @@ function chunkMarks(marks: readonly number[], chunk: MarkdownChunk, textLength: 
   return overlapping.length ? overlapping : NO_MARKS;
 }
 
-type MarkdownChunkProps = { text: string; base: number; marks: readonly number[] };
+// undefined 为其他 Markdown；null 为不能发起读取的助手正文。
+type FileOrigin = Omit<FileReference, "offset"> | null | undefined;
+type MarkdownChunkProps = { text: string; base: number; marks: readonly number[]; fileOrigin?: FileOrigin };
 
-// 流式追加通常只改变最后一块；已完成的块按文本与片段标记比较，不重新解析 Markdown。
-const MarkdownChunkView = memo(function MarkdownChunkView({ text, base, marks }: MarkdownChunkProps) {
+// 流式追加通常只改变最后一块；正式事件接管时即使文案不变，也要更新链接位置。
+const MarkdownChunkView = memo(function MarkdownChunkView({ text, base, marks, fileOrigin }: MarkdownChunkProps) {
+  const components = useMemo<Components>(() => fileOrigin === undefined ? markdownComponents : {
+    ...markdownComponents,
+    a: function AssistantLink(props) {
+      if (props.href === undefined || fileReferencePath(props.href) === null) return <WebLink {...props} />;
+      const offset = props.node?.position?.start.offset;
+      const reference = fileOrigin && offset !== undefined ? { ...fileOrigin, offset: base + offset } : undefined;
+      return <FileReferenceLink reference={reference} title={props.title}>{props.children}</FileReferenceLink>;
+    },
+  }, [base, fileOrigin]);
   const rehypePlugins: MarkdownOptions["rehypePlugins"] = marks.length ? [[rehypeStreamReveal, { source: text, base, marks }]] : undefined;
-  return <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={markdownComponents}>{text}</ReactMarkdown>;
-}, (a, b) => a.text === b.text && a.base === b.base && sameMarks(a.marks, b.marks));
+  return <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>{text}</ReactMarkdown>;
+}, (a, b) => a.text === b.text && a.base === b.base && a.fileOrigin === b.fileOrigin && sameMarks(a.marks, b.marks));
 
 /**
  * 历史消息正文在流式追加时保持不变；reveal 为流式新显示文字的起点，用于淡入。
  * streaming 时最后一块临时补闭合未完成的行内标记，避免出现字面量或误解析的闪烁。
  */
-export const MarkdownContent = memo(function MarkdownContent({ text, reveal = NO_MARKS, streaming = false }: { text: string; reveal?: readonly number[]; streaming?: boolean }) {
+export const MarkdownContent = memo(function MarkdownContent({ text, reveal = NO_MARKS, streaming = false, fileOrigin }: { text: string; reveal?: readonly number[]; streaming?: boolean; fileOrigin?: FileOrigin }) {
   const chunks = useMemo(() => splitMarkdownChunks(text), [text]);
   // 整体解析在相邻块之间留一个换行文本节点；分块渲染保持同样的 DOM 与 textContent。
   return <div className="pwa-markdown">{chunks.map((chunk, index) => <Fragment key={index}>
     {index > 0 ? "\n" : null}
-    <MarkdownChunkView text={streaming && index === chunks.length - 1 ? closeStreamingInline(chunk.text) : chunk.text} base={chunk.offset} marks={chunkMarks(reveal, chunk, text.length)} />
+    <MarkdownChunkView text={streaming && index === chunks.length - 1 ? closeStreamingInline(chunk.text) : chunk.text} base={chunk.offset} marks={chunkMarks(reveal, chunk, text.length)} fileOrigin={fileOrigin} />
   </Fragment>)}</div>;
 });

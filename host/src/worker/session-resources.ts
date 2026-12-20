@@ -9,6 +9,7 @@ import { AttachmentStore, AttachmentStoreError } from './attachments/store.js';
 import { AttachmentSourceResolver } from './files/attachment-source.js';
 import { collectPublications } from './files/publications.js';
 import { FileReaderRuntime, type FileScope } from './files/reader.js';
+import { resolveFileReference } from './files/reference.js';
 import { attachmentContent, attachmentDisplayBlocks } from './timeline/attachment_content.js';
 import type { TimelineRuntime, TimelineStarted } from './timeline/runtime.js';
 
@@ -24,7 +25,7 @@ export class SessionResources {
   private readonly uploads: AttachmentStore;
   private readonly sources: AttachmentSourceResolver;
   readonly files: FileReaderRuntime;
-  constructor(private readonly manager: SessionManager, root: string | undefined,
+  constructor(private readonly manager: SessionManager, root: string | undefined, timeline: TimelineRuntime,
     channelValid: (id: string, owner: string) => boolean) {
     this.uploads = new AttachmentStore({ runtimeId: this.runtimeId, ...(root ? { rootDir: root } : {}) });
     this.sources = new AttachmentSourceResolver(root);
@@ -32,6 +33,7 @@ export class SessionResources {
       isCurrent: (scope) => scope.runtimeId === this.runtimeId && scope.sessionId === this.manager.getSessionId() && channelValid(scope.channelId, scope.ownerId),
       resolve: (_scope, source) => {
         if (source.kind === 'attachment') return this.sources.resolve(this.manager, source.id);
+        if (source.kind === 'reference') return resolveFileReference(timeline, this.manager, source.reference);
         const publication = collectPublications(this.manager).get(source.id);
         return publication ? { sourcePath: publication.sourcePath, fileName: publication.metadata.file_name, byteLength: publication.metadata.byte_length } : null;
       },
