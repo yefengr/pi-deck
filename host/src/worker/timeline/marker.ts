@@ -1,3 +1,4 @@
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import {
   DecodeError,
@@ -8,6 +9,22 @@ import {
 } from "@pi-deck/protocol/session";
 
 export const TIMELINE_MARKER_NAME = "pi-deck:timeline-v2" as const;
+
+type MarkerScan =
+  | { status: "matched"; entry: Extract<SessionEntry, { type: "message" }> }
+  | { status: "waiting" }
+  | { status: "orphaned" };
+
+/** 发布、历史和附件读取使用相同边界；只跨过透明 custom 和模型切换记录。 */
+export function scanTargetAfterMarker(branch: readonly SessionEntry[], markerIndex: number, role: "user" | "assistant" | "toolResult"): MarkerScan {
+  for (let index = markerIndex + 1; index < branch.length; index += 1) {
+    const entry = branch[index]!;
+    if (entry.type === "custom" && entry.customType === TIMELINE_MARKER_NAME) return { status: "orphaned" };
+    if (entry.type === "custom" || entry.type === "model_change") continue;
+    return entry.type === "message" && entry.message?.role === role ? { status: "matched", entry } : { status: "orphaned" };
+  }
+  return { status: "waiting" };
+}
 
 const markerSystemKind = z.enum(["compaction", "branch_summary", "custom"]);
 const markerGroupedBase = { version: z.literal(2), group_id: idSchema };

@@ -54,10 +54,30 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     else await captureScene("mobile-message-withdraw-action");
     await button.click();
     const dialog = page.getByRole("dialog", { name: "撤回这条消息并编辑？" });
-    await expect.element(dialog.getByRole("button", { name: "撤回编辑", exact: true })).toBeVisible();
-    if (layout === MOBILE) await expect.element(dialog.getByText(/正在运行的任务会先停止/)).toBeVisible();
-    if (layout === DESKTOP) await captureScene("desktop-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
-    else await captureScene("mobile-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
+    const confirm = dialog.getByRole("button", { name: "撤回编辑", exact: true });
+    await expect.element(confirm).toBeVisible();
+    const runningNotice = dialog.getByText(/正在运行的任务会先停止/);
+    if (layout === DESKTOP) {
+      await captureScene("desktop-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
+      // 桌面保留原有的空闲确认图，再模拟确认时任务已开始运行。
+      channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
+    } else {
+      await expect.element(runningNotice).toBeVisible();
+      await captureScene("mobile-message-withdraw-confirm", { settleSelector: ".pwa-confirm-dialog" });
+    }
+    await expect.element(runningNotice).toBeVisible();
+    await confirm.click();
+    const withdraw = await request(channel, "session_message_withdraw");
+    const reply = { protocol_version: 2, type: "action_ok", action: withdraw.type, in_reply_to: withdraw.id,
+      target_channel_id: withdraw.channel_id, session_id: withdraw.session_id, message_id: withdraw.message_id } as const;
+    channel.emit({ ...reply, phase: "accepted" });
+    await expect.poll(() => document.querySelector(".pwa-confirm-dialog")).toBeNull();
+    await expect.element(page.getByText("正在撤回消息…", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "正在停止当前任务", exact: true })).toBeDisabled();
+    if (layout === DESKTOP) await captureScene("desktop-message-withdraw-pending");
+    else await captureScene("mobile-message-withdraw-pending");
+    channel.emit({ ...reply, phase: "cancelled" });
+    await expect.element(stopButton()).toBeEnabled();
   });
 }
 

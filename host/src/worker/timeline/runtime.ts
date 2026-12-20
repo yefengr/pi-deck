@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessageUpdateEvent, SessionManager, ToolExecutionEndEvent, ToolExecutionStartEvent, ToolExecutionUpdateEvent } from "@earendil-works/pi-coding-agent";
 import { TimelineEventSchema, type JsonValue, type TimelineEvent, type TimelinePartial } from "@pi-deck/protocol/session";
-import { attachmentRecords, attachmentDisplayBlocks } from "./attachment_content.js";
+import { attachmentRecords, attachmentDisplayBlocks, collectBranchAttachments } from "./attachment_content.js";
 import type { AttachmentMetadata } from "@pi-deck/protocol/session";
 import { partialDeltaChunks } from "./partial_delta.js";
 import { TimelinePublications } from "./publication.js";
@@ -19,7 +19,7 @@ import { previewContent, toolDetailStore } from "./tool_detail_store.js";
 import { sessionToolDetails, type DetailResult } from "./tool_detail_source.js";
 import { toolDetailResult } from "./tool_detail_result.js";
 
-import { MarkerSchemaV2, TIMELINE_MARKER_NAME, type MarkerV2 } from "./marker.js";
+import { MarkerSchemaV2, scanTargetAfterMarker, TIMELINE_MARKER_NAME, type MarkerV2 } from "./marker.js";
 
 export const TIMELINE_MARKER = TIMELINE_MARKER_NAME;
 
@@ -67,12 +67,6 @@ type PendingMessage = {
 
 type SessionEntry = ReturnType<SessionManager["getBranch"]>[number];
 type MessageEntry = Extract<SessionEntry, { type: "message" }>;
-
-/** 共享扫描结果：目标已出现、已扫描到当前尾部仍可能追加、或已被不可跨越边界终止。 */
-type MarkerScan =
-  | { status: "matched"; entry: MessageEntry }
-  | { status: "waiting" }
-  | { status: "orphaned" };
 
 export type TimelineUserTarget = {
   nativeId: string;
@@ -408,7 +402,7 @@ export class TimelineRuntime {
       if (entry.type !== "custom" || entry.customType !== TIMELINE_MARKER) continue;
       const marker = this.parseMarker(entry.data);
       if (!marker || !isMessageMarker(marker) || visible.has(entry.id)) continue;
-      const scan = this.scanTargetAfterMarker(branch, index, this.roleForMarker(marker));
+      const scan = scanTargetAfterMarker(branch, index, this.roleForMarker(marker));
       // 扫描到目标却未能投影时同样保留门槛：不能把“未恢复”一律当成可放行。
       if (scan.status !== "orphaned") return index;
     }
@@ -495,7 +489,7 @@ export class TimelineRuntime {
     if (entry.type === "custom" && entry.customType === TIMELINE_MARKER) {
       const marker = this.parseMarker(entry.data);
       if (marker?.kind !== "user") return;
-      const scan = this.scanTargetAfterMarker(branch, index, "user");
+      const scan = scanTargetAfterMarker(branch, index, "user");
       if (scan.status !== "matched") return;
       target = scan.entry;
       senderRef = marker.sender_ref;
@@ -504,7 +498,7 @@ export class TimelineRuntime {
       for (let previous = index - 1; previous >= 0; previous -= 1) {
         const candidate = branch[previous]!;
         if (candidate.type === "custom" && candidate.customType === TIMELINE_MARKER) {
-          if (this.parseMarker(candidate.data)?.kind === "user" && this.scanTargetAfterMarker(branch, previous, "user").status === "matched") return;
+          if (this.parseMarker(candidate.data)?.kind === "user" && scanTargetAfterMarker(branch, previous, "user").status === "matched") return;
           break;
         }
         if (candidate.type !== "custom" && candidate.type !== "model_change") break;
@@ -524,9 +518,9 @@ export class TimelineRuntime {
     const branch = sessionManager.getBranch();
     const legacyGroup = `legacy:${sessionManager.getSessionId()}`;
     const recoveryTools = recoverToolCalls(branch, this.sessionCwd(sessionManager));
-    const attachmentMessages = attachmentRecords(sessionManager);
     const files = collectPublications(sessionManager);
     const positions = new Map(branch.map((entry, index) => [entry.id, index]));
+    const { messages: attachmentMessages, hidden } = collectBranchAttachments(branch, positions);
     const matched = new Set<string>();
     const recovered: TimelineProjection[] = [];
     for (let index = 0; index < branch.length; index += 1) {
@@ -540,7 +534,7 @@ export class TimelineRuntime {
       }
       if (!markerData || !isMessageMarker(markerData)) continue;
       const marker: MessageMarker = { ...markerData, event_id: entry.id };
-      const scan = this.scanTargetAfterMarker(branch, index, this.roleForMarker(marker));
+      const scan = scanTargetAfterMarker(branch, index, this.roleForMarker(marker));
       if (scan.status !== "matched") continue;
       const target = scan.entry;
       matched.add(target.id);
@@ -557,7 +551,7 @@ export class TimelineRuntime {
             : { version: 2, event_id: entry.id, group_id: legacyGroup, kind: role === "assistant" ? "assistant" : "tool" };
           event = this.toTimelineEvent(entry, marker, this.correlationFromMarker(marker), sessionManager, recoveryTools.get(entry.id), attachmentMessages.get(marker.event_id));
         }
-      } else if (entry.type !== "message") {
+      } else if (entry.type !== "message" && !hidden.has(entry.id)) {
         event = systemTimelineEvent(entry, sessionManager, this.timestamp(entry.timestamp), files.get(entry.id));
       }
       if (event) recovered.push({ event, branchPosition: files.get(entry.id)?.branchPosition ?? branchPosition });
@@ -664,19 +658,6 @@ export class TimelineRuntime {
   private roleForMarker(marker: MarkerV2): MessageRole {
     if (marker.kind === "user") return "user";
     return marker.kind === "assistant" ? "assistant" : "toolResult";
-  }
-
-  /** recover 与发布门槛共用同一判定；只跨过透明 custom 和模型切换记录。 */
-  private scanTargetAfterMarker(branch: readonly SessionEntry[], markerIndex: number, role: MessageRole): MarkerScan {
-    for (let index = markerIndex + 1; index < branch.length; index += 1) {
-      const entry = branch[index]!;
-      if (entry.type === "custom" && entry.customType === TIMELINE_MARKER) return { status: "orphaned" };
-      if (entry.type === "custom" || entry.type === "model_change") continue;
-      if (entry.type !== "message") return { status: "orphaned" };
-      return this.messageRole(entry.message) === role ? { status: "matched", entry } : { status: "orphaned" };
-    }
-    // 已扫描到当前尾部：后续仍可能在 marker 后追加目标，不能视为遗弃。
-    return { status: "waiting" };
   }
 
   private toTimelineEvent(

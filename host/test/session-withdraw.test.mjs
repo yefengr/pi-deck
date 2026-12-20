@@ -165,6 +165,41 @@ test('拒绝跨 Owner 排队但不停止当前轮；排队清除后等待停机�
   assert.equal(f.inputs.length, 1);
 });
 
+test('普通消息仍在 SDK 输入预检时拒绝撤回，不停任务；开始执行后可正常撤回', async (t) => {
+  const extension = `import { existsSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { setTimeout as delay } from 'node:timers/promises';
+    export default (pi) => {
+      const mark = name => join(process.env.PI_CODING_AGENT_DIR, name);
+      pi.events.on('pi:background:stop', () => writeFileSync(mark('stopped'), 'yes'));
+      pi.on('input', async ({ text }) => {
+        if (!text.includes('fixture-hold')) return;
+        writeFileSync(mark('entered'), 'yes');
+        for (let i = 0; i < 400 && !existsSync(mark('release')); i++) await delay(20);
+        return { action: 'continue' };
+      });
+    };`;
+  const { f, first, second } = await world(t, { extension });
+  const { receipt } = await first.submit('withdraw previous', (await first.hello()).leaf_id);
+  const { leaf_id } = await first.end(receipt);
+  const other = await second(); await other.hello();
+  const next = other.message('fixture-hold input preflight', leaf_id);
+  assert.equal((await other.send(next)).status, 'received');
+  try {
+    await eventually(() => existsSync(join(f.agentDir, 'entered')));
+    const query = first.request('session_message_withdraw', { message_id: receipt.message_id, leaf_id });
+    assert.partialDeepStrictEqual(await first.send(query), { type: 'action_error', error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY });
+    assert.equal(existsSync(join(f.agentDir, 'stopped')), false);
+    assert.equal(f.inputs.length, 1);
+  } finally { writeFileSync(join(f.agentDir, 'release'), 'yes'); }
+  const running = await other.reply(next);
+  assert.equal(running.status, 'committed');
+  await eventually(() => f.inputs[1]?.release);
+  await first.done(await first.start(receipt.message_id, running.leaf_id), plain);
+  await eventually(() => f.inputs[1].outputClosed);
+  assert.equal(existsSync(join(f.agentDir, 'stopped')), true);
+});
+
 const gatedTree = `
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -351,6 +386,40 @@ test('附件只回填发起 Owner 仍持有的合法引用，部分不可用和�
   await other.done(foreign, { attachments_unavailable: true });
   assert.ok(first.reset(await first.pull((frame) => first.reset(frame) || frame.in_reply_to === foreign.id)));
   assert.equal(f.inputs.length, 2);
+});
+
+test('撤回附件后当前分支不再同步原文或提供原件；保留的附件仍可读，改发不带回旧记录', async (t) => {
+  const { first, second, entries } = await world(t);
+  const ready = await first.hello();
+  const { upload_scope } = await first.send(first.request('attachment_capabilities_request', { leaf_id: ready.leaf_id }));
+  const kept = await upload(first, upload_scope, 'kept.txt');
+  const removed = await upload(first, upload_scope, 'withdrawn.txt');
+  const initial = await first.submit('keep', ready.leaf_id, { attachment_ids: [kept.attachment_id] });
+  const previous = await first.end(initial.receipt);
+  const sent = await first.submit('withdrawn-original', previous.leaf_id, { attachment_ids: [removed.attachment_id] });
+  const end = await first.end(sent.receipt);
+  const oldEntries = entries();
+  await first.done(await first.start(sent.receipt.message_id, end.leaf_id), {
+    attachments_unavailable: false, attachments: { upload_scope, items: [removed] },
+  });
+  const other = await second();
+  const open = ({ attachment_id }) => other.resource('file_attachment_open', { attachment_id });
+  const checkBranch = async (expected) => {
+    const { leaf_id, head_seq } = await other.hello();
+    const events = await other.history(leaf_id);
+    assert.deepEqual(users(events), expected);
+    assert.deepEqual(events.map(event => event.event_seq), Array.from({ length: head_seq }, (_, i) => i + 1));
+    const wire = JSON.stringify(events);
+    assert.ok(!wire.includes('withdrawn-original') && !wire.includes(removed.attachment_id) && !wire.includes(sent.receipt.message_id));
+    assert.ok(wire.includes(kept.attachment_id));
+    assert.partialDeepStrictEqual(await open(removed), { type: 'file_error', code: 'not_available' });
+    assert.equal((await open(kept)).type, 'file_opened');
+  };
+  await checkBranch([initial.receipt.message_id]);
+  const edited = await first.submit('new-only', (await first.hello()).leaf_id);
+  await first.end(edited.receipt);
+  await checkBranch([initial.receipt.message_id, edited.receipt.message_id]);
+  assert.deepEqual(entries().slice(0, oldEntries.length), oldEntries);
 });
 
 test('真实 Skill 回填使用展示投影，不下发原生路径和 Skill 文件内容', async (t) => {
