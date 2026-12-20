@@ -68,13 +68,16 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     await waitForOnlineHost(f, 1);
     const doctor = await f.cli('doctor');
     for (const key of ['identity_ok', 'node_ok', 'sdk_ok', 'git_ok', 'auth_file_configured']) assert.equal(doctor[key], true, key);
-    const { who, generation } = await pairAndTalk(f, f.server.port);
+    const { who, generation, slot } = await pairAndTalk(f, f.server.port);
+    const recovered = (previous) => eventually(() => f.state().slots.find(item => item.slot_id === slot.slot_id &&
+      item.session_id === slot.session_id && item.state === 'ready' && item.runtime_instance_id !== previous), 15_000);
     const worker = JSON.parse(readFileSync(join(f.agentDir, 'worker-check.json'), 'utf8'));
     assert.ok(Number.isInteger(worker.pid) && !pidGone(worker.pid));
     assert.equal(worker.controlledPath, true);
     assert.equal(worker.isolatedHome, true);
 
     await stopAndCheck(service, [boot.pid, worker.pid]);
+    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`, '--worker-env', path);
     await service('start');
     const boot2 = await eventually(async () => {
       const state = await service('status');
@@ -84,14 +87,17 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     await waitForOnlineHost(f, 2);
     assert.equal(f.state().deviceId, f.device);
     assert.equal((await f.cli('owners')).length, 1);
+    const second = await recovered(slot.runtime_instance_id);
     const reopened = await Client.connect(f.server.port, 'owner', who);
     try {
       const state = await subscribe(reopened, f.device);
       assert.equal(state.online, true);
       assert.notEqual(state.control_runtime_id, generation);
-      assert.equal(state.endpoints.length, 0);
+      assert.deepEqual(state.endpoints, [{ endpoint_id: slot.slot_id, runtime_instance_id: second.runtime_instance_id,
+        metadata: { name: 'project', working: false } }]);
       const slots = await control(reopened, f, state.control_runtime_id, 'list_slots');
-      assert.equal(slots.items[0].state, 'stopped');
+      assert.equal(slots.items[0].state, 'ready');
+      assert.equal(f.inputs.length, 1);
     } finally { await reopened.close(); }
 
     // 对已核对过的隔离作业发 SIGTERM，保留 launchd 注册，验证 KeepAlive 自动重拉。
@@ -102,6 +108,8 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     }, 25_000);
     assert.equal(pidGone(boot2.pid), true);
     await waitForOnlineHost(f, 3);
+    await recovered(second.runtime_instance_id);
+    assert.equal(f.inputs.length, 1);
     assert.equal(f.state().deviceId, f.device);
     assert.equal((await f.cli('owners')).length, 1);
 

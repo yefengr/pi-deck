@@ -158,9 +158,11 @@ test('Relay 离线时撤销落盘、作废同端点 bulk 队列并中止真实 S
   await session(b, f, healthy, sessionFrame(healthy, 'session_hello'));
   const message = (slot, text) => sessionFrame(slot, 'user_message', { client_request_id: randomUUID(), text });
   assert.equal(await session(a, f, big, message(big, 'fixture-hold'), { awaitResult: false }), 'accepted');
-  await eventually(() => f.inputs.length === 1);
-  for (let i = 0; i < 7; i++) await session(a, f, big, message(big, 'fixture-queued'), { padding: 560 * 1024, awaitResult: false });
-  // 其中至少一条被 Host 按本地预算明确拒绝，不会冒充已提交。
+  await eventually(() => f.inputs.length === 1 && f.state().slots.find(slot => slot.slot_id === big.slot_id)?.fileIdentity);
+  // 等首次落盘核验结束后再填满 Host 队列，避免先触发 Relay 的端点限额。
+  for (let i = 0; i < 7; i++) {
+    assert.equal(await session(a, f, big, message(big, 'fixture-queued'), { padding: 560 * 1024, awaitResult: false }), 'accepted');
+  }
   const backpressure = await a.next((frame) => frame.type === 'route' && frame.target.endpoint_id === big.slot_id);
   assert.match(Buffer.from(backpressure.ct, 'base64').toString('utf8'), /"code":"queue_full"/);
   assert.equal((await session(b, f, healthy, sessionFrame(healthy, 'ping'))).type, 'pong');
@@ -169,6 +171,8 @@ test('Relay 离线时撤销落盘、作废同端点 bulk 队列并中止真实 S
   await f.server.close();
   const { acl_revision } = await f.cli('revoke', shortId);
   assert.equal(acl_revision, 3);
+  assert.equal(f.state().slots.find(slot => slot.slot_id === big.slot_id).lastOwnerId, undefined);
+  assert.equal(f.state().slots.find(slot => slot.slot_id === healthy.slot_id).lastOwnerId, b.who.id);
   await eventually(() => f.inputs[0]?.outputClosed);
   const result = await f.start(f.server.port);
   await online(f);

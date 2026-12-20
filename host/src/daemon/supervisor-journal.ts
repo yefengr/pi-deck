@@ -164,7 +164,7 @@ export class SlotJournal {
 
   persistIntent(
     ownerId: string,
-    requestId: string,
+    requestId: string | undefined,
     params: string,
     plan: StartPlan,
     runtimeId: string,
@@ -193,6 +193,8 @@ export class SlotJournal {
       if (plan.sessionPath !== undefined) slot.sessionPath = plan.sessionPath;
       if (plan.fileIdentity !== undefined) slot.fileIdentity = plan.fileIdentity;
       if (plan.seedFileIdentity !== undefined) slot.persistentFileIdentity ??= plan.seedFileIdentity;
+      // Host 自动重开只持久化槽位意图，不占用远程请求的幂等台账。
+      if (requestId === undefined) return;
       draft.operations.push({
         ownerId,
         requestId,
@@ -216,7 +218,20 @@ export class SlotJournal {
     });
   }
 
-  /** 仅在已确认写者的 ready 或 clean stop 处采纳首次看到的文件身份。 */
+  /** 首次写入通知不提供路径；只从当前授予的原件核对会话和执行目录。 */
+  captureCreatedFile(slot: Slot): void {
+    if (!slot.sessionPath || slot.fileIdentity) return;
+    const file = readWorkspaceSession(slot.sessionPath, this.sessionsRoot);
+    const cwd = slot.workspace?.cwd ?? this.requireSlotProject(slot).cwd;
+    if (file.sessionId !== slot.session_id || file.cwd !== cwd) throw new DeckError('stale');
+    this.store.update(draft => {
+      const target = draft.slots.find(item => item.slot_id === slot.slot_id)!;
+      this.captureSessionIdentity(target, file.sessionPath, 'stale');
+      if (target.fileIdentity !== file.fileIdentity) throw new DeckError('stale');
+    });
+  }
+
+  /** 仅在已确认写者的 ready、首次落盘或 clean stop 处采纳文件身份。 */
   captureSessionIdentity(slot: Slot, path: string, code: string): void {
     const file = canonicalizeSessionFile(path, this.sessionsRoot, code);
     if (file.path !== path) throw new DeckError(code);

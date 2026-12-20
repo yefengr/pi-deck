@@ -68,6 +68,8 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
     validateStart: (slots) => link.validateCapacity(slots),
     onError: () => process.stderr.write('{"event":"worker_lifecycle_error"}\n'),
   });
+  // 先结算上一代进程，不能把残留的 ready/running 当成本次在线端点发布。
+  await supervisor.settled;
   const { ProviderManager } = await import('../daemon/providers.js');
   const providers = new ProviderManager(agentDir, () => projectLaunch.invalidate(), () => supervisor.protection());
   bindings.onChange((projectId) => providers.invalidateProject(projectId));
@@ -86,13 +88,15 @@ async function foreground(store: Store, agentDir: string, rawUrl: string): Promi
       providers.close();
       bindings.close();
       link.close();
-      void Promise.all([closeLaunch, service.close(), supervisor.shutdown()]).then(() => done(), fail);
+      void Promise.all([closeLaunch, service.close(), supervisor.shutdown(), restarting]).then(() => done(), fail);
     };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
     link.start();
     providers.start();
     process.stderr.write('{"event":"host_listening"}\n');
+    const restarting = supervisor.restart(unavailableProjects);
+    void restarting.catch(fail);
   });
 }
 

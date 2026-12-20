@@ -38,9 +38,8 @@ test('APFS 重启换号：保持项目与会话 ID，真实 Host 可新建并恢
     }));
     const nativePath = stored().sessionPath;
     await eventually(() => existsSync(nativePath) && readFileSync(nativePath, 'utf8').includes('local fixture'));
-    assert.equal((await control(owner, f, generation, 'stop_slot', { slot_id, runtime_instance_id })).state, 'stopped');
-    assert.ok(stored().persistentFileIdentity);
     assert.deepEqual(await firstHost.stop(), [0, null]);
+    assert.ok(stored().persistentFileIdentity);
 
     // 无需真的重启测试机：仅改上一代留下的临时设备号，真实卷 UUID、inode、文件保持不变。
     const store = Store.open(f.root);
@@ -62,7 +61,15 @@ test('APFS 重启换号：保持项目与会话 ID，真实 Host 可新建并恢
     const fresh = await control(owner, f, nextGeneration, 'start_slot', { project_id });
     assert.ok(fresh.slot, fresh.error);
     assert.notEqual(fresh.slot.slot_id, slot_id);
+    await eventually(() => stored().state === 'ready', 15_000);
+    assert.equal(stored().session_id, session_id);
+    assert.notEqual(stored().runtime_instance_id, runtime_instance_id);
+    assert.equal(f.state().operations.length, 2);
+    assert.equal(f.inputs.length, 1);
+    assert.equal((await control(owner, f, nextGeneration, 'stop_slot', { slot_id, runtime_instance_id: stored().runtime_instance_id })).state, 'stopped');
+    assert.equal(stored().stopRequested, true);
     const resumed = await control(owner, f, nextGeneration, 'resume_slot', { slot_id, session_id });
+    assert.equal(stored().stopRequested, undefined);
     assert.ok(resumed.slot, resumed.error);
     assert.equal(resumed.slot.slot_id, slot_id);
     assert.equal(resumed.slot.session_id, session_id);

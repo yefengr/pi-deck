@@ -23,7 +23,7 @@ export async function workspaceFixture(t, options) {
     return marker;
   };
   const project = await f.cli('project', 'add', cwd);
-  await f.host();
+  const host = await f.host();
   await eventually(async () => (await f.cli('status')).relay_online);
   const owner = await Client.connect(f.server.port, 'owner');
   t.after(() => owner.close());
@@ -81,5 +81,5 @@ export async function workspaceFixture(t, options) {
     assert.notEqual(previous, slot.runtime_instance_id);
     await hello();
   };
-  return { f, owner, project, slot, target, cwd, git, create, state, entries, send, request, push, transition, confirm, hello, seed, restart, call };
+  return { f, host, owner, project, slot, target, cwd, git, create, state, entries, send, request, push, transition, confirm, hello, seed, restart, call };
 }

@@ -8,6 +8,7 @@ import type { RelayLink } from './relay.js';
 import type { ProjectLaunchBindings } from './project-launch-bindings.js';
 import { DeckError, type Project, type Slot, type Store } from './store.js';
 import { LIVE_STATES, slotSummary } from './supervisor-journal.js';
+import { canRestart } from './supervisor-restart.js';
 import { readDirectoryIdentity } from './supervisor-paths.js';
 import type { Supervisor } from './supervisor.js';
 
@@ -74,6 +75,7 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       const owner = matches[0]!.publicKey;
       const acl_revision = store.update((draft) => {
         draft.owners = draft.owners.filter((record) => record.publicKey !== owner);
+        for (const slot of draft.slots) if (slot.lastOwnerId === owner) delete slot.lastOwnerId;
         return ++draft.aclRevision;
       });
       try { supervisor?.revoke(owner); } finally { link?.revoke(owner); }
@@ -104,7 +106,17 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
         return removeProject(store, cmd.id);
       } finally { ctx.unavailableProjects.delete(cmd.id); }
     }
-    case 'stop':
+    case 'stop': {
+      // 未轮到、重开失败或 Host 离线时没有可调用的 Runtime。只记意图，不替残留写入者确认退出。
+      const shouldMark = (slot: Slot) => (cmd.id === '--all' || slot.slot_id === cmd.id) &&
+        (canRestart(slot) || (!supervisor && slot.lastOwnerId && !slot.stopRequested && LIVE_STATES.has(slot.state)));
+      const target = store.state.slots.find(shouldMark);
+      if (target) {
+        store.update(draft => {
+          for (const slot of draft.slots) if (shouldMark(slot)) slot.stopRequested = true;
+        });
+        if (cmd.id !== '--all' && !mayHaveWriter(target)) return slotSummary(target);
+      }
       if (!supervisor) {
         if (cmd.id === '--all') return store.state.slots.filter(mayHaveWriter).map(() => ({ error: 'slot_unknown' }));
         throw new DeckError(store.state.slots.some((slot) => slot.slot_id === cmd.id) ? 'slot_unknown' : 'not_found');
@@ -112,6 +124,7 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       if (cmd.id !== '--all') return supervisor.stop(cmd.id);
       return Promise.allSettled(supervisor.active().map((slot) => supervisor.stop(slot.slot_id))).then((results) =>
         results.map((result) => result.status === 'fulfilled' ? result.value : { error: result.reason instanceof DeckError ? result.reason.code : 'runtime_error' }));
+    }
   }
 }
 

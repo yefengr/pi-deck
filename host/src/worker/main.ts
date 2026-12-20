@@ -145,10 +145,22 @@ class Worker {
       },
     });
     if (this.stopping) return;
+    let awaitingFile = fresh !== undefined;
     this.unbind = await bindRuntime(sdk, this.runtime, () => this.leasedPath, {
       workspace: this.workspace,
       rebind: (session) => this.rebindConversation(session),
-      event: (event) => this.conversation?.onEvent(event),
+      event: (event) => {
+        // Pi 在通知 message_end 之后才同步写入首条消息；working 太早，turn_done 则可能一直等不到。
+        if (awaitingFile && event.type === 'message_end' && (event.message.role === 'user' || event.message.role === 'assistant')) {
+          queueMicrotask(() => {
+            const entry = fresh?.getLeafEntry();
+            if (!awaitingFile || entry?.type !== 'message' || entry.message !== event.message || this.stopping) return;
+            awaitingFile = false;
+            void this.send({ type: 'session_created', sessionId: init.sessionId });
+          });
+        }
+        this.conversation?.onEvent(event);
+      },
       error: (error) => this.conversation?.noteError(error),
       notice: () => this.notice(), shutdown: () => { void this.stop(); },
       working: (value) => {
