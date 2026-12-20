@@ -56,6 +56,7 @@ export async function observeWire(page: Page, world: World, options: {
   loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean; holdStopResult?: boolean;
   deliverHistory?: (result: SessionHistoryPage, deliver: () => void) => void;
   deliverLaunchPreview?: (deliver: () => void) => void;
+  deliverFileOpened?: (deliver: () => void) => void;
 } = {}) {
   const sent: Wire[] = []; const received: Wire[] = [];
   let dropped = false;
@@ -75,6 +76,10 @@ export async function observeWire(page: Page, world: World, options: {
       const frame = JSON.parse(String(message)) as Wire;
       received.push(frame);
       const payload = inner(frame);
+      if (options.deliverFileOpened && payload?.type === "file_opened") {
+        options.deliverFileOpened(() => socket.send(message));
+        return;
+      }
       if (options.deliverLaunchPreview && payload?.type === 'inspect_project_launch_result') {
         options.deliverLaunchPreview(() => socket.send(message));
         return;

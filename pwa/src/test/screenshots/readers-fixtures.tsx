@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE, type AttachmentPreview, type JsonValue, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
 import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-composer";
 import { MessageList } from "@/components/pwa/message-list";
@@ -195,13 +195,26 @@ function readerNavigation(online: boolean): WorkspaceNavigationProps {
   };
 }
 
-function ReaderFiles({ children, mode }: { children: ReactNode; mode: "ready" | "offline" | "states" }) {
+export const referenceArchiveName = "验收材料.zip";
+// 内含 checklist.txt 的小型 ZIP；元数据的大小按原件字节数计算。
+const archiveBytes = "UEsDBBQAAAAAAAAAIQCj88XZJQAAACUAAAANAAAAY2hlY2tsaXN0LnR4dFdvcmtzcGFjZSBuYXZpZ2F0aW9uIGNoZWNrczogcGFzc2VkLgpQSwECFAMUAAAAAAAAACEAo/PF2SUAAAAlAAAADQAAAAAAAAAAAAAAgAEAAAAAY2hlY2tsaXN0LnR4dFBLBQYAAAAAAQABADsAAABQAAAAAAA=";
+const archiveBlob = new Blob([Uint8Array.from(atob(archiveBytes), char => char.charCodeAt(0))], { type: "application/zip" });
+const archiveMetadata = { fileName: referenceArchiveName, mimeType: archiveBlob.type, byteLength: archiveBlob.size, preview: { kind: "none" } } as const;
+
+type ReaderFileMode = "ready" | "offline" | "states" | "references";
+
+function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFileMode }) {
   const [scopeToken] = useState(() => ({}));
+  const archiveUrl = useRef<string | undefined>(undefined);
   const [files, setFiles] = useState(() => new Map<string, PublishedFileViewState>(mode === "states" ? [
     [publishedWaiting.publication_id, { phase: "reading", receivedBytes: publishedWaiting.byte_length / 2 }],
     [publishedError.publication_id, { phase: "error", receivedBytes: 0, error: "not_available" }],
   ] : []));
   useEffect(() => {
+    if (mode === "references") return () => {
+      if (archiveUrl.current) URL.revokeObjectURL(archiveUrl.current);
+      archiveUrl.current = undefined;
+    };
     if (mode !== "ready") return;
     let active = true;
     let dispose: (() => void) | undefined;
@@ -226,13 +239,23 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: "ready" | 
   }, [mode]);
   const view = useMemo<PublishedFilesView>(() => ({
     scopeToken, canFetch: mode !== "offline", active: false, getState: id => files.get(id),
-    refreshReference: async (file) => {
+    refreshReference: async (file, intent) => {
       const id = fileKey(file);
       const { event_id } = file.reference;
+      if (event_id === "loading") {
+        files.set(id, { phase: "opening", receivedBytes: 0 });
+        setFiles(new Map(files));
+        return new Promise<void>(() => {});
+      }
       if (event_id === "missing") files.set(id, { phase: "error", error: "not_available", receivedBytes: 0 });
-      else if (event_id === "archive") files.set(id, { phase: "manual", preview: { kind: "none" }, receivedBytes: 0 });
-      else if (event_id === "loading") return new Promise<void>(() => {});
-      else {
+      else if (event_id === "archive") {
+        if (intent === "download") {
+          const url = (archiveUrl.current ??= URL.createObjectURL(archiveBlob));
+          files.set(id, { ...archiveMetadata, phase: "ready", receivedBytes: archiveBlob.size, url });
+        } else {
+          files.set(id, { ...archiveMetadata, phase: "manual", receivedBytes: 0 });
+        }
+      } else {
         const source = files.get(publishedCode.publication_id);
         if (!source) throw new Error("示例文件尚未就绪");
         files.set(id, { ...source, fileName: publishedCode.file_name, mimeType: publishedCode.mime_type, byteLength: publishedCode.byte_length });
@@ -254,7 +277,7 @@ export type ReaderSceneOptions = {
   items: TimelineViewItem[];
   running?: boolean;
   detailsReply?: GalleryDetailsReply;
-  files?: "ready" | "offline" | "states";
+  files?: ReaderFileMode;
 };
 
 export function ReaderWorkspace({ items: initialItems, running = false, detailsReply, files }: ReaderSceneOptions) {

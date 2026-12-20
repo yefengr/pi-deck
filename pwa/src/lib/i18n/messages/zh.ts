@@ -69,7 +69,7 @@ export const zh: Messages = {
     largeImage: "图片较大，点击获取",
     fetching: "正在获取…",
     fetchProgress: "获取",
-    fetched: "完成",
+    fetched: "原件已就绪",
     offline: "连接并打开原会话后可获取",
     failed: "未能获取文件，请重试。",
     unavailable: "电脑上的文件已不存在或无法读取",

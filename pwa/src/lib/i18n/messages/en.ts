@@ -67,7 +67,7 @@ export const en = {
     largeImage: "Large image — click to fetch",
     fetching: "Fetching…",
     fetchProgress: "Fetching",
-    fetched: "Fetched",
+    fetched: "Original file ready",
     offline: "Connect and open the original session to fetch",
     failed: "Couldn't fetch the file. Try again.",
     unavailable: "The file on the computer is missing or unreadable",
