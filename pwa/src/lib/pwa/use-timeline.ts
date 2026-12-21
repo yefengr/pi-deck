@@ -5,7 +5,7 @@ import { TimelineHistoryLoader, TIMELINE_PAGE_SIZE } from "@/lib/pwa/timeline-hi
 import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
 import { TimelineLocalPager } from "@/lib/pwa/timeline-local-pager";
 import type { ManagedHistoryView } from "./read-worktree-history";
-import { TimelineReadingWindow } from "./timeline-reading-window";
+import { readTimelinePreview, TimelineReadingWindow, type TimelinePreview } from "./timeline-reading-window";
 import { markOf } from "./timeline-reading";
 import { positionKey } from "./session-position-store";
 import { TimelineRuntime, type TimelinePreviewTarget, type TimelineScope, type TimelineRuntimeChange, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -424,18 +424,25 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     applyTimelineChange(runtime.clear(), true);
   }, [applyTimelineChange, leaveTarget, runtime]);
 
-  const switchLive = useCallback((preview: (TimelinePreviewTarget & { runtimeInstanceId?: string }) | null) => {
+  const switchLive = useCallback((target: TimelinePreview["target"] | null, prepared?: TimelinePreview) => {
     const token = leaveTarget();
-    applyTimelineChange(runtime.detachLive(), true);
-    if (!preview) return;
-    const budget = previewBudget.current = new HistoryReadBudget();
+    const detached = runtime.detachLive();
+    if (!target) return applyTimelineChange(detached, true);
+    const { events, budget } = prepared && positionKey(prepared.target) === positionKey(target)
+      && prepared.target.runtimeInstanceId === target.runtimeInstanceId && !prepared.budget.exhausted ? prepared : readTimelinePreview(target);
+    previewBudget.current = budget;
     setInitialBudget(budget);
-    void reading.preview(preview, () => token === previewTokenRef.current, budget).then(change => {
-      if (change && token === previewTokenRef.current) {
-        setQuietCatchup(true);
-        applyTimelineChange(change, true);
-      }
-    });
+    const show = (rows: TimelineEvent[]) => {
+      if (token !== previewTokenRef.current) return;
+      const change = reading.preview(target, rows);
+      if (change) setQuietCatchup(true);
+      if (change || Array.isArray(events)) applyTimelineChange(change ?? detached, true);
+    };
+    if (Array.isArray(events)) show(events);
+    else {
+      applyTimelineChange(detached, true);
+      void events.then(show);
+    }
   }, [applyTimelineChange, leaveTarget, reading, runtime]);
 
   /** 多读一条判断是否到头，附件关联独立按索引查询，不扫描全部本地历史。 */

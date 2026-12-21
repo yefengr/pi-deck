@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { MAX_CONTROL_PAGE_ITEMS } from '@pi-deck/protocol/control';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
@@ -30,11 +30,11 @@ async function connectOwner(t, f) {
 async function world(t, extension) {
   const f = await fixture(t, { extension });
   const project = await f.cli('project', 'add', f.project);
-  await f.host();
+  const host = await f.host();
   await eventually(async () => (await f.cli('status')).relay_online);
   const { owner, generation } = await connectOwner(t, f);
   const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
-  return { f, owner, generation, slot };
+  return { f, owner, generation, slot, host };
 }
 
 const hello = (owner, f, slot, channel_id = 'healthy') => session(owner, f, slot,
@@ -43,7 +43,7 @@ const rename = (owner, f, slot, leaf_id, session_name) => session(owner, f, slot
   sessionFrame(slot, 'session_name_set', { leaf_id, session_name }));
 const listedSlot = async (owner, f, generation, slotId) => (await control(owner, f, generation, 'list_slots')).items.find((item) => item.slot_id === slotId);
 const nameEntries = (text) => text.trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.type === 'session_info');
-const fileTime = (path) => Number(statSync(path, { bigint: true }).mtimeMs);
+const headerTime = (path) => Date.parse(JSON.parse(readFileSync(path, 'utf8').split('\n', 1)[0]).timestamp);
 
 const extension = `export default (pi) => {
   pi.registerCommand('name', { description: 'reserved fixture', handler: async () => pi.setSessionName('Must not execute') });
@@ -52,15 +52,21 @@ const extension = `export default (pi) => {
 test('真实 Host：名称走授权动作和 Owner 广播，不进模型、不重复写原生记录、不重置时间线', async (t) => {
   const beforeStart = Date.now();
   const { f, owner, generation, slot } = await world(t, extension);
-  assert.equal('last_activity_at' in slot, false);
+  assert.equal('created_at' in slot, false);
   const empty = await listedSlot(owner, f, generation, slot.slot_id);
-  assert.ok(empty.last_activity_at >= beforeStart && empty.last_activity_at <= Date.now());
+  assert.ok(empty.created_at >= beforeStart && empty.created_at <= Date.now());
   const { owner: other } = await connectOwner(t, f);
   const started = await hello(owner, f, slot);
   assert.equal('session_name' in started, false);
   await hello(other, f, slot, 'second');
   const slotPath = f.state().slots.find((item) => item.slot_id === slot.slot_id).sessionPath;
   assert.equal(existsSync(slotPath), false);
+  const unexpected = JSON.stringify({ type: 'session', id: slot.session_id, cwd: f.project, timestamp: new Date(0).toISOString() });
+  mkdirSync(dirname(slotPath), { recursive: true });
+  writeFileSync(slotPath, unexpected);
+  assert.equal('created_at' in await listedSlot(owner, f, generation, slot.slot_id), false);
+  assert.equal(readFileSync(slotPath, 'utf8'), unexpected);
+  rmSync(slotPath);
   assert.equal((await session(other, f, slot, sessionFrame(slot, 'session_name_set', {
     leaf_id: started.leaf_id, session_name: 'Wrong Owner channel',
   }))).code, 'invalid_channel');
@@ -91,7 +97,7 @@ test('真实 Host：名称走授权动作和 Owner 广播，不进模型、不�
   assert.partialDeepStrictEqual(firstBroadcast, { session_id: slot.session_id, session_name: initialName });
   assert.notEqual(firstBroadcast.leaf_id, started.leaf_id);
   assert.deepEqual(await pushed(other, (frame) => frame.type === 'session_name_changed'), firstBroadcast);
-  assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).session_name, initialName);
+  assert.partialDeepStrictEqual(await listedSlot(owner, f, generation, slot.slot_id), { session_name: initialName, created_at: empty.created_at });
   assert.equal(existsSync(slotPath), false);
   assert.equal((await rename(owner, f, slot, started.leaf_id, initialName)).type, 'action_ok');
   assert.equal((await hello(other, f, slot, 'second')).leaf_id, firstBroadcast.leaf_id);
@@ -106,10 +112,12 @@ test('真实 Host：名称走授权动作和 Owner 广播，不进模型、不�
   assert.equal(f.state().slots.find((item) => item.slot_id === slot.slot_id).fileIdentity, `${dev}:${ino}`);
   const future = new Date(Date.now() + 60_000);
   utimesSync(slotPath, future, future);
-  assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).last_activity_at, fileTime(slotPath));
+  assert.equal(headerTime(slotPath), empty.created_at);
+  assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).created_at, empty.created_at);
   const beforeFailure = `${slotPath}.before-failure`;
   renameSync(slotPath, beforeFailure);
   mkdirSync(slotPath);
+  assert.equal('created_at' in await listedSlot(owner, f, generation, slot.slot_id), false);
   assert.partialDeepStrictEqual(await rename(owner, f, slot, end.leaf_id, 'Fixture write fails'), {
     type: 'action_error', action: 'session_name_set', error: '会话重命名未完成',
   });
@@ -126,6 +134,7 @@ test('真实 Host：名称走授权动作和 Owner 广播，不进模型、不�
   assert.equal(history.events.filter((event) => event.kind === 'user').length, 1);
   assert.equal((await hello(owner, f, slot)).head_seq, history.events.length);
   assert.deepEqual(nameEntries(readFileSync(slotPath, 'utf8')).map((entry) => entry.name), [initialName, finalName]);
+  assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).created_at, empty.created_at);
 });
 
 test('真实 Host：只在首条可展示正文提交时命名，重发与后续消息保留原名', async (t) => {
@@ -167,8 +176,8 @@ test('真实 Host：恢复未命名历史后继续对话不会自动改名', asy
   assert.equal((await listedSlot(owner, f, generation, slot.slot_id)).session_name, undefined);
 });
 
-test('真实 Host：停止后只读已登记原件，恢复与独立新建隔离身份、名称和双端订阅', async (t) => {
-  const { f, owner, generation, slot } = await world(t);
+test('真实 Host：只读已登记原件，恢复、重启与独立新建保持创建时间和会话隔离', async (t) => {
+  const { f, owner, generation, slot, host } = await world(t);
   const started = await hello(owner, f, slot);
   const message = sessionFrame(slot, 'user_message', { leaf_id: started.leaf_id, client_request_id: randomUUID(), text: 'saved fixture message' });
   assert.equal((await session(owner, f, slot, message)).status, 'received');
@@ -180,12 +189,13 @@ test('真实 Host：停止后只读已登记原件，恢复与独立新建隔离
   const name = '已持久化的名称';
   assert.equal((await rename(owner, f, slot, end.leaf_id, name)).session_name, name);
   const slotPath = f.state().slots.find((item) => item.slot_id === slot.slot_id).sessionPath;
+  const createdAt = headerTime(slotPath);
   const stopped = await control(owner, f, generation, 'stop_slot', { slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id });
-  assert.equal('last_activity_at' in stopped, false);
+  assert.equal('created_at' in stopped, false);
   const original = readFileSync(slotPath, 'utf8');
   const { owner: fresh } = await connectOwner(t, f);
   assert.partialDeepStrictEqual(await listedSlot(fresh, f, generation, slot.slot_id), {
-    state: 'stopped', session_id: slot.session_id, session_name: name, last_activity_at: fileTime(slotPath),
+    state: 'stopped', session_id: slot.session_id, session_name: name, created_at: createdAt,
   });
   assert.equal((await f.cli('status')).active_workers, 0);
   assert.equal(readFileSync(slotPath, 'utf8'), original);
@@ -194,10 +204,19 @@ test('真实 Host：停止后只读已登记原件，恢复与独立新建隔离
   const rewritten = (changed) => `${JSON.stringify({ ...JSON.parse(original.split('\n')[0]), ...changed })}${original.slice(original.indexOf('\n'))}`;
   const legacy = rewritten({ version: 2 });
   writeFileSync(slotPath, legacy);
-  assert.equal((await listedSlot(fresh, f, generation, slot.slot_id)).session_name, name);
+  assert.partialDeepStrictEqual(await listedSlot(fresh, f, generation, slot.slot_id), { session_name: name, created_at: createdAt });
   assert.equal(readFileSync(slotPath, 'utf8'), legacy);
   writeFileSync(slotPath, rewritten({ id: randomUUID() }));
-  assert.equal('session_name' in await listedSlot(fresh, f, generation, slot.slot_id), false);
+  const mismatched = await listedSlot(fresh, f, generation, slot.slot_id);
+  assert.equal('session_name' in mismatched || 'created_at' in mismatched, false);
+  for (const timestamp of [undefined, '0', '2026-02-31T01:00:00.000Z', '1969-12-31T23:59:59.999Z']) {
+    const malformed = rewritten({ timestamp });
+    writeFileSync(slotPath, malformed);
+    assert.equal('created_at' in await listedSlot(fresh, f, generation, slot.slot_id), false);
+    assert.equal(readFileSync(slotPath, 'utf8'), malformed);
+  }
+  writeFileSync(slotPath, rewritten({ timestamp: new Date(0).toISOString() }));
+  assert.equal((await listedSlot(fresh, f, generation, slot.slot_id)).created_at, 0);
   writeFileSync(slotPath, original);
   const entries = original.trimEnd().split('\n').map((line) => JSON.parse(line));
   const giant = { ...entries.find((entry) => entry.type === 'message'), id: 'big00001', parentId: entries.at(-1).id };
@@ -222,23 +241,21 @@ test('真实 Host：停止后只读已登记原件，恢复与独立新建隔离
   renameSync(slotPath, moved);
   symlinkSync(moved, slotPath);
   const linked = await listedSlot(fresh, f, generation, slot.slot_id);
-  assert.equal('session_name' in linked || 'last_activity_at' in linked, false);
+  assert.equal('session_name' in linked || 'created_at' in linked, false);
   rmSync(slotPath);
   writeFileSync(slotPath, original);
   const substituted = await listedSlot(fresh, f, generation, slot.slot_id);
-  assert.equal('session_name' in substituted || 'last_activity_at' in substituted, false);
+  assert.equal('session_name' in substituted || 'created_at' in substituted, false);
   rmSync(slotPath);
   renameSync(moved, slotPath);
   assert.equal((await f.cli('status')).active_workers, 0);
 
-  const beforeResume = Date.now();
   const { slot: resumed } = await control(fresh, f, generation, 'resume_slot', { slot_id: slot.slot_id, session_id: slot.session_id });
   const resumedList = await listedSlot(fresh, f, generation, slot.slot_id);
-  assert.equal(resumedList.session_name, name);
-  assert.ok(resumedList.last_activity_at >= beforeResume && resumedList.last_activity_at <= Date.now());
+  assert.partialDeepStrictEqual(resumedList, { session_name: name, created_at: createdAt });
   const future = new Date(Date.now() + 60_000);
   utimesSync(slotPath, future, future);
-  assert.equal((await listedSlot(fresh, f, generation, slot.slot_id)).last_activity_at, fileTime(slotPath));
+  assert.equal((await listedSlot(fresh, f, generation, slot.slot_id)).created_at, createdAt);
   const ready = await hello(fresh, f, resumed);
   assert.equal(ready.session_name, name);
   await hello(observer, f, resumed, 'observing-original');
@@ -252,7 +269,9 @@ test('真实 Host：停止后只读已登记原件，恢复与独立新建隔离
   assert.equal(nextSlot.session_id, independent.session_id);
   assert.equal(nextSlot.runtime_instance_id, independent.runtime_instance_id);
   assert.equal('session_name' in nextSlot, false);
-  assert.ok(nextSlot.last_activity_at >= beforeStart && nextSlot.last_activity_at <= Date.now());
+  assert.ok(nextSlot.created_at >= beforeStart && nextSlot.created_at <= Date.now());
+  assert.ok(nextSlot.created_at > createdAt);
+  assert.deepEqual((await control(fresh, f, generation, 'list_slots')).items.map((item) => item.slot_id), [independent.slot_id, slot.slot_id]);
   const newPath = f.state().slots.find((item) => item.slot_id === independent.slot_id).sessionPath;
   assert.notEqual(newPath, slotPath);
   assert.equal(existsSync(newPath), false);
@@ -283,6 +302,21 @@ test('真实 Host：停止后只读已登记原件，恢复与独立新建隔离
   assert.equal(readFileSync(newPath, 'utf8'), independentOriginal);
   assert.equal(readFileSync(slotPath, 'utf8'), original);
   assert.equal((await f.cli('status')).active_workers, 2);
+  assert.deepEqual(await host.stop(), [0, null]);
+  await f.host();
+  await eventually(async () => {
+    const status = await f.cli('status');
+    return status.relay_online && status.active_workers === 2;
+  }, 15_000);
+  const restartedOwner = await connectOwner(t, f);
+  const restarted = (await control(restartedOwner.owner, f, restartedOwner.generation, 'list_slots')).items;
+  assert.deepEqual(restarted.map(({ slot_id, created_at }) => [slot_id, created_at]), [
+    [independent.slot_id, nextSlot.created_at], [slot.slot_id, createdAt],
+  ]);
+  assert.notEqual(restarted[0].runtime_instance_id, independent.runtime_instance_id);
+  assert.notEqual(restarted[1].runtime_instance_id, restored.runtime_instance_id);
+  assert.equal(readFileSync(slotPath, 'utf8'), original);
+  assert.equal(readFileSync(newPath, 'utf8'), independentOriginal);
 });
 
 test('真实 Worker：握手读取扩展设置的原生名称，原生非法展示名广播为缺省', async (t) => {
@@ -342,7 +376,7 @@ test('离线列表单页只核验一次同卷，且保留逐文件身份检查�
   const request = { type: 'list_slots', request_id: 'request', channel_id: 'channel', control_version: 1 };
   const first = await executeControl(ctx, owner, request);
   assert.deepEqual(first.result.items.flatMap(({ session_name }) => session_name ? [session_name] : []).sort(), ['One', 'Two']);
-  assert.deepEqual(first.result.items.filter((slot) => slot.last_activity_at !== undefined).map((slot) => slot.session_name).sort(), ['One', 'Two']);
+  assert.deepEqual(first.result.items.filter((slot) => slot.created_at !== undefined).map((slot) => slot.session_name).sort(), ['One', 'Two']);
   assert.equal(lookups, 1);
   const original = first.result.items.find((slot) => slot.session_name === 'One');
   store.update((draft) => {
@@ -353,13 +387,25 @@ test('离线列表单页只核验一次同卷，且保留逐文件身份检查�
   volume = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   const second = await executeControl(ctx, owner, { ...request, request_id: 'second' });
   assert.ok(second.result.items.every((slot) => !('session_name' in slot)));
-  assert.equal(second.result.items.find((slot) => slot.slot_id === original.slot_id).last_activity_at, undefined);
-  assert.equal(second.result.items.filter((slot) => slot.last_activity_at !== undefined).length, 1);
+  assert.equal(second.result.items.find((slot) => slot.slot_id === original.slot_id).created_at, undefined);
+  assert.equal(second.result.items.filter((slot) => slot.created_at !== undefined).length, 1);
   assert.equal(lookups, 2);
   ctx.unavailableProjects.add(original.project_id);
   const gated = await executeControl(ctx, owner, { ...request, request_id: 'gated' });
-  assert.ok(gated.result.items.every((slot) => !('last_activity_at' in slot) && !('session_name' in slot)));
+  assert.ok(gated.result.items.every((slot) => !('created_at' in slot) && !('session_name' in slot)));
   assert.equal(lookups, 2);
+
+  ctx.unavailableProjects.clear();
+  const target = second.result.items.find((slot) => slot.created_at !== undefined);
+  const { sessionPath } = store.state.slots.find((slot) => slot.slot_id === target.slot_id);
+  // 排序预检通过后、名称阶段返回前替换同路径文件，不能发布旧身份读到的时间。
+  supervisor.slotSessionNames = async () => {
+    renameSync(sessionPath, `${sessionPath}.saved`);
+    writeFileSync(sessionPath, readFileSync(`${sessionPath}.saved`));
+    return new Map();
+  };
+  const replaced = await executeControl(ctx, owner, { ...request, slot_ids: [target.slot_id] });
+  assert.equal('created_at' in replaced.result.items[0], false);
 });
 
 test('list_slots 只为已授权请求的返回页读取名称', async () => {
@@ -370,7 +416,7 @@ test('list_slots 只为已授权请求的返回页读取名称', async () => {
   }));
   const ctx = {
     accepting: () => true, unavailableProjects: new Set(), store: { state: { slots: [...slots].reverse(), owners: [{ publicKey: owner }] } },
-    supervisor: { slotActivityTimes: () => new Map(), slotSessionNames: async (page, canRead) => new Map(page.filter(canRead).map((slot) => {
+    supervisor: { slotCreationTimes: async () => new Map(), slotSessionNames: async (page, canRead) => new Map(page.filter(canRead).map((slot) => {
       calls.push(slot.slot_id); return [slot.slot_id, 'Named'];
     })) },
   };

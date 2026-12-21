@@ -17,8 +17,9 @@ import {
   canonicalizeSessionFile,
   fileIdentityOf,
   isRegisteredProjectDirectory,
-  readSessionMtime,
+  readSessionCreatedAt,
   type SessionFile,
+  type SlotCreationTime,
 } from './supervisor-paths.js';
 import {
   PUSH_BYTES,
@@ -62,6 +63,7 @@ export type SupervisorOptions = {
   persistentIdentities?: PersistentIdentities;
 };
 
+type PlanMessage = Extract<WorkerMessage, { type: 'plan' }>;
 type ReadyMessage = Extract<WorkerMessage, { type: 'ready' }>;
 
 type Runtime = {
@@ -85,9 +87,9 @@ type Runtime = {
   disposedSeen: boolean;
   failedCode?: WorkerFailureCode;
   abortReason?: Error;
-  plan: Deferred<{ sessionPath: string }>;
+  plan: Deferred<PlanMessage>;
   ready: Deferred<ReadyMessage>;
-  session: { id: string; path: string | undefined; startedAt: number };
+  session: { id: string; path: string | undefined; pendingCreatedAt?: number };
   sessionName?: { sessionId: string; name: string };
   /** 每个 runtime 同时只允许一个 push 在途，与 task 输出独立。 */
   push?: { id: string; ownerId: string };
@@ -202,26 +204,31 @@ export class Supervisor {
     return this.journal.operationResult(operation);
   }
 
-  slotActivityTimes(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Map<string, number> {
-    const times = new Map<string, number>();
+  async slotCreationTimes(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Promise<Map<string, SlotCreationTime>> {
+    const times = new Map<string, SlotCreationTime>();
     if (this.shuttingDown) return times;
-    const projects = new Map(this.store.state.projects.map((project) => [project.project_id, project]));
+    const state = this.store.state;
+    const projects = new Map(state.projects.map((project) => [project.project_id, project]));
     const available = new Map<string, boolean>();
+    const authorized = (slot: Slot) => !this.shuttingDown && canRead(slot) && (state === this.store.state || this.slotReadCurrent(slot));
     for (const slot of slots) {
-      if (slot.state === 'unknown' || !canRead(slot)) continue;
+      if (slot.state === 'unknown' || !slot.sessionPath || !authorized(slot)) continue;
       const runtime = this.runtimes.get(slot.slot_id);
-      const session = LIVE_STATES.has(slot.state) && runtime && runtime.phase !== 'dead' &&
-        runtime.runtimeId === slot.runtime_instance_id && runtime.session.id === slot.session_id ? runtime.session : undefined;
-      if (!session && (!slot.sessionPath || !slot.fileIdentity)) continue;
+      const pending = LIVE_STATES.has(slot.state) && runtime && runtime.phase !== 'dead' &&
+        runtime.runtimeId === slot.runtime_instance_id && runtime.session.id === slot.session_id && runtime.session.path === slot.sessionPath
+        ? runtime.session.pendingCreatedAt : undefined;
+      if (pending === undefined && !slot.fileIdentity) continue;
       const project = projects.get(slot.project_id);
       if (!project) continue;
       const projectAvailable = available.get(slot.project_id) ?? isRegisteredProjectDirectory(project);
       available.set(slot.project_id, projectAvailable);
       if (!projectAvailable) continue;
-      const fileTime = readSessionMtime(slot, this.sessionsRoot, session !== undefined && session.path === slot.sessionPath);
-      const start = session && session.startedAt >= 0 ? session.startedAt : undefined;
-      if (fileTime !== undefined || start !== undefined) times.set(slot.slot_id, Math.max(fileTime ?? 0, start ?? 0));
+      const creation = await readSessionCreatedAt(slot, this.sessionsRoot, pending, () => authorized(slot));
+      if (creation) times.set(slot.slot_id, { milliseconds: creation.milliseconds,
+        isCurrent: () => isRegisteredProjectDirectory(project) && creation.isCurrent() });
     }
+    // 读取不同原件之间可能发生撤销或切换，旧排序键不再参与本次分页。
+    for (const slot of slots) if (times.has(slot.slot_id) && !authorized(slot)) times.delete(slot.slot_id);
     return times;
   }
 
@@ -248,7 +255,8 @@ export class Supervisor {
   private slotReadCurrent(slot: Slot): boolean {
     const current = this.store.state.slots.find((candidate) => candidate.slot_id === slot.slot_id);
     return !this.shuttingDown && current !== undefined && current.state === slot.state && current.session_id === slot.session_id &&
-      current.project_id === slot.project_id && current.sessionPath === slot.sessionPath && current.fileIdentity === slot.fileIdentity &&
+      current.project_id === slot.project_id && current.runtime_instance_id === slot.runtime_instance_id &&
+      current.sessionPath === slot.sessionPath && current.fileIdentity === slot.fileIdentity &&
       ((current.persistentFileIdentity === undefined && slot.persistentFileIdentity === undefined) ||
         samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity));
   }
@@ -497,7 +505,7 @@ export class Supervisor {
       disposedSeen: false,
       plan: deferred(),
       ready: deferred(),
-      session: { id: plan.sessionId, path: undefined, startedAt: Date.now() },
+      session: { id: plan.sessionId, path: undefined },
     };
     child.on('message', (message) => {
       if (this.runtimes.get(plan.slotId) === runtime) this.handleWorkerMessage(runtime, message);
@@ -529,6 +537,9 @@ export class Supervisor {
     const claim = this.claimSessionFile(plan, planned.sessionPath, runtime);
     this.journal.persistClaim(plan.slotId, runtime.runtimeId, claim);
     runtime.session.path = claim.path;
+    if (plan.operation === 'start_slot' && claim.identity === undefined && planned.created?.sessionId === plan.sessionId) {
+      runtime.session.pendingCreatedAt = planned.created.milliseconds;
+    }
     if (!sendToWorker(runtime.child, { type: 'grant', sessionPath: claim.path })) {
       throw new DeckError('runtime_error');
     }
@@ -647,7 +658,7 @@ export class Supervisor {
     }
     switch (message.type) {
       case 'plan':
-        runtime.plan.resolve({ sessionPath: message.sessionPath });
+        runtime.plan.resolve(message);
         break;
       case 'ready':
         runtime.ready.resolve(message);
@@ -814,7 +825,7 @@ export class Supervisor {
         reply.cwd = updated.workspaceLease.workspace.cwd;
       }
       if (message.request.action === 'activate') {
-        runtime.session = { id: updated.session_id, path: updated.sessionPath, startedAt: Date.now() };
+        runtime.session = { id: updated.session_id, path: updated.sessionPath };
         runtime.sessionName = undefined;
         this.emitEndpoint(runtime.slotId);
       }

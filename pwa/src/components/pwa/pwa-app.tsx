@@ -35,6 +35,7 @@ import { MessageList } from "@/components/pwa/message-list";
 import { PublishedFilesProvider } from "./published-files-context";
 import { ToolDetailsProvider } from "./tool-details-context";
 import { SessionStatusController } from "@/lib/pwa/session-status";
+import { readTimelinePreview, type TimelinePreview } from "@/lib/pwa/timeline-reading-window";
 import { ToolDetailsController } from "@/lib/pwa/tool-details";
 import { PersistentToolDetailsCache } from "@/lib/pwa/tool-details-cache";
 import { useSessionFiles } from "./use-session-files";
@@ -836,7 +837,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [endpoints, completedEndpointIds]);
   const wireOwnerId = identity ? publicKeyToRelayId(identity.publicKey) : null;
   const offlineSlots = useOfflineHistorySlots(startupState === "ready", refreshHistory);
-  const unified = useUnifiedSessions({ relay: controlRelay?.ownerId === wireOwnerId ? controlRelay : null, devices, onlineDevices, histories: historySessions, offlineSlots, completedEndpoints: groupedCompletions });
+  const unified = useUnifiedSessions({ relay: controlRelay?.ownerId === wireOwnerId ? controlRelay : null, devices, onlineDevices, histories: historySessions, onHistoryCreatedAtSaved: refreshHistory, offlineSlots, completedEndpoints: groupedCompletions });
   const { online: onlineSessions, offline: offlineSessions, refresh: refreshSlots, deviceReads, getControlClient, beginStop, blocksSessionWrites } = unified;
   useLayoutEffect(() => {
     blocksWritesRef.current = (target) => {
@@ -977,6 +978,18 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (status === "error" && token === historyLoadTokenRef.current) setHistoryError("Could not read the saved conversation.");
     });
   }, [advanceTimelineEntry, sessionStatusController, clearSessionConnection, openTimelineHistory, operationNotifications, refreshHistory, rememberSessionPosition, resetActions, saveWorkspaceSession]);
+  const preparedPreview = useRef<TimelinePreview | undefined>(undefined);
+  useLayoutEffect(() => { if (!switching) preparedPreview.current = undefined; }, [switching]);
+  const previewTarget = useCallback((row?: UnifiedSession) => {
+    const read = row && deviceReads.get(row.deviceId);
+    return read?.controlReady && !read.slotsLoading && !read.slotError && row?.canStop && row.sessionId && row.endpoint
+      && row.hasLocalHistory && row.slot?.runtime_instance_id === row.endpoint.runtime_instance_id
+      ? { deviceId: row.deviceId, endpointId: row.endpoint.endpoint_id, sessionId: row.sessionId, runtimeInstanceId: row.endpoint.runtime_instance_id } : null;
+  }, [deviceReads]);
+  const prepareSwitch = (row?: UnifiedSession) => {
+    const target = previewTarget(row);
+    preparedPreview.current = target ? readTimelinePreview(target) : undefined;
+  };
   const openLiveEndpoint = useCallback((deviceId: string, endpointId: string, { keepOptimisticTimeline = false } = {}) => {
     if (liveTarget?.deviceId === deviceId && liveTarget.endpointId === endpointId && !exitedEndpoint) return;
     if (!keepOptimisticTimeline) advanceTimelineEntry();
@@ -984,18 +997,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     clearSessionConnection();
     resetWorkspaceSelection();
     // 仅采用当前控制代次核对过且与发现运行代一致的槽位。预览不设置在线身份。
-    const read = deviceReads.get(deviceId);
     const row = onlineRowsRef.current.find(item => item.deviceId === deviceId && item.endpoint?.endpoint_id === endpointId);
-    const preview = !keepOptimisticTimeline && read?.controlReady && !read.slotsLoading && !read.slotError
-      && row?.canStop && row.sessionId && row.endpoint && row.hasLocalHistory
-      && row.slot?.runtime_instance_id === row.endpoint.runtime_instance_id
-      ? { deviceId, endpointId, sessionId: row.sessionId, runtimeInstanceId: row.endpoint.runtime_instance_id } : null;
-    switchLiveTimeline(preview);
+    switchLiveTimeline(keepOptimisticTimeline ? null : previewTarget(row), preparedPreview.current);
+    preparedPreview.current = undefined;
     clearModelThinkingLevels();
     if (onlineRef.current) setConnection("connecting");
     setLiveTarget({ deviceId, endpointId });
     if (exitedEndpoint) setSessionRestartToken((token) => token + 1);
-  }, [advanceTimelineEntry, clearSessionConnection, clearModelThinkingLevels, deviceReads, exitedEndpoint, liveTarget, onlineRef, rememberSessionPosition, resetWorkspaceSelection, switchLiveTimeline]);
+  }, [advanceTimelineEntry, clearSessionConnection, clearModelThinkingLevels, exitedEndpoint, liveTarget, onlineRef, previewTarget, rememberSessionPosition, resetWorkspaceSelection, switchLiveTimeline]);
   const openOfflineRow = useCallback((row: UnifiedSession) => {
     if (row.history) { openHistory(row.history); return; }
     advanceTimelineEntry();
@@ -1019,7 +1028,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (cancelled || !startupSelectionPending.current) return;
       startupSelectionPending.current = false;
       const saved = [...onlineSessions, ...offlineSessions].find((row) => row.key === startupSessionKey);
-      const candidate = saved ?? onlineSessions.filter((row) => row.endpoint).toSorted((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b.key))[0];
+      const candidate = saved ?? onlineSessions.find((row) => row.endpoint);
       if (candidate?.endpoint) openLiveEndpoint(candidate.deviceId, candidate.endpoint.endpoint_id);
       else if (candidate) openOfflineRow(candidate);
     });
@@ -2296,6 +2305,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (navigationSourceRef.current !== navigationSource) return;
     if (selectedViewKey === row.key || row.endpoint && findRuntimeRow(row) && !exitedEndpoint) { restoreSwitchOut(); return; }
     leaveLaunch();
+    // 移动端在抽屉退场开始时已预读；桌面改选只保留最后一行。
+    if (!coldLaunch && !attachmentComposer.snapshot().active && !fileController.snapshot().active
+        && (!isSwitchPending() || preparedPreview.current?.target.endpointId !== row.endpointId
+          || preparedPreview.current?.target.deviceId !== row.deviceId)) prepareSwitch(row);
     navigate(() => {
       if (row.endpoint) openLiveEndpoint(row.deviceId, row.endpoint.endpoint_id);
       else openOfflineRow(row);
@@ -2437,6 +2450,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const skeletonVisible = useDelayedVisibility(mainLoading);
   // 加载延迟与最短展示期只属于当前会话，不延续到接管的新会话。
   const sessionSkeletonVisible = useDelayedVisibility(sessionLoading, undefined, undefined, timelineEntryGeneration);
+  const statusView = selectedHistory || exitedDisplay ? { kind: "offline" as const }
+    : sessionOnline && !shownLiveSession && connection === "connecting" ? { kind: "loading" as const } : sessionStatusView;
+  const showStatusLoading = useDelayedVisibility(statusView.kind === "loading", undefined, 0, timelineEntryGeneration);
   // 未打开会话时（没有在线 Pi、等待选择或等待快照），标题区与连接提示条只反映 Relay 与网络；没有可连接的 Pi 不是连接故障。
   const liveSessionShown = !coldLaunch && selectedHistory === null && !stopPending && !detachedLive && Boolean(activeDevice && displayEndpoint);
   const recoveryFailed = catchupFailed && !catchingUp;
@@ -2586,10 +2602,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const discovered = onlineDevices.get(row.deviceId);
     if (!row.canStop || row.liveness !== "online" || row.stopPending || row.slotId === undefined || row.sessionId === undefined
       || !row.slot?.runtime_instance_id || row.endpoint?.endpoint_id !== row.slotId || row.endpoint.runtime_instance_id !== row.slot.runtime_instance_id
-      || !discovered || launcher.busy || launchAttempt || switching || blocksSessionWrites({ deviceId: row.deviceId,
+      || !discovered || launcher.busy || launchAttempt || blocksSessionWrites({ deviceId: row.deviceId,
         endpointId: row.slotId, runtimeInstanceId: row.slot.runtime_instance_id, sessionId: row.sessionId })) return null;
     if (findRuntimeRow(row) && ((pendingAction?.action === "session_message_withdraw" ? blockingSessionAction(pendingAction) : pendingAction)
-      || stopRequest || !currentLiveSessionOnline || row.sessionId !== liveSession?.sessionId)) return null;
+      || stopRequest || verifiedLiveSessionId !== undefined && row.sessionId !== verifiedLiveSessionId)) return null;
     return { deviceId: row.deviceId, endpointId: row.slotId, runtimeInstanceId: row.slot.runtime_instance_id,
       sessionId: row.sessionId, generation: relayConnectionGeneration, controlRuntimeId: discovered.controlRuntimeId };
   };
@@ -2611,7 +2627,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     onSwitchIntent: (target) => {
       if (!switchesTo(target)) return;
       leaveLaunch();
-      if (!coldLaunch) beginSwitchOut();
+      if (!coldLaunch) {
+        if (target.kind === "chat" && target.key) prepareSwitch(onlineSessions.find(row => row.key === target.key));
+        beginSwitchOut();
+      }
     },
     onRename: (device) => { setRenameFocusOrigin(focusedElement()); setRenameDevice(device); },
     onRemove: (device) => requestConfirmation({ kind: "remove-pairing", label: displayDevice(device), device }),
@@ -2623,14 +2642,15 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       canRename: (row) => renameScopeForRow(row) !== null,
       onRename: (row, origin) => {
         const scope = renameScopeForRow(row);
-        if (scope && canWriteSessionName(scope)) setRenameSession({ scope, origin, initialName: row.sessionName ?? "" });
+        if (scope && (!findRuntimeRow(row) || currentLiveSessionOnline && row.sessionId === liveSession?.sessionId)
+          && canWriteSessionName(scope)) setRenameSession({ scope, origin, initialName: row.sessionName ?? "" });
       },
       onRefresh: () => { void refreshSlots(); void refreshHistory(); },
       onMoreSlots: (deviceId) => { void unified.loadMoreSlots(deviceId); },
     },
   };
   const computerName = activeDevice ? displayDevice(activeDevice) : t.navigation.fallbackLabel;
-  const titleRow = selectedRow ?? offlineRow;
+  const titleRow = selectedRow ?? offlineRow ?? (verifiedLiveSessionId === undefined ? runtimeRow : undefined);
   const titleRowObservation = titleRow ? rowObservation(titleRow) : undefined;
   const activeTitle = titleRow ? (titleRowObservation ? titleRowObservation.name : titleRow.sessionName) || titleRow.fallbackTitle
     : liveObservation?.name || (selectedHistory ? selectedHistory.name?.trim() || selectedHistory.sessionId.slice(0, 8)
@@ -2847,7 +2867,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         ? <WorkspaceSkeleton visible={skeletonVisible} />
         : devices.length === 0 ? <UnpairedWorkspace onPair={openPairing} /> : freshWorkspace;
   const sessionStatus = !coldLaunch && (selectedHistory || !stopPending && !detachedLive && activeDevice && displayEndpoint)
-    ? { view: selectedHistory || exitedDisplay ? { kind: "offline" as const } : sessionStatusView, title: titleBar.title,
+    ? { view: statusView, preparing: statusView.kind === "loading" && !showStatusLoading, title: titleBar.title,
       providerBinding: selectedHistory ? undefined : pmBinding, providerChannel: pm.channel, providerModel: currentModel?.name ?? currentModel?.id,
       quotaSource: !selectedHistory && connection === 'online' && !settingsRoute.open ? pm.quotaSource : undefined,
       ...(workspace?.kind === "worktree"

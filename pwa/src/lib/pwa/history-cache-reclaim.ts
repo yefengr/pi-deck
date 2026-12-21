@@ -75,7 +75,9 @@ export class HistoryCacheSweep {
       const latest = await inspectManagedHistory(row);
       if (!latest.usable || latest.splitCheckpoint || latest.revision !== stamp.revision || !this.current() || !valid()) return false;
       // 只留 Host 返回的槽位信息供离线定位，不能把历史预览或恢复权限写进清单。
-      await db.slots.put({ ...slot, deviceId: row.deviceId, id: makePwaEndpointId(row.deviceId, row.endpointId), updatedAt: Date.now() });
+      const createdAt = slot.created_at ?? candidate.createdAt;
+      await db.slots.put({ ...slot, ...(createdAt === undefined ? {} : { created_at: createdAt }),
+        deviceId: row.deviceId, id: makePwaEndpointId(row.deviceId, row.endpointId), updatedAt: Date.now() });
       await clearScope(row);
       // 撤权、切换或到期必须回滚整笔删除。活页登记持有事务锁，落盘文字单独复核。
       if ((await protections())(row) || !this.current() || !valid()) throw new Error("Stale history cache proof");

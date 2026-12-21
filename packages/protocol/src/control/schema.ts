@@ -147,7 +147,7 @@ export const slotSummarySchema = z
     session_name: displayNameSchema.optional(),
     workspace: workspaceSummarySchema.optional(),
     source_session_id: uuidSchema.optional(),
-    last_activity_at: safeIntegerSchema.optional(),
+    created_at: safeIntegerSchema.optional(),
   })
   .superRefine((slot, ctx) => {
     if (slot.source_session_id === slot.session_id) {

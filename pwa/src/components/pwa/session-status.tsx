@@ -1,19 +1,19 @@
 import type { ProviderBinding } from "@pi-deck/protocol/control";
 import { GitBranch } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
 import { useI18n } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 import { ProviderQuotaSection } from "./provider-quota-section";
 import { useProviderQuotaCardVisibility, type ProviderQuotaSource } from "./provider-quota";
 
-export type SessionStatusProps = { view: SessionStatusView; title: string; deviceName?: string | null; cwd?: string | null; worktree?: string; providerBinding?: ProviderBinding; providerModel?: string; providerChannel?: string; quotaSource?: ProviderQuotaSource };
+export type SessionStatusProps = { view: SessionStatusView; preparing?: boolean; title: string; deviceName?: string | null; cwd?: string | null; worktree?: string; providerBinding?: ProviderBinding; providerModel?: string; providerChannel?: string; quotaSource?: ProviderQuotaSource };
 
 // 调用方每次渲染都会新建 props 对象；按字段比较，内容不变时 usePresence 不必为同步保留值再渲染一次。
 function sameStatus(left: SessionStatusProps, right: SessionStatusProps): boolean {
   // 非实时状态只有类型，没有数据（离线视图也是每次新建的对象），按类型比较即可。
   const sameView = left.view === right.view || (left.view.kind !== "ready" && left.view.kind === right.view.kind);
-  return sameView && left.title === right.title && left.deviceName === right.deviceName && left.cwd === right.cwd && left.providerBinding === right.providerBinding && left.providerModel === right.providerModel && left.providerChannel === right.providerChannel && left.worktree === right.worktree && left.quotaSource === right.quotaSource;
+  return sameView && left.preparing === right.preparing && left.title === right.title && left.deviceName === right.deviceName && left.cwd === right.cwd && left.providerBinding === right.providerBinding && left.providerModel === right.providerModel && left.providerChannel === right.providerChannel && left.worktree === right.worktree && left.quotaSource === right.quotaSource;
 }
 
 /** 只对外壳做淡出；状态切换原位替换，不保留过期数值或叠加占位文案。 */
@@ -22,11 +22,21 @@ export function SessionStatusCard({ status }: { status?: SessionStatusProps }) {
   const presence = usePresence(status ?? null, sameStatus);
   const [surface, setSurface] = useState<HTMLElement | null>(null);
   const quotaVisible = useProviderQuotaCardVisibility(surface, Boolean(status?.quotaSource));
+  // 分支、分组和扩展行数不固定。交接只保留外壳尺寸，不挂载旧会话的数值和订阅。
+  useLayoutEffect(() => {
+    if (!surface || status?.view.kind !== "ready") return;
+    const observer = new ResizeObserver(([entry]) => {
+      surface.style.setProperty("--pwa-status-ready-height", `${entry.borderBoxSize[0].blockSize}px`);
+    });
+    observer.observe(surface, { box: "border-box" });
+    return () => observer.disconnect();
+  }, [surface, status?.view.kind]);
   if (!presence.rendered) return null;
   const content = status ?? (presence.rendered.view.kind !== "ready" ? presence.rendered : undefined);
-  return <aside ref={setSurface} className="pwa-session-status-card pwa-presence" aria-label={t.sessionStatus.title} {...presenceProps(presence)}>
+  return <aside ref={setSurface} className="pwa-session-status-card pwa-presence" aria-label={t.sessionStatus.title}
+    aria-busy={status?.view.kind === "loading" || undefined} {...presenceProps(presence)}>
     <h2>{t.sessionStatus.title}</h2>
-    {content ? <SessionStatusContent {...content} quotaVisible={quotaVisible} /> : null}
+    {content && !content.preparing ? <SessionStatusContent {...content} quotaVisible={quotaVisible} /> : null}
   </aside>;
 }
 

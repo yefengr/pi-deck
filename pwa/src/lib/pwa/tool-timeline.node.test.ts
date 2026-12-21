@@ -3,7 +3,6 @@ import { decodeServerFrameV2, encodeServerFrameV2 } from "../pi-deck/protocol-v2
 import type { ServerFrame, TimelineEvent } from "@pi-deck/protocol/session";
 import { TimelineRuntime, type TimelineScope } from "./timeline-runtime";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
-import { TOOL_MIN_RUNNING_MS } from "./stream-structure-gate";
 import { projectTimeline } from "./timeline-presentation";
 import { preserveToolInline, hasCompleteToolInline } from "./tool-details-inline";
 import { mergeTimelineRecords } from "./timeline-store";
@@ -21,8 +20,7 @@ test("summary wire reaches PWA without inline arguments or result and settles in
   const buffer = new StreamDisplayBuffer();
   buffer.ingest(receive(runtime, partial()).items);
   buffer.ingest(receive(runtime, partial("entry-b")).items);
-  buffer.ingest(receive(runtime, { protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "generation", target_channel_id: "channel", event }).items);
-  const settled = buffer.advance(TOOL_MIN_RUNNING_MS).items;
+  const { items: settled } = buffer.ingest(receive(runtime, { protocol_version: 2, type: "timeline_event", session_id: "session", leaf_id: "generation", target_channel_id: "channel", event }).items);
   expect(settled.filter(item => item.kind === "partial")).toEqual([expect.objectContaining({ partial: expect.objectContaining({ tool_ref: { call_entry_id: "entry-b", tool_call_id: "call" } }) })]);
   expect(settled).toContainEqual({ kind: "event", event });
   expect(event).not.toHaveProperty("args"); expect(event).not.toHaveProperty("result");

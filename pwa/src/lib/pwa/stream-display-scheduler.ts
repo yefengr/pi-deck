@@ -5,7 +5,7 @@ import type { TimelineViewItem } from "./timeline-runtime";
 const FALLBACK_FRAME_MS = 16;
 /** rAF 提交的最小间隔：60Hz 每帧提交，120Hz 隔帧提交，限制 Markdown 渲染频率。 */
 const MIN_FRAME_INTERVAL_MS = 12;
-/** pending：显示是否仍落后于权威快照（文字未放完、新行排队或工具保持运行态）。 */
+/** pending：显示是否仍落后于权威快照（文字未放完、新行排队或轮次交接中）。 */
 type PublishDisplay = (items: TimelineViewItem[], realtime: boolean, pending: boolean) => void;
 type FrameHandle = { cancel(): void };
 
@@ -53,9 +53,11 @@ export class StreamDisplayScheduler {
 
   update(items: readonly TimelineViewItem[], reset = false): void {
     if (reset) this.cancel();
-    const wasPending = this.buffer.hasPending();
-    const change = reset ? this.buffer.reset(items) : this.buffer.ingest(items);
-    if (!wasPending && change.hasPending) this.advancedAt = performance.now();
+    // 排空后没有调度帧；两次更新之间的空闲时间也计入新行间隔，但不能用来快进刚到的正文。
+    const now = performance.now();
+    const idle = !reset && !this.buffer.hasPending();
+    const change = reset ? this.buffer.reset(items) : this.buffer.ingest(items, idle ? now - this.advancedAt : 0);
+    if (idle) this.advancedAt = now;
     this.dirty ||= change.shouldRender;
     if (this.hidden) return;
     if (reset || change.urgent) {

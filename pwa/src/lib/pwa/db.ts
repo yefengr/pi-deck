@@ -82,6 +82,8 @@ export type PwaTimelineSessionRecord = {
   /** 该会话在线时 Pi 最后报告的模型与思考级别，供只读历史显示；不建索引，无需升级版本。 */
   model?: string;
   thinking?: string;
+  /** 来自匹配槽位的 Pi 会话创建时间；不建索引，不参与 LRU。 */
+  createdAt?: number;
   startedAt: number;
   updatedAt: number;
   eventCount: number;

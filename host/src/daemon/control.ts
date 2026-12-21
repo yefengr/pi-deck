@@ -49,8 +49,9 @@ async function listSlots(ctx: ControlContext, owner: string, request: Extract<Co
   const after = readSlotCursor(snapshot, request.cursor);
   const canRead = (slot: Slot) => ctx.accepting() && !ctx.unavailableProjects.has(slot.project_id) &&
     ctx.store.state.owners.some((record) => record.publicKey === owner);
-  const activity = ctx.supervisor.slotActivityTimes(snapshot, canRead);
-  const result = pageSlots(snapshot, activity, after);
+  const creation = await ctx.supervisor.slotCreationTimes(snapshot, canRead);
+  assertControlOwner(ctx, owner);
+  const result = pageSlots(snapshot, creation, after);
   const names = await ctx.supervisor.slotSessionNames(result.items, canRead);
   assertControlOwner(ctx, owner);
   const visible = result.items.filter((slot) => slot.workspace?.kind === 'worktree' && canRead(slot));
@@ -62,15 +63,15 @@ async function listSlots(ctx: ControlContext, owner: string, request: Extract<Co
     const summary = slotSummary(source);
     if (summary.workspace?.kind === 'worktree' && ctx.supervisor.worktrees.busy(source)) summary.workspace.busy = true;
     const name = names.get(slot.slot_id);
-    const time = activity.get(slot.slot_id);
-    if ((name === undefined && time === undefined) || ctx.unavailableProjects.has(slot.project_id)) return summary;
+    const created = creation.get(slot.slot_id);
+    if ((name === undefined && created === undefined) || ctx.unavailableProjects.has(slot.project_id)) return summary;
     if (!current || current.state === 'unknown' || current.session_id !== slot.session_id || current.project_id !== slot.project_id ||
         current.runtime_instance_id !== slot.runtime_instance_id || current.sessionPath !== slot.sessionPath ||
         current.fileIdentity !== slot.fileIdentity) return summary;
-    const activityCurrent = time !== undefined && projects.some((project) => project.project_id === slot.project_id) &&
+    const createdCurrent = created !== undefined && projects.some((project) => project.project_id === slot.project_id) &&
       ((current.persistentFileIdentity === undefined && slot.persistentFileIdentity === undefined) ||
-        samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity));
-    return { ...summary, ...(name !== undefined ? { session_name: name } : {}), ...(activityCurrent ? { last_activity_at: time } : {}) };
+        samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity)) && created.isCurrent();
+    return { ...summary, ...(name !== undefined ? { session_name: name } : {}), ...(createdCurrent ? { created_at: created.milliseconds } : {}) };
   }) };
 }
 

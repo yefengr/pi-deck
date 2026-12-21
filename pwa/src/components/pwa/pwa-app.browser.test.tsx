@@ -719,12 +719,16 @@ test.each(["success before handshake", "failure with live draft"] as const)("opt
     const status = screen.getByRole("button", { name: "Session status", exact: true });
     await expect.element(status).toBeVisible();
     const onlineRow = screen.getByTestId("chat-session-row");
+    const menu = onlineRow.getByRole("button", { name: "Session actions", exact: true });
+    await menu.click();
     if (mode === "success before handshake") {
-      await onlineRow.getByRole("button", { name: "Stop instance", exact: true }).click();
-    } else {
-      await onlineRow.getByRole("button", { name: "Session actions", exact: true }).click();
-      await screen.getByRole("menuitem", { name: "Stop instance", exact: true }).click();
+      // 菜单不随握手重排，当前会话尚未核实前也不允许进入重命名。
+      await screen.getByRole("menuitem", { name: "Rename session", exact: true }).click();
+      await expect.poll(() => document.querySelector(".pwa-peer-menu-panel")).toBeNull();
+      expect(screen.getByRole("dialog", { name: "Rename session", exact: true }).query()).toBeNull();
+      await menu.click();
     }
+    await screen.getByRole("menuitem", { name: "Stop instance", exact: true }).click();
     await expect.element(status).not.toBeInTheDocument();
     const { route, request } = await waitForControl(({ request }) => request.type === "stop_slot");
     const row = screen.getByTestId("chat-session-row");
@@ -2114,6 +2118,54 @@ test("auto-enters the only online session, then stays in a new draft without sta
     expect(harness.channels).toHaveLength(1);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
   } finally { await screen.unmount(); }
+});
+
+test("an online handoff preserves the menu and status shell and shows the named cached target before hello", async () => {
+  await page.viewport(1536, 910);
+  const next = { ...slot, slot_id: OTHER_PROJECT, runtime_instance_id: CURSOR, session_id: NEW_SESSION, session_name: "Build review", created_at: 1 };
+  harness.slots = [{ ...slot, session_name: "First draft", created_at: 2 }, next];
+  await mergeTimelineEvents({ deviceId: DEVICE, endpointId: next.slot_id, sessionId: NEW_SESSION, leafId: null }, [{
+    session_id: NEW_SESSION, leaf_id: null, event_id: "answer", event_seq: 1, group_id: "turn", timestamp: 1,
+    kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Target cached reply" }],
+  }]);
+  const screen = await renderPwa(<PwaApp />);
+  let raf = 0;
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions).toContainEqual([DEVICE]));
+    harness.relays[0].emit("control", { ...discovery(true), endpoints: [...discovery(true).endpoints,
+      { endpoint_id: next.slot_id, runtime_instance_id: CURSOR, metadata: { name: "second", working: true } }] });
+    const first = await waitForHello();
+    readySession(first, true);
+    const id = first.frames.find(frame => frame.type === "session_status_subscribe")!.id;
+    first.emit({ protocol_version: 2, type: "session_status", target_channel_id: first.channelId, session_id: SESSION, leaf_id: null,
+      subscription_id: id, in_reply_to: id, status: { context: null, usage: { input: 111, output: 12, cache_read: 0, cache_write: 0,
+        cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null }, branch: "synthetic", extensions: [] } });
+    sendAssistantRecord(first, SESSION, "Source conversation");
+    await expect.element(screen.getByText("Source conversation", { exact: true })).toBeVisible();
+    const card = document.querySelector<HTMLElement>(".pwa-session-status-card")!;
+    await expect.poll(() => card.textContent).toContain("111");
+    const height = card.getBoundingClientRect().height;
+    const row = screen.getByRole("button", { name: next.session_name, exact: true });
+    const frames = new Set<string>();
+    const sample = () => {
+      const menu = row.query()?.parentElement?.querySelector('[data-testid="chat-session-menu"]');
+      const text = document.querySelector(".pwa-message-list")?.textContent ?? "";
+      const source = text.includes("Source conversation");
+      const title = document.querySelector(".pwa-title-bar-heading")?.textContent ?? "";
+      const target = title.startsWith(next.session_name) && text.includes("Target cached reply")
+        && !card.textContent?.includes("111") && !card.querySelector('[role="status"]');
+      frames.add([menu?.getAttribute("aria-label"), card.getBoundingClientRect().height, source ? "source" : target ? "target" : "invalid"].join(":"));
+    };
+    const observe = () => { sample(); raf = requestAnimationFrame(observe); };
+    observe();
+    await row.click();
+    await waitForHello(1);
+    cancelAnimationFrame(raf);
+    sample();
+    expect(frames).toEqual(new Set([`Session actions:${height}:source`, `Session actions:${height}:target`]));
+    expect(first.closed).toBe(true);
+    await expect.poll(() => card.querySelector('[role="status"]')?.textContent).toBe("Getting status…");
+  } finally { cancelAnimationFrame(raf); await screen.unmount(); }
 });
 
 test.each(["slow", "fast"] as const)("switching between loading sessions gives B its own skeleton timing (%s)", async (mode) => {

@@ -11,6 +11,17 @@ import type { TimelineViewport } from "./use-timeline-viewport";
 
 const RESTORE_SCREENS = 2;
 type Target = TimelinePreviewTarget & { runtimeInstanceId?: string };
+export type TimelinePreview = { target: Target; budget: HistoryReadBudget; events: TimelineEvent[] | Promise<TimelineEvent[]> };
+
+/** 淡出期只读取目标最近的一页；已经读完时，交接可同步取用，不先渲染空列表。 */
+export function readTimelinePreview(target: Target): TimelinePreview {
+  const budget = new HistoryReadBudget();
+  const events = cachedWindow(target, budget).catch(() => []);
+  const preview: TimelinePreview = { target, budget, events };
+  void events.then(rows => { preview.events = rows; });
+  return preview;
+}
+
 type Bookmark = ReadingPosition & { following: false };
 type Landing = { saved: Bookmark; preserve: boolean; head?: number };
 type Pending = { visible: boolean; saved?: ReadingPosition; events: TimelineEvent[] };
@@ -68,11 +79,10 @@ export class TimelineReadingWindow {
     this.followed();
   };
 
-  async preview(target: Target, current: () => boolean, budget: HistoryReadBudget): Promise<TimelineRuntimeChange | null> {
+  preview(target: Target, events: TimelineEvent[]): TimelineRuntimeChange | null {
+    if (!events.length) return null;
     const saved = this.positions.get(positionKey(target));
     if (target.runtimeInstanceId && saved?.runtime && saved.runtime !== target.runtimeInstanceId) return null;
-    const events = await cachedWindow(target, budget).catch(() => []);
-    if (!current() || !events.length) return null;
     const change = this.runtime.showPreview(target, events);
     if (!change) return null;
     this.target = target;

@@ -1,8 +1,9 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor, type AttachmentMetadata, type TimelineEvent } from "../pi-deck/protocol-v2/schema";
-import { getPwaDatabase, openPwaDatabase, type PwaTimelineEventRecord } from "./db";
+import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, type PwaTimelineEventRecord } from "./db";
 import { attachmentMessageKey, projectAttachmentMetadata } from "./timeline-attachments";
 import {
+  backfillTimelineSessionCreation,
   clearScope,
   clearTimelineBranchCheckpoint,
   discardTimelineEventsAfter,
@@ -48,6 +49,7 @@ function record(event: TimelineEvent): PwaTimelineEventRecord {
 beforeEach(async () => {
   await openPwaDatabase();
   await Promise.all([
+    getPwaDatabase().devices.clear(),
     getPwaDatabase().events.clear(),
     getPwaDatabase().sessions.clear(),
   ]);
@@ -182,6 +184,40 @@ test("lists stable history summaries across endpoints and sessions", async () =>
   expect(summaries).toHaveLength(2);
   expect(summaries.map((summary) => summary.endpointId)).toEqual([secondScope.endpointId, scope.endpointId]);
   expect(summaries[0]).toMatchObject({ sessionId: secondScope.sessionId, leafId: secondScope.leafId, eventCount: 1, preview: "second" });
+});
+
+test("only backfills missing creation times on still-paired and unchanged cache generations", async () => {
+  const db = getPwaDatabase();
+  const device = { id: makePwaDeviceId(scope.deviceId), deviceId: scope.deviceId, relayUrl: "ws://127.0.0.1", pairedAt: "2026-01-01" };
+  const id = makeTimelineScopeId(scope);
+  await db.devices.put(device);
+  await mergeTimelineEvents(scope, [userEvent("old", "group", 10)]);
+  const [stale] = await listTimelineSessions();
+  const update = (history: typeof stale, createdAt = 0) => backfillTimelineSessionCreation([{ history, createdAt }]);
+  expect(stale).not.toHaveProperty("createdAt");
+
+  await clearScope(scope);
+  expect(await update(stale)).toBe(false);
+  expect(await db.sessions.get(id)).toBeUndefined();
+  await mergeTimelineEvents(scope, [userEvent("replacement", "group", 20)]);
+  const [current] = await listTimelineSessions();
+  expect(current.cacheGeneration).not.toBe(stale.cacheGeneration);
+  expect(await update(stale)).toBe(false);
+
+  await db.devices.delete(device.id);
+  expect(await update(current)).toBe(false);
+  await db.devices.put(device);
+  const previous = await db.sessions.get(id);
+  expect(await update(current)).toBe(true);
+  expect(await update(current, 99)).toBe(false);
+  expect(await db.sessions.get(id)).toEqual({ ...previous, createdAt: 0 });
+
+  await mergeTimelineEvents(scope, [userEvent("added", "group", 30)]);
+  expect((await listTimelineSessions())[0]).toMatchObject({ createdAt: 0, updatedAt: 30 });
+  await replaceTimelineEvents(scope, [userEvent("replaced", "group", 40)]);
+  db.close();
+  await openPwaDatabase();
+  expect((await listTimelineSessions())[0]).toMatchObject({ createdAt: 0, startedAt: 40, updatedAt: 40 });
 });
 
 test("keeps event-only history records untitled", async () => {

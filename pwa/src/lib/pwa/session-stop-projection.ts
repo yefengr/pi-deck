@@ -18,6 +18,12 @@ export function isStoppedResult(slot: SlotSummary, result: SlotSummary): boolean
     && result.session_id === slot.session_id && result.project_id === slot.project_id;
 }
 
+function withKnownCreation(slot: SlotSummary, previous?: SlotSummary): SlotSummary {
+  if (slot.created_at !== undefined || previous?.created_at === undefined || previous.slot_id !== slot.slot_id
+    || previous.session_id !== slot.session_id || previous.project_id !== slot.project_id) return slot;
+  return { ...slot, created_at: previous.created_at };
+}
+
 /** 每个控制 reader 独立持有；操作句柄不会作用于替换后的 reader。 */
 export class SessionStopProjection {
   private version = 0;
@@ -46,8 +52,9 @@ export class SessionStopProjection {
       || current.runtime_instance_id !== undefined && current.runtime_instance_id !== slot.runtime_instance_id)
       || endpoint && endpoint.runtime_instance_id !== slot.runtime_instance_id) return items;
     if (endpoint) this.residual.set(slot.slot_id, endpoint.runtime_instance_id);
-    this.settled.set(slot.slot_id, { version: ++this.version, slot: result });
-    return current ? items.map((candidate) => candidate === current ? result : candidate) : [...items, result];
+    const stopped = withKnownCreation(withKnownCreation(result, current), slot);
+    this.settled.set(slot.slot_id, { version: ++this.version, slot: stopped });
+    return current ? items.map((candidate) => candidate === current ? stopped : candidate) : [...items, stopped];
   }
 
   observeDiscovery(discovery: DiscoveredDevice): boolean {
@@ -68,7 +75,8 @@ export class SessionStopProjection {
   }
 
   mergePage(before: number, previous: SlotSummary[], page: SlotSummary[], append: boolean): SlotSummary[] {
-    const slots = new Map((append ? previous : []).map((item) => [item.slot_id, item]));
+    const known = new Map(previous.map((item) => [item.slot_id, item]));
+    const slots = append ? new Map(known) : new Map<string, SlotSummary>();
     for (const slot of page) {
       const confirmed = this.settled.get(slot.slot_id);
       if (confirmed && confirmed.version > before) continue;
@@ -76,7 +84,7 @@ export class SessionStopProjection {
       const operation = this.pending.get(slot.slot_id)?.slot;
       if (operation && (operation.session_id !== slot.session_id || operation.project_id !== slot.project_id
         || slot.runtime_instance_id !== undefined && operation.runtime_instance_id !== slot.runtime_instance_id)) this.pending.delete(slot.slot_id);
-      slots.set(slot.slot_id, slot);
+      slots.set(slot.slot_id, withKnownCreation(withKnownCreation(slot, known.get(slot.slot_id)), operation));
     }
     // 首屏没有翻页项不代表删除；只在到达已结算槽位的新读结果时交回列表权威。
     for (const [id, confirmed] of this.settled) slots.set(id, confirmed.slot);

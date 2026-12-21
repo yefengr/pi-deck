@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { controlErrorCodeSchema, MAX_CONTROL_PAGE_ITEMS, type ControlErrorCode, type ProjectSummary, type SlotSummary } from "@pi-deck/protocol/control";
 import { ControlClient, ControlClientError, ControlResponseError, type ControlTransport } from "../control/control-client";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
-import type { TimelineSessionSummary } from "./timeline-store";
+import { backfillTimelineSessionCreation, type TimelineSessionSummary } from "./timeline-store";
 import type { PwaSlotRecord } from "./db";
 import { SessionStopProjection, matchesStopTarget, type StopTarget } from "./session-stop-projection";
 import {
@@ -19,6 +19,7 @@ export type UseUnifiedSessionsOptions = {
   devices: readonly PairedSessionDevice[];
   onlineDevices: ReadonlyMap<string, DiscoveredDevice>;
   histories: readonly TimelineSessionSummary[];
+  onHistoryCreatedAtSaved?: () => Promise<void>;
   offlineSlots?: readonly PwaSlotRecord[];
   completedEndpoints?: UnifiedSessionCompletions;
 };
@@ -223,8 +224,8 @@ function endpointSetKey(device: DiscoveredDevice): string {
   return device.endpoints.map(({ endpoint_id, runtime_instance_id }) => `${endpoint_id}:${runtime_instance_id}`).sort().join(",");
 }
 
-/** 只读聚合。历史由调用方从现有 timeline-store 提供，本 hook 不碰持久化。 */
-export function useUnifiedSessions({ relay, devices, onlineDevices, histories, offlineSlots, completedEndpoints }: UseUnifiedSessionsOptions): UnifiedSessions {
+/** 聚合控制清单和本地历史，仅为匹配的现有历史补存创建时间。 */
+export function useUnifiedSessions({ relay, devices, onlineDevices, histories, onHistoryCreatedAtSaved, offlineSlots, completedEndpoints }: UseUnifiedSessionsOptions): UnifiedSessions {
   const readers = useRef(new Map<string, DeviceReader>());
   const targets = useRef<DiscoveryTargets>({ relay, devices, onlineDevices });
   const [snapshots, setSnapshots] = useState<ReadonlyMap<string, ReaderSnapshot>>(() => new Map());
@@ -301,13 +302,13 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
     const current = reader.slots.items.find((item) => item.slot_id === slot.slot_id);
     if (!current || current.session_id !== slot.session_id || current.project_id !== slot.project_id || current.runtime_instance_id !== slot.runtime_instance_id
       || (current.state !== "running" && current.state !== "ready")) return null;
-    const token = reader.stops.begin(slot);
+    const token = reader.stops.begin(current);
     if (!token) return null;
     publish();
     return (result) => {
       if (reader.closed || readers.current.get(deviceId) !== reader) return;
       const discovery = targets.current.onlineDevices.get(deviceId);
-      reader.slots.items = reader.stops.finish(slot, token, result, reader.slots.items, discovery);
+      reader.slots.items = reader.stops.finish(current, token, result, reader.slots.items, discovery);
       publish();
     };
   }, [getControlClient, publish]);
@@ -354,5 +355,13 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
   }, [devices, discovery, relay, snapshots]);
   const groups = useMemo(() => buildUnifiedSessions({ devices, reads: deviceReads, onlineDevices: discovery, histories, offlineSlots, completedEndpoints }),
     [devices, deviceReads, discovery, histories, offlineSlots, completedEndpoints]);
+  useEffect(() => {
+    const entries = [...groups.online, ...groups.offline].flatMap(({ history, slot }) =>
+      history && history.createdAt === undefined && slot?.created_at !== undefined ? [{ history, createdAt: slot.created_at }] : []);
+    if (entries.length === 0) return;
+    void backfillTimelineSessionCreation(entries).then(changed => {
+      if (changed) return onHistoryCreatedAtSaved?.();
+    }).catch(() => { /* 本地摘要补存失败不影响当前清单。 */ });
+  }, [groups, onHistoryCreatedAtSaved]);
   return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient, beginStop, blocksSessionWrites };
 }

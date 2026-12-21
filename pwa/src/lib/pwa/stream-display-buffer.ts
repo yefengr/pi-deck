@@ -217,7 +217,8 @@ export class StreamDisplayBuffer {
   /** 上次快照以出队副本代替了正式用户消息：下一次必须重建，换回用户消息并沿用同一气泡。 */
   private ghostHandoff = false;
 
-  ingest(authoritative: readonly TimelineViewItem[]): StreamDisplayBufferChange {
+  ingest(authoritative: readonly TimelineViewItem[], idleMs = 0): StreamDisplayBufferChange {
+    this.gate.tick(idleMs);
     const previous = this.displayed;
     this.authoritative = [...authoritative];
     const formalEvents = this.formalEvents();
@@ -407,7 +408,6 @@ export class StreamDisplayBuffer {
     }
     if (this.completeFinished()) changed = true;
     if (this.gate.plan(this.authoritative, this.laneBusy)) changed = true;
-    if (this.gate.holdsExpired()) changed = true;
     if (this.gate.holdsTurnHandoff() !== this.builtHandoff || this.ghostHandoff) changed = true;
     if (!changed) return this.unchanged();
     return this.rebuild(previous, true);
@@ -430,7 +430,7 @@ export class StreamDisplayBuffer {
 
   hasPending(): boolean {
     return [...this.streams.values()].some((state) => !isDrained(state))
-      || this.gate.waiting(this.authoritative) || this.gate.holdingTools() || this.gate.holdsTurnHandoff() || this.ghostHandoff;
+      || this.gate.waiting(this.authoritative) || this.gate.holdsTurnHandoff() || this.ghostHandoff;
   }
 
   /** 已显示的条目是否仍在放文字（含收尾 lane），供结构门控判断后续新行能否放出。 */
@@ -454,7 +454,6 @@ export class StreamDisplayBuffer {
   }
 
   private buildSnapshot(): TimelineViewItem[] {
-    this.gate.beginBuild();
     const handoff = this.gate.holdsTurnHandoff();
     this.builtHandoff = handoff;
     // 保留运行态顺序；主机 timestamp 和浏览器 createdAt 不能用于跨端比较。排队中的新行暂不显示。
@@ -464,12 +463,11 @@ export class StreamDisplayBuffer {
       if (item.kind === "event") {
         // 收尾中的正式版本由对应 lane 原位代替，按内容顺序排列。
         const lanes = [...this.streams.values()].filter((state) => state.finishing === item.event.event_id);
-        // 工具在最短运行展示期内仍显示进行中视图，到期后才交接正式结果。
-        return lanes.length ? lanes.sort((a, b) => contentIndex(a) - contentIndex(b)).map(projectedPartial) : [this.gate.toolView(item)];
+        return lanes.length ? lanes.sort((a, b) => contentIndex(a) - contentIndex(b)).map(projectedPartial) : [item];
       }
       if (item.kind !== "partial") return [item];
       const state = this.streams.get(item.partial.partial_id);
-      return state && state.finishing === null ? [this.gate.toolView(projectedPartial(state))] : [];
+      return state && state.finishing === null ? [projectedPartial(state)] : [];
     });
     const items = this.withDequeuedGhosts(visible, handoff);
     const latest = new Map(this.authoritative.flatMap(item => item.kind === "pending" ? [[item.id, item] as const] : []));

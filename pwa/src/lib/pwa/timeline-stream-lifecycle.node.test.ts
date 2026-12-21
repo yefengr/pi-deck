@@ -28,7 +28,7 @@ function setup() {
   return { runtime, buffer, view: () => view,
     ingest: (items: TimelineViewItem[]) => render(buffer.ingest(items).items),
     tick: (elapsedMs?: number) => render(buffer.advance(elapsedMs).items),
-    /** 推进到显示追上权威快照：新行按间隔排队，工具保持最短运行展示。 */
+    /** 推进到显示追上权威快照：新行按间隔排队，正文按节拍放完。 */
     settle: () => { while (buffer.hasPending()) render(buffer.advance().items); return view; },
   };
 }
@@ -76,9 +76,17 @@ test("reverse parallel completion, later replies and earlier history preserve ob
     h.ingest(h.runtime.receive(tool("a-second")).items);
     h.settle();
     expect(labels(h.view())).toEqual(["A", "z-first", "a-second"]);
-    h.ingest(h.runtime.commit(completedTool("a-second", 3)).items);
-    h.ingest(h.runtime.commit(completedTool("z-first", 4)).items);
-    h.settle();
+    const secondDone = h.ingest(h.runtime.commit(completedTool("a-second", 3)).items);
+    expect(secondDone.entries.filter(entry => entry.kind === "tool")).toMatchObject([
+      { value: { tool_call_id: "z-first", status: "running" } },
+      { value: { tool_call_id: "a-second", status: "complete" } },
+    ]);
+    const bothDone = h.ingest(h.runtime.commit(completedTool("z-first", 4)).items);
+    expect(bothDone.entries.filter(entry => entry.kind === "tool")).toMatchObject([
+      { value: { tool_call_id: "z-first", status: "complete" } },
+      { value: { tool_call_id: "a-second", status: "complete" } },
+    ]);
+    expect(h.buffer.hasPending()).toBe(false);
     h.ingest(h.runtime.receive(partial("B", "B")).items);
     h.ingest(h.runtime.commit(answer("B", 5)).items);
     h.settle();

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
-import { STRUCTURE_BULK_LIMIT, STRUCTURE_GAP_MS, STRUCTURE_MAX_LAG_MS, TOOL_MIN_RUNNING_MS } from "./stream-structure-gate";
+import { STRUCTURE_BULK_LIMIT, STRUCTURE_GAP_MS, STRUCTURE_MAX_LAG_MS } from "./stream-structure-gate";
 import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
 import type { TimelinePartialView, TimelinePending, TimelineViewItem } from "./timeline-runtime";
 import { projectTimeline } from "./timeline-presentation";
@@ -103,20 +103,18 @@ test("a gated text lane does not consume its text before it is shown", () => {
   expect(next).not.toMatchObject({ delta: body });
 });
 
-test("run_end waits for every row and tool hold of its turn", () => {
+test("run_end follows a quick tool result at the next structure gap", () => {
   const buffer = watching();
-  buffer.ingest([user("g"), tool("a", "g")]);
-  const done = buffer.ingest([user("g"), toolDone("a", "g"), runEnd("g")]);
-  // 工具仍在最短运行展示期：结束标记与正式结果都暂缓。
-  expect(ids(done.items)).toEqual(["user-g", "tool:a"]);
-  const settled = buffer.advance(TOOL_MIN_RUNNING_MS);
-  expect(ids(settled.items)).toContain("event-a");
-  let items = settled.items;
-  for (let frame = 0; frame < 20 && !ids(items).includes("end-g"); frame += 1) items = buffer.advance(16).items;
-  expect(ids(items)).toEqual(["user-g", "event-a", "end-g"]);
-  // 完成标记放出后再留一个结构间隔的交接期，之后不再有待处理内容。
-  buffer.advance(STRUCTURE_GAP_MS);
-  expect(buffer.hasPending()).toBe(false);
+  const message = user("g");
+  const done = toolDone("a", "g");
+  const end = runEnd("g");
+  expect(buffer.ingest([message, tool("a", "g")]).items.at(-1)).toMatchObject({ kind: "partial", partial: { status: "running" } });
+  expect(buffer.ingest([message, done, end])).toMatchObject({ items: [message, done], hasPending: true });
+  expect(buffer.advance(STRUCTURE_GAP_MS - 1).items).toEqual([message, done]);
+  expect(buffer.advance(1)).toMatchObject({ items: [message, done, end], hasPending: true });
+  // 完成时间放出后，仍留一个结构间隔给轮次交接。
+  expect(buffer.advance(STRUCTURE_GAP_MS - 1).hasPending).toBe(true);
+  expect(buffer.advance(1)).toMatchObject({ items: [message, done, end], hasPending: false });
 });
 
 test("a tool first seen as complete is not shown as running", () => {
@@ -125,33 +123,26 @@ test("a tool first seen as complete is not shown as running", () => {
   expect(ids(change.items)).toEqual(["user-g", "event-a"]);
 });
 
-test("preparing and running keep one hold that starts at the first in-progress view", () => {
+test.each(["preparing", "running"] as const)("a visible %s tool hands over without waiting for a tick", status => {
   const buffer = watching();
-  buffer.ingest([user("g"), tool("a", "g", "preparing")]);
-  buffer.advance(TOOL_MIN_RUNNING_MS / 2);
-  buffer.ingest([user("g"), tool("a", "g", "running")]);
-  expect(ids(buffer.ingest([user("g"), toolDone("a", "g")]).items)).toEqual(["user-g", "tool:a"]);
-  expect(ids(buffer.advance(TOOL_MIN_RUNNING_MS / 2).items)).toEqual(["user-g", "event-a"]);
+  const message = user("g");
+  const partial = tool("a", "g", status);
+  const done = toolDone("a", "g");
+  expect(buffer.ingest([message, partial]).items).toMatchObject([message, partial]);
+  expect(buffer.ingest([message, done])).toMatchObject({ items: [message, done], shouldRender: true, urgent: true, hasPending: false });
 });
 
-test("tools sharing a call ID keep separate views and hold deadlines for each call entry", () => {
+test("tools sharing a call ID hand over independently for each call entry", () => {
   const buffer = watching();
   const message = user("g");
   const first = summaryTool("first", "reused-call");
   const second = summaryTool("second", "reused-call");
   const firstDone = summaryDone("first", "reused-call");
   const secondDone = summaryDone("second", "reused-call");
-  buffer.ingest([message, first]);
-  buffer.advance(STRUCTURE_GAP_MS);
-  expect(buffer.ingest([message, first, second]).items).toEqual([message, first, second]);
-  expect(buffer.ingest([message, firstDone, second]).items).toEqual([message, first, second]);
-  buffer.advance(STRUCTURE_GAP_MS);
-  expect(buffer.ingest([message, firstDone, secondDone]).items).toEqual([message, first, second]);
-
-  expect(buffer.advance(TOOL_MIN_RUNNING_MS - 2 * STRUCTURE_GAP_MS - 1).items).toEqual([message, first, second]);
-  expect(buffer.advance(1).items).toEqual([message, firstDone, second]);
-  expect(buffer.advance(STRUCTURE_GAP_MS - 1).items).toEqual([message, firstDone, second]);
-  expect(buffer.advance(1)).toMatchObject({ items: [message, firstDone, secondDone], hasPending: false });
+  buffer.ingest([message, first, second]);
+  expect(buffer.advance(STRUCTURE_GAP_MS).items).toEqual([message, first, second]);
+  expect(buffer.ingest([message, firstDone, second]).items).toEqual([message, firstDone, second]);
+  expect(buffer.ingest([message, firstDone, secondDone])).toMatchObject({ items: [message, firstDone, secondDone], hasPending: false });
 });
 
 test.each([{ session_id: "other-session" }, { group_id: "other-turn" }])(
@@ -183,20 +174,12 @@ test("staggered results stay settled across frames despite two lingering partial
   const settled = [message, firstDone, secondDone, staleFirst, staleSecond];
   const afterSecond = buffer.ingest(settled);
 
-  // 两个保持期错开：停止送入上游快照后，错误实现也会在帧推进中交替重登保持。
-  const renders: string[][] = [];
-  for (let frame = 0; frame < 240; frame += 1) {
-    const next = buffer.advance(16);
-    if (next.shouldRender) renders.push(ids(next.items));
-  }
-  expect(renders).toEqual([]);
   expect(afterFirst.items).toEqual([message, firstDone, staleFirst, staleSecond]);
   expect(afterSecond).toMatchObject({ items: settled, hasPending: false });
-  expect(buffer.snapshot()).toEqual(settled);
-  expect(buffer.hasPending()).toBe(false);
+  expect(buffer.advance(STRUCTURE_GAP_MS)).toMatchObject({ items: settled, shouldRender: false, hasPending: false });
 });
 
-test("a tool summary keeps its first shown time across preparing, argument changes and leaf advances", () => {
+test("a tool summary keeps its row identity across preparing, argument changes and leaf advances", () => {
   const buffer = watching();
   const message = user("g");
   const preparing = summaryTool("entry", "call", "preparing");
@@ -205,13 +188,16 @@ test("a tool summary keeps its first shown time across preparing, argument chang
   } as const;
   const result = summaryDone("entry", "call");
   const done = { ...result, event: { ...result.event, leaf_id: "result-leaf" } };
-  buffer.ingest([message, preparing]);
-  buffer.advance(TOOL_MIN_RUNNING_MS / 2);
-  expect(buffer.ingest([message, running]).items).toEqual([message, running]);
-  expect(buffer.ingest([message, done]).items).toEqual([message, running]);
-  expect(buffer.advance(TOOL_MIN_RUNNING_MS / 2 - 1).items).toEqual([message, running]);
-  expect(buffer.advance(1)).toMatchObject({ items: [message, done], shouldRender: true, hasPending: false });
-  expect(buffer.advance(TOOL_MIN_RUNNING_MS * 10)).toMatchObject({ items: [message, done], shouldRender: false, hasPending: false });
+  const first = projectTimeline(buffer.ingest([message, preparing]).items);
+  const update = buffer.ingest([message, running]);
+  expect(update.items).toEqual([message, running]);
+  const active = projectTimeline(update.items, first);
+  const settled = buffer.ingest([message, done]);
+  expect(settled).toMatchObject({ items: [message, done], shouldRender: true, hasPending: false });
+  const finished = projectTimeline(settled.items, active);
+  const toolKey = first.entries.find(entry => entry.kind === "tool")!.key;
+  expect(active.entries.find(entry => entry.kind === "tool")).toMatchObject({ key: toolKey, value: { status: "running" } });
+  expect(finished.entries.find(entry => entry.kind === "tool")).toMatchObject({ key: toolKey, value: { status: "complete" } });
 });
 
 test("a result for another call entry waits as a new row but does not hold run_end", () => {
@@ -295,8 +281,8 @@ test("text starts with intact graphemes as soon as the preceding formal tool res
   buffer.ingest([user("g"), tool("a", "g")]);
   const start = "e\u0301👩‍💻";
   const items = [user("g"), toolDone("a", "g"), text("m1", "g", `${start} and the rest of the reply`)];
-  expect(ids(buffer.ingest(items).items)).toEqual(["user-g", "tool:a"]);
-  expect(ids(buffer.advance(TOOL_MIN_RUNNING_MS - 1).items)).toEqual(["user-g", "tool:a"]);
+  expect(ids(buffer.ingest(items).items)).toEqual(["user-g", "event-a"]);
+  expect(ids(buffer.advance(STRUCTURE_GAP_MS - 1).items)).toEqual(["user-g", "event-a"]);
   const released = buffer.advance(1);
   expect(ids(released.items)).toEqual(["user-g", "event-a", "m1:assistant:0"]);
   expect(reply(released.items)?.partial).toMatchObject({ delta: start });
@@ -363,6 +349,28 @@ function assistant(id: string, group: string, body: string): TimelineViewItem {
   return { kind: "event", event };
 }
 
+test("a tool completing behind a text tail appears complete without replaying its queued running row", () => {
+  const buffer = watching();
+  const message = user("g");
+  const body = "a long reply whose tail was already queued before the quick tool ".repeat(4);
+  const running = tool("a", "g");
+  const done = toolDone("a", "g");
+  const formal = assistant("m1", "g", body);
+  const end = runEnd("g");
+  expect(ids(buffer.ingest([message, text("m1", "g", body), running]).items)).toEqual(["user-g", "m1:assistant:0"]);
+  expect(ids(buffer.ingest([message, formal, done, end]).items)).toEqual(["user-g", "m1:assistant:0"]);
+  let shown = buffer.advance(STRUCTURE_GAP_MS).items;
+  expect(ids(shown)).toEqual(["user-g", "m1:assistant:0"]);
+  expect(reply(shown)?.partial).not.toMatchObject({ delta: body });
+  for (let frame = 0; frame < 40 && !shown.includes(done); frame += 1) {
+    shown = buffer.advance(16).items;
+    expect(ids(shown)).not.toContain("tool:a");
+  }
+  expect(shown).toEqual([message, formal, done]);
+  expect(buffer.advance(STRUCTURE_GAP_MS - 1).items).toEqual([message, formal, done]);
+  expect(buffer.advance(1).items).toEqual([message, formal, done, end]);
+});
+
 function nextUser(group: string, messageId: string): TimelineViewItem {
   const event: TimelineEvent = { ...scope, event_id: `user-${group}`, timestamp: 4, group_id: group, kind: "user", message_id: messageId, blocks: [{ type: "text", text: "again" }], origin: "extension", delivery: "normal", status: "committed" };
   return { kind: "event", event };
@@ -421,6 +429,28 @@ test("a dequeued message stays in the queue as sending until the previous turn i
   const next = buffer.advance(16).items;
   expect(pendingOf(next)).toEqual([]);
   expect(ids(next)).toContain("user-g2");
+});
+
+test("a quick tool lets completion and queue handoff follow their normal structure gaps", () => {
+  const buffer = watching("g1");
+  const message = user("g1");
+  const done = toolDone("a", "g1");
+  const end = runEnd("g1");
+  buffer.ingest([message, tool("a", "g1"), queuedMessage()]);
+  const dequeued = queuedMessage({ queued: false, messageId: "message-q", delivery: "committed" });
+  const afterTool = buffer.ingest([message, done, end, dequeued]);
+  expect(ids(afterTool.items)).toEqual(["user-g1", "event-a", "pending:q"]);
+  expect(pendingOf(afterTool.items)).toMatchObject([{ queued: true, cancelable: false }]);
+  const next = nextUser("g2", "message-q");
+  buffer.ingest([message, done, end, next]);
+  const afterEnd = buffer.advance(STRUCTURE_GAP_MS);
+  expect(ids(afterEnd.items)).toEqual(["user-g1", "event-a", "end-g1", "pending:q"]);
+  expect(pendingOf(afterEnd.items)).toMatchObject([{ queued: true }]);
+  expect(pendingOf(buffer.advance(STRUCTURE_GAP_MS - 1).items)).toMatchObject([{ queued: true }]);
+  const handoff = buffer.advance(1);
+  expect(ids(handoff.items)).toEqual(["user-g1", "event-a", "end-g1", "pending:q"]);
+  expect(pendingOf(handoff.items)).toMatchObject([{ queued: false, messageId: "message-q" }]);
+  expect(buffer.advance()).toMatchObject({ items: [message, done, end, next], hasPending: false });
 });
 
 test("a message delivered within the same turn is not held", () => {
