@@ -38,7 +38,13 @@ async function listSlots(ctx: ControlContext, owner: string, request: Extract<Co
   const requested = request.slot_ids === undefined ? undefined : new Set(request.slot_ids);
   const settling = new Set<Promise<void>>();
   for (const slot of ctx.store.state.slots) {
-    if (slot.workspace?.kind !== 'worktree' || (requested && !requested.has(slot.slot_id))) continue;
+    if (requested && !requested.has(slot.slot_id)) continue;
+    // 端点在进入 stopping 时就已下线，退出结算时不会再给浏览器发一次移除通知。
+    if (slot.state === 'stopping') {
+      const stop = ctx.supervisor.pendingStop(slot);
+      if (stop) settling.add(stop);
+    }
+    if (slot.workspace?.kind !== 'worktree') continue;
     const cleanup = ctx.supervisor.worktrees.pendingCleanup(slot.workspace.root);
     if (cleanup) settling.add(cleanup);
   }

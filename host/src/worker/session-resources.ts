@@ -13,6 +13,8 @@ import type { TimelineRuntime, TimelineStarted } from './timeline/runtime.js';
 type AttachRequest = Extract<ClientFrame, { type: `attachment_${string}` }>;
 type Prompt = Extract<ClientFrame, { type: 'user_message' }>;
 
+export const CHANNEL_TTL_MS = 30 * 60_000;
+
 export function isAttachmentFrame(frame: ClientFrame): frame is AttachRequest { return frame.type.startsWith('attachment_'); }
 
 export class SessionResources {
@@ -20,9 +22,12 @@ export class SessionResources {
   // Worker 只保留发布前的同一套文件检查和句柄/并发限制；没有设备读原件的 scope。
   private readonly publications = new FileReaderRuntime({ isCurrent: () => false, resolve: () => null });
   constructor(private readonly manager: SessionManager, root: string | undefined,
-    private readonly channelValid: (id: string, owner: string) => boolean) {
-    this.uploads = new AttachmentStore({ runtimeId: randomUUID(), ...(root ? { rootDir: root } : {}) });
+    private readonly channelValid: (id: string, owner: string) => boolean, activityChanged: () => void = () => {}) {
+    this.uploads = new AttachmentStore({ runtimeId: randomUUID(), ...(root ? { rootDir: root } : {}) },
+      { idleMs: CHANNEL_TTL_MS, changed: activityChanged });
   }
+
+  get uploadsBusy(): boolean { return this.uploads.receivingBusy; }
 
   inspectForPublication(path: string) { return this.publications.inspectForPublication(path); }
 

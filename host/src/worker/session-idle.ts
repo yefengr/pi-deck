@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import type { AgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
-import type { ClientFrame, ServerFrame } from '@pi-deck/protocol/session';
+import type { ClientFrame } from '@pi-deck/protocol/session';
 import { nativeVersion, type IdleProof, type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import type { Sdk } from './runtime.js';
 
@@ -14,24 +14,6 @@ const WORK = new Set<ClientFrame['type']>([
   'attachment_begin', 'attachment_chunk', 'attachment_finish', 'attachment_cancel',
 ]);
 export function sessionWork(frame: ClientFrame): boolean { return WORK.has(frame.type); }
-
-/** 上传响应是写入结算点。receiving 包含相邻分块之间的间隙，失败待重试和已签发的凭证均不占用进程。 */
-export class ReceivingUploads {
-  private readonly uploads = new Map<string, Set<string>>();
-
-  get busy(): boolean { return this.uploads.size > 0; }
-  revoke(owner: string): void { this.uploads.delete(owner); }
-
-  observe(owner: string, frame: ClientFrame, reply: ServerFrame): void {
-    if (!('upload_id' in frame) || !sessionWork(frame)) return;
-    const key = JSON.stringify([frame.upload_scope, frame.upload_id]);
-    const receiving = this.uploads.get(owner) ?? new Set<string>();
-    if (reply.type === 'attachment_state' && reply.status === 'receiving') receiving.add(key);
-    else receiving.delete(key);
-    if (receiving.size) this.uploads.set(owner, receiving);
-    else this.uploads.delete(owner);
-  }
-}
 
 const INACTIVE_MONITOR = new Set(['paused', 'stopped', 'completed', 'expired']);
 

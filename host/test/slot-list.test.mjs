@@ -19,6 +19,7 @@ function world(slots, creation) {
         slotCreationTimes: async (snapshot, canRead) => new Map(snapshot.filter(canRead).flatMap(({ slot_id }) =>
           creation.has(slot_id) ? [[slot_id, { milliseconds: creation.get(slot_id), isCurrent: () => true }]] : [])),
         slotSessionNames: async () => new Map(),
+        pendingStop: () => undefined,
       },
     },
   };

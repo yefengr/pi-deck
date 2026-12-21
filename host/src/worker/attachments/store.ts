@@ -66,6 +66,7 @@ interface Upload {
   failure?: AttachmentStoreError;
   tail: Promise<void>;
   pending: number;
+  receiving?: { timer: NodeJS.Timeout; keepsWorker: boolean };
   cleanupTask?: Promise<void>;
   discardRetry?: { ownerId: string; channelId: string };
   cleanupFailure?: AttachmentStoreError;
@@ -91,7 +92,8 @@ export class AttachmentStore {
   private disposed = false;
   private disposing?: Promise<void>;
 
-  constructor(private readonly options: AttachmentStoreOptions) {
+  constructor(private readonly options: AttachmentStoreOptions,
+    private readonly receiving?: { idleMs: number; changed: () => void }) {
     if (!idSchema.safeParse(options.runtimeId).success ||
         !Number.isSafeInteger(options.minFreeBytes ?? DEFAULT_FREE_BYTES) ||
         (options.minFreeBytes ?? DEFAULT_FREE_BYTES) < 0) throw new AttachmentStoreError("invalid_upload");
@@ -124,10 +126,61 @@ export class AttachmentStore {
     this.uploads = new Map();
     this.byAttachment = new Map();
     // 索引只覆盖当前租约；此前失败的清理仍在资源集合中，后续 reset 也须重试。
-    for (const entry of this.resources) {
-      entry.cancelled = true;
-      void this.scheduleCleanup(entry).catch(() => undefined);
-    }
+    for (const entry of this.resources) void this.cancelUpload(entry).catch(() => undefined);
+  }
+
+  get receivingBusy(): boolean {
+    for (const upload of this.resources) if (upload.receiving?.keepsWorker) return true;
+    return false;
+  }
+
+  private stopReceiving(upload: Upload): void {
+    clearTimeout(upload.receiving?.timer);
+    upload.receiving = undefined;
+  }
+
+  private settleReceiving(upload: Upload, operation: () => Promise<AttachmentUploadState>, started = false): Promise<AttachmentUploadState> {
+    return this.enqueue(upload, async () => {
+      const before = upload.received;
+      try {
+        const state = await operation();
+        if (state.status === "complete") this.stopReceiving(upload);
+        else if (state.status === "receiving" && !upload.cancelled && this.receiving && (started || upload.received > before)) {
+          // 状态查询、重复 begin 和已校验的旧块都不延长窗口。
+          this.stopReceiving(upload);
+          const timer = setTimeout(() => void this.expireReceiving(upload, timer), this.receiving.idleMs).unref();
+          upload.receiving = { timer, keepsWorker: true };
+        }
+        return state;
+      } catch (error) {
+        // 失败待重试不阻止回收；原截止点仍负责释放部分文件。
+        if (upload.receiving) upload.receiving.keepsWorker = false;
+        throw error;
+      }
+    });
+  }
+
+  private async expireReceiving(upload: Upload, timer: NodeJS.Timeout): Promise<void> {
+    // 与已入队的写入、finish 串行；结算若有进展或已完成，旧计时器不能取消新状态。
+    const expired = await this.enqueue(upload, async () => {
+      if (upload.receiving?.timer !== timer || upload.cancelled || upload.complete ||
+          this.uploads.get(upload.key) !== upload) return false;
+      upload.cancelled = true;
+      return true;
+    }, true);
+    if (!expired) return;
+    await this.scheduleCleanup(upload).catch(() => undefined);
+    if (upload.receiving?.timer !== timer) return;
+    const wasBusy = upload.receiving.keepsWorker;
+    this.stopReceiving(upload);
+    // 已空闲的 Worker 可能持有回收凭证；清理失败待重试的上传不能重置它。
+    if (wasBusy && !this.receivingBusy) this.receiving?.changed();
+  }
+
+  private cancelUpload(upload: Upload): Promise<void> {
+    upload.cancelled = true;
+    this.stopReceiving(upload);
+    return this.scheduleCleanup(upload);
   }
 
   private validScope(scope: AttachmentScope): boolean {
@@ -259,7 +312,7 @@ export class AttachmentStore {
     const path = attachmentStoragePath(this.root, parsed.data.attachment_id, normalized.fileName, new Date());
     this.uploads.set(key, upload);
     this.resources.add(upload);
-    return this.enqueue(upload, async () => {
+    return this.settleReceiving(upload, async () => {
       if (upload.cancelled) return this.state(upload, input.uploadId);
       try {
         ensurePrivateDirectory(this.root);
@@ -289,7 +342,7 @@ export class AttachmentStore {
         if (!upload.cancelled && this.uploads.get(key) === upload) this.uploads.delete(key);
         throw failure;
       }
-    });
+    }, true);
   }
 
   async write(scope: AttachmentScope, uploadId: string, offset: number, bytes: Uint8Array): Promise<AttachmentUploadState> {
@@ -300,7 +353,7 @@ export class AttachmentStore {
     if (!isUpload(upload)) return this.state(upload, uploadId);
     // 请求入队时复制，调用方不可在等待期间修改同一 ArrayBuffer。
     const data = Buffer.from(bytes);
-    return this.enqueue(upload, async () => {
+    return this.settleReceiving(upload, async () => {
       if (upload.cancelled) return this.state(upload, uploadId);
       if (upload.failure) throw upload.failure;
       this.assertFile(upload);
@@ -326,10 +379,7 @@ export class AttachmentStore {
           written += count;
         }
       } catch (error) {
-        try { await upload.handle!.truncate(upload.received); } catch {
-          upload.cancelled = true;
-          this.scheduleCleanup(upload);
-        }
+        try { await upload.handle!.truncate(upload.received); } catch { void this.cancelUpload(upload); }
         throw error;
       }
       upload.hash.update(data);
@@ -365,7 +415,7 @@ export class AttachmentStore {
   async finish(scope: AttachmentScope, uploadId: string): Promise<AttachmentUploadState> {
     const upload = this.get(scope, uploadId);
     if (!isUpload(upload)) return this.state(upload, uploadId);
-    return this.enqueue(upload, async () => {
+    return this.settleReceiving(upload, async () => {
       if (upload.cancelled || upload.complete) return this.checkedState(upload, uploadId);
       if (upload.received !== upload.input!.byteLength ||
           upload.hash.copy().digest("hex") !== upload.input!.sha256) throw new AttachmentStoreError("integrity_mismatch");
@@ -397,8 +447,7 @@ export class AttachmentStore {
       this.uploads.set(key, upload);
     }
     if (!isUpload(upload) || upload.retained) return this.state(upload, uploadId);
-    upload.cancelled = true;
-    await this.scheduleCleanup(upload);
+    await this.cancelUpload(upload);
     return this.checkedState(upload, uploadId);
   }
 
@@ -408,9 +457,8 @@ export class AttachmentStore {
     const released = this.holds.revoke(ownerId);
     const targets = [...this.resources].filter((upload) => upload.scope.ownerId === ownerId ||
       (upload.cancelled && released.has(upload.descriptor!.attachment_id)));
-    for (const upload of targets) upload.cancelled = true;
     // 每个目标独立排队；单个清理失败不取消其余撤销，失败资源保留到下次重试。
-    await Promise.all(targets.map((upload) => this.scheduleCleanup(upload)));
+    await Promise.all(targets.map((upload) => this.cancelUpload(upload)));
   }
 
   async discard(scope: AttachmentScope, attachmentId: string, channelId?: string): Promise<"cancelled" | "retained"> {
@@ -588,10 +636,7 @@ export class AttachmentStore {
     if (this.disposing) return this.disposing;
     this.disposed = true;
     this.holds.clear();
-    for (const upload of this.resources) {
-      upload.cancelled = true;
-      void this.scheduleCleanup(upload).catch(() => undefined);
-    }
+    for (const upload of this.resources) void this.cancelUpload(upload).catch(() => undefined);
     this.disposing = (async () => {
       await Promise.all([...this.cleanups]);
       const failure = [...this.resources].find((upload) => upload.cleanupFailure)?.cleanupFailure;

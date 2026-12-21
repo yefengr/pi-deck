@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { executeControl } from '../dist/daemon/control.js';
 import { executeLocal } from '../dist/daemon/local.js';
 import { Store } from '../dist/daemon/store.js';
 import { MAX_OPERATIONS } from '../dist/daemon/store-types.js';
@@ -104,6 +105,38 @@ test('手动重开失败保留停止标记，成功才换 Owner；旧运行代�
     assert.notEqual(a.current().runtime_instance_id, slot.runtime_instance_id);
     await next.stop(a.slot_id, a.current().runtime_instance_id);
     assert.equal(a.current().stopRequested, true);
+  } finally { await f.close(); }
+});
+
+test('端点移除随即触发的清单与精查等本代退出结算，失败返回 unknown，撤权后不交付', async t => {
+  const f = await setup(t);
+  try {
+    const a = f.add();
+    const supervisor = await f.boot();
+    const ctx = { store: f.store, supervisor, unavailableProjects: f.unavailableProjects, accepting: () => true };
+    const list = (who, ids) => executeControl(ctx, who, { type: 'list_slots', control_version: 1,
+      channel_id: randomUUID(), request_id: randomUUID(), slot_ids: ids });
+    await a.resume();
+    const stopping = supervisor.stop(a.slot_id, a.current().runtime_instance_id);
+    assert.equal(a.current().state, 'stopping');
+    const page = list(other);
+    const lookup = list(other, [a.slot_id]);
+    const revoked = list(owner);
+    f.store.update(state => { state.owners = state.owners.filter(entry => entry.publicKey !== owner); state.aclRevision++; });
+    await stopping;
+    for (const response of await Promise.all([page, lookup])) {
+      assert.equal(response.result.items[0].state, 'stopped');
+      assert.equal(response.result.items[0].runtime_instance_id, undefined);
+    }
+    assert.equal((await revoked).error.code, 'unauthorized');
+
+    await a.resume();
+    rmSync(a.file);
+    mkdirSync(a.file);
+    const failed = supervisor.stop(a.slot_id, a.current().runtime_instance_id);
+    const failedPage = list(other);
+    await assert.rejects(failed, { code: 'runtime_error', reason: 'session_identity_failed' });
+    assert.equal((await failedPage).result.items[0].state, 'unknown');
   } finally { await f.close(); }
 });
 

@@ -61,6 +61,56 @@ test('空闲连续 30 分钟才复核；重复上报和读取不续期，开始�
   assert.equal(deadlines.size, 0);
 });
 
+test('自动复核超时先解锁，同一凭证到下个周期重新复核，忽略迟到的同代 ACK', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { idle, sent, stopped, advance, deadlines, host } = setup(t);
+  const candidate = proof();
+  idle.report(sessionId, candidate);
+  host.available = () => 'renewing';
+  advance(WORKER_IDLE_MS);
+  assert.deepEqual(sent, []);
+  host.available = () => true;
+  idle.drained();
+  assert.equal(sent[0].type, 'idle_lock');
+  t.mock.timers.tick(5_000);
+  await settle();
+  assert.deepEqual(sent[1], { type: 'idle_release', id: sent[0].id });
+  assert.equal(idle.checking, false);
+  assert.equal(deadlines.size, 1);
+  idle.drained();
+  advance(WORKER_IDLE_MS - 1);
+  assert.equal(sent.length, 2);
+  advance(1);
+  assert.partialDeepStrictEqual(sent[2], { type: 'idle_lock', token: candidate.token });
+  assert.notEqual(sent[2].id, sent[0].id);
+  idle.acknowledge(sent[0].id, true);
+  await settle();
+  assert.deepEqual(stopped, []);
+  idle.acknowledge(sent[2].id, true);
+  await settle();
+  assert.deepEqual(stopped, [candidate.version]);
+  assert.equal(deadlines.size, 0);
+});
+
+test('提前交接复核失败不推迟原期限，到期复核失败后的新业务撤销重试', async t => {
+  const { idle, sent, stopped, advance, deadlines } = setup(t);
+  idle.report(sessionId, proof());
+  advance(WORKER_IDLE_MS - 1);
+  const attempt = idle.acquire();
+  idle.acknowledge(sent[0].id, false);
+  assert.equal(await attempt, false);
+  advance(1);
+  assert.equal(sent[2].type, 'idle_lock');
+  idle.acknowledge(sent[2].id, false);
+  await settle();
+  assert.equal(deadlines.size, 1);
+  idle.report(sessionId, null);
+  assert.equal(deadlines.size, 0);
+  advance(WORKER_IDLE_MS);
+  assert.equal(sent.length, 4);
+  assert.deepEqual(stopped, []);
+});
+
 test('最后一刻入队先解锁；旧 ACK 和已到期计时都不能关闭刚接收业务的运行代', async t => {
   const { idle, sent, stopped, advance } = setup(t);
   idle.report(sessionId, proof());

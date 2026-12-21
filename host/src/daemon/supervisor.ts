@@ -284,6 +284,15 @@ export class Supervisor {
         samePersistentIdentity(current.persistentFileIdentity, slot.persistentFileIdentity));
   }
 
+  pendingStop(slot: Slot): Promise<void> | undefined {
+    const runtime = this.runtimes.get(slot.slot_id);
+    if (!runtime || runtime.runtimeId !== slot.runtime_instance_id) return;
+    return runtime.stopPromise?.then(() => {}, error => {
+      // 停止未获证实也有权威结果：调用方重读已落盘的 unknown，不把它当成停止成功。
+      if (!(error instanceof WorkerStopError)) throw error;
+    });
+  }
+
   async stop(slotId: string, runtimeId?: string, cause: StopCause = 'requested'): Promise<SlotSummary> {
     const slot = this.journal.requireSlot(slotId);
     if (slot.state === 'unknown') throw new DeckError('slot_unknown');
@@ -1084,8 +1093,10 @@ export class Supervisor {
       runtime.plan.reject(reason);
       runtime.ready.reject(reason);
     }
+    // 组长退出后仍需核实整个进程组；由 stopRuntime 结算时统一释放运行代和在途停止凭据。
+    if (runtime.phase === 'stopping') return;
     this.releaseRuntime(runtime);
-    if (runtime.phase === 'stopping' || runtime.phase === 'dead') return;
+    if (runtime.phase === 'dead') return;
     runtime.phase = 'dead';
     if (!runtime.started) return;
     try { this.markUnknown(runtime.slotId, runtime.runtimeId); } finally { this.safeOnError(); }

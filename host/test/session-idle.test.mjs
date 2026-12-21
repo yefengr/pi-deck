@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
-import { idleSnapshot, monitorBusy, nativeMatches, pristineLeaf, ReceivingUploads, sdkIdle, SessionIdle, sessionWork } from '../dist/worker/session-idle.js';
+import { idleSnapshot, monitorBusy, nativeMatches, pristineLeaf, sdkIdle, SessionIdle, sessionWork } from '../dist/worker/session-idle.js';
+import { SessionResources } from '../dist/worker/session-resources.js';
 import { WorkspaceActivity } from '../dist/worker/workspace-activity.js';
 
 function managerFor(t) {
@@ -118,21 +119,32 @@ test('延迟投递、重试、压缩、工具和 SDK 私有队列均阻止回收
     'queued_message_steer', 'attachment_chunk']) assert.equal(sessionWork({ type }), true, type);
 });
 
-test('已完成的凭证和失败项不保活，分块间隙及其他 Owner 仍在上传的项目保活', () => {
-  const uploads = new ReceivingUploads();
-  const frame = { type: 'attachment_begin', upload_scope: 'scope', upload_id: 'one' };
-  const receiving = { type: 'attachment_state', status: 'receiving' };
-  for (const owner of ['first', 'other']) uploads.observe(owner, frame, receiving);
-  assert.equal(uploads.busy, true);
-  uploads.observe('first', { ...frame, type: 'attachment_finish' }, { type: 'attachment_state', status: 'complete' });
-  assert.equal(uploads.busy, true);
-  uploads.observe('other', { ...frame, type: 'attachment_chunk' }, { type: 'attachment_error' });
-  assert.equal(uploads.busy, false);
-  uploads.observe('other', { ...frame, type: 'attachment_status_request' }, receiving);
-  assert.equal(uploads.busy, false);
-  uploads.observe('other', frame, receiving);
-  uploads.revoke('other');
-  assert.equal(uploads.busy, false);
+test('放弃的上传过期后，无新请求也会重新宣布会话空闲', async t => {
+  const uploadIdleMs = 30 * 60_000;
+  const manager = managerFor(t);
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-idle-upload-'));
+  const sent = [];
+  const resources = new SessionResources(manager, root, () => true, () => idle.changed());
+  const pristine = pristineLeaf(manager);
+  const idle = new SessionIdle(() => resources.uploadsBusy ? undefined : idleSnapshot(manager, manager.getSessionFile(), pristine),
+    () => {}, message => sent.push(message), parseSessionEntries);
+  t.after(async () => { try { await resources.dispose(); } finally { rmSync(root, { recursive: true, force: true }); } });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const request = (type, fields = {}) => resources.attachment({ protocol_version: 2, type, id: randomUUID(), channel_id: 'channel',
+    session_id: manager.getSessionId(), ...fields }, 'owner');
+  const { upload_scope } = await request('attachment_capabilities_request');
+  const common = { upload_scope, upload_id: 'partial' };
+  assert.equal((await request('attachment_begin', { ...common, file_name: 'one.txt', mime_type: 'text/plain', byte_length: 1,
+    sha256: createHash('sha256').update('x').digest('hex') })).status, 'receiving');
+  idle.refresh();
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(uploadIdleMs - 1);
+  assert.equal((await request('attachment_status_request', common)).status, 'receiving');
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(1);
+  await t.waitFor(() => assert.ok(sent.some(message => message.idle)));
+  assert.equal(resources.uploadsBusy, false);
+  assert.equal((await request('attachment_status_request', common)).status, 'cancelled');
 });
 
 test('异步复核期间任何新业务使令牌失效；旧解锁不能打开新锁', async t => {

@@ -14,10 +14,10 @@ import { sessionError, unsupportedUiNotice } from './session.js';
 import { autoSessionTitle } from './auto-session-title.js';
 import { isSessionNameCommand, readSessionName, renameSession } from './session-name.js';
 import { SessionExecution } from './session-execution.js';
-import { ReceivingUploads, sdkIdle } from './session-idle.js';
+import { sdkIdle } from './session-idle.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
-import { isAttachmentFrame, SessionResources } from './session-resources.js';
+import { CHANNEL_TTL_MS, isAttachmentFrame, SessionResources } from './session-resources.js';
 import type { ResourceTool, WorkerResourceSnapshot } from '../daemon/supervisor-ipc.js';
 import { prepareWithdrawDraft, SessionWithdrawTask, type WithdrawOutcome, type WithdrawRequest } from './session-withdraw.js';
 import { TimelineHistoryPager } from './timeline/history.js';
@@ -29,7 +29,6 @@ import { SessionStatusService, type StatusBinding } from './timeline/session-sta
 import { liveToolPreview } from './timeline/tool_detail_source.js';
 
 const MAX_CHANNELS = 256;
-const CHANNEL_TTL_MS = 30 * 60_000;
 const WITHDRAW_BACKGROUND_STOP_TIMEOUT_MS = 30_000;
 
 type UserMessage = Extract<ClientFrame, { type: 'user_message' }>;
@@ -86,7 +85,6 @@ export class WorkerConversation {
   private pendingTitle?: string;
   private didObserveInput = false;
   readonly resources: SessionResources;
-  private readonly uploads = new ReceivingUploads();
 
   constructor(private readonly session: AgentSession, attachmentRoot?: string,
     private readonly push: (owner: string, frame: ServerFrame) => Promise<boolean> = async () => false,
@@ -110,7 +108,7 @@ export class WorkerConversation {
       onPublished: (event, correlation) => this.onPublished(event, correlation),
       onPartial: (partial) => this.liveOutput.output(partial),
     });
-    this.resources = new SessionResources(session.sessionManager, attachmentRoot, (id, owner) => this.isAdvanced(id, owner));
+    this.resources = new SessionResources(session.sessionManager, attachmentRoot, (id, owner) => this.isAdvanced(id, owner), activityChanged);
     this.timeline.attach(session.sessionManager);
     this.activity = new SessionExecution(this.timeline, sessionBuses.get(session), (frame) => {
       this.activityChanged();
@@ -190,7 +188,7 @@ export class WorkerConversation {
   // 可接收新消息不等于可销毁：还要排除已预约的调用、延迟回放和依赖本进程的后台工作。
   get canRetire(): boolean {
     return this.canReplace && !this.execution && !this.manualCompaction && !this.withdrawRun && !this.steered.size &&
-      !this.pendingTitle && !this.timeline.currentGroupId && !this.timeline.hasPendingMessage && !this.uploads.busy &&
+      !this.pendingTitle && !this.timeline.currentGroupId && !this.timeline.hasPendingMessage && !this.resources.uploadsBusy &&
       !this.activity.backgroundActive && !this.commandRun.activity.busy && sdkIdle(this.session);
   }
 
@@ -467,11 +465,7 @@ export class WorkerConversation {
     }
     if (frame.type === 'user_message') return this.offer(frame, owner);
     if (frame.type === 'queued_message_clear' || frame.type === 'queued_message_steer') return this.changeQueue(frame, owner);
-    if (isAttachmentFrame(frame)) {
-      const reply = await this.resources.attachment(frame, owner);
-      if (this.channels.get(frame.channel_id) === channel) this.uploads.observe(owner, frame, reply);
-      return reply;
-    }
+    if (isAttachmentFrame(frame)) return this.resources.attachment(frame, owner);
     if (frame.type === 'user_message_observed') return;
   }
 
@@ -496,9 +490,10 @@ export class WorkerConversation {
     for (const [id, channel] of this.channels) if (channel.owner === owner) this.closeChannel(id);
     // 已交接的预约、等待项、模型重试和插队由本会话执行；撤权只回收私有资源。
     this.snapshots.forget(owner);
-    if (this.uploads.busy) { this.uploads.revoke(owner); this.activityChanged(); }
     if (this.manualCompaction?.owner === owner) this.cancelCompaction();
+    const hadUploads = this.resources.uploadsBusy;
     void this.resources.revoke(owner).catch(() => undefined);
+    if (hadUploads && !this.resources.uploadsBusy) this.activityChanged();
   }
 
   cancel(): void {

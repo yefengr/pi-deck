@@ -104,6 +104,12 @@ export class WorkerIdle {
     } finally {
       if (this.pending === probe) {
         this.pending = undefined;
+        // 成功停机会 dispose；复核未通过且原期限已到时，隔一个空闲周期再试，不重放交接请求。
+        if (this.candidate === candidate && !this.cancelTimer) {
+          this.elapsed = false;
+          candidate.deadline = this.clock.now() + WORKER_IDLE_MS;
+          this.arm();
+        }
         if (!this.closed) this.release(probe);
       }
     }
