@@ -483,6 +483,11 @@ export function emitDiscovery(relay: DemoRelay) {
   relay.emit("control", frame);
 }
 
+export function disconnectComputer(relay: DemoRelay) {
+  const frame: ControlFrame = { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL };
+  relay.emit("control", frame);
+}
+
 export function publishWorking(relay: DemoRelay, endpoint: typeof SHOP, working: boolean) {
   const frame: ControlFrame = { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
     endpoint: { ...endpoint, metadata: { ...endpoint.metadata, working } } };

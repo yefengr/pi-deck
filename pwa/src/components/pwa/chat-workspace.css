@@ -112,8 +112,8 @@
 .pwa-ui-scope .pwa-root .pwa-icon-button.pwa-chat-collapsed-new { position: absolute; z-index: var(--pwa-z-sidebar-toggle); top: calc((var(--pwa-topbar-height) - var(--pwa-hit-target)) / 2 + var(--pwa-float-inset) + var(--pwa-safe-top)); left: calc(var(--pwa-space-xs) + var(--pwa-hit-target) + var(--pwa-safe-left)); }
 .pwa-root[data-chat-workspace][data-sidebar-collapsed] .pwa-title-bar { --pwa-title-min-inset: calc(var(--pwa-space-sm) + 2 * var(--pwa-hit-target) + var(--pwa-main-safe-left)); padding-left: var(--pwa-title-min-inset); }
 @media not all and (max-width: 767.98px) {
-  /* 与正文、Composer 共用阅读宽度及状态卡让位；收起侧栏的窄窗口仍须避开左上按钮。 */
-  .pwa-root[data-chat-workspace] .pwa-main > .pwa-title-bar:has(.pwa-title-bar-name) {
+  /* 空草稿也对齐阅读列，避免标题出现时从左滑入；收起侧栏时仍避开左上按钮。 */
+  .pwa-root[data-chat-workspace] .pwa-main > .pwa-title-bar {
     padding-left: max(var(--pwa-title-min-inset, var(--pwa-main-inset-start)), calc((100% - var(--pwa-reading-width) + var(--pwa-main-safe-left) - var(--pwa-main-safe-right) - var(--pwa-workspace-status-reserve)) / 2));
   }
 }

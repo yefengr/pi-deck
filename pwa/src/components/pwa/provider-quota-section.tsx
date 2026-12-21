@@ -1,9 +1,10 @@
 import { ActionIcon } from "@mantine/core";
 import { RefreshCw } from "lucide-react";
-import { memo, useId, type ReactNode } from "react";
+import { memo, useId, useLayoutEffect, useMemo, type ReactNode } from "react";
 import type { ProviderQuota, QuotaFailureReason } from "@pi-deck/protocol/control";
 import { useI18n, type Locale } from "@/lib/i18n";
 import { useProviderQuota, type ProviderQuotaSource } from "./provider-quota";
+import { StatusFold } from "./status-fold";
 import "./provider-quota.css";
 
 const lowQuotaPercent = 20;
@@ -11,11 +12,15 @@ const labels = {
   en: {
     heading: "Provider quotas", refresh: "Refresh quotas", retry: "Retry quotas", pending: "Checking quotas…", failed: "Query failed",
     codex: "Codex subscription", reset: "Resets", percentLeft: (percent: string) => `${percent} left`, balance: "Wallet balance", remaining: "Available", used: "Used",
+    compactHeading: "Quotas", compactReset: (time: ReactNode) => <>Resets {time}</>,
+    lowWindow: (period: string, percent: string) => `${period}: ${percent} left`, windowSeparator: "; ", summaryFailed: "Quota query failed",
     periods: { "5h": "5 hours", day: "Daily", week: "Weekly", month: "Monthly", total: "Total" },
   },
   "zh-CN": {
     heading: "供应商额度", refresh: "刷新额度", retry: "重试额度", pending: "正在查询…", failed: "查询失败",
     codex: "Codex 订阅", reset: "重置：", percentLeft: (percent: string) => `剩余 ${percent}`, balance: "钱包余额", remaining: "可用额度", used: "已用",
+    compactHeading: "额度", compactReset: (time: ReactNode) => <>{time} 重置</>,
+    lowWindow: (period: string, percent: string) => `${period}剩余 ${percent}`, windowSeparator: "；", summaryFailed: "额度查询失败",
     periods: { "5h": "5 小时", day: "每日", week: "每周", month: "每月", total: "总额" },
   },
 };
@@ -33,6 +38,16 @@ const failureLabels: Record<Locale, Record<QuotaFailureReason, string>> = {
   },
 };
 const windowUnits = [[604_800, "week"], [86_400, "day"], [3_600, "hour"], [60, "minute"], [1, "second"]] as const;
+
+function compactDateTime(locale: Locale) {
+  const options: Intl.DateTimeFormatOptions = {
+    month: locale === "en" ? "short" : "numeric", day: "numeric",
+    hour: locale === "en" ? "numeric" : "2-digit", minute: "2-digit",
+  };
+  const currentYear = new Intl.DateTimeFormat(locale, options);
+  const otherYear = new Intl.DateTimeFormat(locale, { ...options, year: "numeric" });
+  return (timestamp: number) => (new Date(timestamp).getFullYear() === new Date().getFullYear() ? currentYear : otherYear).format(timestamp);
+}
 
 function quotaFormat(locale: Locale, dateTime: (timestamp: number) => string) {
   const number = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -53,7 +68,9 @@ function quotaFormat(locale: Locale, dateTime: (timestamp: number) => string) {
   };
 }
 
-function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, dateTime } }: { entry: ProviderQuota; copy: QuotaLabels; format: ReturnType<typeof quotaFormat> }) {
+type QuotaFormat = ReturnType<typeof quotaFormat>;
+
+function QuotaItem({ entry, copy, mobile, format: { amount, percentage, window, failed, dateTime } }: { entry: ProviderQuota; copy: QuotaLabels; mobile: boolean; format: QuotaFormat }) {
   const value = entry.value;
   let summary: ReactNode;
   let detail: ReactNode;
@@ -65,13 +82,14 @@ function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, 
       summary = <span data-tone="error">{failed(value.reason)}</span>;
       break;
     case "codex": {
-      summary = value.plan ? `${copy.codex} · ${value.plan}` : copy.codex;
+      summary = value.plan ? `${mobile ? copy.codex : "Codex"} · ${value.plan}` : copy.codex;
       detail = value.windows.map(({ windowSeconds, remainingPercent, resetAt }, index) => {
         const date = resetAt === undefined ? undefined : new Date(resetAt);
+        const time = date && Number.isFinite(date.getTime()) ? <time dateTime={date.toISOString()}>{dateTime(date.getTime())}</time> : null;
         return <div className="pwa-provider-quota-window" key={`${windowSeconds}-${index}`}>
           <div className="pwa-provider-quota-pair"><span>{window(windowSeconds)}</span><strong>{copy.percentLeft(percentage(remainingPercent))}</strong></div>
           <div className="pwa-provider-quota-meter" aria-hidden="true" data-low={remainingPercent < lowQuotaPercent || undefined}><span style={{ width: `${remainingPercent}%` }} /></div>
-          {date && Number.isFinite(date.getTime()) ? <div className="pwa-provider-quota-detail">{copy.reset} <time dateTime={date.toISOString()}>{dateTime(date.getTime())}</time></div> : null}
+          {time ? <div className="pwa-provider-quota-detail">{mobile ? <>{copy.reset} {time}</> : copy.compactReset(time)}</div> : null}
         </div>;
       });
       break;
@@ -97,26 +115,58 @@ function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, 
   </li>;
 }
 
-export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId, subscribe, active, mobile }: { groupId: string; subscribe: ProviderQuotaSource["subscribe"]; active: boolean; mobile: boolean }) {
+function quotaAlert(entry: ProviderQuota | undefined, copy: QuotaLabels, format: QuotaFormat) {
+  if (!entry) return null;
+  const { name, value } = entry;
+  if (value.kind === "failed") return <li key={entry.id} data-tone="error">{name} · {format.failed(value.reason)}</li>;
+  if (value.kind !== "codex") return null;
+  const low = value.windows.filter(({ remainingPercent }) => remainingPercent < lowQuotaPercent)
+    .map(({ windowSeconds, remainingPercent }) => copy.lowWindow(format.window(windowSeconds), format.percentage(remainingPercent)));
+  return low.length ? <li key={entry.id} data-tone="warning">{name} · {low.join(copy.windowSeparator)}</li> : null;
+}
+
+export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId, subscribe, active, mobile, collapsed = false, onFillingChange }: {
+  groupId: string;
+  subscribe: ProviderQuotaSource["subscribe"];
+  active: boolean;
+  mobile: boolean;
+  collapsed?: boolean;
+  onFillingChange?: (filling: boolean) => void;
+}) {
   const { locale, format } = useI18n();
   const titleId = useId();
   const copy = labels[locale];
   const { rows, initial, pending, error, refresh } = useProviderQuota(groupId, subscribe, active);
+  const display = useMemo(() => quotaFormat(locale, mobile ? format.dateTime : compactDateTime(locale)), [locale, mobile, format.dateTime]);
+  const folded = !mobile && collapsed;
+  const filling = active && !folded && !error && (initial || (rows !== undefined && Array.from(rows.values()).some((row) => !row || row.entry.value.kind === "pending")));
+  useLayoutEffect(() => { onFillingChange?.(filling); }, [onFillingChange, filling]);
+  useLayoutEffect(() => () => { onFillingChange?.(false); }, [onFillingChange]);
   if (rows?.size === 0 || (!initial && !rows && !error)) return null;
-  const canRefresh = active && !pending && (Boolean(rows?.size) || error === "subscription");
+  const canRefresh = active && !folded && !pending && (Boolean(rows?.size) || error === "subscription");
   const actionLabel = error === "subscription" ? copy.retry : copy.refresh;
-  const display = quotaFormat(locale, format.dateTime);
-  return <section className={`pwa-provider-quota ${mobile ? "pwa-session-status-section" : "pwa-session-status-block"}`} aria-labelledby={titleId}>
+  const section = <section className={`pwa-provider-quota ${mobile ? "pwa-session-status-section" : "pwa-provider-quota-desktop"}`} aria-labelledby={mobile ? titleId : undefined} aria-label={mobile ? undefined : copy.heading}>
     <div className="pwa-provider-quota-head">
-      <h3 id={titleId}>{copy.heading}</h3>
+      <h3 id={mobile ? titleId : undefined}>{mobile ? copy.heading : copy.compactHeading}</h3>
       <ActionIcon className="pwa-icon-button pwa-provider-quota-refresh" type="button" aria-label={actionLabel} title={actionLabel} aria-disabled={!canRefresh} data-disabled={!canRefresh || undefined} onClick={() => { if (canRefresh) refresh(); }}>
         <RefreshCw size={20} className={pending ? "pwa-spin" : undefined} aria-hidden="true" />
       </ActionIcon>
     </div>
     {rows ? <ul className={`pwa-provider-quota-list${mobile ? " pwa-session-status-group" : ""}`} role="list">
-      {Array.from(rows, ([id, row]) => row ? <QuotaItem key={id} entry={row.entry} copy={copy} format={display} />
+      {Array.from(rows, ([id, row]) => row ? <QuotaItem key={id} entry={row.entry} copy={copy} mobile={mobile} format={display} />
         : <li key={id} className="pwa-provider-quota-item pwa-provider-quota-pending" role="listitem"><span role="status">{copy.pending}</span></li>)}
     </ul> : null}
     {initial || error ? <p className="pwa-session-status-note" role="status" data-tone={error ? "error" : undefined}>{error ? copy.failed : copy.pending}</p> : null}
   </section>;
+  if (mobile) return section;
+  const alerts = Array.from(rows?.values() ?? [], (row) => quotaAlert(row?.entry, copy, display)).filter((alert) => alert !== null);
+  return <>
+    <StatusFold open={!folded}>{section}</StatusFold>
+    <StatusFold open={folded && (alerts.length > 0 || Boolean(error))}>
+      {alerts.length || error ? <ul className="pwa-provider-quota-alerts" role="list">
+        {alerts}
+        {error ? <li data-tone="error">{copy.summaryFailed}</li> : null}
+      </ul> : null}
+    </StatusFold>
+  </>;
 });

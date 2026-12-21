@@ -1975,6 +1975,7 @@ test("unnamed links ignore both first-message previews while the sidebar retains
 
 test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary session links and does not start a worker (%s)", async mode => {
   const removed = mode !== "busy";
+  if (mode === "busy") await page.viewport(1536, 910);
   harness.slots = [
     { slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped", session_name: "Source topic" },
     { slot_id: CURSOR, project_id: PROJECT, session_id: NEW_SESSION, state: "stopped", session_name: "Child topic", source_session_id: SESSION,
@@ -1998,6 +1999,11 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
     await expect.element(screen.getByText(removed ? "Worktree removed. History is read-only." : "Another session is using this worktree. History is read-only.")).toBeVisible();
     if (removed) await expect.element(screen.getByText("Local branch deletion failed")).toBeVisible();
     expect(document.querySelectorAll(`.pwa-worktree-name .lucide-${removed ? "folder-x" : "folder-git-2"}`).length).toBeGreaterThanOrEqual(2);
+    const statusBody = document.querySelector<HTMLElement>(".pwa-status-body");
+    if (mode === "busy") {
+      expect(statusBody?.textContent).toContain("Status is unavailable for offline sessions.");
+      await expect.poll(() => statusBody?.getAnimations().length).toBe(0);
+    }
     if (mode === "late") {
       await back.click();
       await expect.element(source).toHaveAttribute("aria-current", "true");
@@ -2010,6 +2016,7 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
       }] } });
     if (mode !== "late") {
       await expect.element(screen.getByText("Historical answer")).toBeVisible();
+      if (mode === "busy") expect(statusBody?.getAnimations()).toHaveLength(0);
       const list = document.querySelector(".pwa-message-list")!;
       expect(back.element().parentElement).toBe(list.firstElementChild);
       expect(list.querySelectorAll(".pwa-worktree-source")).toHaveLength(1);
@@ -2120,6 +2127,72 @@ test("auto-enters the only online session, then stays in a new draft without sta
   } finally { await screen.unmount(); }
 });
 
+test("desktop chat keeps its status lane through uncached history, read failure and a new draft", async () => {
+  await page.viewport(1536, 910);
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Stopped session" }];
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    await waitForNewTarget(screen);
+    const card = document.querySelector<HTMLElement>(".pwa-session-status-card")!;
+    const main = card.closest("main")!;
+    const changes: MutationRecord[] = [];
+    const lane = new MutationObserver(records => changes.push(...records));
+    lane.observe(main, { attributes: true, attributeFilter: ["data-chat-status-card"] });
+    expect(card.textContent).toContain("Status will appear after you send a message.");
+    await screen.getByRole("button", { name: "Stopped session", exact: true }).click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
+    const offline = "Status is unavailable for offline sessions.";
+    expect(card.textContent).toContain(offline);
+    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "error", error: { code: "slot_unknown" } });
+    await expect.element(screen.getByText("Could not read session history. Try again.", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("No local history cached", { exact: true })).toBeVisible();
+    expect(card.textContent).toContain(offline);
+    await screen.getByTestId("chat-new").click();
+    await expect.poll(() => card.textContent).toContain("Status will appear after you send a message.");
+    expect(main.querySelector(".pwa-session-status-card")).toBe(card);
+    changes.push(...lane.takeRecords());
+    lane.disconnect();
+    expect(changes).toHaveLength(0);
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1536, 390])("cached history replaces the previous conversation without an empty frame at %ipx", async width => {
+  await page.viewport(width, 910);
+  harness.slots = [slot, { slot_id: OTHER_PROJECT, project_id: PROJECT, session_id: NEW_SESSION, state: "stopped", session_name: "Review" }];
+  // 同一槽位的两段历史不能共用预读结果。
+  for (const [sessionId, name] of [[NEW_SESSION, "Review"], [CURSOR, "Archive"]]) {
+    const scope = { deviceId: DEVICE, endpointId: OTHER_PROJECT, sessionId, leafId: null };
+    await mergeTimelineEvents(scope, [{ session_id: sessionId, leaf_id: null, event_id: "reply", event_seq: 1, group_id: "turn", timestamp: 1,
+      kind: "assistant", status: "complete", blocks: [{ type: "text", text: `${name} reply` }] }]);
+    await saveTimelineSessionDetails(scope, { name });
+  }
+  const { screen, channel } = await enterSession(true);
+  const frames = new Set<string>();
+  const sample = () => {
+    const list = document.querySelector(".pwa-message-list");
+    frames.add(list?.querySelector(".pwa-skeleton-rows") || list?.hasAttribute("data-preparing") ? "loading"
+      : list?.textContent?.match(/(Live|Review|Archive) reply/)?.[0] ?? "blank");
+  };
+  const observer = new MutationObserver(sample);
+  try {
+    sendAssistantRecord(channel, SESSION, "Live reply");
+    await expect.element(screen.getByText("Live reply", { exact: true })).toBeVisible();
+    sample();
+    observer.observe(document.querySelector("main")!, { childList: true, subtree: true, characterData: true });
+    for (const name of ["Review", "Archive"]) {
+      if (width === 390) document.querySelector<HTMLButtonElement>(".pwa-session-trigger")!.click();
+      await screen.getByRole("button", { name, exact: true }).click();
+      await expect.element(screen.getByText(`${name} reply`, { exact: true })).toBeVisible();
+    }
+    expect([...frames]).toEqual(["Live reply", "Review reply", "Archive reply"]);
+    expect(controlTraffic().filter(({ request }) => request.type === "read_session_history")).toHaveLength(1);
+    expect(harness.channels).toHaveLength(1);
+  } finally { observer.disconnect(); await screen.unmount(); }
+});
+
 test("an online handoff preserves the menu and status shell and shows the named cached target before hello", async () => {
   await page.viewport(1536, 910);
   const next = { ...slot, slot_id: OTHER_PROJECT, runtime_instance_id: CURSOR, session_id: NEW_SESSION, session_name: "Build review", created_at: 1 };
@@ -2143,7 +2216,15 @@ test("an online handoff preserves the menu and status shell and shows the named 
     sendAssistantRecord(first, SESSION, "Source conversation");
     await expect.element(screen.getByText("Source conversation", { exact: true })).toBeVisible();
     const card = document.querySelector<HTMLElement>(".pwa-session-status-card")!;
-    await expect.poll(() => card.textContent).toContain("111");
+    const usageToggle = screen.getByRole("button", { name: /^Usage/ });
+    await expect.element(usageToggle).toHaveAttribute("aria-expanded", "false");
+    await usageToggle.click();
+    await expect.element(screen.getByText("111", { exact: true })).toBeVisible();
+    const box = card.querySelector<HTMLElement>(".pwa-status-size")!;
+    const body = card.querySelector<HTMLElement>(".pwa-status-body")!;
+    // 展开用量时外壳逐帧贴合明细；等内部折叠也结束，再取切换前的稳定高度。
+    await expect.poll(() => box.style.height && !box.getAnimations({ subtree: true }).some(animation => animation instanceof CSSTransition)
+      && box.clientHeight === body.clientHeight).toBe(true);
     const height = card.getBoundingClientRect().height;
     const row = screen.getByRole("button", { name: next.session_name, exact: true });
     const frames = new Set<string>();
@@ -2165,6 +2246,11 @@ test("an online handoff preserves the menu and status shell and shows the named 
     expect(frames).toEqual(new Set([`Session actions:${height}:source`, `Session actions:${height}:target`]));
     expect(first.closed).toBe(true);
     await expect.poll(() => card.querySelector('[role="status"]')?.textContent).toBe("Getting status…");
+    expect(card.getBoundingClientRect().height).toBe(height);
+    harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
+    await expect.poll(() => card.textContent).toContain("Computer offline.");
+    expect(card.getBoundingClientRect().height).toBe(height);
+    expect(box.getAnimations()).toHaveLength(0);
   } finally { cancelAnimationFrame(raf); await screen.unmount(); }
 });
 

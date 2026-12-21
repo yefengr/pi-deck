@@ -20,7 +20,7 @@ import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { SidebarToggle } from "./sidebar-toggle";
 import { hasKeyboardOverlay, isKeyboardInput, workspaceShortcut } from "@/lib/pwa/keyboard-shortcuts";
 import { useSessionStatusCardPreference } from "@/lib/pwa/session-status-card-preference";
-import { SessionStatusCard, type SessionStatusProps } from "./session-status";
+import { SessionStatusCard, type SessionStatusProps, type StatusCardMotion, type StatusCardNotice } from "./session-status";
 import { SessionStatusDrawer } from "./session-status-drawer";
 import { useSessionStatusSpace } from "./use-session-status-space";
 import { swipeBlocked, SWIPE_EDGE_EXCLUSION_PX } from "./swipe-guards";
@@ -33,8 +33,10 @@ function focusable(element: HTMLElement | null): element is HTMLElement {
 type PwaWorkspaceLayoutProps = {
   navigation: WorkspaceNavigationProps;
   titleBar: Omit<WorkspaceTitleBarProps, "onOpenNavigation" | "navigationExpanded">;
-  /** 当前连接状态，只反映到主区的 data-connection 上；界面不再在标题区显示连接状态（ADR-20261105）。 */
   sessionStatus?: SessionStatusProps;
+  statusCardOverride?: StatusCardNotice | SessionStatusProps;
+  statusMotion?: StatusCardMotion;
+  /** 当前连接状态，只反映到主区的 data-connection 上；界面不再在标题区显示连接状态（ADR-20261105）。 */
   connectionState?: string;
   children: ReactNode;
   toast: ReactNode;
@@ -53,6 +55,8 @@ export function PwaWorkspaceLayout({
   titleBar,
   connectionState,
   sessionStatus,
+  statusCardOverride,
+  statusMotion,
   children,
   toast,
   operationNotifications,
@@ -100,8 +104,9 @@ export function PwaWorkspaceLayout({
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY);
   const statusDrawerQuery = chatMode ? CHAT_STATUS_DRAWER_QUERY : MOBILE_LAYOUT_QUERY;
   const useStatusDrawer = useMediaQuery(statusDrawerQuery);
-  // 会话优先布局按视口切换卡片与抽屉；独立旧布局保留原主区宽度预算。
-  const desktopStatus = showSessionStatusCard && (!chatMode || !useStatusDrawer) ? sessionStatus : undefined;
+  // 桌面聊天区的占位不依赖历史或握手；抽屉仍只为真实会话提供入口。
+  const desktopStatus = !showSessionStatusCard || (chatMode && useStatusDrawer) ? undefined
+    : chatMode ? statusCardOverride ?? sessionStatus ?? "unselected" : sessionStatus;
   const [statusOpen, setStatusOpen] = useState(false);
   const [statusMounted, setStatusMounted] = useState(false);
   const statusBlockedRef = useRef(false);
@@ -402,7 +407,7 @@ export function PwaWorkspaceLayout({
           {operationNotifications}
         </div>
         <div className="pwa-workspace-body"><div className="pwa-workspace-column">{children}</div></div>
-        <SessionStatusCard status={desktopStatus} />
+        <SessionStatusCard status={desktopStatus} motion={statusMotion} />
       </main>
     </div>
     {statusMounted ? <SessionStatusDrawer {...(sessionStatus ?? { view: { kind: "offline" }, title: titleBar.title })} opened={Boolean(sessionStatus) && (statusOpen || statusDrag.gesture === "dragging")} gesture={statusDrag.gesture} onClose={() => closeBackgroundOverlay(closeStatus)} onExitTransitionEnd={() => {

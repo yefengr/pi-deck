@@ -447,7 +447,8 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
 
   /** 多读一条判断是否到头，附件关联独立按索引查询，不扫描全部本地历史。 */
   const openHistory = useCallback(async (target: TimelinePreviewTarget, shown = TIMELINE_RECENT_LIMIT,
-    onHistoryChanged?: () => void, incoming?: ManagedHistoryView): Promise<"ready" | "error" | null> => {
+    onHistoryChanged?: () => void, page?: ManagedHistoryView | TimelinePreview): Promise<"ready" | "error" | null> => {
+    const incoming = page && "source" in page ? page : undefined;
     const previous = previewTokenRef.current;
     const handoff = incoming && reading.handoff(target, incoming);
     let managed: ManagedHistoryView | undefined;
@@ -460,23 +461,32 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const preserve = !!managed && managed !== incoming;
     if (preserve) reading.remember();
     const token = leaveTarget();
-    if (!managed) {
+    const key = positionKey(target);
+    const preview = page && "target" in page && page.related && positionKey(page.target) === key
+      && shown === TIMELINE_RECENT_LIMIT && !page.budget.exhausted ? page : undefined;
+    let events = managed?.latest ?? preview?.events;
+    if (!managed && (!Array.isArray(events) || !events.length)) {
       applyTimelineChange(runtime.showReadOnly([]), true);
       setHistory({ status: "loading", events: [] });
     }
     const current = () => token === previewTokenRef.current;
     const scope = { ...target, leafId: null };
     const limit = Math.min(TIMELINE_PAGE_SIZE, Math.max(shown, TIMELINE_RECENT_LIMIT)) + 1;
-    const budget = managed?.budget ?? new HistoryReadBudget();
-    historyEntryBudget.current = { key: positionKey(target), budget, claimed: !!managed };
+    const budget = managed?.budget ?? preview?.budget ?? new HistoryReadBudget();
+    historyEntryBudget.current = { key, budget, claimed: !!managed };
     setInitialBudget(budget);
     setQuietCatchup(preserve);
-    const related = managed?.related ?? new Map<string, TimelineEvent>();
+    const related = managed?.related ?? preview?.related ?? new Map<string, TimelineEvent>();
     const historyView = (rows: TimelineEvent[]): TimelineHistoryState => ({ status: "ready", events: rows, related: [...related.values()] });
     try {
-      const events = managed?.latest ?? await budget.run(() => loadTimeline(scope, onHistoryChanged, { limit, related }));
-      if (!managed) budget.consumeEvents(events.length);
+      // 已就绪时不能 await，否则标题会先于正文提交。仍在读取时接续同一次查询。
+      if (events instanceof Promise) events = await events;
       if (!current()) return null;
+      if (!events || (!managed && !events.length)) {
+        events = await budget.run(() => loadTimeline(scope, onHistoryChanged, { limit, related }));
+        if (!current()) return null;
+        budget.consumeEvents(events.length);
+      }
       const attachPage = (rows: TimelineEvent[], count: number, more: boolean) => {
         let localTruncated = false;
         const pager = new TimelineLocalPager({

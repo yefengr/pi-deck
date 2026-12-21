@@ -1,6 +1,8 @@
 import type { ProviderBinding } from "@pi-deck/protocol/control";
-import { GitBranch } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
+import { ChevronRight, GitBranch } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { StatusFold } from "./status-fold";
+import { useWorkspaceTimelineEntry } from "./use-timeline-enter-fade";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
 import { useI18n } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
@@ -9,34 +11,59 @@ import { useProviderQuotaCardVisibility, type ProviderQuotaSource } from "./prov
 
 export type SessionStatusProps = { view: SessionStatusView; preparing?: boolean; title: string; deviceName?: string | null; cwd?: string | null; worktree?: string; providerBinding?: ProviderBinding; providerModel?: string; providerChannel?: string; quotaSource?: ProviderQuotaSource };
 
-// 调用方每次渲染都会新建 props 对象；按字段比较，内容不变时 usePresence 不必为同步保留值再渲染一次。
-function sameStatus(left: SessionStatusProps, right: SessionStatusProps): boolean {
-  // 非实时状态只有类型，没有数据（离线视图也是每次新建的对象），按类型比较即可。
-  const sameView = left.view === right.view || (left.view.kind !== "ready" && left.view.kind === right.view.kind);
-  return sameView && left.preparing === right.preparing && left.title === right.title && left.deviceName === right.deviceName && left.cwd === right.cwd && left.providerBinding === right.providerBinding && left.providerModel === right.providerModel && left.providerChannel === right.providerChannel && left.worktree === right.worktree && left.quotaSource === right.quotaSource;
-}
+export type StatusCardNotice = "unselected" | "newSession" | "offline" | "disconnected" | "unavailable";
 
-/** 只对外壳做淡出；状态切换原位替换，不保留过期数值或叠加占位文案。 */
-export function SessionStatusCard({ status }: { status?: SessionStatusProps }) {
+export type StatusCardMotion = { ref: RefObject<HTMLDivElement | null>; switching: boolean; generation: number; offlineKey: string | null };
+
+export function SessionStatusCard({ status, motion }: { status?: SessionStatusProps | StatusCardNotice; motion?: StatusCardMotion }) {
   const { t } = useI18n();
-  const presence = usePresence(status ?? null, sameStatus);
+  const presence = usePresence(status ? true : null);
   const [surface, setSurface] = useState<HTMLElement | null>(null);
-  const quotaVisible = useProviderQuotaCardVisibility(surface, Boolean(status?.quotaSource));
-  // 分支、分组和扩展行数不固定。交接只保留外壳尺寸，不挂载旧会话的数值和订阅。
+  const localRef = useRef<HTMLDivElement>(null);
+  const content = motion?.ref ?? localRef;
+  // 无缓存历史回读成功时正文会再次接入，已经显示的离线提示不重复淡入。
+  const entry = useWorkspaceTimelineEntry(motion?.generation ?? 0, motion?.offlineKey ?? undefined);
+  const [filling, setFilling] = useState(false);
+  const session = typeof status === "object" ? status : undefined;
+  const kind = typeof status === "string" ? status : status?.view.kind;
+  const quotaVisible = useProviderQuotaCardVisibility(surface, Boolean(session?.quotaSource));
+  const hold = motion?.switching || !status || kind === "loading" || kind === "disconnected" || kind === "unavailable" || kind === "unsupported";
+
+  // 与正文共享代次，但独立消费入场：加载提示不占用新数值的淡入。
   useLayoutEffect(() => {
-    if (!surface || status?.view.kind !== "ready") return;
+    if (content.current && !motion?.switching && kind && kind !== "loading") entry.start(content.current);
+  }, [content, motion?.switching, kind, entry]);
+
+  // 内层按内容自然排版，只改变外层高度，避免把过渡中的尺寸当成新目标。
+  useLayoutEffect(() => {
+    const body = content.current;
+    const box = body?.parentElement;
+    if (!surface || !body || !box) return;
+    if (hold) {
+      if (box.style.height) box.style.height = `${box.getBoundingClientRect().height}px`;
+      return;
+    }
     const observer = new ResizeObserver(([entry]) => {
-      surface.style.setProperty("--pwa-status-ready-height", `${entry.borderBoxSize[0].blockSize}px`);
+      const height = entry.borderBoxSize[0].blockSize;
+      // 手动折叠本身逐帧改变高度。外壳直接跟随，避免再缓动一次或被未完成的额度挡住。
+      const folding = body.getAnimations({ subtree: true }).some(animation =>
+        animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows");
+      if (!folding && filling && height < box.getBoundingClientRect().height) return;
+      box.style.transitionProperty = folding ? "none" : "";
+      box.style.height = `${height}px`;
     });
-    observer.observe(surface, { box: "border-box" });
+    observer.observe(body, { box: "border-box" });
     return () => observer.disconnect();
-  }, [surface, status?.view.kind]);
+  }, [surface, content, hold, filling]);
   if (!presence.rendered) return null;
-  const content = status ?? (presence.rendered.view.kind !== "ready" ? presence.rendered : undefined);
   return <aside ref={setSurface} className="pwa-session-status-card pwa-presence" aria-label={t.sessionStatus.title}
-    aria-busy={status?.view.kind === "loading" || undefined} {...presenceProps(presence)}>
+    aria-busy={kind === "loading" || undefined} {...presenceProps(presence)}>
     <h2>{t.sessionStatus.title}</h2>
-    {content && !content.preparing ? <SessionStatusContent {...content} quotaVisible={quotaVisible} /> : null}
+    <div className="pwa-status-size">
+      <div ref={content} className="pwa-status-body">
+        <SessionStatusContent status={status} quotaVisible={quotaVisible} onFillingChange={setFilling} />
+      </div>
+    </div>
   </aside>;
 }
 
@@ -61,29 +88,46 @@ function BranchGlyph() {
   return <GitBranch aria-hidden="true" className="pwa-session-status-branch-icon" />;
 }
 
-export function SessionStatusContent({ view, title, deviceName, cwd, worktree, providerBinding, providerModel, providerChannel, quotaSource, mobile = false, quotaVisible = true }: SessionStatusProps & { mobile?: boolean; quotaVisible?: boolean }) {
-  const { t, locale } = useI18n();
-  const en = locale === 'en';
+const initialSections = { context: true, usage: false, group: true };
+
+type StatusContentProps = {
+  status?: SessionStatusProps | StatusCardNotice;
+  mobile?: boolean;
+  quotaVisible?: boolean;
+  onFillingChange?: (filling: boolean) => void;
+};
+
+export function SessionStatusContent({ status: session, mobile = false, quotaVisible = true, onFillingChange }: StatusContentProps) {
+  const { t } = useI18n();
   const copy = t.sessionStatus;
+  // 只记住展开偏好，不留存会话数值。加载、离线提示和切换会话都不重置偏好。
+  const [open, setOpen] = useState(initialSections);
+  const id = useId();
+  if (!session) return null;
+  if (typeof session === "string") return <p className="pwa-session-status-note" role="status">{copy[session]}</p>;
+  if (session.preparing && !mobile) return null;
+  const { view, title, deviceName, cwd, worktree, providerBinding, providerModel, providerChannel, quotaSource } = session;
   const status = view.kind === "ready" ? view.status : null;
   const context = status?.context;
   const percent = context && context.tokens !== null ? context.tokens / context.window * 100 : null;
   const level = context?.level ?? null;
   const extensions = (section?: "context" | "usage" | "session") => status?.extensions.filter((entry) => entry.section === section) ?? [];
-  const extensionRows = (section?: "context" | "usage" | "session") => extensions(section).map((entry) => <div className="pwa-session-status-row" key={entry.key}><dt>{entry.label}</dt><dd title={entry.text} data-tone={entry.tone}>{entry.text}</dd></div>);
+  const extensionRows = (section?: "context" | "usage" | "session", alerts?: boolean) => extensions(section)
+    .filter(entry => alerts === undefined || Boolean(entry.tone) === alerts)
+    .map(entry => <div className="pwa-session-status-row" key={entry.key}><dt>{entry.label}</dt><dd title={entry.text} data-tone={entry.tone}>{entry.text}</dd></div>);
   const row = (label: string, value: string) => <div className="pwa-session-status-row" key={label}><dt>{label}</dt><dd>{value}</dd></div>;
   const levelTag = level === "high" || level === "full" ? <span className="pwa-session-status-level" data-level={level}>{level === "high" ? copy.high : copy.full}</span> : null;
   const contextMeta = context ? `${context.tokens === null ? `${copy.window} ${formatStatusTokens(context.window)}` : `${formatStatusTokens(context.tokens)} / ${formatStatusTokens(context.window)}`} · ${context.auto_compact ? copy.autoCompact : copy.autoCompactOff}` : "";
+  const gauge = <><ContextPie percent={percent} level={level} />{percent === null ? null : `${percent.toFixed(1)}%`}</>;
   const contextRow = context ? <div className="pwa-session-status-row pwa-session-status-context-row">
-    <dt className="pwa-session-status-context-key">{mobile ? copy.occupied : copy.context}{levelTag}</dt>
-    <dd className="pwa-session-status-percent"><ContextPie percent={percent} level={level} />{percent === null ? null : `${percent.toFixed(1)}%`}</dd>
+    <dt className="pwa-session-status-context-key">{copy.occupied}{levelTag}</dt>
+    <dd className="pwa-session-status-percent">{gauge}</dd>
     <dd className="pwa-session-status-meta">{contextMeta}</dd>
   </div> : null;
-  const providerRows = providerBinding && <>
-    {row(en ? 'Group' : '分组', providerBinding.groupName ?? (providerBinding.groupId ? '—' : en ? 'Not selected' : '未选择'))}
-    {row(en ? 'Current model' : '当前模型', providerModel ?? '—')}
-    {row(en ? 'Channel' : '渠道', providerBinding.stale ? (en ? 'Binding expired. Select a group again.' : '绑定已失效，请重新选择分组') : providerChannel ?? providerBinding.channel ?? '—')}
-    {row(en ? 'Image account' : '生图账号', providerBinding.stale ? '—' : providerBinding.imageAccount ?? (en ? 'Not bound' : '未绑定'))}
+  const groupName = providerBinding?.groupName ?? (providerBinding?.groupId ? '—' : copy.notSelected);
+  const channelRows = providerBinding && <>
+    {row(copy.channel, providerBinding.stale ? (mobile ? copy.expired : '—') : providerChannel ?? providerBinding.channel ?? '—')}
+    {row(copy.imageAccount, providerBinding.stale ? '—' : providerBinding.imageAccount ?? copy.unbound)}
   </>;
   const sessionInfo = <>
     <div className="pwa-session-status-row pwa-session-status-stack">
@@ -92,7 +136,7 @@ export function SessionStatusContent({ view, title, deviceName, cwd, worktree, p
       {deviceName ? <dd className="pwa-session-status-meta">{deviceName}</dd> : null}
     </div>
     {cwd ? <div className="pwa-session-status-row pwa-session-status-stack pwa-session-status-path"><dt>{t.actions.workingDirectory}</dt><dd><textarea className="pwa-session-info-cwd" aria-label={t.actions.workingDirectory} readOnly value={cwd} rows={1} /></dd></div> : null}
-    {providerRows}
+    {providerBinding && <>{row(copy.group, groupName)}{row(copy.currentModel, providerModel ?? '—')}{channelRows}</>}
     {worktree ? <div className="pwa-session-status-row pwa-session-status-stack"><dt>{copy.worktree}</dt><dd>{worktree}</dd></div> : null}
     {status?.branch ? <div className="pwa-session-status-row pwa-session-status-stack"><dt>{copy.branch}</dt><dd className="pwa-session-status-branch"><BranchGlyph /><span title={status.branch}>{status.branch}</span></dd></div> : null}
     {extensionRows("session")}
@@ -102,15 +146,17 @@ export function SessionStatusContent({ view, title, deviceName, cwd, worktree, p
     {mobile ? <section className="pwa-session-status-section"><h3>{copy.session}</h3><dl className="pwa-session-status-group">{sessionInfo}</dl></section> : null}
   </div>;
   const quotaGroupId = providerBinding?.stale ? null : providerBinding?.groupId;
-  const quota = quotaSource && quotaGroupId && (quotaVisible || mobile) ? <ProviderQuotaSection key={JSON.stringify([quotaSource.scope, quotaGroupId])} groupId={quotaGroupId} subscribe={quotaSource.subscribe} active={quotaVisible} mobile={mobile} /> : null;
+  const quota = quotaSource && quotaGroupId && (quotaVisible || mobile) ? <ProviderQuotaSection key={JSON.stringify([quotaSource.scope, quotaGroupId])} groupId={quotaGroupId} subscribe={quotaSource.subscribe} active={quotaVisible} mobile={mobile} collapsed={!mobile && !open.group} onFillingChange={onFillingChange} /> : null;
+  const cache = mobile ? copy : copy.card;
+  const cost = `$${status.usage.cost.toFixed(3)}`;
   const cacheHitRows = status.usage.cache_read + status.usage.cache_write > 0 ? <>
-    {status.usage.cache_hit_rate_session !== null ? row(copy.cacheHit, `${status.usage.cache_hit_rate_session.toFixed(1)}%`) : null}
-    {status.usage.cache_hit_rate_latest !== null ? row(copy.cacheHitLatest, `${status.usage.cache_hit_rate_latest.toFixed(1)}%`) : null}
+    {status.usage.cache_hit_rate_session !== null ? row(cache.cacheHit, `${status.usage.cache_hit_rate_session.toFixed(1)}%`) : null}
+    {status.usage.cache_hit_rate_latest !== null ? row(cache.cacheHitLatest, `${status.usage.cache_hit_rate_latest.toFixed(1)}%`) : null}
   </> : null;
   const usageRows = <>
     {row(copy.input, formatStatusTokens(status.usage.input))}{row(copy.output, formatStatusTokens(status.usage.output))}
-    {row(copy.cacheRead, formatStatusTokens(status.usage.cache_read))}{row(copy.cacheWrite, formatStatusTokens(status.usage.cache_write))}
-    {cacheHitRows}{row(copy.cost, `$${status.usage.cost.toFixed(3)}`)}
+    {row(cache.cacheRead, formatStatusTokens(status.usage.cache_read))}{row(cache.cacheWrite, formatStatusTokens(status.usage.cache_write))}
+    {cacheHitRows}{mobile && row(copy.cost, cost)}
   </>;
   if (mobile) return <div className="pwa-session-status-content" data-mobile>
     {context || extensions("context").length ? <section className="pwa-session-status-section"><h3>{copy.context}</h3><dl className="pwa-session-status-group">{contextRow}{extensionRows("context")}</dl></section> : null}
@@ -119,12 +165,47 @@ export function SessionStatusContent({ view, title, deviceName, cwd, worktree, p
     <section className="pwa-session-status-section"><h3>{copy.session}</h3><dl className="pwa-session-status-group">{sessionInfo}</dl></section>
     {quota}
   </div>;
+  const toggle = (key: keyof typeof open, summary: ReactNode) => <h3 className="pwa-status-heading">
+    <button type="button" className="pwa-status-toggle" aria-expanded={open[key]} aria-controls={`${id}-${key}`}
+      onClick={() => setOpen(current => ({ ...current, [key]: !current[key] }))}>
+      <ChevronRight aria-hidden="true" />
+      <span>{copy[key]}</span>{key === "context" && levelTag}{summary}
+    </button>
+  </h3>;
+  const alerts = (key: "context" | "usage") => {
+    const rows = extensionRows(key, true);
+    return rows.length ? <dl className="pwa-status-detail">{rows}</dl> : null;
+  };
   return <div className="pwa-session-status-content">
-    {context || extensions("context").length ? <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{contextRow}{extensionRows("context")}</dl></div> : null}
-    <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{usageRows}{extensionRows("usage")}</dl></div>
+    {context || extensions("context").length ? <section className="pwa-session-status-block">
+      {toggle("context", context && <span className="pwa-session-status-percent">{gauge}</span>)}
+      {alerts("context")}
+      <StatusFold id={`${id}-context`} open={open.context}>
+        <div className="pwa-status-detail">
+          {context && <p className="pwa-session-status-meta">{contextMeta}</p>}
+          <dl>{extensionRows("context", false)}</dl>
+        </div>
+      </StatusFold>
+    </section> : null}
+    <section className="pwa-session-status-block">
+      {toggle("usage", <span className="pwa-status-cost"><span className="pwa-sr-only">{copy.cost} </span>{cost}</span>)}
+      {alerts("usage")}
+      <StatusFold id={`${id}-usage`} open={open.usage}>
+        <dl className="pwa-status-detail">{usageRows}{extensionRows("usage", false)}</dl>
+      </StatusFold>
+    </section>
     {extensions().length ? <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{extensionRows()}</dl></div> : null}
-    {providerRows && <div className="pwa-session-status-block"><dl className="pwa-session-status-list">{providerRows}</dl></div>}
-    {quota}
+    {providerBinding && <section className="pwa-session-status-block">
+      {toggle("group", <span className="pwa-status-group-name" title={groupName}>{groupName}</span>)}
+      <div className="pwa-status-detail">
+        <dl>{row(copy.card.model, providerModel ?? '—')}</dl>
+        {providerBinding.stale && <p className="pwa-status-expired" data-tone="error">{copy.card.expired}</p>}
+        <div id={`${id}-group`}>
+          <StatusFold open={open.group}><dl className="pwa-status-channels">{channelRows}</dl></StatusFold>
+          {quota}
+        </div>
+      </div>
+    </section>}
     {status.branch || extensions("session").length ? <div className="pwa-session-status-block">
       {status.branch ? <div className="pwa-session-status-row pwa-session-status-branch-row"><span className="pwa-sr-only">{copy.branch}</span><BranchGlyph /><span className="pwa-session-status-branch-text" title={status.branch}>{status.branch}</span></div> : null}
       {extensions("session").length ? <dl className="pwa-session-status-list">{extensionRows("session")}</dl> : null}

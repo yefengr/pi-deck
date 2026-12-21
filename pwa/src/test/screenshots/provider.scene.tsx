@@ -54,6 +54,44 @@ const snapshot: ProviderSnapshot = {
 const button = (name: string | RegExp) => browser.getByRole('button', { name, exact: typeof name === 'string' });
 const click = (name: string | RegExp) => button(name).click({ timeout: 3000 });
 const panel = () => browser.getByRole('region', { name: '模型与思考', exact: true });
+sceneTest('desktop', '桌面状态卡可逐项收起且保留模型、低额度和分支', async () => {
+  const account: ProviderQuota = { id: id(5), name: '个人账号', value: { kind: 'codex', plan: 'pro', windows: [
+    { windowSeconds: 604_800, remainingPercent: 16, resetAt: new Date(new Date().getFullYear(), 11, 27, 10, 29).getTime() },
+  ] } };
+  await mountSessionWorkspace('desktop', { providers: { snapshot, model, binding, quotaUpdates: (_group, _action, emit) => {
+    emit({ kind: 'reset', ids: [account.id] });
+    emit({ kind: 'item', entry: account, refreshing: false });
+  } } });
+  await ready(await defaultSession(), loginConversation());
+  const card = browser.getByRole('complementary', { name: '会话状态' });
+  const usage = card.getByRole('button', { name: /^用量/ });
+  await expect.element(usage).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(card.getByText('Codex · pro')).toBeVisible();
+  await usage.click();
+  await userEvent.unhover(usage);
+  await expect.element(card.getByText('上次命中率')).toBeVisible();
+  await captureScene('desktop-status-expanded');
+  await usage.click();
+  await card.getByRole('button', { name: /^上下文/ }).click();
+  const group = card.getByRole('button', { name: /^分组/ });
+  await group.click();
+  await userEvent.unhover(group);
+  await expect.element(card.getByText('个人账号 · 每周剩余 16%')).toBeVisible();
+  await expect.element(card.getByText(model.name, { exact: true })).toBeVisible();
+  await expect.element(card.getByText('fix/session-timeout')).toBeVisible();
+  await captureScene('desktop-status-collapsed');
+});
+
+sceneTest('desktop', '绑定失效时收起分组也能看到提示', async () => {
+  await mountSessionWorkspace('desktop', { dark: true, providers: { snapshot, model, binding: { ...binding, stale: true } } });
+  await ready(await defaultSession(), loginConversation());
+  const group = button(/^分组.*日常开发/);
+  await group.click();
+  await userEvent.unhover(group);
+  await expect.element(browser.getByText('绑定失效，请重选分组')).toBeVisible();
+  await captureScene('desktop-status-expired');
+});
+
 for (const layout of ['desktop', 'mobile'] as const) {
   const dark = layout === 'mobile';
   sceneTest(layout, '模型面板和分组始终留在会话中', async () => {

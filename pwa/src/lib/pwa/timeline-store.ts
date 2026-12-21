@@ -229,7 +229,9 @@ export async function loadTimeline(scope: TimelineScope, onFirstUserPreviewChang
   if (window?.preview) {
     return db.transaction("r", [db.events, db.sessions], async () => {
       const summary = await db.sessions.get(makeTimelineScopeId(scope));
-      return !summary || summary.branchCheckpoint ? [] : read();
+      // 旧历史需要在正式打开时补齐首条消息摘要，预读期间不写缓存。
+      if (!summary || summary.branchCheckpoint || (window.related && !summary.firstUserPreviewState)) return [];
+      return read();
     });
   }
   if (!onFirstUserPreviewChanged) return read();
