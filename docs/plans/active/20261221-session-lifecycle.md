@@ -37,7 +37,7 @@ Worker 仍负责执行工具、发布文件引用和接收待发附件。会话�
 | 已发送附件 | 按附件身份和摘要复用完整原件，缺失时按需读取，不用同名文件替代。 |
 | 工具详情 | 执行中按需订阅实时预览，完成后原位替换为最终结果。查看历史详情优先用匹配的完整缓存；未命中时由 Daemon 统一用 [sessionToolDetails](../../../host/src/worker/timeline/tool_detail_source.ts) 解析原生记录。预览不能冒充最终结果。 |
 
-Daemon 核对 Owner、项目、会话和当前分支上的来源。文件请求只接受引用标识或正文位置，不接受宿主路径，保留敏感路径限制和文件身份检查。Worker 正常回收不打断 Daemon 已独立承担的传输；撤权、撤回导致引用失效或源文件改变时终止相关传输。无法核实时提示不可用，不唤醒 Worker。阅读器、原件缓存和上传重试沿用 W31「PWA 消息与附件体验专项」。
+Daemon 核对 Owner、项目、会话和当前分支上的来源。文件请求只接受引用标识或正文位置，不接受宿主路径，保留敏感路径限制和文件身份检查。Worker 正常回收不打断 Daemon 已独立承担的传输；撤权、撤回导致引用失效或源文件改变时终止相关传输。无法核实时提示不可用，不唤醒 Worker。原件缓存和上传重试沿用 [W31 消息与附件体验专项](../completed/20261220-pwa-message-attachments.md)，阅读器布局见 [W25](20261221-pwa-reader-sidebar.md)。
 
 ## 四、Worker 的恢复、回收与工作树交接
 
@@ -78,7 +78,7 @@ Worker 判断是否仍有工作，Host 负责计时和停止。满足以下条�
 | --- | --- | --- |
 | 1. 分离会话与运行代 | 统一草稿、阅读位置、[未查看提示](../../../pwa/src/lib/pwa/background-completion-notices.ts)和[缓存保护](../../../pwa/src/lib/pwa/history-cache-protection.ts)使用的会话身份。 | 回收和换代后不丢草稿、附件、阅读位置和未读。旧回执不清新稿，不同 Owner 不串数据。 |
 | 2. 多会话同步 | 各自持有通道、[时间线](../../../pwa/src/lib/pwa/timeline-runtime.ts)和[状态订阅](../../../pwa/src/lib/pwa/session-status.ts)，共用一套视图。重连按分支和正式事件补缺。 | 桌面、窄屏 A → B → A 有效通道只握手一次，不闪空、不补播。验证长时间切走、流式中断、iOS 真机锁屏和切网恢复。 |
-| 3. 统一只读入口 | 在 W31 原件缓存和自动回收前确定接口，复用[文件读取器](../../../host/src/worker/files/reader.ts)和[工具详情缓存](../../../pwa/src/lib/pwa/tool-details-cache.ts)。 | 同树另有任务时看文件和历史详情不启动 Worker。实时预览能更新为最终结果；独立传输不因回收中断，撤回、撤权、版本变化和取消及时生效。 |
+| 3. 统一只读入口 | 在自动回收前确定接口，沿用[现有原件缓存](../../ARCHITECTURE.md#会话原件缓存)，复用[文件读取器](../../../host/src/worker/files/reader.ts)和[工具详情缓存](../../../pwa/src/lib/pwa/tool-details-cache.ts)。 | 同树另有任务时看文件和历史详情不启动 Worker。实时预览能更新为最终结果；独立传输不因回收中断，撤回、撤权、版本变化和取消及时生效。 |
 | 4. 安全回收与交接 | 复用[扩展活动上报](../../../host/src/worker/session-execution.ts)和[工作树占用检查](../../../host/src/daemon/supervisor-journal.ts)，补齐 `pi-monitor` 存活声明，不把保活等同于可取消。 | 用可控时钟验证 30 分钟边界和并发投递。真实 Host 覆盖未落盘状态、监听、队列、附件部分失败、重启和三种交接；双端争用无双写。 |
 | 5. 按需恢复与统一列表 | 复用 `resume_slot`，同步调整[分页游标](../../../host/src/daemon/slot-list.ts)与 PWA 排序，最后移除手动入口。 | 跨页顺序不受运行和未读状态影响。双端恢复、改选、撤权和丢回包不误发，原操作至多继续一次。 |
 

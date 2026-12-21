@@ -4,7 +4,7 @@
 > 创建日期：2026-12-03（基线：Pi SDK `1.7.0`、Protocol v3 / Control v1 / Session v2）
 > 收敛说明（2026-12-20）：`A1`、`A2`、`A3`、`C2a` 已交付；`B1`、`B2`、`C1`、`C2b` 已按新产品定位取消（见 [ROADMAP 已取消事项](../../ROADMAP.md#已取消事项)），本文仅保留历史设计参考。
 
-本文保留方案创建时的 SDK 基线。后续实施以 [Host 锁定的 Pi SDK](../../../host/package.json) 和现有协议为准。候选拓展项见 [BACKLOG](../../BACKLOG.md)，系统架构与安全红线见 [ARCHITECTURE](../../ARCHITECTURE.md) 与 [AGENTS.md](../../../AGENTS.md)。
+本文保留方案创建时的 SDK 基线。当前行为以 [Host 锁定的 Pi SDK](../../../host/package.json) 和[现行协议](../../reference/protocol-v3.md)为准。候选拓展项见 [BACKLOG](../../BACKLOG.md)，系统架构与安全红线见 [ARCHITECTURE](../../ARCHITECTURE.md) 与 [AGENTS.md](../../../AGENTS.md)。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ### A1. 命令发现、`/` 补全与自定义压缩指令
 
-实施范围、协议、验收和同版切换约束见 [A1 归档方案](../completed/20261203-a1-commands-and-compact.md)。
+实施范围、协议、验收和同版切换约束见 [A1 归档方案](20261203-a1-commands-and-compact.md)。
 
 ### A2. 模型可用思考级别约束与自动重试可见性
 
@@ -119,11 +119,11 @@ A2.1 先于 A2.2 交付。下文保留 A2 当时采用的新旧端混跑策略�
 
 ### C2. 零 Worker 只读历史与接管终端既有 Pi 会话（`/resume`）
 
-[B4](../completed/20261213-worktree-independent-sessions.md) 已支持已停止的工作树会话，包括工作树移除后的回查。C2 分为两项：本轮只扩大**已有受管槽位**的只读范围；扫描和接管终端会话另做。两者均由 Host 核验授权和原件，查看不等于取得写租约。
+[B4](20261213-worktree-independent-sessions.md) 已支持已停止的工作树会话，包括工作树移除后的回查。C2 分为两项：本轮只扩大**已有受管槽位**的只读范围；扫描和接管终端会话另做。两者均由 Host 核验授权和原件，查看不等于取得写租约。
 
 #### C2a 受管会话只读回查
 
-**目标**：新浏览器配对后或缓存缺失时，选择已停止的普通会话即可从在线 Host 阅读，无需先恢复。继续对话才走既有恢复授权；移除工作树后仍只读。此项验收通过后才能启用 [W5 自动淘汰](../completed/20261207-pwa-session-cache-lru.md)。
+**目标**：新浏览器配对后或缓存缺失时，选择已停止的普通会话即可从在线 Host 阅读，无需先恢复。继续对话才走既有恢复授权；移除工作树后仍只读。此项验收通过后才能启用 [W5 自动淘汰](20261207-pwa-session-cache-lru.md)。
 
 1. **核实可读性。** 扩展 [Host 回查](../../../host/src/daemon/worktree-history.ts)和 [PWA 入口](../../../pwa/src/lib/pwa/session-worktree-history.ts)。每页核验 Owner、授权代次、项目、`slot_id + session_id`、停机事实、租约冲突和原件身份。无 `workspace` 的主工作区用授权项目与原生头核对归属，已有工作树不依赖已移除的目录。拒绝运行中、`unknown`、身份冲突和未授权请求；不凭乐观停机状态回查。`failed`、`crashed` 和旧记录只有在同等证据成立时才可读；缺失必要文件身份不能仅按路径认领或补签。区分可信空会话和原件丢失，不能证明时报告不可读，W5 不淘汰。只读不启动 Worker、不改原件、不接受任意路径、不泄露路径或系统错误。
 2. **定义按需分页契约。** 此前 [`read_session_history`](../../reference/protocol-v3.md#工作树和只读历史)从最早一页开始，[客户端](../../../pwa/src/lib/pwa/read-worktree-history.ts)收齐后才整段替换。改为从最新段或阅读锚点起读、页内正序、双向续页及按身份核验可读性。明确 `head_seq`、区间与两端是否到头、快照身份、游标失效和分片续取。完整帧计入双层 Base64，遵守重组预算，不套用 Session 页长；配套切换，不增实时连接。
@@ -150,7 +150,7 @@ A2.1 先于 A2.2 交付。下文保留 A2 当时采用的新旧端混跑策略�
 - **涉及模块**：
   - `packages/protocol/src/control/`：新增 `list_project_sessions`（`project_id`、可选游标；返回 `session_id`、名称/首条预览、更新时间、是否已绑定槽位），复用 C2a 的按需分页与快照校验（受管槽位保留 `slot_id + session_id` 核验，终端历史须核验授权项目与会话归属），按游标与字节预算分页返回脱敏时间线。新增 `attach_session` 或扩展 `start_slot` 支持按 `session_id` 接管；不接受任意路径，不返回宿主机绝对路径。
   - `host/src/daemon/control.ts`、`supervisor.ts`、`store.ts` 及只读投影辅助：通过 `SessionManager.list(cwd)` 扫描授权项目，维护服务端 `project_id + session_id → sessionPath` 映射；由授权项目或匹配的槽位查找原生文件，核验 `realpath` 归属与 `dev/ino`。只读解析 `.jsonl` 并投影为与 Session v2 对齐的时间线，不写入、不加写锁，也不获取写租约；接管仍须经 Host 租约防止重复绑定，并在界面提示勿与终端 Pi 同时写入。
-  - `pwa/`：沿用[会话优先工作区](../completed/20261204-chat-first-workspace.md)，按授权项目浏览和接管终端历史，具体入口留到 C2b 实施时确定，不复建设备控制台。
+  - `pwa/`：沿用[会话优先工作区](20261204-chat-first-workspace.md)，按授权项目浏览和接管终端历史，具体入口留到 C2b 实施时确定，不复建设备控制台。
 - **实施步骤**：
   1. 先定义列表、历史分页与接管契约，按受影响组件的配套版本验收；分页按完整 Relay 下行帧的实际字节预算校验。
   2. 实现授权扫描、摘要与正文投影脱敏、文件归属及身份核验，并在接管前落实防重复绑定租约。
