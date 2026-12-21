@@ -6,6 +6,7 @@ import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 
 const TIMELINE_MARKER = 'pi-deck:timeline-v2';
 const extension = `export default (pi) => {
@@ -118,65 +119,83 @@ test('真实 Worker 展开本地 /skill:，扩展命令不冒报正式提交', a
   assert.deepEqual(events.filter((event) => event.kind === 'user').map((event) => event.event_id), [skill.message_id]);
 });
 
-test('真实 Worker 排队插入通过 queued_message_steer 提交并保留 ID、改写与原生证据', { timeout: 30_000 }, async (t) => {
+test('真实 Worker：A 启动、B 排队、C 插入原轮，保留改写后的原生证据和 B 的私有回执', { timeout: 30_000 }, async (t) => {
   const { f, owner, generation, slot } = await world(t);
-  let ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
-  assert.equal(ready.type, 'session_ready');
-  assert.equal(ready.head_seq, 0);
+  const connect = async () => {
+    const peer = await Client.connect(f.server.port, 'owner');
+    t.after(() => peer.close());
+    await pair(f, peer); await subscribe(peer, f.device);
+    return peer;
+  };
+  const b = await connect();
+  const c = await connect();
+  const open = (peer, channel_id) => session(peer, f, slot, sessionFrame(slot, 'session_hello', { channel_id, tool_details: 1 }));
+  const aReady = await open(owner, 'healthy');
+  const bReady = await open(b, 'sender');
+  assert.equal(aReady.head_seq, 0);
+  assert.notEqual(aReady.self_sender_ref, bReady.self_sender_ref);
 
-  // 真实模型连接被扣住，Worker 处于真实 streaming 状态，第二个用户消息才进入 Worker 自有队列。
-  const active = sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, text: 'fixture-hold', client_request_id: randomUUID() });
+  const active = sessionFrame(slot, 'user_message', { leaf_id: aReady.leaf_id, text: 'fixture-hold', client_request_id: randomUUID() });
   assert.equal((await session(owner, f, slot, active)).status, 'received');
-  const held = await eventually(() => f.inputs.find((input) => input.release));
-  assert.ok(held);
+  const held = await eventually(() => f.inputs[0]?.release && f.inputs[0]);
+  t.after(() => held.release());
+  const activeReceipt = await waitPush(owner, (frame) => frame.type === 'user_message_status' && frame.in_reply_to === active.id);
+  assert.equal(activeReceipt.status, 'committed');
 
-  const queuedText = 'transform fixture';
   const queuedId = randomUUID();
-  const queued = sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, text: queuedText, client_request_id: queuedId });
-  assert.equal((await session(owner, f, slot, queued)).status, 'received');
-  const queuedState = await waitPush(owner, (frame) => frame.type === 'queued_message_state' &&
-    frame.items.some((item) => item.id === queuedId));
-  const queuedItem = queuedState.items.find((item) => item.id === queuedId);
-  assert.equal(queuedItem.editable, true);
-  assert.equal(queuedItem.text, queuedText);
+  const queuedText = 'transform fixture';
+  const queued = sessionFrame(slot, 'user_message', { channel_id: 'sender', leaf_id: bReady.leaf_id, text: queuedText, client_request_id: queuedId });
+  assert.equal((await session(b, f, slot, queued)).status, 'received');
+  const snapshot = (peer, match) => smallQueueSnapshot((predicate) => waitPush(peer, predicate), slot, match);
+  const fromB = await snapshot(b, ({ items }) => items.some((item) => item.client_request_id === queuedId));
+  const [privateItem] = fromB.items;
+  const { client_request_id, ...sharedItem } = privateItem;
+  assert.equal(client_request_id, queuedId);
+  assert.notEqual(sharedItem.id, queuedId);
+  assert.partialDeepStrictEqual(sharedItem, { sender_ref: bReady.self_sender_ref, text: queuedText, attachment_count: 0,
+    editable: true, insertable: true });
+  assert.deepEqual((await snapshot(owner, ({ items }) => items.length === 1)).items, [sharedItem]);
 
-  const steerRequest = sessionFrame(slot, 'queued_message_steer', { leaf_id: ready.leaf_id, target_id: queuedId });
-  const steerResult = await session(owner, f, slot, steerRequest);
-  assert.equal(steerResult.type, 'user_message_status');
-  assert.equal(steerResult.client_request_id, queuedId);
-  // 已捕获原生排队对象时 Worker 立即答复 accepted；没有可证明对象时保守保持 unknown。
-  assert.ok(['accepted', 'unknown_delivery'].includes(steerResult.status), `unexpected steer status: ${steerResult.status}`);
-  assert.equal(steerResult.message_id, undefined);
+  // C 晚打开同一会话，从当前快照取得目标标识，不接触 B 的发送请求。
+  const cReady = await open(c, 'operator');
+  assert.equal(cReady.group_id, activeReceipt.group_id);
+  assert.ok(cReady.group_id);
+  const fromC = await snapshot(c, ({ items }) => items.length === 1);
+  assert.deepEqual(fromC.items, [sharedItem]);
+  const steerRequest = sessionFrame(slot, 'queued_message_steer', { channel_id: 'operator', leaf_id: cReady.leaf_id,
+    target_id: fromC.items[0].id, group_id: cReady.group_id });
+  assertQueueResult(await session(c, f, slot, steerRequest), steerRequest, 'accepted');
+  await snapshot(c, ({ items, snapshot_id }) => !items.length && Number(snapshot_id) > Number(fromC.snapshot_id));
+  assert.equal(held.outputClosed, false);
 
-  held.release();
-  const committed = await waitPush(owner, (frame) => frame.type === 'user_message_status' &&
-    frame.client_request_id === queuedId && frame.status !== 'received', 10_000);
-  if (steerResult.status === 'accepted') assert.equal(committed.status, 'committed', 'accepted insert must be backed by a committed receipt');
-  if (committed.status !== 'committed') {
-    assert.equal(committed.status, 'unknown_delivery');
-    return; // 没有可证明的原生对象时不能让测试伪称已提交。
-  }
-  assert.equal(typeof committed.message_id, 'string');
+  held.release(); // Pi 在当前轮的下一次原生输入边界收到 steer。
+  const committed = await waitPush(b, (frame) => frame.type === 'user_message_status' && frame.in_reply_to === queued.id, 10_000);
+  assert.partialDeepStrictEqual(committed, { status: 'committed', client_request_id: queuedId,
+    target_channel_id: 'sender', group_id: cReady.group_id });
   const messageId = committed.message_id;
+  await waitPush(c, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === cReady.group_id);
+  assert.equal(f.inputs.length, 2);
+  assert.match(f.inputs[1].text, /transformed fixture/);
+  assert.ok(!f.inputs[1].text.includes('"transform fixture"'));
 
-  const wired = await eventually(() => f.inputs.find((input) => input.text.includes('transformed fixture')));
-  assert.ok(wired, 'steered text must reach the real model');
-  assert.ok(!wired.text.includes('"transform fixture"'));
-
-  ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const ready = await open(owner, 'healthy');
   const history = await readHistory(owner, f, slot, ready.leaf_id);
-  const user = history.events.find((event) => event.kind === 'user' && event.event_id === messageId);
-  assert.ok(user, 'committed message id must be the formal user event id');
-  assert.equal(user.delivery, 'queued');
-  assert.equal(user.origin, 'pwa');
-  assert.equal(user.sender_ref, ready.self_sender_ref);
+  assert.deepEqual(history.events.filter((event) => event.kind === 'user').map((event) => event.event_id), [activeReceipt.message_id, messageId]);
+  const user = history.events.find((event) => event.event_id === messageId);
+  assert.partialDeepStrictEqual(user, { kind: 'user', group_id: cReady.group_id, delivery: 'queued', origin: 'pwa', sender_ref: bReady.self_sender_ref });
   assert.deepEqual(user.blocks.map((block) => block.text), ['transformed fixture']);
 
-  const receipt = await session(owner, f, slot, sessionFrame(slot, 'user_message_status_request', {
-    leaf_id: ready.leaf_id, client_request_id: queuedId,
+  const query = (peer, channel_id) => session(peer, f, slot, sessionFrame(slot, 'user_message_status_request', {
+    channel_id, leaf_id: ready.leaf_id, client_request_id: queuedId,
   }));
-  assert.equal(receipt.status, 'committed');
-  assert.equal(receipt.message_id, messageId);
+  assert.partialDeepStrictEqual(await query(b, 'sender'), { status: 'committed', message_id: messageId });
+  assert.equal((await query(c, 'operator')).status, 'unknown_delivery');
+  for (const peer of [owner, c]) {
+    assert.equal(peer.frames.map(inner).some((frame) => frame?.type === 'user_message_status' && frame.in_reply_to === queued.id), false);
+  }
+  for (const peer of [owner, b]) {
+    assert.equal(peer.frames.map(inner).some((frame) => frame?.in_reply_to === steerRequest.id), false);
+  }
 
   await control(owner, f, generation, 'stop_slot', { slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id });
   const { stored, manager } = nativeManager(f, slot);
@@ -186,7 +205,7 @@ test('真实 Worker 排队插入通过 queued_message_steer 提交并保留 ID�
   assert.equal(marker.data.kind, 'user');
   assert.equal(marker.data.origin, 'pwa');
   assert.equal(marker.data.delivery, 'queued');
-  assert.equal(marker.data.sender_ref, ready.self_sender_ref);
+  assert.equal(marker.data.sender_ref, bReady.self_sender_ref);
   const native = nativeUserAfterMarker(manager, messageId);
   assert.equal(native.type, 'message');
   assert.equal(native.message.role, 'user');
@@ -197,8 +216,9 @@ test('真实 Worker 排队插入通过 queued_message_steer 提交并保留 ID�
   const resumedReady = await session(owner, f, resumed, sessionFrame(resumed, 'session_hello', { tool_details: 1 }));
   const restored = await readHistory(owner, f, resumed, resumedReady.leaf_id);
   assert.deepEqual(restored.events, history.events);
-  const recovered = await session(owner, f, resumed, sessionFrame(resumed, 'user_message_status_request', {
-    leaf_id: resumedReady.leaf_id, client_request_id: queuedId,
+  const restoredB = await session(b, f, resumed, sessionFrame(resumed, 'session_hello', { channel_id: 'sender', tool_details: 1 }));
+  const recovered = await session(b, f, resumed, sessionFrame(resumed, 'user_message_status_request', {
+    channel_id: 'sender', leaf_id: restoredB.leaf_id, client_request_id: queuedId,
   }));
   assert.equal(recovered.status, 'committed');
   assert.equal(recovered.message_id, messageId);

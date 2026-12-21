@@ -7,7 +7,7 @@ const EXPECTED_QUEUE_DELIVERIES = new Set<TimelinePending["delivery"]>(["pending
 
 /**
  * 是否显示在输入区上方的排队区而不是对话区。只决定展示归属，不改变投递确认。
- * 插入提示是显式 notice，优先保留；在途项（editable===false）留在对话区，其余队列成员进等待区；
+ * 插入提示优先保留；真实队列按快照展示，editable 只决定是否可操作；显示缓冲负责出队交接；
  * Pi 运行中发送的消息在队列快照到达前预计排队，直接显示在排队区。
  */
 export function isQueuedMessage(item: TimelineViewItem): item is TimelinePending {

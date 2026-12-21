@@ -156,8 +156,11 @@ test('真实 Host 在运行或排队时拒绝重载，重载期间跨 Owner 拒�
   await eventually(() => f.inputs[0]?.release);
   const queued = message(second, ready.leaf_id, 'queued fixture text');
   assert.equal((await second.send(queued)).status, 'received');
-  const queue = await pushed(second.owner, (frame) => frame.type === 'queued_message_state' && frame.items.some(({ id }) => id === queued.client_request_id));
-  assert.equal(queue.items[0].editable, true);
+  const queue = await pushed(second.owner, (frame) => frame.type === 'queued_message_state' &&
+    frame.items.some(item => item.client_request_id === queued.client_request_id));
+  const [item] = queue.items;
+  assert.notEqual(item.id, queued.client_request_id);
+  assert.equal(item.editable, true);
   const busy = first.request('session_reload', { leaf_id: ready.leaf_id });
   assert.deepEqual(await first.send(busy), expectedReply(busy, SESSION_RELOAD_BUSY));
   assert.equal((await receipt(second, queued)).status, 'unknown_delivery');

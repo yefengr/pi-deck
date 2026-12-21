@@ -17,6 +17,8 @@ export type QueuedTask = {
   settled: boolean;
   /** Worker 的 permit 已获准；只有获准后的任务才接受输出。 */
   admitted: boolean;
+  /** 本次准入和回包已封闭；同一公钥重新配对也不能复用。 */
+  revoked?: boolean;
   /** 下一片期望的 Worker 序号。 */
   outputNext: number;
   /** 当前等待接收方确认的序号；同一任务最多一个。 */
@@ -79,8 +81,12 @@ export class TaskQueue {
     return true;
   }
 
-  /** 撤销时清掉该 Owner 尚未发出的排队任务（在途任务交给 Worker 中止）。 */
+  /** 未发出的任务直接结算；在途任务封闭准入和输出，不抢回已发出的许可或提前归还 credit。 */
   cancelOwner(ownerId: string): void {
+    if (this.current?.ownerId === ownerId) {
+      this.current.revoked = true;
+      this.current.outputClosed = true;
+    }
     for (const trafficClass of CLASSES) {
       const bucket = this.buckets[trafficClass];
       const kept: QueuedTask[] = [];

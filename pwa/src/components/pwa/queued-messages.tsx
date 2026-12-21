@@ -1,4 +1,4 @@
-import { Component, useContext, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Component, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ActionIcon } from "@mantine/core";
 import { useI18n, type Messages } from "@/lib/i18n";
@@ -9,13 +9,17 @@ import { COMPOSER_COLUMN_SELECTOR, composerViewportBounds } from "./composer-inl
 import { ComposerQueueLayerContext } from "./composer-queue-layer";
 import { ArrowUp, CircleAlert, Clock, LoaderCircle, Paperclip, Pencil, X } from "lucide-react";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
-
+import { LaunchAttachmentTiles } from "./composer-attachment-tiles";
+import type { UploadPresentation } from "./user-message";
+import type { QueuedRestoreView } from "./use-queued-restore";
+import { QueueAttachmentCount, QueueRestoreContent } from "./queue-restore-content";
 
 export type QueuedMessageView = {
   id: string;
   text: string;
   images?: { data: string; mime: string }[];
   attachments?: readonly AttachmentDescriptor[];
+  attachmentCount?: number;
   status: string;
   /** 仍在排队等待、可插入或撤回：只显示时钟，状态文字仅供读屏。 */
   waiting?: boolean;
@@ -31,8 +35,13 @@ export type QueuedMessageView = {
   busy?: boolean;
 };
 
-type QueuedMessagesProps = {
+type QueueDisplayRow = QueuedMessageView | { id: string; upload: UploadPresentation } | { id: string; restore: QueuedRestoreView };
+type RestoreActions = { onRestore?: (id: string) => void; onDiscardRestore?: (id: string) => void };
+
+type QueuedMessagesProps = RestoreActions & {
   items: QueuedMessageView[];
+  upload?: UploadPresentation;
+  restores?: QueuedRestoreView[];
   isOnline: boolean;
   onInsert: (id: string) => void;
   onCancel: (id: string) => void;
@@ -54,8 +63,8 @@ function QueuedMessageStatus({ item }: { item: QueuedMessageView }) {
   </span>;
 }
 
-type QueuedMessageRowProps = {
-  item: QueuedMessageView;
+type QueuedMessageRowProps = RestoreActions & {
+  item: QueueDisplayRow;
   index: number;
   numbered: boolean;
   isOnline: boolean;
@@ -64,15 +73,32 @@ type QueuedMessageRowProps = {
   onDismissNotice?: (id: string) => void;
 };
 
-function QueuedMessageRow({ item, index, numbered, isOnline, onInsert, onCancel, onDismissNotice, leaving = false }: QueuedMessageRowProps & { leaving?: boolean }) {
+function QueuedMessageRow({ item, index, numbered, isOnline, onInsert, onCancel, onDismissNotice, onRestore, onDiscardRestore, leaving = false }: QueuedMessageRowProps & { leaving?: boolean }) {
   const q = useI18n().t.queued;
   const rowRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => { if (leaving) detachInPlace(rowRef.current); }, [leaving]);
+  const rowProps = { ref: rowRef, [FLIP_KEY_ATTRIBUTE]: `${"restore" in item ? "restore" : "upload" in item ? "local" : "queue"}:${item.id}`,
+    ...(leaving ? { "data-presence": "leaving", inert: true, "aria-hidden": true as const } : {}) };
+  if ("upload" in item) {
+    const { text, tiles, onRemove, onRetry, disabled } = item.upload;
+    return <article {...rowProps} className="pwa-queued-message pwa-queued-message-upload" title={text || undefined}>
+      <div className="pwa-queued-message-copy">
+        <div className="pwa-queued-message-line">
+          <span className="pwa-queued-message-status">{q.notYetQueued}</span>
+          {text ? <p className="pwa-queued-message-text">{text}</p> : null}
+        </div>
+        {/* 抽屉的补位以整行为单位，子方块不再叠加同一次位移。 */}
+        {tiles.length ? <LaunchAttachmentTiles items={tiles} onRemove={onRemove} onRetry={onRetry} disabled={disabled} trackLayout={false} /> : null}
+      </div>
+    </article>;
+  }
+  if ("restore" in item) return <article {...rowProps} className="pwa-queued-message pwa-queued-message-restore"
+    title={item.restore.text || undefined} data-attention="">
+    <QueueRestoreContent item={item.restore} isOnline={isOnline} onRestore={onRestore} onDiscardRestore={onDiscardRestore} />
+  </article>;
   const description = queuedMessageDescription(item, index, q);
   const manageable = item.canManage && item.busy !== true && !item.dismissible;
-  const attachmentCount = item.attachments?.length ?? 0;
-  return <article ref={rowRef} className="pwa-queued-message" {...{ [FLIP_KEY_ATTRIBUTE]: item.id }} title={item.text || undefined} data-attention={item.attention ? "" : undefined}
-    {...(leaving ? { "data-presence": "leaving", inert: true, "aria-hidden": true } : {})}>
+  return <article {...rowProps} className="pwa-queued-message" title={item.text || undefined} data-attention={item.attention ? "" : undefined}>
     {numbered ? <span className="pwa-queued-message-index" aria-hidden="true">{index + 1}</span> : null}
     {item.images?.length ? <div className="pwa-queued-message-images">
       {item.images.map((image, imageIndex) => <img key={`${item.id}-${imageIndex}`} src={`data:${image.mime};base64,${image.data}`} alt={q.imageAlt(index + 1, imageIndex + 1)} />)}
@@ -81,9 +107,7 @@ function QueuedMessageRow({ item, index, numbered, isOnline, onInsert, onCancel,
       <div className="pwa-queued-message-line">
         <QueuedMessageStatus item={item} />
         {item.text ? <p className="pwa-queued-message-text">{item.text}</p> : null}
-        {attachmentCount ? <span className="pwa-queued-message-attachments" title={q.attachmentCount(attachmentCount)}>
-          <Paperclip size={16} aria-hidden="true" /><span aria-hidden="true">{attachmentCount}</span><span className="pwa-sr-only">{q.attachmentCount(attachmentCount)}</span>
-        </span> : null}
+        <QueueAttachmentCount count={item.attachmentCount ?? item.attachments?.length ?? 0} />
       </div>
       {item.notice ? <p className="pwa-queued-message-notice">{item.notice}</p> : null}
     </div>
@@ -162,9 +186,11 @@ function useQueueViewportBudget(triggerRef: DrawerRefs["trigger"], regionRef: Dr
   }, [triggerRef, regionRef, visible]);
 }
 
-function QueuedMessageList({ items, leaving, ...actions }: Omit<QueuedMessagesProps, "onActiveChange"> & { leaving: boolean }) {
+function QueuedMessageList({ rows, numbered, leaving, ...actions }: Omit<QueuedMessagesProps, "onActiveChange" | "items" | "upload" | "restores"> & {
+  rows: QueueDisplayRow[]; numbered: boolean; leaving: boolean;
+}) {
   const sectionRef = useRef<HTMLDivElement>(null);
-  const leavingRows = useLeavingItems(items);
+  const leavingRows = useLeavingItems(rows);
   const flip = useFlipLayout(sectionRef, { edge: true });
   // 首批行随抽屉滑出，之后加入的行才单独淡入。
   useLayoutEffect(() => {
@@ -175,25 +201,32 @@ function QueuedMessageList({ items, leaving, ...actions }: Omit<QueuedMessagesPr
   return <div ref={sectionRef} className="pwa-queued-messages" data-presence={leaving ? "leaving" : undefined}>
     {flip}
     <div className="pwa-queued-message-list">
-      {withLeavingItems(items, leaving ? [] : leavingRows).map(({ item, index, leaving }) =>
-        <QueuedMessageRow key={item.id} item={item} index={index} leaving={leaving} numbered={items.length > 1} {...actions} />)}
+      {withLeavingItems(rows, leaving ? [] : leavingRows).map(({ item, index, leaving }) =>
+        <QueuedMessageRow key={item.id} item={item} index={index} leaving={leaving} numbered={numbered} {...actions} />)}
     </div>
   </div>;
 }
 
 /** 工具栏入口不占额外一行；抽屉只覆盖上方对话，从不参与 Composer 高度测量。 */
-export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMessagesProps) {
+export function QueuedMessages({ items, upload, restores, onActiveChange, ...actions }: QueuedMessagesProps) {
   const q = useI18n().t.queued;
   const layer = useContext(ComposerQueueLayerContext);
+  // 正式队列按电脑快照计数；同一请求由正式条目接管时复用原行，不保留本地副本。
+  const localUpload = upload && !items.some(item => item.id === upload.clientRequestId) ? upload : undefined;
+  const rows = useMemo(() => {
+    const queued = localUpload ? [...items, { id: localUpload.clientRequestId, upload: localUpload }] : items;
+    return restores?.length ? [...queued, ...restores.map(restore => ({ id: `restore:${restore.id}`, restore }))] : queued;
+  }, [items, localUpload, restores]);
   // 只记住本轮手动收起的选择；条目增减不打断用户，清空后下一轮重新展开。
   const [collapsed, setCollapsed] = useState(false);
-  const nonempty = items.length > 0;
+  const nonempty = rows.length > 0;
   if (!nonempty && collapsed) setCollapsed(false);
   const expanded = nonempty && !collapsed;
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const region = useRef<HTMLDivElement>(null);
-  const presence = usePresence(expanded ? items : null, Object.is, { exit: "--pwa-duration-drawer-out" });
+  const presence = usePresence(expanded ? { rows, numbered: items.length > 1 } : null,
+    (left, right) => left.numbered === right.numbered && Object.is(left.rows, right.rows), { exit: "--pwa-duration-drawer-out" });
   // 带着已有队列挂载时，要等 Composer 的 Portal 容器就绪再测量可用高度。
   const visible = layer !== null && presence.rendered !== null;
   useQueueViewportBudget(trigger, region, visible);
@@ -203,13 +236,17 @@ export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMess
     return () => onActiveChange(false);
   }, [visible, onActiveChange]);
   // 计数清零时保留最后一份显示内容与占位，淡完再让同排控件补位。
+  const hasRestore = Boolean(restores?.length);
+  const queueLabel = localUpload ? items.length ? q.countWithUpload(q.count(items.length)) : q.localUpload : items.length ? q.count(items.length) : "";
   const triggerPresence = usePresence(nonempty ? {
-    count: items.length, label: q.count(items.length), attention: items.some((item) => item.attention),
-  } : null, (left, right) => left.count === right.count && left.label === right.label && left.attention === right.attention);
+    count: items.length, uploading: Boolean(localUpload), restoring: hasRestore,
+    label: hasRestore ? q.withRestore(queueLabel) : queueLabel,
+    attention: hasRestore || items.some(item => item.attention),
+  } : null, (left, right) => left.count === right.count && left.uploading === right.uploading && left.label === right.label && left.attention === right.attention && left.restoring === right.restoring);
   const triggerView = triggerPresence.rendered;
   const drawer = nonempty || visible ? <div ref={region} id={id} className="pwa-queued-messages-slot" role="region" aria-label={q.title}
     hidden={!visible} inert={!expanded} {...presenceProps(presence)}>
-    {presence.rendered ? <QueuedMessageList items={presence.rendered} leaving={presence.leaving} {...actions} /> : null}
+    {presence.rendered ? <QueuedMessageList {...presence.rendered} leaving={presence.leaving} {...actions} /> : null}
   </div> : null;
 
   return <>
@@ -218,7 +255,9 @@ export function QueuedMessages({ items, onActiveChange, ...actions }: QueuedMess
       aria-expanded={expanded} aria-controls={id} aria-label={triggerView.label} aria-description={triggerView.attention ? q.needsAttention : undefined} {...presenceProps(triggerPresence)}
       onMouseDown={event => { if (document.activeElement?.matches(".pwa-composer-input") && event.currentTarget.closest(".pwa-composer-card")?.contains(document.activeElement)) event.preventDefault(); }}
       onClick={nonempty ? () => setCollapsed(!collapsed) : undefined}>
-      <span aria-hidden="true">{triggerView.count}</span>
+      {triggerView.count ? <span aria-hidden="true">{triggerView.count}</span> : null}
+      {triggerView.uploading ? <Paperclip className="pwa-queued-upload-indicator" size={16} aria-hidden="true" /> : null}
+      {triggerView.restoring ? <CircleAlert className="pwa-queued-restore-indicator" size={16} aria-hidden="true" /> : null}
     </ActionIcon> : null}
     {layer === undefined ? drawer : layer && drawer ? createPortal(drawer, layer) : null}
   </>;

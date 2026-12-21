@@ -49,7 +49,7 @@ function harness(options: FileTransferOptions = {}) {
   function referenceOpened(patch: Partial<FileReference> = {}): FileOpened {
     const request = last("file_reference_open");
     return { protocol_version: 2, type: "file_opened", in_reply_to: request.id, target_channel_id: request.channel_id,
-      session_id: request.session_id, reference: { ...request.reference, ...patch }, transfer_id: `transfer-${request.id}`,
+      session_id: request.session_id, reference: { ...request.reference, ...patch }, file_version: "a".repeat(64), transfer_id: `transfer-${request.id}`,
       file_name: "current.txt", mime_type: "text/plain", byte_length: bytes.byteLength, preview: { kind: "text" } };
   }
   function chunk(data = bytes, final = true, patch: Record<string, unknown> = {}) {
@@ -793,8 +793,11 @@ describe("FileTransferController", () => {
     await drain();
     expect(h.controller.receive(h.chunk(new Uint8Array([255])))).toBe(true);
     await operation;
-    expect(h.controller.snapshot().files.get("publication")?.error).toBe("invalid_text");
-    expect(h.create).not.toHaveBeenCalled();
+    const entry = h.controller.snapshot().files.get("publication");
+    expect(entry).toMatchObject({ phase: "ready", current: { preview: { kind: "none" } } });
+    expect(entry?.result?.text).toBeUndefined();
+    expect(entry?.result?.blob.type).toBe("application/octet-stream");
+    expect(new Uint8Array(await entry!.result!.blob.arrayBuffer())).toEqual(new Uint8Array([255]));
     h.controller.dispose();
   });
 });

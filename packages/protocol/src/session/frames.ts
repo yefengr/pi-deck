@@ -25,7 +25,8 @@ import {
   timelineEventFragmentSchema,
   timelinePartialSchema,
   thinkingLevelSchema,
-  queuedMessageItemSchema,
+  MAX_QUEUED_MESSAGES,
+  timestampSchema,
   userBlockSchema,
   wireCommandSchema,
   wireImageSchema,
@@ -88,7 +89,10 @@ export const extensionInfoRequestFrameSchema = strictObject({ ...protocol, type:
 export const sessionStatusSubscribeFrameSchema = strictObject({ ...channelRequest, type: z.literal("session_status_subscribe"), id: idSchema });
 export const retrySubscribeFrameSchema = strictObject({ ...channelRequest, type: z.literal("retry_subscribe"), id: idSchema });
 export const retryCancelFrameSchema = strictObject({ ...channelRequest, type: z.literal("retry_cancel"), id: idSchema, subscription_id: idSchema, retry_id: idSchema });
-export const userMessageFrameSchema = strictObject({ ...protocol, type: z.literal("user_message"), id: idSchema, ...channelRequest, client_request_id: idSchema, text: textSchema, images: z.array(wireImageSchema).max(1).optional(), attachment_ids: attachmentIdsSchema.optional(), streaming_behavior: z.literal("steer").optional() }).superRefine((frame, ctx) => {
+export const userMessageFrameSchema = strictObject({ ...protocol, type: z.literal("user_message"), id: idSchema, ...channelRequest, client_request_id: idSchema, text: textSchema, images: z.array(wireImageSchema).max(1).optional(), attachment_ids: attachmentIdsSchema.optional(), streaming_behavior: z.literal("steer").optional(), group_id: idSchema.optional() }).superRefine((frame, ctx) => {
+  if ((frame.streaming_behavior === "steer") !== (frame.group_id !== undefined)) {
+    ctx.addIssue({ code: "custom", path: ["group_id"], message: "steering requires the observed group" });
+  }
   if (frame.images !== undefined && frame.attachment_ids !== undefined) {
     ctx.addIssue({ code: "custom", path: ["attachment_ids"], message: "attachment_ids and images are mutually exclusive" });
   }
@@ -110,8 +114,8 @@ export const thinkingSetFrameSchema = strictObject({ ...protocol, type: z.litera
 export const listModelsFrameSchema = strictObject({ ...protocol, type: z.literal("list_models"), id: idSchema, ...channelRequest, ...modelThinkingLevelsCapability });
 export const listCommandsFrameSchema = strictObject({ ...channelRequest, type: z.literal("list_commands"), id: idSchema });
 export const queuedMessageSetFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_set"), id: idSchema, ...channelRequest, text: textSchema, images: z.array(wireImageSchema).max(1).optional() });
-export const queuedMessageClearFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_clear"), id: idSchema, ...channelRequest, target_id: idSchema.optional() });
-export const queuedMessageSteerFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_steer"), id: idSchema, ...channelRequest, target_id: idSchema });
+export const queuedMessageClearFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_clear"), id: idSchema, ...channelRequest, target_id: idSchema });
+export const queuedMessageSteerFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_steer"), id: idSchema, ...channelRequest, target_id: idSchema, group_id: idSchema });
 export const approveToolFrameSchema = strictObject({ ...protocol, type: z.literal("approve_tool"), id: idSchema, ...channelRequest, tool_call_id: idSchema, decision: z.enum(["allow", "deny"]) });
 
 export const attachmentCapabilitiesRequestFrameSchema = strictObject({ ...protocol, type: z.literal("attachment_capabilities_request"), id: idSchema, ...channelRequest });
@@ -194,7 +198,6 @@ const protocolErrorFields = { ...protocolErrorBase, in_reply_to: idSchema.option
 export const protocolErrorFrameSchema = z.union([
   strictObject({ ...protocolErrorFields, target_channel_id: channelIdSchema }),
   strictObject(protocolErrorFields),
-  strictObject({ ...protocolErrorBase, target_channel_id: channelIdSchema, in_reply_to: idSchema, code: z.literal("queued_insert_not_applied") }),
 ]);
 export const resetFrameSchema = strictObject({ ...directResponse, type: z.literal("reset"), session_id: idSchema, leaf_id: leafIdSchema, reason: z.enum(["branch_changed", "session_replaced", "conflict", "invalid_cursor"]) });
 export const pongFrameSchema = strictObject({ ...directResponse, type: z.literal("pong"), in_reply_to: idSchema, ...modelThinkingLevelsCapability });
@@ -232,7 +235,20 @@ export const compactionActivityFrameSchema = strictObject({ ...ownerBroadcast, t
 export const actionErrorFrameSchema = strictObject({ ...directResponse, type: z.literal("action_error"), in_reply_to: idSchema, action: actionNameSchema, error: textSchema.min(1) });
 export const modelsListFrameSchema = strictObject({ ...directResponse, type: z.literal("models_list"), in_reply_to: idSchema, models: z.array(wireModelSchema).max(MAX_ARRAY_ITEMS), current: wireModelSchema.optional(), provider_binding:providerBindingSchema.optional(), thinking_level: thinkingLevelSchema, ...availableThinkingLevels });
 export const commandsListFrameSchema = strictObject({ ...directResponse, type: z.literal("commands_list"), in_reply_to: idSchema, commands: z.array(wireCommandSchema).max(MAX_COMMANDS), truncated: z.boolean() });
-export const queuedMessageStateFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("queued_message_state"), snapshot_id: idSchema, chunk_index: z.number().int().nonnegative().finite(), final: z.boolean(), items: z.array(queuedMessageItemSchema).max(MAX_ARRAY_ITEMS) });
+export const queuedMessageItemSchema = strictObject({
+  id: idSchema, sender_ref: idSchema, client_request_id: idSchema.optional(), created_at: timestampSchema,
+  text: textSchema, more: z.literal(true).optional(), attachment_count: positiveIntSchema.max(ATTACHMENT_MAX_COUNT),
+  editable: z.boolean(), insertable: z.boolean(),
+}).refine(item => !item.insertable || !item.attachment_count);
+export const queuedMessageStateFrameSchema = strictObject({
+  ...ownerBroadcast, type: z.literal("queued_message_state"), snapshot_id: idSchema.regex(/^[1-9]\d*$/).refine(id => Number.isSafeInteger(Number(id))),
+  chunk_index: positiveIntSchema, final: z.boolean(), items: z.array(queuedMessageItemSchema).max(MAX_QUEUED_MESSAGES),
+});
+const queueResult = { ...ownerBroadcast, ...directResponse, type: z.literal("queued_message_result"), in_reply_to: idSchema, target_id: idSchema };
+export const queuedMessageResultFrameSchema = z.union([
+  strictObject({ ...queueResult, status: z.literal("cancelled"), attachments: messageWithdrawDraftSchema.shape.attachments }),
+  strictObject({ ...queueResult, status: z.enum(["accepted", "not_applied", "unknown_delivery"]) }),
+]);
 export const byeFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("bye"), reason: byeReasonSchema });
 
 export const attachmentCapabilitiesFrameSchema = strictObject({ ...attachmentUploadResponse, type: z.literal("attachment_capabilities"), max_file_bytes: z.literal(ATTACHMENT_MAX_FILE_BYTES), max_message_bytes: z.literal(ATTACHMENT_MAX_MESSAGE_BYTES), max_attachments: z.literal(ATTACHMENT_MAX_COUNT), chunk_bytes: z.literal(ATTACHMENT_CHUNK_BYTES), max_in_flight: z.literal(ATTACHMENT_MAX_IN_FLIGHT) });
@@ -269,7 +285,7 @@ const fileOpenedFields = {
 export const fileOpenedFrameSchema = z.union([
   strictObject({ ...fileOpenedFields, publication_id: idSchema }),
   strictObject({ ...fileOpenedFields, attachment_id: idSchema }),
-  strictObject({ ...fileOpenedFields, reference: fileReferenceSchema }),
+  strictObject({ ...fileOpenedFields, reference: fileReferenceSchema, file_version: z.string().regex(/^[0-9a-f]{64}$/) }),
 ]);
 
 const fileChunkFields = {
@@ -327,7 +343,7 @@ export const sessionStatusFrameSchema = strictObject({
 }).refine((frame) => frame.in_reply_to === undefined || frame.in_reply_to === frame.subscription_id, { path: ["in_reply_to"], message: "must match subscription_id" });
 
 export const clientFrameSchema = z.union([sessionHelloFrameSchema, extensionInfoRequestFrameSchema, userMessageFrameSchema, userMessageStatusRequestFrameSchema, userMessageObservedFrameSchema, sessionSyncFrameSchema, pingFrameSchema, cancelFrameSchema, sessionCompactFrameSchema, sessionNameSetFrameSchema, sessionReloadFrameSchema, sessionMessageWithdrawFrameSchema, modelSetFrameSchema, strictObject({...protocol,type:z.literal("provider_select"),id:idSchema,...channelRequest,provider_selection:providerSelectionSchema}), thinkingSetFrameSchema, listModelsFrameSchema, listCommandsFrameSchema, queuedMessageSetFrameSchema, queuedMessageClearFrameSchema, queuedMessageSteerFrameSchema, approveToolFrameSchema, attachmentCapabilitiesRequestFrameSchema, attachmentBeginFrameSchema, attachmentChunkFrameSchema, attachmentFinishFrameSchema, attachmentStatusRequestFrameSchema, attachmentCancelFrameSchema, attachmentDiscardFrameSchema, fileOpenFrameSchema, fileAttachmentOpenFrameSchema, fileReferenceOpenFrameSchema, fileReadFrameSchema, fileCloseFrameSchema, toolDetailsOpenFrameSchema, toolDetailsCloseFrameSchema, sessionStatusSubscribeFrameSchema, retrySubscribeFrameSchema, retryCancelFrameSchema]);
-export const serverFrameSchema = z.union([sessionReadyFrameSchema, executionStateFrameSchema, sessionNameChangedFrameSchema, sessionReloadedFrameSchema, workspaceSwitchFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
+export const serverFrameSchema = z.union([sessionReadyFrameSchema, executionStateFrameSchema, sessionNameChangedFrameSchema, sessionReloadedFrameSchema, workspaceSwitchFrameSchema, extensionInfoFrameSchema, userMessageStartedFrameSchema, userMessageStatusFrameSchema, timelineEventFrameSchema, timelinePartialFrameSchema, timelineEventFragmentFrameSchema, sessionHistoryChunkFrameSchema, protocolErrorFrameSchema, resetFrameSchema, pongFrameSchema, cancelledFrameSchema, actionOkFrameSchema, actionErrorFrameSchema, compactionActivityFrameSchema, modelsListFrameSchema, commandsListFrameSchema, queuedMessageStateFrameSchema, queuedMessageResultFrameSchema, byeFrameSchema, attachmentCapabilitiesFrameSchema, attachmentStateFrameSchema, attachmentErrorFrameSchema, attachmentDiscardedFrameSchema, fileOpenedFrameSchema, fileChunkFrameSchema, fileClosedFrameSchema, fileErrorFrameSchema, toolDetailsChunkFrameSchema, toolDetailsErrorFrameSchema, sessionStatusFrameSchema, retryStateFrameSchema, retryCancelResultFrameSchema]);
 
 export const ClientFrameSchema = clientFrameSchema;
 export const ServerFrameSchema = serverFrameSchema;

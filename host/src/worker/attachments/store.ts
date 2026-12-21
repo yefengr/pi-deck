@@ -4,10 +4,11 @@ import { open, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, resolve as resolvePath } from "node:path";
 import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES,
-  ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
+  ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, MAX_QUEUED_MESSAGES,
   attachmentDescriptorSchema, attachmentIdsSchema, idSchema,
   type AttachmentDescriptor,
 } from "@pi-deck/protocol/session";
+import { AttachmentHolds } from "./holds.js";
 import { DiskReservation } from "./reservations.js";
 import { attachmentStoragePath, defaultAttachmentRoot } from "./storage-path.js";
 import {
@@ -27,8 +28,9 @@ export type {
 const DEFAULT_FREE_BYTES = 64 * 1024 * 1024;
 const MAX_OWNER_PENDING = ATTACHMENT_MAX_COUNT * ATTACHMENT_MAX_IN_FLIGHT;
 const MAX_METADATA_RECORDS = 4096;
-// 包括已失效租约尚未完成清理的资源，避免快速 reset 堆积磁盘任务。
 const MAX_GLOBAL_ACTIVE = MAX_OWNER_PENDING;
+// 各预留一整队的消息和回填，另外容纳全局活动上传；旧租约清理失败的实体也占存储预算。
+const MAX_STORED_BATCHES = 2 * MAX_QUEUED_MESSAGES + MAX_GLOBAL_ACTIVE / ATTACHMENT_MAX_COUNT;
 
 interface Tombstone {
   attachmentId?: string;
@@ -59,10 +61,13 @@ interface Upload {
   complete: boolean;
   cancelled: boolean;
   retained: boolean;
+  transferred?: boolean;
+  modified?: number;
   failure?: AttachmentStoreError;
   tail: Promise<void>;
   pending: number;
   cleanupTask?: Promise<void>;
+  discardRetry?: { ownerId: string; channelId: string };
   cleanupFailure?: AttachmentStoreError;
 }
 
@@ -78,6 +83,7 @@ export class AttachmentStore {
   private byAttachment = new Map<string, Upload>();
   private readonly resources = new Set<Upload>();
   private readonly metadataLimit: number;
+  private readonly holds: AttachmentHolds;
   private readonly ownerPending = new Map<string, number>();
   private readonly cleanups = new Set<Promise<void>>();
   private sessionId?: string;
@@ -95,6 +101,13 @@ export class AttachmentStore {
     if (!Number.isSafeInteger(this.metadataLimit) || this.metadataLimit < 1 || this.metadataLimit > MAX_METADATA_RECORDS) {
       throw new AttachmentStoreError("invalid_upload");
     }
+    this.holds = new AttachmentHolds(this.metadataLimit, (id, pendingDraft) => {
+      const upload = this.byAttachment.get(id);
+      if (!upload || upload.retained) return;
+      // 最后一条消息已离队；余下的回填只能用其自身的权限，不能沿用原上传权限。
+      upload.cancelled = true;
+      if (!pendingDraft) void this.scheduleCleanup(upload);
+    });
   }
 
   scopeFor(sessionId: string): string {
@@ -105,17 +118,16 @@ export class AttachmentStore {
 
   resetScope(sessionId: string): void {
     if (this.disposed || !idSchema.safeParse(sessionId).success) throw new AttachmentStoreError("invalid_scope");
+    this.holds.clear();
     this.sessionId = sessionId;
     this.lease = randomUUID();
     this.uploads = new Map();
     this.byAttachment = new Map();
     // 索引只覆盖当前租约；此前失败的清理仍在资源集合中，后续 reset 也须重试。
     for (const entry of this.resources) {
-      if (entry.retained) continue;
       entry.cancelled = true;
       void this.scheduleCleanup(entry).catch(() => undefined);
     }
-    // 旧 retained / 墓碑立即释放；原件仅留磁盘。活资源清理后释放最后引用。
   }
 
   private validScope(scope: AttachmentScope): boolean {
@@ -140,11 +152,8 @@ export class AttachmentStore {
     };
   }
 
-  private checkMetadataBudget(scope: AttachmentScope): void {
-    const ownerCount = [...this.uploads.values()].filter((entry) => entry.scope.ownerId === scope.ownerId).length;
-    if (this.uploads.size >= this.metadataLimit || ownerCount >= this.metadataLimit) {
-      throw new AttachmentStoreError("busy", true);
-    }
+  private checkMetadataBudget(): void {
+    if (this.uploads.size >= this.metadataLimit) throw new AttachmentStoreError("busy", true);
   }
 
   /** 仅测试观察数量，不包含路径、元信息或原始错误。 */
@@ -154,7 +163,7 @@ export class AttachmentStore {
   }
 
   private state(upload: RecordEntry, uploadId: string): AttachmentUploadState {
-    if (!isUpload(upload) || (upload.cancelled && !upload.retained)) {
+    if (!isUpload(upload) || upload.cancelled) {
       return { uploadId, receivedBytes: upload.received, status: "cancelled" };
     }
     return {
@@ -190,14 +199,16 @@ export class AttachmentStore {
     return upload;
   }
 
-  private assertFile(upload: Upload, finished = false): void {
+  private assertFile(upload: Upload, finished = false): number {
     try {
       if (!upload.path) throw new AttachmentStoreError("invalid_upload");
       assertDirectories(dirname(upload.path));
       if (upload.directory) assertOwnedDirectory(upload.directory);
       const stat = assertRegularFile(upload.path);
       if (stat.ino !== upload.inode || stat.dev !== upload.device || stat.nlink !== 1 ||
-          (finished && stat.size !== upload.input?.byteLength)) throw new AttachmentStoreError("invalid_upload");
+          (finished && stat.size !== upload.input?.byteLength) ||
+          (upload.modified !== undefined && stat.mtimeMs !== upload.modified)) throw new AttachmentStoreError("invalid_upload");
+      return stat.mtimeMs;
     } catch (error) { throw storeError(error); }
   }
 
@@ -228,11 +239,15 @@ export class AttachmentStore {
       if (JSON.stringify(existing.input) !== JSON.stringify(normalized)) throw new AttachmentStoreError("invalid_upload");
       return this.enqueue(existing, async () => this.checkedState(existing, input.uploadId));
     }
-    this.checkMetadataBudget(scope);
-    if (this.resources.size >= MAX_GLOBAL_ACTIVE || (this.ownerPending.get(scope.ownerId) ?? 0) >= MAX_OWNER_PENDING) {
+    this.checkMetadataBudget();
+    const stored = [...this.resources];
+    const activeUploads = stored.filter((upload) => !upload.transferred);
+    if (stored.length >= MAX_STORED_BATCHES * ATTACHMENT_MAX_COUNT ||
+        stored.reduce((total, file) => total + file.input!.byteLength, input.byteLength) > MAX_STORED_BATCHES * ATTACHMENT_MAX_MESSAGE_BYTES ||
+        activeUploads.length >= MAX_GLOBAL_ACTIVE || (this.ownerPending.get(scope.ownerId) ?? 0) >= MAX_OWNER_PENDING) {
       throw new AttachmentStoreError("busy", true);
     }
-    const active = [...this.resources].filter((upload) => upload.scope.ownerId === scope.ownerId);
+    const active = activeUploads.filter((upload) => upload.scope.ownerId === scope.ownerId);
     if (active.length >= ATTACHMENT_MAX_COUNT ||
         active.reduce((sum, upload) => sum + (upload.input?.byteLength ?? 0), 0) + input.byteLength > ATTACHMENT_MAX_MESSAGE_BYTES) {
       throw new AttachmentStoreError("too_large");
@@ -354,7 +369,7 @@ export class AttachmentStore {
       if (upload.cancelled || upload.complete) return this.checkedState(upload, uploadId);
       if (upload.received !== upload.input!.byteLength ||
           upload.hash.copy().digest("hex") !== upload.input!.sha256) throw new AttachmentStoreError("integrity_mismatch");
-      this.assertFile(upload, true);
+      upload.modified = this.assertFile(upload, true);
       if (upload.handle) {
         await upload.handle.sync();
         await upload.handle.close();
@@ -377,7 +392,7 @@ export class AttachmentStore {
     const key = this.key(scope, uploadId);
     let upload = this.uploads.get(key);
     if (!upload) {
-      this.checkMetadataBudget(scope);
+      this.checkMetadataBudget();
       upload = { scope: { ...scope }, cancelled: true, received: 0 };
       this.uploads.set(key, upload);
     }
@@ -387,22 +402,34 @@ export class AttachmentStore {
     return this.checkedState(upload, uploadId);
   }
 
-  /**
-   * 按 Owner 撤销尚未随原生记录保留的资源：正在接收、已完成但未保留，以及旧租约遗留的待清理上传。
-   * 已保留的原件只留磁盘；与 resetScope 相同，保留资源在撤销和后续清理中都不被删除。
-   */
+  /** 只撤销该 Owner 的上传和回填权限；消息持有与正式保留不受影响。 */
   async cancelOwner(ownerId: string): Promise<void> {
     if (this.disposed || !idSchema.safeParse(ownerId).success) throw new AttachmentStoreError("invalid_scope");
-    const targets = [...this.resources].filter((upload) => upload.scope.ownerId === ownerId && !upload.retained);
+    const released = this.holds.revoke(ownerId);
+    const targets = [...this.resources].filter((upload) => upload.scope.ownerId === ownerId ||
+      (upload.cancelled && released.has(upload.descriptor!.attachment_id)));
     for (const upload of targets) upload.cancelled = true;
     // 每个目标独立排队；单个清理失败不取消其余撤销，失败资源保留到下次重试。
     await Promise.all(targets.map((upload) => this.scheduleCleanup(upload)));
   }
 
-  async discard(scope: AttachmentScope, attachmentId: string): Promise<"cancelled" | "retained"> {
+  async discard(scope: AttachmentScope, attachmentId: string, channelId?: string): Promise<"cancelled" | "retained"> {
     this.checkScope(scope);
     if (!idSchema.safeParse(attachmentId).success) throw new AttachmentStoreError("invalid_upload");
     const upload = this.byAttachment.get(attachmentId);
+    if (channelId && this.holds.discard(scope, channelId, attachmentId)) {
+      // 放弃即撤掉读取和重发权限。最后一份引用清理失败时，只允许同一操作端重试删除。
+      if (upload?.cleanupTask) {
+        upload.discardRetry = { ownerId: scope.ownerId, channelId };
+        await upload.cleanupTask;
+      }
+      return upload?.retained ? "retained" : "cancelled";
+    }
+    if (upload?.discardRetry?.ownerId === scope.ownerId && upload.discardRetry.channelId === channelId &&
+        upload.scope.sessionId === scope.sessionId && upload.scope.uploadScope === scope.uploadScope) {
+      await this.scheduleCleanup(upload);
+      return "cancelled";
+    }
     if (!upload) {
       // 墓碑沿用有界 uploads 账本，不另存可无限增长的附件 ID 索引。
       const cancelled = [...this.uploads.values()].some((entry) => !isUpload(entry) && entry.attachmentId === attachmentId &&
@@ -417,15 +444,29 @@ export class AttachmentStore {
     return "cancelled";
   }
 
-  resolve(scope: AttachmentScope, attachmentIds: readonly string[]): ReadonlyArray<{ descriptor: AttachmentDescriptor; path: string }> {
+  resolve(scope: AttachmentScope, attachmentIds: readonly string[]) { return this.checkFiles(scope, attachmentIds); }
+
+  private checkFiles(scope: AttachmentScope, attachmentIds: readonly string[], access?: { channelId: string } | { key: string }) {
     this.checkScope(scope);
-    if (!attachmentIdsSchema.safeParse(attachmentIds).success) throw new AttachmentStoreError("invalid_upload");
+    const held = access && "key" in access ? this.holds.ids(access.key) : undefined;
+    if (!attachmentIdsSchema.safeParse(attachmentIds).success ||
+        (held && (held.length !== attachmentIds.length || held.some((id, i) => id !== attachmentIds[i])))) {
+      throw new AttachmentStoreError("invalid_upload");
+    }
     let total = 0;
     const resolved = attachmentIds.map((id) => {
       const upload = this.byAttachment.get(id);
-      if (!upload || upload.scope.ownerId !== scope.ownerId || upload.scope.sessionId !== scope.sessionId ||
-          upload.scope.uploadScope !== scope.uploadScope) throw new AttachmentStoreError("not_found");
-      if (upload.cancelled || !upload.complete) throw new AttachmentStoreError(upload.cancelled ? "cancelled" : "invalid_upload");
+      if (!upload || upload.scope.sessionId !== scope.sessionId || upload.scope.uploadScope !== scope.uploadScope) {
+        throw new AttachmentStoreError("not_found");
+      }
+      if (!held && !(access && "channelId" in access && this.holds.granted(scope, access.channelId, id))) {
+        if (upload.scope.ownerId !== scope.ownerId) throw new AttachmentStoreError("not_found");
+        if (upload.cancelled) throw new AttachmentStoreError("cancelled");
+      }
+      if (!upload.complete) throw new AttachmentStoreError("invalid_upload");
+      if (upload.received !== upload.descriptor!.byte_length || upload.hash.copy().digest("hex") !== upload.descriptor!.sha256) {
+        throw new AttachmentStoreError("integrity_mismatch");
+      }
       this.assertFile(upload, true);
       total += upload.descriptor!.byte_length;
       return Object.freeze({ descriptor: upload.descriptor!, path: upload.path! });
@@ -434,14 +475,37 @@ export class AttachmentStore {
     return Object.freeze(resolved);
   }
 
-  retain(scope: AttachmentScope, attachmentIds: readonly string[]): void {
-    const resolved = this.resolve(scope, attachmentIds);
+  hold(scope: AttachmentScope, channelId: string, attachmentIds: readonly string[], key: string, reserve?: () => boolean): boolean {
+    this.checkFiles(scope, attachmentIds, { channelId });
+    if (!this.holds.hold(key, scope, channelId, attachmentIds, reserve)) return false;
+    for (const id of attachmentIds) this.byAttachment.get(id)!.transferred = true;
+    return true;
+  }
+
+  release(key: string): void { this.holds.release(key); }
+
+  restoreHeld(scope: AttachmentScope, channelId: string, key: string) {
+    const files = this.checkFiles(scope, this.holds.ids(key), { key });
+    return { files, rollback: this.holds.restore(key, scope, channelId) };
+  }
+
+  closeChannel(channelId: string, valid: (id: string, owner: string) => boolean): void {
+    this.holds.closeChannel(channelId, valid);
+  }
+
+  resolveHeld(scope: AttachmentScope, attachmentIds: readonly string[], key: string) {
+    return this.checkFiles(scope, attachmentIds, { key });
+  }
+
+  retain(scope: AttachmentScope, attachmentIds: readonly string[], key?: string): void {
+    const resolved = key === undefined ? this.resolve(scope, attachmentIds) : this.resolveHeld(scope, attachmentIds, key);
     // 同步先完成全部校验再标记；cancel/dispose 无法在中间插入。
     for (const item of resolved) {
       const upload = this.byAttachment.get(item.descriptor.attachment_id)!;
       upload.retained = true;
       this.resources.delete(upload);
     }
+    if (key !== undefined) this.release(key);
   }
 
   private async cleanup(upload: Upload): Promise<void> {
@@ -509,6 +573,7 @@ export class AttachmentStore {
   }
 
   private scheduleCleanup(upload: Upload): Promise<void> {
+    if (this.holds.protects(upload.descriptor!.attachment_id)) return Promise.resolve();
     if (upload.cleanupTask) return upload.cleanupTask;
     const task = this.enqueue(upload, () => this.cleanup(upload), true)
       .finally(() => { upload.cleanupTask = undefined; });
@@ -522,6 +587,7 @@ export class AttachmentStore {
   dispose(): Promise<void> {
     if (this.disposing) return this.disposing;
     this.disposed = true;
+    this.holds.clear();
     for (const upload of this.resources) {
       upload.cancelled = true;
       void this.scheduleCleanup(upload).catch(() => undefined);

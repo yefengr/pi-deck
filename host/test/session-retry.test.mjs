@@ -134,9 +134,9 @@ test('真实 SDK 重试订阅隔离、重连和过期 ID；只取消等待，保
   assert.equal(first.can_cancel, true);
   assert.ok(first.revision > aIdle.revision && first.remaining_ms > 0 && first.remaining_ms <= baseDelayMs);
   assert.equal(peer.retry_id, first.retry_id);
-  assert.equal(peer.can_cancel, false);
+  assert.equal(peer.can_cancel, true);
   assert.equal(peer.revision, first.revision);
-  await cancel(observer, f, slot, b, bIdle, peer.retry_id, 'forbidden');
+  await cancel(observer, f, slot, b, aIdle, peer.retry_id, 'forbidden');
 
   owner.close();
   const resumed = await Client.connect(f.server.port, 'owner', owner.who);
@@ -156,7 +156,7 @@ test('真实 SDK 重试订阅隔离、重连和过期 ID；只取消等待，保
   assert.notEqual(second.retry_id, first.retry_id);
   assert.ok(second.revision > firstClear.revision && firstClear.revision > current.revision);
   await cancel(resumed, f, slot, reconnect, current, first.retry_id, 'not_waiting');
-  await cancel(resumed, f, slot, reconnect, current, second.retry_id, 'accepted');
+  await cancel(observer, f, slot, b, bIdle, second.retry_id, 'accepted');
   const cleared = await activity(resumed, current, 'idle');
   assert.ok(cleared.revision > second.revision);
   await cancel(resumed, f, slot, reconnect, current, second.retry_id, 'not_waiting');

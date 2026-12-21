@@ -206,6 +206,18 @@ export class SlotJournal {
     });
   }
 
+  /** fork、grant 和 ready 之间可发生项目移除、目录替换或停止。 */
+  checkStarting(plan: StartPlan, runtimeId: string): void {
+    const slot = this.requireSlot(plan.slotId);
+    if (slot.state !== 'starting' || slot.runtime_instance_id !== runtimeId || slot.session_id !== plan.sessionId ||
+        slot.project_id !== plan.project.project_id || slot.workspaceLease) throw new DeckError('stale');
+    const project = this.checkProject(slot.project_id);
+    if (project.cwd !== plan.project.cwd) throw new DeckError('stale');
+    if (plan.workspace) authorizeWorkspace(project, plan.workspace.cwd, this.sessionsRoot, this.identities, plan.workspace);
+    this.checkEntry(plan.workspace?.cwd ?? project.cwd, plan.workspace, plan.slotId);
+    this.assertSessionAvailable(plan.sessionId, plan.slotId);
+  }
+
   persistClaim(slotId: string, runtimeId: string, claim: SessionFile): void {
     this.store.update((draft) => {
       const slot = draft.slots.find((candidate) => candidate.slot_id === slotId);
@@ -269,6 +281,22 @@ export class SlotJournal {
       active = true;
     }
     return active ? 'slot_active' : undefined;
+  }
+
+  /** 复核本运行代已经持有的租约；新会话首次落盘前允许只有规范路径。 */
+  checkExecutionLease(slot: Slot): Project {
+    if (slot.stopRequested || slot.workspaceLease || !slot.sessionPath) throw new DeckError('stale');
+    const project = this.checkProject(slot.project_id);
+    if (slot.workspace) {
+      const workspace = authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, this.identities, slot.workspace);
+      if (workspace.kind === 'worktree' && this.occupancy(workspace.root, slot.slot_id)) throw new DeckError('request_conflict');
+    }
+    assertNotRemoving(this.store.state, slot.workspace?.cwd ?? project.cwd);
+    const file = canonicalizeSessionFile(slot.sessionPath, this.sessionsRoot, 'stale');
+    if (file.path !== slot.sessionPath || (slot.fileIdentity && file.identity !== slot.fileIdentity)) throw new DeckError('stale');
+    this.assertSessionAvailable(slot.session_id, slot.slot_id);
+    this.assertPathAvailable(file.path, file.identity, slot.slot_id);
+    return project;
   }
 
   private checkSource(slot: Slot, project: Project): void {

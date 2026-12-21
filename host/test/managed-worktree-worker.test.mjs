@@ -238,7 +238,7 @@ test('模型不存在或思考等级被 SDK 降级时拒绝启动', async (t) =>
   }
 });
 
-test('只有本轮 Owner 撤权才撤销在途请求，迟到的 Host 回复不再生效', async (t) => {
+test('撤销旁观端或来源端都不打断已获许可的工作树工具，Host 结果仍写入原会话', async (t) => {
   const w = await worker(t, { tool: { name: 'worktree_list', args: {} } });
   await w.next('ready');
   w.prompt('list');
@@ -248,10 +248,11 @@ test('只有本轮 Owner 撤权才撤销在途请求，迟到的 Host 回复不�
   await w.task({ type: 'session_hello', tool_details: 1 });
   assert.ok(!w.received.some(m => m.type === 'worktree_cancel'));
   w.send({ type: 'revoke', ownerId });
-  assert.deepEqual(await w.next('worktree_cancel'), { type: 'worktree_cancel', id });
-  w.send({ type: 'worktree_reply', id, text: 'stale result' });
+  w.send({ type: 'worktree_reply', id, text: 'authorized tool result', details: { items: [] } });
   await w.next('turn_done');
-  assert.ok(!readFileSync(w.sessionPath, 'utf8').includes('stale result'));
+  assert.ok(!w.received.some(m => m.type === 'worktree_cancel'));
+  assert.ok(readFileSync(w.sessionPath, 'utf8').includes('authorized tool result'));
+  assert.equal(w.inputs.length, 2);
 });
 
 test('当前工具请求清理时允许占有执行栈；Host 接管停机不等待工具回复或反向撤销', async (t) => {

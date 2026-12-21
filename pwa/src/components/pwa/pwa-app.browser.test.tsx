@@ -20,6 +20,7 @@ import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
 import { renderPwa } from "@/test/browser/render";
+import { timelineActionHeight } from "@/test/browser/button-height";
 import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { CONTENT_ENTER_OPACITY } from "./use-timeline-enter-fade";
 import { PwaApp } from "./pwa-app";
@@ -257,25 +258,38 @@ async function beginColdLaunch(screen: Awaited<ReturnType<typeof renderPwa>>, te
   addColdFiles([new File(["one"], "one.txt", { type: "text/plain" }), new File(["two"], "two.txt", { type: "text/plain" })]);
   await expect.element(screen.getByRole("button", { name: "Remove one.txt", exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Remove two.txt", exact: true })).toBeVisible();
+  return submitColdAttachmentDraft(screen);
+}
+async function submitColdAttachmentDraft(screen: Awaited<ReturnType<typeof renderPwa>>) {
   await screen.getByTestId("chat-first-send").click();
   harness.slots = [slot]; harness.relays[0].emit("control", discovery(true));
   return waitForHello();
 }
 const LAUNCH_UPLOAD_REAL_TIMEOUT_MS = 5_000;
-async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledged = false) {
+function uploadReplies(channel: TestChannel, { firstChunkAcknowledged = false, failOnce }: { firstChunkAcknowledged?: boolean; failOnce?: string } = {}) {
   const answered = new Set<string>();
   const descriptors = new Map<string, AttachmentDescriptor>();
+  const completed = new Map<string, AttachmentDescriptor>();
   const received = new Map<string, number>();
   // Blob 分片读取要等真实时间；vi.waitFor 每轮会按 interval 推进假时钟，不能消耗业务超时预算。
-  await vi.waitFor(() => {
+  const until = (verify: () => void) => vi.waitFor(() => {
     for (const request of channel.frames) {
-      if (!request.type.startsWith("attachment_") || request.type === "attachment_capabilities_request" || answered.has(request.id) || !("upload_id" in request)) continue;
+      if (!("upload_id" in request) || answered.has(request.id)) continue;
       answered.add(request.id);
       const base = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: SESSION, in_reply_to: request.id,
         upload_id: request.upload_id, upload_scope: "launch-lease" };
       if (firstChunkAcknowledged && (request.type === "attachment_status_request" || (request.type === "attachment_chunk" && request.offset === 0))) continue;
       if (request.type === "attachment_status_request") { channel.emit({ ...base, type: "attachment_error", code: "not_found", retryable: false }); continue; }
+      if (request.type === "attachment_cancel") {
+        channel.emit({ ...base, type: "attachment_state", status: "cancelled", received_bytes: 0 });
+        continue;
+      }
       if (request.type === "attachment_begin") {
+        if (request.file_name === failOnce) {
+          failOnce = undefined;
+          channel.emit({ ...base, type: "attachment_error", code: "no_space", retryable: false });
+          continue;
+        }
         descriptors.set(request.upload_id, { attachment_id: crypto.randomUUID(), file_name: request.file_name, byte_length: request.byte_length,
           mime_type: request.mime_type, sha256: request.sha256 });
         received.set(request.upload_id, 0);
@@ -283,13 +297,22 @@ async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledge
       }
       if (request.type === "attachment_chunk") received.set(request.upload_id, request.offset + atob(request.data_base64).length);
       const bytes = received.get(request.upload_id) ?? 0;
-      channel.emit(request.type === "attachment_finish"
-        ? { ...base, type: "attachment_state", status: "complete", received_bytes: bytes, attachment: descriptors.get(request.upload_id)! }
-        : { ...base, type: "attachment_state", status: "receiving", received_bytes: bytes });
+      if (request.type === "attachment_finish") {
+        const attachment = descriptors.get(request.upload_id)!;
+        completed.set(attachment.file_name, attachment);
+        channel.emit({ ...base, type: "attachment_state", status: "complete", received_bytes: bytes, attachment });
+      } else channel.emit({ ...base, type: "attachment_state", status: "receiving", received_bytes: bytes });
     }
+    verify();
+  }, { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, ...(vi.isFakeTimers() ? { interval: 0 } : {}) });
+  return { until, completed, descriptors };
+}
+async function completeLaunchUploads(channel: TestChannel, firstChunkAcknowledged = false) {
+  const { until, descriptors } = uploadReplies(channel, { firstChunkAcknowledged });
+  await until(() => {
     const messages = channel.frames.filter((frame) => frame.type === "user_message");
     expect(messages, `Frames during upload: ${channel.frames.map(({ type }) => type).join(', ')}`).toHaveLength(1);
-  }, { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, ...(vi.isFakeTimers() ? { interval: 0 } : {}) });
+  });
   return [...descriptors.values()];
 }
 async function waitForHello(index = 0) {
@@ -867,7 +890,10 @@ async function beginWithdraw(screen: Awaited<ReturnType<typeof renderPwa>>, chan
   const trigger = await withdrawTrigger();
   // 大正文用 DOM 点击避免自动滚动改变历史读取锚点；键盘和可触摸入口由常规正文用例验证。
   if (large) (trigger.element() as HTMLButtonElement).click();
-  else await trigger.click();
+  else {
+    await userEvent.hover(trigger.element().closest(".pwa-user-row")!.querySelector("article")!);
+    await trigger.click();
+  }
   const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
   await dialog.getByRole("button", { name: WITHDRAW_LABEL, exact: true }).click();
   await expect.poll(() => requests().length).toBe(count + 1);
@@ -889,7 +915,8 @@ test("a middle message from Pi has a keyboard-accessible withdrawal confirmation
     const trigger = await withdrawTrigger();
     channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: null, group_id: "running-now", background_active: false });
     const rect = trigger.element().getBoundingClientRect();
-    expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(44);
+    expect(rect.width).toBeCloseTo(timelineActionHeight(), 1);
+    expect(rect.height).toBeCloseTo(timelineActionHeight(), 1);
     (trigger.element() as HTMLElement).focus();
     await userEvent.keyboard("{Enter}");
     const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
@@ -949,7 +976,9 @@ test.each(["same target", "still syncing", "gone", "other session", "other owner
     const { screen, channel } = await enterSession(true);
     try {
       withdrawRecords(channel);
-      await (await withdrawTrigger()).click();
+      const trigger = await withdrawTrigger();
+      await userEvent.hover(trigger.element().closest(".pwa-user-row")!.querySelector("article")!);
+      await trigger.click();
       const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
       await expect.element(dialog).toBeVisible();
       channel.emit({ protocol_version: 2, type: "reset", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null, reason: "conflict" });
@@ -3599,11 +3628,11 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
 
     await vi.waitFor(() => expect(launchHandoffFrames(channel).map(({ type }) => type)).toEqual(["attachment_status_request", "attachment_status_request"]));
     const liveInput = screen.getByPlaceholder(LIVE_INPUT);
-    await expect.element(liveInput).toHaveAttribute("readonly");
+    await expect.element(liveInput).not.toHaveAttribute("readonly");
     await expect.element(liveInput).toHaveValue("");
     await expect.element(screen.getByText(OVERRIDE_DRAFT.trim(), { exact: true })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
-    await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Cancel one.txt", exact: true })).toBeEnabled();
     (liveInput.element() as HTMLTextAreaElement).form!.requestSubmit();
     addColdFiles([new File(["unwanted"], "extra.txt", { type: "text/plain" })]);
     expect(launchHandoffFrames(channel).filter(({ type }) => type === "attachment_status_request")).toHaveLength(2);
@@ -3623,6 +3652,7 @@ test.each(["success", "wrong model provider", "wrong thinking level"] as const)(
 
 test.each([0, 1_100])("cold uploads outlive the control handshake budget while each upload request stays responsive (chunk read delay: %i ms)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 15_000 }, async (chunkReadDelayMs) => {
   const screen = await mountNewWorkspace();
+  const historyReads = vi.spyOn(HistoryReadBudget.prototype, "run");
   try {
     // 在首发前接管时钟，让握手和后续每个上传请求使用同一条时间线。
     installLaunchClock();
@@ -3630,8 +3660,14 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
     readySession(channel, true);
     await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
     replyAttachmentCapabilities(channel);
-    await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2),
-      { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, interval: 0 });
+    const beforePreparation = Date.now();
+    // 空会话也会在后台核对 IndexedDB 历史。等它和文件哈希都完成再快进，避免误触发 5s 历史超时、回滚首发。
+    await vi.waitFor(() => {
+      expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2);
+      expect(historyReads).toHaveBeenCalled();
+      expect(historyReads.mock.settledResults.every(result => result.type === "fulfilled")).toBe(true);
+    }, { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, interval: 0 });
+    expect(Date.now()).toBe(beforePreparation);
     // 两次均在逐请求 15s 超时内回应，总上传时间跨过控制阶段的 15s；不是假成功回执。
     const delay = Math.ceil(DEFAULT_CONTROL_TIMEOUT_MS / 2) + 250;
     await vi.advanceTimersByTimeAsync(delay);
@@ -3639,13 +3675,12 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
       channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
         in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "not_found", retryable: false });
     }
-    const beforePreparation = Date.now();
-    // 整文件 Blob 读取、哈希都要等待真实浏览器，测试等待期间冻结上传时钟。
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_begin")).toHaveLength(2),
       { timeout: LAUNCH_UPLOAD_REAL_TIMEOUT_MS, interval: 0 });
-    expect(Date.now()).toBe(beforePreparation);
+    expect(Date.now()).toBe(beforePreparation + delay);
     await vi.advanceTimersByTimeAsync(delay);
-    await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveAttribute("readonly");
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
+    await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
     // 此时整文件哈希已完成，只延迟分片的真实读取结果。
     const chunkReadsReady = Promise.withResolvers<void>();
     let pendingReads = 0;
@@ -3674,7 +3709,7 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
     } finally { slowRead?.mockRestore(); }
     await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
-  } finally { vi.useRealTimers(); await screen.unmount(); }
+  } finally { historyReads.mockRestore(); vi.useRealTimers(); await screen.unmount(); }
 });
 
 test("attachment-only launch keeps distinct same-name local previews and maps progress by receipt until takeover", async () => {
@@ -3697,7 +3732,7 @@ test("attachment-only launch keeps distinct same-name local previews and maps pr
     const bubble = document.querySelector(".pwa-message.user")!;
     expect(bubble.querySelectorAll(".pwa-attachment-tile")).toHaveLength(2);
     expect(sources()).toEqual(original);
-    expect(bubble.querySelector("button")).toBeNull();
+    expect(bubble.querySelectorAll('button[aria-label="Remove same.png"]:enabled')).toHaveLength(2);
     harness.slots = [slot]; harness.relays[0].emit("control", discovery(true));
     const channel = await waitForHello();
     readySession(channel, true);
@@ -3718,7 +3753,7 @@ test("attachment-only launch keeps distinct same-name local previews and maps pr
       in_reply_to: chunk.id, upload_id: chunk.upload_id, upload_scope: "launch-lease", status: "receiving", received_bytes: atob(chunk.data_base64).length });
     await expect.poll(() => Array.from(bubble.querySelectorAll('[role="progressbar"]'), el => el.getAttribute("aria-valuenow"))).toEqual(["50", "33"]);
     expect(sources()).toEqual(original);
-    expect(bubble.querySelector("button")).toBeNull();
+    expect(bubble.querySelectorAll('button[aria-label="Cancel same.png"]:enabled')).toHaveLength(2);
     expect(revoke.mock.calls.flat().some(url => original.includes(url))).toBe(false);
     await completeLaunchUploads(channel, true);
     await expect.poll(() => bubble.querySelectorAll(".pwa-attachment-tile").length).toBe(0);
@@ -3742,7 +3777,9 @@ test("cold first-message attachments stay in the same bubble while the empty com
     const bubble = document.querySelector(".pwa-message.user");
     replyAttachmentCapabilities(channel);
     await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
-    await expect.element(screen.getByRole("group", { name: "one.txt", exact: true })).toBeVisible();
+    const cancel = screen.getByRole("button", { name: "Cancel one.txt", exact: true });
+    await expect.element(cancel).toBeEnabled();
+    expect(cancel.element().closest(".pwa-message.user")).toBe(bubble);
     const uploaded = await completeLaunchUploads(channel);
     const messages = channel.frames.filter((frame) => frame.type === "user_message");
     expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
@@ -3759,7 +3796,7 @@ test("cold first-message attachments stay in the same bubble while the empty com
   } finally { await screen.unmount(); }
 });
 
-test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as const)("cold launch %s rolls back only its live import",  { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+test.each(["unsupported", "cancel", "capability timeout"] as const)("cold launch %s rolls back only its live import",  { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
   const screen = await mountNewWorkspace();
   try {
     if (mode === "capability timeout") installLaunchClock();
@@ -3771,11 +3808,6 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
       else {
         replyAttachmentCapabilities(channel);
         await vi.waitFor(() => expect(channel.frames.filter((frame) => frame.type === "attachment_status_request")).toHaveLength(2));
-      }
-      if (mode === "upload failure") {
-        const request = channel.frames.find((frame) => frame.type === "attachment_status_request")!;
-        channel.emit({ protocol_version: 2, type: "attachment_error", target_channel_id: channel.channelId, session_id: SESSION,
-          in_reply_to: request.id, upload_id: request.upload_id, upload_scope: "launch-lease", code: "no_space", retryable: false });
       }
     }
     if (mode === "cancel") {
@@ -3790,18 +3822,316 @@ test.each(["unsupported", "upload failure", "cancel", "capability timeout"] as c
       await expect.element(screen.getByRole("group", { name: "two.txt", exact: true })).toBeVisible();
     }
     expect(channel.frames.some((frame) => frame.type === "user_message")).toBe(false);
-    if (mode !== "unsupported" && mode !== "capability timeout") expect(channel.frames.some((frame) => frame.type === "attachment_cancel")).toBe(true);
-    if (mode === "upload failure") {
-      await screen.getByRole("button", RETRY_SEND).click();
-      const restarted = await waitForHello(1);
-      readySession(restarted, true);
-      await vi.waitFor(() => expect(restarted.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
-      replyAttachmentCapabilities(restarted);
-      const uploaded = await completeLaunchUploads(restarted);
-      expect(uploaded.map(item => item.file_name)).toEqual(["one.txt", "two.txt"]);
-      expect(restarted.frames.filter(frame => frame.type === "user_message")).toEqual([expect.objectContaining({ text: "  Whole batch\n ", attachment_ids: uploaded.map(item => item.attachment_id) })]);
-    }
+    if (mode === "cancel") expect(channel.frames.some((frame) => frame.type === "attachment_cancel")).toBe(true);
   } finally { vi.useRealTimers(); await screen.unmount(); }
+});
+
+const ATTACHMENT_BATCH_FILES = ["a.txt", "b.txt", "c.txt"] as const;
+const NEXT_ATTACHMENT_DRAFT = "A different message already being edited";
+const attachmentAction = (screen: Awaited<ReturnType<typeof renderPwa>>, action: string, name: string) =>
+  screen.getByRole("button", { name: `${action} ${name}`, exact: true });
+const sentUserMessages = (channel: TestChannel) => channel.frames.filter((frame) => frame.type === "user_message");
+
+function setAttachmentTestWorking(channel: TestChannel, working: boolean) {
+  harness.relays[0].emit("control", { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
+    endpoint: { endpoint_id: SLOT, runtime_instance_id: RUNTIME, metadata: { name: "Test session", working } } });
+  channel.emit({ type: "execution_state", protocol_version: 2, session_id: SESSION, leaf_id: null,
+    ...(working ? { group_id: "previous-turn" } : {}), background_active: false });
+}
+
+async function selectAttachmentBatch(screen: Awaited<ReturnType<typeof renderPwa>>, names: readonly string[]) {
+  await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeEnabled();
+  addColdFiles(names.map(name => new File([name], name, { type: "text/plain" })));
+  for (const name of names) await expect.element(attachmentAction(screen, "Remove", name)).toBeVisible();
+}
+
+async function expectNextDraftBlocked(screen: Awaited<ReturnType<typeof renderPwa>>, channel: TestChannel) {
+  const input = screen.getByPlaceholder(LIVE_INPUT);
+  await expect.element(input).toHaveValue("");
+  await expect.element(input).not.toHaveAttribute("readonly");
+  await input.fill(NEXT_ATTACHMENT_DRAFT);
+  await expect.element(input).toHaveValue(NEXT_ATTACHMENT_DRAFT);
+  await expect.poll(() => document.querySelector<HTMLButtonElement>(".pwa-composer-send")?.disabled).toBe(true);
+  await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeDisabled();
+  (input.element() as HTMLTextAreaElement).form!.requestSubmit();
+  addColdFiles([new File(["not accepted"], "extra.txt", { type: "text/plain" })]);
+  expect(sentUserMessages(channel)).toHaveLength(0);
+  await expect.element(attachmentAction(screen, "Remove", "extra.txt")).not.toBeInTheDocument();
+}
+
+test.each([
+  ["first", "retry B"], ["first", "remove B"],
+  ["live", "retry B"], ["live", "remove B"],
+  ["queued", "retry B"], ["queued", "remove B after the previous turn ends"],
+] as const)("attachment batch %s: %s preserves successful uploads and the next draft", async (mode, action) => {
+  const live = mode === "first" ? null : await enterSession(true);
+  const screen = live?.screen ?? await mountNewWorkspace();
+  const text = `Send the original ${mode} batch`;
+  const queued = mode === "queued";
+  const target = queued ? ".pwa-queued-messages" : ".pwa-message.user";
+  const retry = attachmentAction(screen, "Retry", "b.txt");
+  const remove = attachmentAction(screen, "Remove", "b.txt");
+  try {
+    if (live) {
+      replyAttachmentCapabilities(live.channel);
+      if (queued) {
+        setAttachmentTestWorking(live.channel, true);
+        await expect.element(screen.getByRole("button", { name: "Stop current task", exact: true })).toBeEnabled();
+      }
+    }
+    await selectAttachmentBatch(screen, ATTACHMENT_BATCH_FILES);
+    await (live ? screen.getByPlaceholder(LIVE_INPUT) : screen.getByTestId("chat-first-input")).fill(text);
+    if (live) expect(launchHandoffFrames(live.channel)).toEqual([]);
+    else {
+      expect(harness.channels).toHaveLength(0);
+      expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+    }
+
+    let channel: TestChannel;
+    if (live) {
+      await screen.getByRole("button", { name: "Send message", exact: true }).click();
+      channel = live.channel;
+    } else {
+      channel = await submitColdAttachmentDraft(screen);
+      readySession(channel, true);
+      await vi.waitFor(() => expect(channel.frames.some(({ type }) => type === "attachment_capabilities_request")).toBe(true));
+      await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+      expect(launchHandoffFrames(channel)).toEqual([]);
+      replyAttachmentCapabilities(channel);
+    }
+    await vi.waitFor(() => expect(channel.frames.filter(({ type }) => type === "attachment_status_request")).toHaveLength(ATTACHMENT_BATCH_FILES.length));
+    const initialTile = attachmentAction(screen, "Cancel", "b.txt");
+    await expect.element(initialTile).toBeEnabled();
+    const surface = initialTile.element().closest(target)!;
+    expect(surface).toHaveTextContent(text);
+    expect(surface.querySelectorAll(".pwa-attachment-tile")).toHaveLength(ATTACHMENT_BATCH_FILES.length);
+    if (queued) expect(document.querySelector(".pwa-message-list")).not.toHaveTextContent(text);
+    else expect(document.querySelector(".pwa-queued-messages")).toBeNull();
+    await expectNextDraftBlocked(screen, channel);
+
+    const { until, completed } = uploadReplies(channel, { failOnce: "b.txt" });
+    await until(() => expect([...completed.keys()].sort()).toEqual(["a.txt", "c.txt"]));
+    await expect.element(retry).toBeEnabled();
+    await expect.element(remove).toBeEnabled();
+    expect(retry.element().closest(".pwa-attachment-tile")).toBe(remove.element().closest(".pwa-attachment-tile"));
+    expect(retry.element().closest(target)).toBe(surface);
+    await expect.poll(() => surface.querySelectorAll('.pwa-attachment-tile[data-status="complete"]').length).toBe(2);
+    expect(sentUserMessages(channel)).toHaveLength(0);
+    const begins = () => channel.frames.filter((frame) => frame.type === "attachment_begin");
+    const successfulIds = begins().filter(({ file_name }) => completed.has(file_name)).map(({ upload_id }) => upload_id);
+    const successfulWrites = () => channel.frames.filter(frame => "upload_id" in frame && successfulIds.includes(frame.upload_id));
+    const originalWrites = successfulWrites();
+
+    if (action === "remove B after the previous turn ends") {
+      setAttachmentTestWorking(channel, false);
+      sendAssistantRecord(channel, SESSION, "The previous turn has ended");
+      await expect.element(screen.getByText("The previous turn has ended", { exact: true })).toBeVisible();
+      expect(remove.element().closest(target)).toBe(surface);
+      expect(sentUserMessages(channel)).toHaveLength(0);
+    }
+    if (action === "retry B") await retry.click();
+    else await remove.click();
+    await until(() => expect(sentUserMessages(channel)).toHaveLength(1));
+    const filenames = action === "retry B" ? ATTACHMENT_BATCH_FILES : ["a.txt", "c.txt"];
+    const [sent] = sentUserMessages(channel);
+    expect(sent).toMatchObject({ session_id: SESSION, channel_id: channel.channelId, text,
+      attachment_ids: filenames.map(name => completed.get(name)!.attachment_id) });
+    expect(begins().map(({ file_name }) => file_name).sort()).toEqual(action === "retry B" ? ["a.txt", "b.txt", "b.txt", "c.txt"] : ATTACHMENT_BATCH_FILES);
+    expect(successfulWrites()).toEqual(originalWrites);
+    await expect.element(retry).not.toBeInTheDocument();
+    if (mode === "live" && action === "retry B") {
+      channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+        session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, status: "unknown_delivery" });
+      await expect.element(screen.getByText("Not confirmed", { exact: true })).toBeVisible();
+      await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
+    }
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(NEXT_ATTACHMENT_DRAFT);
+    await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+    await expect.element(attachmentAction(screen, "Remove", "extra.txt")).not.toBeInTheDocument();
+    expect(sentUserMessages(channel)).toHaveLength(1);
+    expect(harness.channels).toEqual([channel]);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch page lifecycle: %s", async mode => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    replyAttachmentCapabilities(channel);
+    if (mode === "queued then closed") setAttachmentTestWorking(channel, true);
+    await selectAttachmentBatch(screen, ["a.txt"]);
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "attachment_status_request")).toBe(true));
+    const { until } = uploadReplies(channel);
+    if (mode === "hidden") {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(sentUserMessages(channel)).toHaveLength(0);
+      Reflect.deleteProperty(document, "hidden");
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await discoverDevice(true);
+      const resumed = await waitForHello(1);
+      readySession(resumed, true);
+      await vi.waitFor(() => expect(resumed.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
+      replyAttachmentCapabilities(resumed);
+      await uploadReplies(resumed).until(() => expect(sentUserMessages(resumed)).toHaveLength(1));
+      expect(sentUserMessages(channel)).toHaveLength(0);
+      expect(resumed.frames.filter(frame => frame.type === "attachment_begin")).toHaveLength(1);
+      return;
+    }
+    if (mode === "queued then closed") {
+      await until(() => expect(sentUserMessages(channel)).toHaveLength(1));
+      const [sent] = sentUserMessages(channel);
+      channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+        snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: "computer-before-close", client_request_id: sent.client_request_id, text: sent.text,
+          sender_ref: "self", attachment_count: 1, created_at: Date.now(), editable: true, insertable: false }] });
+      await expect.poll(() => document.querySelector(".pwa-queued-message-cancel")).not.toBeNull();
+    }
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+    await until(() => expect(channel.frames.some(frame => frame.type === "attachment_cancel")).toBe(mode === "closed"));
+    expect(channel.frames.some(frame => frame.type === "attachment_discard" || frame.type === "queued_message_clear")).toBe(false);
+    expect(sentUserMessages(channel)).toHaveLength(mode === "closed" ? 0 : 1);
+  } finally {
+    Reflect.deleteProperty(document, "hidden");
+    Reflect.deleteProperty(document, "visibilityState");
+    await screen.unmount();
+  }
+});
+
+const sharedQueuedId = "computer-shared-queue-id";
+const sharedQueuedText = "Queued by another device\nThe full second line";
+function showSharedQueue(channel: TestChannel, attachmentCount = 0) {
+  channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+    snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: sharedQueuedId, sender_ref: "peer-owner", text: sharedQueuedText,
+      attachment_count: attachmentCount, created_at: 1, editable: true, insertable: attachmentCount === 0 }] });
+}
+function clearSharedQueue(channel: TestChannel) {
+  channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+    snapshot_id: "2", chunk_index: 0, final: true, items: [] });
+}
+const queuedWithdrawals = (channel: TestChannel) => channel.frames.filter(frame => frame.type === "queued_message_clear");
+function confirmQueueWithdrawal(channel: TestChannel, request: ReturnType<typeof queuedWithdrawals>[number],
+  overrides: Partial<Extract<ServerFrame, { type: "queued_message_result"; status: "cancelled" }>> = {}) {
+  channel.emit({ protocol_version: 2, type: "queued_message_result", status: "cancelled", target_channel_id: channel.channelId,
+    in_reply_to: request.id, target_id: request.target_id, session_id: SESSION, leaf_id: null, ...overrides });
+}
+
+test.each(["text", "attachments", "both"] as const)("shared queue sends no withdraw request over a %s draft", async draftKind => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    replyAttachmentCapabilities(channel);
+    showSharedQueue(channel);
+    if (draftKind !== "attachments") await screen.getByPlaceholder(LIVE_INPUT).fill("Do not overwrite this draft");
+    if (draftKind !== "text") await selectAttachmentBatch(screen, ["next-draft.txt"]);
+    await screen.getByRole("button", { name: /^Edit queued message/ }).click();
+    expect(queuedWithdrawals(channel)).toHaveLength(0);
+    await expect.element(screen.getByText("Finish or clear the current draft first.")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /^Edit queued message/ })).toBeEnabled();
+  } finally { await screen.unmount(); }
+});
+
+test("shared queue restores the correct targeted confirmation with its attachments and can send them again", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    replyAttachmentCapabilities(channel);
+    showSharedQueue(channel, 1);
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    await screen.getByRole("button", { name: /^Edit queued message/ }).click();
+    const [request] = queuedWithdrawals(channel);
+    expect(request).toMatchObject({ target_id: sharedQueuedId });
+    const descriptor = { attachment_id: "restored-file", file_name: "restored.txt", mime_type: "text/plain", byte_length: 3, sha256: "a".repeat(64) };
+    const attachments = { upload_scope: "launch-lease", items: [descriptor] };
+    confirmQueueWithdrawal(channel, request, { target_channel_id: "another-window", attachments });
+    confirmQueueWithdrawal(channel, request, { target_id: "different-queue-item", attachments });
+    clearSharedQueue(channel);
+    await expect.element(input).toHaveValue("");
+    confirmQueueWithdrawal(channel, request, { attachments });
+    await expect.element(input).toHaveValue(sharedQueuedText);
+    await expect.element(attachmentAction(screen, "Remove", "restored.txt")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Restore to composer" })).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await vi.waitFor(() => expect(sentUserMessages(channel)).toEqual([expect.objectContaining({ text: sharedQueuedText, attachment_ids: ["restored-file"] })]));
+    expect(channel.frames.some(frame => frame.type === "attachment_begin")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["leave new text", "edit then clear"] as const)("shared queue offers manual recovery after %s", async duringRequest => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    showSharedQueue(channel);
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    await screen.getByRole("button", { name: /^Edit queued message/ }).click();
+    const [request] = queuedWithdrawals(channel);
+    await input.fill("A new draft");
+    if (duringRequest === "edit then clear") await input.fill("");
+    confirmQueueWithdrawal(channel, request);
+    clearSharedQueue(channel);
+    const restore = screen.getByRole("button", { name: "Restore to composer" });
+    await expect.element(restore).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Withdrawn messages to review" })).toBeVisible();
+    if (duringRequest === "leave new text") {
+      await expect.element(input).toHaveValue("A new draft");
+      await restore.click();
+      await expect.element(input).toHaveValue("A new draft");
+      await input.fill("");
+    }
+    await expect.element(input).toHaveValue("");
+    await restore.click();
+    await expect.element(input).toHaveValue(sharedQueuedText);
+    await expect.element(restore).not.toBeInTheDocument();
+    expect(queuedWithdrawals(channel)).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("shared queue original sender's cancelled status never refills its composer", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    await input.fill("Sent from this window");
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    const [sent] = sentUserMessages(channel);
+    channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: SESSION, leaf_id: null,
+      snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: sharedQueuedId, client_request_id: sent.client_request_id,
+        sender_ref: "self", text: sent.text, attachment_count: 0, created_at: 1, editable: true, insertable: true }] });
+    await expect.element(screen.getByRole("button", { name: /^Edit queued message/ })).toBeVisible();
+    channel.emit({ protocol_version: 2, type: "user_message_status", status: "cancelled", target_channel_id: channel.channelId,
+      in_reply_to: sent.id, session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id });
+    clearSharedQueue(channel);
+    await expect.element(screen.getByRole("button", { name: /^Edit queued message/ })).not.toBeInTheDocument();
+    await expect.element(input).toHaveValue("");
+    await expect.element(screen.getByRole("button", { name: "Restore to composer" })).not.toBeInTheDocument();
+    expect(queuedWithdrawals(channel)).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test.each(["with text", "without text"] as const)("attachment batch: removing the last failed file %s only submits nonempty content", async (mode) => {
+  const { screen, channel } = await enterSession(true);
+  const text = mode === "with text" ? "Send just this original text" : "";
+  const remove = attachmentAction(screen, "Remove", "b.txt");
+  try {
+    replyAttachmentCapabilities(channel);
+    await selectAttachmentBatch(screen, ["b.txt"]);
+    if (text) await screen.getByPlaceholder(LIVE_INPUT).fill(text);
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await vi.waitFor(() => expect(channel.frames.some(({ type }) => type === "attachment_status_request")).toBe(true));
+    await expectNextDraftBlocked(screen, channel);
+    const { until } = uploadReplies(channel, { failOnce: "b.txt" });
+    await until(() => expect(attachmentAction(screen, "Retry", "b.txt").query()).not.toBeNull());
+    expect(sentUserMessages(channel)).toHaveLength(0);
+    await remove.click();
+    await expect.element(remove).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(NEXT_ATTACHMENT_DRAFT);
+    const messages = sentUserMessages(channel);
+    if (text) {
+      expect(messages).toEqual([expect.objectContaining({ session_id: SESSION, text })]);
+      expect(messages[0]).not.toHaveProperty("attachment_ids");
+    } else {
+      expect(messages).toEqual([]);
+      expect(document.querySelector(".pwa-message.user")).toBeNull();
+    }
+  } finally { await screen.unmount(); }
 });
 
 test("shared legacy-source metadata survives reload and is deleted together only on explicit clear", async () => {

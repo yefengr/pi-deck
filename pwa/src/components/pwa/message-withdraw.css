@@ -1,14 +1,26 @@
-.pwa-user-row-withdraw {
+.pwa-user-action-space { height: var(--pwa-timeline-action); }
+
+/* 操作位于气泡的静态裁切框外，命中区不会覆盖可选正文或附件。 */
+.pwa-user-actions {
   display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
+  width: fit-content;
+  margin-inline-start: auto;
+  gap: var(--pwa-space-2xs);
 }
 
-.pwa-user-row-withdraw > .pwa-user-bubble-frame { margin-left: 0; }
-
-.pwa-ui-scope .pwa-icon-button.pwa-message-withdraw {
+/* 与回复复制共用紧凑点击区和图标反馈；用户操作整行留足点击高度。 */
+.pwa-ui-scope .pwa-root .pwa-user-row .pwa-user-actions > .pwa-icon-button {
+  --pwa-icon-inset: var(--pwa-space-2xs);
   flex: none;
-  inline-size: var(--pwa-hit-target);
-  block-size: var(--pwa-hit-target);
-  color: var(--pwa-secondary);
+  width: var(--pwa-timeline-action);
+  min-width: var(--pwa-timeline-action);
+  height: var(--pwa-timeline-action);
+  min-height: var(--pwa-timeline-action);
+}
+
+/* 仅纯鼠标收起。焦点仍可从键盘进入；显示只改变透明度和命中，不改变行高。 */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .pwa-user-actions { transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+  .pwa-user-row:not(:has(> :is(.pwa-user-bubble-frame, .pwa-user-actions):hover, :focus-visible)) > .pwa-user-actions { opacity: 0; }
+  .pwa-user-row:not(:has(> :is(.pwa-user-bubble-frame, .pwa-user-actions):hover, :focus-visible)) > .pwa-user-actions > button { pointer-events: none; }
 }

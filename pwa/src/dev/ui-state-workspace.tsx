@@ -82,6 +82,7 @@ export function UiStateWorkspace({ state }: { state: GalleryState }) {
       // 明确点击才交接已存在的内存内容，不模拟传输或业务计时器。
       const next = new Map(currentStates.current);
       const id = fileKey(descriptor);
+      if (next.get(id)?.phase === "reading") return;
       // 已发送图片附件复用图片样例，其他附件复用文本样例。
       next.set(id, assets.current.ready(isAttachmentFile(descriptor) && descriptor.mime_type.startsWith("image/") ? "picture" : id));
       flushSync(() => updateStates(next));

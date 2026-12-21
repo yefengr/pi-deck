@@ -103,8 +103,8 @@ test.each(["attempt", "operation"] as const)("expired delivery query cannot sett
     expect(runtime.retryFailed(pending.clientRequestId)).not.toBeNull();
   } else {
     runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
-      snapshot_id: "queue", chunk_index: 0, final: true,
-      items: [{ id: pending.clientRequestId, text: "hello", sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: 1 }] });
+      snapshot_id: "1", chunk_index: 0, final: true,
+      items: [{ id: "queue-1", client_request_id: pending.clientRequestId, text: "hello", sender_ref: scope.selfSenderRef, attachment_count: 0, editable: true, insertable: true, created_at: 1 }] });
     expect(runtime.actOnQueued(pending.clientRequestId, "cancel")).not.toBeNull();
   }
   const before = JSON.stringify(pending);

@@ -50,6 +50,7 @@ async function fillComposer(page: Page, text: string) {
 }
 
 async function openWithdrawal(page: Page, text: string) {
+  await userRow(page, text).locator(".pwa-user-bubble-frame").hover();
   await userRow(page, text).getByRole("button", { name: "撤回编辑", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();

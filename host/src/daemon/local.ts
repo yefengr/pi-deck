@@ -75,7 +75,6 @@ export async function executeLocal(ctx: LocalContext, cmd: LocalCommand, link?: 
       const owner = matches[0]!.publicKey;
       const acl_revision = store.update((draft) => {
         draft.owners = draft.owners.filter((record) => record.publicKey !== owner);
-        for (const slot of draft.slots) if (slot.lastOwnerId === owner) delete slot.lastOwnerId;
         return ++draft.aclRevision;
       });
       try { supervisor?.revoke(owner); } finally { link?.revoke(owner); }

@@ -23,7 +23,7 @@ type SwitchResult = { cancelled: boolean; sessionPath?: string };
 type Claim<T> = { claim(result: Promise<T>): void };
 type Migration = Claim<SwitchResult> & { targetCwd: string; created: boolean; withSession: Callback };
 type Removal = Claim<unknown> & { targetCwd: string; remove(): Promise<unknown> };
-type Turn = { id: string; owner: string; revoked: boolean };
+type Turn = { id: string; owner: string; outputClosed: boolean };
 type Target = { sessionId: string; cwd: string; sessionPath: string };
 type Session = { runtime: AgentSessionRuntime; conversation: WorkerConversation };
 type Host = {
@@ -63,6 +63,8 @@ export class WorkspaceLifecycle {
   get switching(): boolean { return this.failed || this.operation?.switching === true; }
   get transferring(): boolean { return this.operation?.activated === true; }
   get removing(): boolean { return this.worktree?.removing === true; }
+
+  unsubscribe(owner: string): void { this.operation?.observers.delete(owner); }
 
   async run(turn: Turn, execute: () => Promise<void>): Promise<void> {
     this.turn = turn;
@@ -109,7 +111,7 @@ export class WorkspaceLifecycle {
   private async requestWorktree(sessionId: string, { request, signal }: WorktreeCall): Promise<WorktreeResult> {
     const turn = this.scope.getStore();
     const current = this.host.current();
-    if (!turn || turn !== this.turn || turn.revoked || this.failed || !current || current.runtime.session.sessionId !== sessionId ||
+    if (!turn || turn !== this.turn || this.failed || !current || current.runtime.session.sessionId !== sessionId ||
         !current.conversation.ownsExecution(turn.owner) || signal?.aborted) throw new Error('工作树请求未获当前任务授权');
     const session = current.runtime.session;
     const model = delegationSchema.safeParse({ provider: session.model?.provider, model: session.model?.id, thinking: session.thinkingLevel });
@@ -168,14 +170,14 @@ export class WorkspaceLifecycle {
     if (!op?.activated || op.source !== previous) throw new TransitionError('denied');
     this.check(op);
     op.observers = previous.subscribers();
-    op.observers.add(op.turn.owner);
+    if (!op.turn.outputClosed) op.observers.add(op.turn.owner);
     await previous.handoff(next, op.turn.owner, op.operationId);
   }
 
   private begin(previousSessionId: string, created: boolean, switching: boolean): Operation {
     const turn = this.scope.getStore();
     const current = this.host.current();
-    if (!turn || turn !== this.turn || turn.revoked || this.failed || !current || current.runtime.session.sessionId !== previousSessionId ||
+    if (!turn || turn !== this.turn || this.failed || !current || current.runtime.session.sessionId !== previousSessionId ||
         !current.conversation.ownsExecution(turn.owner)) throw new TransitionError('denied');
     const source = current.conversation;
     const op: Operation = { turn, previousSessionId, source, operationId: randomUUID(), leaf: source.leaf,
@@ -191,7 +193,7 @@ export class WorkspaceLifecycle {
 
   private check(op: Operation): void {
     const current = this.host.current();
-    if (this.failed || this.operation !== op || !current || op.turn !== this.turn || op.turn.revoked ||
+    if (this.failed || this.operation !== op || !current || op.turn !== this.turn ||
         current.conversation.isCancelling) throw new TransitionError('cancelled');
   }
 
@@ -307,7 +309,7 @@ export class WorkspaceLifecycle {
     const session = this.host.current()!.runtime.session;
     const fail = () => { if (!failed) report('failed'); failed = true; };
     const execute = async (send: () => Promise<void>) => {
-      if (requested || failed || op.turn !== this.turn || op.turn.revoked || this.host.current()?.runtime.session !== session) {
+      if (requested || failed || op.turn !== this.turn || this.host.current()?.runtime.session !== session) {
         fail(); throw new TransitionError('denied');
       }
       requested = true;
@@ -334,11 +336,11 @@ export class WorkspaceLifecycle {
   }
 
   private notify(op: Operation, frame: WorkspaceSwitchFrame): void {
-    if (!op.turn.revoked) void this.host.push(op.turn.owner, frame);
+    if (!op.turn.outputClosed) void this.host.push(op.turn.owner, frame);
   }
 
   private async failure(op: Operation, code: Failure): Promise<void> {
-    if (op.turn.revoked) return;
+    if (op.turn.outputClosed) return;
     const frame = { ...this.base(op), status: 'failed' as const, code: op.forked && !op.invalidated ? 'fork_retained' as const : code };
     if (!op.invalidated && !this.failed && op.source.deferWorkspaceFailure(frame)) return;
     // 旧对象已失效时下步即将停机，先在操作超时保护下等推送结算，否则前一帧可能仍占用 IPC。

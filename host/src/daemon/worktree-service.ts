@@ -11,12 +11,15 @@ import { authorizeWorkspace, contains, workspaceSummary } from './workspace.js';
 import { WorktreeGit, worktreeGone, type GitTree } from './worktree-git.js';
 
 export type WorktreeWrite = Extract<ControlRequest, { type: 'create_worktree' | 'remove_worktree' }>;
+/** 受管入口只由 Supervisor 用当前轮上下文构造；Control 仅能提供认证后的公钥。 */
+export type ManagedWorktreeActor = { ownerId: string; signal: AbortSignal; check(projectId: string): Project };
+type Actor = string | ManagedWorktreeActor;
 type Cleanup = { slot: Slot; stop: () => Promise<void> };
 const OPERATION_TIMEOUT = 90_000;
 
 /** Git 的实际状态来自共享包；这里仅维护 Host 的授权、实例占用和会话关联。 */
 export class WorktreeService {
-  private readonly pending = new Map<AbortController, string>();
+  private readonly pending = new Map<AbortController, Actor>();
   private readonly git: WorktreeGit;
 
   constructor(
@@ -28,9 +31,10 @@ export class WorktreeService {
     for (const [controller, actor] of this.pending) if (!owner || actor === owner) controller.abort();
   }
 
-  private guard(projectId: string, owner: string, signal?: AbortSignal): Project {
+  private guard(projectId: string, actor: Actor, signal?: AbortSignal): Project {
     if (signal?.aborted) throw new DeckError('stale');
-    this.journal.assertOwner(owner);
+    if (typeof actor !== 'string') return actor.check(projectId);
+    this.journal.assertOwner(actor);
     return this.journal.checkProject(projectId);
   }
 
@@ -40,12 +44,12 @@ export class WorktreeService {
     return workspace;
   }
 
-  async target(owner: string, projectId: string, id: string, signal?: AbortSignal) {
-    const project = this.guard(projectId, owner, signal);
+  async target(actor: Actor, projectId: string, id: string, signal?: AbortSignal) {
+    const project = this.guard(projectId, actor, signal);
     const { trees } = await this.git.list(project);
     const tree = trees.find((item) => item.id === id);
     if (!tree) throw new DeckError('worktree_unavailable');
-    const workspace = this.authorize(this.guard(projectId, owner, signal), tree);
+    const workspace = this.authorize(this.guard(projectId, actor, signal), tree);
     return { tree, workspace };
   }
 
@@ -59,12 +63,16 @@ export class WorktreeService {
     });
   }
 
-  async list(owner: string, projectId: string) {
-    const project = this.guard(projectId, owner);
-    const { trees, hook } = await this.git.list(project);
-    this.guard(projectId, owner);
-    this.refresh(this.store.state.slots.filter((slot) => slot.project_id === projectId));
-    return { items: trees.map((tree) => this.summary(tree)), ...(hook ? { setup_hook_blob_id: hook } : {}) };
+  async list(actor: Actor, projectId: string) {
+    const project = this.guard(projectId, actor);
+    const controller = new AbortController();
+    this.pending.set(controller, actor);
+    try {
+      const { trees, hook } = await this.git.list(project);
+      this.guard(projectId, actor, controller.signal);
+      this.refresh(this.store.state.slots.filter((slot) => slot.project_id === projectId));
+      return { items: trees.map((tree) => this.summary(tree)), ...(hook ? { setup_hook_blob_id: hook } : {}) };
+    } finally { this.pending.delete(controller); }
   }
 
   /** 列表缺项不是移除证明；只对已登记但身份失配的目标做 Git 复核。 */
@@ -99,11 +107,12 @@ export class WorktreeService {
   pendingCleanup(root: string) { return this.journal.removing.get(root); }
 
   // 同一 Owner 的原请求只能观察第一次执行的结果。若中途掉电留下意图，则只允许刷新核对。
-  async write(owner: string, request: WorktreeWrite, abort?: AbortSignal, self?: Cleanup): Promise<WorktreeRemoval | WorktreeSummary> {
+  async write(actor: Actor, request: WorktreeWrite, abort?: AbortSignal, self?: Cleanup): Promise<WorktreeRemoval | WorktreeSummary> {
+    const owner = typeof actor === 'string' ? actor : actor.ownerId;
     const { type, request_id: requestId, project_id: projectId, channel_id: _channel, ...body } = request;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(OPERATION_TIMEOUT), ...(abort ? [abort] : [])]);
-    const project = this.guard(projectId, owner, signal);
+    const project = this.guard(projectId, actor, signal);
     const params = createHash('sha256').update(JSON.stringify([projectId, body])).digest('hex');
     const matches = (item: { ownerId: string; requestId: string }) => item.ownerId === owner && item.requestId === requestId;
     const previous = this.store.state.operations.find(matches);
@@ -114,13 +123,13 @@ export class WorktreeService {
     }
     const operation: WorktreeOperation = { ownerId: owner, requestId, operation: type, params };
     this.store.update((draft) => draft.operations.push(operation));
-    this.pending.set(controller, owner);
+    this.pending.set(controller, actor);
     try {
       if (request.type === 'create_worktree') {
         const tree = await this.git.create(project, request.worktree, signal);
-        this.authorize(this.guard(projectId, owner, signal), tree);
+        this.authorize(this.guard(projectId, actor, signal), tree);
         operation.result = this.summary(tree);
-      } else operation.result = await this.remove(owner, request, signal, self);
+      } else operation.result = await this.remove(actor, request, signal, self);
       return operation.result;
     } catch (error) {
       const parsed = controlErrorCodeSchema.safeParse(error instanceof DeckError ? error.code : null);
@@ -135,11 +144,11 @@ export class WorktreeService {
     }
   }
 
-  private async remove(owner: string, request: Extract<WorktreeWrite, { type: 'remove_worktree' }>, signal: AbortSignal,
+  private async remove(actor: Actor, request: Extract<WorktreeWrite, { type: 'remove_worktree' }>, signal: AbortSignal,
     self?: Cleanup): Promise<WorktreeRemoval> {
     const { worktree_id, project_id, delete_branch: deleteBranch = false } = request;
-    const { tree } = await this.target(owner, project_id, worktree_id, signal);
-    const project = this.guard(project_id, owner, signal);
+    const { tree } = await this.target(actor, project_id, worktree_id, signal);
+    const project = this.guard(project_id, actor, signal);
     if (!request.confirmed || tree.head !== request.head || tree.branch !== request.branch || contains(tree.root, project.cwd)) {
       throw new DeckError('worktree_conflict');
     }
@@ -153,16 +162,19 @@ export class WorktreeService {
     let stopping: Deferred<void> | undefined;
     try {
       const expected = await this.git.inspect(project, tree, deleteBranch);
-      this.authorize(this.guard(project_id, owner, signal), tree);
+      this.authorize(this.guard(project_id, actor, signal), tree);
       if (self) {
+        if (typeof actor === 'string') throw new DeckError('unauthorized');
         const slot = this.journal.requireSlot(self.slot.slot_id);
         if (slot.workspaceLease || slot.workspace?.worktreeId !== tree.id || slot.session_id !== self.slot.session_id ||
             slot.runtime_instance_id !== self.slot.runtime_instance_id || !slot.runtime_instance_id) throw new DeckError('stale');
         stopping = deferred<void>();
         this.journal.removing.set(tree.root, stopping.promise);
         await self.stop();
+        // 自清理由 Host 在停机前接管；之后只能完成这次已确认的删除，仍复核项目、目标和占用。
+        if (signal.aborted) throw new DeckError('stale');
+        this.authorize(this.journal.checkProject(project_id), tree);
       }
-      this.authorize(this.guard(project_id, owner, signal), tree);
       const remaining = this.journal.occupancy(tree.root);
       if (remaining) throw new DeckError(remaining);
       const branch_status = await this.git.remove(project, tree, expected, deleteBranch, signal);

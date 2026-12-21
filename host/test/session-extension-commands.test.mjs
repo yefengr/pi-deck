@@ -3,8 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 
 const EXTENSION = `import { existsSync, appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -78,8 +80,7 @@ async function world(t) {
   const { generation } = await pair(f, owner);
   await subscribe(owner, f.device);
   const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
-  const open = () => session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
-  const { leaf_id } = await open();
+  const { leaf_id } = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
   const make = (type, fields) => sessionFrame(slot, type, { leaf_id, ...fields });
   const request = (frame, options) => session(owner, f, slot, frame, options);
   const send = async (text) => {
@@ -89,10 +90,15 @@ async function world(t) {
   };
   const receipt = (requestId) => push(owner, (frame) => frame.type === 'user_message_status' && frame.in_reply_to === requestId);
   const event = (match) => push(owner, (frame) => frame.type === 'timeline_event' && match(frame.event));
-  return { f, owner, slot, make, request, send, receipt, event };
+  const snapshot = (match) => smallQueueSnapshot((predicate) => push(owner, predicate), slot, match);
+  const waiting = async (message) => {
+    const state = await snapshot(({ items }) => items.some((item) => item.client_request_id === message.client_request_id));
+    return state.items.find((item) => item.client_request_id === message.client_request_id);
+  };
+  return { f, owner, slot, make, request, send, receipt, event, snapshot, waiting };
 }
 
-test('真实 Worker：跨 Owner 停止与接续只共享主轮，不共享插队、撤回和投递回执', async (t) => {
+test('真实 Worker：跨 Owner 停止只影响当前轮，保留 FIFO，旧轮插队不能影响新轮', async (t) => {
   const { f, owner, slot, make, request, send, receipt, event } = await world(t);
   const second = await Client.connect(f.server.port, 'owner');
   t.after(() => second.close());
@@ -110,9 +116,10 @@ test('真实 Worker：跨 Owner 停止与接续只共享主轮，不共享插队
     assert.equal(privateReply.status, 'unknown_delivery');
     assert.equal(privateReply.group_id, undefined);
     const next = await send('next fixture-hold');
-    for (const type of ['queued_message_clear', 'queued_message_steer']) {
-      assert.equal((await ask(type, { target_id: next.client_request_id })).type, 'protocol_error');
-    }
+    assert.equal((await ask('user_message', { text: 'tail fixture-hold', client_request_id: randomUUID() })).status, 'received');
+    const shared = await smallQueueSnapshot((match) => push(second, match), slot, ({ items }) => items.length === 2);
+    assert.deepEqual(shared.items.map(({ text }) => text), ['next fixture-hold', 'tail fixture-hold']);
+    assert.equal(Object.hasOwn(shared.items[0], 'client_request_id'), false);
     assert.equal((await ask('cancel', { group_id })).type, 'cancelled');
     assert.equal((await event(e => e.kind === 'run_end' && e.group_id === group_id)).event.status, 'interrupted');
     await eventually(() => model.outputClosed && f.inputs[1]?.release);
@@ -121,17 +128,24 @@ test('真实 Worker：跨 Owner 停止与接续只共享主轮，不共享插队
     for (const peer of [owner, second]) {
       await push(peer, frame => frame.type === 'execution_state' && frame.group_id === nextGroup);
     }
+    const tailId = shared.items[1].id;
+    const stale = make('queued_message_steer', { channel_id: 'second', leaf_id: hello.leaf_id, target_id: tailId, group_id });
+    assertQueueResult(await session(second, f, slot, stale), stale, 'not_applied');
+    await smallQueueSnapshot((match) => push(second, match), slot, ({ items, snapshot_id }) =>
+      Number(snapshot_id) > Number(shared.snapshot_id) && items.length === 1 && items[0].id === tailId);
     assert.equal((await ask('cancel', { group_id })).type, 'protocol_error');
     assert.equal((await ask('cancel', {})).type, 'protocol_error');
     assert.equal(f.inputs[1].outputClosed, false);
     assert.equal((await request(make('cancel', { group_id: nextGroup }))).type, 'cancelled');
-    await eventually(() => f.inputs[1].outputClosed);
-    assert.equal(f.inputs.length, 2);
+    await eventually(() => f.inputs[1].outputClosed && f.inputs[2]?.release);
+    assert.equal(f.inputs.length, 3);
+    assert.match(f.inputs[1].text, /next fixture-hold/);
+    assert.match(f.inputs[2].text, /tail fixture-hold/);
   } finally { for (const input of f.inputs) input.release?.(); }
 });
 
 test('真实 Worker：普通回复停止收尾时拒绝新插队，保留原队列和投递回执', async (t) => {
-  const { f, make, request, send, receipt } = await world(t);
+  const { f, make, request, send, receipt, waiting } = await world(t);
   const mark = name => writeFileSync(join(f.agentDir, name), 'release');
   mark('hold-abort');
   const first = await send('ordinary fixture-hold');
@@ -139,11 +153,12 @@ test('真实 Worker：普通回复停止收尾时拒绝新插队，保留原队�
   try {
     const { group_id } = await receipt(first.id);
     const next = await send('still queued');
+    const target_id = (await waiting(next)).id;
     assert.equal((await request(make('cancel', { group_id }))).type, 'cancelled');
     await eventually(() => existsSync(join(f.agentDir, 'abort-entered')));
-    const insert = make('queued_message_steer', { target_id: next.client_request_id });
-    assert.equal((await request(insert)).code, 'queued_insert_not_applied');
-    const direct = make('user_message', { text: 'too late', streaming_behavior: 'steer', client_request_id: randomUUID() });
+    const insert = make('queued_message_steer', { target_id, group_id });
+    assertQueueResult(await request(insert), insert, 'not_applied');
+    const direct = make('user_message', { text: 'too late', streaming_behavior: 'steer', group_id, client_request_id: randomUUID() });
     assert.equal((await request(direct)).code, 'unsupported_type');
     mark('release-abort');
     assert.equal((await receipt(next.id)).status, 'committed');
@@ -161,7 +176,7 @@ test('真实 Worker：普通回复停止前已进入输入钩子的插队不泄�
   const release = () => writeFileSync(join(f.agentDir, 'release-ordinary-steer'), 'release');
   try {
     const { group_id } = await receipt(first.id);
-    const late = make('user_message', { text: 'late ordinary steer', streaming_behavior: 'steer', client_request_id: randomUUID() });
+    const late = make('user_message', { text: 'late ordinary steer', streaming_behavior: 'steer', group_id, client_request_id: randomUUID() });
     assert.equal((await request(late)).status, 'received');
     await eventually(() => existsSync(join(f.agentDir, 'ordinary-steer-entered')));
     const next = await send('independent follow-up');
@@ -180,19 +195,58 @@ test('真实 Worker：普通回复停止前已进入输入钩子的插队不泄�
   } finally { release(); model.release(); }
 });
 
+test('跨端慢插队：操作端撤权不打断交接，竞争操作不复用队位，第二条仍可撤回', { timeout: 35_000 }, async t => {
+  const { f, owner, slot, make, send, request, receipt, waiting } = await world(t);
+  const [{ short_id }] = await f.cli('owners');
+  const peer = await Client.connect(f.server.port, 'owner');
+  t.after(() => peer.close());
+  await pair(f, peer); await subscribe(peer, f.device);
+  const channel_id = 'survivor';
+  const active = await send('fixture-hold');
+  const model = await eventually(() => f.inputs[0]?.release && f.inputs[0]);
+  const { group_id } = await receipt(active.id);
+  const { leaf_id } = await session(peer, f, slot, sessionFrame(slot, 'session_hello', { channel_id, tool_details: 1 }));
+  const ask = (type, fields) => session(peer, f, slot, sessionFrame(slot, type, { channel_id, leaf_id, ...fields }));
+  const release = () => writeFileSync(join(f.agentDir, 'release-ordinary-steer'), 'release');
+  try {
+    const id = randomUUID();
+    assert.equal((await ask('user_message', { text: 'late ordinary steer', client_request_id: id })).status, 'received');
+    const first = await smallQueueSnapshot(match => push(owner, match), slot, frame => frame.items.length === 1);
+    const target_id = first.items[0].id;
+    const second = await waiting(await send('second from revoked owner'));
+    const insert = make('queued_message_steer', { target_id, group_id });
+    assert.equal(await request(insert, { awaitResult: false }), 'accepted');
+    await eventually(() => existsSync(join(f.agentDir, 'ordinary-steer-entered')));
+    await f.cli('revoke', short_id);
+    await delay(2200);
+    assert.equal(model.outputClosed, false);
+    release();
+    assert.equal((await ask('queued_message_clear', { target_id })).status, 'not_applied');
+    assert.equal((await ask('queued_message_steer', { target_id: second.id, group_id })).status, 'not_applied');
+    assert.equal((await ask('queued_message_clear', { target_id: second.id })).status, 'cancelled');
+    model.release();
+    const committed = await push(peer, frame => frame.type === 'user_message_status' && frame.client_request_id === id && frame.status === 'committed');
+    assert.equal(committed.group_id, group_id);
+    await push(peer, frame => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === group_id);
+    assert.equal(f.inputs.length, 2);
+    assert.match(f.inputs[1].text, /late ordinary steer/);
+    assert.equal(owner.frames.map(decode).some(frame => frame?.in_reply_to === insert.id), false);
+  } finally { release(); model.release(); }
+});
+
 test('真实 Worker：扩展 handler 返回后，异步预检和启动的模型任务仍属于同一个运行许可', async (t) => {
-  const { f, owner, make, request, send, receipt, event } = await world(t);
+  const { f, make, request, send, receipt, event, waiting } = await world(t);
   const command = await send('/fixture-start');
   const mark = (name) => writeFileSync(join(f.agentDir, name), 'release');
   const entered = (name) => eventually(() => existsSync(join(f.agentDir, name)));
   try {
     await eventually(() => existsSync(join(f.agentDir, 'command-returned')) && existsSync(join(f.agentDir, 'preflight-entered')));
     const next = await send('同一使用者的下一条消息');
-    const snapshot = await push(owner, (frame) => frame.type === 'queued_message_state' && frame.items.some((item) => item.id === next.client_request_id));
-    assert.equal(snapshot.items.find((item) => item.id === next.client_request_id).editable, true);
-    // 命令还在预检，SDK 还没有当前模型轮可接收普通消息的插队。
-    const premature = await request(make('queued_message_steer', { target_id: next.client_request_id }));
-    assert.equal(premature.code, 'queued_insert_not_applied');
+    const item = await waiting(next);
+    assert.equal(item.editable, true);
+    // 预检没有正在执行的模型轮；窗口未观察到 group 时伪造一个也不能插队。
+    const premature = make('queued_message_steer', { target_id: item.id, group_id: randomUUID() });
+    assertQueueResult(await request(premature), premature, 'not_applied');
     await request(make('ping'));
     assert.equal(f.inputs.length, 0, '排队消息不能越过扩展发起的预检');
     mark('release-preflight');
@@ -220,19 +274,22 @@ test('真实 Worker：扩展 handler 返回后，异步预检和启动的模型�
 });
 
 test('真实 Worker：扩展触发的模型轮已经结束时，迟到的普通插队不泄入下一轮', async (t) => {
-  const { f, make, request, send, receipt, event } = await world(t);
+  const { f, owner, make, request, send, receipt, event, waiting } = await world(t);
   await send('/fixture-custom');
   const model = await eventually(() => f.inputs.find((input) => input.release));
   const releaseSteer = () => writeFileSync(join(f.agentDir, 'release-ordinary-steer'), 'release');
   try {
     const late = await send('late ordinary steer');
     const next = await send('independent after extension');
-    const insert = request(make('queued_message_steer', { target_id: late.client_request_id }));
+    const { group_id } = await push(owner, frame => frame.type === 'execution_state' && frame.group_id);
+    assert.ok(group_id);
+    const insert = make('queued_message_steer', { target_id: (await waiting(late)).id, group_id });
+    assert.equal(await request(insert, { awaitResult: false }), 'accepted');
     await eventually(() => existsSync(join(f.agentDir, 'ordinary-steer-entered')));
     model.release();
-    await event((event) => event.kind === 'run_end');
+    await event((event) => event.kind === 'run_end' && event.group_id === group_id);
     releaseSteer();
-    await insert;
+    assertQueueResult(await push(owner, (frame) => frame.in_reply_to === insert.id), insert, 'unknown_delivery');
     assert.equal((await receipt(next.id)).status, 'committed');
     const status = await request(make('user_message_status_request', { client_request_id: late.client_request_id }));
     assert.equal(status.status, 'unknown_delivery');
@@ -241,44 +298,40 @@ test('真实 Worker：扩展触发的模型轮已经结束时，迟到的普通�
 });
 
 test('真实 Worker：扩展命令不能插队，仍可撤回；已处理回执可重查而不执行两次', async (t) => {
-  const { f, owner, slot, make, request, send, receipt } = await world(t);
+  const { f, slot, make, request, send, receipt, snapshot, waiting } = await world(t);
   const other = await Client.connect(f.server.port, 'owner');
   t.after(() => other.close());
   await pair(f, other);
   await subscribe(other, f.device);
   const channel_id = 'other';
-  const ready = await session(other, f, slot, sessionFrame(slot, 'session_hello', { channel_id, tool_details: 1 }));
-  const otherRequest = (type, fields) => session(other, f, slot, make(type, { channel_id, leaf_id: ready.leaf_id, ...fields }));
-  await send('normal fixture-hold');
+  const active = await send('normal fixture-hold');
   const model = await eventually(() => f.inputs.find((input) => input.release));
   try {
+    const { group_id } = await receipt(active.id);
     const queued = await send('/fixture-quick');
-    const snapshot = await push(owner, (frame) => frame.type === 'queued_message_state' && frame.items.some((item) => item.id === queued.client_request_id));
-    assert.deepEqual(snapshot.items.filter((item) => item.id === queued.client_request_id).map((item) => [item.editable, item.insertable]), [[true, false]]);
-    const direct = make('user_message', { text: '/fixture-quick direct', streaming_behavior: 'steer', client_request_id: randomUUID() });
+    const current = await snapshot(({ items }) => items.some((item) => item.client_request_id === queued.client_request_id));
+    const [item] = current.items;
+    assert.partialDeepStrictEqual(item, { client_request_id: queued.client_request_id, editable: true, insertable: false });
+    const direct = make('user_message', { text: '/fixture-quick direct', streaming_behavior: 'steer', group_id, client_request_id: randomUUID() });
     assert.equal((await request(direct)).code, 'unsupported_type');
     assert.equal((await request({ ...direct, id: randomUUID(), text: '/fixture-quick', client_request_id: queued.client_request_id })).code,
       'invalid_message', '新插队规则不覆盖指纹冲突');
-    const steer = make('queued_message_steer', { target_id: queued.client_request_id });
-    const refreshed = (frame) => frame.type === 'queued_message_state' && frame.snapshot_id !== snapshot.snapshot_id
-      && frame.items.some((item) => item.id === queued.client_request_id);
-    assert.equal(await request(steer, { awaitResult: false }), 'accepted');
-    const denied = await push(owner, (frame) => frame.in_reply_to === steer.id || refreshed(frame));
-    assert.equal(denied.code, 'queued_insert_not_applied', '先回复拒绝，再同步当前队列');
-    assert.equal(denied.target_channel_id, steer.channel_id);
-    const resynced = await push(owner, refreshed);
-    assert.equal(resynced.items.find((item) => item.id === queued.client_request_id).editable, true);
-
-    const otherId = randomUUID();
-    assert.equal((await otherRequest('user_message', { text: '/fixture-quick', client_request_id: otherId })).status, 'received');
-    assert.equal((await request(make('queued_message_steer', { target_id: otherId }))).code, 'invalid_message', '不能指定别的 Owner 的队列项');
-    assert.equal((await otherRequest('queued_message_steer', { target_id: otherId })).code, 'queued_insert_not_applied',
-      '队列项属于发起 Owner 即可权威确认未移除，不要求当前回合也属于发起人');
-    assert.equal((await otherRequest('queued_message_clear', { target_id: otherId })).status, 'cancelled');
-    const withdrawn = await request(make('queued_message_clear', { target_id: queued.client_request_id }));
-    assert.equal(withdrawn.status, 'cancelled');
+    const steer = make('queued_message_steer', { target_id: item.id, group_id });
+    assertQueueResult(await request(steer), steer, 'not_applied');
+    // 通过另一端握手查看未改变的队列，拒绝本身不用依赖是否重推快照。
+    const refreshed = await session(other, f, slot, sessionFrame(slot, 'session_hello', { channel_id, tool_details: 1 }));
+    assert.equal(refreshed.group_id, group_id);
+    const peerQueue = await smallQueueSnapshot((match) => push(other, match), slot, ({ items }) => items.some(candidate => candidate.id === item.id));
+    const otherItem = peerQueue.items.find((candidate) => candidate.id === item.id);
+    assert.partialDeepStrictEqual(otherItem, { editable: true, insertable: false });
+    const otherSteer = make('queued_message_steer', { channel_id, leaf_id: refreshed.leaf_id, target_id: otherItem.id, group_id });
+    assertQueueResult(await session(other, f, slot, otherSteer), otherSteer, 'not_applied');
+    const clear = make('queued_message_clear', { channel_id, leaf_id: refreshed.leaf_id, target_id: otherItem.id });
+    assertQueueResult(await session(other, f, slot, clear), clear, 'cancelled');
+    assert.equal((await receipt(queued.id)).status, 'cancelled');
     assert.equal(existsSync(join(f.agentDir, 'command-count')), false);
     const command = await send('/fixture-quick');
+    const finalItem = await waiting(command);
     model.release();
     const handled = await receipt(command.id);
     assert.equal(handled.status, 'handled');
@@ -286,14 +339,16 @@ test('真实 Worker：扩展命令不能插队，仍可撤回；已处理回执�
     assert.equal((await request(make('user_message_status_request', { client_request_id: command.client_request_id }))).status, 'handled');
     assert.equal((await request({ ...command, id: randomUUID() })).status, 'handled');
     assert.equal(readFileSync(join(f.agentDir, 'command-count'), 'utf8'), 'ran\n');
-    assert.equal((await request(make('queued_message_steer', { target_id: command.client_request_id }))).code, 'invalid_message');
-    assert.equal((await request({ ...direct, id: randomUUID(), streaming_behavior: undefined })).status, 'received',
+    const expired = make('queued_message_steer', { target_id: finalItem.id, group_id });
+    assertQueueResult(await request(expired), expired, 'not_applied');
+    const normal = make('user_message', { text: direct.text, client_request_id: direct.client_request_id });
+    assert.equal((await request(normal)).status, 'received',
       '直接插队被拒绝没有占用投递日志');
   } finally { model.release(); }
 });
 
 test('真实 Worker：自定义消息触发运行后，settled 延迟发送仍先于下一条 FIFO 消息', async (t) => {
-  const { f, owner, make, request, send, receipt } = await world(t);
+  const { f, make, request, send, receipt, waiting } = await world(t);
   const mark = (name) => writeFileSync(join(f.agentDir, name), 'release');
   mark('chain-settled');
   try {
@@ -301,8 +356,7 @@ test('真实 Worker：自定义消息触发运行后，settled 延迟发送仍�
     assert.equal((await receipt(command.id)).status, 'handled');
     const first = await eventually(() => f.inputs.find((input) => input.text.includes('extension custom') && input.release));
     const next = await send('natural next message');
-    await push(owner, (frame) => frame.type === 'queued_message_state'
-      && frame.items.some((item) => item.id === next.client_request_id && item.editable));
+    assert.equal((await waiting(next)).editable, true);
     first.release();
     await eventually(() => existsSync(join(f.agentDir, 'deferred-preflight-entered')));
     await request(make('ping'));

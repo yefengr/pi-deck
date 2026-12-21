@@ -161,9 +161,9 @@ describe("shared session protocol fixture contract", () => {
   });
 
   test("requires separate boolean queue capabilities without inferring them", () => {
-    const item = { id: "queued-1", text: "/sample", created_at: 0 };
+    const item = { id: "queued-1", text: "/sample", created_at: 0, sender_ref: "origin", attachment_count: 0 };
     const snapshot = {
-      ...version, ...session, type: "queued_message_state" as const, snapshot_id: "snapshot-1",
+      ...version, ...session, type: "queued_message_state" as const, snapshot_id: "1",
       chunk_index: 0, final: true, items: [],
     };
     const items = [
@@ -178,26 +178,34 @@ describe("shared session protocol fixture contract", () => {
       { ...items[0], insertable: null }, { ...items[0], extra: true },
     ]) expectCode(() => decodeServerFrameV2({ ...snapshot, items: [invalid] }), "schema");
     expectCode(() => decodeClientFrameV2(snapshot), "direction");
-    const steer = { ...version, ...channel, type: "queued_message_steer", id: "steer-1", target_id: item.id };
+    const steer = { ...version, ...channel, type: "queued_message_steer", id: "steer-1", target_id: item.id, group_id: "group" };
     expect(decodeClientFrameV2(steer)).toEqual(steer);
+    const { group_id: _group, ...bare } = steer;
+    expectCode(() => decodeClientFrameV2(bare), "schema");
+    expectCode(() => decodeClientFrameV2({ ...version, ...channel, id: "clear", type: "queued_message_clear" }), "schema");
+    const result = { ...version, ...direct, ...session, type: "queued_message_result", target_id: item.id, in_reply_to: steer.id, status: "accepted" };
+    expect(decodeServerFrameV2(result)).toEqual(result);
+    expectCode(() => decodeServerFrameV2({ ...result, attachments: {} }), "schema");
+    expectCode(() => decodeServerFrameV2({ ...snapshot, items: [{ ...items[1], attachment_count: 1 }] }), "schema");
+    expectCode(() => decodeServerFrameV2({ ...snapshot, snapshot_id: "01" }), "schema");
     expectCode(() => decodeClientFrameV2({ ...steer, insertable: true }), "schema");
   });
 
-  test("requires both original request locators only for a queue insertion rejection", () => {
+  test("requires original request locators and a target for queue results", () => {
     const base = { ...version, type: "protocol_error" as const, message: "Not inserted" };
     const ordinary = { ...base, code: "invalid_message" };
     for (const fields of [{}, direct, { in_reply_to: "steer-1" }, { ...direct, in_reply_to: "steer-1" }]) {
       const frame = { ...ordinary, ...fields };
       expect(decodeServerFrameV2(frame)).toEqual(frame);
     }
-    const queued = { ...base, code: "queued_insert_not_applied" as const };
+    const queued = { ...version, ...session, type: "queued_message_result" as const, status: "not_applied" as const, target_id: "queued-1" };
     const reply = { ...queued, ...direct, in_reply_to: "steer-1" };
     expect(decodeServerFrameV2(encodeServerFrameV2(reply))).toEqual(reply);
     expectCode(() => decodeClientFrameV2(reply), "direction");
     for (const invalid of [
       queued, { ...queued, ...direct }, { ...queued, in_reply_to: "steer-1" },
       { ...reply, target_channel_id: "" }, { ...reply, in_reply_to: "" },
-      { ...reply, message: "" }, { ...reply, target_id: "queued-1" },
+      { ...reply, message: "" }, { ...reply, target_id: "" }, { ...base, ...direct, in_reply_to: "steer-1", code: "queued_insert_not_applied" },
     ]) expectCode(() => decodeServerFrameV2(invalid), "schema");
   });
 

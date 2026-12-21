@@ -26,7 +26,7 @@ async function openTool() {
   await expect.poll(() => document.querySelector(".pwa-tool-reader-scroll")?.getAttribute("aria-busy")).toBe("false");
 }
 async function viewFile(id: string) {
-  await userEvent.click(file(id).querySelector<HTMLButtonElement>(".pwa-published-actions button")!);
+  await userEvent.click(file(id).querySelector<HTMLButtonElement>("button.pwa-published-row")!);
   await expect.poll(() => document.querySelector(".pwa-file-reader-scroll")).not.toBeNull();
 }
 async function closeReader() {
@@ -148,12 +148,13 @@ test.each([[390, 844], [320, 740], [844, 390]])("gallery scrolling keeps the Com
 test("file progress stays controlled, cancellation and explicit completion change real cards, error retry opens text", async () => {
   await render(<UiStateGalleryPage />);
   await choose("files");
-  expect(file("reading").textContent).toContain("50%");
-  expect(file("error").querySelector('[role="alert"]')).not.toBeNull();
   await userEvent.click(file("reading").querySelector<HTMLButtonElement>("button")!);
-  await expect.poll(() => file("reading").querySelector('[role="status"]')).toBeNull();
+  await expect.poll(() => document.querySelector(".pwa-file-feedback")?.textContent).toContain("50%");
+  await closeReader();
   await page.getByRole("button", { name: "演示获取完成", exact: true }).click();
-  await expect.poll(() => file("reading").querySelector("a[download]")).not.toBeNull();
+  await viewFile("reading");
+  await expect.poll(() => document.querySelector(".pwa-file-reader a[download]")).not.toBeNull();
+  await closeReader();
   await viewFile("error");
   await expect.poll(() => document.querySelector(".pwa-file-reader-scroll")?.textContent).toContain("阅读与对话并排");
   expect(file("error").querySelector('[role="alert"]')).toBeNull();

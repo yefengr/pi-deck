@@ -696,13 +696,16 @@ test("rejected query results become explicit failures and cancelled only settles
   runtime.receive({ ...deliveryReply(sent.frame), status: "cancelled" });
   expect(runtime.pendingItems).toHaveLength(1);
   runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
-    snapshot_id: "queued", chunk_index: 0, final: true,
-    items: [{ id: sent.frame.client_request_id, sender_ref: scope.selfSenderRef, text: "hello", editable: true, insertable: true, created_at: 1 }] });
-  runtime.actOnQueued(sent.frame.client_request_id, "cancel");
+    snapshot_id: "1", chunk_index: 0, final: true,
+    items: [{ id: "waiting", client_request_id: sent.frame.client_request_id, sender_ref: scope.selfSenderRef, text: "hello", attachment_count: 0, editable: true, insertable: true, created_at: 1 }] });
+  const action = runtime.actOnQueued(sent.frame.client_request_id, "cancel")!;
   const cancellation = runtime.receive({ ...deliveryReply(sent.frame), status: "cancelled" });
-  expect(cancellation.cancelledQueued).toEqual([expect.objectContaining({ clientRequestId: sent.frame.client_request_id, text: "hello" })]);
+  expect(cancellation.cancelledQueued).toBeUndefined();
   expect(runtime.receive({ ...deliveryReply(sent.frame), status: "cancelled" }).cancelledQueued).toBeUndefined();
-  expect(runtime.pendingItems).toEqual([expect.objectContaining({ delivery: "cancelled", clientRequestId: sent.frame.client_request_id })]);
+  expect(runtime.pendingItems).toEqual([]);
+  const result = runtime.receive({ protocol_version: 2, type: "queued_message_result", session_id: scope.sessionId, leaf_id: scope.leafId,
+    target_channel_id: scope.channelId, in_reply_to: action.frame.id, target_id: "waiting", status: "cancelled" });
+  expect(result.cancelledQueued).toEqual([{ clientRequestId: sent.frame.client_request_id, requestId: action.frame.id, text: "hello" }]);
   expect(runtime.confirmCancelledRestore([sent.frame.client_request_id]).items.filter((item) => item.kind === "pending")).toEqual([]);
 });
 
@@ -782,7 +785,7 @@ test.each(["attempt", "accepted", "not_found", "queue", "cancelled", "started", 
       runtime.retryFailed(pending.clientRequestId);
       runtime.markUnknownDelivery(pending.clientRequestId);
     } else if (evidence === "queue") {
-      runtime.receive(ownQueueSnapshot("new-evidence", [{ id: pending.clientRequestId, text: pending.text,
+      runtime.receive(ownQueueSnapshot("1", [{ id: "queue", client_request_id: pending.clientRequestId, attachment_count: 0, text: pending.text,
         sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: 1 }]));
       runtime.markUnknownDelivery(pending.clientRequestId);
     } else if (evidence === "started" || evidence === "formal") {
@@ -958,7 +961,7 @@ test("disconnecting during an unfinished replacement keeps restored queue conten
   runtime.markDisconnected();
   const reconnect = { ...scope, channelId: "second" };
   expect(runtime.prepareLive(reconnect, 5).plan.mode).toBe("replace");
-  runtime.receive(ownQueueSnapshot("during-replacement", [{ id: "own", text: "queued while offline", images: image, sender_ref: scope.selfSenderRef, editable: true, insertable: false, created_at: 1 }], reconnect));
+  runtime.receive(ownQueueSnapshot("1", [{ id: "queue-own", client_request_id: "own", text: "queued while offline", attachment_count: 1, sender_ref: scope.selfSenderRef, editable: true, insertable: false, created_at: 1 }], reconnect));
   expect(runtime.replacing).toBe(true);
   // 替换未完成就断线只是投影放弃，不能证明目标失效，更不能丢掉正文与图片。
   runtime.markDisconnected();
@@ -1011,23 +1014,22 @@ test("read-only content of an invalid target does not block a new queue snapshot
   runtime.prepareLive(next, 0);
   expect(runtime.pendingItems).toEqual([expect.objectContaining({ clientRequestId: "stale", scopeInvalid: true })]);
   // 准入与快照共用活动容量口径：只读保留项不占用新会话的队列预算。
-  const change = runtime.receive(ownQueueSnapshot("fresh", [{ id: "queued", text: "fresh", sender_ref: "peer", editable: false, insertable: false, created_at: 1 }], next));
+  const change = runtime.receive(ownQueueSnapshot("1", [{ id: "queued", text: "fresh", attachment_count: 0, sender_ref: "peer", editable: false, insertable: false, created_at: 1 }], next));
   expect(change.pendingCapacityExceeded).toBeUndefined();
-  expect(runtime.pendingItems.map((pending) => pending.clientRequestId).sort()).toEqual(["queued", "stale"]);
+  expect(runtime.pendingItems).toMatchObject([{ queueId: "queued", text: "fresh" }, { clientRequestId: "stale" }]);
 });
 
-test("the delivery timer deadline uses local evidence time, not a future host timestamp", () => {
+test("shared rows do not schedule private confirmation or query deadlines, regardless of host timestamp", () => {
   const runtime = new TimelineRuntime();
   runtime.beginLive(scope, 0);
   const future = Date.now() + 60 * 60 * 1000;
-  runtime.receive(ownQueueSnapshot("future", [{ id: "flight", text: "x", sender_ref: "peer", editable: false, insertable: false, created_at: future }]));
+  runtime.receive(ownQueueSnapshot("1", [{ id: "waiting", text: "x", attachment_count: 0, sender_ref: "peer", editable: false, insertable: false, created_at: future }]));
   const pending = runtime.pendingItems[0]!;
-  const local = Math.max(pending.confirmationStartedAt!, pending.lastEvidenceAt!);
-  expect(runtime.nextDeliveryDeadline()).toBe(local + USER_MESSAGE_CONFIRMATION_TIMEOUT_MS);
-  runtime.expireDeliveryConfirmations(runtime.nextDeliveryDeadline()!);
-  expect(pending.delivery).toBe("unknown_delivery");
   expect(runtime.nextDeliveryDeadline()).toBeNull();
-  const query = runtime.requestDeliveryStatus("flight");
+  runtime.expireDeliveryConfirmations(Number.MAX_SAFE_INTEGER);
+  expect(pending.delivery).toBe("accepted");
+  expect(runtime.nextDeliveryDeadline()).toBeNull();
+  const query = runtime.requestDeliveryStatus(pending.clientRequestId);
   expect(query).toBeNull(); // 其他 Owner 的消息不能由本端核对
   const own = runtime.sendUser("mine", undefined, { clientRequestId: "mine", requestId: "mine-send" })!;
   runtime.expireDeliveryConfirmations(Number.MAX_SAFE_INTEGER);

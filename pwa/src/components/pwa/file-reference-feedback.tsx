@@ -43,11 +43,13 @@ export function FileReferenceFeedback({ state, canFetch, onDownload, onRetry }: 
     {size}
   </div>;
   if (state?.phase === "ready" && state.url && state.fileName) return <div className="pwa-file-feedback">
-    <span role="status">{t.files.fetched}</span>
+    <span role="status">{state.preview?.kind === "none" ? `${t.files.noPreview} · ${t.files.fetched}` : t.files.fetched}</span>
     <Button component="a" ref={save} variant="light" leftSection={<Download size={16} />} href={state.url} download={fileSaveName(state.fileName)}>{t.files.save}</Button>
     {size}
   </div>;
-  const error = state?.error === "too_large" ? t.files.tooLarge
+  const error = state?.error === "unsupported" ? t.attachments.fetchUpgrade
+    : state?.error === "file_changed" || state?.error === "integrity_mismatch" ? t.attachments.originalChanged
+    : state?.error === "too_large" ? t.files.tooLarge
     : state?.error === "not_available" || state?.error === "permission_denied" ? t.files.unavailable
     : canFetch ? t.files.failed : t.files.offline;
   return <div className="pwa-file-feedback">

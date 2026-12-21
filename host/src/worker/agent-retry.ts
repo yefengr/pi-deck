@@ -8,7 +8,7 @@ type State = Extract<ServerFrame, { type: 'retry_state' }>;
 type CancelResult = Extract<ServerFrame, { type: 'retry_cancel_result' }>;
 type RetryStart = Extract<AgentSessionEvent, { type: 'auto_retry_start' }>;
 type Subscription = { id: string; owner: string };
-type Waiting = { id: string; owner: string; attempt: number; maxAttempts: number; deadline: number; cancelRequested: boolean };
+type Waiting = { id: string; attempt: number; maxAttempts: number; deadline: number; cancelRequested: boolean };
 
 /** 仅发布 SDK 当前的普通对话重试等待，不管理请求或消息队列。 */
 export class AgentRetry {
@@ -30,11 +30,11 @@ export class AgentRetry {
 
   dispose(): void { this.subscriptions.clear(); this.clear(); }
 
-  start(owner: string, { attempt, maxAttempts, delayMs }: RetryStart): void {
+  start({ attempt, maxAttempts, delayMs }: RetryStart): void {
     if (!Number.isSafeInteger(attempt) || !Number.isSafeInteger(maxAttempts) || attempt < 1 || attempt > maxAttempts ||
         !Number.isFinite(delayMs) || delayMs <= 0) return;
     const deadline = performance.now() + Math.min(delayMs, MAX_RETRY_WAIT_MS);
-    const waiting: Waiting = { id: randomUUID(), owner, attempt, maxAttempts, deadline, cancelRequested: false };
+    const waiting: Waiting = { id: randomUUID(), attempt, maxAttempts, deadline, cancelRequested: false };
     this.pending = waiting;
     // SDK 先同步 emit，再登记可取消的睡眠；不会发布已退场或不可证明的等待。
     queueMicrotask(() => {
@@ -60,7 +60,6 @@ export class AgentRetry {
     if (subscription?.id !== frame.subscription_id || subscription.owner !== owner) return result;
     const waiting = this.waiting;
     if (!waiting || waiting.id !== frame.retry_id || !this.session.isRetrying) return { ...result, result: 'not_waiting' };
-    if (waiting.owner !== owner) return result;
     if (waiting.cancelRequested) return { ...result, result: 'not_waiting' };
     waiting.cancelRequested = true;
     this.session.abortRetry();
@@ -77,7 +76,7 @@ export class AgentRetry {
     if (!waiting) return { ...base, status: 'idle' };
     return { ...base, status: 'waiting', retry_id: waiting.id, attempt: waiting.attempt, max_attempts: waiting.maxAttempts,
       remaining_ms: Math.max(1, Math.ceil(waiting.deadline - performance.now())),
-      can_cancel: waiting.owner === subscription.owner && !waiting.cancelRequested };
+      can_cancel: !waiting.cancelRequested };
   }
 
   private changed(): void {

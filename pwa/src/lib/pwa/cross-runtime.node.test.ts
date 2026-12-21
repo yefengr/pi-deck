@@ -314,10 +314,10 @@ export class PwaHarnessClient {
     return result;
   }
 
-  sendSteer(text: string): ReturnType<TimelineRuntime["sendUser"]> {
+  sendSteer(text: string, groupId: string): ReturnType<TimelineRuntime["sendUser"]> {
     const result = this.runtime.sendUser(text);
     if (result) this.lastChange = result.change;
-    if (result) this.sendFrame({ ...result.frame, streaming_behavior: "steer" });
+    if (result) this.sendFrame({ ...result.frame, streaming_behavior: "steer", group_id: groupId });
     return result;
   }
 
@@ -584,7 +584,8 @@ test("rejects unknown frames and preserves steer as an explicit v2 input", () =>
   const { simulator, first } = setup();
   first.hello();
   expect(first.receiveRaw(JSON.stringify({ protocol_version: 2, type: "unknown" }))).toBe(false);
-  const sent = first.sendSteer("steer me");
+  const sent = first.sendSteer("steer me", "GROUP-PI");
+  expect(simulator.userFrames.at(-1)?.group_id).toBe("GROUP-PI");
   expect(sent).toBeTruthy();
   expect(simulator.userFrames.at(-1)?.streaming_behavior).toBe("steer");
   expect(simulator.userFrames.at(-1)?.text).toBe("steer me");

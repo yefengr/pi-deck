@@ -206,10 +206,10 @@ async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOption
 }
 
 for (const layout of ["desktop", "mobile"] as const) {
-  sceneTest(layout, "首发附件在启动气泡里保持只读", async () => {
+  sceneTest(layout, "首发附件在启动气泡里允许逐件移除", async () => {
     await sendDemoFirstMessage(layout, "waiting", true);
     await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-launch-tiles img")?.naturalWidth).toBeGreaterThan(0);
-    expect(document.querySelectorAll(".pwa-launch-tiles button")).toHaveLength(0);
+    expect(document.querySelectorAll(".pwa-launch-tiles button").length).toBeGreaterThan(0);
     if (layout === "mobile") await captureScene("mobile-first-message-attachments");
     else await captureScene("desktop-first-message-attachments");
   });

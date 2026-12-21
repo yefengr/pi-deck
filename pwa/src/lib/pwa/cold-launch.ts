@@ -26,8 +26,9 @@ export function launchTiles(files: readonly File[], source: readonly ComposerAtt
   snapshot: AttachmentComposerSnapshot): ComposerAttachmentItem[] {
   return files.map((file, index) => {
     const tile = source[index] ?? { id: String(index), fileName: file.name, byteLength: file.size, status: "draft" as const };
-    const id = receipt?.itemIds[index];
-    const progress = id && receipt.target === snapshot.target ? snapshot.items.find(item => item.id === id) : undefined;
+    // 两侧移除同一件后，保留项按原顺序一一对应；回执仍是不可扩充的原始集合。
+    const current = snapshot.items[index];
+    const progress = receipt?.target === snapshot.target && current && receipt?.itemIds.includes(current.id) ? current : undefined;
     return progress ? { ...tile, status: progress.status, receivedBytes: progress.receivedBytes } : tile;
   });
 }

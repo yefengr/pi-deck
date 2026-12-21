@@ -56,8 +56,12 @@ function sameSource(a: FileSource | undefined, b: FileSource): boolean {
   }
   return 'id' in a && 'id' in b && a.id === b.id;
 }
-function replySource(source: FileSource) {
-  if (source.kind === 'reference') return { reference: source.reference };
+function replySource(source: FileSource, stat: BigIntStats) {
+  if (source.kind === 'reference') {
+    // 与 sameFile 使用相同的身份和变化证据；不发送路径、原始属性，也不为核验再读一遍文件。
+    const identity = [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    return { reference: source.reference, file_version: createHash('sha256').update(identity).digest('hex') };
+  }
   return source.kind === 'publication' ? { publication_id: source.id } : { attachment_id: source.id };
 }
 function scopeKey(scope: FileScope): string {
@@ -293,7 +297,7 @@ export class FileReaderRuntime {
       const inspection = await this.checked(resource, () => inspectFile(opened.handle, Number(opened.stat.size), fileName));
       await this.verify(resource);
       this.assertCurrent(resource);
-      resource.opened = { ...this.reply(frame, scope), type: 'file_opened', ...replySource(resource.source!),
+      resource.opened = { ...this.reply(frame, scope), type: 'file_opened', ...replySource(resource.source!, opened.stat),
         transfer_id: resource.transferId, file_name: fileName, byte_length: Number(opened.stat.size),
         mime_type: inspection.mimeType, preview: inspection.preview };
       return resource.opened;

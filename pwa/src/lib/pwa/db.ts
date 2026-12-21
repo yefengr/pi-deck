@@ -1,6 +1,7 @@
 import Dexie, { type Table } from "dexie";
 import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
 import type { ToolDetailsCacheRecord } from "./tool-details-cache";
+import type { PwaOriginalBlobRecord, PwaOriginalRecord } from "./original-cache";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { ACTIVE_DEVICE_SETTING, ACTIVE_ENDPOINT_SETTING_PREFIX } from "./active-selection-keys";
 
@@ -136,6 +137,8 @@ export class PwaDatabase extends Dexie {
   cacheGuards!: Table<PwaCacheGuard, string>;
   settings!: Table<PwaSettingRecord, string>;
   toolDetails!: Table<ToolDetailsCacheRecord, string>;
+  originals!: Table<PwaOriginalRecord, string>;
+  originalBlobs!: Table<PwaOriginalBlobRecord, string>;
 
   private openFailure: PwaDatabaseError | null = null;
   private readonly openFailureListeners = new Set<(error: PwaDatabaseError) => void>();
@@ -251,6 +254,7 @@ export class PwaDatabase extends Dexie {
       events: `${eventIndexes}, [deviceId+endpointId+sessionId+event.payload.data.message_id], [deviceId+endpointId+sessionId+event.payload.data.client_request_id]`,
     });
     this.version(15).stores({ cacheGuards: "pageId" });
+    this.version(16).stores({ originals: "id, deviceId, usedAt", originalBlobs: "id, deviceId" });
   }
 
   onOpenFailure(listener: (error: PwaDatabaseError) => void): () => void {
@@ -322,13 +326,15 @@ export async function listPwaEndpoints(deviceId: string): Promise<PwaEndpointRec
 
 export async function removePwaDeviceData(deviceId: string, deviceRecordId: string, activeEndpointSettingKey?: string): Promise<void> {
   const db = getPwaDatabase();
-  await db.transaction("rw", [db.devices, db.endpoints, db.projects, db.slots, db.events, db.sessions, db.settings, db.toolDetails], async () => {
+  await db.transaction("rw", [db.devices, db.endpoints, db.projects, db.slots, db.events, db.sessions, db.settings, db.toolDetails, db.originals, db.originalBlobs], async () => {
     await Promise.all([
       db.devices.delete(deviceRecordId),
       db.settings.where('key').startsWith(`${PROJECT_MODEL_PREFIX}${deviceId}:`).delete(),
       db.projects.where("deviceId").equals(deviceId).delete(),
       db.slots.where("deviceId").equals(deviceId).delete(),
       db.toolDetails.where("deviceId").equals(deviceId).delete(),
+      db.originals.where("deviceId").equals(deviceId).delete(),
+      db.originalBlobs.where("deviceId").equals(deviceId).delete(),
       db.endpoints.where("deviceId").equals(deviceId).delete(),
       db.events.where("deviceId").equals(deviceId).delete(),
       db.sessions.where("deviceId").equals(deviceId).delete(),
@@ -339,10 +345,12 @@ export async function removePwaDeviceData(deviceId: string, deviceRecordId: stri
 
 export async function clearPwaData(): Promise<void> {
   const db = getPwaDatabase();
-  await db.transaction("rw", [db.identities, db.devices, db.endpoints, db.projects, db.slots, db.events, db.sessions, db.settings, db.toolDetails], async () => {
+  await db.transaction("rw", [db.identities, db.devices, db.endpoints, db.projects, db.slots, db.events, db.sessions, db.settings, db.toolDetails, db.originals, db.originalBlobs], async () => {
     await Promise.all([
       db.identities.clear(),
       db.toolDetails.clear(),
+      db.originals.clear(),
+      db.originalBlobs.clear(),
       db.devices.clear(),
       db.projects.clear(),
       db.slots.clear(),

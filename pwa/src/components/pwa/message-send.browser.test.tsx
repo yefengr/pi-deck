@@ -697,8 +697,14 @@ test("late Working preserves a reading anchor and does not take over Latest", as
   const h = await harness();
   try {
     h.send();
-    await vi.waitFor(() => expect(document.querySelector<HTMLElement>(".pwa-chat-footer")!.style.height).toBe(""));
+    // 输入区先释放高度，列表可能仍在追赶新增的操作行；等实际贴底后再模拟回看。
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLElement>(".pwa-chat-footer")!.style.height).toBe("");
+      expect(gap(h.list)).toBe(0);
+    });
+    await frames(); // 等贴底产生的原生 scroll 回执和发送交接帧完成。
     await h.read();
+    expect(h.viewport().followingOutput).toBe(false);
     const before = top(h.list.querySelector(".pwa-message.assistant")!);
     h.work(true);
     await frames(12);
@@ -1086,8 +1092,10 @@ test("the first send from an empty session animates without replaying initial pe
 const queueScope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "send-session", leafId: "leaf", selfSenderRef: "local-sender", channelId: "c" };
 const emptyChannel: { current: PeerChannel | null } = { current: null };
 type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
-function queueSnapshot(id: string, text: string, editable: boolean): QueueFrame {
-  return { protocol_version: 2, type: "queued_message_state", session_id: "send-session", leaf_id: "leaf", snapshot_id: `queue-${id}-${String(editable)}`, chunk_index: 0, final: true, items: [{ id, text, sender_ref: "local-sender", editable, insertable: editable, created_at: 1 }] };
+function queueSnapshot(revision: number, item?: { clientRequestId: string; text: string }): QueueFrame {
+  return { protocol_version: 2, type: "queued_message_state", session_id: "send-session", leaf_id: "leaf", snapshot_id: String(revision), chunk_index: 0, final: true,
+    items: item ? [{ id: "computer-queue-id", client_request_id: item.clientRequestId, text: item.text, sender_ref: "local-sender",
+      editable: true, insertable: true, attachment_count: 0, created_at: 1 }] : [] };
 }
 function startedFrame(id: string, text: string): Extract<ServerFrame, { type: "user_message_started" }> {
   return { protocol_version: 2, type: "user_message_started", target_channel_id: "c", in_reply_to: "send", session_id: "send-session", leaf_id: "leaf", message: { id, group_id: `group-${id}`, blocks: [{ type: "text", text }], origin: "pwa", sender_ref: "local-sender", delivery: "normal" } };
@@ -1140,7 +1148,8 @@ test.each([[390, false], [1280, false], [390, true]] as const)("keeps one sent b
     expect(animation).toBeDefined();
     expect(animation.effect!.getTiming().duration).toBe(reduced ? 120 : 160);
     animation.pause();
-    await vi.waitFor(() => expect(gap(h.list)).toBeLessThanOrEqual(1));
+    // 气泡下方保留操作行后滚动距离变长，剩 1px 时发送动画尚未结束。以精确贴底作为交接前的基准。
+    await vi.waitFor(() => expect(gap(h.list)).toBe(0));
     await frames();
     expect(document.querySelector(".pwa-queued-messages")).toBeNull();
     const old = h.list.querySelector(".pwa-message.assistant")!;
@@ -1159,7 +1168,7 @@ test.each([[390, false], [1280, false], [390, true]] as const)("keeps one sent b
       expect(bubble.getAnimations()[0], label).toBe(animation);
     };
     assertStable("local pending");
-    h.receive(queueSnapshot("local", "New message", false));
+    h.receive(queueSnapshot(1));
     await frames();
     assertStable("in flight");
     // 在途阶段不出现可操作的排队条，也不渲染“发送中”状态。
@@ -1181,13 +1190,15 @@ test.each([[390, false], [1280, false], [390, true]] as const)("keeps one sent b
 test("an editable queue item enters the conversation once it starts draining", async () => {
   const h = await runtimeHarness();
   try {
-    h.receive(queueSnapshot("queued-one", "Queued original", true));
+    h.send("Queued original");
+    h.receive(queueSnapshot(1, { clientRequestId: "local", text: "Queued original" }));
     const trigger = h.screen.getByTestId("queued-messages-toggle");
     await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
     await expect.element(h.screen.getByRole("region", { name: "Queued messages" }).getByText("Queued original")).toBeVisible();
     expect(h.list.textContent).not.toContain("Queued original");
     const button = trigger.element();
-    h.receive(queueSnapshot("queued-one", "Queued original", false));
+    h.receive(startedFrame("message-queued", "Queued original"));
+    h.receive(queueSnapshot(2));
     // 入口立即失去交互与读屏语义，但 DOM 留到淡出结束；抽屉独立滑回。
     expect(button).toHaveAttribute("inert");
     expect(button).toHaveAttribute("aria-hidden", "true");

@@ -1,12 +1,13 @@
 import { useContext, useState } from "react";
 import { ActionIcon, Button } from "@mantine/core";
-import { Pencil, RefreshCw } from "lucide-react";
+import { RefreshCw, Undo2 } from "lucide-react";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
 import type { AttachmentMetadata } from "@pi-deck/protocol/session";
 import { useI18n, type Messages } from "@/lib/i18n";
 import { AttachmentCards, readonlyAttachmentItems, type ComposerAttachmentItem } from "./attachment-cards";
 import { LaunchAttachmentTiles } from "./composer-attachment-tiles";
+import { CopyButton } from "./copy-button";
 import type { PublishedFileRead } from "./published-file";
 import { SentAttachmentCards } from "./sent-attachment-cards";
 import { EmptyHintExitContext } from "./empty-hint-exit";
@@ -14,7 +15,16 @@ import { captureWithdrawText, type MessageWithdrawTarget } from "@/lib/pwa/messa
 import "./message-withdraw.css";
 
 type UserEvent = Extract<TimelineEvent, { kind: "user" }>;
-export type ColdMessagePresentation = { clientRequestId: string; tiles: readonly ComposerAttachmentItem[]; unconfirmed: boolean };
+export type UploadPresentation = {
+  clientRequestId: string;
+  text: string;
+  tiles: readonly ComposerAttachmentItem[];
+  onRemove: (id: string) => void;
+  onRetry: (id: string) => void;
+  disabled: boolean;
+};
+export type ColdMessagePresentation = { clientRequestId: string; tiles: readonly ComposerAttachmentItem[]; unconfirmed: boolean }
+  & Partial<Pick<UploadPresentation, "onRemove" | "onRetry" | "disabled">>;
 
 type Props = {
   cold?: ColdMessagePresentation;
@@ -63,18 +73,14 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
   const offlineUnknown = !scopeInvalid && unknown && !unsupported && !canCheckStatus;
   const retryable = !scopeInvalid && failure?.retryable === true && onRetryFailed !== undefined;
   const attachments = pending?.attachments ?? metadata?.attachments;
-  const localItems = cold?.tiles;
+  const localUpload = pending ? cold : undefined;
   const text = pending?.text ?? metadata?.text;
   const label = event?.origin === "extension" ? t.timeline.srRemote : t.timeline.srYou;
+  // 复制与撤回共用已展示的正文来源，不拼入附件卡片或存放路径。
+  const originalText = event ? captureWithdrawText(event.blocks, metadata?.text) : "";
+  const hasCopyText = originalText.trim().length > 0;
   // 气泡沿用 pending 的 React key 保持动效；跨页面的定位只认已提交事件的稳定身份。
-  const withdrawable = event && onWithdraw;
-  return <div className={`pwa-user-row${pending ? " pwa-pending" : ""}${withdrawable ? " pwa-user-row-withdraw" : ""}`} data-viewport-row={event?.event_id ?? timelineKey}>
-    {event && onWithdraw ? <ActionIcon className="pwa-icon-button pwa-message-withdraw" variant="subtle" type="button" disabled={withdrawDisabled}
-      aria-label={t.confirm.withdrawConfirm} title={t.confirm.withdrawConfirm}
-      onClick={(click) => onWithdraw({ sessionId: event.session_id, messageId: event.message_id,
-        text: captureWithdrawText(event.blocks, metadata?.text), attachments: metadata?.attachments }, click.currentTarget)}>
-      <Pencil size={16} aria-hidden="true" />
-    </ActionIcon> : null}
+  return <div className={`pwa-user-row${pending ? " pwa-pending" : ""}`} data-viewport-row={event?.event_id ?? timelineKey}>
     <div className="pwa-user-bubble-frame">
     <article className={`pwa-message user${pending ? " pending" : ""}${animateEntrance ? " pwa-user-message-in" : ""}`}>
       <span className="pwa-sr-only">{label}</span>
@@ -83,11 +89,23 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
           {text ? <p>{text}</p> : null}
           {pending?.images?.map((image, index) => <img className="pwa-message-image" key={index} src={`data:${image.mime};base64,${image.data}`} alt={t.timeline.attachmentAlt(index + 1)} />)}
           {attachments?.length ? event && onReadFile ? <SentAttachmentCards attachments={attachments} onRead={onReadFile} />
-            : <AttachmentCards items={readonlyAttachmentItems(attachments)} /> : localItems?.length ? <LaunchAttachmentTiles items={localItems} /> : null}
+            : <AttachmentCards items={readonlyAttachmentItems(attachments)} /> : localUpload?.tiles.length
+              ? <LaunchAttachmentTiles items={localUpload.tiles} onRemove={localUpload.onRemove} onRetry={localUpload.onRetry} disabled={localUpload.disabled} /> : null}
         </> : event?.blocks.map((block, index) => block.type === "text" ? <p key={index}>{block.text}</p> : "omitted" in block ? <div className="pwa-image-omitted" key={index}>{t.timeline.imageOmitted(block.mime_type, format.number(block.byte_length))}</div> : <img className="pwa-message-image" key={index} src={`data:${block.mime_type};base64,${block.data}`} alt={t.timeline.attachmentAlt(index + 1)} />)}
       </div>
     </article>
     </div>
+    {event && (onWithdraw || hasCopyText) ? <div className="pwa-user-actions">
+      {onWithdraw ? <ActionIcon className="pwa-message-withdraw" variant="subtle" type="button" disabled={withdrawDisabled}
+        aria-label={t.confirm.withdrawConfirm} title={t.confirm.withdrawConfirm}
+        onClick={(click) => onWithdraw({ sessionId: event.session_id, messageId: event.message_id,
+          text: originalText, attachments: metadata?.attachments }, click.currentTarget)}>
+        <Undo2 size={16} aria-hidden="true" />
+      </ActionIcon> : null}
+      {hasCopyText ? <CopyButton className="pwa-user-copy" text={originalText} label={t.timeline.copyUserMessage} /> : null}
+    </div> : null}
+    {/* 正式消息接管前预留操作高度，不改变阅读位置，也不创建可交互的占位按钮。 */}
+    {pending && !status && (onWithdraw || pending.text.trim()) ? <div aria-hidden="true" className="pwa-user-action-space" /> : null}
     {pending && status ? <p className="pwa-delivery-status" role="status" data-delivery={pending.delivery}>
       <span>{status}</span>
       {unknown && pending.statusQueryUnsupported ? <span>{t.timeline.deliveryUnsupported}</span> : null}

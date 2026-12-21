@@ -10,7 +10,7 @@ export type FileTransferResult = { blob: Blob; url: string; text?: string };
 export type PublishedFileState = {
   phase: FileTransferPhase;
   descriptor: FileSource;
-  current?: FileOpened;
+  current?: Pick<FileOpened, "file_name" | "mime_type" | "byte_length" | "preview">;
   receivedBytes: number;
   intent: FileTransferIntent;
   result?: FileTransferResult;

@@ -20,6 +20,8 @@
 .pwa-ui-scope .pwa-queued-messages-toggle[data-presence="leaving"] {
   transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit), color var(--pwa-duration-fade) var(--pwa-ease-standard);
 }
+.pwa-ui-scope .pwa-queued-messages-toggle:has(.pwa-queued-upload-indicator, .pwa-queued-restore-indicator) { gap: var(--pwa-space-status); }
+.pwa-ui-scope .pwa-queued-upload-indicator { --pwa-icon-control: 14px; }
 .pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-tools { flex: none; }
 .pwa-composer-footer:has(> .pwa-queued-messages-toggle) .pwa-composer-model { flex: 0 1 auto; }
 
@@ -97,6 +99,12 @@
   min-height: var(--pwa-hit-target);
   padding: 0 0 0 12px;
 }
+
+.pwa-queued-message-upload,
+.pwa-queued-message-restore { padding-inline-end: var(--pwa-space-md); }
+.pwa-queued-restore-indicator { flex: 0 0 auto; color: var(--pwa-running); }
+.pwa-queued-message .pwa-queued-restore-actions { flex-wrap: wrap; }
+.pwa-queued-restore-actions button { min-height: var(--pwa-hit-target); }
 
 /* 行间分隔左右各缩进 12（与行左内边距一致），不碰列表外框；绘制在伪元素上，行高不变。 */
 .pwa-queued-message + .pwa-queued-message::before {

@@ -61,8 +61,8 @@ async function openFile(id: string, image = false) {
     await expect.poll(() => document.querySelector<HTMLImageElement>(`${selector} .pwa-published-image img`)?.naturalWidth ?? 0).toBeGreaterThan(0);
     await click(`${selector} .pwa-published-image`);
   } else {
-    await visible(`${selector} a[download]`);
-    const action = page.elementLocator(document.querySelector(`${selector} .pwa-published-actions`)!).getByRole("button", { name: getMessages().files.view, exact: true });
+    await visible(`${selector} button.pwa-published-row`);
+    const action = page.elementLocator(document.querySelector(selector)!).getByRole("button", { name: getMessages().files.view, exact: true });
     await action.click();
   }
 }
@@ -295,11 +295,14 @@ scene("mobile", "published-image", { items: fileItems(publishedImage, "打开布
   await visible(".pwa-file-zoom", "100%");
 }, () => captureScene("mobile-published-image"));
 
-scene("mobile", "published-fetch-states", { items: [assistantText("正在从电脑获取这两份附件原件。"),
-  timelineItem(publicationEvent(publishedWaiting)), timelineItem(publicationEvent(publishedError))], files: "states" }, async () => {
-  await visible(`[data-publication-id="${publishedWaiting.publication_id}"] [role="status"]`, "50%");
-  await visible(`[data-publication-id="${publishedError.publication_id}"] [role="alert"]`, getMessages().files.unavailable);
+scene("mobile", "published-fetch-states", { items: fileItems(publishedWaiting, "打开文件查看进度。"), files: "states" }, async () => {
+  await openFile(publishedWaiting.publication_id);
+  await visible('.pwa-file-feedback[role="status"]', "50%");
 }, () => captureScene("mobile-published-fetch-states"));
+scene("desktop", "published-error", { items: fileItems(publishedError, "打开文件查看内容。"), files: "states" }, async () => {
+  await openFile(publishedError.publication_id);
+  await visible('.pwa-file-feedback [role="alert"]', getMessages().files.unavailable);
+}, () => captureScene("desktop-published-error"));
 
 scene("desktop", "published-offline-original", { items: fileItems(publishedMarkdown, "历史里保存了已发布文件的名称与大小。"), files: "offline" }, async () => {
   await visible(".pwa-published-file", publishedMarkdown.file_name);

@@ -52,7 +52,7 @@ export class SessionReplies {
       return [
         { ...direct, ...scope, type: "session_ready", head_seq, self_sender_ref: DEMO_SENDER,
           ...(frame.tool_details ? { tool_details: TOOL_DETAILS_CAPABILITY } : {}) },
-        { ...scope, type: "queued_message_state", snapshot_id: "recording-empty-queue", chunk_index: 0, final: true, items: [] },
+        { ...scope, type: "queued_message_state", snapshot_id: "1", chunk_index: 0, final: true, items: [] },
       ];
     }
     if (!this.channels.has(frame.channel_id) || frame.session_id !== scope.session_id) return [];

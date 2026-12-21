@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { QueuedMessages, type QueuedMessageView } from "./queued-messages";
+import type { UploadPresentation } from "./user-message";
+import type { QueuedRestoreView } from "./use-queued-restore";
 import { useI18n, type Messages } from "@/lib/i18n";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import { QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS, type TimelinePending, type TimelineRuntime, type TimelineRuntimeChange, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -13,12 +15,13 @@ export function queuedMessageView(item: TimelinePending, q: Messages["queued"]):
     : item.insertionStatus === "waiting" ? q.inserting
       : item.delivery === "unknown_delivery" ? q.waitingReconnect
         : item.queuedAction === "cancel" ? q.cancelling
-          : item.cancelable ? q.queued : q.sending;
+          : item.queueId ? q.queued : q.sending;
   return {
     id: item.clientRequestId,
     text: item.text,
     images: item.images,
     attachments: item.attachments,
+    attachmentCount: item.attachmentCount,
     status,
     ...(status === q.queued ? { waiting: true } : {}),
     ...(status === q.inserting || status === q.cancelling || status === q.sending ? { pending: true } : {}),
@@ -41,6 +44,7 @@ function nearestInsertionDeadline(items: TimelineViewItem[]): number | null {
 
 type QueuedMessagesPanelProps = {
   items: TimelineViewItem[];
+  upload?: UploadPresentation;
   isOnline: boolean;
   /** Pi 是否正在运行：插入要等本轮下一个边界才开始，运行期间不判定未确认。 */
   isWorking?: boolean;
@@ -48,12 +52,20 @@ type QueuedMessagesPanelProps = {
   channelRef: { current: PeerChannel | null };
   applyChange: (change: TimelineRuntimeChange) => void;
   onError: (message: string) => void;
+  insertionGroupId?: string;
+  getInsertionGroupId?: () => string | undefined;
+  onPrepareCancel?: (item: TimelinePending) => ((requestId: string) => void) | null;
+  onCancelNotSent?: (requestId: string) => void;
+  restores?: QueuedRestoreView[];
+  onRestore?: (id: string) => void;
+  onDiscardRestore?: (id: string) => void;
   /** React 提交后的排队成员快照，使用原始 pending.id，包含折叠项。 */
   onCommit?: (ids: ReadonlySet<string>) => void;
   onActiveChange?: (active: boolean) => void;
 };
 
-export function QueuedMessagesPanel({ items, isOnline, isWorking = false, runtimeRef, channelRef, applyChange, onError, onCommit, onActiveChange }: QueuedMessagesPanelProps) {
+export function QueuedMessagesPanel({ items, upload, isOnline, isWorking = false, runtimeRef, channelRef, applyChange, onError, onCommit, onActiveChange,
+  insertionGroupId, getInsertionGroupId, onPrepareCancel, onCancelNotSent, restores, onRestore, onDiscardRestore }: QueuedMessagesPanelProps) {
   const q = useI18n().t.queued;
   const queued = items.filter(isQueuedMessage).filter((item) => !item.insertionNoticeDismissed);
   // 在渲染时复制 ID，提交时不再读取可能已被 Runtime 原位修改的对象。
@@ -88,16 +100,28 @@ export function QueuedMessagesPanel({ items, isOnline, isWorking = false, runtim
     const runtime = runtimeRef.current;
     const channel = channelRef.current;
     if (!isOnline || !channel) return;
-    const prepared = runtime.actOnQueued(requestId, action);
+    // 点击必须作用于画面显示的那一轮，不能用刚到达、还没呈现的下一轮替代。
+    if (action === "insert" && (!insertionGroupId || getInsertionGroupId?.() !== insertionGroupId)) return;
+    const item = queued.find(candidate => candidate.clientRequestId === requestId);
+    if (!item) return;
+    const register = action === "cancel" ? onPrepareCancel?.(item) : undefined;
+    if (register === null) return;
+    const prepared = runtime.actOnQueued(requestId, action, action === "insert" ? insertionGroupId : undefined);
     if (!prepared) return;
+    register?.(prepared.frame.id);
     // Runtime 同步锁定，阻止同一次渲染内的连点；发送失败才释放。
     applyChange(prepared.change);
     if (channel.send(prepared.frame)) return;
+    if (action === "cancel") onCancelNotSent?.(prepared.frame.id);
     applyChange(runtime.releaseQueuedAction(prepared.frame.id));
-    onError("Could not update the queued message. Check the connection and try again.");
+    onError(q.sendFailed);
   };
   return <QueuedMessages
-    items={queued.map((item) => queuedMessageView(item, q))}
+    items={queued.map((item) => ({ ...queuedMessageView(item, q), canInsert: Boolean(insertionGroupId && item.insertable) }))}
+    upload={upload}
+    restores={restores}
+    onRestore={onRestore}
+    onDiscardRestore={onDiscardRestore}
     isOnline={isOnline}
     onActiveChange={onActiveChange}
     onInsert={(requestId) => act(requestId, "insert")}

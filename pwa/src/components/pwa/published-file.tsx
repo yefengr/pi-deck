@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ActionIcon, Progress } from "@mantine/core";
-import { Download, Eye, FileText, Image as ImageIcon, RefreshCw, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { ActionIcon, Progress, UnstyledButton } from "@mantine/core";
+import { Download, FileText, Image as ImageIcon, RefreshCw, X } from "lucide-react";
 import { FILE_AUTO_IMAGE_BYTES, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
 import type { FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { useI18n } from "@/lib/i18n";
@@ -56,10 +56,14 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
   const mime = state?.mimeType ?? file.mime_type;
   const image = state?.preview ? state.preview.kind === "image" : IMAGE_MIME.test(mime);
   const text = state?.preview ? state.preview.kind === "text" : TEXT_MIME.test(mime);
+  // 原件下载过程中，即使服务器更新了预览类型，仍保留这次下载的进度与取消入口。
+  const previewable = !acquiring && (image || text);
   const ready = state?.phase === "ready";
-  const fetching = acquiring || state?.phase === "opening" || state?.phase === "reading";
   const canFetch = live && files?.canFetch === true;
-  const failed = failure || state?.phase === "error" || (state?.url !== undefined && decodeFailure === state.url);
+  const canRead = canFetch || ready;
+  const imageBroken = decodeFailure !== null && decodeFailure === state?.url;
+  const failed = failure || state?.phase === "error" && state.error !== "cancelled";
+  const imageUrl = image && ready && !imageBroken ? state.url : undefined;
   const pin = files?.pin;
   const unpin = files?.unpin;
 
@@ -86,27 +90,29 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
     }).catch(() => { if (request === generation.current && files.scopeToken === scope) setFailure(true); });
   }, [near, canFetch, files, file, state, image, scope]);
 
-  const acquire = async (intent: "view" | "download", trigger?: HTMLButtonElement) => {
-    if (!files || !live || pending.current || fetching) return;
-    const fetchNow = !ready || intent === "download" || failed;
-    if (fetchNow && (!canFetch || files.active)) return;
+  const read = (event: MouseEvent<HTMLButtonElement>) => {
+    // 用户主动查看后，关闭阅读器不再让可见性触发新的自动读取。已经发出的 auto 交给控制器提升意图。
+    attempted.current = true;
+    generation.current += 1;
+    onRead(file, event.currentTarget);
+  };
+  const download = async () => {
+    if (!files || !canFetch || files.active || pending.current) return;
     pending.current = true;
     attempted.current = true;
     const request = ++generation.current;
     const current = () => request === generation.current && files.scopeToken === scope && root.current?.isConnected;
     setAcquiring(true);
     setFailure(false);
-    setDecodeFailure(null);
     try {
-      if (fetchNow) {
-        if (failed && ready && files.retry) await files.retry(file, intent);
-        else await files.open(file, intent);
-      }
-      if (!current() || intent !== "view" || !trigger?.isConnected || !root.current?.contains(trigger)) return;
+      await files.open(file, "download");
+      if (!current()) return;
       const result = files.getState(file.publication_id);
-      // 不等待演示性完成态；真实内容就绪即交给阅读器原有的挂载与打开流程。
-      const readable = result?.phase === "ready" && (result.preview?.kind === "image" ? !!result.url : result.preview?.kind === "text" && result.text !== undefined);
-      if (readable) onRead(file, trigger);
+      if (result?.phase !== "ready" || !result.url) return;
+      const save = document.createElement("a");
+      save.href = result.url;
+      save.download = fileSaveName(result.fileName ?? file.file_name);
+      save.click();
     } catch { if (current()) setFailure(true); }
     finally {
       if (current()) { pending.current = false; setAcquiring(false); }
@@ -117,30 +123,34 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
     pending.current = false;
     attempted.current = true;
     setAcquiring(false);
-    try { files?.cancel(); } catch { setFailure(true); }
+    try {
+      const phase = files?.getState(file.publication_id)?.phase;
+      if (phase === "opening" || phase === "reading") files?.cancel();
+    } catch { setFailure(true); }
   };
-  const errorText = state?.error === "too_large" ? t.files.tooLarge : state?.error === "not_available" || state?.error === "permission_denied" ? t.files.unavailable : decodeFailure === state?.url && decodeFailure !== null ? t.files.decodeError : t.files.failed;
-  const disabled = !canFetch || files?.active === true;
-  const viewLabel = failed ? t.common.retry : image && !ready ? t.files.fetchImage : t.files.view;
-  const downloadRetry = failed && !image && !text;
-  const slotError = failed && !(image && canFetch);
+  const errorText = state?.error === "too_large" ? t.files.tooLarge : state?.error === "not_available" || state?.error === "permission_denied" ? t.files.unavailable : t.files.failed;
   const progress = size > 0 ? Math.min(100, Math.round((state?.receivedBytes ?? 0) / size * 100)) : 0;
+  const Info = previewable ? "span" : "div";
+  const row = <>
+    {image ? <ImageIcon size={20} aria-hidden="true" /> : <FileText size={20} aria-hidden="true" />}
+    <Info className="pwa-published-info"><span className="pwa-published-name" title={name}>{name}</span>
+      {acquiring ? <div className="pwa-published-meta pwa-published-progress"><Progress size="xs" value={progress} aria-label={t.files.fetching} /><span role="status">{`${t.files.fetchProgress} ${progress}%`}</span></div> : !previewable && failed ? <span className="pwa-published-error pwa-published-slot" role="alert" title={errorText}>{errorText}</span> : <span className="pwa-published-meta">{format.number(displaySize)} {sizeUnit}</span>}
+      {!canRead && !acquiring && (previewable || !failed) ? <span className="pwa-published-meta">{t.files.offline}</span> : null}
+    </Info>
+  </>;
   return <article ref={root} className={`pwa-published-file${image ? " is-image" : ""}`} data-publication-id={file.publication_id} data-viewport-row={timelineKey}>
-    {ready && image && state?.url && !failed ? <button type="button" className="pwa-published-image" onClick={event => { if (!pending.current) onRead(file, event.currentTarget); }} aria-label={t.files.viewImage}>
-      <img src={state.url} alt={name} onError={() => setDecodeFailure(state.url ?? null)} />
-    </button> : image && canFetch && !fetching ? <div className="pwa-published-placeholder"><ImageIcon size={24} aria-hidden="true" /><span className={failed ? "pwa-published-error" : undefined}>{failed ? errorText : size > FILE_AUTO_IMAGE_BYTES ? t.files.largeImage : t.files.imagePending}</span></div> : null}
-    <div className="pwa-published-row">
-      {image ? <ImageIcon size={20} aria-hidden="true" /> : <FileText size={20} aria-hidden="true" />}
-      <div className="pwa-published-info"><div className="pwa-published-name" title={name}>{name}</div>
-        {fetching ? <span className="pwa-published-meta pwa-published-progress"><Progress size="xs" value={progress} aria-label={t.files.fetching} /><span role="status">{`${t.files.fetchProgress} ${progress}%`}</span></span> : slotError ? <span className="pwa-published-error pwa-published-slot" role="alert" title={errorText}>{errorText}</span> : <span className="pwa-published-meta">{format.number(displaySize)} {sizeUnit}</span>}
-        {fetching || failed ? null : !canFetch && !ready ? <span className="pwa-published-meta">{t.files.offline}</span> : null}
-      </div>
-      <div className="pwa-published-actions" data-previewable={image || text || undefined}>
-        {fetching ? <ActionIcon {...iconAction(t.common.cancel)} onClick={cancel}><X size={20} aria-hidden="true" /></ActionIcon> : <>
-          {(image || text) && (canFetch || ready) ? <ActionIcon {...iconAction(viewLabel)} disabled={!ready && disabled} onClick={event => { void acquire("view", event.currentTarget); }}>{failed ? <RefreshCw size={20} aria-hidden="true" /> : <Eye size={20} aria-hidden="true" />}</ActionIcon> : null}
-          {ready && state?.url ? <ActionIcon {...iconAction(t.files.save)} component="a" href={state.url} download={fileSaveName(name)}><Download size={20} aria-hidden="true" /></ActionIcon> : canFetch ? <ActionIcon {...iconAction(downloadRetry ? t.common.retry : t.files.download)} disabled={disabled} onClick={() => { void acquire("download"); }}>{downloadRetry ? <RefreshCw size={20} aria-hidden="true" /> : <Download size={20} aria-hidden="true" />}</ActionIcon> : null}
-        </>}
-      </div>
-    </div>
+    {image && previewable && canRead ? <button type="button" className={`pwa-published-image${imageUrl ? "" : " pwa-published-placeholder"}`} onClick={read} aria-label={t.files.viewImage} title={name} aria-haspopup="dialog">
+      {imageUrl ? <img src={imageUrl} alt={name} onError={() => setDecodeFailure(imageUrl)} /> : <>
+        <ImageIcon size={24} aria-hidden="true" /><span className={imageBroken || failed ? "pwa-published-error" : undefined}>{imageBroken ? t.files.decodeError : failed ? errorText : size > FILE_AUTO_IMAGE_BYTES ? t.files.largeImage : t.files.imagePending}</span>
+      </>}
+    </button> : null}
+    {previewable && canRead ? <UnstyledButton type="button" className="pwa-published-row" onClick={read} aria-label={t.files.view} title={name} aria-haspopup="dialog">{row}</UnstyledButton> : <div className="pwa-published-row">
+      {row}
+      {!previewable && (acquiring || (ready && state?.url) || canFetch) ? <div className="pwa-published-actions">
+        {acquiring ? <ActionIcon {...iconAction(t.common.cancel)} onClick={cancel}><X size={20} aria-hidden="true" /></ActionIcon>
+          : ready && state?.url ? <ActionIcon {...iconAction(t.files.save)} component="a" href={state.url} download={fileSaveName(name)}><Download size={20} aria-hidden="true" /></ActionIcon>
+          : <ActionIcon {...iconAction(failed ? t.common.retry : t.files.download)} disabled={files?.active} onClick={() => { void download(); }}>{failed ? <RefreshCw size={20} aria-hidden="true" /> : <Download size={20} aria-hidden="true" />}</ActionIcon>}
+      </div> : null}
+    </div>}
   </article>;
 }
