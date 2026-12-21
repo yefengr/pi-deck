@@ -447,7 +447,12 @@ test("pairs two browser Owners, verifies live work panels and exact originals, a
     await expectLiveSessionConnected(sameOwnerTab, 60_000);
     const inputRow = (owner: Page) => owner.getByRole("complementary", { name: "Session status" })
       .locator(".pwa-session-status-row").filter({ has: owner.getByText("Input", { exact: true }) }).locator("dd");
-    const inputs = [ownerAPage, ownerBPage, sameOwnerTab].map(inputRow);
+    const owners = [ownerAPage, ownerBPage, sameOwnerTab];
+    for (const owner of owners) {
+      const card = owner.getByRole("complementary", { name: "Session status" });
+      await card.getByRole("button", { name: /^Usage/, expanded: false }).click();
+    }
+    const inputs = owners.map(inputRow);
     for (const input of inputs) await expect(input).toHaveText("0");
     await verifyOriginalUpload(ownerAPage, ownerBPage, attachmentSession.sessionId!);
     for (const input of inputs) await expect(input).toHaveText(/^[1-9]/, { timeout: 30_000 });

@@ -18,6 +18,9 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbac
   const restoreDuration = usePwaMotionDuration("--pwa-duration-fade");
   const pendingRef = useRef<PendingSwitch | null>(null);
   const restoreRef = useRef<Animation | null>(null);
+  // 卡片只跟随正文退场与取消，不参与切换完成条件。
+  const statusRef = useRef<HTMLDivElement>(null);
+  const statusFade = useRef<Animation | null>(null);
   const timerRef = useRef<number | null>(null);
   const [switching, setSwitching] = useState(false);
   // 用户提交可能和选行发生在同一次 DOM 提交前，不能只依赖渲染状态。
@@ -28,6 +31,8 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbac
     const pending = pendingRef.current;
     pendingRef.current = null;
     pending?.animation?.cancel();
+    statusFade.current?.cancel();
+    statusFade.current = null;
     restoreRef.current?.cancel();
     restoreRef.current = null;
   }, []);
@@ -40,18 +45,28 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbac
     if (!pending) return;
     const list = listRef.current ?? fallbackRef?.current;
     if (!list || (pending.animation?.effect as KeyframeEffect | null)?.target !== list) { settle(); return; }
+    const status = statusRef.current;
     const opacity = Number(getComputedStyle(list).opacity);
+    const statusOpacity = status ? Number(getComputedStyle(status).opacity) : 1;
     settle();
-    if (opacity < 1) restoreRef.current = list.animate([{ opacity }, { opacity: 1 }], { duration: restoreDuration, easing: pwaContentEasing(list) });
+    const timing = { duration: restoreDuration, easing: pwaContentEasing(list) };
+    if (opacity < 1) restoreRef.current = list.animate([{ opacity }, { opacity: 1 }], timing);
+    if (status && statusOpacity < 1) statusFade.current = status.animate([{ opacity: statusOpacity }, { opacity: 1 }], timing);
   }, [fallbackRef, listRef, restoreDuration, settle]);
   const fadeOut = useCallback((duration: number): Animation | null => {
     const list = listRef.current ?? fallbackRef?.current;
     if (!list || typeof list.animate !== "function") return null;
-    const opacity = Number(getComputedStyle(list).opacity);
-    restoreRef.current?.cancel();
-    restoreRef.current = null;
+    const easing = pwaContentEasing(list);
     // 与新内容用同一交接位；未完成的入场从当前画面退场，不回跳到全亮。
-    return list.animate([{ opacity }, { opacity: Math.min(opacity, CONTENT_ENTER_OPACITY) }], { duration, easing: pwaContentEasing(list), fill: "forwards" });
+    const fade = (node: HTMLElement, previous: Animation | null) => {
+      const opacity = Number(getComputedStyle(node).opacity);
+      previous?.cancel();
+      return node.animate([{ opacity }, { opacity: Math.min(opacity, CONTENT_ENTER_OPACITY) }], { duration, easing, fill: "forwards" });
+    };
+    if (statusRef.current) statusFade.current = fade(statusRef.current, statusFade.current);
+    const animation = fade(list, restoreRef.current);
+    restoreRef.current = null;
+    return animation;
   }, [fallbackRef, listRef]);
   const begin = useCallback(() => {
     const current = pendingRef.current;
@@ -98,5 +113,5 @@ export function useSwitchOutFade(listRef: RefObject<HTMLElement | null>, fallbac
     });
   }, [fadeDuration, fadeOut, restore, settle]);
   useEffect(() => clear, [clear]);
-  return { begin, run, settle, restore, switching, isSwitchPending };
+  return { begin, run, settle, restore, switching, isSwitchPending, statusRef };
 }

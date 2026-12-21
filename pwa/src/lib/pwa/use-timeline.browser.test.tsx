@@ -6,6 +6,7 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { useTimeline } from "./use-timeline";
 import { positionKey } from "./session-position-store";
+import { readTimelinePreview } from "./timeline-reading-window";
 import { receiveTimelineFrame } from "./timeline-frame-handler";
 import type { PeerChannel } from "../pi-deck/peer-channel";
 import type { TimelineScope, TimelineViewItem } from "./timeline-runtime";
@@ -1090,6 +1091,23 @@ test("auto-loads earlier history near the top only after the reader leaves the l
 });
 
 const historyTarget = { deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: scope.sessionId };
+
+test.each([false, true])("a pending history preview is read once and cannot retake a later selection (leave: %s)", async leave => {
+  const screen = await render(<Harness />);
+  const page = Promise.withResolvers<TimelineEvent[]>();
+  try {
+    vi.mocked(loadTimeline).mockReturnValueOnce(page.promise);
+    const preview = readTimelinePreview(historyTarget, "history");
+    const opening = flushSync(() => api.openHistory(historyTarget, undefined, undefined, preview));
+    expect(api.history?.status).toBe("loading");
+    if (leave) flushSync(() => api.switchLive(null));
+    page.resolve([...events(2, 3), ...events(7, 8)]);
+    expect(await opening).toBe(leave ? null : "ready");
+    expect(loadTimeline).toHaveBeenCalledTimes(1);
+    await expect.poll(sequences).toEqual(leave ? [] : [2, 3, 7, 8]);
+    expect(api.history?.status).toBe(leave ? undefined : "ready");
+  } finally { await screen.unmount(); }
+});
 
 test("a read-only history opens at its newest saved records and pages earlier ones through the same held prepend", async () => {
   vi.mocked(loadTimeline).mockResolvedValue(events(1, 200));

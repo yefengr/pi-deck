@@ -34,13 +34,13 @@ export function bookmark(position: TimelineSessionPosition, events: TimelineEven
   return { ...stored, runtime, anchorEvent, boundary, ...(uncertain || unread.length > MAX_UNREAD_GROUPS ? { uncertain: true } : { unread }) };
 }
 
-/** 只复用最新连续段。旧位置能否恢复交给实际排版决定，不从旧位置另开一个分页窗口。 */
-export async function cachedWindow(target: TimelinePreviewTarget, budget: HistoryReadBudget): Promise<TimelineEvent[]> {
-  const limit = Math.min(TIMELINE_RECENT_LIMIT, budget.remainingEvents);
+/** 在线只复用最新连续段；只读历史保留缺口和附件关联，多读一条供分页器判断是否到头。 */
+export async function cachedWindow(target: TimelinePreviewTarget, budget: HistoryReadBudget, related?: Map<string, TimelineEvent>): Promise<TimelineEvent[]> {
+  const limit = Math.min(TIMELINE_RECENT_LIMIT + (related ? 1 : 0), budget.remainingEvents);
   if (!limit) return [];
-  const events = await budget.run(() => loadTimeline({ ...target, leafId: null }, undefined, { limit, preview: true }));
+  const events = await budget.run(() => loadTimeline({ ...target, leafId: null }, undefined, { limit, preview: true, related }));
   budget.consumeEvents(events.length);
-  return continuousTail(events);
+  return related ? events : continuousTail(events);
 }
 
 export function continuousTail(events: TimelineEvent[]): TimelineEvent[] {

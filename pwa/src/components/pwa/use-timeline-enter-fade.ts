@@ -12,14 +12,15 @@ function fadeIn(list: HTMLElement, duration: number) {
 export type TimelineEntry = { generation: number; start: (list: HTMLElement) => void };
 
 /** 消费工作区自己的接入代次；共享记录跨列表分支挂载，冷启动接管不另开代次。 */
-export function useWorkspaceTimelineEntry(generation: number): TimelineEntry {
-  const played = useRef(0);
+export function useWorkspaceTimelineEntry(generation: number, key: string | number = generation): TimelineEntry {
+  const played = useRef({ generation: 0, key: 0 as string | number });
   const duration = usePwaMotionDuration("--pwa-duration-content");
   return useMemo(() => ({ generation, start: (list: HTMLElement) => {
-    if (played.current >= generation) return;
-    played.current = generation;
-    fadeIn(list, duration);
-  } }), [duration, generation]);
+    if (played.current.generation >= generation) return;
+    const repeat = played.current.key === key;
+    played.current = { generation, key };
+    if (!repeat) fadeIn(list, duration);
+  } }), [duration, generation, key]);
 }
 
 /**

@@ -496,7 +496,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
 
   const standaloneTimelineRef = useRef<HTMLElement | null>(null);
   const attachStandaloneTimeline = useCallback((node: HTMLElement | null) => { standaloneTimelineRef.current = node; }, []);
-  const { begin: beginSwitchOut, run: runSwitchOut, settle: settleSwitchOut, restore: restoreSwitchOut, switching, isSwitchPending } = useSwitchOutFade(messageListRef, standaloneTimelineRef);
+  const { begin: beginSwitchOut, run: runSwitchOut, settle: settleSwitchOut, restore: restoreSwitchOut, switching, isSwitchPending, statusRef } = useSwitchOutFade(messageListRef, standaloneTimelineRef);
   const [timelineEntryGeneration, setTimelineEntryGeneration] = useState(0);
   const advanceTimelineEntry = useCallback(() => setTimelineEntryGeneration((current) => current + 1), []);
   const timelineEntry = useWorkspaceTimelineEntry(timelineEntryGeneration);
@@ -957,6 +957,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       document.removeEventListener("visibilitychange", hidden);
     };
   }, [rememberSessionPosition]);
+  const preparedPreview = useRef<TimelinePreview | undefined>(undefined);
+  useLayoutEffect(() => { if (!switching) preparedPreview.current = undefined; }, [switching]);
   const openHistory = useCallback((history: TimelineSessionSummary, managed?: ManagedHistoryView) => {
     if (!managed || selectedHistoryRef.current?.id !== history.id) advanceTimelineEntry();
     setLiveTarget(null);
@@ -974,12 +976,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setSelectedHistory(history);
     setHistoryError(null);
     clearSessionConnection();
-    void openTimelineHistory({ deviceId: history.deviceId, endpointId: history.endpointId, sessionId: history.sessionId }, undefined, refreshHistory, managed).then((status) => {
+    const page = managed ?? preparedPreview.current;
+    preparedPreview.current = undefined;
+    void openTimelineHistory({ deviceId: history.deviceId, endpointId: history.endpointId, sessionId: history.sessionId }, undefined, refreshHistory, page).then((status) => {
       if (status === "error" && token === historyLoadTokenRef.current) setHistoryError("Could not read the saved conversation.");
     });
   }, [advanceTimelineEntry, sessionStatusController, clearSessionConnection, openTimelineHistory, operationNotifications, refreshHistory, rememberSessionPosition, resetActions, saveWorkspaceSession]);
-  const preparedPreview = useRef<TimelinePreview | undefined>(undefined);
-  useLayoutEffect(() => { if (!switching) preparedPreview.current = undefined; }, [switching]);
   const previewTarget = useCallback((row?: UnifiedSession) => {
     const read = row && deviceReads.get(row.deviceId);
     return read?.controlReady && !read.slotsLoading && !read.slotError && row?.canStop && row.sessionId && row.endpoint
@@ -987,6 +989,12 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       ? { deviceId: row.deviceId, endpointId: row.endpoint.endpoint_id, sessionId: row.sessionId, runtimeInstanceId: row.endpoint.runtime_instance_id } : null;
   }, [deviceReads]);
   const prepareSwitch = (row?: UnifiedSession) => {
+    if (row?.history && !row.endpoint) {
+      // 受管历史回看时仍等最新边界核验，不提前落到旧位置。
+      const verifyPosition = row.liveness === "stopped" && sessionPositions.get(row.key)?.anchorEvent;
+      preparedPreview.current = verifyPosition ? undefined : readTimelinePreview(row.history, "history");
+      return;
+    }
     const target = previewTarget(row);
     preparedPreview.current = target ? readTimelinePreview(target) : undefined;
   };
@@ -2308,7 +2316,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     // 移动端在抽屉退场开始时已预读；桌面改选只保留最后一行。
     if (!coldLaunch && !attachmentComposer.snapshot().active && !fileController.snapshot().active
         && (!isSwitchPending() || preparedPreview.current?.target.endpointId !== row.endpointId
-          || preparedPreview.current?.target.deviceId !== row.deviceId)) prepareSwitch(row);
+          || preparedPreview.current?.target.deviceId !== row.deviceId || preparedPreview.current?.target.sessionId !== row.sessionId)) prepareSwitch(row);
     navigate(() => {
       if (row.endpoint) openLiveEndpoint(row.deviceId, row.endpoint.endpoint_id);
       else openOfflineRow(row);
@@ -2450,9 +2458,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const skeletonVisible = useDelayedVisibility(mainLoading);
   // 加载延迟与最短展示期只属于当前会话，不延续到接管的新会话。
   const sessionSkeletonVisible = useDelayedVisibility(sessionLoading, undefined, undefined, timelineEntryGeneration);
+  const statusConnecting = sessionOnline && connection === "connecting";
   const statusView = selectedHistory || exitedDisplay ? { kind: "offline" as const }
-    : sessionOnline && !shownLiveSession && connection === "connecting" ? { kind: "loading" as const } : sessionStatusView;
-  const showStatusLoading = useDelayedVisibility(statusView.kind === "loading", undefined, 0, timelineEntryGeneration);
+    : statusConnecting && !shownLiveSession ? { kind: "loading" as const } : sessionStatusView;
+  const statusCardConnecting = coldLaunch?.phase === "launching" || statusConnecting;
+  const showStatusLoading = useDelayedVisibility(statusCardConnecting || statusView.kind === "loading", undefined, 0, timelineEntryGeneration);
   // 未打开会话时（没有在线 Pi、等待选择或等待快照），标题区与连接提示条只反映 Relay 与网络；没有可连接的 Pi 不是连接故障。
   const liveSessionShown = !coldLaunch && selectedHistory === null && !stopPending && !detachedLive && Boolean(activeDevice && displayEndpoint);
   const recoveryFailed = catchupFailed && !catchingUp;
@@ -2628,7 +2638,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (!switchesTo(target)) return;
       leaveLaunch();
       if (!coldLaunch) {
-        if (target.kind === "chat" && target.key) prepareSwitch(onlineSessions.find(row => row.key === target.key));
+        if (target.kind === "chat" && target.key) prepareSwitch(onlineSessions.find(row => row.key === target.key) ?? offlineSessions.find(row => row.key === target.key));
         beginSwitchOut();
       }
     },
@@ -2866,6 +2876,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         : skeletonVisible || mainLoading
         ? <WorkspaceSkeleton visible={skeletonVisible} />
         : devices.length === 0 ? <UnpairedWorkspace onPair={openPairing} /> : freshWorkspace;
+  // 主动读历史与当前电脑断线不同。历史是否已有缓存不影响桌面状态卡。
+  const statusCardOverride = freshSelection && hasOnlineComputer ? "newSession"
+    : stopPending ? "unavailable"
+    : offlineKey || exitedDisplay || stoppedEndpoint || matchingLiveRow?.liveness === "stopped" ? "offline"
+    : liveTarget && !onlineDevices.has(liveTarget.deviceId) && snapshotDeviceIds.includes(liveTarget.deviceId) ? "disconnected"
+    : statusCardConnecting ? { view: { kind: "loading" as const }, title: titleBar.title, preparing: !showStatusLoading }
+    : coldLaunch || liveViewActive && (!sessionOnline || connection !== "online") ? "unavailable"
+    : undefined;
   const sessionStatus = !coldLaunch && (selectedHistory || !stopPending && !detachedLive && activeDevice && displayEndpoint)
     ? { view: statusView, preparing: statusView.kind === "loading" && !showStatusLoading, title: titleBar.title,
       providerBinding: selectedHistory ? undefined : pmBinding, providerChannel: pm.channel, providerModel: currentModel?.name ?? currentModel?.id,
@@ -2882,7 +2900,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const channel = channelRef.current;
     if (selectedHistoryRef.current !== null || connectionRef.current !== "online" || !toolDetailsSupportedRef.current || !scope || blocksWritesRef.current(scope) || !channel || channel.closed || timelineRuntimeRef.current.replacing || channel.channelId !== scope.channelId) return null;
     return { channelId: scope.channelId, sessionId: scope.sessionId, leafId: scope.leafId, runtimeInstanceId: scope.runtimeInstanceId, send: frame => sessionStatusController.send(frame, channel, request => channel.send(request)) };
-  } }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout sessionStatus={sessionStatus} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
+  } }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout sessionStatus={sessionStatus} statusCardOverride={statusCardOverride} statusMotion={{ ref: statusRef, switching, generation: timelineEntryGeneration, offlineKey }} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
     {settingsRoute.worktrees ? <WorktreeManagement devices={devices.map((device) => ({ id: device.deviceId, name: displayDevice(device) }))}
       client={getControlClient(managedDeviceId)} deviceId={managedDeviceId} onDeviceChange={setWorktreeDevice} onBack={closeSettings}
       onRemoved={() => {

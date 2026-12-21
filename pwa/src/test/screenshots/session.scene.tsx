@@ -7,7 +7,7 @@ import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
   API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, READING_LATEST_QUESTION, READING_LATEST_REPLY, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
-  UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, simulateEarlierHistory, failNextLocalTimelineWrite,
+  UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, disconnectComputer, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, simulateEarlierHistory, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, readyReadingWindow,
   replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
 } from "./session-fixtures";
@@ -683,6 +683,19 @@ sceneTest(DESKTOP, "drops the Relay while retaining the timeline and draft", asy
   await expect.element(liveReply()).toBeVisible();
   await expect.element(input()).toHaveValue(draft);
   await captureScene("desktop-relay-reconnecting");
+});
+
+sceneTest(DESKTOP, "当前电脑断线时保留状态卡高度，不再显示实时数值", async () => {
+  const { relay } = await openLogin();
+  const card = page.getByRole("complementary", { name: getMessages().sessionStatus.title });
+  await expect.element(card.getByRole("button", { name: /^用量/ })).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => card.element().querySelector<HTMLElement>(".pwa-status-size")?.style.height).toBeTruthy();
+  const height = card.element().getBoundingClientRect().height;
+  disconnectComputer(relay);
+  await expect.element(card.getByText(getMessages().sessionStatus.disconnected)).toBeVisible();
+  await expect.element(liveReply()).toBeVisible();
+  await captureScene("desktop-computer-disconnected");
+  expect(card.element().getBoundingClientRect().height).toBe(height);
 });
 
 sceneTest(MOBILE, "keeps conversation and draft after the browser goes offline", async () => {

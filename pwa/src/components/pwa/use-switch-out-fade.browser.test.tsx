@@ -12,7 +12,7 @@ async function renderFade() {
   function Harness() {
     const ref = useRef<HTMLDivElement>(null);
     fade = useSwitchOutFade(ref);
-    return <div ref={ref} className="switch-target">Old session</div>;
+    return <><div ref={ref} className="switch-target">Old session</div><div ref={fade.statusRef}>Old values</div></>;
   }
   const screen = await renderPwa(<Harness />);
   return { screen, fade: () => fade, target: document.querySelector<HTMLElement>(".switch-target")! };
@@ -27,14 +27,19 @@ test("restores the old content when no switch follows the navigation exit", asyn
     expect(fade().isSwitchPending()).toBe(true);
     expect(target.getAnimations()).toHaveLength(1);
     const outgoing = target.getAnimations()[0]!;
+    const status = fade().statusRef.current!;
+    const statusOut = status.getAnimations()[0]!;
+    expect(statusOut.effect?.getTiming()).toEqual(outgoing.effect?.getTiming());
     expect((outgoing.effect as KeyframeEffect).getKeyframes().at(-1)?.opacity).toBe(String(CONTENT_ENTER_OPACITY));
     // 拒绝关闭、回弹或没有真正切换时，从当前透明度恢复，不先闪成全亮。
     outgoing.finish();
+    statusOut.finish();
     flushSync(() => vi.advanceTimersByTime(2000));
     expect(fade().switching).toBe(false);
     expect(fade().isSwitchPending()).toBe(false);
     const recovery = target.getAnimations()[0]!;
     expect(recovery).not.toBe(outgoing);
+    expect(status.getAnimations()[0]?.effect?.getTiming()).toEqual(recovery.effect?.getTiming());
     expect((recovery.effect as KeyframeEffect).getKeyframes().map(frame => frame.opacity)).toEqual([String(CONTENT_ENTER_OPACITY), "1"]);
     recovery.finish();
     expect(getComputedStyle(target).opacity).toBe("1");
@@ -44,6 +49,7 @@ test("restores the old content when no switch follows the navigation exit", asyn
     expect(target.getAnimations()).toHaveLength(1);
     fade().settle();
     expect(target.getAnimations()).toHaveLength(0);
+    expect(status.getAnimations()).toHaveLength(0);
   } finally { await screen.unmount(); }
 });
 

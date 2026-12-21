@@ -11,13 +11,19 @@ import type { TimelineViewport } from "./use-timeline-viewport";
 
 const RESTORE_SCREENS = 2;
 type Target = TimelinePreviewTarget & { runtimeInstanceId?: string };
-export type TimelinePreview = { target: Target; budget: HistoryReadBudget; events: TimelineEvent[] | Promise<TimelineEvent[]> };
+export type TimelinePreview = {
+  target: Target;
+  budget: HistoryReadBudget;
+  events: TimelineEvent[] | Promise<TimelineEvent[]>;
+  related?: Map<string, TimelineEvent>;
+};
 
 /** 淡出期只读取目标最近的一页；已经读完时，交接可同步取用，不先渲染空列表。 */
-export function readTimelinePreview(target: Target): TimelinePreview {
+export function readTimelinePreview(target: Target, mode: "live" | "history" = "live"): TimelinePreview {
   const budget = new HistoryReadBudget();
-  const events = cachedWindow(target, budget).catch(() => []);
-  const preview: TimelinePreview = { target, budget, events };
+  const related = mode === "history" ? new Map<string, TimelineEvent>() : undefined;
+  const events = cachedWindow(target, budget, related).catch(() => []);
+  const preview: TimelinePreview = { target, budget, events, related };
   void events.then(rows => { preview.events = rows; });
   return preview;
 }

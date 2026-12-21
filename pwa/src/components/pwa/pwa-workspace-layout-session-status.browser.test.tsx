@@ -37,7 +37,7 @@ function StatusPreferenceToggle() {
 function Layout({ overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, chatMode = false, quotaSource }: { overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; chatMode?: boolean; quotaSource?: SessionStatusProps["quotaSource"] }) {
   const settings = useSettingsRoute();
   const chat = chatMode ? { computerFilter: { deviceId: null, onChange() {} }, online: [], offline: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {}, onMoreSlots() {} } : undefined;
-  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView, providerBinding: quotaSource ? providerBinding : undefined, quotaSource } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: true, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
+  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, view: statusView, providerBinding: quotaSource ? providerBinding : undefined, quotaSource } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: !chatMode || statusAvailable, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
     {/* 与正式会话共用消息内边距、浮动 footer、Composer 卡片和 Latest，不给夹具另造居中规则。 */}
     <div className="pwa-message-list"><div data-reading-content>Conversation{togglePreference ? <StatusPreferenceToggle /> : null}</div></div>
     <div className="pwa-chat-footer">
@@ -106,7 +106,7 @@ afterEach(async () => {
 
 test("formats the terminal token bands and renders extension status as plain text", async () => {
   expect([999, 1200, 48_000, 1_200_000, 12_000_000].map(formatStatusTokens)).toEqual(["999", "1.2k", "48k", "1.2M", "12M"]);
-  const screen = await renderPwa(<SessionStatusContent {...status} mobile />);
+  const screen = await renderPwa(<SessionStatusContent status={status} mobile />);
   await expect.element(screen.getByText("42.0%")).toBeVisible();
   await expect.element(screen.getByText("$0.000")).toBeVisible();
   await expect.element(screen.getByText("87.5%")).toBeVisible();
@@ -462,20 +462,43 @@ test.each([
   await expectLane(true);
 });
 
-test("the chat status card fades in while the desktop reading lane makes room", async () => {
+test("chat keeps the desktop lane without a session; only the preference or breakpoint releases it", async () => {
   await page.viewport(1600, 900);
-  const fixture = (available: boolean) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout chatMode statusAvailable={available} /></PwaAppShell></PwaUiProvider>;
+  const fixture = (available: boolean) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout chatMode togglePreference statusAvailable={available} /></PwaAppShell></PwaUiProvider>;
   const screen = await render(fixture(false));
   const main = layoutElement(".pwa-main");
   const body = layoutElement(".pwa-workspace-body");
   const notices = layoutElement(".pwa-main-notices");
+  const original = layoutElement(".pwa-session-status-card");
+  expect(original.textContent).toContain("Select a session");
+  const title = layoutElement(".pwa-title-bar");
+  const position = () => [".pwa-title-bar-heading", "[data-reading-content]", ".pwa-composer-card"].map(selector => layoutElement(selector).getBoundingClientRect().left);
+  const initial = position();
+  // 空草稿也要预留标题位置，首发或切回已有会话时不应触发侧栏的平移动画。
+  expect(initial[0]).toBeCloseTo(initial[2], 0);
+  for (const available of [true, false]) {
+    await screen.rerender(fixture(available));
+    expect(Boolean(title.querySelector(".pwa-title-bar-name"))).toBe(available);
+    expect(title.getAnimations().some(a => a instanceof CSSTransition && a.transitionProperty === "padding-left")).toBe(false);
+    expect(layoutElement(".pwa-session-status-card")).toBe(original);
+    expect(main.hasAttribute("data-chat-status-card")).toBe(true);
+    expect(position()).toEqual(initial);
+    expect(body.getAnimations()).toHaveLength(0);
+  }
+  await page.viewport(1280, 900);
+  await expect.poll(() => main.hasAttribute("data-chat-status-card")).toBe(false);
+  expect(main.querySelector(".pwa-session-status-trigger")).toBeNull();
+  const toggle = screen.getByRole("button", { name: "Toggle session status card", exact: true });
+  await toggle.click();
+  await page.viewport(1600, 900);
+  await expect.poll(() => document.querySelector(".pwa-session-status-card")).toBeNull();
+  await expect.poll(() => body.getAnimations().length).toBe(0);
   const from = parseFloat(getComputedStyle(body).paddingRight);
   layoutElement(".pwa-root").style.setProperty("--pwa-sidebar-motion", "1s");
-  await screen.rerender(fixture(true));
+  await toggle.click();
   expect(main.hasAttribute("data-chat-status-card")).toBe(true);
   const card = layoutElement(".pwa-session-status-card");
   const transition = (element: HTMLElement, property: string) => element.getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === property);
-  const title = layoutElement(".pwa-title-bar");
   const motion = [transition(body, "padding-right"), transition(notices, "right"), transition(card, "opacity"), transition(title, "padding-left")];
   expect(motion.map(animation => animation?.effect?.getTiming().duration)).toEqual([1000, 1000, 1000, 1000]);
   for (const animation of motion) animation!.currentTime = 500;
@@ -488,6 +511,92 @@ test("the chat status card fades in while the desktop reading lane makes room", 
   for (const animation of motion) animation!.finish();
   expect(parseFloat(getComputedStyle(body).paddingRight)).toBe(from + 272);
   expect(Math.round(card.getBoundingClientRect().left - layoutElement(".pwa-message-list").getBoundingClientRect().right)).toBe(12);
+});
+
+test("status height holds for feedback and incomplete quota rows, then shrinks smoothly", async () => {
+  await page.viewport(1600, 900);
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>(() => ({ close() {}, async refresh() {} }));
+  const source = { scope: "quota", subscribe };
+  const fixture = (statusView: SessionStatusView) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout chatMode statusView={statusView} quotaSource={source} /></PwaAppShell></PwaUiProvider>;
+  const screen = await render(fixture(view));
+  const entry = quotaEntry("Initial account");
+  const ids = [entry.id, quotaGroupId];
+  await expect.poll(() => subscribe.mock.calls.length).toBe(1);
+  const update = subscribe.mock.calls[0][1];
+  update({ kind: "reset", ids });
+  update({ kind: "item", entry, refreshing: false });
+  update({ kind: "item", entry: { ...entry, name: "Second account", id: ids[1] }, refreshing: false });
+  await expect.element(screen.getByText("Second account")).toBeVisible();
+  const card = layoutElement(".pwa-session-status-card");
+  const box = layoutElement(".pwa-status-size");
+  const height = () => card.getBoundingClientRect().height;
+  const settled = () => Math.abs(box.getBoundingClientRect().height - layoutElement(".pwa-status-body").getBoundingClientRect().height) < 1 && !box.getAnimations().length;
+  await expect.poll(settled).toBe(true);
+  const full = height();
+  for (const kind of ["loading", "unavailable"] as const) {
+    await screen.rerender(fixture({ kind }));
+    expect(card.textContent).not.toContain("42.0%");
+    expect(height()).toBe(full);
+    expect(box.getAnimations()).toHaveLength(0);
+  }
+  await screen.rerender(fixture(view));
+  await expect.poll(() => subscribe.mock.calls.length).toBe(2);
+  const next = subscribe.mock.calls[1][1];
+  next({ kind: "reset", ids: [entry.id] });
+  await expect.element(screen.getByText("Checking quotas…")).toBeVisible();
+  await new Promise(requestAnimationFrame);
+  expect(height()).toBe(full);
+  expect(box.getAnimations()).toHaveLength(0);
+  layoutElement(".pwa-root").style.setProperty("--pwa-duration-content", "1s");
+  next({ kind: "item", entry, refreshing: false });
+  await expect.poll(() => box.getAnimations().length).toBe(1);
+  const shrink = box.getAnimations()[0]!;
+  shrink.pause();
+  shrink.currentTime = 250;
+  const middle = height();
+  expect(middle).toBeLessThan(full);
+  shrink.finish();
+  expect(height()).toBeLessThan(middle);
+  expect(settled()).toBe(true);
+});
+
+test("manual folds follow the detail height even while quotas are loading, without restarting the subscription", async () => {
+  await page.viewport(1536, 910);
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>(() => ({ close() {}, async refresh() {} }));
+  const screen = await renderLayout({ chatMode: true, quotaSource: { scope: "quota", subscribe } });
+  await expect.element(screen.getByText("Checking quotas…")).toBeVisible();
+  const card = layoutElement(".pwa-session-status-card");
+  const box = layoutElement(".pwa-status-size");
+  const body = layoutElement(".pwa-status-body");
+  const height = (element: HTMLElement) => element.getBoundingClientRect().height;
+  const settled = () => !box.getAnimations({ subtree: true }).some(animation => animation instanceof CSSTransition)
+    && Math.abs(height(box) - height(body)) < 1;
+  await expect.poll(settled).toBe(true);
+  const top = card.getBoundingClientRect().top;
+  const initial = height(card);
+  const toggle = screen.getByRole("button", { name: /^Usage/ });
+  await toggle.click();
+  await expect.poll(settled).toBe(true);
+  const expanded = height(card);
+  expect(expanded).toBeGreaterThan(initial);
+  layoutElement(".pwa-root").style.setProperty("--pwa-duration-collapse-out", "1s");
+  await toggle.click();
+  const fold = document.getElementById(toggle.element().getAttribute("aria-controls")!)!;
+  const animation = fold.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === "grid-template-rows")!;
+  animation.pause();
+  animation.currentTime = 250;
+  await expect.poll(() => Math.abs(height(box) - height(body))).toBeLessThan(1);
+  expect(height(card)).toBeLessThan(expanded);
+  expect(height(card)).toBeGreaterThan(initial);
+  expect(box.getAnimations()).toHaveLength(0);
+  await toggle.click();
+  await expect.poll(settled).toBe(true);
+  expect(height(card)).toBeCloseTo(expanded, 0);
+  await screen.getByRole("button", { name: /^Group/ }).click();
+  await expect.poll(settled).toBe(true);
+  expect(height(card)).toBeLessThan(expanded);
+  expect(card.getBoundingClientRect().top).toBe(top);
+  expect(subscribe).toHaveBeenCalledTimes(1);
 });
 
 test("desktop chat heading follows the reading lane as sidebar and status card visibility change", async () => {
