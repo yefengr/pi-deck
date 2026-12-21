@@ -24,9 +24,10 @@ export function useReaderSelection<T>() {
     current.current = null;
     setState(null);
   }, [cancelOpen]);
-  const open = useCallback((selection: T) => {
-    if (!mounted.current || current.current !== null) return false;
-    const next = { selection, token: {}, generation: ++generation.current, opened: false, closing: false };
+  const open = useCallback((selection: T, replace = false) => {
+    const previous = current.current;
+    if (!mounted.current || previous && (!replace || previous.closing)) return false;
+    const next = { selection, token: {}, generation: ++generation.current, opened: previous?.opened ?? false, closing: false };
     current.current = next;
     setState(next);
     return true;
@@ -73,9 +74,9 @@ export function readerFocusable(element: Element | null | undefined): element is
 }
 
 /** 阅读器之上还有可见叠层（确认框、菜单等）时，关闭与返回交给上层处理。 */
-export function readerHasOverlay(surface: HTMLElement | null) {
+export function readerHasOverlay(surface: HTMLElement | null, aboveReader = false) {
   return [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-pwa-reader-overlay]')]
-    .some(overlay => overlay !== surface && readerFocusable(overlay));
+    .some(overlay => overlay !== surface && !(aboveReader && overlay.matches(".pwa-tool-reader:not([data-image-reader])")) && readerFocusable(overlay));
 }
 
 /** 区分「打开阅读器的那次选择」与之后的新选择，晚到的旧结果不覆盖当前内容。 */

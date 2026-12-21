@@ -33,14 +33,14 @@ async function visible(selector: string, text?: string) {
 }
 
 async function reader(layout: SceneLayout, name: string) {
-  const dialog = page.getByRole("dialog", { name, exact: true });
+  const dialog = page.getByRole(layout === "desktop" ? "region" : "dialog", { name, exact: true });
   await expect.element(dialog).toBeVisible();
   await expect.poll(() => {
     const element = dialog.element();
     if (element.hasAttribute("data-pwa-moving") || getComputedStyle(element).opacity !== "1") return null;
     const rect = element.getBoundingClientRect();
     return [Math.round(rect.right), Math.round(rect.width), Math.round(rect.height)];
-  }).toEqual(layout === "desktop" ? [1440, 720, 900] : [390, 390, 844]);
+  }).toEqual(layout === "desktop" ? [1440, 680, 900] : [390, 390, 844]);
 }
 
 async function expandGroups() {
@@ -199,16 +199,26 @@ scene("desktop", "document-markdown", { items: documentItems }, async () => {
   await openTool();
   await reader("desktop", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
   await visible(`${TOOL_BODY} .pwa-file-markdown h1`, "工作区导航验收指南");
+  await visible('.pwa-reader-toc[data-layout="side"]', "核对滚动位置");
+  await visible(".pwa-session-status-trigger", "42.0%");
   await visible(`${TOOL_BODY} .pwa-file-markdown table`, "保留滚动位置");
   await visible(`${TOOL_BODY} .pwa-code-block code`, "test:component:workspace");
 }, () => captureScene("desktop-document-markdown"));
+
+scene("desktop", "document-status", { items: documentItems }, async () => {
+  await openTool();
+  await reader("desktop", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
+  await click(".pwa-session-status-trigger");
+  await visible(".pwa-session-status-drawer", getMessages().sessionStatus.title);
+  await visible(".pwa-reader-dock .pwa-file-markdown h1", "工作区导航验收指南");
+}, () => captureScene("desktop-document-status"));
 
 scene("mobile", "document-contents", { items: documentItems }, async () => {
   await openTool();
   await reader("mobile", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
   await page.getByRole("button", { name: getMessages().files.contents, exact: true }).click();
-  const contents = page.getByRole("menu", { name: getMessages().files.contents, exact: true });
-  await expect.element(contents.getByRole("menuitem", { name: "核对滚动位置", exact: true })).toBeVisible();
+  const contents = page.getByRole("navigation", { name: getMessages().files.contents, exact: true });
+  await expect.element(contents.getByRole("button", { name: "核对滚动位置", exact: true })).toBeVisible();
   await expect.poll(() => getComputedStyle(contents.element()).opacity).toBe("1");
   await visible(".pwa-reader-toc [aria-current='location']", "工作区导航验收指南");
 }, () => captureScene("mobile-document-contents"));
@@ -286,6 +296,16 @@ scene("mobile", "published-plain-text", { items: fileItems(publishedNotes, "这�
   await reader("mobile", publishedNotes.file_name);
   await visible(`${FILE_BODY} .pwa-file-plain`, "返回会话：保持原阅读位置");
 }, () => captureScene("mobile-published-plain-text"));
+
+scene("desktop", "image-lightbox", { items: fileItems(publishedImage, "打开布局草图可查看大图。"), files: "ready" }, async () => {
+  await openFile(publishedImage.publication_id, true);
+  await reader("desktop", publishedImage.file_name);
+  await page.getByRole("button", { name: getMessages().files.fullscreen, exact: true }).click();
+  const overlay = page.getByRole("dialog", { name: publishedImage.file_name, exact: true });
+  await expect.element(overlay.getByRole("button", { name: getMessages().files.closeFullscreen })).toBeVisible();
+  await expect.poll(() => overlay.element().querySelector("img")?.naturalWidth).toBe(640);
+  await expect.poll(() => overlay.element().hasAttribute("data-pwa-moving")).toBe(false);
+}, () => captureScene("desktop-image-lightbox"));
 
 scene("mobile", "published-image", { items: fileItems(publishedImage, "打开布局草图可查看大图。"), files: "ready" }, async () => {
   await openFile(publishedImage.publication_id, true);

@@ -89,6 +89,8 @@ export const zh: Messages = {
     copyCode: "复制代码",
     closeContents: "关闭目录",
     closeReader: "关闭文件阅读器",
+    fullscreen: "全屏查看图片",
+    closeFullscreen: "退出全屏",
     zoomIn: "放大",
     zoomOut: "缩小",
     resetZoom: "还原缩放",
@@ -137,6 +139,7 @@ export const zh: Messages = {
     expandSidebar: "展开侧栏",
     collapseSidebar: "收起侧栏",
     resizeSidebar: "调整侧栏宽度",
+    resizeReader: "调整阅读器宽度",
     refreshApp: "刷新应用",
   },
   chat: {

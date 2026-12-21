@@ -319,7 +319,7 @@ async function verifyAttachmentFetch(owner: Page, binary: { name: string; buffer
   await message.getByRole("button", { name: `View ${image}`, exact: true }).click();
   const reader = owner.locator(".pwa-file-reader[data-attachment-id]");
   await expect(reader.locator(`img[alt="${image}"]`)).toBeVisible({ timeout: 60_000 });
-  await owner.keyboard.press("Escape");
+  await reader.getByRole("button", { name: "Close file reader", exact: true }).press("Escape");
   await expect(reader).toHaveCount(0);
 }
 

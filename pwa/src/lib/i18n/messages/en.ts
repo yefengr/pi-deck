@@ -87,6 +87,8 @@ export const en = {
     copyCode: "Copy code",
     closeContents: "Close contents",
     closeReader: "Close file reader",
+    fullscreen: "View image in fullscreen",
+    closeFullscreen: "Exit fullscreen",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",
     resetZoom: "Reset zoom",
@@ -134,6 +136,7 @@ export const en = {
     expandSidebar: "Expand sidebar",
     collapseSidebar: "Collapse sidebar",
     resizeSidebar: "Resize sidebar",
+    resizeReader: "Resize reader",
     refreshApp: "Refresh app",
   },
   chat: {

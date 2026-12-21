@@ -109,13 +109,18 @@
 .pwa-root .pwa-chat-title-line, .pwa-root .pwa-chat-mobile-meta { display: flex; align-items: center; gap: var(--pwa-space-xs); min-width: 0; }
 .pwa-root .pwa-chat-mobile-meta:empty { display: none; }
 .pwa-root .pwa-chat-title-status { flex: 0 1 auto; min-width: 0; padding-inline: var(--pwa-space-xs); overflow: hidden; border-radius: var(--pwa-radius-lg); background: var(--pwa-tonal); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-regular); text-overflow: ellipsis; white-space: nowrap; }
-.pwa-ui-scope .pwa-root .pwa-icon-button.pwa-chat-collapsed-new { position: absolute; z-index: var(--pwa-z-sidebar-toggle); top: calc((var(--pwa-topbar-height) - var(--pwa-hit-target)) / 2 + var(--pwa-float-inset) + var(--pwa-safe-top)); left: calc(var(--pwa-space-xs) + var(--pwa-hit-target) + var(--pwa-safe-left)); }
+.pwa-ui-scope .pwa-root .pwa-icon-button.pwa-chat-collapsed-new { position: absolute; z-index: var(--pwa-z-sidebar-toggle); top: calc((var(--pwa-workspace-title-band) - var(--pwa-hit-target)) / 2 + var(--pwa-float-inset) + var(--pwa-safe-top)); left: calc(var(--pwa-space-xs) + var(--pwa-hit-target) + var(--pwa-safe-left)); }
 .pwa-root[data-chat-workspace][data-sidebar-collapsed] .pwa-title-bar { --pwa-title-min-inset: calc(var(--pwa-space-sm) + 2 * var(--pwa-hit-target) + var(--pwa-main-safe-left)); padding-left: var(--pwa-title-min-inset); }
 @media not all and (max-width: 767.98px) {
   /* 空草稿也对齐阅读列，避免标题出现时从左滑入；收起侧栏时仍避开左上按钮。 */
   .pwa-root[data-chat-workspace] .pwa-main > .pwa-title-bar {
+    padding-bottom: 0;
     padding-left: max(var(--pwa-title-min-inset, var(--pwa-main-inset-start)), calc((100% - var(--pwa-reading-width) + var(--pwa-main-safe-left) - var(--pwa-main-safe-right) - var(--pwa-workspace-status-reserve)) / 2));
   }
+  .pwa-root[data-chat-workspace] .pwa-title-bar-heading { gap: 0; padding-top: calc((var(--pwa-workspace-title-band) - var(--pwa-text-title) * var(--pwa-leading-ui)) / 2); }
+  .pwa-root[data-chat-workspace] .pwa-title-bar-actions { min-height: var(--pwa-workspace-title-band); }
+  /* 网格和状态预留已在逐帧重排。跟手拖动时不要再给标题叠加一层延迟。 */
+  .pwa-root[data-chat-workspace]:is([data-sidebar-resizing], [data-reader-resizing]) .pwa-main > .pwa-title-bar { transition: none; }
 }
 .pwa-ui-scope .pwa-root:not([data-sidebar-collapsed]) .pwa-chat-top-menu { display: none; }
 .pwa-root .pwa-main[data-chat-status-card] { --pwa-chat-status-reserve: calc(var(--pwa-status-card-width) + var(--pwa-status-card-inset) + var(--pwa-status-card-gap)); }

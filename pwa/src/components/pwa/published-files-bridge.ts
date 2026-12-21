@@ -15,7 +15,7 @@ export function publishedFilesView(controller: FileTransferController, _state: F
         phase: entry.phase, receivedBytes: entry.receivedBytes,
         fileName: entry.current?.file_name, mimeType: entry.current?.mime_type,
         byteLength: entry.current?.byte_length, preview: entry.current?.preview,
-        url: entry.result?.url, text: entry.result?.text, error: entry.error,
+        url: entry.result?.url, text: entry.result?.text, sha256: entry.result?.sha256, error: entry.error,
       };
     },
     open: (descriptor, intent) => {

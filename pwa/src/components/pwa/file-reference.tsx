@@ -3,6 +3,7 @@ import type { FileReference } from "@pi-deck/protocol/session";
 import type { FileReferenceSource } from "@/lib/pwa/file-source";
 import { usePublishedFilesView } from "./published-files-context";
 import { readerHasOverlay } from "./reader-shared";
+import { useReaderTrigger } from "./reader-layout";
 
 export const FileReferenceActions = createContext<{
   live: boolean;
@@ -13,6 +14,7 @@ export const FileReferenceActions = createContext<{
 export function FileReferenceLink({ reference, children, title }: { reference?: FileReference; children: ReactNode; title?: string }) {
   const files = usePublishedFilesView();
   const actions = useContext(FileReferenceActions);
+  const triggerProps = useReaderTrigger();
   if (!reference || !actions?.live || !files?.canFetch || !files.refreshReference) return <span title={title}>{children}</span>;
 
   const scope = files.scopeToken;
@@ -24,6 +26,6 @@ export function FileReferenceLink({ reference, children, title }: { reference?: 
     void refresh(file, "view");
     actions.onRead(file, trigger);
   };
-  return <button type="button" className="pwa-file-reference" title={title} aria-haspopup="dialog"
+  return <button type="button" className="pwa-file-reference" title={title} {...triggerProps}
     onClick={event => open(event.currentTarget)}>{children}</button>;
 }

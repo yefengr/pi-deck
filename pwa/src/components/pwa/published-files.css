@@ -40,6 +40,15 @@
 .pwa-root .pwa-file-markdown pre code { padding: 0; color: inherit; background: transparent; font: inherit; white-space: pre; overflow-wrap: normal; }
 .pwa-root .pwa-file-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--pwa-text-code)/var(--pwa-leading-code) var(--pwa-font-mono); }
 .pwa-root .pwa-file-image-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 20px; overflow: hidden; background: var(--pwa-panel); touch-action: none; }
+/* 灯箱只覆盖媒体和操作，不把阅读器的底色、外框或阴影带到遮罩上。 */
+/* 窄桌面从抽屉进入灯箱时只显示最上层遮罩。 */
+.pwa-root .mantine-Drawer-overlay.pwa-scrim[data-covered] { opacity: 0 !important; pointer-events: none; }
+.pwa-root .pwa-file-reader-overlay[data-image-reader] { background: var(--pwa-lightbox-scrim) !important; }
+.pwa-root .pwa-file-reader[data-image-reader] { --pwa-ink: var(--pwa-lightbox-ink); --pwa-secondary: var(--pwa-ink); --pwa-accent: var(--pwa-ink); --pwa-hover: var(--pwa-lightbox-hover); --pwa-neutral-active: var(--pwa-lightbox-active); background: transparent; box-shadow: none; }
+.pwa-root .pwa-file-reader[data-image-reader] :is(.pwa-file-reader-header, .pwa-file-image-stage) { background: transparent; }
+.pwa-root .pwa-file-reader[data-image-reader] .pwa-file-reader-header { padding-left: calc(var(--pwa-gutter) + var(--pwa-safe-left)); }
+.pwa-root .pwa-file-reader[data-image-reader] .pwa-file-image-stage { padding-inline: calc(var(--pwa-gutter) + var(--pwa-safe-left)) calc(var(--pwa-gutter) + var(--pwa-safe-right)); }
+.pwa-root .pwa-file-reader[data-image-reader] .pwa-file-zoom :is(button, a) { color: var(--pwa-ink); }
 /* 下拉关闭期间图片可越出舞台，不被舞台边界裁切。 */
 .pwa-root .pwa-file-image-stage[data-image-pull] { overflow: visible; }
 .pwa-root .pwa-file-image-stage img { max-width: 100%; max-height: 100%; border-radius: var(--pwa-radius-lg); object-fit: contain; user-select: none; pointer-events: none; }

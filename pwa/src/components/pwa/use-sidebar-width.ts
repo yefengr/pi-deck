@@ -1,27 +1,67 @@
 import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { DESKTOP_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
-import { clampSidebarWidth, parseSidebarWidth, sidebarWidthCap, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_KEYBOARD_STEP, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
+import { parseSidebarWidth, sidebarWidthCap, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_KEYBOARD_STEP, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
 
-function readPreference(): number {
-  try { return typeof window === "undefined" ? SIDEBAR_DEFAULT_WIDTH : parseSidebarWidth(window.localStorage.getItem(SIDEBAR_WIDTH_KEY)); }
-  catch { return SIDEBAR_DEFAULT_WIDTH; }
+type WorkspaceSpace = { width: number; safeLeft: number; safeRight: number; desktop: boolean };
+
+function useWorkspaceSpace(rootRef: RefObject<HTMLDivElement | null>) {
+  const [space, setSpace] = useState<WorkspaceSpace>({ width: 0, safeLeft: 0, safeRight: 0, desktop: false });
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const media = window.matchMedia(DESKTOP_LAYOUT_QUERY);
+    // 将 env()/可组合的安全区变量解析为像素，同时观察安全区变化（不要求工作区盒子改变尺寸）。
+    const probe = document.createElement("div");
+    probe.setAttribute("aria-hidden", "true");
+    probe.style.cssText = "position:absolute;inline-size:0;block-size:0;box-sizing:content-box;visibility:hidden;pointer-events:none;padding-left:var(--pwa-safe-left);padding-right:var(--pwa-safe-right)";
+    root.append(probe);
+    const measure = () => {
+      const style = getComputedStyle(probe);
+      const next = {
+        width: root.getBoundingClientRect().width,
+        safeLeft: parseFloat(style.paddingLeft) || 0,
+        safeRight: parseFloat(style.paddingRight) || 0,
+        desktop: media.matches,
+      };
+      setSpace((previous) => previous.width === next.width && previous.safeLeft === next.safeLeft && previous.safeRight === next.safeRight && previous.desktop === next.desktop ? previous : next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    observer.observe(probe, { box: "border-box" });
+    media.addEventListener("change", measure);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      media.removeEventListener("change", measure);
+      window.removeEventListener("resize", measure);
+      probe.remove();
+    };
+  }, [rootRef]);
+  return space;
 }
-function writePreference(width: number) {
-  try { window.localStorage.setItem(SIDEBAR_WIDTH_KEY, JSON.stringify(width)); } catch { /* 禁止存储时仍保留本页操作。 */ }
+
+type WidthPreference = { key: string; parse: (stored: string | null) => number | null; reset: number | null; min: number; direction: 1 | -1 };
+
+function readPreference({ key, parse }: WidthPreference): number | null {
+  try { return parse(typeof window === "undefined" ? null : window.localStorage.getItem(key)); }
+  catch { return parse(null); }
 }
-function measureCap(root: HTMLElement) {
-  const probe = document.createElement("div");
-  probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;padding-left:var(--pwa-safe-left);padding-right:var(--pwa-safe-right)";
-  root.append(probe);
-  const style = getComputedStyle(probe);
-  const cap = sidebarWidthCap(root.getBoundingClientRect().width, parseFloat(style.paddingLeft) || 0, parseFloat(style.paddingRight) || 0);
-  probe.remove();
-  return cap;
+
+function writePreference(key: string, width: number | null) {
+  try {
+    if (width === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(width));
+  } catch { /* 禁止存储时仍保留本页操作。 */ }
+}
+
+function clampWidth(width: number, min: number, max: number): number {
+  return Math.max(min, Math.min(width, max));
 }
 
 type Drag = { pointerId: number; target: HTMLElement; startWidth: number; width: number; dispose: () => void };
 
-function startDrag(event: PointerEvent<HTMLDivElement>, width: number, cap: () => number, preview: (width: number) => void, finish: (commit: boolean) => void): Drag {
+function startDrag(event: PointerEvent<HTMLDivElement>, width: number, direction: 1 | -1, clamp: (width: number) => number, preview: (width: number) => void, finish: (commit: boolean) => void): Drag {
   const target = event.currentTarget;
   const startX = event.clientX;
   const pointerId = event.pointerId;
@@ -34,7 +74,7 @@ function startDrag(event: PointerEvent<HTMLDivElement>, width: number, cap: () =
   body.style.setProperty("user-select", "none");
   const move = (next: globalThis.PointerEvent) => {
     if (next.pointerId !== pointerId) return;
-    drag.width = clampSidebarWidth(width + next.clientX - startX, cap());
+    drag.width = clamp(width + direction * (next.clientX - startX));
     preview(drag.width);
   };
   const end = (next: globalThis.PointerEvent) => { if (next.pointerId === pointerId) finish(next.type === "pointerup"); };
@@ -66,15 +106,18 @@ function startDrag(event: PointerEvent<HTMLDivElement>, width: number, cap: () =
   return drag;
 }
 
-/** 临时拖动值与用户偏好分离；viewport 限宽和取消都不能覆盖已保存的偏好。 */
-export function useSidebarWidth(rootRef: RefObject<HTMLDivElement | null>, enabled: boolean) {
-  const [preference, setPreference] = useState(readPreference);
-  const [cap, setCap] = useState(SIDEBAR_MAX_WIDTH);
-  const [desktop, setDesktop] = useState(false);
+/** 左右分隔共享拖动取消和持久化；浏览器限宽只影响本次显示。 */
+export function useStoredPanelWidth(spec: WidthPreference, cap: number, defaultWidth: number, enabled: boolean) {
+  const [preference, setPreference] = useState(() => readPreference(spec));
   const [preview, setPreview] = useState<number | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const capRef = useRef(cap);
-  const availableRef = useRef(false);
+  useLayoutEffect(() => { capRef.current = cap; }, [cap]);
+  const clamp = useCallback((width: number) => clampWidth(width, spec.min, capRef.current), [spec.min]);
+  const save = useCallback((width: number | null) => {
+    setPreference(width);
+    writePreference(spec.key, width);
+  }, [spec.key]);
   const finish = useCallback((commit: boolean) => {
     const drag = dragRef.current;
     if (!drag) return;
@@ -82,71 +125,47 @@ export function useSidebarWidth(rootRef: RefObject<HTMLDivElement | null>, enabl
     drag.dispose();
     if (drag.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId);
     setPreview(null);
-    // 只点按被 viewport 限宽的分隔条不算用户改宽，必须保留较宽偏好。
-    if (!commit || drag.width === drag.startWidth) return;
-    const next = clampSidebarWidth(drag.width, capRef.current);
-    setPreference(next);
-    writePreference(next);
-  }, []);
-  const save = useCallback((next: number) => {
-    finish(false);
-    setPreference(next);
-    writePreference(next);
-  }, [finish]);
+    // 触及当前边界或静止点按都不覆盖较宽偏好。
+    const next = clamp(drag.width);
+    if (commit && next !== clamp(drag.startWidth)) save(next);
+  }, [clamp, save]);
 
   useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const media = window.matchMedia(DESKTOP_LAYOUT_QUERY);
-    const measure = () => {
-      const nextCap = measureCap(root);
-      capRef.current = nextCap;
-      setCap(nextCap);
-      setDesktop(media.matches);
-      if (!media.matches) finish(false);
-    };
     const storage = (event: StorageEvent) => {
-      if (event.key !== SIDEBAR_WIDTH_KEY && event.key !== null) return;
+      if (event.key !== spec.key && event.key !== null) return;
       try { if (event.storageArea && event.storageArea !== window.localStorage) return; }
       catch { /* storage getter 被禁用时继续使用安全读取与默认值。 */ }
       finish(false);
-      setPreference(readPreference());
+      setPreference(readPreference(spec));
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    media.addEventListener("change", measure);
-    window.addEventListener("resize", measure);
     window.addEventListener("storage", storage);
-    return () => {
-      finish(false);
-      observer.disconnect();
-      media.removeEventListener("change", measure);
-      window.removeEventListener("resize", measure);
-      window.removeEventListener("storage", storage);
-    };
-  }, [finish, rootRef]);
-  useLayoutEffect(() => {
-    availableRef.current = enabled && desktop;
-    if (!availableRef.current) finish(false);
-    return () => { availableRef.current = false; finish(false); };
-  }, [desktop, enabled, finish]);
+    return () => window.removeEventListener("storage", storage);
+  }, [finish, spec]);
+  useLayoutEffect(() => () => finish(false), [enabled, finish]);
 
-  const width = clampSidebarWidth(preview ?? preference, cap);
+  const width = clampWidth(preview ?? preference ?? defaultWidth, spec.min, cap);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!availableRef.current || dragRef.current || !event.isPrimary || event.button !== 0) return;
-    dragRef.current = startDrag(event, width, () => capRef.current, setPreview, finish);
+    if (!enabled || dragRef.current || !event.isPrimary || event.button !== 0) return;
+    dragRef.current = startDrag(event, width, spec.direction, clamp, setPreview, finish);
     setPreview(width);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!availableRef.current || dragRef.current) return;
-    const next = event.key === "ArrowLeft" ? width - SIDEBAR_KEYBOARD_STEP : event.key === "ArrowRight" ? width + SIDEBAR_KEYBOARD_STEP : event.key === "Home" ? SIDEBAR_MIN_WIDTH : event.key === "End" ? cap : null;
+    if (!enabled || dragRef.current) return;
+    const step = spec.direction * SIDEBAR_KEYBOARD_STEP;
+    const next = event.key === "ArrowLeft" ? width - step : event.key === "ArrowRight" ? width + step : event.key === "Home" ? spec.min : event.key === "End" ? cap : null;
     if (next === null) return;
     event.preventDefault();
-    const clamped = clampSidebarWidth(next, cap);
-    // 已到临时边界的按键不算改宽，和无移动的点按一样保留较宽偏好。
-    if (clamped === width) return;
-    save(clamped);
+    const clamped = clampWidth(next, spec.min, cap);
+    if (clamped !== width) save(clamped);
   };
-  return { width, cap, dragging: preview !== null, enabled: enabled && desktop, onPointerDown, onKeyDown, onDoubleClick: () => { if (availableRef.current) save(SIDEBAR_DEFAULT_WIDTH); } };
+  return { width, cap, dragging: preview !== null, enabled, onPointerDown, onKeyDown, onDoubleClick: () => { if (enabled) { finish(false); save(spec.reset); } } };
+}
+
+const sidebarPreference: WidthPreference = { key: SIDEBAR_WIDTH_KEY, parse: parseSidebarWidth, reset: SIDEBAR_DEFAULT_WIDTH, min: SIDEBAR_MIN_WIDTH, direction: 1 };
+
+export function useSidebarWidth(rootRef: RefObject<HTMLDivElement | null>, enabled: boolean, flushLayout = false) {
+  const space = useWorkspaceSpace(rootRef);
+  // 正式会话栏贴边且与分屏独立；旧演示保留悬浮框及现有主区宽度预算。
+  const cap = flushLayout || !space.desktop ? SIDEBAR_MAX_WIDTH : sidebarWidthCap(space.width, space.safeLeft, space.safeRight);
+  return { ...useStoredPanelWidth(sidebarPreference, cap, SIDEBAR_DEFAULT_WIDTH, enabled && space.desktop), space };
 }

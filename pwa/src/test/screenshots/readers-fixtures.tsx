@@ -307,6 +307,11 @@ export function ReaderWorkspace({ items: initialItems, running = false, detailsR
     title: online ? title : history.name ?? title, prefix: titleContext, showTitle: true,
     statusLabel: online ? undefined : t.chat.readOnly,
   }}
+    sessionStatus={online ? { title, view: { kind: "ready", status: {
+      context: { tokens: 84_000, window: 200_000, auto_compact: true, level: "normal" },
+      usage: { input: 121_000, output: 4_800, cache_read: 84_000, cache_write: 12_000, cost: 0.226, cache_hit_rate_session: 68.7, cache_hit_rate_latest: 92.4 },
+      branch: "fix/navigation", extensions: [],
+    } } } : undefined}
     connectionState={online ? "online" : "offline"} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings}
     toast={null} overlays={null} renderSettings={() => null} closeBackgroundOverlay={close => close()}>
     <TimelineWorkspace timeline={files ? <ReaderFiles mode={files}>{timeline}</ReaderFiles> : timeline} footer={footer} />

@@ -37,7 +37,7 @@ Worker 仍负责执行工具、发布文件引用和接收待发附件。会话�
 | 已发送附件 | 按附件身份和摘要复用完整原件，缺失时按需读取，不用同名文件替代。 |
 | 工具详情 | 执行中按需订阅实时预览，完成后原位替换为最终结果。查看历史详情优先用匹配的完整缓存；未命中时由 Daemon 统一用 [sessionToolDetails](../../../host/src/worker/timeline/tool_detail_source.ts) 解析原生记录。预览不能冒充最终结果。 |
 
-Daemon 核对 Owner、项目、会话和当前分支上的来源。文件请求只接受引用标识或正文位置，不接受宿主路径，保留敏感路径限制和文件身份检查。Worker 正常回收不打断 Daemon 已独立承担的传输；撤权、撤回导致引用失效或源文件改变时终止相关传输。无法核实时提示不可用，不唤醒 Worker。原件缓存和上传重试沿用 [W31 消息与附件体验专项](../completed/20261220-pwa-message-attachments.md)，阅读器布局见 [W25](20261221-pwa-reader-sidebar.md)。
+Daemon 核对 Owner、项目、会话和当前分支上的来源。文件请求只接受引用标识或正文位置，不接受宿主路径，保留敏感路径限制和文件身份检查。Worker 正常回收不打断 Daemon 已独立承担的传输；撤权、撤回导致引用失效或源文件改变时终止相关传输。无法核实时提示不可用，不唤醒 Worker。原件缓存和上传重试沿用 [W31 消息与附件体验专项](../completed/20261220-pwa-message-attachments.md)，阅读器布局见 [W25](../completed/20261221-pwa-reader-sidebar.md)。
 
 ## 四、Worker 的恢复、回收与工作树交接
 

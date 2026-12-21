@@ -15,9 +15,10 @@ export type StatusCardNotice = "unselected" | "newSession" | "offline" | "discon
 
 export type StatusCardMotion = { ref: RefObject<HTMLDivElement | null>; switching: boolean; generation: number; offlineKey: string | null };
 
-export function SessionStatusCard({ status, motion }: { status?: SessionStatusProps | StatusCardNotice; motion?: StatusCardMotion }) {
+export function SessionStatusCard({ status, motion, yielding = false }: { status?: SessionStatusProps | StatusCardNotice; motion?: StatusCardMotion; yielding?: boolean }) {
   const { t } = useI18n();
-  const presence = usePresence(status ? true : null);
+  // 分屏只是让出空间，退场期间仍画当前会话的内容；真正离开会话时不保留旧状态。
+  const presence = usePresence(status && !yielding ? true : null, Object.is, { exit: yielding ? "--pwa-duration-sidebar" : "--pwa-duration-fade" });
   const [surface, setSurface] = useState<HTMLElement | null>(null);
   const localRef = useRef<HTMLDivElement>(null);
   const content = motion?.ref ?? localRef;

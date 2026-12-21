@@ -1,7 +1,129 @@
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "playwright/test";
+import { expect, test, type Locator, type Page } from "playwright/test";
 import { composer, inner, observeWire, pairPage, prepareContext, startWorld, submitFirstMessage } from "./fixture";
+
+const WIDE = { width: 1440, height: 900 };
+const NARROW = { width: 960, height: 900 };
+const PHONE = { width: 390, height: 844 };
+const REPORT_TITLE = "已验证的报告";
+const CURRENT_TEXT = "原版报告正文";
+const UPDATED_TEXT = "新版报告正文";
+const reportContent = (line: string) => `# ${REPORT_TITLE}\n\n${Array.from({ length: 80 }, (_, index) => `${line} ${index + 1}\n\n`).join("")}`;
+
+function fileReader(page: Page, role: "region" | "dialog"): Locator {
+  return page.locator(".pwa-file-reader").and(page.getByRole(role));
+}
+
+async function closeReader(reader: Locator): Promise<void> {
+  await reader.getByRole("button", { name: "关闭文件阅读器", exact: true }).click();
+  await expect(reader).toHaveCount(0);
+}
+
+async function verifyDesktopReread(page: Page, link: Locator, reportPath: string, wire: {
+  opens: () => readonly unknown[];
+  reads: () => number;
+  holdNextOpen: () => Promise<() => void>;
+}): Promise<void> {
+  await page.setViewportSize(WIDE);
+  const region = fileReader(page, "region");
+  const dialog = fileReader(page, "dialog");
+  const surface = page.locator(".pwa-file-reader");
+  const body = surface.locator(".pwa-file-reader-scroll");
+  const lock = page.locator("body");
+  const draft = "边看报告边聊天";
+  const openCount = wire.opens().length;
+  const readCount = wire.reads();
+  await link.click();
+  await expect(region.getByRole("heading", { name: REPORT_TITLE, exact: true })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(lock).not.toHaveAttribute("data-scroll-locked");
+  await composer(page).click();
+  await composer(page).fill(draft);
+  await page.keyboard.press("Escape");
+  await expect(composer(page)).toBeFocused();
+  await expect(region).toBeVisible();
+  await expect(body).toContainText(CURRENT_TEXT);
+  expect(wire.opens()).toHaveLength(openCount + 1);
+  expect(wire.reads()).toBe(readCount + 1);
+
+  const historyLength = await page.evaluate(() => history.length);
+  const scrollTop = () => body.evaluate(node => node.scrollTop);
+  const savedTop = await body.evaluate(node => { node.scrollTop = 320; return node.scrollTop; });
+  expect(savedTop).toBe(320);
+  const bodyNode = await body.elementHandle();
+  // 布局切换移动正文而不换正文 DOM、重取文件或压入返回记录。
+  for (const [viewport, shell, modal] of [[NARROW, dialog, true], [PHONE, dialog, true], [WIDE, region, false]] as const) {
+    await page.setViewportSize(viewport);
+    await expect(shell.getByRole("heading", { name: REPORT_TITLE, exact: true })).toBeVisible();
+    if (modal) await expect(lock).toHaveAttribute("data-scroll-locked");
+    else await expect(lock).not.toHaveAttribute("data-scroll-locked");
+    expect(await shell.locator(".pwa-file-reader-scroll").evaluate((node, original) => node === original, bodyNode)).toBe(true);
+    await expect.poll(scrollTop).toBe(savedTop);
+    expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  }
+  await bodyNode.dispose();
+  expect(wire.opens()).toHaveLength(openCount + 1);
+  expect(wire.reads()).toBe(readCount + 1);
+
+  const regionNode = await region.elementHandle();
+  const revalidate = async (oldText: string) => {
+    const next = wire.holdNextOpen();
+    await link.click();
+    await expect(region.getByRole("status")).toHaveText("正在获取…");
+    await expect(region).not.toContainText(oldText);
+    (await next)();
+  };
+  await revalidate(CURRENT_TEXT);
+  await expect(region).toContainText(CURRENT_TEXT);
+  await expect.poll(scrollTop).toBe(savedTop);
+  expect(wire.opens()).toHaveLength(openCount + 2);
+  expect(wire.reads()).toBe(readCount + 1);
+
+  const changed = reportContent(UPDATED_TEXT);
+  expect(Buffer.byteLength(changed)).toBe(readFileSync(reportPath).length);
+  writeFileSync(reportPath, changed);
+  await revalidate(CURRENT_TEXT);
+  await expect(region).toContainText(UPDATED_TEXT);
+  await expect.poll(scrollTop).toBe(0);
+  expect(wire.opens()).toHaveLength(openCount + 3);
+  expect(wire.reads()).toBe(readCount + 2);
+
+  unlinkSync(reportPath);
+  await link.click();
+  await expect(region.getByRole("alert")).toContainText("电脑上的文件已不存在或无法读取");
+  await expect(region).not.toContainText(UPDATED_TEXT);
+  await expect(body).toHaveCount(0);
+  expect(wire.opens()).toHaveLength(openCount + 4);
+  expect(wire.reads()).toBe(readCount + 2);
+  expect(await region.evaluate((node, original) => node === original, regionNode)).toBe(true);
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  await regionNode.dispose();
+  await region.getByRole("button", { name: "关闭文件阅读器", exact: true }).press("Escape");
+  await expect(region).toHaveCount(0);
+  await expect(link).toBeFocused();
+  await expect(composer(page)).toHaveValue(draft);
+}
+
+async function verifyDesktopImage(page: Page, link: Locator): Promise<void> {
+  await link.click();
+  const preview = fileReader(page, "region");
+  const lightbox = fileReader(page, "dialog").and(page.locator("[data-image-reader]"));
+  await expect(preview.locator(".pwa-file-image-stage img")).toBeVisible();
+  await expect(lightbox).toHaveCount(0);
+  await preview.getByRole("button", { name: "放大", exact: true }).click();
+  await expect(preview.getByText("150%", { exact: true })).toBeVisible();
+  const fullscreen = preview.getByRole("button", { name: "全屏查看图片", exact: true });
+  await fullscreen.click();
+  await expect(lightbox.locator(".pwa-file-image-stage img")).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-scroll-locked");
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+  await expect(preview.getByText("150%", { exact: true })).toBeVisible();
+  await expect(fullscreen).toBeFocused();
+  await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
+  await closeReader(preview);
+}
 
 test("会话文件链接只在点击后取回原件，重开读取最新版本，窄屏支持灯箱和下载", async ({ browser }) => {
   let reply = "";
@@ -10,13 +132,14 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     system = messages.filter(({ role }) => role === "system" || role === "developer").map(({ content }) => content).join("\n");
     return reply;
   } });
-  const context = await browser.newContext({ acceptDownloads: true, hasTouch: true, serviceWorkers: "block" });
+  // 展开的默认左栏占 280px，960px 桌面不足以分屏，保留原覆盖式场景。
+  const context = await browser.newContext({ acceptDownloads: true, hasTouch: true, serviceWorkers: "block", viewport: NARROW });
   try {
     const script = join(world.scratch, "fix.py");
     const report = join(world.project, "中文 报告.md");
     const binary = Buffer.alloc(70_123, 0);
     writeFileSync(script, "print('first version')");
-    writeFileSync(report, "# 已验证的报告\n");
+    writeFileSync(report, reportContent(CURRENT_TEXT));
     writeFileSync(join(world.project, "packet.bin"), binary);
     copyFileSync("public/app-icon-192.png", join(world.project, "picture.png"));
     writeFileSync(join(world.agentDir, "APPEND_SYSTEM.md"), "W20 append fixture");
@@ -26,14 +149,20 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     const host = await world.host();
     await world.online(); await prepareContext(context, world);
     const page = await context.newPage();
-    const firstOpened = Promise.withResolvers<() => void>();
-    let hold = true;
+    let heldOpen: ReturnType<typeof Promise.withResolvers<() => void>> | undefined;
+    const holdNextOpen = () => {
+      heldOpen = Promise.withResolvers<() => void>();
+      return heldOpen.promise;
+    };
+    const firstOpened = holdNextOpen();
     const wire = await observeWire(page, world, { deliverFileOpened: deliver => {
-      if (hold) firstOpened.resolve(deliver);
+      const held = heldOpen;
+      heldOpen = undefined;
+      if (held) held.resolve(deliver);
       else deliver();
-      hold = false;
     } });
     const opens = () => wire.sent.map(inner).filter(frame => frame?.type === "file_reference_open");
+    const reads = () => wire.sent.map(inner).filter(frame => frame?.type === "file_read").length;
     await pairPage(page, world, wire);
     await submitFirstMessage(page, "给我文件链接");
     const links = page.locator("button.pwa-file-reference");
@@ -48,18 +177,14 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await expect(page.getByRole("link", { name: "网页" })).toHaveAttribute("href", "https://example.com/Users/demo");
     await expect(page.locator(".pwa-published-file")).toHaveCount(0);
     const source = links.filter({ hasText: "脚本" });
-    const reader = page.getByRole("dialog");
-    const closeReader = async () => {
-      await reader.getByRole("button", { name: "关闭文件阅读器", exact: true }).click();
-      await expect(reader).toHaveCount(0);
-    };
+    const reader = fileReader(page, "dialog");
     // 暂扣真实 Host 的首个打开回执，验证加载、取消和迟到句柄清理，不依赖本机网速。
     const initialBox = await source.boundingBox();
     await source.press("Enter");
     await expect(reader.getByRole("status")).toHaveText("正在获取…");
     await expect(reader.getByRole("heading", { name: "脚本" })).toBeVisible();
     await expect.poll(() => reader.evaluate(element => Math.round(element.getBoundingClientRect().right))).toBe(page.viewportSize()!.width);
-    const deliver = await firstOpened.promise;
+    const deliver = await firstOpened;
     expect(await source.boundingBox()).toEqual(initialBox);
     expect(opens()).toHaveLength(1);
     await page.keyboard.press("Escape");
@@ -74,26 +199,32 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     expect(opens()).toHaveLength(2);
     expect(opens()[0]?.reference).toEqual({ event_id: expect.any(String), block_index: 0, offset: reply.indexOf("[脚本]") });
     expect(JSON.stringify(opens()[0])).not.toContain(script);
-    await closeReader();
+    await closeReader(reader);
     await expect(source).toBeFocused();
-    const reads = () => wire.sent.map(inner).filter(frame => frame?.type === "file_read").length;
     expect(reads()).toBe(1);
     await source.click();
     await expect(reader).toContainText("first version");
     expect(opens()).toHaveLength(3);
     expect(reads()).toBe(1);
-    await closeReader();
+    await closeReader(reader);
     writeFileSync(script, "print('other version')");
     await source.click();
     await expect(reader).toContainText("other version");
     expect(opens()).toHaveLength(4);
     expect(reads()).toBe(2);
-    await closeReader();
-    await page.setViewportSize({ width: 390, height: 844 });
-    await links.filter({ hasText: "报告" }).tap();
-    await expect(reader.getByRole("heading", { name: "已验证的报告" })).toBeVisible();
-    await closeReader();
-    await links.filter({ hasText: "图片" }).tap();
+    await closeReader(reader);
+    const reportLink = links.filter({ hasText: "报告" });
+    const imageLink = links.filter({ hasText: "图片" });
+    await verifyDesktopReread(page, reportLink, report, { opens, reads, holdNextOpen });
+    await verifyDesktopImage(page, imageLink);
+    writeFileSync(report, reportContent(CURRENT_TEXT));
+    await page.setViewportSize(PHONE);
+    await reportLink.tap();
+    await expect(reader.getByRole("heading", { name: REPORT_TITLE, exact: true })).toBeVisible();
+    await closeReader(reader);
+    await imageLink.tap();
+    await expect(reader).toHaveAttribute("data-image-reader", "true");
+    await expect(page.locator(".pwa-file-reader")).toHaveCount(1);
     await expect(reader.locator(".pwa-file-image-stage img")).toBeVisible();
     await reader.getByRole("button", { name: "放大", exact: true }).tap();
     await expect(reader.getByText("150%")).toBeVisible();
@@ -107,7 +238,7 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await reader.getByRole("button", { name: "下载原件", exact: true }).tap();
     const [download] = await Promise.all([page.waitForEvent("download"), reader.locator('a[download="packet.bin"]').tap()]);
     expect(readFileSync(await download.path())).toEqual(binary);
-    await closeReader();
+    await closeReader(reader);
     await links.filter({ hasText: "失效" }).tap();
     await expect(reader.getByRole("alert")).toContainText("电脑上的文件已不存在或无法读取");
     expect(await message.innerText()).toBe(original);
@@ -116,7 +247,7 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await reader.getByRole("button", { name: "重试", exact: true }).tap();
     await expect(reader).toContainText("available after retry");
     expect(await drawer.evaluate(element => element.isConnected)).toBe(true);
-    await closeReader();
+    await closeReader(reader);
     expect(context.pages()).toHaveLength(1);
     expect(world.inputs).toHaveLength(1);
 
@@ -132,7 +263,7 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await source.tap();
     await expect(reader).toContainText("recovered version");
     expect(opens().at(-1)?.reference).toEqual(opens()[0]?.reference);
-    await closeReader();
+    await closeReader(reader);
     system = "";
     reply = "恢复后继续";
     await composer(page).fill("检查提示词");

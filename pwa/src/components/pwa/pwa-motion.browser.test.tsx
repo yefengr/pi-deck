@@ -164,7 +164,7 @@ test.each([false, true])("uses token timing and distinct Toast exit easing (redu
 
 // 注入 UA 信号但仍使用真实 React 与 Drawer；不模拟 Safari 的原生转场。
 function nativePopstate() {
-  const event = new PopStateEvent("popstate", { state: window.history.state });
+  const event = new PopStateEvent("popstate", { state: null });
   Object.defineProperty(event, "hasUAVisualTransition", { value: true });
   window.dispatchEvent(event);
 }

@@ -94,7 +94,7 @@ for (const reason of ["Escape", "lostcapture", "blur", "hidden", "collapse", "se
   });
 }
 
-test("keyboard preference survives reload, temporary caps and stationary native press", async ({ page }) => {
+test("keyboard preference survives reload, narrower desktops and stationary native press", async ({ page }) => {
   const grip = separator(page);
   await grip.focus();
   await page.keyboard.press("End");
@@ -102,8 +102,8 @@ test("keyboard preference survives reload, temporary caps and stationary native 
   await page.reload();
   await expect(grip).toHaveAttribute("aria-valuenow", "360");
   await page.setViewportSize({ width: 768, height: 900 });
-  await expect(grip).toHaveAttribute("aria-valuenow", "276");
-  await expect(grip).toHaveAttribute("aria-valuemax", "276");
+  await expect(grip).toHaveAttribute("aria-valuenow", "360");
+  await expect(grip).toHaveAttribute("aria-valuemax", "360");
   await beginDrag(page);
   await page.mouse.up();
   await expect.poll(() => storedWidth(page)).toBe("360");
@@ -114,9 +114,9 @@ test("keyboard preference survives reload, temporary caps and stationary native 
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(grip).toHaveAttribute("aria-valuenow", "360");
   await page.setViewportSize({ width: 768, height: 900 });
-  await expect(grip).toHaveAttribute("aria-valuenow", "276");
+  await expect(grip).toHaveAttribute("aria-valuenow", "360");
   await grip.dblclick();
-  await expect(grip).toHaveAttribute("aria-valuenow", "276");
+  await expect(grip).toHaveAttribute("aria-valuenow", "280");
   await expect.poll(() => storedWidth(page)).toBe("280");
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(grip).toHaveAttribute("aria-valuenow", "280");

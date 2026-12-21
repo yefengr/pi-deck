@@ -21,12 +21,28 @@
 .pwa-root .pwa-reader-source-row { display: grid; grid-template-columns: var(--pwa-reader-line-width) minmax(0, 1fr); gap: 16px; min-height: 1lh; }
 .pwa-root .pwa-reader-line-number { color: var(--pwa-code-dim); text-align: right; white-space: nowrap; user-select: none; }
 .pwa-root .pwa-reader-source-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.pwa-root .pwa-reader-toc { box-sizing: border-box; display: flex; flex-direction: column; max-width: min(calc(100vw - 32px), var(--pwa-reader-drawer-width)); max-height: calc(100dvh - 96px - var(--pwa-safe-top) - var(--pwa-safe-bottom)); border-radius: var(--pwa-radius-lg); }
-.pwa-root .pwa-reader-toc-head { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; padding-left: 8px; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
+/* 仅有常驻目录时才改变正文容器布局。正文与目录各自拥有滚动区。 */
+.pwa-root .pwa-tool-reader-body:has(> .pwa-reader-toc[data-layout="side"]) { flex-direction: row; }
+.pwa-root .pwa-tool-reader-body:has(> .pwa-reader-toc[data-layout="side"]) > :is(.pwa-tool-reader-scroll, .pwa-file-reader-scroll) { min-width: 0; }
+.pwa-ui-scope .pwa-root .pwa-reader-toc-toggle[aria-expanded="true"] { color: var(--pwa-accent); }
+.pwa-root .pwa-reader-toc { box-sizing: border-box; display: flex; flex: none; flex-direction: column; min-width: 0; min-height: 0; color: var(--pwa-secondary); }
+.pwa-root .pwa-reader-toc[data-layout="side"] { width: clamp(148px, 26%, 200px); padding: 4px max(12px, var(--pwa-safe-right)) max(var(--pwa-gutter), var(--pwa-safe-bottom)) 0; }
+.pwa-root .pwa-reader-toc-head { display: flex; flex-shrink: 0; align-items: center; min-height: var(--pwa-hit-target); padding-inline-start: 12px; font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-reader-toc-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.pwa-root .pwa-reader-toc-item { min-height: var(--pwa-hit-target); padding: 8px 12px; color: var(--pwa-soft-ink); font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); white-space: normal; overflow-wrap: anywhere; }
+.pwa-root .pwa-reader-toc-item { position: relative; display: block; width: 100%; min-height: var(--pwa-hit-target); padding: 8px 8px 8px 12px; border: 0; border-radius: var(--pwa-radius-md); background: transparent; color: var(--pwa-soft-ink); font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-align: start; overflow-wrap: anywhere; cursor: pointer; }
 .pwa-root .pwa-reader-toc-item[data-level="1"] { color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
-.pwa-root .pwa-reader-toc-item[data-level="2"] { padding-inline-start: 24px; }
-.pwa-root .pwa-reader-toc-item[data-level="3"] { padding-inline-start: 32px; }
-.pwa-root .pwa-reader-toc-item[data-reader-current="true"] { color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
-.pwa-root .pwa-reader-toc-notice { flex-shrink: 0; padding: 8px 12px 12px; border-top: var(--pwa-hairline) solid var(--pwa-separator); white-space: normal; overflow-wrap: anywhere; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-reader-toc[data-layout="side"] .pwa-reader-toc-item[data-level="2"] { padding-inline-start: calc(var(--pwa-space-sm) + var(--pwa-space-md)); }
+.pwa-root .pwa-reader-toc[data-layout="side"] .pwa-reader-toc-item[data-level="3"] { padding-inline-start: calc(2 * var(--pwa-space-sm) + var(--pwa-space-md)); }
+.pwa-root .pwa-reader-toc-item[aria-current] { color: var(--pwa-accent); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-reader-toc-item[aria-current]::before { position: absolute; content: ""; inset-block: 12px; inset-inline-start: 1px; width: 2px; border-radius: var(--pwa-radius-xs); background: currentColor; }
+.pwa-root .pwa-reader-toc-item:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
+@media (hover: hover) {
+  .pwa-root .pwa-reader-toc-item:hover { background: var(--pwa-hover); }
+}
+.pwa-root .pwa-reader-toc-item:active { background: var(--pwa-neutral-active); }
+.pwa-root .pwa-reader-toc-notice { flex-shrink: 0; padding: 8px 12px; border-top: var(--pwa-hairline) solid var(--pwa-separator); overflow-wrap: anywhere; font-size: var(--pwa-text-meta); }
+.pwa-root .pwa-reader-toc[data-layout="strip"] { order: -1; padding-inline: var(--pwa-safe-left) var(--pwa-safe-right); border-bottom: var(--pwa-hairline) solid var(--pwa-separator); }
+.pwa-root .pwa-reader-toc[data-layout="strip"] .pwa-reader-toc-head { display: none; }
+.pwa-root .pwa-reader-toc[data-layout="strip"] .pwa-reader-toc-scroll { display: flex; padding-inline: 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; touch-action: pan-x; }
+.pwa-root .pwa-reader-toc[data-layout="strip"] .pwa-reader-toc-item { flex: none; width: auto; max-width: 100%; padding: 0 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pwa-root .pwa-reader-toc[data-layout="strip"] .pwa-reader-toc-item[aria-current]::before { inset: auto 10px 0; width: auto; height: 2px; }

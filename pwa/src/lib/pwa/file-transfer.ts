@@ -278,7 +278,7 @@ export class FileTransferController {
     const blob = file.blob.slice(0, file.byte_length, mime);
     const url = this.urls.createObjectURL(blob);
     if (!this.isCurrent(task)) { this.urls.revokeObjectURL(url); return; }
-    const result: FileTransferResult = { blob, url, ...(text !== undefined ? { text } : {}) };
+    const result: FileTransferResult = { blob, url, sha256: file.sha256, ...(text !== undefined ? { text } : {}) };
     this.cache.commit(task.key, result);
     this.complete(task, { ...this.taskState(task), current, receivedBytes: file.byte_length, phase: "ready", result });
   }

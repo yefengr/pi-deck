@@ -1,15 +1,47 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ActionIcon, Menu } from "@mantine/core";
-import { List, X } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ActionIcon } from "@mantine/core";
+import { List } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
 import type { DocumentHeading } from "./file-text-content";
-import { pwaMotionShiftDisabled, usePwaMenuTransition, usePwaMotionDuration } from "./use-pwa-motion";
+import { pwaMotionShiftDisabled, usePwaMotionDuration } from "./use-pwa-motion";
 import { pwaSpringProgress } from "@/lib/ui/motion";
-import { useOutsideTapGuard } from "./use-outside-tap-guard";
 import "./reader-document.css";
 
 export type ReaderTocProps = { headings: readonly DocumentHeading[]; scroll: HTMLElement | null; partial?: boolean };
+
+const PREFERENCE_KEY = "pi-deck-reader-toc";
+const DEFAULT_OPEN_WIDTH = 640;
+const SIDE_LAYOUT_WIDTH = 540;
+// 源码视图和分屏／抽屉切换都复用当前阅读器的正文容器。
+const defaultsByBody = new WeakMap<HTMLElement, boolean>();
+
+function readPreference() {
+  try {
+    const stored = localStorage.getItem(PREFERENCE_KEY);
+    return stored === "open" ? true : stored === "closed" ? false : null;
+  } catch { return null; }
+}
+
+function useReaderTocLayout(body: HTMLElement | null) {
+  const [layout, setLayout] = useState<{ body: HTMLElement; side: boolean; defaultOpened: boolean }>();
+  useLayoutEffect(() => {
+    if (!body) return;
+    const measure = () => {
+      const width = body.closest(".pwa-tool-reader")?.getBoundingClientRect().width;
+      if (!width) return;
+      const defaultOpened = defaultsByBody.get(body) ?? (width >= DEFAULT_OPEN_WIDTH);
+      defaultsByBody.set(body, defaultOpened);
+      const side = width >= SIDE_LAYOUT_WIDTH;
+      setLayout(previous => previous?.body === body && previous.side === side ? previous : { body, side, defaultOpened });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [body]);
+  return layout?.body === body ? layout : undefined;
+}
 
 function headingElement(scroll: HTMLElement, id: string) {
   const element = scroll.ownerDocument.getElementById(id);
@@ -18,16 +50,19 @@ function headingElement(scroll: HTMLElement, id: string) {
 
 export function ReaderToc({ headings, scroll, partial = false }: ReaderTocProps) {
   const { t } = useI18n();
-  const transition = usePwaMenuTransition();
-  const middlewares = useFloatingSafeMiddlewares();
+  const tocId = useId();
+  const body = scroll?.parentElement ?? null;
+  const layout = useReaderTocLayout(headings.length >= 2 ? body : null);
   const scrollDuration = usePwaMotionDuration("--pwa-duration-scroll-latest");
-  useOutsideTapGuard();
-  const [opened, setOpened] = useState(false);
+  const [preference, setPreference] = useState(readPreference);
+  const opened = !!body && !!layout && (preference ?? layout.defaultOpened);
   const [active, setActive] = useState<string>();
   const glideFrame = useRef<number | null>(null);
+  const destination = useRef<{ id: string; top: number; headings: readonly DocumentHeading[] } | null>(null);
   const stopGlide = useCallback(() => {
     if (glideFrame.current !== null) cancelAnimationFrame(glideFrame.current);
     glideFrame.current = null;
+    destination.current = null;
   }, []);
   useEffect(() => {
     if (!scroll) return;
@@ -41,16 +76,23 @@ export function ReaderToc({ headings, scroll, partial = false }: ReaderTocProps)
       scroll.removeEventListener("pointerdown", stopGlide);
     };
   }, [scroll, stopGlide]);
-  const menuScroll = useRef<HTMLDivElement>(null);
+  const tocScroll = useRef<HTMLDivElement>(null);
   const updateActive = useCallback(() => {
-    if (!scroll) return;
+    if (!scroll || glideFrame.current !== null) return;
     const top = scroll.getBoundingClientRect().top + scroll.clientTop;
-    let current = headings[0]?.id;
-    for (const heading of headings) {
-      const target = headingElement(scroll, heading.id);
-      if (target && target.getBoundingClientRect().top <= top + 1) current = heading.id;
+    const target = destination.current;
+    if (target?.headings === headings && Math.abs(scroll.scrollTop - target.top) <= 1) {
+      // 末尾章节可能无法对齐顶边；只要刚跳到的标题还在正文视野内，就保持这一选择。
+      const targetTop = headingElement(scroll, target.id)?.getBoundingClientRect().top;
+      if (targetTop !== undefined && targetTop >= top - 1 && targetTop < top + scroll.clientHeight) return;
     }
-    setActive(current);
+    destination.current = null;
+    const atBottom = scroll.scrollTop > 0 && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 1;
+    const current = atBottom ? headings.at(-1) : headings.findLast(heading => {
+      const element = headingElement(scroll, heading.id);
+      return element && element.getBoundingClientRect().top <= top + 1;
+    });
+    setActive((current ?? headings[0])?.id);
   }, [scroll, headings]);
   useEffect(() => {
     if (!scroll) return;
@@ -61,20 +103,28 @@ export function ReaderToc({ headings, scroll, partial = false }: ReaderTocProps)
     if (scroll.firstElementChild) observer.observe(scroll.firstElementChild);
     return () => { cancelAnimationFrame(frame); scroll.removeEventListener("scroll", updateActive); observer.disconnect(); };
   }, [scroll, updateActive]);
-  const revealActive = useCallback(() => {
-    const container = menuScroll.current;
-    const selected = container?.querySelector<HTMLElement>('[data-reader-current="true"]');
-    if (!container || !selected) return;
-    const bounds = container.getBoundingClientRect();
-    const item = selected.getBoundingClientRect();
-    // 菜单进入时带缩放；视觉差值须还原成 scrollTop 使用的布局像素。
-    const dropdown = container.closest<HTMLElement>(".pwa-reader-toc")!;
-    const transform = getComputedStyle(dropdown).transform;
-    const scaleY = transform === "none" ? 1 : new DOMMatrixReadOnly(transform).m22;
-    if (item.top < bounds.top) container.scrollTop -= Math.ceil((bounds.top - item.top) / scaleY);
-    else if (item.bottom > bounds.bottom) container.scrollTop += Math.ceil((item.bottom - bounds.bottom) / scaleY);
-  }, []);
-  useLayoutEffect(() => { if (opened) revealActive(); }, [opened, active, revealActive]);
+  useLayoutEffect(() => {
+    const container = tocScroll.current;
+    const selected = container?.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!opened || !container || !selected) return;
+    const revealActive = () => {
+      const bounds = container.getBoundingClientRect();
+      const item = selected.getBoundingClientRect();
+      // 只移动目录自身，不让 scrollIntoView 带动阅读器或页面。
+      if (layout.side) {
+        if (item.top < bounds.top || item.height > bounds.height) container.scrollTop += Math.round(item.top - bounds.top);
+        else if (item.bottom > bounds.bottom) container.scrollTop += Math.ceil(item.bottom - bounds.bottom);
+      } else {
+        if (item.left < bounds.left) container.scrollLeft -= Math.ceil(bounds.left - item.left);
+        else if (item.right > bounds.right) container.scrollLeft += Math.ceil(item.right - bounds.right);
+      }
+    };
+    revealActive();
+    const observer = new ResizeObserver(revealActive);
+    observer.observe(container);
+    observer.observe(selected);
+    return () => observer.disconnect();
+  }, [opened, layout, active, headings]);
   if (headings.length < 2) return null;
   const jump = (heading: DocumentHeading) => {
     if (!scroll) return;
@@ -82,6 +132,7 @@ export function ReaderToc({ headings, scroll, partial = false }: ReaderTocProps)
     if (!target) return;
     const top = Math.max(0, Math.min(scroll.scrollHeight - scroll.clientHeight, scroll.scrollTop + target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientTop));
     stopGlide();
+    destination.current = { id: heading.id, top, headings };
     if (pwaMotionShiftDisabled(scroll) || scrollDuration <= 0) scroll.scrollTo({ top, behavior: "auto" });
     else {
       const from = scroll.scrollTop;
@@ -97,17 +148,22 @@ export function ReaderToc({ headings, scroll, partial = false }: ReaderTocProps)
     }
     setActive(heading.id);
   };
-  return <Menu opened={opened} onChange={setOpened} position="bottom-end" offset={8} width="min(320px, calc(100vw - 32px))"
-    withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-reader)" floatingStrategy="fixed"
-    middlewares={middlewares} transitionProps={transition} onEnterTransitionEnd={revealActive} returnFocus
-    clickOutsideEvents={["mousedown", "touchstart"]}>
-    <Menu.Target><ActionIcon className="pwa-icon-button" aria-label={t.files.contents} title={t.files.contents} onClick={updateActive}><List size={20} aria-hidden="true" /></ActionIcon></Menu.Target>
-    <Menu.Dropdown className="pwa-reader-toc pwa-menu-motion" inert={!opened} data-pwa-reader-overlay={opened || undefined} aria-label={t.files.contents}>
-      <div className="pwa-reader-toc-head"><span>{t.files.contents}</span><ActionIcon className="pwa-icon-button" aria-label={t.files.closeContents} title={t.files.closeContents} onClick={() => setOpened(false)}><X size={20} aria-hidden="true" /></ActionIcon></div>
-      <div ref={menuScroll} className="pwa-reader-toc-scroll">
-        {headings.map(heading => <Menu.Item key={heading.id} className="pwa-reader-toc-item" data-level={heading.level} data-reader-current={heading.id === active ? "true" : undefined} aria-current={heading.id === active ? "location" : undefined} onClick={() => jump(heading)}>{heading.text}</Menu.Item>)}
+  const toggle = () => {
+    const next = !opened;
+    setPreference(next);
+    try { localStorage.setItem(PREFERENCE_KEY, next ? "open" : "closed"); } catch { /* 当次开关仍可使用 */ }
+  };
+  return <>
+    <ActionIcon className="pwa-icon-button pwa-reader-toc-toggle" aria-label={t.files.contents} title={opened ? t.files.closeContents : t.files.contents}
+      aria-expanded={opened} aria-controls={opened ? tocId : undefined} onClick={toggle}><List size={20} aria-hidden="true" /></ActionIcon>
+    {opened ? createPortal(<nav id={tocId} className="pwa-reader-toc" data-layout={layout.side ? "side" : "strip"} aria-label={t.files.contents}>
+      <div className="pwa-reader-toc-head" aria-hidden="true">{t.files.contents}</div>
+      <div ref={tocScroll} className="pwa-reader-toc-scroll">
+        {headings.map(heading => <button key={heading.id} type="button" className="pwa-reader-toc-item" title={heading.text} data-level={heading.level}
+          data-reader-current={heading.id === active ? "true" : undefined} aria-current={heading.id === active ? "location" : undefined}
+          onClick={() => jump(heading)}>{heading.text}</button>)}
       </div>
-      {partial ? <Menu.Label className="pwa-reader-toc-notice">{t.files.partialContents}</Menu.Label> : null}
-    </Menu.Dropdown>
-  </Menu>;
+      {partial ? <div className="pwa-reader-toc-notice">{t.files.partialContents}</div> : null}
+    </nav>, body) : null}
+  </>;
 }
