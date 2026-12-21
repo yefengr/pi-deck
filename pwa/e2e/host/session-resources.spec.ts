@@ -48,7 +48,7 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     await expect(card).toBeVisible();
     await expect(page.locator(".pwa-message-list").getByText("local fixture", { exact: true })).toBeVisible();
     await card.click();
-    const reader = page.getByRole("dialog");
+    const reader = page.getByRole("region", { name, exact: true });
     await expect(reader).toContainText("Deck synthetic file");
     const save = reader.locator(`a[download="${name}"]`);
     await expect(save).toBeVisible();
@@ -56,7 +56,7 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     expect(download.suggestedFilename()).toBe(name);
     expect(readFileSync(await download.path())).toEqual(content);
     expect(wire.sent.map(inner).filter(frame => frame?.type === "file_attachment_open" || frame?.type === "file_read")).toHaveLength(0);
-    await page.keyboard.press("Escape");
+    await save.press("Escape");
     await expect(reader).toHaveCount(0);
     expect(world.inputs).toHaveLength(inputBaseline + 1);
     expect(world.inputs[inputBaseline].text).toContain("带附件的正式消息");

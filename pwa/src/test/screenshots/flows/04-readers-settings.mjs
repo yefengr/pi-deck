@@ -61,6 +61,16 @@ export async function runReadersSettings({ page, url, layout, step }) {
     await expectFrames("session", "requests", "tool_details_open");
     await expectFrames("session", "responses", "tool_details_chunk");
   });
+  if (!mobile) await step("分屏时临时查看会话状态", async () => {
+    await expect(root).toHaveAttribute("data-reader-split", "true");
+    await action(main.locator(".pwa-session-status-trigger"));
+    const status = page.locator(".pwa-session-status-drawer");
+    await expect(status).toBeVisible();
+    await expect.poll(() => status.evaluate(node => Math.round(node.getBoundingClientRect().right))).toBe(page.viewportSize().width);
+    await page.keyboard.press("Escape");
+    await expect(status).toHaveCount(0);
+    await expect(toolReader).toBeVisible();
+  });
   await step("关闭工具阅读器，回到同一会话", async () => {
     await action(page.getByRole("button", { name: "关闭工具详情", exact: true }));
     await expect(toolReader).toHaveCount(0);
@@ -83,6 +93,15 @@ export async function runReadersSettings({ page, url, layout, step }) {
     await action(fileReader.getByRole("button", { name: "放大", exact: true }));
     await expect(fileReader.getByRole("button", { name: "还原缩放" })).toHaveText("150%");
     await expect.poll(() => image.evaluate((element) => new DOMMatrix(getComputedStyle(element).transform).a)).toBe(1.5);
+  });
+  if (!mobile) await step("进入灯箱，退出后保留分屏缩放", async () => {
+    await action(fileReader.getByRole("button", { name: "全屏查看图片", exact: true }));
+    const lightbox = page.locator(".pwa-file-reader[data-image-reader]");
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox).not.toHaveAttribute("data-pwa-moving", "true");
+    await action(lightbox.getByRole("button", { name: "退出全屏", exact: true }));
+    await expect(lightbox).toHaveCount(0);
+    await expect(fileReader.getByRole("button", { name: "还原缩放" })).toHaveText("150%");
   });
   await step("关闭图片阅读器，回到同一会话", async () => {
     await action(fileReader.getByRole("button", { name: "关闭文件阅读器", exact: true }));

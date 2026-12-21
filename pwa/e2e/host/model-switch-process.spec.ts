@@ -120,8 +120,10 @@ for (const width of [1280, 390]) {
         const card = page.locator(".pwa-tool-card").filter({ hasText: path });
         await expect(card).toHaveAttribute("data-tool-status", "complete");
         await card.getByRole("button").click();
-        await expect(page.getByRole("dialog")).toContainText(output);
-        await page.keyboard.press("Escape");
+        const reader = page.getByRole(width === 390 ? "dialog" : "region", { name: path });
+        await expect(reader).toContainText(output);
+        await reader.getByRole("button", { name: "关闭工具详情", exact: true }).press("Escape");
+        await expect(reader).toHaveCount(0);
       }
       expect(pageErrors).toEqual([]);
 

@@ -107,6 +107,32 @@ async function saveAndVerify(page: Page, fileCard: Locator, file: Fixture, outpu
   expect(createHash("sha256").update(bytes).digest("hex")).toBe(file.sha256);
 }
 
+async function openImageReader(page: Page, layout: "desktop" | "mobile"): Promise<Locator> {
+  const name = "image.png";
+  const surfaces = page.locator(".pwa-file-reader");
+  await card(page, name).getByRole("button", { name: "View image", exact: true }).click();
+  const reader = surfaces.and(page.getByRole(layout === "desktop" ? "region" : "dialog", { name, exact: true }));
+  await expect(reader.getByRole("img", { name, exact: true })).toBeVisible();
+  await expect(surfaces).toHaveCount(1);
+  if (layout === "mobile") {
+    await expect(reader).toHaveAttribute("data-image-reader", "true");
+    await expect(page.locator("body")).toHaveAttribute("data-scroll-locked");
+  } else {
+    await expect(reader).not.toHaveAttribute("data-image-reader");
+    await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
+  }
+  return reader;
+}
+
+async function openImageFullscreen(page: Page, preview: Locator): Promise<Locator> {
+  await preview.getByRole("button", { name: "View image in fullscreen", exact: true }).click();
+  const dialog = page.locator(".pwa-file-reader[data-image-reader]").and(page.getByRole("dialog", { name: "image.png", exact: true }));
+  await expect(dialog.getByRole("img", { name: "image.png", exact: true })).toBeVisible();
+  await expect(page.locator(".pwa-file-reader")).toHaveCount(2);
+  await expect(page.locator("body")).toHaveAttribute("data-scroll-locked");
+  return dialog;
+}
+
 async function verifyVisuals(page: Page): Promise<void> {
   const directory = fileURLToPath(new URL("../../../.pi/tmp/screenshots/session-files/", import.meta.url));
   await mkdir(directory, { recursive: true });
@@ -121,20 +147,30 @@ async function verifyVisuals(page: Page): Promise<void> {
       await card(page, "image.png").scrollIntoViewIfNeeded();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await page.screenshot({ path: `${directory}/${layout}-${theme}-files.png`, animations: "disabled" });
-      for (const file of ["report-中文.md", "image.png"]) {
-        await card(page, file).getByRole("button", { name: file === "image.png" ? "View image" : "View", exact: true }).click();
-        const reader = file === "image.png"
-          ? page.getByRole("dialog", { name: file, exact: true })
-          : await expectTextReader(page);
-        await expect(reader).toBeVisible();
-        if (file === "image.png") await expect(reader.getByRole("img", { name: file, exact: true })).toBeVisible();
-        else await expect(reader.getByRole("heading", { name: "Published fixture report", exact: true })).toBeVisible();
+      await card(page, "report-中文.md").getByRole("button", { name: "View", exact: true }).click();
+      const text = await expectTextReader(page, layout === "desktop" ? "region" : "dialog");
+      await expect(text.getByRole("heading", { name: "Published fixture report", exact: true })).toBeVisible();
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: `${directory}/${layout}-${theme}-text.png`, animations: "disabled" });
+      await text.getByRole("button", { name: "Close file reader", exact: true }).click();
+      await waitForReaderHistoryClear(page);
+      await expect(page.locator(".pwa-file-reader-scroll")).toHaveCount(0);
+
+      const image = await openImageReader(page, layout);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      if (layout === "desktop") {
+        const fullscreen = await openImageFullscreen(page, image);
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-        await page.screenshot({ path: `${directory}/${layout}-${theme}-${file === "image.png" ? "image" : "text"}.png`, animations: "disabled" });
-        await reader.getByRole("button", { name: "Close file reader", exact: true }).click();
-        await waitForReaderHistoryClear(page);
-        await expect(page.locator(".pwa-file-reader-scroll, .pwa-file-image-stage")).toHaveCount(0);
+        await page.screenshot({ path: `${directory}/${layout}-${theme}-image.png`, animations: "disabled" });
+        await fullscreen.getByRole("button", { name: "Exit fullscreen", exact: true }).click();
+        await expect(fullscreen).toHaveCount(0);
+        await expect(image).toBeVisible();
+      } else {
+        await page.screenshot({ path: `${directory}/${layout}-${theme}-image.png`, animations: "disabled" });
       }
+      await image.getByRole("button", { name: "Close file reader", exact: true }).click();
+      await waitForReaderHistoryClear(page);
+      await expect(page.locator(".pwa-file-image-stage")).toHaveCount(0);
     }
   }
   await page.setViewportSize({ width: 1600, height: 900 });
@@ -159,7 +195,7 @@ async function verifyOwner(page: Page, files: Fixture[], testInfo: TestInfo, lab
 
   // 首次 View 点击须在异步获取后直接打开阅读器。
   await card(page, "report-中文.md").getByRole("button", { name: "View", exact: true }).click();
-  const reader = await expectTextReader(page);
+  const reader = await expectTextReader(page, "region");
   await expect(reader).toBeVisible({ timeout: 60_000 });
   await expect(reader.getByRole("heading", { name: "Published fixture report", exact: true })).toBeVisible();
   await expect(reader.locator("strong")).toHaveText("原名与原件");
@@ -168,10 +204,15 @@ async function verifyOwner(page: Page, files: Fixture[], testInfo: TestInfo, lab
   await waitForReaderHistoryClear(page);
   await expect(page.locator(".pwa-file-reader-scroll")).toHaveCount(0);
 
-  await card(page, "image.png").getByRole("button", { name: "View image", exact: true }).click();
-  const imageReader = page.getByRole("dialog", { name: "image.png", exact: true });
-  await expect(imageReader).toBeVisible();
-  await expect(imageReader.getByRole("img", { name: "image.png", exact: true })).toBeVisible();
+  const imageReader = await openImageReader(page, "desktop");
+  await imageReader.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect(imageReader.getByText("150%", { exact: true })).toBeVisible();
+  const fullscreen = await openImageFullscreen(page, imageReader);
+  await fullscreen.getByRole("button", { name: "Exit fullscreen", exact: true }).press("Escape");
+  await expect(fullscreen).toHaveCount(0);
+  await expect(imageReader.getByText("150%", { exact: true })).toBeVisible();
+  await expect(imageReader.getByRole("button", { name: "View image in fullscreen", exact: true })).toBeFocused();
+  await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
   await imageReader.getByRole("button", { name: "Close file reader", exact: true }).click();
   await waitForReaderHistoryClear(page);
   await expect(imageReader).toHaveCount(0);

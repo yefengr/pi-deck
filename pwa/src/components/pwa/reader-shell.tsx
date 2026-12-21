@@ -1,14 +1,15 @@
-import { useState, type ReactNode } from "react";
-import { ActionIcon, Drawer } from "@mantine/core";
+import { useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ActionIcon, Drawer, Transition } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { ChevronLeft, X } from "lucide-react";
 import { useSwipe } from "./use-swipe";
 import { useDrawerSwipeClose } from "./use-drawer-swipe-close";
-import { PWA_DRAWER_EASE, pwaDrawerTransitions, useDrawerMoving, usePwaMotionDuration } from "./use-pwa-motion";
-import { useReaderHistory } from "./use-reader-history";
-import { readerHasOverlay } from "./reader-shared";
-import "./tool-reader.css";
+import { PWA_DRAWER_EASE, pwaDrawerTransitions, pwaFadeTransition, useDrawerMoving, usePwaMotionDuration } from "./use-pwa-motion";
+import { ReaderLayoutContext } from "./reader-layout";
+import { useReaderSurface } from "./reader-session";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
+import "./tool-reader.css";
 
 type ReaderShellProps = {
   opened: boolean;
@@ -23,38 +24,110 @@ type ReaderShellProps = {
   describedBy?: string;
   actions?: ReactNode;
   children: ReactNode;
+  lightbox?: boolean;
+  secondary?: boolean;
+  covered?: boolean;
+  imageEnter?: boolean;
+  publicationId?: string;
+  attachmentId?: string;
+  onSurface?: (element: HTMLDivElement | null) => void;
 };
 
-/**
- * 工具与文本阅读器共用的右侧 Drawer：桌面 720px，移动全屏。
- * 打开时压入一条不改变 URL 的历史记录，系统返回或浏览器后退只关闭阅读器。
- */
-export function ReaderShell({ opened, onClose, onExitTransitionEnd, onEnterTransitionEnd, title, titleNode, closeLabel, historyKey, className = "", describedBy, actions, children }: ReaderShellProps) {
-  const duration = usePwaMotionDuration("--pwa-duration-drawer");
-  const exitDuration = usePwaMotionDuration("--pwa-duration-drawer-out");
-  const mobile = useMediaQuery(MOBILE_LAYOUT_QUERY) ?? false;
+/** Portal 目标不随布局变化。只移动承载节点，保留滚动容器、选中的源码视图和媒体手势状态。 */
+function useReaderMount(heading: string, onSurface: ReaderShellProps["onSurface"]) {
+  const [container] = useState(() => {
+    const element = document.createElement("div");
+    element.className = "pwa-reader-contents";
+    return element;
+  });
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
-  const requestClose = () => { if (!readerHasOverlay(surface)) onClose(); };
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const position = useRef<{ node: HTMLElement; top: number; left: number } | null>(null);
+  const attach = useCallback((next: HTMLDivElement | null) => {
+    if (next) {
+      next.append(container);
+      // Mantine 只为 Drawer.Title 自动设置标签；这里的标题与正文一起迁移。
+      next.setAttribute("aria-labelledby", heading);
+      const saved = position.current;
+      if (saved && container.contains(saved.node)) saved.node.scrollTo(saved.left, saved.top);
+      position.current = null;
+      const focus = previousFocus.current;
+      // Mantine 的焦点陷阱在下一任务才执行。让它也落到原控件，而不是把焦点拉回标题。
+      container.querySelector("[data-autofocus]")?.removeAttribute("data-autofocus");
+      const restore = focus && container.contains(focus) ? focus : null;
+      (restore ?? container.querySelector("h2"))?.setAttribute("data-autofocus", "");
+      restore?.focus({ preventScroll: true });
+      previousFocus.current = null;
+    } else {
+      const node = container.querySelector<HTMLElement>(".pwa-file-reader-scroll, .pwa-tool-reader-scroll");
+      if (node) position.current = { node, top: node.scrollTop, left: node.scrollLeft };
+      const focus = document.activeElement;
+      previousFocus.current = focus instanceof HTMLElement && container.contains(focus) ? focus : null;
+    }
+    setSurface(next);
+    onSurface?.(next);
+  }, [container, heading, onSurface]);
+  return { attach, container, surface };
+}
+
+export function ReaderShell({ opened, onClose, onExitTransitionEnd, onEnterTransitionEnd, title, titleNode, closeLabel, historyKey, className = "", describedBy, actions, children, lightbox, secondary = false, covered, imageEnter, publicationId, attachmentId, onSurface }: ReaderShellProps) {
+  const layout = useContext(ReaderLayoutContext);
+  const dock = layout?.split && !lightbox ? layout.target : null;
+  const mobile = useMediaQuery(MOBILE_LAYOUT_QUERY, undefined, { getInitialValueInEffect: false });
+  const heading = useId();
+  const { container, attach, surface } = useReaderMount(heading, onSurface);
+  const { close, instant, skipExit, resetSkipExit } = useReaderSurface(opened, historyKey, surface, onClose, secondary);
+  const duration = usePwaMotionDuration(lightbox ? imageEnter ? "--pwa-duration-image-in" : "--pwa-duration-fade" : dock ? "--pwa-duration-sidebar" : "--pwa-duration-drawer");
+  const out = usePwaMotionDuration(lightbox ? "--pwa-duration-image-out" : dock ? "--pwa-duration-fade" : "--pwa-duration-drawer-out");
   const motion = useDrawerMoving(opened);
-  const { instant, skipExit, resetSkipExit } = useReaderHistory({ opened, stateKey: historyKey, marker: true, onClose: requestClose, ignorePop: () => readerHasOverlay(surface) });
-  const { drag, canSwipe } = useDrawerSwipeClose({ surface, opened, direction: "right", requestClose, skipExit, resetSkipExit });
-  useSwipe(surface, { direction: "right", enabled: opened && mobile, onSwipe: requestClose, canSwipe, drag });
+  const { drag, canSwipe } = useDrawerSwipeClose({ surface, opened, direction: "right", requestClose: close, skipExit, resetSkipExit });
+  useSwipe(surface, { direction: "right", enabled: opened && mobile && !lightbox, onSwipe: close, canSwipe, drag });
   const enter = () => { motion.onEnterTransitionEnd(); onEnterTransitionEnd?.(); };
+  const previousDock = useRef(dock);
+  useLayoutEffect(() => {
+    if (previousDock.current === dock) return;
+    previousDock.current = dock;
+    // 断点切换可能中断 Transition，新的已打开表面不会补发进入回调。
+    if (opened) enter();
+    else if (motion.moving && surface) onExitTransitionEnd?.();
+  });
+  useLayoutEffect(() => {
+    if (!opened || !surface) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      if (dock && !surface.contains(document.activeElement)) return;
+      close();
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [opened, surface, dock, close]);
+  const file = className === "pwa-file-reader";
   const controls = <>{actions}
-    {mobile ? null : <ActionIcon className="pwa-icon-button pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={requestClose}><X size={20} /></ActionIcon>}
+    {mobile && !lightbox ? null : <ActionIcon className="pwa-icon-button pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={close}><X size={20} /></ActionIcon>}
   </>;
-  return <Drawer.Root opened={opened} onClose={requestClose} onEnterTransitionEnd={enter} onExitTransitionEnd={onExitTransitionEnd}
-      position="right" size={mobile ? "100%" : "var(--pwa-reader-drawer-width)"}
-      withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-reader)" trapFocus returnFocus={false}
-      transitionProps={{ transition: pwaDrawerTransitions.right, duration, exitDuration: instant ? 0 : exitDuration, timingFunction: PWA_DRAWER_EASE }}>
-      <Drawer.Overlay className="pwa-scrim" />
-      <Drawer.Content ref={setSurface} classNames={{ content: `pwa-tool-reader ${className}`.trim() }} data-pwa-moving={motion.moving || undefined} aria-describedby={describedBy}>
-        <header className={`pwa-topbar pwa-tool-reader-header${className === "pwa-file-reader" ? " pwa-file-reader-header" : ""}`}>
-          {mobile ? <ActionIcon className="pwa-icon-button pwa-topbar-back pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={requestClose}><ChevronLeft size={20} /></ActionIcon> : null}
-          <Drawer.Title className="pwa-tool-reader-title" tabIndex={-1} data-autofocus title={title} aria-label={title}>{titleNode ?? title}</Drawer.Title>
-          {className === "pwa-file-reader" ? controls : <div className="pwa-tool-reader-actions">{controls}</div>}
-        </header>
-        <div className={`pwa-tool-reader-body${className === "pwa-file-reader" ? " pwa-file-reader-body" : ""}`}>{children}</div>
-      </Drawer.Content>
-  </Drawer.Root>;
+  const props = {
+    "aria-labelledby": heading, "aria-describedby": describedBy, inert: covered || undefined,
+    "data-publication-id": publicationId, "data-attachment-id": attachmentId,
+    "data-pwa-moving": motion.moving || undefined, "data-image-reader": lightbox || undefined,
+  };
+  const classes = `pwa-tool-reader ${className}`.trim();
+  return <>
+    {dock ? createPortal(<Transition mounted={opened} transition={pwaFadeTransition} duration={duration} exitDuration={instant ? 0 : out} onEntered={enter} onExited={onExitTransitionEnd}>
+      {style => <div ref={attach} className={classes} role="region" tabIndex={-1} {...props} style={style} />}
+    </Transition>, dock) : <Drawer.Root opened={opened} onClose={close} onEnterTransitionEnd={enter} onExitTransitionEnd={onExitTransitionEnd}
+      position="right" size={mobile || lightbox ? "100%" : "var(--pwa-reader-drawer-width)"}
+      withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-reader)" trapFocus returnFocus={false} closeOnEscape={false}
+      transitionProps={{ transition: lightbox ? pwaFadeTransition : pwaDrawerTransitions.right, duration, exitDuration: instant ? 0 : out, timingFunction: PWA_DRAWER_EASE }}>
+      <Drawer.Overlay className={lightbox ? "pwa-scrim pwa-file-reader-overlay" : "pwa-scrim"} data-image-reader={lightbox || undefined} data-covered={covered || undefined} />
+      <Drawer.Content ref={attach} classNames={{ content: classes }} {...props} aria-label={title} />
+    </Drawer.Root>}
+    {opened || surface ? createPortal(<>
+      <header className={`pwa-topbar pwa-tool-reader-header${file ? " pwa-file-reader-header" : ""}`}>
+        {mobile && !lightbox ? <ActionIcon className="pwa-icon-button pwa-topbar-back pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={close}><ChevronLeft size={20} /></ActionIcon> : null}
+        <h2 id={heading} className="pwa-tool-reader-title" tabIndex={-1} title={title} aria-label={title}>{titleNode ?? title}</h2>
+        {file ? controls : <div className="pwa-tool-reader-actions">{controls}</div>}
+      </header>
+      <div className={`pwa-tool-reader-body${file ? " pwa-file-reader-body" : ""}`}>{children}</div>
+    </>, container) : null}
+  </>;
 }

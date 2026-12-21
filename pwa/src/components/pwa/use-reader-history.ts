@@ -51,7 +51,8 @@ export function useReaderHistory({ opened, stateKey, marker, onClose, ignorePop,
       pushed = true;
     }, 0);
     const onPopState = (event: PopStateEvent) => {
-      if (!pushed) return;
+      // 返回到自己的记录，说明被弹出的是上层（灯箱、状态抽屉或设置页）。
+      if (!pushed || event.state?.[stateKey] === marker || event.state?.piDeckSettings) return;
       if (ignorePopRef.current?.()) {
         // 上层叠层拥有本次返回：补回被弹出的阅读器记录，使关闭上层后的下一次 Back 仍只关闭阅读器，
         // 而不是直接离开页面。历史长度不变（消耗一条后重新压入一条）。

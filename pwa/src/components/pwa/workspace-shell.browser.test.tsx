@@ -299,7 +299,7 @@ test("aligns the sidebar bottom with the real composer card across safe areas an
       screen.getByRole("button", { name: "Open settings" }).element().focus();
       await userEvent.tab();
       expect(document.activeElement).toBe(separator);
-      await expect.poll(() => getComputedStyle(separator, "::before").boxShadow).toContain("rgb");
+      await expect.poll(() => getComputedStyle(separator, "::before").outlineStyle).toBe("solid");
       await userEvent.hover(separator);
       await expect.poll(() => getComputedStyle(separator, "::before").backgroundColor).toBe("rgba(0, 0, 0, 0)");
       document.querySelector(".pwa-root")!.setAttribute("data-sidebar-resizing", "");

@@ -24,17 +24,19 @@ export type WorkspaceTitleBarProps = {
   navigationExpanded: boolean;
   onOpenNavigation: (origin: HTMLButtonElement) => void;
   onOpenStatus?: () => void;
+  showStatusEntry?: boolean;
+  statusPercent?: string;
   statusExpanded?: boolean;
 };
 
 /**
- * 会话标题区：桌面首行沿用 48px 顶栏带并对齐右侧操作，会话名下方是项目名一行；
+ * 会话标题区：桌面首行与品牌行和右侧操作居中对齐，会话名下方是项目名一行；
  * 移动端菜单图标与会话名共同构成导航入口，会话优先模式下也显示项目行。
  */
-export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabel, sessionAction, chatMode = false, navigationNotice = false, navigationExpanded, onOpenNavigation, onOpenStatus, statusExpanded = false }: WorkspaceTitleBarProps) {
+export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabel, sessionAction, chatMode = false, navigationNotice = false, navigationExpanded, onOpenNavigation, onOpenStatus, showStatusEntry, statusPercent, statusExpanded = false }: WorkspaceTitleBarProps) {
   const { t } = useI18n();
-  // 按断点卸载入口及其 Portal，避免桌面留下隐藏焦点或重现已打开的信息层。
-  const showStatusEntry = useMediaQuery(chatMode ? CHAT_STATUS_DRAWER_QUERY : MOBILE_LAYOUT_QUERY);
+  // 正式工作区根据卡片状态决定是否显示；独立演示仍沿用原断点。
+  const fallbackStatusEntry = useMediaQuery(chatMode ? CHAT_STATUS_DRAWER_QUERY : MOBILE_LAYOUT_QUERY);
   // 入口自身的输入方式标记：已知普通触摸关闭后不残留焦点圆圈，其余输入仍走原生 :focus-visible。
   const navigationFocusRef = useNavigationFocusRing<HTMLButtonElement>();
   const description = typeof prefix === "string" ? prefix : prefix?.description;
@@ -68,7 +70,7 @@ export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabe
     <div className="pwa-title-bar-actions">
       {status}
       {sessionAction ? <WorkspaceSessionMenu actions={[sessionAction]} className="pwa-chat-top-menu" /> : null}
-      {showStatusEntry && onOpenStatus ? <ActionIcon type="button" className="pwa-session-status-trigger" onClick={onOpenStatus} aria-label={t.sessionStatus.title} aria-haspopup="dialog" aria-expanded={statusExpanded}><ChartPie size={20} /></ActionIcon> : null}
+      {(showStatusEntry ?? fallbackStatusEntry) && onOpenStatus ? <ActionIcon type="button" className="pwa-session-status-trigger" onClick={onOpenStatus} aria-label={t.sessionStatus.title} aria-description={statusPercent ? `${t.sessionStatus.occupied} ${statusPercent}` : undefined} aria-haspopup="dialog" aria-expanded={statusExpanded} data-context-percent={statusPercent ? "" : undefined}><ChartPie size={20} aria-hidden="true" />{statusPercent ? <span>{statusPercent}</span> : null}</ActionIcon> : null}
     </div>
   </header>;
 }

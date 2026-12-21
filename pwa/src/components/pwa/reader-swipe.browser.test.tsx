@@ -142,7 +142,8 @@ test("G4 top modal blocks a right swipe", async () => {
 });
 test("G4 CDP output child transfers capture and closes", async () => {
   const h = await toolHarness(false);
-  await touchDrag(touchOrigin(h.child, 40, 10), 110, 0);
+  // 跟手关闭以投影停点过半为准，不依赖 CDP 或并发测试下的瞬时速度。
+  await touchDrag(touchOrigin(h.child, 40, 10), 270, 0);
   await toolClosed(h);
 }, 15000);
 test("G4 CDP vertical drag scrolls without closing", async () => {
@@ -274,7 +275,7 @@ test("swiping the loading file link reader closed cancels the read and restores 
 
 test("G5 CDP Markdown child closes through the MessageList lifecycle", async () => {
   const h = await fileHarness({ text: "Body **child text**.", markdown: true, synthetic: false });
-  await touchDrag(touchOrigin(element(".pwa-file-markdown strong"), 10), 110, 0);
+  await touchDrag(touchOrigin(element(".pwa-file-markdown strong"), 10), 270, 0);
   await fileClosed(h);
 }, 15000);
 test("G5 CDP plain text vertical drag scrolls without closing", async () => {
@@ -303,7 +304,7 @@ test("G5 CDP fenced code scrolls horizontally inside its block without closing",
 }, 15000);
 test("G5 CDP body text next to a fenced code block still closes on right swipe", async () => {
   const h = await fileHarness({ text: codeText, markdown: true, synthetic: false });
-  await touchDrag(touchOrigin(element(".pwa-file-markdown strong"), 10), 110, 0);
+  await touchDrag(touchOrigin(element(".pwa-file-markdown strong"), 10), 270, 0);
   await fileClosed(h);
 }, 15000);
 test("G5 CDP native image capture handles pan and pinch without closing", async () => {

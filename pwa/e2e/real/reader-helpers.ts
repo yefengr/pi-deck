@@ -7,13 +7,14 @@ const WIDE = { width: 1600, height: 900 };
 const PHONE = { width: 390, height: 844 };
 
 export async function waitForReaderHistoryClear(page: Page): Promise<void> {
-  await expect.poll(() => page.evaluate(() => Boolean(history.state?.piDeckFileReader || history.state?.piDeckToolReader))).toBe(false);
+  await expect.poll(() => page.evaluate(() => Boolean(history.state?.piDeckFileReader || history.state?.piDeckToolReader || history.state?.piDeckLightbox))).toBe(false);
 }
 
-/** 工具与文本共用一个右侧 Drawer：桌面 720px、移动全屏，均有遮罩与 history。 */
-export async function expectTextReader(page: Page): Promise<Locator> {
-  const reader = page.getByRole("dialog", { name: FILE_NAME, exact: true });
+export async function expectTextReader(page: Page, role: "region" | "dialog"): Promise<Locator> {
+  const reader = page.locator(".pwa-file-reader").and(page.getByRole(role, { name: FILE_NAME, exact: true }));
   await expect(reader).toBeVisible();
+  if (role === "dialog") await expect(page.locator("body")).toHaveAttribute("data-scroll-locked");
+  else await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
   await expect(reader.getByRole("link", { name: "Save file", exact: true })).toBeVisible();
   await expect(page.locator(".pwa-work-panel, .pwa-work-panel-layout")).toHaveCount(0);
   return reader;
@@ -41,11 +42,11 @@ async function openStreamTool(page: Page, saved = false): Promise<Locator> {
   await expect(tool).toBeVisible();
   await tool.focus();
   await tool.click();
-  const panel = page.getByRole("dialog", { name: /^Run / });
+  const panel = page.locator(".pwa-tool-reader").and(page.getByRole("region", { name: /^Run / }));
   await expect(panel).toBeVisible();
   await expect(panel.locator(".pwa-tool-reader-scroll")).toBeVisible();
   await expect(panel.getByRole("button", { name: "Close tool details", exact: true })).toBeVisible();
-  await expect(page.locator("body")).toHaveAttribute("data-scroll-locked");
+  await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
   return panel;
 }
 
@@ -53,18 +54,26 @@ async function expectSameBody(body: ElementHandle<HTMLElement | SVGElement>): Pr
   expect(await body.evaluate(node => node.isConnected && document.querySelector(".pwa-tool-reader-scroll, .pwa-file-reader-scroll") === node)).toBe(true);
 }
 
-async function verifyPhoneBack(page: Page): Promise<void> {
+async function verifyPhoneBack(page: Page, panel: Locator): Promise<void> {
   const url = page.url();
+  const body = await panel.locator(".pwa-tool-reader-scroll").elementHandle();
+  const historyLength = await page.evaluate(() => history.length);
   await page.setViewportSize(PHONE);
-  const dialog = page.getByRole("dialog", { name: /^Run / });
+  const dialog = page.locator(".pwa-tool-reader").and(page.getByRole("dialog", { name: /^Run / }));
   await expect(dialog).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator("body")).toHaveAttribute("data-scroll-locked");
   await expect(dialog.locator(".pwa-reader-log")).toContainText("E2E stream complete");
+  await expectSameBody(body);
+  await body.dispose();
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
   await expect.poll(() => dialog.evaluate(node => Math.round(node.getBoundingClientRect().width))).toBe(PHONE.width);
   await expect.poll(() => page.evaluate(() => Boolean(history.state?.piDeckToolReader))).toBe(true);
   await page.evaluate(() => history.back());
   await waitForReaderHistoryClear(page);
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".pwa-tool-reader-scroll")).toHaveCount(0);
+  await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
   expect(page.url()).toBe(url);
   await expect(page.locator(".pwa-composer textarea")).toBeEditable();
   await page.setViewportSize(WIDE);
@@ -82,6 +91,7 @@ async function verifySavedHistory(page: Page, newDraft: string): Promise<void> {
   await expect(history).toBeVisible();
   await history.click();
   await expect(history).toHaveAttribute("aria-current", "true");
+  await expect(page.locator(".pwa-tool-reader")).toHaveCount(0);
   const composer = page.locator(".pwa-composer textarea");
   await expect(composer).toBeDisabled();
   await expect(page.getByText("This is a session saved in this browser. It's read-only.", { exact: true })).toBeVisible();
@@ -129,9 +139,6 @@ export async function verifyReaderDrawerLive(
   await expect(output).toContainText("E2E stream start");
   await expect(panel.locator(".pwa-tool-reader-status")).toHaveClass(/pwa-tool-status-running/);
   await expect(page.getByRole("button", { name: "Stop current task", exact: true })).toBeVisible();
-  // 抽屉为模态覆盖：对话被遮罩隔开，不能边读边输入。
-  await expect(page.locator("body")).toHaveAttribute("data-scroll-locked");
-  await expect(composer).not.toBeFocused();
   const body = await panel.locator(".pwa-tool-reader-scroll").elementHandle();
   if (!body) throw new Error("Streaming tool body is unavailable.");
   const ticks = (text: string) => Array.from(text.matchAll(/E2E stream tick (\d+)/g), match => Number(match[1]));
@@ -143,15 +150,22 @@ export async function verifyReaderDrawerLive(
   await expect(panel.locator(".pwa-tool-reader-status")).toHaveClass(/pwa-tool-status-complete/);
   await expect(page.locator(".pwa-turn-meta")).toHaveCount(completions + 1, { timeout: 60_000 });
   for (const owner of owners) await expect(owner.getByRole("button", { name: "Stop current task", exact: true })).toHaveCount(0);
-  await panel.getByRole("button", { name: "Close tool details", exact: true }).click();
-  await expect(page.locator(".pwa-tool-reader-scroll")).toHaveCount(0);
-  await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
+  // 宽桌面浏览工具详情时仍能输入和发送；输入框的 Escape 不关闭右栏。
   const draft = "E2E draft kept after reading the stream";
+  await composer.click();
   await composer.fill(draft);
+  await page.keyboard.press("Escape");
+  await expect(composer).toBeFocused();
+  await expect(panel).toBeVisible();
   await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expectDurableMessage(owners, draft);
+  await expectSameBody(body);
   await expect(composer).toHaveValue("");
+  expect(await originalComposer.evaluate(node => node.isConnected && document.querySelector(".pwa-composer textarea") === node)).toBe(true);
+  await panel.getByRole("button", { name: "Close tool details", exact: true }).click();
+  await expect(page.locator(".pwa-tool-reader-scroll")).toHaveCount(0);
+  await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
   const nextDraft = "E2E draft survives other Owner leaf";
   await composer.fill(nextDraft);
   await expect(otherOwner.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
@@ -163,29 +177,25 @@ export async function verifyReaderDrawerLive(
   await expect(otherOwner.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
   await otherOwner.getByRole("button", { name: "Send message", exact: true }).click();
   await expectDurableMessage(owners, "E2E second Owner advances leaf");
-  // leaf 推进只更新正文，不重建抽屉或阅读内容。
+  // leaf 推进只更新正文，不重建阅读内容。
   await expectSameBody(reopenedBody);
   await expect(reopened.locator(".pwa-reader-log")).toContainText("E2E stream complete");
-  await reopened.getByRole("button", { name: "Close tool details", exact: true }).click();
+  await reopened.getByRole("button", { name: "Close tool details", exact: true }).press("Escape");
   await expect(page.locator(".pwa-tool-reader-scroll")).toHaveCount(0);
   await expect(composer).toHaveValue(nextDraft);
   await fileCard(page).getByRole("button", { name: "View", exact: true }).click();
-  const textReader = await expectTextReader(page);
+  const textReader = await expectTextReader(page, "region");
   await expect(textReader.getByRole("heading", { name: "Published fixture report", exact: true })).toBeVisible();
   await expect(page.locator(".pwa-tool-reader-scroll")).toHaveCount(0);
   await textReader.getByRole("button", { name: "Close file reader", exact: true }).click();
   await waitForReaderHistoryClear(page);
   await expect(page.locator(".pwa-file-reader-scroll")).toHaveCount(0);
   await expect(composer).toHaveValue(nextDraft);
-  await openStreamTool(page);
-  await verifyPhoneBack(page);
+  await verifyPhoneBack(page, await openStreamTool(page));
   await expect(composer).toHaveValue(nextDraft);
   await openStreamTool(page);
   await expect(page.getByRole("button", { name: "Stop current task", exact: true })).toHaveCount(0);
-  // 抽屉为模态，切换到新会话前先结束阅读；切换后不应残留任何阅读器。
-  await page.getByRole("button", { name: "Close tool details", exact: true }).click();
-  await expect(page.locator(".pwa-tool-reader-scroll")).toHaveCount(0);
-  await waitForReaderHistoryClear(page);
+  // 保持分屏打开，真实会话变化本身必须清理阅读器。
   const fresh = await prepareNativeSession(sessionId);
   expect(fresh.sessionId).toBeTruthy();
   expect(fresh.sessionId).not.toBe(sessionId);

@@ -101,7 +101,8 @@ const linkedReady: PublishedFileViewState = { phase: "ready", receivedBytes: 6, 
 
 // 首帧已可访问，但按钮仍随抽屉移动；触发抽屉内操作前等面板停稳。
 async function waitForFileDrawer() {
-  await expect.poll(() => document.querySelector('.pwa-file-reader:not([data-pwa-moving])')).not.toBeNull();
+  // Mantine 的结束回调可能早于浏览器最后一帧；坐标测试还要等 CSS 位移真正结束。
+  await expect.poll(() => document.querySelector('.pwa-file-reader:not([data-pwa-moving])')?.getAnimations().length).toBe(0);
 }
 
 function deferredLoad() {
@@ -172,6 +173,28 @@ test("unchanged streaming text takes its formal block position, then opens and r
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
   expect(document.activeElement).toBe(button.element());
   expect(h.cancel).not.toHaveBeenCalled();
+  await h.screen.unmount();
+});
+
+test("a mobile link with unknown MIME becomes a lightbox in the same layer with just one Back", async () => {
+  await page.viewport(390, 844);
+  const h = await harness({ items: [linkedReply] });
+  const link = h.screen.getByRole("button", { name: "Linked file" });
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "opening", receivedBytes: 0 }));
+  await link.click();
+  await waitForFileDrawer();
+  const surface = h.screen.getByRole("dialog").element();
+  await expect.poll(() => history.state?.piDeckFileReader).toBe(true);
+  h.publish({ phase: "ready", receivedBytes: 100, fileName: "new.png", mimeType: "image/png", preview: imagePreview, url: blobUrl(imageBlob) });
+  await expect.element(h.screen.getByRole("img", { name: "new.png" })).toBeVisible();
+  expect([...document.querySelectorAll('[role="dialog"]')]).toEqual([surface]);
+  expect(surface.hasAttribute("data-image-reader")).toBe(true);
+  expect(document.querySelectorAll(".pwa-scrim")).toHaveLength(1);
+  expect(history.state?.piDeckLightbox).toBeUndefined();
+  history.back();
+  await expect.poll(() => surface.isConnected).toBe(false);
+  await expect.element(link).toHaveFocus();
+  expect(h.refreshReference).toHaveBeenCalledTimes(1);
   await h.screen.unmount();
 });
 
@@ -582,8 +605,10 @@ test("published Markdown shares document preview, original metadata, TOC and sav
   expect(Math.round(save.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
   (contents.element() as HTMLButtonElement).focus();
   await contents.click();
-  await expect.element(h.screen.getByRole("menuitem", { name: "Second", exact: true })).toBeVisible();
-  await userEvent.keyboard("{Escape}");
+  const chapter = h.screen.getByRole("button", { name: "Second", exact: true });
+  await chapter.click();
+  await expect.element(chapter).toBeVisible();
+  await contents.click();
   await expect.poll(() => document.querySelector(".pwa-reader-toc")).toBeNull();
   expect(document.activeElement).toBe(contents.element());
   expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
@@ -969,7 +994,7 @@ test("native Back closes the file reader before popstate returns without cancell
   await h.screen.getByRole("button", { name: "View", exact: true }).click();
   await expect.poll(() => window.history.state?.piDeckFileReader).toBeTruthy();
   // 注入 UA 信号但仍使用真实 React 与 Drawer；不模拟 Safari 的原生转场。
-  const popstate = new PopStateEvent("popstate", { state: window.history.state });
+  const popstate = new PopStateEvent("popstate", { state: null });
   Object.defineProperty(popstate, "hasUAVisualTransition", { value: true });
   window.dispatchEvent(popstate);
   expect(document.querySelector(".pwa-file-reader")).toBeNull();
@@ -1152,6 +1177,7 @@ async function openImageReader() {
   const picture = stage.querySelector("img")!;
   await expect.poll(() => picture.complete && picture.naturalWidth > 0).toBe(true);
   await expect.poll(() => document.querySelector(".pwa-published-image-transition")).toBeNull();
+  await waitForFileDrawer();
   const box = stage.getBoundingClientRect();
   return { h, stage, picture, x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
 }
@@ -1334,6 +1360,46 @@ async function imageReaderHarness() {
   return { ...h, source };
 }
 const imageClone = () => document.querySelector<HTMLImageElement>(".pwa-published-image-transition");
+
+test("the lightbox alone owns Back and outside taps over a narrow desktop preview", async () => {
+  await page.viewport(960, 844);
+  const h = await imageReaderHarness();
+  await userEvent.click(h.source);
+  await waitForFileDrawer();
+  const preview = document.querySelector<HTMLElement>(".pwa-file-reader")!;
+  const fullscreen = h.screen.getByRole("button", { name: "View image in fullscreen" });
+  await h.screen.getByRole("button", { name: "Zoom in" }).click();
+  for (const action of ["back", "outside"] as const) {
+    await fullscreen.click();
+    await expect.poll(() => history.state?.piDeckLightbox).toBe(true);
+    const overlay = document.querySelector<HTMLElement>(".pwa-file-reader[data-image-reader]")!;
+    await expect.poll(() => overlay.hasAttribute("data-pwa-moving")).toBe(false);
+    expect(preview.inert).toBe(true);
+    await expect.poll(() => [...document.querySelectorAll(".pwa-scrim")].filter(mask => getComputedStyle(mask).opacity !== "0").map(mask => mask.hasAttribute("data-image-reader"))).toEqual([true]);
+    if (action === "back") history.back();
+    else await userEvent.click(overlay.querySelector<HTMLElement>(".pwa-file-image-stage")!, { position: { x: 4, y: 4 } });
+    await expect.poll(() => overlay.isConnected).toBe(false);
+    await expect.poll(() => history.state?.piDeckLightbox).toBeUndefined();
+    expect(history.state?.piDeckFileReader).toBe(true);
+    expect(preview.inert).toBe(false);
+    expect(preview.textContent).toContain("150%");
+    await expect.element(fullscreen).toHaveFocus();
+  }
+  await fullscreen.click();
+  await expect.poll(() => history.state?.piDeckLightbox).toBe(true);
+  const lightbox = document.querySelector<HTMLElement>(".pwa-file-reader[data-image-reader]")!;
+  await expect.poll(() => lightbox.hasAttribute("data-pwa-moving")).toBe(false);
+  lightbox.querySelector<HTMLElement>(".pwa-tool-reader-close")!.focus();
+  expect(lightbox.contains(document.activeElement)).toBe(true);
+  await page.viewport(390, 844);
+  await expect.poll(() => history.state?.piDeckLightbox).toBeUndefined();
+  expect(document.querySelectorAll(".pwa-file-reader")).toHaveLength(1);
+  expect(preview.hasAttribute("data-image-reader")).toBe(true);
+  await expect.poll(() => preview.contains(document.activeElement)).toBe(true);
+  history.back();
+  await expect.poll(() => preview.isConnected).toBe(false);
+  await h.screen.unmount();
+});
 
 test("image source handoff owns one geometric layer and keeps pins until Drawer exit", async () => {
   await page.viewport(390, 844);

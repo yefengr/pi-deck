@@ -47,8 +47,16 @@
 .pwa-root .pwa-tool-output-image { display: block; width: auto; max-width: 100%; height: auto; object-fit: contain; object-position: left top; border-radius: var(--pwa-radius-lg); background: var(--pwa-panel); }
 .pwa-root .pwa-image-omitted { margin: 0; color: var(--pwa-secondary); font: var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); overflow-wrap: anywhere; }
 
-/* 工具详情阅读器：桌面右侧 720px Drawer，移动端全屏；输出不带行号、长行自动换行。
-   顶栏与正文同用主界面 bg，状态栏与主界面同色；桌面 Drawer 靠阴影与遮罩和主区分开。 */
+/* 同一份标题和正文随承载节点在分屏和 Drawer 间移动。 */
+.pwa-root .pwa-reader-contents { display: contents; }
+/* 网格从 0 展开时由停靠区裁切，正文按目标宽度排版，避免目录误判初始宽度和滚动锚点漂移。 */
+.pwa-root .pwa-reader-dock .pwa-tool-reader { --pwa-safe-right: 0px; flex: none; width: var(--pwa-reader-width); height: 100%; min-width: 0; box-shadow: none; }
+.pwa-root .pwa-reader-dock .pwa-tool-reader-header { min-height: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + var(--pwa-workspace-title-band)); padding-top: calc(var(--pwa-safe-top) + var(--pwa-float-inset)); padding-bottom: 0; }
+.pwa-root .pwa-reader-dock .pwa-tool-reader-scroll,
+.pwa-root .pwa-reader-dock .pwa-file-reader-scroll { padding-top: 0; }
+@media not all and (max-width: 767.98px) {
+  .pwa-root .pwa-tool-reader:not([data-image-reader]) { max-width: calc(100vw - var(--pwa-safe-left)); }
+}
 /* 阅读器在静止、滑入和跟手拖动期间均保持直角。 */
 .pwa-root .pwa-tool-reader { max-width: 100vw; display: flex; flex-direction: column; overflow: hidden; border-radius: 0; color: var(--pwa-ink); background: var(--pwa-bg); box-shadow: var(--pwa-shadow-modal); }
 /* 桌面右侧阅读器只贴右边缘，避让右安全区；移动全屏左右都贴边。 */
@@ -60,6 +68,7 @@
 .pwa-root .pwa-tool-reader-status.pwa-tool-status-complete > svg { color: var(--pwa-complete); }
 .pwa-root .pwa-tool-reader-actions { flex: 0 0 auto; display: flex; align-items: center; gap: var(--pwa-space-status); }
 .pwa-root .pwa-tool-reader-body { min-height: 0; display: flex; flex: 1 1 auto; flex-direction: column; padding: 0; overflow: hidden; }
+.pwa-root :is(.pwa-tool-reader-scroll, .pwa-file-reader-scroll) { overflow-anchor: none; }
 .pwa-root .pwa-tool-reader-scroll { min-width: 0; min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 16px calc(var(--pwa-gutter) + var(--pwa-safe-right)) max(var(--pwa-gutter), var(--pwa-safe-bottom)) var(--pwa-gutter); background: var(--pwa-bg); }
 .pwa-root .pwa-tool-reader-scroll > * + * { margin-top: 12px; }
 .pwa-root .pwa-thinking-reader-scroll { font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-mono); overflow-wrap: anywhere; }

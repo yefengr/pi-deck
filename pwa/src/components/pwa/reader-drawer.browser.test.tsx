@@ -18,6 +18,7 @@ import { PublishedFilesProvider, type PublishedFilesView } from "./published-fil
 import type { WorkspaceNavigationProps } from "./workspace-view";
 
 const navigation: WorkspaceNavigationProps = {
+  chat: { computerFilter: { deviceId: null, onChange() {} }, online: [], offline: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {}, onMoreSlots() {} },
   devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null,
   snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {},
 };
@@ -36,7 +37,7 @@ const initialItems = [tool("read", "read"), publication(), tool("check", "bash")
 const pin = vi.fn();
 const unpin = vi.fn();
 const send = vi.fn();
-type Controls = { top: () => void; append: () => void; changeScope: () => void; replaceSession: () => void; setRows: (items: TimelineViewItem[]) => void; setDetails: (details: ToolDetailsView) => void; ready: () => void; };
+type Controls = { stream: (rows: TimelineViewItem[]) => void; following: () => boolean; latest: () => void; top: () => void; append: () => void; changeScope: () => void; replaceSession: () => void; setRows: (items: TimelineViewItem[]) => void; setDetails: (details: ToolDetailsView) => void; ready: () => void; };
 function Harness({ controls, pending = false, details }: { controls: Ref<Controls>; pending?: boolean; details?: ToolDetailsView }) {
   const [draft, setDraft] = useState("");
   const [detailsView, setDetails] = useState(details);
@@ -57,6 +58,8 @@ function Harness({ controls, pending = false, details }: { controls: Ref<Control
     open: () => deferred.promise, cancel() {}, pin, unpin,
   }), [scopeToken, ready, url, deferred]);
   useImperativeHandle(controls, () => ({
+    stream: rows => { setItems(rows); viewport.receiveRealtimeOutput("live-output"); },
+    following: viewport.followingNow, latest: viewport.showLatest,
     top: () => setTop(true),
     append: () => setItems(previous => [...previous, tool("later", "grep")]),
     changeScope: () => setScope({}),
@@ -64,7 +67,7 @@ function Harness({ controls, pending = false, details }: { controls: Ref<Control
     setRows: setItems,
     setDetails,
     ready: () => { flushSync(() => setReady(true)); deferred.finish(); },
-  }), [deferred]);
+  }), [deferred, viewport]);
   const timeline = <PublishedFilesProvider value={view}><MessageList sourceKey={detailsView?.sourceKey} items={items} hasEarlier={false} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} onReadingChange={viewport.setReadingDetails} /></PublishedFilesProvider>;
   return <PwaAppShell runtimeNotice={null}><PwaWorkspaceLayout navigation={navigation} titleBar={{ title: "Reader drawer", prefix: "Pi Deck", showTitle: true }} toast={null} settingsRoute={{ open: false, origin: null, animate: false, change: 0 }} onOpenSettings={() => {}} onSettingsBack={() => {}} renderSettings={() => null} overlays={<Modal opened={top} onClose={() => setTop(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><Button onClick={() => setTop(false)}>Dismiss</Button></Modal>} closeBackgroundOverlay={close => close()}>
     {detailsView ? <ToolDetailsProvider value={detailsView}>{timeline}</ToolDetailsProvider> : timeline}
@@ -115,7 +118,9 @@ async function pushDetails(controller: ToolDetailsController, request: Extract<C
 beforeEach(async () => {
   localStorage.removeItem("pi-deck-sidebar-collapsed");
   pin.mockClear(); unpin.mockClear(); send.mockClear();
-  await page.viewport(1440, 1000);
+  localStorage.removeItem("pi-deck-reader-width");
+  // 960 − 280 小于两栏下限，保留覆盖式桌面抽屉的完整回归。
+  await page.viewport(960, 1000);
 });
 afterEach(async () => {
   await expect.poll(() => Boolean(history.state?.piDeckFileReader || history.state?.piDeckToolReader)).toBe(false);
@@ -239,7 +244,7 @@ test("summary selection changes immediately hide old content and retry uses only
   } finally { fixture.controller.cancel(); await screen.unmount(); }
 });
 
-test("desktop opens the reader as a 720px modal Drawer instead of a second column", async () => {
+test("narrow desktop keeps the 720px modal Drawer when two columns do not fit", async () => {
   const { screen } = await mount();
   const input = draft();
   await userEvent.fill(input, "Draft before opening");
@@ -311,24 +316,25 @@ test("appended output never takes over the open reader and the single reader kee
 });
 
 test("a late file result does not replace an open tool reader", async () => {
+  await page.viewport(1440, 900);
   const { screen, controls } = await mount(true);
-  // 获取中不会提前挂载阅读器；只有完成后的明确点击才展开。
+  // 获取进度就在分屏阅读器里。换项时立即释放旧 pin；迟到的原件只更新卡片。
   await screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.poll(() => reader(".pwa-reader-dock .pwa-file-reader")).not.toBeNull();
+  expect(pin).toHaveBeenCalledTimes(1);
   await openTool();
+  await expect.poll(() => unpin).toHaveBeenCalledTimes(1);
   flushSync(() => controls.current!.ready());
   await settle();
-  expect(dialog()?.querySelector("h2")?.getAttribute("aria-label")).toBe("Read read.txt");
-  expect(fileReader()).toBeNull();
-  // 可见文件卡片自持一份 pin；阅读器随点击才引用。
-  expect(pin).toHaveBeenCalledTimes(1);
-  await screen.getByRole("button", { name: "Close tool details", exact: true }).click();
-  await expect.poll(dialog).toBeNull();
+  expect(reader(".pwa-reader-dock h2")?.getAttribute("aria-label")).toBe("Read read.txt");
+  expect(reader(".pwa-file-reader")).toBeNull();
+  await expect.poll(() => pin).toHaveBeenCalledTimes(2);
   await screen.getByRole("button", { name: "View", exact: true }).click();
   await expect.poll(() => fileReader()?.querySelector("h1")?.textContent).toBe("Reading notes");
-  expect(pin).toHaveBeenCalledTimes(2);
+  expect(pin).toHaveBeenCalledTimes(3);
   await screen.getByRole("button", { name: "Close file reader", exact: true }).click();
-  await expect.poll(dialog).toBeNull();
-  await expect.poll(() => unpin).toHaveBeenCalledTimes(1);
+  await expect.poll(fileReader).toBeNull();
+  await expect.poll(() => unpin).toHaveBeenCalledTimes(2);
 });
 
 test("scope invalidation releases the text pin and switching session removes the reader", async () => {
@@ -407,20 +413,94 @@ test("mobile keeps the full-screen reader with a back arrow", async () => {
   await expect.poll(dialog).toBeNull();
 });
 
-test("sidebar collapse and container width never bring the second column back", async () => {
+test("wide desktop swaps content without another history entry, locks or a draft reset", async () => {
+  await page.viewport(1440, 900);
   const { screen } = await mount();
+  const input = draft();
+  await userEvent.fill(input, "Editing while reading");
   await openTool();
-  expect(Math.round(dialog()!.getBoundingClientRect().width)).toBe(720);
-  await screen.getByRole("button", { name: "Close tool details", exact: true }).click();
-  await expect.poll(dialog).toBeNull();
+  const dock = reader(".pwa-reader-dock")!;
+  expect(dock.contains(toolReader())).toBe(true);
+  expect(dock.clientWidth).toBe(680);
+  expect(dialog()).toBeNull();
+  expect(reader(".pwa-scrim")).toBeNull();
+  expect(scrollLocked()).toBe(false);
+  const historyLength = history.length;
+  await screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.poll(() => fileReader()?.querySelector("h1")?.textContent).toBe("Reading notes");
+  expect(dock.contains(fileReader())).toBe(true);
+  expect(toolReader()).toBeNull();
+  expect(draft()).toBe(input);
+  expect(input.value).toBe("Editing while reading");
+  input.focus();
+  await userEvent.keyboard("{Escape}");
+  expect(fileReader()).not.toBeNull();
+  const save = dock.querySelector<HTMLAnchorElement>("a[download]")!;
+  save.focus();
+  save.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape", isComposing: true }));
+  await settle();
+  expect(fileReader()).not.toBeNull();
+  expect(history.length).toBe(historyLength);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(fileReader).toBeNull();
+  expect(unpin).toHaveBeenCalledTimes(1);
+  expect(reader(".pwa-root")?.hasAttribute("data-sidebar-collapsed")).toBe(false);
+});
+
+test("a long document and live replies keep independent follow and review positions across a session switch", async () => {
+  await page.viewport(1440, 900);
+  const { screen, controls } = await mount();
+  const api = controls.current!;
+  await screen.getByRole("button", { name: "View", exact: true }).click();
+  await expect.poll(() => fileReader()?.querySelector("h1")?.textContent).toBe("Reading notes");
+  const list = reader(".pwa-message-list")!;
+  const body = fileReader()!;
+  body.scrollTop = 420;
+  const gap = () => list.scrollHeight - list.clientHeight - list.scrollTop;
+  const output = (count: number): TimelineViewItem => ({ kind: "partial", createdAt: 2, partial: {
+    ...base, protocol_version: 2, type: "timeline_partial", group_id: "live-output", partial_id: "live-output:assistant:0",
+    kind: "assistant", status: "delta", delta: Array.from({ length: count }, (_, index) => `Reply paragraph ${index}.`).join("\n\n"),
+  } });
+  const append = (count: number) => flushSync(() => api.stream([...initialItems, output(count)]));
+  expect(api.following()).toBe(true);
+  append(56);
+  await expect.poll(() => list.scrollHeight).toBeGreaterThan(list.clientHeight + 500);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  expect(body.scrollTop).toBe(420);
+  list.dispatchEvent(new WheelEvent("wheel", { deltaY: -500, bubbles: true }));
+  list.scrollTop -= 500;
+  list.dispatchEvent(new Event("scroll", { bubbles: true }));
+  await expect.poll(api.following).toBe(false);
+  const reviewing = list.scrollTop;
+  append(72);
+  await settle();
+  expect(list.scrollTop).toBeCloseTo(reviewing, 0);
+  expect(body.scrollTop).toBe(420);
+  api.latest();
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  expect(body.scrollTop).toBe(420);
+  flushSync(() => api.replaceSession());
+  await expect.poll(fileReader).toBeNull();
+  flushSync(() => api.setRows(initialItems));
+  await settle();
+  expect(reader(".pwa-tool-reader")).toBeNull();
+  expect(reader(".pwa-root")?.hasAttribute("data-reader-split")).toBe(false);
+  expect(unpin).toHaveBeenCalled();
+});
+
+test("manual sidebar collapse gives the reader room without changing the stored sidebar width", async () => {
+  const { screen } = await mount();
   await screen.getByRole("button", { name: "Collapse sidebar" }).click();
   await settle();
   await openTool();
-  expect(Math.round(dialog()!.getBoundingClientRect().width)).toBe(720);
-  await page.viewport(1100, 900);
+  const body = toolReader();
+  expect(dialog()).toBeNull();
+  expect(reader(".pwa-reader-dock")?.clientWidth).toBe(518);
+  await screen.getByRole("button", { name: "Expand sidebar" }).click();
+  await expect.poll(dialog).not.toBeNull();
   await settle();
-  expect(Math.round(dialog()!.getBoundingClientRect().width)).toBe(720);
-  expect(document.querySelector(".pwa-work-panel, .pwa-work-panel-layout")).toBeNull();
+  expect(dialog()?.clientWidth).toBe(720);
+  expect(toolReader()).toBe(body);
   await screen.getByRole("button", { name: "Close tool details", exact: true }).click();
   await expect.poll(dialog).toBeNull();
 });
@@ -453,11 +533,20 @@ test("viewport changes keep the same reader DOM, scroll and focused control", as
   expect(content.scrollTop).toBe(scroll);
   expect(document.activeElement).toBe(save);
   await page.viewport(1440, 1000);
+  await expect.poll(() => reader(".pwa-reader-dock")?.contains(content)).toBe(true);
+  await settle();
+  expect(dialog()).toBeNull();
+  expect(scrollLocked()).toBe(false);
+  expect(fileReader()).toBe(content);
+  expect(content.scrollTop).toBe(scroll);
+  expect(document.activeElement).toBe(save);
+  await page.viewport(960, 900);
+  await expect.poll(dialog).not.toBeNull();
   await settle();
   expect(fileReader()).toBe(content);
   expect(content.scrollTop).toBe(scroll);
   expect(document.activeElement).toBe(save);
   await screen.getByRole("button", { name: "Close file reader", exact: true }).click();
-  await expect.poll(dialog).toBeNull();
+  await expect.poll(fileReader).toBeNull();
   expect(unpin).toHaveBeenCalledTimes(1);
 });

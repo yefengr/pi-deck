@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, type MouseEvent } from "react";
 import { Lightbulb } from "lucide-react";
+import { useReaderTrigger } from "./reader-layout";
 
 import { useI18n } from "@/lib/i18n";
 import type { ThinkingEntry } from "@/lib/pwa/timeline-presentation";
@@ -59,6 +60,7 @@ type ThinkingProcessRowProps = {
 /** 思考明细共用一个单行阅读入口；只有空思考不提供入口。 */
 export function ThinkingProcessRow({ entry, status, headingInHead = false, onRead }: ThinkingProcessRowProps) {
   const { t } = useI18n();
+  const trigger = useReaderTrigger();
   const indicatorRef = useToolIndicatorRef(status === "running" && !headingInHead ? [entry.key] : NO_KEYS);
   const [previousInHead, setPreviousInHead] = useState(headingInHead);
   const [reveal, setReveal] = useState(false);
@@ -78,7 +80,7 @@ export function ThinkingProcessRow({ entry, status, headingInHead = false, onRea
   const read = (event: MouseEvent<HTMLButtonElement>) => onRead(event.currentTarget);
   return <div className="pwa-thinking-process-row" data-heading-in-head={headingInHead ? "" : undefined}>
     {hasText
-      ? <button className="pwa-thinking-process-row-action" type="button" aria-haspopup="dialog" aria-label={t.timeline.readThinking} onClick={read}>{body}</button>
+      ? <button className="pwa-thinking-process-row-action" type="button" {...trigger} aria-label={t.timeline.readThinking} onClick={read}>{body}</button>
       : !headingInHead && <div className="pwa-thinking-process-row-static">{body}</div>}
   </div>;
 }

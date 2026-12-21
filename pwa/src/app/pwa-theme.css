@@ -210,6 +210,10 @@
   /* 骨架屏保持轻微呼吸；运行点改为静态实心点，不再占用透明度档位。 */
   --pwa-opacity-breathe: 0.72;
   --pwa-tile-scrim: color-mix(in srgb, var(--pwa-panel) 32%, transparent);
+  --pwa-lightbox-scrim: #0A0B0DCC;
+  --pwa-lightbox-ink: #FFFFFF;
+  --pwa-lightbox-hover: color-mix(in srgb, var(--pwa-lightbox-ink) 12%, transparent);
+  --pwa-lightbox-active: color-mix(in srgb, var(--pwa-lightbox-ink) 20%, transparent);
   --pwa-tile-track: color-mix(in srgb, var(--pwa-ink) 48%, transparent);
   /* 会话内容接管骨架时的淡入起点；脚本副本 CONTENT_ENTER_OPACITY 由 pwa-script-token-guard 校验同值。 */
   --pwa-opacity-enter: 0.32;

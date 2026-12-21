@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
+import { enableTouch, resetTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { FileTextContent, type DocumentHeading } from "./file-text-content";
 import { ReaderDocument } from "./reader-document";
@@ -11,6 +12,8 @@ import { MarkdownContent } from "./timeline-content";
 import "./published-files.css";
 
 const markdown = '# Same\n\n## Same\n\n```md\n# fake\n```\n\nSetext\n---\n\n### **Strong** `code` [link](https://example.test)\n\n#### excluded';
+const tocPreferenceKey = "pi-deck-reader-toc";
+afterEach(() => localStorage.removeItem(tocPreferenceKey));
 
 test("rendered heading descriptors match actual targets, including duplicates and setext headings", async () => {
   const onHeadings = vi.fn();
@@ -296,57 +299,86 @@ async function tocHarness(text: string, partial = false) {
     const [scroll, setScroll] = useState<HTMLDivElement | null>(null);
     const [headings, setHeadings] = useState<readonly DocumentHeading[]>([]);
     const [preview, setPreview] = useState(false);
-    return <><button onClick={() => setOpened(true)}>Open document</button><ReaderShell opened={opened} onClose={() => setOpened(false)} onEnterTransitionEnd={() => setEntered(true)} title="Document fixture" closeLabel="Close document" historyKey="readerDocumentTest" actions={preview ? <ReaderToc headings={headings} scroll={scroll} partial={partial} /> : null}>
+    return <><button onClick={() => setOpened(true)}>Open document</button><ReaderShell opened={opened} onClose={() => setOpened(false)} onEnterTransitionEnd={() => setEntered(true)} title="Document fixture" closeLabel="Close document" historyKey="readerDocumentTest" className="pwa-file-reader" actions={preview ? <ReaderToc headings={headings} scroll={scroll} partial={partial} /> : null}>
       {entered ? <div ref={setScroll} className="pwa-file-reader-scroll"><ReaderDocument text={text} markdown partial={partial} initialSource={false} onHeadings={setHeadings} onPreviewChange={setPreview} /></div> : null}
     </ReaderShell></>;
   }
   const screen = await renderPwa(<Harness />);
   await screen.getByRole("button", { name: "Open document" }).click();
-  await expect.element(screen.getByRole("dialog", { name: "Document fixture", exact: true })).toBeVisible();
+  const dialog = screen.getByRole("dialog", { name: "Document fixture", exact: true });
+  await expect.element(dialog).toBeVisible();
   await expect.poll(() => document.querySelector(".pwa-file-markdown")).not.toBeNull();
   const close = async () => {
-    await screen.getByRole("button", { name: "Close document", exact: true }).click();
+    if (dialog.query()) await screen.getByRole("button", { name: "Close document", exact: true }).click();
     await expect.poll(() => window.history.state?.readerDocumentTest).toBeFalsy();
-    await expect.element(screen.getByRole("dialog", { name: "Document fixture", exact: true })).not.toBeInTheDocument();
+    await expect.element(dialog).not.toBeInTheDocument();
     await screen.unmount();
   };
-  return { screen, close };
+  return { screen, close, dialog };
 }
 
 test("TOC needs two rendered headings and disappears in source", async () => {
   const h = await tocHarness("# One\n\n```md\n## fake\n```\n\n#### deep");
   expect(h.screen.getByRole("button", { name: "Contents", exact: true }).query()).toBeNull();
   await h.close();
+  localStorage.setItem(tocPreferenceKey, "open");
   const next = await tocHarness("# One\n\n## Two");
-  await expect.element(next.screen.getByRole("button", { name: "Contents", exact: true })).toBeVisible();
-  await next.screen.getByRole("button", { name: "Source", exact: true }).click();
-  await expect.element(next.screen.getByRole("button", { name: "Contents", exact: true })).not.toBeInTheDocument();
-  await next.close();
+  try {
+    const trigger = next.screen.getByRole("button", { name: "Contents", exact: true });
+    const navigation = next.screen.getByRole("navigation", { name: "Contents" });
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(navigation).toBeVisible();
+    await next.screen.getByRole("button", { name: "Source", exact: true }).click();
+    await expect.element(trigger).not.toBeInTheDocument();
+    await expect.element(navigation).not.toBeInTheDocument();
+    const doc = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
+    expect(doc.clientWidth).toBe(doc.parentElement!.clientWidth);
+    await next.screen.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(navigation).toBeVisible();
+  } finally {
+    await next.close();
+  }
 });
 
-test.each([320, 390, 1280].flatMap(width => (["standard", "large", "xlarge"] as const).map(size => ({ width, size }))))("TOC keeps the confirmed width, title and close action at $width / $size", async ({ width, size }) => {
+test.each([320, 390, 1280].flatMap(width => (["standard", "large", "xlarge"] as const).map(size => ({ width, size }))))("TOC lays out and toggles inside the drawer at $width / $size", async ({ width, size }) => {
   await page.viewport(width, 740);
   setTextSize(size);
   const h = await tocHarness("# First\n\n## Second");
   try {
+    const wide = width >= 640;
     const trigger = h.screen.getByRole("button", { name: "Contents", exact: true });
-    (trigger.element() as HTMLButtonElement).focus();
-    await trigger.click();
-    await expect.poll(() => document.querySelector(".pwa-reader-toc") && getComputedStyle(document.querySelector(".pwa-reader-toc")!).opacity).toBe("1");
-    const panel = document.querySelector<HTMLElement>(".pwa-reader-toc")!;
-    await expect.poll(() => panel.getAnimations().length).toBe(0);
-    expect(Math.round(panel.getBoundingClientRect().width)).toBe(Math.min(320, width - 32));
-    expect(panel.querySelector(".pwa-reader-toc-head span")?.textContent).toBe("Contents");
+    await expect.element(trigger).toHaveAttribute("aria-expanded", String(wide));
+    const button = trigger.element() as HTMLButtonElement;
+    expect(Math.round(button.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
+    expect(Math.round(button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    button.focus();
+    if (!wide) await userEvent.keyboard("{Enter}");
+    const navigation = h.dialog.getByRole("navigation", { name: "Contents" });
+    await expect.element(navigation).toHaveAttribute("data-layout", wide ? "side" : "strip");
+    const panel = navigation.element();
+    expect(button.getAttribute("aria-controls")).toBe(panel.id);
+    expect(panel.hasAttribute("data-pwa-reader-overlay")).toBe(false);
+    const doc = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
+    expect(panel.parentElement).toBe(doc.parentElement);
+    expect(panel.querySelector(".pwa-reader-toc-head")?.textContent).toBe("Contents");
     const item = panel.querySelector<HTMLElement>(".pwa-reader-toc-item")!;
     expect(getComputedStyle(item).fontSize).toBe(getComputedStyle(panel).getPropertyValue("--pwa-text-body").trim());
     expect(Math.round(Number.parseFloat(getComputedStyle(item).lineHeight))).toBe(Math.round(Number.parseFloat(getComputedStyle(item).fontSize) * 1.4));
-    const close = h.screen.getByRole("button", { name: "Close contents", exact: true });
-    expect(Math.round(close.element().getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
-    expect(Math.round(close.element().getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
-    await close.click();
-    await expect.poll(() => document.querySelector(".pwa-reader-toc")).toBeNull();
-    expect(document.activeElement).toBe(trigger.element());
-    await expect.element(h.screen.getByRole("dialog", { name: "Document fixture", exact: true })).toBeVisible();
+    expect(Math.round(item.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    const navRect = panel.getBoundingClientRect();
+    const docRect = doc.getBoundingClientRect();
+    if (wide) {
+      expect(Math.round(navRect.left)).toBe(Math.round(docRect.right));
+      expect(Math.round(navRect.top)).toBe(Math.round(docRect.top));
+    } else {
+      expect(Math.round(navRect.bottom)).toBe(Math.round(docRect.top));
+      expect(Math.round(navRect.width)).toBe(Math.round(docRect.width));
+    }
+    await userEvent.keyboard("{Enter}");
+    await expect.element(navigation).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(button);
+    await expect.element(h.dialog).toBeVisible();
   } finally {
     await h.close();
     localStorage.removeItem(TEXT_SIZE_STORAGE_KEY);
@@ -355,74 +387,91 @@ test.each([320, 390, 1280].flatMap(width => (["standard", "large", "xlarge"] as 
   }
 });
 
-test("system Back while TOC is open preserves the reader history and reading surface", async () => {
+test.each(["Back", "Escape"])("%s closes the drawer in one step even while the TOC is open", async action => {
+  localStorage.setItem(tocPreferenceKey, "open");
   const h = await tocHarness("# First\n\n## Second");
-  const trigger = h.screen.getByRole("button", { name: "Contents", exact: true });
-  await trigger.click();
-  await expect.poll(() => document.querySelector("[data-pwa-reader-overlay]")).not.toBeNull();
-  const popped = vi.fn();
-  window.addEventListener("popstate", popped);
-  window.history.back();
-  await expect.poll(() => popped.mock.calls.length).toBeGreaterThan(0);
-  await expect.poll(() => history.state?.readerDocumentTest).toBeTruthy();
-  await expect.element(h.screen.getByRole("dialog", { name: "Document fixture", exact: true })).toBeVisible();
-  window.removeEventListener("popstate", popped);
-  await userEvent.keyboard("{Escape}");
-  await expect.poll(() => document.querySelector(".pwa-reader-toc")).toBeNull();
-  await h.close();
+  try {
+    const chapter = h.dialog.getByRole("button", { name: "Second", exact: true });
+    await expect.element(chapter).toBeVisible();
+    (chapter.element() as HTMLButtonElement).focus();
+    expect(history.state?.readerDocumentTest).toBeTruthy();
+    if (action === "Back") window.history.back();
+    else await userEvent.keyboard("{Escape}");
+    await expect.element(h.dialog).not.toBeInTheDocument();
+    await expect.poll(() => history.state?.readerDocumentTest).toBeFalsy();
+    expect(localStorage.getItem(tocPreferenceKey)).toBe("open");
+  } finally {
+    await h.close();
+  }
 });
 
-test.each([null, 0.75, "none"] as const)("TOC owns its scroll, preserves URL/history, jumps only within the reader and reveals the current chapter (scale=%s)", async scale => {
-  await page.viewport(390, 740);
-  const longTitle = "A long chapter title with enough words to wrap over multiple lines on a narrow phone viewport";
-  const text = Array.from({ length: 36 }, (_, index) => `## Chapter ${index} ${longTitle}\n\n${"Paragraph content. ".repeat(30)}`).join("\n\n");
-  const h = await tocHarness(text, true);
+const longTitle = "A long chapter title with enough words to wrap over multiple lines on a narrow phone viewport";
+const longDocument = Array.from({ length: 36 }, (_, index) => `## Chapter ${index} ${longTitle}\n\n${"Paragraph content. ".repeat(30)}`).join("\n\n");
+
+test.each([390, 1280])("TOC stays open and reveals the current chapter without scrolling the page at width %s", async width => {
+  const side = width >= 540;
+  await page.viewport(width, 740);
+  localStorage.setItem(tocPreferenceKey, "open");
+  const h = await tocHarness(longDocument, true);
   const url = location.href;
   const state = history.state;
+  const historyLength = history.length;
   const backgroundY = window.scrollY;
-  const trigger = h.screen.getByRole("button", { name: "Contents", exact: true });
-  (trigger.element() as HTMLButtonElement).focus();
-  await trigger.click();
-  await expect.poll(() => document.querySelector(".pwa-reader-toc")?.getAttribute("data-pwa-reader-overlay")).toBe("true");
-  await expect.poll(() => getComputedStyle(document.querySelector(".pwa-reader-toc")!).opacity).toBe("1");
-  const panel = document.querySelector<HTMLElement>(".pwa-reader-toc")!;
-  expect(panel.closest(".pwa-root")).not.toBeNull();
-  const list = panel.querySelector<HTMLElement>(".pwa-reader-toc-scroll")!;
-  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
-  expect(panel.querySelector(".pwa-reader-toc-notice")?.textContent).toBeTruthy();
-  await h.screen.getByRole("menuitem", { name: `Chapter 18 ${longTitle}`, exact: true }).click();
-  await expect.poll(() => document.querySelector(".pwa-reader-toc")).toBeNull();
-  await expect.poll(() => document.querySelector(".pwa-file-reader-scroll")!.scrollTop).toBeGreaterThan(0);
-  // 等定位完成后重开，当前章节应在目录自身可见范围内。
-  await expect.poll(() => {
-    const scroll = document.querySelector(".pwa-file-reader-scroll")!;
-    const target = [...scroll.querySelectorAll("h2")][18];
-    return Math.round(target.getBoundingClientRect().top - scroll.getBoundingClientRect().top);
-  }).toBe(0);
-  // 固定菜单进入期的缩放，放大视觉坐标与 scrollTop 布局坐标的差异。
-  const enteringStyle = document.createElement("style");
-  enteringStyle.textContent = scale === null ? "" : `.pwa-reader-toc { transform: ${scale === "none" ? "none" : `scale(${scale})`} !important; }`;
-  document.head.append(enteringStyle);
   try {
-    await trigger.click();
-    await expect.poll(() => getComputedStyle(document.querySelector(".pwa-reader-toc")!).opacity).toBe("1");
-    await expect.poll(() => document.querySelector(".pwa-reader-toc")!.getAnimations().length).toBe(0);
+    const navigation = h.dialog.getByRole("navigation", { name: "Contents" });
+    await expect.element(navigation).toBeVisible();
+    const list = navigation.element().querySelector<HTMLElement>(".pwa-reader-toc-scroll")!;
+    expect(side ? list.scrollHeight > list.clientHeight : list.scrollWidth > list.clientWidth).toBe(true);
+    expect(navigation.element().querySelector(".pwa-reader-toc-notice")?.textContent).toContain("preview");
+    const scroll = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
+    const initial = navigation.getByRole("button", { name: `Chapter 0 ${longTitle}`, exact: true });
+    await expect.element(initial).toHaveAttribute("aria-current", "location");
+    const heading = (index: number) => scroll.querySelectorAll("h2")[index];
+    const chapter = (index: number) => navigation.getByRole("button", { name: `Chapter ${index} ${longTitle}`, exact: true });
+    // 正文独立滚动时，远处的当前章节应自动滚进目录视野。
+    scroll.scrollTop += heading(18).getBoundingClientRect().top - scroll.getBoundingClientRect().top + 1;
+    await expect.element(chapter(18)).toHaveAttribute("aria-current", "location");
+    const bounds = list.getBoundingClientRect();
+    const item = chapter(18).element().getBoundingClientRect();
+    expect(Math.round(side ? item.top : item.left)).toBeGreaterThanOrEqual(Math.round(side ? bounds.top : bounds.left));
+    expect(Math.round(side ? item.bottom : item.right)).toBeLessThanOrEqual(Math.round(side ? bounds.bottom : bounds.right));
+    await chapter(22).click();
+    await expect.poll(() => Math.abs(heading(22).getBoundingClientRect().top - scroll.getBoundingClientRect().top)).toBeLessThanOrEqual(1);
+    await expect.element(chapter(22)).toHaveAttribute("aria-current", "location");
+    await expect.element(navigation).toBeVisible();
+    await h.dialog.getByRole("heading", { name: `Chapter 22 ${longTitle}`, exact: true }).click();
+    await expect.element(navigation).toBeVisible();
+    expect(location.href).toBe(url);
+    expect(history.state).toEqual(state);
+    expect(history.length).toBe(historyLength);
+    expect(window.scrollY).toBe(backgroundY);
   } finally {
-    enteringStyle.remove();
+    await h.close();
+    await page.viewport(1280, 900);
   }
-  await expect.poll(() => document.querySelector(".pwa-reader-toc")!.getAnimations().length).toBe(0);
-  const selected = document.querySelector<HTMLElement>('[data-reader-current="true"]')!;
-  expect(selected.textContent).toBe(`Chapter 18 ${longTitle}`);
-  const bounds = document.querySelector(".pwa-reader-toc-scroll")!.getBoundingClientRect();
-  expect(Math.round(selected.getBoundingClientRect().top)).toBeGreaterThanOrEqual(Math.round(bounds.top));
-  expect(Math.round(selected.getBoundingClientRect().bottom)).toBeLessThanOrEqual(Math.round(bounds.bottom));
-  expect(location.href).toBe(url);
-  expect(history.state).toEqual(state);
-  expect(window.scrollY).toBe(backgroundY);
-  await userEvent.keyboard("{Escape}");
-  await expect.poll(() => document.querySelector(".pwa-reader-toc")).toBeNull();
-  await expect.element(h.screen.getByRole("dialog", { name: "Document fixture", exact: true })).toBeVisible();
-  expect(document.activeElement).toBe(trigger.element());
-  await h.close();
-  await page.viewport(1280, 900);
+});
+
+test("mobile chapter strip takes a horizontal touch drag without dismissing or scrolling the drawer", async () => {
+  await page.viewport(390, 740);
+  localStorage.setItem(tocPreferenceKey, "open");
+  const h = await tocHarness(longDocument);
+  try {
+    const navigation = h.dialog.getByRole("navigation", { name: "Contents" });
+    await expect.element(navigation).toHaveAttribute("data-layout", "strip");
+    const list = navigation.element().querySelector<HTMLElement>(".pwa-reader-toc-scroll")!;
+    const scroll = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
+    await enableTouch();
+    await touchDrag(touchOrigin(list, 290), -190, 0);
+    await expect.poll(() => list.scrollLeft).toBeGreaterThan(30);
+    const beforeRight = list.scrollLeft;
+    await touchDrag(touchOrigin(list, 55), 280, 0);
+    await expect.poll(() => list.scrollLeft).toBeLessThan(beforeRight);
+    await expect.element(h.dialog).toBeVisible();
+    expect(h.dialog.element().hasAttribute("data-pwa-dragging")).toBe(false);
+    expect(scroll.scrollTop).toBe(0);
+  } finally {
+    await resetTouch();
+    await h.close();
+    await page.viewport(1280, 900);
+  }
 });

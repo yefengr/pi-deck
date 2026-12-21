@@ -4,6 +4,7 @@ import { Download, FileText, Image as ImageIcon, RefreshCw, X } from "lucide-rea
 import { FILE_AUTO_IMAGE_BYTES, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
 import type { FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { useI18n } from "@/lib/i18n";
+import { useReaderTrigger } from "./reader-layout";
 import { fileSaveName } from "@/lib/pwa/file-preview";
 import { usePublishedFilesView } from "./published-files-context";
 import "./published-files.css";
@@ -32,6 +33,7 @@ function useFileVisibility() {
 
 export function PublishedFile({ file, live, onRead, timelineKey }: { file: PublishedFileDescriptor; live: boolean; onRead: PublishedFileRead; timelineKey?: string }) {
   const { t, format } = useI18n();
+  const trigger = useReaderTrigger();
   const files = usePublishedFilesView();
   const scope = files?.scopeToken;
   const state = live ? files?.getState(file.publication_id) : undefined;
@@ -139,12 +141,12 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
     </Info>
   </>;
   return <article ref={root} className={`pwa-published-file${image ? " is-image" : ""}`} data-publication-id={file.publication_id} data-viewport-row={timelineKey}>
-    {image && previewable && canRead ? <button type="button" className={`pwa-published-image${imageUrl ? "" : " pwa-published-placeholder"}`} onClick={read} aria-label={t.files.viewImage} title={name} aria-haspopup="dialog">
+    {image && previewable && canRead ? <button type="button" className={`pwa-published-image${imageUrl ? "" : " pwa-published-placeholder"}`} onClick={read} aria-label={t.files.viewImage} title={name} {...trigger}>
       {imageUrl ? <img src={imageUrl} alt={name} onError={() => setDecodeFailure(imageUrl)} /> : <>
         <ImageIcon size={24} aria-hidden="true" /><span className={imageBroken || failed ? "pwa-published-error" : undefined}>{imageBroken ? t.files.decodeError : failed ? errorText : size > FILE_AUTO_IMAGE_BYTES ? t.files.largeImage : t.files.imagePending}</span>
       </>}
     </button> : null}
-    {previewable && canRead ? <UnstyledButton type="button" className="pwa-published-row" onClick={read} aria-label={t.files.view} title={name} aria-haspopup="dialog">{row}</UnstyledButton> : <div className="pwa-published-row">
+    {previewable && canRead ? <UnstyledButton type="button" className="pwa-published-row" onClick={read} aria-label={t.files.view} title={name} {...trigger}>{row}</UnstyledButton> : <div className="pwa-published-row">
       {row}
       {!previewable && (acquiring || (ready && state?.url) || canFetch) ? <div className="pwa-published-actions">
         {acquiring ? <ActionIcon {...iconAction(t.common.cancel)} onClick={cancel}><X size={20} aria-hidden="true" /></ActionIcon>

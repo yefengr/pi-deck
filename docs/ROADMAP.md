@@ -15,7 +15,6 @@
 
 | 编号 | 事项 | 优先级 | 状态 | 范围与方案 |
 | --- | --- | --- | --- | --- |
-| W25 | 桌面端阅读器改为右侧并排侧栏 | P1 | 待开始 | [专项方案](plans/active/20261221-pwa-reader-sidebar.md)：左侧会话栏贴边、仅手动收展，右侧状态卡为分屏阅读器让位；支持常驻目录和独立滚动，手机看图直接进入灯箱 |
 | W34 | 会话切换、实时连接与 Worker 生命周期 | P1 | 待开始 | [专项方案](plans/active/20261221-session-lifecycle.md)：切换会话只换视图，已连接会话继续同步；文件与工具详情由 Host Daemon 统一提供，Worker 按需恢复、连续安全空闲 30 分钟后回收，支持同一工作树提前交接 |
 | W27 | MP4 视频播放 | P1 | 待开始 | 在 W25 确定的桌面与窄屏预览布局下，支持用户直接播放 MP4 视频；浏览器无法解码时仍可下载原件 |
 | W30 | 品牌改名与整体迁移 | P1 | 待开始 | 确定新名称及迁移范围，在消息推送、Stitch 优化和桌面打包前完成配套改名，保留原生会话、配对与授权数据（候选名见下） |
@@ -98,6 +97,7 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W19 | Host | Host 重启后的会话恢复 | P0 | 已完成 | [自动恢复与本地验收记录](plans/completed/20261220-host-session-recovery.md#6-本地验收记录)，正常或异常重启后安全重开未主动停止的非空会话，不续跑任务；已通过完整 macOS 验证和本机服务重启实测；[PR #84](https://github.com/yefengr/pi-deck/pull/84) |
 | W20 | PWA / Host / 协议 | 会话文件路径直达预览与默认路径输出 | P1 | 已完成 | [方案与本地验收记录](plans/completed/20261219-session-file-references.md#五本地验收记录)，在线会话按需打开助手正文中的 Markdown 文件链接，重开读取最新内容；[配套切换](DEPLOYMENT.md#会话文件链接) |
 | W21 | PWA | 移除工具最短 300ms 展示期 | P2 | 已完成 | [工具结果原位接管](DESIGN.md#组件规则)，保留 120ms 新行间隔、正文收尾和排队交接；空闲时间计入行间隔，组头文字不叠加显示 |
+| W25 | PWA | 会话侧栏与分屏阅读器 | P1 | 已完成 | [方案与本地验收记录](plans/completed/20261221-pwa-reader-sidebar.md#六本地验收记录)，桌面可边读边聊、独立调宽和滚动，状态卡为阅读器让位；支持常驻目录，手机看图直达灯箱 |
 | W26 | PWA / Host / 协议 | 会话列表与切换稳定性专项 | P1 | 已完成 | [Host 分页](reference/protocol-v3.md#5-控制内层)与列表按 Pi 原始创建时间组内倒序；正常动效下验证双向切换、快速改选、窄屏抽屉和工具摘要，已就绪的缓存正文与标题同步接管，菜单及状态卡稳定。后续[桌面会话状态卡常驻与折叠](plans/completed/20261221-pwa-session-status-card.md)由 [PR #88](https://github.com/yefengr/pi-deck/pull/88) 交付 |
 | W31 | PWA / Host / 协议 | PWA 消息与附件体验专项 | P1 | 已完成 | [消息与附件](plans/completed/20261220-pwa-message-attachments.md)：气泡操作、预览与原件缓存、引用版本核验、逐件上传与下一条草稿；[Host 执行归属与共享队列](plans/completed/20261221-host-execution-ownership.md)：同一会话的授权端可查看、撤回和插队，私有回执仍隔离。见 [PR #89](https://github.com/yefengr/pi-deck/pull/89) · [配套切换](DEPLOYMENT.md#host-执行归属与共享队列) |
 

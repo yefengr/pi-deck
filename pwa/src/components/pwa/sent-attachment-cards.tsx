@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { ActionIcon, Progress } from "@mantine/core";
 import { Download, X } from "lucide-react";
+import { useReaderTrigger } from "./reader-layout";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { useI18n, type Messages } from "@/lib/i18n";
 import { fileSaveName } from "@/lib/pwa/file-preview";
@@ -25,6 +26,7 @@ function fetchError(t: Messages, code: string | undefined): string | null {
 /** 在线会话中已发送的附件：点击从电脑取回原件，图片与文本交给既有阅读器，其他类型只保存。 */
 function SentAttachmentCard({ attachment, onRead }: { attachment: AttachmentDescriptor; onRead: PublishedFileRead }) {
   const { t, locale } = useI18n();
+  const trigger = useReaderTrigger();
   const files = usePublishedFilesView();
   const file = useMemo(() => attachmentFile(attachment), [attachment]);
   const key = fileKey(file);
@@ -70,7 +72,7 @@ function SentAttachmentCard({ attachment, onRead }: { attachment: AttachmentDesc
     </span>
   </>;
   if (previewable && (canFetch || ready)) return <button type="button" data-attachment-id={file.attachment_id}
-    className="pwa-attachment-card pwa-attachment-open" aria-haspopup="dialog" aria-label={t.attachments.view(name)} title={t.attachments.view(name)}
+    className="pwa-attachment-card pwa-attachment-open" {...trigger} aria-label={t.attachments.view(name)} title={t.attachments.view(name)}
     onClick={event => onRead(file, event.currentTarget)}>{body}</button>;
   return <div className="pwa-attachment-card" data-status={error ? "failed" : undefined} data-attachment-id={file.attachment_id} role="group" aria-label={name}>
     <div className="pwa-attachment-body">{body}</div>

@@ -7,12 +7,15 @@
   --pwa-reader-drawer-width: calc(720px + var(--pwa-safe-right));
 }
 
-/* 悬浮侧栏偏好宽度由 hook 注入；主区平铺全高，安全区只由实际贴边层承担。 */
+/* 左右栏宽度由工作区注入；主区平铺全高，安全区只由实际贴边层承担。 */
 .pwa-root {
   --pwa-sidebar-width: 280px;
-  /* 桌面悬浮侧栏与窗口上、左、下边缘的距离；桌面首行与输入区底部留白随之取同值，四周等距。 */
+  /* 桌面首行与输入区底部留白；非聊天布局另用于悬浮侧栏外边距。 */
   --pwa-float-inset: 12px;
   --pwa-sidebar-span: calc(var(--pwa-sidebar-width) + var(--pwa-float-inset) + var(--pwa-safe-left));
+  --pwa-sidebar-track: var(--pwa-sidebar-span);
+  --pwa-reader-track: 0px;
+  --pwa-workspace-title-band: var(--pwa-topbar-height);
   --pwa-sidebar-motion: var(--pwa-duration-sidebar);
   --pwa-main-safe-top: var(--pwa-safe-top);
   --pwa-main-safe-left: 0px;
@@ -20,13 +23,18 @@
   --pwa-main-safe-bottom: var(--pwa-safe-bottom);
   --pwa-main-inset-start: calc(var(--pwa-gutter) + var(--pwa-main-safe-left));
   --pwa-main-inset-end: calc(var(--pwa-gutter) + var(--pwa-main-safe-right));
-  /* 主区底部留白：侧栏、分隔条、输入区与只读说明条共用，侧栏底边与 Composer 卡片底边对齐。 */
+  /* 主区输入与只读说明条共用底部留白；贴边会话栏不扣这段空间。 */
   --pwa-composer-bottom: var(--pwa-float-inset);
   --pwa-main-bottom-gap: max(var(--pwa-composer-bottom), var(--pwa-main-safe-bottom, var(--pwa-safe-bottom)));
   /* 工作区页面以 bg 承载；悬浮侧栏不再给整条状态区铺 panel，移动导航与设置层另行覆盖。 */
   --pwa-status-backdrop: var(--pwa-bg);
 }
-.pwa-root[data-sidebar-collapsed] { --pwa-main-safe-left: var(--pwa-safe-left); --pwa-status-backdrop: var(--pwa-bg); }
+.pwa-root[data-chat-workspace] { --pwa-sidebar-span: calc(var(--pwa-sidebar-width) + var(--pwa-safe-left)); }
+.pwa-root[data-sidebar-collapsed] { --pwa-sidebar-track: 0px; --pwa-main-safe-left: var(--pwa-safe-left); --pwa-status-backdrop: var(--pwa-bg); }
+.pwa-root[data-reader-split] { --pwa-reader-track: calc(var(--pwa-reader-width) + var(--pwa-safe-right)); --pwa-main-safe-right: 0px; }
+@media not all and (max-width: 767.98px) {
+  .pwa-root[data-chat-workspace] { --pwa-workspace-title-band: 64px; }
+}
 /* 移动布局没有悬浮侧栏，输入区底部默认 16；下方主屏 PWA 与触屏标签页的规则在其后覆盖，顺序不能调换。 */
 @media (max-width: 767.98px) { .pwa-root { --pwa-composer-bottom: 16px; } }
 
@@ -86,12 +94,27 @@
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--pwa-sidebar-span) minmax(0, 1fr);
+  /* 窗口突然缩窄时，过渡中的旧宽度只是上限。先保住聊天最小宽度，右栏最多占剩余空间。 */
+  grid-template-columns: var(--pwa-sidebar-track) minmax(var(--pwa-chat-min, 0px), 1fr) minmax(0px, var(--pwa-reader-track));
   overflow: hidden;
   background: var(--pwa-bg);
   transition: grid-template-columns var(--pwa-sidebar-motion) var(--pwa-ease-content);
 }
-.pwa-root[data-sidebar-collapsed] .pwa-layout { grid-template-columns: 0px minmax(0, 1fr); }
+.pwa-root .pwa-reader-dock {
+  position: relative;
+  grid-column: 3;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding-right: var(--pwa-safe-right);
+  background: var(--pwa-bg);
+}
+.pwa-root .pwa-reader-dock:not([hidden]) { display: flex; }
+.pwa-root .pwa-reader-dock::before { content: ""; position: absolute; z-index: 1; inset: 0 auto 0 0; border-left: var(--pwa-hairline) solid var(--pwa-separator); pointer-events: none; }
+.pwa-root .pwa-reader-resizer { position: absolute; z-index: var(--pwa-z-sidebar-toggle); grid-column: 3 / 4; inset: 0 auto 0 0; width: 8px; pointer-events: none; }
+.pwa-root .pwa-reader-resizer[data-resizable] { cursor: col-resize; pointer-events: auto; touch-action: none; }
+.pwa-root .pwa-reader-resizer:focus-visible { outline: none; }
+.pwa-root .pwa-reader-resizer[data-resizable]:focus-visible::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: var(--pwa-hairline); background: var(--pwa-accent); }
 
 .pwa-root .pwa-desktop-navigation {
   width: var(--pwa-sidebar-width);
@@ -107,17 +130,27 @@
   /* 展开时立即可见；只在收起时延迟到过渡结束再隐藏，避免从设置页返回时继承的隐藏状态被过渡拖住而无法聚焦。 */
   transition: transform var(--pwa-sidebar-motion) var(--pwa-ease-content), opacity var(--pwa-sidebar-motion) var(--pwa-ease-content), visibility 0s;
 }
-/* 外框已消费普通安全区，内部不重复叠加。 */
+/* 正式会话栏的底色贴边；普通安全区只保护内部可操作内容。 */
+.pwa-root[data-chat-workspace] .pwa-desktop-navigation { width: var(--pwa-sidebar-span); margin: 0; border: 0; border-right: var(--pwa-hairline) solid var(--pwa-separator); border-radius: 0; box-shadow: none; }
 .pwa-root .pwa-desktop-navigation .pwa-sidebar { width: 100%; height: 100%; padding-top: 0; padding-left: 8px; }
+.pwa-root[data-chat-workspace] .pwa-desktop-navigation .pwa-sidebar { padding: calc(var(--pwa-float-inset) + var(--pwa-safe-top)) 8px 0 calc(8px + var(--pwa-safe-left)); }
+.pwa-root[data-chat-workspace] .pwa-desktop-navigation .pwa-sidebar-brand { min-height: var(--pwa-workspace-title-band); }
 .pwa-root .pwa-desktop-navigation .pwa-sidebar-brand { padding-right: calc(var(--pwa-hit-target) + 8px); font-size: var(--pwa-text-list); font-weight: var(--pwa-weight-regular); white-space: nowrap; }
 /* 命中区完全在侧栏右侧，避开品牌行按钮和列表滚动条；视觉分隔只由侧栏自身边框承担。 */
 .pwa-root .pwa-sidebar-resizer { position: absolute; z-index: var(--pwa-z-sidebar-toggle); top: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + var(--pwa-topbar-height)); bottom: var(--pwa-main-bottom-gap); left: var(--pwa-sidebar-span); width: 8px; cursor: col-resize; touch-action: none; }
 .pwa-root .pwa-sidebar-resizer::before { content: ""; position: absolute; top: 8px; bottom: 8px; left: -1px; width: 2px; border-radius: var(--pwa-radius-xs); background: transparent; pointer-events: none; }
+.pwa-root[data-chat-workspace] .pwa-sidebar-resizer { inset-block: 0; }
+.pwa-root[data-chat-workspace] .pwa-sidebar-resizer::before { left: calc(-1 * var(--pwa-hairline)); width: var(--pwa-hairline); }
+.pwa-root[data-chat-workspace] .pwa-sidebar-resizer[aria-hidden="true"] { cursor: auto; pointer-events: none; }
 /* 悬停与拖动都不画竖线；其余路径只在键盘聚焦时给轮廓提示。 */
 .pwa-root .pwa-sidebar-resizer:focus-visible { outline: none; }
 .pwa-root .pwa-sidebar-resizer:focus-visible::before { outline: 2px solid var(--pwa-accent); }
 .pwa-root[data-sidebar-resizing] .pwa-sidebar-resizer:focus-visible::before { outline: none; }
+.pwa-root[data-chat-workspace] .pwa-sidebar-resizer[tabindex="0"]:focus-visible::before { background: var(--pwa-accent); outline: none; }
+.pwa-root[data-chat-workspace][data-sidebar-resizing] .pwa-sidebar-resizer:focus-visible::before,
+.pwa-root[data-reader-resizing] .pwa-reader-resizer:focus-visible::before { background: transparent; }
 .pwa-root[data-sidebar-collapsed] .pwa-sidebar-resizer { display: none; }
+.pwa-root[data-reader-resizing] .pwa-layout,
 .pwa-root[data-sidebar-resizing] .pwa-layout,
 .pwa-ui-scope .pwa-root[data-sidebar-resizing] .pwa-icon-button.pwa-sidebar-toggle { transition: none; }
 .pwa-root[data-sidebar-collapsed] .pwa-desktop-navigation { transform: translateX(calc(-100% * var(--pwa-motion-shift))); opacity: 0; visibility: hidden; transition-delay: 0s, 0s, var(--pwa-sidebar-motion); }
@@ -126,7 +159,7 @@
 .pwa-ui-scope .pwa-root .pwa-icon-button.pwa-sidebar-toggle {
   position: absolute;
   z-index: var(--pwa-z-sidebar-toggle);
-  top: calc((var(--pwa-topbar-height) - var(--pwa-hit-target)) / 2 + var(--pwa-float-inset) + var(--pwa-safe-top));
+  top: calc((var(--pwa-workspace-title-band) - var(--pwa-hit-target)) / 2 + var(--pwa-float-inset) + var(--pwa-safe-top));
   left: calc(var(--pwa-sidebar-span) - 52px);
   transition: left var(--pwa-sidebar-motion) var(--pwa-ease-content), top var(--pwa-sidebar-motion) var(--pwa-ease-content), color var(--pwa-duration-fade) var(--pwa-ease-standard);
 }
@@ -185,6 +218,7 @@
 .pwa-root .pwa-session-sheet-foot { min-width: 0; flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 8px 0 max(8px, var(--pwa-safe-bottom)); }
 .pwa-root .pwa-session-sheet-foot { padding-bottom: max(24px, var(--pwa-safe-bottom)); }
 .pwa-root .pwa-desktop-navigation .pwa-sidebar-foot { padding: 8px 0; }
+.pwa-root[data-chat-workspace] .pwa-desktop-navigation .pwa-sidebar-foot { padding-bottom: var(--pwa-main-bottom-gap); }
 .pwa-root .pwa-sidebar-foot .pwa-device-trigger,
 .pwa-root .pwa-session-sheet-foot .pwa-device-trigger,
 .pwa-root .pwa-sidebar-foot .pwa-nav-pair,
@@ -216,16 +250,15 @@
 /* 会话列：外层消费主区左右安全区，内层为消息列表与输入区提供独立滚动上下文。 */
 .pwa-root .pwa-workspace-body { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding-inline: var(--pwa-main-safe-left) var(--pwa-main-safe-right); }
 .pwa-root .pwa-workspace-column { --pwa-main-safe-left: 0px; --pwa-main-safe-right: 0px; --pwa-main-inset-start: var(--pwa-gutter); --pwa-main-inset-end: var(--pwa-gutter); position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-/* 桌面标题区贴顶，上方留出与侧栏相同的 float-inset 再避让安全区，首行与侧栏品牌行共用 48px 顶栏带；收起侧栏时不变，收展不引起纵向跳动。
-   不含上方留白的最小高 64px；字号变大时自然撑高。 */
+/* 桌面标题区与品牌行共用顶部留白和安全区；侧栏收展不改变标题高度。 */
 /* 左内边距与侧栏列宽同时长、同曲线过渡：收展时标题只朝一个方向移动，不先反向跳到收起入口的避让位置。 */
 .pwa-root .pwa-title-bar { min-height: calc(64px + var(--pwa-float-inset) + var(--pwa-main-safe-top)); align-items: flex-start; padding-top: calc(var(--pwa-float-inset) + var(--pwa-main-safe-top)); padding-right: calc(8px + var(--pwa-main-safe-right)); padding-bottom: 6px; padding-left: var(--pwa-main-inset-start); transition: padding-left var(--pwa-sidebar-motion) var(--pwa-ease-content); }
 .pwa-root[data-sidebar-collapsed] .pwa-title-bar { padding-left: calc(56px + var(--pwa-main-safe-left)); }
-/* 首行文字的中心落在 48px 顶栏带中央；行距按 2px，第二行是普通项目文本。 */
+/* 默认使用通用顶栏高度，聊天工作区在 chat-workspace.css 中按三栏统一的标题高度对齐。 */
 .pwa-root .pwa-title-bar-heading { min-width: 0; flex: 1 1 auto; display: grid; align-content: start; gap: var(--pwa-space-pair); padding-top: calc((var(--pwa-topbar-height) - var(--pwa-text-title) * var(--pwa-leading-ui)) / 2); }
 .pwa-root .pwa-title-bar-name { min-width: 0; margin: 0; overflow: hidden; color: var(--pwa-ink); font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-ui); text-overflow: ellipsis; white-space: nowrap; }
 .pwa-root .pwa-title-bar-project { min-width: 0; overflow: hidden; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-regular); line-height: var(--pwa-leading-ui); text-overflow: ellipsis; white-space: nowrap; }
-/* 右侧操作按首行 48px 带垂直居中，不随两行整体高度下移。 */
+/* 右侧操作按首行垂直居中，不随两行整体高度下移。 */
 .pwa-root .pwa-title-bar-actions { flex: 0 0 auto; display: flex; align-items: center; min-height: var(--pwa-topbar-height); }
 .pwa-root .pwa-session-trigger { display: none; }
 /*
@@ -350,6 +383,8 @@
   .pwa-root .pwa-workspace-state { touch-action: pan-y; }
   .pwa-root .pwa-settings-view { touch-action: pan-y; }
   .pwa-root .pwa-desktop-navigation,
+  .pwa-root .pwa-reader-dock:not([hidden]),
+  .pwa-root .pwa-reader-resizer,
   .pwa-root .pwa-sidebar-resizer,
   .pwa-ui-scope .pwa-root .pwa-icon-button.pwa-sidebar-toggle { display: none; }
   /* 移动顶栏：菜单图标与会话名共同构成导航入口，不显示 Logo；避开状态栏。 */

@@ -10,6 +10,7 @@ export type PublishedFileViewState = {
   receivedBytes: number;
   preview?: FilePreview;
   url?: string;
+  sha256?: string;
   text?: string;
   error?: string;
 };

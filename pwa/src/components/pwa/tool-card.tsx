@@ -1,4 +1,5 @@
 import type { Ref } from "react";
+import { useReaderTrigger } from "./reader-layout";
 import { CircleAlert, CircleHelp, CircleStop, Eye, FileDiff, LoaderCircle, Pencil, Search, Terminal, Wrench, type LucideIcon } from "lucide-react";
 
 import { isToolPreparing, toolAction, toolCallCopy, toolDiffStats, toolIdentity, toolStatus, type ToolIconKind, type ToolStatus, type ToolValue } from "./tool-presentation";
@@ -69,6 +70,7 @@ function toolAccessibleSummary(value: ToolValue): string {
 /** 完成的工具只显示类型图标，运行中、失败、中断与未知状态保留文字；各状态的可访问名称不变。 */
 export function ToolCard({ value, onRead, status: statusOverride, timelineKey, indicatorKeys }: ToolCardProps) {
   const { t } = useI18n();
+  const trigger = useReaderTrigger();
   const status = toolStatus(value, statusOverride);
   // 准备中按运行处理状态，只换图标颜色与读屏文案。
   const preparing = status === "running" && isToolPreparing(value);
@@ -76,7 +78,7 @@ export function ToolCard({ value, onRead, status: statusOverride, timelineKey, i
 
   return <article className={`pwa-tool-card pwa-tool-card-${status} pwa-timeline-row`} data-tool-status={status} data-tool-preparing={preparing ? "true" : undefined} data-tool-key={toolIdentity(value)} data-viewport-row={timelineKey}>
     <div className="pwa-tool-head">
-      <button className="pwa-tool-action pwa-timeline-toggle pwa-timeline-heading" type="button" aria-label={`${t.tools.viewDetails(value.tool)}: ${toolAccessibleSummary(value)}`} aria-haspopup="dialog" onClick={event => onRead(event.currentTarget)}>
+      <button className="pwa-tool-action pwa-timeline-toggle pwa-timeline-heading" type="button" aria-label={`${t.tools.viewDetails(value.tool)}: ${toolAccessibleSummary(value)}`} {...trigger} onClick={event => onRead(event.currentTarget)}>
         <span className="pwa-tool-action-copy"><ToolCallCopy value={value} /></span>
         <span className={`pwa-tool-status pwa-tool-status-${status}${preparing ? " pwa-tool-status-preparing" : ""}`} role="status" aria-label={t.tools.statusLabel(value.tool, preparing ? t.tools.preparing : t.tools.status[status])}><ToolStatusIcon status={status} icon={toolAction(value).icon} toolKeys={indicatorKeys ?? [toolIdentity(value)]} />{status === "complete" ? null : <span>{statusText}</span>}</span>
       </button>
