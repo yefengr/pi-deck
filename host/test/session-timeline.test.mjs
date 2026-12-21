@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { decodeControlEvent } from '@pi-deck/protocol/control';
 import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
@@ -426,8 +427,10 @@ test('真实 Worker 在模型完成前确认落盘，快照不展示直发预约
   }
 });
 
-test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工具详情与下载文件', async (t) => {
-  const { f, owner, slot } = await world(t);
+test('真实 SDK publish_file 通过成功 toolResult 确认，由 Daemon 提供详情与下载', async (t) => {
+  const { f, owner, generation, slot } = await world(t);
+  const resource = frame => control(owner, f, generation, 'session_resource',
+    { slot_id: slot.slot_id, session_id: slot.session_id, frame }, { channel: frame.channel_id });
   const fileContents = 'only synthetic file payload';
   const actualPath = join(f.project, 'phase3-sample.txt');
   writeFileSync(actualPath, fileContents);
@@ -444,8 +447,18 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工�
   const tool = events.find((event) => event.kind === 'tool' && event.tool_ref);
   assert.ok(tool);
   const request = sessionFrame(slot, 'tool_details_open', { leaf_id: end.leaf_id, group_id: tool.group_id, tool_ref: tool.tool_ref });
-  await session(owner, f, slot, request, { awaitResult: false });
-  const details = await waitPush(owner, (frame) => frame.in_reply_to === request.id);
+  assert.partialDeepStrictEqual(await session(owner, f, slot, request), { type: 'protocol_error', code: 'unsupported_type' });
+  const close = sessionFrame(slot, 'tool_details_close', { leaf_id: end.leaf_id, subscription_id: request.id });
+  assert.partialDeepStrictEqual(await session(owner, f, slot, close), { type: 'protocol_error', code: 'unsupported_type' });
+  assert.deepEqual(await resource(request), { slot_id: slot.slot_id, session_id: slot.session_id });
+  const packet = await owner.next(value => {
+    if (value.type !== 'route' || value.purpose !== 'control') return false;
+    try { return decodeControlEvent(value.ct).frame?.in_reply_to === request.id; } catch { return false; }
+  });
+  const event = decodeControlEvent(packet.ct);
+  assert.partialDeepStrictEqual(event, { type: 'session_resource_event', target_channel_id: request.channel_id,
+    slot_id: slot.slot_id, session_id: slot.session_id });
+  const { frame: details } = event;
   assert.equal(details.type, 'tool_details_chunk');
   assert.equal(details.final, true);
   const content = JSON.parse(Buffer.from(details.data_base64, 'base64').toString());
@@ -453,11 +466,12 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，并可查询工�
   assert.equal(content.tool, 'publish_file');
   assert.ok(!JSON.stringify(content).includes(actualPath));
   const open = { protocol_version: 2, type: 'file_open', id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, publication_id: publication.event_id };
-  const opened = await session(owner, f, slot, open);
+  assert.partialDeepStrictEqual(await session(owner, f, slot, open), { type: 'protocol_error', code: 'unsupported_type' });
+  const { frame: opened } = await resource(open);
   assert.equal(opened.type, 'file_opened');
   assert.ok(!JSON.stringify(opened).includes(actualPath));
   const read = { protocol_version: 2, type: 'file_read', id: randomUUID(), channel_id: 'healthy', session_id: slot.session_id, transfer_id: opened.transfer_id, offset: 0 };
-  const chunk = await session(owner, f, slot, read);
+  const { frame: chunk } = await resource(read);
   assert.equal(chunk.type, 'file_chunk');
   assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), fileContents);
 });

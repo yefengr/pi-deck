@@ -3,7 +3,6 @@ import { controlErrorCodeSchema, type ControlErrorCode, type OperationResult, ty
 import { ControlClientError, ControlResponseError, type ControlClient } from "../control/control-client";
 import { OperationLedger, type OperationLedgerInput, type PendingOperation } from "../control/operation-ledger";
 import { workspaceReadOnly } from "./unified-sessions";
-import { isStoppedResult } from "./session-stop-projection";
 
 export type SessionControlErrorCode = ControlErrorCode | "transport" | "local" | "unknown";
 
@@ -12,7 +11,6 @@ export type UseSessionLauncherOptions = {
   deviceIds: readonly string[];
   getControlClient: (deviceId: string) => ControlClient | null;
   refresh: (deviceId: string) => Promise<void>;
-  beginStop?: (deviceId: string, client: ControlClient, slot: SlotSummary) => ((result: SlotSummary | null) => void) | null;
   onError: (code: SessionControlErrorCode) => void;
   onSettledFailure?: (deviceId: string, requestId: string) => void;
 };
@@ -25,7 +23,6 @@ export type SessionLauncher = {
   start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string, selection?: StartModelOptions) => Promise<SlotSummary | null>;
   checkStart: (deviceId: string, requestId: string) => Promise<void>;
   resume: (deviceId: string, slot: SlotSummary) => Promise<SlotSummary | null>;
-  stop: (deviceId: string, slot: SlotSummary) => Promise<void>;
 };
 
 type OwnerScope = {
@@ -280,37 +277,10 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     if (workspaceReadOnly(slot.workspace) || (slot.state !== "stopped" && slot.state !== "failed" && slot.state !== "crashed")) return Promise.resolve(null);
     return mutate({ deviceId, operation: "resume_slot", slotId: slot.slot_id, sessionId: slot.session_id, worktreeId: slot.workspace?.worktree_id }, undefined, slot.project_id);
   }, [mutate]);
-  const stop = useCallback(async (deviceId: string, slot: SlotSummary): Promise<void> => {
-    const runtime = slot.runtime_instance_id;
-    if (!runtime || !isSendable(slot)) return;
-    const binding = bind(deviceId);
-    if (!binding) return;
-    const active = currentOptions(binding);
-    if (!active) return;
-    const finish = track(binding, JSON.stringify(["stop", deviceId, slot.slot_id, runtime, slot.session_id]));
-    if (!finish) return;
-    const project = active.beginStop?.(deviceId, binding.client, slot);
-    if (project === null) { finish(); return; }
-    let settled: SlotSummary | null = null;
-    try {
-      const result = await binding.client.stopSlot(slot.slot_id, runtime);
-      const latest = currentOptions(binding);
-      if (!latest) return;
-      if (isStoppedResult(slot, result)) settled = result;
-      else latest.onError("unknown");
-    } catch (reason) {
-      currentOptions(binding)?.onError(errorCode(reason));
-    } finally {
-      project?.(settled);
-      refresh(binding, true);
-      finish();
-    }
-  }, [bind, currentOptions, refresh, track]);
-
   const pendingOperations = useCallback(() => {
     const active = current.current;
     if (!active) return [];
     return [...active.access.keys()].flatMap(deviceId => active.scope.ledger.list(deviceId));
   }, []);
-  return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, stop, pendingOperations };
+  return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, pendingOperations };
 }

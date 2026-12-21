@@ -4,7 +4,7 @@ import type { ControlRequest, OperationResult, SlotSummary } from '@pi-deck/prot
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { dirname } from 'node:path';
 import type { PersistentIdentity, Workspace, WorkspaceLease } from './store-types.js';
-import type { WorkspaceRequest } from './supervisor-ipc.js';
+import { nativeVersion, type WorkspaceRequest } from './supervisor-ipc.js';
 import { assertNotRemoving, authorizeWorkspace, contains, readWorkspaceSession, workspaceSummary } from './workspace.js';
 import { DeckError, type Operation, type Project, type Slot, type Store } from './store.js';
 import { canonicalizeDirectory, canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, type SessionFile } from './supervisor-paths.js';
@@ -53,10 +53,9 @@ export class SlotJournal {
     private readonly store: Store,
     private readonly sessionsRoot: string,
     private readonly identities = new PersistentIdentities(),
+    // 只读列表与写入路径共享清理互斥表。
+    readonly removing = new Map<string, Promise<void> | null>(),
   ) {}
-
-  // 清理期间即使原 Worker 已退出，也不能让其他请求在复检与删除之间进入。
-  readonly removing = new Map<string, Promise<void> | null>();
 
   checkProject(projectId: string): Project {
     const project = this.store.state.projects.find((item) => item.project_id === projectId);
@@ -79,11 +78,11 @@ export class SlotJournal {
     })) throw new DeckError(occupiedCode);
   }
 
-  prepareStart(projectId: string, workspace?: Workspace): StartPlan {
+  prepareStart(projectId: string, workspace?: Workspace, occupant?: Slot): StartPlan {
     const project = this.store.state.projects.find((candidate) => candidate.project_id === projectId);
     if (!project) throw new DeckError('not_found');
     const seedProjectIdentity = this.checkProjectIdentity(project);
-    this.checkEntry(workspace?.cwd ?? project.cwd, workspace);
+    this.checkEntry(workspace?.cwd ?? project.cwd, workspace, this.preflightException(workspace, occupant));
     return {
       operation: 'start_slot',
       slotId: randomUUID(),
@@ -93,7 +92,16 @@ export class SlotJournal {
     };
   }
 
-  prepareResume(request: Pick<Extract<StartRequest, { type: 'resume_slot' }>, 'slot_id' | 'session_id'>): StartPlan {
+  // 只给安全预检让路，persistIntent、启动复核和各类租约申请始终要求占用已实际释放。
+  private preflightException(workspace?: Workspace, occupant?: Slot): string | undefined {
+    if (!occupant) return;
+    if (occupant.state === 'unknown') throw new DeckError('slot_unknown');
+    if (workspace?.kind !== 'worktree' || !workspace.worktreeId || workspace.worktreeId !== occupant.workspace?.worktreeId ||
+        workspace.root !== occupant.workspace.root) throw new DeckError('slot_active');
+    return occupant.slot_id;
+  }
+
+  prepareResume(request: Pick<Extract<StartRequest, { type: 'resume_slot' }>, 'slot_id' | 'session_id'>, occupant?: Slot): StartPlan {
     const slot = this.requireSlot(request.slot_id);
     if (slot.state === 'unknown') throw new DeckError('slot_unknown');
     if (LIVE_STATES.has(slot.state)) throw new DeckError('slot_active');
@@ -110,8 +118,9 @@ export class SlotJournal {
     }
     this.assertPathAvailable(file.path, file.identity, slot.slot_id);
     this.assertSessionAvailable(slot.session_id, slot.slot_id);
-    this.checkEntry(workspace?.cwd ?? project.cwd, workspace, slot.slot_id);
+    this.checkEntry(workspace?.cwd ?? project.cwd, workspace, this.preflightException(workspace, occupant) ?? slot.slot_id);
     const seedFileIdentity = this.checkSessionIdentity(slot, file);
+    if (occupant && file.identity) this.checkSource(slot, project);
     return {
       operation: 'resume_slot',
       slotId: slot.slot_id,
@@ -126,8 +135,8 @@ export class SlotJournal {
 
   prepareNameReadPlans(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Map<Slot, SlotNameReadPlan> {
     const plans = new Map<Slot, SlotNameReadPlan>();
-    // 只在同步预检阶段复用成功的查卷结果，异步扫描不持有卷缓存。
-    const reader = new SlotJournal(this.store, this.sessionsRoot, this.identities.withVolumeCache());
+    // 仅只读列表的同步预检复用查卷结果；恢复与回收必须独立核验会话文件。
+    const reader = new SlotJournal(this.store, this.sessionsRoot, this.identities.withVolumeCache(), this.removing);
     for (const slot of slots) {
       if (!slot.sessionPath || slot.state === 'unknown' || LIVE_STATES.has(slot.state) || !canRead(slot)) continue;
       try {
@@ -297,6 +306,19 @@ export class SlotJournal {
     this.assertSessionAvailable(slot.session_id, slot.slot_id);
     this.assertPathAvailable(file.path, file.identity, slot.slot_id);
     return project;
+  }
+
+  /** 回收不是首次认领文件的机会；在同一个同步批次复核租约、持久身份和 Worker 读到的原件版本。 */
+  checkIdleLease(slot: Slot, version: string | null): void {
+    const project = this.checkExecutionLease(slot);
+    const path = slot.sessionPath!;
+    if (version === null) {
+      if (slot.fileIdentity || slot.persistentFileIdentity || fileIdentityOf(path, 'stale')) throw new DeckError('stale');
+      return;
+    }
+    if (!slot.fileIdentity) throw new DeckError('stale');
+    this.checkSource(slot, project);
+    if (nativeVersion(lstatSync(path, { bigint: true })) !== version) throw new DeckError('stale');
   }
 
   private checkSource(slot: Slot, project: Project): void {

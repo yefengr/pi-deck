@@ -530,6 +530,47 @@ test.each([390, 1440])("at %ipx A → B → A uses the saved preview, isolates u
   } finally { await screen.unmount(); }
 });
 
+test("A → B → A reuses the prefetched window across a Worker change and restores reading after verification", async () => {
+  const screen = await render(<Harness />);
+  try {
+    const { offset, top, position } = await readMiddle(true);
+    expect(position).not.toHaveProperty("runtime");
+    const other = { ...scope, endpointId: "b", sessionId: "b", channelId: "channel-b" };
+    flushSync(() => api.switchLive(null));
+    const otherFrames = start(1, other);
+    await expect.poll(() => otherFrames.length).toBe(1);
+    reply(otherFrames, events(1, 1, other), other);
+    await expect.poll(sequences).toEqual([1]);
+
+    const cached = events(1, 30);
+    vi.mocked(loadTimeline).mockClear().mockResolvedValueOnce(cached);
+    const preview = readTimelinePreview(scope);
+    await preview.events;
+    const reopened = { ...scope, runtimeInstanceId: "runtime-a-next", channelId: "channel-a-next" };
+    flushSync(() => api.switchLive(reopened, preview));
+    expect(loadTimeline).toHaveBeenCalledTimes(1);
+    expect(api.runtimeRef.current.previewing).toBe(true);
+    expect(sequences()).toEqual([]);
+
+    vi.mocked(latestTimelineEvent).mockResolvedValueOnce(cached.at(-1)!);
+    vi.mocked(ensureTimelineBranchCheckpoint).mockResolvedValueOnce(position.boundary!);
+    const frames = start(33, reopened);
+    await expect.poll(() => frames.length).toBe(1);
+    expect(frames[0]).toMatchObject({ channel_id: reopened.channelId, before: 31, limit: 1 });
+    expect(sequences()).toEqual([]);
+    reply(frames, events(30, 30, reopened), reopened);
+    await expect.poll(() => frames.length).toBe(2);
+    expect(frames[1]).toMatchObject({ channel_id: reopened.channelId, before: 34, limit: 3 });
+    expect(sequences()).toEqual([]);
+    reply(frames, events(31, 33, reopened), reopened);
+    await expect.poll(sequences).toEqual(Array.from({ length: 33 }, (_, index) => index + 1));
+    expect(api.followingOutput).toBe(false);
+    expect(api.unreadOutput).toBe(3);
+    expect(Math.abs(offset()! - top)).toBeLessThanOrEqual(1);
+    expect(branchMismatch).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); }
+});
+
 test.each(["preview", "checking"])("scrolling during %s takes precedence over the saved follow intent even with a distant new head", async phase => {
   const screen = await render(<Harness />);
   try {

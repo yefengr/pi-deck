@@ -16,7 +16,7 @@ function describe(error: unknown) {
   const reasons: Record<string, string> = {
     worktree_dirty: '有未提交或未跟踪的文件', worktree_locked: '工作树已锁定',
     worktree_unsafe: '分支、提交引用或目录安全检查未通过', worktree_conflict: '工作树身份或 Git 状态已变化',
-    worktree_unavailable: '无法确认工作树身份', slot_active: '工作树仍被其他实例占用，请先手动停止该实例',
+    worktree_unavailable: '无法确认工作树身份', slot_active: '工作树仍被其他实例占用，请等待任务完成后重试',
     slot_unknown: '无法确认原实例已退出，请先在宿主机核对占用状态',
     worktree_setup_required: '请读取并审查 .pi/worktree/setup.sh，明确批准后使用工作树列表中的 setup_hook_blob_id',
     worktree_setup_failed: '初始化未完成，请在工作树列表核对已创建的资源',

@@ -4,6 +4,7 @@ import { makePwaDeviceId, makePwaEndpointId } from "./db";
 import { readStoredDrafts } from "./draft-storage";
 import { NEW_SESSION_DRAFT_KEY, legacyNewSessionTarget, type DraftMap } from "./new-session-draft";
 import { makeTimelineScopeId } from "./timeline-store";
+import { parseSessionDraftKey } from "./session-draft-key";
 
 export type CacheTarget = { deviceId: string; endpointId?: string; sessionId?: string };
 type Launch = { deviceId: string; slot?: SlotSummary };
@@ -29,11 +30,10 @@ function draftKeys(drafts: DraftMap): string[] {
     if (!text || key === NEW_SESSION_DRAFT_KEY || legacyNewSessionTarget(key)) continue;
     const parts: unknown = JSON.parse(key);
     if (!Array.isArray(parts) || parts.length !== 4) return ["*"];
-    const [deviceId, type, slot, sessionId] = parts;
-    if (type === "new-worktree") continue;
-    const endpointId = type === "resume" ? slot : type;
-    if (typeof deviceId !== "string" || typeof endpointId !== "string" || (sessionId !== null && typeof sessionId !== "string")) return ["*"];
-    keys.push(cacheTargetKey({ deviceId, endpointId, sessionId: sessionId ?? undefined }));
+    if (parts[1] === "new-worktree") continue;
+    const address = parseSessionDraftKey(key);
+    if (!address) return ["*"];
+    keys.push(cacheTargetKey({ ...address, sessionId: address.sessionId ?? undefined }));
   }
   return keys;
 }

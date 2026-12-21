@@ -1,9 +1,10 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { AttachmentComposer, attachmentTargetKey, type AttachmentUploadPort, type AttachmentReadyMessage } from "./attachment-composer";
 import type { TimelineScope } from "./timeline-runtime";
 import type { SubmitOutcome } from "./message-submission";
 import type { AttachmentCapability, AttachmentUploadProgress } from "./attachment-upload-types";
+import { clearStoredDeviceDrafts, clearStoredDrafts, resetDraftStorageForTest } from "./draft-storage";
 
 const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime", sessionId: "session",
   selfSenderRef: "owner", channelId: "channel", leafId: "leaf" };
@@ -32,12 +33,21 @@ class UploadPort implements AttachmentUploadPort {
   async finish(name: string) { this.job(name).resolve(descriptor(name)); await Promise.resolve(); }
   async fail(name: string, code = "io_error") { this.job(name).reject({ code }); await Promise.resolve(); }
 }
+const composers = new Set<AttachmentComposer>();
+afterEach(() => {
+  for (const composer of composers) composer.dispose();
+  composers.clear();
+  resetDraftStorageForTest();
+  vi.unstubAllGlobals();
+});
+
 function setup(ready: (message: AttachmentReadyMessage) => SubmitOutcome = () => "handled") {
   const clients: UploadPort[] = [];
   const onReady = vi.fn(ready);
   const composer = new AttachmentComposer({ onReady, onChange: vi.fn(), createClient: (changed) => {
     const client = new UploadPort(changed); clients.push(client); return client;
   } });
+  composers.add(composer);
   composer.connect(scope, () => true);
   return { composer, onReady, clients, client: clients[0] };
 }
@@ -100,7 +110,7 @@ describe("session attachment message intent", () => {
     const ids = composer.previewItemIds();
     const captured = composer.captureIdleDraft();
     if (!captured || captured === "missing-files") throw new Error("Expected local File draft");
-    composer.connect({ ...scope, sessionId: "new", selfSenderRef: "new-session-sender" }, () => true);
+    composer.connect({ ...scope, sessionId: "new" }, () => true);
     expect(composer.handoffIdleDraft(captured)).toBe(true);
     expect(composer.previewItemIds()).toEqual(ids);
     expect(composer.snapshot().items.map((item) => item.fileName)).toEqual(["one", "two"]);
@@ -160,14 +170,15 @@ describe("session attachment message intent", () => {
     expect(composer.snapshot().items[0].fileName).toBe("one");
   });
 
-  test.each(["edited-source", "occupied-target", "runtime", "endpoint", "device"])("idle handoff rejects %s and leaves the source intact", (conflict) => {
+  test.each(["edited-source", "occupied-target", "runtime", "endpoint", "device", "owner"])("idle handoff rejects %s and leaves the source intact", (conflict) => {
     const { composer } = setup();
     composer.addFiles([file("one")]);
     const captured = composer.captureIdleDraft();
     if (!captured || captured === "missing-files") throw new Error("Expected capture");
     if (conflict === "edited-source") composer.addFiles([file("later")]);
     composer.connect({ ...scope, sessionId: "new", ...(conflict === "runtime" ? { runtimeInstanceId: "other" } : {}),
-      ...(conflict === "endpoint" ? { endpointId: "other" } : {}), ...(conflict === "device" ? { deviceId: "other" } : {}) }, () => true);
+      ...(conflict === "endpoint" ? { endpointId: "other" } : {}), ...(conflict === "device" ? { deviceId: "other" } : {}),
+      ...(conflict === "owner" ? { selfSenderRef: "other" } : {}) }, () => true);
     if (conflict === "occupied-target") composer.addFiles([file("target")]);
     expect(composer.handoffIdleDraft(captured)).toBe(false);
     composer.connect(scope, () => true);
@@ -494,6 +505,124 @@ describe("session attachment message intent", () => {
     expect(composer.addFiles([file("one")])).toBe("unsupported");
     expect(composer.start("text", context)).toBe(false);
     expect(client.jobs.size).toBe(0);
+  });
+
+  test("a stopped session can select local files without a Worker and keep them through resume", async () => {
+    const { composer, onReady, clients } = setup();
+    const local = { deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: "stopped" };
+    const original = file("local-original");
+    composer.selectLocal(local);
+    expect(composer.canSubmitLocal()).toBe(true);
+    expect(composer.addFiles([original])).toBeNull();
+    const ids = composer.previewItemIds();
+    expect(composer.snapshot()).toMatchObject({ target: null, capability: { status: "unknown" }, active: false });
+    expect(composer.start("without Worker", context)).toBe(false);
+    composer.selectLocal({ ...local, endpointId: "different" });
+    expect(composer.snapshot().items).toEqual([]);
+    composer.selectLocal(local);
+    expect(composer.snapshot().items.map(({ id }) => id)).toEqual(ids);
+    expect(clients).toHaveLength(1);
+    const resumed = { ...scope, ...local, runtimeInstanceId: "resumed", channelId: "resumed channel" };
+    composer.connect(resumed, () => true);
+    expect(composer.snapshot()).toMatchObject({ target: attachmentTargetKey(resumed), active: false });
+    expect(clients[1].jobs.size).toBe(0);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(composer.start("after confirmed resume", context)).toBe(true);
+    expect(clients[1].job(original.name).file).toBe(original);
+    await clients[1].finish(original.name);
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
+  test("a retained descriptor without a File blocks stopped and replacement sends until explicitly removed", () => {
+    const { composer, onReady, clients } = setup();
+    expect(composer.restoreAttachments([descriptor("withdrawn")])).toBe(true);
+    expect(composer.canSubmitLocal()).toBe(true);
+    composer.selectLocal({ deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: scope.sessionId });
+    expect(composer.snapshot().items).toMatchObject([{ fileName: "withdrawn", status: "failed", errorCode: "invalid_scope" }]);
+    expect(composer.canSubmitLocal()).toBe(false);
+    composer.addFiles([file("new original")]);
+    composer.connect({ ...scope, runtimeInstanceId: "resumed" }, () => true);
+    expect(composer.canSubmitLocal()).toBe(false);
+    expect(composer.start("must not go partially", context)).toBe(false);
+    expect(clients[1].jobs.size).toBe(0);
+    expect(onReady).not.toHaveBeenCalled();
+    composer.remove(composer.snapshot().items[0].id);
+    expect(composer.canSubmitLocal()).toBe(true);
+    expect(composer.start("edited by user", context)).toBe(true);
+    expect(clients[1].jobs.size).toBe(1);
+  });
+
+  test("a runtime replacement separates a partially uploaded message from the next draft and waits for explicit retry", async () => {
+    const { composer, client, clients, onReady } = setup();
+    const files = [file("completed"), file("failed"), file("still-pending")];
+    const restoreText = vi.fn(() => false);
+    const settleText = vi.fn();
+    const onUploaded = vi.fn();
+    composer.addFiles(files);
+    composer.start("previous message", { ...context, restoreText, settleText, onUploaded });
+    await client.finish("completed");
+    await client.fail("failed");
+    const oldJobIds = [...client.jobs.keys()];
+    composer.connect({ ...scope, runtimeInstanceId: "replacement", channelId: "replacement" }, () => true);
+    expect(client.job("still-pending").signal?.aborted).toBe(true);
+    await client.finish("still-pending");
+    client.changed({ status: "supported", uploadScope: "late-lease" });
+    expect(onUploaded).toHaveBeenCalledTimes(1);
+    expect(restoreText).toHaveBeenCalledTimes(1);
+    expect(settleText).not.toHaveBeenCalled();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(composer.snapshot().sending?.text).toBe("previous message");
+    expect(composer.start("next draft", context)).toBe(false);
+    expect(clients[1].jobs.size).toBe(0);
+    const [, failed, stillPending] = composer.snapshot().items;
+    composer.retry(failed.id);
+    expect(clients[1].job("completed").file).toBe(files[0]);
+    expect(clients[1].job("failed").file).toBe(files[1]);
+    expect([...clients[1].jobs.keys()].some((id) => oldJobIds.includes(id))).toBe(false);
+    await clients[1].finish("completed");
+    await clients[1].finish("failed");
+    expect(onReady).not.toHaveBeenCalled();
+    composer.retry(stillPending.id);
+    await clients[1].finish("still-pending");
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "previous message", uploadScope: "lease" }));
+    expect(settleText).toHaveBeenCalledTimes(1);
+  });
+
+  test("a stopped draft follows its verified Owner, not a different Owner or computer", () => {
+    const { composer } = setup();
+    const local = { deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: scope.sessionId };
+    composer.selectLocal(local);
+    composer.addFiles([file("owner A")]);
+    composer.connect({ ...scope, selfSenderRef: "owner B" }, () => true);
+    expect(composer.snapshot().items).toEqual([]);
+    composer.selectLocal(local);
+    expect(composer.snapshot().items).toEqual([]);
+    composer.addFiles([file("owner B")]);
+    composer.selectLocal({ ...local, deviceId: "other computer", selfSenderRef: scope.selfSenderRef });
+    expect(composer.snapshot().items).toEqual([]);
+    composer.connect({ ...scope, runtimeInstanceId: "new generation" }, () => true);
+    expect(composer.snapshot().items.map(({ fileName }) => fileName)).toEqual(["owner A"]);
+  });
+
+  test("removing a pairing drops its local Files and pending callbacks without affecting other devices", async () => {
+    const { composer, client, onReady } = setup();
+    vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem: vi.fn() }, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    composer.selectLocal({ ...scope, deviceId: "other device" });
+    composer.addFiles([file("other device")]);
+    composer.connect(scope, () => true);
+    composer.addFiles([file("should disappear")]);
+    const restoreText = vi.fn(() => true);
+    composer.start("must not come back", { ...context, restoreText });
+    await clearStoredDeviceDrafts(scope.deviceId);
+    await client.finish("should disappear");
+    expect(onReady).not.toHaveBeenCalled();
+    expect(restoreText).not.toHaveBeenCalled();
+    expect(composer.snapshot().items).toEqual([]);
+    expect(composer.previewItemIds()).toHaveLength(1);
+    composer.selectLocal(scope);
+    expect(composer.snapshot().items).toEqual([]);
+    await clearStoredDrafts();
+    expect(composer.previewItemIds()).toEqual([]);
   });
 
   test("target identity includes owner/runtime/session, not leaf or channel", () => {

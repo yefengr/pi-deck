@@ -2,9 +2,10 @@ import {
   clientFrameSchema, fileChunkFrameSchema, fileErrorFrameSchema, fileOpenedFrameSchema,
   protocolErrorFrameSchema, type ServerFrame,
 } from "@pi-deck/protocol/session";
+import { ControlClientError, ControlResponseError } from "../control/control-client";
 import {
   FileTransferError, type FileOpenRequest, type FileOpened, type FileTransferErrorCode, type FileTransferRequest,
-  type FileTransferResponse, type FileTransferTimers,
+  type FileTransferResponse, type FileTransferSend, type FileTransferTimers,
 } from "./file-transfer-types";
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -24,6 +25,16 @@ function echoesSource(request: FileOpenRequest, opened: FileOpened): boolean {
   return request.type === "file_open"
     ? "publication_id" in opened && opened.publication_id === request.publication_id
     : "attachment_id" in opened && opened.attachment_id === request.attachment_id;
+}
+function controlError(error: unknown): FileTransferErrorCode {
+  if (error instanceof ControlResponseError) {
+    if (error.code === "unauthorized") return "permission_denied";
+    if (error.code === "not_found" || error.code === "stale") return "not_available";
+  }
+  if (!(error instanceof ControlClientError)) return "disconnected";
+  if (error.code === "timeout" || error.code === "busy") return error.code;
+  if (error.code === "invalid" || error.code === "invalid_message") return "invalid_message";
+  return error instanceof ControlResponseError ? "io_error" : "disconnected";
 }
 function localProtocolError(request: FileTransferRequest, code: string): FileTransferErrorCode | undefined {
   // 旧 Extension 不认识附件打开 frame，解码失败时只回升级提示；仅对该请求视为功能不可用。
@@ -50,15 +61,22 @@ export class FileTransferRequests {
   private readonly retired = new Map<string, RetiredOpen>();
   constructor(private readonly timers: FileTransferTimers) {}
 
-  request(frame: FileTransferRequest, send: (frame: FileTransferRequest) => void,
+  request(frame: FileTransferRequest, send: (frame: FileTransferRequest) => ReturnType<FileTransferSend>,
     onTimeout: () => void): Promise<FileTransferResponse> {
     if (this.pending || !clientFrameSchema.safeParse(frame).success) {
       return Promise.reject(new FileTransferError("invalid_message"));
     }
     return new Promise((resolve, reject) => {
       const timer = this.timers.setTimeout(onTimeout, REQUEST_TIMEOUT_MS);
-      this.pending = { request: frame, resolve, reject, timer };
-      try { send(frame); } catch { this.cancel("disconnected"); }
+      const pending = this.pending = { request: frame, resolve, reject, timer };
+      const fail = (error: unknown) => {
+        if (this.pending === pending) this.cancel(controlError(error));
+      };
+      try {
+        void send(frame)?.then(reply => {
+          if (!this.receive(reply) && this.pending === pending) this.cancel("invalid_message");
+        }).catch(fail);
+      } catch (error) { fail(error); }
     });
   }
 

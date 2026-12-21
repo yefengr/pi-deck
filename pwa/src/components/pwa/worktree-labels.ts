@@ -13,10 +13,9 @@ export function statusLabel(tree: WorktreeSummary, en: boolean) {
 
 export function removalBlock(tree: WorktreeSummary, en: boolean) {
   switch (tree.status) {
-    case "busy": return en ? "Stop the instance in the session list first." : "工作树正在使用中，请先到会话列表停止对应实例。";
     case "dirty": return en ? "Save or commit your changes first, including untracked files." : "有未提交的改动，请先提交或妥善保存，包括未跟踪文件。";
     case "unavailable": return en ? "This worktree could not be verified." : "暂时无法核验工作树，不能删除。";
-    case "idle": return tree.locked ? (en ? "Git has locked this worktree." : "工作树已被 Git 锁定，不能删除。") : null;
+    case "busy": case "idle": return tree.locked ? (en ? "Git has locked this worktree." : "工作树已被 Git 锁定，不能删除。") : null;
   }
 }
 

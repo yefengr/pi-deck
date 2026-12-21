@@ -15,7 +15,7 @@ import { useSettingsRoute } from "@/lib/pwa/settings-route";
 
 const navigation: WorkspaceNavigationProps = {
   devices: [{ id: "computer", deviceId: "computer-key", nickname: "Test computer", relayUrl: "https://relay.example.test", pairedAt: "2026-01-01" }],
-  chat: { computerFilter: { deviceId: null, onChange() {} }, online: [], offline: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {}, onMoreSlots() {} },
+  chat: { computerFilter: { deviceId: null, onChange() {} }, sessions: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onMoreSlots() {} },
   onPair() {}, onSettings() {}, onRename() {}, onRemove() {},
 };
 

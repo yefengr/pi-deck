@@ -82,7 +82,7 @@ function ScopedPicker({ client, projectId, value, onChange, disabled }: PickerPr
         className="pwa-peer-menu-panel pwa-menu-motion pwa-chat-target-menu pwa-chat-target-panel" data-mantine-stop-propagation="true"
         onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
         <Menu.Item rightSection={!value ? check : undefined} onClick={() => onChange(undefined)}>{main}</Menu.Item>
-        {page?.items.map((tree) => <Menu.Item key={tree.worktree_id} disabled={tree.status === "busy" || tree.status === "unavailable"}
+        {page?.items.map((tree) => <Menu.Item key={tree.worktree_id} disabled={tree.status === "unavailable"}
           onClick={() => onChange(tree)} rightSection={tree.worktree_id === value?.worktree_id ? check : undefined}>
           <span className="pwa-settings-choice-text"><strong>{tree.name}</strong><small>{tree.status !== "idle" ? `${statusLabel(tree, en)} · ` : ""}{refLabel(tree, en)}</small></span>
         </Menu.Item>)}

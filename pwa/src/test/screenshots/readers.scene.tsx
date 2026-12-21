@@ -84,8 +84,7 @@ function scene(layout: SceneLayout, name: string, options: ReaderSceneOptions, i
       if (layout === "desktop") {
         const { chat, navigation } = getMessages();
         const sidebar = screen.getByRole("complementary", { name: navigation.workspaceNavigation, exact: true });
-        await expect.element(sidebar.getByRole("region", { name: chat.onlineSessions, exact: true })).toBeVisible();
-        await expect.element(sidebar.getByRole("region", { name: chat.offlineSessions, exact: true })).toBeVisible();
+        await expect.element(sidebar.getByRole("region", { name: chat.sessions, exact: true })).toBeVisible();
         const offline = options.files === "offline";
         const title = offline ? "已保存的界面检查" : "工作区导航验收";
         await expect.element(sidebar.getByRole("button", { name: title, exact: true })).toHaveAttribute("aria-current", "true");

@@ -9,6 +9,7 @@ import { type SlotJournal } from './supervisor-journal.js';
 import { deferred, type Deferred } from './supervisor-process.js';
 import { authorizeWorkspace, contains, workspaceSummary } from './workspace.js';
 import { WorktreeGit, worktreeGone, type GitTree } from './worktree-git.js';
+import { WorktreeHandoff, type Occupant } from './worktree-handoff.js';
 
 export type WorktreeWrite = Extract<ControlRequest, { type: 'create_worktree' | 'remove_worktree' }>;
 /** 受管入口只由 Supervisor 用当前轮上下文构造；Control 仅能提供认证后的公钥。 */
@@ -25,6 +26,7 @@ export class WorktreeService {
   constructor(
     private readonly store: Store, private readonly journal: SlotJournal, private readonly sessionsRoot: string,
     agentDir: string, env: NodeJS.ProcessEnv, private readonly identities = new PersistentIdentities(),
+    readonly handoff = new WorktreeHandoff(store, journal, () => undefined),
   ) { this.git = new WorktreeGit(agentDir, env); }
 
   cancel(owner?: string) {
@@ -51,6 +53,10 @@ export class WorktreeService {
     if (!tree) throw new DeckError('worktree_unavailable');
     const workspace = this.authorize(this.guard(projectId, actor, signal), tree);
     return { tree, workspace };
+  }
+
+  checkTarget(projectId: string, workspace: Workspace): void {
+    authorizeWorkspace(this.journal.checkProject(projectId), workspace.cwd, this.sessionsRoot, this.identities, workspace, true);
   }
 
   private summary(tree: GitTree): WorktreeSummary {
@@ -129,7 +135,8 @@ export class WorktreeService {
         const tree = await this.git.create(project, request.worktree, signal);
         this.authorize(this.guard(projectId, actor, signal), tree);
         operation.result = this.summary(tree);
-      } else operation.result = await this.remove(actor, request, signal, self);
+      } else operation.result = await this.handoff.run(request.worktree_id,
+        occupant => this.remove(actor, request, signal, self, occupant), self?.slot.slot_id);
       return operation.result;
     } catch (error) {
       const parsed = controlErrorCodeSchema.safeParse(error instanceof DeckError ? error.code : null);
@@ -145,9 +152,9 @@ export class WorktreeService {
   }
 
   private async remove(actor: Actor, request: Extract<WorktreeWrite, { type: 'remove_worktree' }>, signal: AbortSignal,
-    self?: Cleanup): Promise<WorktreeRemoval> {
+    self?: Cleanup, occupant?: Occupant): Promise<WorktreeRemoval> {
     const { worktree_id, project_id, delete_branch: deleteBranch = false } = request;
-    const { tree } = await this.target(actor, project_id, worktree_id, signal);
+    const { tree, workspace } = await this.target(actor, project_id, worktree_id, signal);
     const project = this.guard(project_id, actor, signal);
     if (!request.confirmed || tree.head !== request.head || tree.branch !== request.branch || contains(tree.root, project.cwd)) {
       throw new DeckError('worktree_conflict');
@@ -155,15 +162,25 @@ export class WorktreeService {
     if (tree.locked) throw new DeckError('worktree_locked');
     if (tree.dirty) throw new DeckError('worktree_dirty');
     this.refresh(this.store.state.slots.filter((slot) => slot.workspace?.root === tree.root));
-    const occupied = this.journal.occupancy(tree.root, self?.slot.slot_id);
+    if (occupant?.slot.state === 'unknown') throw new DeckError('slot_unknown');
+    const occupied = this.journal.occupancy(tree.root, self?.slot.slot_id ?? occupant?.slot.slot_id);
     if (occupied) throw new DeckError(occupied);
     if (this.journal.removing.has(tree.root)) throw new DeckError('slot_active');
     this.journal.removing.set(tree.root, null);
     let stopping: Deferred<void> | undefined;
     try {
       const expected = await this.git.inspect(project, tree, deleteBranch);
-      this.authorize(this.guard(project_id, actor, signal), tree);
-      if (self) {
+      const authorized = () => { this.authorize(this.guard(project_id, actor, signal), tree); };
+      authorized();
+      if (occupant) {
+        stopping = deferred<void>();
+        this.journal.removing.set(tree.root, stopping.promise);
+        await occupant.release(project_id, workspace, authorized);
+        authorized();
+        // 退出钩子也可能修改工作区；删除仍受原确认的 HEAD、分支以及完整 Git 检查约束。
+        await this.git.inspect(project, tree, deleteBranch);
+        authorized();
+      } else if (self) {
         if (typeof actor === 'string') throw new DeckError('unauthorized');
         const slot = this.journal.requireSlot(self.slot.slot_id);
         if (slot.workspaceLease || slot.workspace?.worktreeId !== tree.id || slot.session_id !== self.slot.session_id ||

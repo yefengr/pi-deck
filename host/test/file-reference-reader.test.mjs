@@ -7,20 +7,22 @@ import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES } from '@pi-deck/protocol/session';
 import { FileReaderRuntime } from '../dist/worker/files/reader.js';
+import { FileAccessError } from '../dist/worker/files/safe-open.js';
 
-const scope = { ownerId: 'owner', channelId: 'channel', runtimeId: 'runtime', sessionId: 'session', generation: 0 };
+const scope = { ownerId: 'owner', channelId: 'channel', deviceId: 'device', slotId: 'slot', projectId: 'project', sessionId: 'session', aclRevision: 0 };
 const reference = { event_id: 'message', block_index: 2, offset: 12 };
 const openReference = { type: 'file_reference_open', id: 'open', reference };
 
-async function fixture(t, { resolve = (sourcePath) => ({ sourcePath }), isCurrent = () => true } = {}) {
+async function fixture(t, { resolve = (sourcePath) => ({ sourcePath }), isCurrent = () => true, recheck = async () => {} } = {}) {
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'pi-deck-file-reference-'));
   const file = join(directory, '说明.txt');
   const seen = [];
   const reader = new FileReaderRuntime({
     isCurrent,
-    resolve: (_scope, source) => {
+    resolve: async (_scope, source) => {
       seen.push(source);
-      return resolve(file, source);
+      const resolved = await resolve(file, source);
+      return resolved && { ...resolved, recheck };
     },
   });
   t.after(async () => {
@@ -65,7 +67,8 @@ test('同一引用传输并发重放、已打开重放和后续分块只解析�
   assert.deepEqual(await concurrent, opened);
   assert.deepEqual(await request(reader, openReference), opened);
 
-  for (const override of [{ ownerId: 'other' }, { channelId: 'other' }, { runtimeId: 'other' }, { sessionId: 'other' }, { generation: 1 }]) {
+  for (const override of [{ ownerId: 'other' }, { channelId: 'other' }, { deviceId: 'other' }, { slotId: 'other' },
+    { projectId: 'other' }, { sessionId: 'other' }, { aclRevision: 1 }]) {
     assertError(await read(reader, opened.transfer_id, 0, { ...scope, ...override }), 'invalid_transfer');
   }
   const part = await read(reader, opened.transfer_id);
@@ -167,7 +170,9 @@ test('引用未解析成功不会留下可用传输，同时沿用普通文件�
 
 test('发布及附件打开后仍在读取时复核各自的来源资格', async (t) => {
   let allowed = true;
-  const { reader, file } = await fixture(t, { resolve: (path) => allowed ? { sourcePath: path } : null });
+  const { reader, file } = await fixture(t, {
+    recheck: async () => { if (!allowed) throw new FileAccessError('not_available'); },
+  });
   await writeFile(file, 'contents');
   const publication = await request(reader, { type: 'file_open', id: 'publication', publication_id: 'file' });
   const attachment = await request(reader, { type: 'file_attachment_open', id: 'attachment', attachment_id: 'file' });

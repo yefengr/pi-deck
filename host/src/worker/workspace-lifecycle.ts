@@ -61,6 +61,7 @@ export class WorkspaceLifecycle {
 
   // 通用 B3 移除只占用被移除目录。受管工作树移除可能停止自身，需额外阻断新投递。
   get switching(): boolean { return this.failed || this.operation?.switching === true; }
+  get busy(): boolean { return !!(this.failed || this.turn || this.operation || this.pending || this.worktree); }
   get transferring(): boolean { return this.operation?.activated === true; }
   get removing(): boolean { return this.worktree?.removing === true; }
 

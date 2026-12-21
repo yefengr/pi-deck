@@ -16,7 +16,8 @@ import { DRAFT_STORAGE_KEY, draftEditTime, readStoredDrafts, readStoredDraftMeta
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-deck/protocol/session";
-import { DEFAULT_CONTROL_TIMEOUT_MS } from "@/lib/control/control-client";
+import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "@/lib/control/control-client";
+import { OPERATION_CONFIRMATION_TIMEOUT_MS } from "@/lib/pwa/operation-feedback";
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
 import { renderPwa } from "@/test/browser/render";
@@ -62,11 +63,11 @@ type TestRelay = {
   emit: (event: string, value: unknown) => void;
   close: () => void;
 };
-type TestChannel = { channelId: string; frames: ClientFrame[]; closed: boolean; send: (frame: ClientFrame) => boolean; emit: (frame: ServerFrame) => void };
+type TestChannel = { endpointId: string; channelId: string; frames: ClientFrame[]; closed: boolean; send: (frame: ClientFrame) => boolean; emit: (frame: ServerFrame) => void };
 type LaunchPreview = Extract<ControlResponse, { type: "inspect_project_launch_result"; status: "ok" }>["result"];
 type ModelPage = Extract<ControlResponse, { type: "list_project_models_result"; status: "ok" }>["result"];
 const harness = vi.hoisted(() => ({
-  relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, deferStop: false,
+  relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false,
   secondProjects: "empty" as "empty" | "loading" | "error" | "ready", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
   launchCatalogFailure: false, deferOperationQuery: false, deferResume: false,
   deferLaunchInspect: false, launchPreview: null as LaunchPreview | null, modelPage: null as ModelPage | null, providerSnapshot: null as ProviderSnapshot | null,
@@ -135,7 +136,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           return;
         } else if (request.type === "list_worktrees") {
           response = { ...head, type: "list_worktrees_result", result: { items: [tree] } };
-        } else if (request.type === "read_session_history") {
+        } else if (request.type === "read_session_history" || request.type === "session_resource") {
           return;
         } else if (request.type === "inspect_project_launch") {
           if (harness.deferLaunchInspect) return;
@@ -150,10 +151,6 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           if (harness.deferLaunchCommands) return;
           response = { ...head, type: "list_project_commands_result", result: { commands: [], truncated: false } };
         } else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
-        else if (request.type === "stop_slot") {
-          if (harness.deferStop) return;
-          response = { ...head, type: "stop_slot_result", result: { slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" } };
-        }
         else if (request.type === "start_slot" && harness.deferStart || request.type === "resume_slot" && harness.deferResume) return;
         else if (request.type === "get_operation_result" && harness.deferOperationQuery) return;
         else response = { ...head, type: `${request.type}_result`, result: { operation: request.type === "resume_slot" ? "resume_slot" : "start_slot", slot } } as ControlResponse;
@@ -171,7 +168,8 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
     frames: ClientFrame[] = [];
     closed = false;
     private receive: (frame: ServerFrame) => void;
-    constructor(private readonly options: { channelId: string; onFrame: (frame: ServerFrame) => void; canSend?: (frame: ClientFrame) => boolean }) {
+    get endpointId() { return this.options.endpoint.endpointId; }
+    constructor(private readonly options: { endpoint: { endpointId: string }; channelId: string; onFrame: (frame: ServerFrame) => void; canSend?: (frame: ClientFrame) => boolean }) {
       this.channelId = options.channelId; this.receive = options.onFrame; harness.channels.push(this);
     }
     send(frame: ClientFrame) { if (this.closed || this.options.canSend?.(frame) === false) return false; this.frames.push(frame); return true; }
@@ -192,7 +190,7 @@ beforeEach(async () => {
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
   harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
-  harness.deferOperationQuery = false; harness.deferStop = false; harness.deferResume = false;
+  harness.deferOperationQuery = false; harness.deferResume = false;
   harness.deferLaunchInspect = false; harness.launchPreview = null; harness.modelPage = null; harness.providerSnapshot = null;
   await page.viewport(1280, 900);
   const db = await openPwaDatabase();
@@ -567,7 +565,7 @@ test("a leave-upload confirmation cannot switch away from a replacement session"
 test.each(["bye", "reset"] as const)("remote replacement keeps source drafts separate and confirms the new scope: %s", async (mode) => {
   const { screen, channel } = await enterSession(true);
   const input = screen.getByPlaceholder("Message your agent…");
-  const topStopDisabled = () => document.querySelector<HTMLButtonElement>('.pwa-chat-top-menu[aria-label="Stop instance"]')?.disabled;
+  const menu = screen.getByTestId("chat-session-menu");
   try {
     replyModels(channel, modelLists(channel)[0].id, ALPHA, "medium");
     await input.fill("Keep this draft in its original session");
@@ -579,7 +577,7 @@ test.each(["bye", "reset"] as const)("remote replacement keeps source drafts sep
     await expect.element(input).toHaveValue("");
     await expect.element(screen.getByRole("button", { name: "Pi commands", exact: true })).toBeEnabled();
     await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
-    await expect.poll(topStopDisabled).toBe(true);
+    await expect.element(menu).not.toBeInTheDocument();
     await expectModelChip(screen, "Alpha", "medium");
     await showThinking(screen);
     await expect.element(modelPanel(screen).getByRole("button", { name: "Change model · Current model unavailable", exact: true })).toBeVisible();
@@ -589,14 +587,14 @@ test.each(["bye", "reset"] as const)("remote replacement keeps source drafts sep
     await userEvent.keyboard("{Escape}");
     harness.slots = [{ ...slot, session_id: NEW_SESSION }];
     await screen.getByRole("button", { name: "Refresh sessions", exact: true }).click();
-    await expect.poll(topStopDisabled).toBe(false);
-    await expect.poll(() => readStoredDrafts()[JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION])]).toBe("Keep this draft in its original session");
+    await expect.element(menu).toBeEnabled();
+    await expect.poll(() => readStoredDrafts()[JSON.stringify([DEVICE, "resume", SLOT, SESSION])]).toBe("Keep this draft in its original session");
   } finally { await screen.unmount(); }
 });
 
 test.each(["unused", "sent", "cleared", "attachment removed"] as const)("remote replacement preserves each session's draft and attachment ownership: %s", async mode => {
   const { screen, channel } = await enterSession(true);
-  const sourceKey = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
+  const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
   const input = screen.getByPlaceholder("Message your agent…");
   const originalFile = screen.getByRole("button", { name: "Remove source.txt", exact: true });
   const oldAnswer = screen.getByText("Content only belonging to A", { exact: true });
@@ -728,54 +726,203 @@ test("hot first send shows Working with a late association, then drops it on ver
   } finally { await screen.unmount(); }
 });
 
-test.each(["success before handshake", "failure with live draft"] as const)("optimistic instance stop projects a stable disabled recovery composer (%s)", async (mode) => {
-  harness.deferStop = true;
+test("reclaim preserves the draft, attachments and conversation without offering instance controls", async () => {
+  const { screen, channel } = await enterSession(true);
+  const input = screen.getByPlaceholder(LIVE_INPUT);
+  try {
+    replyAttachmentCapabilities(channel);
+    await input.fill("Keep this online draft");
+    addColdFiles([new File(["abc"], "keep.txt")]);
+    await expect.element(screen.getByRole("button", { name: "Remove keep.txt" })).toBeVisible();
+    const list = document.querySelector(".pwa-message-list");
+    harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
+    harness.relays[0].emit("control", discovery(false));
+    await expect.element(screen.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "stopped");
+    await expect.element(input).toHaveValue("Keep this online draft");
+    await expect.element(input).not.toHaveAttribute("readonly");
+    await expect.element(screen.getByRole("button", { name: "Remove keep.txt" })).toBeVisible();
+    expect(document.querySelector(".pwa-message-list")).toBe(list);
+    expect(channel.closed).toBe(true);
+    expect(controlTraffic().some(({ request }) => request.type === "stop_slot" || request.type === "resume_slot")).toBe(false);
+    await expect.element(screen.getByTestId("chat-resume")).not.toBeInTheDocument();
+  } finally { await screen.unmount(); }
+});
+
+test.each(["live", "stopped"] as const)("a new Worker keeps the existing %s reader and Control transfer open through handshake and sync", async mode => {
+  const event = { session_id: SESSION, leaf_id: null, event_id: "old-answer", event_seq: 1, group_id: "old-run", timestamp: 1,
+    kind: "assistant" as const, status: "complete" as const, blocks: [{ type: "text" as const, text: "Look at [script](./script.py)" }] };
+  if (mode === "stopped") harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
   const screen = await renderPwa(<PwaApp />);
   try {
-    await discoverDevice(true);
-    const channel = await waitForHello();
-    if (mode === "failure with live draft") {
-      readySession(channel, false);
-      await screen.getByPlaceholder("Message your agent…").fill("Keep this online draft");
-    }
-    const list = document.querySelector(".pwa-message-list");
-    const status = screen.getByRole("button", { name: "Session status", exact: true });
-    await expect.element(status).toBeVisible();
-    const onlineRow = screen.getByTestId("chat-session-row");
-    const menu = onlineRow.getByRole("button", { name: "Session actions", exact: true });
-    await menu.click();
-    if (mode === "success before handshake") {
-      // 菜单不随握手重排，当前会话尚未核实前也不允许进入重命名。
-      await screen.getByRole("menuitem", { name: "Rename session", exact: true }).click();
-      await expect.poll(() => document.querySelector(".pwa-peer-menu-panel")).toBeNull();
-      expect(screen.getByRole("dialog", { name: "Rename session", exact: true }).query()).toBeNull();
-      await menu.click();
-    }
-    await screen.getByRole("menuitem", { name: "Stop instance", exact: true }).click();
-    await expect.element(status).not.toBeInTheDocument();
-    const { route, request } = await waitForControl(({ request }) => request.type === "stop_slot");
-    const row = screen.getByTestId("chat-session-row");
-    await expect.element(row).toHaveAttribute("data-liveness", "stopped");
-    await expect.element(row.getByRole("button", { name: "Resume session" })).toBeDisabled();
-    await expect.element(screen.getByTestId("chat-resume")).toBeDisabled();
-    await expect.element(screen.getByTestId("chat-first-input")).toHaveAttribute("placeholder", "Message your agent…");
-    expect(document.querySelector(".pwa-message-list")).toBe(list);
-    const head = { type: "stop_slot_result" as const, control_version: 1 as const, target_channel_id: request.channel_id, in_reply_to: request.request_id };
-    if (mode === "failure with live draft") {
-      replyControl(harness.relays[0], route, { ...head, status: "error", error: { code: "runtime_error" } });
-      await expect.element(screen.getByPlaceholder("Message your agent…")).toHaveValue("Keep this online draft");
-      await expect.element(row).toHaveAttribute("data-liveness", "online");
-      expect(channel.closed).toBe(false);
+    await discoverDevice(mode === "live");
+    if (mode === "live") {
+      const channel = await waitForHello();
+      readySession(channel, true);
+      await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toBeVisible();
+      sendAssistantRecord(channel, SESSION, event.blocks[0].text);
     } else {
-      const stopped = { slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" as const };
-      harness.slots = [stopped];
-      replyControl(harness.relays[0], route, { ...head, status: "ok", result: stopped });
-      await expect.element(screen.getByTestId("chat-resume")).toBeEnabled();
-      expect(document.querySelector(".pwa-message-list")).toBe(list);
-      expect(row.all()).toHaveLength(1);
-      await vi.waitFor(() => expect(channel.closed).toBe(true));
+      await screen.getByTestId("chat-session-row").getByRole("button").first().click();
+      const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
+      replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+        in_reply_to: request.request_id, status: "ok", result: { slot_id: SLOT, session_id: SESSION, leaf_id: null, snapshot_id: "file-snapshot",
+          head_seq: 1, start_seq: 1, end_seq: 1, fragments: [], events: [event] } });
     }
+    await screen.getByRole("button", { name: "script", exact: true }).click();
+    await waitForControl(({ request }) => request.type === "session_resource" && request.frame.type === "file_reference_open");
+    await expect.poll(() => document.querySelector(".pwa-file-reader")?.isConnected).toBe(true);
+    const reader = document.querySelector(".pwa-file-reader")!;
+    const state = discovery(true);
+    state.endpoints[0].runtime_instance_id = OTHER_PROJECT;
+    harness.slots = [{ ...slot, runtime_instance_id: OTHER_PROJECT }];
+    harness.relays[0].emit("control", state);
+    const next = await waitForHello(mode === "live" ? 1 : 0);
+    expect(reader.isConnected, "while connecting").toBe(true);
+    readySession(next, true, SESSION, undefined, 1);
+    await vi.waitFor(() => expect(next.frames.some(frame => frame.type === "session_sync")).toBe(true));
+    const sync = next.frames.find(frame => frame.type === "session_sync")!;
+    expect(reader.isConnected, "while checking the branch").toBe(true);
+    next.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: next.channelId,
+      in_reply_to: sync.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [], events: [event] });
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
+    expect(reader.isConnected, "after handoff").toBe(true);
+    expect(controlTraffic().filter(({ request }) => request.type === "session_resource")).toHaveLength(1);
   } finally { await screen.unmount(); }
+});
+
+test.each(["online", "reconnect"] as const)("previously opened sessions keep their own delivery, queue and split replies (%s)", async mode => {
+  harness.slots = [{ ...slot, session_name: "First", created_at: 2 }];
+  const { screen, channel } = await enterSession(true);
+  try {
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    if (mode === "online") {
+      await input.fill("Submitted on A");
+      await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    }
+    harness.slots.push({ ...slot, slot_id: CURSOR, runtime_instance_id: OTHER_PROJECT, session_id: NEW_SESSION, session_name: "Second", created_at: 1 });
+    const state = discovery(true);
+    state.endpoints.push({ endpoint_id: CURSOR, runtime_instance_id: OTHER_PROJECT, metadata: { name: "Second" } });
+    const relay = harness.relays[0];
+    relay.emit("control", state);
+    await screen.getByRole("button", { name: "Second", exact: true }).click();
+    const second = await waitForHello(1);
+    readySession(second, true, NEW_SESSION);
+    await input.fill("Only on B");
+    let first = channel;
+    const scope = { session_id: SESSION, leaf_id: null, group_id: "turn-a", timestamp: 1 };
+    if (mode === "reconnect") {
+      const before = relay.subscriptions.length;
+      window.dispatchEvent(new Event("offline"));
+      expect([channel.closed, second.closed]).toEqual([true, true]);
+      window.dispatchEvent(new Event("online"));
+      await vi.waitFor(() => expect(relay.subscriptions.length).toBeGreaterThan(before));
+      relay.emit("control", state);
+      await vi.waitFor(() => expect(harness.channels.slice(2).map(peer => peer.endpointId)).toEqual([CURSOR, SLOT]));
+      readySession(harness.channels[2], true, NEW_SESSION);
+      first = harness.channels[3];
+      readySession(first, true, SESSION);
+      await vi.waitFor(() => expect(first.frames.some(frame => frame.type === "session_status_subscribe")).toBe(true));
+      expect(controlTraffic().some(({ request }) => request.type === "resume_slot" || request.type === "start_slot")).toBe(false);
+    } else {
+      const [sent] = sentUserMessages(first);
+      first.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: first.channelId, in_reply_to: sent.id,
+        ...scope, client_request_id: sent.client_request_id, message_id: "user-a", status: "committed" });
+      first.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: { ...scope,
+        event_id: "user-a", message_id: "user-a", event_seq: 1, kind: "user", origin: "pwa", sender_ref: "self", delivery: "normal",
+        status: "committed", blocks: [{ type: "text", text: "Submitted on A" }] } });
+      expect(first.frames.filter(frame => frame.type === "user_message_observed")).toMatchObject([{ client_request_id: sent.client_request_id, message_id: "user-a" }]);
+    }
+    showSharedQueue(first);
+    const body = JSON.stringify({ ...scope, event_id: "answer-a", event_seq: mode === "online" ? 2 : 1,
+      kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Split reply for A" }] });
+    const fragment = { protocol_version: 2, type: "timeline_event_fragment", session_id: SESSION, leaf_id: null, event_id: "answer-a" } as const;
+    first.emit({ ...fragment, index: 0, data_base64: btoa(body.slice(0, 48)), final: false });
+    await expect.element(input).toHaveValue("Only on B");
+    expect(document.querySelector(".pwa-message-list")?.textContent).not.toContain("Queued by another device");
+    const source = screen.getByTestId("chat-session-row").nth(0).getByRole("button").first();
+    await expect.element(source).not.toHaveAttribute("aria-current", "true");
+    await source.click();
+    await expect.element(input).toHaveValue("");
+    await expect.element(screen.getByText(/Queued by another device/)).toBeVisible();
+    first.emit({ ...fragment, index: 1, data_base64: btoa(body.slice(48)), final: true });
+    await expect.element(screen.getByText("Split reply for A", { exact: true })).toBeVisible();
+    expect(harness.channels).toHaveLength(mode === "online" ? 2 : 4);
+    expect(harness.channels.flatMap(sentUserMessages)).toHaveLength(mode === "online" ? 1 : 0);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1440, 390])("switching A → B → A retains the channel and shows background output without replay at %ipx", async width => {
+  await page.viewport(width, 844);
+  harness.slots = [{ ...slot, session_name: "First", created_at: 2 }];
+  const screen = await renderPwa(<PwaApp />);
+  const select = async (title: string) => {
+    if (width === 390) (document.querySelector(".pwa-session-trigger") as HTMLButtonElement).click();
+    await screen.getByRole("button", { name: title, exact: true }).click();
+  };
+  try {
+    await discoverDevice(true);
+    const first = await waitForHello();
+    readySession(first, true);
+    await screen.getByPlaceholder(LIVE_INPUT).fill("First draft");
+    harness.slots.push({ ...slot, slot_id: CURSOR, runtime_instance_id: OTHER_PROJECT, session_id: NEW_SESSION, session_name: "Second", created_at: 1 });
+    const state = discovery(true);
+    state.endpoints.push({ endpoint_id: CURSOR, runtime_instance_id: OTHER_PROJECT, metadata: { name: "Second" } });
+    harness.relays[0].emit("control", state);
+    expect(harness.channels).toHaveLength(1);
+    await select("Second");
+    const second = await waitForHello(1);
+    readySession(second, true, NEW_SESSION);
+    await screen.getByPlaceholder(LIVE_INPUT).fill("Second draft");
+    expect(first.closed).toBe(false);
+    for (const hidden of [true, false]) {
+      Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: hidden ? "hidden" : "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    harness.relays[0].emit("control", state);
+    for (const channel of [first, second]) expect(channel.frames.filter(frame => frame.type === "session_status_subscribe")).toHaveLength(2);
+    sendAssistantRecord(first, SESSION, "Arrived in the background");
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("Second draft");
+    await expect.element(screen.getByText("Arrived in the background")).not.toBeInTheDocument();
+    if (width === 390) (document.querySelector(".pwa-session-trigger") as HTMLButtonElement).click();
+    const source = screen.getByTestId("chat-session-row").nth(0).getByRole("button").first();
+    await expect.element(source).not.toHaveAttribute("aria-current", "true");
+    await source.click();
+    await expect.element(screen.getByText("Arrived in the background")).toBeVisible();
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("First draft");
+    expect(harness.channels).toHaveLength(2);
+    expect(first.frames.filter(frame => frame.type === "session_hello" || frame.type === "session_sync")).toHaveLength(1);
+    expect(second.closed).toBe(false);
+    // 只有后台 B 的订阅已过期：原地握手补缺，不影响 A 的通道和草稿。
+    const lease = second.frames.findLast(frame => frame.type === "session_status_subscribe")!;
+    second.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: second.channelId, in_reply_to: lease.id,
+      code: "invalid_channel", message: "Session expired" });
+    const hellos = second.frames.filter(frame => frame.type === "session_hello");
+    expect(hellos).toHaveLength(2);
+    readySession(second, true, NEW_SESSION, hellos[1].id);
+    const renewed = second.frames.findLast(frame => frame.type === "session_status_subscribe")!;
+    expect(renewed.id).not.toBe(lease.id);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const reject = (id: string) => second.emit({ protocol_version: 2, type: "protocol_error", target_channel_id: second.channelId,
+        in_reply_to: id, code: "invalid_channel", message: "Session expired" });
+      reject(renewed.id);
+      const last = second.frames.findLast(frame => frame.type === "session_hello")!;
+      expect(last.id).not.toBe(hellos[1].id);
+      reject(hellos[1].id);
+      readySession(second, true, NEW_SESSION, hellos[1].id);
+      expect(second.closed).toBe(false);
+      if (width === 390) reject(last.id);
+      else vi.advanceTimersByTime(OPERATION_CONFIRMATION_TIMEOUT_MS);
+      expect(second.closed).toBe(true);
+    } finally { vi.useRealTimers(); }
+    expect(first.closed).toBe(false);
+    expect(first.frames.filter(frame => frame.type === "session_hello")).toHaveLength(1);
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("First draft");
+  } finally {
+    Reflect.deleteProperty(document, "hidden");
+    Reflect.deleteProperty(document, "visibilityState");
+    await screen.unmount();
+  }
 });
 
 test("only the verified online row offers rename and its first prompt stays out of the top bar and name field", async () => {
@@ -796,10 +943,10 @@ test("only the verified online row offers rename and its first prompt stays out 
     const top = document.querySelector(".pwa-title-bar-heading")!;
     expect(top.textContent).toContain("Demo");
     expect(top.textContent).not.toContain(firstPrompt);
-    expect(document.querySelector('.pwa-chat-top-menu[aria-label="Stop instance"]')).not.toBeNull();
+    expect(document.querySelector('.pwa-chat-top-menu[aria-label="Stop instance"]')).toBeNull();
     const trigger = row(firstPrompt).getByRole("button", { name: "Session actions", exact: true });
     await trigger.click();
-    await expect.element(screen.getByRole("menuitem", { name: "Stop instance", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("menuitem", { name: "Stop instance", exact: true })).not.toBeInTheDocument();
     await screen.getByRole("menuitem", { name: "Rename session", exact: true }).click();
     const dialog = screen.getByRole("dialog", { name: "Rename session", exact: true });
     await expect.element(dialog.getByRole("textbox", { name: "Session name", exact: true })).toHaveValue("");
@@ -1858,7 +2005,7 @@ test("worktree cleanup updates the current session in place and reads final hist
     harness.slots = [{ slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped", workspace: { ...treeWorkspace, cleanup_error: true } }];
     harness.relays[0].emit("control", discovery(false));
     await expect.element(screen.getByText(/Worktree cleanup could not be confirmed/)).toBeVisible();
-    await expect.element(screen.getByTestId("chat-resume")).toBeEnabled();
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
     const first = await waitForControl(({ request }) => request.type === "read_session_history");
     harness.slots = [{ slot_id: SLOT, project_id: PROJECT, session_id: SESSION, state: "stopped",
       workspace: { ...treeWorkspace, removed: true, available: false, branch_status: "preserved" } }];
@@ -2025,7 +2172,8 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
     await expect.element(back).toBeVisible();
     expect(back.element().textContent).toBe("Source topic");
     await expect.element(screen.getByTestId("chat-resume")).not.toBeInTheDocument();
-    await expect.element(screen.getByText(removed ? "Worktree removed. History is read-only." : "Another session is using this worktree. History is read-only.")).toBeVisible();
+    if (removed) await expect.element(screen.getByText("Worktree removed. History is read-only.")).toBeVisible();
+    else await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
     if (removed) await expect.element(screen.getByText("Local branch deletion failed")).toBeVisible();
     expect(document.querySelectorAll(`.pwa-worktree-name .lucide-${removed ? "folder-x" : "folder-git-2"}`).length).toBeGreaterThanOrEqual(2);
     const statusBody = document.querySelector<HTMLElement>(".pwa-status-body");
@@ -2150,7 +2298,7 @@ test("auto-enters the only online session, then stays in a new draft without sta
     await waitForNewTarget(screen);
     await screen.getByTestId("chat-first-input").fill("Keep this as a draft");
     await expect.element(screen.getByTestId("chat-first-send")).toBeEnabled();
-    expect(channel.closed).toBe(true);
+    expect(channel.closed).toBe(false);
     expect(harness.channels).toHaveLength(1);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
   } finally { await screen.unmount(); }
@@ -2273,7 +2421,7 @@ test("an online handoff preserves the menu and status shell and shows the named 
     cancelAnimationFrame(raf);
     sample();
     expect(frames).toEqual(new Set([`Session actions:${height}:source`, `Session actions:${height}:target`]));
-    expect(first.closed).toBe(true);
+    expect(first.closed).toBe(false);
     await expect.poll(() => card.querySelector('[role="status"]')?.textContent).toBe("Getting status…");
     expect(card.getBoundingClientRect().height).toBe(height);
     harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
@@ -3015,7 +3163,7 @@ function installLaunchClock() {
 
 async function expireStartRequest(startedAt: number) {
   // waitFor 和 DOM 轮询也会推进假时钟，按点击发起时的时间补足剩余预算。
-  const remaining = DEFAULT_CONTROL_TIMEOUT_MS - (Date.now() - startedAt);
+  const remaining = SLOT_LAUNCH_TIMEOUT_MS - (Date.now() - startedAt);
   expect(remaining).toBeGreaterThan(0);
   const queries = () => controlTraffic().filter(({ request }) => request.type === "get_operation_result");
   await vi.advanceTimersByTimeAsync(remaining - 1);
@@ -3946,7 +4094,7 @@ test.each([
       await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
     }
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(NEXT_ATTACHMENT_DRAFT);
-    await expect.poll(() => readStoredDrafts()[JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION])]).toBe(NEXT_ATTACHMENT_DRAFT);
+    await expect.poll(() => readStoredDrafts()[JSON.stringify([DEVICE, "resume", SLOT, SESSION])]).toBe(NEXT_ATTACHMENT_DRAFT);
     await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
     await expect.element(attachmentAction(screen, "Remove", "extra.txt")).not.toBeInTheDocument();
     expect(sentUserMessages(channel)).toHaveLength(1);
@@ -3983,7 +4131,7 @@ test.each([false, true])("reopening during attachment upload restores only unsen
 
 test.each(["another window", "same text again", "edited then cleared"] as const)("attachment handoff preserves newer drafts: %s", async mode => {
   const { screen, channel } = await enterSession(true);
-  const key = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
+  const key = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
   const text = "Send this with the file";
   try {
     replyAttachmentCapabilities(channel);
@@ -4011,7 +4159,7 @@ test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch
     replyAttachmentCapabilities(channel);
     if (mode === "queued then closed") setAttachmentTestWorking(channel, true);
     await selectAttachmentBatch(screen, ["a.txt"]);
-    const key = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
+    const key = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
     await screen.getByPlaceholder(LIVE_INPUT).fill("Keep until handoff");
     await expect.poll(() => readStoredDrafts()[key]).toBe("Keep until handoff");
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
@@ -4026,13 +4174,9 @@ test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch
       Reflect.deleteProperty(document, "visibilityState");
       document.dispatchEvent(new Event("visibilitychange"));
       await discoverDevice(true);
-      const resumed = await waitForHello(1);
-      readySession(resumed, true);
-      await vi.waitFor(() => expect(resumed.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true));
-      replyAttachmentCapabilities(resumed);
-      await uploadReplies(resumed).until(() => expect(sentUserMessages(resumed)).toHaveLength(1));
-      expect(sentUserMessages(channel)).toHaveLength(0);
-      expect(resumed.frames.filter(frame => frame.type === "attachment_begin")).toHaveLength(1);
+      await until(() => expect(sentUserMessages(channel)).toHaveLength(1));
+      expect(harness.channels).toEqual([channel]);
+      expect(channel.frames.filter(frame => frame.type === "attachment_begin")).toHaveLength(1);
       await expect.poll(() => readStoredDrafts()[key]).toBeUndefined();
       return;
     }
@@ -4183,7 +4327,7 @@ test.each(["with text", "without text", "with only whitespace"] as const)("attac
     if (next) await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(next);
     await navigator.locks.request(DRAFT_STORAGE_KEY, () => {});
-    expect(readStoredDrafts()[JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION])]).toBe(next || undefined);
+    expect(readStoredDrafts()[JSON.stringify([DEVICE, "resume", SLOT, SESSION])]).toBe(next || undefined);
     const messages = sentUserMessages(channel);
     if (text.trim()) {
       expect(messages).toEqual([expect.objectContaining({ session_id: SESSION, text })]);
@@ -4256,17 +4400,18 @@ test.each([1280, 390])("a stopped session selection blocks the outgoing new comp
     expect(targetButton.getAttribute("aria-current")).not.toBe("true");
     expect(oldSend.disabled).toBe(true);
     outgoing?.finish();
-    await expect.element(screen.getByTestId("chat-resume")).toBeEnabled();
+    await expect.element(input).not.toBeInTheDocument();
     if (width === 1280) await expect.element(target).toHaveAttribute("aria-current", "true");
-    await expect.element(input).toHaveValue("");
-    await input.fill("Send to the stopped session");
-    await send.click();
+    const current = screen.getByPlaceholder(LIVE_INPUT);
+    await expect.element(current).toHaveValue("");
+    await current.fill("Send to the stopped session");
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
     await waitForControl(({ request }) => request.type === "resume_slot");
     expect(requests()).toEqual([expect.objectContaining({ type: "resume_slot", slot_id: SLOT, session_id: SESSION })]);
   } finally { await screen.unmount(); }
 });
 
-test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the recovery wait belongs to the requested offline row: %s", async mode => {
+test.each(["send draft", "leave target"] as const)("the recovery wait belongs to the requested offline row: %s", async mode => {
   const secondSlotId = "11111111-1111-4111-8111-111111111111";
   harness.extraProject = true;
   harness.deferResume = true;
@@ -4279,7 +4424,7 @@ test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the rec
   const target = row("Demo");
   const other = row("Other project");
   const resume = screen.getByTestId("chat-resume");
-  const input = screen.getByTestId("chat-first-input");
+  const input = screen.getByPlaceholder(LIVE_INPUT);
   const waiting = screen.getByText("Resuming session…", { exact: true });
   const topResume = () => document.querySelector('.pwa-chat-top-menu[aria-label="Resume session"]');
   const badge = () => document.querySelector(".pwa-title-bar-heading .pwa-chat-title-status");
@@ -4290,17 +4435,10 @@ test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the rec
     await targetButton.click();
     await expect.element(targetButton).toHaveAttribute("aria-current", "true");
     await input.fill(draft);
-    await expect.element(resume).toBeEnabled();
-    expect(badge()?.textContent).toBe("Stopped");
-    expect(topResume()).not.toBeNull();
-    if (mode === "sidebar") {
-      const otherButton = other.getByRole("button", { name: "Other project", exact: true });
-      await otherButton.click();
-      await expect.element(otherButton).toHaveAttribute("aria-current", "true");
-    }
-    if (mode === "sidebar") await target.getByRole("button", { name: "Resume session", exact: true }).click();
-    else if (mode === "send draft") await screen.getByTestId("chat-first-send").click();
-    else await resume.click();
+    await expect.element(resume).not.toBeInTheDocument();
+    expect(badge()).toBeNull();
+    expect(topResume()).toBeNull();
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
     const { route, request } = await waitForControl(({ request }) => request.type === "resume_slot");
     expect(request).toMatchObject({ slot_id: SLOT });
     await expect.element(target.getByRole("button", { name: "Demo", exact: true })).toHaveAttribute("aria-current", "true");
@@ -4314,17 +4452,145 @@ test.each(["footer", "sidebar", "send draft", "leave target"] as const)("the rec
       await other.getByRole("button", { name: "Other project", exact: true }).click();
       await expect.element(other.getByRole("button", { name: "Other project", exact: true })).toHaveAttribute("aria-current", "true");
       await expect.element(waiting).not.toBeInTheDocument();
-      await expect.element(resume).toBeEnabled();
-      expect(badge()?.textContent).toBe("Stopped");
+      await expect.element(input).not.toHaveAttribute("readonly");
+      expect(badge()).toBeNull();
     }
     replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "runtime_error" } });
     await expect.element(waiting).not.toBeInTheDocument();
-    await expect.element(resume).toBeEnabled();
+    await expect.element(input).not.toHaveAttribute("readonly");
     if (mode === "leave target") await targetButton.click();
     await expect.element(targetButton).toHaveAttribute("aria-current", "true");
     await expect.element(input).toHaveValue(draft);
-    expect(badge()?.textContent).toBe("Stopped");
+    expect(badge()).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+test.each(["/name Review", "/reload", "model_set", "thinking_set"] as const)("a stopped session resumes for %s only after the action, without sending a chat message", async action => {
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Offline Alpha" }];
+  harness.modelPage = { items: [ALPHA_LAUNCH, BETA_LAUNCH] };
+  const scope = { deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null };
+  const reply = { session_id: SESSION, leaf_id: null, event_id: "existing", event_seq: 1, group_id: "previous",
+    timestamp: 1, kind: "assistant" as const, status: "complete" as const, blocks: [{ type: "text" as const, text: "Earlier answer" }] };
+  await mergeTimelineEvents(scope, [reply]);
+  await saveTimelineSessionDetails(scope, { model: ALPHA.name, thinking: "medium" });
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    await screen.getByRole("button", { name: "Offline Alpha", exact: true }).click();
+    await expectModelChip(screen, ALPHA.name, "medium");
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    await input.fill(action.startsWith("/") ? action : "Preserve my text");
+    if (action === "model_set") await showLaunchModels(screen);
+    if (action === "thinking_set") await showThinking(screen);
+    const resumes = () => controlTraffic().filter(({ request }) => request.type === "resume_slot");
+    expect(resumes()).toHaveLength(0);
+    expect(harness.channels).toHaveLength(0);
+    if (action === "model_set") await modelChoice(screen, BETA).click();
+    else if (action === "thinking_set") await stepThinking(screen, "ArrowRight");
+    else await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await waitForControl(({ request }) => request.type === "resume_slot");
+    harness.slots = [slot];
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    expect(channel.frames).toHaveLength(1);
+    readySession(channel, true, SESSION, undefined, 1);
+    await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "session_sync")).toBe(true));
+    const sync = channel.frames.find(frame => frame.type === "session_sync")!;
+    channel.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: channel.channelId,
+      in_reply_to: sync.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [], events: [reply] });
+    if (action === "/name Review") {
+      const naming = await waitForHello(1);
+      readySession(naming, true);
+      const requests = naming.frames.filter(frame => frame.type === "session_name_set");
+      expect(requests).toMatchObject([{ session_id: SESSION, session_name: "Review" }]);
+      naming.emit({ protocol_version: 2, type: "action_ok", target_channel_id: naming.channelId, in_reply_to: requests[0].id,
+        action: "session_name_set", session_id: SESSION, session_name: "Review" });
+      await expect.element(input).toHaveValue("");
+    } else if (action === "/reload") {
+      await expect.poll(() => reloadRequests(channel)).toMatchObject([{ session_id: SESSION }]);
+      replyReload(channel, reloadRequests(channel)[0].id, "completed");
+      await expect.element(input).toHaveValue("");
+    } else {
+      await expect.poll(() => channel.frames.filter(frame => frame.type === action)).toMatchObject([action === "model_set"
+        ? { session_id: SESSION, model_id: BETA.id, provider: BETA.provider } : { session_id: SESSION, level: "high" }]);
+      await expect.element(input).toHaveValue("Preserve my text");
+    }
+    expect(resumes()).toHaveLength(1);
+    expect(harness.channels.flatMap(sentUserMessages)).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test("slot_active and an exact lookup only reconnect to the already resumed session, never submit the draft", async () => {
+  harness.deferResume = true;
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", workspace: { ...treeWorkspace, busy: true } }];
+  const screen = await renderPwa(<PwaApp />);
+  const draft = "Keep until I send again";
+  try {
+    await discoverDevice(false);
+    await screen.getByTestId("chat-session-row").getByRole("button").first().click();
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    await input.fill(draft);
+    const send = screen.getByRole("button", { name: "Send message", exact: true });
+    await send.click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "resume_slot");
+    harness.slots = [{ ...slot, workspace: treeWorkspace }];
+    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "error", error: { code: "slot_active" } });
+    await waitForControl(({ request }) => request.type === "list_slots" && request.slot_ids?.includes(SLOT) === true);
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await expect.element(input).toHaveValue(draft);
+    await expect.element(send).toBeEnabled();
+    expect(sentUserMessages(channel)).toHaveLength(0);
+    expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1);
+    await send.click();
+    await expect.poll(() => sentUserMessages(channel)).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test.each([false, true])("a stopped message waits for withdrawal confirmation and a matching branch (replaced=%s)", async replaced => {
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
+  const event = { session_id: SESSION, leaf_id: null, event_id: "before", message_id: "before", group_id: "question", event_seq: 1,
+    timestamp: 1, kind: "user" as const, status: "committed" as const, delivery: "normal" as const, origin: "extension" as const,
+    blocks: [{ type: "text" as const, text: "Question on the old branch" }] };
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await discoverDevice(false);
+    await screen.getByTestId("chat-session-row").getByRole("button").first().click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
+    replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { slot_id: SLOT, session_id: SESSION, leaf_id: null, snapshot_id: "question-snapshot",
+        head_seq: 1, start_seq: 1, end_seq: 1, fragments: [], events: [event] } });
+    await expect.poll(() => document.querySelector(".pwa-user-row article")?.textContent).toContain(event.blocks[0].text);
+    await userEvent.hover(document.querySelector(".pwa-user-row article")!);
+    await screen.getByRole("button", { name: WITHDRAW_LABEL, exact: true }).click();
+    const dialog = screen.getByRole("dialog", { name: "Withdraw this message and edit it?" });
+    await expect.element(dialog).toBeVisible();
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === "resume_slot")).toBe(false);
+    await dialog.getByRole("button", { name: WITHDRAW_LABEL, exact: true }).click();
+    await waitForControl(({ request }) => request.type === "resume_slot");
+    harness.slots = [slot];
+    harness.relays[0].emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true, SESSION, undefined, 1);
+    const requests = () => channel.frames.filter(frame => frame.type === "session_message_withdraw");
+    const sync = await vi.waitFor(() => {
+      const sync = channel.frames.find(frame => frame.type === "session_sync");
+      expect(sync).toBeDefined();
+      return sync!;
+    });
+    expect(requests()).toHaveLength(0);
+    channel.emit({ protocol_version: 2, type: "session_history_chunk", session_id: SESSION, leaf_id: null, target_channel_id: channel.channelId,
+      in_reply_to: sync.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [],
+      events: [replaced ? { ...event, event_id: "after", message_id: "after" } : event] });
+    if (replaced) {
+      await vi.waitFor(() => expect(channel.closed).toBe(true));
+      expect(requests()).toHaveLength(0);
+    } else await expect.poll(requests).toEqual([expect.objectContaining({ message_id: "before", session_id: SESSION })]);
+    expect(sentUserMessages(channel)).toHaveLength(0);
   } finally { await screen.unmount(); }
 });
 
@@ -4403,7 +4669,8 @@ test("resume shows the exact cached model and thinking only on the button until 
   try {
     await discoverDevice(false);
     await screen.getByRole("button", { name: "Prior recovery", exact: true }).click();
-    await screen.getByTestId("chat-resume").click();
+    await screen.getByPlaceholder(LIVE_INPUT).fill("Continue after recovery");
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
     await waitForControl(({ request }) => request.type === "resume_slot");
     harness.slots = [slot];
     harness.relays[0].emit("control", discovery(true));
@@ -4475,13 +4742,12 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
     await expect.element(targetButton).toHaveAttribute("aria-current", "true");
     const draft = "Keep the original recovery draft\nWith a second line";
     const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
-    const liveKey = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
     const restore = screen.getByRole("button", { name: "Retrieve draft", exact: true });
     const input = screen.getByPlaceholder("Message your agent…");
-    await screen.getByTestId("chat-first-input").fill(draft);
+    await input.fill(draft);
     await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBe(draft));
     if (mode === "timeout") installLaunchClock();
-    await screen.getByTestId("chat-first-send").click();
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
     await vi.waitFor(() => expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1));
     harness.slots = [slot];
     harness.relays[0].emit("control", discovery(true));
@@ -4495,9 +4761,9 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
       await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
     }
     const otherSession = "88888888-8888-4888-8888-888888888888";
-    readySession(channel, false, mode === "different session" ? otherSession : SESSION);
+    readySession(channel, true, mode === "different session" ? otherSession : SESSION);
     await expect.element(input).toBeVisible();
-    await expect.element(input).toHaveValue("");
+    await expect.element(input).toHaveValue(mode === "timeout" ? draft : "");
 
     if (mode === "ready") {
       await vi.waitFor(() => expect(messages()).toHaveLength(1));
@@ -4509,20 +4775,13 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
       expect(messages()).toHaveLength(0);
       expect(readStoredDrafts()[sourceKey]).toBe(draft);
     } else {
-      await expect.element(restore).toBeVisible();
-      expect(messages()).toHaveLength(0);
-      expect(readStoredDrafts()[sourceKey]).toBe(draft);
-      const edit = "Already editing in the live session";
-      await input.fill(edit);
-      await restore.click();
-      const merged = `${edit}\n\n${draft}`;
-      await expect.element(input).toHaveValue(merged);
       await expect.element(restore).not.toBeInTheDocument();
       expect(messages()).toHaveLength(0);
-      await vi.waitFor(() => {
-        expect(readStoredDrafts()[sourceKey]).toBeUndefined();
-        expect(readStoredDrafts()[liveKey]).toBe(merged);
-      });
+      expect(readStoredDrafts()[sourceKey]).toBe(draft);
+      const merged = `${draft}\n\nEdited after the timeout`;
+      await input.fill(merged);
+      await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBe(merged));
+      expect(messages()).toHaveLength(0);
       await screen.getByRole("button", { name: "Send message", exact: true }).click();
       expect(messages()).toHaveLength(1);
       expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: merged });

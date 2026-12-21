@@ -1,7 +1,8 @@
 import { constants } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { FileEntry } from '@earendil-works/pi-coding-agent';
+import type { FileEntry, SessionManager } from '@earendil-works/pi-coding-agent';
+import type { TimelineRuntime } from '../worker/timeline/runtime.js';
 import { CONTROL_VERSION, controlResponseFitsRelayFrame, type SessionHistoryPage, type SessionHistoryVerification } from '@pi-deck/protocol/control';
 import { PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
 import type { ControlContext } from './control.js';
@@ -9,6 +10,7 @@ import { checkHistoryFile, type HistoryAuthorization, type HistoryTarget } from 
 import { checkHistorySnapshot, getHistorySnapshot, MAX_HISTORY_SNAPSHOT_BYTES } from './history-snapshot.js';
 import { LaunchDirectory } from './project-launch-files.js';
 import { DeckError } from './store-types.js';
+import { LIVE_STATES } from './supervisor-journal.js';
 import { historyPage, projectHistory, type HistoryRequest, type HistoryProjection } from './worktree-history-page.js';
 
 const READ_BYTES = 64 * 1024;
@@ -61,10 +63,12 @@ async function readEntries(file: FileHandle, size: bigint, check: () => void,
   return entries;
 }
 
-async function buildProjection(authorization: HistoryAuthorization, id: string, request: HistoryRequest): Promise<HistoryProjection> {
+/** 投影必须在钉住的文件句柄关闭前完成；仅停机会话允许采用磁盘末叶。 */
+export async function withHistoryBranch<T>(authorization: HistoryAuthorization, leaf: string | null | undefined,
+  project: (manager: SessionManager, timeline: TimelineRuntime) => T | Promise<T>): Promise<T> {
   const { slot, expected, cwd, check } = authorization;
   check();
-  if (!expected) return projectHistory(request, id, null, [], MAX_HISTORY_SNAPSHOT_BYTES);
+  if (!expected || LIVE_STATES.has(slot.state) !== (leaf !== undefined)) throw stale();
   if (expected.size > BigInt(MAX_SOURCE_BYTES)) throw new DeckError('capacity');
   const path = slot.sessionPath!;
   const directory = LaunchDirectory.open(dirname(path));
@@ -76,7 +80,7 @@ async function buildProjection(authorization: HistoryAuthorization, id: string, 
     check();
     directory.check();
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    let projection: HistoryProjection;
+    let projection: T;
     try {
       checkHistoryFile(expected, await file.stat({ bigint: true }));
       check();
@@ -84,12 +88,16 @@ async function buildProjection(authorization: HistoryAuthorization, id: string, 
       const entries = await readEntries(file, expected.size, check, sdk, slot.session_id, cwd);
       check();
       const manager = sdk.SessionManager.inMemory(cwd, undefined, entries);
+      if (leaf === null) manager.resetLeaf();
+      else if (leaf !== undefined) {
+        if (!manager.getEntry(leaf)) throw stale();
+        manager.branch(leaf);
+      }
       if (entries.some((entry) => entry.type === 'custom' && entry.customType === PUBLISHED_FILE_TYPE)) {
         // 发布文件证据仅能从已钉住的只读 fd 取得，禁止按原路径再次打开。
         manager.getSessionFile = () => `/dev/fd/${file.fd}`;
       }
-      const events = new TimelineRuntime().recover(manager);
-      projection = projectHistory(request, id, manager.getLeafId(), events, MAX_HISTORY_SNAPSHOT_BYTES);
+      projection = await project(manager, new TimelineRuntime());
       checkHistoryFile(expected, await file.stat({ bigint: true }));
       check();
     } finally { await file.close(); }
@@ -97,6 +105,13 @@ async function buildProjection(authorization: HistoryAuthorization, id: string, 
     directory.check();
     return projection;
   } finally { directory.close(); }
+}
+
+async function buildProjection(authorization: HistoryAuthorization, id: string, request: HistoryRequest): Promise<HistoryProjection> {
+  authorization.check();
+  if (!authorization.expected) return projectHistory(request, id, null, [], MAX_HISTORY_SNAPSHOT_BYTES);
+  return withHistoryBranch(authorization, undefined, (manager, timeline) =>
+    projectHistory(request, id, manager.getLeafId(), timeline.recover(manager), MAX_HISTORY_SNAPSHOT_BYTES));
 }
 
 async function snapshotFor(ctx: ControlContext, owner: string, request: HistoryTarget, signal?: AbortSignal) {

@@ -29,16 +29,21 @@ function referenceTarget(text: string, offset: number): string | null {
   return null;
 }
 
-// Worker 启动时已规范化 agentDir 和数据根；显式引用与链接目标都要检查，不扫描普通文件内容。
-function isPrivateSource(path: string): boolean {
-  const parent = dirname(path);
-  const name = basename(path);
-  if (parent === process.env.PI_CODING_AGENT_DIR && ['auth.json', 'models.json', 'provider-manager.json'].includes(name)) return true;
-  if (parent === process.env.PI_DECK_DATA_ROOT && ['identity.json', 'state.json'].includes(name)) return true;
-  return basename(parent) === '.ssh' && /^id_/u.test(name) && !name.endsWith('.pub');
+export type PrivateRoots = { agentDir: string; dataRoot: string };
+
+/** Daemon 不继承 Worker 的环境配置。显式引用与链接目标都要检查，兼顾大小写不敏感的卷。 */
+export function assertPublicSource(path: string, roots: PrivateRoots): void {
+  const parent = dirname(path).toLowerCase();
+  const name = basename(path).toLowerCase();
+  if ((parent === roots.agentDir.toLowerCase() && ['auth.json', 'models.json', 'provider-manager.json'].includes(name)) ||
+      (parent === roots.dataRoot.toLowerCase() && ['identity.json', 'state.json'].includes(name)) ||
+      (basename(parent) === '.ssh' && /^id_/u.test(name) && !name.endsWith('.pub'))) {
+    throw new FileAccessError('permission_denied');
+  }
 }
 
-export async function resolveFileReference(timeline: TimelineRuntime, manager: SessionManager, reference: FileReference): Promise<ResolvedFile | null> {
+export async function resolveFileReference(timeline: TimelineRuntime, manager: SessionManager, reference: FileReference,
+  roots: PrivateRoots): Promise<ResolvedFile | null> {
   const event = timeline.recover(manager).find(item => item.event_id === reference.event_id);
   if (event?.kind !== 'assistant') return null;
   const block = event.blocks[reference.block_index];
@@ -47,10 +52,14 @@ export async function resolveFileReference(timeline: TimelineRuntime, manager: S
   if (!path) return null;
   // 先解析 macOS /tmp 等路径别名，再交给 reader 按规范路径执行普通文件和身份校验。
   const requested = resolve(manager.getCwd(), path);
-  if (isPrivateSource(requested)) throw new FileAccessError('permission_denied');
+  assertPublicSource(requested, roots);
   const sourcePath = await realpath(requested).catch((error: NodeJS.ErrnoException) => {
     throw new FileAccessError(error.code === 'EACCES' || error.code === 'EPERM' ? 'permission_denied' : 'not_available');
   });
-  if (isPrivateSource(sourcePath)) throw new FileAccessError('permission_denied');
-  return { sourcePath };
+  assertPublicSource(sourcePath, roots);
+  if (sourcePath === requested) return { sourcePath };
+  // 引用自身含链接时，规范路径仍在并不能证明引用没有被改指。
+  return { sourcePath, recheck: async () => {
+    if (await realpath(requested).catch(() => null) !== sourcePath) throw new FileAccessError('file_changed');
+  } };
 }

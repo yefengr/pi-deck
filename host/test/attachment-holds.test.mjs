@@ -27,7 +27,7 @@ async function session(t) {
   const manager = { getSessionId: () => sessionId, getBranch: () => [] };
   const records = [];
   const timeline = { appendDeferredCustom: (_manager, type, data) => records.push({ type, data }) };
-  const resources = sandbox(t, (root) => new SessionResources(manager, root, timeline, (id, owner) => channels.get(id) === owner));
+  const resources = sandbox(t, (root) => new SessionResources(manager, root, (id, owner) => channels.get(id) === owner));
   const request = (channel_id, type, fields = {}) => resources.attachment({ protocol_version: 2, type, session_id: sessionId,
     channel_id, id: randomUUID(), ...fields }, channels.get(channel_id));
   const { upload_scope } = await request('a', 'attachment_capabilities_request', { leaf_id: null });

@@ -18,7 +18,7 @@ import { PublishedFilesProvider, type PublishedFilesView } from "./published-fil
 import type { WorkspaceNavigationProps } from "./workspace-view";
 
 const navigation: WorkspaceNavigationProps = {
-  chat: { computerFilter: { deviceId: null, onChange() {} }, online: [], offline: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {}, onMoreSlots() {} },
+  chat: { computerFilter: { deviceId: null, onChange() {} }, sessions: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onMoreSlots() {} },
   devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null,
   snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {},
 };
@@ -105,7 +105,7 @@ function detailsFixture() {
   const controller = new ToolDetailsController(cache);
   const view: ToolDetailsView = { controller, sourceKey: "synthetic-live-source", online: true,
     scope: { ownerId: "synthetic-owner", deviceId: "synthetic-device", endpointId: "synthetic-endpoint", sessionId: base.session_id },
-    connection: () => ({ channelId: "synthetic-channel", sessionId: base.session_id, leafId: base.leaf_id, runtimeInstanceId: "synthetic-runtime", send: frame => { frames.push(frame); if (frame.type === "tool_details_close") closeWhileMounted = dialog() !== null; return true; } }),
+    connection: () => ({ channelId: "synthetic-channel", sessionId: base.session_id, leafId: base.leaf_id, generation: "synthetic-control", send: async frame => { frames.push(frame); if (frame.type === "tool_details_close") closeWhileMounted = dialog() !== null; } }),
   };
   return { controller, view, cache, frames, opens: () => frames.filter(frame => frame.type === "tool_details_open"), closeWhileMounted: () => closeWhileMounted };
 }

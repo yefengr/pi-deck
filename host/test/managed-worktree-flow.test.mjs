@@ -90,6 +90,10 @@ test('仅内置工具：独立任务只投递一次，来源同时在线，按�
   const pending = await eventually(() => w.f.inputs.find(input => input.text.includes(task) && input.release));
   assert.partialDeepStrictEqual(await w.listTrees(), [{ worktree_id: id, name: 'checked', branch, status: 'busy', session_count: 1 }]);
   assert.equal(pending.outputClosed, false);
+  const refused = await w.sourceTool(remove, 'worktree_remove');
+  assert.match(refused.content[0].text, /其他实例占用/);
+  assert.equal(state().runtime_instance_id, child.runtime_instance_id);
+  assert.equal(pending.outputClosed, false);
   pending.release();
   await eventually(() => state().state === 'ready');
   const native = readFileSync(state().sessionPath, 'utf8').trim().split('\n').map(JSON.parse);
@@ -101,16 +105,13 @@ test('仅内置工具：独立任务只投递一次，来源同时在线，按�
   assert.equal(delegated.model, 'synthetic-2');
   assert.ok(!JSON.stringify(delegated.messages).includes(create));
 
-  // 普通 Git 合并与清理各自授权。来源另有未提交文件，目标虽空闲仍不能由来源代停。
+  // 普通 Git 合并与清理各自授权。自清理只能移除目标工作树，不能影响来源的未提交文件。
   writeFileSync(join(w.target, 'result'), 'checked');
   w.git(w.target, 'add', 'result');
   w.git(w.target, '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'checked');
   writeFileSync(join(w.cwd, 'draft'), 'keep me');
   w.git(w.cwd, 'merge', '--ff-only', branch);
   assert.equal(readFileSync(join(w.f.project, 'result'), 'utf8'), 'checked');
-  const refused = await w.sourceTool(remove, 'worktree_remove');
-  assert.match(refused.content[0].text, /其他实例占用/);
-  assert.equal(state().runtime_instance_id, child.runtime_instance_id);
   assert.equal(readFileSync(join(w.cwd, 'draft'), 'utf8'), 'keep me');
   const ready = await hello();
   const sent = await call('user_message', { leaf_id: ready.leaf_id, client_request_id: randomUUID(), text: remove });

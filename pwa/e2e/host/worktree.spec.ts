@@ -1,23 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { fillLocalHistory, leaveAndExpectReclaim } from "./history-pressure";
 import { expect, test, type Page } from "playwright/test";
 import {
-  desktopNavigation, inner, observeWire, pairPage, prepareContext, reply, selectSession, sessionRows, startLiveSession, startWorld,
-  type World,
+  composer, desktopNavigation, initFixtureRepository, inner, observeWire, pairPage, prepareContext, reply, selectSession, sessionRows,
+  startLiveSession, startWorld, stopFixtureSlot,
 } from "./fixture";
 
 const worktree = "deck-search";
 const prompt = "工作树中的独立会话";
-
-function initRepository(world: World) {
-  const git = (...args: string[]) => execFileSync("git", args, {
-    cwd: world.project, encoding: "utf8",
-    env: { ...world.world, GIT_CONFIG_NOSYSTEM: "1" },
-  }).trim();
-  git("init", "-b", "main");
-  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial fixture");
-  return git;
-}
 
 async function expectWorktreeLocation(page: Page, removed: boolean) {
   const row = sessionRows(desktopNavigation(page), removed ? "stopped" : "online");
@@ -32,7 +21,6 @@ async function expectRemovedHistory(page: Page) {
   await expectWorktreeLocation(page, true);
   await expect(page.getByText("工作树已移除，仅可查看历史记录", { exact: true })).toBeVisible();
   await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
-  await expect(page.getByTestId("chat-resume")).toHaveCount(0);
   await expect(page.locator(".pwa-message-list").getByText(prompt, { exact: true })).toBeVisible();
   await expect(reply(page)).toBeVisible();
 }
@@ -42,7 +30,7 @@ test("真实 Host：手动创建工作树只在首发启动，停止后从设置
   const context = await browser.newContext({ serviceWorkers: "block" });
   const reader = await browser.newContext({ serviceWorkers: "block" });
   try {
-    const git = initRepository(world);
+    const git = initFixtureRepository(world);
     const head = git("rev-parse", "main");
     const mainOnly = git("worktree", "list", "--porcelain");
     const project = await world.cli("project", "add", world.project);
@@ -80,12 +68,10 @@ test("真实 Host：手动创建工作树只在首发启动，停止后从设置
     const [slot] = await world.cli("ps");
     await expectWorktreeLocation(page, false);
     const online = sessionRows(nav, "online");
-    await online.hover();
-    await online.getByRole("button", { name: "会话操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
-    await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
-    await expect(page.getByTestId("chat-resume")).toBeEnabled();
-    expect(sent("stop_slot")).toMatchObject([{ slot_id: slot.slot_id, runtime_instance_id: slot.runtime_instance_id }]);
+    await stopFixtureSlot(world, slot);
+    expect((await world.cli("status")).active_workers).toBe(0);
+    await expect(composer(page)).toBeEditable();
+    expect(sent("stop_slot")).toHaveLength(0);
 
     // 先在工作树仍保留时从空缓存回读；删除后再用另一个独立浏览器，避免缓存掩盖回查失败。
     const beforeRemoval = await browser.newContext({ serviceWorkers: "block" });
@@ -96,7 +82,7 @@ test("真实 Host：手动创建工作树只在首发启动，停止后从设置
       await pairPage(preview, world, observed);
       await selectSession(sessionRows(desktopNavigation(preview), "stopped"));
       await expect(reply(preview)).toBeVisible();
-      await expect(preview.getByTestId("chat-resume")).toBeEnabled();
+      await expect(composer(preview)).toBeEditable();
       const requests = observed.sent.map(inner);
       expect(requests.filter(frame => frame?.type === "read_session_history")).toMatchObject([{ slot_id: slot.slot_id, session_id: slot.session_id }]);
       expect(requests.some(frame => ["start_slot", "resume_slot", "session_hello"].includes(String(frame?.type)))).toBe(false);
@@ -105,7 +91,7 @@ test("真实 Host：手动创建工作树只在首发启动，停止后从设置
       await leaveAndExpectReclaim(preview, slot.session_id, [observed]);
       await selectSession(sessionRows(desktopNavigation(preview), "stopped"));
       await expect(reply(preview)).toBeVisible();
-      await expect(preview.getByTestId("chat-resume")).toBeEnabled();
+      await expect(composer(preview)).toBeEditable();
       expect((await world.cli("status")).active_workers).toBe(0);
     } finally { await beforeRemoval.close(); }
 

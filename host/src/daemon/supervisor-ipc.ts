@@ -5,7 +5,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
 import { gitBranchSchema, gitObjectIdSchema, worktreeIdSchema, worktreeSummarySchema } from '@pi-deck/protocol/control';
-import { idSchema, nonEmptyTextSchema } from '@pi-deck/protocol/session';
+import {
+  boundedJsonByteLength, idSchema, leafIdSchema, MAX_TOOL_PREVIEW_BYTES, nonEmptyTextSchema,
+  toolDetailsContentSchema, toolRefSchema,
+} from '@pi-deck/protocol/session';
 import type { ManagedWorktreeRequest } from '@yefengr/pi-worktree/managed';
 import { z } from 'zod';
 
@@ -88,6 +91,33 @@ const workingSchema = z.strictObject({
 
 const disposedSchema = z.strictObject({ type: z.literal('disposed') });
 
+// token 只在同一子进程的一段连续空闲期内有效；id 区分该期间可撤销的多次锁定。
+export const idleLockSchema = z.strictObject({ type: z.literal('idle_lock'), id: z.uuid(), token: z.uuid(), sessionId: z.uuid() });
+export const idleReleaseSchema = z.strictObject({ type: z.literal('idle_release'), id: z.uuid() });
+export type IdleProof = { token: string; version: string | null };
+export function nativeVersion(stat: import('node:fs').BigIntStats): string {
+  return [stat.dev, stat.ino, stat.birthtimeNs, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+export const resourceToolSchema = z.strictObject({ groupId: idSchema, ref: toolRefSchema });
+export type ResourceTool = z.infer<typeof resourceToolSchema>;
+export const resourceSnapshotRequestSchema = z.strictObject({
+  type: z.literal('resource_snapshot'), id: z.uuid(), sessionId: z.uuid(), tool: resourceToolSchema.optional(),
+});
+const livePreview = z.unknown().refine(value => boundedJsonByteLength(value, MAX_TOOL_PREVIEW_BYTES) !== null)
+  .pipe(toolDetailsContentSchema.refine(content => content.source === 'preview' && content.limited));
+const resourceSnapshotSchema = z.strictObject({
+  leafId: leafIdSchema,
+  detail: z.union([
+    z.strictObject({ content: livePreview }),
+    z.strictObject({ code: z.literal('unavailable'), terminal: z.literal(false) }),
+  ]).optional(),
+});
+export type WorkerResourceSnapshot = z.infer<typeof resourceSnapshotSchema>;
+export const resourceSnapshotResultSchema = z.strictObject({
+  type: z.literal('resource_snapshot_result'), id: z.uuid(), sessionId: z.uuid(), snapshot: resourceSnapshotSchema.optional(),
+});
+
 const admitSchema = z.strictObject({ type: z.literal('admit'), id: tokenSchema });
 
 // detached turn：Worker 在没有在途请求任务时仍要执行一轮，必须先拿到父进程的显式有界授权。
@@ -125,6 +155,9 @@ export const managedWorktreeRequestSchema = z.discriminatedUnion('action', [
 ]) satisfies z.ZodType<ManagedWorktreeRequest>;
 
 const workerMessageSchema = z.union([
+  z.strictObject({ type: z.literal('idle_state'), sessionId: z.uuid(),
+    idle: z.strictObject({ token: z.uuid(), version: z.string().max(160).regex(/^\d+(?::\d+){5}$/).nullable() }).nullable() }),
+  z.strictObject({ type: z.literal('idle_locked'), id: z.uuid(), allowed: z.boolean() }),
   z.strictObject({ type: z.literal('worktree_request'), id: z.uuid(), turnId: tokenSchema, sessionId: z.uuid(),
     request: managedWorktreeRequestSchema, model: delegationSchema }),
   z.strictObject({ type: z.literal('worktree_cancel'), id: z.uuid() }),
@@ -132,6 +165,8 @@ const workerMessageSchema = z.union([
   z.strictObject({ type: z.literal('workspace'), id: tokenSchema, turnId: tokenSchema, operationId: z.string().uuid(),
     previousSessionId: z.string().uuid(), request: workspaceRequest }),
   z.strictObject({ type: z.literal('workspace_fault') }),
+  resourceSnapshotResultSchema,
+  z.strictObject({ type: z.literal('resource_branch_changed'), sessionId: z.uuid() }),
   planSchema,
   readySchema,
   sessionNameSchema,
@@ -159,6 +194,9 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 }
 
 export type ParentMessage =
+  | z.infer<typeof idleLockSchema>
+  | z.infer<typeof idleReleaseSchema>
+  | z.infer<typeof resourceSnapshotRequestSchema>
   | { type: 'init'; modelChoice?: import('@pi-deck/protocol/control').ProjectModelChoice; providerSelection?: import('@pi-deck/protocol/control').ProviderSelection; cwd: string; agentDir: string; sessionId: string; sessionPath?: string; delegation?: Delegation }
   | { type: 'worktree_reply'; id: string; text: string; details?: Record<string, unknown> }
   | { type: 'worktree_prompt'; id: string; ownerId: string; sessionId: string; task: string; sessionName?: string }

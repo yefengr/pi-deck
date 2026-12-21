@@ -66,7 +66,13 @@ export class SessionStatusController {
     const connection = current.connection;
     this.send({ protocol_version: 2, type: "ping", id: `${PREFIX}${this.makeId()}`, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId }, connection.origin, connection.send);
   }
-  /** 工具详情通过此入口发送：已有有效心跳时共享续租，不重复发送。 */
+  /** 只有当前订阅或续租明确收到通道失效，才需要重新握手。 */
+  channelExpired(frame: ServerFrame, origin: object): boolean {
+    const current = this.current;
+    return !!current && current.connection.origin === origin && frame.type === "protocol_error" && frame.code === "invalid_channel"
+      && "target_channel_id" in frame && frame.target_channel_id === current.connection.channelId && frame.in_reply_to !== undefined
+      && (frame.in_reply_to === current.id || frame.in_reply_to === current.ping?.id);
+  }
   send(frame: ClientFrame, origin: object, transport: (frame: ClientFrame) => boolean): boolean {
     const current = this.current;
     if (frame.type !== "ping" || !current?.confirmed || current.connection.origin !== origin || frame.channel_id !== current.connection.channelId || frame.session_id !== current.connection.sessionId) return transport(frame);

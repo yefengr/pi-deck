@@ -44,17 +44,17 @@ export function coldLaunchMessage(cold: ColdLaunch, text: string): TimelinePendi
 
 /** 只有直接回包建立槽位身份后才去重；发现先到时不按项目名隐藏任何真实行。 */
 export function coldLaunchNavigation(rows: UnifiedSession[], deviceId: string, cold: ColdLaunch, slot?: SlotSummary) {
-  const matches = (row: UnifiedSession) => slot !== undefined && row.deviceId === deviceId && row.endpointId === slot.slot_id
+  const matches = (row: UnifiedSession) => slot?.runtime_instance_id !== undefined && row.deviceId === deviceId && row.endpointId === slot.slot_id
     && (row.slot?.runtime_instance_id ?? row.endpoint?.runtime_instance_id) === slot.runtime_instance_id
     && (row.sessionId === undefined || row.sessionId === slot.session_id);
   const real = rows.find(matches);
   if (real) return {
     selectedKey: real.key,
-    online: rows.filter((row) => row === real || !matches(row)).map((row) => row === real
+    sessions: rows.filter((row) => row === real || !matches(row)).map((row) => row === real
       ? { ...row, projectName: row.projectName ?? cold.projectName, launchWorktreeName: cold.worktree?.name, working: true } : row),
   };
   const key = `launch:${cold.key}`;
   const row: UnifiedSession = { key, deviceId, projectId: cold.projectId, title: cold.projectName, projectName: cold.projectName,
-    launchWorktreeName: cold.worktree?.name, liveness: "online", canResume: false, canStop: false, working: true, completedUnseen: false, hasLocalHistory: false };
-  return { selectedKey: key, online: [row, ...rows] };
+    launchWorktreeName: cold.worktree?.name, liveness: "online", canResume: false, liveReady: false, working: true, completedUnseen: false, hasLocalHistory: false };
+  return { selectedKey: key, sessions: [row, ...rows] };
 }

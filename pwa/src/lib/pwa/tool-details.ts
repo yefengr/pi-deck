@@ -1,13 +1,28 @@
-import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, MAX_TOOL_PREVIEW_BYTES, TOOL_DETAIL_KEEPALIVE_MS, toolDetailsContentSchema, canonicalBase64ByteLength, type ClientFrame, type ServerFrame, type ToolDetailsContent, type ToolRef } from "@pi-deck/protocol/session";
+import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, MAX_TOOL_PREVIEW_BYTES, TOOL_DETAIL_KEEPALIVE_MS, toolDetailsContentSchema, canonicalBase64ByteLength, type ServerFrame, type ToolDetailsContent, type ToolRef } from "@pi-deck/protocol/session";
+import { ControlClientError } from "../control/control-client";
 import { decodeBase64 } from "../pi-deck/encoding";
+import type { ToolResourceRequest } from "./session-resource-transport";
 import { toolDetailsCacheKey, type ToolDetailsCache, type ToolDetailsCacheScope } from "./tool-details-cache";
 
 export type ToolDetailsTarget = { groupId: string; toolRef: ToolRef; tool: string };
-export type ToolDetailsConnection = { channelId: string; sessionId: string; leafId: string | null; runtimeInstanceId: string; send: (frame: ClientFrame) => boolean };
+export type ToolDetailsConnection = {
+  channelId: string; sessionId: string; leafId: string | null;
+  generation?: string; scope?: ToolDetailsCacheScope;
+  send: (frame: ToolResourceRequest) => Promise<void>;
+};
 export type ToolDetailsState = { key?: string; phase: "idle" | "loading" | "ready" | "error"; content?: ToolDetailsContent; error?: "offline" | "unavailable" | "invalid" | "too_large" | "not_found" | "busy" | "cancelled"; retryable?: boolean };
-type Selection = { token: object; id: string; key: string; generation?: string | null; scope: ToolDetailsCacheScope; target: ToolDetailsTarget; connection: ToolDetailsConnection | null; revision: number; nextIndex: number; bytes: number; chunks: Uint8Array[]; ended: boolean; timer?: ReturnType<typeof setInterval> };
+type Selection = {
+  id: string; key: string; generation?: string | null; scope: ToolDetailsCacheScope; target: ToolDetailsTarget;
+  connection: ToolDetailsConnection | null; accepted?: Promise<boolean>; pingPending?: boolean;
+  revision: number; nextIndex: number; bytes: number; chunks: Uint8Array[]; ended: boolean; timer?: ReturnType<typeof setInterval>;
+};
 const sameRef = (a: ToolRef, b: ToolRef) => a.call_entry_id === b.call_entry_id && a.tool_call_id === b.tool_call_id;
 const TOOL_DETAILS_ID_PREFIX = "tool-details:";
+function matchesScope(connection: ToolDetailsConnection, scope: ToolDetailsCacheScope): boolean {
+  const bound = connection.scope;
+  return connection.sessionId === scope.sessionId && (!bound || bound.ownerId === scope.ownerId
+    && bound.deviceId === scope.deviceId && bound.endpointId === scope.endpointId && bound.sessionId === scope.sessionId);
+}
 
 /** 只有显式阅读选择才创建订阅。详情错误与聊天恢复、发送门禁完全分离。 */
 export class ToolDetailsController {
@@ -23,7 +38,8 @@ export class ToolDetailsController {
   }
   async open(scope: ToolDetailsCacheScope, target: ToolDetailsTarget, connection: ToolDetailsConnection | null, key = toolDetailsCacheKey(scope, target.groupId, target.toolRef)): Promise<void> {
     this.cancel();
-    const current: Selection = { token: {}, id: `${TOOL_DETAILS_ID_PREFIX}${this.makeId()}`, key, scope, target, connection, revision: 0, nextIndex: 0, bytes: 0, chunks: [], ended: false };
+    if (connection && !matchesScope(connection, scope)) connection = null;
+    const current: Selection = { id: `${TOOL_DETAILS_ID_PREFIX}${this.makeId()}`, key, scope, target, connection, revision: 0, nextIndex: 0, bytes: 0, chunks: [], ended: false };
     this.selection = current;
     this.publish({ phase: "loading" });
     if (this.cache.generation) {
@@ -33,18 +49,20 @@ export class ToolDetailsController {
     try {
       const content = await this.cache.get(toolDetailsCacheKey(scope, target.groupId, target.toolRef));
       if (this.selection !== current) return;
-      if (content && sameRef(content.tool_ref, target.toolRef) && content.tool === target.tool) {
+      if (content?.source === "session" && sameRef(content.tool_ref, target.toolRef) && content.tool === target.tool) {
         current.ended = true; this.publish({ phase: "ready", content }); return;
       }
     } catch { /* 可回收缓存故障不影响远端阅读。 */ }
     if (this.selection !== current) return;
-    if (!connection || connection.sessionId !== scope.sessionId) { this.publish({ phase: "error", error: "offline" }); return; }
-    const request: ClientFrame = { protocol_version: 2, type: "tool_details_open", id: current.id, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId, group_id: target.groupId, tool_ref: target.toolRef };
-    if (!connection.send(request)) { this.fail(current, "unavailable"); return; }
-    if (this.selection !== current || current.ended) return;
+    if (!connection) { this.publish({ phase: "error", error: "offline" }); return; }
+    const request: ToolResourceRequest = { protocol_version: 2, type: "tool_details_open", id: current.id, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId, group_id: target.groupId, tool_ref: target.toolRef };
+    current.accepted = this.send(current, request);
+    if (!await current.accepted || this.selection !== current || current.ended) return;
     current.timer = setInterval(() => {
-      if (this.selection !== current || current.ended) return;
-      if (!connection.send({ protocol_version: 2, type: "ping", id: `${current.id}:${this.makeId()}`, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId })) this.fail(current, "unavailable");
+      if (this.selection !== current || current.ended || current.pingPending) return;
+      current.pingPending = true;
+      void this.send(current, { protocol_version: 2, type: "ping", id: `${current.id}:${this.makeId()}`, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId })
+        .then(() => { current.pingPending = false; });
     }, TOOL_DETAIL_KEEPALIVE_MS);
   }
   cancel = (): void => {
@@ -52,30 +70,41 @@ export class ToolDetailsController {
     this.selection = null;
     if (current) {
       this.stop(current);
-      if (current.connection && !current.ended) current.connection.send({ protocol_version: 2, type: "tool_details_close", id: `${current.id}:${this.makeId()}`, channel_id: current.connection.channelId, session_id: current.connection.sessionId, leaf_id: current.connection.leafId, subscription_id: current.id });
+      if (!current.ended) this.close(current);
       current.chunks = [];
     }
     this.publish({ phase: "idle" });
   };
   disconnect = (): void => { this.cancel(); };
   private stop(current: Selection): void { if (current.timer) clearInterval(current.timer); current.timer = undefined; }
+  private async send(current: Selection, frame: ToolResourceRequest): Promise<boolean> {
+    try {
+      await current.connection?.send(frame);
+      return true;
+    } catch (error) {
+      if (frame.type !== "tool_details_close" && !current.ended) {
+        const code = error instanceof ControlClientError ? error.code : undefined;
+        const status = code === "not_found" || code === "busy" ? code : code === "invalid_message" ? "invalid" : "unavailable";
+        this.fail(current, status, code !== "unauthorized" && code !== "invalid_message");
+      }
+      return false;
+    }
+  }
+  private close(current: Selection): void {
+    const connection = current.connection;
+    if (connection && current.accepted) void this.send(current, { protocol_version: 2, type: "tool_details_close", id: `${current.id}:${this.makeId()}`,
+      channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId, subscription_id: current.id });
+  }
   private fail(current: Selection, error: ToolDetailsState["error"], retryable = false): void {
     if (this.selection !== current) return;
     this.stop(current); current.chunks = []; current.ended = true;
-    if (current.connection) current.connection.send({ protocol_version: 2, type: "tool_details_close", id: `${current.id}:${this.makeId()}`, channel_id: current.connection.channelId, session_id: current.connection.sessionId, leaf_id: current.connection.leafId, subscription_id: current.id });
+    this.close(current);
     this.publish({ phase: "error", error, retryable });
   }
   receive(frame: ServerFrame): boolean {
+    if (frame.type !== "tool_details_chunk" && frame.type !== "tool_details_error") return false;
     const current = this.selection;
     const connection = current?.connection;
-    // 原生门禁也可能回通用 protocol_error。详情及其迟到关闭/续租响应不能进入聊天错误路径。
-    if ((frame.type === "protocol_error" || frame.type === "pong") && frame.in_reply_to?.startsWith(TOOL_DETAILS_ID_PREFIX)) {
-      if (frame.type === "protocol_error" && current && connection && !current.ended
-        && (!("target_channel_id" in frame) || frame.target_channel_id === connection.channelId)
-        && (frame.in_reply_to === current.id || frame.in_reply_to.startsWith(`${current.id}:`))) this.fail(current, "unavailable", true);
-      return true;
-    }
-    if (frame.type !== "tool_details_chunk" && frame.type !== "tool_details_error") return false;
     if (!current || !connection || current.ended || frame.in_reply_to !== current.id || frame.target_channel_id !== connection.channelId || frame.session_id !== connection.sessionId || frame.leaf_id !== connection.leafId || frame.group_id !== current.target.groupId || !sameRef(frame.tool_ref, current.target.toolRef) || frame.revision < current.revision) return true;
     if (frame.revision > current.revision) { current.revision = frame.revision; current.chunks = []; current.bytes = 0; current.nextIndex = 0; }
     if (frame.type === "tool_details_error") {
@@ -101,7 +130,8 @@ export class ToolDetailsController {
       const bytes = new Uint8Array(size); let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-      if (this.selection !== current || revision !== current.revision || current.ended) return;
+      // 初始事件可先于 Control 回执到达；未确认的订阅不能展示或持久化内容。
+      if (!await current.accepted || this.selection !== current || revision !== current.revision || current.ended) return;
       if (Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") !== sha256) throw new Error("digest");
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       const content = toolDetailsContentSchema.parse(JSON.parse(text));

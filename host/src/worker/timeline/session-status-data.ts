@@ -6,8 +6,9 @@ import {
   SESSION_STATUS_TEXT_CHARS, SESSION_STATUS_MAX_EXTENSIONS,
   type SessionStatus, type SessionStatusExtension,
 } from "@pi-deck/protocol/session";
+import { wireModel } from "../session.js";
 
-export type StatusContext = Pick<AgentSession, "sessionManager" | "getContextUsage">;
+export type StatusContext = Pick<AgentSession, "sessionManager" | "getContextUsage" | "model" | "thinkingLevel">;
 export type StatusSnapshot = { sessionId: string; leafId: string | null; status: SessionStatus };
 
 const execFileAsync = promisify(execFile);
@@ -47,11 +48,19 @@ export function readSessionStatus(ctx: StatusContext, autoCompact: boolean,
   }
   const context = ctx.getContextUsage();
   const ratio = context?.tokens === null || !context ? null : context.tokens / context.contextWindow * 100;
-  return { sessionId: ctx.sessionManager.getSessionId(), leafId: ctx.sessionManager.getLeafId() ?? null,
-    status: { context: context && context.contextWindow > 0 ? { tokens: context.tokens, window: context.contextWindow,
-      auto_compact: autoCompact,
-      level: ratio === null ? null : ratio > 90 ? "full" : ratio > 70 ? "high" : "normal" } : null,
-    usage, branch, extensions } };
+  const { model, thinkingLevel } = ctx;
+  return {
+    sessionId: ctx.sessionManager.getSessionId(), leafId: ctx.sessionManager.getLeafId() ?? null,
+    status: {
+      ...(model ? { model: wireModel(model) } : {}),
+      ...(thinkingLevel === undefined ? {} : { thinking_level: thinkingLevel }),
+      context: context && context.contextWindow > 0 ? {
+        tokens: context.tokens, window: context.contextWindow, auto_compact: autoCompact,
+        level: ratio === null ? null : ratio > 90 ? "full" : ratio > 70 ? "high" : "normal",
+      } : null,
+      usage, branch, extensions,
+    },
+  };
 }
 
 function clean(value: string): string {

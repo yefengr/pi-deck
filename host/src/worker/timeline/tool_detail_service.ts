@@ -1,34 +1,50 @@
 import { createHash } from "node:crypto";
 import { MAX_FRAGMENT_BYTES, TOOL_DETAIL_LEASE_MS, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
 import type { TimelineRuntime } from "./runtime.js";
+import type { DetailResult } from "./tool_detail_source.js";
 import { toolDetailStore } from "./tool_detail_store.js";
 
 type Open = Extract<ClientFrame, { type: "tool_details_open" }>;
 type ErrorCode = Extract<ServerFrame, { type: "tool_details_error" }>["code"];
-type Emit = (frame: ServerFrame) => Promise<boolean>;
+type Output = Extract<ServerFrame, { type: "tool_details_chunk" | "tool_details_error" }>;
+type Emit = (frame: Output) => Promise<boolean>;
+type DetailSource = Pick<TimelineRuntime, "detailKey" | "details"> | {
+  chunkBytes: number;
+  watch: (changed: () => void) => () => void;
+  details: () => Promise<DetailResult | undefined>;
+};
 type Subscription = { request: Open; revision: number; unwatch: () => void; timer: ReturnType<typeof setTimeout> | null;
   active: boolean; dirty: boolean };
-type Snapshot = { frames: Iterable<ServerFrame>; terminal: boolean };
+type Snapshot = { frames: Iterable<Output>; terminal: boolean };
 
 /** 详情独立于正式发布/发送门禁；每次更新都是完整替换快照，并逐帧等待接收方确认。 */
 export class ToolDetailService {
   private readonly subscriptions = new Map<string, Subscription>();
-  constructor(private readonly runtime: TimelineRuntime,
+  private readonly chunkBytes: number;
+  constructor(private readonly runtime: DetailSource,
     private readonly valid: (frame: Open) => boolean,
-    private readonly send: Emit) {}
+    private readonly send: Emit) {
+    this.chunkBytes = "chunkBytes" in runtime ? runtime.chunkBytes : MAX_FRAGMENT_BYTES;
+    if (!Number.isInteger(this.chunkBytes) || this.chunkBytes < 1 || this.chunkBytes > MAX_FRAGMENT_BYTES) throw new Error('invalid chunk size');
+  }
 
-  async open(request: Open, emit: Emit): Promise<ServerFrame | undefined> {
+  async open(request: Open, emit: Emit): Promise<Output | undefined> {
     this.closeChannel(request.channel_id);
     const subscription: Subscription = { request, revision: 0, unwatch: () => {}, timer: null, active: true, dirty: false };
     if (!toolDetailStore.acquire(subscription)) return this.error(subscription, "busy", true, true);
     this.subscriptions.set(request.channel_id, subscription);
-    subscription.unwatch = toolDetailStore.watch(this.runtime.detailKey(request.tool_ref), () => this.changed(subscription));
     try {
-      const snapshot = this.snapshot(subscription);
+      const changed = () => this.changed(subscription);
+      subscription.unwatch = "watch" in this.runtime ? this.runtime.watch(changed)
+        : toolDetailStore.watch(this.runtime.detailKey(request.tool_ref), changed);
+      const snapshot = await this.snapshot(subscription);
       const outcome = await this.emitFrames(subscription, snapshot.frames, emit);
-      // 任务输出通道关闭后无法再经 emit 重试，只能把终态作为直接结果交还调用方。
       if (outcome === "stale") return;
-      if (outcome === "refused") { this.closeSubscription(subscription); return this.error(subscription, "busy", true, true); }
+      if (outcome === "refused") {
+        if ("watch" in this.runtime) { await this.refuse(subscription); return; }
+        this.closeSubscription(subscription);
+        return this.error(subscription, "busy", true, true);
+      }
       if (snapshot.terminal) { this.closeSubscription(subscription); return; }
     } catch (error) {
       // 快照生成或输出意外失败时只清理自身，不向后续替代通道发送任何帧。
@@ -61,7 +77,7 @@ export class ToolDetailService {
     try {
       while (subscription.dirty && this.isCurrent(subscription)) {
         subscription.dirty = false;
-        const snapshot = this.snapshot(subscription);
+        const snapshot = await this.snapshot(subscription);
         const outcome = await this.emitFrames(subscription, snapshot.frames, this.send);
         if (outcome === "stale") return;
         if (outcome === "refused") { await this.refuse(subscription); return; }
@@ -74,7 +90,7 @@ export class ToolDetailService {
     }
   }
 
-  private async emitFrames(subscription: Subscription, frames: Iterable<ServerFrame>, emit: Emit): Promise<"ok" | "refused" | "stale"> {
+  private async emitFrames(subscription: Subscription, frames: Iterable<Output>, emit: Emit): Promise<"ok" | "refused" | "stale"> {
     for (const frame of frames) {
       if (!this.isCurrent(subscription)) return "stale";
       let accepted = false;
@@ -96,11 +112,13 @@ export class ToolDetailService {
     return this.subscriptions.get(subscription.request.channel_id) === subscription;
   }
 
-  private snapshot(subscription: Subscription): Snapshot {
+  private async snapshot(subscription: Subscription): Promise<Snapshot> {
     const request = subscription.request;
-    subscription.revision += 1;
     if (!this.valid(request)) return { frames: [this.error(subscription, "cancelled", true, false)], terminal: true };
-    const result = this.runtime.details(request.tool_ref, request.group_id);
+    const result = await this.runtime.details(request.tool_ref, request.group_id);
+    // 按需查询结果没有变化时既不占用输出额度，也不推进客户端的替换版本。
+    if (!result) return { frames: [], terminal: false };
+    subscription.revision += 1;
     if (!("content" in result)) {
       return { frames: [this.error(subscription, result.code, result.terminal, !result.terminal)], terminal: result.terminal };
     }
@@ -110,9 +128,9 @@ export class ToolDetailService {
   }
 
   /** 仅保留整份 JSON 与当前分片编码，避免提前复制全部 base64 分片。 */
-  private *fragments(subscription: Subscription, bytes: Buffer, digest: string): Generator<ServerFrame> {
-    for (let offset = 0, index = 0; offset < bytes.length; offset += MAX_FRAGMENT_BYTES, index += 1) {
-      const chunk = bytes.subarray(offset, offset + MAX_FRAGMENT_BYTES);
+  private *fragments(subscription: Subscription, bytes: Buffer, digest: string): Generator<Output> {
+    for (let offset = 0, index = 0; offset < bytes.length; offset += this.chunkBytes, index += 1) {
+      const chunk = bytes.subarray(offset, offset + this.chunkBytes);
       const final = offset + chunk.length >= bytes.length;
       yield { ...this.base(subscription), type: "tool_details_chunk", index, data_base64: chunk.toString("base64"),
         ...(final ? { final: true, total_bytes: bytes.length, sha256: digest } : { final: false }) };
@@ -150,7 +168,7 @@ export class ToolDetailService {
       session_id: frame.session_id, leaf_id: frame.leaf_id, group_id: frame.group_id, tool_ref: frame.tool_ref,
       revision: Math.max(1, subscription.revision) };
   }
-  private error(subscription: Subscription, code: ErrorCode, terminal: boolean, retryable: boolean): ServerFrame {
+  private error(subscription: Subscription, code: ErrorCode, terminal: boolean, retryable: boolean): Output {
     return { ...this.base(subscription), type: "tool_details_error", code, terminal, retryable };
   }
 }

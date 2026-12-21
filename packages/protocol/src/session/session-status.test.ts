@@ -15,7 +15,8 @@ const snapshot = {
   },
 } as const satisfies ServerFrame;
 
-const withStatus = (patch: Record<string, unknown>) => ({ ...snapshot, status: { ...snapshot.status, ...patch } });
+const withStatus = <T extends Record<string, unknown>>(patch: T) => ({ ...snapshot, status: { ...snapshot.status, ...patch } });
+const model = { id: "fixture", name: "Fixture", provider: "local", reasoning: true, context_window: 200_000, vision: false };
 
 describe("session status frames", () => {
   it("round-trips a scoped subscribe and targeted snapshots without changing hello", () => {
@@ -28,6 +29,13 @@ describe("session status frames", () => {
     expect(() => decodeClientFrameV2({ protocol_version: 2, type: "session_hello", id: "hello", channel_id: "tab-a", session_status: 1 })).toThrow();
   });
 
+  it("round-trips the actual model and thinking level when present", () => {
+    for (const fields of [{ model }, { thinking_level: "off" as const }, { model, thinking_level: "high" as const }]) {
+      const frame = withStatus(fields);
+      expect(decodeServerFrameV2(encodeServerFrameV2(frame))).toEqual(frame);
+    }
+  });
+
   it.each([
     { ...snapshot, target_channel_id: undefined },
     { ...snapshot, session_id: undefined },
@@ -35,6 +43,9 @@ describe("session status frames", () => {
     { ...snapshot, subscription_id: undefined },
     { ...snapshot, in_reply_to: "other" },
     withStatus({ branch: "b".repeat(257) }),
+    withStatus({ model: { ...model, apiKey: "secret" } }),
+    withStatus({ model: { ...model, vision: undefined } }),
+    withStatus({ thinking_level: "unknown" }),
     withStatus({ context: { tokens: -1, window: 200_000, auto_compact: true, level: "normal" } }),
     withStatus({ context: { tokens: 0, window: 0, auto_compact: true, level: "normal" } }),
     withStatus({ context: { tokens: 0, window: 200_000, auto_compact: true, level: null } }),

@@ -8,9 +8,10 @@ import { LIVE_STATES, SlotJournal } from './supervisor-journal.js';
 import { canonicalizeSessionFile, readDirectoryIdentity } from './supervisor-paths.js';
 
 export type HistoryTarget = Extract<ControlRequest, { type: 'read_session_history' | 'verify_session_history' }>;
+type BranchTarget = Pick<HistoryTarget, 'slot_id' | 'session_id' | 'channel_id'>;
 const stale = () => new DeckError('stale');
 
-function authorizedSlot(ctx: ControlContext, owner: string, request: HistoryTarget, signal?: AbortSignal): Slot {
+function authorizedSlot(ctx: ControlContext, owner: string, request: BranchTarget, signal?: AbortSignal, runtimeId?: string): Slot {
   if (signal?.aborted) throw stale();
   if (!ctx.accepting()) throw new DeckError('shutting_down');
   const { owners, slots } = ctx.store.state;
@@ -18,7 +19,9 @@ function authorizedSlot(ctx: ControlContext, owner: string, request: HistoryTarg
   const slot = slots.find((entry) => entry.slot_id === request.slot_id);
   if (!slot) throw new DeckError('not_found');
   if (slot.session_id !== request.session_id) throw stale();
-  if (LIVE_STATES.has(slot.state)) throw new DeckError('slot_active');
+  if (runtimeId !== undefined) {
+    if ((slot.state !== 'ready' && slot.state !== 'running') || slot.stopRequested || slot.runtime_instance_id !== runtimeId) throw stale();
+  } else if (LIVE_STATES.has(slot.state)) throw new DeckError('slot_active');
   if (slot.state === 'unknown' || slot.workspaceLease || !slot.sessionPath) throw new DeckError('slot_unknown');
   if (ctx.unavailableProjects.has(slot.project_id) || !ctx.store.state.projects.some(item => item.project_id === slot.project_id)) {
     throw new DeckError('project_unavailable');
@@ -61,10 +64,20 @@ export function checkHistoryFile(expected: BigIntStats | undefined, current: Big
       current.mtimeNs !== expected.mtimeNs || current.ctimeNs !== expected.ctimeNs) throw stale();
 }
 
-export function authorizeHistory(ctx: ControlContext, owner: string, request: HistoryTarget, signal?: AbortSignal) {
+export function authorizeHistory(ctx: ControlContext, owner: string, request: BranchTarget, signal?: AbortSignal) {
+  return authorizeBranch(ctx, owner, request, signal);
+}
+
+/** 活动会话只允许使用监督器核准的本运行代，不放宽历史接口的停机要求。 */
+export function authorizeActiveBranch(ctx: ControlContext, owner: string, request: BranchTarget, signal: AbortSignal, runtimeId: string) {
+  if (!runtimeId) throw stale();
+  return authorizeBranch(ctx, owner, request, signal, runtimeId);
+}
+
+function authorizeBranch(ctx: ControlContext, owner: string, request: BranchTarget, signal?: AbortSignal, runtimeId?: string) {
   // Store 更新会替换对象；测试或调用方也可能原地变更，必须保存值快照。
-  const slot = structuredClone(authorizedSlot(ctx, owner, request, signal));
-  const { aclRevision } = ctx.store.state;
+  const slot = structuredClone(authorizedSlot(ctx, owner, request, signal, runtimeId));
+  const { aclRevision, deviceId } = ctx.store.state;
   const journal = (identities: PersistentIdentities) => new SlotJournal(ctx.store, ctx.supervisor.sessionsRoot, identities);
   // 卷缓存只存在于这次同步批次，项目与原件同卷时共用一次查询。
   const initialIdentities = new PersistentIdentities().withVolumeCache();
@@ -74,9 +87,10 @@ export function authorizeHistory(ctx: ControlContext, owner: string, request: Hi
   const expected = originalFile(ctx, slot, initialIdentities);
   const cwd = slot.workspace?.cwd ?? project.cwd;
   const check = () => {
-    const current = authorizedSlot(ctx, owner, request, signal);
-    if (ctx.store.state.aclRevision !== aclRevision) throw new DeckError('unauthorized');
-    if (!isDeepStrictEqual(current, slot)) throw stale();
+    const current = authorizedSlot(ctx, owner, request, signal, runtimeId);
+    if (ctx.store.state.aclRevision !== aclRevision || ctx.store.state.deviceId !== deviceId) throw new DeckError('unauthorized');
+    // 同一运行代的 ready/running 转换不改变原件归属。
+    if (!isDeepStrictEqual(runtimeId ? { ...current, state: slot.state } : current, slot)) throw stale();
     const registered = ctx.store.state.projects.find((entry) => entry.project_id === slot.project_id);
     if (!isDeepStrictEqual(project, registered)) throw new DeckError('project_unavailable');
     const directory = readDirectoryIdentity(project.cwd, 'project_unavailable');

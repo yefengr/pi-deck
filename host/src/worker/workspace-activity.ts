@@ -10,6 +10,7 @@ export class WorkspaceActivity {
   private deferred = 0;
   private nextTurn = false;
   private locked = false;
+  onChange?: () => void;
 
   constructor(private readonly session: AgentSession) {}
 
@@ -21,6 +22,8 @@ export class WorkspaceActivity {
 
   // 通知触发的 SDK 调用也可能尚在预检，尚未发出 agent_start。
   get hasPendingRun(): boolean { return this.active.size > 0 || this.deferred > 0; }
+
+  get busy(): boolean { return this.hasPendingRun || this.settling || this.nextTurn || this.locked; }
 
   get executing(): boolean {
     const stack = this.scope.getStore();
@@ -37,6 +40,7 @@ export class WorkspaceActivity {
 
   async track(invoke: () => Promise<void>, mode: 'run' | 'nextTurn' | 'message' = 'run'): Promise<void> {
     if (this.locked) throw new Error('workspace_switch_pending');
+    this.onChange?.();
     if (mode === 'nextTurn') this.nextTurn = true;
     if (mode !== 'run') return invoke();
     if (this.settling && !this.session.isStreaming) {
@@ -47,6 +51,6 @@ export class WorkspaceActivity {
     const id = Symbol();
     this.active.add(id);
     try { await this.scope.run([...(this.scope.getStore() ?? []), id], invoke); }
-    finally { this.active.delete(id); }
+    finally { this.active.delete(id); this.onChange?.(); }
   }
 }

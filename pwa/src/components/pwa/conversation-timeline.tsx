@@ -41,6 +41,7 @@ type ConversationTimelineProps = {
   sourceKey?: string;
   items: readonly TimelineViewItem[];
   live: boolean;
+  fileSourceCurrent?: boolean;
   /** 每一轮的结束时间与状态，仅来自正式 run_end。 */
   completions?: ReadonlyMap<string, RunCompletion>;
   /** 在线 Pi 正在运行（working）：本轮没有具体运行指示时显示「Working…」。 */
@@ -225,7 +226,7 @@ function useIdlePartials(entries: readonly PresentationEntry[], idle: boolean): 
   return keys;
 }
 
-export function ConversationTimeline({ sourceKey, items, live, completions, running = false, compacting = false, notices = NO_NOTICES, immediateWorking = false, listRef, onReadingChange, renderRecord, enterInitialPending = false, gapBefore = NO_GAPS, gapAtEnd = false }: ConversationTimelineProps) {
+export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent = live, completions, running = false, compacting = false, notices = NO_NOTICES, immediateWorking = false, listRef, onReadingChange, renderRecord, enterInitialPending = false, gapBefore = NO_GAPS, gapAtEnd = false }: ConversationTimelineProps) {
   const { changeSelection, acceptsSelection } = useReaderIntent();
   const layout = useContext(ReaderLayoutContext);
   const split = layout?.split === true;
@@ -444,7 +445,7 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
   });
 
   const controls = { opened: reader?.opened ?? false, onClose: closeReader, onExitTransitionEnd: finishReader };
-  return <FileReferenceActions.Provider value={{ live, canOpen, onRead: openFileReader }}>
+  return <FileReferenceActions.Provider value={{ live: fileSourceCurrent, canOpen, onRead: openFileReader }}>
     {rows}
     {gapAtEnd || projectedGapAtEnd ? <GapNotice /> : null}
     {compacting ? <CompactionStatus /> : slotPresent ? <TurnActivitySlot working={immediateWorking || workingVisible} /> : null}

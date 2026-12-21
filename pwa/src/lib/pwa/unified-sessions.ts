@@ -3,6 +3,7 @@ import type { Endpoint } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import type { TimelineSessionSummary } from "./timeline-store";
 import type { PwaSlotRecord } from "./db";
+import { workspaceSessionKey } from "./active-selection-keys";
 
 export type SessionLiveness = "online" | "stopped" | "unknown" | "device_offline" | "history_only" | "unverified";
 
@@ -19,9 +20,7 @@ export type UnifiedSession = {
   fallbackTitle?: string;
   liveness: SessionLiveness;
   canResume: boolean;
-  canStop: boolean;
-  stopPending?: boolean;
-  stopRuntimeId?: string;
+  liveReady: boolean;
   working: boolean;
   completedUnseen: boolean;
   createdAt?: number;
@@ -34,7 +33,7 @@ export type UnifiedSession = {
   endpoint?: Endpoint;
 };
 
-export type UnifiedSessionGroups = { online: UnifiedSession[]; offline: UnifiedSession[] };
+export type UnifiedSessionList = { sessions: UnifiedSession[]; online: UnifiedSession[]; offline: UnifiedSession[] };
 export type PairedSessionDevice = { readonly deviceId: string };
 
 export type UnifiedSessionDeviceRead = {
@@ -42,8 +41,6 @@ export type UnifiedSessionDeviceRead = {
   readonly controlReady: boolean;
   readonly slots: readonly SlotSummary[];
   readonly projects: readonly ProjectSummary[];
-  readonly pendingStops?: readonly SlotSummary[];
-  readonly stoppedRuntimes?: ReadonlyMap<string, string>;
 };
 
 /** 外层键必须是 wire deviceId；现有仅含 endpointId 的完成信号不能直接传入。 */
@@ -59,14 +56,10 @@ export type BuildUnifiedSessionsOptions = {
 };
 
 export function workspaceReadOnly(workspace: SlotSummary["workspace"]): boolean {
-  return workspace?.available === false || !!workspace?.removed || !!workspace?.busy;
+  return workspace?.available === false || !!workspace?.removed;
 }
 
 const SHORT_ID_LENGTH = 8;
-
-function sessionKey(deviceId: string, endpointId: string, sessionId = ""): string {
-  return `${deviceId}\0${endpointId}\0${sessionId}`;
-}
 
 function fallbackTitle(id: string, name?: string): string {
   return name?.trim() || id.slice(0, SHORT_ID_LENGTH);
@@ -78,53 +71,46 @@ function compareByCreationAndKey(a: UnifiedSession, b: UnifiedSession): number {
     if (b.createdAt === undefined) return -1;
     return b.createdAt - a.createdAt;
   }
+  const left = a.endpointId ?? "", right = b.endpointId ?? "";
+  if (left !== right) return left < right ? -1 : 1;
   return a.key < b.key ? -1 : Number(a.key > b.key);
 }
 
 function addDeviceSessions(
-  groups: UnifiedSessionGroups,
+  sessions: UnifiedSession[],
   deviceId: string,
   discovery: DiscoveredDevice | undefined,
   read: UnifiedSessionDeviceRead | undefined,
   histories: Map<string, TimelineSessionSummary>,
   completed: ReadonlySet<string> | undefined,
 ): void {
-  const endpoints = new Map(discovery?.endpoints.filter((endpoint) => read?.stoppedRuntimes?.get(endpoint.endpoint_id) !== endpoint.runtime_instance_id)
-    .map((endpoint) => [endpoint.endpoint_id, endpoint]));
+  const endpoints = new Map(discovery?.endpoints.map((endpoint) => [endpoint.endpoint_id, endpoint]));
   const projects = new Map(read?.projects.map((project) => [project.project_id, project.name]));
   const controlReady = Boolean(discovery && read?.controlReady);
-  const pending = new Map(read?.pendingStops?.map((slot) => [slot.slot_id, slot]));
-  const slots = new Map([...pending, ...(read?.slots ?? []).map((slot) => [slot.slot_id, slot] as const)]);
-  for (const slot of slots.values()) {
-    const key = sessionKey(deviceId, slot.slot_id, slot.session_id);
+  for (const slot of read?.slots ?? []) {
+    const key = workspaceSessionKey(deviceId, slot.slot_id, slot.session_id);
     const history = histories.get(key);
     histories.delete(key);
     const discovered = endpoints.get(slot.slot_id);
-    const attempt = pending.get(slot.slot_id);
-    const stopPending = Boolean(attempt && discovery && slot.session_id === attempt.session_id && slot.project_id === attempt.project_id
-      && (slot.runtime_instance_id === undefined || slot.runtime_instance_id === attempt.runtime_instance_id)
-      && (!discovered || discovered.runtime_instance_id === attempt.runtime_instance_id));
-    const endpoint = !stopPending && discovered && discovered.runtime_instance_id === slot.runtime_instance_id ? discovered : undefined;
-    if (endpoint || stopPending) endpoints.delete(slot.slot_id);
+    const endpoint = discovered && discovered.runtime_instance_id === slot.runtime_instance_id ? discovered : undefined;
+    if (endpoint) endpoints.delete(slot.slot_id);
     const live = slot.state === "ready" || slot.state === "running";
     const transition = slot.state === "starting" || slot.state === "stopping";
     const resumable = slot.state === "stopped" || slot.state === "failed" || slot.state === "crashed";
-    const working = Boolean(!stopPending && discovery && (transition || endpoint?.metadata.working));
+    const working = Boolean(discovery && (transition || endpoint?.metadata.working));
     const projectName = projects.get(slot.project_id);
-    const liveness: SessionLiveness = stopPending ? "stopped" : !discovery ? "device_offline"
+    const liveness: SessionLiveness = !discovery ? "device_offline"
       : slot.state === "unknown" ? "unknown"
       : transition || live && endpoint ? "online"
       : resumable && !discovered ? "stopped" : "unverified";
-    const group = !stopPending && discovery && (live || transition) ? groups.online : groups.offline;
     const sessionName = (discovery ? slot.session_name : history?.name ?? slot.session_name)?.trim() || undefined;
     const defaultTitle = fallbackTitle(slot.session_id, projectName?.trim() || endpoint?.metadata.name);
-    group.push({
+    sessions.push({
       key, deviceId, slotId: slot.slot_id, endpointId: slot.slot_id, projectId: slot.project_id, projectName,
       sessionId: slot.session_id, sessionName, title: sessionName || history?.firstUserPreview || defaultTitle, fallbackTitle: defaultTitle,
       liveness, working, completedUnseen: Boolean(endpoint && !working && completed?.has(endpoint.endpoint_id)),
-      canResume: !stopPending && controlReady && resumable && !discovered && !workspaceReadOnly(slot.workspace),
-      canStop: !stopPending && controlReady && live && endpoint !== undefined,
-      ...(stopPending && { stopPending, stopRuntimeId: attempt?.runtime_instance_id }),
+      canResume: controlReady && resumable && !discovered && !workspaceReadOnly(slot.workspace),
+      liveReady: controlReady && live && endpoint !== undefined,
       createdAt: slot.created_at ?? history?.createdAt, hasLocalHistory: history !== undefined, slot, history, endpoint,
     });
   }
@@ -133,59 +119,65 @@ function addDeviceSessions(
     const endpointId = endpoint.endpoint_id;
     const working = endpoint.metadata.working === true;
     const defaultTitle = fallbackTitle(endpointId, endpoint.metadata.name);
-    groups.online.push({
-      key: sessionKey(deviceId, endpointId), deviceId, endpointId, endpoint,
+    sessions.push({
+      key: workspaceSessionKey(deviceId, endpointId), deviceId, endpointId, endpoint,
       title: defaultTitle, fallbackTitle: defaultTitle, liveness: "unverified", working,
       completedUnseen: !working && (completed?.has(endpointId) ?? false),
-      canResume: false, canStop: false, hasLocalHistory: false,
+      canResume: false, liveReady: false, hasLocalHistory: false,
     });
   }
   for (const [key, history] of histories) {
     const sessionName = history.name?.trim() || undefined;
     const defaultTitle = fallbackTitle(history.sessionId);
-    groups.offline.push({
+    sessions.push({
       key, deviceId, endpointId: history.endpointId, sessionId: history.sessionId, history,
       sessionName, title: sessionName || history.firstUserPreview || defaultTitle, fallbackTitle: defaultTitle,
       liveness: discovery ? "history_only" : "device_offline", working: false, completedUnseen: false,
-      canResume: false, canStop: false, createdAt: history.createdAt, hasLocalHistory: true,
+      canResume: false, liveReady: false, createdAt: history.createdAt, hasLocalHistory: true,
     });
   }
 }
 
-export function buildUnifiedSessions({ devices, reads, onlineDevices, histories, offlineSlots, completedEndpoints }: BuildUnifiedSessionsOptions): UnifiedSessionGroups {
+export function buildUnifiedSessions({ devices, reads, onlineDevices, histories, offlineSlots, completedEndpoints }: BuildUnifiedSessionsOptions): UnifiedSessionList {
   const paired = new Set(devices.map((device) => device.deviceId));
   const historiesByDevice = new Map<string, Map<string, TimelineSessionSummary>>();
   for (const history of histories) {
     if (!paired.has(history.deviceId)) continue;
     const byKey = historiesByDevice.get(history.deviceId) ?? new Map<string, TimelineSessionSummary>();
-    byKey.set(sessionKey(history.deviceId, history.endpointId, history.sessionId), history);
+    byKey.set(workspaceSessionKey(history.deviceId, history.endpointId, history.sessionId), history);
     historiesByDevice.set(history.deviceId, byKey);
   }
-  const groups: UnifiedSessionGroups = { online: [], offline: [] };
+  const sessions: UnifiedSession[] = [];
   for (const deviceId of paired) {
     const discovery = onlineDevices.get(deviceId);
     const read = reads.get(deviceId);
     const currentRead = discovery && read?.controlRuntimeId !== discovery.controlRuntimeId ? undefined : read;
-    addDeviceSessions(groups, deviceId, discovery, currentRead, historiesByDevice.get(deviceId) ?? new Map(), completedEndpoints?.get(deviceId));
+    addDeviceSessions(sessions, deviceId, discovery, currentRead, historiesByDevice.get(deviceId) ?? new Map(), completedEndpoints?.get(deviceId));
   }
   // 电脑重新上线后只认新清单。离线留一个无正文入口，绝不把旧 slot 交给恢复或回查路径。
-  const listed = new Map(groups.offline.map(row => [row.key, row]));
+  const listed = new Map(sessions.map(row => [row.key, row]));
   for (const slot of offlineSlots ?? []) {
     const { deviceId, slot_id: endpointId, session_id: sessionId } = slot;
     if (!paired.has(deviceId) || onlineDevices.has(deviceId)) continue;
-    const key = sessionKey(deviceId, endpointId, sessionId);
+    const key = workspaceSessionKey(deviceId, endpointId, sessionId);
     const existing = listed.get(key);
     if (existing) {
       existing.createdAt ??= slot.created_at;
       continue;
     }
     const row: UnifiedSession = { key, deviceId, endpointId, sessionId, title: fallbackTitle(sessionId, slot.session_name),
-      liveness: "device_offline", canResume: false, canStop: false, working: false, completedUnseen: false,
+      liveness: "device_offline", canResume: false, liveReady: false, working: false, completedUnseen: false,
       createdAt: slot.created_at, hasLocalHistory: false };
     listed.set(key, row);
-    groups.offline.push(row);
+    sessions.push(row);
   }
-  groups.online.sort(compareByCreationAndKey);
-  groups.offline.sort(compareByCreationAndKey);
-  return groups;
+  sessions.sort(compareByCreationAndKey);
+  // 实时连接和历史操作仍有不同的准入条件，不参与导航排序。
+  const online: UnifiedSession[] = [], offline: UnifiedSession[] = [];
+  for (const row of sessions) {
+    const live = row.liveness === "online" || row.liveness === "unverified" &&
+      (!row.slot || row.slot.state === "ready" || row.slot.state === "running");
+    (live ? online : offline).push(row);
+  }
+  return { sessions, online, offline };
 }

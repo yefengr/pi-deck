@@ -7,7 +7,7 @@ import {
   controlEventFitsRelayFrame, controlEventSchema, decodeControlEvent, decodeControlResponse,
   encodeControlEvent, encodeControlResponse, providerQuotaSchema, quotaFailureReasonSchema,
   QUOTA_SUBSCRIPTION_LEASE_MS, QUOTA_SUBSCRIPTION_RENEW_MS,
-  type ControlEvent, type ProviderQuota,
+  type ProviderQuota, type ProviderQuotaEvent,
 } from './index.js';
 
 const uuid = (n: number) => `10000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
@@ -24,12 +24,12 @@ function rawPayload(value: unknown): string {
   return encodeBase64(encodeUtf8(JSON.stringify(value)), 'standard');
 }
 
-function item(value: ProviderQuota['value'], name = quotaHead.name): ControlEvent {
+function item(value: ProviderQuota['value'], name = quotaHead.name): ProviderQuotaEvent {
   return { ...head, update: { kind: 'item', entry: { id: quotaHead.id, name, value }, refreshing: false } };
 }
 
 test('额度事件独立往返，不能作为 ControlResponse 解码，回执也不能作为事件解码', () => {
-  const reset: ControlEvent = { ...head, update: { kind: 'reset', ids: [] } };
+  const reset: ProviderQuotaEvent = { ...head, update: { kind: 'reset', ids: [] } };
   for (const event of [reset, pending, closed, item({ kind: 'failed', reason: 'timeout' })]) {
     const ct = encodeControlEvent(event);
     expect(decodeControlEvent(ct)).toEqual(event);
@@ -127,7 +127,7 @@ test('满 256 成员重置与极值单项均能通过两跳完整 Relay 帧预�
   const maxInteger = Number.MAX_SAFE_INTEGER;
   const window = { windowSeconds: maxInteger, remainingPercent: 100, resetAt: maxInteger };
   const maxName = '额'.repeat(120);
-  const events: ControlEvent[] = [
+  const events: ProviderQuotaEvent[] = [
     { ...head, update: { kind: 'reset', ids: Array.from({ length: 256 }, (_, n) => uuid(256 - n)) } },
     item({ kind: 'codex', plan: '测'.repeat(100), windows: [window, window] }, maxName),
     item({ kind: 'deepseek', balances: Array.from({ length: 16 }, () => ({ currency: 'CURRENCY', balance: -Number.MAX_VALUE })) }, maxName),

@@ -21,7 +21,10 @@ async function setup(t) {
     t.after(() => owner.close());
     const { generation } = await pair(f, owner);
     await subscribe(owner, f.device);
-    return { owner, call: (type, fields, id) => control(owner, f, generation, type, fields, { id }) };
+    return { owner, call: async (type, fields, id) => {
+      try { return await control(owner, f, generation, type, fields, { id }); }
+      catch (error) { throw new Error(`${type}: ${f.state().slots.map(slot => slot.state).join(',')}`, { cause: error }); }
+    } };
   };
   const { owner, call } = await connect();
   const input = { project_id, worktree: { name: 'checkout', mode: 'new-branch', branch: 'review/app', base_ref: 'main' } };
@@ -66,8 +69,8 @@ test('无 Worker 手动创建、同一请求回查、安全检查、重建隔离
   assert.deepEqual(await call('list_worktrees', { project_id }), { items: [] });
 });
 
-test('两个 Owner 只取得一个启动权；闲置仍占用，手动停止后可新建，移除后跨 Owner 回读两段原件', async (t) => {
-  const { f, call, connect, owner, project_id, input, remove, stop, proc } = await setup(t);
+test('两个 Owner 只取得一个启动权，真实任务和队列不能抢占；安全空闲后新建、恢复、移除均能交接且不重启', async (t) => {
+  const { f, path, call, connect, owner, project_id, input, remove, proc } = await setup(t);
   const other = await connect();
   const tree = await call('create_worktree', input);
   const start = { project_id, worktree_id: tree.worktree_id };
@@ -76,24 +79,46 @@ test('两个 Owner 只取得一个启动权；闲置仍占用，手动停止后�
   const slot = races.find((r) => r.slot).slot;
   assert.equal(slot.workspace.worktree_id, tree.worktree_id);
   assert.equal(slot.source_session_id, undefined);
-  assert.deepEqual(await remove(tree), { error: 'slot_active' });
   assert.equal((await call('list_worktrees', { project_id })).items[0].status, 'busy');
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
-  const prompt = sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, client_request_id: randomUUID(), text: 'hello-worktree' });
-  assert.equal((await session(owner, f, slot, prompt)).status, 'received');
+  const send = text => session(owner, f, slot, sessionFrame(slot, 'user_message', { leaf_id: ready.leaf_id, client_request_id: randomUUID(), text }));
+  assert.equal((await send('fixture-hold hello-worktree')).status, 'received');
+  const held = await eventually(() => f.inputs[0]?.release && f.inputs[0]);
+  assert.equal((await send('queued-worktree')).status, 'received');
+  assert.deepEqual(await remove(tree), { error: 'slot_active' });
+  assert.deepEqual(await other.call('start_slot', start), { error: 'slot_active' });
+  assert.equal(held.outputClosed, false);
+  held.release();
   const saved = () => f.state().slots.find((s) => s.slot_id === slot.slot_id);
-  await eventually(() => f.inputs.length > 0 && saved().state === 'ready' && existsSync(saved().sessionPath));
-  assert.equal((await stop(slot)).state, 'stopped');
+  await eventually(() => f.inputs.length === 2 && saved().state === 'ready' && readFileSync(saved().sessionPath, 'utf8').includes('queued-worktree'));
+  const dirty = join(path, 'review-me');
+  writeFileSync(dirty, 'preserve');
+  assert.deepEqual(await remove(tree), { error: 'worktree_dirty' });
+  rmSync(dirty);
+  assert.deepEqual(await remove({ ...tree, head: '0'.repeat(40) }), { error: 'worktree_conflict' });
+  assert.equal(saved().runtime_instance_id, slot.runtime_instance_id);
   const before = readFileSync(saved().sessionPath);
-  const { slot: second } = await call('start_slot', start);
+  const starts = await Promise.all([call('start_slot', start), other.call('start_slot', start)]);
+  assert.equal(starts.filter(r => r.error === 'slot_active').length, 1, JSON.stringify(starts));
+  const second = starts.find(r => r.slot).slot;
   assert.notEqual(second.session_id, slot.session_id);
+  assert.equal(saved().state, 'stopped');
+  assert.equal(saved().stopRequested, true);
   const original = { slot_id: slot.slot_id, session_id: slot.session_id };
   const first = (await call('list_slots', {})).items.find((row) => row.slot_id === slot.slot_id);
   assert.equal(first.workspace.busy, true);
+  const resumes = await Promise.all([call('resume_slot', original), other.call('resume_slot', original)]);
+  assert.equal(resumes.filter(r => r.error === 'slot_active').length, 1, JSON.stringify(resumes));
+  const resumed = resumes.find(r => r.slot).slot;
+  assert.equal(resumed.session_id, slot.session_id);
+  assert.notEqual(resumed.runtime_instance_id, slot.runtime_instance_id);
+  assert.equal(f.state().slots.find(s => s.slot_id === second.slot_id).stopRequested, true);
   assert.deepEqual(await other.call('resume_slot', original), { error: 'slot_active' });
-  assert.equal((await stop(second)).state, 'stopped');
+  assert.equal(saved().runtime_instance_id, resumed.runtime_instance_id);
   const removal = randomUUID();
   assert.equal((await remove(tree, undefined, removal)).branch_status, 'preserved');
+  assert.equal(saved().stopRequested, true);
+  assert.equal(f.inputs.length, 2);
   const rows = (await other.call('list_slots', {})).items;
   assert.equal(rows.length, 2);
   assert.ok(rows.every(({ workspace: w }) => w.removed && !w.available && w.branch_status === 'preserved'));

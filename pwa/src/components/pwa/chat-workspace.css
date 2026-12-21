@@ -85,11 +85,6 @@
 .pwa-root .pwa-chat-target-menu { width: min(360px, calc(100vw - var(--pwa-space-md) - var(--pwa-safe-left) - var(--pwa-safe-right))); max-height: min(360px, var(--pwa-chat-target-available-height, 100dvh)); overflow: auto; overscroll-behavior: contain; }
 .pwa-root .pwa-chat-target-menu .mantine-Menu-itemLabel { white-space: normal; overflow-wrap: anywhere; }
 .pwa-root .pwa-chat-target-check { color: var(--pwa-accent); }
-.pwa-root .pwa-chat-launch-main { display: flex; align-items: flex-end; gap: var(--pwa-space-2xs); }
-.pwa-root .pwa-chat-launch-main > .pwa-composer-send { flex: none; }
-.pwa-root .pwa-chat-launch-notice { display: flex; align-items: center; min-width: 0; gap: var(--pwa-space-xs); padding-inline: var(--pwa-space-sm) 0; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
-.pwa-root .pwa-chat-launch-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.pwa-root .pwa-chat-launch-notice > .pwa-chat-resume { flex: 0 0 auto; min-height: var(--pwa-hit-target); }
 
 /* 先排项目和工作树；设备名只有不足最小可读宽度时才连同分隔点换出可见行。 */
 .pwa-root .pwa-worktree-location { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; align-content: flex-start; height: 1lh; overflow: clip; white-space: nowrap; }
@@ -122,14 +117,12 @@
   /* 网格和状态预留已在逐帧重排。跟手拖动时不要再给标题叠加一层延迟。 */
   .pwa-root[data-chat-workspace]:is([data-sidebar-resizing], [data-reader-resizing]) .pwa-main > .pwa-title-bar { transition: none; }
 }
-.pwa-ui-scope .pwa-root:not([data-sidebar-collapsed]) .pwa-chat-top-menu { display: none; }
 .pwa-root .pwa-main[data-chat-status-card] { --pwa-chat-status-reserve: calc(var(--pwa-status-card-width) + var(--pwa-status-card-inset) + var(--pwa-status-card-gap)); }
 
 @media (any-pointer: coarse), (hover: none), (max-width: 767.98px) {
   .pwa-ui-scope .pwa-root .pwa-chat-row-menu:not([aria-haspopup="menu"]) { display: none; }
   .pwa-ui-scope .pwa-root .pwa-chat-row-menu[aria-haspopup="menu"] { opacity: 1; }
   .pwa-chat-nav-group:has(> .pwa-chat-session-row > .pwa-chat-row-menu[aria-haspopup="menu"]) > .pwa-chat-session-row:has(.pwa-chat-session-status):not(:has(> .pwa-chat-row-menu[aria-haspopup="menu"]))::after { content: ""; flex: 0 0 var(--pwa-hit-target); }
-  .pwa-ui-scope .pwa-root:not([data-sidebar-collapsed]) .pwa-chat-top-menu { display: inline-flex; }
 }
 @media (pointer: coarse) {
   .pwa-root .pwa-chat-new-mark { width: var(--pwa-space-xl); height: var(--pwa-space-xl); }

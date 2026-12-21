@@ -1,4 +1,4 @@
-import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
+import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ServerFrame } from "@pi-deck/protocol/session";
 import type { TimelineScope } from "./timeline-runtime";
 import { FILE_TEXT_PREVIEW_BYTES, textFilePreview } from "./file-preview";
 import { touchOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
@@ -8,22 +8,22 @@ import { FileTransferRequests, isOpenRequest } from "./file-transfer-requests";
 import { fileKey, fileOpenOperation, isAttachmentFile, validFileSource, type FileOpenOperation, type FileSource } from "./file-source";
 import {
   FileTransferError, type FileOpenRequest, type FileOpened, type FileTransferErrorCode, type FileTransferIntent,
-  type FileTransferOptions, type FileTransferRequest, type FileTransferResult, type FileTransferSnapshot,
+  type FileTransferOptions, type FileTransferRequest, type FileTransferResult, type FileTransferScope, type FileTransferSend, type FileTransferSnapshot,
   type PublishedFileState,
 } from "./file-transfer-types";
 
 export type {
   FileOpened, FileTransferErrorCode, FileTransferIntent, FileTransferOptions, FileTransferPhase,
-  FileTransferResult, FileTransferSnapshot, PublishedFileState,
+  FileTransferResult, FileTransferScope, FileTransferSnapshot, PublishedFileState,
 } from "./file-transfer-types";
 
 type Task = {
   descriptor: FileSource;
   key: string;
   intent: FileTransferIntent;
-  scope: TimelineScope;
+  scope: FileTransferScope;
   storage?: OriginalScope;
-  send: (frame: ClientFrame) => void;
+  send: FileTransferSend;
   valid: boolean;
   generation: number;
   openRequest?: FileOpenRequest;
@@ -33,10 +33,9 @@ type Task = {
   received: number;
   promise: Promise<void>;
 };
-function sameTarget(left: TimelineScope | undefined, right: TimelineScope): boolean {
+function sameTarget(left: FileTransferScope | undefined, right: Pick<FileTransferScope, "deviceId" | "endpointId" | "sessionId" | "selfSenderRef">): boolean {
   return !!left && left.deviceId === right.deviceId && left.endpointId === right.endpointId
-    && left.runtimeInstanceId === right.runtimeInstanceId && left.sessionId === right.sessionId
-    && left.selfSenderRef === right.selfSenderRef;
+    && left.sessionId === right.sessionId && left.selfSenderRef === right.selfSenderRef;
 }
 function previewAllowed(current: Pick<FileOpened, "preview" | "byte_length">, intent: FileTransferIntent): boolean {
   if (intent === "download") return true;
@@ -49,9 +48,9 @@ function decodeChunk(value: string): Uint8Array<ArrayBuffer> {
 }
 
 export class FileTransferController {
-  private scope?: TimelineScope;
+  private scope?: FileTransferScope;
   private storage?: OriginalScope;
-  private send?: (frame: ClientFrame) => void;
+  private send?: FileTransferSend;
   private task?: Task;
   private disposed = false;
   private generation = 0;
@@ -87,7 +86,7 @@ export class FileTransferController {
   pin(id: string): void { if (!this.disposed) this.cache.pin(id); }
   unpin(id: string): void { this.cache.unpin(id); }
 
-  connect(scope: TimelineScope, send: (frame: ClientFrame) => void, pairedAt?: string): void {
+  connect(scope: FileTransferScope, send: FileTransferSend, pairedAt?: string): void {
     if (this.disposed) return;
     if (this.scope && (!sameTarget(this.scope, scope) || this.storage?.pairedAt !== pairedAt)) this.reset();
     else if (this.scope && this.scope.channelId !== scope.channelId) this.disconnect();
@@ -289,15 +288,15 @@ export class FileTransferController {
     };
     return this.requests.request(frame, (sent) => {
       if (isOpenRequest(sent)) task.openRequest = sent;
-      task.send(sent);
+      return task.send(sent);
     }, () => { if (this.isCurrent(task)) this.stop("timeout"); });
   }
   private close(task: Task): void {
     if (!task.current || task.closeAttempted || task.generation !== this.generation) return;
     task.closeAttempted = true;
     try {
-      task.send({ protocol_version: 2, type: "file_close", id: this.requestId(), channel_id: task.scope.channelId,
-        session_id: task.scope.sessionId, transfer_id: task.current.transfer_id });
+      void task.send({ protocol_version: 2, type: "file_close", id: this.requestId(), channel_id: task.scope.channelId,
+        session_id: task.scope.sessionId, transfer_id: task.current.transfer_id })?.catch(() => undefined);
     } catch { /* 正常切换不等待关闭响应；远端 idle timeout 兜底。 */ }
   }
   private stop(code: FileTransferErrorCode): void {

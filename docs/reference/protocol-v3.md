@@ -94,13 +94,14 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | `start_slot` | `project_id,worktree_id?` | `{operation:'start_slot',slot:Slot}` |
 | `get_operation_result` | `target_request_id` | `{operation:'start_slot'\|'resume_slot',slot:Slot}` |
 | `stop_slot` | `slot_id,runtime_instance_id` | `Slot` |
+| `session_resource` | `slot_id,session_id,frame` | `{slot_id,session_id,frame?}` |
 | `resume_slot` | `slot_id,session_id` | `{operation:'resume_slot',slot:Slot}` |
 
 `Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,created_at?,workspace?,source_session_id?}`。`workspace {kind,name,available,worktree_id?,removed?,busy?,branch_status?,cleanup_error?}` 仅在工作区已登记时提供。`kind` 由 Host 核验 Git 登记后确定：`main` 的 `name` 是实际工作目录末级名；`worktree` 的 `name` 是工作树根目录末级名，不随子目录或分支变化。两者均使用安全显示名。`available:false` 时禁用恢复，保留本地历史阅读。摘要不授予执行权限；进入时 Host 仍复核目录、仓库和会话原件。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `created_at`（Unix 时间戳，毫秒，非负安全整数）。创建时间来自身份已核验的 Pi 原生会话头 `timestamp`；新会话首次落盘前取当前新建租约下 Worker 提供的同一会话头。无法核实时省略，不用文件修改时间、最近消息或本次启动时间替代。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
 
 - `list_projects` 与 `list_slots` 每页最多 32 项。项目仍按小写 UUID 升序，游标是上一页最后一项 UUID。
-- 槽位分页前先排 `starting`／`ready`／`running`／`stopping`，组内按 `created_at` 倒序，未知排在所有已知时间（含 `0`）之后，同时间按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
-- `slot_ids` 用于查询已发现端点对应的确切会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
+- 槽位分页前统一按 `created_at` 倒序，不区分运行状态，未知排在所有已知时间（含 `0`）之后，同时间按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
+- `slot_ids` 用于核实已发现端点或当前查看目标对应的确切会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
 - 不能从远端传入本机路径、命令或环境参数。
 
 ### 供应商管理与会话选择
@@ -129,12 +130,18 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 
 Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`action_ok`、`models_list` 与 `session_status.status` 中的 `provider_binding` 描述实际分组、渠道、生图账号和失效状态。切组不更改共享默认组。
 
+### 会话只读资源
+
+- Control v1 的 `session_resource` 在请求信封中携带槽位、原生会话和 [Session v2 子帧](../../packages/protocol/src/control/session-resource.ts)。内外通道和会话须相同，`request_id` 与子帧 `id` 独立。`session_resource_result` 先按设备、控制代、Owner、通道、请求和响应类型匹配，再核对结果中的槽位、会话、子帧目标通道和 `in_reply_to`。不对 Worker 直发文件或工具详情读请求。
+- 文件和仅用于工具详情续租的 `ping` 直接返回对应子帧。`tool_details_open` / `tool_details_close` 成功结果仅确认请求；初始、增量及最终内容和详情错误统一通过 `session_resource_event {control_version:1,target_channel_id,slot_id,session_id,frame}` 发送，子帧限 `tool_details_chunk` / `tool_details_error`，允许先于确认到达。按原订阅、分支、组和 `tool_ref` 关联，预览不入最终缓存。
+- Daemon 使用已有授权和原生分支投影；活动实例只提供当前叶和按需预览。读取不启动 Worker。文件与详情每块原始数据最多 **24 KiB**，仍按完整编码后的 Control 与 Relay 帧核算预算。换支、撤权或控制连接失效不能继续交付旧结果；正常追加、仅 Worker 停止或更换不使独立读取失效。
+
 ### 工作树和只读历史
 
 - Session v2 的 `representation:summary` 工具终态事件仅在 `tool:worktree_create` 且 `status:complete` 时可附 `worktree_session_id`（不同于来源的原生会话 UUID）。从工具结构化回执取得；客户端用同设备同项目的 `source_session_id` 反向核对后才展示消息链接。该字段不授予执行权限。
 - `worktree_id` 是 Host 核验的工作树身份（64 位小写十六进制），不是路径。`WorktreeSummary {worktree_id,name,branch?,head,status,session_count,locked}` 中，`name` 为 1–40 个小写 ASCII 字母或数字，可用单个连字符分段；`branch` 为安全的相对 Git 分支名，最多 240 个 UTF-16 码元，分离 HEAD 时省略。`head` 与 `setup_hook_blob_id` 是 40 或 64 位十六进制 Git 对象 ID。`status` 为 `busy`、`dirty`、`idle` 或 `unavailable`；`session_count` 是关联会话数（非负安全整数），`locked` 为 Git 锁定标记。列表每页最多 32 项。
 - `WorktreeCreate` 共用 `{name,mode,setup_hook_blob_id?}`。`new-branch` 必传 `branch` 和 `base_ref`（起始分支或 `HEAD`）；`existing-branch` 只加 `branch`；`detached` 只加 `base_ref`（7–64 位十六进制提交 ID）。列表返回 `setup_hook_blob_id` 时，须审查 `.pi/worktree/setup.sh` 并明确批准对应内容，创建时原样提交 ID，Host 再核实，不能用布尔值代替。创建工作树不启动 Worker。
-- `start_slot` 省略目标时在主工作区启动；指定时只启动该项目下核验过的工作树，不能回退到主工作区。目标已被其他实例占用返回 `slot_active`，占用未知返回 `slot_unknown`。`workspace.busy:true` 表示其他实例占用，不能恢复。`source_session_id` 仅在目标有可信来源时提供，指向同一设备、同一项目下另一原生会话的 UUID，不授予操作权限。
+- `start_slot` 省略目标时在主工作区启动；指定时只启动该项目下核验过的工作树，不能回退到主工作区。`workspace.busy:true` 只反映当前占用。新建、恢复和已确认且通过预检的移除由 Host 裁决：安全空闲时先交接并复核，不安全或并发争用返回 `slot_active`，占用未知返回 `slot_unknown`。同一目标已启动也可能返回 `slot_active`，客户端可精查但不能据此补发。启动和恢复的 Control 等待预算为 115 秒，覆盖工作树准备、启动和交接。`source_session_id` 仅在目标有可信来源时提供，指向同一设备、同一项目下另一原生会话的 UUID，不授予操作权限。
 - `remove_worktree` 必须回传用户确认时的身份、HEAD 和关联分支；Host 复检后安全移除。只有 `delete_branch:true` 才另行授权安全删除本地分支。`WorktreeRemoval {worktree_id,branch_status}` 中，`preserved`、`deleted`、`not-applicable`、`failed` 分别表示保留、已删除、无关联分支、已移除工作树但删除分支失败。确认移除后，关联槽位的 `workspace.removed:true` 必须伴随 `available:false`，可带 `branch_status`；仅不可用不代表已移除。`cleanup_error:true` 表示自身实例停止后清理失败。
 - `read_session_history` 和 `verify_session_history` 只读已停止的受管会话，不启动 Worker。每次核实 Owner、控制连接和页面通道、授权代次、项目、`slot_id + session_id`、停机事实、租约及原件身份。主工作区核对授权项目与原生头，工作树按登记信息核对，目录已移除也可读。拒绝活跃、未知或证据不足的槽位。`failed`、`crashed` 和旧记录不得降低身份要求。未曾落盘的可信空会话与原件丢失不同。
 - `read_session_history` 默认取最新一段；`anchor_seq` 是正整数，取以 `min(anchor_seq, head_seq)` 结尾的一段，与 `cursor` 互斥。`head_seq` 是当前分支末序号，`leaf_id` 为原生叶节点 ID 或 `null`。页内按闭区间 `[start_seq,end_seq]` 连续正序，最多 32 条，事件身份和叶节点须与页一致。仅空历史三序号均为 0。`earlier_cursor` 当且仅当 `start_seq > 1` 返回，指向前段末条；`later_cursor` 当且仅当 `end_seq < head_seq` 返回，指向后段首条。续页与本页相邻，不重叠。
@@ -169,8 +176,9 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 
 - Host 用 `pi-deck:timeline-v2` 标记原生对话。系统事件的白名单只包含 Pi 原生 `compaction`、`branch_summary`，以及 Deck 自有 `pi-deck:attachments-v1`、`pi-deck:attachment-message-v1` 和已确认的 `pi-deck:published-file-v1`。其他扩展的私有 `custom` 不投影、不占 `head_seq`，也不实时推送。旧前缀不再识别；Host 与 PWA 需同步升级才能识别新前缀的附件与发布文件。
 - `session_ready` 中的 `head_seq` 是当前原生分支的最后一个正式序号；`session_sync` 按排他 `before` 向前分页（默认 80、最多 160），分片长事件后以 `final_chunk:true` 结束。分支或快照冲突返回目标通道 `reset`，不带 `in_reply_to`；PWA 清理该通道的同步状态并重新握手，不能拿流式临时内容替代正式记录。
-- 会话文件请求共用 `protocol_version:2,id,channel_id,session_id`，不带 `leaf_id`。打开来源三选一：`file_open {publication_id}`、`file_attachment_open {attachment_id}`、`file_reference_open {reference:{event_id,block_index,offset}}`。`reference` 只定位当前分支正式 `assistant` 事件的 `text` 块；块号在 `blocks` 内从零开始，偏移量是该块中 Markdown 链接起点的 UTF-16 码元数，从零开始，不是字节数或 DOM 坐标。Host 从正文提取目标；请求不接受路径或工作目录。
-- `file_opened` 定向回显同一来源（且只能有一种）、`transfer_id,file_name,mime_type,byte_length,preview`。只有正文引用必须另带 `file_version`（64 个小写十六进制字符）：由已打开文件的身份、模式、大小及纳秒级修改和状态变化时间生成，不传路径或原始属性，不是内容摘要。每次点击仍重新打开核权；同引用同版本且本地完整原件通过长度和摘要复验时直接 `file_close`，核验失败不能展示历史副本。未命中继续使用 `file_read {transfer_id,offset}`（这里的 `offset` 是文件字节偏移）、`file_chunk`、`file_close` / `file_closed` 和 `file_error`。每个原件最多 50 MiB、每块最多 64 KiB，末块核对总字节数与 SHA-256。失效引用返回 `not_available`，不搜索同名文件或回退到其他来源。
+- `session_status_subscribe` 的 `session_status.status` 可带 `model` 和 `thinking_level`。任一实际值改变都会更新，缺失不推断默认值；状态不推进时间线。可见页面每 10 秒续租，租期 30 秒。
+- [会话只读资源](#会话只读资源)内的文件请求共用 `protocol_version:2,id,channel_id,session_id`，不带 `leaf_id`。打开来源三选一：`file_open {publication_id}`、`file_attachment_open {attachment_id}`、`file_reference_open {reference:{event_id,block_index,offset}}`。`reference` 只定位当前分支正式 `assistant` 事件的 `text` 块；块号在 `blocks` 内从零开始，偏移量是该块中 Markdown 链接起点的 UTF-16 码元数，从零开始，不是字节数或 DOM 坐标。Host 从正文提取目标；请求不接受路径或工作目录。
+- `file_opened` 定向回显同一来源（且只能有一种）、`transfer_id,file_name,mime_type,byte_length,preview`。只有正文引用必须另带 `file_version`（64 个小写十六进制字符）：由已打开文件的身份、模式、大小及纳秒级修改和状态变化时间生成，不传路径或原始属性，不是内容摘要。每次点击仍重新打开核权；同引用同版本且本地完整原件通过长度和摘要复验时直接 `file_close`，核验失败不能展示历史副本。未命中继续使用 `file_read {transfer_id,offset}`（这里的 `offset` 是文件字节偏移）、`file_chunk`、`file_close` / `file_closed` 和 `file_error`。每个原件最多 50 MiB，Session 编解码上限 64 KiB，Control 实际分块按上节 24 KiB，末块核对总字节数与 SHA-256。失效引用返回 `not_available`，不搜索同名文件或回退到其他来源。
 - 业务回执与外层接纳独立。上传、Relay 转发和 Host IPC 等待均不算接收。撤权前已获 Host 单笔许可的同步入口可完成当次交接；正式会话由 Worker 校验、保护附件、登记 Owner／请求／内容指纹并接入直发预约、等待队列或插入流程，才回 `received`。后续执行按 Host 的项目、槽位、运行代和会话租约核权，不依赖来源端在线或仍配对。`committed` 需有当前分支的原生用户记录证据；`handled` 仅表示已注册扩展命令本身已处理且没有对应的原生用户记录，不搭载 `message_id`／`group_id`，也不代表它启动的任务完成。两种终态均可用原请求 ID 查询；无法证明时返回 `unknown_delivery`，查询回执不重新执行原请求。每个原生会话保留最多 2048 个请求、4 MiB 私有投递日志，不删除幂等记录腾位。满额或日志不可用时拒绝新投递，用户可新建会话继续。
 - 历史分片和文件仍受 §3 约束。Host 按端点和流量等级限制入站 IPC（4 MiB／32 项）；应答分片单帧内层不超过 1 MiB，需等该帧的发送结果后继续。正式推送和共享队列按仍有效的会话订阅分发。私有回执按认证 Owner、当前运行代和会话／通道绑定；同一公钥重新配对不会恢复已失效通道，页面不能把其他通道的回包当作自己的业务结果。
 - `workspace_switch {session_id,leaf_id,operation_id,workspace_name,created,status,...}` 是受管工作区换代通知。`session_id` 始终为来源，`created` 表示此前已创建工作树。目标获准后 `workspace_name` 与槽位 `workspace.name` 使用同一安全显示名；此前的通知不作为身份依据。不返回本机路径或原始异常。`started` 暂停投递；`failed` 必带 `code`（`busy`、`unavailable`、`occupied`、`denied`、`source_unsaved`、`cancelled`、`fork_failed`、`fork_retained`、`switch_failed`）。`fork_retained` 表示派生文件已保留。开始和失败只推送给来源 Owner（仍有权接收时）。

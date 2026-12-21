@@ -13,7 +13,7 @@ import { readerFocusable } from "@/components/pwa/reader-shared";
 import { UnpairedWorkspace } from "@/components/pwa/workspace-content";
 import { GalleryNewSession } from "./ui-state-main";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
-import { GALLERY_DEVICES, GALLERY_ENDPOINTS, gallerySessionGroups } from "./ui-state-shell-fixtures";
+import { GALLERY_DEVICES, GALLERY_ENDPOINTS, gallerySessions } from "./ui-state-shell-fixtures";
 import type { GallerySurface } from "./ui-state-surfaces";
 import type { GalleryState } from "./ui-state-fixtures";
 
@@ -43,8 +43,8 @@ export function UiStateNavigation({ enabled, settingsOpen, nicknames, children, 
   const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
   const devices = scene === "unpaired" ? [] : GALLERY_DEVICES.filter(device => !removedIds.has(device.id))
     .map(device => nicknames[device.id] === undefined ? device : { ...device, nickname: nicknames[device.id] });
-  const groups = gallerySessionGroups(devices, GALLERY_ENDPOINTS);
-  const selected = scene === "paired" ? [...groups.online, ...groups.offline].find((row) => row.key === selectedKey) : undefined;
+  const sessions = gallerySessions(devices, GALLERY_ENDPOINTS);
+  const selected = scene === "paired" ? sessions.find((row) => row.key === selectedKey) : undefined;
   const selectedHistory = selected?.history;
   const selectedDevice = devices.find((device) => device.deviceId === selected?.deviceId);
   const endpoint = GALLERY_ENDPOINTS.find((item) => item.endpointId === selected?.endpointId);
@@ -69,11 +69,11 @@ export function UiStateNavigation({ enabled, settingsOpen, nicknames, children, 
     onPair: () => onOpenSurface("pairing"), onSettings: () => { setSheetOpen(false); onOpenSurface("settings"); },
     onRename: device => onOpenSurface("rename", device), onRemove: setRemoveDevice,
     chat: {
-      ...groups, selectedKey: selected?.key ?? null, moreSlots: [], busy: false,
+      sessions, selectedKey: selected?.key ?? null, moreSlots: [], busy: false,
       computerFilter: { deviceId: filterId, onChange: setFilterId },
       onNew: openNew, onRefresh: () => setNotice("已演示刷新，未连接远程服务。"),
       onSelect: (row) => { setScene("paired"); setSelectedKey(row.key); onSceneChange(row.history ? "history" : row.working ? "tools" : "tool-types"); },
-      onStop: () => {}, onResume: () => {}, onMoreSlots: () => {},
+      onMoreSlots: () => {},
     },
   };
   return <div className="pwa-ui-states-frame" data-navigation={enabled || undefined} data-collapsed={collapsed || undefined}>

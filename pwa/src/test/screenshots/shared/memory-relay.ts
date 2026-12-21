@@ -1,4 +1,7 @@
-import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlRequest, type ControlResponse } from "@pi-deck/protocol/control";
+import {
+  decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, matchesSessionResourceResponse,
+  type ControlRequest, type ControlResponse, type SessionResourceEvent,
+} from "@pi-deck/protocol/control";
 import { canonicalBase64Bytes, parseOuter, type DeviceState, type OwnerRoute, type RouteToOwner } from "@pi-deck/protocol/outer";
 import { decodeClientFrameV2, encodeServerFrameV2, type ServerFrame } from "@pi-deck/protocol/session";
 import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
@@ -18,12 +21,15 @@ import { SessionReplies } from "./session-replies";
 type Event = keyof RelayClientEventMap;
 type TrafficCounts = { requests: Record<string, number>; responses: Record<string, number> };
 const newTraffic = (): TrafficCounts => ({ requests: {}, responses: {} });
-const audit = { relayUrls: [] as string[], control: newTraffic(), session: newTraffic(), errors: [] as string[] };
+const audit = {
+  relayUrls: [] as string[], control: newTraffic(), session: newTraffic(),
+  sessionResource: { ...newTraffic(), events: {} as Record<string, number> }, errors: [] as string[],
+};
 let activeConversation: (() => void) | null = null;
 
 function count(counts: Record<string, number>, type: string): void { counts[type] = (counts[type] ?? 0) + 1; }
 
-/** 只读、可序列化的审计副本；未观测到的类型无键。Control 包含发现与 Control v1 的业务帧。 */
+/** 未观测到的类型无键。control 记录外层，sessionResource 单独记录嵌套帧。 */
 export function recordingSnapshot() {
   return structuredClone(audit);
 }
@@ -36,9 +42,13 @@ export function advanceRecordingConversation(): void {
 const primary = { deviceId: DEMO_DEVICE_ID, controlId: DEMO_CONTROL_ID, endpoint: DEMO_ENDPOINT, project: DEMO_PROJECT, slot: DEMO_SLOT };
 const companion = { deviceId: COMPANION_DEVICE_ID, controlId: COMPANION_CONTROL_ID, endpoint: COMPANION_ENDPOINT, project: COMPANION_PROJECT, slot: COMPANION_SLOT };
 type RecordingDevice = typeof primary | typeof companion;
+type ResourceRequest = Extract<ControlRequest, { type: "session_resource" }>;
+const controlHeader = (request: ControlRequest) => ({
+  control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id,
+});
 
 function controlReply(request: ControlRequest, device: RecordingDevice, showSession: boolean): ControlResponse | undefined {
-  const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
+  const header = { ...controlHeader(request), status: "ok" as const };
   if (request.type === "list_projects") return { ...header, type: "list_projects_result", result: { items: [device.project] } };
   if (request.type === "list_slots") return { ...header, type: "list_slots_result", result: { items: showSession ? [device.slot] : [] } };
   return replyWithLaunchCatalog(request, [device.project.project_id]);
@@ -133,6 +143,11 @@ export class MemoryRelayClient {
       if (route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
       count(audit.control.requests, request.type);
+      if (request.type === "session_resource") {
+        count(audit.sessionResource.requests, request.frame.type);
+        this.admit(route, (isCurrent) => this.replyResource(route, device, request, isCurrent));
+        return true;
+      }
       const response = controlReply(request, device, this.scenario !== "01-onboarding");
       if (!response) return false;
       this.admit(route, () => this.emitRoute(route, encodeControlResponse(response), audit.control, response.type));
@@ -144,7 +159,7 @@ export class MemoryRelayClient {
     if (!bytes) return false;
     const request = decodeClientFrameV2(bytes);
     count(audit.session.requests, request.type);
-    const replies = device === companion ? this.companionReplies : this.conversation ?? this.replies;
+    const replies = this.sessionReplies(device);
     if (this.conversation && request.type === "session_hello") this.conversationRoute = route;
     this.admit(route, async (isCurrent) => {
       const responses = await replies.reply(request);
@@ -152,6 +167,32 @@ export class MemoryRelayClient {
       for (const response of responses) this.emitSessionFrame(route, response);
     });
     return true;
+  }
+
+  private sessionReplies(device: RecordingDevice): SessionReplies {
+    return device === companion ? this.companionReplies : this.conversation ?? this.replies;
+  }
+
+  private async replyResource(route: OwnerRoute, device: RecordingDevice, request: ResourceRequest, isCurrent: () => boolean): Promise<void> {
+    const header = { ...controlHeader(request), type: "session_resource_result" as const };
+    const { slot_id, session_id } = request;
+    if (this.scenario === "01-onboarding" || slot_id !== device.slot.slot_id || session_id !== device.slot.session_id) {
+      const response = { ...header, status: "error", error: { code: "not_found" } } as const;
+      this.emitRoute(route, encodeControlResponse(response), audit.control, response.type);
+      return;
+    }
+    const { frame, events } = await this.sessionReplies(device).replyResource(request.frame);
+    if (!isCurrent()) return;
+    const response = { ...header, status: "ok", result: { slot_id, session_id, ...(frame && { frame }) } } as const;
+    if (!matchesSessionResourceResponse(request, response)) throw new Error("Recording resource reply did not match its request");
+    this.emitRoute(route, encodeControlResponse(response), audit.control, response.type);
+    if (frame) count(audit.sessionResource.responses, frame.type);
+    for (const frame of events ?? []) {
+      if (!isCurrent()) return;
+      const event: SessionResourceEvent = { type: "session_resource_event", control_version: 1, target_channel_id: request.channel_id, slot_id, session_id, frame };
+      this.emitRoute(route, encodeControlEvent(event), audit.control, event.type);
+      count(audit.sessionResource.events, frame.type);
+    }
   }
 
   private advanceConversation(): void {

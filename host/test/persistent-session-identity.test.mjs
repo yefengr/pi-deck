@@ -7,6 +7,7 @@ import test from 'node:test';
 import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
 import { executeLocal } from '../dist/daemon/local.js';
 import { Store } from '../dist/daemon/store.js';
+import { nativeVersion } from '../dist/daemon/supervisor-ipc.js';
 import { SlotJournal } from '../dist/daemon/supervisor-journal.js';
 import { Supervisor } from '../dist/daemon/supervisor.js';
 
@@ -155,6 +156,22 @@ test('稳定会话验证 UUID、inode 和 birthtime；恢复意图保留当前 b
   writeFileSync(old.sessionPath, 'replacement');
   assert.notEqual(raw(old.sessionPath), original);
   assert.throws(() => f.journal.prepareResume(old.request), { code: 'stale' });
+});
+
+test('空闲回收按会话文件独立核验卷身份，不能借用项目目录的查卷结果', (t) => {
+  const f = setup(t);
+  const { sessionPath, session_id } = stoppedFile(f, { state: 'running', runtime_instance_id: randomUUID() });
+  writeFileSync(sessionPath, JSON.stringify({ type: 'session', id: session_id, cwd: f.cwd }) + '\n');
+  const fileIdentity = raw(sessionPath);
+  const persistentFileIdentity = f.identities.read(sessionPath, fileIdentity, 'file', 'fixture');
+  f.store.update((draft) => Object.assign(draft.slots[0], { fileIdentity, persistentFileIdentity }));
+  const version = nativeVersion(statSync(sessionPath, { bigint: true }));
+  const check = () => f.journal.checkIdleLease(f.store.state.slots[0], version);
+  assert.doesNotThrow(check);
+  for (const volume of [VOLUME_B, undefined]) {
+    f.volumes.set(sessionPath, volume);
+    assert.throws(check, { code: 'stale' });
+  }
 });
 
 test('重启把上一代活跃槽保留为 unknown：不探测它的恢复资格，且继续阻断硬链别名', async (t) => {

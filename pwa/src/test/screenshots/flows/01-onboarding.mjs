@@ -107,8 +107,7 @@ export async function runOnboarding({ page, url, layout, step }) {
     expect(protocol.control.responses.list_projects_result).toBeGreaterThan(0);
     expect(protocol.control.requests.inspect_project_launch).toBeGreaterThan(0);
     expect(protocol.control.responses.inspect_project_launch_result).toBeGreaterThan(0);
-    expect(protocol.control.requests.start_slot).toBeUndefined();
-    expect(protocol.control.requests.resume_slot).toBeUndefined();
+    for (const type of ["start_slot", "resume_slot", "stop_slot"]) expect(protocol.control.requests[type]).toBeUndefined();
     expect(protocol.session.requests).toEqual({});
     expect(protocol.errors).toEqual([]);
   });

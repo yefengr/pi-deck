@@ -1,8 +1,8 @@
 import { expect, type BrowserContext, type Locator, type Page } from "playwright/test";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_CONTROL_TIMEOUT_MS } from "../../src/lib/control/control-client";
 import type { SessionHistoryPage } from "@pi-deck/protocol/control";
 import { parseTimelineEventV2 } from "@pi-deck/protocol/session";
 import { fixture, eventually } from "../../../host/test/fixture.mjs";
@@ -36,6 +36,15 @@ export async function startWorld(options: {
   };
 }
 export type World = Awaited<ReturnType<typeof startWorld>>;
+export function initFixtureRepository(world: World) {
+  const git = (...args: string[]) => execFileSync("git", args, {
+    cwd: world.project, encoding: "utf8",
+    env: { ...world.world, GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+  git("init", "-b", "main");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial fixture");
+  return git;
+}
 export type Wire = { type?: string; purpose?: string; device_id?: string; target?: { kind?: string; endpoint_id?: string }; ct?: string; [key: string]: unknown };
 export function inner(frame: Wire): Record<string, unknown> | null {
   if (frame.type !== "route" || typeof frame.ct !== "string") return null;
@@ -52,8 +61,17 @@ export async function prepareContext(context: BrowserContext, world: World) {
     await route.fulfill({ response, body: html });
   });
 }
+export function resourceFrame(frame: Wire): Record<string, unknown> | undefined {
+  const envelope = inner(frame);
+  if (envelope?.type === "session_resource" || envelope?.type === "session_resource_event") {
+    return envelope.frame as Record<string, unknown>;
+  }
+  if (envelope?.type === "session_resource_result" && envelope.status === "ok") {
+    return (envelope.result as { frame?: Record<string, unknown> }).frame;
+  }
+}
 export async function observeWire(page: Page, world: World, options: {
-  loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean; holdStopResult?: boolean;
+  loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean;
   deliverHistory?: (result: SessionHistoryPage, deliver: () => void) => void;
   deliverLaunchPreview?: (deliver: () => void) => void;
   deliverFileOpened?: (deliver: () => void) => void;
@@ -61,9 +79,7 @@ export async function observeWire(page: Page, world: World, options: {
   const sent: Wire[] = []; const received: Wire[] = [];
   let dropped = false;
   let holdFirstSessionReady = options.holdFirstSessionReady;
-  let holdStopResult = options.holdStopResult;
   let releaseSessionReady: (() => void) | undefined;
-  let releaseStopResult: (() => void) | undefined;
   let disconnect: (() => void) | undefined;
   await page.routeWebSocket(`${world.relayUrl}/**`, (socket) => {
     const server = socket.connectToServer();
@@ -76,7 +92,7 @@ export async function observeWire(page: Page, world: World, options: {
       const frame = JSON.parse(String(message)) as Wire;
       received.push(frame);
       const payload = inner(frame);
-      if (options.deliverFileOpened && payload?.type === "file_opened") {
+      if (options.deliverFileOpened && resourceFrame(frame)?.type === "file_opened") {
         options.deliverFileOpened(() => socket.send(message));
         return;
       }
@@ -89,18 +105,13 @@ export async function observeWire(page: Page, world: World, options: {
         return;
       }
       if (options.loseFirstStartResult && !dropped && payload?.type === "start_slot_result" && payload.status === "ok") {
-        // 只丢业务回执，保留连接；等待真实控制超时后由用户显式查账。
+        // 只丢业务回执；测试另行让真实连接重建，由产品查账。
         dropped = true;
         return;
       }
       if (holdFirstSessionReady && payload?.type === "session_ready") {
         holdFirstSessionReady = false;
         releaseSessionReady = () => socket.send(message);
-        return;
-      }
-      if (holdStopResult && payload?.type === "stop_slot_result") {
-        holdStopResult = false;
-        releaseStopResult = () => socket.send(message);
         return;
       }
       socket.send(message);
@@ -113,11 +124,6 @@ export async function observeWire(page: Page, world: World, options: {
     if (!releaseSessionReady) throw new Error("expected a held session_ready first");
     const release = releaseSessionReady;
     releaseSessionReady = undefined;
-    release();
-  }, releaseStopResult: () => {
-    if (!releaseStopResult) throw new Error("expected a held stop_slot_result first");
-    const release = releaseStopResult;
-    releaseStopResult = undefined;
     release();
   } };
 }
@@ -144,12 +150,12 @@ export async function pairPage(page: Page, world: World, wire: { received: Wire[
   await expect(firstMessageInput(page)).toBeVisible();
 }
 
-export const lostStartTimeout = DEFAULT_CONTROL_TIMEOUT_MS + 10_000;
 const BOOTSTRAP_PROMPT = "隔离测试启动会话";
-// 新会话与恢复入口共用稳定定位；正式会话继续按自身占位区分。
+// 只有新建首次输入保留 chat-first-*；原会话停机和实时使用同一个输入入口。
 export const firstMessageInput = (page: Page) => page.getByTestId("chat-first-input");
 export const firstMessageSend = (page: Page) => page.getByTestId("chat-first-send");
-export const composer = (page: Page) => page.getByPlaceholder("向 Pi 发送消息…");
+export const composer = (page: Page) => page.getByPlaceholder("向 Pi 发送消息…", { exact: true });
+export const sendMessage = (page: Page) => page.getByRole("button", { name: "发送消息", exact: true });
 export const reply = (page: Page) => page.locator(".pwa-message-list").getByText("local fixture", { exact: true });
 export const desktopNavigation = (page: Page) => page.locator(".pwa-desktop-navigation");
 export function sessionRows(scope: Page | Locator, liveness: "online" | "stopped" | "unknown" | "history_only" | "device_offline" | "unverified") {
@@ -165,6 +171,12 @@ export async function submitFirstMessage(page: Page, text: string, doubleClick =
   const send = firstMessageSend(page);
   if (doubleClick) await send.dblclick();
   else await send.click();
+}
+export async function stopFixtureSlot(world: World, slot: { slot_id: string; session_id: string }) {
+  // 仅操作隔离 fixture 的本机管理 socket；由 Host 确认退出并更新登记。
+  const stopped = { slot_id: slot.slot_id, session_id: slot.session_id, state: "stopped" };
+  expect(await world.cli("stop", slot.slot_id)).toMatchObject(stopped);
+  expect(await world.cli("ps")).toEqual(expect.arrayContaining([expect.objectContaining(stopped)]));
 }
 export async function startLiveSession(page: Page, wire: { received: Wire[] }, text = BOOTSTRAP_PROMPT) {
   const runEnds = () => wire.received.map(inner).filter((frame) => frame?.type === "timeline_event" && (frame.event as { kind?: string })?.kind === "run_end").length;

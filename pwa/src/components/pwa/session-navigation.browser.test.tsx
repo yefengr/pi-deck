@@ -10,18 +10,17 @@ import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touchOrigin, touchTap } from "@/test/browser/swipe";
-import { LaunchComposer, NewSessionWorkspace, TargetSelectionTray, type NewSessionDevice, type NewSessionTarget } from "./new-session-workspace";
+import { NewSessionWorkspace, TargetSelectionTray, type NewSessionDevice, type NewSessionTarget } from "./new-session-workspace";
 import { MessageComposer } from "./message-composer";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import { PwaWorkspaceLayout } from "./pwa-workspace-layout";
 import { SessionSheet } from "./session-sheet";
-import { WorkspaceSessionMenu } from "./session-navigation";
 import { DesktopSidebar, type WorkspaceNavigationProps } from "./workspace-view";
 
 const device: PwaDeviceRecord = { id: "local-office", deviceId: "office", nickname: "Office Mac", relayUrl: "https://relay.example.test", pairedAt: "2026-01-01T00:00:00Z" };
 const travel: PwaDeviceRecord = { ...device, id: "local-travel", deviceId: "travel", nickname: "Travel Mac" };
-const online: UnifiedSession = { key: "live", deviceId: device.deviceId, projectName: "Project A", title: "Live discussion", liveness: "online", canStop: true, canResume: false, working: false, completedUnseen: false, hasLocalHistory: false };
-const offline: UnifiedSession = { ...online, key: "saved", deviceId: travel.deviceId, title: "Saved discussion", liveness: "stopped", canStop: false, canResume: true };
+const online: UnifiedSession = { key: "live", deviceId: device.deviceId, projectName: "Project A", title: "Live discussion", liveness: "online", liveReady: true, canResume: false, working: false, completedUnseen: false, hasLocalHistory: false };
+const offline: UnifiedSession = { ...online, key: "saved", deviceId: travel.deviceId, title: "Saved discussion", liveness: "stopped", liveReady: false, canResume: true };
 const unknown: UnifiedSession = { ...offline, key: "unknown", title: "Unknown discussion", liveness: "unknown", canResume: false };
 const noop = () => {};
 
@@ -36,10 +35,11 @@ function navigation(onEvent: (name: string) => void): WorkspaceNavigationProps {
     onSwitchIntent: (target) => { if (target.kind === "chat") onEvent(`intend:${target.key ?? "new"}`); },
     chat: {
       computerFilter: { deviceId: null, onChange: noop },
-      online: [online], offline: [offline, unknown], selectedKey: unknown.key, busy: false,
+      sessions: [online, offline, unknown], selectedKey: unknown.key, busy: false,
       moreSlots: [travel.deviceId],
       onNew: () => onEvent("new"), onRefresh: () => onEvent("refresh"), onSelect: (row) => onEvent(`select:${row.key}`), onReselect: () => onEvent("reselect"),
-      onStop: (row) => onEvent(`stop:${row.key}`), onResume: (row) => onEvent(`resume:${row.key}`),
+      canRename: (row) => row.liveReady || row.canResume,
+      onRename: (row, origin) => onEvent(`rename:${row.key}:${origin?.getAttribute("aria-label")}`),
       onMoreSlots: (id) => onEvent(`more:${id}`),
     },
   };
@@ -47,11 +47,12 @@ function navigation(onEvent: (name: string) => void): WorkspaceNavigationProps {
 
 afterEach(async () => { await page.viewport(1280, 900); });
 
-test.each(["light", "dark"] as const)("distinguishes a static running dot from a new reply in %s mode", async (appearance) => {
+test.each(["light", "dark"] as const)("distinguishes a static running dot from the selected row's unseen reply in %s mode", async (appearance) => {
   const saved = localStorage.getItem(APPEARANCE_STORAGE_KEY);
   localStorage.setItem(APPEARANCE_STORAGE_KEY, appearance);
   const props = navigation(noop);
-  props.chat!.online = [{ ...online, working: true }, { ...online, key: "unseen", canStop: false, completedUnseen: true }];
+  props.chat!.sessions = [{ ...online, working: true }, { ...online, key: "unseen", liveReady: false, completedUnseen: true }];
+  props.chat!.selectedKey = "unseen";
   const screen = await renderPwa(<>
     <DesktopSidebar {...props} />
     <span data-testid="running-color" style={{ color: "var(--pwa-running)" }} />
@@ -59,7 +60,7 @@ test.each(["light", "dark"] as const)("distinguishes a static running dot from a
   try {
     await expect.poll(() => document.documentElement.dataset.mantineColorScheme).toBe(appearance);
     const dot = document.querySelector<HTMLElement>(".pwa-chat-session-row .pwa-running-indicator-dot")!;
-    const reply = document.querySelector<HTMLElement>(".pwa-chat-session-row .pwa-notice-dot")!;
+    const reply = document.querySelector<HTMLElement>('.pwa-chat-session-row[data-current="true"] .pwa-notice-dot')!;
     const running = getComputedStyle(screen.getByTestId("running-color").element()).color;
     expect(getComputedStyle(dot).backgroundColor).toBe(running);
     expect(getComputedStyle(reply).backgroundColor).not.toBe(running);
@@ -79,7 +80,7 @@ test("worktree labels yield device space first, keep both ends and never take ov
   const tree = (name: string) => ({ slot_id: "slot", session_id: "session", project_id: "project", state: "ready" as const,
     workspace: { kind: "worktree" as const, name, available: true } });
   props.devices = [{ ...device, nickname: "MacBookPro-Studio" }];
-  props.chat!.online = [
+  props.chat!.sessions = [
     { ...online, projectName: "pi-deck", slot: tree("login-fix") },
     { ...online, key: "long", title: "Long names", projectName: "pi-deck-workspace", working: true, slot: tree(name) },
     { ...online, key: "same", title: "Same names", projectName: "项目名", slot: tree("项目名") },
@@ -133,7 +134,7 @@ function expectNewButtonAlignment(button: Element) {
   expect(buttonBox.right - labelBox.right).toBeGreaterThan(labelBox.left - buttonBox.left);
 }
 
-test("a focused stop row remains keyboard-openable after moving offline; resume stays disabled", async () => {
+test("a row keeps its focused rename entry through reclamation and restores focus to the row if authorization is lost", async () => {
   await page.viewport(1280, 900);
   const events: string[] = [];
   const props = navigation((event) => events.push(event));
@@ -141,13 +142,18 @@ test("a focused stop row remains keyboard-openable after moving offline; resume 
   const screen = await render(view(props.chat!));
   try {
     const row = screen.getByTestId("chat-session-row").filter({ hasText: online.title });
-    row.getByRole("button", { name: "Stop instance" }).element().focus();
-    await screen.rerender(view({ ...props.chat!, online: [], offline: [{ ...online, liveness: "stopped", canStop: false, stopPending: true }] }));
-    await expect.element(row.getByRole("button", { name: "Resume session" })).toBeDisabled();
+    const trigger = row.getByTestId("chat-session-menu");
+    trigger.element().focus();
+    const previous = row.element();
+    const recovered = { ...online, liveness: "stopped" as const, liveReady: false, canResume: true };
+    await screen.rerender(view({ ...props.chat!, sessions: [recovered, offline, unknown] }));
+    expect(row.element()).toBe(previous);
+    await expect.element(trigger).toHaveFocus();
+    await screen.rerender(view({ ...props.chat!, sessions: [{ ...recovered, canResume: false }, offline, unknown] }));
+    await expect.element(trigger).not.toBeInTheDocument();
     await expect.element(row.getByRole("button", { name: online.title })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    expect(events).toContain("select:live");
-    expect(events).not.toContain("resume:live");
+    expect(events).toEqual(["select:live"]);
   } finally { await screen.unmount(); }
 });
 
@@ -156,26 +162,29 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
   const events: string[] = [];
   const screen = await renderPwa(<DesktopSidebar {...navigation((event) => events.push(event))} />);
   try {
-    await expect.element(screen.getByRole("heading", { name: "Online sessions" })).toBeVisible();
-    await expect.element(screen.getByRole("heading", { name: "Offline sessions" })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Sessions", exact: true })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Sessions", exact: true }).getByTestId("chat-session-row").all()).toHaveLength(3);
     expect(window.matchMedia("(hover: hover) and (pointer: fine)").matches).toBe(true);
     expectNewButtonAlignment(screen.getByTestId("chat-new").element());
     const first = screen.getByTestId("chat-session-row").filter({ hasText: online.title });
     await expect.element(first).toHaveAttribute("data-liveness", "online");
     await expect.element(first.getByText("Office Mac · Project A")).toBeVisible();
-    const stop = first.getByRole("button", { name: "Stop instance", exact: true });
-    await expect.element(stop).toHaveAttribute("title", "Stop instance");
-    expect(stop.element().querySelector(".lucide-power")?.getAttribute("width")).toBe("20");
-    expect(stop.element().hasAttribute("aria-haspopup")).toBe(false);
-    stop.element().focus();
-    await expect.element(stop).toBeVisible();
+    const trigger = first.getByRole("button", { name: "Session actions", exact: true });
+    await expect.element(trigger).toHaveAttribute("title", "Session actions");
+    expect(trigger.element().querySelector(".lucide-ellipsis")?.getAttribute("width")).toBe("20");
+    expect(trigger.element().getAttribute("aria-haspopup")).toBe("menu");
+    trigger.element().focus();
     await userEvent.keyboard("{Enter}");
-    expect(events).toEqual(["stop:live"]);
-    await expect.element(screen.getByRole("menu")).not.toBeInTheDocument();
-    const resume = screen.getByTestId("chat-session-row").filter({ hasText: offline.title }).getByRole("button", { name: "Resume session", exact: true });
-    resume.element().focus();
-    await userEvent.keyboard("{Enter}");
-    expect(events).toEqual(["stop:live", "resume:saved"]);
+    const menu = screen.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+    expect(menu.getByRole("menuitem").all()).toHaveLength(1);
+    expect(menu.element().closest(".pwa-root")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+    await trigger.click();
+    await menu.getByRole("menuitem", { name: "Rename session" }).click();
+    await expect.poll(() => events).toEqual(["rename:live:Session actions"]);
     const uncertain = screen.getByTestId("chat-session-row").filter({ hasText: unknown.title });
     await expect.element(uncertain.getByTestId("chat-session-menu")).not.toBeInTheDocument();
     const current = uncertain.getByRole("button", { name: unknown.title });
@@ -183,40 +192,19 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     await expect.element(current).toHaveAttribute("aria-current", "true");
     await screen.getByTestId("chat-refresh").click();
     await screen.getByTestId("chat-more-slots").click();
-    expect(events).toEqual(["stop:live", "resume:saved", "reselect", "refresh", "more:travel"]);
+    expect(events).toEqual(["rename:live:Session actions", "reselect", "refresh", "more:travel"]);
     expect(screen.getByTestId("chat-new").element().parentElement?.nextElementSibling).toBe(
-      screen.getByRole("heading", { name: "Online sessions" }).element().parentElement,
+      screen.getByRole("heading", { name: "Sessions", exact: true }).element().parentElement,
     );
   } finally { await screen.unmount(); }
 });
 
-test("multiple session actions keep the menu, Escape focus return and exit handoff", async () => {
-  const events: string[] = [];
-  const screen = await renderPwa(<WorkspaceSessionMenu className="" actions={[
-    { kind: "stop", run: () => events.push("stop") }, { kind: "resume", run: () => events.push("resume") },
-  ]} />);
-  try {
-    const trigger = screen.getByRole("button", { name: "Session actions" });
-    await trigger.click();
-    await expect.element(screen.getByRole("menuitem", { name: "Stop instance" })).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(trigger).toHaveFocus();
-    await trigger.click();
-    await screen.getByRole("menuitem", { name: "Resume session" }).click();
-    await expect.poll(() => events).toEqual(["resume"]);
-  } finally { await screen.unmount(); }
-});
-
-function SheetHarness({ onEvent, renameAvailable = false }: { onEvent: (event: string) => void; renameAvailable?: boolean }) {
+function SheetHarness({ onEvent }: { onEvent: (event: string) => void }) {
   const [opened, setOpened] = useState(false);
   const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
   const props = navigation(onEvent);
   const [filterId, setFilterId] = useState<string | null>(null);
   props.chat!.computerFilter = { deviceId: filterId, onChange: setFilterId };
-  if (renameAvailable) {
-    props.chat!.canRename = (row) => row === online;
-    props.chat!.onRename = (row, origin) => onEvent(`rename:${row.key}:${origin?.getAttribute("aria-label")}`);
-  }
   return <>
     <button type="button" onClick={(event) => { setOrigin(event.currentTarget); setOpened(true); }}>Open chat navigation</button>
     <SessionSheet {...props} onClose={() => setOpened(false)} opened={opened} focusOrigin={origin} />
@@ -263,7 +251,7 @@ test("touch aligns running and new-reply dots even when only one row has a visib
   await enableTouch();
   const props = navigation(noop);
   const first = { ...online, title: "A long running session title that must still truncate at the status column", working: true };
-  props.chat!.online = [first, { ...online, key: "unseen", title: "New reply", completedUnseen: true }];
+  props.chat!.sessions = [first, { ...online, key: "unseen", title: "New reply", completedUnseen: true }];
   props.chat!.canRename = (row) => row === first;
   props.chat!.onRename = noop;
   const screen = await renderPwa(<SessionSheet {...props} opened onClose={noop} />);
@@ -277,26 +265,28 @@ test("touch aligns running and new-reply dots even when only one row has a visib
   } finally { await screen.unmount(); await resetTouch(); }
 });
 
-test("touch shows the online action menu before hover and routes rename with its trigger", async () => {
+test("touch shows a recoverable offline row's rename menu before hover and passes its trigger", async () => {
   await page.viewport(390, 800);
   await enableTouch();
   const events: string[] = [];
-  const screen = await renderPwa(<SheetHarness renameAvailable onEvent={(event) => events.push(event)} />);
+  const screen = await renderPwa(<SheetHarness onEvent={(event) => events.push(event)} />);
   try {
     expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
     await touchTap(touchOrigin(screen.getByRole("button", { name: "Open chat navigation" }).element()));
-    const trigger = screen.getByRole("button", { name: "Session actions" });
+    const row = screen.getByTestId("chat-session-row").filter({ hasText: offline.title });
+    const trigger = row.getByRole("button", { name: "Session actions" });
     await expect.element(trigger).toBeVisible();
     const drawer = trigger.element().closest('[role="dialog"]')!;
     await expect.poll(() => new DOMMatrix(getComputedStyle(drawer).transform).m41).toBe(0);
     expect(getComputedStyle(trigger.element()).opacity).toBe("1");
     await touchTap(touchOrigin(trigger.element()));
-    await expect.element(screen.getByRole("menuitem", { name: "Stop instance" })).toBeVisible();
-    expect(screen.getByRole("menuitem", { name: "Stop instance" }).element().querySelector(".lucide-power")).not.toBeNull();
-    const rename = screen.getByRole("menuitem", { name: "Rename session" });
+    const menu = screen.getByRole("menu");
+    const rename = menu.getByRole("menuitem", { name: "Rename session" });
     await expect.element(rename).toBeVisible();
+    expect(menu.getByRole("menuitem").all()).toHaveLength(1);
+    expect(rename.element().querySelector(".lucide-pencil")).not.toBeNull();
     await touchTap(touchOrigin(rename.element()));
-    await expect.poll(() => events).toEqual(["rename:live:Session actions"]);
+    await expect.poll(() => events).toEqual(["rename:saved:Session actions"]);
   } finally {
     await screen.unmount();
     await resetTouch();
@@ -613,24 +603,6 @@ test("the offline workspace retains its explanation and management action withou
   } finally { await screen.unmount(); }
 });
 
-function RecoveryComposerHarness({ onEvent }: { onEvent: (event: string) => void }) {
-  const [draft, setDraft] = useState("");
-  return <LaunchComposer draft={draft} onDraftChange={setDraft} onSend={() => onEvent(`send:${draft}`)} disabled={false} busy={false} onResume={() => onEvent("resume")} />;
-}
-
-test("the independent recovery composer retains resume and text-send behavior", async () => {
-  const events: string[] = [];
-  const screen = await renderPwa(<RecoveryComposerHarness onEvent={(event) => events.push(event)} />);
-  try {
-    await expect.element(screen.getByTestId("chat-first-send")).toBeDisabled();
-    await screen.getByTestId("chat-resume").click();
-    await screen.getByTestId("chat-first-input").fill("continue");
-    await screen.getByTestId("chat-first-send").click();
-    expect(events).toEqual(["resume", "send:continue"]);
-    expect(document.querySelector(".pwa-chat-target-tray")).toBeNull();
-  } finally { await screen.unmount(); }
-});
-
 function StatusHarness({ navigationProps = navigation(noop) }: { navigationProps?: WorkspaceNavigationProps }) {
   const { route, openSettings, closeSettings } = useSettingsRoute();
   return <PwaWorkspaceLayout navigation={navigationProps} titleBar={{ title: online.title, showTitle: true }} sessionStatus={{ title: online.title, view: { kind: "offline" } }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
@@ -653,19 +625,14 @@ test.each([1440, 390])("%ipx chat navigation keeps full focus rings, row spacing
   const mobile = width === 390;
   await page.viewport(width, 800);
   if (mobile) await enableTouch();
-  const groups = [
-    { name: "Online sessions", rows: [
-      { row: { ...online, title: "  Project A  ", projectName: "\tProject A ", canStop: false }, detail: "Office Mac" },
-      { row: { ...online, key: "case", title: "project a" }, detail: "Office Mac · Project A" },
-    ] },
-    { name: "Offline sessions", rows: [
-      { row: { ...offline, title: "Project A follow-up" }, detail: "Travel Mac · Project A" },
-      { row: { ...unknown, projectName: undefined }, detail: "Travel Mac" },
-    ] },
+  const rows = [
+    { row: { ...online, title: "  Project A  ", projectName: "\tProject A ", liveReady: false }, detail: "Office Mac" },
+    { row: { ...offline, title: "Project A follow-up" }, detail: "Travel Mac · Project A" },
+    { row: { ...online, key: "case", title: "project a" }, detail: "Office Mac · Project A" },
+    { row: { ...unknown, projectName: undefined }, detail: "Travel Mac" },
   ];
   const props = navigation(noop);
-  props.chat!.online = groups[0].rows.map(({ row }) => row);
-  props.chat!.offline = groups[1].rows.map(({ row }) => row);
+  props.chat!.sessions = rows.map(({ row }) => row);
   const screen = await render(<PwaUiProvider><StatusHarness navigationProps={props} /></PwaUiProvider>);
   try {
     const panel = mobile ? screen.getByRole("dialog", { name: /Pi Deck.*Workspace/ }) : screen.getByRole("complementary", { name: "Workspace navigation" });
@@ -693,22 +660,24 @@ test.each([1440, 390])("%ipx chat navigation keeps full focus rings, row spacing
     expect(panelBox.right - firstBox.right).toBeCloseTo(8);
     expect(firstBox.height).toBeGreaterThanOrEqual(44);
 
-    for (const { name, rows } of groups) {
-      const section = panel.getByRole("region", { name });
-      const [first, second] = section.getByTestId("chat-session-row").all().map((row) => row.element().getBoundingClientRect());
-      expect(first.top).toBeCloseTo(section.getByRole("heading").element().getBoundingClientRect().bottom);
-      expect(second.top - first.bottom).toBeCloseTo(4);
-      expect(second.bottom).toBeCloseTo(section.element().getBoundingClientRect().bottom);
-      for (const { row, detail } of rows) {
-        const button = section.getByRole("button", { name: row.title.trim(), exact: true }).element();
-        const subtitle = button.querySelector(".pwa-chat-session-copy > span")!;
-        expect(button.querySelector("strong")!.textContent).toBe(row.title);
-        expect(button.getAttribute("title")).toBe(row.title);
-        expect(button.getAttribute("aria-description")).toBe(detail);
-        expect(subtitle.getAttribute("title")).toBe(detail);
-        expect(subtitle.textContent).toBe(detail);
-      }
+    const section = panel.getByRole("region", { name: "Sessions", exact: true });
+    const rendered = section.getByTestId("chat-session-row").all();
+    expect(rendered).toHaveLength(rows.length);
+    let bottom = section.getByRole("heading").element().getBoundingClientRect().bottom;
+    for (const [index, { row, detail }] of rows.entries()) {
+      const item = rendered[index];
+      const box = item.element().getBoundingClientRect();
+      expect(box.top - bottom).toBeCloseTo(index ? 4 : 0);
+      bottom = box.bottom;
+      const button = item.getByRole("button", { name: row.title.trim(), exact: true }).element();
+      const subtitle = button.querySelector(".pwa-chat-session-copy > span")!;
+      expect(button.querySelector("strong")!.textContent).toBe(row.title);
+      expect(button.getAttribute("title")).toBe(row.title);
+      expect(button.getAttribute("aria-description")).toBe(detail);
+      expect(subtitle.getAttribute("title")).toBe(detail);
+      expect(subtitle.textContent).toBe(detail);
     }
+    expect(bottom).toBeCloseTo(section.element().getBoundingClientRect().bottom);
   } finally {
     await screen.unmount();
     if (mobile) await resetTouch();
@@ -741,7 +710,7 @@ test("chat status drawer and card are complementary across 1280px, and the colla
 function UnpairedChatHarness({ onEvent }: { onEvent: (name: string) => void }) {
   const { route, openSettings, closeSettings } = useSettingsRoute();
   const base = navigation(onEvent);
-  const unpaired: WorkspaceNavigationProps = { ...base, devices: [], pairingPresence: {}, chat: { ...base.chat!, online: [], offline: [], selectedKey: null, moreSlots: [] } };
+  const unpaired: WorkspaceNavigationProps = { ...base, devices: [], pairingPresence: {}, chat: { ...base.chat!, sessions: [], selectedKey: null, moreSlots: [] } };
   return <PwaWorkspaceLayout navigation={unpaired} titleBar={{ title: "Pi Deck", showTitle: false }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
 }
 
@@ -752,8 +721,7 @@ test("unpaired chat navigation hides empty session groups, keeps direct pairing 
   try {
     await expect.element(screen.getByTestId("chat-new")).not.toBeInTheDocument();
     await expect.element(screen.getByTestId("chat-refresh")).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("heading", { name: "Online sessions" })).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("heading", { name: "Offline sessions" })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("heading", { name: "Sessions" })).not.toBeInTheDocument();
     expect(document.querySelector(".pwa-manage-computers")).toBeNull();
     await screen.getByRole("button", { name: "Pair a computer" }).click();
     expect(events).toEqual(["pair"]);
@@ -766,6 +734,6 @@ test("unpaired chat navigation hides empty session groups, keeps direct pairing 
     const drawer = screen.getByRole("dialog");
     await expect.element(drawer.getByRole("button", { name: "Pair a computer" })).toBeVisible();
     await expect.element(drawer.getByTestId("chat-new")).not.toBeInTheDocument();
-    await expect.element(drawer.getByRole("heading", { name: "Online sessions" })).not.toBeInTheDocument();
+    await expect.element(drawer.getByRole("heading", { name: "Sessions" })).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });

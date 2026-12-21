@@ -6,7 +6,7 @@ import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "../control/control-client";
 import type { PendingOperation } from "../control/operation-ledger";
-import { useSessionLauncher, type SessionLauncher, type UseSessionLauncherOptions } from "./use-session-launcher";
+import { useSessionLauncher, type SessionLauncher } from "./use-session-launcher";
 import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";
 
 const identity = (n: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(n)));
@@ -76,7 +76,6 @@ type HarnessOptions = {
   ownerId: string | null;
   devices: readonly { deviceId: string }[];
   discovered: readonly DiscoveredDevice[];
-  beginStop?: UseSessionLauncherOptions["beginStop"];
 };
 type HarnessResult = { launcher: SessionLauncher; reader: UnifiedSessions };
 
@@ -86,10 +85,10 @@ async function mount(options: Partial<HarnessOptions> = {}) {
   const relay = new ProbeRelay();
   let props: HarnessOptions = { relay, ownerId: OWNER, devices: DEVICES, discovered: [discovery()], ...options };
   let latest!: HarnessResult;
-  function Harness({ relay, ownerId, devices, discovered, beginStop }: HarnessOptions) {
+  function Harness({ relay, ownerId, devices, discovered }: HarnessOptions) {
     const reader = useUnifiedSessions({ relay, devices, onlineDevices: new Map(discovered.map((item) => [item.deviceId, item])), histories: HISTORIES });
     const launcher = useSessionLauncher({ ownerId, deviceIds: devices.map((device) => device.deviceId), getControlClient: reader.getControlClient,
-      refresh: reader.refresh, beginStop, onError, onSettledFailure });
+      refresh: reader.refresh, onError, onSettledFailure });
     useLayoutEffect(() => { latest = { launcher, reader }; }, [launcher, reader]);
     return null;
   }
@@ -177,13 +176,26 @@ test("binds worktree starts and resumes to the requested tree, and only settles 
   await expect(refused).resolves.toBeNull();
   expect(progress).toHaveBeenLastCalledWith(null, "slot_active");
   expect(pending()).toHaveLength(1);
-  await expect(launcher.resume(DEVICE, { ...STOPPED, workspace: { ...workspace, busy: true } })).resolves.toBeNull();
-  expect(relay.requests("resume_slot")).toHaveLength(0);
-  const resume = launcher.resume(DEVICE, { ...STOPPED, workspace });
+  const resume = launcher.resume(DEVICE, { ...STOPPED, workspace: { ...workspace, busy: true } });
+  expect(relay.requests("resume_slot")[0].request).toMatchObject({ slot_id: SLOT, session_id: SESSION });
   relay.reply(relay.requests("resume_slot")[0], { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
   await expect(resume).resolves.toBeNull();
   expect(pending()).toHaveLength(2);
   await app.unmount();
+});
+
+test("a busy worktree resume returns only its matching direct success", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const workspace = { kind: "worktree" as const, name: "feature", available: true, busy: true, worktree_id: "a".repeat(64) };
+  const resuming = app.get().launcher.resume(DEVICE, { ...STOPPED, workspace });
+  const [sent] = relay.requests("resume_slot");
+  const ready = { ...READY, workspace };
+  relay.reply(sent, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: ready } });
+  await expect(resuming).resolves.toEqual(ready);
+  expect(relay.requests("get_operation_result")).toHaveLength(0);
+  expect(relay.requests("resume_slot")).toHaveLength(1);
+  expect(pending()).toHaveLength(0);
 });
 
 test("reload and reconnect silently check the original Owner's request once per channel, without a new start", async () => {
@@ -252,7 +264,10 @@ test.each(["automatic", "manual"] as const)("reports a settled start failure aft
     const start = app.get().launcher.start(DEVICE, PROJECT, onUnsettled);
     const [original] = relay.requests("start_slot");
     expect(relay.requests("get_operation_result")).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
+    const launchTimeout = 115_000;
+    await vi.advanceTimersByTimeAsync(launchTimeout - 1);
+    expect(relay.requests("get_operation_result")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
     await expect(start).resolves.toBeNull();
     const [query] = relay.requests("get_operation_result");
     const originalId = original.request.request_id;
@@ -313,37 +328,14 @@ test("drops late direct results across discovery and Relay changes without clear
   expect(relay.requests("start_slot")).toHaveLength(2);
 });
 
-test.each(["wrong project", "wrong state", "timeout"] as const)("a stop %s rolls back once and starts only a read refresh", async (mode) => {
-  const project = vi.fn();
-  const app = await mount({ beginStop: () => project });
-  const { relay } = app;
-  await vi.waitFor(() => expect(app.get().reader.deviceReads.get(DEVICE)?.controlReady).toBe(true));
-  const reads = relay.requests("list_slots").length;
-  if (mode === "timeout") vi.useFakeTimers();
-  try {
-    const stopping = app.get().launcher.stop(DEVICE, READY);
-    const [sent] = relay.requests("stop_slot");
-    if (mode === "timeout") await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
-    else relay.reply(sent, { type: "stop_slot_result", status: "ok", result: mode === "wrong state" ? READY : { ...STOPPED, project_id: OTHER_PROJECT } });
-    await stopping;
-    expect(project.mock.calls).toEqual([[null]]);
-    expect(app.onError.mock.calls).toEqual([[mode === "timeout" ? "transport" : "unknown"]]);
-    await vi.waitFor(() => expect(relay.requests("list_slots")).toHaveLength(reads + 1));
-    expect(relay.requests("stop_slot")).toHaveLength(1);
-  } finally { vi.useRealTimers(); await app.unmount(); }
-});
-
-test("checks resume identity, gates unsafe state and stop runtime, and settles a known journal failure", async () => {
+test("checks resume identity, gates unsafe state, and settles a known journal failure", async () => {
   const app = await mount();
   const { relay } = app;
   const launcher = app.get().launcher;
   await expect(launcher.resume(DEVICE, { ...STOPPED, state: "unknown" })).resolves.toBeNull();
   await expect(launcher.resume(DEVICE, { ...STOPPED, workspace: { kind: "worktree", name: "checked", available: false } })).resolves.toBeNull();
   await expect(launcher.resume(DEVICE, READY)).resolves.toBeNull();
-  await expect(launcher.stop(DEVICE, { ...READY, runtime_instance_id: undefined })).resolves.toBeUndefined();
-  await expect(launcher.stop(DEVICE, { ...READY, state: "starting" })).resolves.toBeUndefined();
   expect(relay.requests("resume_slot")).toHaveLength(0);
-  expect(relay.requests("stop_slot")).toHaveLength(0);
 
   // 停止态中的历史运行代不参与恢复；仍按槽位和会话核对。
   const resuming = launcher.resume(DEVICE, { ...STOPPED, runtime_instance_id: WORKER });
@@ -367,13 +359,6 @@ test("checks resume identity, gates unsafe state and stop runtime, and settles a
   const retry = launcher.resume(DEVICE, STOPPED);
   relay.reply(relay.requests("resume_slot")[1], { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
   await expect(retry).resolves.toEqual(READY);
-  const stopping = launcher.stop(DEVICE, READY);
-  await launcher.stop(DEVICE, READY);
-  const [stop] = relay.requests("stop_slot");
-  expect(stop.request).toMatchObject({ slot_id: SLOT, runtime_instance_id: WORKER });
-  expect(relay.requests("stop_slot")).toHaveLength(1);
-  relay.reply(stop, { type: "stop_slot_result", status: "ok", result: STOPPED });
-  await expect(stopping).resolves.toBeUndefined();
 });
 
 test("a Control v1 query settles a resumed slot even if its current session changed", async () => {

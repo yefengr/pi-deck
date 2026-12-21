@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearStoredDeviceDrafts, clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, readStoredDrafts, readStoredDraftMetadata, readStoredDraftSnapshot, resetDraftStorageForTest, writeDraftChanges, writeStoredDrafts } from "./draft-storage";
+import { clearStoredDeviceDrafts, clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, persistSessionDraftMigration, readStoredDrafts, readStoredDraftMetadata, readStoredDraftSnapshot, resetDraftStorageForTest, writeDraftChanges, writeStoredDrafts } from "./draft-storage";
+import { sessionDraftKey } from "./session-draft-key";
 
-const key = (device: string, session = "session-1") => JSON.stringify([device, "endpoint", "runtime", session]);
+const key = (device: string, session = "session-1") => sessionDraftKey(device, "endpoint", session);
 
 beforeEach(() => {
   const values = new Map<string, string>();
@@ -108,7 +109,7 @@ test("the receipt cannot clear a different editing revision with the same clock 
 });
 
 test("rejected two-key migration retains the source instead of replacing a more recent target", async () => {
-  const source = key("a", "provisional"); const target = key("a");
+  const source = JSON.stringify(["a", "endpoint", "runtime", null]); const target = key("a");
   writeStoredDrafts({ [source]: "pending" }, 1000);
   const { revisions } = readStoredDraftSnapshot(1000);
   await writeDraftChanges([{ key: target, text: "local to another window" }], 2000, "edit");
@@ -147,6 +148,81 @@ test("unpair and cache clear suppress pre-removal writes from other windows", as
   resetDraftStorageForTest(); // 模拟不是执行清理的窗口。
   await writeDraftChanges([{ key: other, text: "cleared in another window" }], now - 100, "edit");
   expect(readStoredDrafts(now, true)).toEqual({});
+});
+
+test("legacy live and stopped text merge once without moving temporary or independent new drafts", async () => {
+  const now = Date.now();
+  const legacy = JSON.stringify(["a", "endpoint", "old runtime", "session-1"]);
+  const duplicate = JSON.stringify(["a", "endpoint", "newer runtime", "session-1"]);
+  const provisional = JSON.stringify(["a", "endpoint", "runtime", null]);
+  const newTree = JSON.stringify(["a", "new-worktree", "project", "tree"]);
+  const stable = key("a");
+  writeStoredDrafts({ [legacy]: "  running text  ", [duplicate]: "  running text  ",
+    [stable]: "stopped text", [provisional]: "not yet associated", [newTree]: "new session" }, now);
+  const expected = { [stable]: "stopped text\n\n  running text  ", [provisional]: "not yet associated", [newTree]: "new session" };
+  const before = readStoredDraftSnapshot(now);
+  expect(before.drafts).toEqual(expected);
+  await persistSessionDraftMigration();
+  const physical = JSON.parse(window.localStorage.getItem(DRAFT_STORAGE_KEY)!);
+  expect(physical[legacy]).toBeUndefined();
+  expect(physical[duplicate]).toBeUndefined();
+  expect(readStoredDraftSnapshot(now)).toEqual(before);
+  await persistSessionDraftMigration();
+  expect(readStoredDrafts(now)).toEqual(expected);
+});
+
+test("a late migration or submit receipt cannot overwrite an editing revision made in a different window", async () => {
+  const now = Date.now();
+  const stable = key("a");
+  const legacy = JSON.stringify(["a", "endpoint", "old runtime", "session-1"]);
+  writeStoredDrafts({ [legacy]: "original" }, now);
+  const before = readStoredDraftSnapshot(now);
+  await writeDraftChanges([{ key: stable, text: "kept newer edit" }], now + 1, "edit");
+  await persistSessionDraftMigration();
+  await writeDraftChanges([{ key: stable, text: "", basis: before.revisions.get(stable) }], now + 2, "settle");
+  await writeDraftChanges([{ key: legacy, text: "late old key" }], now + 3, "edit");
+  expect(readStoredDrafts(now + 3)).toEqual({ [stable]: "kept newer edit" });
+});
+
+test("same-text legacy merging still invalidates stale settlement and retains its new revision", async () => {
+  const now = Date.now();
+  const stable = key("a");
+  const legacy = JSON.stringify(["a", "endpoint", "old runtime", "session-1"]);
+  writeStoredDrafts({ [stable]: "same" }, now);
+  const before = readStoredDraftSnapshot(now);
+  writeStoredDrafts({ [stable]: "same", [legacy]: "same" }, now + 1);
+  await writeDraftChanges([{ key: stable, text: "", basis: before.revisions.get(stable) }], now + 2, "settle");
+  expect(readStoredDrafts(now + 2)).toEqual({ [stable]: "same" });
+  expect(readStoredDraftSnapshot(now + 2).revisions.get(stable)?.at).toBe(now + 1);
+});
+
+test("settlement can move a long merged draft but cannot erase its inputs for new oversized content", async () => {
+  const now = Date.now();
+  const stable = key("a");
+  const legacy = JSON.stringify(["a", "endpoint", "old runtime", "session-1"]);
+  const destination = key("a", "workspace");
+  writeStoredDrafts({ [stable]: "x".repeat(DRAFT_MAX_CHARS), [legacy]: "another stored draft" }, now);
+  const merged = readStoredDraftSnapshot(now);
+  const text = merged.drafts[stable];
+  const source = { key: stable, text: "", basis: merged.revisions.get(stable) };
+  await writeDraftChanges([source, { key: destination, text: text + "new content" }], now + 1, "settle");
+  expect(readStoredDrafts(now + 1)).toEqual({ [stable]: text });
+  await writeDraftChanges([source, { key: destination, text }], now + 2, "settle");
+  expect(readStoredDrafts(now + 2)).toEqual({ [destination]: text });
+});
+
+test("expired sources and a stable clear do not revive an older legacy draft", async () => {
+  const now = Date.now();
+  const stable = key("a");
+  const legacy = JSON.stringify(["a", "endpoint", "old runtime", "session-1"]);
+  const expired = JSON.stringify(["b", "endpoint", "old runtime", "session-1"]);
+  window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({
+    [legacy]: { text: "old", at: now - 1 }, [stable]: { text: "", at: now },
+    [expired]: { text: "expired", at: now - DRAFT_MAX_AGE_MS - 1 },
+  }));
+  await persistSessionDraftMigration();
+  expect(readStoredDrafts(now)).toEqual({});
+  expect(readStoredDraftSnapshot(now).revisions.has(stable)).toBe(true);
 });
 
 test("draft keys are matched to their computer by device id only", () => {

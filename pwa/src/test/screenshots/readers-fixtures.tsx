@@ -8,7 +8,7 @@ import { ToolDetailsProvider } from "@/components/pwa/tool-details-context";
 import { TimelineWorkspace } from "@/components/pwa/workspace-content";
 import { cwdName, displayDevice, type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
 import { createGalleryAssets, GALLERY_FILES, GALLERY_MODELS, galleryItems } from "@/dev/ui-state-fixtures";
-import { GALLERY_DEVICES, GALLERY_ENDPOINTS, GALLERY_HISTORY, gallerySessionGroups } from "@/dev/ui-state-shell-fixtures";
+import { GALLERY_DEVICES, GALLERY_ENDPOINTS, GALLERY_HISTORY, gallerySessions } from "@/dev/ui-state-shell-fixtures";
 import { useGalleryToolDetails, type GalleryDetailsReply } from "@/dev/ui-state-tool-details";
 import { useI18n } from "@/lib/i18n";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
@@ -176,7 +176,7 @@ const offlineComputer = GALLERY_DEVICES[1];
 const title = "工作区导航验收";
 const endpoint = { ...GALLERY_ENDPOINTS[0], name: title, working: false };
 const history = GALLERY_HISTORY[0];
-const sessionGroups = gallerySessionGroups(GALLERY_DEVICES, [endpoint, ...GALLERY_ENDPOINTS.slice(1)]);
+const sessions = gallerySessions(GALLERY_DEVICES, [endpoint, ...GALLERY_ENDPOINTS.slice(1)]);
 
 function readerNavigation(online: boolean): WorkspaceNavigationProps {
   return {
@@ -187,10 +187,10 @@ function readerNavigation(online: boolean): WorkspaceNavigationProps {
     },
     onPair: NOOP, onSettings: NOOP, onRename: NOOP, onRemove: NOOP,
     chat: {
-      ...sessionGroups, selectedKey: online ? endpoint.id : history.id,
+      sessions, selectedKey: online ? endpoint.id : history.id,
       computerFilter: { deviceId: null, onChange: NOOP },
       moreSlots: [], busy: false,
-      onNew: NOOP, onRefresh: NOOP, onSelect: NOOP, onStop: NOOP, onResume: NOOP, onMoreSlots: NOOP,
+      onNew: NOOP, onRefresh: NOOP, onSelect: NOOP, onMoreSlots: NOOP,
     },
   };
 }

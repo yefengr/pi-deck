@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@mantine/core";
 import type { ComposerCommandAction, ModelListStatus } from "@/components/pwa/composer-command-menu";
-import { HistoryConversation } from "@/components/pwa/workspace-content";
+import { TimelineWorkspace } from "@/components/pwa/workspace-content";
 import { useDelayedVisibility } from "@/components/pwa/use-delayed-visibility";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
@@ -110,5 +110,5 @@ export function GalleryConversationControls({ state, conversation: c, onResult }
 export function GalleryHistory({ items }: { items: Conversation["items"] }) {
   const viewport = useTimelineViewport(items);
   const savedEvents = useMemo(() => items.flatMap((item) => item.kind === "event" ? [item.event] : []), [items]);
-  return <HistoryConversation sourceKey="gallery-history" onReadingChange={viewport.setReadingDetails} items={items} savedEvents={savedEvents} hasEarlier={false} loadingEarlier={false} loadEarlierFailed={false} onLoadEarlier={() => {}} loading={false} viewport={viewport} modelName="内存演示模型" thinking="medium" />;
+  return <TimelineWorkspace sourceKey="gallery-history" onReadingChange={viewport.setReadingDetails} items={items} savedEvents={savedEvents} hasEarlier={false} loadingEarlier={false} loadEarlierFailed={false} onLoadEarlier={() => {}} loading={false} viewport={viewport} modelName="内存演示模型" thinking="medium" />;
 }

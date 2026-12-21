@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { providerBindingSchema } from '../control/providers.js';
-import { positiveIntSchema, strictObject } from "./schema.js";
+import { positiveIntSchema, strictObject, thinkingLevelSchema, wireModelSchema } from "./schema.js";
 
 export const SESSION_STATUS_LEASE_MS = 30_000;
 export const SESSION_STATUS_KEEPALIVE_MS = 10_000;
@@ -27,6 +27,8 @@ const sessionStatusContext = strictObject({
 
 export const sessionStatusSchema = strictObject({
   provider_binding: providerBindingSchema.optional(),
+  model: wireModelSchema.optional(),
+  thinking_level: thinkingLevelSchema.optional(),
   context: sessionStatusContext.nullable(),
   usage: strictObject({
     input: positiveIntSchema, output: positiveIntSchema, cache_read: positiveIntSchema, cache_write: positiveIntSchema,

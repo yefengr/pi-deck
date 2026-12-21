@@ -6,7 +6,7 @@ import {
   encodeControlResponse,
   QUOTA_SUBSCRIPTION_RENEW_MS,
 } from "@pi-deck/protocol/control";
-import type { ControlRequest, ControlResponse, LaunchWireModel, ProviderQuotaEvent, SlotSummary, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { ControlRequest, ControlResponse, LaunchWireModel, ProviderQuotaEvent, SessionResourceEvent, SlotSummary, WorktreeSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import {
   ControlClient,
@@ -381,6 +381,97 @@ describe("ControlClient quota subscription", () => {
       await vi.advanceTimersByTimeAsync(2 * QUOTA_SUBSCRIPTION_RENEW_MS);
       expect(transport.sent).toHaveLength(1);
     } finally { client.close(); vi.useRealTimers(); }
+  });
+});
+
+describe("ControlClient session resources", () => {
+  test("matches both request layers and ignores wrong targets or unsolicited response bodies", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const frame = { protocol_version: 2, type: "file_read", id: "file-1", channel_id: client.channelId,
+        session_id: SESSION_ID, transfer_id: "transfer", offset: 0 } as const;
+      const settled = vi.fn();
+      const result = client.sessionResource(SLOT_ID, SESSION_ID, frame).then(settled);
+      const request = lastRequest(transport);
+      expect(request).toEqual({ type: "session_resource", control_version: CONTROL_VERSION, request_id: expect.any(String),
+        channel_id: client.channelId, slot_id: SLOT_ID, session_id: SESSION_ID, frame });
+      expect(request.request_id).not.toBe(frame.id);
+      const inner = { type: "file_chunk", protocol_version: 2, in_reply_to: frame.id, session_id: SESSION_ID,
+        target_channel_id: client.channelId, transfer_id: frame.transfer_id, offset: 0,
+        final: false, data_base64: "YQ==" } as const;
+      const reply = { type: "session_resource_result", control_version: CONTROL_VERSION, in_reply_to: request.request_id,
+        target_channel_id: client.channelId, status: "ok", result: { slot_id: SLOT_ID, session_id: SESSION_ID, frame: inner } } as const;
+      for (const bad of [
+        { ...reply, in_reply_to: frame.id }, { ...reply, result: { ...reply.result, slot_id: PROJECT_ID } },
+        { ...reply, result: { ...reply.result, session_id: PROJECT_ID, frame: { ...inner, session_id: PROJECT_ID } } },
+        { ...reply, result: { ...reply.result, frame: { ...inner, in_reply_to: request.request_id } } },
+        { ...reply, result: { ...reply.result, frame: { ...inner, offset: 1 } } },
+        { ...reply, result: { slot_id: SLOT_ID, session_id: SESSION_ID } },
+        projectsResponse(request),
+      ]) transport.emitRoute(routeFor(encodeControlResponse(bad)));
+      const ct = encodeControlResponse(reply);
+      transport.emitRoute(routeFor(ct, { target_owner_id: "other-owner" }));
+      transport.emitRoute(routeFor(btoa(JSON.stringify({ ...reply, result: { ...reply.result, frame: { ...inner, secret: "no" } } }))));
+      await flushMicrotasks();
+      expect(settled).not.toHaveBeenCalled();
+      transport.emitRoute(routeFor(ct));
+      await result;
+      expect(settled).toHaveBeenCalledExactlyOnceWith(inner);
+    } finally { client.close(); }
+  });
+
+  test("separates tool events from quota and direct receipts, and detaches listeners", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const receive = vi.fn();
+      const remove = client.onSessionResource(receive);
+      const quotaUpdate = vi.fn();
+      client.subscribeProviderQuota(PROJECT_ID, NEXT_CURSOR, quotaUpdate, vi.fn());
+      const quota = quotaRequest(transport);
+      quotaAck(transport, quota);
+      const tool = { protocol_version: 2, type: "tool_details_open", id: "detail-1", channel_id: client.channelId,
+        session_id: SESSION_ID, leaf_id: "leaf", group_id: "group", tool_ref: { call_entry_id: "entry", tool_call_id: "call" } } as const;
+      const pending = client.sessionResource(SLOT_ID, SESSION_ID, tool);
+      const request = lastRequest(transport);
+      const event: SessionResourceEvent = { type: "session_resource_event", control_version: CONTROL_VERSION,
+        slot_id: SLOT_ID, session_id: SESSION_ID, target_channel_id: client.channelId,
+        frame: { type: "tool_details_error", protocol_version: 2, in_reply_to: tool.id, target_channel_id: client.channelId,
+          session_id: SESSION_ID, leaf_id: tool.leaf_id, group_id: tool.group_id, tool_ref: tool.tool_ref,
+          revision: 1, code: "unavailable", terminal: false, retryable: true } };
+      const ct = encodeControlEvent(event);
+      for (const invalid of [
+        { target_owner_id: "other-owner" }, { device_id: OTHER_DEVICE_ID },
+        { target: { kind: "control", control_runtime_id: OTHER_CONTROL_RUNTIME_ID } } as const,
+      ]) transport.emitRoute(routeFor(ct, invalid));
+      transport.emitRoute(routeFor(encodeControlEvent({ ...event, target_channel_id: "other", frame: { ...event.frame, target_channel_id: "other" } })));
+      transport.emitRoute(routeFor(btoa(JSON.stringify({ ...event, frame: { ...event.frame, session_id: PROJECT_ID } }))));
+      expect(receive).not.toHaveBeenCalled();
+      pushQuota(transport, quotaEvent(quota, 1, { kind: "reset", ids: [SLOT_ID] }));
+      transport.emitRoute(routeFor(ct));
+      expect(quotaUpdate).toHaveBeenCalledExactlyOnceWith({ kind: "reset", ids: [SLOT_ID] });
+      expect(receive).toHaveBeenCalledExactlyOnceWith(event);
+      transport.emitRoute(routeFor(encodeControlResponse({ type: "session_resource_result", control_version: CONTROL_VERSION,
+        target_channel_id: client.channelId, in_reply_to: request.request_id, status: "ok", result: { slot_id: SLOT_ID, session_id: SESSION_ID } })));
+      await expect(pending).resolves.toBeUndefined();
+      remove();
+      transport.emitRoute(routeFor(ct));
+      expect(receive).toHaveBeenCalledTimes(1);
+    } finally { client.close(); }
+  });
+
+  test("refuses invalid nested scope and requests exceeding complete Relay budget before send", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const longId = "\0".repeat(256);
+      const tool = { protocol_version: 2, type: "tool_details_open", id: longId, channel_id: client.channelId,
+        session_id: SESSION_ID, leaf_id: "leaf", group_id: longId, tool_ref: { call_entry_id: "entry", tool_call_id: "call" } } as const;
+      await expect(client.sessionResource(SLOT_ID, SESSION_ID, tool)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("budget") });
+      await expect(client.sessionResource(SLOT_ID, SESSION_ID, { ...tool, channel_id: "other" })).rejects.toMatchObject({ code: "invalid" });
+      expect(transport.sent).toHaveLength(0);
+    } finally { client.close(); }
   });
 });
 
@@ -860,6 +951,27 @@ describe("ControlClient", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test("gives only start and resume the worktree, startup and handoff window without retrying", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const start = client.startSlot(PROJECT_ID, "launch-start");
+      const request = lastRequest(transport);
+      const resume = client.resumeSlot(SLOT_ID, SESSION_ID, "launch-resume");
+      const expired = expect(resume).rejects.toMatchObject({ code: "timeout" });
+      const other = expect(client.listProjects()).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
+      await other;
+      await vi.advanceTimersByTimeAsync(115_000 - DEFAULT_CONTROL_TIMEOUT_MS - 1);
+      transport.emitRoute(routeFor(encodeControlResponse(operationResponse(request, "start_slot"))));
+      await expect(start).resolves.toMatchObject({ operation: "start_slot" });
+      await vi.advanceTimersByTimeAsync(1);
+      await expired;
+      expect(transport.sent).toHaveLength(3);
+    } finally { client.close(); vi.useRealTimers(); }
   });
 
   test("rejects pending requests on close and refuses further work", async () => {

@@ -1,11 +1,14 @@
 import {
   CONTROL_VERSION,
+  controlRequestFitsRelayFrame,
   decodeControlEvent,
   decodeControlResponse,
   encodeControlRequest,
   matchesControlResponse,
+  matchesSessionResourceResponse,
 } from "@pi-deck/protocol/control";
 import type {
+  ControlEvent,
   ControlRequest,
   ControlResponse,
   HistoryCheckpoint,
@@ -14,6 +17,9 @@ import type {
   ProjectPage,
   ProviderQuotaEvent,
   SessionHistoryPage,
+  SessionResourceEvent,
+  SessionResourceFrame,
+  SessionResourceRequest,
   SlotPage,
   SlotSummary,
   WorktreeCreate,
@@ -27,6 +33,8 @@ import { ProviderQuotaSubscription, type ProviderQuotaHandle } from "./provider-
 
 /** 单次控制请求的等待上限；超时只表示结果未知，调用方应通过 operation ledger 查询。 */
 export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
+/** 工作树准备、Worker 启动与交接合计；只适用于启动和恢复。 */
+export const SLOT_LAUNCH_TIMEOUT_MS = 90_000 + 20_000 + 5_000;
 /** 单实例最多同时等待的控制请求数，避免 pending 无界增长。 */
 export const MAX_PENDING_CONTROL_REQUESTS = 64;
 
@@ -80,6 +88,9 @@ type PendingRequest = {
 
 // 同一请求的成功回包还须指向请求的资源，错配时保留 pending，不能据此投递或覆盖历史。
 function matchesTarget(request: ControlRequest, response: ControlResponse): boolean {
+  if (response.type === "session_resource_result") {
+    return request.type === "session_resource" && matchesSessionResourceResponse(request, response);
+  }
   if (response.status === "error") return true;
   switch (response.type) {
     case "provider_manage_result":
@@ -141,9 +152,10 @@ export class ControlClient {
   private readonly deviceId: string;
   private readonly controlRuntimeId: string;
   private readonly channelIdValue: string;
-  private readonly timeoutMs: number;
+  private readonly timeoutMs: number | undefined;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly quotaSubscriptions = new Set<ProviderQuotaSubscription>();
+  private readonly resourceListeners = new Set<(event: SessionResourceEvent) => void>();
   private readonly unsubscribeRoute: () => void;
   private readonly unsubscribeState: () => void;
   private closed = false;
@@ -157,7 +169,7 @@ export class ControlClient {
     this.controlRuntimeId = options.controlRuntimeId;
     this.channelIdValue =
       options.channelId === undefined ? newToken("channel") : assertToken(options.channelId, "channelId");
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
+    this.timeoutMs = options.timeoutMs;
     this.unsubscribeRoute = this.relay.on("route", (route) => this.handleRoute(route));
     this.unsubscribeState = this.relay.on("state", (state) => this.handleState(state));
   }
@@ -173,6 +185,7 @@ export class ControlClient {
     this.quotaSubscriptions.clear();
     for (const subscription of subscriptions) subscription.close();
     this.closed = true;
+    this.resourceListeners.clear();
     this.unsubscribeRoute();
     this.unsubscribeState();
     this.failPending("closed", "control client is closed");
@@ -405,6 +418,23 @@ export class ControlClient {
     return { ...response.result, valid_for_ms: remaining };
   }
 
+  async sessionResource(slotId: string, sessionId: string, frame: SessionResourceRequest): Promise<SessionResourceFrame | undefined> {
+    const response = await this.send({
+      type: "session_resource", control_version: CONTROL_VERSION,
+      request_id: newToken("request"), channel_id: this.channelIdValue,
+      slot_id: assertUuid(slotId, "slotId"), session_id: assertUuid(sessionId, "sessionId"), frame,
+    }, "session_resource_result");
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "session_resource failed");
+    return response.result.frame;
+  }
+
+  /** 仅按认证路由和通道分流；调用方继续绑定槽位、会话与当前详情订阅。 */
+  onSessionResource(listener: (event: SessionResourceEvent) => void): () => void {
+    if (this.closed) throw new ControlClientError("closed", "control client is closed");
+    this.resourceListeners.add(listener);
+    return () => { this.resourceListeners.delete(listener); };
+  }
+
   async startSlot(projectId: string, requestId: string, worktreeId?: string, selection?: import("@pi-deck/protocol/control").StartModelOptions): Promise<OperationResult> {
     const response = await this.send(
       {
@@ -497,7 +527,12 @@ export class ControlClient {
     } catch (error) {
       throw new ControlClientError("invalid", "control request could not be encoded", { cause: error });
     }
+    if (request.type === "session_resource" && !controlRequestFitsRelayFrame(request)) {
+      throw new ControlClientError("invalid", "resource request exceeds the relay frame budget");
+    }
 
+    const timeoutMs = this.timeoutMs ?? (request.type === "start_slot" || request.type === "resume_slot"
+      ? SLOT_LAUNCH_TIMEOUT_MS : DEFAULT_CONTROL_TIMEOUT_MS);
     const abort = () => {
       const pending = this.pending.get(request.request_id);
       if (pending?.request !== request) return;
@@ -519,7 +554,7 @@ export class ControlClient {
         this.pending.delete(request.request_id);
         pending.timer = null;
         reject(new ControlClientError("timeout", `${expectedType} timed out`));
-      }, this.timeoutMs);
+      }, timeoutMs);
       this.pending.set(request.request_id, pending);
       signal?.addEventListener("abort", abort, { once: true });
 
@@ -556,7 +591,7 @@ export class ControlClient {
     try {
       response = decodeControlResponse(route.ct);
     } catch {
-      if (this.quotaSubscriptions.size > 0) this.handleQuotaEvent(route.ct);
+      if (this.quotaSubscriptions.size > 0 || this.resourceListeners.size > 0) this.handleEvent(route.ct);
       return;
     }
     if (response.target_channel_id !== this.channelIdValue) return;
@@ -583,15 +618,19 @@ export class ControlClient {
     pending.resolve(response);
   }
 
-  private handleQuotaEvent(ct: string): void {
-    let event: ProviderQuotaEvent;
+  private handleEvent(ct: string): void {
+    let event: ControlEvent;
     try {
       event = decodeControlEvent(ct);
     } catch {
       return;
     }
     if (event.target_channel_id !== this.channelIdValue) return;
-    for (const subscription of this.quotaSubscriptions) subscription.receive(event);
+    if (event.type === "provider_quota") {
+      for (const subscription of this.quotaSubscriptions) subscription.receive(event);
+    } else {
+      for (const listener of this.resourceListeners) listener(event);
+    }
   }
 
   private handleState(state: string): void {

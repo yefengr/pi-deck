@@ -14,7 +14,7 @@ import { QUEUE_SNAPSHOT_TIMEOUT_MS } from "./timeline-queue-snapshot";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
 import { StreamDisplayScheduler } from "@/lib/pwa/stream-display-scheduler";
 import { bindLiveHistory, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
-import { beginTimelinePersistenceEpoch, enqueueTimelinePersistence } from "@/lib/pwa/timeline-persistence";
+import { beginTimelinePersistenceEpoch, currentTimelinePersistenceEpoch, enqueueTimelinePersistence } from "@/lib/pwa/timeline-persistence";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { leftQueueIntoTimeline, queuedMessageSnapshot } from "@/lib/pwa/queued-message-display";
 import { useTimelineEarlier } from "@/lib/pwa/use-timeline-earlier";
@@ -47,8 +47,27 @@ function sameFormalEvents(left: readonly TimelineEvent[], right: readonly Timeli
   return left.every((event) => JSON.stringify(event) === JSON.stringify(rightById.get(event.event_id)));
 }
 
+/** 写入期间仍可能收到实时事件。前后台都只在待提交集合稳定后才确认投递。 */
+export async function commitTimelineReplacement(runtime: TimelineRuntime, epoch: number, replace: boolean, append: boolean,
+  budget: HistoryReadBudget, current: () => boolean): Promise<TimelineRuntimeChange | null> {
+  const rows = () => append ? runtime.stagedEvents() : runtime.formalEvents();
+  while (current() && runtime.replacing) {
+    const scope = runtime.currentScope;
+    if (!scope) return null;
+    const staged = rows();
+    if (!append || staged.length) {
+      const persisted = await budget.run(() => enqueueTimelinePersistence(runtime, epoch, () => replace
+        ? replaceTimelineEvents(scope, staged) : mergeTimelineEvents(scope, staged)));
+      if (!persisted) return null;
+    }
+    if (!current() || !runtime.replacing) return null;
+    if (sameFormalEvents(staged, rows())) return runtime.commitReplacement();
+  }
+  return null;
+}
+
 /** 检查点必须在新帧写入前登记。正常追加也会推进叶节点，只按同一序号核对事件身份。 */
-function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, onBranchMismatch }: StartLiveOptions,
+export function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, onBranchMismatch }: StartLiveOptions,
   knownStale: boolean, current: () => boolean, report: (message: string) => void) {
   let verified = false;
   let head: { event: TimelineEvent | null; stale: boolean } | undefined;
@@ -105,7 +124,7 @@ function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, 
 }
 
 /** 缺片后走现有通道重握手，不把队列传输故障当作历史换支。每次订阅至多请求一次。 */
-function watchQueue(runtime: TimelineRuntime, current: () => boolean, restart?: StartLiveOptions["onQueueResync"]) {
+export function watchQueue(runtime: TimelineRuntime, current: () => boolean, restart?: StartLiveOptions["onQueueResync"]) {
   let timer: number | undefined;
   let watching: number | undefined;
   let operationTimer: number | undefined;
@@ -167,7 +186,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     return budget;
   }, []);
   const [quietCatchup, setQuietCatchup] = useState(false);
-  const [runtime] = useState(() => new TimelineRuntime());
+  const [runtime, setRuntime] = useState(() => new TimelineRuntime());
   const runtimeRef = useRef(runtime);
   const queueSnapshotReady = useSyncExternalStore(runtime.subscribeQueueSnapshot, runtime.getQueueSnapshotReady);
   const historyLoaderRef = useRef<TimelineHistoryLoader | null>(null);
@@ -245,13 +264,14 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const applyTimelineChange = useCallback((change: TimelineRuntimeChange, resetDisplay = false) => {
     queueSubscription.current?.watch();
     if (change.pendingCapacityExceeded) reportHistoryFailure("Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.");
+    const runtime = runtimeRef.current;
     observeDelivery?.(change, runtime.currentScope);
     for (const frame of change.observed) channelRef.current?.send(frame);
     const displayChange = change.observed.length === 0 ? change : { ...change, observed: [] };
     // 队列快照等帧可能先于 session_ready 到达。仍处理回执，但不让它们把预热的旧位置提前画出来。
     if (replacementGateRef.current || (runtime.previewing && reading.waitingForBoundary)) return;
     renderChange(displayChange, resetDisplay);
-  }, [channelRef, observeDelivery, reading, renderChange, reportHistoryFailure, runtime]);
+  }, [channelRef, observeDelivery, reading, renderChange, reportHistoryFailure]);
 
   const disposeLoader = useCallback(() => {
     queueSubscription.current?.dispose();
@@ -272,36 +292,23 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [clearRecoveryFailure, reading, releaseEarlier, setEarlierFailed]);
 
   const finishReplacement = useCallback(async (generation: number, epoch: number, replace: boolean, append: boolean, budget: HistoryReadBudget): Promise<boolean> => {
-    while (generation === contextGenerationRef.current && runtime.replacing) {
-      const scope = runtime.currentScope;
-      if (!scope) return false;
-      const stagedEvents = append ? runtime.stagedEvents() : runtime.formalEvents();
-      try {
-        if (!append || stagedEvents.length) {
-          const persisted = await budget.run(() => enqueueTimelinePersistence(runtime, epoch, () => replace
-            ? replaceTimelineEvents(scope, stagedEvents) : mergeTimelineEvents(scope, stagedEvents)));
-          if (!persisted) return false;
-        }
-      } catch (error) {
-        if (error instanceof HistoryBudgetExceeded) return false;
-        if (generation === contextGenerationRef.current) reportRecoveryFailure("Could not update local history.");
-        return false;
-      }
-      if (generation !== contextGenerationRef.current || !runtime.replacing) return false;
-      if (!sameFormalEvents(stagedEvents, append ? runtime.stagedEvents() : runtime.formalEvents())) continue;
-      replacementGateRef.current = false;
-      const change = runtime.commitReplacement();
-      for (const frame of change.observed) channelRef.current?.send(frame);
-      renderChange(change, true);
-      for (const group of stagedOutput.current) receiveRealtimeOutput(group);
-      stagedOutput.current.clear();
-      setLastSyncedAt(Date.now());
-      return true;
-    }
-    return false;
-  }, [channelRef, receiveRealtimeOutput, renderChange, reportRecoveryFailure, runtime]);
+    const current = () => generation === contextGenerationRef.current;
+    const change = await commitTimelineReplacement(runtimeRef.current, epoch, replace, append, budget, current).catch(error => {
+      if (!(error instanceof HistoryBudgetExceeded) && current()) reportRecoveryFailure("Could not update local history.");
+      return null;
+    });
+    if (!change || !current()) return false;
+    replacementGateRef.current = false;
+    for (const frame of change.observed) channelRef.current?.send(frame);
+    renderChange(change, true);
+    for (const group of stagedOutput.current) receiveRealtimeOutput(group);
+    stagedOutput.current.clear();
+    setLastSyncedAt(Date.now());
+    return true;
+  }, [channelRef, receiveRealtimeOutput, renderChange, reportRecoveryFailure]);
 
   const startLive = useCallback((options: StartLiveOptions) => {
+    const runtime = runtimeRef.current;
     const { scope, headSeq, send, onHistoryChanged, onBranchMismatch } = options;
     const generation = ++contextGenerationRef.current;
     const current = () => generation === contextGenerationRef.current;
@@ -316,6 +323,11 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const entryBudget = previewBudget.current ?? new HistoryReadBudget();
     previewBudget.current = undefined;
     const pending = reading.begin(scope, force);
+    if (runtime.readOnlyView && pending.visible && pending.events.length) {
+      // 同一原生会话的已读正文继续作为预览，仍须经过与冷启动相同的分支核验。
+      runtime.detachLive();
+      runtime.showPreview(scope, pending.events);
+    }
     const prepared = runtime.prepareLive(scope, headSeq);
     queueSubscription.current = watchQueue(runtime, current, options.onQueueResync);
     const { plan } = prepared;
@@ -344,7 +356,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     });
     historyLoaderRef.current = loader;
     attachEarlier(loader);
-    catchingUpRef.current = plan.startSeq !== null || runtime.replacing;
+    catchingUpRef.current = plan.startSeq !== null || runtime.replacing || protect;
     setCatchingUp(catchingUpRef.current);
     replacementGateRef.current = runtime.replacing;
     if (plan.mode === "append") applyTimelineChange(prepared.change);
@@ -373,10 +385,8 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
         }
         reading.finish();
         committed = true;
-        // 首屏提交触发的自动补页也必须排到最后一次核验之后，不能在 await 间隙丢掉。
+        // 投递和自动补页都要等最后一次分支核验结束。
         branchGate.current = "checking";
-        catchingUpRef.current = false;
-        setCatchingUp(false);
       }
       return verify();
     };
@@ -403,7 +413,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     };
     void attempt(entryBudget);
     return plan;
-  }, [applyTimelineChange, attachEarlier, clearRecoveryFailure, disposeLoader, earlierHandlers, finishReplacement, reading, renderChange, reportHistoryFailure, reportRecoveryFailure, runtime, streamDisplay]);
+  }, [applyTimelineChange, attachEarlier, clearRecoveryFailure, disposeLoader, earlierHandlers, finishReplacement, reading, renderChange, reportHistoryFailure, reportRecoveryFailure, streamDisplay]);
 
   const retryCatchup = useCallback(async (): Promise<boolean> => {
     const retry = failedCatchupRef.current;
@@ -428,6 +438,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [earlierBusy, earlierSourceRef, requestEarlier]);
 
   const disconnect = useCallback(() => {
+    const runtime = runtimeRef.current;
     if (runtime.readOnlyView) return;
     contextGenerationRef.current += 1;
     beginTimelinePersistenceEpoch(runtime);
@@ -435,7 +446,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     fragmentAssemblerRef.current?.reset();
     fragmentAssemblerRef.current = null;
     applyTimelineChange(runtime.markDisconnected(), true);
-  }, [applyTimelineChange, disposeLoader, runtime]);
+  }, [applyTimelineChange, disposeLoader]);
 
   const invalidateScope = useCallback((replacedSession = false) => {
     forceAuthoritativeReplacementRef.current = !replacedSession;
@@ -445,8 +456,8 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     disconnect();
     setHasEarlierState(false);
     resetOutputFollowing();
-    applyTimelineChange(runtime.invalidateScope(true), true);
-  }, [applyTimelineChange, disconnect, reading, resetOutputFollowing, runtime, setHasEarlierState]);
+    applyTimelineChange(runtimeRef.current.invalidateScope(true), true);
+  }, [applyTimelineChange, disconnect, reading, resetOutputFollowing, setHasEarlierState]);
 
   const leaveTarget = useCallback(() => {
     previewTokenRef.current++;
@@ -456,44 +467,98 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     setQuietCatchup(false);
     forceAuthoritativeReplacementRef.current = false;
     reading.leave();
-    if (runtime.readOnlyView) { contextGenerationRef.current++; disposeLoader(); }
+    if (runtimeRef.current.readOnlyView) { contextGenerationRef.current++; disposeLoader(); }
     else disconnect();
     setHistory(null);
     setHasEarlierState(false);
     setLastSyncedAt(undefined);
     resetOutputFollowing();
     return previewTokenRef.current;
-  }, [disconnect, disposeLoader, reading, resetOutputFollowing, runtime, setHasEarlierState]);
+  }, [disconnect, disposeLoader, reading, resetOutputFollowing, setHasEarlierState]);
 
   const clearTimeline = useCallback(() => {
     leaveTarget();
-    applyTimelineChange(runtime.clear(), true);
-  }, [applyTimelineChange, leaveTarget, runtime]);
+    applyTimelineChange(runtimeRef.current.clear(), true);
+  }, [applyTimelineChange, leaveTarget]);
+
+  const selectRuntime = useCallback((next: TimelineRuntime) => {
+    reading.select(next);
+    runtimeRef.current = next;
+    setRuntime(next);
+  }, [reading]);
+
+  const park = useCallback(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime.currentScope || runtime.readOnlyView || runtime.replacing || branchGate.current !== "ready" || failedCatchupRef.current) return null;
+    ++contextGenerationRef.current;
+    ++previewTokenRef.current;
+    disposeLoader();
+    streamDisplay.cancel();
+    runtime.presenting = false;
+    const fragments = fragmentAssemblerRef.current;
+    fragmentAssemblerRef.current = null;
+    selectRuntime(new TimelineRuntime());
+    return { runtime, fragments };
+  }, [disposeLoader, selectRuntime, streamDisplay]);
+
+  const restore = useCallback((data: { runtime: TimelineRuntime; fragments: TimelineEventFragmentAssembler | null },
+    options: Pick<StartLiveOptions, "send" | "onQueueResync" | "onHistoryChanged">) => {
+    const { runtime, fragments } = data;
+    const scope = runtime.currentScope!;
+    leaveTarget();
+    selectRuntime(runtime);
+    runtime.presenting = true;
+    const generation = ++contextGenerationRef.current;
+    const current = () => generation === contextGenerationRef.current;
+    const epoch = currentTimelinePersistenceEpoch(runtime);
+    const events = runtime.formalEvents();
+    const headSeq = events.reduce((max, event) => Math.max(max, event.event_seq ?? 0), 0);
+    const boundary = events.reduce((min, event) => Math.min(min, event.event_seq ?? min), headSeq + 1);
+    fragmentAssemblerRef.current = fragments;
+    queueSubscription.current = watchQueue(runtime, current, options.onQueueResync);
+    // 只接回上翻入口。已有的内存窗口及分片继续使用，不重新请求历史或播放积压动画。
+    const loader = new TimelineHistoryLoader({ scope, headSeq, boundary, send: options.send,
+      currentLeafId: () => runtime.currentScope?.leafId ?? null,
+      load: (target, { start, end }) => loadTimeline(target, options.onHistoryChanged, { start, end, limit: end - start + 1 }),
+      persist: async (_, rows) => { if (current()) await enqueueTimelinePersistence(runtime, epoch, () => mergeTimelineEvents(scope, rows)); },
+      ...earlierHandlers({ current, apply: rows => { applyTimelineChange(runtime.prependHistory(rows)); options.onHistoryChanged(); } }),
+    });
+    historyLoaderRef.current = loader;
+    attachEarlier(loader);
+    // 切回是重新进入会话，仍按两屏距离判定；仅原页重连保留更远的阅读位置。
+    reading.history(scope, false, headSeq);
+    applyTimelineChange(runtime.snapshot(), true);
+  }, [applyTimelineChange, attachEarlier, earlierHandlers, leaveTarget, reading, selectRuntime]);
 
   const switchLive = useCallback((target: TimelinePreview["target"] | null, prepared?: TimelinePreview) => {
     const token = leaveTarget();
-    const detached = runtime.detachLive();
+    const detached = runtimeRef.current.detachLive();
     if (!target) return applyTimelineChange(detached, true);
-    const { events, budget } = prepared && positionKey(prepared.target) === positionKey(target)
-      && prepared.target.runtimeInstanceId === target.runtimeInstanceId && !prepared.budget.exhausted ? prepared : readTimelinePreview(target);
+    const { events, budget } = prepared && positionKey(prepared.target) === positionKey(target) && !prepared.budget.exhausted
+      ? prepared : readTimelinePreview(target);
     previewBudget.current = budget;
     setInitialBudget(budget);
     const show = (rows: TimelineEvent[]) => {
       if (token !== previewTokenRef.current) return;
       const change = reading.preview(target, rows);
       if (change) setQuietCatchup(true);
-      if (change || Array.isArray(events)) applyTimelineChange(change ?? detached, true);
+      if (change || Array.isArray(events)) {
+        applyTimelineChange(change ?? detached, true);
+        // 同步预热但尚未核验时，隐藏目标缓存也不能留下上一会话的正文。
+        if (!change && reading.waitingForBoundary) renderChange(detached, true);
+      }
     };
     if (Array.isArray(events)) show(events);
     else {
       applyTimelineChange(detached, true);
       void events.then(show);
     }
-  }, [applyTimelineChange, leaveTarget, reading, runtime]);
+  }, [applyTimelineChange, leaveTarget, reading, renderChange]);
 
   /** 多读一条判断是否到头，附件关联独立按索引查询，不扫描全部本地历史。 */
   const openHistory = useCallback(async (target: TimelinePreviewTarget, shown = TIMELINE_RECENT_LIMIT,
     onHistoryChanged?: () => void, page?: ManagedHistoryView | TimelinePreview): Promise<"ready" | "error" | null> => {
+    const runtime = runtimeRef.current;
     const incoming = page && "source" in page ? page : undefined;
     const previous = previewTokenRef.current;
     const handoff = incoming && reading.handoff(target, incoming);
@@ -570,7 +635,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       setHistory({ status: "error", events: [] });
       return "error";
     }
-  }, [applyTimelineChange, attachEarlier, earlierHandlers, leaveTarget, reading, releaseEarlier, runtime, setHasEarlierState]);
+  }, [applyTimelineChange, attachEarlier, earlierHandlers, leaveTarget, reading, releaseEarlier, setHasEarlierState]);
 
   const historyShownCount = useCallback((): number | null => {
     const source = earlierSourceRef.current;
@@ -589,7 +654,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [earlierSourceRef, reading, streamDisplay]);
 
   return {
-    items,
+    items, park, restore, selectRuntime,
     sessionPositions: reading.positions,
     rememberSessionPosition: reading.remember,
     removeDevicePosition: reading.removeDevice,

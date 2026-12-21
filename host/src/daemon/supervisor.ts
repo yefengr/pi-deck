@@ -7,6 +7,8 @@ import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-dec
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
+import { WorkerIdle, type IdleClock } from './worker-idle.js';
+import { WorktreeHandoff, type Occupant } from './worktree-handoff.js';
 import { restartSessions, settlePreviousWorkers } from './supervisor-restart.js';
 import { WorktreeService, type ManagedWorktreeActor } from './worktree-service.js';
 import { resolveLaunch, type LaunchSelection } from './project-model.js';
@@ -27,12 +29,14 @@ import {
   parseWorkerMessage,
   sendToWorker,
   type ParentMessage,
+  type ResourceTool,
   type TrafficClass,
   type Delegation,
   type WorkerFailureCode,
   type WorkerMessage,
 } from './supervisor-ipc.js';
 import { TaskQueue, type QueuedTask } from './supervisor-queue.js';
+import { SupervisorResources, type ResourceBranchListener } from './supervisor-resources.js';
 import { deferred, readBootId, resolveWorkerEntry, spawnWorker, terminateWorker, terminationFailure, withTimeout, type Deferred } from './supervisor-process.js';
 import { SlotJournal, LIVE_STATES, slotSummary, type StartPlan, type StartRequest } from './supervisor-journal.js';
 
@@ -61,6 +65,7 @@ export type SupervisorOptions = {
   /** 默认真实 Worker；测试可显式注入隔离子进程。 */
   workerEntry?: string | URL;
   persistentIdentities?: PersistentIdentities;
+  idleClock?: IdleClock;
 };
 
 type PlanMessage = Extract<WorkerMessage, { type: 'plan' }>;
@@ -88,6 +93,8 @@ type Runtime = {
   child: ReturnType<typeof spawnWorker>;
   pid: number;
   queue: TaskQueue;
+  idle?: WorkerIdle;
+  startingIdle?: Extract<WorkerMessage, { type: 'idle_state' }>;
   phase: 'starting' | 'ready' | 'stopping' | 'dead';
   /** 是否已通过 ready 校验；决定退出时按崩溃还是启动失败处理。 */
   started: boolean;
@@ -145,7 +152,9 @@ export class Supervisor {
   private readonly stopTimeoutMs: number;
   private readonly shutdownTimeoutMs: number;
   private readonly startupTimeoutMs: number;
+  private readonly idleClock?: IdleClock;
   private readonly runtimes = new Map<string, Runtime>();
+  private readonly resources = new SupervisorResources(HOST_IPC_TASKS_PER_CLASS);
   private readonly inflight = new Map<string, { ownerId: string; cancel: AbortController; params: string; promise: Promise<OperationResult> }>();
   private readonly ipcUsage = { normal: { bytes: 0, tasks: 0 }, bulk: { bytes: 0, tasks: 0 } };
   private shuttingDown = false;
@@ -162,7 +171,12 @@ export class Supervisor {
     this.onError = options.onError;
     this.validateStart = options.validateStart;
     this.childEnv = { ...(options.env ?? process.env) };
-    this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities);
+    this.idleClock = options.idleClock;
+    const handoff = new WorktreeHandoff(store, this.journal, slot => {
+      const runtime = this.runtimes.get(slot.slot_id);
+      return runtime && this.currentRuntimeSlot(runtime)?.runtime_instance_id === slot.runtime_instance_id ? runtime.idle : undefined;
+    });
+    this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities, handoff);
     this.workerEntry = resolveWorkerEntry(options.workerEntry);
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
     this.shutdownTimeoutMs = options.stopTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
@@ -290,8 +304,10 @@ export class Supervisor {
 
   private async stopRuntime(runtime: Runtime, cause: StopCause): Promise<SlotSummary> {
     const slotId = runtime.slotId;
+    runtime.idle?.dispose();
     runtime.worktree?.cancel.abort();
     runtime.phase = 'stopping';
+    this.resources.clear(runtime.child);
     // 启动期间被停止：挂起的 start 以 slot_unknown 结束，而不是伪装成运行失败。
     runtime.abortReason = runtime.abortReason ?? new DeckError('slot_unknown');
     runtime.plan.reject(runtime.abortReason);
@@ -303,7 +319,7 @@ export class Supervisor {
       if (cause === 'requested') target.stopRequested = true;
     });
     this.emitEndpoint(slotId);
-    runtime.queue.clear();
+    if (!runtime.queue.empty) runtime.queue.clear();
 
     const outcome = await terminateWorker({
       child: runtime.child,
@@ -333,6 +349,20 @@ export class Supervisor {
     return slotSummary(updated);
   }
 
+  async resourceSnapshot(slotId: string, runtimeId: string, sessionId: string, tool?: ResourceTool) {
+    const runtime = this.runtimes.get(slotId);
+    if (!runtime || runtime.runtimeId !== runtimeId) throw new DeckError('stale');
+    const current = () => {
+      const slot = this.currentRuntimeSlot(runtime);
+      return slot?.session_id === sessionId && !slot.workspaceLease;
+    };
+    return this.resources.read(runtime.child, sessionId, tool, current);
+  }
+
+  onResourceBranchChanged(listener: ResourceBranchListener): () => void {
+    return this.resources.onBranchChanged(listener);
+  }
+
   session(
     slotId: string,
     runtimeId: string,
@@ -340,6 +370,7 @@ export class Supervisor {
       ownerId: string;
       ct: string;
       trafficClass: TrafficClass;
+      heartbeat: boolean;
       onOutput?: (ct: string) => Promise<boolean>;
     },
   ): Promise<string | undefined> {
@@ -359,13 +390,15 @@ export class Supervisor {
     if (usage.bytes + bytes > HOST_IPC_BYTES_PER_CLASS || usage.tasks >= HOST_IPC_TASKS_PER_CLASS) throw new DeckError('capacity');
     const result = deferred<string | undefined>();
     runtime.queue.enqueue({
-      id, ownerId: task.ownerId, ct: task.ct, trafficClass: task.trafficClass, bytes, settled: false,
+      id, ownerId: task.ownerId, ct: task.ct, trafficClass: task.trafficClass, heartbeat: task.heartbeat, bytes, settled: false,
       ...(task.onOutput !== undefined ? { onOutput: task.onOutput } : {}),
       admitted: false, outputNext: 0, outputClosed: false,
       resolve: (value) => { usage.tasks--; usage.bytes -= bytes; result.resolve(value); },
     });
     usage.tasks++;
     usage.bytes += bytes;
+    // 续租仍受原队列预算和撤权约束，但不抢占已经开始的交接。真正的新工作先解锁再发送。
+    if (!task.heartbeat) runtime.idle?.interrupt();
     this.dispatch(runtime);
     return result.promise;
   }
@@ -423,6 +456,12 @@ export class Supervisor {
   private async performStart(
     source: Exclude<StartSource, { kind: 'recovery' }>, request: StartRequest, params: string, signal = source.signal,
   ): Promise<OperationResult> {
+    const treeId = request.type === 'start_slot' ? request.worktree_id : this.journal.requireSlot(request.slot_id).workspace?.worktreeId;
+    return this.worktrees.handoff.run(treeId, occupant => this.prepareLaunch(source, request, params, signal, occupant));
+  }
+
+  private async prepareLaunch(source: Exclude<StartSource, { kind: 'recovery' }>, request: StartRequest, params: string,
+    signal: AbortSignal, occupant?: Occupant): Promise<OperationResult> {
     // 保持原链路断开的预检边界；登记意图后由当次启动来源控制取消，断线不是撤权。
     const actor = source.kind === 'remote' ? source.ownerId : source;
     const target = request.type === 'start_slot' && request.worktree_id
@@ -436,8 +475,22 @@ export class Supervisor {
         if (this.shuttingDown || signal.aborted) throw new DeckError('stale');
       }
     }
-    const plan = request.type === 'start_slot' ? this.journal.prepareStart(request.project_id, target?.workspace)
-      : this.journal.prepareResume(request);
+    const prepare = (except?: Slot) => request.type === 'start_slot' ? this.journal.prepareStart(request.project_id, target?.workspace, except)
+      : this.journal.prepareResume(request, except);
+    let plan = prepare(occupant?.slot);
+    if (occupant) {
+      const check = () => {
+        if (signal.aborted) throw new DeckError('stale');
+        this.checkStartSource(source, plan);
+        if (target) this.worktrees.checkTarget(plan.project.project_id, target.workspace);
+      };
+      await occupant.release(plan.project.project_id, plan.workspace!, () => {
+        check();
+        if (!target) prepare(occupant.slot);
+      });
+      check();
+      plan = prepare();
+    }
     if (source.kind === 'delegated') {
       plan.sourceSessionId = source.sessionId;
       plan.delegation = source.model;
@@ -508,9 +561,11 @@ export class Supervisor {
       ready: deferred(),
       session: { id: plan.sessionId, path: undefined },
     };
+    runtime.idle = this.watchIdle(runtime);
     child.on('message', (message) => {
       if (this.runtimes.get(plan.slotId) === runtime) this.handleWorkerMessage(runtime, message);
     });
+    child.on('disconnect', () => this.resources.clear(child));
     child.on('exit', () => this.onChildExit(runtime));
     child.on('error', () => {
       this.safeOnError();
@@ -521,6 +576,27 @@ export class Supervisor {
     });
     this.runtimes.set(plan.slotId, runtime);
     return runtime;
+  }
+
+  private watchIdle(runtime: Runtime): WorkerIdle {
+    const available = () => this.currentRuntimeSlot(runtime)?.state === 'ready' && runtime.child.connected &&
+      !runtime.turn && !runtime.delivery && !runtime.worktree && !runtime.stopPromise && runtime.queue.idleReady;
+    return new WorkerIdle({
+      available,
+      resume: () => { if (!runtime.queue.empty) this.dispatch(runtime); },
+      send: (message, failed) => sendToWorker(runtime.child, message, failed),
+      error: () => this.safeOnError(),
+      commit: async (version, guard) => {
+        const slot = this.currentRuntimeSlot(runtime);
+        if (!slot || available() !== true) throw new DeckError('slot_active');
+        try { this.journal.checkIdleLease(slot, version); }
+        catch { throw new DeckError('slot_active'); }
+        guard();
+        // 复核与进入 stopping 同步完成，之后不再接受本运行代的新工作。
+        try { await this.stop(runtime.slotId, runtime.runtimeId, 'requested'); }
+        catch { throw new DeckError('slot_unknown'); }
+      },
+    }, this.idleClock);
   }
 
   private async establishSession(runtime: Runtime, plan: StartPlan, selection: LaunchSelection, source: StartSource): Promise<SessionFile> {
@@ -608,6 +684,10 @@ export class Supervisor {
     });
     runtime.started = true;
     runtime.phase = 'ready';
+    // Worker 可能在 Host 完成租约落盘前已上报空闲；仅采用本代最终确认的会话和最新证据。
+    const initial = runtime.startingIdle;
+    delete runtime.startingIdle;
+    if (initial && this.currentRuntimeSlot(runtime)?.session_id === initial.sessionId) runtime.idle?.report(initial.sessionId, initial.idle);
     this.emitEndpoint(plan.slotId);
     this.dispatch(runtime);
     return { operation: plan.operation, slot: slotSummary(updated) };
@@ -660,6 +740,26 @@ export class Supervisor {
       return;
     }
     switch (message.type) {
+      case 'idle_state':
+        if (runtime.phase === 'starting') runtime.startingIdle = message;
+        else if (this.currentRuntimeSlot(runtime)?.session_id === message.sessionId) runtime.idle?.report(message.sessionId, message.idle);
+        break;
+      case 'idle_locked':
+        runtime.idle?.acknowledge(message.id, message.allowed);
+        break;
+      case 'resource_snapshot_result':
+        this.resources.receive(runtime.child, message);
+        break;
+      case 'resource_branch_changed': {
+        // 关停可能与已经完成的换支竞争，仍须清理原运行代名下的旧资源。
+        const slot = this.store.state.slots.find(candidate => candidate.slot_id === runtime.slotId);
+        if (runtime.started && slot?.runtime_instance_id === runtime.runtimeId && slot.project_id === runtime.projectId &&
+            slot.session_id === message.sessionId && runtime.session.id === message.sessionId &&
+            slot.sessionPath === runtime.session.path && !slot.workspaceLease) {
+          this.resources.branchChanged(runtime.child, runtime.slotId, message.sessionId);
+        }
+        break;
+      }
       case 'plan':
         runtime.plan.resolve(message);
         break;
@@ -741,7 +841,10 @@ export class Supervisor {
   /** 只有受管 Worker 的内部轮次能申请执行许可。Owner 是来源记录，不是执行凭据。 */
   private handleTurnStart(runtime: Runtime, message: Extract<WorkerMessage, { type: 'turn_start' }>): void {
     const allowed = this.turnStartAllowed(runtime, message);
-    if (allowed) runtime.turn = { id: message.id, ownerId: message.ownerId };
+    if (allowed) {
+      runtime.idle?.interrupt();
+      runtime.turn = { id: message.id, ownerId: message.ownerId };
+    }
     sendToWorker(runtime.child, { type: 'turn_permit', id: message.id, allowed }, () => this.safeOnError());
   }
 
@@ -816,6 +919,7 @@ export class Supervisor {
         runtime.startKind !== 'delegated' || this.currentRuntimeSlot(runtime)?.session_id !== child.session_id) return false;
     actor.check(child.project_id);
     const receipt = deferred<boolean>();
+    runtime.idle?.interrupt();
     runtime.delivery = { id, actor, receipt };
     if (!sendToWorker(runtime.child, { type: 'worktree_prompt', id, ownerId: actor.ownerId, sessionId: child.session_id, task, sessionName },
       () => receipt.reject(new DeckError('runtime_error')))) {
@@ -844,6 +948,7 @@ export class Supervisor {
         reply.sessionId = updated.workspaceLease.sessionId;
         reply.cwd = updated.workspaceLease.workspace.cwd;
       }
+      if (updated.workspaceLease || message.request.action === 'activate') this.resources.clear(runtime.child);
       if (message.request.action === 'activate') {
         runtime.session = { id: updated.session_id, path: updated.sessionPath };
         runtime.sessionName = undefined;
@@ -999,8 +1104,9 @@ export class Supervisor {
 
   private dispatch(runtime: Runtime): void {
     if (runtime.phase !== 'ready' || runtime.queue.inFlight) return;
+    if (runtime.idle?.checking) { runtime.idle.drained(); return; }
     const task = runtime.queue.take();
-    if (!task) return;
+    if (!task) { runtime.idle?.drained(); return; }
     const sent = sendToWorker(
       runtime.child,
       {
@@ -1018,6 +1124,8 @@ export class Supervisor {
   }
 
   private releaseRuntime(runtime: Runtime): void {
+    this.resources.clear(runtime.child);
+    runtime.idle?.dispose();
     runtime.worktree?.cancel.abort();
     runtime.delivery?.receipt.reject(new DeckError('stale'));
     runtime.turn = undefined;

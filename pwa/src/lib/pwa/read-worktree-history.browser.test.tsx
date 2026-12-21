@@ -12,7 +12,7 @@ const sessionId = "22222222-2222-4222-8222-222222222222";
 const header = { session_id: sessionId, leaf_id: "leaf" };
 const row: UnifiedSession = {
   key: "test", deviceId: "Mac", slotId, sessionId, title: "test", fallbackTitle: "test", liveness: "stopped",
-  canResume: false, canStop: false, working: false, completedUnseen: false, hasLocalHistory: false,
+  canResume: false, liveReady: false, working: false, completedUnseen: false, hasLocalHistory: false,
   slot: { slot_id: slotId, session_id: sessionId, project_id: "p", state: "stopped",
     workspace: { kind: "worktree", name: "test", available: false, removed: true } },
 };
@@ -312,8 +312,8 @@ test("过期游标仅在同一分支证明下按相邻序号重新定位", async
   history.dispose();
 });
 
-test("未确认停止、未知状态、错会话及本地历史不发回查请求", () => {
-  for (const target of [{ ...row, stopPending: true }, { ...row, sessionId: slotId }, { ...row, slot: undefined },
+test("运行中、未知状态、错会话及本地历史不发回查请求", () => {
+  for (const target of [{ ...row, liveness: "online" as const }, { ...row, sessionId: slotId }, { ...row, slot: undefined },
     { ...row, slot: { ...row.slot!, state: "unknown" as const } }, { ...row, slot: { ...row.slot!, runtime_instance_id: "live" } }]) {
     expect(readableSlot(target)).toBeUndefined();
   }

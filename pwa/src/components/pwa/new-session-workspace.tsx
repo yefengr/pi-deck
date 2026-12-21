@@ -1,6 +1,6 @@
-import { ActionIcon, Button, Menu, Textarea, UnstyledButton } from "@mantine/core";
-import { ArrowUp, Check, ChevronDown, Computer, Folder, LoaderCircle } from "lucide-react";
-import { useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { Button, Menu, UnstyledButton } from "@mantine/core";
+import { Check, ChevronDown, Computer, Folder } from "lucide-react";
+import type { KeyboardEvent, Ref } from "react";
 import type { ProjectSummary, WorktreeSummary } from "@pi-deck/protocol/control";
 import type { ControlClient } from "@/lib/control/control-client";
 import { WorktreePicker } from "./worktree-picker";
@@ -9,9 +9,7 @@ import { useComposerOverlay } from "@/components/pwa/composer-overlay";
 import { usePwaMenuTransition } from "@/components/pwa/use-pwa-motion";
 import { useI18n } from "@/lib/i18n";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
-import { hasKeyboardOverlay, ignoreShortcutEvent, isPrimaryModifier, useEnterSends } from "@/lib/pwa/keyboard-shortcuts";
 import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
-import { DESKTOP_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { displayDevice } from "./workspace-device-control";
 import "./chat-workspace.css";
 
@@ -126,48 +124,4 @@ export function SessionEmptyContent({ offline = false, onManage }: { offline?: b
 
 export function NewSessionWorkspace({ devices, onManage, contentRef }: NewSessionWorkspaceProps) {
   return <div ref={contentRef} className="pwa-chat-new-workspace"><SessionEmptyContent offline={!devices.some((entry) => entry.online)} onManage={onManage} /></div>;
-}
-
-type LaunchComposerProps = {
-  draft: string;
-  onDraftChange: (draft: string) => void;
-  onSend: () => void;
-  disabled: boolean;
-  actionsDisabled?: boolean;
-  busy: boolean;
-  notice?: ReactNode;
-  onResume?: () => void;
-  newSession?: boolean;
-};
-
-export function LaunchComposer({ draft, onDraftChange, onSend, disabled, actionsDisabled = false, busy, notice, onResume, newSession = false }: LaunchComposerProps) {
-  const { t } = useI18n();
-  const [enterSends] = useEnterSends();
-  const composing = useRef(false);
-  const canSend = !disabled && !actionsDisabled && !busy && draft.trim().length > 0;
-  const placeholder = newSession ? t.chat.firstMessage : disabled ? t.composer.readOnlyPlaceholder : t.composer.placeholder;
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const nativeEvent = event.nativeEvent;
-    if (event.key !== "Enter" || !window.matchMedia(DESKTOP_LAYOUT_QUERY).matches || !canSend || composing.current
-      || event.shiftKey || event.altKey || ignoreShortcutEvent(nativeEvent) || hasKeyboardOverlay()) return;
-    if (event.metaKey || event.ctrlKey ? !isPrimaryModifier(nativeEvent) : !enterSends) return;
-    event.preventDefault();
-    event.currentTarget.form?.requestSubmit();
-  };
-  return <form className="pwa-composer pwa-chat-launch-composer" aria-busy={busy || undefined} onSubmit={(event) => {
-    event.preventDefault();
-    if (canSend && !composing.current) onSend();
-  }}>
-    <div className="pwa-composer-card">
-      {notice || onResume || busy ? <div className="pwa-chat-launch-notice">
-        {busy ? <LoaderCircle size={16} className="pwa-spin" aria-hidden="true" /> : null}
-        <span role="status">{notice ?? (onResume ? t.chat.resumeNotice : null)}</span>
-        {onResume && !busy ? <Button className="pwa-chat-resume" data-testid="chat-resume" variant="transparent" type="button" onClick={onResume} disabled={disabled || actionsDisabled}>{t.chat.resume}</Button> : null}
-      </div> : null}
-      <div className="pwa-chat-launch-main">
-        <Textarea data-testid="chat-first-input" className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} value={draft} placeholder={placeholder} aria-label={placeholder} readOnly={disabled || busy} onChange={(event) => onDraftChange(event.currentTarget.value)} onKeyDown={handleKeyDown} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} autosize minRows={1} maxRows={6} />
-        <ActionIcon className="pwa-composer-send" data-testid="chat-first-send" variant="filled" type="submit" disabled={!canSend} aria-label={t.composer.send} title={t.composer.send}><ArrowUp size={20} /></ActionIcon>
-      </div>
-    </div>
-  </form>;
 }

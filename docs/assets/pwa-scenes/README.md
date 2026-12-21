@@ -23,7 +23,7 @@
 | 场景 | 桌面 | 手机触屏 |
 | --- | --- | --- |
 | 新会话 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
-| 新会话工作区 | [主工作区与已有工作树](devices/desktop-worktree-picker.png) | [使用中的工作树禁选（深色）](devices/mobile-worktree-picker.png) |
+| 新会话工作区 | [主工作区与已有工作树](devices/desktop-worktree-picker.png) | [使用中的工作树可选（深色）](devices/mobile-worktree-picker.png) |
 | 新建工作树 | [高级选项与自定义分支](devices/desktop-worktree-create.png) | [指定提交与初始化确认（深色）](devices/mobile-worktree-create.png) |
 | 新会话项目目录 | [项目模型列表与思考滑杆](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
 | 项目默认不可用 | [禁发并暂时隐藏草稿](devices/desktop-project-default-unavailable.png) | [保留草稿与切换入口（深色、特大字号）](devices/mobile-project-default-unavailable.png) |
@@ -31,7 +31,7 @@
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
 | 首发附件 | [启动中可逐件移除附件](devices/desktop-first-message-attachments.png) | [窄屏首发附件](devices/mobile-first-message-attachments.png) |
 | 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
-| 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [在线会话操作菜单与外焦点框](devices/desktop-session-actions-menu.png) | [在线与离线会话](devices/mobile-cross-device-navigation.png) |
+| 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [会话菜单仅提供重命名与外焦点框](devices/desktop-session-actions-menu.png) | [统一会话列表](devices/mobile-cross-device-navigation.png) |
 | 会话命名 | [重命名在线会话](devices/desktop-rename-session.png) | [重命名在线会话](devices/mobile-rename-session.png) |
 | 按电脑筛选 | [全部电脑面板](devices/desktop-computer-management.png) · [单选与取消筛选](devices/desktop-computer-selected.png) · [只列出一台电脑的会话](devices/desktop-computer-filter.png) | [筛选与管理抽屉](devices/mobile-computer-management.png) · [筛选后保留导航](devices/mobile-computer-filter.png) |
 | 筛选离线电脑后新建 | [提示另选在线电脑](devices/desktop-filter-offline-new.png) | [另选在线电脑前禁发](devices/mobile-filter-offline-new.png) |
@@ -69,10 +69,10 @@
 | 运行中的过程组 | [默认折叠与并行工具](session/desktop-running-process-collapsed.png) · [手动展开思考预览](session/desktop-running-thinking-expanded.png) | [默认折叠与并行工具](session/mobile-running-process-collapsed.png) · [手动展开与左缘渐隐](session/mobile-running-thinking-expanded.png) |
 | 断线与离线历史 | [Relay 重连与草稿保留](session/desktop-relay-reconnecting.png) · [当前电脑断线，状态卡保留高度](session/desktop-computer-disconnected.png) · [电脑离线时阅读本地记录](session/desktop-offline-session-reading.png) · [本地暂无历史缓存](session/desktop-offline-no-cache.png) | [网络不可用与草稿保留](session/mobile-network-offline.png) |
 | 正文缓存已回收 | [电脑离线时保留入口与回读提示](session/desktop-evicted-offline.png) | [离线时不可恢复（深色）](session/mobile-evicted-offline.png) |
-| 已停止的受管会话 | [本地历史与恢复入口](session/desktop-stopped-resumable.png) · [读取失败时可重试](session/desktop-history-retry.png) | [无缓存时从电脑回读（深色）](session/mobile-stopped-resumable.png) · [读取失败时可重试（深色）](session/mobile-history-retry.png) |
-| 停止实例在途 | [保留对话、暂禁恢复](session/desktop-stopping-instance.png) | [隐藏会话状态入口](session/mobile-stopping-instance.png) |
-| 恢复会话在途 | [保留历史并显示恢复进度](session/desktop-resuming-session.png) | [隐藏停止徽标和恢复按钮](session/mobile-resuming-session.png) |
-| 恢复会话后的未发送草稿 | [取回后在输入框继续编辑](session/desktop-retrieved-resume-draft.png) | [显示「取回草稿」入口](session/mobile-retrieve-resume-draft.png) |
+| 已停止的受管会话 | [阅读本地历史并可直接输入](session/desktop-stopped-resumable.png) · [读取失败时可重试](session/desktop-history-retry.png) | [回读电脑历史并可直接输入（深色）](session/mobile-stopped-resumable.png) · [读取失败时可重试（深色）](session/mobile-history-retry.png) |
+| 已停止会话的待发附件 | [选本地附件与编辑草稿，不唤醒实例](session/desktop-stopped-session-attachments.png) | [窄屏预览待发附件，不上传（深色）](session/mobile-stopped-session-attachments.png) |
+| 发送时按需恢复 | [发送后保留历史并显示等待进度](session/desktop-resuming-session.png) | [窄屏等待恢复，不提供实例操作（深色）](session/mobile-resuming-session.png) |
+| 运行实例换代 | [同一会话保留正文和未发草稿](session/desktop-runtime-replaced-draft.png) | [窄屏保留未发草稿及本地附件（深色）](session/mobile-runtime-replaced-draft.png) |
 | 预计排队的附件 | [本窗口上传与下一条草稿](session/desktop-queue-upload.png) | [窄屏排队区上传](session/mobile-queue-upload.png) |
 | 图片上传 | [图片缩略图与上传进度（深色、大字号）](session/desktop-image-upload.png) | [窄屏图片上传进度](session/mobile-image-upload.png) |
 | 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |

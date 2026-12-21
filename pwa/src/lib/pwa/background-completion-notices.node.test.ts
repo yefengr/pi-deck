@@ -1,165 +1,150 @@
 import { expect, test } from "vitest";
+import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import { workspaceSessionKey } from "./active-selection-keys";
 import { BackgroundCompletionNotices, type BackgroundCompletionInput } from "./background-completion-notices";
+import type { UnifiedSession } from "./unified-sessions";
 
-type Endpoint = BackgroundCompletionInput["endpoints"][number];
+const devices = [{ deviceId: "a" }, { deviceId: "b" }];
+const ownerId = "owner";
+const key = workspaceSessionKey("a", "slot", "native-a");
 
-function endpoint(working = false, overrides: Partial<Endpoint> = {}): Endpoint {
-  return { id: "device-a:pi-a", deviceId: "device-a", endpointId: "pi-a", runtimeInstanceId: "runtime-a", working, online: true, ...overrides };
+function row(working: boolean | undefined, { device = "a", endpoint = "slot", runtime = "runtime-a", session = "native-a", verified = true, discover = true } = {}): UnifiedSession {
+  return {
+    key: workspaceSessionKey(device, endpoint, verified ? session : undefined), deviceId: device, endpointId: endpoint,
+    title: "Session", liveness: discover ? "online" : "stopped", working: working === true,
+    canResume: false, completedUnseen: false, liveReady: false, hasLocalHistory: false,
+    ...(verified ? { slotId: endpoint, sessionId: session, slot: { slot_id: endpoint, session_id: session, project_id: "project", state: discover ? "ready" : "stopped", runtime_instance_id: discover ? runtime : undefined } } : {}),
+    ...(discover ? { endpoint: { endpoint_id: endpoint, runtime_instance_id: runtime, metadata: { name: "Session", working } } } : {}),
+  };
+}
+
+function end(group: string, sequence: number, session = "native-a"): Extract<TimelineEvent, { kind: "run_end" }> {
+  return { kind: "run_end", event_id: `end-${group}`, group_id: group, event_seq: sequence, session_id: session, leaf_id: null, timestamp: sequence, status: "complete" };
 }
 
 function observer() {
   const notices = new BackgroundCompletionNotices();
-  let input: BackgroundCompletionInput = {
-    devices: [{ deviceId: "device-a" }, { deviceId: "device-b" }],
-    endpoints: [], snapshotDeviceIds: ["device-a", "device-b"], viewingEndpoint: null,
+  const update = (sessions: readonly UnifiedSession[] = [], scope: Partial<BackgroundCompletionInput> = {}) => {
+    notices.update({ ownerId, devices, sessions, ...scope });
+    return notices.getSnapshot();
   };
-  return (changes: Partial<BackgroundCompletionInput> = {}) => {
-    input = { ...input, ...changes };
-    return notices.update(input);
-  };
+  return { notices, update, snapshot: notices.getSnapshot };
 }
 
-function completedObserver() {
-  const update = observer();
-  update({ endpoints: [endpoint(true)] });
-  expect([...update({ endpoints: [endpoint()] })]).toEqual(["pi-a"]);
-  return update;
-}
-
-test("only a previously observed background working-to-idle transition creates a reminder", () => {
-  const update = observer();
-  expect(update({ endpoints: [endpoint()] }).size).toBe(0);
-  expect(update({ endpoints: [endpoint(true)] }).size).toBe(0);
-  const completed = update({ endpoints: [endpoint()] });
-  expect([...completed]).toEqual(["pi-a"]);
-  expect(update()).toBe(completed);
+test("only the same observed live runtime going from explicitly working to idle counts as discovery completion", () => {
+  const { update } = observer();
+  expect(update([row(false)]).completedSessionKeys.size).toBe(0);
+  expect(update([row(true)]).completedSessionKeys.size).toBe(0);
+  expect(update([row(undefined)]).completedSessionKeys.size).toBe(0);
+  expect(update([]).completedSessionKeys.size).toBe(0);
+  const completed = update([row(false)]);
+  expect(completed.completedSessionKeys).toEqual(new Set([key]));
+  expect(update([row(false)])).toBe(completed);
 });
 
-test("does not mark the currently viewed live Pi, but still marks another Pi", () => {
-  const update = observer();
-  const other = { id: "device-a:pi-b", endpointId: "pi-b", runtimeInstanceId: "runtime-b" };
-  update({ endpoints: [endpoint(true), endpoint(true, other)], viewingEndpoint: endpoint() });
-  expect([...update({ endpoints: [endpoint(), endpoint(false, other)] })]).toEqual(["pi-b"]);
+test("absence, stopped state and a new generation do not manufacture a completion from a working runtime", () => {
+  const { update } = observer();
+  update([row(true)]);
+  expect(update([row(false, { discover: false })]).completedDeviceIds.size).toBe(0);
+  expect(update([row(false, { runtime: "runtime-b" })]).completedDeviceIds.size).toBe(0);
 });
 
-test("opening the matching live instance clears its reminder, while history viewing does not", () => {
-  const update = completedObserver();
-  expect([...update({ viewingEndpoint: null })]).toEqual(["pi-a"]);
-  expect(update({ viewingEndpoint: endpoint() }).size).toBe(0);
-  expect(update({ viewingEndpoint: null }).size).toBe(0);
+test("the native reminder survives loss of discovery, same-native replacement, and a different session in the slot", () => {
+  const { update } = observer();
+  update([row(true)]);
+  expect(update([row(false)]).completedSessionKeys).toEqual(new Set([key]));
+  expect(update().completedSessionKeys).toEqual(new Set([key]));
+  expect(update([row(false, { runtime: "runtime-b" })]).completedSessionKeys).toEqual(new Set([key]));
+  expect(update([row(false, { runtime: "runtime-c", session: "native-b" })]).completedSessionKeys).toEqual(new Set([key]));
 });
 
-test("viewing another device or runtime does not acknowledge a reminder", () => {
-  const update = completedObserver();
-  expect([...update({ viewingEndpoint: endpoint(false, { deviceId: "device-b" }) })]).toEqual(["pi-a"]);
-  expect([...update({ viewingEndpoint: endpoint(false, { runtimeInstanceId: "another-runtime" }) })]).toEqual(["pi-a"]);
+test("uses real run_end evidence for a live completion even if discovery never showed it working", () => {
+  const { notices, update, snapshot } = observer();
+  update([row(false)]);
+  notices.noteReply(key, end("run", 2, "other-session"));
+  expect(snapshot().completedSessionKeys.size).toBe(0);
+  const actual = end("run", 2);
+  notices.noteReply(key, actual);
+  expect(snapshot().completedSessionKeys).toEqual(new Set([key]));
+  expect(notices.matchingEnd(key, [end("old", 1)])).toBeUndefined();
+  expect(notices.matchingEnd(key, [actual])).toBe(actual);
+  notices.acknowledge(key, actual);
+  notices.noteReply(key, actual);
+  expect(snapshot().completedSessionKeys.size).toBe(0);
 });
 
-test("starting another run preserves an existing completion reminder", () => {
-  const update = completedObserver();
-  expect([...update({ endpoints: [endpoint(true)] })]).toEqual(["pi-a"]);
-  expect([...update({ endpoints: [endpoint()] })]).toEqual(["pi-a"]);
+test("late idle after a live reply was seen is not a second reminder for the same turn", () => {
+  const { notices, update } = observer();
+  const ended = end("run", 2);
+  update([row(true)]);
+  notices.noteReply(key, ended);
+  notices.acknowledge(key, ended);
+  expect(update([row(false)]).completedSessionKeys.size).toBe(0);
+  update([row(true)]);
+  expect(update([row(false)]).completedSessionKeys).toEqual(new Set([key]));
 });
 
-test("a temporary relay disconnect preserves unread completions without retaining online presence", () => {
-  const update = completedObserver();
-  expect([...update({ endpoints: [], snapshotDeviceIds: [] })]).toEqual(["pi-a"]);
-  expect([...update({ endpoints: [endpoint()], snapshotDeviceIds: ["device-a"] })]).toEqual(["pi-a"]);
+test("a background completion observed without list_slots binds only to the same discovery generation", () => {
+  const { notices, update, snapshot } = observer();
+  const provisionalKey = workspaceSessionKey("a", "slot");
+  update([row(true, { verified: false })]);
+  expect(update([row(false, { verified: false })]).completedSessionKeys).toEqual(new Set([provisionalKey]));
+  expect(update([row(false, { runtime: "other-runtime", verified: false })]).completedSessionKeys.size).toBe(0);
+  expect(update([row(false, { runtime: "other-runtime", session: "native-b" })]).completedDeviceIds).toEqual(new Set(["a"]));
+  expect(notices.matchingEnd(workspaceSessionKey("a", "slot", "native-b"), [end("other", 2, "native-b")])).toBeUndefined();
+  expect(update([row(false)]).completedSessionKeys).toEqual(new Set([key]));
+  const verifiedEnd = end("run", 2);
+  expect(notices.matchingEnd(key, [verifiedEnd])).toBe(verifiedEnd);
+  notices.acknowledge(key, verifiedEnd);
+  expect(snapshot().completedDeviceIds.size).toBe(0);
 });
 
-test("aggregates unread completions per wire device across computers and disconnects", () => {
-  const notices = new BackgroundCompletionNotices();
-  const devices = [{ deviceId: "device-a" }, { deviceId: "device-b" }];
-  const base = { devices, snapshotDeviceIds: ["device-a", "device-b"], viewingEndpoint: null };
-  const other = (working: boolean) => endpoint(working, { id: "device-b:pi-b", deviceId: "device-b", endpointId: "pi-b", runtimeInstanceId: "runtime-b" });
-  notices.update({ ...base, endpoints: [endpoint(true), other(true)] });
-  notices.update({ ...base, endpoints: [endpoint(), other(false)] });
-  expect([...notices.getCompletedDeviceIds()]).toEqual(["device-a", "device-b"]);
-  // 断线时 endpoints 为空，不能由实时注册表反推完成电脑。
-  notices.update({ ...base, endpoints: [], snapshotDeviceIds: [] });
-  expect([...notices.getCompletedDeviceIds()]).toEqual(["device-a", "device-b"]);
+test("binding an unverified discovery row does not overwrite an exact reply already received for that session", () => {
+  const { notices, update, snapshot } = observer();
+  const actual = end("run", 2);
+  update([row(true, { verified: false })]);
+  notices.noteReply(key, actual);
+  update([row(false)]);
+  expect(notices.matchingEnd(key, [actual])).toBe(actual);
+  notices.acknowledge(key, actual);
+  expect(snapshot().completedDeviceIds.size).toBe(0);
 });
 
-test("acknowledging one Pi keeps its computer marked while another Pi on it is unread", () => {
-  const notices = new BackgroundCompletionNotices();
-  const base = { devices: [{ deviceId: "device-a" }], snapshotDeviceIds: ["device-a"], viewingEndpoint: null };
-  const piA = endpoint();
-  const piB = endpoint(false, { id: "device-a:pi-b", endpointId: "pi-b", runtimeInstanceId: "runtime-b" });
-  notices.update({ ...base, endpoints: [endpoint(true), endpoint(true, { id: "device-a:pi-b", endpointId: "pi-b", runtimeInstanceId: "runtime-b" })] });
-  expect([...notices.update({ ...base, endpoints: [piA, piB] })]).toEqual(["pi-a", "pi-b"]);
-  expect([...notices.getCompletedDeviceIds()]).toEqual(["device-a"]);
-  expect(notices.update({ ...base, endpoints: [piA, piB], viewingEndpoint: piA }).size).toBe(1);
-  expect([...notices.getCompletedDeviceIds()]).toEqual(["device-a"]);
-  expect(notices.update({ ...base, endpoints: [piA, piB], viewingEndpoint: piB }).size).toBe(0);
-  expect(notices.getCompletedDeviceIds().size).toBe(0);
+test("a fresh live end supersedes older evidence when a verified branch change resets the ordinal", () => {
+  const { notices, update } = observer();
+  update([row(false)]);
+  notices.noteReply(key, end("old-branch", 50));
+  const current = end("new-branch", 2);
+  notices.noteReply(key, current);
+  expect(notices.matchingEnd(key, [current])).toBe(current);
 });
 
-test("runtime replacement and unpairing clear the computer completion mark", () => {
-  const notices = new BackgroundCompletionNotices();
-  const base = { devices: [{ deviceId: "device-a" }], snapshotDeviceIds: ["device-a"], viewingEndpoint: null };
-  notices.update({ ...base, endpoints: [endpoint(true)] });
-  notices.update({ ...base, endpoints: [endpoint()] });
-  expect([...notices.getCompletedDeviceIds()]).toEqual(["device-a"]);
-  notices.update({ ...base, endpoints: [endpoint(false, { runtimeInstanceId: "runtime-new" })] });
-  expect(notices.getCompletedDeviceIds().size).toBe(0);
-  notices.update({ ...base, endpoints: [endpoint(true, { runtimeInstanceId: "runtime-new" })] });
-  notices.update({ ...base, endpoints: [endpoint(false, { runtimeInstanceId: "runtime-new" })] });
-  expect([...notices.getCompletedDeviceIds()]).toEqual(["device-a"]);
-  notices.update({ ...base, devices: [], endpoints: [], snapshotDeviceIds: [] });
-  expect(notices.getCompletedDeviceIds().size).toBe(0);
+test("a discovery-only transition cannot use a known older end or a newer unfinished reply as proof of completion", () => {
+  const { notices, update } = observer();
+  const previous = end("prior", 2);
+  const current = end("new", 4);
+  const newReply: TimelineEvent = { ...current, kind: "assistant", status: "complete", event_id: "reply-new", event_seq: 3, blocks: [{ type: "text", text: "New output" }] };
+  update([row(true)]);
+  notices.matchingEnd(key, [previous]);
+  update([row(false)]);
+  expect(notices.matchingEnd(key, [previous])).toBeUndefined();
+  expect(notices.matchingEnd(key, [previous, newReply])).toBeUndefined();
+  expect(notices.matchingEnd(key, [previous, newReply, current])).toBe(current);
 });
 
-test("the same instance finishing during a disconnect creates a completion on reconnect", () => {
-  const update = observer();
-  update({ endpoints: [endpoint(true)] });
-  expect(update({ endpoints: [], snapshotDeviceIds: [] }).size).toBe(0);
-  expect([...update({ endpoints: [endpoint()], snapshotDeviceIds: ["device-a"] })]).toEqual(["pi-a"]);
-});
-
-test("reconnecting to an initially idle Pi does not invent an unseen run", () => {
-  const update = observer();
-  update({ endpoints: [endpoint()] });
-  update({ endpoints: [], snapshotDeviceIds: [] });
-  expect(update({ endpoints: [endpoint()], snapshotDeviceIds: ["device-a"] }).size).toBe(0);
-});
-
-test.each([true, false])("a new runtime inherits neither the old working state nor its reminder (working=%s)", working => {
-  const update = working ? observer() : completedObserver();
-  if (working) update({ endpoints: [endpoint(true)] });
-  update({ endpoints: [], snapshotDeviceIds: [] });
-  expect(update({ endpoints: [endpoint(false, { runtimeInstanceId: "runtime-new" })], snapshotDeviceIds: ["device-a"] }).size).toBe(0);
-});
-
-test("a live runtime replacement clears the previous instance's reminder", () => {
-  const update = completedObserver();
-  expect(update({ endpoints: [endpoint(false, { runtimeInstanceId: "runtime-new" })] }).size).toBe(0);
-});
-
-test("only the corresponding device's authoritative snapshot can remove a missing Pi", () => {
-  const update = completedObserver();
-  update({ endpoints: [], snapshotDeviceIds: [] });
-  const other = endpoint(false, { id: "device-b:pi-b", deviceId: "device-b", endpointId: "pi-b", runtimeInstanceId: "runtime-b" });
-  expect([...update({ endpoints: [other], snapshotDeviceIds: ["device-b"] })]).toEqual(["pi-a"]);
-  expect(update({ snapshotDeviceIds: ["device-a", "device-b"] }).size).toBe(0);
-  expect(update({ endpoints: [endpoint(), other] }).size).toBe(0);
-});
-
-test("confirmed endpoint removal drops both the reminder and the old working state", () => {
-  const update = completedObserver();
-  expect(update({ endpoints: [] }).size).toBe(0);
-  update({ endpoints: [endpoint(true)] });
-  update({ endpoints: [] });
-  expect(update({ endpoints: [endpoint()] }).size).toBe(0);
-});
-
-test("unpairing removes retained reminders even before a new registry snapshot", () => {
-  const update = completedObserver();
-  update({ endpoints: [], snapshotDeviceIds: [] });
-  expect(update({ devices: [{ deviceId: "device-b" }] }).size).toBe(0);
-  expect(update({ endpoints: [endpoint()] }).size).toBe(0);
-});
-
-test("a new page starts without the previous page's reminders", () => {
-  completedObserver();
-  expect(observer()({ endpoints: [endpoint()] }).size).toBe(0);
+test("device summary deduplicates native completions and clears only for seen, unpaired or changed owner", () => {
+  const { notices, update, snapshot } = observer();
+  const other = workspaceSessionKey("a", "other-slot", "native-b");
+  const computerB = workspaceSessionKey("b", "slot", "native-a");
+  const aEnd = end("one", 2);
+  update();
+  notices.noteReply(key, aEnd);
+  notices.noteReply(other, end("two", 2, "native-b"));
+  notices.noteReply(computerB, end("three", 2));
+  expect(snapshot().completedDeviceIds).toEqual(new Set(["a", "b"]));
+  notices.acknowledge(key, aEnd);
+  expect(snapshot().completedDeviceIds).toEqual(new Set(["a", "b"]));
+  expect(update([], { devices: [devices[0]!] }).completedDeviceIds).toEqual(new Set(["a"]));
+  expect(update([], { ownerId: "new-owner" }).completedSessionKeys.size).toBe(0);
+  expect(update([], { ownerId }).completedSessionKeys.size).toBe(0);
 });

@@ -3,7 +3,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AttachmentDescriptor } from '@pi-deck/protocol/session';
-import { defaultAttachmentRoot, safeAttachmentFileName } from '../attachments/storage-path.js';
+import { safeAttachmentFileName } from '../attachments/storage-path.js';
 import { attachmentRecords } from '../timeline/attachment_content.js';
 
 export type AttachmentSource = { sourcePath: string; fileName: string; byteLength: number; sha256: string };
@@ -40,15 +40,16 @@ async function exists(path: string): Promise<boolean> {
 export class AttachmentSourceResolver {
   private readonly paths = new Map<string, string>();
 
-  constructor(private readonly root: string = defaultAttachmentRoot()) {}
+  constructor(private readonly root: string) {}
 
   async resolve(manager: SessionManager, attachmentId: string): Promise<AttachmentSource | null> {
     if (!SAFE_ID.test(attachmentId)) return null;
     const descriptor = branchAttachment(manager, attachmentId);
     if (!descriptor) return null;
-    const sourcePath = this.cached(attachmentId) ?? await this.locate(manager.getSessionId(), descriptor);
+    const key = JSON.stringify([manager.getSessionId(), attachmentId, descriptor.file_name, descriptor.sha256]);
+    const sourcePath = this.cached(key) ?? await this.locate(manager.getSessionId(), descriptor);
     if (!sourcePath) return null;
-    this.remember(attachmentId, sourcePath);
+    this.remember(key, sourcePath);
     return { sourcePath, fileName: descriptor.file_name, byteLength: descriptor.byte_length, sha256: descriptor.sha256 };
   }
 
@@ -70,8 +71,9 @@ export class AttachmentSourceResolver {
     let root: string;
     let entries: string[];
     try {
-      // 读取器要求规范路径；home 下存在链接时也要与 realpath 一致。
+      // data root 已规范化，拒绝把整个附件目录改指别处。
       root = await realpath(this.root);
+      if (root !== this.root) return null;
       entries = await readdir(root);
     } catch { return null; }
     const id = descriptor.attachment_id;

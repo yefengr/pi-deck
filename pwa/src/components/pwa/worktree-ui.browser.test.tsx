@@ -2,7 +2,7 @@ import { useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { WorktreeCreate, WorktreePage, WorktreeSummary } from "@pi-deck/protocol/control";
-import { ControlClientError, type ControlClient } from "@/lib/control/control-client";
+import { ControlClientError, ControlResponseError, type ControlClient } from "@/lib/control/control-client";
 import { setLanguagePreference } from "@/lib/i18n";
 import { renderPwa } from "@/test/browser/render";
 import { ComposerOverlayProvider } from "./composer-overlay";
@@ -48,16 +48,17 @@ async function openCreate() {
   await page.getByRole("textbox", { name: "工作树名称" }).fill("pwa-search");
 }
 
-test("第三选择器分页、禁用占用目标，选中工作树不提交首条消息", async () => {
-  const listWorktrees = vi.fn(async (_id: string, cursor?: string) => cursor ? { items: [idle] } : { items: [busy], next_cursor: "next" });
+test("第三选择器分页、允许选中使用中的工作树，不提交首条消息", async () => {
+  const unavailable = { ...idle, status: "unavailable" as const };
+  const listWorktrees = vi.fn(async (_id: string, cursor?: string) => cursor ? { items: [unavailable] } : { items: [busy], next_cursor: "next" });
   const change = vi.fn();
   const submit = vi.fn();
   await renderPicker(control({ listWorktrees }), change, submit);
   await button("主工作区").click();
-  await expect.element(page.getByRole("menuitem", { name: /pwa-queue.*使用中/ })).toBeDisabled();
-  await page.getByRole("menuitem", { name: /pwa-type/ }).click();
+  await expect.element(page.getByRole("menuitem", { name: /pwa-type.*不可用/ })).toBeDisabled();
+  await page.getByRole("menuitem", { name: /pwa-queue.*使用中/ }).click();
   expect(listWorktrees).toHaveBeenLastCalledWith(projectId, "next");
-  expect(change).toHaveBeenCalledExactlyOnceWith(idle);
+  expect(change).toHaveBeenCalledExactlyOnceWith(busy);
   expect(submit).not.toHaveBeenCalled();
 });
 
@@ -105,6 +106,21 @@ test.each(modes)("高级创建 %s 只提交该方式的字段", async (mode, fie
   await create().click();
   await expect.element(dialog()).not.toBeInTheDocument();
   expect(createWorktree).toHaveBeenCalledExactlyOnceWith(projectId, { name: "pwa-search", mode, ...fields });
+});
+
+test.each(["busy", "unavailable"] as const)("创建回执为 %s 时只拒绝不可用工作树", async (status) => {
+  const created = { ...idle, name: "pwa-search", status };
+  const change = vi.fn();
+  await renderPicker(control({ createWorktree: async () => created }), change);
+  await openCreate();
+  await create().click();
+  if (status === "unavailable") {
+    await expect.element(dialog().getByRole("alert")).toHaveTextContent(/当前无法选中/);
+    expect(change).not.toHaveBeenCalled();
+    return;
+  }
+  await expect.element(dialog()).not.toBeInTheDocument();
+  expect(change).toHaveBeenCalledExactlyOnceWith(created);
 });
 
 test("创建回执未知时表单不重发、不选择、不泄露宿主错误", async () => {
@@ -186,8 +202,8 @@ test.each([false, true])("管理页按身份展示关联会话，删除本地分
   expect(listWorktrees).toHaveBeenCalledTimes(2);
 });
 
-test("使用中、有改动、不可用及 Git 锁定禁删；分离 HEAD 不提供分支开关", async () => {
-  const blocked = [busy, { ...idle, status: "dirty" as const }, { ...idle, status: "unavailable" as const }, { ...idle, locked: true }].map((tree, i) => ({ ...tree, name: `blocked-${i}`, worktree_id: `${i}`.repeat(64) }));
+test("有改动、不可用及 Git 锁定禁删；分离 HEAD 不提供分支开关", async () => {
+  const blocked = [{ ...busy, locked: true }, { ...idle, status: "dirty" as const }, { ...idle, status: "unavailable" as const }, { ...idle, locked: true }].map((tree, i) => ({ ...tree, name: `blocked-${i}`, worktree_id: `${i}`.repeat(64) }));
   const tree = { ...idle, branch: undefined };
   await renderManagement(control({ listWorktrees: async () => ({ items: [...blocked, tree] }) }));
   for (const item of blocked) {
@@ -197,6 +213,23 @@ test("使用中、有改动、不可用及 Git 锁定禁删；分离 HEAD 不提
   await openRemove();
   await expect.element(dialog().getByRole("checkbox")).not.toBeInTheDocument();
   await expect.element(dialog().getByText(/没有关联分支/)).toBeVisible();
+});
+
+test("使用中的干净工作树可明确确认删除，只提交一次并显示 Host 的占用结论", async () => {
+  const tree = { ...busy, name: idle.name };
+  const listWorktrees = vi.fn(async () => ({ items: [tree] }));
+  const removeWorktree = vi.fn(async () => { throw new ControlResponseError("slot_active", "/secret/path"); });
+  const onRemoved = vi.fn();
+  await renderManagement(control({ listWorktrees, removeWorktree }), onRemoved);
+  await openRemove();
+  expect(removeWorktree).not.toHaveBeenCalled();
+  await confirm("删除工作树").click();
+  await expect.element(dialog()).not.toBeInTheDocument();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("工作树正在使用中。");
+  expect(document.body.textContent).not.toContain("/secret/path");
+  expect(removeWorktree).toHaveBeenCalledExactlyOnceWith(projectId, tree, false);
+  expect(onRemoved).not.toHaveBeenCalled();
+  expect(listWorktrees).toHaveBeenCalledTimes(2);
 });
 
 test("管理页跨项目分页；前台重查发现 HEAD 变化时撤回删除确认", async () => {

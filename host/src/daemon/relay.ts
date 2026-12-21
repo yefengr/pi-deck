@@ -289,7 +289,7 @@ export class RelayLink {
       try {
         if (!this.registerPush(gen, route, request)) throw new DeckError('capacity');
         return this.ctx.supervisor.session(route.target.endpoint_id, route.target.runtime_instance_id, {
-          ownerId: route.source_owner_id, ct: route.ct, trafficClass: route.traffic_class,
+          ownerId: route.source_owner_id, ct: route.ct, trafficClass: route.traffic_class, heartbeat: request.type === 'ping',
           onOutput: (ct) => this.output(gen, route, permit, outputClass ?? 'normal', ct),
         });
       } catch (error) {

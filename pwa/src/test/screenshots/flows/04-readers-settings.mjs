@@ -39,7 +39,7 @@ export async function runReadersSettings({ page, url, layout, step }) {
     await expectFrames("control", "responses", "device_state", "list_projects_result", "list_slots_result");
     await expectFrames("session", "requests", "session_hello");
     await expectFrames("session", "responses", "session_ready", "session_history_chunk", "retry_state");
-    expect((await audit()).session.requests.tool_details_open).toBeUndefined();
+    expect((await audit()).sessionResource.requests.tool_details_open).toBeUndefined();
     expect(await page.evaluate(() => ({
       coarse: matchMedia("(pointer: coarse)").matches,
       hover: matchMedia("(hover: hover)").matches,
@@ -52,14 +52,17 @@ export async function runReadersSettings({ page, url, layout, step }) {
     await action(toggle);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(main.locator(".pwa-tool-action")).toBeVisible();
+    expect((await audit()).sessionResource.requests.tool_details_open).toBeUndefined();
   });
   await step("按需获取工具详情并打开阅读器", async () => {
     await action(main.locator(".pwa-tool-action"));
     await expect(toolReader).toBeVisible();
     await expect(toolReader).toHaveAttribute("aria-busy", "false");
     await expect(toolReader).toContainText(DEMO_TOOL_MARKER);
-    await expectFrames("session", "requests", "tool_details_open");
-    await expectFrames("session", "responses", "tool_details_chunk");
+    await expectFrames("control", "requests", "session_resource");
+    await expectFrames("control", "responses", "session_resource_result", "session_resource_event");
+    await expectFrames("sessionResource", "requests", "tool_details_open");
+    await expectFrames("sessionResource", "events", "tool_details_chunk");
   });
   if (!mobile) await step("分屏时临时查看会话状态", async () => {
     await expect(root).toHaveAttribute("data-reader-split", "true");
@@ -86,8 +89,8 @@ export async function runReadersSettings({ page, url, layout, step }) {
     await expect(image).toHaveAttribute("src", /^blob:/);
     await expect.poll(() => image.evaluate((element) => [element.naturalWidth, element.naturalHeight])).toEqual([800, 500]);
     await expect(fileReader).not.toHaveAttribute("data-pwa-moving", "true");
-    await expectFrames("session", "requests", "file_open", "file_read");
-    await expectFrames("session", "responses", "file_opened", "file_chunk");
+    await expectFrames("sessionResource", "requests", "file_open", "file_read", "file_close");
+    await expectFrames("sessionResource", "responses", "file_opened", "file_chunk", "file_closed");
   });
   await step("放大图片到 150%", async () => {
     await action(fileReader.getByRole("button", { name: "放大", exact: true }));
@@ -153,8 +156,20 @@ export async function runReadersSettings({ page, url, layout, step }) {
     await expect.poll(async () => (await audit()).session.responses.session_ready).toBeGreaterThanOrEqual(2);
   });
   const protocol = await audit();
-  expect(protocol.session.requests.tool_details_open).toBe(1);
-  expect(protocol.session.responses.tool_details_chunk).toBe(1);
+  const { requests, responses, events } = protocol.sessionResource;
+  const sum = (counts) => Object.values(counts).reduce((total, count) => total + count, 0);
+  expect(requests.tool_details_open).toBe(1);
+  expect(events).toEqual({ tool_details_chunk: 1 });
+  expect(responses.file_opened).toBe(requests.file_open);
+  expect(responses.file_chunk).toBe(requests.file_read);
+  expect(responses.file_closed).toBe(requests.file_close);
+  expect(responses.file_error).toBeUndefined();
+  expect(protocol.control.requests.session_resource).toBe(sum(requests));
+  expect(protocol.control.responses.session_resource_result).toBe(sum(requests));
+  expect(protocol.control.responses.session_resource_event).toBe(sum(events));
+  for (const counts of Object.values(protocol.session)) {
+    expect(Object.keys(counts).filter((type) => /^(file_|tool_details_)/.test(type))).toEqual([]);
+  }
   expect(protocol.errors).toEqual([]);
   return protocol;
 }

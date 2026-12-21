@@ -3,8 +3,14 @@ import { getMessages } from "@/lib/i18n";
 import { attachmentTargetKey, type AttachmentComposer } from "./attachment-composer";
 import type { OperationNotificationController } from "./operation-notifications";
 import { handoffDraftText, type SessionDraftHandoff } from "./session-draft-handoff";
-import { matchesStopTarget, type StopTarget } from "./session-stop-projection";
+import { sessionDraftKey } from "./session-draft-key";
 import type { TimelineScope } from "./timeline-runtime";
+
+type TransitionTarget = Pick<TimelineScope, "deviceId" | "endpointId" | "runtimeInstanceId"> & { sessionId?: string };
+function matchesSource(source: TimelineScope, target: TransitionTarget) {
+  return source.deviceId === target.deviceId && source.endpointId === target.endpointId && source.runtimeInstanceId === target.runtimeInstanceId
+    && (target.sessionId === undefined || source.sessionId === target.sessionId);
+}
 
 type Completed = Extract<WorkspaceSwitchFrame, { status: "completed" }>;
 type Receipt = {
@@ -15,7 +21,7 @@ type Receipt = {
   confirmed?: boolean;
 };
 type Drafts = Readonly<Record<string, string>>;
-const key = (scope: TimelineScope) => JSON.stringify([scope.deviceId, scope.endpointId, scope.runtimeInstanceId, scope.sessionId]);
+const key = (scope: TimelineScope) => sessionDraftKey(scope.deviceId, scope.endpointId, scope.sessionId);
 
 /** 只跟踪当前页面的一次真实换代。completed 不是握手，也不能用来投递或重放任何命令。 */
 export class WorkspaceTransition {
@@ -27,8 +33,8 @@ export class WorkspaceTransition {
     notify: OperationNotificationController["notify"];
   }) {}
 
-  blocks(target: StopTarget) {
-    return !!this.started && matchesStopTarget(this.started.source, target);
+  blocks(target: TransitionTarget) {
+    return !!this.started && matchesSource(this.started.source, target);
   }
 
   disconnect(preserveReplacement = false) {
@@ -38,19 +44,20 @@ export class WorkspaceTransition {
     this.ui.busy(false);
   }
 
-  receive(frame: WorkspaceSwitchFrame, endpoint: StopTarget, scope: TimelineScope | null, files: AttachmentComposer,
+  receive(frame: WorkspaceSwitchFrame, endpoint: TransitionTarget, scope: TimelineScope | null, files: AttachmentComposer,
     drafts: Drafts, versions: ReadonlyMap<string, number>) {
     const receipt = this.receipt;
     if (frame.status === "completed" && frame.continuation) {
       // 续跑可能早于新握手，也可能晚于它。它不能单独发起换代。
-      if (!receipt || !matchesStopTarget(receipt.source, endpoint) || receipt.frame.operation_id !== frame.operation_id ||
+      if (!receipt || !matchesSource(receipt.source, endpoint) || receipt.frame.operation_id !== frame.operation_id ||
           receipt.frame.session_id !== frame.session_id || receipt.frame.target_session_id !== frame.target_session_id ||
           receipt.frame.continuation === frame.continuation || receipt.frame.continuation === "failed") return;
       receipt.frame = frame;
       if (receipt.confirmed) this.report(receipt);
       return;
     }
-    if (!scope || !matchesStopTarget(scope, endpoint) || scope.sessionId !== frame.session_id ||
+    if (!scope || !matchesSource(scope, endpoint) || scope.sessionId !== frame.session_id ||
+        (frame.status === "completed" && frame.target_session_id === scope.sessionId) ||
         (this.started && this.started.id !== frame.operation_id) || (receipt && !receipt.confirmed)) return;
     this.receipt = undefined;
     if (frame.status === "failed") {
@@ -68,7 +75,8 @@ export class WorkspaceTransition {
     const sourceKey = key(scope);
     const text = drafts[sourceKey] ?? "";
     const attachments = files.captureIdleDraft();
-    if (!attachments || attachments === "missing-files" || attachments.target !== attachmentTargetKey(scope) ||
+    if (attachments === "missing-files") { next.kept = true; return; }
+    if (!attachments || attachments.target !== attachmentTargetKey(scope) ||
         (!text && !files.snapshot().items.length)) return;
     const target = { ...scope, sessionId: frame.target_session_id };
     next.draft = { handoff: { sourceKey, text, version: versions.get(sourceKey) ?? 0, attachments },
@@ -79,7 +87,7 @@ export class WorkspaceTransition {
     drafts: Drafts, versions: ReadonlyMap<string, number>, commit: (value: Drafts) => void) {
     const receipt = this.receipt;
     if (!receipt || receipt.confirmed || previous !== receipt.source.sessionId || receipt.frame.target_session_id !== scope.sessionId ||
-        receipt.source.selfSenderRef !== scope.selfSenderRef || !matchesStopTarget(receipt.source, { ...scope, sessionId: previous })) {
+        receipt.source.selfSenderRef !== scope.selfSenderRef || !matchesSource(receipt.source, { ...scope, sessionId: previous })) {
       this.disconnect();
       return false;
     }

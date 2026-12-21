@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { decodeControlEvent, RESOURCE_CHUNK_BYTES } from '@pi-deck/protocol/control';
 import { decodeServerFrameV2, encodeServerFrameV2, parseTimelineEventV2 } from '@pi-deck/protocol/session';
 import { identity, withLimit } from '../../relay/test/client.mjs';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
@@ -113,7 +114,7 @@ test('无 credit 的长历史接收方退场；健康 Owner 可对话，原 Owne
   assert.equal(recovered.frames.some((packet) => inner(packet)?.in_reply_to === first.id), false);
 });
 
-test('真实 Worker 的保存工具详情超过 600 KiB 时按分片完整送达并校验摘要', { timeout: 35_000 }, async (t) => {
+test('Daemon 将超过 600 KiB 的原生已保存详情按分片完整送达并校验摘要', { timeout: 35_000 }, async (t) => {
   const f = await fixture(t);
   const project = await f.cli('project', 'add', f.project);
   await f.host();
@@ -159,15 +160,27 @@ test('真实 Worker 的保存工具详情超过 600 KiB 时按分片完整送达
 
   const request = sessionFrame(slot, 'tool_details_open', { channel_id: 'detail', leaf_id: ready.leaf_id,
     group_id: tool.group_id, tool_ref: tool.tool_ref });
-  assert.equal(await session(owner, f, slot, request, { awaitResult: false, trafficClass: 'normal' }), 'accepted');
+  assert.partialDeepStrictEqual(await session(owner, f, slot, request), { type: 'protocol_error', code: 'unsupported_type' });
+  const response = await control(owner, f, generation, 'session_resource',
+    { slot_id: slot.slot_id, session_id: slot.session_id, frame: request }, { channel: request.channel_id });
+  assert.deepEqual(response, { slot_id: slot.slot_id, session_id: slot.session_id });
+  const nextDetail = packet => {
+    if (packet.type !== 'route' || packet.purpose !== 'control' || packet.target.control_runtime_id !== generation) return false;
+    try { return decodeControlEvent(packet.ct).frame?.in_reply_to === request.id; } catch { return false; }
+  };
   const parts = [];
   let final;
   for (let index = 0; index < 64; index += 1) {
-    const frame = inner(await owner.next((packet) => inner(packet)?.in_reply_to === request.id));
+    const event = decodeControlEvent((await owner.next(nextDetail)).ct);
+    assert.partialDeepStrictEqual(event, { type: 'session_resource_event', target_channel_id: request.channel_id,
+      slot_id: slot.slot_id, session_id: slot.session_id });
+    const { frame } = event;
     assert.equal(frame.type, 'tool_details_chunk');
     assert.equal(frame.index, index);
     assert.deepEqual(decodeServerFrameV2(Buffer.from(encodeServerFrameV2(frame))), frame);
-    parts.push(Buffer.from(frame.data_base64, 'base64'));
+    const part = Buffer.from(frame.data_base64, 'base64');
+    if (!frame.final) assert.equal(part.length, RESOURCE_CHUNK_BYTES);
+    parts.push(part);
     if (frame.final) { final = frame; break; }
   }
   assert.ok(final);

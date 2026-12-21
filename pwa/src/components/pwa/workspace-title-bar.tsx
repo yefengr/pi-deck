@@ -5,7 +5,6 @@ import { CHAT_STATUS_DRAWER_QUERY, MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport
 import { TextAlignStart, ChartPie } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useNavigationFocusRing } from "./use-navigation-focus-ring";
-import { WorkspaceSessionMenu } from "./session-navigation";
 import type { SessionLocation } from "./session-location";
 
 export type WorkspaceTitleBarProps = {
@@ -17,7 +16,6 @@ export type WorkspaceTitleBarProps = {
   prefix?: string | SessionLocation | null;
   status?: ReactNode;
   statusLabel?: string;
-  sessionAction?: { kind: "stop" | "resume"; run: () => void; disabled?: boolean };
   chatMode?: boolean;
   /** 移动端菜单图标右上角的后台完成提醒圆点。 */
   navigationNotice?: boolean;
@@ -33,7 +31,7 @@ export type WorkspaceTitleBarProps = {
  * 会话标题区：桌面首行与品牌行和右侧操作居中对齐，会话名下方是项目名一行；
  * 移动端菜单图标与会话名共同构成导航入口，会话优先模式下也显示项目行。
  */
-export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabel, sessionAction, chatMode = false, navigationNotice = false, navigationExpanded, onOpenNavigation, onOpenStatus, showStatusEntry, statusPercent, statusExpanded = false }: WorkspaceTitleBarProps) {
+export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabel, chatMode = false, navigationNotice = false, navigationExpanded, onOpenNavigation, onOpenStatus, showStatusEntry, statusPercent, statusExpanded = false }: WorkspaceTitleBarProps) {
   const { t } = useI18n();
   // 正式工作区根据卡片状态决定是否显示；独立演示仍沿用原断点。
   const fallbackStatusEntry = useMediaQuery(chatMode ? CHAT_STATUS_DRAWER_QUERY : MOBILE_LAYOUT_QUERY);
@@ -69,7 +67,6 @@ export function WorkspaceTitleBar({ title, showTitle, prefix, status, statusLabe
     </div>
     <div className="pwa-title-bar-actions">
       {status}
-      {sessionAction ? <WorkspaceSessionMenu actions={[sessionAction]} className="pwa-chat-top-menu" /> : null}
       {(showStatusEntry ?? fallbackStatusEntry) && onOpenStatus ? <ActionIcon type="button" className="pwa-session-status-trigger" onClick={onOpenStatus} aria-label={t.sessionStatus.title} aria-description={statusPercent ? `${t.sessionStatus.occupied} ${statusPercent}` : undefined} aria-haspopup="dialog" aria-expanded={statusExpanded} data-context-percent={statusPercent ? "" : undefined}><ChartPie size={20} aria-hidden="true" />{statusPercent ? <span>{statusPercent}</span> : null}</ActionIcon> : null}
     </div>
   </header>;
