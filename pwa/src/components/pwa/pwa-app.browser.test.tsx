@@ -12,7 +12,7 @@ import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
-import { DRAFT_STORAGE_KEY, readStoredDrafts, readStoredDraftMetadata } from "@/lib/pwa/draft-storage";
+import { DRAFT_STORAGE_KEY, draftEditTime, readStoredDrafts, readStoredDraftMetadata, writeDraftChanges } from "@/lib/pwa/draft-storage";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-deck/protocol/session";
@@ -3946,10 +3946,62 @@ test.each([
       await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
     }
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(NEXT_ATTACHMENT_DRAFT);
+    await expect.poll(() => readStoredDrafts()[JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION])]).toBe(NEXT_ATTACHMENT_DRAFT);
     await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
     await expect.element(attachmentAction(screen, "Remove", "extra.txt")).not.toBeInTheDocument();
     expect(sentUserMessages(channel)).toHaveLength(1);
     expect(harness.channels).toEqual([channel]);
+  } finally { await screen.unmount(); }
+});
+
+test.each([false, true])("reopening during attachment upload restores only unsent text without resending (queued=%s)", async queued => {
+  const { screen, channel } = await enterSession(true);
+  const text = "  Preserve unsent text\n ";
+  try {
+    replyAttachmentCapabilities(channel);
+    if (queued) setAttachmentTestWorking(channel, true);
+    await selectAttachmentBatch(screen, ["a.txt"]);
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    await input.fill(text);
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "attachment_status_request")).toBe(true));
+    await expect.element(input).toHaveValue("");
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false }));
+    expect(sentUserMessages(channel)).toHaveLength(0);
+  } finally { await screen.unmount(); }
+  // 等待已发起的本地写入，不清浏览器存储，按原配对重新进入同一会话。
+  await navigator.locks.request(DRAFT_STORAGE_KEY, () => {});
+  harness.channels.length = 0; harness.relays.length = 0;
+  const reopened = await enterSession(true);
+  try {
+    replyAttachmentCapabilities(reopened.channel);
+    await expect.element(reopened.screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(text);
+    await expect.element(attachmentAction(reopened.screen, "Remove", "a.txt")).not.toBeInTheDocument();
+    expect(launchHandoffFrames(reopened.channel)).toHaveLength(0);
+  } finally { await reopened.screen.unmount(); }
+});
+
+test.each(["another window", "same text again", "edited then cleared"] as const)("attachment handoff preserves newer drafts: %s", async mode => {
+  const { screen, channel } = await enterSession(true);
+  const key = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
+  const text = "Send this with the file";
+  try {
+    replyAttachmentCapabilities(channel);
+    await selectAttachmentBatch(screen, ["a.txt"]);
+    const input = screen.getByPlaceholder(LIVE_INPUT);
+    await input.fill(text);
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "attachment_status_request")).toBe(true));
+    await expect.element(input).toHaveValue("");
+    if (mode === "another window") await writeDraftChanges([{ key, text: NEXT_ATTACHMENT_DRAFT }], draftEditTime(), "edit");
+    else {
+      await input.fill(text);
+      if (mode === "edited then cleared") await input.fill("");
+    }
+    await uploadReplies(channel).until(() => expect(sentUserMessages(channel)).toHaveLength(1));
+    await navigator.locks.request(DRAFT_STORAGE_KEY, () => {});
+    expect(readStoredDrafts()[key]).toBe(mode === "another window" ? NEXT_ATTACHMENT_DRAFT : mode === "same text again" ? text : undefined);
+    await expect.element(input).toHaveValue(mode === "same text again" ? text : "");
   } finally { await screen.unmount(); }
 });
 
@@ -3959,6 +4011,9 @@ test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch
     replyAttachmentCapabilities(channel);
     if (mode === "queued then closed") setAttachmentTestWorking(channel, true);
     await selectAttachmentBatch(screen, ["a.txt"]);
+    const key = JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION]);
+    await screen.getByPlaceholder(LIVE_INPUT).fill("Keep until handoff");
+    await expect.poll(() => readStoredDrafts()[key]).toBe("Keep until handoff");
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
     await vi.waitFor(() => expect(channel.frames.some(frame => frame.type === "attachment_status_request")).toBe(true));
     const { until } = uploadReplies(channel);
@@ -3978,6 +4033,7 @@ test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch
       await uploadReplies(resumed).until(() => expect(sentUserMessages(resumed)).toHaveLength(1));
       expect(sentUserMessages(channel)).toHaveLength(0);
       expect(resumed.frames.filter(frame => frame.type === "attachment_begin")).toHaveLength(1);
+      await expect.poll(() => readStoredDrafts()[key]).toBeUndefined();
       return;
     }
     if (mode === "queued then closed") {
@@ -3992,6 +4048,8 @@ test.each(["hidden", "closed", "queued then closed"] as const)("attachment batch
     await until(() => expect(channel.frames.some(frame => frame.type === "attachment_cancel")).toBe(mode === "closed"));
     expect(channel.frames.some(frame => frame.type === "attachment_discard" || frame.type === "queued_message_clear")).toBe(false);
     expect(sentUserMessages(channel)).toHaveLength(mode === "closed" ? 0 : 1);
+    await navigator.locks.request(DRAFT_STORAGE_KEY, () => {});
+    expect(readStoredDrafts()[key]).toBe(mode === "closed" ? "Keep until handoff" : undefined);
   } finally {
     Reflect.deleteProperty(document, "hidden");
     Reflect.deleteProperty(document, "visibilityState");
@@ -4105,9 +4163,9 @@ test("shared queue original sender's cancelled status never refills its composer
   } finally { await screen.unmount(); }
 });
 
-test.each(["with text", "without text"] as const)("attachment batch: removing the last failed file %s only submits nonempty content", async (mode) => {
+test.each(["with text", "without text", "with only whitespace"] as const)("attachment batch: removing the last failed file %s only submits nonempty content", async (mode) => {
   const { screen, channel } = await enterSession(true);
-  const text = mode === "with text" ? "Send just this original text" : "";
+  const text = mode === "with text" ? "Send just this original text" : mode === "with only whitespace" ? "  \n " : "";
   const remove = attachmentAction(screen, "Remove", "b.txt");
   try {
     replyAttachmentCapabilities(channel);
@@ -4115,16 +4173,19 @@ test.each(["with text", "without text"] as const)("attachment batch: removing th
     if (text) await screen.getByPlaceholder(LIVE_INPUT).fill(text);
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
     await vi.waitFor(() => expect(channel.frames.some(({ type }) => type === "attachment_status_request")).toBe(true));
-    await expectNextDraftBlocked(screen, channel);
+    if (mode !== "with only whitespace") await expectNextDraftBlocked(screen, channel);
     const { until } = uploadReplies(channel, { failOnce: "b.txt" });
     await until(() => expect(attachmentAction(screen, "Retry", "b.txt").query()).not.toBeNull());
     expect(sentUserMessages(channel)).toHaveLength(0);
     await remove.click();
     await expect.element(remove).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
-    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(NEXT_ATTACHMENT_DRAFT);
+    const next = mode === "with only whitespace" ? "" : NEXT_ATTACHMENT_DRAFT;
+    if (next) await expect.element(screen.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue(next);
+    await navigator.locks.request(DRAFT_STORAGE_KEY, () => {});
+    expect(readStoredDrafts()[JSON.stringify([DEVICE, SLOT, RUNTIME, SESSION])]).toBe(next || undefined);
     const messages = sentUserMessages(channel);
-    if (text) {
+    if (text.trim()) {
       expect(messages).toEqual([expect.objectContaining({ session_id: SESSION, text })]);
       expect(messages[0]).not.toHaveProperty("attachment_ids");
     } else {

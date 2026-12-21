@@ -2,13 +2,14 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { draftEditTime, readStoredDraftSnapshot, writeDraftChanges, type DraftChange, type DraftChangeMode, type DraftMetadata, type DraftRevision } from "./draft-storage";
 
 type Drafts = Readonly<Record<string, string>>;
+export type DraftUpdateMode = DraftChangeMode | "defer-clear";
 
 /** 落盘请求从实际编辑发起，页面隐藏或关闭不重新提交内存快照。 */
 export function useDraftPersistence(drafts: Drafts, metadata?: DraftMetadata, restoredRevisions?: ReadonlyMap<string, DraftRevision>) {
   const latest = useRef({ drafts, metadata });
   const revisions = useRef<Map<string, DraftRevision> | null>(null);
 
-  const recordDraftChanges = useCallback((nextDrafts: Drafts, nextMetadata?: DraftMetadata, mode: DraftChangeMode = "edit") => {
+  const recordDraftChanges = useCallback((nextDrafts: Drafts, nextMetadata?: DraftMetadata, mode: DraftUpdateMode = "edit") => {
     const previous = latest.current;
     if (previous.drafts === nextDrafts && previous.metadata === nextMetadata) return;
     const versions = revisions.current ??= new Map(restoredRevisions ?? readStoredDraftSnapshot().revisions);
@@ -21,12 +22,19 @@ export function useDraftPersistence(drafts: Drafts, metadata?: DraftMetadata, re
       changes.push({ key, text, sourceLegacyKey, basis: versions.get(key) });
     }
     if (!changes.length) return;
-    const at = draftEditTime();
-    const stamp = globalThis.crypto?.randomUUID?.();
-    for (const { key, basis } of changes) {
-      versions.set(key, { at, stamp, order: mode === "settle" ? basis?.order ?? basis?.at ?? 0 : undefined });
-    }
-    void writeDraftChanges(changes, at, mode, stamp);
+    const persist = (writeMode: DraftChangeMode) => {
+      const at = draftEditTime();
+      const stamp = globalThis.crypto?.randomUUID?.();
+      for (const { key, basis } of changes) {
+        versions.set(key, { at, stamp, order: writeMode === "settle" ? basis?.order ?? basis?.at ?? 0 : undefined });
+      }
+      void writeDraftChanges(changes, at, writeMode, stamp);
+    };
+    // 附件上传期间只切换输入框。交接后仍按原编辑版本收尾，不认领其他窗口的新稿。
+    if (mode === "defer-clear") return () => {
+      if (changes.every(({ key, basis }) => versions.get(key) === basis)) persist("settle");
+    };
+    persist(mode);
   }, [restoredRevisions]);
 
   useLayoutEffect(() => {

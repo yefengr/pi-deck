@@ -43,6 +43,8 @@ export type AttachmentSendContext = {
   draftKey: string; draftVersion: number; queueExpected?: boolean; clientRequestId?: string;
   /** 目标切换或交接失败时，只在输入框仍属于本次发送时退回正文。 */
   restoreText?: () => boolean;
+  /** 投递接管或用户移除最后一件且没有正文时，结束原稿的保留。 */
+  settleText?: () => void;
   onUploaded?: (scope: TimelineScope, file: File, attachment: AttachmentDescriptor) => void;
 };
 export type AttachmentReadyMessage = {
@@ -369,6 +371,7 @@ export class AttachmentComposer {
       return;
     }
     if (!batch.text.trim() && draft.items.size === 0) {
+      batch.context.settleText?.();
       draft.batch = undefined;
       draft.imported = undefined;
       draft.issue = undefined;
@@ -387,6 +390,7 @@ export class AttachmentComposer {
     } finally {
       draft.batch = undefined;
       if (accepted) {
+        batch.context.settleText?.();
         for (const item of draft.items.values()) if (item.uploadId) draft.client.release(item.uploadId);
         draft.items.clear();
         draft.imported = undefined;

@@ -66,13 +66,13 @@ import { useBackgroundCompletionNotices } from "@/lib/pwa/use-background-complet
 import { useDevicePairing, type DevicePairingResult } from "@/lib/pwa/use-device-pairing";
 import { PendingCapacityError, type TimelineScope, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { attachmentRetryDecision, submitMessage, type AttachmentLease } from "@/lib/pwa/message-submission";
-import { clearStoredDeviceDrafts, clearStoredDrafts, draftBelongsToDevice, readStoredDraftSnapshot, type DraftChangeMode } from "@/lib/pwa/draft-storage";
+import { clearStoredDeviceDrafts, clearStoredDrafts, draftBelongsToDevice, readStoredDraftSnapshot } from "@/lib/pwa/draft-storage";
 import { NEW_SESSION_DRAFT_KEY, clearNewSessionDraft, newSessionDraftKey, recoverNewSessionDraft } from "@/lib/pwa/new-session-draft";
 import { useSessionWorktreeDraft } from "@/lib/pwa/session-worktree-draft";
 import { coldLaunchMessage, coldLaunchNavigation, launchTiles, type ColdLaunch } from "@/lib/pwa/cold-launch";
 import { handoffScopeMatches, launchScopeMatches, type LaunchHandoff } from "@/lib/pwa/launch-handoff";
 import { confirmedLaunchConfig, launchConfigFrame, launchConfigurationNeedsReadback, sameLaunchModel, type LaunchConfigStep } from "@/lib/pwa/launch-configuration";
-import { useDraftPersistence } from "@/lib/pwa/use-draft-persistence";
+import { useDraftPersistence, type DraftUpdateMode } from "@/lib/pwa/use-draft-persistence";
 import { useTimeline } from "@/lib/pwa/use-timeline";
 import { useFirstOutput, useWaitingForFirstOutput } from "@/lib/pwa/use-first-output";
 import type { StopTarget } from "@/lib/pwa/session-stop-projection";
@@ -201,7 +201,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const draftsRef = useRef(drafts);
   const draftVersionsRef = useRef(new Map<string, number>());
   useLayoutEffect(() => { draftsRef.current = drafts; }, [drafts]);
-  const setDraftFor = useCallback((key: string, value: string, mode: DraftChangeMode = "edit") => {
+  const setDraftFor = useCallback((key: string, value: string, mode: DraftUpdateMode = "edit") => {
     draftVersionsRef.current.set(key, (draftVersionsRef.current.get(key) ?? 0) + 1);
     const current = draftsRef.current;
     if (current[key] === value) return;
@@ -211,8 +211,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       draftMetadataRef.current = cleared.metadata;
       setDraftMetadata(cleared.metadata);
     } else draftsRef.current = { ...current, [key]: value };
-    recordDraftChanges(draftsRef.current, draftMetadataRef.current, mode);
+    const settle = recordDraftChanges(draftsRef.current, draftMetadataRef.current, mode);
     setDrafts(draftsRef.current);
+    return settle;
   }, [recordDraftChanges]);
   const [draftSessions, setDraftSessions] = useState<Readonly<Record<string, string>>>({});
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
@@ -1886,14 +1887,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       attachmentComposer.connect(scope, (frame) => channel.send(frame));
       const capture = followingNow() ? captureOwnSend() : null;
       const version = draftVersionRef.current;
-      setDraftFor(draftKey, "", "settle");
+      const settleText = setDraftFor(draftKey, "", "defer-clear");
       const clearedVersion = draftVersionsRef.current.get(draftKey);
       const restoreText = () => {
         if (draftVersionsRef.current.get(draftKey) !== clearedVersion || draftsRef.current[draftKey]) return false;
         setDraftFor(draftKey, draft, "settle");
         return true;
       };
-      const started = attachmentComposer.start(text, { draftKey, draftVersion: version, queueExpected: piWorkingRef.current, restoreText,
+      const started = attachmentComposer.start(text, { draftKey, draftVersion: version, queueExpected: piWorkingRef.current, restoreText, settleText,
         onUploaded: (target, file, item) => fileController.uploaded(target, file, item) });
       if (!started) { restoreText(); return false; }
       if (capture && attachmentComposer.snapshot().active) followOwnSend(capture);
