@@ -100,7 +100,7 @@ test('三端共享：跨端撤回附件不重新上传，另一条插入原轮�
     expect(world.inputs[2].text).toContain('编辑后重发附件');
     for (const { page } of tabs) await expect(page.locator('.pwa-message-list button.pwa-attachment-card').filter({ hasText: name })).toBeVisible();
     await a.page.locator('.pwa-message-list button.pwa-attachment-card').filter({ hasText: name }).click();
-    await expect(a.page.getByRole('dialog')).toContainText('waiting for cross-device restore');
+    await expect(a.page.getByRole('region', { name, exact: true })).toContainText('waiting for cross-device restore');
     expect(sent(c.wire.received, 'user_message_status').some(frame => frame?.client_request_id === inserted.client_request_id)).toBe(false);
   } finally {
     await Promise.all(contexts.map(context => context.close()));
