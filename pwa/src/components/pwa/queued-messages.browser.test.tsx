@@ -14,28 +14,33 @@ import { QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS, TimelineRuntime, type Timelin
 import { MessageComposer } from "./message-composer";
 import { QueuedMessagesPanel } from "./queued-messages-panel";
 import { QueuedMessages, type QueuedMessageView } from "./queued-messages";
+import type { UploadPresentation } from "./user-message";
 import "@/app/queued-messages.css";
 
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 const queueScope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "s", leafId: "g", selfSenderRef: "owner", channelId: "c" };
 type QueueFrame = Extract<ServerFrame, { type: "queued_message_state" }>;
-const runtimeQueueItem: QueueFrame["items"][number] = { id: "q", text: "Timer queue item", sender_ref: "owner", editable: true, insertable: true, created_at: 1 };
-function runtimeSnapshot(items: QueueFrame["items"]): QueueFrame {
-  return { protocol_version: 2, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: "snapshot", chunk_index: 0, final: true, items };
+const activeGroup = "active-turn";
+const runtimeQueueItem: QueueFrame["items"][number] = { id: "computer-q", client_request_id: "q", text: "Timer queue item", sender_ref: "owner", editable: true, insertable: true, attachment_count: 0, created_at: 1 };
+function runtimeSnapshot(items: QueueFrame["items"], revision = 1): QueueFrame {
+  return { protocol_version: 2, type: "queued_message_state", session_id: "s", leaf_id: "g", snapshot_id: String(revision), chunk_index: 0, final: true, items };
 }
 function panelRuntime() {
   const runtime = new TimelineRuntime();
   runtime.setScope(queueScope);
-  runtime.sendUser(runtimeQueueItem.text, undefined, { clientRequestId: runtimeQueueItem.id, requestId: "send" });
+  runtime.sendUser(runtimeQueueItem.text, undefined, { clientRequestId: "q", requestId: "send" });
   runtime.receive(runtimeSnapshot([runtimeQueueItem]));
   return runtime;
 }
-function QueuePanelHarness({ runtime, onSend, isOnline = true }: { runtime: TimelineRuntime; onSend: () => boolean; isOnline?: boolean }) {
+function QueuePanelHarness({ runtime, onSend, isOnline = true, renderedGroup = activeGroup, getGroup = () => renderedGroup }: {
+  runtime: TimelineRuntime; onSend: () => boolean; isOnline?: boolean; renderedGroup?: string; getGroup?: () => string | undefined;
+}) {
   const [items, setItems] = useState<TimelineViewItem[]>(() => runtime.pendingItems);
   const runtimeRef = useRef(runtime);
   const channelRef = useRef<PeerChannel | null>({ send: onSend } as unknown as PeerChannel);
   const applyChange = (change: TimelineRuntimeChange) => setItems(change.items);
-  return <QueuedMessagesPanel items={items} isOnline={isOnline} runtimeRef={runtimeRef} channelRef={channelRef} applyChange={applyChange} onError={() => {}} />;
+  return <QueuedMessagesPanel items={items} isOnline={isOnline} insertionGroupId={renderedGroup} getInsertionGroupId={getGroup}
+    runtimeRef={runtimeRef} channelRef={channelRef} applyChange={applyChange} onError={() => {}} />;
 }
 
 function queuedItem(overrides: Partial<QueuedMessageView> = {}): QueuedMessageView {
@@ -118,6 +123,66 @@ test("returns no queue markup for an empty queue", async () => {
   expect(document.querySelector(".pwa-queued-messages-toggle")).toBeNull();
 });
 
+test("keeps a local attachment upload outside the formal queue count, actions and commit until handoff", async () => {
+  await page.viewport(390, 844);
+  const runtime = panelRuntime();
+  const runtimeRef = { current: runtime };
+  const send = vi.fn(() => true);
+  const channelRef = { current: { send } as unknown as PeerChannel };
+  const onCommit = vi.fn();
+  const onRemove = vi.fn();
+  const onRetry = vi.fn();
+  const upload: UploadPresentation = {
+    clientRequestId: "upload", text: "Local file message", onRemove, onRetry, disabled: false,
+    tiles: [
+      { id: "uploading", fileName: "uploading.txt", byteLength: 4, status: "uploading", receivedBytes: 2 },
+      { id: "retry", fileName: "retry.txt", byteLength: 4, status: "failed" },
+      { id: "ready", fileName: "ready.txt", byteLength: 4, status: "complete" },
+    ],
+  };
+  const view = (items: TimelineViewItem[], current = upload) => <QueuedMessagesPanel items={items} upload={current}
+    isOnline insertionGroupId={activeGroup} getInsertionGroupId={() => activeGroup} runtimeRef={runtimeRef} channelRef={channelRef} applyChange={() => {}} onError={() => {}} onCommit={onCommit} />;
+  const screen = await renderPwa(view([]));
+  const update = (items: TimelineViewItem[], current = upload) => screen.rerender(<PwaUiProvider><div className="pwa-root">{view(items, current)}</div></PwaUiProvider>);
+  try {
+    const onlyLocal = screen.getByRole("button", { name: "Local message with attachments", exact: true });
+    await expect.element(onlyLocal).toHaveAttribute("aria-expanded", "true");
+    expect(onlyLocal.element().textContent).toBe("");
+    expect(onCommit.mock.lastCall?.[0]).toEqual(new Set());
+    const localRow = document.querySelector(".pwa-queued-message-upload")!;
+    await expect.element(screen.getByText("Not yet queued")).toBeVisible();
+    await expect.element(screen.getByRole("progressbar", { name: "Upload progress for uploading.txt" })).toHaveAttribute("aria-valuenow", "50");
+    await expect.element(screen.getByRole("button", { name: /Insert into conversation|Edit queued message/ })).not.toBeInTheDocument();
+
+    const before = runtime.pendingItems;
+    await update(before);
+    await expect.element(screen.getByRole("button", { name: "1 queued message; 1 local message with attachments" })).toBeVisible();
+    expect(document.querySelectorAll(".pwa-queued-message-index")).toHaveLength(0);
+    expect(onCommit.mock.lastCall?.[0]).toEqual(new Set(before.map(item => item.id)));
+    await screen.getByRole("button", { name: "Retry retry.txt" }).click();
+    await screen.getByRole("button", { name: "Remove ready.txt" }).click();
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith("retry");
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith("ready");
+    expect(send).not.toHaveBeenCalled();
+    const insert = screen.getByRole("button", { name: /Insert into conversation.*Timer queue item/ });
+    await expect.element(insert).toBeEnabled();
+
+    await update(before, { ...upload, disabled: true });
+    await expect.element(screen.getByRole("button", { name: "Remove ready.txt" })).toBeDisabled();
+    const handoff = { ...runtimeQueueItem, id: "computer-upload", client_request_id: upload.clientRequestId, text: upload.text };
+    runtime.sendUser(handoff.text, undefined, { clientRequestId: upload.clientRequestId, requestId: "handoff" }, { queueExpected: true });
+    const official = runtime.receive(runtimeSnapshot([runtimeQueueItem, handoff], 2)).items;
+    await update(official);
+    await expect.element(screen.getByRole("button", { name: "2 queued messages" })).toBeVisible();
+    expect([...document.querySelectorAll(".pwa-queued-message-index")].map(node => node.textContent)).toEqual(["1", "2"]);
+    expect(document.querySelector('.pwa-queued-message[title="Local file message"]')).toBe(localRow);
+    expect(localRow.querySelector(".pwa-attachment-tiles")).toBeNull();
+    expect(onCommit.mock.lastCall?.[0]).toEqual(new Set(runtime.pendingItems.map(item => item.id)));
+    await insert.click();
+    expect(send).toHaveBeenCalledOnce();
+  } finally { await screen.unmount(); }
+});
+
 test("renders parent-supplied status, previews, actions, and disabled states", async () => {
   const onInsert = vi.fn();
   const onCancel = vi.fn();
@@ -145,7 +210,7 @@ test("renders parent-supplied status, previews, actions, and disabled states", a
   expect(onInsert).toHaveBeenCalledWith("queued-1");
   expect(onInsert).toHaveBeenCalledTimes(2);
   expect(onCancel).toHaveBeenCalledWith("queued-1");
-  // 正在处理或他人发送的条目没有可用操作，直接不显示按钮，避免看起来可点。
+  // 正在处理或电脑未授权操作的条目不显示按钮。
   const rows = [...document.querySelectorAll<HTMLElement>(".pwa-queued-message")];
   expect(rows.map((row) => row.querySelectorAll(".pwa-queued-message-actions button").length)).toEqual([2, 0, 0]);
   expect(rows.map((row) => row.querySelector(".pwa-queued-message-index")?.textContent)).toEqual(["1", "2", "3"]);
@@ -160,7 +225,8 @@ test("renders parent-supplied status, previews, actions, and disabled states", a
 
 test("only authoritative insertable items show the insert action; both remain withdrawable", async () => {
   const runtime = panelRuntime();
-  runtime.receive(runtimeSnapshot([runtimeQueueItem, { ...runtimeQueueItem, id: "extension", text: "/ReviewNow", insertable: false }]));
+  runtime.receive(runtimeSnapshot([runtimeQueueItem, { ...runtimeQueueItem, id: "extension", client_request_id: undefined,
+    sender_ref: "other", text: "/ReviewNow", insertable: false }], 2));
   const onSend = vi.fn(() => true);
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} />);
   await expect.element(screen.getByRole("button", { name: /Insert into conversation.*Timer queue item/ })).toBeEnabled();
@@ -170,14 +236,24 @@ test("only authoritative insertable items show the insert action; both remain wi
   expect(onSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "queued_message_clear", target_id: "extension" }));
 });
 
-test("queue panel shows pending attachments only as a paperclip count", async () => {
+test("never redirects a click on the rendered group to a newer execution group", async () => {
+  const runtime = panelRuntime();
+  const onSend = vi.fn(() => true);
+  let currentGroup = "new-turn";
+  const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} getGroup={() => currentGroup} />);
+  const insert = screen.getByRole("button", { name: /Insert into conversation/ });
+  await insert.click();
+  expect(onSend).not.toHaveBeenCalled();
+  currentGroup = activeGroup;
+  await insert.click();
+  expect(onSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "queued_message_steer", target_id: "computer-q", group_id: activeGroup }));
+});
+
+test("queue panel shows a peer's attachment count without needing private descriptors", async () => {
   const runtime = new TimelineRuntime();
   runtime.setScope(queueScope);
-  runtime.sendUserWithAttachments("Original queue text", [
-    { attachment_id: "file", file_name: "queued-notes.txt", mime_type: "text/plain", byte_length: 1024, sha256: "a".repeat(64) },
-    { attachment_id: "file-2", file_name: "queued-log.txt", mime_type: "text/plain", byte_length: 2048, sha256: "b".repeat(64) },
-  ], { clientRequestId: "q", requestId: "send" });
-  runtime.receive(runtimeSnapshot([{ ...runtimeQueueItem, text: "Original queue text", insertable: false }]));
+  runtime.receive(runtimeSnapshot([{ ...runtimeQueueItem, client_request_id: undefined, sender_ref: "other",
+    text: "Original queue text", attachment_count: 2, insertable: false }]));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
   const count = document.querySelector<HTMLElement>(".pwa-queued-message-attachments")!;
   await expect.element(screen.getByText("2 attachments")).toBeInTheDocument();
@@ -190,7 +266,7 @@ test("queue panel shows pending attachments only as a paperclip count", async ()
   await screen.unmount();
 });
 
-test("uses a scheduled timeout for an insertion notice and never sends when it is dismissed", async () => {
+test("uses a scheduled timeout for an insertion notice and never resends a waiting row on dismissal", async () => {
   const runtime = panelRuntime();
   const onSend = vi.fn(() => true);
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} />);
@@ -217,9 +293,10 @@ test("uses a scheduled timeout for an insertion notice and never sends when it i
     await expect.element(dismiss).toBeEnabled();
     await dismiss.click();
     expect(onSend).toHaveBeenCalledTimes(1);
-    // 抽屉清空后先滑回卡片背后（drawer-out）再移除，离开期间 inert、对读屏隐藏。
-    expect(document.querySelector(".pwa-queued-messages")?.getAttribute("data-presence")).toBe("leaving");
-    await expect.poll(() => document.querySelector(".pwa-queued-messages")).toBeNull();
+    await expect.element(dismiss).not.toBeInTheDocument();
+    await expect.element(screen.getByText(runtimeQueueItem.text, { exact: true })).toBeVisible();
+    await expect.element(insert).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: /Edit queued message/ })).not.toBeInTheDocument();
   } finally {
     vi.useRealTimers();
     await screen.unmount();
@@ -230,7 +307,7 @@ test("expires an already overdue insertion when the panel mounts", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(0));
   const runtime = panelRuntime();
-  runtime.actOnQueued("q", "insert");
+  runtime.actOnQueued("q", "insert", activeGroup);
   vi.setSystemTime(new Date(QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
   try {
@@ -243,8 +320,8 @@ test("expires an already overdue insertion when the panel mounts", async () => {
 
 test("dismisses an unconfirmed insertion offline without sending", async () => {
   const runtime = panelRuntime();
-  runtime.actOnQueued("q", "insert");
-  runtime.markUnknownDelivery("q");
+  runtime.actOnQueued("q", "insert", activeGroup);
+  runtime.markDisconnected();
   const onSend = vi.fn(() => true);
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={onSend} isOnline={false} />);
   try {
@@ -316,13 +393,17 @@ test("hides an in-flight item from the waiting area while other-owner waiting it
   runtime.setScope(queueScope);
   runtime.sendUser("Local in flight", undefined, { clientRequestId: "q", requestId: "send" });
   runtime.receive(runtimeSnapshot([
-    { id: "q", text: "Local in flight", sender_ref: "owner", editable: false, insertable: false, created_at: 1 },
-    { id: "peer", text: "Peer waiting", sender_ref: "other", editable: true, insertable: true, created_at: 2 },
+    { ...runtimeQueueItem, text: "Local in flight" },
+    { id: "peer", text: "Peer waiting", sender_ref: "other", editable: false, insertable: false, created_at: 2, attachment_count: 0 },
   ]));
+  runtime.receive({ protocol_version: 2, type: "user_message_started", target_channel_id: "c", in_reply_to: "send", session_id: "s", leaf_id: "g",
+    message: { id: "started", group_id: activeGroup, blocks: [{ type: "text", text: "Local in flight" }], origin: "pwa", sender_ref: "owner", delivery: "normal" } });
+  runtime.receive(runtimeSnapshot([{ id: "peer", text: "Peer waiting", sender_ref: "other", editable: false,
+    insertable: false, created_at: 2, attachment_count: 0 }], 2));
   const screen = await renderPwa(<QueuePanelHarness runtime={runtime} onSend={() => true} />);
   try {
     const panel = document.querySelector<HTMLElement>(".pwa-queued-messages")!;
-    // 在途项交给对话区；其他 Owner 的等待项只读但仍留在等待区。
+    // 在途项交给对话区；电脑标记为只读的共享项仍是等待成员。
     expect(panel.textContent).not.toContain("Local in flight");
     expect(panel.querySelectorAll(".pwa-queued-message")).toHaveLength(1);
     await expect.element(screen.getByText("Peer waiting", { exact: true })).toBeVisible();
@@ -887,7 +968,7 @@ test("waits for the run to end before an insertion becomes unconfirmed", async (
     const [items, setItems] = useState<TimelineViewItem[]>(() => runtime.pendingItems);
     const runtimeRef = useRef(runtime);
     const channelRef = useRef<PeerChannel | null>({ send: () => true } as unknown as PeerChannel);
-    return <QueuedMessagesPanel items={items} isOnline isWorking={working} runtimeRef={runtimeRef} channelRef={channelRef} applyChange={(change) => setItems(change.items)} onError={() => {}} />;
+    return <QueuedMessagesPanel items={items} isOnline isWorking={working} insertionGroupId={working ? activeGroup : undefined} getInsertionGroupId={() => working ? activeGroup : undefined} runtimeRef={runtimeRef} channelRef={channelRef} applyChange={(change) => setItems(change.items)} onError={() => {}} />;
   }
   const screen = await renderPwa(<WorkingHarness />);
   vi.useFakeTimers();

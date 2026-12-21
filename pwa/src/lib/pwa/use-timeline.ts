@@ -8,8 +8,9 @@ import type { ManagedHistoryView } from "./read-worktree-history";
 import { readTimelinePreview, TimelineReadingWindow, type TimelinePreview } from "./timeline-reading-window";
 import { markOf } from "./timeline-reading";
 import { positionKey } from "./session-position-store";
-import { TimelineRuntime, type TimelinePreviewTarget, type TimelineScope, type TimelineRuntimeChange, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
+import { QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS, TimelineRuntime, type TimelinePreviewTarget, type TimelineScope, type TimelineRuntimeChange, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { TIMELINE_RECENT_LIMIT } from "@/lib/pwa/timeline-reconnect";
+import { QUEUE_SNAPSHOT_TIMEOUT_MS } from "./timeline-queue-snapshot";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
 import { StreamDisplayScheduler } from "@/lib/pwa/stream-display-scheduler";
 import { bindLiveHistory, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
@@ -27,6 +28,7 @@ type StartLiveOptions = {
   send: (request: ClientFrame) => boolean;
   onHistoryChanged: () => void;
   onBranchMismatch: () => void;
+  onQueueResync?: (reason: "snapshot" | "operation") => void;
 };
 type UseTimelineOptions = {
   channelRef: MutableRef<PeerChannel | null>;
@@ -102,6 +104,45 @@ function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, 
   };
 }
 
+/** 缺片后走现有通道重握手，不把队列传输故障当作历史换支。每次订阅至多请求一次。 */
+function watchQueue(runtime: TimelineRuntime, current: () => boolean, restart?: StartLiveOptions["onQueueResync"]) {
+  let timer: number | undefined;
+  let watching: number | undefined;
+  let operationTimer: number | undefined;
+  let oldest: number | undefined;
+  let requested = false;
+  const dispose = () => { window.clearTimeout(timer); window.clearTimeout(operationTimer); };
+  const resync = (reason: "operation" | "snapshot") => {
+    if (requested || !current()) return;
+    requested = true;
+    dispose();
+    // 只重新订阅，不重发操作，也不把离队当成成功回执。
+    queueMicrotask(() => { if (current()) restart?.(reason); });
+  };
+  const watch = () => {
+    if (requested || !current()) return;
+    if (runtime.queueResyncRequired) return resync("snapshot");
+    // 这是定向操作结果的期限，和 Pi 何时在原生边界消费已插入的消息无关。
+    if (oldest !== runtime.oldestQueueOperationAt) {
+      window.clearTimeout(operationTimer);
+      oldest = runtime.oldestQueueOperationAt;
+      if (oldest !== undefined) operationTimer = window.setTimeout(() => resync("operation"),
+        Math.max(0, oldest + QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS - Date.now()));
+    }
+    const id = runtime.assemblingQueueSnapshot;
+    if (id === watching) return;
+    window.clearTimeout(timer);
+    watching = id;
+    if (id === undefined) return;
+    timer = window.setTimeout(() => {
+      if (!current()) return;
+      runtime.expireQueueSnapshot(id);
+      watch();
+    }, QUEUE_SNAPSHOT_TIMEOUT_MS);
+  };
+  return { watch, dispose };
+}
+
 /** 在线与只读历史共享视口，展示从最新向前展开的同一份记录。 */
 export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFailure = reportHistoryFailure, clearRecoveryFailure, observeDelivery }: UseTimelineOptions) {
   const [items, setItems] = useState<TimelineViewItem[]>([]);
@@ -135,6 +176,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   const committedQueueRef = useRef<ReadonlySet<string>>(new Set());
   const reportQueueCommit = useCallback((ids: ReadonlySet<string>) => { committedQueueRef.current = ids; }, []);
   const contextGenerationRef = useRef(0);
+  const queueSubscription = useRef<{ watch: () => void; dispose: () => void } | null>(null);
   const replacementGateRef = useRef(false);
   const stagedOutput = useRef(new Set<string>());
   const failedCatchupRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -201,6 +243,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [streamDisplay]);
 
   const applyTimelineChange = useCallback((change: TimelineRuntimeChange, resetDisplay = false) => {
+    queueSubscription.current?.watch();
     if (change.pendingCapacityExceeded) reportHistoryFailure("Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.");
     observeDelivery?.(change, runtime.currentScope);
     for (const frame of change.observed) channelRef.current?.send(frame);
@@ -211,6 +254,8 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [channelRef, observeDelivery, reading, renderChange, reportHistoryFailure, runtime]);
 
   const disposeLoader = useCallback(() => {
+    queueSubscription.current?.dispose();
+    queueSubscription.current = null;
     releaseEarlier();
     reading.disconnect();
     historyLoaderRef.current = null;
@@ -272,6 +317,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     previewBudget.current = undefined;
     const pending = reading.begin(scope, force);
     const prepared = runtime.prepareLive(scope, headSeq);
+    queueSubscription.current = watchQueue(runtime, current, options.onQueueResync);
     const { plan } = prepared;
     const branch = branchCheck(runtime, epoch, options, force || prepared.sequenceRegressed, current, reportHistoryFailure);
     const protect = prepared.previewMatched || (pending.visible && plan.earliestSeq !== null) || (!!pending.saved && !pending.saved.following);
@@ -535,6 +581,8 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     previewTokenRef.current += 1;
     contextGenerationRef.current += 1;
     streamDisplay.cancel();
+    queueSubscription.current?.dispose();
+    queueSubscription.current = null;
     pendingEarlier.current = null;
     earlierSourceRef.current?.dispose();
     reading.disconnect();

@@ -338,11 +338,16 @@ test("chooses the new preset before a first message can submit during list colla
   } finally { await screen.unmount(); }
 });
 
-test("launch pending blocks native submit and attachment mutations until handoff settles", async () => {
+test.each([
+  { sendingAttachments: false, readOnly: false, editable: false },
+  { sendingAttachments: true, readOnly: false, editable: true },
+  { sendingAttachments: true, readOnly: true, editable: false },
+])("launch pending keeps actions locked; draft editable=$editable when uploading=$sendingAttachments and readOnly=$readOnly", async ({ sendingAttachments, readOnly, editable }) => {
   const send = vi.fn();
   const remove = vi.fn();
   const retry = vi.fn();
-  const screen = await renderPwa(<ContractComposer overrides={{ launchPending: true, draft: "First", newSession: true, attachments: [{ id: "failed", fileName: "notes.txt", byteLength: 1, status: "failed" }], onSend: send, onRemoveAttachment: remove, onRetryAttachment: retry }} />);
+  const screen = await renderPwa(<ContractComposer overrides={{ launchPending: true, sendingAttachments, readOnly, newSession: true,
+    attachments: [{ id: "failed", fileName: "notes.txt", byteLength: 1, status: "failed" }], onSend: send, onRemoveAttachment: remove, onRetryAttachment: retry }} />);
   try {
     const input = screen.getByTestId("chat-first-input").element() as HTMLTextAreaElement;
     const action = screen.getByTestId("chat-first-send");
@@ -352,7 +357,11 @@ test("launch pending blocks native submit and attachment mutations until handoff
     expect(action.element().querySelector("svg.lucide-arrow-up")?.getAttribute("width")).toBe("20");
     expect(action.element().querySelector(".pwa-spin")).toBeNull();
     expect(input.form!.querySelector(".pwa-composer-hint-line")).toBeNull();
-    expect(input.readOnly).toBe(true);
+    expect(input.readOnly).toBe(!editable);
+    input.focus();
+    await userEvent.keyboard("/");
+    expect(input.value).toBe(editable ? "/" : "");
+    await expect.element(screen.getByRole("region", { name: "Pi commands" })).not.toBeInTheDocument();
     input.form!.requestSubmit();
     (screen.getByRole("button", { name: "Remove notes.txt" }).element() as HTMLButtonElement).click();
     (screen.getByRole("button", { name: "Retry notes.txt" }).element() as HTMLButtonElement).click();
@@ -1489,22 +1498,22 @@ test("updates Stop and Send client state through working, stopping, image sendin
 
   screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   screen.getByTestId("composer-set-sending-image").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  await expect.element(textarea).toHaveAttribute("readonly");
+  await expect.element(textarea).not.toHaveAttribute("readonly");
   await expect.element(textarea).toBeEnabled();
-  await expect.element(screen.getByRole("button", { name: "Remove Queued image" })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Remove Queued image" })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Stopping current task" })).not.toBeInTheDocument();
 
   screen.getByTestId("composer-go-offline").element().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   const offlineSend = screen.getByRole("button", { name: "Send message" });
   await expect.element(offlineSend).toBeDisabled();
-  await expect.element(textarea).toHaveAttribute("readonly");
+  await expect.element(textarea).not.toHaveAttribute("readonly");
   await expect.element(textarea).toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "Pi commands" })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Add attachments" })).toBeDisabled();
 });
 
-test.each([[1280, 900], [390, 844]])("keeps uploading text readable, selectable and scrollable without allowing edits at %ix%i", async (width, height) => {
+test.each([[1280, 900], [390, 844]])("allows editing the next draft while uploading, without adding files or sending at %ix%i", async (width, height) => {
   await page.viewport(width, height);
   const draft = Array.from({ length: 12 }, (_, index) => `Attachment instructions line ${index + 1}`).join("\n");
   let sends = 0;
@@ -1515,7 +1524,7 @@ test.each([[1280, 900], [390, 844]])("keeps uploading text readable, selectable 
     const input = textbox.element() as HTMLTextAreaElement;
     const editableColor = getComputedStyle(input).color;
     screen.getByTestId("composer-set-sending-image").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await expect.element(textbox).toHaveAttribute("readonly");
+    await expect.element(textbox).not.toHaveAttribute("readonly");
     await expect.element(textbox).toBeEnabled();
     await expect.element(textbox).toHaveValue(draft);
     expect(getComputedStyle(input).color).toBe(editableColor);
@@ -1525,8 +1534,12 @@ test.each([[1280, 900], [390, 844]])("keeps uploading text readable, selectable 
     input.setSelectionRange(0, 10);
     expect(document.activeElement).toBe(input);
     expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe(draft.slice(0, 10));
-    await userEvent.keyboard("should not be inserted{Backspace}{Enter}");
-    await expect.element(textbox).toHaveValue(draft);
+    await userEvent.keyboard("Follow-up");
+    await expect.element(textbox).toHaveValue(`Follow-up${draft.slice(10)}`);
+    await expect.element(screen.getByRole("button", { name: "Pi commands" })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: /^Model and thinking settings/ })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Add attachments" })).toBeDisabled();
+    dispatchEnter(input);
     const clipboardData = new DataTransfer();
     clipboardData.items.add(new File(["not added"], "extra.txt"));
     input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));

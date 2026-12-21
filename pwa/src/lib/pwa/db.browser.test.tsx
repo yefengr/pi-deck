@@ -70,6 +70,34 @@ test("upgrading v13 indexes existing attachment records in place and preserves p
   } finally { upgraded.close(); await Dexie.delete(name); }
 });
 
+test("v16 adds original file stores without changing v15 pairing, history or cache guards", async () => {
+  const name = `pi-deck-v15-upgrade-${Date.now()}`;
+  const legacy = new Dexie(name);
+  legacy.version(15).stores({
+    devices: "id, deviceId, relayUrl, pairedAt",
+    sessions: "id, deviceId, updatedAt",
+    cacheGuards: "pageId",
+  });
+  const device = { id: "paired", deviceId: "paired", pairedAt: "2026-09-01", relayUrl: "ws://127.0.0.1:9" };
+  const summary = { id: "saved", deviceId: "paired", eventCount: 1, preview: "Kept preview" };
+  const guard = { pageId: "page", keys: [summary.id] };
+  await legacy.open();
+  await legacy.table("devices").put(device);
+  await legacy.table("sessions").put(summary);
+  await legacy.table("cacheGuards").put(guard);
+  legacy.close();
+  const upgraded = new PwaDatabase(name);
+  try {
+    await upgraded.open();
+    expect(upgraded.verno).toBe(16);
+    expect(await upgraded.devices.get(device.id)).toEqual(device);
+    expect(await upgraded.sessions.get(summary.id)).toEqual(summary);
+    expect(await upgraded.cacheGuards.get(guard.pageId)).toEqual(guard);
+    expect(await upgraded.originals.count()).toBe(0);
+    expect(await upgraded.originalBlobs.count()).toBe(0);
+  } finally { upgraded.close(); await Dexie.delete(name); }
+});
+
 test("upgrades v7 timeline records with the v8 device indexes intact", async () => {
   const databaseName = `pi-deck-v7-upgrade-${Date.now()}`;
   const legacy = new Dexie(databaseName);

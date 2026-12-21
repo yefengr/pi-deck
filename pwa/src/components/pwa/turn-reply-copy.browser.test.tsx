@@ -65,8 +65,14 @@ test("one time-adjacent button copies only the final nonempty reply source", asy
   const user = record({ ...scope, event_id: "user", message_id: "user", group_id: "turn-1", kind: "user", origin: "pwa", sender_ref: "self", status: "committed", delivery: "normal", blocks: [{ type: "text", text: "User text is not reply text." }] });
   await fixture([user, answer("intro", "Earlier prose is not the final reply."), tool(), answer("final", FINAL_REPLY), thinking(), answer("empty", " \n "), end()]);
   expect(document.querySelectorAll(".pwa-turn-copy")).toHaveLength(1);
-  expect(document.querySelectorAll(".pwa-user-row button, .pwa-message.assistant > button")).toHaveLength(0);
+  expect(document.querySelectorAll(".pwa-user-row .pwa-user-copy")).toHaveLength(1);
+  expect(document.querySelectorAll(".pwa-message.assistant > button")).toHaveLength(0);
   const button = copyButton()!;
+  const userCopy = document.querySelector<HTMLButtonElement>(".pwa-user-row .pwa-user-copy")!;
+  expect(getComputedStyle(userCopy).color).toBe(getComputedStyle(button).color);
+  expect(getComputedStyle(userCopy, "::before").inset).toBe(getComputedStyle(button, "::before").inset);
+  expect(userCopy.getBoundingClientRect().width).toBe(button.getBoundingClientRect().width);
+  expect(userCopy.getBoundingClientRect().height).toBe(button.getBoundingClientRect().height);
   const meta = button.closest(".pwa-turn-meta")!;
   const time = meta.querySelector("time")!;
   expect(button.getAttribute("title")).toBe(getMessages().timeline.copyReply);

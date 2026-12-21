@@ -21,6 +21,7 @@ export type PublishedFilesView = {
   open: (descriptor: FileSourceDescriptor, intent: "auto" | "view" | "download") => Promise<void>;
   retry?: (descriptor: FileSourceDescriptor, intent: "view" | "download") => Promise<void>;
   refreshReference?: (source: FileReferenceSource, intent: "view" | "download") => Promise<void>;
+  touch?: (descriptor: FileSourceDescriptor) => void;
   cancel: () => void;
   pin: (id: string) => void;
   unpin: (id: string) => void;

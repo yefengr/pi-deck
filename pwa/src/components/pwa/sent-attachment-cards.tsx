@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { ActionIcon, Progress, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Progress } from "@mantine/core";
 import { Download, X } from "lucide-react";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { useI18n, type Messages } from "@/lib/i18n";
@@ -34,23 +34,25 @@ function SentAttachmentCard({ attachment, onRead }: { attachment: AttachmentDesc
   const name = file.file_name;
   const canFetch = files?.canFetch === true;
   const ready = state?.phase === "ready";
-  const fetching = acquiring || state?.phase === "opening" || state?.phase === "reading";
-  const previewable = state?.preview ? state.preview.kind !== "none" : IMAGE_MIME.test(file.mime_type) || TEXT_MIME.test(file.mime_type);
-  const error = state?.phase === "error" ? fetchError(t, state.error) : null;
+  const previewable = IMAGE_MIME.test(file.mime_type) || TEXT_MIME.test(file.mime_type);
+  const fetching = !previewable && (acquiring || state?.phase === "opening" || state?.phase === "reading");
+  const error = !previewable && state?.phase === "error" ? fetchError(t, state.error) : null;
   const disabled = !canFetch || files?.active === true;
 
-  const acquire = async (intent: "view" | "download", trigger?: HTMLButtonElement) => {
-    if (!files || pending.current) return;
-    if (!ready && disabled) return;
+  const acquire = async (trigger: HTMLButtonElement) => {
+    if (!files || pending.current || disabled) return;
+    const scope = files.scopeToken;
     pending.current = true;
     setAcquiring(true);
     try {
-      if (!ready || intent === "download") await files.open(file, intent);
-      if (intent !== "view" || !trigger?.isConnected) return;
+      const card = trigger.closest(".pwa-attachment-card");
+      await files.open(file, "download");
       const result = files.getState(key);
-      // 内容就绪才交给阅读器；不可预览的原件留在卡片上由保存入口处理。
-      const readable = result?.phase === "ready" && (result.preview?.kind === "image" ? !!result.url : result.preview?.kind === "text" && result.text !== undefined);
-      if (readable) onRead(file, trigger);
+      if (!card?.isConnected || files.scopeToken !== scope || result?.phase !== "ready" || !result.url) return;
+      const link = document.createElement("a");
+      link.href = result.url;
+      link.download = fileSaveName(name);
+      link.click();
     } catch { /* 失败已写入 controller 状态并在卡片上显示。 */ }
     finally { pending.current = false; setAcquiring(false); }
   };
@@ -59,23 +61,23 @@ function SentAttachmentCard({ attachment, onRead }: { attachment: AttachmentDesc
   const status = state?.phase === "manual" ? t.files.noPreview : error ?? attachmentSizeLabel(file.byte_length, locale);
   const body = <>
     <AttachmentThumbnail preview={attachment.preview} fileName={name} />
-    <div className="pwa-attachment-meta">
+    <span className="pwa-attachment-meta">
       <span className="pwa-attachment-name" title={name}>{name}</span>
       {fetching ? <div className="pwa-attachment-progress">
         <Progress value={progress} aria-label={t.files.fetching} aria-valuenow={progress} />
         <span role="status">{progress}%</span>
       </div> : <span className="pwa-attachment-status" title={status} role={error ? "alert" : undefined}>{status}</span>}
-    </div>
+    </span>
   </>;
+  if (previewable && (canFetch || ready)) return <button type="button" data-attachment-id={file.attachment_id}
+    className="pwa-attachment-card pwa-attachment-open" aria-haspopup="dialog" aria-label={t.attachments.view(name)} title={t.attachments.view(name)}
+    onClick={event => onRead(file, event.currentTarget)}>{body}</button>;
   return <div className="pwa-attachment-card" data-status={error ? "failed" : undefined} data-attachment-id={file.attachment_id} role="group" aria-label={name}>
-    {previewable && (canFetch || ready)
-      ? <UnstyledButton type="button" className="pwa-attachment-body pwa-attachment-open" aria-label={t.attachments.view(name)} title={t.attachments.view(name)}
-        disabled={fetching || !ready && disabled} onClick={event => { void acquire("view", event.currentTarget); }}>{body}</UnstyledButton>
-      : <div className="pwa-attachment-body">{body}</div>}
+    <div className="pwa-attachment-body">{body}</div>
     <div className="pwa-attachment-actions">
       {fetching ? <ActionIcon type="button" aria-label={t.common.cancel} title={t.common.cancel} onClick={() => files?.cancel()}><X size={20} aria-hidden="true" /></ActionIcon>
         : ready && state?.url ? <ActionIcon component="a" href={state.url} download={fileSaveName(name)} aria-label={t.attachments.save(name)} title={t.attachments.save(name)}><Download size={20} aria-hidden="true" /></ActionIcon>
-          : canFetch ? <ActionIcon type="button" disabled={disabled} aria-label={t.attachments.download(name)} title={t.attachments.download(name)} onClick={() => { void acquire("download"); }}><Download size={20} aria-hidden="true" /></ActionIcon>
+          : canFetch ? <ActionIcon type="button" disabled={disabled} aria-label={t.attachments.download(name)} title={t.attachments.download(name)} onClick={event => { void acquire(event.currentTarget); }}><Download size={20} aria-hidden="true" /></ActionIcon>
             : null}
     </div>
   </div>;

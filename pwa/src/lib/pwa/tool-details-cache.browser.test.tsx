@@ -26,7 +26,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); await clearPwaData(); });
 
-test("v11 升级到 v15 保留正式历史、设置与内联输出，详情和跨页保护表初始为空", async () => {
+test("v11 升级到 v16 保留正式历史、设置与内联输出，详情、跨页保护和原件缓存表初始为空", async () => {
   const name = `synthetic-tool-details-upgrade-${crypto.randomUUID()}`;
   const legacy = new Dexie(name);
   legacy.version(11).stores({
@@ -50,7 +50,9 @@ test("v11 升级到 v15 保留正式历史、设置与内联输出，详情和�
     expect(await upgraded.settings.get("synthetic-setting")).toEqual({ key: "synthetic-setting", value: "kept" });
     expect(await upgraded.toolDetails.count()).toBe(0);
     expect(await upgraded.cacheGuards.count()).toBe(0);
-    expect(upgraded.verno).toBe(15);
+    expect(await upgraded.originals.count()).toBe(0);
+    expect(await upgraded.originalBlobs.count()).toBe(0);
+    expect(upgraded.verno).toBe(16);
   } finally { upgraded.close(); await Dexie.delete(name); }
 });
 test("删除后同一历史重新打开也不接收旧订阅迟到的工具详情", async () => {

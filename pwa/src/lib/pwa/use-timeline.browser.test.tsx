@@ -5,11 +5,12 @@ import { pinMechanismMotion, unpinMechanismMotion } from "@/test/browser/motion"
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { useTimeline } from "./use-timeline";
+import { QUEUE_SNAPSHOT_TIMEOUT_MS } from "./timeline-queue-snapshot";
 import { positionKey } from "./session-position-store";
 import { readTimelinePreview } from "./timeline-reading-window";
 import { receiveTimelineFrame } from "./timeline-frame-handler";
 import type { PeerChannel } from "../pi-deck/peer-channel";
-import type { TimelineScope, TimelineViewItem } from "./timeline-runtime";
+import { QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS, type TimelineScope, type TimelineViewItem } from "./timeline-runtime";
 import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { MessageList } from "@/components/pwa/message-list";
@@ -66,7 +67,7 @@ test("complete empty queue snapshots notify React independently of stream displa
   const screen = await render(<Harness />);
   const snapshot = (extra: Partial<Extract<ServerFrame, { type: "queued_message_state" }>> = {}): ServerFrame => ({
     protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
-    snapshot_id: "empty", chunk_index: 0, final: true, items: [], ...extra,
+    snapshot_id: "1", chunk_index: 0, final: true, items: [], ...extra,
   });
   try {
     flushSync(() => { start(0); });
@@ -81,11 +82,83 @@ test("complete empty queue snapshots notify React independently of stream displa
     expect(api.items).toBe(items);
     flushSync(() => { api.runtimeRef.current.markDisconnected(); });
     expect(api).toHaveProperty("queueSnapshotReady", false);
-    flushSync(() => { api.runtimeRef.current.receive(snapshot({ snapshot_id: "after-disconnect" })); });
-    expect(api).toHaveProperty("queueSnapshotReady", true);
+    flushSync(() => { api.runtimeRef.current.receive(snapshot({ snapshot_id: "2" })); });
+    expect(api).toHaveProperty("queueSnapshotReady", false);
     flushSync(() => { start(0); });
     expect(api).toHaveProperty("queueSnapshotReady", false);
+    flushSync(() => { api.runtimeRef.current.receive(snapshot({ snapshot_id: "3" })); });
+    expect(api).toHaveProperty("queueSnapshotReady", true);
   } finally { await screen.unmount(); }
+});
+
+test("queue gaps and assembly deadlines resubscribe once without crossing sessions or unmount", async () => {
+  const screen = await render(<Harness />);
+  const reconnect = vi.fn();
+  const begin = () => flushSync(() => {
+    api.startLive({ scope, headSeq: 0, send: () => true, onHistoryChanged: () => {}, onBranchMismatch: branchMismatch, onQueueResync: reconnect });
+  });
+  const deliver = (id: number, index: number, final = false) => flushSync(() => {
+    api.applyTimelineChange(api.runtimeRef.current.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId,
+      leaf_id: scope.leafId, snapshot_id: String(id), chunk_index: index, final, items: [] }));
+  });
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    begin();
+    deliver(1, 0, true);
+    expect(api.queueSnapshotReady).toBe(true);
+    deliver(2, 0);
+    expect(api.queueSnapshotReady).toBe(false);
+    deliver(2, 2, true);
+    deliver(3, 1);
+    await Promise.resolve();
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(branchMismatch).not.toHaveBeenCalled();
+    begin();
+    deliver(4, 0);
+    await vi.advanceTimersByTimeAsync(QUEUE_SNAPSHOT_TIMEOUT_MS - 1);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    deliver(5, 0);
+    deliver(4, 1, true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(QUEUE_SNAPSHOT_TIMEOUT_MS);
+    expect(reconnect).toHaveBeenCalledTimes(2);
+    begin();
+    deliver(6, 0);
+    flushSync(() => api.disconnect());
+    await vi.advanceTimersByTimeAsync(QUEUE_SNAPSHOT_TIMEOUT_MS);
+    expect(reconnect).toHaveBeenCalledTimes(2);
+    begin();
+    deliver(7, 0);
+  } finally { await screen.unmount(); }
+  await vi.advanceTimersByTimeAsync(QUEUE_SNAPSHOT_TIMEOUT_MS);
+  expect(reconnect).toHaveBeenCalledTimes(2);
+});
+
+test.each(["cancel", "insert"] as const)("missing %s result refreshes the subscription without replaying or retaining the lock", async action => {
+  const screen = await render(<Harness />);
+  const restart = vi.fn();
+  const runtime = api.runtimeRef.current;
+  const open = (id: number) => flushSync(() => {
+    api.startLive({ scope, headSeq: 0, send: () => true, onHistoryChanged: () => {}, onBranchMismatch: branchMismatch, onQueueResync: restart });
+    api.applyTimelineChange(runtime.receive({ protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId,
+      leaf_id: scope.leafId, snapshot_id: String(id), chunk_index: 0, final: true,
+      items: [{ id: "waiting", text: "line", sender_ref: "other", attachment_count: 0, editable: true, insertable: true, created_at: 1 }] }));
+  });
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    open(1);
+    const key = runtime.pendingItems[0].clientRequestId;
+    flushSync(() => api.applyTimelineChange(runtime.actOnQueued(key, action, "group")!.change));
+    expect(runtime.actOnQueued(key, action, "group")).toBeNull();
+    await vi.advanceTimersByTimeAsync(QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS);
+    expect(restart).toHaveBeenCalledExactlyOnceWith("operation");
+    open(2);
+    expect(runtime.oldestQueueOperationAt).toBeUndefined();
+    expect(runtime.pendingItems[0].cancelable).toBe(true);
+    await vi.advanceTimersByTimeAsync(QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS);
+    expect(restart).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
 test("moving-leaf model output renders before the formal message arrives", async () => {
@@ -340,8 +413,8 @@ test("an oversized queue reports capacity without replacing existing messages", 
     flushSync(() => api.applyTimelineChange(existing.change));
     const snapshot: Extract<ServerFrame, { type: "queued_message_state" }> = {
       protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId,
-      leaf_id: scope.leafId, snapshot_id: "too-large", chunk_index: 0, final: true,
-      items: Array.from({ length: 129 }, (_, index) => ({ id: `queued-${index}`, text: "Queued", sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: index })),
+      leaf_id: scope.leafId, snapshot_id: "1", chunk_index: 0, final: true,
+      items: Array.from({ length: 129 }, (_, index) => ({ id: `queued-${index}`, text: "Queued", attachment_count: 0, sender_ref: scope.selfSenderRef, editable: true, insertable: true, created_at: index })),
     };
     flushSync(() => api.applyTimelineChange(api.runtimeRef.current.receive(snapshot)));
     expect(report).toHaveBeenCalledWith("Too many queued messages or attachments. Existing messages were kept. Reconnect after the queue gets smaller.");
@@ -434,7 +507,7 @@ test.each([390, 1440])("at %ipx A → B → A uses the saved preview, isolates u
     // 早于握手的队列快照也会携带当前投影，不得抢先展示预热缓存。
     flushSync(() => api.applyTimelineChange(api.runtimeRef.current.receive({
       protocol_version: 2, type: "queued_message_state", session_id: scope.sessionId, leaf_id: scope.leafId,
-      snapshot_id: "before-ready", chunk_index: 0, final: true, items: [],
+      snapshot_id: "1", chunk_index: 0, final: true, items: [],
     })));
     expect(sequences()).toEqual([]);
     vi.mocked(ensureTimelineBranchCheckpoint).mockResolvedValueOnce(position.boundary!);

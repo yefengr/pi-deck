@@ -144,7 +144,7 @@ async function expandTools() {
   for (const head of groupHeads()) await expandGroup(head);
 }
 const toolButton = () => document.querySelector<HTMLButtonElement>(".pwa-tool-card .pwa-tool-action")!;
-const fileButton = () => document.querySelector<HTMLButtonElement>('.pwa-published-file .pwa-published-actions button[aria-label="View"]')!;
+const fileButton = () => document.querySelector<HTMLButtonElement>('.pwa-published-file button[aria-label="View"]')!;
 const gapToBottom = (scroll: HTMLElement) => Math.abs(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight);
 
 // 验证真实父链路，不直接挂载 ThinkingReader 或用假退出回调代替动画生命周期。
@@ -328,7 +328,7 @@ test("invalidating before the opening frame cannot leave a history record, pendi
   const trigger = await prepareThought();
   trigger.click();
   view.update({ items: [] });
-  await expect.poll(() => document.querySelector(".pwa-chat-empty")).not.toBeNull();
+  await expect.poll(() => document.querySelector(".pwa-message-list[data-empty-live] .pwa-chat-empty-slot")).not.toBeNull();
   await expect.poll(thinkingDialog).toBeNull();
   await expect.poll(hasHistory).toBe(false);
   expect(view.reading.mock.calls.at(-1)?.[0]).toBe(false);
@@ -371,6 +371,9 @@ test("an existing Thinking selection blocks tool and summary attempts until its 
 test("a late file acquire cannot replace a newer Thinking selection", async () => {
   const view = await harness({ items: [publication, thought("**Chosen Thinking**\nChosen text.")], fileReady: false });
   await userEvent.click(fileButton());
+  await expect.poll(fileDialog).not.toBeNull();
+  await userEvent.click(fileDialog()!.querySelector<HTMLButtonElement>(".pwa-tool-reader-close")!);
+  await expect.poll(fileDialog).toBeNull();
   await openThought();
   view.completeFile();
   await expect.poll(() => thinkingScroll()?.textContent).toContain("Chosen text.");
@@ -500,6 +503,9 @@ test("an invalid tool trigger returns focus to its still-visible group head", as
 test("a file acquire finishing after a newer Thinking selection has fully closed does not open", async () => {
   const view = await harness({ items: [publication, thought("**Chosen Thinking**\nChosen text.")], fileReady: false });
   await userEvent.click(fileButton());
+  await expect.poll(fileDialog).not.toBeNull();
+  await userEvent.click(fileDialog()!.querySelector<HTMLButtonElement>(".pwa-tool-reader-close")!);
+  await expect.poll(fileDialog).toBeNull();
   const trigger = await openThought();
   collapseBehindReader(trigger);
   await closeThought();
@@ -507,7 +513,7 @@ test("a file acquire finishing after a newer Thinking selection has fully closed
   const readingCalls = view.reading.mock.calls.length;
   const fileReadingCalls = view.fileReading.mock.calls.length;
   view.completeFile();
-  // 进度在 acquire 的 finally 中撤下，晚于 onRead 的同步提交；被接受的选择此时已同步上报阅读锁。
+  // 已关闭的文件即使随后完成，也不能再次抢占阅读锁。
   await expect.poll(() => document.querySelector(".pwa-published-progress")).toBeNull();
   expect(view.reading.mock.calls.slice(readingCalls).some(([active]) => active)).toBe(false);
   expect(view.fileReading.mock.calls.slice(fileReadingCalls).some(([active]) => active)).toBe(false);

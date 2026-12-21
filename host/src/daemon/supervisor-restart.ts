@@ -37,9 +37,10 @@ export async function restartSessions(
 ): Promise<void> {
   for (const slot of store.state.slots) {
     if (stopping()) return;
+    // 仅作为曾成功上线的证据和来源记录；重开资格不依赖当前配对。
     const owner = slot.lastOwnerId;
     if (!owner || !canRestart(slot) || !slot.sessionPath || !slot.fileIdentity) continue;
-    const current = () => !stopping() && !unavailable.has(slot.project_id) && journal.isOwnerAllowed(owner) &&
+    const current = () => !stopping() && !unavailable.has(slot.project_id) &&
       isDeepStrictEqual(slot, journal.requireSlot(slot.slot_id));
     try {
       if (!current()) continue;

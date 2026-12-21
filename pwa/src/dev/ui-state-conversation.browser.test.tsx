@@ -136,7 +136,7 @@ test("history uses the real readonly workspace without borrowing ready live file
   const composer = input();
   await userEvent.fill(composer, "历史返回后保留");
   await choose("files");
-  expect(document.querySelector('[data-publication-id="notes"] a[download]')).not.toBeNull();
+  expect(document.querySelector('[data-publication-id="notes"] button.pwa-published-row')).not.toBeNull();
   await choose("history");
   expect(composer.isConnected).toBe(true);
   expect(composer.closest<HTMLElement>(".pwa-chat-footer")?.hidden).toBe(true);
@@ -273,7 +273,7 @@ test("flow file selection survives ordinary controls and closes on the explicit 
   const screen = await render(<UiStateGalleryPage />);
   await choose("flow");
   for (let step = 1; step <= 5; step++) await next(step);
-  await userEvent.click(document.querySelector<HTMLButtonElement>('[data-publication-id="notes"] .pwa-published-actions button')!);
+  await userEvent.click(document.querySelector<HTMLButtonElement>('[data-publication-id="notes"] button.pwa-published-row')!);
   await expect.poll(() => document.querySelector(".pwa-file-reader-scroll")).not.toBeNull();
   // 模态抽屉需要先关闭才能推进到下一个步骤；源变化后阅读器不再挂载。
   await userEvent.keyboard("{Escape}");

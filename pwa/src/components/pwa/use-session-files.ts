@@ -6,6 +6,7 @@ import { publishedFilesView } from "./published-files-bridge";
 
 type Options = {
   ready: boolean;
+  devices: readonly Pick<import("@/lib/pwa/db").PwaDeviceRecord, "deviceId" | "pairedAt">[];
   items: readonly TimelineViewItem[];
   runtimeRef: { current: TimelineRuntime };
   channelRef: { current: PeerChannel | null };
@@ -13,7 +14,7 @@ type Options = {
 };
 
 /** 获取门禁跟随正式历史同步；设置页/普通 leaf 推进不构成目标切换。 */
-export function useSessionFiles({ ready, items, runtimeRef, channelRef, setReading }: Options) {
+export function useSessionFiles({ ready, devices, items, runtimeRef, channelRef, setReading }: Options) {
   const { controller, state } = usePublishedFiles();
   const readyRef = useRef(false);
   const readingSources = useRef({ tools: false, files: false });
@@ -44,8 +45,8 @@ export function useSessionFiles({ ready, items, runtimeRef, channelRef, setReadi
     controller.connect(scope, (frame) => {
       if (channelRef.current !== channel || channel.closed || (frame.type !== "file_close" && !readyRef.current)) throw new Error("disconnected");
       if (!channel.send(frame)) throw new Error("disconnected");
-    });
-  }, [controller, ready, items, runtimeRef, channelRef]);
+    }, devices.find(device => device.deviceId === scope.deviceId)?.pairedAt);
+  }, [controller, ready, devices, items, runtimeRef, channelRef]);
 
   useEffect(() => {
     const generation = ++mountGeneration.current;

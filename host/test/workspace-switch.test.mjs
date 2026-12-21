@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
 import { Client, eventually, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 // 不引用工作树扩展、工具名或命令文本。只用公开的事件总线及命令上下文。
@@ -197,7 +199,7 @@ test('续跑不推迟切换确认；同一发起人可以停止任务，排队�
   try {
     assert.equal((await w.hello()).group_id, moved.operation_id);
     const queued = await w.send('after continuation');
-    await w.push(frame => frame.type === 'queued_message_state' && frame.items.some(item => item.id === queued && item.editable));
+    await smallQueueSnapshot(w.push, w.slot, ({ items }) => items.some(item => item.client_request_id === queued && item.editable));
     const stopped = await w.request('cancel', { group_id: moved.operation_id, leaf_id: w.slot.leaf_id });
     assert.equal(stopped.type, 'cancelled');
     await eventually(() => model.outputClosed && w.f.inputs.some((input) => input.text.includes('after continuation')));
@@ -218,7 +220,7 @@ test('切换后回调失败单独结算，不回滚、不串出内部异常', as
   assert.equal(w.f.inputs.length, 1);
 });
 
-test('续跑向各 Owner 同步主轮，仍仅原 Owner 可插队；撤权取消续跑和本人排队而保留他人输入', async (t) => {
+test('续跑允许跨 Owner 插队，撤权不停止续跑或移除已接收的等待项', async (t) => {
   const w = await workspaceFixture(t, { extension });
   w.create();
   await w.seed();
@@ -227,7 +229,15 @@ test('续跑向各 Owner 同步主轮，仍仅原 Owner 可插队；撤权取消
   t.after(() => second.close());
   await pair(w.f, second);
   await subscribe(second, w.f.device);
-  const ask = (type, fields) => session(second, w.f, w.slot, sessionFrame(w.slot, type, { channel_id: 'second', ...fields }));
+  const make = (type, fields) => sessionFrame(w.slot, type, { channel_id: 'second', ...fields });
+  const ask = (type, fields) => session(second, w.f, w.slot, make(type, fields));
+  const inner = (packet) => packet.type === 'route' && packet.purpose === 'session' && packet.target.endpoint_id === w.slot.slot_id
+    ? decodeServerFrameV2(Buffer.from(packet.ct, 'base64')) : null;
+  const pull = async (match) => inner(await second.next((packet) => {
+    const frame = inner(packet);
+    return frame && match(frame);
+  }, 10_000));
+  const snapshot = (match) => smallQueueSnapshot(pull, w.slot, match);
   await ask('session_hello', { tool_details: 1 });
   await w.send('/move fixture-hold');
   const moved = await w.confirm();
@@ -237,13 +247,36 @@ test('续跑向各 Owner 同步主轮，仍仅原 Owner 可插队；撤权取消
     assert.equal(b.session_id, moved.target_session_id);
     assert.equal(b.group_id, moved.operation_id);
     assert.equal((await ask('cancel', { leaf_id: b.leaf_id })).type, 'protocol_error');
-    await w.hello();
-    const steer = await w.send('insert now');
-    assert.equal((await w.request('queued_message_steer', { leaf_id: w.slot.leaf_id, target_id: steer })).status, 'accepted');
-    await w.send('must not run');
-    assert.equal((await ask('user_message', { client_request_id: 'other', leaf_id: b.leaf_id, text: 'other owner' })).status, 'received');
+    const a = await w.hello();
+    await w.send('insert now');
+    const waiting = await snapshot(({ items }) => items.some(({ text }) => text === 'insert now'));
+    const [candidate] = waiting.items;
+    assert.partialDeepStrictEqual(candidate, { sender_ref: a.self_sender_ref, text: 'insert now', insertable: true });
+    assert.equal(Object.hasOwn(candidate, 'client_request_id'), false);
+    const steer = make('queued_message_steer', { leaf_id: b.leaf_id, target_id: candidate.id, group_id: b.group_id });
+    assertQueueResult(await session(second, w.f, w.slot, steer), steer, 'accepted');
+    await w.send('revoked owner queued');
+    assert.equal((await ask('user_message', { client_request_id: 'other', leaf_id: b.leaf_id, text: 'other owner queued' })).status, 'received');
+    const before = await snapshot(({ items }) => items.length === 2);
+    assert.deepEqual(before.items.map(({ text }) => text), ['revoked owner queued', 'other owner queued']);
     await w.f.cli('revoke', short_id);
-    await eventually(() => model.outputClosed && w.f.inputs.some(input => input.text.includes('other owner')));
-    assert.equal(w.f.inputs.some(input => input.text.includes('must not run')), false);
+    const denied = sessionFrame(w.slot, 'ping', { leaf_id: a.leaf_id });
+    await eventually(async () => await session(w.owner, w.f, w.slot, denied, { awaitResult: false }) === 'denied');
+    const observer = await ask('session_hello', { tool_details: 1 });
+    assert.equal(observer.group_id, moved.operation_id);
+    assert.equal(model.outputClosed, false);
+    const after = await snapshot(({ snapshot_id }) => Number(snapshot_id) > Number(before.snapshot_id));
+    assert.deepEqual(after.items, before.items);
+
+    model.release();
+    const inserted = await pull((frame) => frame.type === 'timeline_event' && frame.event.kind === 'user'
+      && frame.event.blocks.some(({ text }) => text === 'insert now'));
+    assert.equal(inserted.event.group_id, moved.operation_id);
+    assert.equal(inserted.event.sender_ref, a.self_sender_ref);
+    await eventually(() => w.f.inputs[4]?.outputClosed);
+    assert.equal(w.f.inputs.length, 5);
+    for (const [i, text] of ['insert now', 'revoked owner queued', 'other owner queued'].entries()) {
+      assert.ok(w.f.inputs[i + 2].text.includes(text));
+    }
   } finally { model.release(); }
 });

@@ -7,6 +7,7 @@
 /* 新方块淡入；离开的方块已脱离布局（附件行为包含块），在原位淡出，其余方块当场补位（DESIGN「输入区内的增减」）。 */
 @starting-style { .pwa-attachment-tiles:not(.pwa-launch-tiles) .pwa-attachment-tile { opacity: 0; } }
 .pwa-launch-tiles { padding: 0; gap: var(--pwa-space-sm); max-width: 100%; }
+.pwa-launch-tiles-removable { padding: var(--pwa-attachment-remove-overhang) var(--pwa-attachment-remove-overhang) var(--pwa-space-xs) 0; gap: var(--pwa-attachment-remove-overhang); }
 .pwa-launch-tiles .pwa-attachment-tile-face { border-radius: var(--pwa-radius-md); }
 .pwa-attachment-tile[data-presence="leaving"] { z-index: 1; opacity: 0; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-exit); }
 /* 移除最后一件：整行淡出，同时由包裹层收拢高度；交接（footer 带 data-own-send）时同一次提交即不占位，脚本随后保持隐藏到移除。 */

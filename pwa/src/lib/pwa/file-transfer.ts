@@ -1,6 +1,8 @@
 import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
 import type { TimelineScope } from "./timeline-runtime";
-import { textFilePreview } from "./file-preview";
+import { FILE_TEXT_PREVIEW_BYTES, textFilePreview } from "./file-preview";
+import { touchOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
+import { loadOriginal, originalKey, rememberUpload } from "./transfer-original";
 import { FILE_CACHE_BYTES, FileTransferCache } from "./file-transfer-cache";
 import { FileTransferRequests, isOpenRequest } from "./file-transfer-requests";
 import { fileKey, fileOpenOperation, isAttachmentFile, validFileSource, type FileOpenOperation, type FileSource } from "./file-source";
@@ -20,6 +22,7 @@ type Task = {
   key: string;
   intent: FileTransferIntent;
   scope: TimelineScope;
+  storage?: OriginalScope;
   send: (frame: ClientFrame) => void;
   valid: boolean;
   generation: number;
@@ -35,7 +38,7 @@ function sameTarget(left: TimelineScope | undefined, right: TimelineScope): bool
     && left.runtimeInstanceId === right.runtimeInstanceId && left.sessionId === right.sessionId
     && left.selfSenderRef === right.selfSenderRef;
 }
-function previewAllowed(current: FileOpened, intent: FileTransferIntent): boolean {
+function previewAllowed(current: Pick<FileOpened, "preview" | "byte_length">, intent: FileTransferIntent): boolean {
   if (intent === "download") return true;
   if (current.preview.kind === "image") return intent === "view" || current.byte_length <= FILE_AUTO_IMAGE_BYTES;
   return intent === "view" && current.preview.kind === "text";
@@ -47,6 +50,7 @@ function decodeChunk(value: string): Uint8Array<ArrayBuffer> {
 
 export class FileTransferController {
   private scope?: TimelineScope;
+  private storage?: OriginalScope;
   private send?: (frame: ClientFrame) => void;
   private task?: Task;
   private disposed = false;
@@ -83,11 +87,12 @@ export class FileTransferController {
   pin(id: string): void { if (!this.disposed) this.cache.pin(id); }
   unpin(id: string): void { this.cache.unpin(id); }
 
-  connect(scope: TimelineScope, send: (frame: ClientFrame) => void): void {
+  connect(scope: TimelineScope, send: (frame: ClientFrame) => void, pairedAt?: string): void {
     if (this.disposed) return;
-    if (this.scope && !sameTarget(this.scope, scope)) this.reset();
+    if (this.scope && (!sameTarget(this.scope, scope) || this.storage?.pairedAt !== pairedAt)) this.reset();
     else if (this.scope && this.scope.channelId !== scope.channelId) this.disconnect();
     this.scope = { ...scope };
+    this.storage = pairedAt ? { deviceId: scope.deviceId, selfSenderRef: scope.selfSenderRef, endpointId: scope.endpointId, sessionId: scope.sessionId, pairedAt } : undefined;
     this.send = send;
   }
   disconnect(): void {
@@ -98,6 +103,7 @@ export class FileTransferController {
   }
   reset(): void {
     this.scope = undefined;
+    this.storage = undefined;
     this.send = undefined;
     this.stop("cancelled");
     this.requests.cancel("cancelled");
@@ -112,6 +118,9 @@ export class FileTransferController {
     this.disposed = true;
     this.reset();
     this.listeners.clear();
+  }
+  uploaded(scope: TimelineScope, file: File, attachment: import("@pi-deck/protocol/session").AttachmentDescriptor): void {
+    if (this.storage && sameTarget(this.scope, scope)) rememberUpload(this.storage, file, attachment);
   }
   receive(frame: ServerFrame): boolean { return !this.disposed && this.requests.receive(frame); }
   cancel(): void { this.stop("cancelled"); }
@@ -128,12 +137,18 @@ export class FileTransferController {
     if (this.disposed || !validFileSource(descriptor)) return Promise.resolve();
     const key = fileKey(descriptor);
     const existing = this.state.files.get(key);
-    if (existing?.phase === "ready") {
+    if (existing && (originalKey(existing.descriptor) !== originalKey(descriptor) || (existing.phase === "ready" && "reference" in descriptor))) this.cache.drop(key);
+    else if (existing?.phase === "ready") {
       this.cache.touch(key);
+      if (this.storage) void touchOriginal(this.storage, originalKey(descriptor)).catch(() => undefined);
       if (existing.intent !== intent) this.publish(key, { ...existing, intent });
       return Promise.resolve();
     }
-    if (this.task?.key === key) return this.task.promise;
+    if (this.task?.key === key) {
+      // 用户在小图自动核验期间点开时复用句柄，按手动预览的大小限制继续。
+      if (this.task.intent === "auto" && intent !== "auto") this.task.intent = intent;
+      return this.task.promise;
+    }
     if (intent === "auto" && (this.task || existing?.phase === "error" || existing?.phase === "manual")) return Promise.resolve();
     this.stop("cancelled");
     if (!this.scope || !this.send) {
@@ -142,7 +157,7 @@ export class FileTransferController {
     }
     const task: Task = {
       descriptor: "reference" in descriptor ? { reference: { ...descriptor.reference } } : { ...descriptor },
-      key, intent, scope: { ...this.scope }, send: this.send,
+      key, intent, scope: { ...this.scope }, storage: this.storage, send: this.send,
       valid: true, generation: this.generation, received: 0, promise: Promise.resolve(),
     };
     this.task = task;
@@ -154,6 +169,20 @@ export class FileTransferController {
   private async run(task: Task): Promise<void> {
     try {
       if (!this.isCurrent(task)) return;
+      if (task.storage && !("reference" in task.descriptor)) {
+        const cached = await loadOriginal(task.storage, task.descriptor).catch(() => undefined);
+        if (!this.isCurrent(task)) return;
+        if (cached) {
+          if (!previewAllowed(cached, task.intent)) {
+            const { file_name, mime_type, byte_length, preview } = cached;
+            this.complete(task, { ...this.taskState(task), current: { file_name, mime_type, byte_length, preview }, phase: "manual" });
+            return;
+          }
+          if (!this.cache.reserve(cached.byte_length)) throw new FileTransferError("no_space");
+          await this.present(task, cached);
+          return;
+        }
+      }
       const opened = await this.request(task, fileOpenOperation(task.descriptor));
       if (opened.type !== "file_opened") return;
       task.current = opened;
@@ -170,6 +199,15 @@ export class FileTransferController {
         return;
       }
       if (opened.byte_length > FILE_MAX_BYTES || !this.cache.reserve(opened.byte_length)) throw new FileTransferError("no_space");
+      if (task.storage && "reference" in opened) {
+        const cached = await loadOriginal(task.storage, task.descriptor, opened.file_version).catch(() => undefined);
+        if (!this.isCurrent(task)) return;
+        if (cached && cached.byte_length === opened.byte_length) {
+          this.close(task);
+          await this.present(task, { ...cached, file_name: opened.file_name, mime_type: opened.mime_type, preview: opened.preview });
+          return;
+        }
+      }
       task.bytes = new Uint8Array(opened.byte_length);
       this.publish(task.key, { ...this.taskState(task), phase: "reading" });
       await this.read(task);
@@ -207,23 +245,42 @@ export class FileTransferController {
     if (!this.isCurrent(task) || !task.bytes) return;
     const hash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     if (hash !== expected || isAttachmentFile(task.descriptor) && hash !== task.descriptor.sha256) throw new FileTransferError("integrity_mismatch");
-    let text: string | undefined;
-    if (task.current.preview.kind === "text") {
-      const preview = textFilePreview(task.bytes);
-      if (!preview && task.intent === "view") throw new FileTransferError("invalid_text");
-      text = preview?.text;
+    const { file_name, mime_type, byte_length, preview } = task.current;
+    let original: OriginalFile = { file_name, mime_type, byte_length, preview, blob: new Blob([task.bytes]), sha256: hash };
+    task.bytes = undefined;
+    this.close(task);
+    if ("reference" in task.current) original.version = task.current.file_version;
+    if (task.storage) {
+      const winner = await writeOriginal(task.storage, originalKey(task.descriptor), original).catch(() => undefined);
+      if (!this.isCurrent(task)) return;
+      if (winner && winner.sha256 !== hash && "publication_id" in task.descriptor) {
+        // 同浏览器另一窗口先写入同一发布 ID 时，两端都固定到胜出的原件。
+        this.cache.release();
+        if (!this.cache.reserve(winner.byte_length)) throw new FileTransferError("no_space");
+        original = winner;
+      }
     }
-    // URL 仅供下载或合格的栅格图像；none/text 不使用服务器 MIME 激活 HTML/SVG。
-    const mime = task.current.preview.kind === "image" && /^(?:image\/(?:png|jpeg|gif|webp))$/u.test(task.current.mime_type)
-      ? task.current.mime_type : "application/octet-stream";
-    const blob = new Blob([task.bytes], { type: mime });
+    await this.present(task, original);
+  }
+
+  private async present(task: Task, file: OriginalFile): Promise<void> {
+    let text: string | undefined;
+    const current = { file_name: file.file_name, mime_type: file.mime_type, byte_length: file.byte_length, preview: file.preview };
+    if (file.preview.kind === "text") {
+      const bytes = await file.blob.slice(0, FILE_TEXT_PREVIEW_BYTES + 1).arrayBuffer();
+      if (!this.isCurrent(task)) return;
+      text = textFilePreview(new Uint8Array(bytes))?.text;
+      if (text === undefined) current.preview = { kind: "none" };
+    }
+    // 缓存与传输都只能以合格的栅格图片或二进制原件生成 URL。
+    const mime = current.preview.kind === "image" && /^image\/(png|jpeg|gif|webp)$/u.test(file.mime_type)
+      ? file.mime_type : "application/octet-stream";
+    const blob = file.blob.slice(0, file.byte_length, mime);
     const url = this.urls.createObjectURL(blob);
     if (!this.isCurrent(task)) { this.urls.revokeObjectURL(url); return; }
     const result: FileTransferResult = { blob, url, ...(text !== undefined ? { text } : {}) };
     this.cache.commit(task.key, result);
-    task.bytes = undefined;
-    this.complete(task, { ...this.taskState(task), phase: "ready", result });
-    this.close(task);
+    this.complete(task, { ...this.taskState(task), current, receivedBytes: file.byte_length, phase: "ready", result });
   }
 
   private request(task: Task, operation: FileOpenOperation | { type: "file_read"; transfer_id: string; offset: number }) {

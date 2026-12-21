@@ -373,8 +373,12 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
     notifyReading();
   };
   const openFileReader = (descriptor: FileSource, trigger: HTMLButtonElement) => {
-    // acquire 的旧选择即使迟到，也不能抢占当前或正在退出的阅读器。
     if (!files || !acceptsSelection() || holdsReader()) return;
+    // 先取得唯一阅读器，再启动传输。链接已在点击处发起强制核验。
+    if (!("reference" in descriptor) && files.getState(fileKey(descriptor))?.phase !== "ready") {
+      if (!files.canFetch) return;
+      void files.open(descriptor, "view").catch(() => undefined);
+    } else if (!("reference" in descriptor)) files.touch?.(descriptor);
     changeSelection();
     // 同步提交后 reading 变为 true，由上报 effect 通知；渲染期传出的回调不读取 ref 快照。
     flushSync(() => file.open({ file: descriptor, trigger, scopeToken: files.scopeToken }));
@@ -383,16 +387,16 @@ export function ConversationTimeline({ sourceKey, items, live, completions, runn
     && files?.scopeToken === scopedFileReader.selection.scopeToken;
   // 关闭、撤回最后一条消息（整条时间线卸载）都释放本次读取。进度更新不更换选择。
   const activeFile = scopedFileReader?.closing ? null : scopedFileReader?.selection;
-  const cancelReference = useEffectEvent((key: string, scope: object) => {
+  const cancelRead = useEffectEvent((key: string, scope: object) => {
     // cancel 针对通道当前任务；先核对作用域和该引用的实时状态，不能取消已接手的其他文件。
     if (!files || files.scopeToken !== scope) return;
     const phase = files.getState(key)?.phase;
     if (phase === "opening" || phase === "reading") files.cancel();
   });
   useLayoutEffect(() => {
-    if (!activeFile || !("reference" in activeFile.file)) return;
+    if (!activeFile) return;
     const key = fileKey(activeFile.file);
-    return () => cancelReference(key, activeFile.scopeToken);
+    return () => cancelRead(key, activeFile.scopeToken);
   }, [activeFile]);
   const closeFileReader = () => { if (ownsFileReader()) file.close(scopedFileReader!.token); };
   const finishFileReader = () => {

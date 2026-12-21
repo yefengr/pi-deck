@@ -5,7 +5,6 @@ import type { TimelineScope } from "./timeline-runtime";
 export type LaunchHandoff = {
   scope: TimelineScope;
   draftKey: string;
-  draftRevision: number;
   receipt?: AttachmentImportReceipt;
 };
 export function launchScopeMatches(scope: TimelineScope | null, deviceId: string, slot: SlotSummary): scope is TimelineScope {
@@ -14,7 +13,4 @@ export function launchScopeMatches(scope: TimelineScope | null, deviceId: string
 }
 export function handoffScopeMatches(handoff: LaunchHandoff, scope: TimelineScope): boolean {
   return attachmentTargetKey(handoff.scope) === attachmentTargetKey(scope) && handoff.scope.channelId === scope.channelId;
-}
-export function launchDraftCanRollback(handoff: LaunchHandoff, text: string, drafts: Readonly<Record<string, string>>, revision: number): boolean {
-  return handoff.draftRevision === revision && drafts[handoff.draftKey] === text;
 }

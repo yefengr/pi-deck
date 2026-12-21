@@ -49,7 +49,7 @@ async function worker(t, { denied, permitGate, persistent = false } = {}) {
     return request;
   };
   const snapshots = (sender = owner) => pushed.filter((item) => item.sender === sender && item.frame.type === 'queued_message_state')
-    .map(({ frame }) => frame.items.map((item) => [item.id, item.editable]));
+    .map(({ frame }) => frame.items.map((item) => [item.text, item.editable]));
   const receipt = (request, sender = owner) => new DeliveryJournal(root, slot.session_id).get(sender, request.client_request_id);
   await hello(); await hello(other);
   await nextTick();
@@ -289,21 +289,21 @@ test('撤回在许可等待期间的撤销不会开始 SDK 导航或推送私有
   assert.ok(!w.pushed.some(({ frame }) => frame.in_reply_to === request.id || frame.type === 'reset'));
 });
 
-test('新启动及已复用的空闲 Worker 直投只发不可编辑快照，再清空', async (t) => {
+test('新启动及已复用的空闲 Worker 直投不占用共享等待队列', async (t) => {
   const w = await worker(t);
   for (const text of ['first input', 'reused worker input']) {
     assert.equal(w.conversation.canReplace, true);
     w.pushed.length = 0;
     const permitsBefore = w.permits.length;
-    const { client_request_id: id } = await w.send(text);
+    await w.send(text);
     assert.equal(w.conversation.canReplace, false);
     const compact = sessionFrame(w.slot, 'session_compact', { channel_id: channel(owner) });
     assert.partialDeepStrictEqual(await w.handle(compact), { type: 'action_error', action: 'session_compact', error: '当前会话正忙，无法压缩' });
     assert.equal(w.permits.length, permitsBefore);
-    assert.deepEqual(w.snapshots(), [[[id, false]]]);
+    assert.deepEqual(w.snapshots(), []);
     await nextTick();
     assert.equal(w.conversation.canReplace, true);
-    assert.deepEqual(w.snapshots(), [[[id, false]], []]);
+    assert.deepEqual(w.snapshots(other), []);
   }
   assert.deepEqual(w.permits, [owner, owner]);
   assert.deepEqual(w.inputs, ['first input', 'reused worker input']);
@@ -311,30 +311,47 @@ test('新启动及已复用的空闲 Worker 直投只发不可编辑快照，再
 
 test('同一 tick 的第二条投递真实排队，按 FIFO 接替直投项', async (t) => {
   const w = await worker(t);
-  const [{ client_request_id: a }, { client_request_id: b }] = await Promise.all([w.send('first'), w.send('second')]);
+  await Promise.all([w.send('first'), w.send('second')]);
   assert.deepEqual(w.permits, []);
-  assert.deepEqual(w.snapshots(), [[[a, false]], [[a, false], [b, true]]]);
+  assert.deepEqual(w.snapshots(), [[['second', true]]]);
+  assert.deepEqual(w.snapshots(other), w.snapshots());
   await nextTick();
   assert.deepEqual(w.permits, [owner, owner]);
   assert.deepEqual(w.inputs, ['first', 'second']);
-  assert.deepEqual(w.snapshots(), [[[a, false]], [[a, false], [b, true]], [[b, true]], [[b, false]], []]);
+  assert.deepEqual(w.snapshots(), [[['second', true]], []]);
 });
 
-test('同 Owner 新 channel 在预约尚未准入时握手，补发不可编辑快照', async (t) => {
+for (const failed of [false, true]) test(`两端竞争撤回只结算一次，${failed ? '取消日志不明也不阻止下一项' : '已取消项不再投递'}`, async t => {
   const w = await worker(t);
-  const { client_request_id: id } = await w.send('reserved');
+  const [, item] = await Promise.all([w.send('first'), w.send('withdraw'), w.send('last', other)]);
+  const snapshot = w.pushed.find(({ frame }) => frame.type === 'queued_message_state' && frame.items[0]?.text === item.text);
+  const target_id = snapshot.frame.items[0].id;
+  if (failed) t.mock.method(w.conversation.receipts, 'cancel', () => false);
+  const clear = sender => w.handle(sessionFrame(w.slot, 'queued_message_clear', { channel_id: channel(sender), target_id }), sender);
+  const [a, b] = await Promise.all([clear(other), clear(owner)]);
+  assert.equal(a.status, failed ? 'unknown_delivery' : 'cancelled');
+  assert.equal(b.status, 'not_applied');
+  await nextTick();
+  assert.deepEqual(w.inputs, ['first', 'last']);
+  assert.deepEqual(w.pushed.filter(({ frame }) => frame.in_reply_to === item.id).map(({ sender, frame }) => [sender, frame.status]), [[owner, a.status]]);
+  assert.equal(w.conversation.canReplace, true);
+});
+
+test('同 Owner 新 channel 在直发预约期间握手只收到真实等待项', async (t) => {
+  const w = await worker(t);
+  await w.send('reserved');
   w.pushed.length = 0;
   w.sdk.isStreaming = true;
   assert.equal((await w.hello(owner, 'new-channel')).type, 'session_ready');
   await nextTick();
   assert.deepEqual(w.permits, []);
-  assert.deepEqual(w.snapshots(), [[[id, false]]]);
+  assert.deepEqual(w.snapshots(), [[]]);
   assert.deepEqual(w.snapshots(other), []);
   w.sdk.isStreaming = false;
   w.conversation.onEvent({ type: 'agent_settled', aborted: false });
   await nextTick();
   assert.deepEqual(w.inputs, ['reserved']);
-  assert.deepEqual(w.snapshots(), [[[id, false]], []]);
+  assert.deepEqual(w.snapshots(), [[]]);
 });
 
 for (const [busy, event] of [
@@ -344,11 +361,11 @@ for (const [busy, event] of [
 ]) {
   test(`${event.type} 唤醒竞争中保留的预约，不把它退回队列`, async (t) => {
     const w = await worker(t);
-    const [{ client_request_id: a }, { client_request_id: b }] = await Promise.all([w.send('reserved'), w.send('waiting')]);
+    await Promise.all([w.send('reserved'), w.send('waiting')]);
     w.sdk[busy] = true;
     await nextTick();
     assert.deepEqual(w.permits, []);
-    assert.deepEqual(w.snapshots(), [[[a, false]], [[a, false], [b, true]]]);
+    assert.deepEqual(w.snapshots(), [[['waiting', true]]]);
     w.sdk[busy] = false;
     w.conversation.onEvent({ type: 'agent_end', messages: [], willRetry: true });
     await nextTick();
@@ -356,31 +373,36 @@ for (const [busy, event] of [
     w.conversation.onEvent(event);
     await nextTick();
     assert.deepEqual(w.inputs, ['reserved', 'waiting']);
-    assert.deepEqual(w.snapshots(), [[[a, false]], [[a, false], [b, true]], [[b, true]], [[b, false]], []]);
+    assert.deepEqual(w.snapshots(), [[['waiting', true]], []]);
   });
 }
 
-test('撤销未准入的预约写取消回执，并单独唤醒另一 Owner 的队列', async (t) => {
+test('撤权不取消已接收预约和等待项，旧通道不能接收私有结果', async (t) => {
   const w = await worker(t, { persistent: true });
   const [a, b] = await Promise.all([w.send('revoked'), w.send('other owner', other)]);
   w.sdk.isStreaming = true;
-  await nextTick(); // 让两次 offer 的原调度都检查过 SDK 忙碌，后续只能由撤销重新唤醒。
-  assert.deepEqual(w.permits, []);
-  assert.deepEqual(w.snapshots(other), [[], [[b.client_request_id, true]]]);
-  w.sdk.isStreaming = false;
-  w.conversation.revoke(owner);
-  assert.equal(w.receipt(a).cancelled, true);
   await nextTick();
-  assert.deepEqual(w.permits, [other]);
-  assert.deepEqual(w.inputs, ['other owner']);
-  assert.deepEqual(w.snapshots(other).slice(2), [[[b.client_request_id, true]], [[b.client_request_id, false]], []]);
+  assert.deepEqual(w.permits, []);
+  const c = await w.send('revoked queued');
+  w.conversation.revoke(owner);
+  assert.equal(w.receipt(a).cancelled, undefined);
+  assert.equal(w.receipt(c).cancelled, undefined);
+  assert.deepEqual(w.snapshots(other).at(-1), [[b.text, true], [c.text, true]]);
+  await w.hello(owner);
+  w.sdk.isStreaming = false;
+  w.conversation.onEvent({ type: 'agent_settled', aborted: false });
+  await nextTick();
+  assert.deepEqual(w.permits, [owner, other, owner]);
+  assert.deepEqual(w.inputs, [a.text, b.text, c.text]);
+  assert.equal(w.pushed.some(({ sender, frame }) => sender === owner && frame.type === 'user_message_status'), false);
+  assert.deepEqual(w.snapshots(other).at(-1), []);
   assert.equal(w.conversation.canReplace, true);
 });
 
 test('未准入时 dispose 丢弃预约和等待队列，不取消回执、不继续调度', async (t) => {
   const w = await worker(t, { persistent: true });
   const [a, b] = await Promise.all([w.send('reserved'), w.send('other owner', other)]);
-  assert.deepEqual(w.snapshots().at(-1), [[a.client_request_id, false]]);
+  assert.deepEqual(w.snapshots().at(-1), [[b.text, true]]);
   const frames = w.pushed.length;
   await w.dispose();
   await nextTick();
@@ -403,6 +425,6 @@ test('预约不获 permitTurn 时取消并清空，继续调度另一 Owner', as
   assert.deepEqual(w.permits, [owner, other]);
   assert.deepEqual(w.inputs, ['other owner']);
   assert.deepEqual(w.snapshots().at(-1), []);
-  assert.deepEqual(w.snapshots(other).slice(-2), [[[b.client_request_id, false]], []]);
+  assert.deepEqual(w.snapshots(other).slice(-2), [[[b.text, true]], []]);
   assert.equal(w.conversation.canReplace, true);
 });

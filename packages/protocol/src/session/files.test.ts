@@ -198,7 +198,10 @@ describe("published file frames", () => {
     const reference = { event_id: "assistant", block_index: 1, offset: 0 };
     const request = { ...version, ...channel, type: "file_reference_open" as const, id: "req", reference };
     const reply = { ...version, ...direct, session_id: channel.session_id, type: "file_opened" as const, in_reply_to: "req",
-      transfer_id: "transfer", file_name: "readme.md", mime_type: "text/markdown", byte_length: 3, preview: { kind: "text" as const }, reference };
+      transfer_id: "transfer", file_name: "readme.md", mime_type: "text/markdown", byte_length: 3, preview: { kind: "text" as const }, reference, file_version: "a".repeat(64) };
+    for (const file_version of [undefined, "", "x".repeat(64), "a".repeat(63), { ino: 123 }]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, file_version }), "schema");
+    }
     expect(decodeClientFrameV2(encodeClientFrameTextV2(request))).toEqual(request);
     expect(decodeServerFrameV2(encodeServerFrameTextV2(reply))).toEqual(reply);
     for (const extra of [{ path: "/tmp/x" }, { publication_id: "p" }, { attachment_id: "a" }]) {

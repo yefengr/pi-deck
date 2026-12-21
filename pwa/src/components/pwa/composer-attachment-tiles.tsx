@@ -54,7 +54,9 @@ function TileFace({ item, ringed }: { item: ComposerAttachmentItem; ringed: bool
   </span>;
 }
 
-function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: { item: ComposerAttachmentItem; leaving?: boolean } & Omit<Props, "items">) {
+function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false, trackLayout = true }: {
+  item: ComposerAttachmentItem; leaving?: boolean; trackLayout?: boolean;
+} & Omit<Props, "items">) {
   const { t } = useI18n();
   const tileRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (leaving) detachInPlace(tileRef.current); }, [leaving]);
@@ -70,7 +72,7 @@ function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: 
   const removeLabel = active ? t.attachments.cancel(item.fileName) : t.attachments.remove(item.fileName);
   const retry = item.status === "failed" ? onRetry : undefined;
   // 悬停说明用原生提示：触屏不弹出，与其他图标按钮、截断文字一致。
-  return <div ref={tileRef} title={tip} className="pwa-attachment-tile" {...{ [FLIP_KEY_ATTRIBUTE]: item.id }} data-status={item.status} role="group"
+  return <div ref={tileRef} title={tip} className="pwa-attachment-tile" {...(trackLayout ? { [FLIP_KEY_ATTRIBUTE]: item.id } : {})} data-status={item.status} role="group"
       {...(leaving ? { "data-presence": "leaving", inert: true, "aria-hidden": true } : {})} aria-label={readOnly ? item.fileName : label} aria-describedby={readOnly && label !== item.fileName ? descriptionId : undefined}>
       {readOnly && label !== item.fileName ? <span hidden id={descriptionId}>{status ?? label}</span> : null}
       <span className="pwa-attachment-tile-face">
@@ -91,11 +93,16 @@ function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false }: 
     </div>;
 }
 
-/** 启动期的整批附件跟随同一个用户气泡，不提供逐件操作，也不单独重播入场。 */
-export function LaunchAttachmentTiles({ items }: Pick<Props, "items">) {
+/** 已离开输入框的本地附件随气泡或排队抽屉入场；只有提交前才提供逐件操作。 */
+export function LaunchAttachmentTiles({ items, onRemove, onRetry, disabled, trackLayout = true }: Props & { trackLayout?: boolean }) {
   const { t } = useI18n();
-  return <section className="pwa-attachment-tiles pwa-launch-tiles" aria-label={t.attachments.title}>
-    {items.map(item => <AttachmentTile key={item.id} item={item} />)}
+  const tilesRef = useRef<HTMLElement>(null);
+  const flip = useFlipLayout(tilesRef);
+  const leaving = useLeavingItems(items);
+  return <section ref={tilesRef} className={`pwa-attachment-tiles pwa-launch-tiles${onRemove ? " pwa-launch-tiles-removable" : ""}`} aria-label={t.attachments.title}>
+    {trackLayout ? flip : null}
+    {withLeavingItems(items, leaving).map(({ item, leaving: isLeaving }) =>
+      <AttachmentTile key={item.id} item={item} onRemove={onRemove} onRetry={onRetry} disabled={disabled} leaving={isLeaving} trackLayout={trackLayout} />)}
   </section>;
 }
 

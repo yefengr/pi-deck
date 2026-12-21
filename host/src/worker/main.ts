@@ -64,7 +64,7 @@ class Worker {
   private init?: WorkerInit;
   private active?: Active;
   private readonly activeScope = new AsyncLocalStorage<Active>();
-  private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; revoked: boolean };
+  private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; outputClosed: boolean };
   private delegationId?: string;
   private acceptingDelegation = false;
   private ready = false;
@@ -119,11 +119,9 @@ class Worker {
         return;
       case 'revoke':
         this.pushes.cancel(msg.ownerId);
-        if (this.turn?.owner === msg.ownerId) {
-          this.turn.revoked = true;
-          this.turn.finishPermit?.(false);
-          this.workspace.cancelWorktree();
-        }
+        // 撤权只关闭来源端输出；已交接的轮次与受管工具仍由 Host 控制。
+        if (this.turn?.owner === msg.ownerId) this.turn.outputClosed = true;
+        this.workspace.unsubscribe(msg.ownerId);
         this.conversation?.revoke(msg.ownerId);
         if (this.active?.task.ownerId === msg.ownerId) this.cancel(this.active);
         return;
@@ -171,7 +169,7 @@ class Worker {
       error: (error) => this.conversation?.noteError(error),
       notice: () => this.notice(), shutdown: () => { void this.stop(); },
       working: (value) => {
-        if (value && (this.stopping || (this.active?.sdkOwned && this.active.cancelled) || this.conversation?.isCancelling)) {
+        if (value && (this.stopping || this.conversation?.isCancelling)) {
           // prompt 的扩展输入钩子可能仍在收尾，真正进入 SDK 运行时再次发出中止。
           queueMicrotask(() => { void this.runtime?.session.abort().catch(() => undefined); });
         }
@@ -229,8 +227,15 @@ class Worker {
             : sessionError(frame, 'reset_required', '工作区正在切换');
         } else result = await conversation?.handle(frame, owner, emit);
         if (!result && (!advanced || !STREAMED.has(frame.type))) {
-          active.sdkOwned = frame.type === 'user_message';
-          result = await executeSession(this.runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
+          const runtime = this.runtime;
+          if (frame.type === 'user_message') {
+            // 基础通道仍等待原生结果，但执行许可和页面的回包资格相互独立。
+            const allowed = conversation?.canReplace && await this.runTurn(owner, async () => {
+              active.sdkOwned = true;
+              result = await executeSession(runtime, frame, owner);
+            });
+            if (!allowed) result = sessionError(frame, 'unsupported_type', '当前会话不可投递');
+          } else result = await executeSession(runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
         }
       } catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
       if (result?.type === 'action_ok') {await this.reportProvider();if(result.action==='model_set'||result.action==='provider_select')conversation?.modelChanged();}
@@ -266,7 +271,7 @@ class Worker {
 
   private async runTurn(owner: string, execute: () => Promise<void>): Promise<boolean> {
     if (this.stopping || this.turn) return false;
-    const turn: NonNullable<Worker['turn']> = { id: randomUUID(), owner, revoked: false };
+    const turn: NonNullable<Worker['turn']> = { id: randomUUID(), owner, outputClosed: false };
     this.turn = turn;
     try {
       const allowed = await new Promise<boolean>((resolve) => {
@@ -275,7 +280,7 @@ class Worker {
         turn.finishPermit = finish;
         void this.send({ type: 'turn_start', id: turn.id, ownerId: owner });
       });
-      if (!allowed || turn.revoked || this.stopping) return false;
+      if (!allowed || this.stopping) return false;
       await this.workspace.run(turn, execute);
       return true;
     } finally {
@@ -311,7 +316,7 @@ class Worker {
     active.cancelled = true;
     active.output?.complete(false);
     if (!active.run) { void this.finish(active); return; }
-    if (!active.sdkOwned) return;
+    if (!this.stopping || !active.sdkOwned) return;
     const sdk = this.runtime?.session;
     sdk?.clearQueue();
     void sdk?.abort().catch(() => undefined);

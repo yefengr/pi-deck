@@ -17,12 +17,11 @@ const partial = (delta: string): ServerFrame => ({
   protocol_version: 2, type: "timeline_partial", session_id: HANDOFF_SCOPE.sessionId, leaf_id: HANDOFF_SCOPE.leafId,
   group_id: "new-turn", partial_id: "reply:assistant:0", kind: "assistant", status: "delta", delta,
 });
-const queue = (count: number, revision: string): ServerFrame => ({
+const queue = (count: number, revision: number): ServerFrame => ({
   protocol_version: 2, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId, leaf_id: HANDOFF_SCOPE.leafId,
-  snapshot_id: `queue-${revision}`, chunk_index: 0, final: true,
-  items: Array.from({ length: count }, (_, index) => ({ id: `q-${index}`, text: `Queued item ${index + 1}`,
-    // 他人队列的快照移除只改变抽屉；本端消息的缺席会另行生成「投递未知」正文。
-    sender_ref: "peer-owner", editable: true, insertable: true, created_at: index + 1 })),
+  snapshot_id: String(revision), chunk_index: 0, final: true,
+  items: Array.from({ length: count }, (_, index) => ({ id: `q-${revision}-${index}`, text: `Queued item ${index + 1}`,
+    sender_ref: "peer-owner", editable: true, insertable: true, attachment_count: 0, created_at: index + 1 })),
 });
 
 const gap = ({ list }: HandoffHarness) => list.scrollHeight - list.clientHeight - list.scrollTop;
@@ -52,12 +51,12 @@ async function assertQueueOnlyChanges(h: HandoffHarness) {
   const drawer = h.screen.getByRole("region", { name: "Queued messages" });
   try {
     await expect.element(trigger).not.toBeInTheDocument();
-    h.receive(queue(1, "first"));
+    h.receive(queue(1, 1));
     measure();
     await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
     await expect.element(drawer.getByText("Queued item 1")).toBeVisible();
     await finishCssTransitions();
-    h.receive(queue(8, "many"));
+    h.receive(queue(8, 2));
     measure();
     await expect.element(trigger).toHaveAccessibleName("8 queued messages");
     await finishCssTransitions();
@@ -75,11 +74,11 @@ async function assertQueueOnlyChanges(h: HandoffHarness) {
     await expect.element(drawer).toBeVisible();
     await finishCssTransitions();
     const button = trigger.element();
-    h.receive(queue(0, "clear"));
+    h.receive(queue(0, 3));
     measure();
     expect(button).toHaveAttribute("inert");
     expect(h.screen.getByRole("button", { name: "8 queued messages" }).query()).toBeNull();
-    h.receive(queue(1, "new"));
+    h.receive(queue(1, 4));
     measure();
     await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
     await expect.element(drawer.getByText("Queued item 1")).toBeVisible();

@@ -1,8 +1,8 @@
 import { expect, test as base, type Page } from "playwright/test";
 
 const DATABASE_NAME = "pi-deck";
-// Dexie schema v15 对应原生 IndexedDB version 150。
-const DATABASE_VERSION = 150;
+// Dexie schema v16 对应原生 IndexedDB version 160。
+const DATABASE_VERSION = 160;
 const FIXTURE_RELAY_URL = "http://127.0.0.1:9";
 const FIXTURE_DEVICE_ID = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const FIXTURE_ENDPOINT_ID = "e2e-old-process";
@@ -202,7 +202,7 @@ export const test = base.extend<{ pwa: PwaFixture }>({
             database.close();
             throw new Error(`Expected PWA IndexedDB version ${databaseVersion}, received version ${database.version}.`);
           }
-          const requiredStores = ["devices", "endpoints", "projects", "slots", "events", "sessions", "settings"];
+          const requiredStores = ["devices", "endpoints", "projects", "slots", "events", "sessions", "settings", "originals", "originalBlobs"];
           if (requiredStores.some((store) => !database.objectStoreNames.contains(store))) {
             database.close();
             throw new Error(`Expected PWA workspace stores, received ${Array.from(database.objectStoreNames).join(", ")}.`);

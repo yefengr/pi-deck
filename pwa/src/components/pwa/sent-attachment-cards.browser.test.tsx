@@ -33,16 +33,16 @@ function Harness({ attachments, canFetch = true, initial = new Map<string, Publi
   return <PublishedFilesProvider value={view}><div style={{ width: "min(680px, calc(100vw - 32px))", margin: "16px" }}><SentAttachmentCards attachments={attachments} onRead={onRead} /></div></PublishedFilesProvider>;
 }
 
-test("opens a previewable attachment in the reader after fetching its original", async () => {
+test("hands off the whole preview card immediately without fetching or saving on the card", async () => {
   const onRead = vi.fn();
   const open = vi.fn(() => ({ phase: "ready" as const, receivedBytes: 2048, preview: { kind: "image" as const, width: 1, height: 1 }, url: PIXEL }));
   const screen = await renderPwa(<Harness attachments={[image]} onRead={onRead} open={open} />);
   await screen.getByRole("button", { name: "View photo.png" }).click();
-  expect(open).toHaveBeenCalledWith(expect.objectContaining({ attachment_id: "image-1", sha256: "a".repeat(64) }), "view");
+  expect(open).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
   expect(onRead.mock.calls[0][0]).toMatchObject({ attachment_id: "image-1" });
   expect(onRead.mock.calls[0][1]).toBe(document.querySelector(".pwa-attachment-open"));
-  await vi.waitFor(() => expect(screen.getByRole("link", { name: "Save photo.png" }).element().getAttribute("href")).toBe(PIXEL));
+  expect(document.querySelector(".pwa-attachment-card a, .pwa-attachment-actions")).toBeNull();
   await screen.unmount();
 });
 
@@ -73,8 +73,8 @@ test("shows the upgrade and changed-original failures in the status slot", async
   ]);
   const screen = await renderPwa(<Harness attachments={[image, archive]} initial={initial} onRead={vi.fn()} open={vi.fn()} />);
   const alerts = [...document.querySelectorAll('[role="alert"]')].map((element) => element.textContent);
-  expect(alerts).toEqual(["Upgrade the computer's extension to view originals.", "The original was changed on the computer and can't be fetched."]);
-  expect(document.querySelectorAll('.pwa-attachment-card[data-status="failed"]')).toHaveLength(2);
+  expect(alerts).toEqual(["The original was changed on the computer and can't be fetched."]);
+  expect(document.querySelectorAll('.pwa-attachment-card[data-status="failed"]')).toHaveLength(1);
   await screen.unmount();
 });
 

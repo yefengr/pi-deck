@@ -36,11 +36,21 @@ function formal(text: string, advanceLeaf: boolean): TimelineEvent {
     group_id: "handoff-turn", timestamp: 2, kind: "assistant", status: "complete",
     blocks: [{ type: "text", text }] };
 }
-function queue(editable: boolean): ServerFrame {
-  return { protocol_version: 2, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId,
-    leaf_id: HANDOFF_SCOPE.leafId, snapshot_id: `handoff-queue-${String(editable)}`,
-    chunk_index: 0, final: true, items: [{ id: "handoff-queued", text: "The queued follow-up",
-      sender_ref: HANDOFF_SCOPE.selfSenderRef, editable, insertable: editable, created_at: 1 }] };
+const queuedText = "The queued follow-up";
+function startQueue(h: HandoffHarness) {
+  const runtime = h.timeline().runtimeRef.current;
+  runtime.sendUser(queuedText, undefined, { clientRequestId: "queued-local", requestId: "queued-send" });
+  h.receive({ protocol_version: 2, type: "queued_message_state", session_id: HANDOFF_SCOPE.sessionId,
+    leaf_id: runtime.currentScope!.leafId, snapshot_id: "1", chunk_index: 0, final: true,
+    items: [{ id: "handoff-queued", client_request_id: "queued-local", text: queuedText,
+      sender_ref: HANDOFF_SCOPE.selfSenderRef, editable: true, insertable: true, attachment_count: 0, created_at: 1 }] });
+}
+function drainQueue(h: HandoffHarness) {
+  const identity = { protocol_version: 2 as const, session_id: HANDOFF_SCOPE.sessionId, leaf_id: h.timeline().runtimeRef.current.currentScope!.leafId };
+  h.receive({ ...identity, type: "user_message_started", target_channel_id: HANDOFF_SCOPE.channelId, in_reply_to: "queued-send",
+    message: { id: "queued-native-message", group_id: "next-turn", blocks: [{ type: "text", text: queuedText }],
+      origin: "pwa", sender_ref: HANDOFF_SCOPE.selfSenderRef, delivery: "normal" } });
+  h.receive({ ...identity, type: "queued_message_state", snapshot_id: "2", chunk_index: 0, final: true, items: [] });
 }
 
 /** 只记录有限几何与控制状态，不记录消息正文。每次操作清空诊断，避免环形容量截掉交接边界。 */
@@ -98,13 +108,13 @@ function prepareFinishingReply(h: HandoffHarness, clock: Clock, recording: Recor
 
 /** 出队在上一轮回复与完成时间呈现后才进入对话区；推进到出队过渡真正开始，返回此时的时钟。 */
 function startQueuedFinish(h: HandoffHarness, clock: Clock, recording: Recording) {
-  h.receive(queue(true));
+  startQueue(h);
   const text = prepareFinishingReply(h, clock, recording);
   const event = formal(text, true);
   h.commit(event);
   h.commit({ event_id: "handoff-run-end", event_seq: 3, session_id: HANDOFF_SCOPE.sessionId,
     leaf_id: event.leaf_id, group_id: "handoff-turn", timestamp: 3, kind: "run_end", status: "complete" });
-  h.receive(queue(false));
+  drainQueue(h);
   let time = FORMAL_AT_MS;
   while (h.footer.style.height === "" && time < SETTLED_AT_MS) {
     time += FRAME_MS;
@@ -200,7 +210,7 @@ test.each(replayCases.flatMap(replay => [0, replay.frameMs].map(delay => ({ ...r
   // spy 保留原生实现；不伪造布局或滚动结果。
   const send = vi.spyOn(TimelineViewportLayout.prototype, "send");
   try {
-    h.receive(queue(true));
+    startQueue(h);
     const text = prepareFinishingReply(h, clock, recording, frameMs);
     const event = formal(text, true);
     h.commit(event);
@@ -208,7 +218,7 @@ test.each(replayCases.flatMap(replay => [0, replay.frameMs].map(delay => ({ ...r
       leaf_id: event.leaf_id, group_id: "handoff-turn", timestamp: 3, kind: "run_end", status: "complete" });
     const drain = () => {
       expect(new TimelineViewportLayout(h.list).measure().animate).toBe(true);
-      return recording.capture("queue starts", FORMAL_AT_MS + delay, () => h.receive(queue(false)));
+      return recording.capture("queue starts", FORMAL_AT_MS + delay, () => drainQueue(h));
     };
     if (delay === 0) drain();
     for (let time = FORMAL_AT_MS + frameMs; time <= SETTLED_AT_MS; time += frameMs) {
@@ -258,7 +268,7 @@ test.each(replayCases.flatMap(replay => [0, replay.frameMs].map(delay => ({ ...r
     const suffix = `\n\n${paragraphs("Tail", 5)}`;
     h.receive(partial(body));
     h.timeline().followOwnSend(h.timeline().captureOwnSend());
-    h.receive(queue(true));
+    startQueue(h);
     for (let time = STREAM_START_MS + frameMs; time <= FORMAL_AT_MS; time += frameMs) clock.step(time);
     clock.step(FORMAL_AT_MS);
     h.receive(partial(suffix));
@@ -278,11 +288,11 @@ test.each(replayCases.flatMap(replay => [0, replay.frameMs].map(delay => ({ ...r
     expect(completion.after.header).toBe(completion.before.header);
     expect(completion.after.input).toBe(completion.before.input);
     expect.soft(synchronousJumps([completion])).toEqual([]);
-    if (delay === 0) recording.capture("queue starts", FORMAL_AT_MS, () => h.receive(queue(false)));
+    if (delay === 0) recording.capture("queue starts", FORMAL_AT_MS, () => drainQueue(h));
     for (let time = FORMAL_AT_MS + frameMs; time <= SETTLED_AT_MS; time += frameMs) {
       recording.capture("finish", time, () => clock.step(time));
       if (delay === frameMs && time === FORMAL_AT_MS + frameMs) {
-        recording.capture("queue starts", time, () => h.receive(queue(false)));
+        recording.capture("queue starts", time, () => drainQueue(h));
       }
     }
     await assertSettled(h, clock, event);
@@ -326,10 +336,10 @@ test.each(["read", "reset"] as const)("queue continuity releases control on %s",
 });
 
 async function stationaryQueuedReply(h: HandoffHarness, clock: Clock) {
-  h.receive(queue(true));
+  startQueue(h);
   h.receive(partial(paragraphs("Live", 4)));
   for (let time = 0; time <= 800; time += FRAME_MS) clock.step(time);
-  h.receive(queue(false));
+  drainQueue(h);
   for (let time = 816; time <= SETTLED_AT_MS; time += FRAME_MS) clock.step(time);
   expect(h.list.querySelector("article.partial")).not.toBeNull();
   expect(h.timeline().followingNow()).toBe(true);
@@ -496,8 +506,24 @@ test("Reduced Motion immediately releases queue dimensions and skips the inherit
       expect(new TimelineViewportLayout(h.list).measure().animate).toBe(false);
       expect(h.footer.style.height).toBe("");
     });
+    // 真正开始的下一轮会带入 Working（旧的 inFlight 夹具没有轮次）。减少动态只终止滑动，
+    // 不归还下一轮仍在使用的尾部借位；待 Working 移除后才应抵达物理底部。
+    const working = h.list.querySelector<HTMLElement>(".pwa-turn-activity");
+    expect(working).not.toBeNull();
+    const position = recording.geometry();
+    const reduce = window.__PI_DECK_VIEWPORT__!.read().findLast(entry => entry.reason === "reduce");
+    expect(reduce?.mode).toBe("follow");
+    expect(reduce?.effectiveTarget).not.toBeNull();
+    expect(position.top).toBe(Math.round(reduce!.effectiveTarget!));
+    const borrowed = position.bottom - position.top;
+    expect(borrowed).toBeGreaterThan(PIXEL_TOLERANCE);
     for (let time = started + FRAME_MS; time <= SETTLED_AT_MS; time += FRAME_MS) clock.step(time);
     await assertSettled(h, clock, event);
+    expect(recording.geometry().top).toBe(position.top);
+    h.running(false);
+    await assertSettled(h, clock, event);
+    expect(h.list.querySelector(".pwa-turn-activity")).toBeNull();
+    expect(Math.abs(position.bottom - recording.geometry().bottom - borrowed)).toBeLessThanOrEqual(PIXEL_TOLERANCE);
     expect(Math.round(h.list.scrollHeight - h.list.clientHeight - h.list.scrollTop)).toBeLessThanOrEqual(PIXEL_TOLERANCE);
   } finally {
     recording.close();
@@ -513,14 +539,14 @@ test("a queue drained in the background does not replay a send transition on ret
   const send = vi.spyOn(TimelineViewportLayout.prototype, "send");
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   try {
-    h.receive(queue(true));
+    startQueue(h);
     expect(document.querySelector(".pwa-queued-messages-slot:not([inert])")).not.toBeNull();
     const text = prepareFinishingReply(h, clock, recording);
     hidden.mockReturnValue(true);
     flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
     const event = formal(text, true);
     h.commit(event);
-    h.receive(queue(false));
+    drainQueue(h);
     hidden.mockReturnValue(false);
     flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
     for (let time = FORMAL_AT_MS + FRAME_MS; time <= SETTLED_AT_MS; time += FRAME_MS) clock.step(time);

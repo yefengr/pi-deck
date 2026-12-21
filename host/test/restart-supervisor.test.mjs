@@ -22,9 +22,13 @@ process.on('message', msg => {
     appendFileSync(join(init.agentDir, 'starts'), init.sessionId + '\\n');
     process.send({ type: 'plan', sessionPath: init.sessionPath });
   } else if (msg.type === 'grant') {
-    if (existsSync(join(init.agentDir, 'hold'))) return;
-    process.send(existsSync(join(init.agentDir, init.sessionId)) ? { type: 'failed', code: 'missing_credentials' } :
-      { type: 'ready', sessionId: init.sessionId, sessionPath: msg.sessionPath });
+    const ready = () => {
+      if (existsSync(join(init.agentDir, 'hold'))) return setTimeout(ready, 10);
+      process.send(existsSync(join(init.agentDir, init.sessionId)) ? { type: 'failed', code: 'missing_credentials' } :
+        { type: 'ready', sessionId: init.sessionId, sessionPath: msg.sessionPath });
+    };
+    appendFileSync(join(init.agentDir, 'grants'), init.sessionId + '\\n');
+    ready();
   } else if (msg.type === 'stop') {
     if (existsSync(join(init.agentDir, 'hang-on-stop'))) {
       process.once('SIGTERM', () => {});
@@ -72,7 +76,7 @@ async function setup(t) {
   // fixture 先注册清理；测试退出前需先释放 Store 和 Worker。
   const close = async () => { await supervisor?.shutdown(); store.close(); };
   return { store, add, boot, local, starts, close, unavailableProjects,
-    hold: join(f.agentDir, 'hold'), hangOnStop: join(f.agentDir, 'hang-on-stop') };
+    hold: join(f.agentDir, 'hold'), granted: () => existsSync(join(f.agentDir, 'grants')), hangOnStop: join(f.agentDir, 'hang-on-stop') };
 }
 
 test('手动重开失败保留停止标记，成功才换 Owner；旧运行代不能标记新实例', async t => {
@@ -205,7 +209,7 @@ test('本机停止覆盖失败项和离线残留的已上线实例，不冒认�
   } finally { await f.close(); }
 });
 
-test('文件预检期间手动恢复先取得租约，撤权后不借用另一位 Owner', async t => {
+test('文件预检期间手动恢复先取得租约，撤权不影响后续槽位按原证据恢复', async t => {
   const f = await setup(t);
   try {
     const a = f.add();
@@ -216,8 +220,33 @@ test('文件预检期间手动恢复先取得租约，撤权后不借用另一�
     await f.local({ command: 'revoke', shortId: createHash('sha256').update(owner).digest('hex').slice(0, 12) });
     await Promise.all([manual, restarting]);
     assert.equal(a.current().lastOwnerId, other);
-    assert.equal(b.current().lastOwnerId, undefined);
-    assert.deepEqual(f.starts(), [a.session_id]);
+    assert.equal(b.current().lastOwnerId, owner);
+    assert.equal(b.current().state, 'ready');
+    assert.deepEqual(f.starts().sort(), [a.session_id, b.session_id].sort());
+  } finally { await f.close(); }
+});
+
+for (const remote of [false, true]) test(`grant 后撤销全部终端：${remote ? '远程恢复取消' : 'Host 重开完成'}，历史上线证据保留`, async t => {
+  const f = await setup(t);
+  try {
+    const a = f.add();
+    writeFileSync(f.hold, '');
+    const s = await f.boot();
+    const starting = remote ? assert.rejects(a.resume()) : s.restart(f.unavailableProjects);
+    await eventually(f.granted);
+    for (const { short_id } of await f.local({ command: 'owners' })) await f.local({ command: 'revoke', shortId: short_id });
+    assert.deepEqual(f.store.state.owners, []);
+    rmSync(f.hold);
+    await starting;
+    assert.equal(a.current().state, remote ? 'stopped' : 'ready');
+    assert.equal(a.current().lastOwnerId, owner);
+    await assert.rejects(a.resume(), { code: 'unauthorized' });
+    await s.shutdown();
+    const next = await f.boot();
+    await next.restart(f.unavailableProjects);
+    assert.equal(a.current().state, 'ready');
+    assert.equal(a.current().lastOwnerId, owner);
+    assert.deepEqual(f.starts(), [a.session_id, a.session_id]);
   } finally { await f.close(); }
 });
 

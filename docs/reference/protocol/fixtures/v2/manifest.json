@@ -350,11 +350,11 @@
         "type": "queued_message_state",
         "session_id": "session-1",
         "leaf_id": null,
-        "snapshot_id": "snapshot-1",
+        "snapshot_id": "1",
         "chunk_index": 0,
         "final": true,
         "items": [
-          { "id": "queued-1", "text": "/sample", "editable": true, "insertable": false, "created_at": 0 }
+          { "id": "queued-1", "text": "/sample", "sender_ref": "owner-1", "attachment_count": 0, "editable": true, "insertable": false, "created_at": 0 }
         ]
       }
     },
@@ -368,11 +368,11 @@
         "type": "queued_message_state",
         "session_id": "session-1",
         "leaf_id": null,
-        "snapshot_id": "snapshot-1",
+        "snapshot_id": "1",
         "chunk_index": 0,
         "final": true,
         "items": [
-          { "id": "queued-1", "text": "/sample", "editable": true, "created_at": 0 }
+          { "id": "queued-1", "text": "/sample", "sender_ref": "owner-1", "attachment_count": 0, "editable": true, "created_at": 0 }
         ]
       }
     },
@@ -382,11 +382,13 @@
       "valid": true,
       "value": {
         "protocol_version": 2,
-        "type": "protocol_error",
+        "type": "queued_message_result",
+        "session_id": "session-1",
+        "leaf_id": null,
         "target_channel_id": "channel-1",
         "in_reply_to": "steer-1",
-        "code": "queued_insert_not_applied",
-        "message": "Not inserted"
+        "target_id": "queued-1",
+        "status": "not_applied"
       }
     },
     {
@@ -396,10 +398,12 @@
       "expected_code": "schema",
       "value": {
         "protocol_version": 2,
-        "type": "protocol_error",
+        "type": "queued_message_result",
+        "session_id": "session-1",
+        "leaf_id": null,
         "target_channel_id": "channel-1",
-        "code": "queued_insert_not_applied",
-        "message": "Not inserted"
+        "target_id": "queued-1",
+        "status": "not_applied"
       }
     },
     {

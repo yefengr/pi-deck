@@ -26,7 +26,7 @@ export class SessionResources {
   private readonly sources: AttachmentSourceResolver;
   readonly files: FileReaderRuntime;
   constructor(private readonly manager: SessionManager, root: string | undefined, timeline: TimelineRuntime,
-    channelValid: (id: string, owner: string) => boolean) {
+    private readonly channelValid: (id: string, owner: string) => boolean) {
     this.uploads = new AttachmentStore({ runtimeId: this.runtimeId, ...(root ? { rootDir: root } : {}) });
     this.sources = new AttachmentSourceResolver(root);
     this.files = new FileReaderRuntime({
@@ -52,7 +52,7 @@ export class SessionResources {
     const scope = { ownerId, sessionId: frame.session_id, uploadScope: frame.upload_scope };
     try {
       if (frame.type === 'attachment_discard') return { ...base, type: 'attachment_discarded', attachment_id: frame.attachment_id,
-        status: await store.discard(scope, frame.attachment_id) };
+        status: await store.discard(scope, frame.attachment_id, frame.channel_id) };
       const state = await (() => {
         switch (frame.type) {
           case 'attachment_begin': return store.begin(scope, { uploadId: frame.upload_id, fileName: frame.file_name,
@@ -77,15 +77,39 @@ export class SessionResources {
     return this.files.handle(frame, scope);
   }
 
-  prepare(frame: Prompt, ownerId: string, senderRef: string, timeline: TimelineRuntime): { body: string; metadata: AttachmentMetadata } {
+  private scope(ownerId: string, sessionId: string) {
+    if (sessionId !== this.manager.getSessionId()) throw new AttachmentStoreError('invalid_scope');
+    return { ownerId, sessionId, uploadScope: this.uploads.scopeFor(sessionId) };
+  }
+
+  hold(frame: Prompt, ownerId: string, key: string, reserve: () => boolean): boolean {
+    if (!this.channelValid(frame.channel_id, ownerId)) throw new AttachmentStoreError('invalid_scope');
+    return this.uploads.hold(this.scope(ownerId, frame.session_id), frame.channel_id, frame.attachment_ids ?? [], key, reserve);
+  }
+
+  release(key: string): void { this.uploads.release(key); }
+
+  restoreHeld(key: string, ownerId: string, channelId: string): {
+    attachments: NonNullable<MessageWithdrawDraft['attachments']>; rollback: () => void;
+  } {
+    if (!this.channelValid(channelId, ownerId)) throw new AttachmentStoreError('invalid_scope');
+    const scope = this.scope(ownerId, this.manager.getSessionId());
+    const { files, rollback } = this.uploads.restoreHeld(scope, channelId, key);
+    const items = files.map(({ descriptor: { preview: _preview, ...descriptor } }) => descriptor);
+    return { attachments: { upload_scope: scope.uploadScope, items }, rollback };
+  }
+
+  closeChannel(channelId: string): void { this.uploads.closeChannel(channelId, this.channelValid); }
+
+  prepare(frame: Prompt, ownerId: string, senderRef: string, timeline: TimelineRuntime, key?: string): { body: string; metadata: AttachmentMetadata } {
     const attachmentIds = frame.attachment_ids ?? [];
-    const scope = { ownerId, sessionId: frame.session_id, uploadScope: this.uploads.scopeFor(frame.session_id) };
-    const files = this.uploads.resolve(scope, attachmentIds);
+    const scope = this.scope(ownerId, frame.session_id);
+    const files = key === undefined ? this.uploads.resolve(scope, attachmentIds) : this.uploads.resolveHeld(scope, attachmentIds, key);
     const metadata = attachmentMetadataSchema.parse({ version: 1, client_request_id: frame.client_request_id, sender_ref: senderRef,
       text: frame.text, attachments: files.map((file) => file.descriptor) });
     const body = attachmentContent(frame.text, files);
     // 先保护引用再交给 SDK；任何后续异常也不能按“未发送”删掉可能被引用的文件。
-    this.uploads.retain(scope, attachmentIds);
+    this.uploads.retain(scope, attachmentIds, key);
     timeline.appendDeferredCustom(this.manager, ATTACHMENT_METADATA_TYPE, metadata);
     return { body, metadata };
   }

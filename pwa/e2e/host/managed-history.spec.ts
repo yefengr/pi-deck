@@ -143,7 +143,13 @@ test("普通长会话：从最新向上连续读取，清缓存后远距离回�
       if (i) expect(part.end_seq + 1).toBe(partial[i - 1].start_seq);
     }
     expect(partial.at(-1)!.start_seq).toBeGreaterThan(1);
-    await readAtDistance(fresh, 3);
+    // 气泡下方的操作行会改变一屏容纳的消息数。定位到上一页中部，确保保存的是跨页锚点。
+    const earlier = list.getByText(line(COUNT - Math.floor(MAX_CONTROL_PAGE_ITEMS * 1.5)), { exact: true });
+    await earlier.evaluate(el => {
+      el.closest(".pwa-message-list")!.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    await expect(earlier).toBeInViewport();
     await expect.poll(async () => (await readingPosition(fresh)).screens).toBeGreaterThan(2.9);
     await fresh.evaluate(() => window.dispatchEvent(new Event("pagehide")));
     const anchor = await fresh.evaluate(() => JSON.parse(localStorage.getItem("pi-deck-session-positions") ?? "[]").at(-1)?.[1]?.anchorEvent);

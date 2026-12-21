@@ -207,7 +207,7 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
   const [scopeToken] = useState(() => ({}));
   const archiveUrl = useRef<string | undefined>(undefined);
   const [files, setFiles] = useState(() => new Map<string, PublishedFileViewState>(mode === "states" ? [
-    [publishedWaiting.publication_id, { phase: "reading", receivedBytes: publishedWaiting.byte_length / 2 }],
+    [publishedWaiting.publication_id, { phase: "reading", byteLength: publishedWaiting.byte_length, receivedBytes: publishedWaiting.byte_length / 2 }],
     [publishedError.publication_id, { phase: "error", receivedBytes: 0, error: "not_available" }],
   ] : []));
   useEffect(() => {

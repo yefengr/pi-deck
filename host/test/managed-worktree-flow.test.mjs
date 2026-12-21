@@ -139,6 +139,26 @@ test('仅内置工具：独立任务只投递一次，来源同时在线，按�
   assert.equal(w.f.inputs.filter(input => input.text.includes(task)).length, 1);
 });
 
+test('来源撤权后模型才调用工具，仍可在原项目派生独立会话并且只投递一次', async (t) => {
+  const w = await world(t, { task });
+  const [{ short_id }] = await w.f.cli('owners');
+  await w.send(`fixture-hold: ${create}`);
+  const source = await eventually(() => w.f.inputs.find(input => input.text.includes(create) && input.release));
+  await w.f.cli('revoke', short_id);
+  assert.deepEqual(w.f.state().owners, []);
+  assert.equal(source.outputClosed, false);
+  source.release();
+  const pending = await eventually(() => w.f.inputs.find(input => input.text.includes(task) && input.release), 15_000);
+  const child = () => w.f.state().slots.find(item => item.sourceSessionId === w.slot.session_id);
+  assert.equal(child().project_id, w.project.project_id);
+  assert.equal(child().lastOwnerId, w.owner.who.id);
+  await eventually(() => w.entries().some(entry => entry.message?.toolName === 'worktree_create' && entry.message.details?.accepted));
+  pending.release();
+  await eventually(() => child().state === 'ready' && readFileSync(child().sessionPath, 'utf8').includes('local fixture'));
+  assert.equal(w.f.inputs.filter(input => input.text.includes(task)).length, 1);
+  assert.equal(w.state().runtime_instance_id, w.slot.runtime_instance_id);
+});
+
 test('接收首条任务后停止来源实例，目标保留原运行代并独立完成，不重发任务', async (t) => {
   const w = await world(t, { task });
   const { child, state, source, receipt } = await w.createChild();

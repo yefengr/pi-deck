@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, readStoredDrafts, readStoredDraftMetadata, resetDraftStorageForTest, writeStoredDrafts } from "./draft-storage";
+import { clearStoredDeviceDrafts, clearStoredDrafts, DRAFT_MAX_AGE_MS, DRAFT_MAX_CHARS, DRAFT_MAX_ENTRIES, DRAFT_STORAGE_KEY, draftBelongsToDevice, readStoredDrafts, readStoredDraftMetadata, readStoredDraftSnapshot, resetDraftStorageForTest, writeDraftChanges, writeStoredDrafts } from "./draft-storage";
 
 const key = (device: string, session = "session-1") => JSON.stringify([device, "endpoint", "runtime", session]);
 
@@ -68,6 +68,85 @@ test("legacy source metadata survives text edits and reload, then clears with th
   writeStoredDrafts({ [shared]: "" }, 3000, {});
   expect(readStoredDraftMetadata(3001)).toEqual({});
   expect(readStoredDrafts(3001)).toEqual({});
+});
+
+test("delayed changes merge other keys but cannot overwrite a later edit or clear", async () => {
+  const first = key("a"); const other = key("b");
+  await writeDraftChanges([{ key: first, text: "newer" }], 3000, "edit");
+  await writeDraftChanges([{ key: other, text: "another session" }], 2000, "edit");
+  await writeDraftChanges([{ key: first, text: "older" }], 1000, "edit");
+  expect(readStoredDrafts(3000, true)).toEqual({ [first]: "newer", [other]: "another session" });
+
+  await writeDraftChanges([{ key: first, text: "" }], 4000, "edit");
+  await writeDraftChanges([{ key: first, text: "late" }], 3500, "edit");
+  expect(readStoredDrafts(4000, true)).toEqual({ [other]: "another session" });
+});
+
+test("submission only settles the observed revision, including after a same-text re-edit", async () => {
+  const first = key("a");
+  writeStoredDrafts({ [first]: "same text" }, 1000);
+  const basis = readStoredDraftSnapshot(1000).revisions.get(first);
+  await writeDraftChanges([{ key: first, text: "intermediate text" }], 2000, "edit");
+  await writeDraftChanges([{ key: first, text: "same text" }], 3000, "edit");
+  await writeDraftChanges([{ key: first, text: "", basis }], 4000, "settle");
+  expect(readStoredDrafts(4000)).toEqual({ [first]: "same text" });
+
+  const latest = readStoredDraftSnapshot(4000).revisions.get(first);
+  await writeDraftChanges([{ key: first, text: "", basis: latest }], 5000, "settle");
+  expect(readStoredDrafts(5000)).toEqual({});
+  await writeDraftChanges([{ key: first, text: "actually edited before the receipt" }], 4500, "edit");
+  expect(readStoredDrafts(5000)).toEqual({ [first]: "actually edited before the receipt" });
+});
+
+test("the receipt cannot clear a different editing revision with the same clock value", async () => {
+  const first = key("a");
+  await writeDraftChanges([{ key: first, text: "first" }], 1000, "edit", "first stamp");
+  const basis = readStoredDraftSnapshot(1000).revisions.get(first);
+  await writeDraftChanges([{ key: first, text: "second" }], 1000, "edit", "second stamp");
+  await writeDraftChanges([{ key: first, text: "", basis }], 2000, "settle");
+  expect(readStoredDrafts(2000)).toEqual({ [first]: "second" });
+});
+
+test("rejected two-key migration retains the source instead of replacing a more recent target", async () => {
+  const source = key("a", "provisional"); const target = key("a");
+  writeStoredDrafts({ [source]: "pending" }, 1000);
+  const { revisions } = readStoredDraftSnapshot(1000);
+  await writeDraftChanges([{ key: target, text: "local to another window" }], 2000, "edit");
+  await writeDraftChanges([{ key: source, text: "", basis: revisions.get(source) }, { key: target, text: "pending" }], 3000, "settle");
+  expect(readStoredDrafts(3000)).toEqual({ [source]: "pending", [target]: "local to another window" });
+});
+
+test("automatic recovery can fill a key whose previous text has already expired", async () => {
+  const target = key("a"); const source = key("a", "legacy");
+  const now = DRAFT_MAX_AGE_MS + 1;
+  // 模拟尚未有写入触发过期清扫的存储。
+  window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ [target]: { text: "expired", at: 0 }, [source]: { text: "original", at: now - 1 } }));
+  const { revisions } = readStoredDraftSnapshot(now);
+  await writeDraftChanges([{ key: target, text: "original" }, { key: source, text: "", basis: revisions.get(source) }], now, "settle");
+  expect(readStoredDrafts(now)).toEqual({ [target]: "original" });
+});
+
+test("an evicted deletion marker still prevents older writes from restoring the key", async () => {
+  const first = key("a");
+  await writeDraftChanges([{ key: first, text: "" }], 1000, "edit");
+  const changes = Array.from({ length: DRAFT_MAX_ENTRIES }, (_, index) => ({ key: key("a", `deleted-${index}`), text: "" }));
+  await writeDraftChanges(changes, 2000, "edit");
+  await writeDraftChanges([{ key: first, text: "late" }], 900, "edit");
+  expect(readStoredDrafts(3000, true)).toEqual({});
+  expect(readStoredDraftSnapshot(3000).revisions.size).toBe(DRAFT_MAX_ENTRIES);
+});
+
+test("unpair and cache clear suppress pre-removal writes from other windows", async () => {
+  const now = Date.now(); const unknown = key("a", "elsewhere"); const other = key("b");
+  writeStoredDrafts({ [key("a")]: "a", [unknown]: "other tab", [other]: "b" }, now);
+  await clearStoredDeviceDrafts("a");
+  await writeDraftChanges([{ key: unknown, text: "old queued edit" }], now - 100, "edit");
+  expect(readStoredDrafts(now)).toEqual({ [other]: "b" });
+
+  await clearStoredDrafts();
+  resetDraftStorageForTest(); // 模拟不是执行清理的窗口。
+  await writeDraftChanges([{ key: other, text: "cleared in another window" }], now - 100, "edit");
+  expect(readStoredDrafts(now, true)).toEqual({});
 });
 
 test("draft keys are matched to their computer by device id only", () => {

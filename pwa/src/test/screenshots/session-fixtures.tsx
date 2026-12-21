@@ -571,10 +571,10 @@ export function emitStreaming(channel: DemoChannel) {
 }
 
 export function emitQueue(channel: DemoChannel) {
-  channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: API_SESSION, leaf_id: LEAF, snapshot_id: "demo-queue", chunk_index: 0, final: true,
+  channel.emit({ protocol_version: 2, type: "queued_message_state", session_id: API_SESSION, leaf_id: LEAF, snapshot_id: "2", chunk_index: 0, final: true,
     items: [
-      { id: "queue-one", text: "顺便验证 10 万行数据的导出耗时。", sender_ref: SENDER, insertable: true, editable: true, created_at: DEMO_BASE_MS },
-      { id: "queue-two", text: "检查 CSV 单元格中的逗号与换行。", sender_ref: SENDER, insertable: true, editable: true, created_at: DEMO_BASE_MS + 1000 },
+      { id: "queue-one", attachment_count: 0, text: "顺便验证 10 万行数据的导出耗时。", sender_ref: SENDER, insertable: true, editable: true, created_at: DEMO_BASE_MS },
+      { id: "queue-two", attachment_count: 2, text: "检查 CSV 单元格中的逗号与换行。", sender_ref: "other-terminal", insertable: false, editable: true, created_at: DEMO_BASE_MS + 1000 },
     ],
   });
 }

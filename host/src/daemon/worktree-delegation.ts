@@ -1,12 +1,12 @@
 import { CONTROL_VERSION, worktreeCreateSchema, type SlotSummary, type WorktreeSummary } from '@pi-deck/protocol/control';
 import { DeckError, type Slot } from './store.js';
 import type { Delegation, WorkerMessage } from './supervisor-ipc.js';
-import type { WorktreeService } from './worktree-service.js';
+import type { ManagedWorktreeActor, WorktreeService } from './worktree-service.js';
 
 export type WorktreeCall = Extract<WorkerMessage, { type: 'worktree_request' }>;
 type Reply = { text: string; details?: Record<string, unknown> };
 type Source = {
-  slot: Slot; owner: string; signal: AbortSignal;
+  slot: Slot; actor: ManagedWorktreeActor;
   stopSelf: () => Promise<void>;
   start: (tree: WorktreeSummary, model: Delegation) => Promise<SlotSummary>;
   deliver: (child: SlotSummary, task: string, sessionName?: string) => Promise<boolean>;
@@ -28,21 +28,22 @@ function describe(error: unknown) {
 
 /** 工具返回阶段性结果，不让模型把目录存在、实例就绪和收到首条消息混为一谈。 */
 export async function runWorktreeTool(service: WorktreeService, call: WorktreeCall, source: Source): Promise<Reply> {
-  const { slot, owner, signal } = source;
+  const { slot, actor } = source;
+  const { signal } = actor;
   const { request, id } = call;
   const fields = { control_version: CONTROL_VERSION, project_id: slot.project_id, request_id: id, channel_id: call.turnId };
   let tree: WorktreeSummary | undefined;
   let child: SlotSummary | undefined;
   try {
     if (request.action === 'list') {
-      const result = await service.list(owner, slot.project_id);
+      const result = await service.list(actor, slot.project_id);
       const listing = { ...result, current_worktree_id: slot.workspace?.worktreeId };
       return { text: JSON.stringify(listing), details: listing };
     }
     if (request.action === 'remove') {
-      const target = await service.target(owner, slot.project_id, request.worktreeId, signal);
+      const target = await service.target(actor, slot.project_id, request.worktreeId, signal);
       const self = slot.workspace?.worktreeId === request.worktreeId ? { slot, stop: source.stopSelf } : undefined;
-      const result = await service.write(owner, { ...fields, type: 'remove_worktree', worktree_id: target.tree.id,
+      const result = await service.write(actor, { ...fields, type: 'remove_worktree', worktree_id: target.tree.id,
         head: target.tree.head, branch: target.tree.branch, confirmed: request.confirmed, delete_branch: request.deleteBranch }, signal, self);
       if (!('branch_status' in result)) throw new DeckError('request_conflict');
       const status = { preserved: '已保留本地分支', deleted: '已删除本地分支', 'not-applicable': '无本地分支', failed: '本地分支删除失败' };
@@ -53,7 +54,7 @@ export async function runWorktreeTool(service: WorktreeService, call: WorktreeCa
       ...(request.baseRef !== undefined ? { base_ref: request.baseRef } : request.mode === 'new-branch' ? { base_ref: 'HEAD' } : {}),
       setup_hook_blob_id: request.setupHookBlobId });
     if (!create.success) return { text: '分支或起始引用参数无效，尚未创建工作树。' };
-    const result = await service.write(owner, { ...fields, type: 'create_worktree', worktree: create.data }, signal);
+    const result = await service.write(actor, { ...fields, type: 'create_worktree', worktree: create.data }, signal);
     if ('branch_status' in result) throw new DeckError('request_conflict');
     tree = result;
     signal.throwIfAborted();

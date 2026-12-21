@@ -18,6 +18,8 @@ import {
 } from "./timeline-pending";
 import { attachmentRequestKey, projectAttachmentMetadata } from "./timeline-attachments";
 import { compareSavedTimelineEvents } from "./timeline-order";
+import { QueueSnapshots, type QueueSnapshot } from "./timeline-queue-snapshot";
+import { TimelineQueue, clearQueueAction, markInsertionUnconfirmed } from "./timeline-queue-state";
 import { deliveryQueryRetryAt, recordDeliveryQueryTimeout, type DeliveryQueryRetry } from "./delivery-query-retry";
 
 export { PendingCapacityError } from "./timeline-pending";
@@ -59,7 +61,9 @@ export type TimelinePending = {
   /** 只由权威队列项赋值；未收到队列项前不允许插队。 */
   insertable?: boolean;
   queued?: boolean;
-  /** 权威队列快照声明该项已在途发送（editable===false）；只影响展示归属，不代表可操作性。 */
+  queueId?: string;
+  attachmentCount?: number;
+  /** 仅由显示缓冲在正式消息接管时使用，不由队列快照推断。 */
   queueInFlight?: boolean;
   /** 发送时 Pi 正在运行，预计进入队列；只影响队列快照到达前的展示归属，不参与投递确认。 */
   queueExpected?: boolean;
@@ -85,8 +89,8 @@ export type TimelinePending = {
 export type ObservedSend = { scope: TimelineScope; clientRequestId: string; requestId: string; messageId: string; groupId: string };
 export type TimelinePartialView = { kind: "partial"; partial: TimelinePartial; createdAt: number; thinkingTextEpoch?: object };
 export type TimelineViewItem = { kind: "event"; event: TimelineEvent } | TimelinePending | TimelinePartialView;
-/** 本端撤回的排队消息：取消已被权威快照确认，文字与图片可放回输入区。 */
-export type QueuedCancellation = { clientRequestId: string; text: string; images?: UserMessageImages; attachments?: AttachmentDescriptor[] };
+/** 只由本窗定向撤回成功结果产生；clientRequestId 是展示关联键，不一定是本地投递。 */
+export type QueuedCancellation = { requestId: string; clientRequestId: string; text: string; uploadScope?: string; attachments?: AttachmentDescriptor[] };
 export type TimelineRuntimeChange = {
   items: TimelineViewItem[];
   committed: TimelineEvent[];
@@ -98,6 +102,7 @@ export type TimelineRuntimeChange = {
   tipAdvanced?: boolean;
   reset?: Extract<ServerFrame, { type: "reset" }>;
   cancelledQueued?: QueuedCancellation[];
+  queueError?: "not_applied" | "unknown_delivery";
   /** 已由 Pi 处理、没有原生消息的命令投递 ID。 */
   handledCommand?: string;
 };
@@ -114,11 +119,10 @@ export type TimelineLivePlan = {
 export type TimelineLivePreparation = { change: TimelineRuntimeChange; plan: TimelineLivePlan; previewMatched: boolean; sequenceRegressed: boolean };
 /** 本地缓存预览所属的会话；持久化历史不含 runtime，按电脑、Pi 与会话识别。 */
 export type TimelinePreviewTarget = { deviceId: string; endpointId: string; sessionId: string };
-type Pending = TimelinePending & { scope: TimelineScope; insertionRejected?: boolean };
+type Pending = TimelinePending & { scope: TimelineScope };
 type DeliveryQueryAssociation = {
-  pending: Pending; attempt: string; operation: string | undefined; evidence: object; expiresAt: number;
+  pending: Pending; attempt: string; evidence: object; expiresAt: number;
 };
-type QueueItem = Extract<ServerFrame, { type: "queued_message_state" }>["items"][number];
 
 function randomId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -176,11 +180,6 @@ function confirmationDeadline(pending: TimelinePending): number | null {
 function statusQueryDeadline(pending: TimelinePending): number | null {
   return pending.scopeInvalid !== true && pending.statusQuery ? pending.statusQuery.requestedAt + DELIVERY_STATUS_QUERY_TIMEOUT_MS : null;
 }
-/** editable 只取自权威队列快照：false 即在途发送，与 sender 归属无关。 */
-function applyQueueInFlight(pending: Pending, editable: boolean): void {
-  if (editable) delete pending.queueInFlight;
-  else pending.queueInFlight = true;
-}
 function mergePartial(previous: TimelinePartial | undefined, next: TimelinePartial): TimelinePartial {
   // 调用开始执行后不退回准备中：迟到的准备帧只可能携带更旧的参数。
   if (previous?.kind === "tool" && previous.status !== "preparing" && next.kind === "tool" && next.status === "preparing") return previous;
@@ -204,22 +203,24 @@ export class TimelineRuntime {
   private readonly partials = new Map<string, TimelinePartialView>();
   private readonly pending = new Map<string, Pending>();
   // 原始内容随 pending 对象回收；展示投影不能改变明确失败后的重试内容。
-  private readonly pendingBases = new WeakMap<Pending, { payload: PendingPayload; local: boolean }>();
+  private readonly pendingBases = new WeakMap<Pending, PendingPayload>();
   // 等待超时后仍短期关联状态与错误回执；身份令牌不依赖时钟精度，不保留第二套投递状态。
   private readonly deliveryEvidence = new WeakMap<Pending, object>();
   private readonly latestDeliveryQuery = new WeakMap<Pending, string>();
   private readonly deliveryQueries = new Map<string, DeliveryQueryAssociation>();
   private readonly deliveryQueryRetries = new WeakMap<Pending, DeliveryQueryRetry>();
   private unknown: Pending[] = [];
-  private queuedSnapshotId: string | null = null;
-  private readonly queuedSnapshotItems = new Map<string, QueueItem>();
+  private readonly snapshots = new QueueSnapshots();
+  private readonly queue = new TimelineQueue();
   private readonly observedQueue: { frame: ClientFrame; send: ObservedSend }[] = [];
-  private rejectedQueuedSnapshotId: string | null = null;
-  private queuedSnapshotNextChunk = 0;
   private queueSnapshotComplete = false;
   private readonly queueSnapshotListeners = new Set<() => void>();
 
   get queueSnapshotReady(): boolean { return this.queueSnapshotComplete; }
+  get assemblingQueueSnapshot(): number | undefined { return this.snapshots.assembling; }
+  get queueResyncRequired(): boolean { return this.snapshots.needsResync; }
+  get oldestQueueOperationAt(): number | undefined { return this.queue.oldestOperationAt; }
+  expireQueueSnapshot(id: number): void { this.snapshots.expire(id); }
   getQueueSnapshotReady = (): boolean => this.queueSnapshotComplete;
   subscribeQueueSnapshot = (listener: () => void): (() => void) => {
     this.queueSnapshotListeners.add(listener);
@@ -252,6 +253,7 @@ export class TimelineRuntime {
   beginLive(scope: TimelineScope, headSeq: number): TimelineRuntimeChange {
     this.setScope(scope);
     this.clearTransient();
+    this.attachScope(scope);
     this.events.clear();
     this.liveHeadSeq = headSeq;
     return this.change();
@@ -356,7 +358,7 @@ export class TimelineRuntime {
     this.partials.clear();
     this.pending.clear();
     this.unknown = [];
-    this.clearQueuedSnapshot();
+    this.clearQueuedSnapshot(true);
     return this.change();
   }
   markDisconnected(): TimelineRuntimeChange {
@@ -401,7 +403,7 @@ export class TimelineRuntime {
     const requestId = requestIds?.requestId ?? randomId();
     const candidate: PendingPayload = { text, ...(hasImages ? { images } : {}) };
     if (exceedsPendingCapacity([...this.pendingPayloads(), candidate], this.limits)) throw new PendingCapacityError();
-    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text, ...(hasImages ? { images } : {}), senderRef: scope.selfSenderRef, ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate, true);
+    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text, ...(hasImages ? { images } : {}), senderRef: scope.selfSenderRef, ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate);
     return { frame: this.userMessageFrame(scope, requestId, clientRequestId, text, images), change: this.change() };
   }
   /**
@@ -429,60 +431,47 @@ export class TimelineRuntime {
     const requestId = requestIds?.requestId ?? randomId();
     const candidate: PendingPayload = { text, attachments: descriptors };
     if (exceedsPendingCapacity([...this.pendingPayloads(), candidate], this.limits)) throw new PendingCapacityError();
-    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text, attachments: descriptors, senderRef: scope.selfSenderRef, ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate, true);
+    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text, attachments: descriptors, senderRef: scope.selfSenderRef, ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate);
     return { frame: this.userMessageFrame(scope, requestId, clientRequestId, text, undefined, descriptors.map((descriptor) => descriptor.attachment_id)), change: this.change() };
   }
-  actOnQueued(clientRequestId: string, action: "insert" | "cancel"): { frame: ClientFrame; change: TimelineRuntimeChange } | null {
-    const scope = this.scope;
-    const pending = this.findPending((candidate) => candidate.clientRequestId === clientRequestId);
-    if (!scope || !pending || !this.isCurrentPending(pending) || !pending.queued || !pending.cancelable || pending.messageId || pending.queuedAction || pending.insertionStatus) return null;
-    if (action === "insert" && (pending.insertable !== true || pending.delivery === "unknown_delivery")) return null;
-    const requestId = randomId();
-    pending.queuedAction = action;
-    pending.queuedActionRequestId = requestId;
-    if (action === "insert") {
-      pending.insertionStatus = "waiting";
-      pending.insertionRequestedAt = Date.now();
-      delete pending.insertionNoticeDismissed;
+  actOnQueued(clientRequestId: string, action: "insert" | "cancel", groupId?: string): { frame: ClientFrame; change: TimelineRuntimeChange } | null {
+    if (!this.scope || this.replacement || !this.queueSnapshotReady) return null;
+    const frame = this.queue.prepare(this.scope, clientRequestId, action, randomId(), groupId);
+    if (!frame) return null;
+    // 新操作使此前的查账失效；操作本身结束不应丢掉操作期间发出的原投递查账。
+    const pending = this.findPendingOrUnknown(clientRequestId);
+    if (pending) {
+      this.latestDeliveryQuery.delete(pending);
+      this.deliveryQueryRetries.delete(pending);
+      delete pending.statusQuery;
     }
-    return {
-      frame: { protocol_version: 2, type: action === "insert" ? "queued_message_steer" : "queued_message_clear", id: requestId, channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, target_id: clientRequestId },
-      change: this.change(),
-    };
+    return { frame, change: this.change() };
   }
   releaseQueuedAction(requestId: string): TimelineRuntimeChange {
-    const pending = this.findPending((candidate) => candidate.queuedActionRequestId === requestId);
-    if (!pending) return this.change();
-    const insertion = pending.insertionStatus !== undefined;
-    delete pending.queuedAction;
-    delete pending.queuedActionRequestId;
-    if (insertion) {
-      if (pending.queued && !pending.messageId) this.clearInsertionNotice(pending);
-      else this.markInsertionUnconfirmed(pending);
-    }
+    this.queue.release(requestId);
     return this.change();
   }
   expireQueuedInsertions(now = Date.now()): TimelineRuntimeChange {
-    for (const pending of [...this.pending.values(), ...this.unknown]) {
-      if (!this.isCurrentPending(pending) || pending.scopeInvalid === true || pending.insertionStatus !== "waiting" || pending.insertionRequestedAt === undefined) continue;
-      if (now >= pending.insertionRequestedAt + QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS) this.markInsertionUnconfirmed(pending);
-    }
+    this.queue.expireInsertions(now - QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS);
     return this.change();
   }
   dismissQueuedInsertionNotice(clientRequestId: string): TimelineRuntimeChange {
-    const pending = this.findPending((candidate) => candidate.clientRequestId === clientRequestId);
-    if (pending?.insertionStatus === "unconfirmed") pending.insertionNoticeDismissed = true;
+    const pending = this.pendingItems.find(candidate => candidate.clientRequestId === clientRequestId);
+    if (pending) this.queue.dismiss(pending);
     return this.change();
   }
   markUnknownDelivery(clientRequestId: string): TimelineRuntimeChange {
     const pending = this.findCurrentPendingMapItem(clientRequestId);
     if (!pending || pending.scopeInvalid === true || pending.messageId || pending.delivery === "committed" || pending.delivery === "cancelled") return this.change();
+    if (pending.insertionStatus) markInsertionUnconfirmed(pending);
+    this.toUnknown(pending);
+    return this.change();
+  }
+  private toUnknown(pending: Pending): void {
     this.deletePending(pending);
     delete pending.deliveryFailure;
-    if (pending.insertionStatus) this.markInsertionUnconfirmed(pending);
     pending.delivery = "unknown_delivery";
     this.unknown.push(pending);
-    return this.change();
   }
   markDeliveryFailed(clientRequestId: string, code: string, retryable: boolean): TimelineRuntimeChange {
     const pending = this.findPendingOrUnknown(clientRequestId);
@@ -499,7 +488,7 @@ export class TimelineRuntime {
     const scope = this.scope;
     const pending = this.findPendingOrUnknown(clientRequestId);
     if (!scope || !pending || pending.scopeInvalid === true || pending.delivery !== "failed" || !pending.deliveryFailure?.retryable
-      || pending.queued || pending.queueInFlight || pending.insertionStatus || pending.messageId) return null;
+      || this.queue.hidden(pending) || pending.queued || pending.queueInFlight || pending.insertionStatus || pending.messageId) return null;
     const base = this.pendingBases.get(pending)!;
     pending.scope = scope;
     pending.requestId = randomId();
@@ -508,18 +497,15 @@ export class TimelineRuntime {
     delete pending.deliveryFailure;
     delete pending.statusQuery;
     delete pending.statusQueryUnsupported;
-    pending.text = base.payload.text;
-    pending.images = base.payload.images ? [...base.payload.images] : undefined;
-    pending.attachments = base.payload.attachments ? [...base.payload.attachments] : undefined;
+    pending.text = base.text;
+    pending.images = base.images ? [...base.images] : undefined;
+    pending.attachments = base.attachments ? [...base.attachments] : undefined;
     this.restorePending(pending);
-    return { frame: this.userMessageFrame(scope, pending.requestId, clientRequestId, base.payload.text, pending.images, pending.attachments?.map((descriptor) => descriptor.attachment_id)), change: this.change() };
+    return { frame: this.userMessageFrame(scope, pending.requestId, clientRequestId, base.text, pending.images, pending.attachments?.map((descriptor) => descriptor.attachment_id)), change: this.change() };
   }
   /** 取消已确认且草稿回填成功：移除对应的只读消息。 */
   confirmCancelledRestore(clientRequestIds: readonly string[]): TimelineRuntimeChange {
-    for (const clientRequestId of clientRequestIds) {
-      const pending = this.findPendingOrUnknown(clientRequestId);
-      if (pending?.delivery === "cancelled") this.deletePending(pending);
-    }
+    this.queue.confirm(clientRequestIds);
     return this.change();
   }
 
@@ -539,7 +525,7 @@ export class TimelineRuntime {
     const scope = this.scope;
     const pending = this.findPendingOrUnknown(clientRequestId);
     if (!scope || !pending || pending.scopeInvalid === true || pending.delivery === "committed" || pending.delivery === "cancelled"
-      || pending.statusQuery || pending.senderRef !== scope.selfSenderRef) return null;
+      || this.queue.hidden(pending) || pending.statusQuery || pending.senderRef !== scope.selfSenderRef) return null;
     const requestId = randomId();
     const now = Date.now();
     pending.statusQuery = { requestId, requestedAt: now };
@@ -547,8 +533,7 @@ export class TimelineRuntime {
     this.deliveryEvidence.set(pending, evidence);
     this.latestDeliveryQuery.set(pending, requestId);
     this.pruneDeliveryQueries(now);
-    this.deliveryQueries.set(requestId, { pending, attempt: pending.requestId, operation: pending.queuedActionRequestId,
-      evidence, expiresAt: now + DELIVERY_QUERY_ASSOCIATION_TTL_MS });
+    this.deliveryQueries.set(requestId, { pending, attempt: pending.requestId, evidence, expiresAt: now + DELIVERY_QUERY_ASSOCIATION_TTL_MS });
     while (this.deliveryQueries.size > DELIVERY_QUERY_ASSOCIATION_LIMIT) this.deliveryQueries.delete(this.deliveryQueries.keys().next().value!);
     return {
       frame: { protocol_version: 2, type: "user_message_status_request", id: requestId, channel_id: scope.channelId,
@@ -564,12 +549,12 @@ export class TimelineRuntime {
   private isCurrentDeliveryQuery(requestId: string, query: DeliveryQueryAssociation): boolean {
     const pending = query.pending;
     return this.findPendingOrUnknown(pending.clientRequestId) === pending && !pending.scopeInvalid
-      && pending.requestId === query.attempt && pending.queuedActionRequestId === query.operation
+      && pending.requestId === query.attempt
       && this.latestDeliveryQuery.get(pending) === requestId;
   }
   /** null 表示非本连接的已知查询；非 null 即已消费，旧查询只吞错，不写回新证据。 */
   consumeDeliveryStatusError(frame: Extract<ServerFrame, { type: "protocol_error" }>): TimelineRuntimeChange | null {
-    if (frame.code === "queued_insert_not_applied" || !this.scope || "target_channel_id" in frame && frame.target_channel_id !== this.scope.channelId || !frame.in_reply_to) return null;
+    if (!this.scope || "target_channel_id" in frame && frame.target_channel_id !== this.scope.channelId || !frame.in_reply_to) return null;
     this.pruneDeliveryQueries();
     const query = this.deliveryQueries.get(frame.in_reply_to);
     if (!query) return null;
@@ -648,135 +633,40 @@ export class TimelineRuntime {
     if (!this.acceptsTimelineFrame(frame)) return this.change();
     if ("target_channel_id" in frame && frame.target_channel_id !== this.scope?.channelId) return this.change();
     if (frame.type === "session_ready") return this.change();
+    if (!this.snapshots.subscribed && (frame.type === "user_message_started" || frame.type === "user_message_status" || frame.type === "protocol_error")) return this.change();
     if (frame.type === "reset") return { ...this.invalidateScope(), reset: frame };
-    if (frame.type === "queued_message_state") {
-      const scope = this.scope;
-      // 队列快照与 partial 同属运行中的实时状态，只按 session 匹配：Extension 在消息开始时就写入 marker，
-      // 快照的 leaf 会领先于本端只随正式事件推进的 tip；分支切换由 reset 使 scope 失效。
-      if (!scope || scope.sessionId !== frame.session_id) return this.change();
-      if (this.rejectedQueuedSnapshotId === frame.snapshot_id) return this.change();
-      if (this.queuedSnapshotId !== frame.snapshot_id && frame.chunk_index === 0) {
-        this.queuedSnapshotId = frame.snapshot_id;
-        this.queuedSnapshotItems.clear();
-        this.queuedSnapshotNextChunk = 0;
-      }
-      // 只接受从零开始且连续的快照；final 不能把缺块或乱序内容当作完整队列。
-      if (this.queuedSnapshotId !== frame.snapshot_id || frame.chunk_index !== this.queuedSnapshotNextChunk) {
-        this.clearQueuedSnapshot();
-        this.rejectedQueuedSnapshotId = frame.snapshot_id;
-        return this.change();
-      }
-      this.queuedSnapshotNextChunk += 1;
-      const staged = new Map(this.queuedSnapshotItems);
-      for (const item of frame.items) staged.set(item.id, item);
-      const stagedItems = [...staged.values()];
-      const stagedIds = new Set(stagedItems.map((item) => item.id));
-      const retainedPayloads = this.pendingPayloads((pending) => !stagedIds.has(pending.clientRequestId));
-      const stagedPayloads = stagedItems.map((item) => {
-        const existing = this.pending.get(item.id) ?? this.unknown.find((pending) => pending.clientRequestId === item.id);
-        const payload = { text: item.text, ...(item.images ? { images: item.images } : {}), ...(existing?.attachments ? { attachments: existing.attachments } : {}) };
-        return existing ? this.pendingPayload(existing, payload) : payload;
-      });
-      if (exceedsPendingCapacity([...retainedPayloads, ...stagedPayloads], this.limits)) {
-        this.clearQueuedSnapshot();
-        this.rejectedQueuedSnapshotId = frame.snapshot_id;
-        return this.pendingCapacityChange();
-      }
-      this.queuedSnapshotItems.clear();
-      for (const [itemId, item] of staged) this.queuedSnapshotItems.set(itemId, item);
-      if (!frame.final) return this.change();
-      const nextItems = [...this.queuedSnapshotItems.values()];
-      const nextIds = new Set(nextItems.map((item) => item.id));
-      for (const pending of [...this.pending.values(), ...this.unknown]) {
-        if (!this.isCurrentPending(pending) || !pending.queued || nextIds.has(pending.clientRequestId)) continue;
-        if (!pending.messageId && pending.insertionStatus !== undefined) {
-          pending.queued = false;
-          pending.cancelable = false;
-          delete pending.queuedAction;
-        } else if (!pending.messageId) {
-          // 快照不再包含该条只证明它不在可取消队列，不能单独证明取消失败或成功；
-          // 保留取消关联并转未知，等明确的 cancelled 查询结果再回填草稿。
-          if (pending.queuedAction === "cancel") {
-            pending.queued = false;
-            pending.cancelable = false;
-            this.markUnknownDelivery(pending.clientRequestId);
-          } else if (this.pendingBases.get(pending)?.local || pending.senderRef === scope.selfSenderRef) {
-            // 本端消息（含快照恢复项）缺席可能已启动或被取消，转未知并只读核对，不直接删除。
-            pending.queued = false;
-            pending.cancelable = false;
-            this.markUnknownDelivery(pending.clientRequestId);
-          } else this.deletePending(pending);
-        } else {
-          pending.queued = false;
-          pending.cancelable = false;
-        }
-      }
-      for (const item of nextItems) {
-        const existing = this.findPending((candidate) => candidate.clientRequestId === item.id);
-        if (existing?.delivery === "cancelled") continue;
-        if (existing) {
-          this.deliveryEvidence.set(existing, {});
-          const wasUnknown = this.unknown.includes(existing);
-          this.unknown = this.unknown.filter((pending) => pending !== existing);
-          this.pending.set(item.id, existing);
-          const base = this.pendingBases.get(existing)!;
-          if (!base.local) base.payload = { text: item.text, ...(item.images ? { images: item.images } : {}) };
-          existing.senderRef = item.sender_ref;
-          // 断线后新的权威快照可以恢复仍在队列中的消息；同连接重复快照不解锁在途操作。
-          if (wasUnknown || (existing.messageId === undefined && existing.insertionRejected)) {
-            this.clearInsertionNotice(existing);
-            existing.queued = true;
-            existing.delivery = "accepted";
-          } else if (existing.messageId === undefined && !existing.queued && !existing.queuedAction && !existing.insertionStatus) {
-            existing.queued = true;
-            existing.delivery = "accepted";
-          }
-          existing.cancelable = item.editable && item.sender_ref === scope.selfSenderRef;
-          existing.insertable = item.insertable;
-          delete existing.deliveryFailure;
-          delete existing.statusQueryUnsupported;
-          existing.confirmationStartedAt ??= Date.now();
-          if (!item.editable && !existing.queueInFlight) existing.lastEvidenceAt = Date.now();
-          applyQueueInFlight(existing, item.editable);
-          continue;
-        }
-        this.storePending({ kind: "pending", scope, id: `pending:${item.id}`, clientRequestId: item.id, text: item.text, ...(item.images ? { images: item.images } : {}), senderRef: item.sender_ref, queued: true, cancelable: item.editable && item.sender_ref === scope.selfSenderRef, insertable: item.insertable, ...(item.editable ? {} : { queueInFlight: true }), createdAt: item.created_at, confirmationStartedAt: Date.now(), lastEvidenceAt: Date.now(), delivery: "accepted", requestId: item.id }, { text: item.text, ...(item.images ? { images: item.images } : {}) });
-      }
-      this.clearQueuedSnapshot(true);
-      const change = this.change();
-      if (!change.pendingCapacityExceeded) this.setQueueSnapshotReady(true);
-      return change;
+    if (frame.type === "queued_message_state") return this.receiveQueueSnapshot(frame);
+    if (frame.type === "queued_message_result") {
+      if (!this.snapshots.subscribed || !isSameSession(this.scope, frame)) return this.change();
+      const outcome = this.queue.receive(frame);
+      if (!this.queueSnapshotReady) this.queue.lock();
+      return { ...this.change(), ...outcome };
     }
     if (frame.type === "protocol_error") {
       const consumed = this.consumeDeliveryStatusError(frame);
       if (consumed) return consumed;
     }
     if (frame.type === "protocol_error" && frame.in_reply_to) {
-      const action = this.findPending((candidate) => candidate.queuedActionRequestId === frame.in_reply_to);
-      if (action?.insertionStatus) {
-        // 只有明确拒绝才能结合后续快照恢复；一般错误可能发生在插入之后。
-        if (frame.code === "queued_insert_not_applied") action.insertionRejected = true;
-        this.markInsertionUnconfirmed(action);
-        return this.change();
-      }
-      if (frame.code === "queued_insert_not_applied") return this.change();
-      if (action) return this.releaseQueuedAction(frame.in_reply_to);
+      const failure = "target_channel_id" in frame && this.queue.fail(frame.in_reply_to, "unknown_delivery");
+      if (failure) return { ...this.change(), ...failure };
       const pending = this.findPending((candidate) => candidate.requestId === frame.in_reply_to);
-      if (pending && !pending.messageId && pending.delivery !== "committed") return this.markUnknownDelivery(pending.clientRequestId);
+      if (pending && !pending.queued && !pending.messageId && pending.delivery !== "committed" && pending.scope.channelId === this.scope?.channelId) return this.markUnknownDelivery(pending.clientRequestId);
       return this.change();
     }
     if (frame.type === "user_message_status") return this.receiveDeliveryStatus(frame);
     if (frame.type === "user_message_started") {
       if (!isSameSession(this.scope, frame)) return this.change();
       const pending = this.findPending((candidate) => candidate.requestId === frame.in_reply_to);
-      if (pending) {
+      if (pending && pending.scope.channelId === frame.target_channel_id && !this.queue.hidden(pending) && pending.delivery !== "cancelled"
+        && (!frame.message.sender_ref || frame.message.sender_ref === pending.senderRef)
+        && (!pending.messageId || pending.messageId === frame.message.id)) {
         this.deliveryEvidence.set(pending, {});
         this.restorePending(pending);
         if (pending.delivery !== "committed") pending.delivery = "accepted";
         delete pending.deliveryFailure;
         delete pending.statusQuery;
         delete pending.statusQueryUnsupported;
-        this.clearInsertionNotice(pending);
+        this.queue.settle(pending);
         pending.messageId = frame.message.id;
         pending.groupId = frame.message.group_id;
         pending.queued = false;
@@ -839,10 +729,41 @@ export class TimelineRuntime {
   formalEvents(): TimelineEvent[] { return [...this.events.values()]; }
   /** 与当前视图无关，切走后失去确认的投递仍保护原会话。 */
   pendingScopes(): TimelineScope[] {
-    return [...this.pending.values(), ...this.unknown].filter(item => !isTerminalDelivery(item.delivery)).map(item => item.scope);
+    return [...this.pending.values(), ...this.unknown].filter(item => !isTerminalDelivery(item.delivery) && !this.queue.hidden(item)).map(item => item.scope);
   }
-  get pendingItems(): TimelinePending[] { return [...this.pending.values(), ...this.unknown].filter((pending) => this.isCurrentPending(pending) || this.isRetainedForDisplay(pending)); }
-  /** 握手确认同一会话时预览即为已保留的投影，可增量追加；不同会话立即撤下预览。 */
+  get pendingItems(): TimelinePending[] {
+    const local = [...this.pending.values(), ...this.unknown].filter(pending => !this.queue.hidden(pending)
+      && (this.isCurrentPending(pending) || this.isRetainedForDisplay(pending)));
+    return this.scope ? this.queue.project(local) : local;
+  }
+  private receiveQueueSnapshot(frame: QueueSnapshot): TimelineRuntimeChange {
+    const scope = this.scope;
+    // 正常追加可先在主机推进 leaf；换支由 reset 隔离。
+    if (!scope || scope.sessionId !== frame.session_id) return this.change();
+    const snapshot = this.snapshots.accept(frame);
+    if (snapshot.kind === "ignored") return this.change();
+    if (snapshot.kind !== "complete") {
+      this.queue.lock();
+      this.setQueueSnapshotReady(false);
+      return snapshot.kind === "overflow" ? this.pendingCapacityChange() : this.change();
+    }
+    this.queue.replace(snapshot.items, scope, key => this.findPendingOrUnknown(key), pending => {
+      this.deliveryEvidence.set(pending, {});
+      this.restorePending(pending);
+      const original = this.pendingBases.get(pending)!;
+      pending.attachments = original.attachments ? [...original.attachments] : undefined;
+      pending.delivery = "accepted";
+      delete pending.statusQuery;
+      delete pending.statusQueryUnsupported;
+      delete pending.deliveryFailure;
+    }, pending => {
+      // 缺席不等于已投递或已撤回，保留原请求供只读核对。
+      if (pending.messageId || pending.insertionStatus || isTerminalDelivery(pending.delivery)) return;
+      this.toUnknown(pending);
+    });
+    this.setQueueSnapshotReady(true);
+    return this.change();
+  }
   private receiveDeliveryStatus(frame: Extract<ServerFrame, { type: "user_message_status" }>): TimelineRuntimeChange {
     if (!isSameSession(this.scope, frame)) return this.change();
     const pending = this.findPendingOrUnknown(frame.client_request_id);
@@ -851,13 +772,13 @@ export class TimelineRuntime {
     const query = this.deliveryQueries.get(frame.in_reply_to);
     const handled = frame.status === "handled";
     const hasMessage = (frame.status === "accepted" || frame.status === "committed") && Boolean(frame.message_id);
-    if (handled && pending.senderRef !== this.scope?.selfSenderRef && !this.pendingBases.get(pending)?.local) return this.change();
+    if (this.queue.hidden(pending) && frame.status !== "cancelled") return this.change();
     if (query) {
       if (query.pending !== pending || !this.isCurrentDeliveryQuery(frame.in_reply_to, query)) return this.change();
       // 同查询的新证据挡住弱／负状态；肯定回执仍可结清，但不能跨新查询、尝试或操作。
       if (!hasMessage && !handled && this.deliveryEvidence.get(pending) !== query.evidence) return this.change();
       if (pending.statusQuery?.requestId === frame.in_reply_to) delete pending.statusQuery;
-    } else if (pending.requestId !== frame.in_reply_to && (handled || pending.queuedActionRequestId !== frame.in_reply_to)) return this.change();
+    } else if (pending.requestId !== frame.in_reply_to || pending.scope.channelId !== frame.target_channel_id) return this.change();
     // 正式关联优先，较早查询与迟到的接收/拒绝都不能使已启动消息回退。
     if (pending.messageId || pending.delivery === "committed") {
       if (hasMessage && "message_id" in frame && pending.messageId === frame.message_id) {
@@ -870,6 +791,7 @@ export class TimelineRuntime {
     if (pending.delivery === "cancelled") return this.change();
     if (handled) {
       // 命令已完成但没有原生消息，不写入历史，也没有可确认观察的 message_id。
+      this.queue.settle(pending);
       this.deletePending(pending);
       delete pending.statusQuery;
       this.latestDeliveryQuery.delete(pending);
@@ -883,26 +805,19 @@ export class TimelineRuntime {
     this.deliveryQueryRetries.delete(pending);
     if (frame.status === "not_found") return this.change();
     if (frame.status === "cancelled") {
-      // 服务端只对未投递的 received/queued 记录返回 cancelled；停止本轮时还会撤回尚未开始的插入。
-      // 排队项、插入中和因证据缺失进入未知的消息都可以据此结清；明确失败是终态，不能被取消结果改写。
-      if (!pending.queued && pending.delivery !== "unknown_delivery" && pending.insertionStatus === undefined) return this.change();
-      // 本端撤回，以及停止本轮时在原投递请求上直接回执撤回的本端消息，放回输入框；查询得知的取消只结清。
-      const withdrawnByStop = !query && pending.requestId === frame.in_reply_to && this.pendingBases.get(pending)?.local === true;
-      const cancellation = pending.queuedAction === "cancel" || withdrawnByStop ? {
-        clientRequestId: pending.clientRequestId, text: pending.text, images: pending.images, attachments: pending.attachments,
-      } : null;
-      // 保留内容直到调用方确认草稿与附件描述已回填；回填失败时继续只读展示。
+      if (pending.delivery === "failed") return this.change();
+      // 原请求只结算投递。定向操作另存冻结正文，二者到达顺序不影响回填。
       pending.delivery = "cancelled";
-      pending.queued = false;
-      pending.cancelable = false;
-      this.clearInsertionNotice(pending);
-      return { ...this.change(), ...(cancellation ? { cancelledQueued: [cancellation] } : {}) };
+      delete pending.statusQuery;
+      this.queue.settle(pending);
+      this.deletePending(pending);
+      return this.change();
     }
     if (frame.status === "rejected") {
       return this.markDeliveryFailed(pending.clientRequestId, frame.code, frame.retryable);
     }
     if (frame.status === "unknown_delivery") {
-      if (!pending.insertionStatus) { pending.queued = false; pending.cancelable = false; }
+      if (pending.queued) return this.change();
       return this.markUnknownDelivery(pending.clientRequestId);
     }
     this.restorePending(pending);
@@ -913,7 +828,7 @@ export class TimelineRuntime {
     if (frame.status !== "received" || pending.delivery !== "accepted") pending.delivery = frame.status;
     if (hasMessage && "message_id" in frame && frame.message_id) {
       delete pending.statusQuery;
-      this.clearInsertionNotice(pending);
+      this.queue.settle(pending);
       pending.messageId = frame.message_id;
       pending.groupId = frame.group_id;
       pending.queued = false;
@@ -957,11 +872,9 @@ export class TimelineRuntime {
       pending.scopeInvalid = true;
       pending.queued = false;
       pending.cancelable = false;
-      delete pending.queuedAction;
-      delete pending.queuedActionRequestId;
+      clearQueueAction(pending);
       delete pending.statusQuery;
       delete pending.statusQueryUnsupported;
-      delete pending.insertionStatus;
       delete pending.queueInFlight;
     }
   }
@@ -971,26 +884,26 @@ export class TimelineRuntime {
     }
     this.unknown = this.unknown.filter((pending) => !predicate(pending));
   }
-  private clearQueuedSnapshot(preserveEvidence = false): void {
-    this.queuedSnapshotItems.clear();
-    this.queuedSnapshotId = null;
-    this.queuedSnapshotNextChunk = 0;
-    this.rejectedQueuedSnapshotId = null;
-    if (!preserveEvidence) this.setQueueSnapshotReady(false);
+  private clearQueuedSnapshot(clear = false): void {
+    // 本窗已确认撤回的原投递只需保留到原回执或通道失效，不跨握手积压隐藏的正文和附件。
+    this.removeEntries(pending => this.queue.hidden(pending));
+    this.queue.disconnect(clear);
+    this.snapshots.disconnect(clear);
+    this.setQueueSnapshotReady(false);
   }
   private pendingPayload(pending: Pending, value: PendingPayload = pending): PendingPayload {
     const payload: PendingPayload = { text: value.text, images: value.images, attachments: value.attachments };
-    const base = this.pendingBases.get(pending)!.payload;
+    const base = this.pendingBases.get(pending)!;
     return JSON.stringify(payload) === JSON.stringify(base) ? payload : { ...payload, retainedPayload: base };
   }
-  /** 活动 pending 的容量口径：准入、快照和附件元信息共用；失效目标的只读保留内容不计入。 */
-  private pendingPayloads(include: (pending: Pending) => boolean = () => true): PendingPayload[] {
+  /** 本地投递按原有容量准入；共享队列单独受协议预算约束。 */
+  private pendingPayloads(): PendingPayload[] {
     return [...this.pending.values(), ...this.unknown]
-      .filter((pending) => pending.scopeInvalid !== true && include(pending))
+      .filter((pending) => pending.scopeInvalid !== true && !this.queue.hidden(pending))
       .map((pending) => this.pendingPayload(pending));
   }
   /**
-   * 晚到的附件元信息按 session/sender/request 关联到 pending（含其他 Owner 队列）。
+   * 晚到的附件元信息只关联本地投递，不能覆盖真实队列正文。
    * 只补齐展示描述与规范化文本；超预算时不塞入并上报 pendingCapacityExceeded。
    */
   private reconcileAttachmentMetadata(): boolean {
@@ -999,20 +912,19 @@ export class TimelineRuntime {
     let payloadBytes = pendingCapacityUsage(this.pendingPayloads()).payloadBytes;
     let exceeded = false;
     for (const pending of [...this.pending.values(), ...this.unknown]) {
-      if (!this.isCurrentPending(pending) || !pending.senderRef) continue;
+      if (!this.isCurrentPending(pending) || !pending.senderRef || pending.queued || this.queue.hidden(pending)) continue;
       const base = this.pendingBases.get(pending)!;
       // 本端附件描述和原文是明确失败后的重试依据，不能被远端 sidecar 替换。
-      const metadata = base.local && (base.payload.attachments || pending.senderRef !== pending.scope.selfSenderRef)
-        ? undefined : requests.get(attachmentRequestKey(pending.scope.sessionId, pending.senderRef, pending.clientRequestId));
+      const metadata = base.attachments ? undefined : requests.get(attachmentRequestKey(pending.scope.sessionId, pending.senderRef, pending.clientRequestId));
       const nextPayload: PendingPayload = metadata
-        ? { text: metadata.text, images: base.payload.images, attachments: metadata.attachments } : base.payload;
+        ? { text: metadata.text, images: base.images, attachments: metadata.attachments } : base;
       const currentBytes = pendingPayloadBytes(this.pendingPayload(pending));
       let delta = pendingPayloadBytes(this.pendingPayload(pending, nextPayload)) - currentBytes;
       let accepted = nextPayload;
       if (payloadBytes + delta > this.limits.maxPayloadBytes) {
         exceeded = true;
-        accepted = base.payload;
-        delta = pendingPayloadBytes(base.payload) - currentBytes;
+        accepted = base;
+        delta = pendingPayloadBytes(base) - currentBytes;
       }
       payloadBytes += delta;
       pending.text = accepted.text;
@@ -1031,8 +943,8 @@ export class TimelineRuntime {
     this.pending.delete(pending.clientRequestId);
     this.unknown = this.unknown.filter((candidate) => candidate !== pending);
   }
-  private storePending(pending: Pending, basePayload?: PendingPayload, local = false): void {
-    if (basePayload) this.pendingBases.set(pending, { payload: basePayload, local });
+  private storePending(pending: Pending, basePayload?: PendingPayload): void {
+    if (basePayload) this.pendingBases.set(pending, basePayload);
     this.unknown = this.unknown.filter((candidate) => candidate !== pending && candidate.clientRequestId !== pending.clientRequestId);
     this.pending.set(pending.clientRequestId, pending);
   }
@@ -1079,11 +991,9 @@ export class TimelineRuntime {
     const current = this.scope;
     if (!current || current.sessionId !== event.session_id || !isEventSequence(event.event_seq) || event.event_seq <= (this.liveHeadSeq ?? 0)) return;
     const next = { ...current, leafId: event.leaf_id };
-    for (const pending of this.pending.values()) {
-      if (isSamePendingScope(pending.scope, next)) pending.scope = next;
-    }
-    for (const pending of this.unknown) {
-      if (isSamePendingScope(pending.scope, next)) pending.scope = next;
+    for (const pending of [...this.pending.values(), ...this.unknown]) {
+      // 正常推进不转移原始发送通道，重连后的查账有自己的请求关联。
+      if (isSamePendingScope(pending.scope, next)) pending.scope = { ...pending.scope, leafId: next.leafId };
     }
     this.scope = next;
     this.liveHeadSeq = event.event_seq;
@@ -1111,6 +1021,8 @@ export class TimelineRuntime {
   }
   private attachScope(scope: TimelineScope): void {
     this.scope = scope;
+    this.snapshots.attach(scope);
+    this.queue.attach(scope);
     this.displayTarget = { deviceId: scope.deviceId, endpointId: scope.endpointId };
   }
   private isRetainedForDisplay(pending: Pending): boolean {
@@ -1135,25 +1047,9 @@ export class TimelineRuntime {
     this.unknown = this.unknown.filter((candidate) => candidate !== pending);
     this.storePending(pending);
   }
-  private clearInsertionNotice(pending: Pending): void {
-    delete pending.insertionStatus;
-    delete pending.insertionRequestedAt;
-    delete pending.insertionNoticeDismissed;
-    delete pending.insertionRejected;
-    delete pending.queuedAction;
-    delete pending.queuedActionRequestId;
-  }
-  private markInsertionUnconfirmed(pending: Pending): void {
-    if (!pending.insertionStatus) return;
-    pending.insertionStatus = "unconfirmed";
-    pending.queued = false;
-    pending.cancelable = false;
-    delete pending.queuedAction;
-    // 超时不丢弃请求关联，迟到的拒绝仍能让后续权威快照恢复真实队列。
-  }
   private reconcileUserMessage(messageId: string): void {
     const formal = [...this.events.values()].find((event): event is Extract<TimelineEvent, { kind: "user" }> => event.kind === "user" && event.message_id === messageId);
-    if (!formal) return;
+    if (!formal || (formal.sender_ref && formal.sender_ref !== this.scope?.selfSenderRef)) return;
     const matches = [...this.pending.entries(), ...this.unknown.map((pending) => [pending.clientRequestId, pending] as const)].filter(([, pending]) => this.isCurrentPending(pending) && pending.messageId === messageId);
     for (const [, pending] of matches) {
       this.deletePending(pending);
@@ -1174,7 +1070,6 @@ export class TimelineRuntime {
       delete pending.statusQueryUnsupported;
       this.deliveryQueryRetries.delete(pending);
       if (pending.messageId || pending.delivery === "committed") continue;
-      if (pending.insertionStatus) this.markInsertionUnconfirmed(pending);
       if (!isTerminalDelivery(pending.delivery)) pending.delivery = "unknown_delivery";
       this.deletePending(pending);
       this.unknown.push(pending);
@@ -1203,7 +1098,7 @@ export class TimelineRuntime {
       committed: result.committed ?? [],
       observed: observed.map((entry) => entry.frame),
       ...(observed.length && { observedSends: observed.map((entry) => entry.send) }),
-      unknown: this.replacement ? [] : [...this.unknown],
+      unknown: this.replacement ? [] : this.unknown.filter(pending => !this.queue.hidden(pending)),
       ...(attachmentCapacityExceeded ? { pendingCapacityExceeded: true } : {}),
       ...(result.newLiveEvent ? { newLiveEvent: true } : {}),
       ...(result.tipAdvanced ? { tipAdvanced: true } : {}),

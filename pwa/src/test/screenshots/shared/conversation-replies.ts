@@ -28,7 +28,7 @@ const direct = (frame: ClientFrame) => ({ protocol_version: 2 as const, target_c
 /** 只为录屏补上正在运行的一轮；握手、同步、状态及能力协商沿用基础会话模拟。 */
 export class ConversationReplies extends SessionReplies {
   private readonly timeline: SequencedTimelineEvent[];
-  private readonly queue = new Map<string, QueueSnapshot["items"][number]>();
+  private readonly queue = new Map<string, { item: QueueSnapshot["items"][number]; request: Message }>();
   private snapshotVersion = 0;
   private channelId?: string;
   private phase: "idle" | "waiting" | "thinking" | "tool" | "stream" | "final-reply" | "ended" | "compaction-failing" | "compaction-failed" | "compaction-cancelling" | "done" = "idle";
@@ -127,9 +127,10 @@ export class ConversationReplies extends SessionReplies {
       return [{ ...receipt, status: "rejected", code: "invalid_target", retryable: false }];
     }
     if (this.phase !== "idle") {
-      this.queue.set(frame.client_request_id, { id: frame.client_request_id, text: frame.text, sender_ref: DEMO_SENDER,
-        editable: true, insertable: true, created_at: DEMO_BASE_MS + this.snapshotVersion * 1_000 });
-      return [{ ...receipt, status: "accepted" }, this.queueSnapshot()];
+      const id = `recording-${this.snapshotVersion}`;
+      this.queue.set(id, { request: frame, item: { id, client_request_id: frame.client_request_id, text: frame.text, sender_ref: DEMO_SENDER,
+        attachment_count: 0, editable: true, insertable: true, created_at: DEMO_BASE_MS + this.snapshotVersion * 1_000 } });
+      return [{ ...receipt, status: "received" }, this.queueSnapshot()];
     }
     this.phase = "waiting";
     this.effects.setWorking(true);
@@ -145,11 +146,13 @@ export class ConversationReplies extends SessionReplies {
   }
 
   private withdraw(frame: ClearQueue): ServerFrame[] {
-    if (frame.leaf_id !== DEMO_LEAF_ID || !frame.target_id || !this.queue.delete(frame.target_id)) {
+    const entry = this.queue.get(frame.target_id);
+    if (frame.leaf_id !== DEMO_LEAF_ID || !entry || !this.queue.delete(frame.target_id)) {
       return [{ ...direct(frame), type: "protocol_error", code: "invalid_message", message: "Queued message is unavailable" }];
     }
     return [
-      { ...direct(frame), ...SCOPE, type: "user_message_status", status: "cancelled", client_request_id: frame.target_id },
+      { ...direct(entry.request), ...SCOPE, type: "user_message_status", status: "cancelled", client_request_id: entry.request.client_request_id },
+      { ...direct(frame), ...SCOPE, type: "queued_message_result", status: "cancelled", target_id: frame.target_id },
       this.queueSnapshot(),
     ];
   }
@@ -160,7 +163,7 @@ export class ConversationReplies extends SessionReplies {
   }
 
   private queueSnapshot(): QueueSnapshot {
-    return { ...SCOPE, type: "queued_message_state", snapshot_id: `recording-conversation-queue-${++this.snapshotVersion}`,
-      chunk_index: 0, final: true, items: [...this.queue.values()] };
+    return { ...SCOPE, type: "queued_message_state", snapshot_id: String(++this.snapshotVersion),
+      chunk_index: 0, final: true, items: [...this.queue.values()].map(entry => entry.item) };
   }
 }

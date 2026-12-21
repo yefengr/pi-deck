@@ -44,15 +44,20 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     await chooser.setFiles({ name, mimeType: "text/plain", buffer: content });
     await composer.fill("带附件的正式消息");
     await send.click();
-    const card = page.locator(".pwa-message-list").getByRole("group", { name, exact: true });
+    const card = page.locator(".pwa-message-list button.pwa-attachment-card").filter({ hasText: name });
     await expect(card).toBeVisible();
     await expect(page.locator(".pwa-message-list").getByText("local fixture", { exact: true })).toBeVisible();
-    await card.getByRole("button", { name: `下载 ${name}`, exact: true }).click();
-    const save = card.getByRole("link", { name: `保存 ${name}`, exact: true });
+    await card.click();
+    const reader = page.getByRole("dialog");
+    await expect(reader).toContainText("Deck synthetic file");
+    const save = reader.locator(`a[download="${name}"]`);
     await expect(save).toBeVisible();
     const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
     expect(download.suggestedFilename()).toBe(name);
     expect(readFileSync(await download.path())).toEqual(content);
+    expect(wire.sent.map(inner).filter(frame => frame?.type === "file_attachment_open" || frame?.type === "file_read")).toHaveLength(0);
+    await page.keyboard.press("Escape");
+    await expect(reader).toHaveCount(0);
     expect(world.inputs).toHaveLength(inputBaseline + 1);
     expect(world.inputs[inputBaseline].text).toContain("带附件的正式消息");
 

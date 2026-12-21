@@ -103,10 +103,16 @@ test('离线只呈现残留槽位为 unknown；撤销和移除项目不冒领旧
   await f.rejected('slot_unknown', 'project', 'remove', project_id, '--force');
   assert.deepEqual(persistedState(f), initial);
 
+  // 已上线的槽位在撤权后仍保留来源证据，离线 stop --all 仍能登记停止意图。
+  const registered = Store.open(f.root);
+  try { registered.update((state) => { state.slots[0].lastOwnerId = owner; }); } finally { registered.close(); }
   const shortId = createHash('sha256').update(owner).digest('hex').slice(0, 12);
   assert.deepEqual(await f.cli('revoke', shortId), { acl_revision: 2 });
   assert.deepEqual(await f.cli('owners'), []);
   assert.deepEqual(await f.cli('project', 'remove', unused), { removed: unused });
-  assert.deepEqual(f.state().slots, [slot]);
+  assert.deepEqual(f.state().slots, [{ ...slot, lastOwnerId: owner }]);
+  assert.deepEqual(await f.cli('stop', '--all'), [{ error: 'slot_unknown' }]);
+  assert.deepEqual(f.state().slots, [{ ...slot, lastOwnerId: owner, stopRequested: true }]);
+  assert.equal(f.state().aclRevision, 2);
   assert.deepEqual((await f.cli('project', 'list')).map((record) => record.project_id), [project_id]);
 });

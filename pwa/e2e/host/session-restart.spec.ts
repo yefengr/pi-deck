@@ -70,7 +70,7 @@ test("真实 Host 正常重启：原会话自动换代，旧在途任务与队�
     await expect.poll(queuedMessages).toEqual([expect.objectContaining({ text: QUEUED, client_request_id: expect.any(String) })]);
     const [queued] = queuedMessages();
     await expect.poll(() => payloads(other.received, "queued_message_state").at(-1)?.items).toEqual([
-      expect.objectContaining({ id: queued?.client_request_id, text: QUEUED, editable: true }),
+      expect.objectContaining({ id: expect.any(String), client_request_id: queued?.client_request_id, text: QUEUED, editable: true }),
     ]);
     await desktopNavigation(peer).getByTestId("chat-new").click();
     await firstMessageInput(peer).fill(DRAFT);

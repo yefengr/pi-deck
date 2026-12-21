@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { decodeServerFrameV2, PUBLISHED_FILE_TYPE, SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY } from '@pi-deck/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
+import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 
 function inner(packet) {
   return packet.type === 'route' && packet.purpose === 'session' ? decodeServerFrameV2(Buffer.from(packet.ct, 'base64')) : undefined;
@@ -140,29 +141,42 @@ test('真实 Host 撤回最后、中间、首条，按新分支发送并保留�
   assert.ok(!ancestry.has(gammaNative.id));
 });
 
-test('拒绝跨 Owner 排队但不停止当前轮；排队清除后等待停机、追加旧叶，再定向回填和重同步', async (t) => {
-  const { f, first, second } = await world(t);
+test('他端有排队时正式撤回不停止当前轮；跨端清除排队后可正式撤回并定向回填', async (t) => {
+  const { f, slot, first, second } = await world(t);
   const other = await second();
   const ready = await first.hello();
-  await other.hello();
+  const otherReady = await other.hello();
   const held = await first.submit('fixture-hold withdraw running', ready.leaf_id);
-  await eventually(() => f.inputs[0]?.release);
-  const pending = other.message('queued by other owner', ready.leaf_id);
-  assert.equal((await other.send(pending)).status, 'received');
-  assert.partialDeepStrictEqual(await first.send(first.request('session_message_withdraw', { leaf_id: ready.leaf_id, message_id: held.receipt.message_id })),
-    { type: 'action_error', error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY });
-  assert.equal(f.inputs[0].outputClosed, false);
-  assert.equal((await other.send(other.request('queued_message_clear', { target_id: pending.client_request_id, leaf_id: ready.leaf_id }))).status, 'cancelled');
-  const query = await other.start(held.receipt.message_id, held.receipt.leaf_id);
-  const oldEnd = await first.end(held.receipt);
-  assert.notEqual(oldEnd.leaf_id, held.receipt.leaf_id);
-  assert.equal(oldEnd.event.status, 'interrupted');
-  await eventually(() => f.inputs[0].outputClosed);
-  const changed = await other.done(query, plain);
-  const observer = await first.pull((frame) => first.reset(frame) || frame.in_reply_to === query.id);
-  assert.ok(first.reset(observer), '其他 Owner 只收到重同步');
-  assert.equal(observer.leaf_id, changed.leaf_id);
-  assert.equal(f.inputs.length, 1);
+  const model = await eventually(() => f.inputs[0]?.release && f.inputs[0]);
+  try {
+    const pending = other.message('queued by other owner', otherReady.leaf_id);
+    assert.equal((await other.send(pending)).status, 'received');
+    const queued = await smallQueueSnapshot(first.pull, slot, ({ items }) => items.some(({ text }) => text === pending.text));
+    const [item] = queued.items;
+    assert.partialDeepStrictEqual(item, { sender_ref: otherReady.self_sender_ref, text: pending.text, editable: true });
+    assert.equal(Object.hasOwn(item, 'client_request_id'), false);
+    assert.partialDeepStrictEqual(await first.send(first.request('session_message_withdraw', { leaf_id: ready.leaf_id, message_id: held.receipt.message_id })),
+      { type: 'action_error', error: SESSION_WITHDRAW_QUEUE_NOT_EMPTY });
+    assert.equal(model.outputClosed, false);
+    const clear = first.request('queued_message_clear', { target_id: item.id, leaf_id: ready.leaf_id });
+    assertQueueResult(await first.send(clear), clear, 'cancelled');
+    assert.partialDeepStrictEqual(await other.reply(pending), { type: 'user_message_status', status: 'cancelled', target_channel_id: 'second',
+      client_request_id: pending.client_request_id });
+    await smallQueueSnapshot(first.pull, slot, ({ items, snapshot_id }) => Number(snapshot_id) > Number(queued.snapshot_id) && !items.length);
+    assert.equal(model.outputClosed, false);
+    const query = await other.start(held.receipt.message_id, held.receipt.leaf_id);
+    const oldEnd = await first.end(held.receipt);
+    assert.notEqual(oldEnd.leaf_id, held.receipt.leaf_id);
+    assert.equal(oldEnd.event.status, 'interrupted');
+    await eventually(() => model.outputClosed);
+    const changed = await other.done(query, plain);
+    const observer = await first.pull((frame) => first.reset(frame) || frame.in_reply_to === query.id);
+    assert.ok(first.reset(observer), '其他 Owner 只收到重同步');
+    assert.equal(observer.leaf_id, changed.leaf_id);
+    assert.equal(first.owner.frames.map(inner).some((frame) => frame?.in_reply_to === pending.id), false);
+    assert.equal(other.owner.frames.map(inner).some((frame) => frame?.in_reply_to === clear.id), false);
+    assert.equal(f.inputs.length, 1);
+  } finally { model.release(); }
 });
 
 test('普通消息仍在 SDK 输入预检时拒绝撤回，不停任务；开始执行后可正常撤回', async (t) => {

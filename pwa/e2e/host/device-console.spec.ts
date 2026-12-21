@@ -212,7 +212,7 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
   } finally { await context.close(); await world.cleanup(); }
 });
 
-test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队隔离与撤回编辑", async ({ browser }) => {
+test("真实 Host：首条消息握手后只发一次，独立双 Owner 共享排队与撤回编辑", async ({ browser }) => {
   const world = await startWorld();
   const contexts = await Promise.all([browser.newContext({ serviceWorkers: "block" }), browser.newContext({ serviceWorkers: "block" })]);
   try {
@@ -253,8 +253,16 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 排队�
     const queue = observer.getByRole("region", { name: "排队的消息" });
     await expect(observer.getByTestId("queued-messages-toggle")).toHaveAttribute("aria-expanded", "true");
     await expect(queue.getByText(queuedDraft)).toBeVisible();
-    await expect(page.getByText(queuedDraft)).toHaveCount(0);
+    const shared = page.getByRole("region", { name: "排队的消息" });
+    await expect(shared.getByText(queuedDraft)).toBeVisible();
+    await composer(page).fill("暂未发送的草稿");
+    await shared.getByRole("button", { name: /撤回编辑/ }).click();
+    await expect(page.getByText("请先处理当前草稿。", { exact: true })).toBeVisible();
+    expect(wire.sent.map(inner).filter(frame => frame?.type === "queued_message_clear")).toHaveLength(0);
     await queue.getByRole("button", { name: /撤回编辑/ }).click();
+    await expect(shared.getByText(queuedDraft)).toHaveCount(0);
+    await expect(composer(page)).toHaveValue("暂未发送的草稿");
+    await composer(page).fill("");
     await expect(queued).toHaveValue(queuedDraft);
     await queued.fill("编辑后的正式消息");
     await observerSend.click();
@@ -332,10 +340,9 @@ test("真实 Host：冷启动首条直接在途，顶栏停止即时保留对话
     const sent = (type: string) => wire.sent.map(inner).filter((frame) => frame?.type === type);
     expect(sent("start_slot")).toHaveLength(1);
     expect(sent("user_message")).toEqual([expect.objectContaining({ text: prompt })]);
-    const clientId = sent("user_message")[0]!.client_request_id;
-    const snapshots = () => received("queued_message_state").map((frame) => frame?.items as { id: unknown; editable: boolean }[]);
+    const snapshots = () => received("queued_message_state").map(frame => frame?.items);
     await expect.poll(() => snapshots().at(-1)).toEqual([]);
-    expect(snapshots().flat().filter((item) => item.id === clientId).map((item) => item.editable)).toEqual([false]);
+    expect(snapshots().flat()).toHaveLength(0);
     await expect(main).toHaveAttribute("data-test-empty-phases", "leaving,gone");
     expect(await main.getAttribute("data-test-unexpected-empty")).toBeNull();
     const original = (await world.cli("ps"))[0];
@@ -566,7 +573,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     });
     await firstMessageSend(page).click();
     await expect(page.locator(".pwa-message-list").getByText(secondPrompt, { exact: true })).toBeVisible();
-    await expect(page.locator(".pwa-message-list").getByRole("group", { name: fileName, exact: true })).toBeVisible();
+    await expect(page.locator(".pwa-message-list button.pwa-attachment-card").filter({ hasText: fileName })).toBeVisible();
     await expect(page.getByTestId("chat-target-project")).toHaveCount(0);
     await expect(composer(page)).toHaveValue("");
     await expect(reply(page)).toBeVisible();
@@ -593,7 +600,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(secondPreview).toHaveAttribute("aria-current", "true");
     await expect(heading).toBeVisible();
     const timeline = page.locator(".pwa-message-list");
-    const attachment = timeline.getByRole("group", { name: fileName, exact: true });
+    const attachment = timeline.locator("button.pwa-attachment-card").filter({ hasText: fileName });
     const firstComputer = page.getByRole("dialog").getByRole("button", { name: "deck-browser-host 在线", exact: true });
     await computers.click();
     await firstComputer.click();

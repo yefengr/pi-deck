@@ -139,7 +139,7 @@ test('真实 Owner → Relay → Host → 两个隔离 SDK Worker：配对、幂
   assert.ok(readdirSync(f.root).includes('state.json'));
 });
 
-test('Relay 离线时撤销落盘、作废同端点 bulk 队列并中止真实 SDK 的在途假模型流', { timeout: 35_000 }, async (t) => {
+test('Relay 离线时撤销落盘、作废未准入的 bulk 请求，已许可的基础 prompt 继续完成', { timeout: 35_000 }, async (t) => {
   const f = await fixture(t, { extension: workerExtension });
   const { project_id } = await f.cli('project', 'add', f.project);
   const host = await f.host();
@@ -171,18 +171,24 @@ test('Relay 离线时撤销落盘、作废同端点 bulk 队列并中止真实 S
   await f.server.close();
   const { acl_revision } = await f.cli('revoke', shortId);
   assert.equal(acl_revision, 3);
-  assert.equal(f.state().slots.find(slot => slot.slot_id === big.slot_id).lastOwnerId, undefined);
+  assert.equal(f.state().slots.find(slot => slot.slot_id === big.slot_id).lastOwnerId, a.who.id);
   assert.equal(f.state().slots.find(slot => slot.slot_id === healthy.slot_id).lastOwnerId, b.who.id);
-  await eventually(() => f.inputs[0]?.outputClosed);
+  const pending = await eventually(() => f.inputs[0]?.release && f.inputs[0]);
   const result = await f.start(f.server.port);
   await online(f);
   const ownerB = await Client.connect(result.port, 'owner', b.who);
   const device = await subscribe(ownerB, f.device);
   assert.equal(device.online, true);
   assert.notEqual(device.control_runtime_id, g);
+  // 跨过旧撤权兜底时间，基础 prompt 仍占 IPC，Owner 可以继续操作另一个端点。
+  await new Promise(resolve => setTimeout(resolve, 2_200));
+  assert.equal(pending.outputClosed, false);
+  assert.equal(f.state().slots.find(slot => slot.slot_id === big.slot_id).runtime_instance_id, big.runtime_instance_id);
+  pending.release();
+  await eventually(() => pending.outputClosed && f.state().slots.find(slot => slot.slot_id === big.slot_id).state === 'ready');
   assert.equal((await session(ownerB, f, big, sessionFrame(big, 'ping'))).code, 'invalid_channel');
-  await session(ownerB, f, big, sessionFrame(big, 'session_hello'));
-  assert.equal((await session(ownerB, f, big, sessionFrame(big, 'ping'))).type, 'pong');
+  await session(ownerB, f, big, sessionFrame(big, 'session_hello', { channel_id: 'owner-b' }));
+  assert.equal((await session(ownerB, f, big, sessionFrame(big, 'ping', { channel_id: 'owner-b' }))).type, 'pong');
   assert.equal((await session(ownerB, f, healthy, sessionFrame(healthy, 'ping'))).type, 'pong');
   assert.equal(f.inputs.length, 1);
   const oldOwner = await Client.connect(result.port, 'owner', a.who);
@@ -190,5 +196,10 @@ test('Relay 离线时撤销落盘、作废同端点 bulk 队列并中止真实 S
   assert.equal(await oldOwner.route(packet), 'stale');
   assert.equal(await oldOwner.route(controlRoute(f.device, device.control_runtime_id, 'opaque-denied')), 'denied');
   assert.equal(f.state().owners.length, 1);
+  await pair(f, oldOwner);
+  assert.equal((await session(oldOwner, f, big, sessionFrame(big, 'ping'))).code, 'invalid_channel');
+  assert.equal((await session(oldOwner, f, big, sessionFrame(big, 'session_hello'))).type, 'session_ready');
+  assert.equal((await session(oldOwner, f, big, sessionFrame(big, 'ping'))).type, 'pong');
+  assert.equal(f.inputs.length, 1);
   assert.deepEqual(await host.stop(), [0, null]);
 });

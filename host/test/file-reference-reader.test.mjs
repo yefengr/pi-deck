@@ -97,11 +97,16 @@ test('打开重放和分块都拒绝磁盘路径换成另一文件', async (t) =
   const chunk = await request(reader, { ...openReference, id: 'second' });
   assert.equal(replay.type, 'file_opened');
   assert.equal(chunk.type, 'file_opened');
+  assert.match(chunk.file_version, /^[0-9a-f]{64}$/);
+  assert.equal(chunk.file_version, replay.file_version);
   await writeFile(`${file}.replacement`, 'new');
   await rename(`${file}.replacement`, file);
   assertError(await request(reader, openReference), 'file_changed');
   assertError(await read(reader, chunk.transfer_id), 'file_changed');
-  assert.equal(seen.length, 2);
+  const changed = await request(reader, { ...openReference, id: 'replaced' });
+  assert.equal(changed.byte_length, chunk.byte_length);
+  assert.notEqual(changed.file_version, chunk.file_version);
+  assert.equal(seen.length, 3);
 });
 
 test('分支失效立即取消正在解析的引用及并发重放，且不影响同 scope 的发布传输', async (t) => {

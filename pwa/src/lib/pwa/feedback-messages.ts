@@ -22,7 +22,6 @@ const protocolErrorMessages: Record<string, string> = {
   unsupported_type: "This operation is not supported. Update Pi and try again.",
   protocol_upgrade_required: "Refresh Pi Deck to update this app and reconnect.",
   invalid_message: "Pi rejected this message. Check it and try again.",
-  queued_insert_not_applied: "Pi did not insert this queued message.",
 };
 
 const workerFeedback: Record<string, string> = {

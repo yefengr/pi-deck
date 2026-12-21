@@ -9,7 +9,7 @@ import {
   API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, READING_LATEST_QUESTION, READING_LATEST_REPLY, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
   UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, disconnectComputer, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, simulateEarlierHistory, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, readyReadingWindow,
-  replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
+  publishWorking, replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
 } from "./session-fixtures";
 
 const DESKTOP = "desktop";
@@ -50,6 +50,7 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     row.scrollIntoView({ block: "center" });
     const button = page.elementLocator(row).getByRole("button", { name: "撤回编辑", exact: true });
     await expect.element(button).toBeEnabled();
+    if (layout === DESKTOP) await trigger.hover();
     if (layout === DESKTOP) await captureScene("desktop-message-withdraw-action");
     else await captureScene("mobile-message-withdraw-action");
     await button.click();
@@ -592,6 +593,28 @@ sceneTest(MOBILE, "the queue opens automatically and can be collapsed on touch",
   await captureScene("mobile-queued-messages-collapsed");
 });
 
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "withdrawal preserves new input and offers manual restore", async () => {
+  await openLogin(layout);
+  if (layout === MOBILE) await page.getByRole("button", { name: "打开导航", exact: true }).click();
+  const channel = await pickSession(API);
+  await ready(channel, orderConversation(), API_SESSION);
+  emitStreaming(channel);
+  await showQueue(channel);
+  await page.getByRole("button", { name: /^撤回编辑.*10 万行/ }).click();
+  const request = channel.frames.find(frame => frame.type === "queued_message_clear");
+  if (!request) throw new Error("未发送撤回请求");
+  const text = "另外，保留导出的原始列顺序。";
+  await input().fill(text);
+  const scope = { protocol_version: 2, session_id: API_SESSION, leaf_id: LEAF } as const;
+  channel.emit({ ...scope, type: "queued_message_state", snapshot_id: "3", chunk_index: 0, final: true, items: [] });
+  channel.emit({ ...scope, type: "queued_message_result", target_channel_id: channel.channelId,
+    in_reply_to: request.id, target_id: request.target_id, status: "cancelled" });
+  await expect.element(input()).toHaveValue(text);
+  await expect.element(page.getByRole("button", { name: "恢复到输入框", exact: true })).toBeVisible();
+  if (layout === DESKTOP) await captureScene("desktop-queue-restore");
+  else await captureScene("mobile-queue-restore");
+});
+
 sceneTest(DESKTOP, "stopping a running task disables the square button without replacing its icon", async () => {
   await openLogin();
   const channel = await pickSession(API);
@@ -932,6 +955,8 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews att
     const percent = Number(progress.element().getAttribute("aria-valuenow"));
     return percent > 0 && percent < 100;
   }).toBe(true);
+  await expect.element(input()).toHaveValue("");
+  await input().fill("另外，帮我对比上周的数据。");
   await expect.element(page.getByText("延迟样本.csv", { exact: true })).toBeVisible();
   if (layout === DESKTOP) return captureScene("desktop-attachment-upload-in-progress");
   await captureScene("mobile-attachment-upload-in-progress");
@@ -941,6 +966,27 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews att
   await expect.element(page.getByRole("dialog", { name: "停止发送附件？", exact: true })).toBeVisible();
   await captureScene("mobile-attachment-upload-leave-confirm");
 }, 12000);
+
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "queue upload stays local until submitted", async () => {
+  const { channel, relay } = await openLogin(layout);
+  publishWorking(relay, SHOP, true);
+  channel.emit({ protocol_version: 2, type: "execution_state", session_id: SESSION, leaf_id: LEAF, group_id: "running-demo", background_active: false });
+  await expect.element(stopButton()).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
+  await input().fill("检查这份日志。");
+  pasteAttachments(new File([new Uint8Array(160000)], "网关日志.txt", { type: "text/plain" }));
+  await expect.element(page.getByRole("group", { name: "网关日志.txt", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  const { upload, begin } = await requestAttachmentBegin(channel);
+  channel.emit({ ...upload, type: "attachment_state", in_reply_to: begin.id, received_bytes: 0, status: "receiving" });
+  const chunk = await request(channel, "attachment_chunk");
+  channel.emit({ ...upload, type: "attachment_state", in_reply_to: chunk.id, received_bytes: atob(chunk.data_base64).length, status: "receiving" });
+  await input().fill("再看一下重试策略。");
+  await expect.poll(() => Number(document.querySelector('.pwa-queued-messages [role="progressbar"]')?.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+  expect(document.querySelector('.pwa-user-row [role="progressbar"]')).toBeNull();
+  if (layout === DESKTOP) await captureScene("desktop-queue-upload");
+  else await captureScene("mobile-queue-upload");
+});
 
 sceneTest(MOBILE, "offers to retry an attachment rejected for insufficient disk space", async () => {
   const { channel } = await openLogin(MOBILE);
@@ -957,7 +1003,8 @@ sceneTest(MOBILE, "offers to retry an attachment rejected for insufficient disk 
   const failed = page.getByRole("group", { name: `${fileName}，${attachments.noSpace}`, exact: true });
   await expect.element(failed).toHaveAttribute("data-status", "failed");
   await expect.element(failed.getByRole("button", { name: attachments.retry(fileName), exact: true })).toBeEnabled();
-  await expect.element(input()).toHaveValue(draft);
+  await expect.element(input()).toHaveValue("");
+  await input().fill("下一条先记在这里。");
   await captureScene("mobile-attachment-upload-failed");
 });
 

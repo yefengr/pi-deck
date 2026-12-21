@@ -43,19 +43,21 @@ function setup(ready: (message: AttachmentReadyMessage) => SubmitOutcome = () =>
 }
 
 describe("session attachment message intent", () => {
-  test("cold import is atomic, owns the full batch and prevents partial removal or retry", async () => {
+  test("cold import permits partial removal and retry but rollback only owns the original items", async () => {
     const { composer, client, onReady } = setup();
     const files = [file("one"), file("two")];
     const receipt = composer.importEmptyDraft(files, attachmentTargetKey(scope), "lease")!;
     expect(receipt.itemIds).toHaveLength(2);
     expect(composer.ownsImport(receipt)).toBe(true);
     expect(composer.start("whole", context)).toBe(true);
-    composer.remove(receipt.itemIds[1]);
+    composer.remove(receipt.itemIds[0]);
+    expect(composer.ownsImport(receipt)).toBe(true);
     await client.finish("one");
     await client.fail("two");
     composer.retry(receipt.itemIds[1]);
     expect(onReady).not.toHaveBeenCalled();
-    expect(composer.snapshot().items).toHaveLength(2);
+    expect(composer.snapshot().items).toHaveLength(1);
+    expect(composer.snapshot().items[0].status).toBe("preparing");
     const stale = client.job("two");
     expect(composer.rollbackImport(receipt)).toBe(true);
     expect(stale.signal?.aborted).toBe(true);
@@ -215,6 +217,26 @@ describe("session attachment message intent", () => {
     expect(client.job("one")).toBe(completed);
     await client.finish("two");
     expect(onReady.mock.calls[0][0].attachments).toHaveLength(2);
+  });
+
+  test("switching while composing the next message isolates the stopped batch until explicit retry", async () => {
+    const { composer, client, onReady } = setup();
+    composer.addFiles([file("one"), file("two")]);
+    composer.start("previous", { ...context, restoreText: () => false });
+    await client.finish("one");
+    composer.cancelIntent();
+    composer.connect({ ...scope, sessionId: "other" }, () => true);
+    expect(composer.snapshot().items).toEqual([]);
+    composer.connect(scope, () => true);
+    const { sending, items } = composer.snapshot();
+    expect(sending?.text).toBe("previous");
+    expect(items.map(item => item.status)).toEqual(["failed", "failed"]);
+    expect(onReady).not.toHaveBeenCalled();
+    composer.retry(items[0].id);
+    composer.retry(items[1].id);
+    await client.finish("two");
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(onReady.mock.calls[0][0].text).toBe("previous");
   });
 
   test("whole-intent cancellation keeps the original draft without auto-sending text", async () => {
