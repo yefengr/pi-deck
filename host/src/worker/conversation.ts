@@ -14,9 +14,11 @@ import { sessionError, unsupportedUiNotice } from './session.js';
 import { autoSessionTitle } from './auto-session-title.js';
 import { isSessionNameCommand, readSessionName, renameSession } from './session-name.js';
 import { SessionExecution } from './session-execution.js';
+import { sdkIdle } from './session-idle.js';
 import { SessionOutput, type OutputFrame } from './session-output.js';
 import { type ReloadRequest, sdkReloadBusy, SessionReloadTask } from './session-reload.js';
-import { isAttachmentFrame, isFileFrame, SessionResources } from './session-resources.js';
+import { CHANNEL_TTL_MS, isAttachmentFrame, SessionResources } from './session-resources.js';
+import type { ResourceTool, WorkerResourceSnapshot } from '../daemon/supervisor-ipc.js';
 import { prepareWithdrawDraft, SessionWithdrawTask, type WithdrawOutcome, type WithdrawRequest } from './session-withdraw.js';
 import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
@@ -24,10 +26,9 @@ import { TimelineRuntime, type Correlation, type TimelineStarted } from './timel
 import { managers, sessionBuses } from './runtime.js';
 import { SessionStatusExtensions, readSessionStatus, readStatusBranch } from './timeline/session-status-data.js';
 import { SessionStatusService, type StatusBinding } from './timeline/session-status-service.js';
-import { ToolDetailService } from './timeline/tool_detail_service.js';
+import { liveToolPreview } from './timeline/tool_detail_source.js';
 
 const MAX_CHANNELS = 256;
-const CHANNEL_TTL_MS = 30 * 60_000;
 const WITHDRAW_BACKGROUND_STOP_TIMEOUT_MS = 30_000;
 
 type UserMessage = Extract<ClientFrame, { type: 'user_message' }>;
@@ -64,7 +65,6 @@ export class WorkerConversation {
   private liveOutput: SessionOutput;
   private readonly statusService: SessionStatusService;
   private readonly statusBinding: StatusBinding;
-  private readonly details: ToolDetailService;
   private readonly statusExtensions = new SessionStatusExtensions();
   private attempt?: Attempt;
   private continuation?: Execution & { firstGroup?: string };
@@ -90,11 +90,14 @@ export class WorkerConversation {
     private readonly push: (owner: string, frame: ServerFrame) => Promise<boolean> = async () => false,
     dataRoot?: string, private readonly permitTurn: (owner: string, execute: () => Promise<void>) => Promise<boolean> = async (_owner, execute) => {
       await execute(); return true;
-    }, private readonly projectSessionName: (sessionId: string, name: string | undefined) => void = () => {}) {
+    }, private readonly projectSessionName: (sessionId: string, name: string | undefined) => void = () => {},
+    private readonly activityChanged: () => void = () => {},
+    private readonly resourceBranchChanged: (sessionId: string) => void = () => {}) {
     // 恢复和切换到有历史的会话时不追补标题，包括其他分支已有的原生消息。
     this.awaitingTitle = !session.sessionManager.getEntries().some(entry => entry.type === 'message' || entry.type === 'session_info');
     this.receipts = new DeliveryJournal(dataRoot, session.sessionId);
     this.commandRun = new ExtensionCommandRun(session);
+    this.commandRun.activity.onChange = activityChanged;
     this.liveOutput = this.createLiveOutput();
     this.timeline = new TimelineRuntime({
       prepareStarted: (started, _manager, timeline) => {
@@ -105,9 +108,12 @@ export class WorkerConversation {
       onPublished: (event, correlation) => this.onPublished(event, correlation),
       onPartial: (partial) => this.liveOutput.output(partial),
     });
-    this.resources = new SessionResources(session.sessionManager, attachmentRoot, this.timeline, (id, owner) => this.isAdvanced(id, owner));
+    this.resources = new SessionResources(session.sessionManager, attachmentRoot, (id, owner) => this.isAdvanced(id, owner), activityChanged);
     this.timeline.attach(session.sessionManager);
-    this.activity = new SessionExecution(this.timeline, sessionBuses.get(session), (frame) => this.liveOutput.output(frame));
+    this.activity = new SessionExecution(this.timeline, sessionBuses.get(session), (frame) => {
+      this.activityChanged();
+      this.liveOutput.output(frame);
+    });
     this.history = new TimelineHistoryPager(session.sessionManager, () => this.timeline.recover(session.sessionManager));
     this.requestScope = new TimelineRequestScope(session.sessionManager);
     this.statusService = new SessionStatusService(async () => {
@@ -122,7 +128,6 @@ export class WorkerConversation {
     const valid = (frame: { channel_id: string; session_id: string }) => this.channels.get(frame.channel_id)?.advanced === true
       && frame.session_id === this.session.sessionId;
     this.statusBinding = this.statusService.bind(valid, (frame) => this.pushToChannel(frame));
-    this.details = new ToolDetailService(this.timeline, valid, (frame) => this.sendToChannel(frame));
     this.retry = new AgentRetry(session, (owner, frame) => {
       if (this.targetOwner(frame) !== owner || this.requestScope.invalidReason(frame.target_channel_id, { sessionId: frame.session_id })) return false;
       void this.push(owner, frame);
@@ -131,6 +136,14 @@ export class WorkerConversation {
   }
 
   get leaf(): string | null { return this.timeline.leafId; }
+
+  resourceSnapshot(sessionId: string, leasedPath: string | undefined, tool?: ResourceTool): WorkerResourceSnapshot | undefined {
+    const manager = this.session.sessionManager;
+    // SDK 导航及后置钩子之间可能有尚未确认的叶，不能授权该过渡分支。
+    if (this.closed || this.withdrawTask?.started || this.session.sessionId !== sessionId ||
+        manager.getSessionId() !== sessionId || !leasedPath || manager.getSessionFile() !== leasedPath) return;
+    return { leafId: manager.getLeafId(), ...(tool && { detail: liveToolPreview(manager, this.timeline, tool.groupId, tool.ref) }) };
+  }
   private get execution(): Execution | undefined { return this.attempt ?? this.continuation; }
   canPublish(): boolean { return !this.closed && this.execution !== undefined && !this.isCancelling; }
   get isCancelling(): boolean { return this.execution?.cancelled === true || this.commandRun.isCancelling; }
@@ -171,6 +184,15 @@ export class WorkerConversation {
   }
   private get isIdle(): boolean { return this.canStartTurn && !this.inFlight; }
   get canReplace(): boolean { return this.isIdle && this.queue.length === 0; }
+
+  // 可接收新消息不等于可销毁：还要排除已预约的调用、延迟回放和依赖本进程的后台工作。
+  get canRetire(): boolean {
+    return this.canReplace && !this.execution && !this.manualCompaction && !this.withdrawRun && !this.steered.size &&
+      !this.pendingTitle && !this.timeline.currentGroupId && !this.timeline.hasPendingMessage && !this.resources.uploadsBusy &&
+      !this.activity.backgroundActive && !this.commandRun.activity.busy && sdkIdle(this.session);
+  }
+
+  lockRetirement(locked: boolean): void { this.commandRun.activity.lock(locked); }
 
   noteInput(source: InputSource): void {
     const current = this.attempt;
@@ -385,7 +407,7 @@ export class WorkerConversation {
       if (frame.type === 'session_reload') return this.startReload(frame, owner);
       if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
       if (frame.type === 'provider_select' || frame.type === 'model_set' || frame.type === 'thinking_set' || frame.type === 'session_name_set'
-        || (withdraw.started && (frame.type === 'session_sync' || isFileFrame(frame)))) return sessionError(frame, 'unsupported_type', SESSION_WITHDRAW_BUSY);
+        || (withdraw.started && frame.type === 'session_sync')) return sessionError(frame, 'unsupported_type', SESSION_WITHDRAW_BUSY);
     }
     if (frame.type === 'session_sync') {
       const invalid = this.requestScope.invalidReason(frame.channel_id, { sessionId: frame.session_id });
@@ -402,7 +424,6 @@ export class WorkerConversation {
       if (!invalid) {
         this.snapshots.renew(owner);
         this.statusBinding.renew(frame.channel_id);
-        this.details.renew(frame.channel_id);
       }
       return { ...direct, type: 'pong', ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
         ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
@@ -421,8 +442,6 @@ export class WorkerConversation {
       if (result.result === 'accepted' && this.attempt?.retryEnd) this.attempt.retryEnd.cancelled = true;
       return result;
     }
-    if (frame.type === 'tool_details_open') return this.details.open(frame, emit);
-    if (frame.type === 'tool_details_close') { this.details.close(frame.channel_id, frame.subscription_id); return; }
     if (frame.type === 'session_compact') return this.startCompaction(frame, owner);
     if (frame.type === 'session_name_set') return renameSession(this.session, frame);
     if (frame.type === 'cancel') {
@@ -447,7 +466,6 @@ export class WorkerConversation {
     if (frame.type === 'user_message') return this.offer(frame, owner);
     if (frame.type === 'queued_message_clear' || frame.type === 'queued_message_steer') return this.changeQueue(frame, owner);
     if (isAttachmentFrame(frame)) return this.resources.attachment(frame, owner);
-    if (isFileFrame(frame)) return this.resources.file(frame, owner);
     if (frame.type === 'user_message_observed') return;
   }
 
@@ -457,7 +475,7 @@ export class WorkerConversation {
     this.closed = true; this.liveOutput.stop(); this.queue.length = 0;
     if (!this.run) this.inFlight = undefined;
     this.activity.dispose();
-    this.statusService.dispose(); this.details.dispose(); this.retry.dispose(); this.channels.clear(); this.steered.clear();
+    this.statusService.dispose(); this.retry.dispose(); this.channels.clear(); this.steered.clear();
   }
 
   async dispose(): Promise<void> {
@@ -473,7 +491,9 @@ export class WorkerConversation {
     // 已交接的预约、等待项、模型重试和插队由本会话执行；撤权只回收私有资源。
     this.snapshots.forget(owner);
     if (this.manualCompaction?.owner === owner) this.cancelCompaction();
+    const hadUploads = this.resources.uploadsBusy;
     void this.resources.revoke(owner).catch(() => undefined);
+    if (hadUploads && !this.resources.uploadsBusy) this.activityChanged();
   }
 
   cancel(): void {
@@ -502,8 +522,7 @@ export class WorkerConversation {
     if (this.reloadTask?.request.channel_id === id) this.reloadTask.cancelled = true;
     if (this.withdrawTask?.request.channel_id === id) this.withdrawTask.cancel(this.session);
     this.resources.closeChannel(id);
-    this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.details.closeChannel(id); this.retry.close(id);
-    void this.resources.files.closeWhere((scope, source) => scope.channelId === id && source?.kind === 'reference');
+    this.channels.delete(id); this.requestScope.close(id); this.statusBinding.close(id); this.retry.close(id);
   }
 
   private openChannel(id: string, owner: string, advanced: boolean): boolean {
@@ -734,6 +753,7 @@ export class WorkerConversation {
   }
 
   private schedule(): void {
+    this.activityChanged();
     if (!this.canStartTurn) return;
     if (this.inFlight) { this.startInFlight(this.inFlight); return; }
     const item = this.queue.shift();
@@ -823,10 +843,11 @@ export class WorkerConversation {
           const target = this.timeline.resolveUserMessage(this.session.sessionManager, request.message_id);
           if (!target) { outcome = SESSION_WITHDRAW_INVALID_TARGET; return; }
           const draft = prepareWithdrawDraft(target, owner, senderRef(owner), request.session_id, this.resources);
-          if (draft) {
-            // 导航的 SDK 钩子可能尚未返回；先同步标记引用传输失效，不能等撤回终态才关。
-            void this.resources.files.closeWhere((_scope, source) => source?.kind === 'reference');
-            outcome = await task.navigate(this.session, target, draft);
+          if (!draft) return;
+          try { outcome = await task.navigate(this.session, target, draft); }
+          finally {
+            // 即使导航失败或发起通道失效，只要实际换支就先作废资源，再结束轮次、回执和 reset。
+            if (task.changed) this.resourceBranchChanged(request.session_id);
           }
         });
       }
@@ -839,10 +860,8 @@ export class WorkerConversation {
       this.liveOutput.stop();
       this.liveOutput = this.createLiveOutput();
       this.statusService.invalidate();
-      this.details.dispose();
       this.retry.dispose();
       this.requestScope.invalidate();
-      await this.resources.files.closeWhere(() => true);
     }
     // 只等既有的 Host push ACK，不等浏览器确认；失效发起端不能阻止其他订阅者完成同步。
     if (channelIsCurrent()) await this.push(owner, task.reply(outcome)).catch(() => false);
@@ -1013,11 +1032,6 @@ export class WorkerConversation {
     if (!owner) return false;
     void this.push(owner, frame);
     return true;
-  }
-
-  private sendToChannel(frame: ServerFrame): Promise<boolean> {
-    const owner = this.targetOwner(frame);
-    return owner ? this.push(owner, frame) : Promise.resolve(false);
   }
 
   private targetOwner(frame: ServerFrame): string | undefined {

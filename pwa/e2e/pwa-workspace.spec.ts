@@ -24,7 +24,7 @@ test("shows saved history without treating a cached Pi as online", async ({ page
     : page.getByRole("complementary", { name: "Workspace navigation" });
 
   await expect(navigation.getByText("Stale cached Pi", { exact: true })).toHaveCount(0);
-  const history = navigation.getByRole("region", { name: "Offline sessions" });
+  const history = navigation.getByRole("region", { name: "Sessions", exact: true });
   const savedSession = history.getByTestId("chat-session-row").filter({ hasText: workspace.historyFallbackTitle });
   await expect(savedSession).toHaveAttribute("data-liveness", "device_offline");
   await expect(savedSession.getByText("E2E Pi", { exact: true })).toBeVisible();
@@ -90,7 +90,7 @@ test("cancels and confirms clear-local-data in an isolated seeded workspace", as
     ? page.getByRole("dialog")
     : page.getByRole("complementary", { name: "Workspace navigation" });
   await expect(navigation.getByText("E2E Pi", { exact: true })).toBeVisible();
-  const history = navigation.getByRole("region", { name: "Offline sessions" });
+  const history = navigation.getByRole("region", { name: "Sessions", exact: true });
   await expect(history.getByRole("button", { name: workspace.historyFallbackTitle, exact: true })).toBeVisible();
   if (mobile) {
     await navigation.getByRole("button", { name: "Close navigation" }).click();

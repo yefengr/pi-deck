@@ -6,7 +6,9 @@ import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
 import { encodeServerFrameV2, type ServerFrame } from '@pi-deck/protocol/session';
-import { delegationSchema, SESSION_BYTES, worktreeTaskSchema, type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
+import { delegationSchema, idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema, SESSION_BYTES, worktreeTaskSchema,
+  type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
+import { idleSnapshot, pristineLeaf, SessionIdle, sessionWork } from './session-idle.js';
 import { parseSessionCreatedAt } from '../daemon/session-header.js';
 import { managers, bindRuntime, createRuntime, matchesDelegation, MissingCredentials, planSession, type WorkerInit } from './runtime.js';
 import { decodeSession, executeSession, sessionError } from './session.js';
@@ -22,6 +24,7 @@ const pathname = z.string().min(1).max(4096);
 const token = z.string().min(1).max(96);
 const ownerId = z.string().length(44);
 const ipc = z.discriminatedUnion('type', [
+  idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema,
   z.strictObject({ type: z.literal('init'), modelChoice: projectModelChoiceSchema.optional(), providerSelection: providerSelectionSchema.optional(), cwd: pathname, agentDir: pathname, sessionId: z.uuid(), sessionPath: pathname.optional(),
     delegation: delegationSchema.optional() }),
   z.strictObject({ type: z.literal('worktree_reply'), id: z.uuid(), text: z.string().min(1).max(SESSION_BYTES),
@@ -40,7 +43,7 @@ const ipc = z.discriminatedUnion('type', [
 ]);
 type Task = Extract<z.infer<typeof ipc>, { type: 'task' }>;
 const OUTPUT_ACK_TIMEOUT_MS = 3_000;
-const STREAMED = new Set(['session_sync', 'user_message_observed', 'session_status_subscribe', 'tool_details_open', 'tool_details_close', 'queued_message_steer']);
+const STREAMED = new Set(['session_sync', 'user_message_observed', 'session_status_subscribe', 'queued_message_steer']);
 type Active = { task: Task; cancelled: boolean; unsupportedUi: boolean; run?: Promise<void>;
   outputSeq: number; output?: { seq: number; complete: (accepted: boolean) => void };
   sdkOwned?: boolean };
@@ -49,6 +52,7 @@ class Worker {
   private runtime?: AgentSessionRuntime;
   private leasedPath?: string;
   private conversation?: WorkerConversation;
+  private idle?: SessionIdle;
   private readonly pushes = new PushQueue((message) => this.send(message));
   private readonly workspace = new WorkspaceLifecycle({
     current: () => this.ready && !this.stopping && this.runtime && this.conversation
@@ -95,8 +99,19 @@ class Worker {
         this.boot = this.start(this.init, this.planning, msg.sessionPath);
         void this.boot.catch((error) => this.fail(error));
         return;
+      case 'idle_lock':
+        if (this.idle) void this.idle.acquire(msg);
+        else void this.send({ type: 'idle_locked', id: msg.id, allowed: false });
+        return;
+      case 'idle_release': this.idle?.release(msg.id); return;
+      case 'resource_snapshot': {
+        const snapshot = this.ready && !this.workspace.switching
+          ? this.conversation?.resourceSnapshot(msg.sessionId, this.leasedPath, msg.tool) : undefined;
+        void this.send({ type: 'resource_snapshot_result', id: msg.id, sessionId: msg.sessionId, ...(snapshot && { snapshot }) });
+        return;
+      }
       case 'task':
-        if (!this.ready || this.active || Buffer.byteLength(msg.ct) > SESSION_BYTES) { void this.send({ type: 'result', id: msg.id }); return; }
+        if (!this.ready || this.idle?.locked || this.active || Buffer.byteLength(msg.ct) > SESSION_BYTES) { void this.send({ type: 'result', id: msg.id }); return; }
         this.active = { task: msg, cancelled: false, unsupportedUi: false, outputSeq: 0 };
         void this.send({ type: 'admit', id: msg.id });
         return;
@@ -145,12 +160,19 @@ class Worker {
         getGroupId: () => this.conversation?.timeline.currentGroupId ?? null,
         inspect: async (file) => {
           if (!this.conversation) throw new Error('publication unavailable');
-          return this.conversation.resources.files.inspectForPublication(file);
+          return this.conversation.resources.inspectForPublication(file);
         },
       },
     });
     if (this.stopping) return;
     let awaitingFile = fresh !== undefined;
+    const pristine = fresh && !init.modelChoice && !init.providerSelection && !init.delegation ? pristineLeaf(fresh) : undefined;
+    this.idle = new SessionIdle(() => {
+      if (!this.ready || this.stopping || this.active || this.turn || this.acceptingDelegation || this.workspace.busy ||
+          !this.runtime || !this.conversation?.canRetire) return;
+      const manager = this.runtime.session.sessionManager;
+      return idleSnapshot(manager, this.leasedPath, manager === fresh ? pristine : undefined);
+    }, locked => this.conversation!.lockRetirement(locked), message => void this.send(message), sdk.parseSessionEntries);
     this.unbind = await bindRuntime(sdk, this.runtime, () => this.leasedPath, {
       workspace: this.workspace,
       rebind: (session) => this.rebindConversation(session),
@@ -164,6 +186,7 @@ class Worker {
             void this.send({ type: 'session_created', sessionId: init.sessionId });
           });
         }
+        if (event.type !== 'message_update' && event.type !== 'tool_execution_update') this.idle?.changed();
         this.conversation?.onEvent(event);
       },
       error: (error) => this.conversation?.noteError(error),
@@ -190,21 +213,24 @@ class Worker {
     const sessionName = readSessionName(this.runtime.session);
     await this.send({ type: 'ready', sessionId: this.runtime.session.sessionId, sessionPath: path,
       ...(sessionName === undefined ? {} : { sessionName }) });
+    this.idle.refresh();
   }
 
   private async delegate(msg: Extract<ParentMessage, { type: 'worktree_prompt' }>): Promise<void> {
     if (this.delegationId === msg.id) return;
     const session = this.runtime?.session;
-    if (!this.ready || !session || !this.conversation || !this.init?.delegation || this.delegationId ||
+    if (!this.ready || this.idle?.locked || !session || !this.conversation || !this.init?.delegation || this.delegationId ||
         msg.sessionId !== this.init.sessionId || session.sessionId !== msg.sessionId || !matchesDelegation(session, this.init.delegation)) {
       await this.send({ type: 'worktree_accepted', id: msg.id, accepted: false });
       return;
     }
     this.delegationId = msg.id;
     this.acceptingDelegation = true;
+    this.idle?.changed();
     const accepted = await this.conversation.delegate(msg.ownerId, msg.id, msg.task, msg.sessionName).catch(() => false);
     this.acceptingDelegation = false;
     if (!this.stopping) await this.send({ type: 'worktree_accepted', id: msg.id, accepted });
+    this.idle?.refresh();
   }
 
   private async execute(active: Active): Promise<void> {
@@ -212,13 +238,17 @@ class Worker {
     try {
       const frame = decodeSession(active.task.ct);
       if (!this.runtime || this.stopping || active.cancelled) return;
+      if (sessionWork(frame)) this.idle?.changed();
       const conversation = this.conversation;
       const owner = active.task.ownerId;
       const emit = (outgoing: ServerFrame) => this.output(active, outgoing);
       let result: ServerFrame | undefined;
       try {
-        const advanced = conversation?.isAdvanced(frame.channel_id, owner) === true;
-        if (this.acceptingDelegation && (frame.type === 'model_set' || frame.type === 'thinking_set')) {
+        const controlOnly = frame.type.startsWith('file_') || frame.type === 'tool_details_open' || frame.type === 'tool_details_close';
+        const advanced = !controlOnly && conversation?.isAdvanced(frame.channel_id, owner) === true;
+        if (controlOnly) {
+          result = sessionError(frame, 'unsupported_type', '文件与工具详情仅支持 Host 控制通道');
+        } else if (this.acceptingDelegation && (frame.type === 'model_set' || frame.type === 'thinking_set')) {
           result = sessionError(frame, 'unsupported_type', '正在投递工作树任务');
         } else if (this.workspace.switching || (this.workspace.removing && frame.type === 'user_message')) {
           result = frame.type === 'user_message'
@@ -257,7 +287,9 @@ class Worker {
     const previous = this.conversation;
     const next = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
       (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
-      (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name));
+      (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name),
+      () => this.idle?.changed(),
+      (sessionId) => { void this.send({ type: 'resource_branch_changed', sessionId }); });
     if (previous && this.workspace.transferring) await this.workspace.rebind(previous, next);
     else if (previous) throw new Error('unexpected native transition');
     this.conversation = next;
@@ -270,7 +302,8 @@ class Worker {
   }
 
   private async runTurn(owner: string, execute: () => Promise<void>): Promise<boolean> {
-    if (this.stopping || this.turn) return false;
+    if (this.stopping || this.idle?.locked || this.turn) return false;
+    this.idle?.changed();
     const turn: NonNullable<Worker['turn']> = { id: randomUUID(), owner, outputClosed: false };
     this.turn = turn;
     try {
@@ -309,6 +342,7 @@ class Worker {
     if (this.active !== active) return;
     this.active = undefined;
     await this.send({ type: 'result', id: active.task.id, ...(ct ? { ct } : {}) });
+    this.idle?.refresh();
   }
 
   private cancel(active: Active): void {

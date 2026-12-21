@@ -15,7 +15,8 @@ export function useToolDetails(value: ToolValue | null, opened: boolean, sourceK
   const scopeKey = view?.scope ? JSON.stringify(view.scope) : null;
   const matchingSource = view !== null && view.sourceKey === sourceKey;
   const identityKey = JSON.stringify([scopeKey, targetKey, sourceKey]);
-  const key = JSON.stringify([scopeKey, targetKey, sourceKey, view?.online]);
+  const connection = view?.online ? view.connection() : null;
+  const key = JSON.stringify([identityKey, view?.online, connection?.channelId, connection?.generation]);
   const latest = useRef({ view, summary });
   const active = useRef<{ key: string; open: () => void } | null>(null);
   useLayoutEffect(() => { latest.current = { view, summary }; });

@@ -24,7 +24,7 @@ async function world(t) {
   const p = await pair(f, owner);
   await subscribe(owner, f.device);
   const start = await control(owner, f, p.generation, 'start_slot', { project_id: project.project_id });
-  return { f, owner, slot: start.slot };
+  return { f, owner, generation: p.generation, slot: start.slot };
 }
 
 /** 附件与文件帧不带 leaf_id；只有会话帧经由 sessionFrame 补充当前分支。 */
@@ -74,7 +74,13 @@ async function upload(owner, f, slot, scope, bytes, { uploadId = randomUUID(), f
 }
 
 test('附件经上传、发送、历史与原件下载保持同一内容且不暴露源路径', async (t) => {
-  const { f, owner, slot } = await world(t);
+  const { f, owner, generation, slot } = await world(t);
+  const file = async (type, fields) => {
+    const frame = direct(slot, type, fields);
+    const result = await control(owner, f, generation, 'session_resource', { slot_id: slot.slot_id, session_id: slot.session_id, frame });
+    assert.equal(result.frame?.in_reply_to, frame.id, JSON.stringify(result));
+    return result.frame;
+  };
 
   // 高级握手后才能拿到真实 leaf 与工具详情能力；SDK 初始 leaf 允许非 null。
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
@@ -127,7 +133,9 @@ test('附件经上传、发送、历史与原件下载保持同一内容且不�
   assert.ok(!f.inputs[0].text.includes(PNG.toString('base64')));
 
   // 下载链路：打开的元信息、逐段读取的字节、终块摘要都必须与上传时一致。
-  const opened = await session(owner, f, slot, direct(slot, 'file_attachment_open', { attachment_id: sent.attachmentId }));
+  const deniedDirect = await session(owner, f, slot, direct(slot, 'file_attachment_open', { attachment_id: sent.attachmentId }));
+  assert.partialDeepStrictEqual(deniedDirect, { type: 'protocol_error', code: 'unsupported_type' });
+  const opened = await file('file_attachment_open', { attachment_id: sent.attachmentId });
   assert.equal(opened.type, 'file_opened');
   assert.equal(opened.attachment_id, sent.attachmentId);
   assert.equal(opened.file_name, PNG_NAME);
@@ -135,7 +143,11 @@ test('附件经上传、发送、历史与原件下载保持同一内容且不�
   assert.equal(opened.byte_length, PNG.byteLength);
   assert.equal(opened.preview.kind, 'image');
   assert.ok(opened.preview.width > 0 && opened.preview.height > 0);
-  const chunk = await session(owner, f, slot, direct(slot, 'file_read', { transfer_id: opened.transfer_id, offset: 0 }));
+  for (const [type, fields] of [['file_read', { offset: 0 }], ['file_close', {}]]) {
+    const request = direct(slot, type, { transfer_id: opened.transfer_id, ...fields });
+    assert.partialDeepStrictEqual(await session(owner, f, slot, request), { type: 'protocol_error', code: 'unsupported_type' });
+  }
+  const chunk = await file('file_read', { transfer_id: opened.transfer_id, offset: 0 });
   assert.equal(chunk.type, 'file_chunk');
   assert.equal(chunk.transfer_id, opened.transfer_id);
   assert.equal(chunk.offset, 0);
@@ -145,24 +157,24 @@ test('附件经上传、发送、历史与原件下载保持同一内容且不�
   assert.deepEqual(Buffer.from(chunk.data_base64, 'base64'), PNG);
 
   // 终块自动收尾后，另开一次传输验证 close 的正常路径。
-  const reopened = await session(owner, f, slot, direct(slot, 'file_attachment_open', { attachment_id: sent.attachmentId }));
+  const reopened = await file('file_attachment_open', { attachment_id: sent.attachmentId });
   assert.equal(reopened.type, 'file_opened');
-  const closed = await session(owner, f, slot, direct(slot, 'file_close', { transfer_id: reopened.transfer_id }));
+  const closed = await file('file_close', { transfer_id: reopened.transfer_id });
   assert.equal(closed.type, 'file_closed');
   assert.equal(closed.transfer_id, reopened.transfer_id);
 
   // offset 必须严格从 0 连续推进，不能跳过前缀。
-  const strict = await session(owner, f, slot, direct(slot, 'file_attachment_open', { attachment_id: sent.attachmentId }));
+  const strict = await file('file_attachment_open', { attachment_id: sent.attachmentId });
   assert.equal(strict.type, 'file_opened');
-  const skipped = await session(owner, f, slot, direct(slot, 'file_read', { transfer_id: strict.transfer_id, offset: 1 }));
+  const skipped = await file('file_read', { transfer_id: strict.transfer_id, offset: 1 });
   assert.equal(skipped.type, 'file_error');
   assert.equal(skipped.code, 'offset_mismatch');
-  const strictClose = await session(owner, f, slot, direct(slot, 'file_close', { transfer_id: strict.transfer_id }));
+  const strictClose = await file('file_close', { transfer_id: strict.transfer_id });
   assert.equal(strictClose.type, 'file_closed');
 
   // 已完成但从未随消息提交的附件不属于当前分支，不能按 ID 读取。
   const unsent = await upload(owner, f, slot, capabilities.upload_scope, PNG, { fileName: 'unsent.png' });
-  const denied = await session(owner, f, slot, direct(slot, 'file_attachment_open', { attachment_id: unsent.attachmentId }));
+  const denied = await file('file_attachment_open', { attachment_id: unsent.attachmentId });
   assert.equal(denied.type, 'file_error');
   assert.equal(denied.code, 'not_available');
 });

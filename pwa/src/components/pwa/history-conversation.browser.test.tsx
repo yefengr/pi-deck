@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { positionKey, SESSION_POSITION_STORAGE_KEY, type ReadingPosition } from "@/lib/pwa/session-position-store";
 import { renderPwa } from "@/test/browser/render";
-import { HistoryConversation } from "./workspace-content";
+import { TimelineWorkspace } from "./workspace-content";
 import { chatFooterSpace } from "@/lib/pwa/chat-footer-space";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
@@ -41,7 +41,7 @@ function Harness({ height, modelName, thinking }: HarnessProps) {
   const timeline = useTimeline({ channelRef, reportHistoryFailure: () => {} });
   useLayoutEffect(() => { api = timeline; });
   return <main className="pwa-main" style={{ height, display: "flex", flexDirection: "column" }}>
-    <HistoryConversation sourceKey="history-harness" initialBudget={timeline.initialBudget} cachedPreview={timeline.cachedPreview} resolvePosition={timeline.resolvePosition} earlierAttempt={timeline.earlierAttempt} items={timeline.items} savedEvents={timeline.history?.events ?? []} related={timeline.history?.related} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
+    <TimelineWorkspace sourceKey="history-harness" initialBudget={timeline.initialBudget} cachedPreview={timeline.cachedPreview} resolvePosition={timeline.resolvePosition} earlierAttempt={timeline.earlierAttempt} items={timeline.items} savedEvents={timeline.history?.events ?? []} related={timeline.history?.related} hasEarlier={timeline.hasEarlier} loadingEarlier={timeline.loadingEarlier} loadEarlierFailed={timeline.loadEarlierFailed} onLoadEarlier={timeline.loadEarlier} loading={timeline.history?.status === "loading"} viewport={timeline} modelName={modelName} thinking={thinking} />
   </main>;
 }
 

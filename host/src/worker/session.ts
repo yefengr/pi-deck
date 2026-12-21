@@ -11,7 +11,7 @@ export function decodeSession(ct: string): ClientFrame {
 }
 
 const MODEL_LIST_LIMIT = 1024;
-function wireModel(model: NonNullable<AgentSessionRuntime['session']['model']>) {
+export function wireModel(model: NonNullable<AgentSessionRuntime['session']['model']>) {
   return { id: model.id, name: model.name, provider: model.provider, reasoning: model.reasoning,
     context_window: model.contextWindow, vision: model.input.includes('image') };
 }

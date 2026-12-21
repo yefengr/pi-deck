@@ -49,11 +49,10 @@ type LayoutHarnessProps = {
   computers?: Pick<WorkspaceNavigationProps, "devices" | "activeDeviceId" | "pairingPresence">;
   savedHistory?: TimelineSessionSummary[];
   statusError?: string;
-  showTitleAction?: boolean;
   onRefreshApp?: () => void;
 };
 
-function LayoutHarness({ events, rejectClose = false, historyMode = false, runtimeNotice = false, toastTrigger = false, title = "Main Pi", unpaired = false, computers, savedHistory = history, statusError, showTitleAction = false, onRefreshApp }: LayoutHarnessProps) {
+function LayoutHarness({ events, rejectClose = false, historyMode = false, runtimeNotice = false, toastTrigger = false, title = "Main Pi", unpaired = false, computers, savedHistory = history, statusError, onRefreshApp }: LayoutHarnessProps) {
   const [count, setCount] = useState(0);
   const [noticeVisible, setNoticeVisible] = useState(runtimeNotice);
   const { route, openSettings, closeSettings } = useSettingsRoute();
@@ -79,7 +78,7 @@ function LayoutHarness({ events, rejectClose = false, historyMode = false, runti
 
   return <PwaAppShell runtimeNotice={noticeVisible && <ServiceWorkerNotice onDismiss={() => setNoticeVisible(false)} />}><PwaWorkspaceLayout
     navigation={navigation}
-    titleBar={unpaired ? { title: "Navigation", showTitle: false } : historyMode ? { title: "Saved Pi", showTitle: true } : { title, showTitle: true, sessionAction: showTitleAction ? { kind: "resume", run: () => {} } : undefined }}
+    titleBar={unpaired ? { title: "Navigation", showTitle: false } : historyMode ? { title: "Saved Pi", showTitle: true } : { title, showTitle: true }}
     toast={unpaired ? null : statusError ? <PwaStatusError message={statusError} onDismiss={() => {}} /> : null}
     settingsRoute={route}
     onSettingsBack={closeSettings}
@@ -260,7 +259,7 @@ test.each([
   { width: 768, height: 900, title: `主会话${"很长的会话名称".repeat(12)}` },
 ])("keeps the collapsed toggle clear of the title and its actions at $width×$height for a $title.length-character title", async ({ width, height, title }) => {
   await page.viewport(width, height);
-  const screen = await renderLayout({ events: [], title, showTitleAction: true });
+  const screen = await renderLayout({ events: [], title });
   await screen.getByRole("button", { name: "Collapse sidebar" }).click();
   const toggle = screen.getByRole("button", { name: "Expand sidebar" }).element();
   // 收起后主区贴边，入口距窗口左缘 8。
@@ -1358,7 +1357,7 @@ test("keeps the desktop safe areas inside the flat main without vertical jumping
   document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
   document.documentElement.style.setProperty("--pwa-safe-right", `${safeRight}px`);
   try {
-    const screen = await renderLayout({ events: [], showTitleAction: true });
+    const screen = await renderLayout({ events: [] });
     await expect.element(screen.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
     const main = document.querySelector<HTMLElement>(".pwa-main")!;
     const heading = document.querySelector<HTMLElement>(".pwa-title-bar-heading")!;

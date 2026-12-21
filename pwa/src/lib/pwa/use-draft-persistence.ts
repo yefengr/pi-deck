@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
-import { draftEditTime, readStoredDraftSnapshot, writeDraftChanges, type DraftChange, type DraftChangeMode, type DraftMetadata, type DraftRevision } from "./draft-storage";
+import { draftEditTime, persistSessionDraftMigration, readStoredDraftSnapshot, writeDraftChanges, type DraftChange, type DraftChangeMode, type DraftMetadata, type DraftRevision } from "./draft-storage";
 
 type Drafts = Readonly<Record<string, string>>;
 export type DraftUpdateMode = DraftChangeMode | "defer-clear";
@@ -8,6 +8,7 @@ export type DraftUpdateMode = DraftChangeMode | "defer-clear";
 export function useDraftPersistence(drafts: Drafts, metadata?: DraftMetadata, restoredRevisions?: ReadonlyMap<string, DraftRevision>) {
   const latest = useRef({ drafts, metadata });
   const revisions = useRef<Map<string, DraftRevision> | null>(null);
+  useLayoutEffect(() => { void persistSessionDraftMigration(); }, []);
 
   const recordDraftChanges = useCallback((nextDrafts: Drafts, nextMetadata?: DraftMetadata, mode: DraftUpdateMode = "edit") => {
     const previous = latest.current;

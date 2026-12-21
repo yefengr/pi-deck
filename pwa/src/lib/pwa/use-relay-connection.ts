@@ -229,8 +229,8 @@ export function useRelayConnection({
       if (relay.state === "open") {
         prepareRecovery();
         if (!resubscribeAndProbe()) return;
+        // 原 socket 仍在使用；通道和在途操作只随真正的重连换代。
         setRelayStatus("online");
-        setGeneration((current) => current + 1);
       } else reconnectNow();
     };
     const handleVisibility = () => {

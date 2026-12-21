@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { expect, test } from "vitest";
 import { render } from "vitest-browser-react";
-import { DRAFT_STORAGE_KEY, readStoredDrafts, readStoredDraftSnapshot } from "./draft-storage";
+import { DRAFT_STORAGE_KEY, readStoredDrafts, readStoredDraftSnapshot, watchDraftIdentityRemoval, writeStoredDrafts } from "./draft-storage";
+import { sessionDraftKey } from "./session-draft-key";
 import { useDraftPersistence } from "./use-draft-persistence";
 
-const SESSION = JSON.stringify(["computer", "slot", "runtime", "session"]);
-const OTHER = JSON.stringify(["computer", "slot", "runtime", "other"]);
+const SESSION = sessionDraftKey("computer", "slot", "session");
+const OTHER = sessionDraftKey("computer", "slot", "other");
 
 function Editor({ name, draftKey = SESSION }: { name: string; draftKey?: string }) {
   const [restored] = useState(readStoredDraftSnapshot);
@@ -52,6 +53,47 @@ test("windows keep their own input while reload restores the latest edit, not th
     await a.unmount();
     await b.unmount();
     await other.unmount();
+  }
+});
+
+test("mount restores the one stable draft and settlement cannot clear a later edit", async () => {
+  const legacy = JSON.stringify(["computer", "slot", "previous-runtime", "session"]);
+  writeStoredDrafts({ [legacy]: "old live draft", [SESSION]: "stopped draft" });
+  const a = await render(<Editor name="existing" />);
+  const b = await render(<Editor name="editing" />);
+  const input = b.getByRole("textbox", { name: "editing", exact: true });
+  try {
+    await expect.element(input).toHaveValue("stopped draft\n\nold live draft");
+    await expect.poll(() => JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY)!)[legacy]).toBeUndefined();
+    await input.fill("new version");
+    await expect.poll(readStoredDrafts).toEqual({ [SESSION]: "new version" });
+    await a.getByRole("button", { name: "Submit existing" }).click();
+    const reloaded = await render(<Editor name="reloaded" />);
+    await expect.element(reloaded.getByRole("textbox", { name: "reloaded" })).toHaveValue("new version");
+    await reloaded.unmount();
+  } finally {
+    await a.unmount();
+    await b.unmount();
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
+  }
+});
+
+test("identity removal in another browsing context invalidates only the relevant in-memory drafts", async () => {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const frameWindow = frame.contentWindow as Window & typeof globalThis;
+  const storageUrl = new URL("./draft-storage.ts", import.meta.url).href;
+  const otherStorage = await frameWindow.eval(`import(${JSON.stringify(storageUrl)})`) as typeof import("./draft-storage");
+  const removals: Array<string | undefined> = [];
+  const stop = watchDraftIdentityRemoval((deviceId) => removals.push(deviceId));
+  try {
+    await otherStorage.clearStoredDeviceDrafts("computer");
+    await expect.poll(() => removals).toEqual(["computer"]);
+    await otherStorage.clearStoredDrafts();
+    await expect.poll(() => removals).toEqual(["computer", undefined]);
+  } finally {
+    stop();
+    frame.remove();
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
   }
 });
 

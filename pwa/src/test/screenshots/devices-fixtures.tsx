@@ -187,25 +187,16 @@ export class DeviceSceneRelay {
         } };
       case "list_worktrees":
         return { ...ok, type: "list_worktrees_result", result: this.options.worktrees?.[request.project_id] ?? { items: [] } };
-      case "list_slots":
+      case "list_slots": {
         if (primary && this.options.projects === "loading") return;
-        return { ...ok, type: "list_slots_result", result: { items: primary ? this.slots : [...(this.options.studioSlots ?? [])] } };
+        const slots = primary ? this.slots : this.options.studioSlots ?? [];
+        return { ...ok, type: "list_slots_result", result: { items: slots.filter(({ slot_id }) => !request.slot_ids || request.slot_ids.includes(slot_id)) } };
+      }
       case "start_slot": {
         if (this.options.start === "waiting") return;
         if (this.options.start === "rejected") return { ...head, type: "start_slot_result", status: "error", error: { code: "runtime_error" } };
         const slot = this.updateSlot({ slot_id: STARTED_ID, project_id: request.project_id, session_id: "dc02f351-d63b-4f07-a4b4-0521c09cee06", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee07", state: "ready" });
         return { ...ok, type: "start_slot_result", result: { operation: request.type, slot } };
-      }
-      case "resume_slot": {
-        const slot = this.slots.find((item) => item.slot_id === request.slot_id && item.session_id === request.session_id);
-        if (!slot) return { ...head, type: "resume_slot_result", status: "error", error: { code: "not_found" } };
-        const resumed = this.updateSlot({ ...slot, state: "ready", runtime_instance_id: "dc02f351-d63b-4f07-a4b4-0521c09cee08" });
-        return { ...ok, type: "resume_slot_result", result: { operation: request.type, slot: resumed } };
-      }
-      case "stop_slot": {
-        const slot = this.slots.find((item) => item.slot_id === request.slot_id && item.runtime_instance_id === request.runtime_instance_id);
-        if (!slot) return { ...head, type: "stop_slot_result", status: "error", error: { code: "not_found" } };
-        return { ...ok, type: "stop_slot_result", result: this.updateSlot({ slot_id: slot.slot_id, project_id: slot.project_id, session_id: slot.session_id, state: "stopped" }) };
       }
       case "provider_manage": {
         const operation = request.operation;

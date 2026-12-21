@@ -268,6 +268,8 @@ export class TimelineRuntime {
         && pending.scope.runtimeInstanceId === scope.runtimeInstanceId
         && pending.scope.sessionId === scope.sessionId);
     }
+    // 缓存预览可以跨运行代复用，未确认投递仍只属于原目标。
+    this.removeReplacedEndpointEntries(scope);
     const safeHeadSeq = isHeadSequence(headSeq) ? headSeq : 0;
     const canAppend = isHeadSequence(headSeq) && this.replacement === null && (previewMatched || this.scope === null && this.events.size === 0 && this.unknown.length === 0 || isSameLiveScope(this.scope, scope));
     const retained = this.contiguousFormalRange();
@@ -290,7 +292,6 @@ export class TimelineRuntime {
 
     this.replacement ??= createTimelineReplacement(this.events.values());
     this.events.clear();
-    this.removeReplacedEndpointEntries(scope);
     this.clearTransient();
     this.attachScope(scope);
     this.liveHeadSeq = safeHeadSeq;
@@ -1089,9 +1090,14 @@ export class TimelineRuntime {
     return items;
   }
 
+  // 非当前会话照常核对投递、处理分片和持久化，切回时才组装展示列表。
+  presenting = true;
+
+  snapshot(): TimelineRuntimeChange { return this.change(); }
+
   private change(result: { committed?: TimelineEvent[]; newLiveEvent?: boolean; tipAdvanced?: boolean } = {}): TimelineRuntimeChange {
     const attachmentCapacityExceeded = this.reconcileAttachmentMetadata();
-    const items = this.currentItems();
+    const items = this.presenting ? this.currentItems() : [];
     const observed = this.replacement ? [] : this.observedQueue.splice(0);
     return {
       items,

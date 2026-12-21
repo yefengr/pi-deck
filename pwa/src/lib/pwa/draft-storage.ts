@@ -1,6 +1,8 @@
-/** 草稿文字按草稿键（电脑、Pi 实例与会话）保存在当前浏览器，页面被系统回收重载后仍可恢复。 */
+import { parseSessionDraftKey, sessionDraftKey } from "./session-draft-key";
+
+/** 草稿文字按正式会话身份保存在当前浏览器，握手前仍用运行代暂存键。 */
 export const DRAFT_STORAGE_KEY = "pi-deck-drafts";
-/** 只保留最近更新的这些草稿；Pi 重启后旧实例的草稿键不再出现，靠数量与期限淘汰。 */
+/** 只保留最近更新的这些草稿。 */
 export const DRAFT_MAX_ENTRIES = 50;
 export const DRAFT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 /** 超过该长度的草稿不持久化，避免占满浏览器的本地存储配额。 */
@@ -18,6 +20,7 @@ export type DraftChangeMode = "edit" | "settle";
 /** 清除本地数据后到页面重载前不再写入，避免内存里的草稿被重新落盘。 */
 let cleared = false;
 let lastEditClock = 0;
+const identityWatchers = new Set<(deviceId?: string) => void>();
 
 function validTime(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -54,9 +57,38 @@ function readStored(strict = false): StoredDrafts {
   return { drafts, barriers };
 }
 
+function migrateSessionDrafts({ drafts }: StoredDrafts, now: number): boolean {
+  const groups = new Map<string, Array<[string, StoredDraft]>>();
+  for (const [key, draft] of drafts) {
+    const address = parseSessionDraftKey(key);
+    if (!address?.legacy || address.sessionId === null) continue;
+    const target = sessionDraftKey(address.deviceId, address.endpointId, address.sessionId);
+    if (!groups.has(target)) groups.set(target, []);
+    if (now - draft.at <= DRAFT_MAX_AGE_MS && draft.text) groups.get(target)!.push([key, draft]);
+    drafts.delete(key);
+  }
+  for (const [target, sources] of groups) {
+    const stable = drafts.get(target);
+    const current = stable && now - stable.at <= DRAFT_MAX_AGE_MS ? stable : undefined;
+    // 目标的清空也是有效版本，旧正文不能从已淘汰的运行代复活。
+    const eligible = sources.filter(([, draft]) => !current || current.text || draft.at > current.at)
+      .sort(([a, left], [b, right]) => right.at - left.at || (a < b ? -1 : 1));
+    if (!eligible.length) continue;
+    const versions = current ? [[target, current] as const, ...eligible] : eligible;
+    const text = [...new Set(versions.flatMap(([, draft]) => draft.text ? [draft.text] : []))].join("\n\n");
+    // 即使文字相同也迁移最新版本，旧回执不能清掉另一窗口同文重写的内容。
+    drafts.set(target, { text, at: Math.max(...versions.map(([, draft]) => draft.at)),
+      order: Math.max(...versions.map(([, draft]) => draft.order ?? draft.at)),
+      stamp: JSON.stringify(versions.map(([key, { at, order, stamp }]) => [key, at, order, stamp])) });
+  }
+  return groups.size > 0;
+}
+
 /** 一次读取正文、来源和排序标记，发送收尾不能拿后来写入的版本当作自己看到的草稿。 */
 export function readStoredDraftSnapshot(now = Date.now(), strict = false) {
-  const live = typeof window === "undefined" ? [] : [...readStored(strict).drafts].filter(([, draft]) => now - draft.at <= DRAFT_MAX_AGE_MS);
+  const store = typeof window === "undefined" ? null : readStored(strict);
+  if (store) migrateSessionDrafts(store, now);
+  const live = [...(store?.drafts ?? [])].filter(([, draft]) => now - draft.at <= DRAFT_MAX_AGE_MS);
   const visible = live.filter(([, draft]) => draft.text !== "");
   return {
     drafts: Object.fromEntries(visible.map(([key, draft]) => [key, draft.text])),
@@ -116,6 +148,30 @@ function updateStored(update: () => void): Promise<void> {
   return Promise.resolve();
 }
 
+function clearBarriers(raw: string | null): DraftBarriers {
+  try { return readBarriers(JSON.parse(raw ?? "{}")[""] ?? {}); }
+  catch { return {}; }
+}
+
+/** 本页及其他窗口删除配对身份时，内存中的附件同批失效。 */
+export function watchDraftIdentityRemoval(listener: (deviceId?: string) => void): () => void {
+  const onStorage = ({ key, oldValue, newValue }: StorageEvent) => {
+    if (key !== DRAFT_STORAGE_KEY) return;
+    const before = clearBarriers(oldValue);
+    const after = clearBarriers(newValue);
+    if ((after.clearedAt ?? -Infinity) > (before.clearedAt ?? -Infinity)) listener();
+    else for (const [deviceId, at] of Object.entries(after.devices ?? {})) {
+      if (!before.devices || !Object.hasOwn(before.devices, deviceId) || at > before.devices[deviceId]) listener(deviceId);
+    }
+  };
+  identityWatchers.add(listener);
+  if (typeof window !== "undefined") window.addEventListener?.("storage", onStorage);
+  return () => {
+    identityWatchers.delete(listener);
+    if (typeof window !== "undefined") window.removeEventListener?.("storage", onStorage);
+  };
+}
+
 function deviceForDraft(key: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(key);
@@ -151,8 +207,19 @@ function saveBounded({ drafts, barriers }: StoredDrafts, now: number): void {
   saveStored([...active, ...markers, ["", barriers]]);
 }
 
+/** 页面打开时提交一次归并；每次正文写入也会先在同一把锁里完成归并。 */
+export function persistSessionDraftMigration(): Promise<void> {
+  if (cleared || typeof window === "undefined" || ![...readStored().drafts.keys()].some((key) => parseSessionDraftKey(key)?.legacy)) return Promise.resolve();
+  return updateStored(() => {
+    if (cleared) return;
+    const current = readStored();
+    const now = Date.now();
+    if (migrateSessionDrafts(current, now)) saveBounded(current, now);
+  });
+}
+
 function mayWrite(store: StoredDrafts, change: DraftChange, at: number, mode: DraftChangeMode): boolean {
-  if (!change.key) return false;
+  if (!change.key || parseSessionDraftKey(change.key)?.legacy) return false;
   const stored = store.drafts.get(change.key);
   // 已过期且未清扫的文字不影响自动迁移到空键。
   const previous = mode === "settle" && stored && at - stored.at > DRAFT_MAX_AGE_MS ? undefined : stored;
@@ -173,10 +240,23 @@ export function writeDraftChanges(changes: readonly DraftChange[], at: number, m
   return updateStored(() => {
     if (cleared) return;
     const store = readStored();
+    const migrated = migrateSessionDrafts(store, at);
     // 一次迁移或带来源的清空不能只删除源、不写目标。
-    if (!changes.every((change) => mayWrite(store, change, at, mode))) return;
+    if (!changes.every((change) => mayWrite(store, change, at, mode))) {
+      if (migrated) saveBounded(store, at);
+      return;
+    }
+    // 旧停机与实时稿归并后可能超过单次编辑上限。可原样搬移，但不能为新增的超长稿删除原件。
+    const retained = mode === "settle" ? new Set(changes.flatMap(({ key, text }) => {
+      const previous = store.drafts.get(key)?.text;
+      return previous && (!text || text === previous) ? [previous] : [];
+    })) : null;
+    if (retained && changes.some(({ text }) => text.length > DRAFT_MAX_CHARS && !retained.has(text))) {
+      if (migrated) saveBounded(store, at);
+      return;
+    }
     for (const { key, text, sourceLegacyKey, basis } of changes) {
-      const visible = text.length <= DRAFT_MAX_CHARS ? text : "";
+      const visible = retained || text.length <= DRAFT_MAX_CHARS ? text : "";
       const order = mode === "settle" ? basis?.order ?? basis?.at ?? 0 : undefined;
       store.drafts.set(key, { text: visible, at, order, stamp, ...(visible && sourceLegacyKey ? { sourceLegacyKey } : {}) });
     }
@@ -193,6 +273,7 @@ export function clearStoredDeviceDrafts(deviceId: string): Promise<void> {
     for (const key of store.drafts.keys()) if (draftBelongsToDevice(key, deviceId)) store.drafts.delete(key);
     store.barriers.devices = { ...store.barriers.devices, [deviceId]: at };
     saveBounded(store, at);
+    for (const notify of identityWatchers) notify(deviceId);
   });
 }
 
@@ -200,7 +281,10 @@ export function clearStoredDrafts(): Promise<void> {
   cleared = true;
   const at = draftEditTime();
   // 删除正文，保留无内容的截止标记，拦住其他页面已排队的旧写入。
-  return updateStored(() => saveStored([["", { clearedAt: at }]]));
+  return updateStored(() => {
+    saveStored([["", { clearedAt: at }]]);
+    for (const notify of identityWatchers) notify();
+  });
 }
 
 export function resetDraftStorageForTest(): void {

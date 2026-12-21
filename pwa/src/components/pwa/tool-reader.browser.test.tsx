@@ -43,9 +43,8 @@ async function mountDetails(online = true, cached?: ToolDetailsContent) {
   const sourceKey = "test-details-source";
   const view: ToolDetailsView = {
     controller, sourceKey, online, scope: { ownerId: "owner", deviceId: "device", endpointId: "endpoint", sessionId: base.session_id },
-    connection: () => ({ channelId: "channel", sessionId: base.session_id, leafId: base.leaf_id, runtimeInstanceId: "runtime", send: frame => {
+    connection: () => ({ channelId: "channel", sessionId: base.session_id, leafId: base.leaf_id, generation: "control", send: async frame => {
       if (frame.type === "tool_details_open") requests.push(frame);
-      return true;
     } }),
   };
   const screen = await renderPwa(<ToolDetailsProvider value={view}><ToolReader sourceKey={sourceKey} value={summary} opened onClose={() => {}} /></ToolDetailsProvider>);

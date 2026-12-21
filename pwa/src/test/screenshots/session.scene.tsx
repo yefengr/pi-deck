@@ -6,10 +6,10 @@ import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
-  API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, READING_LATEST_QUESTION, READING_LATEST_REPLY, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
+  API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, READING_LATEST_QUESTION, READING_LATEST_REPLY, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_SESSION_ID, STOPPED_SLOT_ID, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
   UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, disconnectComputer, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, simulateEarlierHistory, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, readyReadingWindow,
-  publishWorking, replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
+  publishWorking, replaceDefaultRuntime, replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
 } from "./session-fixtures";
 
 const DESKTOP = "desktop";
@@ -19,10 +19,28 @@ const input = () => page.getByPlaceholder("向 Pi 发送消息…");
 const commandButton = () => page.getByRole("button", { name: "Pi 命令", exact: true });
 const liveReply = () => page.getByText(LIVE_MARKER, { exact: true });
 const stopButton = () => page.getByRole("button", { name: "停止当前任务", exact: true });
+const sendButton = () => page.getByRole("button", { name: getMessages().composer.send, exact: true });
 const offlineEntry = (title: string, container: Pick<typeof page, "getByRole"> = page) => container
-  .getByRole("region", { name: getMessages().chat.offlineSessions, exact: true })
+  .getByRole("region", { name: getMessages().chat.sessions, exact: true })
   .getByRole("button", { name: title, exact: true });
 const historyEntry = (container?: Pick<typeof page, "getByRole">) => offlineEntry(HISTORY_TITLE, container);
+
+async function selectStoppedSession(layout: SceneLayout) {
+  if (layout === DESKTOP) {
+    const entry = offlineEntry(STOPPED_TITLE);
+    await entry.click();
+    await expect.element(entry).toHaveAttribute("aria-current", "true");
+    return;
+  }
+  const navigation = page.getByRole("dialog");
+  await page.getByRole("button", { name: "打开导航", exact: true }).click();
+  await offlineEntry(STOPPED_TITLE, navigation).click();
+  await expect.element(navigation).not.toBeInTheDocument();
+}
+
+function sessionStarts(relay: Awaited<ReturnType<typeof openLogin>>["relay"]) {
+  return relay.requests.filter(({ type }) => type === "start_slot" || type === "resume_slot" || type === "stop_slot");
+}
 
 function pasteAttachments(...files: File[]) {
   const data = new DataTransfer();
@@ -129,7 +147,7 @@ async function openUnnamedSession(layout: SceneLayout) {
     await trigger.click();
   }
   const navigation = layout === DESKTOP ? page.getByRole("complementary", { name: messages.navigation.workspaceNavigation }) : page.getByRole("dialog");
-  const preview = navigation.getByRole("region", { name: messages.chat.onlineSessions, exact: true })
+  const preview = navigation.getByRole("region", { name: messages.chat.sessions, exact: true })
     .getByRole("button", { name: UNNAMED_QUESTION, exact: true });
   await expect.element(preview).toHaveAttribute("aria-current", "true");
   const label = preview.element().querySelector(".pwa-chat-session-copy > strong")!;
@@ -233,19 +251,16 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     await expect.element(page.getByText(workspace.branchPreserved, { exact: true })).toBeVisible();
     await expect.element(page.getByText(workspace.worktreeRemoved, { exact: true })).toBeVisible();
     await expect.element(page.getByPlaceholder(composer.readOnlyPlaceholder)).toBeDisabled();
-    await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+    await expect.element(input()).not.toBeInTheDocument();
     if (layout === DESKTOP) await captureScene("desktop-worktree-removed");
     else await captureScene("mobile-worktree-removed");
   });
   sceneTest(layout, `${layout} 工作区不可用时仍可阅读历史`, async () => {
-    await openLogin(layout, { offlineSlot: "stopped", worktree: "unavailable" });
-    if (layout === MOBILE) {
-      await page.getByRole("button", { name: "打开导航", exact: true }).click();
-      await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    } else await offlineEntry(STOPPED_TITLE).click();
+    const { relay } = await openLogin(layout, { offlineSlot: "stopped", worktree: "unavailable" });
+    await selectStoppedSession(layout);
     await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
-    await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+    await expect.element(page.getByPlaceholder(getMessages().composer.readOnlyPlaceholder)).toBeDisabled();
+    expect(sessionStarts(relay)).toEqual([]);
     await expect.element(page.getByText(getMessages().workspace.unavailable, { exact: true })).toBeVisible();
     expect(document.querySelector(".pwa-title-bar .pwa-worktree-name")?.textContent).toBe("login-fix");
     if (layout === DESKTOP) await captureScene("desktop-workspace-unavailable");
@@ -281,28 +296,25 @@ sceneTest(MOBILE, "窄屏工作树长名称、导航及状态抽屉", async () =
   await captureScene("mobile-worktree-details", { settleSelector: ".pwa-session-status-drawer" });
 });
 
-async function startResumingSession(layout: SceneLayout) {
-  await openLogin(layout, { offlineSlot: "stopped", holdResume: true });
-  if (layout === MOBILE) {
-    await page.getByRole("button", { name: "打开导航", exact: true }).click();
-    await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
-    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-  } else await offlineEntry(STOPPED_TITLE).click();
-  await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
-  await input().fill("恢复后继续核对并发请求。");
-  await page.getByTestId("chat-resume").click();
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "发送前不恢复实例，发送后保留历史和待发草稿", async () => {
+  const { relay, channel } = await openLogin(layout, { offlineSlot: "stopped", holdResume: true, dark: layout === MOBILE });
+  await selectStoppedSession(layout);
+  const history = page.getByText(STOPPED_REPLY, { exact: true });
+  await expect.element(history).toBeVisible();
+  await expect.element(page.getByRole("main").getByRole("button", { name: /^(停止实例|恢复会话)$/ })).not.toBeInTheDocument();
+  const draft = "请继续检查并发请求的锁释放路径。";
+  await input().fill(draft);
+  expect(sessionStarts(relay)).toEqual([]);
+  await sendButton().click();
   await expect.element(page.getByText(getMessages().chat.resumingNotice, { exact: true })).toBeVisible();
-  await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+  await expect.element(history).toBeVisible();
+  await expect.element(input()).toHaveValue(draft);
+  await expect.element(input()).toHaveAttribute("readonly");
+  expect(sessionStarts(relay)).toEqual([expect.objectContaining({ type: "resume_slot", slot_id: STOPPED_SLOT_ID, session_id: STOPPED_SESSION_ID })]);
+  expect(channel.frames.some(({ type }) => type === "user_message")).toBe(false);
   expect(document.querySelector(".pwa-title-bar .pwa-chat-title-status")).toBeNull();
-}
-
-sceneTest(DESKTOP, "桌面恢复在途仅显示等待进度", async () => {
-  await startResumingSession(DESKTOP);
-  await captureScene("desktop-resuming-session");
-});
-sceneTest(MOBILE, "窄屏恢复在途仅显示等待进度", async () => {
-  await startResumingSession(MOBILE);
-  await captureScene("mobile-resuming-session");
+  if (layout === DESKTOP) await captureScene("desktop-resuming-session");
+  else await captureScene("mobile-resuming-session");
 });
 
 sceneTest(DESKTOP, "desktop conversation and sidebar history", async () => {
@@ -447,7 +459,7 @@ sceneTest(MOBILE, "mobile navigation and local history while the Pi is online", 
   await openLogin(MOBILE);
   await page.getByRole("button", { name: "打开导航", exact: true }).click();
   const nav = page.getByRole("dialog");
-  await expect.element(nav.getByRole("region", { name: getMessages().chat.onlineSessions, exact: true }).getByRole("button", { name: SHOP.metadata.name, exact: true })).toHaveAttribute("aria-current", "true");
+  await expect.element(nav.getByRole("region", { name: getMessages().chat.sessions, exact: true }).getByRole("button", { name: SHOP.metadata.name, exact: true })).toHaveAttribute("aria-current", "true");
   await expect.element(historyEntry(nav)).toBeVisible();
 });
 
@@ -463,81 +475,69 @@ sceneTest(DESKTOP, "saved conversation remains readable with no network", async 
 for (const layout of [DESKTOP, MOBILE] as const) {
   sceneTest(layout, `${layout} 已淘汰的正文在电脑离线时保留入口和回读提示`, async () => {
     await mountSessionWorkspace(layout, { history: false, offline: true, dark: layout === MOBILE, evicted: true });
-    if (layout === MOBILE) {
-      await page.getByRole("button", { name: "打开导航", exact: true }).click();
-      await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    } else await offlineEntry(STOPPED_TITLE).click();
+    await selectStoppedSession(layout);
     await expect.element(page.getByText(getMessages().chat.offlineNoCache, { exact: true })).toBeVisible();
-    await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+    await expect.element(input()).not.toBeInTheDocument();
     await expect.element(page.getByPlaceholder(getMessages().composer.readOnlyPlaceholder)).toBeDisabled();
     if (layout === DESKTOP) await captureScene("desktop-evicted-offline");
     else await captureScene("mobile-evicted-offline");
   });
 
   sceneTest(layout, `${layout} 无缓存的普通会话回查失败后可重试`, async () => {
-    await openLogin(layout, { offlineSlot: "stopped", history: false, dark: layout === MOBILE, failHistoryOnce: true });
-    if (layout === MOBILE) {
-      await page.getByRole("button", { name: "打开导航", exact: true }).click();
-      await offlineEntry(STOPPED_TITLE, page.getByRole("dialog")).click();
-      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    } else await offlineEntry(STOPPED_TITLE).click();
+    const { relay } = await openLogin(layout, { offlineSlot: "stopped", history: false, dark: layout === MOBILE, failHistoryOnce: true });
+    await selectStoppedSession(layout);
     const retry = page.getByRole("button", { name: getMessages().actions.tryAgain, exact: true });
     await expect.element(retry).toBeVisible();
     await expect.element(page.getByText("无法读取会话历史，请重试。", { exact: true })).toBeVisible();
-    await expect.element(page.getByTestId("chat-resume")).toBeEnabled();
+    await expect.element(input()).not.toHaveAttribute("readonly");
     if (layout === DESKTOP) await captureScene("desktop-history-retry");
     else await captureScene("mobile-history-retry");
     await retry.click();
     await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
     await expect.element(retry).not.toBeInTheDocument();
-    await expect.element(page.getByTestId("chat-resume")).toBeEnabled();
+    await expect.element(input()).not.toHaveAttribute("readonly");
+    expect(sessionStarts(relay)).toEqual([]);
     if (layout === MOBILE) await captureScene("mobile-stopped-resumable");
   });
 }
 
 sceneTest(DESKTOP, "reads the saved conversation of a stopped resumable slot", async () => {
-  await openLogin(DESKTOP, { offlineSlot: "stopped" });
-  const entry = offlineEntry(STOPPED_TITLE);
-  await entry.click();
-  await expect.element(entry).toHaveAttribute("aria-current", "true");
+  const { relay } = await openLogin(DESKTOP, { offlineSlot: "stopped" });
+  await selectStoppedSession(DESKTOP);
   await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
-  await expect.element(page.getByText(getMessages().chat.resumeNotice, { exact: true })).toBeVisible();
-  await expect.element(page.getByTestId("chat-resume")).toBeEnabled();
   await expect.element(input()).not.toHaveAttribute("readonly");
+  await expect.element(sendButton()).toBeDisabled();
+  expect(sessionStarts(relay)).toEqual([]);
   await captureScene("desktop-stopped-resumable");
 });
 
-async function stopInstanceBeforeResult(layout: SceneLayout) {
-  await openLogin(layout, { holdStop: true });
-  if (layout === DESKTOP) await page.getByRole("button", { name: getMessages().navigation.collapseSidebar, exact: true }).click();
-  const main = page.getByRole("main");
-  await main.getByRole("button", { name: getMessages().chat.stop, exact: true }).click();
-  await expect.element(page.getByTestId("chat-resume")).toBeDisabled();
-  await expect.element(page.getByTestId("chat-first-send")).toBeDisabled();
-  await expect.element(input()).toBeVisible();
-  await expect.element(main.getByRole("button", { name: getMessages().sessionStatus.title, exact: true })).not.toBeInTheDocument();
-  await expect.element(liveReply()).toBeVisible();
-}
-
-sceneTest(DESKTOP, "停止实例在途时保留对话，确认前暂禁恢复", async () => {
-  await stopInstanceBeforeResult(DESKTOP);
-  await captureScene("desktop-stopping-instance");
-});
-
-sceneTest(MOBILE, "手机停止实例在途时保留对话并隐藏会话状态入口", async () => {
-  await stopInstanceBeforeResult(MOBILE);
-  await captureScene("mobile-stopping-instance");
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "已停止的会话选择本地附件，发送前不启动或上传", async () => {
+  const { relay, channel } = await openLogin(layout, { offlineSlot: "stopped", dark: layout === MOBILE });
+  await selectStoppedSession(layout);
+  await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
+  const text = "请结合这两份记录继续检查并发请求。";
+  await expect.element(page.getByRole("button", { name: getMessages().attachments.add, exact: true })).toBeEnabled();
+  await input().fill(text);
+  const image = await createDemoImage();
+  pasteAttachments(new File([image.bytes], "复现截图.png", { type: "image/png" }), new File([text], "检查记录.md", { type: "text/markdown" }));
+  await expect.element(page.getByRole("button", { name: getMessages().attachments.remove("检查记录.md"), exact: true })).toBeVisible();
+  await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-attachment-tile-image")?.naturalWidth).toBeGreaterThan(0);
+  await expect.element(sendButton()).toBeEnabled();
+  expect(sessionStarts(relay)).toEqual([]);
+  expect(channel.frames.some(({ type }) => type === "attachment_status_request" || type === "attachment_begin" || type === "user_message")).toBe(false);
+  if (layout === DESKTOP) await captureScene("desktop-stopped-session-attachments");
+  else await captureScene("mobile-stopped-session-attachments");
 });
 
 sceneTest(DESKTOP, "shows a read-only empty view for an unconfirmed slot without cached history", async () => {
-  await openLogin(DESKTOP, { offlineSlot: "unknown" });
+  const { relay } = await openLogin(DESKTOP, { offlineSlot: "unknown" });
   const entry = offlineEntry(NO_CACHE_TITLE);
   await entry.click();
   await expect.element(entry).toHaveAttribute("aria-current", "true");
   await expect.element(page.getByText(getMessages().chat.noCache, { exact: true })).toBeVisible();
   await expect.element(page.getByPlaceholder(getMessages().composer.readOnlyPlaceholder)).toBeDisabled();
-  await expect.element(page.getByTestId("chat-resume")).not.toBeInTheDocument();
+  await expect.element(input()).not.toBeInTheDocument();
+  expect(sessionStarts(relay)).toEqual([]);
   await captureScene("desktop-offline-no-cache");
 });
 
@@ -552,6 +552,7 @@ sceneTest(DESKTOP, "switches to an online session, streams new output, then disp
 
   emitStreaming(channel);
   await expect.element(page.getByText(STREAM_MARKER, { exact: true })).toBeVisible();
+  await waitForStreamReveal();
   await captureScene("desktop-streaming-reply");
 
   const toggle = await showQueue(channel);
@@ -566,9 +567,13 @@ sceneTest(DESKTOP, "switches to an online session, streams new output, then disp
   await captureScene("desktop-queued-messages-collapsed");
 });
 
+async function waitForStreamReveal() {
+  const lastLine = page.getByText("下一步比对重构前后的导出结果。", { exact: true });
+  await expect.element(lastLine).toBeVisible();
+  await expect.poll(() => lastLine.element().getAnimations({ subtree: true }).length).toBe(0);
+}
+
 async function showQueue(channel: Parameters<typeof emitQueue>[0]) {
-  // 流式文字先放完，让开合两张图只体现抽屉变化。
-  await expect.element(page.getByText("下一步比对重构前后的导出结果。", { exact: true })).toBeVisible();
   emitQueue(channel);
   const toggle = page.getByRole("button", { name: /^排队\s*2\s*条/ });
   await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
@@ -586,6 +591,7 @@ sceneTest(MOBILE, "the queue opens automatically and can be collapsed on touch",
   await expect.element(stopButton()).toBeEnabled();
   emitStreaming(channel);
   await expect.element(page.getByText(STREAM_MARKER, { exact: true })).toBeVisible();
+  await waitForStreamReveal();
   const toggle = await showQueue(channel);
   await captureScene("mobile-queued-messages");
   await toggle.click();
@@ -599,6 +605,7 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "withdrawal p
   const channel = await pickSession(API);
   await ready(channel, orderConversation(), API_SESSION);
   emitStreaming(channel);
+  await waitForStreamReveal();
   await showQueue(channel);
   await page.getByRole("button", { name: /^撤回编辑.*10 万行/ }).click();
   const request = channel.frames.find(frame => frame.type === "queued_message_clear");
@@ -734,29 +741,26 @@ sceneTest(MOBILE, "keeps conversation and draft after the browser goes offline",
   await captureScene("mobile-network-offline");
 });
 
-async function openResumeDraft(layout: SceneLayout) {
-  const resumeDraft = "恢复后请再跑一次并发刷新测试。\n同时确认超时后客户端能重试。";
-  const { channel } = await openLogin(layout, { resumeDraft });
-  const retrieve = page.getByRole("button", { name: "取回草稿", exact: true });
-  await expect.element(page.getByText("恢复前还有一份未发送的草稿", { exact: true })).toBeVisible();
-  await expect.element(retrieve).toBeVisible();
-  await expect.element(input()).toHaveValue("");
-  return { channel, retrieve, resumeDraft };
-}
-
-sceneTest(MOBILE, "offers to retrieve a resume draft", async () => {
-  const { channel } = await openResumeDraft(MOBILE);
-  expect(channel.frames.filter(({ type }) => type === "user_message")).toHaveLength(0);
-  await captureScene("mobile-retrieve-resume-draft");
-});
-
-sceneTest(DESKTOP, "retrieves a resume draft without sending it", async () => {
-  const { channel, retrieve, resumeDraft } = await openResumeDraft(DESKTOP);
-  await retrieve.click();
-  await expect.element(input()).toHaveValue(resumeDraft);
-  await expect.element(retrieve).not.toBeInTheDocument();
-  expect(channel.frames.filter(({ type }) => type === "user_message")).toHaveLength(0);
-  await captureScene("desktop-retrieved-resume-draft");
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "同一原生会话换运行代后保留原稿与本地附件", async () => {
+  const { relay, channel } = await openLogin(layout, { dark: layout === MOBILE });
+  const draft = "请再跑一次并发刷新测试。\n同时确认超时后客户端能重试。";
+  const name = "并发刷新测试.md";
+  const attachment = page.getByRole("button", { name: getMessages().attachments.remove(name), exact: true });
+  await expect.element(page.getByRole("button", { name: getMessages().attachments.add, exact: true })).toBeEnabled();
+  await input().fill(draft);
+  pasteAttachments(new File([draft], name, { type: "text/markdown" }));
+  await expect.element(attachment).toBeVisible();
+  const next = await replaceDefaultRuntime(relay);
+  expect(next).not.toBe(channel);
+  await expect.element(liveReply()).toBeVisible();
+  await ready(next);
+  await expect.element(input()).toHaveValue(draft);
+  await expect.element(attachment).toBeVisible();
+  await expect.element(sendButton()).toBeEnabled();
+  expect(sessionStarts(relay)).toEqual([]);
+  for (const peer of [channel, next]) expect(peer.frames.some(({ type }) => type === "user_message" || type === "attachment_begin")).toBe(false);
+  if (layout === DESKTOP) await captureScene("desktop-runtime-replaced-draft");
+  else await captureScene("mobile-runtime-replaced-draft");
 });
 
 sceneTest(MOBILE, "shows the model's automatic retry countdown and cancel action", async () => {

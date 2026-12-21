@@ -64,7 +64,7 @@
 
 **区分文件来源。** 重读最新只适用于[正文文件链接](20261219-session-file-references.md)。已发送附件按附件身份和摘要核对；`publish_file` 卡片复用本浏览器为该卡片首次获取并校验的有效原件，不强制读取同名文件的最新版。
 
-**版本决定缓存能否复用，内容决定阅读位置是否保留。** 沿用[现行协议](../../reference/protocol-v3.md#6-受管会话内层)和[文件传输流程](../../../pwa/src/lib/pwa/file-transfer.ts)：正文引用的 `file_opened` 已带 `file_version`，同一引用版本一致且缓存原件通过校验时无需重传。版本标识不是内容摘要；阅读器比较同一引用前后已校验的完整原件 SHA-256，不重复计算，也不比较文件名、大小或截断预览。W25 不改协议、缓存或 Host 读取方式，[Daemon 读取](../active/20261221-session-lifecycle.md#三文件和工具详情统一由-host-daemon-提供)归 W34。
+**版本决定缓存能否复用，内容决定阅读位置是否保留。** 沿用[现行协议](../../reference/protocol-v3.md#6-受管会话内层)和[文件传输流程](../../../pwa/src/lib/pwa/file-transfer.ts)：正文引用的 `file_opened` 已带 `file_version`，同一引用版本一致且缓存原件通过校验时无需重传。版本标识不是内容摘要；阅读器比较同一引用前后已校验的完整原件 SHA-256，不重复计算，也不比较文件名、大小或截断预览。W25 不改协议、缓存或 Host 读取方式，[Daemon 读取](20261221-session-lifecycle.md#三文件和工具详情统一由-host-daemon-提供)归 W34。
 
 ## 五、实施与验收
 

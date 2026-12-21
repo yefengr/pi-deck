@@ -4,7 +4,7 @@ import { relative } from "node:path";
 import { expect, test, type Browser, type Page } from "playwright/test";
 import { MAX_CONTROL_PAGE_ITEMS, type SessionHistoryPage } from "@pi-deck/protocol/control";
 import { fillLocalHistory, leaveAndExpectReclaim, localHistoryCounts } from "./history-pressure";
-import { desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startLiveSession, startWorld, type World } from "./fixture";
+import { composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startLiveSession, startWorld, stopFixtureSlot, type World } from "./fixture";
 
 const DESKTOP = { viewport: { width: 1280, height: 840 }, serviceWorkers: "block" as const, reducedMotion: "no-preference" as const };
 const COUNT = 180;
@@ -89,11 +89,9 @@ async function stoppedSample(browser: Browser, world: World) {
     const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
     await startLiveSession(page, wire);
-    const online = sessionRows(desktopNavigation(page), "online");
-    await online.hover();
-    await online.getByRole("button", { name: "会话操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
-    await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
+    const [slot] = await world.cli("ps");
+    await stopFixtureSlot(world, slot);
+    expect((await world.cli("status")).active_workers).toBe(0);
   } finally { await writer.close(); }
   const slots = world.state().slots;
   expect(slots).toHaveLength(1);
@@ -645,13 +643,13 @@ test("真实淘汰：另一页回看时保留，离开后整段回收，离线�
     expect(evicted).toMatchObject({ total: 100, target: 0, offlineSlot: true });
     await selectSession(offline.filter({ has: page.getByRole("button", { name: evicted.offlineTitle, exact: true }) }));
     await expect(page.getByText("本地暂无历史缓存，电脑上线后可重新读取。", { exact: true })).toBeVisible();
-    await expect(page.getByTestId("chat-resume")).toHaveCount(0);
+    await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
     const offset = wire.sent.length;
     const replies = wire.received.length;
     await world.host(); await world.online();
     await expect(list.getByText(line(COUNT), { exact: true })).toBeInViewport();
     expect(wire.sent.slice(offset).map(inner).find(frame => frame?.type === "read_session_history")?.anchor_seq).toBeUndefined();
-    await expect(page.getByTestId("chat-resume")).toBeEnabled();
+    await expect(composer(page)).toBeEditable();
     await expectNoHistoryActions(page);
     const restored = await localHistoryCounts(page, session);
     expect(restored).toMatchObject({ total: 101, guarded: true, target: MAX_CONTROL_PAGE_ITEMS });

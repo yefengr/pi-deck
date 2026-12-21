@@ -1,3 +1,4 @@
+import { workspaceSessionKey } from "./active-selection-keys";
 import { anchorFromLocator } from "./timeline-viewport-anchor";
 import type { TimelineSessionPosition } from "./use-timeline-viewport";
 import type { TimelinePreviewTarget } from "./timeline-runtime";
@@ -6,7 +7,6 @@ import type { TimelineBranchCheckpoint } from "./timeline-store";
 export type StoredViewportPosition = { following: true } | { following: false; row: string; block: number | null; rowOffsetTop: number; offsetTop: number };
 export type SavedSessionPosition = TimelineSessionPosition | StoredViewportPosition;
 export type ReadingPosition = StoredViewportPosition & {
-  runtime?: string;
   anchorEvent?: TimelineBranchCheckpoint;
   boundary?: TimelineBranchCheckpoint;
   unread?: string[];
@@ -21,13 +21,13 @@ const validMark = (mark?: TimelineBranchCheckpoint) => mark === undefined || (ma
   && mark.eventSeq > 0 && typeof mark.eventId === "string" && mark.eventId.length > 0);
 
 export function positionKey({ deviceId, endpointId, sessionId }: TimelinePreviewTarget): string {
-  return `${deviceId}\u0000${endpointId}\u0000${sessionId}`;
+  return workspaceSessionKey(deviceId, endpointId, sessionId);
 }
 
 function validPosition(value: unknown): value is ReadingPosition {
   if (!value || typeof value !== "object") return false;
   const p = value as ReadingPosition;
-  if (!validMark(p.anchorEvent) || !validMark(p.boundary) || (p.runtime !== undefined && typeof p.runtime !== "string")
+  if (!validMark(p.anchorEvent) || !validMark(p.boundary)
     || (p.uncertain !== undefined && typeof p.uncertain !== "boolean")
     || (p.unread !== undefined && (!Array.isArray(p.unread) || p.unread.length > MAX_UNREAD_GROUPS || p.unread.some(id => typeof id !== "string")))) return false;
   return p.following === true || (p.following === false && typeof p.row === "string" && p.row !== ""

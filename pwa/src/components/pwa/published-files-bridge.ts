@@ -4,12 +4,16 @@ import type { PublishedFilesView } from "./published-files-context";
 
 /** UI 只消费预览门面；缓冲、请求和 URL 的所有权仍归 controller。 */
 export function publishedFilesView(controller: FileTransferController, _state: FileTransferSnapshot,
-  canFetch: boolean, canFetchNow: () => boolean = () => canFetch, onReadingChange?: (reading: boolean) => void): PublishedFilesView {
+  canFetch: boolean, canFetchNow: () => boolean = () => canFetch, onReadingChange?: (reading: boolean) => void,
+  canShowNow: () => boolean = () => true): PublishedFilesView {
+  const canRequest = () => canShowNow() && canFetchNow();
+  const canOpen = (descriptor: Parameters<PublishedFilesView["open"]>[0]) => canShowNow() && (canFetchNow()
+    || !("reference" in descriptor) && controller.snapshot().files.get(fileKey(descriptor))?.phase === "ready");
   return {
     get scopeToken() { return controller.snapshot().scopeToken; },
-    canFetch, get active() { return controller.snapshot().active; }, onReadingChange,
+    canFetch, get active() { return canShowNow() && controller.snapshot().active; }, onReadingChange,
     getState: (id) => {
-      const entry = controller.snapshot().files.get(id);
+      const entry = canShowNow() ? controller.snapshot().files.get(id) : undefined;
       if (!entry) return undefined;
       return {
         phase: entry.phase, receivedBytes: entry.receivedBytes,
@@ -18,13 +22,12 @@ export function publishedFilesView(controller: FileTransferController, _state: F
         url: entry.result?.url, text: entry.result?.text, sha256: entry.result?.sha256, error: entry.error,
       };
     },
-    open: (descriptor, intent) => {
-      if (controller.snapshot().files.get(fileKey(descriptor))?.phase === "ready" || canFetchNow()) return controller.open(descriptor, intent);
-      return Promise.resolve();
-    },
-    retry: (descriptor, intent) => canFetchNow() ? controller.retry(descriptor, intent) : Promise.resolve(),
-    refreshReference: (source, intent) => canFetchNow() ? controller.retry(source, intent) : Promise.resolve(),
-    touch: descriptor => { void controller.open(descriptor, "view"); },
-    cancel: () => controller.cancel(), pin: (id) => controller.pin(id), unpin: (id) => controller.unpin(id),
+    open: (descriptor, intent) => canOpen(descriptor) ? controller.open(descriptor, intent) : Promise.resolve(),
+    retry: (descriptor, intent) => canRequest() ? controller.retry(descriptor, intent) : Promise.resolve(),
+    refreshReference: (source, intent) => canRequest() ? controller.retry(source, intent) : Promise.resolve(),
+    touch: descriptor => { if (canOpen(descriptor)) void controller.open(descriptor, "view"); },
+    cancel: () => { if (canRequest()) controller.cancel(); },
+    pin: (id) => { if (canShowNow()) controller.pin(id); },
+    unpin: (id) => { if (canShowNow()) controller.unpin(id); },
   };
 }

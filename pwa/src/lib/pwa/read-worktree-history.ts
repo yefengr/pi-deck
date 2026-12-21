@@ -24,7 +24,7 @@ const stale = () => new Error("history_stale");
 
 export function readableSlot(row?: UnifiedSession | null) {
   const slot = row?.slot;
-  if (!slot || row.liveness !== "stopped" || row.stopPending || slot.runtime_instance_id
+  if (!slot || row.liveness !== "stopped" || slot.runtime_instance_id
       || slot.slot_id !== row.slotId || slot.session_id !== row.sessionId
       || !["stopped", "crashed", "failed"].includes(slot.state)) return undefined;
   return slot;

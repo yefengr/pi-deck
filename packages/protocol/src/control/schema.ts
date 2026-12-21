@@ -1,5 +1,6 @@
 import { projectModelChoiceSchema, providerSelectionSchema, providerOperationSchema, providerResultSchema } from "./providers.js";
 import { providerQuotaSchema } from "./provider-quota.js";
+import { sessionResourceEventFrameSchema, sessionResourceReplyFrameSchema, sessionResourceRequestFrameSchema } from "./session-resource.js";
 import { z } from "zod";
 import {
   commandNameSchema,
@@ -98,8 +99,19 @@ export const providerQuotaEventSchema = z.strictObject({
   ]),
 });
 export type ProviderQuotaEvent = z.infer<typeof providerQuotaEventSchema>;
-export const controlEventSchema = providerQuotaEventSchema;
-export type ControlEvent = ProviderQuotaEvent;
+export const sessionResourceEventSchema = z.strictObject({
+  type: z.literal("session_resource_event"),
+  control_version: controlVersionSchema,
+  target_channel_id: tokenSchema,
+  slot_id: uuidSchema,
+  session_id: uuidSchema,
+  frame: sessionResourceEventFrameSchema,
+}).refine(({ target_channel_id, session_id, frame }) => (
+  frame.target_channel_id === target_channel_id && frame.session_id === session_id
+), { path: ["frame"], message: "resource event scope must match its envelope" });
+export type SessionResourceEvent = z.infer<typeof sessionResourceEventSchema>;
+export const controlEventSchema = z.discriminatedUnion("type", [providerQuotaEventSchema, sessionResourceEventSchema]);
+export type ControlEvent = z.infer<typeof controlEventSchema>;
 
 export const slotStateSchema = z.enum([
   "starting",
@@ -258,6 +270,14 @@ export const removeWorktreeRequestSchema = z.strictObject({
 export const historyCheckpointSchema = z.strictObject({ event_seq: eventSequenceSchema, event_id: idSchema });
 export type HistoryCheckpoint = z.infer<typeof historyCheckpointSchema>;
 const historyTarget = { slot_id: uuidSchema, session_id: uuidSchema };
+export const sessionResourceRequestSchema = z.strictObject({
+  type: z.literal("session_resource"),
+  ...requestBaseShape,
+  ...historyTarget,
+  frame: sessionResourceRequestFrameSchema,
+}).refine(({ channel_id, session_id, request_id, frame }) => (
+  frame.channel_id === channel_id && frame.session_id === session_id && frame.id !== request_id
+), { path: ["frame"], message: "resource request must match its scope and have an independent frame id" });
 export const readSessionHistoryRequestSchema = z.strictObject({
   type: z.literal("read_session_history"),
   ...requestBaseShape,
@@ -317,6 +337,7 @@ export const controlRequestSchema = z.union([
   removeWorktreeRequestSchema,
   readSessionHistoryRequestSchema,
   verifySessionHistoryRequestSchema,
+  sessionResourceRequestSchema,
   startSlotRequestSchema,
   resumeSlotRequestSchema,
   stopSlotRequestSchema,
@@ -455,6 +476,13 @@ export const readSessionHistoryOkResponseSchema = okResponse("read_session_histo
 export const readSessionHistoryErrorResponseSchema = errorResponse("read_session_history_result");
 export const verifySessionHistoryOkResponseSchema = okResponse("verify_session_history_result", sessionHistoryVerificationSchema);
 export const verifySessionHistoryErrorResponseSchema = errorResponse("verify_session_history_result");
+export const sessionResourceOkResponseSchema = okResponse("session_resource_result", z.strictObject({
+  ...historyTarget,
+  frame: sessionResourceReplyFrameSchema.optional(),
+})).refine(({ target_channel_id, result: { session_id, frame } }) => (
+  !frame || (frame.target_channel_id === target_channel_id && (!("session_id" in frame) || frame.session_id === session_id))
+), { path: ["result", "frame"], message: "resource reply scope must match its envelope" });
+export const sessionResourceErrorResponseSchema = errorResponse("session_resource_result");
 export const startSlotOkResponseSchema = okResponse("start_slot_result", operationResultSchema.extend({ operation: z.literal('start_slot') }));
 export const startSlotErrorResponseSchema = errorResponse("start_slot_result");
 export const resumeSlotOkResponseSchema = okResponse("resume_slot_result", operationResultSchema.extend({ operation: z.literal('resume_slot') }));
@@ -486,6 +514,8 @@ export const controlResponseSchema = z.union([
   readSessionHistoryErrorResponseSchema,
   verifySessionHistoryOkResponseSchema,
   verifySessionHistoryErrorResponseSchema,
+  sessionResourceOkResponseSchema,
+  sessionResourceErrorResponseSchema,
   startSlotOkResponseSchema,
   startSlotErrorResponseSchema,
   resumeSlotOkResponseSchema,

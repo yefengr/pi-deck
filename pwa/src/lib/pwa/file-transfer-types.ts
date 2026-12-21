@@ -1,5 +1,11 @@
 import type { ClientFrame, FileErrorCode, ServerFrame } from "@pi-deck/protocol/session";
+import type { FileResourceRequest } from "./session-resource-transport";
 import type { FileSource } from "./file-source";
+import type { OriginalScope } from "./original-cache";
+
+/** 与 Worker 代次无关；持久身份保持 W31 的 Owner 和配对规则。 */
+export type FileTransferScope = Omit<OriginalScope, "pairedAt"> & { channelId: string };
+export type FileTransferSend = (frame: FileResourceRequest) => void | Promise<Extract<ServerFrame, { type: `file_${string}` }>>;
 
 export type FileTransferIntent = "auto" | "view" | "download";
 export type FileTransferPhase = "idle" | "opening" | "manual" | "reading" | "ready" | "error";

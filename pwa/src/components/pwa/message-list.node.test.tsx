@@ -59,7 +59,7 @@ const unknownPending: TimelinePending = {
   delivery: "unknown_delivery",
 };
 
-test("withdraw is limited to formal user rows in an online, writable MessageList", () => {
+test("withdraw is limited to formal user rows in authorized live and resumable sessions", () => {
   const event: Extract<TimelineEvent, { kind: "user" }> = {
     kind: "user", event_id: "old-user", message_id: "old-user", session_id: "session-1", leaf_id: "history-1",
     timestamp: 0, group_id: "group-1", origin: "extension", status: "committed", delivery: "normal", blocks: [{ type: "text", text: "Original user message" }],
@@ -68,7 +68,9 @@ test("withdraw is limited to formal user rows in an online, writable MessageList
   const label = 'aria-label="Withdraw and edit"';
   const props = { onWithdrawMessage: () => {} };
   expect(renderList(items, props).split(label)).toHaveLength(2);
-  expect(renderList(items, { ...props, isLive: false })).not.toContain(label);
+  expect(renderList(items, { ...props, isLive: false }).split(label)).toHaveLength(2);
+  expect(renderList(items, { isLive: false, fileSourceCurrent: true })).not.toContain(label);
+  expect(renderList(items, { isLive: false })).not.toContain(label);
   expect(renderList(items)).not.toContain(label);
 });
 

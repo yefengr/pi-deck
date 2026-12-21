@@ -10,6 +10,7 @@ export type QueuedTask = {
   readonly ownerId: string;
   readonly ct: string;
   readonly trafficClass: TrafficClass;
+  readonly heartbeat: boolean;
   readonly bytes: number;
   readonly resolve: (value: string | undefined) => void;
   /** 可选的流式输出；返回 false 表示接收方停止接收。任务结算后释放引用。 */
@@ -46,8 +47,17 @@ export class TaskQueue {
   private current: QueuedTask | undefined;
   private normalBurst = 0;
 
+  get empty(): boolean { return CLASSES.every((key) => this.buckets[key].count === 0); }
+
   get inFlight(): QueuedTask | undefined {
     return this.current;
+  }
+
+  /** 在途续租先结算；只剩未发出的心跳时，允许回收锁先行。 */
+  get idleReady(): boolean | 'renewing' {
+    if (this.current && !this.current.heartbeat) return false;
+    if (CLASSES.some(key => this.buckets[key].items.some(task => !task.heartbeat))) return false;
+    return this.current ? 'renewing' : true;
   }
 
   /** 入队并按预算拒绝；调用方负责在失败时立即归还 credit。 */

@@ -1,7 +1,7 @@
 import { copyFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "playwright/test";
-import { composer, inner, observeWire, pairPage, prepareContext, startWorld, submitFirstMessage } from "./fixture";
+import { composer, inner, observeWire, pairPage, prepareContext, resourceFrame, startWorld, submitFirstMessage } from "./fixture";
 
 const WIDE = { width: 1440, height: 900 };
 const NARROW = { width: 960, height: 900 };
@@ -161,8 +161,17 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
       if (held) held.resolve(deliver);
       else deliver();
     } });
-    const opens = () => wire.sent.map(inner).filter(frame => frame?.type === "file_reference_open");
-    const reads = () => wire.sent.map(inner).filter(frame => frame?.type === "file_read").length;
+    const requests = (type: string) => wire.sent.flatMap(route => {
+      const request = inner(route);
+      expect(request?.type).not.toBe(type);
+      if (request?.type !== "session_resource") return [];
+      const frame = resourceFrame(route);
+      if (frame?.type !== type) return [];
+      expect(route).toMatchObject({ purpose: "control", target: { kind: "control" } });
+      return [frame];
+    });
+    const opens = () => requests("file_reference_open");
+    const reads = () => requests("file_read").length;
     await pairPage(page, world, wire);
     await submitFirstMessage(page, "给我文件链接");
     const links = page.locator("button.pwa-file-reference");
@@ -191,8 +200,8 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await expect(reader).toHaveCount(0);
     await expect(source).toBeFocused();
     deliver();
-    await expect.poll(() => wire.sent.map(inner).filter(frame => frame?.type === "file_close").length).toBe(1);
-    expect(wire.sent.map(inner).some(frame => frame?.type === "file_read")).toBe(false);
+    await expect.poll(() => requests("file_close").length).toBe(1);
+    expect(reads()).toBe(0);
     await expect(reader).toHaveCount(0);
     await source.press("Enter");
     await expect(reader).toContainText("first version");
@@ -251,7 +260,7 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     expect(context.pages()).toHaveLength(1);
     expect(world.inputs).toHaveLength(1);
 
-    // 停机时历史仍可读但没有文件通道；恢复后从原分支提取同一引用，不依赖本轮的发布或索引。
+    // Host 停机时无 Control 资源通道；重连后从原分支提取同一引用，不依赖本轮的发布或索引。
     const count = opens().length;
     await host.stop();
     await expect.poll(() => wire.received.some(frame => frame.type === "device_offline")).toBe(true);

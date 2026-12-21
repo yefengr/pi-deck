@@ -89,7 +89,9 @@ async function setup(t, git = false) {
   const revoke = () => executeLocal({ store, supervisor, agentDir: f.agentDir, unavailableProjects: new Set(), accepting: () => true },
     { command: 'revoke', shortId });
   const close = async () => { await supervisor.shutdown(); store.close(); };
-  const session = (slot, ct) => supervisor.session(slot.slot_id, slot.runtime_instance_id, { ownerId, ct, trafficClass: 'normal', onOutput: capture });
+  const session = (slot, ct) => supervisor.session(slot.slot_id, slot.runtime_instance_id, {
+    ownerId, ct, trafficClass: 'normal', heartbeat: false, onOutput: capture,
+  });
   const read = name => existsSync(join(f.agentDir, name)) && readFileSync(join(f.agentDir, name), 'utf8');
   const reached = (name, expected = 'true') => eventually(() => read(name), 15_000).then(result => assert.equal(result, expected, name));
   const release = name => writeFileSync(join(f.agentDir, 'release-' + name), '');

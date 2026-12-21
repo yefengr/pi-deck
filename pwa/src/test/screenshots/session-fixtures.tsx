@@ -4,7 +4,7 @@ import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
   MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus,
 } from "@pi-deck/protocol/session";
-import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuotaEvent, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
+import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuotaEvent, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute } from "@pi-deck/protocol/outer";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { getMessages } from "@/lib/i18n";
@@ -13,7 +13,6 @@ import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
 import { makePwaDeviceId, makePwaEndpointId, openPwaDatabase } from "@/lib/pwa/db";
-import { writeStoredDrafts } from "@/lib/pwa/draft-storage";
 import { previewTextSize, resetTextSizeStateForTest, type PwaTextSize } from "@/lib/ui/text-size";
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
 import { toStoredKey } from "@/lib/pwa/runtime";
@@ -45,9 +44,11 @@ const SLOTS: SlotSummary[] = [
   { slot_id: SHOP.endpoint_id, project_id: PROJECTS[0].project_id, session_id: SESSION, runtime_instance_id: SHOP.runtime_instance_id, state: "ready", created_at: DEMO_BASE_MS - 5 * MINUTE, session_name: SHOP.metadata.name },
   { slot_id: API.endpoint_id, project_id: PROJECTS[1].project_id, session_id: API_SESSION, runtime_instance_id: API.runtime_instance_id, state: "running", created_at: DEMO_BASE_MS - 2 * MINUTE, session_name: API.metadata.name },
 ];
+export const STOPPED_SLOT_ID = "bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+export const STOPPED_SESSION_ID = "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const OFFLINE_SLOT: SlotSummary = {
-  slot_id: "bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbbb", project_id: PROJECTS[0].project_id,
-  session_id: "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbbb", state: "stopped", created_at: STOPPED_AT,
+  slot_id: STOPPED_SLOT_ID, project_id: PROJECTS[0].project_id,
+  session_id: STOPPED_SESSION_ID, state: "stopped", created_at: STOPPED_AT,
 };
 export const LONG_WORKTREE = "login-redirect-after-session-timeout-fix";
 export const STOPPED_TITLE = "检查会话锁释放路径";
@@ -81,8 +82,8 @@ const STATUS: SessionStatus = {
 
 // 沿用 README 截图的传输替身：PwaApp、IndexedDB 和各界面状态走正式代码，所有回包都留在浏览器内。
 type Listener = (value: unknown) => void;
-type DemoRelay = { state: string; subscribed: boolean; emit: (event: string, value: unknown) => void; close: () => void };
-type DemoChannel = { channelId: string; endpointId: string; frames: ClientFrame[]; closed: boolean; emit: (value: ServerFrame) => void };
+type DemoRelay = { state: string; subscribed: boolean; requests: ControlRequest[]; emit: (event: string, value: unknown) => void; close: () => void };
+type DemoChannel = { channelId: string; endpointId: string; frames: ClientFrame[]; closed: boolean; emit: (value: ServerFrame) => void; syncHistory?: SequencedTimelineEvent[] };
 const harness = vi.hoisted(() => ({
   relays: [] as DemoRelay[], channels: [] as DemoChannel[], acceptReconnect: true,
   modelOutcome: "ready" as "ready" | "loading" | "error",
@@ -90,8 +91,8 @@ const harness = vi.hoisted(() => ({
   worktree: undefined as SessionWorkspaceOptions["worktree"],
   providers: undefined as SessionWorkspaceOptions['providers'],
   context: undefined as SessionWorkspaceOptions["context"],
-  holdStop: false,
   holdResume: false,
+  shopRuntimeId: undefined as string | undefined,
   failHistoryOnce: false,
   readingHistory: undefined as SequencedTimelineEvent[] | undefined,
   earlierResponse: "normal" as "normal" | "slow" | "failed",
@@ -116,6 +117,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
     readonly ownerId: string;
     relayUrl = RELAY_URL;
     subscribed = false;
+    readonly requests: ControlRequest[] = [];
     listeners = new Map<string, Set<Listener>>();
     quotaSequences = new Map<string, number>();
     constructor(options: { identity: OwnerKeyPair }) {
@@ -138,10 +140,12 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
     sendRoute(route: OwnerRoute) {
       if (this.state !== "open" || route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
-      if (request.type === "stop_slot" && harness.holdStop || request.type === "resume_slot" && harness.holdResume) return true;
+      this.requests.push(request);
+      if (request.type === "resume_slot" && harness.holdResume) return true;
       const slots: SlotSummary[] = SLOTS.slice();
+      if (harness.shopRuntimeId) slots[0] = { ...slots[0], runtime_instance_id: harness.shopRuntimeId };
       if (harness.replacedSessionId || harness.unnamed) {
-        slots[0] = { ...SLOTS[0], session_id: harness.replacedSessionId ?? SESSION, session_name: undefined };
+        slots[0] = { ...slots[0], session_id: harness.replacedSessionId ?? SESSION, session_name: undefined };
       }
       if (harness.worktree === "linked") {
         slots[0] = { ...slots[0], source_session_id: OFFLINE_SLOT.session_id, workspace: { kind: "worktree", name: "login-fix", available: true } };
@@ -149,6 +153,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       if (harness.worktree === "long" || (harness.worktree === "switch" && harness.replacedSessionId)) {
         slots[0] = { ...slots[0], workspace: { kind: "worktree", name: harness.worktree === "long" ? LONG_WORKTREE : "login-fix", available: true } };
       }
+      if (harness.offlineSlot) slots.push(offlineSlot(harness.offlineSlot));
       const header = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id, status: "ok" as const };
       const failHistory = request.type === "read_session_history" && harness.failHistoryOnce;
       if (failHistory) harness.failHistoryOnce = false;
@@ -178,7 +183,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         : providerResult ? { ...header, type: "provider_manage_result", result: providerResult } : request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
-          items: harness.offlineSlot ? [...slots, offlineSlot(harness.offlineSlot)] : slots,
+          items: slots.filter(({ slot_id }) => !request.slot_ids || request.slot_ids.includes(slot_id)),
         } } : request.type === "read_session_history" && harness.offlineSlot === "stopped" && request.slot_id === OFFLINE_SLOT.slot_id && request.session_id === OFFLINE_SLOT.session_id
           ? { ...header, type: "read_session_history_result", result: { slot_id: request.slot_id, session_id: request.session_id, leaf_id: LEAF, fragments: [],
             snapshot_id: "stopped", start_seq: 1, end_seq: 3, head_seq: 3,
@@ -197,6 +202,7 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
     readonly channelId: string;
     readonly endpointId: string;
     readonly frames: ClientFrame[] = [];
+    syncHistory?: SequencedTimelineEvent[];
     closed = false;
     private readonly receive: DemoChannel["emit"];
     constructor(options: { channelId: string; endpoint: { endpointId: string }; onFrame: DemoChannel["emit"] }) {
@@ -210,7 +216,7 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
       this.frames.push(frame);
       queueMicrotask(() => {
         if (this.closed) return;
-        const response = demoReply(frame);
+        const response = demoReply(frame, this.syncHistory);
         if (response) this.emit(response);
       });
       return true;
@@ -220,14 +226,14 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
   },
 }));
 
-function demoReply(frame: ClientFrame): ServerFrame | undefined {
+function demoReply(frame: ClientFrame, syncHistory?: SequencedTimelineEvent[]): ServerFrame | undefined {
   const header = { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id };
   switch (frame.type) {
     case "session_sync": {
-      const history = harness.readingHistory;
+      const history = syncHistory ?? harness.readingHistory;
       if (!history || frame.session_id !== SESSION) return;
-      if (harness.earlierResponse === "slow") return;
-      if (harness.earlierResponse === "failed") return { ...header, type: "protocol_error", code: "internal_error", message: "Demo earlier history unavailable" };
+      if (!syncHistory && harness.earlierResponse === "slow") return;
+      if (!syncHistory && harness.earlierResponse === "failed") return { ...header, type: "protocol_error", code: "internal_error", message: "Demo earlier history unavailable" };
       const before = frame.before ?? history.at(-1)!.event_seq + 1;
       const events = history.filter(event => event.event_seq < before).slice(-(frame.limit ?? READING_PAGE_EVENTS));
       const eos = !events.length || events[0]!.event_seq === history[0]!.event_seq;
@@ -279,8 +285,8 @@ beforeEach(() => {
   harness.offlineSlot = undefined;
   harness.providers = undefined;
   harness.context = undefined;
-  harness.holdStop = false;
   harness.holdResume = false;
+  harness.shopRuntimeId = undefined;
   harness.failHistoryOnce = false;
   harness.readingHistory = undefined;
   harness.earlierResponse = "normal";
@@ -434,8 +440,6 @@ type SessionWorkspaceOptions = {
   history?: boolean;
   reading?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
-  resumeDraft?: string;
-  holdStop?: boolean;
   holdResume?: boolean;
   failHistoryOnce?: boolean;
   unnamed?: boolean;
@@ -454,7 +458,6 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   if (options.worktree === "long" && layout === "desktop") localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_MIN_WIDTH));
   harness.providers = options.providers;
   harness.context = options.context;
-  harness.holdStop = options.holdStop ?? false;
   harness.holdResume = options.holdResume ?? false;
   harness.failHistoryOnce = options.failHistoryOnce ?? false;
   harness.unnamed = options.unnamed ?? false;
@@ -462,11 +465,8 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   if (options.reading) {
     const target = { deviceId: DEVICE, endpointId: SHOP.endpoint_id, sessionId: SESSION, leafId: LEAF };
     await mergeTimelineEvents(target, loginConversation());
-    new SessionPositionStore().set(positionKey(target), { following: false, runtime: SHOP.runtime_instance_id,
+    new SessionPositionStore().set(positionKey(target), { following: false,
       row: "user", block: null, rowOffsetTop: 24, offsetTop: 24, anchorEvent: { eventSeq: 1, eventId: "user" }, boundary: { eventSeq: 3, eventId: "end" } });
-  }
-  if (options.resumeDraft !== undefined) {
-    writeStoredDrafts({ [JSON.stringify([DEVICE, "resume", SHOP.endpoint_id, SESSION])]: options.resumeDraft });
   }
   await renderScene(<PwaApp />);
   await vi.waitFor(() => expect(harness.relays[0]).toBeDefined());
@@ -479,7 +479,8 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
 }
 
 export function emitDiscovery(relay: DemoRelay) {
-  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, endpoints: [SHOP, API] };
+  const shop = harness.shopRuntimeId ? { ...SHOP, runtime_instance_id: harness.shopRuntimeId } : SHOP;
+  const frame: ControlFrame = { type: "device_state", device_id: DEVICE, control_runtime_id: CONTROL, online: true, endpoints: [shop, API] };
   relay.emit("control", frame);
 }
 
@@ -506,6 +507,18 @@ export function defaultSession(count = 1) {
   return waitForChannel(SHOP, count);
 }
 
+export async function replaceDefaultRuntime(relay: DemoRelay) {
+  const count = harness.channels.length;
+  harness.shopRuntimeId = crypto.randomUUID();
+  const frame: ControlFrame = { type: "endpoint_upserted", device_id: DEVICE, control_runtime_id: CONTROL,
+    endpoint: { ...SHOP, runtime_instance_id: harness.shopRuntimeId } };
+  relay.emit("control", frame);
+  const next = await defaultSession(count + 1);
+  // 同一会话换代时，正式客户端可能先只核对一条已缓存的分支检查点。
+  next.syncHistory = loginConversation();
+  return next;
+}
+
 export function replaceDefaultSession(channel: DemoChannel, nextSessionId?: string) {
   const count = harness.channels.length;
   harness.replacedSessionId = nextSessionId;
@@ -516,8 +529,8 @@ export function replaceDefaultSession(channel: DemoChannel, nextSessionId?: stri
 export function onlineSession(endpoint: typeof SHOP, container: Pick<typeof page, "getByRole"> = page) {
   const slot = SLOTS.find(({ slot_id }) => slot_id === endpoint.endpoint_id)!;
   const project = PROJECTS.find(({ project_id }) => project_id === slot.project_id)!;
-  const online = container.getByRole("region", { name: getMessages().chat.onlineSessions, exact: true });
-  return online.getByRole("button", { name: project.name, exact: true }).or(online.getByRole("button", { name: endpoint.metadata.name, exact: true }));
+  const sessions = container.getByRole("region", { name: getMessages().chat.sessions, exact: true });
+  return sessions.getByRole("button", { name: project.name, exact: true }).or(sessions.getByRole("button", { name: endpoint.metadata.name, exact: true }));
 }
 
 export async function pickSession(endpoint: typeof SHOP) {
@@ -532,7 +545,7 @@ export async function request<T extends ClientFrame["type"]>(channel: DemoChanne
   return latest()!;
 }
 
-export async function ready(channel: DemoChannel, events: SequencedTimelineEvent[] = [], sessionId = SESSION) {
+export async function ready(channel: DemoChannel, events: SequencedTimelineEvent[] = channel.syncHistory ?? [], sessionId = SESSION) {
   const hello = await request(channel, "session_hello");
   const leaf_id = events.length ? LEAF : null;
   const envelope = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: sessionId, leaf_id };
@@ -540,7 +553,7 @@ export async function ready(channel: DemoChannel, events: SequencedTimelineEvent
   channel.emit({ ...envelope, type: "session_ready", in_reply_to: hello.id, head_seq: events.at(-1)?.event_seq ?? 0, self_sender_ref: SENDER, tool_details: 1,
     background_active: false, ...(sessionId === API_SESSION && { group_id: "reply-turn" }),
     ...(name === undefined ? {} : { session_name: name }) });
-  if (events.length) {
+  if (events.length && !channel.syncHistory) {
     const sync = await request(channel, "session_sync");
     channel.emit({ ...envelope, type: "session_history_chunk", in_reply_to: sync.id, chunk_index: 0, events, fragments: [], final_chunk: true, eos: true });
   }

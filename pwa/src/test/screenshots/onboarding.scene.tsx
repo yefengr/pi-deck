@@ -71,8 +71,8 @@ sceneTest("desktop", "配对成功后进入新会话，不启动 Worker", async 
   expect([main.getByTestId("chat-target-computer").element().textContent, main.getByTestId("chat-target-project").element().textContent].join(" · ")).toBe(DEMO_PAIRING_TARGET);
   await expect.element(main.getByPlaceholder(chat.firstMessage)).not.toHaveAttribute("readonly");
   await expect.element(main.getByRole("button", { name: composer.send, exact: true })).toBeDisabled();
-  const online = screen.getByRole("region", { name: chat.onlineSessions, exact: true });
-  await expect.element(online.getByText(chat.noOnlineSessions, { exact: true })).toBeVisible();
+  const sessions = screen.getByRole("region", { name: chat.sessions, exact: true });
+  await expect.element(sessions.getByText(chat.noSessions, { exact: true })).toBeVisible();
   expect(pairingLaunchActions()).toEqual([]);
   await captureScene("desktop-pairing-success");
 });

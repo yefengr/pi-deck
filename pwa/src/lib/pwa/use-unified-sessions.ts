@@ -4,14 +4,12 @@ import { ControlClient, ControlClientError, ControlResponseError, type ControlTr
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import { backfillTimelineSessionCreation, type TimelineSessionSummary } from "./timeline-store";
 import type { PwaSlotRecord } from "./db";
-import { SessionStopProjection, matchesStopTarget, type StopTarget } from "./session-stop-projection";
 import {
   buildUnifiedSessions,
-  workspaceReadOnly,
   type PairedSessionDevice,
   type UnifiedSessionCompletions,
   type UnifiedSessionDeviceRead,
-  type UnifiedSessionGroups,
+  type UnifiedSessionList,
 } from "./unified-sessions";
 
 export type UseUnifiedSessionsOptions = {
@@ -22,6 +20,7 @@ export type UseUnifiedSessionsOptions = {
   onHistoryCreatedAtSaved?: () => Promise<void>;
   offlineSlots?: readonly PwaSlotRecord[];
   completedEndpoints?: UnifiedSessionCompletions;
+  selectedKey?: string | null;
 };
 
 export type UnifiedSessionReadError = ControlErrorCode | "transport" | "local" | "unknown";
@@ -37,7 +36,7 @@ export type UnifiedSessionDeviceState = UnifiedSessionDeviceRead & {
   readonly projectError: UnifiedSessionReadError | null;
 };
 
-export type UnifiedSessions = UnifiedSessionGroups & {
+export type UnifiedSessions = UnifiedSessionList & {
   /** 按 wire deviceId；离线、撤销配对或控制代次切换后不再提供旧分页。 */
   deviceReads: ReadonlyMap<string, UnifiedSessionDeviceState>;
   /** 操作结算后调用；只重新读列表，不读取操作台账或触发写入。 */
@@ -46,8 +45,6 @@ export type UnifiedSessions = UnifiedSessionGroups & {
   loadMoreProjects: (deviceId: string) => Promise<void>;
   /** 写操作复用当前读通道；换代、离线或撤销配对后不得借旧通道操作。 */
   getControlClient: (deviceId: string) => ControlClient | null;
-  beginStop: (deviceId: string, client: ControlClient, slot: SlotSummary) => ((result: SlotSummary | null) => void) | null;
-  blocksSessionWrites: (target: StopTarget) => boolean;
 };
 
 type Page<T> = { items: T[]; next_cursor?: string };
@@ -55,8 +52,9 @@ type ReadTask = { first: boolean; sent: boolean; promise: Promise<void> };
 type Pager<T> = {
   read: (cursor?: string) => Promise<Page<T>>;
   itemId: (item: T) => string;
-  beginPage?: () => (page: T[], append: boolean) => T[];
-  supplementFirst?: (items: T[], isCurrent: () => boolean) => Promise<void>;
+  mergeItem?: (item: T, previous?: T) => T;
+  supplementFirst?: (items: T[], isCurrent: () => boolean, hasMore: boolean) => Promise<void>;
+  pages: number;
   items: T[];
   cursor?: string;
   error: UnifiedSessionReadError | null;
@@ -71,13 +69,14 @@ type DeviceReader = {
   readonly runtimeId: string;
   readonly slots: Pager<SlotSummary>;
   readonly projects: Pager<ProjectSummary>;
-  readonly stops: SessionStopProjection;
   endpointSet: string;
+  selectedKey?: string;
+  selectedLookup?: symbol;
   closed: boolean;
 };
 
 type ReaderSnapshot = { relay: ControlTransport; state: UnifiedSessionDeviceState };
-type DiscoveryTargets = Pick<UseUnifiedSessionsOptions, "relay" | "devices" | "onlineDevices">;
+type DiscoveryTargets = Pick<UseUnifiedSessionsOptions, "relay" | "devices" | "onlineDevices" | "selectedKey">;
 const NO_ONLINE_DEVICES: ReadonlyMap<string, DiscoveredDevice> = new Map();
 const LIVE_SLOT_STATES: ReadonlySet<SlotSummary["state"]> = new Set(["starting", "ready", "running", "stopping"]);
 
@@ -96,7 +95,7 @@ async function readPage<T>(read: Pager<T>["read"], cursor?: string): Promise<{ p
 }
 
 function makePager<T>(read: Pager<T>["read"], itemId: Pager<T>["itemId"]): Pager<T> {
-  return { read, itemId, items: [], loaded: false, error: null };
+  return { read, itemId, items: [], pages: 0, loaded: false, error: null };
 }
 
 function closeReader(reader: DeviceReader): void {
@@ -104,17 +103,33 @@ function closeReader(reader: DeviceReader): void {
   reader.client.close();
 }
 
-function snapshot({ relay, runtimeId, slots, projects, stops }: DeviceReader): ReaderSnapshot {
+function snapshot({ relay, runtimeId, slots, projects }: DeviceReader): ReaderSnapshot {
   const slotsLoading = Boolean(slots.task || slots.queuedRefresh);
   const projectsLoading = Boolean(projects.task || projects.queuedRefresh);
   const loading = slotsLoading || projectsLoading;
   const error = slots.error ?? projects.error;
   return { relay, state: {
     controlRuntimeId: runtimeId, controlReady: slots.loaded && projects.loaded && error === null,
-    slots: slots.items, projects: projects.items, pendingStops: stops.pendingSlots, stoppedRuntimes: stops.residualRuntimes,
+    slots: slots.items, projects: projects.items,
     loading, error, slotsLoading, projectsLoading,
     slotCursor: slots.cursor, projectCursor: projects.cursor, slotError: slots.error, projectError: projects.error,
   } };
+}
+
+function withKnownCreation(slot: SlotSummary, previous?: SlotSummary): SlotSummary {
+  if (slot.created_at !== undefined || previous?.created_at === undefined || previous.slot_id !== slot.slot_id
+    || previous.session_id !== slot.session_id || previous.project_id !== slot.project_id) return slot;
+  return { ...slot, created_at: previous.created_at };
+}
+
+function mergePage<T>(pager: Pager<T>, items: T[], append: boolean): T[] {
+  const known = new Map(pager.items.map((item) => [pager.itemId(item), item]));
+  const merged = append ? new Map(known) : new Map<string, T>();
+  for (const item of items) {
+    const id = pager.itemId(item);
+    merged.set(id, pager.mergeItem?.(item, known.get(id)) ?? item);
+  }
+  return [...merged.values()];
 }
 
 function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publish: () => void): Promise<void> {
@@ -144,21 +159,36 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
       if (!isCurrent()) return;
       task.sent = true;
       try {
-        // 首屏及精确补查合用任务和请求起始 epoch，补查不推进历史游标。
-        const merge = pager.beginPage?.();
         const { page, append } = await readPage(pager.read, cursor);
         if (!isCurrent()) return;
         const items = [...page.items];
+        let pages = append ? pager.pages + 1 : 1;
+        let next = page.next_cursor;
         if (!append && pager.supplementFirst) {
+          // 刷新只重读用户已经翻开的页数。补查返回的端点不计页数，也不改变续页位置。
+          while (next && pages < pager.pages) {
+            const continuation = await readPage(pager.read, next);
+            if (!isCurrent()) return;
+            next = continuation.page.next_cursor;
+            if (!continuation.append) {
+              // 翻页锚点刚被移除时，只接受重新读到的首页，不能拼接两次快照。
+              items.splice(0, items.length, ...continuation.page.items);
+              pages = 1;
+              break;
+            }
+            items.push(...continuation.page.items);
+            pages++;
+          }
           try {
-            await pager.supplementFirst(items, isCurrent);
+            await pager.supplementFirst(items, isCurrent, next !== undefined);
           } catch {
             // 补查失败只让缺失端点保持未核对；首屏和已核对槽位仍然有效。
           }
         }
         if (!isCurrent()) return;
-        pager.items = merge ? merge(items, append) : [...new Map([...(append ? pager.items : []), ...items].map((item) => [pager.itemId(item), item])).values()];
-        pager.cursor = page.next_cursor;
+        pager.items = mergePage(pager, items, append);
+        pager.pages = pages;
+        pager.cursor = next;
         pager.loaded = true;
         pager.error = null;
       } catch (reason) {
@@ -180,9 +210,20 @@ function refreshReader(reader: DeviceReader, publish: () => void): Promise<void>
 
 function liveEndpointRuntimes(reader: DeviceReader, discovery: DiscoveredDevice | undefined): Map<string, string> {
   if (discovery?.controlRuntimeId !== reader.runtimeId) return new Map();
-  const stopped = reader.stops.residualRuntimes;
-  return new Map(discovery.endpoints.filter(({ endpoint_id, runtime_instance_id }) => stopped.get(endpoint_id) !== runtime_instance_id)
-    .map(({ endpoint_id, runtime_instance_id }) => [endpoint_id, runtime_instance_id]));
+  return new Map(discovery.endpoints.map(({ endpoint_id, runtime_instance_id }) => [endpoint_id, runtime_instance_id]));
+}
+
+/** 实例退出后可能不再出现在发现清单中。仅为当前目标查询，不从缓存推断恢复资格。 */
+async function readSelectedSlot(reader: DeviceReader, items: SlotSummary[], device: DiscoveredDevice | undefined) {
+  const selected = reader.selectedKey;
+  const [, slotId, sessionId] = selected?.split("\0") ?? [];
+  if (!slotId || !sessionId || items.some(slot => slot.slot_id === slotId) || device?.endpoints.some(e => e.endpoint_id === slotId)) return;
+  // 刷新可能已核实同一槽位换了会话。只有最新一次补查有权更新当前目标。
+  const lookup = Symbol();
+  reader.selectedLookup = lookup;
+  const page = await reader.client.listSlotsById([slotId]).catch(() => null);
+  if (reader.closed || reader.selectedLookup !== lookup) return;
+  return page?.items.find(item => item.slot_id === slotId && item.session_id === sessionId);
 }
 
 async function supplementLiveSlots(
@@ -225,7 +266,7 @@ function endpointSetKey(device: DiscoveredDevice): string {
 }
 
 /** 聚合控制清单和本地历史，仅为匹配的现有历史补存创建时间。 */
-export function useUnifiedSessions({ relay, devices, onlineDevices, histories, onHistoryCreatedAtSaved, offlineSlots, completedEndpoints }: UseUnifiedSessionsOptions): UnifiedSessions {
+export function useUnifiedSessions({ relay, devices, onlineDevices, histories, onHistoryCreatedAtSaved, offlineSlots, completedEndpoints, selectedKey }: UseUnifiedSessionsOptions): UnifiedSessions {
   const readers = useRef(new Map<string, DeviceReader>());
   const targets = useRef<DiscoveryTargets>({ relay, devices, onlineDevices });
   const [snapshots, setSnapshots] = useState<ReadonlyMap<string, ReaderSnapshot>>(() => new Map());
@@ -248,34 +289,55 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
       const device = discovered.get(id);
       if (!device) continue;
       const endpointSet = endpointSetKey(device);
+      const selected = targets.current.selectedKey?.startsWith(`${id}\0`) ? targets.current.selectedKey : undefined;
       const reader = readers.current.get(id);
       if (reader) {
-        if (reader.stops.observeDiscovery(device)) publish();
-        if (reader.endpointSet === endpointSet) continue;
-        reader.endpointSet = endpointSet;
-        void refreshReader(reader, publish);
+        const changed = reader.selectedKey !== selected;
+        if (changed) {
+          reader.selectedKey = selected;
+          reader.selectedLookup = undefined;
+        }
+        if (reader.endpointSet !== endpointSet) {
+          reader.endpointSet = endpointSet;
+          void refreshReader(reader, publish);
+        } else if (changed && selected) {
+          // 选择已缓存的旧历史时只查这一条；正在翻页则等清单落定，避免回包互相覆盖。
+          const { slots } = reader;
+          void (slots.queuedRefresh ?? slots.task?.promise ?? Promise.resolve()).then(async () => {
+            if (reader.closed || selected !== reader.selectedKey || !slots.cursor) return;
+            const slot = await readSelectedSlot(reader, slots.items, targets.current.onlineDevices.get(id));
+            // 查询在途仍可翻页；以新页中已有的槽位为准，不能覆盖或重复追加。
+            if (!slot || !slots.cursor || slots.items.some(item => item.slot_id === slot.slot_id)) return;
+            slots.items = [...slots.items, slot];
+            publish();
+          });
+        }
         continue;
       }
       const client = new ControlClient({ relay: transport, deviceId: id, controlRuntimeId: device.controlRuntimeId });
       const next: DeviceReader = {
-        relay: transport, client, runtimeId: device.controlRuntimeId, endpointSet, closed: false, stops: new SessionStopProjection(),
+        relay: transport, client, runtimeId: device.controlRuntimeId, endpointSet, selectedKey: selected, closed: false,
         slots: makePager((cursor) => client.listSlots(cursor), (item) => item.slot_id),
         projects: makePager((cursor) => client.listProjects(cursor), (item) => item.project_id),
       };
-      next.slots.beginPage = () => {
-        const before = next.stops.epoch;
-        return (items, append) => next.stops.mergePage(before, next.slots.items, items, append);
+      next.slots.mergeItem = withKnownCreation;
+      next.slots.supplementFirst = async (items, isCurrent, hasMore) => {
+        const discovery = () => targets.current.onlineDevices.get(id);
+        if (hasMore) {
+          const slot = await readSelectedSlot(next, items, discovery());
+          if (slot) items.push(slot);
+        }
+        await supplementLiveSlots(next, discovery, items, isCurrent);
       };
-      next.slots.supplementFirst = (items, isCurrent) => supplementLiveSlots(next, () => targets.current.onlineDevices.get(id), items, isCurrent);
       readers.current.set(id, next);
       void refreshReader(next, publish);
     }
   }, [publish]);
 
   useLayoutEffect(() => {
-    targets.current = { relay, devices, onlineDevices };
+    targets.current = { relay, devices, onlineDevices, selectedKey };
     reconcile(relay);
-  }, [devices, onlineDevices, reconcile, relay]);
+  }, [devices, onlineDevices, reconcile, relay, selectedKey]);
 
   useLayoutEffect(() => {
     const active = readers.current;
@@ -294,32 +356,6 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
     const discovered = current.onlineDevices.get(deviceId);
     if (discovered?.deviceId !== deviceId || discovered.controlRuntimeId !== reader.runtimeId) return null;
     return current.devices.some((device) => device.deviceId === deviceId) ? reader.client : null;
-  }, []);
-  const beginStop: UnifiedSessions["beginStop"] = useCallback((deviceId, client, slot) => {
-    const reader = readers.current.get(deviceId);
-    if (!reader || getControlClient(deviceId) !== client || reader.client !== client) return null;
-    if (!reader.slots.loaded || !reader.projects.loaded || reader.slots.error || reader.projects.error) return null;
-    const current = reader.slots.items.find((item) => item.slot_id === slot.slot_id);
-    if (!current || current.session_id !== slot.session_id || current.project_id !== slot.project_id || current.runtime_instance_id !== slot.runtime_instance_id
-      || (current.state !== "running" && current.state !== "ready")) return null;
-    const token = reader.stops.begin(current);
-    if (!token) return null;
-    publish();
-    return (result) => {
-      if (reader.closed || readers.current.get(deviceId) !== reader) return;
-      const discovery = targets.current.onlineDevices.get(deviceId);
-      reader.slots.items = reader.stops.finish(current, token, result, reader.slots.items, discovery);
-      publish();
-    };
-  }, [getControlClient, publish]);
-  const blocksSessionWrites = useCallback((target: StopTarget) => {
-    const reader = readers.current.get(target.deviceId);
-    if (!reader || reader.closed) return false;
-    const current = reader.slots.items.find((slot) => slot.slot_id === target.endpointId && slot.runtime_instance_id === target.runtimeInstanceId);
-    if (current?.workspace?.kind === "worktree" && workspaceReadOnly(current.workspace)) return true;
-    return reader.stops.residualRuntimes.get(target.endpointId) === target.runtimeInstanceId || reader.stops.pendingSlots.some((slot) =>
-      slot.runtime_instance_id && matchesStopTarget({ deviceId: target.deviceId, endpointId: slot.slot_id,
-        runtimeInstanceId: slot.runtime_instance_id, sessionId: slot.session_id }, target));
   }, []);
   const refresh = useCallback(async (deviceId?: string) => {
     if (deviceId === undefined) {
@@ -356,12 +392,12 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
   const groups = useMemo(() => buildUnifiedSessions({ devices, reads: deviceReads, onlineDevices: discovery, histories, offlineSlots, completedEndpoints }),
     [devices, deviceReads, discovery, histories, offlineSlots, completedEndpoints]);
   useEffect(() => {
-    const entries = [...groups.online, ...groups.offline].flatMap(({ history, slot }) =>
+    const entries = groups.sessions.flatMap(({ history, slot }) =>
       history && history.createdAt === undefined && slot?.created_at !== undefined ? [{ history, createdAt: slot.created_at }] : []);
     if (entries.length === 0) return;
     void backfillTimelineSessionCreation(entries).then(changed => {
       if (changed) return onHistoryCreatedAtSaved?.();
     }).catch(() => { /* 本地摘要补存失败不影响当前清单。 */ });
   }, [groups, onHistoryCreatedAtSaved]);
-  return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient, beginStop, blocksSessionWrites };
+  return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient };
 }

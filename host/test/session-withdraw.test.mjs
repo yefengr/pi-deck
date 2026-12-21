@@ -28,12 +28,12 @@ async function world(t, { configureFixture, ...options } = {}) {
   const { owner, generation } = await connect(t, f);
   const { slot } = await control(owner, f, generation, 'start_slot', { project_id: project.project_id });
   assert.ok(slot);
-  const first = endpoint(f, slot, owner, 'first');
-  return { f, slot, first, second: async () => endpoint(f, slot, (await connect(t, f)).owner, 'second'),
+  const first = endpoint(f, slot, { owner, generation }, 'first');
+  return { f, slot, first, second: async () => endpoint(f, slot, await connect(t, f), 'second'),
     entries: () => readFileSync(f.state().slots.find(({ slot_id }) => slot_id === slot.slot_id).sessionPath, 'utf8').trim().split('\n').map(JSON.parse) };
 }
 
-function endpoint(f, slot, owner, channel_id) {
+function endpoint(f, slot, { owner, generation }, channel_id) {
   const request = (type, fields = {}) => sessionFrame(slot, type, { channel_id, ...fields });
   const send = (frame, options) => session(owner, f, slot, frame, options);
   const pull = async (match, timeout = 8000) => inner(await owner.next((packet) => {
@@ -79,8 +79,15 @@ function endpoint(f, slot, owner, channel_id) {
     }
     assert.fail('History missing terminal chunk');
   };
-  const resource = (type, fields = {}) => send({ protocol_version: 2, type, id: randomUUID(), channel_id, session_id: slot.session_id, ...fields });
-  return { owner, request, send, pull, reply, reset, hello, message, end, submit, start, done, history, resource };
+  const direct = (type, fields = {}) => ({ protocol_version: 2, type, id: randomUUID(), channel_id, session_id: slot.session_id, ...fields });
+  const upload = (type, fields) => send(direct(type, fields));
+  const resource = async (type, fields) => {
+    const frame = direct(type, fields);
+    const reply = await control(owner, f, generation, 'session_resource', { slot_id: slot.slot_id, session_id: slot.session_id, frame }, { channel: channel_id });
+    assert.equal(reply.frame?.in_reply_to, frame.id, JSON.stringify(reply));
+    return reply.frame;
+  };
+  return { owner, request, send, pull, reply, reset, hello, message, end, submit, start, done, history, upload, resource };
 }
 
 const plain = { attachments_unavailable: false };
@@ -393,10 +400,10 @@ test('撤回清理两位 Owner 的旧文件传输和共享额度，重新握手�
 async function upload(ep, upload_scope, file_name, preview) {
   const data = Buffer.from(`fixture file ${file_name}`);
   const upload_id = randomUUID();
-  assert.equal((await ep.resource('attachment_begin', { upload_scope, upload_id, file_name, mime_type: preview ? 'image/jpeg' : 'text/plain', byte_length: data.length,
+  assert.equal((await ep.upload('attachment_begin', { upload_scope, upload_id, file_name, mime_type: preview ? 'image/jpeg' : 'text/plain', byte_length: data.length,
     sha256: createHash('sha256').update(data).digest('hex'), ...(preview ? { preview } : {}) })).status, 'receiving');
-  assert.equal((await ep.resource('attachment_chunk', { upload_scope, upload_id, offset: 0, data_base64: data.toString('base64') })).status, 'receiving');
-  const result = await ep.resource('attachment_finish', { upload_scope, upload_id });
+  assert.equal((await ep.upload('attachment_chunk', { upload_scope, upload_id, offset: 0, data_base64: data.toString('base64') })).status, 'receiving');
+  const result = await ep.upload('attachment_finish', { upload_scope, upload_id });
   assert.equal(result.status, 'complete');
   return result.attachment;
 }

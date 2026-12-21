@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, TOOL_DETAIL_KEEPALIVE_MS, type ClientFrame, type ServerFrame, type ToolDetailsContent } from "@pi-deck/protocol/session";
-import { ToolDetailsController, type ToolDetailsTarget } from "./tool-details";
+import { ControlClientError } from "../control/control-client";
+import { ToolDetailsController, type ToolDetailsConnection, type ToolDetailsTarget } from "./tool-details";
 import { toolDetailsCacheKey, type ToolDetailsCache } from "./tool-details-cache";
 
 // 全部为隔离合成文档，不读取真实会话。
@@ -13,7 +14,7 @@ function setup(cache: ToolDetailsCache = { get: vi.fn(async () => undefined), pu
   const frames: ClientFrame[] = [];
   const controller = new ToolDetailsController(cache, () => `request-${++counter}`);
   controllers.push(controller);
-  const connection = { channelId: "channel", sessionId: "session", runtimeInstanceId: "runtime", leafId: "open-leaf", send: (frame: ClientFrame) => { frames.push(frame); return true; } };
+  const connection: ToolDetailsConnection = { channelId: "channel", sessionId: "session", leafId: "open-leaf", send: async frame => { frames.push(frame); } };
   return { controller, cache, frames, connection };
 }
 async function chunks(content: ToolDetailsContent, revision = 1, id = "tool-details:request-1", bytes = new TextEncoder().encode(JSON.stringify(content))): Promise<Extract<ServerFrame, { type: "tool_details_chunk" }>[]> {
@@ -130,35 +131,50 @@ test("persistent cache identity isolates owner/device/endpoint/session/group/nat
   expect(toolDetailsCacheKey(scope, target.groupId, { ...target.toolRef, call_entry_id: "other" })).not.toBe(key);
 });
 
-const detailProtocolError = (requestId: string): ServerFrame => ({ protocol_version: 2, type: "protocol_error",
-  target_channel_id: "channel", in_reply_to: requestId, code: "internal_error", message: "SYNTHETIC_SERVER_MESSAGE" });
-test("generic detail errors and late close replies stay isolated from chat routing", async () => {
-  const { controller, frames, connection } = setup();
-  await controller.open(scope, target, connection);
-  const first = frames[0];
-  expect(controller.receive(detailProtocolError(first.id))).toBe(true);
-  expect(controller.getSnapshot()).toMatchObject({ phase: "error", error: "unavailable", retryable: true });
-  const closing = frames.at(-1)!;
+test("waits for the Control open confirmation before publishing an early final event", async () => {
+  const { controller, cache, connection } = setup();
+  const ack = Promise.withResolvers<void>();
+  const send = vi.fn(async (frame: Parameters<ToolDetailsConnection["send"]>[0]) => {
+    if (frame.type === "tool_details_open") await ack.promise;
+  });
+  const opening = controller.open(scope, target, { ...connection, send });
+  await vi.waitFor(() => expect(send).toHaveBeenCalled());
+  for (const frame of await chunks(final)) controller.receive(frame);
+  expect(controller.getSnapshot().phase).toBe("loading");
+  expect(cache.put).not.toHaveBeenCalled();
+  ack.resolve();
+  await opening;
+  await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({ phase: "ready", content: final }));
+  expect(cache.put).toHaveBeenCalledOnce();
+});
+test("a rejected old open and close cannot fail a different selection", async () => {
+  const { controller, connection } = setup();
+  const ack = Promise.withResolvers<void>();
+  const send = vi.fn(async (frame: Parameters<ToolDetailsConnection["send"]>[0]) => {
+    if (frame.type === "tool_details_open") await ack.promise;
+    if (frame.type === "tool_details_close") throw new ControlClientError("offline", "closed");
+  });
+  const opening = controller.open(scope, target, { ...connection, send });
+  await vi.waitFor(() => expect(send).toHaveBeenCalled());
   await controller.open(scope, { ...target, toolRef: { ...target.toolRef, call_entry_id: "new-entry" } }, connection);
   const selected = controller.getSnapshot();
-  expect(controller.receive(detailProtocolError(first.id))).toBe(true);
-  expect(controller.receive(detailProtocolError(closing.id))).toBe(true);
+  ack.reject(new ControlClientError("timeout", "open timed out"));
+  await opening;
   expect(controller.getSnapshot()).toBe(selected);
-  expect(controller.receive(detailProtocolError("ordinary-chat-request"))).toBe(false);
-  controller.cancel();
-  expect(controller.receive(detailProtocolError(first.id))).toBe(true);
-  expect(controller.getSnapshot().phase).toBe("idle");
 });
-test("detail keepalive replies remain scoped to their reading selection", async () => {
+test("a pending Control keepalive is never duplicated; disconnect stays local to the reader", async () => {
   vi.useFakeTimers();
-  const { controller, frames, connection } = setup();
-  await controller.open(scope, target, connection);
-  vi.advanceTimersByTime(TOOL_DETAIL_KEEPALIVE_MS);
-  const ping = frames.at(-1)!;
-  expect(ping.type).toBe("ping");
-  const before = controller.getSnapshot();
-  expect(controller.receive({ protocol_version: 2, type: "pong", target_channel_id: "channel", in_reply_to: ping.id })).toBe(true);
-  expect(controller.getSnapshot()).toBe(before);
-  expect(controller.receive(detailProtocolError(ping.id))).toBe(true);
+  const { controller, connection } = setup();
+  const ping = Promise.withResolvers<void>();
+  const send = vi.fn(async (frame: Parameters<ToolDetailsConnection["send"]>[0]) => {
+    if (frame.type === "ping") await ping.promise;
+  });
+  await controller.open(scope, target, { ...connection, send });
+  await vi.advanceTimersByTimeAsync(TOOL_DETAIL_KEEPALIVE_MS * 2);
+  expect(send.mock.calls.map(([frame]) => frame.type)).toEqual(["tool_details_open", "ping"]);
+  ping.reject(new ControlClientError("stale", "control transport disconnected"));
+  await vi.advanceTimersByTimeAsync(0);
   expect(controller.getSnapshot()).toMatchObject({ phase: "error", error: "unavailable", retryable: true });
+  await vi.advanceTimersByTimeAsync(TOOL_DETAIL_KEEPALIVE_MS * 2);
+  expect(send.mock.calls.map(([frame]) => frame.type)).toEqual(["tool_details_open", "ping", "tool_details_close"]);
 });

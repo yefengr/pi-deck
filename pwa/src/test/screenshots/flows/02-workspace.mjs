@@ -7,8 +7,7 @@ const sessionSelect = ".pwa-chat-session-select";
 const renamedComputer = "开发工作站";
 
 function expectNoWorkerRequests({ control: { requests } }) {
-  expect(requests.start_slot ?? 0).toBe(0);
-  expect(requests.resume_slot ?? 0).toBe(0);
+  for (const type of ["start_slot", "resume_slot", "stop_slot"]) expect(requests[type] ?? 0).toBe(0);
 }
 
 async function checkComputerManagement({ page, mobile, navigation, openNavigation, action, step }) {
@@ -81,9 +80,9 @@ export async function runWorkspace({ page, url, layout, step }) {
     : page.getByRole("complementary", { name: "工作区导航", exact: true });
   const navigationToggle = main.getByRole("button", { name: "打开导航", exact: true });
   const sheet = page.locator(".pwa-session-sheet");
-  const online = navigation.getByRole("region", { name: "在线会话", exact: true });
+  const online = navigation.getByRole("region", { name: "会话", exact: true }).locator('[data-liveness="online"]');
   // 每台电脑在此场景各有一条在线会话；主标题变化不影响按电脑定位。
-  const companionRow = online.getByTestId("chat-session-row").filter({ has: page.locator(`${sessionSelect}[aria-description^="${COMPANION_COMPUTER}"]`) });
+  const companionRow = online.filter({ has: page.locator(`${sessionSelect}[aria-description^="${COMPANION_COMPUTER}"]`) });
   const target = main.getByTestId("chat-target-computer");
   const projectTarget = main.getByTestId("chat-target-project");
   const send = main.getByTestId("chat-first-send");
@@ -97,6 +96,7 @@ export async function runWorkspace({ page, url, layout, step }) {
     if (mobile) await expect(main.locator(".pwa-session-trigger-title")).toHaveText(title);
     else await expect(main.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await expect(main.locator(".pwa-composer-input")).toBeEditable();
+    await expect(main.getByRole("button", { name: /^(停止实例|恢复会话)$/ })).toHaveCount(0);
   };
   const openNavigation = async () => {
     await action(navigationToggle);

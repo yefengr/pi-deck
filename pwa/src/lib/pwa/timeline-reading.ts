@@ -22,16 +22,15 @@ export function markOf(event?: TimelineEvent): TimelineBranchCheckpoint | undefi
   return event?.event_seq ? { eventSeq: event.event_seq, eventId: event.event_id } : undefined;
 }
 
-export function bookmark(position: TimelineSessionPosition, events: TimelineEvent[], runtime: string | undefined,
-  unread: string[], uncertain: boolean): ReadingPosition | null {
+export function bookmark(position: TimelineSessionPosition, events: TimelineEvent[], unread: string[], uncertain: boolean): ReadingPosition | null {
   const stored = toStoredPosition(position);
   if (!stored || !events.length) return null;
   const boundary = markOf(events.at(-1));
-  if (stored.following) return { ...stored, runtime, boundary };
+  if (stored.following) return { ...stored, boundary };
   const entry = projectTimeline(eventItems(events)).entries.find(item => item.key === stored.row || `process:${item.key}` === stored.row);
   const anchorEvent = markOf(events.find(event => event.event_seq === entry?.seq));
   if (!anchorEvent) return null;
-  return { ...stored, runtime, anchorEvent, boundary, ...(uncertain || unread.length > MAX_UNREAD_GROUPS ? { uncertain: true } : { unread }) };
+  return { ...stored, anchorEvent, boundary, ...(uncertain || unread.length > MAX_UNREAD_GROUPS ? { uncertain: true } : { unread }) };
 }
 
 /** 在线只复用最新连续段；只读历史保留缺口和附件关联，多读一条供分页器判断是否到头。 */

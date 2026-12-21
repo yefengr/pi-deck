@@ -180,24 +180,25 @@ describe("FileTransferController", () => {
     const cancelled = h.controller.open(descriptor("cancelled"), "download");
     h.controller.cancel();
     await cancelled;
-    h.controller.connect({ ...scope }, frame => h.frames.push(frame));
-    h.controller.connect({ ...scope, leafId: "next-leaf" }, frame => h.frames.push(frame));
+    h.controller.connect({ ...scope }, frame => { h.frames.push(frame); });
+    const advanced = { ...scope, leafId: "next-leaf" };
+    h.controller.connect(advanced, frame => { h.frames.push(frame); });
     h.controller.disconnect();
     expect(h.controller.snapshot().files.get("ready")?.result).toBe(refreshed);
     expect(h.controller.snapshot().scopeToken).toBe(token);
-    h.controller.connect({ ...scope, channelId: "new-channel" }, frame => h.frames.push(frame));
+    h.controller.connect({ ...scope, channelId: "new-channel" }, frame => { h.frames.push(frame); });
     expect(h.controller.snapshot().scopeToken).toBe(token);
     expect(observed.length).toBeGreaterThan(0);
     expect(observed.every(value => value === token)).toBe(true);
     unsubscribe(); h.controller.dispose();
   });
 
-  it.each(["deviceId", "endpointId", "runtimeInstanceId", "sessionId", "selfSenderRef"] as const)("changes ownership on a real %s switch and exposes it through an old bridge", field => {
+  it.each(["deviceId", "endpointId", "sessionId", "selfSenderRef"] as const)("changes ownership on a real %s switch and exposes it through an old bridge", field => {
     const h = harness();
     const old = h.controller.snapshot();
     const view = publishedFilesView(h.controller, old, true);
     expect(view.scopeToken).toBe(old.scopeToken);
-    h.controller.connect({ ...scope, [field]: "new-target" }, frame => h.frames.push(frame));
+    h.controller.connect({ ...scope, [field]: "new-target" }, frame => { h.frames.push(frame); });
     expect(h.controller.snapshot().scopeToken).not.toBe(old.scopeToken);
     expect(view.scopeToken).toBe(h.controller.snapshot().scopeToken);
     h.controller.dispose();
@@ -211,7 +212,7 @@ describe("FileTransferController", () => {
     const reset = h.controller.snapshot().scopeToken;
     expect(reset).not.toBe(old.scopeToken);
     expect(view.scopeToken).toBe(reset);
-    h.controller.connect(scope, frame => h.frames.push(frame));
+    h.controller.connect(scope, frame => { h.frames.push(frame); });
     expect(h.controller.snapshot().scopeToken).toBe(reset);
     h.controller.reset();
     expect(h.controller.snapshot().scopeToken).not.toBe(reset);
@@ -611,7 +612,8 @@ describe("FileTransferController", () => {
     const ready = await h.acquire("ready");
     const active = h.controller.open(descriptor("active"), "download");
     await drain();
-    h.controller.connect({ ...scope, leafId: "later-leaf" }, (frame) => { h.frames.push(frame); });
+    const advanced = { ...scope, leafId: "later-leaf" };
+    h.controller.connect(advanced, (frame) => { h.frames.push(frame); });
     expect(h.controller.receive(h.opened())).toBe(true);
     await drain();
     const late = h.chunk();
@@ -623,7 +625,11 @@ describe("FileTransferController", () => {
     h.controller.connect({ ...scope, channelId: "new-channel" }, (frame) => { h.frames.push(frame); });
     expect((await h.acquire("new")).phase).toBe("ready");
     expect(h.last("file_read").channel_id).toBe("new-channel");
-    h.controller.connect({ ...scope, runtimeInstanceId: "different-runtime" }, (frame) => { h.frames.push(frame); });
+    const restarted = { ...scope, channelId: "new-channel", runtimeInstanceId: "different-runtime" };
+    h.controller.connect(restarted, (frame) => { h.frames.push(frame); });
+    expect(h.controller.snapshot().files.get("ready")?.result).toBe(ready.result);
+    expect(h.revoke).not.toHaveBeenCalled();
+    h.controller.connect(restarted, frame => { h.frames.push(frame); }, "new-pairing");
     expect(h.controller.snapshot().files.size).toBe(0);
     expect(h.revoke).toHaveBeenCalledTimes(2);
     h.controller.dispose();

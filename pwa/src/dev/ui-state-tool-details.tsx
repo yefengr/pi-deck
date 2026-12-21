@@ -98,11 +98,10 @@ export function useGalleryToolDetails(sourceKey: string) {
     if (mode === "complete" && content.source === "preview") finish(request, sourceKeyRef.current);
   }, [controller, finish]);
   const connection = useCallback((): ToolDetailsConnection => ({
-    channelId: GALLERY_CHANNEL_ID, sessionId: GALLERY_SESSION_ID, leafId: GALLERY_LEAF_ID, runtimeInstanceId: "gallery-runtime",
-    send: frame => {
+    channelId: GALLERY_CHANNEL_ID, sessionId: GALLERY_SESSION_ID, leafId: GALLERY_LEAF_ID, generation: "gallery-control",
+    send: async frame => {
       // 等控制器登记完本次请求再回包，避免在 send 内部重入。
       if (frame.type === "tool_details_open") queueMicrotask(() => { void respond(frame); });
-      return true;
     },
   }), [respond]);
   const setReply = (next: GalleryDetailsReply) => { replyRef.current = next; failedOnce.current.clear(); setReplyState(next); };

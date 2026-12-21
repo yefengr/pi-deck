@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "playwright/test";
 import {
-  composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession,
+  composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, resourceFrame, selectSession,
   sessionRows, startLiveSession, startWorld, type Wire,
 } from "./fixture";
 
@@ -232,7 +232,7 @@ test("窄屏复用本人的有效附件，已有附件草稿不混配，其他 O
 
     const second = "撤回验证：复用附件后再次发送";
     await sendRound(page, wire, second);
-    expect(wire.sent.slice(offset).map(inner).filter(frame => frame?.type === "attachment_begin" || frame?.type === "file_open")).toEqual([]);
+    expect(wire.sent.slice(offset).map(frame => resourceFrame(frame) ?? inner(frame)).filter(frame => frame?.type === "attachment_begin" || frame?.type === "file_open")).toEqual([]);
     await expect(userRow(page, second).locator(".pwa-attachment-card img")).toHaveAttribute("src", preview!);
     const draftName = "unrelated-draft.txt";
     await pickFile(page, draftName, "keep this unsent local file\n");

@@ -60,7 +60,7 @@ export function WorktreeCreateDialog({ opened, client, projectId, page, onClose,
         onComplete();
         return;
       }
-      if (result.status === "busy" || result.status === "unavailable") {
+      if (result.status === "unavailable") {
         setApproved(false);
         setError(en ? "Worktree created but no longer available for selection. Check the list." : "工作树已创建，但当前无法选中，请重新核对列表。");
         onComplete();

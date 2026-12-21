@@ -1,30 +1,36 @@
 import { createHash, randomUUID, type Hash } from 'node:crypto';
-import type { BigIntStats } from 'node:fs';
+import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
 import { lstat, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, parse } from 'node:path';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-deck/protocol/session';
 import { inspectFile } from './content-type.js';
 import { FileAccessError, openSourceFile } from './safe-open.js';
 
-export type FileScope = { ownerId: string; channelId: string; runtimeId: string; sessionId: string; generation: number };
+export type FileScope = {
+  ownerId: string; channelId: string; deviceId: string; slotId: string; projectId: string; sessionId: string; aclRevision: number;
+};
 type OpenType = 'file_open' | 'file_attachment_open' | 'file_reference_open';
 type Request = Extract<ClientFrame, { type: OpenType | 'file_read' | 'file_close' }>;
 type OpenRequest = Extract<Request, { type: OpenType }>;
 type Response = Extract<ServerFrame, { type: 'file_opened' | 'file_chunk' | 'file_closed' | 'file_error' }>;
-type Opened = Extract<Response, { type: 'file_opened' }>;
 export type FileSource = { kind: 'publication' | 'attachment'; id: string } | { kind: 'reference'; reference: FileReference };
 /** 附件来源另带上传时记录的名称、长度和摘要；发布文件只有源路径。 */
-export type ResolvedFile = { sourcePath: string; fileName?: string; byteLength?: number; sha256?: string };
+export type ResolvedFile = {
+  sourcePath: string; fileName?: string; byteLength?: number; sha256?: string;
+  recheck?: () => Promise<void>;
+};
+export type AuthorizedFile = ResolvedFile & { recheck: () => Promise<void> };
 type Options = {
-  resolve: (scope: FileScope, source: FileSource) => ResolvedFile | null | Promise<ResolvedFile | null>;
+  resolve: (scope: FileScope, source: FileSource) => AuthorizedFile | null | Promise<AuthorizedFile | null>;
   isCurrent: (scope: FileScope) => boolean;
   idleMs?: number;
   maxResources?: number;
+  chunkBytes?: number;
 };
 type Resource = {
-  scope?: FileScope; key?: string; source?: FileSource; expected?: ResolvedFile; transferId: string; lease: symbol;
+  scope?: FileScope; key?: string; source?: FileSource; expected?: AuthorizedFile; transferId: string; lease: symbol;
   path?: string; stat?: BigIntStats; handle?: FileHandle; hash: Hash; offset: number;
-  invalid: boolean; active: boolean; lastUsed: number; opened?: Opened; pending?: Promise<Response>;
+  invalid: boolean; active: boolean; lastUsed: number; pending?: Promise<Response>;
   cancelled: Promise<never>; cancel: (code: FileErrorCode) => void; closing?: Promise<void>; closeFailed?: boolean; retryAt?: number;
 };
 const DEFAULT_IDLE_MS = 30_000;
@@ -35,7 +41,7 @@ const processState = globalThis as typeof globalThis & { [key: symbol]: Set<symb
 const processLeases = processState[RESOURCE_LEDGER] ??= new Set<symbol>();
 
 function sameFile(a: BigIntStats, b: BigIntStats): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.size === b.size
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs && a.mode === b.mode && a.size === b.size
     && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 function errorCode(error: unknown): FileErrorCode {
@@ -59,13 +65,13 @@ function sameSource(a: FileSource | undefined, b: FileSource): boolean {
 function replySource(source: FileSource, stat: BigIntStats) {
   if (source.kind === 'reference') {
     // 与 sameFile 使用相同的身份和变化证据；不发送路径、原始属性，也不为核验再读一遍文件。
-    const identity = [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    const identity = [stat.dev, stat.ino, stat.birthtimeNs, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
     return { reference: source.reference, file_version: createHash('sha256').update(identity).digest('hex') };
   }
   return source.kind === 'publication' ? { publication_id: source.id } : { attachment_id: source.id };
 }
 function scopeKey(scope: FileScope): string {
-  return JSON.stringify([scope.ownerId, scope.channelId, scope.runtimeId, scope.sessionId, scope.generation]);
+  return JSON.stringify([scope.deviceId, scope.ownerId, scope.channelId, scope.projectId, scope.slotId, scope.sessionId, scope.aclRevision]);
 }
 
 /** 所有异步任务共享额度；失效不等于内核 I/O 已停止或句柄已关闭。 */
@@ -74,6 +80,7 @@ export class FileReaderRuntime {
   private readonly opens = new Map<string, Resource>();
   private readonly idleMs: number;
   private readonly maxResources: number;
+  private readonly chunkBytes: number;
   private timer?: ReturnType<typeof setTimeout>;
   private timerDeadline?: number;
   private disposed = false;
@@ -81,7 +88,9 @@ export class FileReaderRuntime {
   constructor(private readonly options: Options) {
     this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
     this.maxResources = options.maxResources ?? DEFAULT_MAX_RESOURCES;
-    if (!Number.isFinite(this.idleMs) || this.idleMs <= 0 || !Number.isInteger(this.maxResources)
+    this.chunkBytes = options.chunkBytes ?? FILE_CHUNK_BYTES;
+    if (!Number.isInteger(this.chunkBytes) || this.chunkBytes < 1 || this.chunkBytes > FILE_CHUNK_BYTES
+      || !Number.isFinite(this.idleMs) || this.idleMs <= 0 || !Number.isInteger(this.maxResources)
       || this.maxResources < 1 || this.maxResources > DEFAULT_MAX_RESOURCES) throw new Error('invalid reader limits');
   }
 
@@ -146,21 +155,29 @@ export class FileReaderRuntime {
   private async eligible(resource: Resource): Promise<void> {
     this.assertCurrent(resource);
     if (!resource.scope || !resource.source) return;
-    // 引用仅在初次 openTask 中恢复时间线，重放等待同一任务，后续仍受 scope 和磁盘核验约束。
-    if (resource.source.kind === 'reference' && resource.expected) return;
-    const resolved = await this.options.resolve(resource.scope, resource.source);
+    if (!resource.expected) {
+      const resolved = await this.options.resolve(resource.scope, resource.source);
+      this.assertCurrent(resource);
+      if (!resolved || typeof resolved.recheck !== 'function') throw new FileAccessError('not_available');
+      resource.path = resolved.sourcePath;
+      resource.expected = resolved;
+      return;
+    }
+    // 等待 Worker 确认分支时原件可能被替换，尤其不能用迟到的 file_version 命中旧缓存。
+    await resource.expected.recheck();
     this.assertCurrent(resource);
-    if (!resolved) throw new FileAccessError('not_available');
-    if (resource.path && resolved.sourcePath !== resource.path) throw new FileAccessError('file_changed');
-    if (!resource.path) { resource.path = resolved.sourcePath; resource.expected = resolved; }
+    const path = resource.path!;
+    try {
+      const current = lstatSync(path, { bigint: true });
+      if (current.isFile() && sameFile(resource.stat!, current) && realpathSync.native(path) === path) return;
+    } catch { /* 路径失效与文件替换对外给出同一稳定错误。 */ }
+    throw new FileAccessError('file_changed');
   }
 
-  private async checked<T>(resource: Resource, operation: () => Promise<T>, policy: 'publication' | 'scope' = 'publication'): Promise<T> {
-    if (policy === 'publication') await this.eligible(resource);
+  private async checked<T>(resource: Resource, operation: () => Promise<T>): Promise<T> {
     this.assertCurrent(resource);
     const result = await operation();
     this.assertCurrent(resource);
-    if (policy === 'publication') await this.eligible(resource);
     return result;
   }
 
@@ -247,16 +264,8 @@ export class FileReaderRuntime {
     if (existing) {
       if (!sameSource(existing.source, source)) throw new ReaderError('invalid_transfer');
       this.assertCurrent(existing);
-      const replay = async () => {
-        if (source.kind === 'reference') {
-          if (!existing.opened) return existing.pending!;
-          await this.verify(existing, 'scope');
-          return existing.opened;
-        }
-        await this.eligible(existing);
-        return existing.opened ?? await existing.pending!;
-      };
-      return this.openResponse(existing, replay());
+      // 所有来源都只在原 openTask 中取得一次句柄；openResponse 仍逐次核验分支和磁盘版本。
+      return this.openResponse(existing, existing.pending!);
     }
     const resource = this.reserve(scope, key, source);
     resource.pending = this.openTask(resource, frame, scope);
@@ -288,19 +297,20 @@ export class FileReaderRuntime {
       // 迟到句柄必须先入账，再检查失效，不能由 Promise.race 丢失所有权。
       resource.handle = opened.handle; resource.stat = opened.stat;
       this.assertCurrent(resource);
-      await this.eligible(resource);
       // 附件磁盘名经过安全处理，展示与类型推断使用上传时的原文件名。
       const fileName = resource.expected?.fileName ?? basename(opened.path);
       if (!fileName || fileName.length > 255 || /\p{Cc}/u.test(fileName)) throw new FileAccessError('not_available');
       const expectedBytes = resource.expected?.byteLength;
       if (expectedBytes !== undefined && Number(opened.stat.size) !== expectedBytes) throw new FileAccessError('file_changed');
+      if (resource.expected?.sha256 && opened.stat.size > this.chunkBytes) {
+        await this.verifyAttachment(resource, Number(opened.stat.size), resource.expected.sha256);
+      }
       const inspection = await this.checked(resource, () => inspectFile(opened.handle, Number(opened.stat.size), fileName));
       await this.verify(resource);
       this.assertCurrent(resource);
-      resource.opened = { ...this.reply(frame, scope), type: 'file_opened', ...replySource(resource.source!, opened.stat),
+      return { ...this.reply(frame, scope), type: 'file_opened', ...replySource(resource.source!, opened.stat),
         transfer_id: resource.transferId, file_name: fileName, byte_length: Number(opened.stat.size),
         mime_type: inspection.mimeType, preview: inspection.preview };
-      return resource.opened;
     } catch (error) {
       if (error instanceof FileAccessError && error.handle) { resource.handle = error.handle; resource.closeFailed = true; }
       this.invalidate(resource, error instanceof ReaderError ? error.code : errorCode(error));
@@ -308,22 +318,36 @@ export class FileReaderRuntime {
     } finally { await this.finish(resource); }
   }
 
-  private async verify(resource: Resource, policy: 'publication' | 'scope' = 'publication'): Promise<void> {
-    const current = await this.checked(resource, () => resource.handle!.stat({ bigint: true }), policy);
+  /** 多块附件必须在交付第一块前排除同名、同长度但摘要不符的替换件。 */
+  private async verifyAttachment(resource: Resource, size: number, expected: string): Promise<void> {
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(FILE_CHUNK_BYTES);
+    for (let position = 0; position < size;) {
+      const { bytesRead } = await this.checked(resource, () => resource.handle!.read(buffer, 0,
+        Math.min(buffer.length, size - position), position));
+      if (!bytesRead) throw new FileAccessError('file_changed');
+      hash.update(buffer.subarray(0, bytesRead));
+      position += bytesRead;
+    }
+    if (hash.digest('hex') !== expected) throw new FileAccessError('file_changed');
+  }
+
+  private async verify(resource: Resource): Promise<void> {
+    const current = await this.checked(resource, () => resource.handle!.stat({ bigint: true }));
     if (!sameFile(resource.stat!, current)) throw new FileAccessError('file_changed');
     // 对父路径逐层拒绝后来引入的链接；同一句柄属性检查不能替代路径身份检查。
     let parent = dirname(resource.path!);
     const root = parse(parent).root;
     while (true) {
-      const stat = await this.checked(resource, () => lstat(parent, { bigint: true }), policy);
+      const stat = await this.checked(resource, () => lstat(parent, { bigint: true }));
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new FileAccessError('file_changed');
       if (parent === root) break;
       parent = dirname(parent);
     }
     try {
-      const atPath = await this.checked(resource, () => lstat(resource.path!, { bigint: true }), policy);
+      const atPath = await this.checked(resource, () => lstat(resource.path!, { bigint: true }));
       if (atPath.isSymbolicLink() || !sameFile(resource.stat!, atPath)) throw new FileAccessError('file_changed');
-      const canonical = await this.checked(resource, () => realpath(resource.path!), policy);
+      const canonical = await this.checked(resource, () => realpath(resource.path!));
       if (canonical !== resource.path) throw new FileAccessError('file_changed');
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(String(error.code))) {
@@ -335,7 +359,7 @@ export class FileReaderRuntime {
 
   private async readTask(resource: Resource, frame: Extract<Request, { type: 'file_read' }>, scope: FileScope): Promise<Response> {
     try {
-      // 发布/附件资格只在请求入口和响应出口重查；底层 I/O 仍逐次检查 scope 和磁盘身份。
+      // 来源资格在请求入口和响应出口重查；底层 I/O 仍逐次检查 scope 和磁盘身份。
       await this.eligible(resource);
       const response = await this.read(resource, frame, scope);
       if (response.type !== 'file_error') await this.eligible(resource);
@@ -348,16 +372,16 @@ export class FileReaderRuntime {
 
   private async read(resource: Resource, frame: Extract<Request, { type: 'file_read' }>, scope: FileScope): Promise<Response> {
     try {
-      await this.verify(resource, 'scope');
+      await this.verify(resource);
       const total = Number(resource.stat!.size);
-      const data = Buffer.alloc(Math.min(FILE_CHUNK_BYTES, total - resource.offset));
+      const data = Buffer.alloc(Math.min(this.chunkBytes, total - resource.offset));
       let count = 0;
       while (count < data.length) {
-        const result = await this.checked(resource, () => resource.handle!.read(data, count, data.length - count, resource.offset + count), 'scope');
+        const result = await this.checked(resource, () => resource.handle!.read(data, count, data.length - count, resource.offset + count));
         if (!result.bytesRead) throw new FileAccessError('file_changed');
         count += result.bytesRead;
       }
-      await this.verify(resource, 'scope');
+      await this.verify(resource);
       resource.hash.update(data);
       resource.offset += data.length;
       const common = { ...this.reply(frame, scope), type: 'file_chunk' as const, transfer_id: resource.transferId,
@@ -366,7 +390,7 @@ export class FileReaderRuntime {
       const sha256 = resource.hash.digest('hex');
       // 附件原件须与上传记录一致；被 Pi 或用户改动后不交付改动后的内容。
       if (resource.expected?.sha256 !== undefined && sha256 !== resource.expected.sha256) throw new FileAccessError('file_changed');
-      await this.checked(resource, () => this.closeHandle(resource), 'scope');
+      await this.checked(resource, () => this.closeHandle(resource));
       this.assertCurrent(resource);
       return { ...common, final: true, total_bytes: total, sha256 };
     } catch (error) {

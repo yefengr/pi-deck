@@ -19,6 +19,7 @@ function world(slots, creation) {
         slotCreationTimes: async (snapshot, canRead) => new Map(snapshot.filter(canRead).flatMap(({ slot_id }) =>
           creation.has(slot_id) ? [[slot_id, { milliseconds: creation.get(slot_id), isCurrent: () => true }]] : [])),
         slotSessionNames: async () => new Map(),
+        pendingStop: () => undefined,
       },
     },
   };
@@ -28,22 +29,32 @@ function slot(index, state = 'stopped') {
   return { slot_id: id(index), project_id, session_id: id(200 + index), state };
 }
 
-test('list_slots 先排序再分页，移动页尾锚点不跳过未改变的行', async () => {
+test('list_slots 按创建时间跨页，槽位启停不重不漏，仍从原排序键续读', async () => {
   const inactive = Array.from({ length: MAX_CONTROL_PAGE_ITEMS + 2 }, (_, i) => slot(i + 1));
   const liveStates = ['running', 'starting', 'stopping', 'ready'];
   const live = liveStates.map((state, i) => slot(inactive.length + i + 1, state));
-  const creation = new Map(inactive.slice(0, -2).map((item, i) => [item.slot_id, 10_000 - Math.max(1, i)]));
+  const firstPage = inactive.slice(0, MAX_CONTROL_PAGE_ITEMS);
+  const anchor = firstPage.at(-1);
+  const creation = new Map(firstPage.map((item, i) => [item.slot_id, 10_000 - i]));
+  const anchorTime = creation.get(anchor.slot_id);
   creation.set(live[1].slot_id, 40);
-  creation.set(live[2].slot_id, 50);
-  creation.set(live[3].slot_id, 50);
-  const { ctx } = world([...inactive, ...live].reverse(), creation);
-  const expected = [live[2], live[3], live[1], live[0], ...inactive].map(({ slot_id }) => slot_id);
+  creation.set(live[2].slot_id, anchorTime);
+  creation.set(live[3].slot_id, anchorTime);
+  const laterTimed = [live[2], live[3], live[1]].map(({ slot_id }) => slot_id);
+  const laterUnknown = [...inactive.slice(MAX_CONTROL_PAGE_ITEMS), live[0]].map(({ slot_id }) => slot_id);
+  const { ctx, state } = world([...inactive, ...live].reverse(), creation);
+  const expectedFirst = firstPage.map(({ slot_id }) => slot_id);
+  const expectedSecond = [...laterTimed, ...laterUnknown];
+  const namesRead = [];
+  ctx.supervisor.slotSessionNames = async (slots) => {
+    namesRead.push(...slots.map(({ slot_id }) => slot_id));
+    return new Map();
+  };
   const first = await executeControl(ctx, owner, request);
-  assert.deepEqual(listedIds(first), expected.slice(0, MAX_CONTROL_PAGE_ITEMS));
-  assert.equal(first.result.items[0].created_at, 50);
-  assert.equal(first.result.items[3].created_at, undefined);
-  const anchor = expected[MAX_CONTROL_PAGE_ITEMS - 1];
-  assert.equal(first.result.next_cursor, `1:${creation.get(anchor)}:${anchor}`);
+  assert.deepEqual(listedIds(first), expectedFirst);
+  assert.deepEqual(namesRead.splice(0), expectedFirst);
+  assert.equal(first.result.items.at(-1).created_at, anchorTime);
+  assert.equal(first.result.next_cursor, `${anchorTime}:${anchor.slot_id}`);
   const after = { ...request, cursor: first.result.next_cursor };
   const readCreation = ctx.supervisor.slotCreationTimes;
   const queryTimes = [];
@@ -51,20 +62,28 @@ test('list_slots 先排序再分页，移动页尾锚点不跳过未改变的行
     queryTimes.push(slots.map(({ slot_id }) => slot_id));
     return readCreation(slots, canRead);
   };
-  const selected = [expected.at(-1), expected[0]];
+  const selected = [expectedSecond.at(-1), expectedFirst[0]];
   const targeted = await executeControl(ctx, owner, { ...request, slot_ids: [...selected, id(500)] });
   assert.deepEqual(listedIds(targeted), [...selected].reverse());
+  assert.deepEqual(namesRead.splice(0), listedIds(targeted));
   assert.equal(queryTimes.length, 1);
   assert.deepEqual(new Set(queryTimes[0]), new Set(selected));
   assert.equal(targeted.result.next_cursor, undefined);
 
+  anchor.state = 'running';
+  live[2].state = 'stopped';
   const second = await executeControl(ctx, owner, after);
-  assert.deepEqual([...listedIds(first), ...listedIds(second)], expected);
+  assert.deepEqual(listedIds(second), expectedSecond);
+  assert.deepEqual(namesRead.splice(0), expectedSecond);
+  assert.equal(second.result.items[0].state, 'stopped');
   assert.equal(second.result.next_cursor, undefined);
 
-  creation.set(anchor, 1);
+  creation.set(anchor.slot_id, 1);
   const moved = await executeControl(ctx, owner, after);
-  assert.deepEqual(listedIds(moved), [...expected.slice(MAX_CONTROL_PAGE_ITEMS, -2), anchor, ...expected.slice(-2)]);
+  assert.deepEqual(listedIds(moved), [...laterTimed, anchor.slot_id, ...laterUnknown]);
+
+  state.slots = state.slots.filter(({ slot_id }) => slot_id !== anchor.slot_id);
+  assert.equal((await executeControl(ctx, owner, after)).error.code, 'invalid_cursor');
 });
 
 test('list_slots 创建时间 0 排在未知之前，且用不同游标编码', async () => {
@@ -76,19 +95,20 @@ test('list_slots 创建时间 0 排在未知之前，且用不同游标编码', 
   const first = await executeControl(ctx, owner, request);
   assert.deepEqual(listedIds(first), known.map((item) => item.slot_id));
   assert.equal(first.result.items.at(-1).created_at, 0);
-  assert.equal(first.result.next_cursor, `1:0:${epoch.slot_id}`);
+  assert.equal(first.result.next_cursor, `0:${epoch.slot_id}`);
   const second = await executeControl(ctx, owner, { ...request, cursor: first.result.next_cursor });
   assert.deepEqual(listedIds(second), [unknown.slot_id, id(MAX_CONTROL_PAGE_ITEMS + 2)]);
   assert.ok(second.result.items.every((item) => !('created_at' in item)));
-  const afterUnknown = await executeControl(ctx, owner, { ...request, cursor: `1:-:${unknown.slot_id}` });
+  const afterUnknown = await executeControl(ctx, owner, { ...request, cursor: `-:${unknown.slot_id}` });
   assert.deepEqual(listedIds(afterUnknown), [id(MAX_CONTROL_PAGE_ITEMS + 2)]);
 });
 
-test('list_slots 拒绝格式非法或锚点已删除的游标，项目不可用和 Owner 撤销时不返回创建时间', async () => {
+test('list_slots 拒绝非法及旧格式游标，保持项目与 Owner 授权核对', async () => {
   const entry = slot(1);
   const { ctx, state } = world([entry], new Map([[entry.slot_id, 500]]));
-  for (const cursor of [entry.slot_id, `2:500:${entry.slot_id}`, `1:-1:${entry.slot_id}`, `1:1e3:${entry.slot_id}`,
-    `1:0500:${entry.slot_id}`, `1:9007199254740992:${entry.slot_id}`, '1:500:wrong-uuid', `1:500:${entry.slot_id}:extra`, `1:500:${id(2)}`]) {
+  for (const cursor of [entry.slot_id, `:${entry.slot_id}`, `-1:${entry.slot_id}`, `1e3:${entry.slot_id}`,
+    `0500:${entry.slot_id}`, `9007199254740992:${entry.slot_id}`, '500:wrong-uuid', `500:${entry.slot_id}:extra`, `500:${id(2)}`,
+    `0:500:${entry.slot_id}`, `1:500:${entry.slot_id}`, `1:-:${entry.slot_id}`]) {
     assert.equal((await executeControl(ctx, owner, { ...request, cursor })).error.code, 'invalid_cursor', cursor);
   }
   assert.equal((await executeControl(ctx, owner, request)).result.items[0].created_at, 500);

@@ -125,12 +125,21 @@ for (const layout of ["desktop", "mobile"] as const) {
     const picker = page.getByTestId("chat-target-worktree");
     await expect.element(picker).toHaveTextContent("主工作区");
     await picker.click();
-    await expect.element(page.getByRole("menuitem", { name: /ui-controls.*使用中/ })).toBeDisabled();
+    const busy = page.getByRole("menuitem", { name: /ui-controls.*使用中/ });
+    await expect.element(busy).toBeEnabled();
     await expect.element(page.getByRole("menuitem", { name: /form-layout/ })).toBeEnabled();
     const menu = { settleSelector: ".pwa-chat-target-panel:not([inert])" };
     if (mobile) await captureScene("mobile-worktree-picker", menu);
     else await captureScene("desktop-worktree-picker", menu);
 
+    await busy.click();
+    await expect.element(picker).toHaveTextContent("ui-controls");
+    const firstInput = page.getByTestId("chat-first-input");
+    await firstInput.fill("请继续核对控件状态。");
+    await expect.element(page.getByTestId("chat-first-send")).toBeEnabled();
+    noStartOrResume(relay);
+    await firstInput.fill("");
+    await picker.click();
     await page.getByRole("menuitem", { name: "新建工作树" }).click();
     const dialog = page.getByRole("dialog", { name: "新建工作树" });
     await dialog.getByRole("textbox", { name: "工作树名称" }).fill(mobile ? "layout-preview" : "pwa-search");
@@ -161,8 +170,18 @@ for (const layout of ["desktop", "mobile"] as const) {
     await expect.element(page.getByRole("heading", { name: copy.workspace.manageWorktrees })).toBeVisible();
     await page.getByRole("combobox", { name: copy.chat.filterComputers }).selectOptions(DEMO_MAC.deviceId);
     await expect.element(page.getByRole("heading", { name: EXTRA_PROJECT })).toBeVisible();
-    await page.getByRole("button", { name: /form-layout.*空闲/ }).click();
     const management = page.getByRole("main", { name: copy.workspace.manageWorktrees });
+    await management.getByRole("button", { name: /ui-controls.*使用中/ }).click();
+    await expect.element(management.getByText(RUNNING_PI, { exact: true })).toBeVisible();
+    const busyRemove = management.getByRole("button", { name: "删除工作树", exact: true });
+    await expect.element(busyRemove).toBeEnabled();
+    await busyRemove.click();
+    const busyDialog = page.getByRole("dialog", { name: "删除工作树？" });
+    await expect.element(busyDialog.getByRole("button", { name: "删除工作树", exact: true })).toBeEnabled();
+    await busyDialog.getByRole("button", { name: copy.common.cancel, exact: true }).click();
+    await expect.element(busyDialog).not.toBeInTheDocument();
+    expect(relay.requests.some(({ type }) => type === "remove_worktree")).toBe(false);
+    await page.getByRole("button", { name: /form-layout.*空闲/ }).click();
     await expect.element(management.getByText(RESUMED_PI, { exact: true })).toBeVisible();
     const remove = page.getByRole("button", { name: "删除工作树", exact: true });
     await expect.element(remove).toBeEnabled();
@@ -218,8 +237,8 @@ for (const layout of ["desktop", "mobile"] as const) {
 sceneTest("desktop", "首发立即显示气泡、Working 和选中的临时在线会话", async () => {
   const main = await sendDemoFirstMessage("desktop", "waiting");
   await expect.element(main.getByText(copy.timeline.working, { exact: true })).toBeVisible();
-  const online = desktopNavigation().getByRole("region", { name: copy.chat.onlineSessions });
-  await expect.element(online.getByRole("button", { name: DEMO_PROJECT, exact: true })).toHaveAttribute("aria-current", "true");
+  const sessions = desktopNavigation().getByRole("region", { name: copy.chat.sessions, exact: true });
+  await expect.element(sessions.getByRole("button", { name: DEMO_PROJECT, exact: true })).toHaveAttribute("aria-current", "true");
   await captureScene("desktop-first-message-launching");
 });
 
@@ -403,7 +422,7 @@ sceneTest("desktop", "收起侧栏后左上角并排保留展开和新会话按�
   noStartOrResume(relay);
 });
 
-sceneTest("desktop", "在线会话菜单提供重命名与停止，已停止行保留直接恢复图标", async () => {
+sceneTest("desktop", "会话行菜单只提供重命名，已停止行没有实例操作", async () => {
   const relay = await mountApp("desktop", { slots: [{ ...RUNNING, session_name: RUNNING_PI }, { ...STOPPED, session_name: RESUMED_PI }] });
   const navigation = desktopNavigation();
   await navigation.getByTestId("chat-new").click();
@@ -413,8 +432,9 @@ sceneTest("desktop", "在线会话菜单提供重命名与停止，已停止行�
   await expect.element(online).toHaveAttribute("data-liveness", "online");
   await expect.element(stopped).toHaveAttribute("data-liveness", "stopped");
 
-  const restoreTrigger = stopped.getByRole("button", { name: copy.chat.resume, exact: true });
-  await expect.element(restoreTrigger).toHaveAttribute("title", copy.chat.resume);
+  await expect.element(stopped.getByRole("button", { name: RESUMED_PI, exact: true })).toBeVisible();
+  await expect.element(stopped.getByRole("button", { name: copy.chat.sessionActions, exact: true })).toBeVisible();
+  expect(stopped.getByRole("button").all()).toHaveLength(2);
   const trigger = online.getByRole("button", { name: copy.chat.sessionActions, exact: true });
   await userEvent.keyboard("{Tab}");
   trigger.element().focus();
@@ -424,7 +444,7 @@ sceneTest("desktop", "在线会话菜单提供重命名与停止，已停止行�
   const menu = page.getByRole("menu");
   const rename = menu.getByRole("menuitem", { name: copy.chat.renameSession, exact: true });
   await expect.element(rename).toBeVisible();
-  await expect.element(menu.getByRole("menuitem", { name: copy.chat.stop, exact: true })).toBeVisible();
+  expect(menu.getByRole("menuitem").all()).toHaveLength(1);
   await focusMenuOption(rename.element());
   noStartOrResume(relay);
   expect(relay.requests.some(({ type }) => type === "stop_slot")).toBe(false);
@@ -442,7 +462,11 @@ async function openSessionRename(layout: SceneLayout) {
   const trigger = row.getByRole("button", { name: copy.chat.sessionActions, exact: true });
   await expect.element(trigger).toBeVisible();
   await trigger.click();
-  await page.getByRole("menuitem", { name: copy.chat.renameSession, exact: true }).click();
+  const menu = page.getByRole("menu");
+  const rename = menu.getByRole("menuitem", { name: copy.chat.renameSession, exact: true });
+  await expect.element(rename).toBeVisible();
+  expect(menu.getByRole("menuitem").all()).toHaveLength(1);
+  await rename.click();
   const dialog = page.getByRole("dialog", { name: copy.chat.renameSession, exact: true });
   await expect.element(dialog.getByRole("textbox")).toHaveValue(RUNNING_PI);
   noStartOrResume(relay);
@@ -460,20 +484,22 @@ sceneTest("mobile", "手机导航中的会话重命名对话框", async () => {
 });
 
 sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线会话与已停止会话", async () => {
-  const relay = await mountApp("mobile", { slots: [RUNNING, STOPPED], studioSlots: [STUDIO_READY] });
+  const relay = await mountApp("mobile", {
+    slots: [{ ...RUNNING, created_at: 10 }, { ...STOPPED, session_name: RESUMED_PI, created_at: 20 }],
+    studioSlots: [{ ...STUDIO_READY, created_at: 30 }],
+  });
   const firstDrawer = await openMobileNavigation();
   await firstDrawer.getByTestId("chat-new").click();
   await expect.element(firstDrawer).not.toBeInTheDocument();
   relay.publishDiscovery();
   const drawer = await openMobileNavigation();
-  const online = drawer.getByRole("region", { name: copy.chat.onlineSessions });
-  const offline = drawer.getByRole("region", { name: copy.chat.offlineSessions });
+  const sessions = drawer.getByRole("region", { name: copy.chat.sessions, exact: true });
   for (const [project, computer] of [[DEMO_PROJECT, DEMO_MAC.nickname!], [STUDIO_PROJECT_NAME, STUDIO_MAC.nickname!]]) {
-    const row = online.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: project, exact: true }) });
+    const row = sessions.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: project, exact: true }) });
     await expect.element(row).toHaveAttribute("data-liveness", "online");
     await expect.element(row.getByRole("button", { name: project, exact: true })).toHaveAttribute("aria-description", computer);
   }
-  await expect.element(offline.getByTestId("chat-session-row")).toHaveAttribute("data-liveness", "stopped");
+  expect(sessions.getByTestId("chat-session-row").all().map(row => row.element().getAttribute("data-liveness"))).toEqual(["online", "stopped", "online"]);
   await captureScene("mobile-cross-device-navigation", { settleSelector: ".pwa-session-sheet" });
 });
 

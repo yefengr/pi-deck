@@ -7,7 +7,6 @@ import { SessionSheet } from "./session-sheet";
 import { PwaUiProvider } from "./pwa-ui-provider";
 import type { PwaDeviceRecord, PwaEndpointRecord } from "@/lib/pwa/db";
 import type { TimelineSessionSummary } from "@/lib/pwa/timeline-store";
-import { useBackgroundCompletionNotices } from "@/lib/pwa/use-background-completion-notices";
 import { renderPwa } from "@/test/browser/render";
 
 type Variant = "desktop" | "sheet" | "choose";
@@ -16,7 +15,6 @@ const device: PwaDeviceRecord = {
   relayUrl: "https://relay.example.test", pairedAt: "2026-01-01T00:00:00Z",
 };
 const devices = [device];
-const snapshotDeviceIds = [device.deviceId];
 const histories: TimelineSessionSummary[] = [
   { id: "latest", deviceId: device.deviceId, endpointId: "saved", sessionId: "latest-session", leafId: "latest-leaf", name: "Latest saved", preview: "", startedAt: 1, updatedAt: 20, eventCount: 1 },
   { id: "older", deviceId: device.deviceId, endpointId: "saved", sessionId: "older-session", leafId: "older-leaf", name: "Older saved", preview: "", startedAt: 1, updatedAt: 10, eventCount: 1 },
@@ -34,14 +32,14 @@ const finishedEndpoints = initialEndpoints.map(item => item.endpointId === "fini
 const restartedEndpoints = finishedEndpoints.map(item => item.endpointId === "restarted" ? { ...item, working: true } : item);
 const noop = () => {};
 
-/** 通过正式完成提醒 hook 驱动三种真实入口，避免测试夹具另造一套提醒语义。 */
+/** 旧端点展示组件只消费已完成集合；正式会话的已读判定由会话提醒测试覆盖。 */
 function SortHarness({ variant, endpoints }: { variant: Variant; endpoints: PwaEndpointRecord[] }) {
   const [activeEndpointId, setActiveEndpointId] = useState<string | null>(variant === "choose" ? null : "idle");
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
   const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
-  const viewingEndpoint = selectedHistoryId === null ? endpoints.find(item => item.endpointId === activeEndpointId) ?? null : null;
-  const { completedEndpointIds } = useBackgroundCompletionNotices({ devices, endpoints, snapshotDeviceIds, viewingEndpoint });
+  const completedEndpointIds = new Set(endpoints.filter(item => !item.working && (item.endpointId === "finished" || item.endpointId === "restarted")
+    && (selectedHistoryId !== null || item.endpointId !== activeEndpointId)).map(item => item.endpointId));
   const selectEndpoint = (id: string) => { setActiveEndpointId(id); setSelectedHistoryId(null); };
   const navigation: WorkspaceNavigationProps = {
     devices, endpoints, history: histories, activeDeviceId: device.id,

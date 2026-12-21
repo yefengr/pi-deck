@@ -6,39 +6,30 @@ import {
   type AttachmentMetadata, type ClientFrame, type MessageWithdrawDraft, type ServerFrame,
 } from '@pi-deck/protocol/session';
 import { AttachmentStore, AttachmentStoreError } from './attachments/store.js';
-import { AttachmentSourceResolver } from './files/attachment-source.js';
-import { collectPublications } from './files/publications.js';
-import { FileReaderRuntime, type FileScope } from './files/reader.js';
-import { resolveFileReference } from './files/reference.js';
+import { FileReaderRuntime } from './files/reader.js';
 import { attachmentContent, attachmentDisplayBlocks } from './timeline/attachment_content.js';
 import type { TimelineRuntime, TimelineStarted } from './timeline/runtime.js';
 
 type AttachRequest = Extract<ClientFrame, { type: `attachment_${string}` }>;
-type FileRequest = Extract<ClientFrame, { type: `file_${string}` }>;
 type Prompt = Extract<ClientFrame, { type: 'user_message' }>;
 
+export const CHANNEL_TTL_MS = 30 * 60_000;
+
 export function isAttachmentFrame(frame: ClientFrame): frame is AttachRequest { return frame.type.startsWith('attachment_'); }
-export function isFileFrame(frame: ClientFrame): frame is FileRequest { return frame.type.startsWith('file_'); }
 
 export class SessionResources {
-  private readonly runtimeId = randomUUID();
   private readonly uploads: AttachmentStore;
-  private readonly sources: AttachmentSourceResolver;
-  readonly files: FileReaderRuntime;
-  constructor(private readonly manager: SessionManager, root: string | undefined, timeline: TimelineRuntime,
-    private readonly channelValid: (id: string, owner: string) => boolean) {
-    this.uploads = new AttachmentStore({ runtimeId: this.runtimeId, ...(root ? { rootDir: root } : {}) });
-    this.sources = new AttachmentSourceResolver(root);
-    this.files = new FileReaderRuntime({
-      isCurrent: (scope) => scope.runtimeId === this.runtimeId && scope.sessionId === this.manager.getSessionId() && channelValid(scope.channelId, scope.ownerId),
-      resolve: (_scope, source) => {
-        if (source.kind === 'attachment') return this.sources.resolve(this.manager, source.id);
-        if (source.kind === 'reference') return resolveFileReference(timeline, this.manager, source.reference);
-        const publication = collectPublications(this.manager).get(source.id);
-        return publication ? { sourcePath: publication.sourcePath, fileName: publication.metadata.file_name, byteLength: publication.metadata.byte_length } : null;
-      },
-    });
+  // Worker 只保留发布前的同一套文件检查和句柄/并发限制；没有设备读原件的 scope。
+  private readonly publications = new FileReaderRuntime({ isCurrent: () => false, resolve: () => null });
+  constructor(private readonly manager: SessionManager, root: string | undefined,
+    private readonly channelValid: (id: string, owner: string) => boolean, activityChanged: () => void = () => {}) {
+    this.uploads = new AttachmentStore({ runtimeId: randomUUID(), ...(root ? { rootDir: root } : {}) },
+      { idleMs: CHANNEL_TTL_MS, changed: activityChanged });
   }
+
+  get uploadsBusy(): boolean { return this.uploads.receivingBusy; }
+
+  inspectForPublication(path: string) { return this.publications.inspectForPublication(path); }
 
   async attachment(frame: AttachRequest, ownerId: string): Promise<ServerFrame> {
     const common = { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id, session_id: frame.session_id };
@@ -70,11 +61,6 @@ export class SessionResources {
       return { ...base, type: 'attachment_error', ...(frame.type === 'attachment_discard' ? { attachment_id: frame.attachment_id } : { upload_id: frame.upload_id }),
         code: error.code, retryable: error.retryable };
     }
-  }
-
-  file(frame: FileRequest, ownerId: string): Promise<ServerFrame> {
-    const scope: FileScope = { ownerId, channelId: frame.channel_id, runtimeId: this.runtimeId, sessionId: frame.session_id, generation: 0 };
-    return this.files.handle(frame, scope);
   }
 
   private scope(ownerId: string, sessionId: string) {
@@ -131,6 +117,6 @@ export class SessionResources {
     return items.length ? { upload_scope: uploadScope, items } : undefined;
   }
 
-  async revoke(owner: string): Promise<void> { await Promise.all([this.uploads.cancelOwner(owner), this.files.cancelOwner(owner)]); }
-  async dispose(): Promise<void> { await Promise.all([this.uploads.dispose(), this.files.dispose()]); }
+  async revoke(owner: string): Promise<void> { await this.uploads.cancelOwner(owner); }
+  async dispose(): Promise<void> { await Promise.all([this.uploads.dispose(), this.publications.dispose()]); }
 }

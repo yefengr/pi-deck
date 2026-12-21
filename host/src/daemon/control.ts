@@ -2,6 +2,7 @@ import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, contro
 import { DeckError, type Slot, type Store } from './store.js';
 import { samePersistentIdentity } from './filesystem-identity.js';
 import { readSessionHistory, verifySessionHistory } from './worktree-history.js';
+import { readSessionResource } from './session-resources.js';
 import { pageSlots, readSlotCursor } from './slot-list.js';
 import type { Supervisor } from './supervisor.js';
 import { slotSummary } from './supervisor-journal.js';
@@ -11,6 +12,7 @@ import type { QuotaPush } from './provider-quota-subscriptions.js';
 export interface ControlContext {
   store: Store;
   supervisor: Supervisor;
+  agentDir: string;
   unavailableProjects: ReadonlySet<string>;
   accepting: () => boolean;
   projectLaunchBindings?: import('./project-launch-bindings.js').ProjectLaunchBindings;
@@ -36,7 +38,13 @@ async function listSlots(ctx: ControlContext, owner: string, request: Extract<Co
   const requested = request.slot_ids === undefined ? undefined : new Set(request.slot_ids);
   const settling = new Set<Promise<void>>();
   for (const slot of ctx.store.state.slots) {
-    if (slot.workspace?.kind !== 'worktree' || (requested && !requested.has(slot.slot_id))) continue;
+    if (requested && !requested.has(slot.slot_id)) continue;
+    // 端点在进入 stopping 时就已下线，退出结算时不会再给浏览器发一次移除通知。
+    if (slot.state === 'stopping') {
+      const stop = ctx.supervisor.pendingStop(slot);
+      if (stop) settling.add(stop);
+    }
+    if (slot.workspace?.kind !== 'worktree') continue;
     const cleanup = ctx.supervisor.worktrees.pendingCleanup(slot.workspace.root);
     if (cleanup) settling.add(cleanup);
   }
@@ -119,6 +127,12 @@ export async function executeControl(
         return { ...ok, type: 'list_projects_result', result: page(store.state.projects.map(({ project_id, name }) => ({ project_id, name })), (item) => item.project_id, request.cursor) };
       case 'list_slots':
         return { ...ok, type: 'list_slots_result', result: await listSlots(ctx, owner, request) };
+      case 'session_resource': {
+        const result = await readSessionResource(ctx, owner, request, signal, push);
+        const response = { ...ok, type: 'session_resource_result' as const, result };
+        if (!controlResponseFitsRelayFrame(response)) throw new DeckError('capacity');
+        return response;
+      }
       case 'read_session_history':
         return { ...ok, type: 'read_session_history_result', result: await readSessionHistory(ctx, owner, request, signal) };
       case 'verify_session_history':

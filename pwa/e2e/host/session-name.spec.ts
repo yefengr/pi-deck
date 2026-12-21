@@ -1,5 +1,5 @@
 import { expect, test } from "playwright/test";
-import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, sessionRows, startLiveSession, startWorld } from "./fixture";
+import { composer, desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, reply, sessionRows, startLiveSession, startWorld, stopFixtureSlot } from "./fixture";
 
 const DESKTOP = { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" as const };
 
@@ -25,6 +25,7 @@ test("改名写入 Pi 原生会话，停止后无缓存浏览器零 Worker 只�
     await firstMessageInput(page).fill("保留在新会话的草稿");
     await online.hover();
     await menu.click();
+    await expect(page.getByRole("menuitem")).toHaveText(["重命名会话"]);
     await page.getByRole("menuitem", { name: "重命名会话", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "重命名会话", exact: true });
     const input = dialog.getByRole("textbox");
@@ -60,10 +61,9 @@ test("改名写入 Pi 原生会话，停止后无缓存浏览器零 Worker 只�
     expect(world.inputs).toHaveLength(initialModelRequests + 1);
     await expect(online.getByRole("button", { name: lastName, exact: true })).toBeVisible();
 
-    await online.hover();
-    await menu.click();
-    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
-    await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
+    const [slot] = await world.cli("ps");
+    await stopFixtureSlot(world, slot);
+    expect((await world.cli("status")).active_workers).toBe(0);
     await first.close();
 
     await prepareContext(second, world);
@@ -72,8 +72,12 @@ test("改名写入 Pi 原生会话，停止后无缓存浏览器零 Worker 只�
     await pairPage(freshPage, world, freshWire);
     const stopped = sessionRows(desktopNavigation(freshPage), "stopped");
     await expect(stopped.getByRole("button", { name: lastName, exact: true })).toBeVisible();
-    await expect(stopped.getByRole("button", { name: "会话操作", exact: true })).toHaveCount(0);
+    await stopped.hover();
+    await stopped.getByRole("button", { name: "会话操作", exact: true }).click();
+    await expect(freshPage.getByRole("menuitem")).toHaveText(["重命名会话"]);
+    await freshPage.keyboard.press("Escape");
     await stopped.getByRole("button", { name: lastName, exact: true }).click();
+    await expect(composer(freshPage)).toBeEditable();
     await expect(freshPage.locator(".pwa-message-list")).toContainText("改名后继续对话");
     await expect(reply(freshPage)).toHaveCount(2);
     const requests = freshWire.sent.map(inner);

@@ -10,16 +10,15 @@ import { timelineAnchorDelta } from "./timeline-viewport-anchor";
 import type { TimelineViewport } from "./use-timeline-viewport";
 
 const RESTORE_SCREENS = 2;
-type Target = TimelinePreviewTarget & { runtimeInstanceId?: string };
 export type TimelinePreview = {
-  target: Target;
+  target: TimelinePreviewTarget;
   budget: HistoryReadBudget;
   events: TimelineEvent[] | Promise<TimelineEvent[]>;
   related?: Map<string, TimelineEvent>;
 };
 
 /** 淡出期只读取目标最近的一页；已经读完时，交接可同步取用，不先渲染空列表。 */
-export function readTimelinePreview(target: Target, mode: "live" | "history" = "live"): TimelinePreview {
+export function readTimelinePreview(target: TimelinePreviewTarget, mode: "live" | "history" = "live"): TimelinePreview {
   const budget = new HistoryReadBudget();
   const related = mode === "history" ? new Map<string, TimelineEvent>() : undefined;
   const events = cachedWindow(target, budget, related).catch(() => []);
@@ -36,7 +35,7 @@ type Connection = { loader: TimelineHistoryLoader; head: number; mismatch: () =>
 /** 重进只恢复最新连续段里的近处位置。已在屏幕上阅读的同一会话不受两屏限制。 */
 export class TimelineReadingWindow {
   readonly positions = new SessionPositionStore();
-  private target?: Target;
+  private target?: TimelinePreviewTarget;
   private landing?: Landing;
   private initialized = false;
   private previewVisible = false;
@@ -45,9 +44,14 @@ export class TimelineReadingWindow {
 
   constructor(private runtime: TimelineRuntime, private viewport: TimelineViewport, private setUncertain: (value: boolean) => void) {}
 
+  select(runtime: TimelineRuntime) {
+    this.leave();
+    this.runtime = runtime;
+  }
+
   private capture(events: TimelineEvent[]) {
     const position = this.viewport.captureSessionPosition();
-    return position && bookmark(position, events, this.target?.runtimeInstanceId, this.viewport.unreadGroups(), this.uncertain);
+    return position && bookmark(position, events, this.viewport.unreadGroups(), this.uncertain);
   }
 
   remember = () => {
@@ -85,10 +89,9 @@ export class TimelineReadingWindow {
     this.followed();
   };
 
-  preview(target: Target, events: TimelineEvent[]): TimelineRuntimeChange | null {
+  preview(target: TimelinePreviewTarget, events: TimelineEvent[]): TimelineRuntimeChange | null {
     if (!events.length) return null;
     const saved = this.positions.get(positionKey(target));
-    if (target.runtimeInstanceId && saved?.runtime && saved.runtime !== target.runtimeInstanceId) return null;
     const change = this.runtime.showPreview(target, events);
     if (!change) return null;
     this.target = target;
@@ -155,7 +158,7 @@ export class TimelineReadingWindow {
   finish() { this.restoring = this.previewVisible = false; this.initialized = true; }
 
   /** 停机只读回包只有证明当前本地末条后才能复用正在读的内容。连续时同步交接，避免提示行先消失一帧。 */
-  handoff(target: Target, view: ManagedHistoryView): ManagedHistoryView | Promise<ManagedHistoryView> {
+  handoff(target: TimelinePreviewTarget, view: ManagedHistoryView): ManagedHistoryView | Promise<ManagedHistoryView> {
     const tail = view.verifiedTail;
     if (!tail || !this.initialized || this.landing || !this.runtime.readOnlyView || !this.target || positionKey(this.target) !== positionKey(target)) return view;
     const local = continuousTail(orderedEvents(this.runtime.formalEvents()));
@@ -183,10 +186,10 @@ export class TimelineReadingWindow {
     return { ...view, latest: joined.length ? joined : latest, budget };
   }
 
-  history(target: Target, preserve: boolean) {
+  history(target: TimelinePreviewTarget, preserve: boolean, head?: number) {
     const saved = this.positions.get(positionKey(target));
     this.target = target;
-    if (saved && !saved.following && saved.anchorEvent) this.landing = { saved, preserve };
+    if (saved && !saved.following && saved.anchorEvent) this.landing = { saved, preserve, head };
     this.finish();
     return !!this.landing;
   }

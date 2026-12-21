@@ -1,7 +1,7 @@
 import { addAbortListener } from 'node:events';
 import {
   CONTROL_VERSION, QUOTA_SUBSCRIPTION_LEASE_MS, controlEventFitsRelayFrame,
-  type ControlEvent, type ProviderOperation, type ProviderResult,
+  type ControlEvent, type ProviderOperation, type ProviderQuotaEvent, type ProviderResult,
 } from '@pi-deck/protocol/control';
 import { DeckError } from './store.js';
 import type { ProviderQuotas, QuotaChange } from './provider-quota.js';
@@ -183,8 +183,8 @@ export class ProviderQuotaSubscriptions {
     entry.items = [];
   }
 
-  private send(entry: Subscription, update: ControlEvent['update']): Promise<boolean> {
-    const event: ControlEvent = {
+  private send(entry: Subscription, update: ProviderQuotaEvent['update']): Promise<boolean> {
+    const event: ProviderQuotaEvent = {
       type: 'provider_quota', control_version: CONTROL_VERSION, target_channel_id: entry.channel,
       subscription_id: entry.id, project_id: entry.project, group_id: entry.group,
       sequence: ++entry.sequence, update,

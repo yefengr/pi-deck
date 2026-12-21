@@ -1,7 +1,7 @@
 import { expect, test } from "playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inner, observeWire, pairPage, prepareContext, startEmptyLiveSession, startWorld } from "./fixture";
+import { inner, observeWire, pairPage, prepareContext, resourceFrame, startEmptyLiveSession, startWorld } from "./fixture";
 
 test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送", async ({ browser }) => {
   const world = await startWorld();
@@ -55,7 +55,7 @@ test("真实 PWA 上传并下载原件；扩展弹窗取消后会话仍可发送
     const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
     expect(download.suggestedFilename()).toBe(name);
     expect(readFileSync(await download.path())).toEqual(content);
-    expect(wire.sent.map(inner).filter(frame => frame?.type === "file_attachment_open" || frame?.type === "file_read")).toHaveLength(0);
+    expect(wire.sent.map(frame => resourceFrame(frame) ?? inner(frame)).filter(frame => frame?.type === "file_attachment_open" || frame?.type === "file_read")).toHaveLength(0);
     await save.press("Escape");
     await expect(reader).toHaveCount(0);
     expect(world.inputs).toHaveLength(inputBaseline + 1);

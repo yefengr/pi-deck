@@ -874,6 +874,40 @@ test("a local preview of the same session becomes the retained projection for an
   expect(runtime.previewing).toBe(false);
 });
 
+test.each([false, true])("a matching preview keeps original delivery semantics (Worker changed: %s)", changed => {
+  const runtime = new TimelineRuntime();
+  runtime.beginLive(scope, 10);
+  const unknown = runtime.sendUser("Original message")!.frame.client_request_id;
+  const failed = runtime.sendUser("Retryable failure")!.frame.client_request_id;
+  runtime.markDeliveryFailed(failed, "internal_error", true);
+
+  runtime.detachLive();
+  const other = { ...scope, endpointId: "other-endpoint", sessionId: "other-session" };
+  expect(runtime.prepareLive(other, 0).change.items).toEqual([]);
+  runtime.detachLive();
+  runtime.showPreview(previewTarget, numberedUserEvents(1, 10));
+  const returned = { ...scope, runtimeInstanceId: changed ? "next-runtime" : scope.runtimeInstanceId, channelId: "return-channel" };
+  const prepared = runtime.prepareLive(returned, 12);
+  expect(prepared).toMatchObject({ previewMatched: true, plan: { mode: "append", startSeq: 11 } });
+  const pending = runtime.pendingItems;
+  expect(pending).toHaveLength(2);
+  const original = pending.find(item => item.clientRequestId === unknown);
+  const failure = pending.find(item => item.clientRequestId === failed);
+  expect(original).toMatchObject({ text: "Original message", delivery: "unknown_delivery", scope });
+  expect(failure).toMatchObject({ text: "Retryable failure", delivery: "failed", scope });
+  if (changed) {
+    expect(original?.scopeInvalid).toBe(true);
+    expect(failure?.scopeInvalid).toBe(true);
+    expect(runtime.requestDeliveryStatus(unknown)).toBeNull();
+    expect(runtime.retryFailed(failed)).toBeNull();
+    return;
+  }
+  expect(original).not.toHaveProperty("scopeInvalid");
+  expect(failure).not.toHaveProperty("scopeInvalid");
+  expect(runtime.requestDeliveryStatus(unknown)?.frame).toMatchObject({ channel_id: returned.channelId, client_request_id: unknown });
+  expect(runtime.retryFailed(failed)?.frame).toMatchObject({ channel_id: returned.channelId, client_request_id: failed });
+});
+
 test("a local preview of another session is dropped before the new session loads", () => {
   const runtime = new TimelineRuntime();
   runtime.showPreview(previewTarget, numberedUserEvents(1, 10));

@@ -3,14 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
-  composer, desktopNavigation, finishPairing, firstMessageInput, firstMessageSend, inner, lostStartTimeout, observeWire, pairPage,
-  prepareContext, reply, seedReadOnlyHistory, selectSession, sessionRows, startLiveSession, startWorld, submitFirstMessage,
+  composer, desktopNavigation, finishPairing, firstMessageInput, firstMessageSend, inner, observeWire, pairPage,
+  prepareContext, reply, seedReadOnlyHistory, selectSession, sendMessage, sessionRows, startLiveSession, startWorld, stopFixtureSlot, submitFirstMessage,
   type Wire,
 } from "./fixture";
 
 const LOST_DRAFT = "真实本机正式消息";
 
-test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式会话、双标签、停止恢复、撤销", async ({ browser }) => {
+test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、正式会话、双标签、按需恢复、撤销", async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
   try {
@@ -37,7 +37,9 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatchObject({ control_version: 1, project_id: project.project_id });
     await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
-    await expect.poll(() => sent("get_operation_result").length, { timeout: lostStartTimeout }).toBe(1);
+    // 启动请求带完整工作树预算；用真实重连触发查账，不在 E2E 中等待整个启动预算。
+    wire.disconnect();
+    await expect.poll(() => sent("get_operation_result").length).toBe(1);
     await expect.poll(() => received("get_operation_result_result").map((frame) => ({ status: frame?.status, error: frame?.error, requestId: frame?.in_reply_to })))
       .toContainEqual(expect.objectContaining({ status: "ok", requestId: sent("get_operation_result")[0]?.request_id }));
     await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
@@ -99,16 +101,18 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
 
     const runEnds = () => received("timeline_event").filter((frame) => (frame?.event as { kind?: string })?.kind === "run_end");
     await expect.poll(() => runEnds().length).toBeGreaterThan(0);
-    await online.hover();
-    await online.getByRole("button", { name: "会话操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
+    await stopFixtureSlot(world, first);
     const stopped = sessionRows(nav, "stopped");
-    await expect.poll(async () => (await world.cli("status")).active_workers).toBe(0);
+    expect((await world.cli("status")).active_workers).toBe(0);
     await expect(stopped).toHaveCount(1);
-    expect(sent("stop_slot")).toEqual([expect.objectContaining({ slot_id: first.slot_id, runtime_instance_id: first.runtime_instance_id })]);
     await selectSession(stopped);
     await expect(reply(page)).toBeVisible();
-    await page.getByTestId("chat-resume").click();
+    const resumedPrompt = "明确发出才接回原会话";
+    await composer(page).fill(resumedPrompt);
+    await expect(sendMessage(page)).toBeEnabled();
+    expect(sent("resume_slot")).toHaveLength(0);
+    expect(sent("user_message")).toHaveLength(1);
+    await sendMessage(page).click();
     await expect.poll(async () => (await world.cli("status")).active_workers).toBe(1);
     const resumed = (await world.cli("ps"))[0];
     expect(resumed.slot_id).toBe(first.slot_id); expect(resumed.session_id).toBe(first.session_id);
@@ -116,14 +120,16 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     expect(sent("resume_slot")).toEqual([expect.objectContaining({ slot_id: first.slot_id, session_id: first.session_id })]);
     await expect(online).toHaveCount(1);
     await expect(nav.getByText(/待确认操作/)).toHaveCount(0);
-    await expect(composer(page)).toBeEnabled();
-    await expect.poll(() => received("session_history_chunk").some((frame) => frame?.session_id === resumed.session_id)).toBe(true);
-    await expect(reply(page)).toBeVisible();
-    expect(sent("user_message")).toHaveLength(1);
+    await expect(composer(page)).toBeEditable();
+    await expect(reply(page)).toHaveCount(2);
+    expect(sent("user_message")).toEqual([
+      expect.objectContaining({ session_id: first.session_id, text: LOST_DRAFT }),
+      expect.objectContaining({ session_id: first.session_id, text: resumedPrompt }),
+    ]);
 
     // 两个标签都在 A；只有发起新建的标签进入 B。旧槽位不能被覆盖或收到换代通知。
     await selectSession(secondOnline);
-    await expect(reply(second)).toBeVisible();
+    await expect(reply(second)).toHaveCount(2);
     const draft = "仅留在 A 的草稿";
     await composer(page).fill(draft);
     const before = wire.received.length;
@@ -147,28 +153,29 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await expect(second.locator(".pwa-message-list")).not.toContainText(LOST_DRAFT);
     expect(wire.received.slice(before).map(inner).filter((frame) => frame?.reason === "session_replaced")).toEqual([]);
 
-    // A 的未发送内容仍由原实例持有，允许继续投递；显式停止后会分配新的运行代。
-    await page.locator(".pwa-composer-send").click();
-    await expect(reply(page)).toHaveCount(2);
-    await expect(second.locator(".pwa-message-list")).not.toContainText(draft);
-    expect(sent("user_message").at(-1)).toMatchObject({ session_id: resumed.session_id, text: draft });
-    const rowA = online.filter({ hasText: LOST_DRAFT });
-    await rowA.hover();
-    await rowA.getByRole("button", { name: "会话操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
+    // A 换代不丢稿，不自动补发，也不影响第二标签的 B。
+    await stopFixtureSlot(world, resumed);
     await expect(stopped).toHaveCount(1);
-    await expect(page.getByTestId("chat-resume")).toBeEnabled();
-    await page.getByTestId("chat-resume").click();
+    await expect(composer(page)).toHaveValue(draft);
+    await expect(reply(page)).toHaveCount(2);
+    expect(sent("stop_slot")).toHaveLength(0);
+    expect(sent("resume_slot")).toHaveLength(1);
+    expect(sent("user_message")).toHaveLength(2);
+    await sendMessage(page).click();
     await expect(online).toHaveCount(2);
-    await expect(composer(page)).toBeEditable();
+    await expect(reply(page)).toHaveCount(3);
+    expect(sent("user_message").map((frame) => frame?.text)).toEqual([LOST_DRAFT, resumedPrompt, draft]);
+    expect(sent("user_message").at(-1)).toMatchObject({ session_id: resumed.session_id, text: draft });
+    await expect(second.locator(".pwa-message-list")).not.toContainText(draft);
     await expect(page.locator(".pwa-message-list")).toContainText(draft);
     await expect(page.locator(".pwa-message-list")).not.toContainText(promptB);
     await expect(second.locator(".pwa-message-list")).toContainText(promptB);
     await expect(composer(second)).toHaveValue("");
-    expect(await world.cli("ps")).toEqual(expect.arrayContaining([
-      expect.objectContaining({ slot_id: first.slot_id, session_id: first.session_id }),
-      expect.objectContaining({ slot_id: bSlot.slot_id, session_id: bSlot.session_id, runtime_instance_id: bSlot.runtime_instance_id }),
-    ]));
+    const current = await world.cli("ps");
+    const currentA = current.find((slot: { slot_id: string }) => slot.slot_id === first.slot_id);
+    expect(currentA).toMatchObject({ slot_id: first.slot_id, session_id: first.session_id });
+    expect(currentA.runtime_instance_id).not.toBe(resumed.runtime_instance_id);
+    expect(current).toContainEqual(expect.objectContaining({ slot_id: bSlot.slot_id, session_id: bSlot.session_id, runtime_instance_id: bSlot.runtime_instance_id }));
 
     // 模拟旧版留下的本地片段：同一 session_id 在别的槽位出现，不能赋予这份缓存恢复或发送能力。
     await seedReadOnlyHistory(page, world.device, first.slot_id, bSlot.session_id);
@@ -178,7 +185,6 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包只查询、正式�
     await expect(oldHistory).toHaveCount(1);
     await selectSession(oldHistory);
     await expect(page.locator(".pwa-message-list")).toContainText("本地只读回归样本");
-    await expect(page.getByTestId("chat-resume")).toHaveCount(0);
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
     await selectSession(online.filter({ hasText: promptB }));
     await expect.poll(() => received("session_ready").some((frame) => frame?.session_id === bSlot.session_id)).toBe(true);
@@ -284,16 +290,13 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 共享�
     // 在已停止会话的输入区提交，必须恢复原槽位和会话，再投递一条普通消息。
     const nav = desktopNavigation(page);
     const original = (await world.cli("ps"))[0];
-    const online = sessionRows(nav, "online");
-    await online.hover();
-    await online.getByRole("button", { name: "会话操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "停止实例", exact: true }).click();
+    await stopFixtureSlot(world, original);
     const stopped = sessionRows(nav, "stopped");
-    await expect(stopped).toHaveCount(1);
     await selectSession(stopped);
     await expect(stopped.locator(".pwa-chat-session-select")).toHaveAttribute("aria-current", "true");
     const resumedPrompt = "恢复原会话后的首条消息";
-    await submitFirstMessage(page, resumedPrompt);
+    await composer(page).fill(resumedPrompt);
+    await sendMessage(page).click();
     await expect.poll(() => senderMessages().map((message) => message?.text)).toEqual([firstPrompt, resumedPrompt]);
     const controlRequests = wire.sent.filter((frame) => frame.purpose === "control").map(inner);
     expect(controlRequests.filter((frame) => frame?.type === "resume_slot")).toEqual([
@@ -308,14 +311,14 @@ test("真实 Host：首条消息握手后只发一次，独立双 Owner 共享�
   } finally { await Promise.all(contexts.map((context) => context.close())); await world.cleanup(); }
 });
 
-test("真实 Host：冷启动首条直接在途，顶栏停止即时保留对话并在确认后恢复", async ({ browser }) => {
+test("真实 Host：冷启动首条直接在途，停机保留对话，普通发送才携附件恢复原会话", async ({ browser }) => {
   const world = await startWorld();
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
   try {
     await world.cli("project", "add", world.project);
     await world.host(); await world.online(); await prepareContext(context, world);
     const page = await context.newPage();
-    const wire = await observeWire(page, world, { holdStopResult: true });
+    const wire = await observeWire(page, world);
     await pairPage(page, world, wire);
     const main = page.getByRole("main");
     await expect(main.getByRole("heading", { name: "开始新会话", exact: true })).toBeVisible();
@@ -351,37 +354,46 @@ test("真实 Host：冷启动首条直接在途，顶栏停止即时保留对话
     const topbar = main.locator(".pwa-title-bar");
     const status = topbar.getByRole("button", { name: "会话状态", exact: true });
     await expect(status).toBeVisible();
-    await main.evaluate((node) => {
-      const watch = new MutationObserver(() => {
-        if (node.textContent?.includes("状态未更新") || node.querySelector('[placeholder="无法发送消息"]')) {
-          node.setAttribute("data-test-stop-flash", "true");
-        }
-      });
-      watch.observe(node, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["placeholder"] });
-    });
-    await topbar.getByRole("button", { name: "停止实例", exact: true }).click();
-    await expect(topbar.locator(".pwa-title-bar-heading").getByText("已停止", { exact: true })).toBeVisible();
-    await expect(status).toHaveCount(0);
-    await expect(page.getByTestId("chat-resume")).toBeDisabled();
-    await expect(firstMessageInput(page)).toHaveAttribute("placeholder", "向 Pi 发送消息…");
-    await expect(reply(page)).toBeVisible();
-    expect(sent("stop_slot")).toEqual([expect.objectContaining({ slot_id: original.slot_id, runtime_instance_id: original.runtime_instance_id })]);
-    await expect.poll(() => received("stop_slot_result")).toEqual([expect.objectContaining({ status: "ok" })]);
-    await expect(page.getByTestId("chat-resume")).toBeDisabled();
-    wire.releaseStopResult();
-    await expect(page.getByTestId("chat-resume")).toBeEnabled();
-    await expect(status).toHaveCount(0);
-    expect(await main.getAttribute("data-test-stop-flash")).toBeNull();
-    await page.getByTestId("chat-resume").click();
+    const instanceControls = topbar.getByRole("button", { name: /会话操作|停止实例|恢复会话/ });
+    await expect(instanceControls).toHaveCount(0);
+    await stopFixtureSlot(world, original);
     await expect(composer(page)).toBeEditable();
+    await expect(instanceControls).toHaveCount(0);
+    await expect(firstMessageInput(page)).toHaveCount(0);
     await expect(reply(page)).toBeVisible();
+
     const followup = "恢复后继续原会话";
+    const fileName = "resume-attachment.txt";
+    const content = Buffer.from("停止时所选的附件原件\n");
     await composer(page).fill(followup);
-    await main.locator(".pwa-composer-send").click();
+    await main.locator("input[type=file][multiple]").setInputFiles({ name: fileName, mimeType: "text/plain", buffer: content });
+    await expect(main.getByRole("group", { name: fileName, exact: true })).toBeVisible();
+    await expect(sendMessage(page)).toBeEnabled();
+    expect((await world.cli("status")).active_workers).toBe(0);
+    expect(sent("resume_slot")).toHaveLength(0);
+    expect(sent("attachment_begin")).toHaveLength(0);
+    expect(sent("user_message")).toHaveLength(1);
+
+    await sendMessage(page).click();
     await expect(reply(page)).toHaveCount(2);
+    await expect(main.locator(".pwa-user-row:not(.pwa-pending) .pwa-attachment-card").filter({ hasText: fileName })).toBeVisible();
+    expect(sent("start_slot")).toHaveLength(1);
+    expect(sent("stop_slot")).toHaveLength(0);
     expect(sent("resume_slot")).toEqual([expect.objectContaining({ slot_id: original.slot_id, session_id: original.session_id })]);
-    expect(sent("user_message").map((frame) => frame?.text)).toEqual([prompt, followup]);
+    expect(sent("attachment_begin")).toEqual([expect.objectContaining({ session_id: original.session_id,
+      file_name: fileName, byte_length: content.length, sha256: createHash("sha256").update(content).digest("hex") })]);
+    const complete = received("attachment_state").find(frame => frame?.status === "complete");
+    expect(complete?.attachment).toMatchObject({ attachment_id: expect.any(String), file_name: fileName });
+    expect(sent("user_message")).toEqual([
+      expect.objectContaining({ text: prompt }),
+      expect.objectContaining({ session_id: original.session_id, text: followup,
+        attachment_ids: [(complete?.attachment as { attachment_id: string }).attachment_id] }),
+    ]);
+    const [resumed] = await world.cli("ps");
+    expect(resumed).toMatchObject({ slot_id: original.slot_id, session_id: original.session_id });
+    expect(resumed.runtime_instance_id).not.toBe(original.runtime_instance_id);
     expect(world.inputs).toHaveLength(2);
+    expect(world.inputs[1].text).toContain(fileName);
   } finally { await context.close(); await world.cleanup(); }
 });
 
@@ -436,7 +448,6 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     await expect(sheet).not.toBeVisible();
     await expect(trigger.getByTitle("状态未知，禁止恢复", { exact: true })).toBeVisible();
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
-    await expect(page.getByTestId("chat-resume")).toHaveCount(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot")).toHaveLength(0);
     await page.screenshot({ path: "test-results/host/mobile.png", fullPage: true });
@@ -621,6 +632,7 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await expect(timeline.getByText(secondPrompt, { exact: true })).toBeVisible();
     await expect(attachment).toBeVisible();
     await expect(timeline.getByText(firstPrompt, { exact: true })).toHaveCount(0);
+    expect(wire.sent.filter(frame => inner(frame)?.type === "session_hello").map(frame => frame.device_id)).toEqual([world.device, peer.device]);
     await computers.click();
     await firstComputer.click();
     await expect(online).toHaveCount(1);
