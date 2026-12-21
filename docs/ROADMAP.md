@@ -3,7 +3,7 @@
 本文是 Pi Deck **已确认开发事项的唯一项目级状态来源**。候选事项见 [BACKLOG](BACKLOG.md)，详细实施步骤与验收标准见对应的活跃或归档方案，系统基线见 [ARCHITECTURE](ARCHITECTURE.md)。
 
 > 状态枚举：`待开始` · `进行中` · `阻塞` · `已完成` · `已取消`
-> 更新日期：2026-12-21（仓库基线：Host `0.16.0` / PWA `0.0.83` / Pi SDK `1.10.0`）
+> 更新日期：2026-12-21（仓库基线：Host `0.17.0` / PWA `0.0.84` / Pi SDK `1.10.0`）
 >
 > **产品定位与收敛阶段**：Pi Deck 定位为**基于 Pi 的简洁、可控、跨电脑 Agent 主力图形端**（桌面支持独立应用形态，平等接入本机与远程电脑，兼容手机）。保持克制与专注，只做 Agent 交互本身，**不做** Git 管理、文本编辑、文件树浏览、内置终端或全能 IDE。当前已基本达成替代终端的目标，正式进入**收敛与长期维护期**：完成下表收口项后原则上封板，不再追平 Pi TUI 全功能或对标 Codex 持续扩张。
 >
@@ -19,7 +19,6 @@
 | W34 | 会话切换、实时连接与 Worker 生命周期 | P1 | 待开始 | [专项方案](plans/active/20261221-session-lifecycle.md)：切换会话只换视图，已连接会话继续同步；文件与工具详情由 Host Daemon 统一提供，Worker 按需恢复、连续安全空闲 30 分钟后回收，支持同一工作树提前交接 |
 | W27 | MP4 视频播放 | P1 | 待开始 | 在 W25 确定的桌面与窄屏预览布局下，支持用户直接播放 MP4 视频；浏览器无法解码时仍可下载原件 |
 | W30 | 品牌改名与整体迁移 | P1 | 待开始 | 确定新名称及迁移范围，在消息推送、Stitch 优化和桌面打包前完成配套改名，保留原生会话、配对与授权数据（候选名见下） |
-| W31 | PWA 消息与附件体验专项 | P1 | 待开始 | [专项方案](plans/active/20261220-pwa-message-attachments.md)：统一气泡下方的撤回编辑与复制、预览内下载、原件本地缓存及逐件上传反馈，支持上传时编辑下一条草稿；排队与跨端操作的授权边界在实施前确认 |
 | W23 | 消息推送通知（桌面原生 + 手机锁屏） | P1 | 待开始 | Agent 回复完成或异常时向桌面与手机锁屏推送脱敏提醒，点击直达对应会话；具体技术方案实施前确定 |
 | W28 | 使用 Stitch 全局优化界面与布局 | P2 | 待开始 | 将桌面端与移动端的脱敏界面截图上传至 Stitch，评审并落实布局比例、视觉层级和控件反馈的改进，保持整体风格轻盈克制 |
 | W32 | 工具调用视觉层级优化 | P2 | 待开始 | 沿用 W28 的视觉规则，用同一组调用记录对比桌面与窄屏的字体、图标和连接线，让用户容易看清操作对象，区分运行中、已完成和异常状态 |
@@ -43,10 +42,10 @@
 
 | 编号 | 事项 | 状态 | 取消原因 |
 | --- | --- | --- | --- |
-| B1 | 非阻塞扩展反馈 | 已取消 | 保持界面简洁可控，不再追平 TUI 扩展状态条、Widget 与通知展示（原方案见 [对齐指南](plans/active/20261203-pi-parity-guide.md#b1-非阻塞扩展反馈notify--setstatus--setwidget--setworkingmessage)） |
-| B2 | 阻塞式扩展交互 | 已取消 | 收敛边界，继续通过 `safeUi()` 安全取消并提示，不建设远程弹窗交互（原方案见 [对齐指南](plans/active/20261203-pi-parity-guide.md#b2-阻塞式扩展交互弹窗select--confirm--input--editor)） |
-| C1 | 会话树查看、分支切换与分叉 | 已取消 | 已有消息撤回编辑（W18）与独立新会话，不做重型树状分支管理界面（原方案见 [对齐指南](plans/active/20261203-pi-parity-guide.md#c1-会话树查看与分支切换treeforkclone)） |
-| C2b | 授权项目下终端 Pi 会话的浏览与接管 | 已取消 | Pi Deck 已作为主力图形端替代终端，不再建设终端会话扫描与接管（原方案见 [对齐指南](plans/active/20261203-pi-parity-guide.md#c2b-终端会话浏览与接管)） |
+| B1 | 非阻塞扩展反馈 | 已取消 | 保持界面简洁可控，不再追平 TUI 扩展状态条、Widget 与通知展示（原方案见 [对齐指南](plans/completed/20261203-pi-parity-guide.md#b1-非阻塞扩展反馈notify--setstatus--setwidget--setworkingmessage)） |
+| B2 | 阻塞式扩展交互 | 已取消 | 收敛边界，继续通过 `safeUi()` 安全取消并提示，不建设远程弹窗交互（原方案见 [对齐指南](plans/completed/20261203-pi-parity-guide.md#b2-阻塞式扩展交互弹窗select--confirm--input--editor)） |
+| C1 | 会话树查看、分支切换与分叉 | 已取消 | 已有消息撤回编辑（W18）与独立新会话，不做重型树状分支管理界面（原方案见 [对齐指南](plans/completed/20261203-pi-parity-guide.md#c1-会话树查看与分支切换treeforkclone)） |
+| C2b | 授权项目下终端 Pi 会话的浏览与接管 | 已取消 | Pi Deck 已作为主力图形端替代终端，不再建设终端会话扫描与接管（原方案见 [对齐指南](plans/completed/20261203-pi-parity-guide.md#c2b-终端会话浏览与接管)） |
 | W33 | 统一会话实例的启动与停止流程 | 已取消 | 按需恢复和自动回收直接复用 Host 现有启停流程，不单独重构（[原方案归档](plans/completed/20261221-host-session-lifecycle.md)） |
 
 ## 已完成基线里程碑
@@ -67,8 +66,8 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | 编号 | 阶段 | 事项 | 优先级 | 状态 | 详细方案 |
 | --- | --- | --- | --- | --- | --- |
 | A1 | 阶段 A | 命令发现、`/` 补全与自定义压缩指令 | P0 | 已完成 | [归档方案](plans/completed/20261203-a1-commands-and-compact.md) · [PR #5](https://github.com/yefengr/pi-deck/pull/5) |
-| A2 | 阶段 A | 模型可用思考级别约束与自动重试可见性 | P0 | 已完成 | [对齐指南（A2）](plans/active/20261203-pi-parity-guide.md#a2-模型可用思考级别约束与自动重试可见性) · [PR #7](https://github.com/yefengr/pi-deck/pull/7) |
-| A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 已完成 | [对齐指南（A3）](plans/active/20261203-pi-parity-guide.md#a3-会话命名name与热重载reload) · [首条正文或委派标题自动命名](../host/README.md#会话名称) |
+| A2 | 阶段 A | 模型可用思考级别约束与自动重试可见性 | P0 | 已完成 | [对齐指南（A2）](plans/completed/20261203-pi-parity-guide.md#a2-模型可用思考级别约束与自动重试可见性) · [PR #7](https://github.com/yefengr/pi-deck/pull/7) |
+| A3 | 阶段 A | 会话命名（`/name`）与热重载（`/reload`） | P0 | 已完成 | [对齐指南（A3）](plans/completed/20261203-pi-parity-guide.md#a3-会话命名name与热重载reload) · [首条正文或委派标题自动命名](../host/README.md#会话名称) |
 | B3 | 阶段 B | 通用宿主生命周期接入与工作树闭环 | P1 | 已完成 | [归档方案](plans/completed/20261211-host-lifecycle-workspaces.md) |
 | B4 | 阶段 B | 工作树与独立会话：统一创建、受管独占、安全清理及移除后只读回查 | P1 | 已完成 | [归档方案](plans/completed/20261213-worktree-independent-sessions.md) · [配套切换](DEPLOYMENT.md#工作区生命周期配套切换) |
 
@@ -88,10 +87,10 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W8 | PWA / Host | 会话清单在线优先排序与在线历史去重 | P1 | 已完成 | [归档方案](plans/completed/20261210-session-list-pagination.md) |
 | W10 | PWA | 会话视觉节奏与紧凑操作入口（视觉行与点击区分离、排队数字圆形按钮） | P2 | 已完成 | [归档方案](plans/completed/20261211-pwa-conversation-visual-rhythm.md) |
 | W11 | PWA | 会话附属行与正文同高（组头前景反馈、行内复制点击区） | P2 | 已完成 | [归档方案](plans/completed/20261211-pwa-timeline-line-height-unification.md) |
-| W12 | PWA / Host / 扩展 | 供应商与账号管理、新会话预选和按会话切组 | P1 | 已完成 | [归档方案](plans/completed/20261214-provider-manager.md) · [配套切换](DEPLOYMENT.md#供应商管理配套切换)；后续 [模型分组 V4（PR #72）](https://github.com/yefengr/pi-deck/pull/72) 支持[同组混用订阅模型与 API 模型](reference/protocol-v3.md#供应商管理与会话选择)，每个模型 ID 只绑定一条线路 |
-| C2a | PWA / Host / 协议 | 已停止受管会话按需分页回查，无需启动 Worker | P0 | 已完成 | [只读回查与验收记录](plans/active/20261203-pi-parity-guide.md#c2a-受管会话只读回查) |
-| W13 | PWA / Host | 会话体验返修与回归验收 | P1 | 已完成 | [会话返回、历史、首屏、附件与操作体验](plans/active/20261213-pwa-session-experience.md) |
-| W14 | PWA / Host / 协议 | 统一新建入口，移除 Deck `/new`，保留扩展迁移与存量历史 | P0 | 已完成 | [会话体验前置批](plans/active/20261213-pwa-session-experience.md#前置批统一新建入口) |
+| W12 | PWA / Host / 扩展 | 供应商与账号管理、新会话预选和按会话切组 | P1 | 已完成 | [归档方案](plans/completed/20261214-provider-manager.md) · [配套切换](DEPLOYMENT.md#供应商管理配套切换)；后续[模型分组 V4](plans/completed/20261217-model-groups.md)（[PR #72](https://github.com/yefengr/pi-deck/pull/72)）支持[同组混用订阅模型与 API 模型](reference/protocol-v3.md#供应商管理与会话选择)，每个模型 ID 只绑定一条线路 |
+| C2a | PWA / Host / 协议 | 已停止受管会话按需分页回查，无需启动 Worker | P0 | 已完成 | [只读回查与验收记录](plans/completed/20261203-pi-parity-guide.md#c2a-受管会话只读回查) |
+| W13 | PWA / Host | 会话体验返修与回归验收 | P1 | 已完成 | [会话返回、历史、首屏、附件与操作体验](plans/completed/20261213-pwa-session-experience.md#本轮验收记录)；iOS 主屏真机与读屏待补验 |
+| W14 | PWA / Host / 协议 | 统一新建入口，移除 Deck `/new`，保留扩展迁移与存量历史 | P0 | 已完成 | [会话体验前置批](plans/completed/20261213-pwa-session-experience.md#前置批统一新建入口) |
 | W15 | PWA / Host / 协议 | 供应商额度后台刷新与 PWA 实时展示 | P1 | 已完成 | [归档方案与验收记录](plans/completed/20261218-provider-quota.md) · [配套切换](DEPLOYMENT.md#供应商管理配套切换) |
 | W16 | PWA | 新建会话首条消息可靠交接与原会话重试 | P1 | 已完成 | [归档方案与验收记录](plans/completed/20261218-pwa-first-message.md) · [部署与上线记录](DEPLOYMENT.md#首条消息交接与原会话重试) |
 | W17 | PWA / Host | 切模型后的过程组闪烁修复 | P1 | 已完成 | [关联修复、完整工具身份与验证记录](plans/completed/20261218-model-switch-process-flicker.md) · [PR #78](https://github.com/yefengr/pi-deck/pull/78) 已合入 `main`，保留现有 300ms 展示时长 |
@@ -99,7 +98,8 @@ B3 提供通用宿主生命周期。Deck 内置工作树工具按 B4 使用独�
 | W19 | Host | Host 重启后的会话恢复 | P0 | 已完成 | [自动恢复与本地验收记录](plans/completed/20261220-host-session-recovery.md#6-本地验收记录)，正常或异常重启后安全重开未主动停止的非空会话，不续跑任务；已通过完整 macOS 验证和本机服务重启实测；[PR #84](https://github.com/yefengr/pi-deck/pull/84) |
 | W20 | PWA / Host / 协议 | 会话文件路径直达预览与默认路径输出 | P1 | 已完成 | [方案与本地验收记录](plans/completed/20261219-session-file-references.md#五本地验收记录)，在线会话按需打开助手正文中的 Markdown 文件链接，重开读取最新内容；[配套切换](DEPLOYMENT.md#会话文件链接) |
 | W21 | PWA | 移除工具最短 300ms 展示期 | P2 | 已完成 | [工具结果原位接管](DESIGN.md#组件规则)，保留 120ms 新行间隔、正文收尾和排队交接；空闲时间计入行间隔，组头文字不叠加显示 |
-| W26 | PWA / Host / 协议 | 会话列表与切换稳定性专项 | P1 | 已完成 | [Host 分页](reference/protocol-v3.md#5-控制内层)与列表按 Pi 原始创建时间组内倒序；正常动效下验证双向切换、快速改选、窄屏抽屉和工具摘要，已就绪的缓存正文与标题同步接管，菜单及状态卡稳定 |
+| W26 | PWA / Host / 协议 | 会话列表与切换稳定性专项 | P1 | 已完成 | [Host 分页](reference/protocol-v3.md#5-控制内层)与列表按 Pi 原始创建时间组内倒序；正常动效下验证双向切换、快速改选、窄屏抽屉和工具摘要，已就绪的缓存正文与标题同步接管，菜单及状态卡稳定。后续[桌面会话状态卡常驻与折叠](plans/completed/20261221-pwa-session-status-card.md)由 [PR #88](https://github.com/yefengr/pi-deck/pull/88) 交付 |
+| W31 | PWA / Host / 协议 | PWA 消息与附件体验专项 | P1 | 已完成 | [消息与附件](plans/completed/20261220-pwa-message-attachments.md)：气泡操作、预览与原件缓存、引用版本核验、逐件上传与下一条草稿；[Host 执行归属与共享队列](plans/completed/20261221-host-execution-ownership.md)：同一会话的授权端可查看、撤回和插队，私有回执仍隔离。见 [PR #89](https://github.com/yefengr/pi-deck/pull/89) · [配套切换](DEPLOYMENT.md#host-执行归属与共享队列) |
 
 ## 状态流转约定
 

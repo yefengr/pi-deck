@@ -1,6 +1,6 @@
 # Pi Deck 模型分组增强实施方案
 
-> 2026-12-17 · 供产品评审和后续实施使用。本文记录目标与验收条件，不代表功能已经上线。项目排期以 [ROADMAP](../../ROADMAP.md) 为准。现行行为见 [供应商与会话分组](../../ARCHITECTURE.md#34-供应商与会话分组)、[供应商管理与会话选择](../../reference/protocol-v3.md#供应商管理与会话选择) 和 [W12 归档方案](../completed/20261214-provider-manager.md)。
+> 2026-12-17 · [W12](20261214-provider-manager.md) 后续增强，由 [PR #72](https://github.com/yefengr/pi-deck/pull/72) 交付。本文保留首版决策；额度查询和失败提示（决策 12、17）由 [W15](20261218-provider-quota.md) 更新。项目状态见 [ROADMAP](../../ROADMAP.md#已交付的-pwa-工作区功能)，现行行为见[架构](../../ARCHITECTURE.md#34-供应商与会话分组)和[协议](../../reference/protocol-v3.md#供应商管理与会话选择)。
 
 ## 用户要完成的事
 
@@ -107,7 +107,7 @@
 
 ### 20　沿用工作树式内置架构
 
-参考 [工作树的内置方式](../completed/20261213-worktree-independent-sessions.md) 与 [当前 Host 装配](../../../host/src/worker/runtime.ts)。安装 Deck 即可使用，无需额外安装终端扩展。分组、供应商和账号仍按 Pi 配置根共享；**项目默认只在 Deck 内共享**，二者不是同一份设置。
+参考 [工作树的内置方式](20261213-worktree-independent-sessions.md) 与 [当前 Host 装配](../../../host/src/worker/runtime.ts)。安装 Deck 即可使用，无需额外安装终端扩展。分组、供应商和账号仍按 Pi 配置根共享；**项目默认只在 Deck 内共享**，二者不是同一份设置。
 
 | 责任方 | 目标职责 |
 | --- | --- |
