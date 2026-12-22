@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   controlErrorCodeSchema, worktreeSummarySchema, type ControlRequest, type WorktreeRemoval, type WorktreeSummary,
 } from '@pi-deck/protocol/control';
+import { WORKTREE_OPERATION_TIMEOUT_MS, WORKTREE_REMOVE_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { PersistentIdentities } from './filesystem-identity.js';
 import { DeckError, type Project, type Slot, type Store } from './store.js';
 import type { Workspace, WorktreeOperation } from './store-types.js';
@@ -16,7 +17,6 @@ export type WorktreeWrite = Extract<ControlRequest, { type: 'create_worktree' | 
 export type ManagedWorktreeActor = { ownerId: string; signal: AbortSignal; check(projectId: string): Project };
 type Actor = string | ManagedWorktreeActor;
 type Cleanup = { slot: Slot; stop: () => Promise<void> };
-const OPERATION_TIMEOUT = 90_000;
 
 /** Git 的实际状态来自共享包；这里仅维护 Host 的授权、实例占用和会话关联。 */
 export class WorktreeService {
@@ -117,7 +117,8 @@ export class WorktreeService {
     const owner = typeof actor === 'string' ? actor : actor.ownerId;
     const { type, request_id: requestId, project_id: projectId, channel_id: _channel, ...body } = request;
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(OPERATION_TIMEOUT), ...(abort ? [abort] : [])]);
+    const timeout = type === 'remove_worktree' ? WORKTREE_REMOVE_TIMEOUT_MS : WORKTREE_OPERATION_TIMEOUT_MS;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout), ...(abort ? [abort] : [])]);
     const project = this.guard(projectId, actor, signal);
     const params = createHash('sha256').update(JSON.stringify([projectId, body])).digest('hex');
     const matches = (item: { ownerId: string; requestId: string }) => item.ownerId === owner && item.requestId === requestId;

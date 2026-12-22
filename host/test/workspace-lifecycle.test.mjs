@@ -91,6 +91,34 @@ test('工作树请求超时后通知主机，离开回合前撤销未等待的�
   assert.deepEqual(w.messages, ['list', 'worktree_cancel', 'list', 'worktree_cancel']);
 });
 
+for (const [action, budget, request] of [
+  ['create', 225_000, { action: 'create', name: 'test', mode: 'new-branch', branch: 'topic/test', task: 'test' }],
+  ['remove', 165_000, { action: 'remove', worktreeId: '1'.repeat(64), confirmed: true }],
+]) {
+  for (const reply of [true, false]) {
+    test(`工作树 ${action} 的 ${budget / 1000} 秒预算${reply ? '可接收临界回包' : '到期才取消'}`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const w = lifecycle();
+      await w.workspace.run(w.turn, async () => {
+        const pending = w.request(request);
+        const message = await w.entered.promise;
+        t.mock.timers.tick(budget - 1);
+        assert.deepEqual(w.messages, [action]);
+        if (reply) {
+          w.workspace.replyWorktree({ id: message.id, text: 'OK' });
+          assert.deepEqual(await pending, { text: 'OK', details: undefined });
+          t.mock.timers.tick(1);
+          assert.deepEqual(w.messages, [action]);
+        } else {
+          t.mock.timers.tick(1);
+          await assert.rejects(pending, /未收到/);
+          assert.deepEqual(w.messages, [action, 'worktree_cancel']);
+        }
+      });
+    });
+  }
+}
+
 test('SDK 钩子尚未结算时超时只触发受控停止，不提前解锁或撤销目标预留', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = lifecycle();

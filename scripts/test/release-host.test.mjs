@@ -14,6 +14,8 @@ const ENTRY = 'dist/packed/cli/main.js';
 const PID = 501;
 const NEW_PID = 502;
 const DOCTOR = { identity_ok: true, node_ok: true, node_path_ok: true, sdk_ok: true, git_ok: true, sh_ok: true };
+const OLD_PLIST = '<key>ExitTimeOut</key>\n<integer>20</integer>\n<key>KeepAlive</key>\n<true/>';
+const NEW_PLIST = OLD_PLIST.replace('<integer>20</integer>', '<integer>70</integer>');
 
 async function packageAt(pkg, version) {
   const cli = join(pkg, ENTRY);
@@ -51,7 +53,7 @@ async function fixture(t, { loaded = true } = {}) {
   await symlink(npmScript, npm);
   await symlink(join(pkg, ENTRY), join(prefix, 'bin', 'pi-deck'));
   await writeFile(archive, 'fake archive');
-  await writeFile(plist, 'fake plist');
+  await writeFile(plist, OLD_PLIST);
   await writeFile(join(root, 'identity.json'), 'fixture identity, never print');
   await writeFile(join(root, 'worker-env.json'), '{}');
   await writeFile(join(root, 'lock.db'), '');
@@ -115,7 +117,11 @@ async function fixture(t, { loaded = true } = {}) {
       assert.ok(args[1].startsWith(`${home}/`) && args[1].endsWith(ENTRY));
       const cmd = args.slice(2).join(' ');
       if (cmd === '--help') return 'fake CLI help';
-      if (cmd === 'service status') return JSON.stringify({ installed: true, loaded: f.loaded, ...(f.nowPid ? { pid: f.nowPid } : {}) });
+      assert.equal(options.timeout, cmd === 'service stop' ? 90_000 : 30_000);
+      if (cmd === 'service status') {
+        if (await f.version() === OLD) assert.equal(await readFile(plist, 'utf8'), OLD_PLIST, '旧 CLI 只认领原安装格式');
+        return JSON.stringify({ installed: true, loaded: f.loaded, ...(f.nowPid ? { pid: f.nowPid } : {}) });
+      }
       if (cmd === 'status') {
         return JSON.stringify({ host_running: f.loaded, relay_online: f.loaded && f.relayOnline,
           active_workers: f.loaded ? state.slots.filter((slot) => slot.state === 'ready').length : 0,
@@ -135,10 +141,12 @@ async function fixture(t, { loaded = true } = {}) {
         assert.equal(f.loaded, false);
         assert.equal(await f.version(), VERSION);
         f.calls.push('install');
+        await writeFile(plist, NEW_PLIST);
         await f.onInstall();
         return '{"installed":true}';
       }
       if (cmd === 'service start') {
+        assert.equal(await readFile(plist, 'utf8'), await f.version() === OLD ? OLD_PLIST : NEW_PLIST);
         f.calls.push(`start:${await f.version()}`);
         f.loaded = true;
         f.nowPid = NEW_PID;
@@ -165,6 +173,8 @@ for (const loaded of [true, false]) {
     });
     assert.deepEqual(f.calls, ['prepare', ...(loaded ? ['stop'] : []), 'backup:.pi-deck', `backup:${LABEL}.plist`, 'backup:sessions', 'install', 'activate', `start:${VERSION}`]);
     const backup = await f.backup();
+    assert.equal(await readFile(f.plist, 'utf8'), NEW_PLIST);
+    assert.equal(await readFile(join(backup, `${LABEL}.plist`), 'utf8'), OLD_PLIST);
     assert.equal(await readFile(join(backup, 'sessions', 'original.jsonl'), 'utf8'), 'original session content');
     assert.equal(await readFile(join(backup, 'host', 'state.json'), 'utf8'), JSON.stringify(f.state));
     assert.equal(JSON.parse(await readFile(join(backup, 'package', 'package.json'), 'utf8')).version, OLD);
@@ -252,7 +262,20 @@ test('离线备份或安装失败先核对状态，再安全恢复已在线旧�
   await assert.rejects(install.switch(), /安装新版失败.*已恢复旧 Host/);
   assert.equal(install.calls.at(-1), `start:${OLD}`);
   assert.equal(await install.version(), OLD);
+  assert.equal(await readFile(install.plist, 'utf8'), OLD_PLIST, '安装写入新期限后失败，回退须还原旧服务配置');
   assert.ok(!install.calls.includes('activate'));
+});
+
+test('离线备份时退出期限被并发改动也不接受为原配置，不覆盖现场', async t => {
+  const f = await fixture(t);
+  f.onCopy = async () => {
+    if (f.calls.at(-1) === `backup:${LABEL}.plist`) await writeFile(f.plist, NEW_PLIST);
+  };
+  await assert.rejects(f.switch(), /离线备份失败.*未确认旧 Host 恢复/);
+  assert.equal(await readFile(f.plist, 'utf8'), NEW_PLIST);
+  assert.equal(await f.version(), OLD);
+  assert.ok(!f.calls.includes('install'));
+  assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('start:')));
 });
 
 test('安装失败且授权已变化时，不覆盖登记或启动不确定版本', async (t) => {
@@ -266,6 +289,17 @@ test('安装失败且授权已变化时，不覆盖登记或启动不确定版�
   assert.ok(!f.calls.some((call) => call === 'activate' || call.startsWith('start:')));
   assert.equal(JSON.parse(await readFile(f.path, 'utf8')).aclRevision, 3);
 });
+
+for (const file of ['identity.json', 'worker-env.json', 'settings.json', 'plist']) {
+  test(`安装时 ${file} 发生非退出期限变化，保留现场且不启动`, async t => {
+    const f = await fixture(t);
+    const path = file === 'plist' ? f.plist : join(f.root, file);
+    f.onInstall = async () => { await writeFile(path, 'changed configuration'); };
+    await assert.rejects(f.switch(), /安装新版失败.*未确认旧 Host 恢复/);
+    assert.equal(await readFile(path, 'utf8'), 'changed configuration');
+    assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('start:')));
+  });
+}
 
 test('新版启动后，原授权不符或 Relay 离线都不能报告切换成功', async (t) => {
   const f = await fixture(t);

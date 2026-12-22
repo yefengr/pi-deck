@@ -94,7 +94,7 @@ pi-deck service stop         # 仅停止本次登录中的常驻服务
 pi-deck service uninstall    # 不再自动启动，保留身份、配对与会话
 ```
 
-- `install` 只写 plist，不立即启动；常驻进程固定当前 Node 与 CLI 的绝对路径，移动或重装后用新入口重新 `stop → install → start`。
+- `install` 只写 plist，不立即启动；常驻进程固定当前 Node 与 CLI 的绝对路径，移动或重装后用新入口重新 `stop → install → start`。正常清理窗口调整后也须重新安装 plist，应用配套的服务退出期限；仅换包不会更新已安装的 LaunchAgent。
 - 启动 Node 前会清空继承环境，不读取 shell 启动文件。`service install --worker-env /absolute/path/to/file.json` 仅从自有 `0600` 文件导入 `PATH` 和 `NODE_EXTRA_CA_CERTS`，写入数据目录下 `0600` 的 `worker-env.json` 供 Worker 使用，不复制进 plist。
 - 日志目录为 `0700`、常驻日志为 `0600`，只记录受控事件。
 
@@ -104,7 +104,7 @@ pi-deck service uninstall    # 不再自动启动，保留身份、配对与会�
 
 - `pi-deck service stop`、前台退出和只停止当前任务都不阻止下次重开。想让实例保持停止，用 `pi-deck stop <slot-id>`；`pi-deck stop --all` 还会跳过尚未轮到的恢复项。再次按需启动成功后才重新参与自动恢复。
 - 只有在支持自动恢复的 Host 上成功上线过的实例才参与，不检查原启动端是否在线、是否已撤权，也不要求仍有配对端。空会话、项目或文件身份不符、租约未结算或 `unknown` 不会自动重开。手动启动或恢复仍核验当次操作者。不要同时用独立 Pi 写入同一文件。
-- Host 正常停机时，默认给每个 Worker 15 秒并行收尾，让扩展完成清理。超过这段时间仍未退出，Host 会尝试终止进程；无法确认清理完成、进程组已退出或原件身份时，实例保留为 `unknown`。排查时查看 Host 错误日志中 `worker_lifecycle_error` 的 `reason`，不要删除登记来强行恢复。
+- Host 正常停机、空闲回收、工作树交接及本机运维停止共用正常退出流程，默认最多等待每个 Worker 60 秒完成 SDK 和扩展清理，提前完成立即返回；Host 停机时并行等待各 Worker。超时后沿用受控终止和最终核验；无法确认清理完成、进程组已退出或原件身份时，实例保留为 `unknown`。每次停止失败只记录一条带具体 `reason` 的 `worker_lifecycle_error`，不要删除登记来强行恢复。故障处置、启动失败清理与旧进程核验仍使用独立的短期限。
 - Worker 连续安全空闲 30 分钟后会自动退出。读取历史、资源和心跳不重置计时；执行、排队、重试、上传、子代理和运行中的监听会保活。无法确认原生分支和名称已持久化时不回收。空闲或交接回收的实例在服务重启后保持停止，下一次执行操作时再恢复。
 - 用 `pi-deck ps` 查看结果。普通启动失败可在修好配置后再次发起操作，或等下次启动重新检查；Relay 重连和浏览器刷新不会触发重试。首次升级和回退见[切换说明](../docs/DEPLOYMENT.md#host-会话自动恢复)。
 

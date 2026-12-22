@@ -4,7 +4,7 @@ import { render } from "vitest-browser-react";
 import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
-import { DEFAULT_CONTROL_TIMEOUT_MS } from "../control/control-client";
+import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "../control/control-client";
 import type { PendingOperation } from "../control/operation-ledger";
 import { useSessionLauncher, type SessionLauncher } from "./use-session-launcher";
 import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";
@@ -264,8 +264,7 @@ test.each(["automatic", "manual"] as const)("reports a settled start failure aft
     const start = app.get().launcher.start(DEVICE, PROJECT, onUnsettled);
     const [original] = relay.requests("start_slot");
     expect(relay.requests("get_operation_result")).toHaveLength(0);
-    const launchTimeout = 115_000;
-    await vi.advanceTimersByTimeAsync(launchTimeout - 1);
+    await vi.advanceTimersByTimeAsync(SLOT_LAUNCH_TIMEOUT_MS - 1);
     expect(relay.requests("get_operation_result")).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
     await expect(start).resolves.toBeNull();

@@ -10,14 +10,24 @@ import { pairAndTalk } from './deck-smoke.mjs';
 
 const expectedPath = '/bin:/usr/bin:/usr/sbin:/sbin';
 const listeningEvent = '{"event":"host_listening"}';
-const extension = `import { writeFileSync } from 'node:fs';
+const extension = `import { existsSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-export default (pi) => pi.on('session_start', () => {
-  writeFileSync(join(process.env.PI_CODING_AGENT_DIR, 'worker-check.json'), JSON.stringify({ pid: process.pid,
-    controlledPath: process.env.PATH === ${JSON.stringify(expectedPath)}, isolatedHome: homedir() === process.env.PI_DECK_DATA_ROOT,
-  }), { mode: 0o600 });
-});`;
+import { setTimeout as delay } from 'node:timers/promises';
+export default (pi) => {
+  pi.on('session_start', () => {
+    writeFileSync(join(process.env.PI_CODING_AGENT_DIR, 'worker-check.json'), JSON.stringify({ pid: process.pid,
+      controlledPath: process.env.PATH === ${JSON.stringify(expectedPath)}, isolatedHome: homedir() === process.env.PI_DECK_DATA_ROOT,
+    }), { mode: 0o600 });
+  });
+  pi.on('session_shutdown', async () => {
+    const marker = join(process.env.PI_CODING_AGENT_DIR, 'slow-stop');
+    if (existsSync(marker)) return;
+    writeFileSync(marker, 'started');
+    await delay(7_000);
+    writeFileSync(marker, 'completed');
+  });
+};`;
 
 function pidGone(pid) {
   try { process.kill(pid, 0); return false; }
@@ -58,7 +68,12 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'worker-env.json'), 'utf8')), { PATH: expectedPath });
     assert.equal(statSync(join(f.root, 'worker-env.json')).mode & 0o777, 0o600);
     assert.equal(spawnSync('/usr/bin/plutil', ['-lint', plist], { stdio: 'ignore' }).status, 0);
+    const installed = readFileSync(plist, 'utf8');
+    assert.match(installed, /<key>ExitTimeOut<\/key>\s*<integer>70<\/integer>/);
+    writeFileSync(plist, installed.replace('<integer>70</integer>', '<integer>20</integer>'));
     assert.equal((await service('status')).installed, true);
+    await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`, '--worker-env', path);
+    assert.equal(readFileSync(plist, 'utf8'), installed, '既有自有配置须能重新安装为配套期限');
     await service('start');
     const boot = await eventually(async () => {
       const state = await service('status');
@@ -77,6 +92,8 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     assert.equal(worker.isolatedHome, true);
 
     await stopAndCheck(service, [boot.pid, worker.pid]);
+    assert.equal(readFileSync(join(f.agentDir, 'slow-stop'), 'utf8'), 'completed');
+    assert.equal(f.state().slots.find(item => item.slot_id === slot.slot_id).state, 'stopped');
     await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`, '--worker-env', path);
     await service('start');
     const boot2 = await eventually(async () => {

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { IDLE_CHECK_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import type { IdleProof, ParentMessage } from './supervisor-ipc.js';
 import { deferred, withTimeout, type Deferred } from './supervisor-process.js';
 
 export const WORKER_IDLE_MS = 30 * 60_000;
-const CHECK_TIMEOUT_MS = 5_000;
 export type IdleClock = { now(): number; after(ms: number, run: () => void): () => void };
 const systemClock: IdleClock = {
   now: () => performance.now(),
@@ -17,7 +17,7 @@ type Host = {
   available(): boolean | 'renewing';
   resume(): void;
   commit(version: string | null, guard: () => void): Promise<void>;
-  error(): void;
+  error(error?: unknown): void;
 };
 type Candidate = IdleProof & { sessionId: string; deadline: number };
 type Probe = { id: string; ack: Deferred<boolean>; sent: boolean };
@@ -60,7 +60,7 @@ export class WorkerIdle {
     if (!probe) {
       if (!this.elapsed || this.host.available() !== true) return;
       this.elapsed = false;
-      void this.acquire().catch(() => this.host.error());
+      void this.acquire().catch(error => this.host.error(error));
       return;
     }
     if (probe.sent || !this.candidate || this.host.available() !== true) return;
@@ -97,7 +97,7 @@ export class WorkerIdle {
     try {
       // 若已有心跳在途，等其结算后由 drained 发锁；共用原复核时限。
       this.drained();
-      const allowed = await withTimeout(probe.ack.promise, CHECK_TIMEOUT_MS).catch(() => false);
+      const allowed = await withTimeout(probe.ack.promise, IDLE_CHECK_TIMEOUT_MS).catch(() => false);
       if (!allowed || this.pending !== probe || this.candidate !== candidate || this.host.available() !== true) return false;
       await this.host.commit(candidate.version, guard);
       return true;

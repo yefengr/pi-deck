@@ -1,6 +1,7 @@
 import { chmodSync, lstatSync, realpathSync, unlinkSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
+import { HOST_EXIT_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { parseLocal, type LocalCommand } from './local.js';
 import { DeckError } from './store.js';
 
@@ -9,7 +10,10 @@ const MAX_REQUEST_BYTES = 16 * 1024;
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 const IO_TIMEOUT_MS = 15_000;
 const MAX_PEERS = 32;
-const LOCAL_DRAIN_MS = 9_000;
+function commandTimeout(command: LocalCommand): number {
+  return command.command === 'stop' || (command.command === 'project-remove' && command.force)
+    ? HOST_EXIT_TIMEOUT_MS : IO_TIMEOUT_MS;
+}
 
 function errno(err: unknown): string | undefined { return (err as NodeJS.ErrnoException | undefined)?.code; }
 function inspect(root: string): string | undefined {
@@ -52,7 +56,11 @@ export async function serveLocal(root: string, execute: (cmd: LocalCommand) => P
       if (done || socket.destroyed) return;
       done = true;
       active.add(socket);
-      void Promise.resolve().then(() => execute(parseLocal(JSON.parse(Buffer.concat(parts).toString('utf8')))))
+      void Promise.resolve().then(() => {
+        const command = parseLocal(JSON.parse(Buffer.concat(parts).toString('utf8')));
+        socket.setTimeout(commandTimeout(command));
+        return execute(command);
+      })
         .then(
           (result) => reply(socket, { ok: true, result }),
           (error: unknown) => reply(socket, { ok: false, error: error instanceof DeckError ? error.code : 'runtime_error' }),
@@ -71,7 +79,7 @@ export async function serveLocal(root: string, execute: (cmd: LocalCommand) => P
   }
   return { close: () => new Promise<void>((resolve) => {
     for (const peer of peers) if (!active.has(peer)) peer.destroy();
-    const deadline = setTimeout(() => { for (const peer of active) peer.destroy(); }, LOCAL_DRAIN_MS).unref();
+    const deadline = setTimeout(() => { for (const peer of active) peer.destroy(); }, HOST_EXIT_TIMEOUT_MS).unref();
     server.close(() => { clearTimeout(deadline); resolve(); });
   }) };
 }
@@ -89,7 +97,7 @@ export async function tryLocal(root: string, command: LocalCommand): Promise<{ r
     let completed = false;
     let connected = false;
     const socket = connect(path);
-    socket.setTimeout(IO_TIMEOUT_MS, () => socket.destroy(new DeckError('local_socket_timeout')));
+    socket.setTimeout(commandTimeout(command), () => socket.destroy(new DeckError('local_socket_timeout')));
     socket.once('connect', () => {
       connected = true;
       socket.end(JSON.stringify(command));

@@ -8,7 +8,7 @@ import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 import { workspaceFixture } from './workspace-fixture.mjs';
 
 // 不引用工作树扩展、工具名或命令文本。只用公开的事件总线及命令上下文。
-const extension = `import { existsSync, writeFileSync } from 'node:fs';
+const extension = `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 export default (pi) => {
   const dir = process.env.PI_CODING_AGENT_DIR;
@@ -18,7 +18,8 @@ export default (pi) => {
     const end = Date.now() + 6000;
     while (existsSync(mark(name)) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 15));
   };
-  pi.on('session_start', (_, ctx) => {
+  pi.on('session_start', ({ reason, previousSessionFile }, ctx) => {
+    appendFileSync(mark('session-starts'), JSON.stringify({ reason, previousSessionFile }) + '\\n');
     if (ctx.cwd === path && existsSync(mark('break-target'))) throw new Error('private fixture path ' + path);
   });
   pi.on('session_before_switch', async () => {
@@ -79,10 +80,19 @@ test('非工作树扩展：未落盘不伪造；重载后迁移、停止恢复�
   await eventually(() => existsSync(file));
   assert.deepEqual(JSON.parse(readFileSync(file)), [w.target, w.target, w.target]);
   assert.equal(existsSync(join(w.f.agentDir, 'unclaimed')), false);
+  const targetPath = w.state().sessionPath;
   await w.restart();
   await w.send('/restore');
   await w.confirm();
   assert.equal(w.state().sessionPath, source.sessionPath);
+  const starts = readFileSync(join(w.f.agentDir, 'session-starts'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(starts, [
+    { reason: 'startup' },
+    { reason: 'reload' },
+    { reason: 'resume', previousSessionFile: source.sessionPath },
+    { reason: 'startup' },
+    { reason: 'resume', previousSessionFile: targetPath },
+  ]);
   assert.equal(w.entries()[0].cwd, w.cwd);
   assert.equal(w.f.inputs.length, 1);
   assert.equal(w.state().workspaceLease, undefined);
