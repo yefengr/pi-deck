@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-deck/protocol/control';
 
+import { NORMAL_STOP_TIMEOUT_MS, WORKER_START_PHASE_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
 import { readSlotCreationTime, type SlotCreationTime } from './slot-creation.js';
 import { readSlotSessionName } from './slot-session-name.js';
@@ -43,7 +44,7 @@ type StopFailure = NonNullable<ReturnType<typeof terminationFailure>> | 'session
 
 /** 仅在 Host 内部区分失败原因，对外仍是 runtime_error。 */
 class WorkerStopError extends DeckError {
-  constructor(readonly reason: StopFailure) { super('runtime_error'); }
+  constructor(readonly reason: StopFailure, code = 'runtime_error') { super(code); }
 }
 
 export type SupervisorOptions = {
@@ -108,10 +109,7 @@ type Runtime = {
 };
 
 const TASK_STATES: ReadonlySet<Slot['state']> = new Set(['ready', 'running']);
-const DEFAULT_STARTUP_TIMEOUT_MS = 20_000;
-const DEFAULT_STOP_TIMEOUT_MS = 5_000;
-// SDK 退出会等待扩展的 session_shutdown；在 LaunchAgent 的 20 秒内给信号升级和进程组核验留余量。
-const DEFAULT_SHUTDOWN_TIMEOUT_MS = 15_000;
+const FAULT_STOP_TIMEOUT_MS = 5_000;
 const SLOT_NAME_PAGE_TIMEOUT_MS = 4_000;
 const HOST_IPC_BYTES_PER_CLASS = 32 * 1024 * 1024;
 const HOST_IPC_TASKS_PER_CLASS = 512;
@@ -147,8 +145,8 @@ export class Supervisor {
   private readonly validateStart: ((slots: Slot[]) => void) | undefined;
   private readonly childEnv: NodeJS.ProcessEnv;
   private readonly workerEntry: string;
-  private readonly stopTimeoutMs: number;
-  private readonly shutdownTimeoutMs: number;
+  private readonly normalStopTimeoutMs: number;
+  private readonly faultStopTimeoutMs: number;
   private readonly startupTimeoutMs: number;
   private readonly idleClock?: IdleClock;
   private readonly runtimes = new Map<string, Runtime>();
@@ -176,10 +174,10 @@ export class Supervisor {
     });
     this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities, handoff);
     this.workerEntry = resolveWorkerEntry(options.workerEntry);
-    this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
-    this.shutdownTimeoutMs = options.stopTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
-    this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
-    this.settled = settlePreviousWorkers(store, this.bootId, this.stopTimeoutMs);
+    this.normalStopTimeoutMs = options.stopTimeoutMs ?? NORMAL_STOP_TIMEOUT_MS;
+    this.faultStopTimeoutMs = options.stopTimeoutMs ?? FAULT_STOP_TIMEOUT_MS;
+    this.startupTimeoutMs = options.startupTimeoutMs ?? WORKER_START_PHASE_TIMEOUT_MS;
+    this.settled = settlePreviousWorkers(store, this.bootId, this.faultStopTimeoutMs);
   }
 
   restart(unavailableProjects: ReadonlySet<string>): Promise<void> {
@@ -335,7 +333,7 @@ export class Supervisor {
       child: runtime.child,
       pid: runtime.pid,
       isDisposed: () => runtime.disposedSeen,
-      timeoutMs: cause === 'shutdown' ? this.shutdownTimeoutMs : this.stopTimeoutMs,
+      timeoutMs: cause === 'fault' ? this.faultStopTimeoutMs : this.normalStopTimeoutMs,
     });
     this.releaseRuntime(runtime);
     const failure = terminationFailure(outcome);
@@ -355,7 +353,11 @@ export class Supervisor {
     });
     this.emitEndpoint(slotId);
     if (updated === undefined) throw new DeckError('not_found');
-    if (updated.state === 'unknown') throw new WorkerStopError(failure ?? 'session_identity_failed');
+    if (updated.state === 'unknown') {
+      const reason = failure ?? 'session_identity_failed';
+      this.safeOnError(reason);
+      throw new WorkerStopError(reason);
+    }
     return slotSummary(updated);
   }
 
@@ -424,7 +426,7 @@ export class Supervisor {
       runtime.queue.cancelOwner(ownerId);
       runtime.admittedOwners.delete(ownerId);
       if (runtime.startKind === 'remote' && runtime.ownerId === ownerId && runtime.phase === 'starting') {
-        void this.stop(runtime.slotId, runtime.runtimeId, 'fault').catch(() => this.safeOnError());
+        void this.stop(runtime.slotId, runtime.runtimeId, 'fault').catch(error => this.reportUnsettledStop(error));
       }
       if (runtime.phase !== 'ready') continue;
       if (runtime.push?.ownerId === ownerId) {
@@ -447,7 +449,7 @@ export class Supervisor {
         try {
           await this.stop(slotId, undefined, 'shutdown');
         } catch (error) {
-          this.safeOnError(error instanceof WorkerStopError ? error.reason : undefined);
+          this.reportUnsettledStop(error);
         }
       }),
     );
@@ -595,7 +597,7 @@ export class Supervisor {
       available,
       resume: () => { if (!runtime.queue.empty) this.dispatch(runtime); },
       send: (message, failed) => sendToWorker(runtime.child, message, failed),
-      error: () => this.safeOnError(),
+      error: error => this.reportUnsettledStop(error),
       commit: async (version, guard) => {
         const slot = this.currentRuntimeSlot(runtime);
         if (!slot || available() !== true) throw new DeckError('slot_active');
@@ -604,7 +606,10 @@ export class Supervisor {
         guard();
         // 复核与进入 stopping 同步完成，之后不再接受本运行代的新工作。
         try { await this.stop(runtime.slotId, runtime.runtimeId, 'requested'); }
-        catch { throw new DeckError('slot_unknown'); }
+        catch (error) {
+          if (error instanceof WorkerStopError) throw new WorkerStopError(error.reason, 'slot_unknown');
+          throw new DeckError('slot_unknown');
+        }
       },
     }, this.idleClock);
   }
@@ -718,7 +723,7 @@ export class Supervisor {
       child: runtime.child,
       pid: runtime.pid,
       isDisposed: () => runtime.disposedSeen,
-      timeoutMs: this.stopTimeoutMs,
+      timeoutMs: this.faultStopTimeoutMs,
     });
     this.releaseRuntime(runtime);
     const reported = runtime.failedCode ?? code;
@@ -833,7 +838,7 @@ export class Supervisor {
         this.handleWorkspace(runtime, message);
         break;
       case 'workspace_fault':
-        if (this.currentRuntimeSlot(runtime)) void this.stop(runtime.slotId, runtime.runtimeId, 'fault').catch(() => this.safeOnError());
+        if (this.currentRuntimeSlot(runtime)) void this.stop(runtime.slotId, runtime.runtimeId, 'fault').catch(error => this.reportUnsettledStop(error));
         break;
       case 'turn_start':
         this.handleTurnStart(runtime, message);
@@ -1153,6 +1158,10 @@ export class Supervisor {
     } catch {
       this.safeOnError();
     }
+  }
+
+  private reportUnsettledStop(error: unknown): void {
+    if (!(error instanceof WorkerStopError)) this.safeOnError();
   }
 
   private safeOnError(reason?: StopFailure): void {

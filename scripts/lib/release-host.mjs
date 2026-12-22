@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -92,7 +92,10 @@ async function context(relay, runtime) {
     (await lstat(home)).dev === (await lstat(dirname(pkg))).dev, '已有 npm 全局安装无法安全换包');
   const manifest = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8'));
   requireHost(manifest.name === PACKAGE && VERSION.test(manifest.version), '现有安装不是正式 Host 包');
-  const cli = async (dir, ...args) => JSON.parse(await run(node, ['--no-warnings', join(dir, ENTRY), ...args], { timeout: 30_000 }));
+  // service stop 包含 70 秒正常停机、bootout 观测和 CLI/launchctl 回包余量。
+  const cli = async (dir, ...args) => JSON.parse(await run(node, ['--no-warnings', join(dir, ENTRY), ...args], {
+    timeout: args[0] === 'service' && args[1] === 'stop' ? 90_000 : 30_000,
+  }));
   return { runtime, home, root, sessions, plist, node, bin, npm, pkg, run, cli, relay: url.href, version: manifest.version };
 }
 
@@ -139,7 +142,12 @@ async function config({ root, plist }) {
     requireHost(st?.isFile(), '身份或现有配置缺失');
     return hash(path);
   }));
-  return JSON.stringify([await hash(plist), ...hashes]);
+  // 归属由 CLI 严格核验；退出期限随 service install 更新，其余 plist 字节仍须保持。
+  const plistText = (await readFile(plist, 'utf8')).replace(
+    /(<key>ExitTimeOut<\/key>\s*<integer>)\d+(<\/integer>)/, '$1$2',
+  );
+  const plistHash = createHash('sha256').update(plistText).digest('hex');
+  return JSON.stringify([plistHash, ...hashes]);
 }
 
 async function readState(ctx) {
@@ -177,7 +185,7 @@ async function inspect(ctx, packageDir = ctx.pkg, stoppedPid) {
   await noOtherWriter(ctx, job.pid);
   await noUploads(ctx);
   requireHost((await readState(ctx)).bytes === current.bytes, '检查期间 Host 登记已变化');
-  return { ...current, job, config: await config(ctx) };
+  return { ...current, job, config: await config(ctx), plistHash: await hash(ctx.plist) };
 }
 
 // 正式调用不传适配器；测试隔离账户、进程表和全部外部命令。
@@ -217,7 +225,8 @@ async function backup(ctx, folder, anchor) {
   for (const [from, to] of [[ctx.root, copy.root], [ctx.plist, copy.plist], [ctx.sessions, join(folder, 'sessions')]]) {
     if (from !== ctx.sessions || await stat(from)) await ctx.run('/bin/cp', ['-cpPR', from, to], { timeout: 60_000 });
   }
-  requireHost(await config(copy) === anchor.config && await readFile(join(copy.root, 'state.json'), 'utf8') === anchor.bytes,
+  requireHost(await config(copy) === anchor.config && await hash(copy.plist) === anchor.plistHash &&
+    await readFile(join(copy.root, 'state.json'), 'utf8') === anchor.bytes,
     '离线备份的身份、授权或配置核验失败');
 }
 
@@ -314,7 +323,12 @@ export async function switchHost({ archive, version, relay, activate }, runtime 
       try {
         await confirmOffline(swapped || !moved ? ctx.pkg : saved);
         if (swapped) await rename(ctx.pkg, join(folder, 'failed-package'));
-        if (moved) await rename(saved, ctx.pkg);
+        if (moved) {
+          await rename(saved, ctx.pkg);
+          // 旧 CLI 严格认领旧格式，回退安装时一并还原已核验的服务配置，不写回会话数据。
+          await copyFile(join(folder, basename(ctx.plist)), ctx.plist);
+          await confirmOffline();
+        }
         // 切换前原已停机则保留停机，不主动恢复旧服务或写回备份。
         if (anchor.job.loaded) await start(ctx, anchor);
         recovered = true;

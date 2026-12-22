@@ -13,6 +13,7 @@ import {
   ControlResponseError,
   DEFAULT_CONTROL_TIMEOUT_MS,
   MAX_PENDING_CONTROL_REQUESTS,
+  SLOT_LAUNCH_TIMEOUT_MS,
   type ControlTransport,
 } from "./control-client";
 
@@ -170,7 +171,7 @@ function stopResponse(request: ControlRequest): ControlResponse {
 
 function errorResponse(request: ControlRequest, code: "slot_active" | "stale"): ControlResponse {
   return {
-    type: "start_slot_result",
+    type: `${request.type}_result`,
     control_version: CONTROL_VERSION,
     in_reply_to: request.request_id,
     target_channel_id: request.channel_id,
@@ -985,7 +986,7 @@ describe("ControlClient", () => {
     }
   });
 
-  test("gives only start and resume the worktree, startup and handoff window without retrying", async () => {
+  test("gives start and resume the complete worktree, shutdown and two-stage startup window without retrying", async () => {
     vi.useFakeTimers();
     const transport = new FakeTransport();
     const client = createClient(transport);
@@ -997,13 +998,59 @@ describe("ControlClient", () => {
       const other = expect(client.listProjects()).rejects.toMatchObject({ code: "timeout" });
       await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
       await other;
-      await vi.advanceTimersByTimeAsync(115_000 - DEFAULT_CONTROL_TIMEOUT_MS - 1);
+      expect(SLOT_LAUNCH_TIMEOUT_MS).toBe(205_000);
+      await vi.advanceTimersByTimeAsync(SLOT_LAUNCH_TIMEOUT_MS - DEFAULT_CONTROL_TIMEOUT_MS - 1);
       transport.emitRoute(routeFor(encodeControlResponse(operationResponse(request, "start_slot"))));
       await expect(start).resolves.toMatchObject({ operation: "start_slot" });
       await vi.advanceTimersByTimeAsync(1);
       await expired;
       expect(transport.sent).toHaveLength(3);
     } finally { client.close(); vi.useRealTimers(); }
+  });
+
+  const lifecycleRequests: { name: string; timeoutMs: number; send: (client: ControlClient) => Promise<unknown> }[] = [
+    { name: "create worktree", timeoutMs: 95_000, send: client => client.createWorktree(PROJECT_ID, { mode: "new-branch", name: "slow", branch: "feat/slow", base_ref: "HEAD" }) },
+    { name: "remove worktree", timeoutMs: 165_000, send: client => client.removeWorktree(PROJECT_ID, {
+      worktree_id: "c".repeat(64), name: "slow", head: "d".repeat(40), status: "idle", locked: false, session_count: 1,
+    }, false) },
+    { name: "stop slot", timeoutMs: 70_000, send: client => client.stopSlot(SLOT_ID, RUNTIME_INSTANCE_ID) },
+    { name: "list slots", timeoutMs: 170_000, send: client => client.listSlots() },
+    { name: "read slots by id", timeoutMs: 170_000, send: client => client.listSlotsById([SLOT_ID]) },
+  ];
+
+  test.each(lifecycleRequests)("waits for the complete $name budget, accepts late results and never resends", async ({ timeoutMs, send }) => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    try {
+      const late = send(client);
+      const request = lastRequest(transport);
+      const accepted = expect(late).rejects.toMatchObject({ code: "stale" });
+      const expired = expect(send(client)).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(transport.sent).toHaveLength(2);
+      transport.emitRoute(routeFor(encodeControlResponse(errorResponse(request, "stale"))));
+      await accepted;
+      await vi.advanceTimersByTimeAsync(1);
+      await expired;
+      expect(transport.sent).toHaveLength(2);
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+
+  test("keeps ordinary worktree reads at 15 seconds and honors an explicit timeout for lifecycle requests", async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const overridden = createClient(transport, { timeoutMs: 100 });
+    try {
+      const short = expect(overridden.stopSlot(SLOT_ID, RUNTIME_INSTANCE_ID)).rejects.toMatchObject({ code: "timeout" });
+      const ordinary = expect(client.listWorktrees(PROJECT_ID)).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(100);
+      await short;
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS - 100);
+      await ordinary;
+      expect(transport.sent).toHaveLength(2);
+    } finally { client.close(); overridden.close(); vi.useRealTimers(); }
   });
 
   test("rejects pending requests on close and refuses further work", async () => {

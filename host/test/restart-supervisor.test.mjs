@@ -80,6 +80,42 @@ async function setup(t) {
     hold: join(f.agentDir, 'hold'), granted: () => existsSync(join(f.agentDir, 'grants')), hangOnStop: join(f.agentDir, 'hang-on-stop') };
 }
 
+for (const cause of ['requested', 'shutdown', 'fault']) {
+  test(`${cause} 停止使用独立的默认预算，超时结算只报告一次具体原因`, { timeout: 10_000 }, async t => {
+    const f = await setup(t);
+    try {
+      const errors = [];
+      const a = f.add();
+      const supervisor = await f.boot({ onError: reason => errors.push(reason) });
+      const { slot } = await a.resume();
+      writeFileSync(f.hangOnStop, '');
+      const budget = cause === 'fault' ? 5_000 : 60_000;
+      const scheduled = [];
+      const realSetTimeout = globalThis.setTimeout;
+      // 只压缩首次退出等待，仍走真实进程组的 TERM/KILL 与最终核验。
+      t.mock.method(globalThis, 'setTimeout', (run, ms, ...args) => {
+        scheduled.push(ms);
+        return realSetTimeout(run, ms === budget ? 25 : ms, ...args);
+      });
+      if (cause === 'shutdown') await supervisor.shutdown();
+      else {
+        const stops = [
+          supervisor.stop(a.slot_id, slot.runtime_instance_id, cause),
+          supervisor.stop(a.slot_id, slot.runtime_instance_id, cause),
+        ];
+        for (const result of await Promise.allSettled(stops)) {
+          assert.equal(result.status, 'rejected');
+          assert.equal(result.reason.reason, 'stop_timeout');
+        }
+      }
+      assert.equal(scheduled.filter(ms => ms === budget).length, 1);
+      assert.deepEqual(errors, ['stop_timeout']);
+      assert.equal(a.current().state, 'unknown');
+      assert.equal(a.current().stopRequested, cause === 'requested' ? true : undefined);
+    } finally { await f.close(); }
+  });
+}
+
 test('手动重开失败保留停止标记，成功才换 Owner；旧运行代不能标记新实例', async t => {
   const f = await setup(t);
   try {

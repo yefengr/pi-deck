@@ -33,8 +33,23 @@ import { ProviderQuotaSubscription, type ProviderQuotaHandle } from "./provider-
 
 /** 单次控制请求的等待上限；超时只表示结果未知，调用方应通过 operation ledger 查询。 */
 export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
-/** 工作树准备、Worker 启动与交接合计；只适用于启动和恢复。 */
-export const SLOT_LAUNCH_TIMEOUT_MS = 90_000 + 20_000 + 5_000;
+// 与 Host 的正常退出链路配套：60 秒清理、5 秒受控终止余量和 5 秒空闲复核。
+const STOP_COMPLETION_TIMEOUT_MS = 60_000 + 5_000;
+const HANDOFF_TIMEOUT_MS = STOP_COMPLETION_TIMEOUT_MS + 5_000;
+const WORKTREE_OPERATION_TIMEOUT_MS = 90_000;
+const WORKTREE_REMOVE_TIMEOUT_MS = WORKTREE_OPERATION_TIMEOUT_MS + HANDOFF_TIMEOUT_MS;
+const CONTROL_REPLY_MARGIN_MS = 5_000;
+/** 工作树准备、旧实例交接、Worker 规划与就绪两阶段，以及回包余量。 */
+export const SLOT_LAUNCH_TIMEOUT_MS = WORKTREE_OPERATION_TIMEOUT_MS + HANDOFF_TIMEOUT_MS + 2 * 20_000 + CONTROL_REPLY_MARGIN_MS;
+const CONTROL_TIMEOUTS: Partial<Record<ControlRequest["type"], number>> = {
+  start_slot: SLOT_LAUNCH_TIMEOUT_MS,
+  resume_slot: SLOT_LAUNCH_TIMEOUT_MS,
+  stop_slot: STOP_COMPLETION_TIMEOUT_MS + CONTROL_REPLY_MARGIN_MS,
+  create_worktree: WORKTREE_OPERATION_TIMEOUT_MS + CONTROL_REPLY_MARGIN_MS,
+  remove_worktree: WORKTREE_REMOVE_TIMEOUT_MS + CONTROL_REPLY_MARGIN_MS,
+  // 清单会等正在退出或移除的槽位结算，之后还有创建时间和名称扫描（各 4 秒）。
+  list_slots: WORKTREE_REMOVE_TIMEOUT_MS + 10_000,
+};
 /** 单实例最多同时等待的控制请求数，避免 pending 无界增长。 */
 export const MAX_PENDING_CONTROL_REQUESTS = 64;
 
@@ -546,8 +561,7 @@ export class ControlClient {
       throw new ControlClientError("invalid", "resource request exceeds the relay frame budget");
     }
 
-    const timeoutMs = this.timeoutMs ?? (request.type === "start_slot" || request.type === "resume_slot"
-      ? SLOT_LAUNCH_TIMEOUT_MS : DEFAULT_CONTROL_TIMEOUT_MS);
+    const timeoutMs = this.timeoutMs ?? CONTROL_TIMEOUTS[request.type] ?? DEFAULT_CONTROL_TIMEOUT_MS;
     const abort = () => {
       const pending = this.pending.get(request.request_id);
       if (pending?.request !== request) return;

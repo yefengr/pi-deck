@@ -97,7 +97,7 @@ test('install 写入自有 plist、日志和最小登录环境，且不读取终
   assert.match(text, /<string>--no-warnings<\/string>/);
   assert.match(text, /<key>KeepAlive<\/key>\s*<true\/>/);
   assert.match(text, /<key>ThrottleInterval<\/key>\s*<integer>10<\/integer>/);
-  assert.match(text, /<key>ExitTimeOut<\/key>\s*<integer>20<\/integer>/);
+  assert.match(text, /<key>ExitTimeOut<\/key>\s*<integer>70<\/integer>/);
   assert.deepEqual(programArgs(text).slice(0, 4), ['/usr/bin/env', '-i', `HOME=${w.root}`, 'PATH=/usr/bin:/bin:/usr/sbin:/sbin']);
   assert.doesNotMatch(text, /EnvironmentVariables|must-not-reach-plist|HTTP_PROXY/);
   assert.match(text, new RegExp(`<string>${w.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</string>`));
@@ -113,6 +113,33 @@ test('install 写入自有 plist、日志和最小登录环境，且不读取终
   assert.equal(modeOf(join(w.root, 'worker-env.json')), 0o600);
   assert.deepEqual(JSON.parse(readFileSync(join(w.root, 'worker-env.json'), 'utf8')), { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' });
   assert.deepEqual(w.launchctl.calls.map(([action]) => action), ['print']);
+});
+
+test('重新安装既有自有 plist 时更新退出期限，保留身份配置且不放宽归属校验', t => {
+  const w = world(t);
+  const target = w.target();
+  const plist = join(w.home, LAUNCH_AGENTS, `${target.label}.plist`);
+  installService({ ...target, relay: 'ws://127.0.0.1:3000' });
+  const current = readFileSync(plist, 'utf8');
+  const previous = current.replace('<key>ExitTimeOut</key>\n  <integer>70</integer>', '<key>ExitTimeOut</key>\n  <integer>20</integer>');
+  assert.notEqual(previous, current);
+  const identity = readFileSync(join(w.root, 'identity.json'));
+  writeFileSync(plist, previous);
+  assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
+  assert.equal(startService(target).loaded, true);
+  assert.equal(stopService(target).loaded, false);
+  assert.deepEqual(installService({ ...target, relay: 'ws://127.0.0.1:3000' }), { installed: true });
+  assert.equal(readFileSync(plist, 'utf8'), current);
+  assert.deepEqual(readFileSync(join(w.root, 'identity.json')), identity);
+  for (const changed of [
+    current.replace('<integer>70</integer>', '<integer>21</integer>'),
+    previous.replace('</dict>', '<key>ExitTimeOut</key><integer>20</integer></dict>'),
+    previous.replace('<key>KeepAlive</key>\n  <true/>', '<key>KeepAlive</key>\n  <false/>'),
+  ]) {
+    writeFileSync(plist, changed);
+    assert.throws(() => installService({ ...target, relay: 'ws://127.0.0.1:3000' }), { code: 'service_owned_elsewhere' });
+    assert.equal(readFileSync(plist, 'utf8'), changed);
+  }
 });
 
 test('service 生命周期幂等，stop/uninstall 不删除身份、配置和日志', (t) => {

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-deck/protocol/session';
 import { Store } from '../dist/daemon/store.js';
 import { Supervisor } from '../dist/daemon/supervisor.js';
 import { WORKER_IDLE_MS } from '../dist/daemon/worker-idle.js';
-import { eventually, fixture, sessionFrame } from './fixture.mjs';
+import { eventually, fixture, sessionFrame, slowShutdownExtension, SLOW_SHUTDOWN_MARKER } from './fixture.mjs';
 
 const ownerId = Buffer.alloc(32, 41).toString('base64');
 const extension = `export default function(pi) {
@@ -21,8 +21,8 @@ const extension = `export default function(pi) {
   } });
 }`;
 
-async function world(t) {
-  const f = await fixture(t, { relay: false, extension });
+async function world(t, fixtureExtension = extension, supervisorOptions = {}) {
+  const f = await fixture(t, { relay: false, extension: fixtureExtension });
   const { project_id } = await f.cli('project', 'add', f.project);
   const store = Store.open(f.root);
   store.update(state => { state.aclRevision++; state.owners.push({ publicKey: ownerId, permissions: {} }); });
@@ -36,6 +36,7 @@ async function world(t) {
     idleClock: { now: () => now, after(ms, fire) { deadlines.set(fire, now + ms); return () => deadlines.delete(fire); } },
     onEndpoint() {}, onError(reason) { errors.push(reason); },
     onSessionPush: async (_slot, _runtime, _owner, ct) => { pushed.push(decodeServerFrameV2(Buffer.from(ct, 'base64'))); return true; },
+    ...supervisorOptions,
   };
   const supervisor = new Supervisor(store, options);
   await supervisor.settled;
@@ -69,6 +70,44 @@ async function world(t) {
   const close = async () => { await supervisor.shutdown(); store.close(); assert.deepEqual(errors, []); };
   return { f, options, supervisor, store, slot, pushed, tick, deadlines, hello, state, send, request, message, ready, busy, close };
 }
+
+for (const reclaim of ['自动回收', '工作树交接']) {
+  test(`真实 Worker：${reclaim}与并发停止共用一次清理，等慢扩展完整退出`, { timeout: 25_000 }, async t => {
+    const w = await world(t, slowShutdownExtension);
+    try {
+      await w.message('seed');
+      await w.ready();
+      let handoff;
+      if (reclaim === '工作树交接') handoff = w.supervisor.runtimes.get(w.slot.slot_id).idle.acquire();
+      else w.tick(WORKER_IDLE_MS);
+      const marker = join(w.f.agentDir, SLOW_SHUTDOWN_MARKER);
+      await eventually(() => existsSync(marker));
+      assert.equal(w.state().state, 'stopping');
+      const [first, second] = await Promise.all([
+        w.supervisor.stop(w.slot.slot_id, w.slot.runtime_instance_id),
+        w.supervisor.stop(w.slot.slot_id, w.slot.runtime_instance_id),
+      ]);
+      if (handoff) assert.equal(await handoff, true);
+      assert.equal(first.state, 'stopped');
+      assert.deepEqual(second, first);
+      assert.equal(readFileSync(marker, 'utf8'), 'completed');
+      assert.equal(w.state().stopRequested, true);
+    } finally { await w.close(); }
+  });
+}
+
+test('自动回收超时只记录一次停止原因，不退化成无原因的生命周期错误', { timeout: 15_000 }, async t => {
+  const errors = [];
+  const w = await world(t, slowShutdownExtension, { stopTimeoutMs: 100, onError: reason => errors.push(reason) });
+  try {
+    await w.message('seed');
+    await w.ready();
+    w.tick(WORKER_IDLE_MS);
+    await eventually(() => w.state().state === 'unknown');
+    assert.deepEqual(errors, ['stop_timeout']);
+    assert.equal(w.state().stopRequested, true);
+  } finally { await w.close(); }
+});
 
 test('真实 Worker：空会话仅含默认启动记录时可重建，内存改名不能回收；首轮落盘后按时退出且重启不重放', async t => {
   const w = await world(t);

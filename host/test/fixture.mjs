@@ -55,6 +55,21 @@ export async function eventually(fn, timeout = 6000) {
   }
 }
 
+export const SLOW_SHUTDOWN_MARKER = 'slow-shutdown';
+// 超过旧版正常停止的 5 秒及其 TERM 等待。
+export const slowShutdownExtension = `import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+export default (pi) => {
+  const marker = join(process.env.PI_CODING_AGENT_DIR, ${JSON.stringify(SLOW_SHUTDOWN_MARKER)});
+  pi.on('session_shutdown', async () => {
+    if (existsSync(marker)) return;
+    writeFileSync(marker, 'started');
+    await delay(7_000);
+    writeFileSync(marker, 'completed');
+  });
+};`;
+
 export async function fixture(t, { extension, relay = true, hostname = 'deck-fixture.local', bin, modelToolCall, modelReply, onHostLog } = {}) {
   const scratch = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-'));
   const root = join(scratch, 'host');

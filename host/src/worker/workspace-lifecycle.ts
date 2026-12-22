@@ -4,6 +4,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { AgentSession, AgentSessionRuntime, EventBus } from '@earendil-works/pi-coding-agent';
 import type { ServerFrame, WorkspaceSwitchFrame } from '@pi-deck/protocol/session';
+import { WORKTREE_CREATE_REPLY_TIMEOUT_MS, WORKTREE_REMOVE_REPLY_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { delegationSchema, managedWorktreeRequestSchema, type ParentMessage, type WorkerMessage, type WorkspaceRequest } from '../daemon/supervisor-ipc.js';
 import type { WorkerConversation } from './conversation.js';
 import { worktreeTitle } from './managed-worktree.js';
@@ -11,7 +12,7 @@ import type { Sdk } from './runtime.js';
 
 const GRANT_TIMEOUT_MS = 5_000;
 const TRANSITION_TIMEOUT_MS = 30_000;
-const WORKTREE_REPLY_TIMEOUT_MS = 120_000;
+const WORKTREE_LIST_REPLY_TIMEOUT_MS = 120_000;
 type WorktreeReply = Extract<ParentMessage, { type: 'worktree_reply' }>;
 type WorktreeResult = Pick<WorktreeReply, 'text' | 'details'>;
 type WorktreeCall = Claim<WorktreeResult> & { request: unknown; signal?: AbortSignal };
@@ -122,12 +123,14 @@ export class WorkspaceLifecycle {
       parsed.data.sessionName = worktreeTitle.getStore();
     }
     const removing = parsed.data.action === 'remove';
+    const timeout = parsed.data.action === 'create' ? WORKTREE_CREATE_REPLY_TIMEOUT_MS
+      : removing ? WORKTREE_REMOVE_REPLY_TIMEOUT_MS : WORKTREE_LIST_REPLY_TIMEOUT_MS;
     if (this.operation || this.worktree || (removing && !current.conversation.lockSwitch(true))) throw new Error('会话还有其他任务，请稍后再试');
     const id = randomUUID();
     try {
       return await new Promise<WorktreeResult>((resolve, reject) => {
         const cancel = () => { if (this.worktree?.id === id) this.cancelWorktree(); };
-        const timer = setTimeout(cancel, WORKTREE_REPLY_TIMEOUT_MS);
+        const timer = setTimeout(cancel, timeout);
         this.worktree = { id, removing, finish: (reply) => {
           clearTimeout(timer);
           signal?.removeEventListener('abort', cancel);

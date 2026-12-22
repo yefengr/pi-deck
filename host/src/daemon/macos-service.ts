@@ -11,6 +11,7 @@ import type { Stats } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HOST_EXIT_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import {
   SERVICE_PATH, readInstalledWorkerEnvironment, readRelayProxy, readWorkerEnvironmentFile,
 } from './environment.js';
@@ -30,8 +31,9 @@ const MAX_PATH_CHARS = 1024;
 const MAX_PLIST_BYTES = 64 * 1024;
 const PRIVATE_MODE = 0o600;
 const PRIVATE_DIR_MODE = 0o700;
-const EXIT_TIMEOUT_SECONDS = 20;
-const BOOTOUT_WAIT_MS = (EXIT_TIMEOUT_SECONDS + 2) * 1_000;
+const EXIT_TIMEOUT_SECONDS = HOST_EXIT_TIMEOUT_MS / 1_000;
+const PREVIOUS_EXIT_TIMEOUT_SECONDS = 20;
+const BOOTOUT_WAIT_MS = HOST_EXIT_TIMEOUT_MS + 2_000;
 const BOOTOUT_POLL_MS = 50;
 
 export type LaunchctlResult = { code: number | null; stdout: string };
@@ -66,7 +68,7 @@ export type ServiceStatus = { installed: boolean; loaded: boolean; pid?: number 
 function runLaunchctl(args: readonly string[]): LaunchctlResult {
   try {
     const stdout = execFileSync('/bin/launchctl', [...args], {
-      encoding: 'utf8', timeout: 5_000, maxBuffer: 256 * 1024,
+      encoding: 'utf8', timeout: args[0] === 'bootout' ? BOOTOUT_WAIT_MS : 5_000, maxBuffer: 256 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: SERVICE_PATH },
     });
     return { code: 0, stdout };
@@ -326,11 +328,15 @@ function isOwnedPlist(text: string, scope: ServiceScope, logs: { out: string; er
   if (args[8] !== '--data-dir' || args[9] !== scope.root || args[10] !== '--agent-dir' || args[11] !== scope.agentDir) return false;
   if (args[12] !== '--relay') return false;
   try {
-    // 只认原样生成的文件；不接受额外指令、重复 key 或注释中伪造的字符串。
-    return text === buildServicePlist({
+    // 只认原样生成的文件；上一安装的退出期限仅用于受控重装，其他字段仍逐字核对。
+    const expected = buildServicePlist({
       ...scope, execPath: args[4], cliPath: args[6], home: scopeHome(scope), relay: relayUrl(args[13]).toString(),
       outLog: logs.out, errLog: logs.err,
     });
+    return text === expected || text === expected.replace(
+      `<key>ExitTimeOut</key>\n  <integer>${EXIT_TIMEOUT_SECONDS}</integer>`,
+      `<key>ExitTimeOut</key>\n  <integer>${PREVIOUS_EXIT_TIMEOUT_SECONDS}</integer>`,
+    );
   } catch { return false; }
 }
 
@@ -539,8 +545,8 @@ export function startService(target: ServiceTarget): { loaded: true; pid?: numbe
 
 function unloadService(scope: ServiceScope, deps: ServiceDependencies, path: string): void {
   if (!probeJob(deps, scope, path).loaded) return;
-  const result = deps.launchctl.run(['bootout', jobTarget(scope.label, deps.uid)]);
   const deadline = performance.now() + BOOTOUT_WAIT_MS;
+  const result = deps.launchctl.run(['bootout', jobTarget(scope.label, deps.uid)]);
   const sleep = new Int32Array(new SharedArrayBuffer(4));
   // bootout 可在作业收到 SIGTERM、但尚未清理 Worker 时返回；锁持续到作业实际消失。
   while (probeJob(deps, scope, path).loaded) {

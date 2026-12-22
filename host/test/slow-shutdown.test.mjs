@@ -2,33 +2,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { eventually, fixture } from './fixture.mjs';
+import { eventually, fixture, slowShutdownExtension, SLOW_SHUTDOWN_MARKER } from './fixture.mjs';
 import { pairAndTalk } from './manual/deck-smoke.mjs';
 
-const shutdownMarker = 'slow-shutdown';
-// 超过旧版的 5s + 1s 强杀期限，但仍低于 fixture 的 10s 停机上限。
-const shutdownDelayMs = 7_000;
-const extension = `import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-export default (pi) => {
-  const marker = join(process.env.PI_CODING_AGENT_DIR, ${JSON.stringify(shutdownMarker)});
-  pi.on('session_shutdown', async () => {
-    if (existsSync(marker)) return;
-    writeFileSync(marker, 'started');
-    await delay(${shutdownDelayMs});
-    writeFileSync(marker, 'completed');
-  });
-};`;
-
 test('Host 停机等真实 SDK 的慢扩展收尾，重启自动恢复同一会话且不重发', { timeout: 45_000 }, async (t) => {
-  const f = await fixture(t, { extension });
+  const f = await fixture(t, { extension: slowShutdownExtension });
   const firstHost = await f.host();
   const { slot } = await pairAndTalk(f, f.server.port);
   const saved = () => f.state().slots.find((item) => item.slot_id === slot.slot_id);
 
   assert.deepEqual(await firstHost.stop(), [0, null]);
-  assert.equal(readFileSync(join(f.agentDir, shutdownMarker), 'utf8'), 'completed', 'Host 退出前必须等扩展收尾');
+  assert.equal(readFileSync(join(f.agentDir, SLOW_SHUTDOWN_MARKER), 'utf8'), 'completed', 'Host 退出前必须等扩展收尾');
   const stopped = saved();
   assert.equal(stopped.state, 'stopped');
   assert.equal(stopped.stopRequested, undefined);
