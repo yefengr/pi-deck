@@ -222,12 +222,14 @@ test("offline entries left by reclamation retain creation time without adding co
   const sameSlot = { ...slot("stopped"), created_at: 2, deviceId: DEVICE, id: SLOT, updatedAt: 1 };
   const unknown = { ...history(DEVICE, SLOT, "other-session", 99999), startedAt: 99998 };
   const offlineSlots = [{ ...removed, pinned_at: 9 }, { ...sameSlot, pinned_at: 8 }];
-  const pinned = build({ histories: [exact, unknown], offlineSlots });
+  const stale = { ...exact, pinnedAt: 3 };
+  const pinned = build({ histories: [stale, unknown], offlineSlots });
   expect(pinned.sessions.map(row => [row.endpointId, row.pinnedAt])).toEqual([["a", 9], [SLOT, 8], [SLOT, undefined]]);
   expect(pinned.sessions.every(row => !row.slot && !row.canResume && !row.liveReady)).toBe(true);
   const online = build({ histories: [exact, unknown], offlineSlots, onlineDevices: new Map([[DEVICE, found([])]]), reads: new Map([[DEVICE, read([slot("stopped")])]]) });
   expect(online.sessions.every(row => row.pinnedAt === undefined)).toBe(true);
-  const list = build({ histories: [exact, unknown], offlineSlots: [removed, sameSlot] });
+  const list = build({ histories: [stale, unknown], offlineSlots: [removed, sameSlot] });
+  expect(list.sessions.every(row => row.pinnedAt === undefined)).toBe(true);
   expect(list.offline.map(row => [row.sessionId, row.createdAt, row.hasLocalHistory])).toEqual([
     [SESSION, 2, true], [SESSION, 0, false], ["other-session", undefined, true],
   ]);

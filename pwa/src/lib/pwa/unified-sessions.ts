@@ -161,7 +161,8 @@ export function buildUnifiedSessions({ devices, reads, onlineDevices, histories,
     const existing = listed.get(key);
     if (existing) {
       existing.createdAt ??= slot.created_at;
-      existing.pinnedAt ??= slot.pinned_at;
+      // 清单先于历史摘要更新；同一离线入口没有时间也表示已取消置顶。
+      if (!existing.slot) existing.pinnedAt = slot.pinned_at;
       continue;
     }
     const row: UnifiedSession = { key, deviceId, endpointId, sessionId, title: fallbackTitle(sessionId, slot.session_name),
