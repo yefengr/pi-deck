@@ -6,7 +6,13 @@ umask 077
 usage() { printf '%s\n' 'Usage: deploy-self-hosted.sh {staging|production} [pwa|relay|both]' >&2; exit 2; }
 fail() { printf 'Deployment failed: %s\n' "$1" >&2; exit 1; }
 
-[[ $# -ge 1 && $# -le 2 ]] || usage
+[[ $# -ge 1 && $# -le 3 ]] || usage
+# 内部调用：只接收发布入口固定的镜像，远端装载完成后再请求切换。
+prepared=0
+if [[ $# == 3 ]]; then
+    [[ $3 == --prepared && ${REUSE_STAGING_IMAGES-0} == 0 ]] || usage
+    prepared=1
+fi
 environment=$1
 case $environment in staging|production) ;; *) usage ;; esac
 case ${2-both} in relay) services=(relay) ;; pwa) services=(pwa) ;; both) services=(relay pwa) ;; *) usage ;; esac
@@ -66,7 +72,12 @@ image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
 prepare_image() {
     local service=$1 version=$2 ref origin existing id os_arch
     ref=$namespace/pi-deck-$service-$environment:$version
-    if [[ $reuse == 1 ]]; then
+    if [[ $prepared == 1 ]]; then
+        if [[ $service == pwa ]]; then origin=${RELEASE_PWA_ID-}; else origin=${RELEASE_RELAY_ID-}; fi
+        [[ $origin =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'missing release image ID'
+        os_arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$origin" 2>/dev/null) || fail 'release image unavailable'
+        [[ $os_arch == "$platform" ]] || fail 'release image platform mismatch'
+    elif [[ $reuse == 1 ]]; then
         origin=$namespace/pi-deck-$service-staging:$version
         os_arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$origin" 2>/dev/null) || fail 'staging image is not available locally'
         [[ $os_arch == "$platform" ]] || fail 'staging image platform does not match the production server'
@@ -104,7 +115,13 @@ for service in "${services[@]}"; do
     fi
 done
 
-quiet remote apply "$environment" "$namespace" "$relay_version" "$pwa_version" "$default_relay" "$relay_id" "$pwa_id" || fail 'apply selected services or wait for container health'
+selection=("$environment" "$namespace" "$relay_version" "$pwa_version" "$default_relay" "$relay_id" "$pwa_id")
+if [[ $prepared == 1 ]]; then
+    quiet remote preload "${selection[@]}" || fail 'preload release images'
+    printf '%s\n' 'release-ready'
+    IFS= read -r decision && [[ $decision == activate ]] || fail 'release cancelled before activation'
+fi
+quiet remote apply "${selection[@]}" || fail 'apply selected services or wait for container health'
 printf '%s\n' 'Selected containers are healthy.'
 
 check_public() {

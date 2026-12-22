@@ -47,23 +47,31 @@ function docker() {
   const file = join(root, `${side}.json`);
   const db = JSON.parse(readFileSync(file, 'utf8'));
   const sync = () => writeFileSync(file, JSON.stringify(db));
+  const localImage = ref => side === 'local' && /^sha256:[0-9a-f]{64}$/.test(ref)
+    ? JSON.parse(readFileSync(join(root, ref), 'utf8')) : db.images[ref];
   const [group, action, ...params] = args;
   const ref = args.at(-1);
   if (group === 'buildx' && action === 'build') {
     assert.equal(side, 'local');
-    const name = option('-t');
     const platform = option('--platform');
+    if (args.includes('--iidfile')) {
+      const id = `sha256:${createHash('sha256').update(option('--label') + option('-f')).digest('hex')}`;
+      // 并行构建不争用同一份镜像清单。
+      writeFileSync(join(root, id), JSON.stringify({ id, platform }));
+      return writeFileSync(option('--iidfile'), id);
+    }
+    const name = option('-t');
     const id = createHash('sha256').update(`${name.split(':')[0]} ${platform} ${process.env.MOCK_BUILD ?? ''}`).digest('hex');
     db.images[name] = { id: `sha256:${id}`, platform };
     return sync();
   }
   if (group === 'image' && action === 'inspect') {
-    const image = db.images[ref];
+    const image = localImage(ref);
     if (!image) return error();
     return out(option('--format') === '{{.Id}}' ? image.id : image.platform);
   }
   if (group === 'image' && action === 'tag') {
-    db.images[ref] = db.images[params[0]];
+    db.images[ref] = localImage(params[0]);
     return sync();
   }
   if (group === 'image' && action === 'rm') {

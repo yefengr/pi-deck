@@ -105,6 +105,8 @@ apply() {
     (compose "$job/.env" "$job/docker-compose.yml" config --quiet)
     if [[ $relay_id != - ]]; then load_image relay "$relay_version" "$relay_id"; fi
     if [[ $pwa_id != - ]]; then load_image pwa "$pwa_version" "$pwa_id"; fi
+    # 在持有同一把锁时先装载，失败不会碰运行中的服务；切换前再次确认镜像 ID。
+    if [[ $action == preload ]]; then return 0; fi
     # 发布值是期望状态；保留本次配置可重新执行，避免容器已重建却继续沿用旧配置。
     mv -f -- "$job/docker-compose.yml" "$root/docker-compose.yml"
     mv -f -- "$job/.env" "$state"
@@ -112,6 +114,9 @@ apply() {
     for service in "${services[@]}"; do
         status=$(docker container inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$project-$service")
         [[ $status == healthy ]] || return 1
+        local expected=$relay_id
+        if [[ $service == pwa ]]; then expected=$pwa_id; fi
+        [[ $(docker container inspect --format '{{.Image}}' "$project-$service") == "$expected" ]] || return 1
     done
 }
 
@@ -166,7 +171,7 @@ finish() {
 case $action in
     prepare) prepare ;;
     cleanup) cleanup ;;
-    apply) [[ -d $job && $# == 7 ]]; apply "$@" ;;
+    preload|apply) [[ -d $job && $# == 7 ]]; apply "$@" ;;
     finish) [[ -d $job && $# == 8 ]]; finish "$@" ;;
     *) exit 1 ;;
 esac

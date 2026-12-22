@@ -9,20 +9,29 @@ import { verificationPlan } from '../lib/verify-plan.mjs';
 
 const ref = 'refs/pull/17/merge';
 const other = 'f'.repeat(40);
+const login = 'maintainer';
+const repo = { full_name: `${login}/deck`, fork: false };
+const manifests = ['package.json', 'packages/protocol/package.json', 'host/package.json', 'relay/package.json', 'pwa/package.json'];
 
-// 使用真实 Git 合并预览，确保快速路依赖实际检出的父提交和文件树。
-function fixture(t, path = 'host/README.md') {
+// 使用真实 Git 合并预览，确保分流依赖实际检出的父提交和文件树。
+function fixture(t, path = 'host/README.md', content = 'change') {
   const cwd = mkdtempSync(join(tmpdir(), 'deck-verify-plan.'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
     { cwd, env, encoding: 'utf8' }).trim();
+  const write = (file, bytes) => {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), bytes);
+  };
   git('init', '-q', '-b', 'main');
-  git('commit', '--allow-empty', '-qm', 'base');
+  for (const manifest of manifests) write(manifest, '{}\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD');
-  mkdirSync(dirname(join(cwd, path)), { recursive: true });
-  writeFileSync(join(cwd, path), 'change');
-  git('add', path);
+  if (content === null) rmSync(join(cwd, path));
+  else write(path, content);
+  git('add', '-A');
   git('commit', '-qm', 'head');
   const head = git('rev-parse', 'HEAD');
   const sha = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-p', base, '-p', head, '-m', 'preview');
@@ -30,10 +39,34 @@ function fixture(t, path = 'host/README.md') {
   const pull = { event: 'pull_request', ref, sha, attempt: '1',
     payload: { pull_request: { number: 17, head: { sha: head }, base: { sha: base, ref: 'main' } } } };
   const plan = context => verificationPlan(context, { cwd });
-  return { cwd, env, git, pull, plan };
+  return { cwd, env, git, pull, plan, write };
 }
 
-test('首次 PR 仅普通 Markdown 走快速路，代码和发布配置始终全量', async t => {
+function markFast(pull) {
+  const pr = pull.payload.pull_request;
+  return { ...pull, payload: {
+    repository: { ...repo, owner: { login } },
+    sender: { login },
+    pull_request: { ...pr, user: { login }, base: { ...pr.base, repo },
+      head: { ...pr.head, repo, ref: `release/fast-${pr.head.sha}` } },
+  } };
+}
+
+function cli({ cwd, env }) {
+  const event = join(cwd, 'event.json');
+  const output = join(cwd, 'output');
+  const summary = join(cwd, 'summary');
+  const run = ({ payload, event: eventName, attempt, sha }) => {
+    writeFileSync(event, typeof payload === 'string' ? payload : JSON.stringify(payload));
+    return spawnSync(process.execPath, [fileURLToPath(new URL('../lib/verify-plan.mjs', import.meta.url))], {
+      cwd, encoding: 'utf8', env: { ...env, GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: eventName,
+        GITHUB_REF: ref, GITHUB_SHA: sha, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ATTEMPT: attempt },
+    });
+  };
+  return { run, output, summary };
+}
+
+test('普通 PR 只有普通 Markdown 走 docs，代码和发布配置默认全量', async t => {
   for (const path of ['host/README.md', 'docs/中文.MD', 'app.js', 'host/package.json', '.github/workflows/notes.md',
     'docs/reference/fixtures/input.md']) {
     const { pull, plan } = fixture(t, path);
@@ -64,22 +97,91 @@ test('PR 元数据、合并父节点或实际检出不匹配时不能豁免业�
   assert.equal((await plan(pull)).mode, 'full');
 });
 
+test('首次运行的同库维护者标记只对已核验的代码合并预览选择 fast', async t => {
+  const code = fixture(t, 'app.js');
+  const fast = markFast(code.pull);
+  assert.equal((await code.plan(fast)).mode, 'fast');
+  const docs = fixture(t);
+  assert.equal((await docs.plan(markFast(docs.pull))).mode, 'docs');
+  assert.equal((await code.plan({ ...fast, sha: other })).mode, 'full');
+  code.git('checkout', '-q', '--detach', fast.payload.pull_request.head.sha);
+  assert.equal((await code.plan(fast)).mode, 'full');
+});
+
+test('伪造标记、权限错误、不同仓库和缺失元数据均按全量处理', async t => {
+  const { pull, plan } = fixture(t, 'app.js');
+  const fast = markFast(pull);
+  const cases = [
+    ['普通发布分支', p => { p.pull_request.head.ref = 'release/standard'; }],
+    ['带前缀的标记', p => { p.pull_request.head.ref = `refs/heads/${p.pull_request.head.ref}`; }],
+    ['旧 head 标记', p => { p.pull_request.head.ref = `release/fast-${other}`; }],
+    ['缩写 SHA', p => { p.pull_request.head.ref = p.pull_request.head.ref.slice(0, -30); }],
+    ['大写 SHA', p => { p.pull_request.head.ref = `release/fast-${p.pull_request.head.sha.toUpperCase()}`; }],
+    ['非维护者作者', p => { p.pull_request.user.login = 'another'; }],
+    ['非维护者发起', p => { p.sender.login = 'another'; }],
+    ['不同源仓库', p => { p.pull_request.head.repo = { ...repo, full_name: 'another/deck' }; }],
+    ['不同目标仓库', p => { p.pull_request.base.repo = { ...repo, full_name: `${login}/another` }; }],
+    ['fork 来源', p => { p.pull_request.head.repo.fork = true; }],
+    ['未确认是否为 fork', p => { delete p.pull_request.head.repo.fork; }],
+    ['仓库缺失', p => { delete p.repository; }],
+    ['事件发起人缺失', p => { delete p.sender; }],
+    ['非法的仓库元数据', p => { p.repository.full_name = p.pull_request.head.repo.full_name = `${login}/`; }],
+  ];
+  for (const [message, change] of cases) {
+    const payload = structuredClone(fast.payload);
+    change(payload);
+    assert.equal((await plan({ ...fast, payload })).mode, 'full', message);
+  }
+});
+
 test('CLI 输出实际分流，手动和重跑全量；损坏的事件不能成功', t => {
-  const { pull, cwd, env } = fixture(t);
-  const event = join(cwd, 'event.json');
-  const output = join(cwd, 'output');
-  const summary = join(cwd, 'summary');
-  writeFileSync(event, JSON.stringify(pull.payload));
-  const run = (eventName, attempt) => spawnSync(process.execPath, [fileURLToPath(new URL('../lib/verify-plan.mjs', import.meta.url))], {
-    cwd, encoding: 'utf8', env: { ...env, GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: eventName,
-      GITHUB_REF: ref, GITHUB_SHA: pull.sha, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ATTEMPT: attempt },
-  });
-  for (const [eventName, attempt] of [['pull_request', '1'], ['pull_request', '2'], ['workflow_dispatch', '1']]) {
-    assert.equal(run(eventName, attempt).status, 0);
+  const checkout = fixture(t);
+  const { pull } = checkout;
+  const { run, output, summary } = cli(checkout);
+  for (const context of [pull, { ...pull, attempt: '2' }, { ...pull, event: 'workflow_dispatch' }]) {
+    assert.equal(run(context).status, 0);
   }
   assert.equal(readFileSync(output, 'utf8'), 'mode=docs\nmode=full\nmode=full\n');
   assert.match(readFileSync(summary, 'utf8'), /\*\*docs\*\*.*\n.*\*\*full\*\*/);
-  writeFileSync(event, '{');
-  assert.notEqual(run('pull_request', '1').status, 0);
+  assert.notEqual(run({ ...pull, payload: '{' }).status, 0);
   assert.equal(readFileSync(output, 'utf8'), 'mode=docs\nmode=full\nmode=full\n');
+});
+
+test('Fast CLI 检查浅检出的合并预览，不受脏工作区影响', t => {
+  const checkout = fixture(t, 'app.js');
+  const fast = markFast(checkout.pull);
+  const pr = fast.payload.pull_request;
+  checkout.write('.git/shallow', `${pr.base.sha}\n${pr.head.sha}\n`);
+  checkout.write('host/package.json', '{');
+  checkout.write('app.js', 'uncommitted whitespace \n');
+  const { run, output, summary } = cli(checkout);
+  const result = run(fast);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, 'utf8'), 'mode=fast\n');
+  assert.match(readFileSync(summary, 'utf8'), /\*\*fast\*\*/);
+});
+
+test('Fast CLI 拒绝已提交的坏差异，不输出代码内容；重跑和手动仍全量', t => {
+  const checkout = fixture(t, 'app.js', 'private-content \n');
+  const fast = markFast(checkout.pull);
+  const { run, output } = cli(checkout);
+  const result = run(fast);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /git diff --check/);
+  assert.doesNotMatch(result.stdout + result.stderr, /private-content/);
+  assert.equal(run({ ...fast, attempt: '2' }).status, 0);
+  assert.equal(run({ ...fast, event: 'workflow_dispatch' }).status, 0);
+  assert.equal(readFileSync(output, 'utf8'), 'mode=fast\nmode=full\nmode=full\n');
+});
+
+test('Fast CLI 拒绝五份清单中的任一坏 JSON 或缺失，不输出清单内容', t => {
+  for (const [path, content] of [...manifests.map(path => [path, '{"private-field": invalid}\n']), ['host/package.json', null]]) {
+    const checkout = fixture(t, path, content);
+    const { run, output } = cli(checkout);
+    const result = run(markFast(checkout.pull));
+    assert.equal(result.status, 1, path);
+    assert.ok(result.stderr.includes(`${path} 缺失、不可读或 JSON 无效`), result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-field/);
+    assert.equal(readFileSync(output, 'utf8'), 'mode=fast\n');
+  }
 });

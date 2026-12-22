@@ -13,17 +13,19 @@ Pi Deck 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。
 
 ## 本地验证
 
-本机只验证本次改动直接影响的行为，GitHub Actions 承担通用全量回归。使用 `.node-version` 指定的 Node 和根目录锁定的 pnpm；获准推送后，本机验证与 PR 检查可并行进行，不把所有普通 PR 都送进 macOS 大套件。
+本机在开发时验证本次改动直接影响的行为，普通代码 PR 和常规发布由 GitHub Actions 承担通用全量回归。使用 `.node-version` 指定的 Node 和根目录锁定的 pnpm；获准推送后，本机验证与 PR 检查可并行进行，不把所有普通 PR 都送进 macOS 大套件。
 
 | 改动 | 本机验证 |
 | --- | --- |
 | 普通 PWA 或独立业务 | 运行相关单测、组件或集成测试；界面改动按 [PWA 规则](pwa/AGENTS.md)验收交互并复拍受影响的桌面、窄屏场景 |
 | macOS 专属行为 | 额外核实受影响的实际安装、LaunchAgent、文件身份等平台行为 |
-| 协议、权限、会话一致性、持久化、关键运行时、依赖，或正式公开发布 | 在已提交的干净检出上运行 `pnpm verify:macos`，并完成必要的专项验证；影响范围不清时先扩大验证 |
+| 协议、权限、会话一致性、持久化、关键运行时、依赖，或常规发布 | 在已提交的干净检出上运行 `pnpm verify:macos`，并完成必要的专项验证；影响范围不清时先扩大验证 |
 
 `pnpm verify:macos:pr` 保留为可选的定向组合，覆盖快捷键、焦点、设置转场、Host 测试、真实 Host E2E 和仓库外安装冒烟；也要求已提交的干净检出。完整模式通过后，无需为同一提交再跑定向模式。
 
-**合并前**在 PR 中记录本机验证对应的提交 SHA、命令、结果和用时；需要本机验证时，确认结果覆盖最新 PR head。代码 PR 的 [Verify](.github/workflows/verify.yml) 必须实际完成 `Verify plan`、`Core`、`Browser` 的 `e2e-preview`、`e2e-host`、`app`、`layout`、`remaining` 五组及 `Verify required` 汇总检查。两个 E2E 作业各自构建、并行执行，组件、生产模式、容器及仓库外安装冒烟继续保留。必需结果缺失、失败、取消或意外跳过都不能合并。确认分支与当前 `main` 基线一致；更新提交或基线后重新验证，不用旧绿灯放行。GitHub 不自动识别本机结果。
+**合并前**在 PR 中记录本机验证对应的提交 SHA、命令、结果和用时；需要本机验证时，确认结果覆盖最新 PR head。普通代码 PR 和常规发布的 [Verify](.github/workflows/verify.yml) 必须实际完成 `Verify plan`、`Core`、`Browser` 的 `e2e-preview`、`e2e-host`、`app`、`layout`、`remaining` 五组及 `Verify required` 汇总检查。两个 E2E 作业各自构建、并行执行，组件、生产模式、容器及仓库外安装冒烟继续保留。必需结果缺失、失败、取消或意外跳过都不能合并。确认分支与当前 `main` 基线一致；更新提交或基线后重新验证，不用旧绿灯放行。GitHub 不自动识别本机结果。
+
+**快速发布例外**：仅[发布入口](docs/DEPLOYMENT.md#个人上线的执行边界)使用 Fast 分支约定。仓库所有者本人从同库 `release/fast-<完整 head SHA>` 发起的首次代码 PR，经 `Verify plan` 核对合并预览、差异、包清单和文档链接后，允许 `Core` 和 `Browser` 跳过，仍须 `Verify required` 成功。普通 PR 不因默认发布模式改变；手动运行与重跑仍全量。Fast 不检验业务正确性。
 
 **纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`、链接检查通过、`Verify required` 成功，此时允许业务作业跳过并免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
 
@@ -127,7 +129,7 @@ pi-deck service uninstall
 - 启动 Node 前清空继承环境，不读取 `.zshrc`。Relay 代理与 Pi 模型代理独立读取本机配置，详见 [Host 代理配置](host/README.md#代理配置)。`service install --worker-env` 只用于 Worker 的 `PATH` 和 `NODE_EXTRA_CA_CERTS`。
 - `logs/` 是私有 `0700` 目录，常驻日志为 `0600`，仅记录受控事件。`service status` 看作业状态，`pi-deck status` 看 Relay 在线与 Worker 数量。若操作受并发锁保护，等另一条 service 命令完成再重试。只有确认没有运行中的安装／启停命令、且先前命令被强制中断时，才应手动移除 `~/Library/LaunchAgents/.<label>.lock` 这个空目录，不要清理其他 label。
 
-Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。
+已授权发布时，`pnpm release` 和 `pnpm release:fast` 默认快速直发，`pnpm release:standard` 保留完整检查、预发和真机验收。两者都会推送、创建并合并 PR，再切换所选服务；先读[发布前提及参数](docs/DEPLOYMENT.md#个人上线的执行边界)。Relay／PWA 容器、TLS、审批与回滚见 [独立部署](docs/DEPLOYMENT.md)；维护者发版见 [Host npm 发布与 GitHub Release](docs/DEPLOYMENT.md#host-npm-发布与-github-release)。
 
 ## 文档导航
 

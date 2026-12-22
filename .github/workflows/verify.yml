@@ -29,7 +29,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - id: plan
-        name: Select verification scope
+        name: Select verification scope and check Fast release
         run: node scripts/lib/verify-plan.mjs
       - name: Check local Markdown links
         run: node scripts/lib/verify-doc-links.mjs
@@ -37,8 +37,8 @@ jobs:
   core:
     name: Core (ubuntu-24.04)
     needs: plan
-    # 断链使 plan 失败并阻止合并，但已确认为纯文档时无须补跑业务测试。缺少分流结果仍全量。
-    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' }}
+    # Fast 或纯文档的最简检查失败时由 required 阻止合并。缺少分流结果仍全量。
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -67,7 +67,7 @@ jobs:
   browser:
     name: Browser (ubuntu-24.04, ${{ matrix.suite }})
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' }}
+    if: ${{ !cancelled() && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'fast' }}
     strategy:
       fail-fast: false
       matrix:
