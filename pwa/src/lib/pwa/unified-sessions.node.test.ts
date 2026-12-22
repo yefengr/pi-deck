@@ -133,6 +133,23 @@ test("uses a trimmed name and keeps the short ID only when there is no usable na
   expect(list.online.map(({ title }) => title)).toEqual(["blank-12", "Named Pi"]);
 });
 
+test("merges pins by Host pin time across devices, not activity, and restores creation order on unpin", () => {
+  const older = { ...slot("stopped"), created_at: 5 };
+  const newer = { ...slot("ready", "newer", "new"), created_at: 10 };
+  const elsewhere = { ...slot("stopped", "elsewhere"), pinned_at: 11 };
+  const list = (first: SlotSummary) => build({
+    reads: new Map([[DEVICE, read([first, newer])], [OTHER, read([elsewhere])]]),
+    onlineDevices: new Map([[DEVICE, found([endpoint("newer", RUNTIME, true)])], [OTHER, found([], OTHER)]]),
+    histories: [history(DEVICE, SLOT, SESSION, 1000), history(DEVICE, SLOT, "previous", 2000)],
+  }).sessions.map(row => [row.sessionId, row.endpointId, row.pinnedAt]);
+  expect(list({ ...older, pinned_at: 12 })).toEqual([
+    [SESSION, SLOT, 12], [SESSION, "elsewhere", 11], ["new", "newer", undefined], ["previous", SLOT, undefined],
+  ]);
+  expect(list(older)).toEqual([
+    [SESSION, "elsewhere", 11], ["new", "newer", undefined], [SESSION, SLOT, undefined], ["previous", SLOT, undefined],
+  ]);
+});
+
 test("sorts online by creation and stable key without moving running or unread sessions", () => {
   const slots = [slot("running", "working"), { ...slot("ready", "done"), created_at: 0 },
     { ...slot("ready", "idle-host"), created_at: 20 }, slot("ready", "idle-saved"), slot("ready", "a"), slot("ready", "b")];
@@ -204,6 +221,12 @@ test("offline entries left by reclamation retain creation time without adding co
   const removed = { ...slot("stopped", "a"), created_at: 0, deviceId: DEVICE, id: "a", updatedAt: 1000 };
   const sameSlot = { ...slot("stopped"), created_at: 2, deviceId: DEVICE, id: SLOT, updatedAt: 1 };
   const unknown = { ...history(DEVICE, SLOT, "other-session", 99999), startedAt: 99998 };
+  const offlineSlots = [{ ...removed, pinned_at: 9 }, { ...sameSlot, pinned_at: 8 }];
+  const pinned = build({ histories: [exact, unknown], offlineSlots });
+  expect(pinned.sessions.map(row => [row.endpointId, row.pinnedAt])).toEqual([["a", 9], [SLOT, 8], [SLOT, undefined]]);
+  expect(pinned.sessions.every(row => !row.slot && !row.canResume && !row.liveReady)).toBe(true);
+  const online = build({ histories: [exact, unknown], offlineSlots, onlineDevices: new Map([[DEVICE, found([])]]), reads: new Map([[DEVICE, read([slot("stopped")])]]) });
+  expect(online.sessions.every(row => row.pinnedAt === undefined)).toBe(true);
   const list = build({ histories: [exact, unknown], offlineSlots: [removed, sameSlot] });
   expect(list.offline.map(row => [row.sessionId, row.createdAt, row.hasLocalHistory])).toEqual([
     [SESSION, 2, true], [SESSION, 0, false], ["other-session", undefined, true],

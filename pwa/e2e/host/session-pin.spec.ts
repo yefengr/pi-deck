@@ -1,0 +1,62 @@
+import { expect, test } from "playwright/test";
+import { desktopNavigation, firstMessageInput, inner, observeWire, pairPage, prepareContext, sessionRows, startLiveSession, startWorld, stopFixtureSlot } from "./fixture";
+
+test("两名 Owner 在桌面与窄屏同步置顶，离线实例不启动，刷新后仍可取消", async ({ browser }) => {
+  const world = await startWorld();
+  const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, serviceWorkers: "block" });
+  try {
+    await world.cli("project", "add", world.project);
+    await world.host();
+    await world.online();
+    await prepareContext(desktop, world);
+    await prepareContext(mobile, world);
+    const page = await desktop.newPage();
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    await startLiveSession(page, wire, "整理回归计划");
+    const nav = desktopNavigation(page);
+    await nav.getByTestId("chat-new").click();
+    await firstMessageInput(page).fill("不要清空这个草稿");
+    const [slot] = await world.cli("ps");
+    await stopFixtureSlot(world, slot);
+    await expect(sessionRows(nav, "stopped")).toBeVisible();
+    const phone = await mobile.newPage();
+    const other = await observeWire(phone, world);
+    await pairPage(phone, world, other);
+    const openDrawer = () => phone.getByRole("button", { name: "打开导航" }).click();
+    await openDrawer();
+    const drawer = phone.getByRole("dialog", { name: /Pi Deck.*工作区/ });
+    await expect(sessionRows(drawer, "stopped")).toBeVisible();
+    const pinGroup = { name: "置顶", exact: true };
+    const pinned = nav.getByRole("region", pinGroup);
+    const synced = drawer.getByRole("region", pinGroup);
+    const before = wire.sent.length;
+    const row = sessionRows(nav, "stopped");
+    await row.hover();
+    await row.getByTestId("chat-session-menu").click();
+    await page.getByRole("menuitem", { name: "置顶会话", exact: true }).click();
+    await expect(sessionRows(pinned, "stopped")).toBeVisible();
+    await expect(sessionRows(synced, "stopped")).toBeVisible();
+    await expect(firstMessageInput(page)).toHaveValue("不要清空这个草稿");
+    expect(other.received.map(inner).some(frame => frame?.type === "session_pins_changed")).toBe(true);
+    await phone.reload();
+    await openDrawer();
+    await expect(sessionRows(synced, "stopped")).toBeVisible();
+    await expect(sessionRows(drawer, "stopped")).toHaveCount(1);
+    await synced.getByTestId("chat-session-menu").tap();
+    await phone.getByRole("menuitem", { name: "取消置顶", exact: true }).tap();
+    await expect(synced).not.toBeAttached();
+    await expect(pinned).not.toBeAttached();
+    await expect(sessionRows(nav.getByRole("region", { name: "会话", exact: true }), "stopped")).toBeVisible();
+    await expect(firstMessageInput(page)).toHaveValue("不要清空这个草稿");
+    const requests = [...wire.sent.slice(before), ...other.sent].map(inner);
+    expect(requests.filter(frame => frame?.type === "set_session_pin").map(frame => frame?.pinned)).toEqual([true, false]);
+    expect(requests.some(frame => frame && ["start_slot", "resume_slot", "session_hello"].includes(String(frame.type)))).toBe(false);
+    expect((await world.cli("status")).active_workers).toBe(0);
+  } finally {
+    await desktop.close();
+    await mobile.close();
+    await world.cleanup();
+  }
+});

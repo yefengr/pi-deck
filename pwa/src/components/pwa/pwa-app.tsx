@@ -879,8 +879,10 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const offlineSlots = useOfflineHistorySlots(startupState === "ready", refreshHistory);
   const activeSessionKey = liveTarget ? workspaceSessionKey(liveTarget.deviceId, liveTarget.endpointId, liveSession?.sessionId) : null;
   const unified = useUnifiedSessions({ relay: controlRelay?.ownerId === wireOwnerId ? controlRelay : null, devices, onlineDevices, histories: historySessions,
-    onHistoryCreatedAtSaved: refreshHistory, offlineSlots, selectedKey: offlineKey ?? activeSessionKey ?? startupSessionKey });
+    onHistoryOrderSaved: refreshHistory, offlineSlots, selectedKey: offlineKey ?? activeSessionKey ?? startupSessionKey });
   const { sessions, online: onlineSessions, offline: offlineSessions, refresh: refreshSlots, deviceReads, getControlClient } = unified;
+  const pendingPins = useRef(new Set<string>());
+  const [pinPendingKeys, setPinPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const resourceSession = selectedHistory ?? (liveViewActive ? liveSession ?? liveTarget?.preview : null);
   const resourceClient = resourceSession && getControlClient(resourceSession.deviceId);
   const [invalidBranch, setInvalidBranch] = useState<string | null>(null);
@@ -2714,19 +2716,45 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   }, [launchAttempt, liveSession, currentLiveSessionOnline, sendReady, toolDetailsSupported, getCurrentLiveScope, attachments.snapshot.capability.status, failLaunch, timelineRuntimeRef, historyLoaderRef]);
   const startupLoadingVisible = useDelayedVisibility(startupState === "loading");
   const canAttach = !workspaceBusy && !launchAttempt && toolDetailsSupported && connection === "online" && attachments.snapshot.capability.status === "supported" && !attachments.snapshot.active;
+  const liveScopeForRow = (row: UnifiedSession): SessionNameTarget | null => {
+    if (!row.liveReady || row.liveness !== "online" || row.slotId === undefined || row.sessionId === undefined
+      || !row.slot?.runtime_instance_id || row.endpoint?.endpoint_id !== row.slotId || row.endpoint.runtime_instance_id !== row.slot.runtime_instance_id) return null;
+    const scope = { deviceId: row.deviceId, endpointId: row.slotId, runtimeInstanceId: row.slot.runtime_instance_id, sessionId: row.sessionId };
+    if (blocksWritesRef.current(scope) || findRuntimeRow(row) && verifiedLiveSessionId !== undefined && row.sessionId !== verifiedLiveSessionId) return null;
+    return scope;
+  };
+  const canPinRow = (row: UnifiedSession) => !!row.slot && !launchAttempt && !!deviceReads.get(row.deviceId)?.controlReady
+    && (row.liveReady ? liveScopeForRow(row) !== null : row.liveness === "stopped" || row.pinnedAt !== undefined);
+  const resolvePinRow = (row: UnifiedSession, pinned: boolean, generation: number, controlRuntimeId?: string) => {
+    if (generation !== relayConnectionGeneration || controlRuntimeId !== deviceReads.get(row.deviceId)?.controlRuntimeId
+      || !getControlClient(row.deviceId) || launchRef.current || launcher.busy || isSwitchPending()) return null;
+    const current = sessions.find(candidate => candidate.key === row.key);
+    if (!current || !canPinRow(current) || current.liveReady !== row.liveReady || current.slot?.runtime_instance_id !== row.slot?.runtime_instance_id
+      || (current.pinnedAt !== undefined) === pinned) return null;
+    if (findRuntimeRow(current)) {
+      const channel = channelRef.current;
+      const scope = channel && !channel.closed ? getCurrentLiveScope(channel) : null;
+      if (timelineRuntimeRef.current.replacing || !scope || scope.deviceId !== current.deviceId || scope.endpointId !== current.slotId
+        || scope.runtimeInstanceId !== current.slot?.runtime_instance_id || scope.sessionId !== current.sessionId) return null;
+    }
+    return current;
+  };
+  const resolvePinRowRef = useRef<typeof resolvePinRow | null>(null);
+  useLayoutEffect(() => {
+    // 菜单等退场后才交接；用最新清单和握手范围复核点击时保存的目标。
+    resolvePinRowRef.current = resolvePinRow;
+    return () => { resolvePinRowRef.current = null; };
+  });
   // 本地工作区通常很快打开：300ms 内完成不显示加载屏，只留与启动图同色的底，避免启动后闪一下；出现后至少保留 500ms。
   if (startupState === "loading" || (startupState === "ready" && startupLoadingVisible)) return <StartupLoading visible={startupLoadingVisible} />;
   if (startupState === "error") return <StartupErrorView error={startupError} onRetry={() => window.location.reload()} />;
   const renameScopeForRow = (row: UnifiedSession): SessionNameScope | null => {
+    const scope = liveScopeForRow(row);
     const discovered = onlineDevices.get(row.deviceId);
-    if (!row.liveReady || row.liveness !== "online" || row.slotId === undefined || row.sessionId === undefined
-      || !row.slot?.runtime_instance_id || row.endpoint?.endpoint_id !== row.slotId || row.endpoint.runtime_instance_id !== row.slot.runtime_instance_id
-      || !discovered || launcher.busy || launchAttempt || blocksWritesRef.current({ deviceId: row.deviceId,
-        endpointId: row.slotId, runtimeInstanceId: row.slot.runtime_instance_id, sessionId: row.sessionId })) return null;
+    if (!scope || !discovered || launcher.busy || launchAttempt) return null;
     if (findRuntimeRow(row) && ((pendingAction?.action === "session_message_withdraw" ? blockingSessionAction(pendingAction) : pendingAction)
-      || stopRequest || verifiedLiveSessionId !== undefined && row.sessionId !== verifiedLiveSessionId)) return null;
-    return { deviceId: row.deviceId, endpointId: row.slotId, runtimeInstanceId: row.slot.runtime_instance_id,
-      sessionId: row.sessionId, generation: relayConnectionGeneration, controlRuntimeId: discovered.controlRuntimeId };
+      || stopRequest)) return null;
+    return { ...scope, generation: relayConnectionGeneration, controlRuntimeId: discovered.controlRuntimeId };
   };
   const rowObservation = (row: UnifiedSession) => row.endpoint && row.sessionId ? currentNameObservation({ deviceId: row.deviceId,
     endpointId: row.endpoint.endpoint_id, runtimeInstanceId: row.endpoint.runtime_instance_id, sessionId: row.sessionId }) : undefined;
@@ -2758,6 +2786,19 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       sessions: displayedSessions, selectedKey: navigationSelection, busy: launcher.busy,
       moreSlots: [...deviceReads].filter(([, read]) => read.slotCursor).map(([deviceId]) => deviceId),
       onNew: newWorkspace, onSelect: selectRow, onReselect: restoreSwitchOut,
+      pinPendingKeys,
+      canPin: canPinRow,
+      onSetPinned: (row, pinned) => {
+        if (pendingPins.current.has(row.key)) return;
+        const current = resolvePinRowRef.current?.(row, pinned, relayConnectionGeneration, deviceReads.get(row.deviceId)?.controlRuntimeId);
+        if (!current) return;
+        pendingPins.current.add(row.key);
+        setPinPendingKeys(new Set(pendingPins.current));
+        void unified.setSessionPin(current, pinned).catch(() => setError(t.chat.pinFailed)).finally(() => {
+          pendingPins.current.delete(row.key);
+          setPinPendingKeys(new Set(pendingPins.current));
+        });
+      },
       canRename: (row) => row.canResume && !launchAttempt || renameScopeForRow(row) !== null,
       onRename: (row, origin) => {
         const client = getControlClient(row.deviceId);

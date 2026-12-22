@@ -86,6 +86,28 @@ test('list_slots 按创建时间跨页，槽位启停不重不漏，仍从原排
   assert.equal((await executeControl(ctx, owner, after)).error.code, 'invalid_cursor');
 });
 
+test('置顶先于普通会话分页，跨页按最近置顶倒序，取消后恢复原始时间，续页仍按旧锚点', async () => {
+  const pinned = Array.from({ length: MAX_CONTROL_PAGE_ITEMS + 1 }, (_, i) => ({ ...slot(i + 1), pinnedAt: 100 - i }));
+  const fresh = slot(60, 'running');
+  const unknown = slot(70);
+  const anchor = pinned.at(-2);
+  const creation = new Map([[fresh.slot_id, 400], [anchor.slot_id, 200]]);
+  const { ctx } = world([fresh, unknown, ...pinned.toReversed()], creation);
+  const first = await executeControl(ctx, owner, request);
+  assert.deepEqual(listedIds(first), pinned.slice(0, -1).map(s => s.slot_id));
+  assert.equal(first.result.items[0].pinned_at, 100);
+  assert.equal(first.result.next_cursor, `p:${anchor.pinnedAt}:${anchor.slot_id}`);
+  delete anchor.pinnedAt;
+  const next = await executeControl(ctx, owner, { ...request, cursor: first.result.next_cursor });
+  assert.deepEqual(listedIds(next), [pinned.at(-1), fresh, anchor, unknown].map(s => s.slot_id));
+  assert.equal(next.result.items[2].created_at, 200);
+  assert.equal('pinned_at' in next.result.items[2], false);
+  for (const prefix of ['p:-', 'p:', 'p:03', 'p:1:2', 'p:-1', 'p:9007199254740992']) {
+    const bad = await executeControl(ctx, owner, { ...request, cursor: `${prefix}:${anchor.slot_id}` });
+    assert.equal(bad.error.code, 'invalid_cursor', prefix);
+  }
+});
+
 test('list_slots 创建时间 0 排在未知之前，且用不同游标编码', async () => {
   const unknown = slot(1);
   const known = Array.from({ length: MAX_CONTROL_PAGE_ITEMS }, (_, i) => slot(i + 2));

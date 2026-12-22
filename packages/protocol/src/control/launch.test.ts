@@ -4,8 +4,10 @@ import {
   controlRequestSchema,
   controlResponseFitsRelayFrame,
   controlResponseSchema,
+  decodeControlEvent,
   decodeControlRequest,
   decodeControlResponse,
+  encodeControlEvent,
   encodeControlRequest,
   encodeControlResponse,
   launchWireCommandSchema,
@@ -55,11 +57,11 @@ const route = (reply: ControlResponse): RouteToOwner => ({
 });
 
 test("slot names and creation timestamps are safe and a full page stays within the Relay frame budget", () => {
-  const next_cursor = `0:${Number.MAX_SAFE_INTEGER}:${uuid}`;
+  const next_cursor = `p:${Number.MAX_SAFE_INTEGER}:${uuid}`;
   const result = (session_name: string, created_at = Number.MAX_SAFE_INTEGER) => ({
     ...responseHead, type: "list_slots_result", result: { items: Array.from({ length: MAX_CONTROL_PAGE_ITEMS }, (_, index) => ({
       slot_id: `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`, project_id: uuid, session_id: uuid,
-      state: "running" as const, runtime_instance_id: uuid, session_name, created_at,
+      state: "running" as const, runtime_instance_id: uuid, session_name, created_at, pinned_at: Number.MAX_SAFE_INTEGER,
       workspace: { kind: "worktree" as const, name: '"'.repeat(96), available: false },
     })), next_cursor },
   } as const);
@@ -77,6 +79,28 @@ test("slot names and creation timestamps are safe and a full page stays within t
   const request = { ...requestHead, type: "list_slots", cursor: next_cursor } as const;
   expect(decodeControlRequest(encodeControlRequest(request))).toEqual(request);
   expect(controlRequestSchema.safeParse({ ...request, type: "list_projects" }).success).toBe(false);
+});
+
+test("pinning uses a strict session target, an explicit desired state and an Owner-wide invalidation", () => {
+  const target = { slot_id: uuid, session_id: uuid };
+  const request = { ...requestHead, type: "set_session_pin", ...target, pinned: true } as const;
+  expect(decodeControlRequest(encodeControlRequest(request))).toEqual(request);
+  for (const invalid of [{ pinned: 1 }, { pinned: undefined }, { slot_id: "x" }, { session_id: undefined }, { pinned_at: 10 }]) {
+    expect(controlRequestSchema.safeParse({ ...request, ...invalid }).success).toBe(false);
+  }
+  const reply = { ...responseHead, type: "set_session_pin_result", result: target } as const;
+  for (const result of [target, { ...target, pinned_at: 0 }]) {
+    expect(decodeControlResponse(encodeControlResponse({ ...reply, result }))).toEqual({ ...reply, result });
+  }
+  for (const pinned_at of [-1, 1.2, Number.MAX_SAFE_INTEGER + 1, null]) {
+    expect(controlResponseSchema.safeParse({ ...reply, result: { ...target, pinned_at } }).success).toBe(false);
+  }
+  const event = { type: "session_pins_changed", control_version: 1 } as const;
+  for (const notice of [event, { ...event, except_channel_id: "source" }]) {
+    expect(decodeControlEvent(encodeControlEvent(notice))).toEqual(notice);
+  }
+  expect(() => encodeControlEvent({ ...event, ...target })).toThrow();
+  expect(() => encodeControlEvent({ ...event, target_channel_id: "page" })).toThrow();
 });
 
 test("slot lookup accepts only a bounded list of unique IDs without a cursor", () => {

@@ -24,6 +24,7 @@ export type UnifiedSession = {
   working: boolean;
   completedUnseen: boolean;
   createdAt?: number;
+  pinnedAt?: number;
   hasLocalHistory: boolean;
   slot?: SlotSummary;
   /** 启动回包到达前只显示用户选择的名称，不构造槽位。 */
@@ -65,12 +66,9 @@ function fallbackTitle(id: string, name?: string): string {
   return name?.trim() || id.slice(0, SHORT_ID_LENGTH);
 }
 
-function compareByCreationAndKey(a: UnifiedSession, b: UnifiedSession): number {
-  if (a.createdAt !== b.createdAt) {
-    if (a.createdAt === undefined) return 1;
-    if (b.createdAt === undefined) return -1;
-    return b.createdAt - a.createdAt;
-  }
+function compareSessions(a: UnifiedSession, b: UnifiedSession): number {
+  if (a.pinnedAt !== b.pinnedAt) return (b.pinnedAt ?? -1) - (a.pinnedAt ?? -1);
+  if (a.pinnedAt === undefined && a.createdAt !== b.createdAt) return (b.createdAt ?? -1) - (a.createdAt ?? -1);
   const left = a.endpointId ?? "", right = b.endpointId ?? "";
   if (left !== right) return left < right ? -1 : 1;
   return a.key < b.key ? -1 : Number(a.key > b.key);
@@ -111,7 +109,7 @@ function addDeviceSessions(
       liveness, working, completedUnseen: Boolean(endpoint && !working && completed?.has(endpoint.endpoint_id)),
       canResume: controlReady && resumable && !discovered && !workspaceReadOnly(slot.workspace),
       liveReady: controlReady && live && endpoint !== undefined,
-      createdAt: slot.created_at ?? history?.createdAt, hasLocalHistory: history !== undefined, slot, history, endpoint,
+      createdAt: slot.created_at ?? history?.createdAt, pinnedAt: slot.pinned_at, hasLocalHistory: history !== undefined, slot, history, endpoint,
     });
   }
   // 没有匹配运行代的发现端点不能借用槽位的会话身份，即使 endpointId 相同。
@@ -133,7 +131,7 @@ function addDeviceSessions(
       key, deviceId, endpointId: history.endpointId, sessionId: history.sessionId, history,
       sessionName, title: sessionName || history.firstUserPreview || defaultTitle, fallbackTitle: defaultTitle,
       liveness: discovery ? "history_only" : "device_offline", working: false, completedUnseen: false,
-      canResume: false, liveReady: false, createdAt: history.createdAt, hasLocalHistory: true,
+      canResume: false, liveReady: false, createdAt: history.createdAt, pinnedAt: discovery ? undefined : history.pinnedAt, hasLocalHistory: true,
     });
   }
 }
@@ -163,15 +161,16 @@ export function buildUnifiedSessions({ devices, reads, onlineDevices, histories,
     const existing = listed.get(key);
     if (existing) {
       existing.createdAt ??= slot.created_at;
+      existing.pinnedAt ??= slot.pinned_at;
       continue;
     }
     const row: UnifiedSession = { key, deviceId, endpointId, sessionId, title: fallbackTitle(sessionId, slot.session_name),
       liveness: "device_offline", canResume: false, liveReady: false, working: false, completedUnseen: false,
-      createdAt: slot.created_at, hasLocalHistory: false };
+      createdAt: slot.created_at, pinnedAt: slot.pinned_at, hasLocalHistory: false };
     listed.set(key, row);
     sessions.push(row);
   }
-  sessions.sort(compareByCreationAndKey);
+  sessions.sort(compareSessions);
   // 实时连接和历史操作仍有不同的准入条件，不参与导航排序。
   const online: UnifiedSession[] = [], offline: UnifiedSession[] = [];
   for (const row of sessions) {

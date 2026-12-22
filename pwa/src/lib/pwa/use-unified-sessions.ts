@@ -2,14 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { controlErrorCodeSchema, MAX_CONTROL_PAGE_ITEMS, type ControlErrorCode, type ProjectSummary, type SlotSummary } from "@pi-deck/protocol/control";
 import { ControlClient, ControlClientError, ControlResponseError, type ControlTransport } from "../control/control-client";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
-import { backfillTimelineSessionCreation, type TimelineSessionSummary } from "./timeline-store";
-import type { PwaSlotRecord } from "./db";
+import { saveTimelineSessionOrder, type TimelineSessionSummary } from "./timeline-store";
+import { getPwaDatabase, type PwaSlotRecord } from "./db";
 import {
   buildUnifiedSessions,
   type PairedSessionDevice,
   type UnifiedSessionCompletions,
   type UnifiedSessionDeviceRead,
   type UnifiedSessionList,
+  type UnifiedSession,
 } from "./unified-sessions";
 
 export type UseUnifiedSessionsOptions = {
@@ -17,7 +18,7 @@ export type UseUnifiedSessionsOptions = {
   devices: readonly PairedSessionDevice[];
   onlineDevices: ReadonlyMap<string, DiscoveredDevice>;
   histories: readonly TimelineSessionSummary[];
-  onHistoryCreatedAtSaved?: () => Promise<void>;
+  onHistoryOrderSaved?: () => Promise<void>;
   offlineSlots?: readonly PwaSlotRecord[];
   completedEndpoints?: UnifiedSessionCompletions;
   selectedKey?: string | null;
@@ -31,6 +32,7 @@ export type UnifiedSessionDeviceState = UnifiedSessionDeviceRead & {
   readonly slotsLoading: boolean;
   readonly projectsLoading: boolean;
   readonly slotCursor?: string;
+  readonly pinsComplete: boolean;
   readonly projectCursor?: string;
   readonly slotError: UnifiedSessionReadError | null;
   readonly projectError: UnifiedSessionReadError | null;
@@ -43,6 +45,7 @@ export type UnifiedSessions = UnifiedSessionList & {
   refresh: (deviceId?: string) => Promise<void>;
   loadMoreSlots: (deviceId: string) => Promise<void>;
   loadMoreProjects: (deviceId: string) => Promise<void>;
+  setSessionPin: (row: UnifiedSession, pinned: boolean) => Promise<void>;
   /** 写操作复用当前读通道；换代、离线或撤销配对后不得借旧通道操作。 */
   getControlClient: (deviceId: string) => ControlClient | null;
 };
@@ -53,6 +56,7 @@ type Pager<T> = {
   read: (cursor?: string) => Promise<Page<T>>;
   itemId: (item: T) => string;
   mergeItem?: (item: T, previous?: T) => T;
+  onPage?: (items: T[], hasMore: boolean, append: boolean) => void;
   supplementFirst?: (items: T[], isCurrent: () => boolean, hasMore: boolean) => Promise<void>;
   pages: number;
   items: T[];
@@ -72,6 +76,7 @@ type DeviceReader = {
   endpointSet: string;
   selectedKey?: string;
   selectedLookup?: symbol;
+  pinsComplete?: boolean;
   closed: boolean;
 };
 
@@ -103,14 +108,14 @@ function closeReader(reader: DeviceReader): void {
   reader.client.close();
 }
 
-function snapshot({ relay, runtimeId, slots, projects }: DeviceReader): ReaderSnapshot {
+function snapshot({ relay, runtimeId, slots, projects, pinsComplete }: DeviceReader): ReaderSnapshot {
   const slotsLoading = Boolean(slots.task || slots.queuedRefresh);
   const projectsLoading = Boolean(projects.task || projects.queuedRefresh);
   const loading = slotsLoading || projectsLoading;
   const error = slots.error ?? projects.error;
   return { relay, state: {
     controlRuntimeId: runtimeId, controlReady: slots.loaded && projects.loaded && error === null,
-    slots: slots.items, projects: projects.items,
+    slots: slots.items, projects: projects.items, pinsComplete: pinsComplete === true && !slotsLoading && !slots.error,
     loading, error, slotsLoading, projectsLoading,
     slotCursor: slots.cursor, projectCursor: projects.cursor, slotError: slots.error, projectError: projects.error,
   } };
@@ -179,6 +184,9 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
             items.push(...continuation.page.items);
             pages++;
           }
+        }
+        pager.onPage?.(items, next !== undefined, append);
+        if (!append && pager.supplementFirst) {
           try {
             await pager.supplementFirst(items, isCurrent, next !== undefined);
           } catch {
@@ -265,8 +273,22 @@ function endpointSetKey(device: DiscoveredDevice): string {
   return device.endpoints.map(({ endpoint_id, runtime_instance_id }) => `${endpoint_id}:${runtime_instance_id}`).sort().join(",");
 }
 
-/** 聚合控制清单和本地历史，仅为匹配的现有历史补存创建时间。 */
-export function useUnifiedSessions({ relay, devices, onlineDevices, histories, onHistoryCreatedAtSaved, offlineSlots, completedEndpoints, selectedKey }: UseUnifiedSessionsOptions): UnifiedSessions {
+/** 仅更新已回收正文的现有离线入口，不能因置顶新增入口或恢复权限。 */
+async function syncOfflinePins(deviceId: string, slots: readonly SlotSummary[], complete: boolean) {
+  const db = getPwaDatabase();
+  const listed = new Map(slots.map(slot => [slot.slot_id, slot]));
+  await db.slots.where("deviceId").equals(deviceId).modify(cached => {
+    const slot = listed.get(cached.slot_id);
+    if (!slot && !complete) return false;
+    const pinnedAt = slot?.session_id === cached.session_id ? slot.pinned_at : undefined;
+    if (cached.pinned_at === pinnedAt) return false;
+    if (pinnedAt === undefined) delete cached.pinned_at;
+    else cached.pinned_at = pinnedAt;
+  });
+}
+
+/** 聚合控制清单和本地历史，仅为匹配的现有历史保存顺序。 */
+export function useUnifiedSessions({ relay, devices, onlineDevices, histories, onHistoryOrderSaved, offlineSlots, completedEndpoints, selectedKey }: UseUnifiedSessionsOptions): UnifiedSessions {
   const readers = useRef(new Map<string, DeviceReader>());
   const targets = useRef<DiscoveryTargets>({ relay, devices, onlineDevices });
   const [snapshots, setSnapshots] = useState<ReadonlyMap<string, ReaderSnapshot>>(() => new Map());
@@ -314,13 +336,25 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
         }
         continue;
       }
-      const client = new ControlClient({ relay: transport, deviceId: id, controlRuntimeId: device.controlRuntimeId });
+      const client = new ControlClient({
+        relay: transport, deviceId: id, controlRuntimeId: device.controlRuntimeId,
+        onPinsChanged: () => {
+          const current = readers.current.get(id);
+          if (current?.client === client) void loadPage(current, current.slots, false, publish);
+        },
+      });
       const next: DeviceReader = {
         relay: transport, client, runtimeId: device.controlRuntimeId, endpointSet, selectedKey: selected, closed: false,
         slots: makePager((cursor) => client.listSlots(cursor), (item) => item.slot_id),
         projects: makePager((cursor) => client.listProjects(cursor), (item) => item.project_id),
       };
       next.slots.mergeItem = withKnownCreation;
+      next.slots.onPage = (items, hasMore, append) => {
+        // 只有正常分页读到普通项或末尾，才能判断未出现的旧置顶已取消；不能用补查项推断。
+        next.pinsComplete = (append && !!next.pinsComplete) || !hasMore || items.some(slot => slot.pinned_at === undefined);
+        const listed = append ? [...next.slots.items, ...items] : items;
+        void syncOfflinePins(id, listed, next.pinsComplete).catch(() => { /* 离线缓存不阻塞清单。 */ });
+      };
       next.slots.supplementFirst = async (items, isCurrent, hasMore) => {
         const discovery = () => targets.current.onlineDevices.get(id);
         if (hasMore) {
@@ -365,6 +399,21 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
     const reader = readers.current.get(deviceId);
     if (reader) await refreshReader(reader, publish);
   }, [publish]);
+  const setSessionPin = useCallback(async (row: UnifiedSession, pinned: boolean) => {
+    const { deviceId, slotId, sessionId } = row;
+    const reader = readers.current.get(deviceId);
+    if (!reader || !slotId || !sessionId || reader.client !== getControlClient(deviceId)
+      || !reader.slots.items.some(slot => slot.slot_id === slotId && slot.session_id === sessionId)) {
+      throw new ControlClientError("stale", "session changed");
+    }
+    try {
+      await reader.client.setSessionPin(slotId, sessionId, pinned);
+    } finally {
+      // 写入只发一次；回包丢失、并发取消或换页都以之后的 Host 清单为准。
+      if (!reader.closed) await loadPage(reader, reader.slots, false, publish);
+    }
+    if (reader.closed || reader.slots.error) throw new ControlClientError("stale", "session list unavailable");
+  }, [getControlClient, publish]);
   const loadMoreSlots = useCallback(async (deviceId: string) => {
     const reader = readers.current.get(deviceId);
     if (reader) await loadPage(reader, reader.slots, true, publish);
@@ -392,12 +441,16 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
   const groups = useMemo(() => buildUnifiedSessions({ devices, reads: deviceReads, onlineDevices: discovery, histories, offlineSlots, completedEndpoints }),
     [devices, deviceReads, discovery, histories, offlineSlots, completedEndpoints]);
   useEffect(() => {
-    const entries = groups.sessions.flatMap(({ history, slot }) =>
-      history && history.createdAt === undefined && slot?.created_at !== undefined ? [{ history, createdAt: slot.created_at }] : []);
+    const entries = groups.sessions.flatMap(({ history, slot, deviceId }) => {
+      if (!history) return [];
+      if (!slot && !(history.pinnedAt !== undefined && deviceReads.get(deviceId)?.pinsComplete)) return [];
+      if ((history.createdAt !== undefined || slot?.created_at === undefined) && history.pinnedAt === slot?.pinned_at) return [];
+      return [{ history, createdAt: slot?.created_at, pinnedAt: slot?.pinned_at }];
+    });
     if (entries.length === 0) return;
-    void backfillTimelineSessionCreation(entries).then(changed => {
-      if (changed) return onHistoryCreatedAtSaved?.();
+    void saveTimelineSessionOrder(entries).then(changed => {
+      if (changed) return onHistoryOrderSaved?.();
     }).catch(() => { /* 本地摘要补存失败不影响当前清单。 */ });
-  }, [groups, onHistoryCreatedAtSaved]);
-  return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient };
+  }, [deviceReads, groups, onHistoryOrderSaved]);
+  return { ...groups, deviceReads, refresh, loadMoreSlots, loadMoreProjects, getControlClient, setSessionPin };
 }

@@ -19,9 +19,9 @@
 .pwa-root .pwa-chat-session-copy > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pwa-root .pwa-chat-session-status { display: grid; flex: 0 0 var(--pwa-space-md); width: var(--pwa-space-md); place-items: center; }
 .pwa-root .pwa-chat-session-status .pwa-running-indicator { color: var(--pwa-running); }
-/* 混排有／无操作的会话时，只为带状态但没有操作按钮的行补齐操作列。 */
+/* 有／无操作的会话混排时，置顶和普通两组共用状态列对齐。 */
 @media (hover: hover) and (not (any-pointer: coarse)) and (not (max-width: 767.98px)) {
-  .pwa-chat-nav-group:has(> .pwa-chat-session-row > .pwa-chat-row-menu) > .pwa-chat-session-row:has(.pwa-chat-session-status):not(:has(> .pwa-chat-row-menu))::after { content: ""; flex: 0 0 var(--pwa-hit-target); }
+  .pwa-navigation-scroll:has(> .pwa-chat-nav-group > .pwa-chat-session-row > .pwa-chat-row-menu) > .pwa-chat-nav-group > .pwa-chat-session-row:has(.pwa-chat-session-status):not(:has(> .pwa-chat-row-menu))::after { content: ""; flex: 0 0 var(--pwa-hit-target); }
 }
 .pwa-root .pwa-chat-row-menu { opacity: 0; }
 .pwa-root .pwa-chat-row-menu:focus-visible,
@@ -122,7 +122,7 @@
 @media (any-pointer: coarse), (hover: none), (max-width: 767.98px) {
   .pwa-ui-scope .pwa-root .pwa-chat-row-menu:not([aria-haspopup="menu"]) { display: none; }
   .pwa-ui-scope .pwa-root .pwa-chat-row-menu[aria-haspopup="menu"] { opacity: 1; }
-  .pwa-chat-nav-group:has(> .pwa-chat-session-row > .pwa-chat-row-menu[aria-haspopup="menu"]) > .pwa-chat-session-row:has(.pwa-chat-session-status):not(:has(> .pwa-chat-row-menu[aria-haspopup="menu"]))::after { content: ""; flex: 0 0 var(--pwa-hit-target); }
+  .pwa-navigation-scroll:has(> .pwa-chat-nav-group > .pwa-chat-session-row > .pwa-chat-row-menu[aria-haspopup="menu"]) > .pwa-chat-nav-group > .pwa-chat-session-row:has(.pwa-chat-session-status):not(:has(> .pwa-chat-row-menu[aria-haspopup="menu"]))::after { content: ""; flex: 0 0 var(--pwa-hit-target); }
 }
 @media (pointer: coarse) {
   .pwa-root .pwa-chat-new-mark { width: var(--pwa-space-xl); height: var(--pwa-space-xl); }

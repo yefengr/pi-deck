@@ -2,12 +2,11 @@
 // 监督器只持有 canonical 绝对路径和 dev:ino 身份；任何不合法类型或悬空符号链接
 // 都按调用方给定的保守错误码 fail closed，不回显路径。
 
-import { constants, lstatSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { lstatSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { firstLineAsync, parseSessionCreatedAt } from './session-header.js';
-import { DeckError, type Project, type Slot } from './store.js';
+import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
+import { DeckError, type PersistentIdentity, type Project, type Slot } from './store-types.js';
 
 export type DirectoryIdentity = {
   /** realpath 解析后的目录绝对路径。 */
@@ -67,17 +66,6 @@ function readDirectoryStat(dir: string, code: string): { path: string; stat: Big
 export function readDirectoryIdentity(dir: string, code: string): DirectoryIdentity {
   const { path, stat } = readDirectoryStat(dir, code);
   return { path, dev: String(stat.dev), ino: String(stat.ino) };
-}
-
-/** 仅用于列表创建时间的元数据预检，不代替租约所需的查卷。 */
-export function isRegisteredProjectDirectory(project: Project): boolean {
-  try {
-    const { path, stat } = readDirectoryStat(project.cwd, 'project_unavailable');
-    return path === project.cwd && String(stat.dev) === project.dev && String(stat.ino) === project.ino &&
-      (project.persistentIdentity === undefined || String(stat.birthtimeNs) === project.persistentIdentity.birthtimeNs);
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -159,49 +147,61 @@ export function canonicalizeSessionFile(
   return { path: canonical };
 }
 
-export type SlotCreationTime = { milliseconds: number; isCurrent: () => boolean };
+type PathStat = { path: string; stat: BigIntStats };
+export type RegisteredReadPath = PathStat & {
+  identity: string;
+  matches: (current: BigIntStats) => boolean;
+  isCurrent: () => boolean;
+};
 
-/** 仅读已登记原件的首行；未落盘只接受当前新建租约提供的原生头时间。 */
-export async function readSessionCreatedAt(slot: Slot, sessionsRoot: string, pending: number | undefined,
-  canRead: () => boolean): Promise<SlotCreationTime | undefined> {
-  const { sessionPath, fileIdentity, persistentFileIdentity } = slot;
-  if (!sessionPath || !canRead()) return undefined;
+/** 列表只读预检。持久身份验证通过后，异步读取与交付只复核本次捕获的路径和挂载身份。 */
+function registeredReadPath(path: string, raw: string | undefined, persistent: PersistentIdentity | undefined,
+  kind: 'directory' | 'file', identities: PersistentIdentities, probe: () => PathStat | undefined,
+  code: string): RegisteredReadPath | undefined {
   try {
-    assertInside(sessionsRoot, sessionPath, 'stale');
-    if (fileIdentity === undefined) {
-      if (pending === undefined || persistentFileIdentity !== undefined) return undefined;
-      const isCurrent = () => {
-        try {
-          const file = canonicalizeSessionFile(sessionPath, sessionsRoot, 'stale');
-          return file.path === sessionPath && file.identity === undefined;
-        } catch { return false; }
-      };
-      return isCurrent() ? { milliseconds: pending, isCurrent } : undefined;
-    }
-    const file = canonicalSessionStat(sessionPath, sessionsRoot, 'stale');
-    if (!file || file.path !== sessionPath || identityOf(file.stat) !== fileIdentity) return undefined;
-    const { ino, birthtimeNs } = file.stat;
-    if (persistentFileIdentity !== undefined &&
-        (String(ino) !== persistentFileIdentity.ino || String(birthtimeNs) !== persistentFileIdentity.birthtimeNs)) return undefined;
-    const matches = (stat: BigIntStats) => stat.isFile() && identityOf(stat) === fileIdentity && stat.birthtimeNs === birthtimeNs;
+    const entry = probe();
+    if (!entry || entry.path !== path) return undefined;
+    const { stat } = entry;
+    const identity = identityOf(stat);
+    if (persistent) {
+      if (String(stat.ino) !== persistent.ino || String(stat.birthtimeNs) !== persistent.birthtimeNs ||
+          !samePersistentIdentity(identities.read(path, identity, kind, code), persistent)) return undefined;
+    } else if (raw !== identity) return undefined;
+    const matches = (current: BigIntStats) => (kind === 'file' ? current.isFile() : current.isDirectory()) &&
+      current.dev === stat.dev && current.ino === stat.ino && current.birthtimeNs === stat.birthtimeNs;
     const isCurrent = () => {
       try {
-        const current = canonicalSessionStat(sessionPath, sessionsRoot, 'stale');
-        return current?.path === sessionPath && matches(current.stat);
+        const current = probe();
+        return current?.path === path && matches(current.stat);
       } catch { return false; }
     };
-    const handle = await open(sessionPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const opened = await handle.stat({ bigint: true });
-      if (!canRead() || !matches(opened) || !isCurrent()) return undefined;
-      const line = await firstLineAsync(handle, opened.size, canRead);
-      if (!line || !canRead() || !isCurrent()) return undefined;
-      const header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line));
-      if (header?.type !== 'session' || header.id !== slot.session_id) return undefined;
-      const milliseconds = parseSessionCreatedAt(header.timestamp);
-      return milliseconds === undefined ? undefined : { milliseconds, isCurrent };
-    } finally { await handle.close(); }
+    return { ...entry, identity, matches, isCurrent };
   } catch { return undefined; }
+}
+
+export function readRegisteredProjectDirectory(project: Project, identities: PersistentIdentities): RegisteredReadPath | undefined {
+  const code = 'project_unavailable';
+  const directory = registeredReadPath(project.cwd, `${project.dev}:${project.ino}`, project.persistentIdentity,
+    'directory', identities, () => readDirectoryStat(project.cwd, code), code);
+  return directory && String(directory.stat.ino) === project.ino ? directory : undefined;
+}
+
+export function readRegisteredSessionFile(slot: Slot, sessionsRoot: string, identities: PersistentIdentities): RegisteredReadPath | undefined {
+  const { sessionPath, fileIdentity, persistentFileIdentity } = slot;
+  if (!sessionPath || (!fileIdentity && !persistentFileIdentity)) return undefined;
+  const code = 'stale';
+  return registeredReadPath(sessionPath, fileIdentity, persistentFileIdentity, 'file', identities, () => {
+    assertInside(sessionsRoot, sessionPath, code);
+    return canonicalSessionStat(sessionPath, sessionsRoot, code);
+  }, code);
+}
+
+export function isUnwrittenSessionPath(path: string, sessionsRoot: string): boolean {
+  try {
+    assertInside(sessionsRoot, path, 'stale');
+    const file = canonicalizeSessionFile(path, sessionsRoot, 'stale');
+    return file.path === path && file.identity === undefined;
+  } catch { return false; }
 }
 
 /** 读取已存在会话文件的 dev:ino；不存在返回 undefined，类型不合法则 fail closed。 */

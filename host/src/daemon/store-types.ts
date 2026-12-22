@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { WorkspaceKind, WorktreeRemoval, WorktreeSummary } from '@pi-deck/protocol/control';
 
 /** 本机持久层的共享类型与常量；不依赖 SDK 或 Pi profile。 */
@@ -61,6 +62,8 @@ export type Slot = {
   project_id: string;
   session_id: string;
   sourceSessionId?: string;
+  /** 只绑定当前原生会话，运行代变化不影响置顶。 */
+  pinnedAt?: number;
   runtime_instance_id?: string;
   state: SlotState;
   /** 用户停止实例与 Host 整体停机都会变成 stopped，只有前者要求保持离线。 */
@@ -73,6 +76,13 @@ export type Slot = {
   fileIdentity?: string;
   persistentFileIdentity?: PersistentIdentity;
 };
+
+/** 置顶只影响列表展示，不改变槽位的历史或恢复资格。 */
+export function sameSlotIgnoringPin(left: Slot, right: Slot): boolean {
+  const { pinnedAt: _leftPin, ...leftSlot } = left;
+  const { pinnedAt: _rightPin, ...rightSlot } = right;
+  return isDeepStrictEqual(leftSlot, rightSlot);
+}
 
 export type Operation = {
   ownerId: string;

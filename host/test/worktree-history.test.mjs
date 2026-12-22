@@ -295,6 +295,25 @@ test('默认最新段、末条锚点和双向相邻区间连续，检查点核�
   assert.equal((await read({ anchor_seq: 1 })).earlier_cursor, undefined);
 });
 
+for (const pin of [true, false]) test(`${pin ? '置顶' : '取消置顶'}不使原历史快照、游标或核验失效`, async (t) => {
+  const { read, verify, state, slot } = await fixture(t, (session) => {
+    for (let i = 0; i < 40; i++) session.appendMessage(user(`message ${i}`));
+  });
+  const pinned = { ...slot, pinnedAt: Date.now() };
+  state.slots[0] = pin ? slot : pinned;
+  const latest = await read();
+  const cursor = latest.earlier_cursor;
+  assert.ok(cursor);
+  const checkpoint = { event_seq: latest.start_seq, event_id: latest.events[0].event_id };
+  state.slots[0] = pin ? pinned : slot;
+  const earlier = await read({ cursor });
+  assert.equal(earlier.snapshot_id, latest.snapshot_id);
+  assert.equal(earlier.end_seq + 1, latest.start_seq);
+  assert.equal((await verify(checkpoint, { snapshot_id: latest.snapshot_id })).snapshot_id, latest.snapshot_id);
+  state.slots[0] = { ...state.slots[0], sourceSessionId: randomUUID() };
+  await assert.rejects(read({ cursor }), { code: 'invalid_cursor' });
+});
+
 test('只核验返回非空匹配历史的短期凭据；不得换快照或返回正文', async (t) => {
   const { verify, read, path, state, slot } = await fixture(t);
   const page = await read();

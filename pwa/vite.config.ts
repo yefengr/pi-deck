@@ -43,6 +43,8 @@ export default defineConfig(({ command }) => ({
       swSrc: "src/app/sw.ts",
       swDest: "sw.js",
       globDirectory: "dist",
+      // 主入口已超过 Serwist 默认的 2 MiB；首次安装后断网启动仍需完整应用壳。
+      maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       globPatterns: ["**/*.{html,js,css,woff,woff2,png,svg,webmanifest}"],
       // 启动图只在 iOS 添加到主屏幕时下载一次，不进入每个客户端的预缓存。
       globIgnores: ["sw.js", "**/*.map", "startup/**"],

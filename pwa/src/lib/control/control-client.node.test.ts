@@ -909,6 +909,38 @@ describe("ControlClient", () => {
     expect(transport.sent).toHaveLength(2);
   });
 
+  test("matches the pin target and desired state, and routes invalidations only to the correct reader", async () => {
+    const transport = new FakeTransport();
+    const changed = vi.fn();
+    const client = new ControlClient({ relay: transport, deviceId: DEVICE_ID, controlRuntimeId: CONTROL_RUNTIME_ID, onPinsChanged: changed });
+    const promise = client.setSessionPin(SLOT_ID, SESSION_ID, true);
+    const request = lastRequest(transport);
+    const target = { slot_id: SLOT_ID, session_id: SESSION_ID };
+    expect(request).toMatchObject({ ...target, type: "set_session_pin", pinned: true });
+    const event = { type: "session_pins_changed", control_version: CONTROL_VERSION } as const;
+    transport.emitRoute(routeFor(encodeControlEvent({ ...event, except_channel_id: client.channelId })));
+    transport.emitRoute(routeFor(encodeControlEvent(event), { target_owner_id: OTHER_DEVICE_ID }));
+    transport.emitRoute(routeFor(encodeControlEvent(event), { device_id: OTHER_DEVICE_ID }));
+    transport.emitRoute(routeFor(encodeControlEvent(event), { target: { kind: "control", control_runtime_id: OTHER_CONTROL_RUNTIME_ID } }));
+    expect(changed).not.toHaveBeenCalled();
+    transport.emitRoute(routeFor(encodeControlEvent(event)));
+    transport.emitRoute(routeFor(encodeControlEvent({ ...event, except_channel_id: "another" })));
+    expect(changed).toHaveBeenCalledTimes(2);
+    const reply = (result: typeof target & { pinned_at?: number }) => transport.emitRoute(routeFor(encodeControlResponse({
+      type: "set_session_pin_result", control_version: CONTROL_VERSION, in_reply_to: request.request_id,
+      target_channel_id: request.channel_id, status: "ok", result,
+    })));
+    reply({ ...target, slot_id: NEXT_CURSOR, pinned_at: 1 });
+    reply({ ...target, session_id: NEXT_CURSOR, pinned_at: 1 });
+    reply(target);
+    reply({ ...target, pinned_at: 2 });
+    await expect(promise).resolves.toEqual({ ...target, pinned_at: 2 });
+    client.close();
+    transport.emitRoute(routeFor(encodeControlEvent(event)));
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(transport.sent).toHaveLength(1);
+  });
+
   test("reads specific slot IDs without advancing the list cursor", async () => {
     const transport = new FakeTransport();
     const client = createClient(transport);

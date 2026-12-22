@@ -338,7 +338,7 @@ test('真实 Worker：握手读取扩展设置的原生名称，原生非法展�
   assert.deepEqual(f.inputs, []);
 });
 
-test('离线列表单页只核验一次同卷，且保留逐文件身份检查并在下一请求重新查卷', async (t) => {
+test('离线列表按同步批次核验卷身份，保留逐文件核验并拒绝阶段间换卷的名称', async (t) => {
   const f = await fixture(t, { relay: false });
   await f.cli('project', 'add', f.project);
   const store = Store.open(f.root);
@@ -347,6 +347,7 @@ test('离线列表单页只核验一次同卷，且保留逐文件身份检查�
   mkdirSync(root);
   const owner = Buffer.alloc(32, 7).toString('base64');
   const registeredVolume = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const otherVolume = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   let volume = registeredVolume;
   let lookups = 0;
   const identities = new PersistentIdentities(() => { lookups++; return volume; });
@@ -362,7 +363,7 @@ test('离线列表单页只核验一次同卷，且保留逐文件身份检查�
     for (const [index, name] of ['One', 'Two', 'Wrong inode birthtime', 'Unknown slot'].entries()) {
       const session_id = randomUUID();
       const sessionPath = join(root, `${session_id}.jsonl`);
-      const timestamp = new Date().toISOString();
+      const timestamp = new Date(index * 1000).toISOString();
       writeFileSync(sessionPath, `${JSON.stringify({ type: 'session', version: 3, id: session_id, cwd: f.project, timestamp })}\n` +
         `${JSON.stringify({ type: 'session_info', id: 'fixture', parentId: null, name, timestamp })}\n`);
       const { raw, persistent } = snapshot(sessionPath);
@@ -377,35 +378,62 @@ test('离线列表单页只核验一次同卷，且保留逐文件身份检查�
   const first = await executeControl(ctx, owner, request);
   assert.deepEqual(first.result.items.flatMap(({ session_name }) => session_name ? [session_name] : []).sort(), ['One', 'Two']);
   assert.deepEqual(first.result.items.filter((slot) => slot.created_at !== undefined).map((slot) => slot.session_name).sort(), ['One', 'Two']);
-  assert.equal(lookups, 1);
-  const original = first.result.items.find((slot) => slot.session_name === 'One');
-  store.update((draft) => {
-    const slot = draft.slots.find((item) => item.slot_id === original.slot_id);
-    const [dev, ino] = slot.fileIdentity.split(':');
-    slot.fileIdentity = `${BigInt(dev) + 1n}:${ino}`;
-  });
-  volume = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-  const second = await executeControl(ctx, owner, { ...request, request_id: 'second' });
-  assert.ok(second.result.items.every((slot) => !('session_name' in slot)));
-  assert.equal(second.result.items.find((slot) => slot.slot_id === original.slot_id).created_at, undefined);
-  assert.equal(second.result.items.filter((slot) => slot.created_at !== undefined).length, 1);
   assert.equal(lookups, 2);
+  const original = first.result.items.find((slot) => slot.session_name === 'One');
+
+  const readNames = supervisor.slotSessionNames.bind(supervisor);
+  supervisor.slotSessionNames = async (...args) => {
+    assert.equal(lookups, 3); // 创建时间预检已完成，同卷只查了一次。
+    // 仅改变查卷结果；设备号、inode 和出生时间保持不变。
+    volume = otherVolume;
+    return readNames(...args);
+  };
+  const switchedBetweenReads = await executeControl(ctx, owner, { ...request, request_id: 'switched-between-reads' });
+  assert.ok(switchedBetweenReads.result.items.every((slot) => !('session_name' in slot)));
+  assert.equal(lookups, 4); // 名称预检独立查一次同卷，没有沿用创建时间的卷 UUID。
+  supervisor.slotSessionNames = readNames;
+  volume = registeredVolume;
+
+  store.update((draft) => {
+    const project = draft.projects[0];
+    project.dev = String(BigInt(project.dev) + 1n);
+    for (const slot of draft.slots) {
+      const [dev, ino] = slot.fileIdentity.split(':');
+      slot.fileIdentity = `${BigInt(dev) + 1n}:${ino}`;
+    }
+  });
+  const driftedRegistration = f.state();
+  const drifted = await executeControl(ctx, owner, { ...request, request_id: 'drifted' });
+  assert.deepEqual(drifted.result.items.slice(0, 2).map(({ session_name, created_at }) => [session_name, created_at]),
+    [['Two', 1000], ['One', 0]]);
+  assert.ok(drifted.result.items.slice(2).every((slot) => !('created_at' in slot) && !('session_name' in slot)));
+  assert.deepEqual(f.state(), driftedRegistration);
+  assert.equal(lookups, 6);
+
+  volume = otherVolume;
+  const differentVolume = await executeControl(ctx, owner, { ...request, request_id: 'different-volume' });
+  assert.ok(differentVolume.result.items.every((slot) => !('created_at' in slot) && !('session_name' in slot)));
+  assert.equal(lookups, 8);
   ctx.unavailableProjects.add(original.project_id);
   const gated = await executeControl(ctx, owner, { ...request, request_id: 'gated' });
   assert.ok(gated.result.items.every((slot) => !('created_at' in slot) && !('session_name' in slot)));
-  assert.equal(lookups, 2);
+  assert.equal(lookups, 8);
 
   ctx.unavailableProjects.clear();
-  const target = second.result.items.find((slot) => slot.created_at !== undefined);
-  const { sessionPath } = store.state.slots.find((slot) => slot.slot_id === target.slot_id);
+  volume = registeredVolume;
+  const restored = await executeControl(ctx, owner, { ...request, slot_ids: [original.slot_id] });
+  assert.partialDeepStrictEqual(restored.result.items[0], { session_name: 'One', created_at: 0 });
+  assert.equal(lookups, 10);
+  const { sessionPath } = store.state.slots.find((slot) => slot.slot_id === original.slot_id);
   // 排序预检通过后、名称阶段返回前替换同路径文件，不能发布旧身份读到的时间。
   supervisor.slotSessionNames = async () => {
     renameSync(sessionPath, `${sessionPath}.saved`);
     writeFileSync(sessionPath, readFileSync(`${sessionPath}.saved`));
     return new Map();
   };
-  const replaced = await executeControl(ctx, owner, { ...request, slot_ids: [target.slot_id] });
+  const replaced = await executeControl(ctx, owner, { ...request, slot_ids: [original.slot_id] });
   assert.equal('created_at' in replaced.result.items[0], false);
+  assert.equal(lookups, 11);
 });
 
 test('list_slots 只为已授权请求的返回页读取名称', async () => {

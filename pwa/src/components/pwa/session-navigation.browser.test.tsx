@@ -199,10 +199,92 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
   } finally { await screen.unmount(); }
 });
 
-function SheetHarness({ onEvent }: { onEvent: (event: string) => void }) {
+test("pinned sessions are grouped first without changing the row order or paging", async () => {
+  const props = navigation(noop);
+  const another = { ...online, key: "another", title: "Another discussion" };
+  props.chat!.sessions = [{ ...offline, pinnedAt: 20 }, { ...online, pinnedAt: 10 }, unknown, another];
+  const screen = await renderPwa(<DesktopSidebar {...props} />);
+  try {
+    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
+    const regular = screen.getByRole("region", { name: "Sessions", exact: true });
+    expect(pinned.element().nextElementSibling).toBe(regular.element());
+    expect(pinned.getByRole("heading", { name: "Pinned" }).element().querySelector(".lucide-pin")).not.toBeNull();
+    const titles = (region: typeof pinned) => region.getByTestId("chat-session-row").all()
+      .map((row) => row.element().querySelector(".pwa-chat-session-copy > strong")?.textContent);
+    expect(titles(pinned)).toEqual([offline.title, online.title]);
+    expect(titles(regular)).toEqual([unknown.title, another.title]);
+    await expect.element(regular.getByRole("button", { name: unknown.title })).toHaveAttribute("aria-current", "true");
+    await expect.element(screen.getByTestId("chat-more-slots")).toBeVisible();
+  } finally { await screen.unmount(); }
+});
+
+test("pin and unpin wait for menu exit, block repeats while pending, and return focus to the moved row", async () => {
+  const events: string[] = [];
+  const props = navigation((event) => events.push(event));
+  const chat = props.chat!;
+  chat.canPin = (row) => row.key === online.key;
+  chat.onSetPinned = (row, pinned) => {
+    expect(document.querySelector("[role=menu]")).toBeNull();
+    events.push(`pin:${row.key}:${pinned}`);
+  };
+  const view = (chat: NonNullable<WorkspaceNavigationProps["chat"]>) => <PwaUiProvider><div className="pwa-root"><DesktopSidebar {...props} chat={chat} /></div></PwaUiProvider>;
+  const screen = await render(view(chat));
+  try {
+    const row = screen.getByTestId("chat-session-row").filter({ hasText: online.title });
+    const trigger = row.getByTestId("chat-session-menu");
+    const menu = screen.getByRole("menu");
+    trigger.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(menu).toBeVisible();
+    expect(menu.getByRole("menuitem").all().map((item) => item.element().textContent)).toEqual(["Rename session", "Pin session"]);
+    const panel = menu.element();
+    const pin = menu.getByRole("menuitem", { name: "Pin session", exact: true }).element() as HTMLButtonElement;
+    await expect.poll(() => getComputedStyle(panel).opacity).toBe("1");
+    pin.focus();
+    flushSync(() => pin.click());
+    expect(panel.isConnected).toBe(true);
+    expect(panel.hasAttribute("inert")).toBe(true);
+    expect(events).toEqual([]);
+    await expect.poll(() => events).toEqual(["pin:live:true"]);
+    await expect.element(trigger).toHaveFocus();
+
+    await screen.rerender(view({ ...chat, pinPendingKeys: new Set([online.key]) }));
+    await expect.element(trigger).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    const pending = menu.getByRole("menuitem", { name: "Pin session", exact: true });
+    await expect.element(pending).toHaveAttribute("aria-disabled", "true");
+    await expect.element(menu.getByRole("menuitem", { name: "Rename session" })).not.toBeDisabled();
+    flushSync(() => (pending.element() as HTMLButtonElement).click());
+    await expect.element(menu).toBeVisible();
+    expect(events).toEqual(["pin:live:true"]);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+
+    await screen.rerender(view({ ...chat, sessions: [{ ...online, pinnedAt: 10 }, offline, unknown] }));
+    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
+    await expect.element(pinned.getByRole("button", { name: online.title })).toBeVisible();
+    await expect.element(trigger).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    const unpin = menu.getByRole("menuitem", { name: "Unpin session", exact: true });
+    await expect.element(unpin).toBeVisible();
+    await expect.poll(() => getComputedStyle(menu.element()).opacity).toBe("1");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await expect.element(unpin).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => events).toEqual(["pin:live:true", "pin:live:false"]);
+    await screen.rerender(view(chat));
+    await expect.element(pinned).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+    await expect.element(screen.getByRole("button", { name: unknown.title })).toHaveAttribute("aria-current", "true");
+  } finally { await screen.unmount(); }
+});
+
+function SheetHarness({ onEvent, pinFirst = false }: { onEvent: (event: string) => void; pinFirst?: boolean }) {
   const [opened, setOpened] = useState(false);
   const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
   const props = navigation(onEvent);
+  if (pinFirst) props.chat!.sessions = [{ ...online, pinnedAt: 10 }, offline, unknown];
   const [filterId, setFilterId] = useState<string | null>(null);
   props.chat!.computerFilter = { deviceId: filterId, onChange: setFilterId };
   return <>
@@ -246,11 +328,11 @@ test("touch navigation keeps the new-session icon and label left-aligned", async
   }
 });
 
-test("touch aligns running and new-reply dots even when only one row has a visible menu", async () => {
+test("touch aligns running and new-reply dots across groups even when only one row has a visible menu", async () => {
   await page.viewport(390, 800);
   await enableTouch();
   const props = navigation(noop);
-  const first = { ...online, title: "A long running session title that must still truncate at the status column", working: true };
+  const first = { ...online, title: "A long running session title that must still truncate at the status column", working: true, pinnedAt: 10 };
   props.chat!.sessions = [first, { ...online, key: "unseen", title: "New reply", completedUnseen: true }];
   props.chat!.canRename = (row) => row === first;
   props.chat!.onRename = noop;
@@ -293,10 +375,39 @@ test("touch shows a recoverable offline row's rename menu before hover and passe
   }
 });
 
-test("filtering a mobile session list keeps navigation open and limits paging to the chosen computer", async () => {
+test("mobile can pin without rename permission and leaves navigation open", async () => {
   await page.viewport(390, 800);
   const events: string[] = [];
-  const screen = await renderPwa(<SheetHarness onEvent={(event) => events.push(event)} />);
+  const props = navigation((event) => events.push(event));
+  props.chat!.canRename = () => false;
+  props.chat!.canPin = (row) => row.key === offline.key;
+  props.chat!.onSetPinned = (row, pinned) => events.push(`pin:${row.key}:${pinned}`);
+  const screen = await renderPwa(<SessionSheet {...props} opened onClose={() => events.push("close")} />);
+  try {
+    const trigger = screen.getByTestId("chat-session-menu");
+    const menu = screen.getByRole("menu");
+    trigger.element().focus();
+    await userEvent.keyboard("{Enter}");
+    const pin = menu.getByRole("menuitem", { name: "Pin session", exact: true });
+    await expect.element(pin).toBeVisible();
+    expect(menu.getByRole("menuitem").all()).toHaveLength(1);
+    await expect.poll(() => document.body.hasAttribute("data-scroll-locked")).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await pin.click();
+    await expect.poll(() => events).toEqual(["pin:saved:true"]);
+    await expect.element(screen.getByTestId("chat-new")).toBeVisible();
+    await expect.element(trigger).toHaveFocus();
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(true);
+  } finally { await screen.unmount(); }
+});
+
+test("filtering a mobile session list keeps navigation open and limits both groups and paging to the chosen computer", async () => {
+  await page.viewport(390, 800);
+  const events: string[] = [];
+  const screen = await renderPwa(<SheetHarness onEvent={(event) => events.push(event)} pinFirst />);
   try {
     await screen.getByRole("button", { name: "Open chat navigation" }).click();
     const panel = screen.getByRole("dialog", { name: "Filter by computer" });
@@ -308,7 +419,11 @@ test("filtering a mobile session list keeps navigation open and limits paging to
     await panel.getByRole("button", { name: /^Office Mac/ }).click();
     const office = screen.getByRole("button", { name: /^Office Mac Online/ });
     await expect.element(office).toHaveFocus();
-    await expect.element(live).toBeVisible();
+    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
+    const regular = screen.getByRole("region", { name: "Sessions", exact: true });
+    await expect.element(pinned.getByRole("button", { name: online.title })).toBeVisible();
+    await expect.element(regular).not.toBeInTheDocument();
+    await expect.element(screen.getByText("No sessions")).not.toBeInTheDocument();
     await expect.element(saved).not.toBeInTheDocument();
     await expect.element(more).not.toBeInTheDocument();
     await office.click();
@@ -316,7 +431,8 @@ test("filtering a mobile session list keeps navigation open and limits paging to
     await panel.getByRole("button", { name: /^Travel Mac/ }).click();
     const travelTrigger = screen.getByRole("button", { name: /^Travel Mac Offline/ });
     await expect.element(travelTrigger).toHaveFocus();
-    await expect.element(saved).toBeVisible();
+    await expect.element(regular.getByRole("button", { name: offline.title })).toBeVisible();
+    await expect.element(pinned).not.toBeInTheDocument();
     await expect.element(live).not.toBeInTheDocument();
     await more.click();
     await travelTrigger.click();

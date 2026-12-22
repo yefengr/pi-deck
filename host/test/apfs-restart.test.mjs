@@ -8,6 +8,7 @@ import { Client, control, eventually, fixture, pair, session, sessionFrame, subs
 
 const WAIT_MS = 45_000;
 const systemEnv = { LC_ALL: 'C', PATH: '/usr/bin:/bin:/usr/sbin:/sbin' };
+const createdAt = (path) => Date.parse(JSON.parse(readFileSync(path, 'utf8').split('\n', 1)[0]).timestamp);
 
 function isLocalApfs(path) {
   const [, record] = execFileSync('/bin/df', ['-P', path], { encoding: 'utf8', env: systemEnv }).split('\n');
@@ -38,20 +39,35 @@ test('APFS 重启换号：保持项目与会话 ID，真实 Host 可新建并恢
     }));
     const nativePath = stored().sessionPath;
     await eventually(() => existsSync(nativePath) && readFileSync(nativePath, 'utf8').includes('local fixture'));
+    const { slot: offline } = await control(owner, f, generation, 'start_slot', { project_id });
+    assert.ok(offline);
+    const storedOffline = () => f.state().slots.find((row) => row.slot_id === offline.slot_id);
+    await session(owner, f, offline, sessionFrame(offline, 'session_hello'));
+    await session(owner, f, offline, sessionFrame(offline, 'user_message', {
+      text: 'APFS offline fixture', client_request_id: randomUUID(),
+    }));
+    const offlinePath = storedOffline().sessionPath;
+    await eventually(() => existsSync(offlinePath) && readFileSync(offlinePath, 'utf8').includes('local fixture'));
+    assert.equal((await control(owner, f, generation, 'stop_slot', {
+      slot_id: offline.slot_id, runtime_instance_id: offline.runtime_instance_id,
+    })).state, 'stopped');
     assert.deepEqual(await firstHost.stop(), [0, null]);
     assert.ok(stored().persistentFileIdentity);
+    assert.ok(storedOffline().persistentFileIdentity);
 
     // 无需真的重启测试机：仅改上一代留下的临时设备号，真实卷 UUID、inode、文件保持不变。
     const store = Store.open(f.root);
     try {
       store.update((draft) => {
         draft.projects[0].dev = String(BigInt(draft.projects[0].dev) + 1n);
-        const record = draft.slots.find((row) => row.slot_id === slot_id);
-        const [dev, ino] = record.fileIdentity.split(':');
-        record.fileIdentity = `${BigInt(dev) + 1n}:${ino}`;
+        for (const record of draft.slots) {
+          const [dev, ino] = record.fileIdentity.split(':');
+          record.fileIdentity = `${BigInt(dev) + 1n}:${ino}`;
+        }
       });
     } finally { store.close(); }
 
+    const previousOfflineIdentity = storedOffline().fileIdentity;
     await f.host();
     await eventually(async () => (await f.cli('status')).relay_online);
     const device = await subscribe(owner, f.device);
@@ -64,8 +80,16 @@ test('APFS 重启换号：保持项目与会话 ID，真实 Host 可新建并恢
     await eventually(() => stored().state === 'ready', 15_000);
     assert.equal(stored().session_id, session_id);
     assert.notEqual(stored().runtime_instance_id, runtime_instance_id);
-    assert.equal(f.state().operations.length, 2);
-    assert.equal(f.inputs.length, 1);
+    assert.equal(f.state().operations.length, 3);
+    assert.equal(f.inputs.length, 2);
+    const [{ slot_id: newest, created_at: newestTime }, ...persisted] = (await control(owner, f, nextGeneration, 'list_slots')).items;
+    assert.equal(newest, fresh.slot.slot_id);
+    assert.ok(newestTime > createdAt(offlinePath));
+    assert.deepEqual(persisted.map((item) => [item.slot_id, item.session_id, item.created_at]), [
+      [offline.slot_id, offline.session_id, createdAt(offlinePath)], [slot_id, session_id, createdAt(nativePath)],
+    ]);
+    assert.equal(persisted[0].state, 'stopped');
+    assert.equal(storedOffline().fileIdentity, previousOfflineIdentity);
     assert.equal((await control(owner, f, nextGeneration, 'stop_slot', { slot_id, runtime_instance_id: stored().runtime_instance_id })).state, 'stopped');
     assert.equal(stored().stopRequested, true);
     const resumed = await control(owner, f, nextGeneration, 'resume_slot', { slot_id, session_id });

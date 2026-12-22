@@ -422,7 +422,7 @@ sceneTest("desktop", "收起侧栏后左上角并排保留展开和新会话按�
   noStartOrResume(relay);
 });
 
-sceneTest("desktop", "会话行菜单只提供重命名，已停止行没有实例操作", async () => {
+sceneTest("desktop", "会话行菜单提供重命名与置顶，已停止行没有实例操作", async () => {
   const relay = await mountApp("desktop", { slots: [{ ...RUNNING, session_name: RUNNING_PI }, { ...STOPPED, session_name: RESUMED_PI }] });
   const navigation = desktopNavigation();
   await navigation.getByTestId("chat-new").click();
@@ -444,7 +444,8 @@ sceneTest("desktop", "会话行菜单只提供重命名，已停止行没有实�
   const menu = page.getByRole("menu");
   const rename = menu.getByRole("menuitem", { name: copy.chat.renameSession, exact: true });
   await expect.element(rename).toBeVisible();
-  expect(menu.getByRole("menuitem").all()).toHaveLength(1);
+  await expect.element(menu.getByRole("menuitem", { name: copy.chat.pinSession })).toBeVisible();
+  expect(menu.getByRole("menuitem").all()).toHaveLength(2);
   await focusMenuOption(rename.element());
   noStartOrResume(relay);
   expect(relay.requests.some(({ type }) => type === "stop_slot")).toBe(false);
@@ -465,7 +466,7 @@ async function openSessionRename(layout: SceneLayout) {
   const menu = page.getByRole("menu");
   const rename = menu.getByRole("menuitem", { name: copy.chat.renameSession, exact: true });
   await expect.element(rename).toBeVisible();
-  expect(menu.getByRole("menuitem").all()).toHaveLength(1);
+  expect(menu.getByRole("menuitem").all()).toHaveLength(2);
   await rename.click();
   const dialog = page.getByRole("dialog", { name: copy.chat.renameSession, exact: true });
   await expect.element(dialog.getByRole("textbox")).toHaveValue(RUNNING_PI);
@@ -504,6 +505,29 @@ sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线�
 });
 
 for (const layout of ["desktop", "mobile"] as const) {
+  sceneTest(layout, "置顶跨电脑汇总，保留已停止会话及取消置顶入口", async () => {
+    const mobile = layout === "mobile";
+    const relay = await mountApp(layout, {
+      slots: [{ ...RUNNING, session_name: RUNNING_PI, created_at: 3 }, { ...STOPPED, session_name: RESUMED_PI, created_at: 1, pinned_at: 9 }],
+      studioSlots: [{ ...STUDIO_READY, session_name: "整理设计评审记录", created_at: 2, pinned_at: 8 }],
+    });
+    const initial = mobile ? await openMobileNavigation() : desktopNavigation();
+    await initial.getByTestId("chat-new").click();
+    if (mobile) await expect.element(initial).not.toBeInTheDocument();
+    relay.publishDiscovery();
+    const navigation = mobile ? await openMobileNavigation() : desktopNavigation();
+    const group = navigation.getByRole("region", { name: copy.chat.pinnedSessions, exact: true });
+    await expect.element(group.getByRole("button", { name: RESUMED_PI })).toBeVisible();
+    expect(group.getByTestId("chat-session-row").all()).toHaveLength(2);
+    expect(navigation.getByTestId("chat-session-row").all()).toHaveLength(3);
+    if (mobile) {
+      await group.getByTestId("chat-session-menu").first().click();
+      await expect.element(page.getByRole("menuitem", { name: copy.chat.unpinSession })).toBeVisible();
+      await captureScene("mobile-pinned-sessions", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
+    } else await captureScene("desktop-pinned-sessions");
+    noStartOrResume(relay);
+  });
+
   sceneTest(layout, "筛选后仅列出该电脑的会话，保留主区与新会话目标选择", async () => {
     const relay = await mountApp(layout, { slots: [{ ...RUNNING, session_name: RUNNING_PI }, { ...STOPPED, session_name: RESUMED_PI }], studioSlots: [STUDIO_READY] });
     const mobile = layout === "mobile";
