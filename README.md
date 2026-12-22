@@ -25,7 +25,7 @@ Pi Deck 是基于 Pi 的**简洁、可控、跨电脑 Agent 主力图形端**。
 
 **合并前**在 PR 中记录本机验证对应的提交 SHA、命令、结果和用时；需要本机验证时，确认结果覆盖最新 PR head。普通代码 PR 和常规发布的 [Verify](.github/workflows/verify.yml) 必须实际完成 `Verify plan`、`Core`、`Browser` 的 `e2e-preview`、`e2e-host`、`app`、`layout`、`remaining` 五组及 `Verify required` 汇总检查。两个 E2E 作业各自构建、并行执行，组件、生产模式、容器及仓库外安装冒烟继续保留。必需结果缺失、失败、取消或意外跳过都不能合并。确认分支与当前 `main` 基线一致；更新提交或基线后重新验证，不用旧绿灯放行。GitHub 不自动识别本机结果。
 
-**快速发布例外**：仅[发布入口](docs/DEPLOYMENT.md#个人上线的执行边界)使用 Fast 分支约定。仓库所有者本人从同库 `release/fast-<完整 head SHA>` 发起的首次代码 PR，经 `Verify plan` 核对合并预览、差异、包清单和文档链接后，允许 `Core` 和 `Browser` 跳过，仍须 `Verify required` 成功。普通 PR 不因默认发布模式改变；手动运行与重跑仍全量。Fast 不检验业务正确性。
+**快速合并与发布**：授权“提交并合并”默认用 `pnpm merge -m '提交标题'`，已有提交则省略 `-m`。明确完整验证用 `pnpm merge:standard`。两者在核对合入代码树后结束，不部署服务。**Host 升版合入 `main` 会独立触发 [npm 自动公开发布](docs/DEPLOYMENT.md#host-npm-发布与-github-release)，无需逐版审批。** 仅合并与[发布入口](docs/DEPLOYMENT.md#个人上线的执行边界)共用 Fast 分支约定。仓库所有者本人从同库 `release/fast-<完整 head SHA>` 发起的首次代码 PR，经 `Verify plan` 核对合并预览、差异、包清单和文档链接后，允许 `Core` 和 `Browser` 跳过，仍须 `Verify required` 成功。普通 PR 不因默认发布模式改变；手动运行与重跑仍全量。Fast 不检验业务正确性。
 
 **纯 Markdown 文档例外**：仅增删改普通、不可执行的 `.md` 文件（不区分大小写，含各包 README、架构、设计和部署说明）时，PR 首次验证只检查变更范围和仓库内链接。合并前核对最新 PR 的 `Verify plan` 成功且摘要为 `docs`、链接检查通过、`Verify required` 成功，此时允许业务作业跳过并免本机业务测试。改名检查新旧路径；`fixture/`、`fixtures/`、`.github/workflows/`、`.github/scripts/` 下的文件不豁免。混入代码、配置、脚本、截图、符号链接，或无法确认范围时走正常验证。不要用 `[skip ci]` 绕过检查。
 

@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  stage:
-    if: github.ref == 'refs/heads/main'
+  publish:
+    if: github.repository == 'yefengr/pi-deck' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -24,6 +24,7 @@ jobs:
     outputs:
       release: ${{ steps.decide.outputs.release }}
       version: ${{ steps.decide.outputs.version }}
+      integrity: ${{ steps.upload.outputs.integrity }}
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
     steps:
@@ -35,7 +36,7 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Decide whether to stage
+      - name: Decide whether to publish
         id: decide
         env:
           EVENT: ${{ github.event_name }}
@@ -47,23 +48,17 @@ jobs:
           unset NPM_TOKEN NPM_ID_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           corepack enable
           pnpm install --frozen-lockfile
-      - name: Stage the verified tarball on npm
+      - name: Publish the verified tarball directly to npm via OIDC
+        id: upload
         if: steps.decide.outputs.release == 'true'
-        run: bash host/scripts/publish-npm.sh --stage --prefetch
-      - name: Approval instructions
-        if: steps.decide.outputs.release == 'true'
-        env:
-          VERSION: ${{ steps.decide.outputs.version }}
-        run: |
-          {
-            printf '### @yefengr/pi-deck@%s 已提交到 npm 待审区\n\n' "$VERSION"
-            printf '%s\n' '如涉及协议变更，先部署并验证 Relay → PWA，确认兼容后再到 npmjs.com 的 Staged Packages 使用 2FA 批准。' \
-              'npm 上线后，Host GitHub Release 会定时检查已创建的标签并补齐 Release。'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: bash host/scripts/publish-npm.sh --prefetch
 
-  tag:
-    needs: stage
-    if: needs.stage.outputs.release == 'true'
+  finalize:
+    needs: publish
+    if: needs.publish.outputs.release == 'true'
+    concurrency:
+      group: host-github-release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -77,7 +72,15 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Tag the staged main commit
+      - name: Verify npm integrity, tag the published commit and create the GitHub Release
         env:
-          VERSION: ${{ needs.stage.outputs.version }}
-        run: bash scripts/host-github-release.sh tag "$VERSION" "$GITHUB_SHA"
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          INTEGRITY: ${{ needs.publish.outputs.integrity }}
+        run: |
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          bash scripts/host-github-release.sh finalize "$VERSION" "$GITHUB_SHA" "$INTEGRITY"
+          {
+            printf '### @yefengr/pi-deck@%s 已公开，npm 完整性核对通过\n\n' "$VERSION"
+            printf '提交 `%s` · [npm](https://www.npmjs.com/package/@yefengr/pi-deck/v/%s) · [GitHub Release](https://github.com/yefengr/pi-deck/releases/tag/host-v%s)\n' "$GITHUB_SHA" "$VERSION" "$VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"

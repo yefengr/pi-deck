@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 const [tool, ...args] = process.argv.slice(2);
 const root = process.env.MOCK_ROOT;
@@ -89,6 +89,8 @@ function npm() {
     cwd: process.cwd(),
     tokenSet: Boolean(process.env.NPM_TOKEN),
     oidcSet: hasOidc(),
+    actionsOidcSet: ['ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN']
+      .every((name) => Boolean(process.env[name])),
     archive: { path: archive, sha256: sha256(archive) },
     npmrc,
   });
@@ -112,17 +114,32 @@ function pnpm() {
 }
 
 function curl() {
-  record({ tool: 'curl', args });
   assert.ok(args.includes('--disable'));
   assert.ok(args.includes('--silent') && args.includes('--show-error'));
   assert.ok(!args.includes('--location') && !args.includes('--insecure'));
-  assert.equal(args[args.indexOf('--output') + 1], '/dev/null');
+  assert.ok(args.includes('--output'));
+  const output = args[args.indexOf('--output') + 1];
   assert.equal(args[args.indexOf('--write-out') + 1], '%{http_code}');
   assert.equal(args.at(-1), `https://registry.npmjs.org/@yefengr%2fpi-deck/${process.env.MOCK_REGISTRY_VERSION ?? '2.0.0'}`);
-  const mode = process.env.MOCK_REGISTRY ?? '404';
-  if (mode === 'network') fail('curl: (7) Failed to connect to registry.npmjs.org port 443');
-  assert.match(mode, /^\d{3}$/);
-  out(mode);
+
+  const metadata = process.env.MOCK_REGISTRY_METADATA;
+  if (output !== '/dev/null') {
+    assert.notEqual(metadata, undefined, 'status-only queries must discard the body');
+    assert.ok(resolve(output).startsWith(`${root}${sep}`), 'registry metadata must stay inside the fixture');
+  }
+  const sequence = (process.env.MOCK_REGISTRY ?? '404').split(',');
+  const previous = sequence.length === 1 ? 0 : readFileSync(callsPath, 'utf8').trim().split('\n').filter(Boolean)
+    .filter((line) => JSON.parse(line).tool === 'curl').length;
+  const status = sequence[Math.min(previous, sequence.length - 1)];
+  record({ tool: 'curl', args, output, status });
+  if (status === 'network') fail('curl: (7) Failed to connect to registry.npmjs.org port 443');
+  assert.match(status, /^\d{3}$/);
+  if (output !== '/dev/null') writeFileSync(output, status === '200' ? metadata : '{}');
+  out(status);
+}
+
+function sleep() {
+  record({ tool: 'sleep', args });
 }
 
 function gh() {
@@ -130,7 +147,8 @@ function gh() {
   if (args[0] === 'api') {
     assert.equal(args[1], '--include');
     assert.match(args[2], /^repos\/yefengr\/pi-deck\/releases\/tags\/host-v\d+\.\d+\.\d+$/);
-    const mode = process.env.MOCK_GH_API ?? '404';
+    const tag = args[2].split('/').at(-1);
+    const mode = process.env.MOCK_GH_API ?? (remoteState().releases?.includes(tag) ? '200' : '404');
     if (mode === 'network') fail('gh: dial tcp: lookup api.github.com: no such host');
     assert.match(mode, /^\d{3}$/);
     const status = Number(mode);
@@ -140,6 +158,13 @@ function gh() {
   }
   if (args[0] === 'release' && args[1] === 'create') {
     if (process.env.MOCK_GH_CREATE_FAIL === '1') fail('gh: release create failed');
+    const tag = args[2];
+    const state = remoteState();
+    assert.ok(state.tags[`refs/tags/${tag}`], 'the remote tag must exist before creating the release');
+    state.releases ??= [];
+    assert.ok(!state.releases.includes(tag), 'an existing release must not be recreated');
+    state.releases.push(tag);
+    writeFileSync(statePath, JSON.stringify(state));
     return out('https://github.com/yefengr/pi-deck/releases/tag/mock\n');
   }
   fail(`unexpected gh invocation: ${args.join(' ')}`);
@@ -167,7 +192,7 @@ function node() {
   if (process.env.MOCK_SMOKE_MUTATE === '1') appendFileSync(tarball, 'mutated after smoke\n');
 }
 
-const handlers = { npm, pnpm, curl, gh, git, node };
+const handlers = { npm, pnpm, curl, gh, git, node, sleep };
 const handler = handlers[tool];
 if (!handler) fail(`unexpected mock tool: ${tool}`);
 handler();

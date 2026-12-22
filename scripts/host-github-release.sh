@@ -49,7 +49,7 @@ host_decide() {
   if [[ "$status" == 200 ]]; then
     release_decision "$version" false "$HOST_PACKAGE@$version 已在 npm 上，跳过。"
   else
-    release_decision "$version" true "$HOST_PACKAGE@$version 尚未上线，可以提交待审。"
+    release_decision "$version" true "$HOST_PACKAGE@$version 尚未上线，可以直接发布。"
   fi
 }
 
@@ -93,21 +93,48 @@ host_tag() {
   git push origin "$ref"
 }
 
+# 只重查刚上传后短暂不可见的版本，绝不重发。与 npm 上传分开，失败可在同次运行重试。
+verify_public_package() (
+  local version=$1 integrity=$2 metadata status delay
+  validate_host_version "$version"
+  [[ "$integrity" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || release_error '缺少有效的发包 SHA-512 摘要。'
+  metadata=$(mktemp "${TMPDIR:-/tmp}/pi-deck-registry.XXXXXXXX")
+  trap 'rm -f -- "$metadata"' EXIT
+  for delay in 0 2 4 8 16 32; do
+    if [[ "$delay" != 0 ]]; then sleep "$delay"; fi
+    status=$(host_registry_status "$version" "$metadata")
+    [[ "$status" == 200 ]] && break
+  done
+  [[ "$status" == 200 ]] || release_error 'npm 版本尚不可见；请重试核验作业，不要重复上传。'
+  node -e 'const [file, name, version, integrity] = process.argv.slice(1);
+    let pkg;
+    try { pkg = JSON.parse(require("node:fs").readFileSync(file, "utf8")); } catch { process.exit(1); }
+    if (pkg?.name !== name || pkg.version !== version || pkg.dist?.integrity !== integrity) process.exit(1);' \
+    "$metadata" "$HOST_PACKAGE" "$version" "$integrity" || release_error 'npm 包名、版本或 tarball 完整性与本次发布不匹配。'
+  printf '%s@%s 公开包的 SHA-512 已核对。\n' "$HOST_PACKAGE" "$version"
+)
+
 host_release() {
-  local current version status tag remote_target response api_exit=0 latest=--latest=false
+  local current version status tag remote_target response api_exit=0 latest=--latest=false verified_sha=${2:-}
   current=$(read_host_version < "$HOST_MANIFEST")
   version=${1:-$current}
   validate_host_version "$version"
-  status=$(host_registry_status "$version")
-  if [[ "$status" == 404 ]]; then
-    printf '%s@%s 尚未在 npm 上线，等待下次检查。\n' "$HOST_PACKAGE" "$version"
-    return
+  if [[ -n "$verified_sha" ]]; then
+    # 补跑旧版本的收尾作业时，不能把触发时的版本误当作今天的 Latest。
+    current=$(host_version_at "$MAIN_REF")
+  else
+    status=$(host_registry_status "$version")
+    if [[ "$status" == 404 ]]; then
+      printf '%s@%s 尚未在 npm 上线，等待下次检查。\n' "$HOST_PACKAGE" "$version"
+      return
+    fi
   fi
 
   tag="host-v$version"
   remote_target=$(remote_host_tag_target "$tag")
   [[ -n "$remote_target" ]] || release_error "$HOST_PACKAGE@$version 已上线但缺少远端 $tag；请核对发布提交并修复标签。"
   [[ "$remote_target" =~ ^[0-9a-f]{40}$ ]] || release_error "远端 $tag 必须是注解标签。"
+  [[ -z "$verified_sha" || "$remote_target" == "$verified_sha" ]] || release_error "远端 $tag 不再指向本次发包提交。"
   [[ "$(git cat-file -t "$remote_target")" == commit && "$(host_version_at "$remote_target")" == "$version" ]] \
     || release_error "远端 $tag 的目标提交不可用或 Host 版本不匹配。"
 
@@ -129,11 +156,16 @@ host_release() {
 }
 
 usage() {
-  release_error '用法：bash scripts/host-github-release.sh decide <push|workflow_dispatch> [before] | tag <version> <sha> | release [version]'
+  release_error '用法：bash scripts/host-github-release.sh decide <push|workflow_dispatch> [before] | finalize <version> <sha> <integrity> | tag <version> <sha> | release [version]'
 }
 
 case "${1:-}" in
   decide) [[ $# == 2 || $# == 3 ]] || usage; host_decide "${@:2}" ;;
+  finalize)
+    [[ $# == 4 ]] || usage
+    verify_public_package "$2" "$4"
+    host_tag "$2" "$3"
+    host_release "$2" "$3" ;;
   tag) [[ $# == 3 ]] || usage; host_tag "$2" "$3" ;;
   release) [[ $# -le 2 ]] || usage; host_release "${2:-}" ;;
   *) usage ;;
