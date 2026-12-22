@@ -13,7 +13,7 @@
 
 ## 暂缓事项（非当前 Pi Deck 收口范围）
 
-- **GitHub Actions 托管审批演练启用**：在确认托管平台与审批策略后，按 [DEPLOYMENT](DEPLOYMENT.md#github-actions-审批演练) 配置 `pi-deck-staging` / `pi-deck-production` Environments。
+- **GitHub Actions 托管审批演练启用**：在确认托管平台与审批策略后，按 [DEPLOYMENT](DEPLOYMENT.md#github-actions-审批演练) 配置 `pi-deck-staging` / `pi-deck-production` Environments。发布与部署提速另见[路线图 M7](ROADMAP.md#已确认尚未完成的事项)。
 - **Pi Reach 跨项目备忘**：
   - 精简 Pi Reach 的产品定位，明确核心使用场景，梳理需要保留和精简的功能。
   - 优化 Pi Reach 前端并修复缺陷，复用 Pi Deck 现有的界面样式，排查并修复影响核心流程的问题。

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 /** Mantine 浮层 shift 中间件的默认视口留白；安全区更大时以安全区为准，不相加。 */
 const FLOATING_EDGE_GAP = 5;
@@ -29,25 +29,49 @@ export function readSafeAreaInsets(): SafeAreaInsets {
   return insets;
 }
 
+let snapshot: SafeAreaInsets | undefined;
+const listeners = new Set<() => void>();
+
+function getSnapshot(): SafeAreaInsets {
+  return snapshot ??= readSafeAreaInsets();
+}
+
+function getServerSnapshot(): SafeAreaInsets {
+  return NO_INSETS;
+}
+
+function refreshInsets(): void {
+  const next = readSafeAreaInsets();
+  if (snapshot && next.top === snapshot.top && next.right === snapshot.right
+    && next.bottom === snapshot.bottom && next.left === snapshot.left) return;
+  snapshot = next;
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  const first = listeners.size === 0;
+  listeners.add(listener);
+  if (first) {
+    window.addEventListener("resize", refreshInsets);
+    window.addEventListener("orientationchange", refreshInsets);
+    // 首次读取到开始订阅之间，视口可能已变化。
+    refreshInsets();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size > 0) return;
+    window.removeEventListener("resize", refreshInsets);
+    window.removeEventListener("orientationchange", refreshInsets);
+    snapshot = undefined;
+  };
+}
+
 /**
  * Popover 与 Menu 不贴屏幕边缘：与边缘的距离取 Mantine 默认留白与安全区中的较大值。
  * 旋转屏幕或窗口尺寸变化时重新读取。
  */
 export function useFloatingSafeMiddlewares() {
-  const [insets, setInsets] = useState(readSafeAreaInsets);
-  useEffect(() => {
-    const update = () => setInsets((current) => {
-      const next = readSafeAreaInsets();
-      return next.top === current.top && next.right === current.right && next.bottom === current.bottom && next.left === current.left ? current : next;
-    });
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("orientationchange", update);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("orientationchange", update);
-    };
-  }, []);
+  const insets = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   return useMemo(() => ({
     shift: {
       padding: {
