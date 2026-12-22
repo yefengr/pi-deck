@@ -20,6 +20,7 @@ export type TimelineSessionSummary = TimelineScope & {
   id: string;
   cacheGeneration?: string;
   createdAt?: number;
+  pinnedAt?: number;
   startedAt: number;
   updatedAt: number;
   eventCount: number;
@@ -32,7 +33,7 @@ export type TimelineSessionSummary = TimelineScope & {
 
 /** 会话在线时从 Pi 状态记下的信息；摘要按记录重建时原样保留。 */
 export type TimelineSessionDetails = Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking">;
-type SavedSessionDetails = TimelineSessionDetails & Pick<PwaTimelineSessionRecord, "createdAt">;
+type SavedSessionDetails = TimelineSessionDetails & Pick<PwaTimelineSessionRecord, "createdAt" | "pinnedAt">;
 const SESSION_DETAIL_KEYS = ["name", "model", "thinking"] as const;
 const FIRST_USER_PREFIX_READ_LIMIT = 32;
 type FirstUserPreviewFields = Pick<PwaTimelineSessionRecord, "firstUserPreview" | "firstUserPreviewState">;
@@ -289,6 +290,7 @@ export async function listTimelineSessions(deviceId?: string): Promise<TimelineS
 
 function savedSessionDetails(record: SavedSessionDetails | undefined): SavedSessionDetails {
   const details: SavedSessionDetails = record?.createdAt === undefined ? {} : { createdAt: record.createdAt };
+  if (record?.pinnedAt !== undefined) details.pinnedAt = record.pinnedAt;
   for (const key of SESSION_DETAIL_KEYS) {
     const value = record?.[key];
     if (value !== undefined) details[key] = value;
@@ -428,20 +430,22 @@ export function bindLiveHistory(scope: TimelineScope) {
   }));
 }
 
-/** 只为仍配对且未被替换的现有正文摘要补存 Host 给出的创建时间，不触发访问计时。 */
-export async function backfillTimelineSessionCreation(entries: readonly { history: TimelineSessionSummary; createdAt: number }[]): Promise<boolean> {
+/** 仅更新仍配对、同一代的现有摘要。创建时间只补缺，置顶可取消；均不触发访问计时。 */
+export async function saveTimelineSessionOrder(entries: readonly { history: TimelineSessionSummary; createdAt?: number; pinnedAt?: number }[]): Promise<boolean> {
   const db = getPwaDatabase();
   return db.transaction("rw", [db.devices, db.sessions], async () => {
     const paired = await db.devices.bulkGet([...new Set(entries.map(({ history }) => makePwaDeviceId(history.deviceId)))]);
     const deviceIds = new Set(paired.map(device => device?.deviceId));
     const records = await db.sessions.bulkGet(entries.map(({ history }) => makeTimelineScopeId(history)));
     let changed = false;
-    for (const [index, { history, createdAt }] of entries.entries()) {
+    for (const [index, { history, createdAt, pinnedAt }] of entries.entries()) {
       const record = records[index];
-      if (!deviceIds.has(history.deviceId) || !record?.eventCount || record.createdAt !== undefined
+      if (!deviceIds.has(history.deviceId) || !record?.eventCount
         || record.deviceId !== history.deviceId || record.endpointId !== history.endpointId || record.sessionId !== history.sessionId
         || record.cacheGeneration !== history.cacheGeneration) continue;
-      await db.sessions.update(record.id, { createdAt });
+      const fillCreation = record.createdAt === undefined && createdAt !== undefined;
+      if (!fillCreation && record.pinnedAt === pinnedAt) continue;
+      await db.sessions.update(record.id, { ...(fillCreation ? { createdAt } : {}), pinnedAt });
       changed = true;
     }
     return changed;

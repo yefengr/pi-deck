@@ -105,6 +105,7 @@ const slotSchema = strictObject({
   project_id: identifierSchema,
   session_id: identifierSchema,
   sourceSessionId: identifierSchema.optional(),
+  pinnedAt: z.int().nonnegative().optional(),
   runtime_instance_id: identifierSchema.optional(),
   state: slotStateSchema,
   stopRequested: z.literal(true).optional(),

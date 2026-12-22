@@ -3,11 +3,13 @@ import { lstatSync, type BigIntStats } from 'node:fs';
 import type { ControlRequest, OperationResult, SlotSummary } from '@pi-deck/protocol/control';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { dirname } from 'node:path';
+import { prepareSlotCreationRead } from './slot-creation.js';
 import type { PersistentIdentity, Workspace, WorkspaceLease } from './store-types.js';
 import { nativeVersion, type WorkspaceRequest } from './supervisor-ipc.js';
 import { assertNotRemoving, authorizeWorkspace, contains, readWorkspaceSession, workspaceSummary } from './workspace.js';
 import { DeckError, type Operation, type Project, type Slot, type Store } from './store.js';
-import { canonicalizeDirectory, canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, type SessionFile } from './supervisor-paths.js';
+import { canonicalizeDirectory, canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, readRegisteredProjectDirectory,
+  readRegisteredSessionFile, type RegisteredReadPath, type SessionFile } from './supervisor-paths.js';
 
 export const LIVE_STATES: ReadonlySet<Slot['state']> = new Set(['starting', 'ready', 'running', 'stopping']);
 
@@ -16,6 +18,7 @@ export function slotSummary(slot: Slot): SlotSummary {
   return {
     slot_id, project_id, session_id, state,
     ...(slot.sourceSessionId ? { source_session_id: slot.sourceSessionId } : {}),
+    ...(slot.pinnedAt !== undefined ? { pinned_at: slot.pinnedAt } : {}),
     ...(slot.workspace ? { workspace: workspaceSummary(slot.workspace) } : {}),
     ...(runtime_instance_id !== undefined && LIVE_STATES.has(state) ? { runtime_instance_id } : {}),
   };
@@ -45,6 +48,7 @@ export type SlotNameReadPlan = {
   fileBirthtimeNs: bigint;
   cwd: string;
   directory: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>;
+  isCurrent: () => boolean;
 };
 
 /** 槽位、启动意图与写锁的持久状态。 */
@@ -133,26 +137,65 @@ export class SlotJournal {
     };
   }
 
+  private createReadBatch() {
+    // 只在单个同步预检批次内复用查卷结果；创建时间与名称各自查卷，租约路径不使用此缓存。
+    const identities = this.identities.withVolumeCache();
+    const state = this.store.state;
+    const projects = new Map(state.projects.map((project) => [project.project_id, project]));
+    const directories = new Map<string, RegisteredReadPath | undefined>();
+    const projectDirectory = (projectId: string) => {
+      if (!directories.has(projectId)) {
+        const project = projects.get(projectId);
+        const path = project && readRegisteredProjectDirectory(project, identities);
+        directories.set(projectId, project && path && { ...path, isCurrent: () => {
+          const latest = this.store.state;
+          const current = latest === state ? project : latest.projects.find((item) => item.project_id === projectId);
+          return current !== undefined && current.cwd === project.cwd && current.dev === project.dev && current.ino === project.ino &&
+            ((!current.persistentIdentity && !project.persistentIdentity) ||
+              samePersistentIdentity(current.persistentIdentity, project.persistentIdentity)) && path.isCurrent();
+        } });
+      }
+      return directories.get(projectId);
+    };
+    return { identities, projectDirectory };
+  }
+
+  prepareCreationReadPlans(slots: readonly Slot[], canRead: (slot: Slot) => boolean, pendingCreatedAt: (slot: Slot) => number | undefined) {
+    const { identities, projectDirectory } = this.createReadBatch();
+    return slots.flatMap((slot) => {
+      if (slot.state === 'unknown' || !slot.sessionPath || !canRead(slot)) return [];
+      const pending = pendingCreatedAt(slot);
+      if (pending === undefined && !slot.fileIdentity && !slot.persistentFileIdentity) return [];
+      const project = projectDirectory(slot.project_id);
+      if (!project) return [];
+      const plan = prepareSlotCreationRead(slot, this.sessionsRoot, pending, identities);
+      return plan ? [{ slot, project, plan }] : [];
+    });
+  }
+
   prepareNameReadPlans(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Map<Slot, SlotNameReadPlan> {
     const plans = new Map<Slot, SlotNameReadPlan>();
-    // 仅只读列表的同步预检复用查卷结果；恢复与回收必须独立核验会话文件。
-    const reader = new SlotJournal(this.store, this.sessionsRoot, this.identities.withVolumeCache(), this.removing);
+    const { identities, projectDirectory } = this.createReadBatch();
+    const reader = new SlotJournal(this.store, this.sessionsRoot, identities, this.removing);
     for (const slot of slots) {
-      if (!slot.sessionPath || slot.state === 'unknown' || LIVE_STATES.has(slot.state) || !canRead(slot)) continue;
+      if (!slot.sessionPath || (!slot.fileIdentity && !slot.persistentFileIdentity) ||
+          slot.state === 'unknown' || LIVE_STATES.has(slot.state) || !canRead(slot)) continue;
       try {
         const plan = reader.prepareResume(slot);
         if (!plan.sessionPath || !plan.fileIdentity) continue;
-        const file = lstatSync(plan.sessionPath, { bigint: true });
-        const execution = plan.workspace ?? plan.project;
-        const directory = lstatSync(execution.cwd, { bigint: true });
-        const fileBirthtime = (slot.persistentFileIdentity ?? plan.seedFileIdentity)?.birthtimeNs;
-        const projectBirthtime = plan.workspace?.birthtimeNs ?? (plan.project.persistentIdentity ?? plan.seedProjectIdentity)?.birthtimeNs;
-        if (!file.isFile() || `${file.dev}:${file.ino}` !== plan.fileIdentity ||
-            (fileBirthtime !== undefined && String(file.birthtimeNs) !== fileBirthtime) ||
-            !directory.isDirectory() || String(directory.ino) !== execution.ino ||
-            (projectBirthtime === undefined ? String(directory.dev) !== execution.dev : String(directory.birthtimeNs) !== projectBirthtime)) continue;
-        plans.set(slot, { sessionId: plan.sessionId, path: plan.sessionPath, fileIdentity: plan.fileIdentity,
-          fileBirthtimeNs: file.birthtimeNs, cwd: execution.cwd, directory });
+        const project = projectDirectory(plan.project.project_id);
+        if (!project?.isCurrent() || (plan.seedProjectIdentity &&
+            String(project.stat.birthtimeNs) !== plan.seedProjectIdentity.birthtimeNs)) continue;
+        const file = readRegisteredSessionFile(slot, this.sessionsRoot, identities);
+        if (!file || plan.sessionPath !== file.path || plan.fileIdentity !== file.identity || (plan.seedFileIdentity &&
+            String(file.stat.birthtimeNs) !== plan.seedFileIdentity.birthtimeNs)) continue;
+        const { workspace } = plan;
+        const cwd = workspace?.cwd ?? plan.project.cwd;
+        const directory = workspace ? lstatSync(cwd, { bigint: true }) : project.stat;
+        if (workspace && (!directory.isDirectory() || String(directory.dev) !== workspace.dev ||
+            String(directory.ino) !== workspace.ino || String(directory.birthtimeNs) !== workspace.birthtimeNs)) continue;
+        plans.set(slot, { sessionId: plan.sessionId, path: file.path, fileIdentity: file.identity,
+          fileBirthtimeNs: file.stat.birthtimeNs, cwd, directory, isCurrent: () => project.isCurrent() && file.isCurrent() });
       } catch { /* 单个槽位未能证明只读资格，照常返回其公开状态。 */ }
     }
     return plans;
@@ -388,6 +431,7 @@ export class SlotJournal {
       return this.store.update((draft) => {
         const current = draft.slots.find((item) => item.slot_id === slot.slot_id)!;
         Object.assign(current, { session_id: sessionId, sessionPath, fileIdentity, workspace, persistentFileIdentity });
+        delete current.pinnedAt;
         delete current.workspaceLease;
         return current;
       });

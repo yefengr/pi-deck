@@ -57,6 +57,7 @@ export interface ControlClientOptions {
   /** 默认每次实例新建；显式传入仅供测试或同一标签内复用通道。 */
   channelId?: string;
   timeoutMs?: number;
+  onPinsChanged?: () => void;
 }
 
 /** 传输层、超时和协议错误共用一个错误类型，`code` 保留协议错误码原值。 */
@@ -105,6 +106,9 @@ function matchesTarget(request: ControlRequest, response: ControlResponse): bool
       return request.type === "verify_session_history" && response.result.session_id === request.session_id
         && response.result.slot_id === request.slot_id && response.result.head_seq >= request.checkpoint.event_seq
         && (!request.snapshot_id || response.result.snapshot_id === request.snapshot_id);
+    case "set_session_pin_result":
+      return request.type === "set_session_pin" && response.result.slot_id === request.slot_id
+        && response.result.session_id === request.session_id && (response.result.pinned_at !== undefined) === request.pinned;
     case "remove_worktree_result":
       return request.type === "remove_worktree" && response.result.worktree_id === request.worktree_id;
     case "start_slot_result": {
@@ -152,6 +156,7 @@ export class ControlClient {
   private readonly deviceId: string;
   private readonly controlRuntimeId: string;
   private readonly channelIdValue: string;
+  private readonly onPinsChanged?: () => void;
   private readonly timeoutMs: number | undefined;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly quotaSubscriptions = new Set<ProviderQuotaSubscription>();
@@ -170,6 +175,7 @@ export class ControlClient {
     this.channelIdValue =
       options.channelId === undefined ? newToken("channel") : assertToken(options.channelId, "channelId");
     this.timeoutMs = options.timeoutMs;
+    this.onPinsChanged = options.onPinsChanged;
     this.unsubscribeRoute = this.relay.on("route", (route) => this.handleRoute(route));
     this.unsubscribeState = this.relay.on("state", (state) => this.handleState(state));
   }
@@ -305,6 +311,15 @@ export class ControlClient {
       "list_project_commands_result",
     );
     if (response.status === "error") throw new ControlResponseError(response.error.code, "list_project_commands failed");
+    return response.result;
+  }
+
+  async setSessionPin(slotId: string, sessionId: string, pinned: boolean) {
+    const response = await this.send({
+      type: "set_session_pin", control_version: CONTROL_VERSION, request_id: newToken("request"), channel_id: this.channelIdValue,
+      slot_id: assertUuid(slotId, "slotId"), session_id: assertUuid(sessionId, "sessionId"), pinned,
+    }, "set_session_pin_result");
+    if (response.status === "error") throw new ControlResponseError(response.error.code, "set_session_pin failed");
     return response.result;
   }
 
@@ -591,7 +606,7 @@ export class ControlClient {
     try {
       response = decodeControlResponse(route.ct);
     } catch {
-      if (this.quotaSubscriptions.size > 0 || this.resourceListeners.size > 0) this.handleEvent(route.ct);
+      if (this.onPinsChanged || this.quotaSubscriptions.size > 0 || this.resourceListeners.size > 0) this.handleEvent(route.ct);
       return;
     }
     if (response.target_channel_id !== this.channelIdValue) return;
@@ -623,6 +638,10 @@ export class ControlClient {
     try {
       event = decodeControlEvent(ct);
     } catch {
+      return;
+    }
+    if (event.type === "session_pins_changed") {
+      if (event.except_channel_id !== this.channelIdValue) this.onPinsChanged?.();
       return;
     }
     if (event.target_channel_id !== this.channelIdValue) return;

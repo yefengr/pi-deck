@@ -3,7 +3,7 @@ import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescr
 import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, type PwaTimelineEventRecord } from "./db";
 import { attachmentMessageKey, projectAttachmentMetadata } from "./timeline-attachments";
 import {
-  backfillTimelineSessionCreation,
+  saveTimelineSessionOrder,
   clearScope,
   clearTimelineBranchCheckpoint,
   discardTimelineEventsAfter,
@@ -193,7 +193,7 @@ test("only backfills missing creation times on still-paired and unchanged cache 
   await db.devices.put(device);
   await mergeTimelineEvents(scope, [userEvent("old", "group", 10)]);
   const [stale] = await listTimelineSessions();
-  const update = (history: typeof stale, createdAt = 0) => backfillTimelineSessionCreation([{ history, createdAt }]);
+  const update = (history: typeof stale, createdAt = 0) => saveTimelineSessionOrder([{ history, createdAt }]);
   expect(stale).not.toHaveProperty("createdAt");
 
   await clearScope(scope);
@@ -210,6 +210,10 @@ test("only backfills missing creation times on still-paired and unchanged cache 
   const previous = await db.sessions.get(id);
   expect(await update(current)).toBe(true);
   expect(await update(current, 99)).toBe(false);
+  expect(await db.sessions.get(id)).toEqual({ ...previous, createdAt: 0 });
+  expect(await saveTimelineSessionOrder([{ history: current, pinnedAt: 20 }])).toBe(true);
+  expect(await db.sessions.get(id)).toEqual({ ...previous, createdAt: 0, pinnedAt: 20 });
+  expect(await saveTimelineSessionOrder([{ history: current }])).toBe(true);
   expect(await db.sessions.get(id)).toEqual({ ...previous, createdAt: 0 });
 
   await mergeTimelineEvents(scope, [userEvent("added", "group", 30)]);

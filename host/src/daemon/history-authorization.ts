@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ControlRequest } from '@pi-deck/protocol/control';
 import type { ControlContext } from './control.js';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
-import { DeckError, type Slot } from './store-types.js';
+import { DeckError, sameSlotIgnoringPin, type Slot } from './store-types.js';
 import { LIVE_STATES, SlotJournal } from './supervisor-journal.js';
 import { canonicalizeSessionFile, readDirectoryIdentity } from './supervisor-paths.js';
 
@@ -90,7 +90,7 @@ function authorizeBranch(ctx: ControlContext, owner: string, request: BranchTarg
     const current = authorizedSlot(ctx, owner, request, signal, runtimeId);
     if (ctx.store.state.aclRevision !== aclRevision || ctx.store.state.deviceId !== deviceId) throw new DeckError('unauthorized');
     // 同一运行代的 ready/running 转换不改变原件归属。
-    if (!isDeepStrictEqual(runtimeId ? { ...current, state: slot.state } : current, slot)) throw stale();
+    if (!sameSlotIgnoringPin(runtimeId ? { ...current, state: slot.state } : current, slot)) throw stale();
     const registered = ctx.store.state.projects.find((entry) => entry.project_id === slot.project_id);
     if (!isDeepStrictEqual(project, registered)) throw new DeckError('project_unavailable');
     const directory = readDirectoryIdentity(project.cwd, 'project_unavailable');

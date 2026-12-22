@@ -84,8 +84,10 @@ test('迁入预留与移除保护双向互斥，子目录启动、恢复与已�
   assert.throws(() => f.journal.prepareResume(stopped), occupied);
   assert.throws(() => move(b, open), occupied);
   assert.throws(() => move(b, remove), occupied);
+  f.store.update(draft => { draft.slots.find(item => item.slot_id === a.slot_id).pinnedAt = 100; });
   const acquired = move(a, { ...open, action: 'activate', cwd: f.sub, sessionId: stopped.session_id });
   assert.equal(acquired.workspace.cwd, f.sub);
+  assert.equal('pinned_at' in slotSummary(acquired), false, '接管不同会话不能继承旧会话的置顶');
   const worktree_id = stopped.workspace.worktreeId;
   assert.match(worktree_id, /^[a-f0-9]{64}$/);
   assert.deepEqual(slotSummary(acquired).workspace, { kind: 'worktree', name: 'review', available: true, worktree_id });

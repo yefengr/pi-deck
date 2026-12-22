@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-deck/protocol/control';
 
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
+import { readSlotCreationTime, type SlotCreationTime } from './slot-creation.js';
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
 import { WorkerIdle, type IdleClock } from './worker-idle.js';
@@ -18,10 +19,7 @@ import {
   canonicalizeDirectory,
   canonicalizeSessionFile,
   fileIdentityOf,
-  isRegisteredProjectDirectory,
-  readSessionCreatedAt,
   type SessionFile,
-  type SlotCreationTime,
 } from './supervisor-paths.js';
 import {
   PUSH_BYTES,
@@ -231,38 +229,38 @@ export class Supervisor {
     const times = new Map<string, SlotCreationTime>();
     if (this.shuttingDown) return times;
     const state = this.store.state;
-    const projects = new Map(state.projects.map((project) => [project.project_id, project]));
-    const available = new Map<string, boolean>();
-    const authorized = (slot: Slot) => !this.shuttingDown && canRead(slot) && (state === this.store.state || this.slotReadCurrent(slot));
-    for (const slot of slots) {
-      if (slot.state === 'unknown' || !slot.sessionPath || !authorized(slot)) continue;
+    const authorized = (slot: Slot) => !this.shuttingDown && canRead(slot) &&
+      (state === this.store.state || this.slotReadCurrent(slot, true));
+    const plans = this.journal.prepareCreationReadPlans(slots, authorized, (slot) => {
       const runtime = this.runtimes.get(slot.slot_id);
-      const pending = LIVE_STATES.has(slot.state) && runtime && runtime.phase !== 'dead' &&
+      return LIVE_STATES.has(slot.state) && runtime && runtime.phase !== 'dead' &&
         runtime.runtimeId === slot.runtime_instance_id && runtime.session.id === slot.session_id && runtime.session.path === slot.sessionPath
         ? runtime.session.pendingCreatedAt : undefined;
-      if (pending === undefined && !slot.fileIdentity) continue;
-      const project = projects.get(slot.project_id);
-      if (!project) continue;
-      const projectAvailable = available.get(slot.project_id) ?? isRegisteredProjectDirectory(project);
-      available.set(slot.project_id, projectAvailable);
-      if (!projectAvailable) continue;
-      const creation = await readSessionCreatedAt(slot, this.sessionsRoot, pending, () => authorized(slot));
+    });
+    for (const { slot, project, plan } of plans) {
+      if (!project.isCurrent()) continue;
+      const creation = await readSlotCreationTime(plan, () => authorized(slot));
       if (creation) times.set(slot.slot_id, { milliseconds: creation.milliseconds,
-        isCurrent: () => isRegisteredProjectDirectory(project) && creation.isCurrent() });
+        isCurrent: () => project.isCurrent() && creation.isCurrent() });
     }
     // 读取不同原件之间可能发生撤销或切换，旧排序键不再参与本次分页。
-    for (const slot of slots) if (times.has(slot.slot_id) && !authorized(slot)) times.delete(slot.slot_id);
+    for (const slot of slots) {
+      const time = times.get(slot.slot_id);
+      if (time && (!authorized(slot) || !time.isCurrent())) times.delete(slot.slot_id);
+    }
     return times;
   }
 
   async slotSessionNames(slots: readonly Slot[], canRead: (slot: Slot) => boolean): Promise<Map<string, string>> {
     const names = new Map<string, string>();
     const deadline = performance.now() + SLOT_NAME_PAGE_TIMEOUT_MS;
-    const plans = this.journal.prepareNameReadPlans(slots, (slot) => performance.now() < deadline && canRead(slot));
+    const authorized = (slot: Slot) => canRead(slot) && this.slotReadCurrent(slot);
+    const plans = this.journal.prepareNameReadPlans(slots, (slot) => performance.now() < deadline && authorized(slot));
     for (const [slot, plan] of plans) {
       if (performance.now() >= deadline) break;
-      const name = await readSlotSessionName(plan, () => canRead(slot) && this.slotReadCurrent(slot), deadline);
-      if (name !== undefined && canRead(slot) && this.slotReadCurrent(slot)) names.set(slot.slot_id, name);
+      if (!plan.isCurrent()) continue;
+      const name = await readSlotSessionName(plan, () => authorized(slot), deadline);
+      if (name !== undefined && authorized(slot) && plan.isCurrent()) names.set(slot.slot_id, name);
     }
     // 原件扫描期间可能收到 Worker 改名；先读完原件，再取线上快照。
     for (const slot of slots) {
@@ -275,9 +273,12 @@ export class Supervisor {
     return names;
   }
 
-  private slotReadCurrent(slot: Slot): boolean {
+  private slotReadCurrent(slot: Slot, allowLiveStateChange = false): boolean {
     const current = this.store.state.slots.find((candidate) => candidate.slot_id === slot.slot_id);
-    return !this.shuttingDown && current !== undefined && current.state === slot.state && current.session_id === slot.session_id &&
+    // 同运行代内的启停进度不改变创建时间归属；离线名称扫描仍要求状态不变。
+    return !this.shuttingDown && current !== undefined &&
+      (current.state === slot.state || (allowLiveStateChange && LIVE_STATES.has(current.state) && LIVE_STATES.has(slot.state))) &&
+      current.session_id === slot.session_id &&
       current.project_id === slot.project_id && current.runtime_instance_id === slot.runtime_instance_id &&
       current.sessionPath === slot.sessionPath && current.fileIdentity === slot.fileIdentity &&
       ((current.persistentFileIdentity === undefined && slot.persistentFileIdentity === undefined) ||

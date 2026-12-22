@@ -110,7 +110,13 @@ export const sessionResourceEventSchema = z.strictObject({
   frame.target_channel_id === target_channel_id && frame.session_id === session_id
 ), { path: ["frame"], message: "resource event scope must match its envelope" });
 export type SessionResourceEvent = z.infer<typeof sessionResourceEventSchema>;
-export const controlEventSchema = z.discriminatedUnion("type", [providerQuotaEventSchema, sessionResourceEventSchema]);
+// 同一 Owner 的所有页面共用失效提示；只有发起页已由定向回执触发刷新。
+export const sessionPinsChangedSchema = z.strictObject({
+  type: z.literal("session_pins_changed"),
+  control_version: controlVersionSchema,
+  except_channel_id: tokenSchema.optional(),
+});
+export const controlEventSchema = z.discriminatedUnion("type", [providerQuotaEventSchema, sessionResourceEventSchema, sessionPinsChangedSchema]);
 export type ControlEvent = z.infer<typeof controlEventSchema>;
 
 export const slotStateSchema = z.enum([
@@ -160,6 +166,7 @@ export const slotSummarySchema = z
     workspace: workspaceSummarySchema.optional(),
     source_session_id: uuidSchema.optional(),
     created_at: safeIntegerSchema.optional(),
+    pinned_at: safeIntegerSchema.optional(),
   })
   .superRefine((slot, ctx) => {
     if (slot.source_session_id === slot.session_id) {
@@ -270,6 +277,12 @@ export const removeWorktreeRequestSchema = z.strictObject({
 export const historyCheckpointSchema = z.strictObject({ event_seq: eventSequenceSchema, event_id: idSchema });
 export type HistoryCheckpoint = z.infer<typeof historyCheckpointSchema>;
 const historyTarget = { slot_id: uuidSchema, session_id: uuidSchema };
+export const setSessionPinRequestSchema = z.strictObject({
+  type: z.literal("set_session_pin"),
+  ...requestBaseShape,
+  ...historyTarget,
+  pinned: z.boolean(),
+});
 export const sessionResourceRequestSchema = z.strictObject({
   type: z.literal("session_resource"),
   ...requestBaseShape,
@@ -329,6 +342,7 @@ export const controlRequestSchema = z.union([
   z.strictObject({...requestBaseShape,type:z.literal("provider_manage"),project_id:uuidSchema,operation:providerOperationSchema}),
   listProjectsRequestSchema,
   listSlotsRequestSchema,
+  setSessionPinRequestSchema,
   inspectProjectLaunchRequestSchema,
   listProjectModelsRequestSchema,
   listProjectCommandsRequestSchema,
@@ -460,6 +474,11 @@ export const listProjectsOkResponseSchema = okResponse("list_projects_result", p
 export const listProjectsErrorResponseSchema = errorResponse("list_projects_result");
 export const listSlotsOkResponseSchema = okResponse("list_slots_result", slotPageSchema);
 export const listSlotsErrorResponseSchema = errorResponse("list_slots_result");
+export const setSessionPinOkResponseSchema = okResponse("set_session_pin_result", z.strictObject({
+  ...historyTarget,
+  pinned_at: safeIntegerSchema.optional(),
+}));
+export const setSessionPinErrorResponseSchema = errorResponse("set_session_pin_result");
 export const inspectProjectLaunchOkResponseSchema = okResponse("inspect_project_launch_result", projectLaunchSchema);
 export const inspectProjectLaunchErrorResponseSchema = errorResponse("inspect_project_launch_result");
 export const listProjectModelsOkResponseSchema = okResponse("list_project_models_result", projectModelsPageSchema);
@@ -498,6 +517,8 @@ export const controlResponseSchema = z.union([
   listProjectsErrorResponseSchema,
   listSlotsOkResponseSchema,
   listSlotsErrorResponseSchema,
+  setSessionPinOkResponseSchema,
+  setSessionPinErrorResponseSchema,
   inspectProjectLaunchOkResponseSchema,
   inspectProjectLaunchErrorResponseSchema,
   listProjectModelsOkResponseSchema,

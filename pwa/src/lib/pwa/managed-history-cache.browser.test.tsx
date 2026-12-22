@@ -4,7 +4,7 @@ import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, type PwaTimelineEventRecord } from "./db";
 import { commitManagedHistory, inspectManagedHistory } from "./managed-history-cache";
 import {
-  backfillTimelineSessionCreation, ensureTimelineBranchCheckpoint, listTimelineSessions, loadTimeline, makePwaTimelineEventId,
+  saveTimelineSessionOrder, ensureTimelineBranchCheckpoint, listTimelineSessions, loadTimeline, makePwaTimelineEventId,
   makeTimelineScopeId, mergeTimelineEvents, replaceTimelineEvents, saveTimelineSessionDetails, type TimelineScope,
 } from "./timeline-store";
 
@@ -61,15 +61,15 @@ test("无缓存与可信空可建立摘要，每次返回下一页可直接使�
   expect(earlier.stamp.checkpoint).toEqual(first.stamp.checkpoint);
 });
 
-test("补存会话创建时间不影响正在分页的正文检查点", async () => {
+test("补存会话创建时间和置顶不影响正在分页的正文检查点", async () => {
   const db = getPwaDatabase();
   await db.devices.put({ id: makePwaDeviceId(scope.deviceId), deviceId: scope.deviceId, relayUrl: "ws://127.0.0.1", pairedAt: "2026-01-01" });
   const first = await commitManagedHistory(scope, await inspectManagedHistory(scope), page(90, 120), () => true);
   const [history] = await listTimelineSessions();
-  expect(await backfillTimelineSessionCreation([{ history, createdAt: 5 }])).toBe(true);
+  expect(await saveTimelineSessionOrder([{ history, createdAt: 5, pinnedAt: 8 }])).toBe(true);
   expect(await inspectManagedHistory(scope)).toEqual(first.stamp);
   const earlier = await commitManagedHistory(scope, first.stamp, page(58, 89, 120, { checkpoint_match: true }), () => true);
-  expect(earlier.record).toMatchObject({ eventCount: 63, createdAt: 5 });
+  expect(earlier.record).toMatchObject({ eventCount: 63, createdAt: 5, pinnedAt: 8 });
   expect(earlier.stamp.checkpoint).toEqual(first.stamp.checkpoint);
 });
 

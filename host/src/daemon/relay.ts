@@ -37,6 +37,7 @@ type Generation = {
   heartbeatTimer?: NodeJS.Timeout;
   endpointRetry?: NodeJS.Timeout;
   announced: Map<string, Endpoint>;
+  listOwners: Set<string>;
 };
 type PendingOutput = {
   gen: Generation;
@@ -92,7 +93,7 @@ export class RelayLink {
   start(): void {
     if (this.closed || this.generation || this.retry) return;
     const ws = new WebSocket(this.url, { agent: this.agent, handshakeTimeout: ACK_TIMEOUT_MS, perMessageDeflate: false, maxPayload: LIMITS.sessionBytes });
-    const gen: Generation = { disconnected: new AbortController(), ws, control: randomUUID(), phase: 'challenge', announced: new Map() };
+    const gen: Generation = { disconnected: new AbortController(), ws, control: randomUUID(), phase: 'challenge', announced: new Map(), listOwners: new Set() };
     this.generation = gen;
     this.deadline(gen);
     ws.on('error', () => ws.terminate());
@@ -152,6 +153,7 @@ export class RelayLink {
   revoke(owner: string): void {
     this.ctx.providers?.revoke(owner);
     this.revocations.delete(owner);
+    this.generation?.listOwners.delete(owner);
     this.failPendingOutputs(owner);
     for (const [key, subscription] of this.pushSubscriptions) {
       if (subscription.owner === owner) this.pushSubscriptions.delete(key);
@@ -280,9 +282,18 @@ export class RelayLink {
         }));
       }
       this.controlPending++;
-      return executeControl(this.ctx, route.source_owner_id, request, gen.disconnected.signal, (event) =>
+      const owner = route.source_owner_id;
+      if (request.type === 'list_slots') gen.listOwners.add(owner);
+      const previousPin = request.type === 'set_session_pin'
+        ? this.ctx.store.state.slots.find(slot => slot.slot_id === request.slot_id)?.pinnedAt : undefined;
+      return executeControl(this.ctx, owner, request, gen.disconnected.signal, (event) =>
         this.output(gen, route, permit, 'control', encodeControlEvent(event)),
-      ).then(encodeControlResponse).finally(() => this.controlPending--);
+      ).then(response => {
+        if (response.type === 'set_session_pin_result' && response.status === 'ok' && previousPin !== response.result.pinned_at) {
+          this.notifyPinChange(gen, owner, request.channel_id);
+        }
+        return encodeControlResponse(response);
+      }).finally(() => this.controlPending--);
     }
     if (route.target.kind === 'session' && route.traffic_class !== 'control') {
       const request = decodeSession(route.ct);
@@ -497,6 +508,19 @@ export class RelayLink {
       return decodeSession(route.ct).type === 'session_sync' ? 'bulk' : 'normal';
     } catch {
       return 'normal';
+    }
+  }
+
+  // Relay 已按 Owner 分发到各窗口。只给同一 Owner 提供发起页标识，其他终端只看到失效提示。
+  private notifyPinChange(gen: Generation, source: string, channel: string): void {
+    if (this.generation !== gen || !this.ctx.accepting()) return;
+    for (const owner of gen.listOwners) {
+      if (!this.allowed(owner)) continue;
+      const ct = encodeControlEvent({ type: 'session_pins_changed', control_version: CONTROL_VERSION,
+        ...(owner === source ? { except_channel_id: channel } : {}) });
+      if (!this.send(gen, { type: 'route', device_id: this.ctx.store.state.deviceId, purpose: 'control',
+        target: { kind: 'control', control_runtime_id: gen.control }, route_id: randomUUID(), traffic_class: 'control',
+        ct, target_owner_id: owner })) return;
     }
   }
 

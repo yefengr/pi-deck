@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import { getPwaDatabase, makePwaDeviceId } from "./db";
@@ -44,6 +44,10 @@ class LoopbackControl {
     this.requests.push({ route, request: decodeControlRequest(route.ct) });
     return true;
   }
+  pinsChanged({ route }: LoopbackControl["requests"][number]) {
+    const ct = encodeControlEvent({ type: "session_pins_changed", control_version: 1 });
+    for (const callback of this.routes) callback({ ...route, target_owner_id: owner, delivery_id: crypto.randomUUID(), ct });
+  }
   reply(sent: LoopbackControl["requests"][number], result: { items: SlotSummary[]; next_cursor?: string } | "failure" | "invalid_cursor" = { items: [] }) {
     const { route, request } = sent;
     const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
@@ -52,6 +56,11 @@ class LoopbackControl {
     else if (request.type === "list_slots") response = typeof result === "string"
       ? { ...head, type: "list_slots_result", status: "error", error: { code: result === "failure" ? "capacity" : result } }
       : { ...head, type: "list_slots_result", status: "ok", result };
+    else if (request.type === "set_session_pin") response = result === "failure"
+      ? { ...head, type: "set_session_pin_result", status: "error", error: { code: "stale" } }
+      : { ...head, type: "set_session_pin_result", status: "ok", result: {
+        slot_id: request.slot_id, session_id: request.session_id, ...(request.pinned ? { pinned_at: 10 } : {}),
+      } };
     else throw new Error("Unexpected mutation");
     for (const callback of this.routes) callback({ ...route, target_owner_id: owner, delivery_id: crypto.randomUUID(), ct: encodeControlResponse(response) });
   }
@@ -63,7 +72,7 @@ async function mount(relay: LoopbackControl, deviceList: readonly DiscoveredDevi
     const [histories, setHistories] = useState(initialHistories);
     const refreshHistory = useCallback(async () => { setHistories(await listTimelineSessions()); }, []);
     const result = useUnifiedSessions({ relay, devices, onlineDevices: discovered, histories, selectedKey,
-      onHistoryCreatedAtSaved: persistent ? refreshHistory : undefined });
+      onHistoryOrderSaved: persistent ? refreshHistory : undefined });
     useLayoutEffect(() => { state = result; }, [result]);
     return null;
   }
@@ -71,6 +80,67 @@ async function mount(relay: LoopbackControl, deviceList: readonly DiscoveredDevi
   const screen = await render(element(deviceList));
   return { state: () => state, update: (list: readonly DiscoveredDevice[], selectedKey?: string) => screen.rerender(element(list, selectedKey)), unmount: () => screen.unmount() };
 }
+
+test("pin invalidation refreshes that Host; unpinning returns an old session to its natural page", async () => {
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  const old = { ...stopped(90), created_at: 1 }, fresh = { ...stopped(10), created_at: 2 };
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+  const sent = relay.requests.find(s => s.request.type === "list_slots")!;
+  relay.pinsChanged(sent);
+  for (const entry of relay.requests.slice()) relay.reply(entry, { items: [fresh], next_cursor: "next" });
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(3));
+  relay.reply(relay.requests[2], { items: [{ ...old, pinned_at: 10 }], next_cursor: "old" });
+  await vi.waitFor(() => expect(app.state().sessions[0]?.pinnedAt).toBe(10));
+  const change = app.state().setSessionPin(app.state().sessions[0], false);
+  expect(relay.requests[3].request).toMatchObject({ type: "set_session_pin", slot_id: old.slot_id, session_id: old.session_id, pinned: false });
+  relay.reply(relay.requests[3]);
+  await vi.waitFor(() => expect(relay.requests).toHaveLength(5));
+  relay.reply(relay.requests[4], { items: [fresh], next_cursor: "normal" });
+  await change;
+  await vi.waitFor(() => expect(app.state().sessions.map(row => row.slotId)).toEqual([fresh.slot_id]));
+  expect(relay.requests).toHaveLength(5);
+  expect(app.state().deviceReads.get(a)?.slotCursor).toBe("normal");
+  const more = app.state().loadMoreSlots(a);
+  await vi.waitFor(() => expect(relay.requests[5]?.request).toMatchObject({ type: "list_slots", cursor: "normal" }));
+  relay.reply(relay.requests[5], { items: [old] });
+  await more;
+  await vi.waitFor(() => expect(app.state().sessions.map(row => [row.slotId, row.pinnedAt])).toEqual([[fresh.slot_id, undefined], [old.slot_id, undefined]]));
+  const retry = app.state().setSessionPin(app.state().sessions[1], true);
+  relay.reply(relay.requests[6], "failure");
+  await vi.waitFor(() => expect(relay.requests[7]?.request.type).toBe("list_slots"));
+  relay.reply(relay.requests[7], { items: [fresh, old] });
+  await expect(retry).rejects.toMatchObject({ code: "stale" });
+  expect(relay.requests.filter(s => s.request.type === "set_session_pin")).toHaveLength(2);
+  expect(app.state().sessions.some(row => row.pinnedAt !== undefined)).toBe(false);
+});
+
+test("updates existing offline entries only and distinguishes a page of pins from a completed group", async () => {
+  const db = getPwaDatabase();
+  const old = { ...stopped(33), deviceId: a, id: "offline", pinned_at: 4, updatedAt: 1 };
+  await db.slots.put(old);
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests.slice()) relay.reply(sent, { items: [{ ...stopped(1), pinned_at: 10 }], next_cursor: "pins" });
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.controlReady).toBe(true));
+    expect(await db.slots.get(old.id)).toEqual(old);
+    const more = app.state().loadMoreSlots(a);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(3));
+    relay.reply(relay.requests[2], { items: [{ ...stopped(33), pinned_at: 7 }, stopped(2)] });
+    await more;
+    await vi.waitFor(async () => expect(await db.slots.get(old.id)).toEqual({ ...old, pinned_at: 7 }));
+    relay.pinsChanged(relay.requests[2]);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
+    relay.reply(relay.requests[3], { items: [stopped(2)] });
+    await vi.waitFor(async () => expect(await db.slots.get(old.id)).not.toHaveProperty("pinned_at"));
+    expect(await db.slots.count()).toBe(1);
+  } finally {
+    await app.unmount();
+    await db.slots.clear();
+  }
+});
 
 test("pages independently and refreshes just the requested computer", async () => {
   const relay = new LoopbackControl();
@@ -428,6 +498,19 @@ test("retains Host creation times on disconnected history without copying them t
     ]);
     expect(app.state().offline.every(row => row.liveness === "device_offline" && row.hasLocalHistory && !row.liveReady && !row.canResume)).toBe(true);
     expect(relay.requests).toHaveLength(2);
+    await app.update([discoverSlots([newer, older])]);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
+    for (const sent of relay.requests.slice(2)) relay.reply(sent, { items: [{ ...older, pinned_at: 12 }, newer] });
+    await vi.waitFor(() => expect(app.state().sessions[0].history?.pinnedAt).toBe(12));
+    await app.update([]);
+    expect(app.state().sessions.map(row => row.pinnedAt)).toEqual([12, undefined, undefined, undefined]);
+    expect(app.state().sessions[0]).toMatchObject({ sessionId: older.session_id, liveness: "device_offline", canResume: false });
+    await app.update([discovery(a, third)]);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(6));
+    for (const sent of relay.requests.slice(4)) relay.reply(sent, { items: [newer], next_cursor: "old" });
+    await vi.waitFor(() => expect(app.state().sessions.find(row => row.sessionId === older.session_id)?.history).not.toHaveProperty("pinnedAt"));
+    await app.update([]);
+    expect(app.state().sessions.every(row => row.pinnedAt === undefined)).toBe(true);
   } finally {
     await app.unmount();
     await Promise.all([db.devices.clear(), db.events.clear(), db.sessions.clear()]);

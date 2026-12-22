@@ -85,6 +85,8 @@ export type PwaTimelineSessionRecord = {
   thinking?: string;
   /** 来自匹配槽位的 Pi 会话创建时间；不建索引，不参与 LRU。 */
   createdAt?: number;
+  /** 离线列表只读展示；不参与缓存回收或会话身份。 */
+  pinnedAt?: number;
   startedAt: number;
   updatedAt: number;
   eventCount: number;

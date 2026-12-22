@@ -151,6 +151,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           if (harness.deferLaunchCommands) return;
           response = { ...head, type: "list_project_commands_result", result: { commands: [], truncated: false } };
         } else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
+        else if (request.type === "set_session_pin") return;
         else if (request.type === "start_slot" && harness.deferStart || request.type === "resume_slot" && harness.deferResume) return;
         else if (request.type === "get_operation_result" && harness.deferOperationQuery) return;
         else response = { ...head, type: `${request.type}_result`, result: { operation: request.type === "resume_slot" ? "resume_slot" : "start_slot", slot } } as ControlResponse;
@@ -589,6 +590,78 @@ test.each(["bye", "reset"] as const)("remote replacement keeps source drafts sep
     await screen.getByRole("button", { name: "Refresh sessions", exact: true }).click();
     await expect.element(menu).toBeEnabled();
     await expect.poll(() => readStoredDrafts()[JSON.stringify([DEVICE, "resume", SLOT, SESSION])]).toBe("Keep this draft in its original session");
+  } finally { await screen.unmount(); }
+});
+
+test("pin session is discarded when Pi replaces it during menu exit", async () => {
+  const { screen, channel } = await enterSession(true);
+  try {
+    const trigger = screen.getByTestId("chat-session-menu");
+    await trigger.click();
+    const menu = screen.getByRole("menu");
+    const pin = menu.getByRole("menuitem", { name: "Pin session", exact: true });
+    await expect.element(pin).toBeVisible();
+    const panel = menu.element();
+    await expect.poll(() => getComputedStyle(panel).opacity).toBe("1");
+    flushSync(() => (pin.element() as HTMLButtonElement).click());
+    expect(panel.isConnected).toBe(true);
+    expect(panel.hasAttribute("inert")).toBe(true);
+    expect(controlTraffic().some(({ request }) => request.type === "set_session_pin")).toBe(false);
+    replaceSession(channel);
+    const replacement = await waitForHello(1);
+    readySession(replacement, true, NEW_SESSION);
+    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
+    await expect.element(trigger).not.toBeInTheDocument();
+    expect(panel.isConnected).toBe(false);
+    expect(controlTraffic().some(({ request }) => request.type === "set_session_pin")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test("two rows have independent pending pin operations", async () => {
+  const sourceTitle = "Demo", savedTitle = "Stopped session";
+  const saved: SlotSummary = { slot_id: OTHER_PROJECT, project_id: PROJECT, session_id: NEW_SESSION, state: "stopped", session_name: savedTitle };
+  harness.slots = [slot, saved];
+  const { screen } = await enterSession(true);
+  const row = (title: string) => screen.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: title, exact: true }) });
+  const draft = screen.getByPlaceholder("Message your agent…");
+  const menu = screen.getByRole("menu");
+  const pinItem = () => menu.getByRole("menuitem", { name: "Pin session", exact: true });
+  const openActions = async (title: string) => { await row(title).getByTestId("chat-session-menu").click(); };
+  const requestPin = async (target: SlotSummary, title: string) => {
+    await openActions(title);
+    await expect.element(pinItem()).toBeEnabled();
+    await pinItem().click();
+    const ticket = await waitForControl(({ request }) => request.type === "set_session_pin" && request.slot_id === target.slot_id);
+    expect(ticket.request).toMatchObject({ slot_id: target.slot_id, session_id: target.session_id, pinned: true });
+    return ticket;
+  };
+  const confirmPin = ({ route, request }: ControlTicket, target: SlotSummary, pinnedAt: number) => {
+    harness.slots = harness.slots.map(item => item.slot_id === target.slot_id ? { ...item, pinned_at: pinnedAt } : item);
+    replyControl(harness.relays[0], route, { control_version: 1, type: "set_session_pin_result", status: "ok",
+      target_channel_id: request.channel_id, in_reply_to: request.request_id,
+      result: { slot_id: target.slot_id, session_id: target.session_id, pinned_at: pinnedAt } });
+  };
+  try {
+    await draft.fill("Keep the live draft");
+    const first = await requestPin(slot, sourceTitle);
+    await openActions(sourceTitle);
+    await expect.element(pinItem()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(menu.getByRole("menuitem", { name: "Rename session", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    const second = await requestPin(saved, savedTitle);
+    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
+    await expect.element(pinned).not.toBeInTheDocument();
+    confirmPin(first, slot, 10);
+    await expect.element(pinned.getByRole("button", { name: sourceTitle, exact: true })).toHaveAttribute("aria-current", "true");
+    await openActions(savedTitle);
+    await expect.element(pinItem()).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    confirmPin(second, saved, 11);
+    await expect.element(pinned.getByRole("button", { name: savedTitle, exact: true })).toBeVisible();
+    await expect.element(draft).toHaveValue("Keep the live draft");
+    expect(controlTraffic().filter(({ request }) => request.type === "set_session_pin")).toHaveLength(2);
   } finally { await screen.unmount(); }
 });
 

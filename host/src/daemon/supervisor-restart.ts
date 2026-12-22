@@ -1,6 +1,6 @@
-import { isDeepStrictEqual } from 'node:util';
 import { checkRestartFile } from './restart-file.js';
-import type { Slot, Store } from './store.js';
+import { sameSlotIgnoringPin, type Slot } from './store-types.js';
+import type { Store } from './store.js';
 import { LIVE_STATES, type SlotJournal, type StartPlan } from './supervisor-journal.js';
 import { previousGroupGone } from './supervisor-process.js';
 
@@ -41,7 +41,7 @@ export async function restartSessions(
     const owner = slot.lastOwnerId;
     if (!owner || !canRestart(slot) || !slot.sessionPath || !slot.fileIdentity) continue;
     const current = () => !stopping() && !unavailable.has(slot.project_id) &&
-      isDeepStrictEqual(slot, journal.requireSlot(slot.slot_id));
+      sameSlotIgnoringPin(slot, journal.requireSlot(slot.slot_id));
     try {
       if (!current()) continue;
       const plan = journal.prepareResume(slot);

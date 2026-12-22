@@ -25,7 +25,7 @@ test("改名写入 Pi 原生会话，停止后无缓存浏览器零 Worker 只�
     await firstMessageInput(page).fill("保留在新会话的草稿");
     await online.hover();
     await menu.click();
-    await expect(page.getByRole("menuitem")).toHaveText(["重命名会话"]);
+    await expect(page.getByRole("menuitem")).toHaveText(["重命名会话", "置顶会话"]);
     await page.getByRole("menuitem", { name: "重命名会话", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "重命名会话", exact: true });
     const input = dialog.getByRole("textbox");
@@ -74,7 +74,7 @@ test("改名写入 Pi 原生会话，停止后无缓存浏览器零 Worker 只�
     await expect(stopped.getByRole("button", { name: lastName, exact: true })).toBeVisible();
     await stopped.hover();
     await stopped.getByRole("button", { name: "会话操作", exact: true }).click();
-    await expect(freshPage.getByRole("menuitem")).toHaveText(["重命名会话"]);
+    await expect(freshPage.getByRole("menuitem")).toHaveText(["重命名会话", "置顶会话"]);
     await freshPage.keyboard.press("Escape");
     await stopped.getByRole("button", { name: lastName, exact: true }).click();
     await expect(composer(freshPage)).toBeEditable();

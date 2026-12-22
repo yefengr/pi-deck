@@ -83,6 +83,7 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | --- | --- | --- |
 | `list_projects` | `cursor?` | `{items:[{project_id,name}],next_cursor?}` |
 | `list_slots` | `cursor?` 或 `slot_ids?` | `{items:[Slot],next_cursor?}` |
+| `set_session_pin` | `slot_id,session_id,pinned:boolean` | `{slot_id,session_id,pinned_at?}` |
 | `inspect_project_launch` | `project_id` | `{default_model?:LaunchWireModel,thinking_level?:ThinkingLevel,has_commands:boolean}` |
 | `list_project_models` | `project_id,cursor?` | `{items:LaunchWireModel[],next_cursor?}` |
 | `list_project_commands` | `project_id` | `{commands:LaunchWireCommand[],truncated:boolean}` |
@@ -97,11 +98,13 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | `session_resource` | `slot_id,session_id,frame` | `{slot_id,session_id,frame?}` |
 | `resume_slot` | `slot_id,session_id` | `{operation:'resume_slot',slot:Slot}` |
 
-`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,created_at?,workspace?,source_session_id?}`。`workspace {kind,name,available,worktree_id?,removed?,busy?,branch_status?,cleanup_error?}` 仅在工作区已登记时提供。`kind` 由 Host 核验 Git 登记后确定：`main` 的 `name` 是实际工作目录末级名；`worktree` 的 `name` 是工作树根目录末级名，不随子目录或分支变化。两者均使用安全显示名。`available:false` 时禁用恢复，保留本地历史阅读。摘要不授予执行权限；进入时 Host 仍复核目录、仓库和会话原件。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `created_at`（Unix 时间戳，毫秒，非负安全整数）。创建时间来自身份已核验的 Pi 原生会话头 `timestamp`；新会话首次落盘前取当前新建租约下 Worker 提供的同一会话头。无法核实时省略，不用文件修改时间、最近消息或本次启动时间替代。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
+`Slot {slot_id,project_id,session_id,state,runtime_instance_id?,session_name?,created_at?,pinned_at?,workspace?,source_session_id?}`。`workspace {kind,name,available,worktree_id?,removed?,busy?,branch_status?,cleanup_error?}` 仅在工作区已登记时提供。`kind` 由 Host 核验 Git 登记后确定：`main` 的 `name` 是实际工作目录末级名；`worktree` 的 `name` 是工作树根目录末级名，不随子目录或分支变化。两者均使用安全显示名。`available:false` 时禁用恢复，保留本地历史阅读。摘要不授予执行权限；进入时 Host 仍复核目录、仓库和会话原件。状态为 `starting`、`ready`、`running`、`stopping`、`stopped`、`failed`、`crashed` 或 `unknown`。运行代只在 starting／ready／running／stopping 状态有意义。`list_slots` 可返回当前 Pi 原生会话的可显示名称，以及 `created_at`（Unix 时间戳，毫秒，非负安全整数）。创建时间来自身份已核验的 Pi 原生会话头 `timestamp`；新会话首次落盘前取当前新建租约下 Worker 提供的同一会话头。无法核实时省略，不用文件修改时间、最近消息或本次启动时间替代。已停止槽位只读原生元数据，不启动 Worker。只为返回页读取会话名称，无可用名称、原件身份无法确认或读取超预算时省略名称；不返回本机路径或正文。
 
 - `list_projects` 与 `list_slots` 每页最多 32 项。项目仍按小写 UUID 升序，游标是上一页最后一项 UUID。
-- 槽位分页前统一按 `created_at` 倒序，不区分运行状态，未知排在所有已知时间（含 `0`）之后，同时间按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
-- `slot_ids` 用于核实已发现端点或当前查看目标对应的确切会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
+- `set_session_pin` 设置明确的目标状态，不做翻转。Host 只接受已授权 Owner 对当前 `slot_id,session_id` 的操作，槽位换会话返回 `stale`；`unknown` 不可新增置顶，但可取消已有置顶。所有终端共享。置顶由 Host 分配 `pinned_at`（Unix 毫秒，非负安全整数），重复置顶不改变时间，取消置顶时省略。会话换代保留置顶，同一槽位切换到不同原生会话时清除。不写 Pi 文件、不启动或保活 Worker。
+- 置顶变更时，Host 向本控制代次已读列表且仍有授权的每个 Owner 发送一次 Control 事件 `{type:'session_pins_changed',control_version:1,except_channel_id?}`。Relay 分发给该 Owner 的所有连接；仅发起 Owner 的事件带发起页通道，供该页忽略。其他页面核对 Owner、设备和控制代次后重读清单。事件不含会话信息，不结算写入请求。发起端校验定向回包的会话和目标状态后刷新；断线、超时不自动重发，重连重读列表。
+- 槽位先排序再分页：已置顶项按 `pinned_at` 倒序，其余按 `created_at` 倒序。不区分运行状态，未知创建时间排在所有已知时间（含 `0`）之后，各组同时间按槽位 UUID 升序。`cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` 的不透明 token，表示上一页最后一项当时的排序键；续页从原排序键之后读取。列表是实时的，跨页期间排序键变化的项可能移动，由客户端按槽位 ID 合并、刷新重取。游标非法或锚点已删除时返回 `invalid_cursor`。
+- `slot_ids` 用于核实已发现端点、当前查看目标或取消置顶后移出已加载页的会话身份，接受 1–32 个不重复槽位 UUID，不能与 `cursor` 同时传入。请求沿用同一 Owner 授权，只返回指定且仍登记的槽位，不返回 `next_cursor`。客户端仍须核对设备、槽位与运行代，不能只凭发现端点推断会话 ID。
 - 不能从远端传入本机路径、命令或环境参数。
 
 ### 供应商管理与会话选择

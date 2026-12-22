@@ -3,7 +3,7 @@ import { DeckError, type Slot, type Store } from './store.js';
 import { samePersistentIdentity } from './filesystem-identity.js';
 import { readSessionHistory, verifySessionHistory } from './worktree-history.js';
 import { readSessionResource } from './session-resources.js';
-import { pageSlots, readSlotCursor } from './slot-list.js';
+import { pageSlots, readSlotCursor, setSessionPin } from './slot-list.js';
 import type { Supervisor } from './supervisor.js';
 import { slotSummary } from './supervisor-journal.js';
 import type { ProjectLaunchInspector } from './project-launch-inspect.js';
@@ -127,6 +127,8 @@ export async function executeControl(
         return { ...ok, type: 'list_projects_result', result: page(store.state.projects.map(({ project_id, name }) => ({ project_id, name })), (item) => item.project_id, request.cursor) };
       case 'list_slots':
         return { ...ok, type: 'list_slots_result', result: await listSlots(ctx, owner, request) };
+      case 'set_session_pin':
+        return { ...ok, type: 'set_session_pin_result', result: setSessionPin(store, request) };
       case 'session_resource': {
         const result = await readSessionResource(ctx, owner, request, signal, push);
         const response = { ...ok, type: 'session_resource_result' as const, result };

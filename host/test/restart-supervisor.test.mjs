@@ -242,6 +242,34 @@ test('本机停止覆盖失败项和离线残留的已上线实例，不冒认�
   } finally { await f.close(); }
 });
 
+test('恢复前一会话时置顶和取消置顶，不跳过待恢复的会话', async t => {
+  const f = await setup(t);
+  try {
+    const a = f.add();
+    const b = f.add();
+    const c = f.add({ pinnedAt: Date.now() });
+    writeFileSync(f.hold, '');
+    const supervisor = await f.boot();
+    const ctx = { store: f.store, supervisor, unavailableProjects: f.unavailableProjects, accepting: () => true };
+    const setPin = ({ slot_id, session_id }, pinned) => executeControl(ctx, other, { type: 'set_session_pin', control_version: 1,
+      channel_id: randomUUID(), request_id: randomUUID(), slot_id, session_id, pinned });
+    const restarting = supervisor.restart(f.unavailableProjects);
+    await eventually(f.granted);
+    assert.deepEqual(f.starts(), [a.session_id]);
+    assert.equal(a.current().state, 'starting');
+    const pinned = await setPin(b, true);
+    assert.equal(pinned.status, 'ok');
+    assert.equal((await setPin(c, false)).status, 'ok');
+    rmSync(f.hold);
+    await restarting;
+    assert.deepEqual(f.starts(), [a.session_id, b.session_id, c.session_id]);
+    assert.equal(b.current().state, 'ready');
+    assert.equal(c.current().state, 'ready');
+    assert.equal(b.current().pinnedAt, pinned.result.pinned_at);
+    assert.equal(c.current().pinnedAt, undefined);
+  } finally { await f.close(); }
+});
+
 test('文件预检期间手动恢复先取得租约，撤权不影响后续槽位按原证据恢复', async t => {
   const f = await setup(t);
   try {
