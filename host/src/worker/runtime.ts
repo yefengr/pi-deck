@@ -123,7 +123,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       throw new Error('unsupported delegation');
     }
     return { ...resolved, services, diagnostics: services.diagnostics };
-  }, { cwd: init.cwd, agentDir: init.agentDir, sessionManager, sessionStartEvent: { type: 'session_start', reason: init.sessionPath ? 'resume' : 'startup' } });
+  }, { cwd: init.cwd, agentDir: init.agentDir, sessionManager });
 }
 
 function safeUi(sdk: Sdk, notice: () => void): ExtensionUIContext {
