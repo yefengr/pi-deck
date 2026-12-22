@@ -6,19 +6,20 @@ import { buildRelease, deployProduction, releaseTargets } from './lib/release-de
 import { mergeRelease, run } from './lib/release-pr.mjs';
 import { acceptStaging, checkPublic } from './lib/release-standard.mjs';
 
-const usage = 'pnpm release:fast|release:standard [--pwa] [--host] [--relay] [-m 提交标题] [--staging-only（仅常规）]';
+const usage = '仅合并：pnpm merge|merge:standard [-m 提交标题]\n发布：pnpm release:fast|release:standard [--pwa] [--host] [--relay] [-m 提交标题] [--staging-only（仅常规）]';
 const budgets = { fast: 180, standard: 1500 };
 
 export function releaseOptions([mode, ...args]) {
   if (!Object.hasOwn(budgets, mode)) throw new Error(usage);
   const flag = { type: 'boolean', default: false };
   const { values } = parseArgs({ args, options: {
-    host: flag, pwa: flag, relay: flag, 'staging-only': flag, help: flag, message: { type: 'string', short: 'm' },
+    host: flag, pwa: flag, relay: flag, 'staging-only': flag, 'merge-only': flag, help: flag, message: { type: 'string', short: 'm' },
   } });
-  const { host, pwa, relay, message, help, 'staging-only': stagingOnly } = values;
+  const { host, pwa, relay, message, help, 'staging-only': stagingOnly, 'merge-only': mergeOnly } = values;
+  if (mergeOnly && (host || pwa || relay || stagingOnly)) throw new Error('仅合并不能指定部署组件或预发。');
   if (stagingOnly && mode !== 'standard') throw new Error(usage);
   if (message !== undefined && (!message.trim() || /[\r\n]/.test(message))) throw new Error('提交标题须为非空单行。');
-  return { mode, host, pwa: pwa || (!host && !relay), relay, message, help, stagingOnly };
+  return { mode, host, pwa: pwa || (!mergeOnly && !host && !relay), relay, message, help, stagingOnly, mergeOnly };
 }
 
 async function exportFastSource({ cwd, sha, scratch }) {
@@ -32,12 +33,13 @@ async function main() {
   const started = performance.now();
   const options = releaseOptions(process.argv.slice(2));
   if (options.help) return console.log(usage);
-  const { mode, host, stagingOnly } = options;
-  if ((host || mode === 'standard') && (process.platform !== 'darwin' || !process.stdin.isTTY || !process.stdout.isTTY ||
+  const { mode, host, stagingOnly, mergeOnly } = options;
+  if (mode === 'standard' && process.platform !== 'darwin') throw new Error('完整本机验证需要 macOS。');
+  if (!mergeOnly && (host || mode === 'standard') && (process.platform !== 'darwin' || !process.stdin.isTTY || !process.stdout.isTTY ||
       process.env.PI_SESSION_ID || process.env.PI_DECK_DATA_ROOT)) {
     throw new Error('常规验收或升级本机 Host 需要从 Mac 独立终端执行。');
   }
-  const targets = releaseTargets(mode);
+  const targets = mergeOnly ? undefined : releaseTargets(mode);
   if (host && !stagingOnly) {
     const { checkHost } = await import('./lib/release-host.mjs');
     await checkHost(targets.production.PI_DECK_DEFAULT_RELAY_URL);
@@ -50,6 +52,7 @@ async function main() {
   let phase = '合入';
   try {
     const sha = await mergeRelease(options, cwd);
+    if (mergeOnly) return console.log('已核对合入代码树，仅合并，不部署。');
     phase = '构建';
     if (mode === 'fast') await exportFastSource({ cwd, sha, scratch });
     const context = await buildRelease({ ...options, sha, cwd, scratch, targets });

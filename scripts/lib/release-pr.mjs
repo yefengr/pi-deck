@@ -64,7 +64,7 @@ async function prepareHead({ message, ...options }) {
   const tree = await git('write-tree');
   const diff = await git('diff', '--name-only', '--no-renames', '-z', base, tree, '--');
   if (!diff) throw new Error('没有待发布的提交。');
-  checkComponents(diff.split('\0'), options);
+  if (!options.mergeOnly) checkComponents(diff.split('\0'), options);
   if (message) await git('commit', '-m', message);
   const head = await git('rev-parse', 'HEAD');
   if (!isSha(head) || tree !== await git('rev-parse', `${head}^{tree}`)) throw new Error('待发布代码树已变化。');
@@ -106,7 +106,7 @@ export async function mergeRelease(options, checkout) {
   const branch = `release/${mode}-${head}`;
   await git('push', 'origin', `${head}:refs/heads/${branch}`);
   const pr = await api('pulls', '-f', `head=${branch}`, '-f', 'base=main', '-f', `title=${title}`,
-    '-f', `body=Pi Deck ${mode} · ${head} · ${mode === 'fast' ? '轻量检查，不含完整回归' : '完整 CI 与 macOS 验证并行'}`);
+    '-f', `body=Pi Deck ${mode} · ${options.mergeOnly ? '仅合并，不部署' : '发布'} · ${head} · ${mode === 'fast' ? '轻量检查，不含完整回归' : '完整 CI 与 macOS 验证并行'}`);
   console.log(`PR #${pr.number} · ${head} · 等待 ${mode} 检查`);
   const [, seconds] = await parallel([
     waitForVerify({ branch, head, mode, created: pr.created_at }),

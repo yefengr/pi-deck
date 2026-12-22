@@ -24,6 +24,16 @@ test('Fast 只默认选择 PWA；Host、Relay、常规预发须显式选择', ()
   checkComponents(['packages/protocol/package.json'], releaseOptions(['fast', '--pwa', '--host']));
 });
 
+test('仅合并不默认选中 PWA，拒绝混入发布参数', () => {
+  for (const mode of ['fast', 'standard']) {
+    const options = releaseOptions([mode, '--merge-only']);
+    assert.deepEqual([options.mergeOnly, options.pwa, options.host, options.relay], [true, false, false, false]);
+    for (const flag of ['--pwa', '--host', '--relay', '--staging-only']) {
+      assert.throws(() => releaseOptions([mode, '--merge-only', flag]), /仅合并/);
+    }
+  }
+});
+
 test('只消费本轮工作流、当前 SHA、GitHub Actions 签发的成功门禁', async () => {
   const info = { branch: `release/fast-${sha}`, head: sha, created: '2026-01-02', mode: 'fast' };
   const run = { id: 123, created_at: info.created, head_sha: sha, head_branch: info.branch,
@@ -120,6 +130,26 @@ RELAY_URL=https://deck-relay.example.com
     [join(repo, 'scripts/release.mjs'), 'fast', '--pwa', '-m', 'change'],
     { cwd, encoding: 'utf8', env: { ...env, ...extra }, timeout: 30000 }) };
 }
+
+test('pnpm merge 只提交合并，跨组件也无需部署配置，不执行发布或本机验收', t => {
+  const { root, cwd, env, git, remote } = fixture(t);
+  rmSync(join(cwd, 'deploy.production.env'));
+  mkdirSync(join(cwd, 'host/src'));
+  writeFileSync(join(cwd, 'host/src/test.ts'), 'export {};\n');
+  git('add', 'host/src/test.ts');
+  const scripts = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).scripts;
+  assert.equal(scripts['merge:standard'], 'node scripts/release.mjs standard --merge-only');
+  const [node, path, ...args] = scripts.merge.split(' ');
+  assert.equal(node, 'node');
+  const result = spawnSync(process.execPath, [join(repo, path), ...args, '-m', 'merge only'],
+    { cwd, env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /仅合并，不部署/);
+  const head = git('rev-parse', 'HEAD');
+  assert.equal(git('rev-parse', `origin/release/fast-${head}`), head);
+  assert.equal(git('--git-dir', env.BARE, 'rev-parse', 'main^{tree}'), git('rev-parse', 'HEAD^{tree}'));
+  for (const path of [remote, join(root, 'calls'), join(root, 'macos-head')]) assert.ok(!existsSync(path));
+});
 
 test('快速发布贯穿提交、PR、合并、一次构建、预装载、切换与健康检查，无预发配置也能完成', t => {
   const f = fixture(t);

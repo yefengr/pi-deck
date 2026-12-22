@@ -139,7 +139,9 @@ REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self
 
 ## 个人上线的执行边界
 
-**默认 Fast；明确常规或完整发布才走 Standard。** 入口用于本仓维护者从开发分支发起一次新发布。命令会推送、开 PR、合并及部署，只有这些步骤都获授权才运行。只授权开发、普通 PR 或单独一个环节时不要运行整条命令。指定 `--host` 意味着升级本机，必须明确授权；PWA 或 Relay 部署不隐含本机操作。遇到范围扩大、数据迁移、活跃任务或必要检查失败时停止。
+**默认 Fast；明确常规或完整验证才走 Standard。** 只授权提交并合并时用 `pnpm merge -m '提交标题'`（已提交则省略 `-m`），完整验证后合并用 `pnpm merge:standard`。两者沿用下方同一套基线和 PR 门禁，不接受组件或预发参数，不读部署配置，确认合入代码树后即结束。**仅合并不部署服务，但 Host 升版合入 `main` 会[自动公开发包](#host-npm-发布与-github-release)。未获 npm 发布授权时不要合入该版本变更。**
+
+以下发布入口用于本仓维护者从开发分支发起一次新发布。命令会推送、开 PR、合并及部署，只有这些步骤都获授权才运行。只授权开发、普通 PR 或单独一个环节时不要运行整条命令。指定 `--host` 意味着升级本机，必须明确授权；PWA 或 Relay 部署不隐含本机操作。遇到范围扩大、数据迁移、活跃任务或必要检查失败时停止。
 
 ```sh
 # 在包含最新 origin/main 的非 main 分支，先逐项检查并暂存本次改动。三选一：
@@ -151,8 +153,8 @@ pnpm release:standard --pwa --host              # 同一份产物先预发，验
 - 用 `-m` 只提交暂存区，工作树不能有未暂存的已跟踪变更，不自动收进未跟踪文件。无组件参数仅发 PWA；`--pwa`、`--relay`、`--host` 可组合。脚本对直接源文件、清单和协议变更做基本范围检查；运行前仍要人工核定依赖、兼容性、版本号和所有受影响电脑。私有协议变化须显式选择 Host 和 PWA，不能混跑。同一窗口暂停操作并保留未发送的本地附件，完成后刷新客户端。
 - 需要 Git、登录 GitHub 的 `gh`、上文工具和已准备的构建缓存。首次从 `deploy.env.example` 创建 `0600` 的 `deploy.production.env`，将示例中的预发目录和 URL 全部替换为生产目标。Standard 另需独立的 `deploy.staging.env`。两者必须填写公网地址并保留至少两个镜像版本；脚本用包版本和合入 SHA 生成所选服务的标签，不修改本机配置。版本以实际容器为准。
 - **Fast**：只对同库所有者本人发起、分支为 `release/fast-<完整 head SHA>` 的首次代码 PR 使用[轻量检查](../README.md#本地验证)。不跑全量回归、容器冒烟、预发、真机或静态资源逐文件比对。风险是业务缺陷可能直接上线；相关功能在开发阶段测。只对所选端并行构建，服务端先装载并校验镜像，确认 `main` 未变才切换，检查实际运行镜像、容器健康、所选公网 HTTPS 和 PWA 默认 Relay。
-- **Standard**：`release/standard-<完整 head SHA>` 保留常规检查，Mac 独立终端执行。`--staging-only` 表示仅到预发验收结束，不切生产、不升级本机；仍会合并并可能触发 npm 待审。只想在新版本确认前暂缓生产时，保持同一次流程，在 iPhone 提示时确认，勿将终止的任务视为已晋升。
-- **共同门禁**：从 `origin` 核对当前基线，等待本轮 Actions `Verify required` 成功，按 PR head 锁定 squash 合并，核对合入 SHA、父提交和代码树。Host 版本升高合入会触发独立 npm 待审；本机使用同源正式 tarball，不等待公开包。npm 2FA、公开状态和 GitHub Release 单独确认。发布完成记录合入 SHA、组件版本、镜像 ID、包摘要、健康结果与耗时。失败时先核实 PR、远端 `.env`、容器和本机状态，不盲目重复提交或部署。
+- **Standard**：`release/standard-<完整 head SHA>` 保留常规检查，Mac 独立终端执行。`--staging-only` 表示仅到预发验收结束，不切生产、不升级本机；若包含 Host 升版，合入时就会触发 npm 公开发布，不等待预发验收。只想在新版本确认前暂缓生产时，保持同一次流程，在 iPhone 提示时确认，勿将终止的任务视为已晋升。
+- **共同门禁**：从 `origin` 核对当前基线，等待本轮 Actions `Verify required` 成功，按 PR head 锁定 squash 合并，核对合入 SHA、父提交和代码树。本机使用同源正式 tarball，不等待独立的 npm 工作流。npm 公开状态和 GitHub Release 单独确认。发布完成记录合入 SHA、组件版本、镜像 ID、包摘要、健康结果与耗时。失败时先核实 PR、远端 `.env`、容器和本机状态，不盲目重复提交或部署。
 - **计时**：从命令开始（含 `-m` 提交、推送、排队、CI、合并、构建及切换）到检查完成，扣除 iPhone 交互时间。若提交另行完成，验收还要计入先前的提交时间。Fast 目标 180 秒、Standard 目标 25 分钟；慢网络、冷缓存和 CI 排队都计时。超时如实报告，不中途杀掉切换进程。
 - **本机限制**：`--host` 使用独立 Mac 终端、默认 nvm/npm 全局安装与自有 LaunchAgent，须备好 npm 离线缓存。CLI 的 `ready` 不等于后台任务已结束。自动升级只接受零在线 Worker、无未知写入者或未结算操作；否则等自然回收，或先人工确认所有任务、队列、后台工作及传输均已结束，再在独立终端正常 `pi-deck service stop`。禁止 `stop --all`。暂停新操作直到完成。升级前离线备份，Host 停机期间切生产，随后启动并检查授权、会话与 Relay。若远端切换结果不明，不自动启动可能不兼容的版本，按[回滚说明](#回滚)核实。
 
@@ -162,7 +164,7 @@ pnpm release:standard --pwa --host              # 同一份产物先预发，验
 
 1. **冻结候选。** 同一版本并行构建两张镜像和正式 Host 包，再做双容器冒烟和正式包隔离安装。保存 Git SHA、两张镜像的 OCI 摘要及 Host tarball 的 SHA-256、验证结果和上一可回滚版本。Docker 本地 image ID 不是仓库 OCI 摘要；后者在获授权上传到选定 registry 后记录。
 2. **先到 staging。** 使用独立的 HTTPS PWA 域名、WSS Relay 域名和测试 Host 数据/Pi profile。先确认 Relay `/health` 与 WSS，再部署 PWA，确认注入的是 staging Relay；最后用候选 tarball 启动 Host，验证零 Worker 配对和一轮会话。Mac 浏览器自动验证后，按终端提示用 iPhone 配对并发送 `test`，确认完整回复后输入 `PASS`。程序核对第二设备、独立会话与回复，再撤销临时授权。未通过则停止。
-3. **生产审批后晋升同一候选。** 不重新构建镜像。以 staging 验收的配套版本为准；可以分步替换时按 Relay → PWA → Host 顺序推进，不能混跑时提前备齐受影响组件，在同一维护窗口内切换，需要时准备并行端点，不单独替换会打断现网的组件。上线后检查实际生效的 HTTPS/WSS、重连与基础会话。Host 候选 tarball 可先行部署验收；公开 npm 版本走下文的独立发版流程，待审上传使用发布脚本自身打包并验收的同一份 tarball。
+3. **生产审批后晋升同一候选。** 不重新构建镜像。以 staging 验收的配套版本为准；可以分步替换时按 Relay → PWA → Host 顺序推进，不能混跑时提前备齐受影响组件，在同一维护窗口内切换，需要时准备并行端点，不单独替换会打断现网的组件。上线后检查实际生效的 HTTPS/WSS、重连与基础会话。Host 候选 tarball 可先行部署验收；公开 npm 版本走下文的独立发版流程，上传使用发布脚本自身打包并验收的同一份 tarball。
 
 ### GitHub Actions 审批演练
 
@@ -277,7 +279,7 @@ bash host/scripts/publish-npm.sh --prefetch
 
 最后一条是实际公开发布命令；只在获准建包时交互执行，并按 npm 提示完成 2FA。脚本会类型检查、测试、打包并在仓库外离线安装，启动真实 Pi SDK Worker。`--prefetch` 只在单独的种子目录预取运行依赖；目标项目仍离线安装。干跑打印包名、版本、tarball 名称、SHA-256 和发布模式，退出时清理临时 tarball。已预热依赖缓存且无法访问 registry 时，可用 `SKIP_REGISTRY_CHECK=1 bash host/scripts/publish-npm.sh --dry-run`；真实上传不能跳过版本查询。
 
-首次直接发布不经过 `tag` 作业。维护者须在核对实际发包的 `main` 提交后，为它补上并推送注解标签 `host-vX.Y.Z`，再等待 `Host GitHub Release` 或手动运行它补建首版 Release。不要用移动中的 `main` HEAD 代替记录的发包 SHA。
+首次手工发布不经过 `finalize` 作业。维护者须在核对实际发包的 `main` 提交后，为它补上并推送注解标签 `host-vX.Y.Z`，再等待 `Host GitHub Release` 或手动运行它补建首版 Release。不要用移动中的 `main` HEAD 代替记录的发包 SHA。
 
 ### 一次性配置 Trusted Publishing
 
@@ -289,15 +291,16 @@ bash host/scripts/publish-npm.sh --prefetch
 | Repository | `pi-deck` |
 | Workflow filename | `release-host.yml` |
 | Environment | 留空 |
-| 允许直接 `npm publish` | 不勾选；只通过 OIDC 提交 `npm stage publish` 待审 |
+| Allowed actions | 勾选直接 `npm publish`；无需 `npm dist-tag` |
 
-工作流用 `.node-version` 对应 Node 自带的 npm；待审命令要求 npm `>=11.15.0`。OIDC 作业不持有 GitHub 内容写权限，打标签的作业不持有 OIDC 权限。安装依赖、构建和冒烟不直接接收 OIDC 变量，但 GitHub 的 OIDC 权限授予整个待审作业；请保护 `main` 和发布工作流，只在受信任的提交上运行。不要给 GitHub Actions 配 npm token。跑通后，将 npm 包设置的 **Publishing access** 改为 **Require two-factor authentication and disallow tokens**，并撤销不再需要的发布 token。
+工作流使用 GitHub 托管 runner、`.node-version` 对应的 Node 及自带 npm（[Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 需要 npm `>=11.5.1`）。包的 **Publishing access** 保持 **Require two-factor authentication and disallow tokens**；无需给 Actions 配置 npm token，也无需逐版批准。`publish` 作业只有仓库读取和 OIDC 权限，`finalize` 作业只有仓库内容写权限。安装依赖、构建和冒烟不直接接收 OIDC 变量，但 GitHub 将 OIDC 权限授予整个 `publish` 作业；请保护 `main` 和工作流，只运行受信任的提交。
 
 ### 日常发版与补建
 
-1. 升高 `host/package.json` 的版本并合入 `main`。[Host npm](../.github/workflows/release-host.yml) 只在版本变更且 npm 上尚无该版本时提交待审；也可在 Actions 里选择 `main` 手动运行（不比较旧版本，仍检查 npm）。待审提交成功后，独立作业在触发的提交上打注解标签 `host-vX.Y.Z`。
-2. 如涉及协议变更，按上文所选发布流程核定配套组件和生产切换窗口；不能混跑时，受影响版本备齐前不分开替换生产服务。到 npmjs.com 的 **Staged Packages** 核对并用 2FA 批准。待审上传和 Git 标签都不等于 npm 已上线。
-3. [Host GitHub Release](../.github/workflows/release-host-github.yml) 按 UTC 每小时第 7 和 37 分钟检查 `main` 的 Host 版本，实际执行时间以 GitHub 调度为准。版本在 npm 上线且标签已存在时才创建 Release，当前版本标记为 **Latest**。若 `main` 已升到新版本，手动在 `main` 运行此工作流并填 `version` 补建历史版本，不会把旧版本设为 Latest。
+1. **合入前**确认 npm 公开发布授权。协议变更须提前核定配套组件与切换窗口；不能提前公开时，先不要合入 Host 升版。npm 发布不等待生产切换，也不会替你升级本机或服务器。
+2. 提升 `host/package.json` 的版本并合入 `main`。[Host npm](../.github/workflows/release-host.yml) 在版本变更且 registry 确认该版本不存在时执行类型检查、测试、打包和仓库外安装冒烟，通过后用 OIDC 直接 `npm publish`。在 Actions 手动对 `main` 运行也会**实际公开发布**，仅跳过新旧版本比较，已公开版本不会重发。
+3. 同次运行的 `finalize` 作业核对 registry 的包名、版本及 `dist.integrity` 与已验收 tarball 的 SHA-512，再在发包提交上打注解标签 `host-vX.Y.Z`，立即创建 GitHub Release。只有当前版本标记为 **Latest**。
+4. [Host GitHub Release](../.github/workflows/release-host-github.yml) 保留为补建入口，按 UTC 每小时第 7 和 37 分钟检查当前版本，也可手动在 `main` 填 `version` 补建历史版本。补建要求 npm 版本已公开、远端注解标签存在且版本匹配，不会发包或创建标签。
 
 **A1 发布例外（PWA `0.0.46` / Host `0.2.0`）：** Relay 不变，PWA 与 Host 必须按配套版本切换，不支持新旧端混跑或降级。Host 升级后，浏览器和已安装的 PWA 须刷新到新版，原有配对与会话保留。切换步骤见 [A1 归档方案](plans/completed/20261203-a1-commands-and-compact.md#4-验收与同版切换)。
 
@@ -307,7 +310,7 @@ bash host/scripts/publish-npm.sh --prefetch
 
 **W8 配套发版（Host `0.6.0` / PWA `0.0.61`）：** Relay 不变，私有协议包 `0.3.0` 随 Host 和 PWA 构建，不单独上传 npm。`list_slots` 增加活动时间、改变槽位游标并支持按 ID 查询，新旧端不能混跑。先备齐已验证的生产 PWA 镜像和可公开安装的 Host，再安排同一维护窗口：在各台受影响的 Host 结束在途任务后升级，保留身份、配对和原生会话，再切换 PWA 并让客户端刷新。核对重新连接、已有会话收发、在线列表无重复以及旧历史仍可读。回滚用上一对 PWA／Host，Relay 不动。
 
-若只有打标签作业失败，从同一次 `Host npm` 运行重试该作业。若运行在打标签前中断，先查 **Staged Packages**；已成功提交待审则无需再上传。若 npm 已上线但标签缺失或不匹配，Release 作业会报错而不会创建或覆盖标签。这两种情况都请维护者核对原发布提交和版本，修复指向该 SHA 的注解标签后再运行 Release。npm 查询不是 200 或 404 时发布流程停止，不把网络故障当作版本未发布。
+**故障恢复：** `npm publish` 成功后包已对外可用，即使后续作业失败也不要重发。`finalize` 只对发布后短暂的 404 有限重查；网络故障、其他 HTTP 状态或摘要不符时停止。核对原因后在同一次 `Host npm` 运行中只重试失败作业，复用原 SHA 和摘要。若上传结果不明或已无法重试，先核对公开包、发包日志中的摘要及原提交；不匹配时停止，确认一致后才可补齐缺失的注解标签并运行补建入口。不覆盖冲突标签。
 
 ## 回滚
 

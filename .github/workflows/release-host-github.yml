@@ -19,20 +19,20 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'yefengr/pi-deck' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
-          # npm 审批后，标签目标可能已不是 main 顶端。
+          # 补建历史版本时，标签目标可能已不是 main 顶端。
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Create the GitHub Release after npm approval
+      - name: Backfill a missing GitHub Release for a published npm version
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}

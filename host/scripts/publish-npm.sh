@@ -76,6 +76,12 @@ sha256=$(archive_sha)
   # 安装前由同一冒烟入口检查 tar 文件清单、manifest 和 bundle。
   node host/test/manual/packed-host-smoke.mjs "${smoke_args[@]}"
 )
+# 在上传前从已冒烟的文件计算 npm 的 SRI；下游核对 registry，不能用远端自报的值当预期。
+integrity=$(
+  clear_publish_auth_env
+  node -e 'const hash = require("node:crypto").createHash("sha512");
+    console.log("sha512-" + hash.update(require("node:fs").readFileSync(process.argv[1])).digest("base64"));' "$archive"
+)
 [[ "$(archive_sha)" == "$sha256" ]] || release_error 'tarball 在冒烟期间发生变化；拒绝上传。'
 printf 'package=%s\nversion=%s\ntarball=%s\nsha256=%s\nmode=%s\n' \
   "$HOST_PACKAGE" "$version" "${archive##*/}" "$sha256" "$mode"
@@ -95,4 +101,8 @@ if $stage; then
   npm stage publish "$archive" --access public --registry "$HOST_REGISTRY"
 else
   npm publish "$archive" --access public --registry "$HOST_REGISTRY"
+  printf '已上传 %s@%s，等待核对 npm registry：%s\n' "$HOST_PACKAGE" "$version" "$integrity"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'integrity=%s\n' "$integrity" >> "$GITHUB_OUTPUT"
+  fi
 fi
