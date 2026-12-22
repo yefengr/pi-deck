@@ -22,12 +22,14 @@
 | PWA 重新生成界面截图 | `pnpm --filter pwa screenshots:scenes`（也可按[截图索引](docs/assets/pwa-scenes/README.md#重新生成)只运行受影响场景） |
 | PWA 生产预览 + 真实 Host E2E | `pnpm --filter pwa test:e2e`（仅真实 Host：`pnpm --filter pwa test:e2e:host`） |
 | 可选的 macOS 定向组合 | `pnpm verify:macos:pr`（需先提交本地改动） |
-| 高风险改动或正式公开发布 | `pnpm verify:macos`（完整 macOS 套件 + 仓库外 Host 安装冒烟） |
+| 开发期高风险改动、常规发布 | `pnpm verify:macos`（完整 macOS 套件 + 仓库外 Host 安装冒烟） |
+| 已授权从提交到生产的发布 | 默认 `pnpm release`（Fast），明确常规时 `pnpm release:standard`；组件和前置条件见[部署入口](docs/DEPLOYMENT.md#个人上线的执行边界) |
 
-- 本机按[改动范围](README.md#本地验证)运行直接相关的验证，普通 PR 不强制 macOS 组合；macOS 专属行为须实测，协议、权限、会话一致性、持久化、关键运行时、依赖及正式公开发布保留完整验证。获准推送后可与 GitHub Actions 并行，合并前核对最新 PR head、本机结果、当前基线及 `Verify required` 成功。纯 Markdown 文档须确认 `Verify plan` 成功、摘要为 `docs` 且链接检查通过，才豁免业务作业。`pnpm verify:macos:pr` 从 `origin/main` 的共同祖先检查整个分支，显式全量验证不豁免。
+- 本机按[改动范围](README.md#本地验证)运行直接相关的验证，普通 PR 不强制 macOS 组合；macOS 专属行为须实测，协议、权限、会话一致性、持久化、关键运行时、依赖等风险在开发阶段验证，不以 Fast 代替。获准推送后可与 GitHub Actions 并行，合并前核对最新 PR head、本机结果、当前基线及 `Verify required` 成功。纯 Markdown 文档须确认 `Verify plan` 成功、摘要为 `docs` 且链接检查通过，才豁免业务作业。`pnpm verify:macos:pr` 从 `origin/main` 的共同祖先检查整个分支，显式全量验证不豁免。
 - 所有自动化测试仅使用 loopback 服务与临时 `HOME` / `agentDir` / 假模型替身，不读取真实 `~/.pi/agent` 或 `~/.pi-deck`，不连接生产环境。
 - **PWA 截图随改动更新**：每次 PWA 有变更，都用真实界面组件和隔离演示数据重拍并检查受影响的桌面、窄屏场景；新页面或新状态没有截图就补充场景。把实际变化的截图和[索引](docs/assets/pwa-scenes/README.md)随改动放在同一个 PR；如果复拍确认界面没变，在 PR 里注明，不替换无关图片。
 - 提交、push、创建 PR、合并、部署及 npm 上传须明确授权；一次授权包含的环节连续完成，不逐步重复询问。仅授权开发不表示允许发布，仅授权 PWA 不顺带更新 Host／Relay。合并前绑定已核对的 PR head，构建绑定实际合入 SHA；发布前按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 核对配套版本、目标、审批和切换窗口。范围扩大、迁移、任务可能中断或必要验证失败时停下说明，不绕过平台审批。
+- 未指定模式的“发版”“发布生产”“合并并发布”默认 Fast，不经预发，不重复全量验证；明确常规、完整发布或先预发才走 Standard。模式不扩大授权，不能用发布指令替代普通 PR；涉及本机 Host 必须另有明确授权，使用 Mac 独立终端。不要用临时维护脚本绕过在途任务保护。
 - Verify 只在 PR 和手动操作时运行，合入后不重复跑。`main` 必须通过来自 GitHub Actions 的 `Verify required`，保持最新基线且无绕过身份；[门禁验收与切换记录](docs/plans/completed/20261218-release-simplification.md#四真实门禁验收记录)已归档。修改这些规则时须核对实际生效配置，不以文档约定代替 GitHub 限制；不影响独立的 Host npm 工作流。
 
 ## 开发原则

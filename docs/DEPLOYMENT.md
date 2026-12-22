@@ -2,6 +2,8 @@
 
 Pi Deck 由两张独立镜像和一台用户电脑上的 Host 组成。PWA 和 Relay 可以分别部署、升级和回滚；Host 与 Pi 原生会话、设备身份及配对始终留在电脑上。本文的域名和镜像引用是示例。仓库提供本机 SSH 自托管脚手架，以及不执行真实部署的托管平台审批演练。
 
+个人发布从[统一入口](#个人上线的执行边界)开始。默认 Fast 直发，只有 Standard 需要 staging。下面的手工命令用于首次配置、独立排查或常规流程分步操作，不是 Fast 的前置步骤。
+
 ## 先在本机验收
 
 用 `.node-version` 指定的 Node 和根 `package.json` 锁定的 pnpm，从仓库根执行：
@@ -52,9 +54,9 @@ docker run -d --name pi-deck-pwa --restart unless-stopped \
 
 ### 一次性准备
 
-- Linux 服务器安装 Docker Engine、Compose v2（建议 v2.39 或更新，须支持 `up --wait --wait-timeout`）、Bash 和 gzip；脚本优先使用 `docker compose` 插件，也接受独立的 `docker-compose` v2。部署用户须能执行 `docker`、通过 SFTP 上传文件并写入各自的部署目录。Docker 权限等同主机管理权限，只授予可信账号。用不同目录（例如 `/srv/pi-deck-staging`、`/srv/pi-deck`），不要复用其他服务的目录；预留本节四个回环端口及镜像上传所需磁盘空间。
+- Linux 服务器安装 Docker Engine、Compose v2（建议 v2.39 或更新，须支持 `up --wait --wait-timeout`）、Bash 和 gzip；脚本优先使用 `docker compose` 插件，也接受独立的 `docker-compose` v2。部署用户须能执行 `docker`、通过 SFTP 上传文件并写入各自的部署目录。Docker 权限等同主机管理权限，只授予可信账号。用不同目录（例如 `/srv/pi-deck-staging`、`/srv/pi-deck`），不要复用其他服务的目录；Fast 只需生产的两个回环端口，Standard 另需预发端口；预留镜像上传所需磁盘空间。
 - 本机安装 `.node-version` 锁定的 Node、Docker Buildx、OpenSSH 和 curl。把目标写入 `~/.ssh/config`（例如 `your-ssh-alias`），通过可信渠道核对 SSH 主机指纹并加入 `known_hosts`；脚本只做非交互连接，拒绝未知或变更的主机密钥。
-- 将四个 DNS 名称指向入口服务器，确认防火墙和受信任证书；仅向公网开放 Caddy 入口，不开放容器的回环端口。先备份 Caddyfile，确认不存在同名站块，**只追加**以下示例。`reverse_proxy` 原生转发 WebSocket Upgrade，不需要手工重写请求头。生产路由可先准备，但生产服务启动前不会健康。
+- 将生产的两个 DNS 名称（Standard 再加两个预发名称）指向入口服务器，确认防火墙和受信任证书；仅向公网开放 Caddy 入口，不开放容器的回环端口。先备份 Caddyfile，确认不存在同名站块，**只追加**以下示例。`reverse_proxy` 原生转发 WebSocket Upgrade，不需要手工重写请求头。生产路由可先准备，但生产服务启动前不会健康。
 
 ```caddyfile
 deck.example.com {
@@ -137,16 +139,29 @@ REUSE_STAGING_IMAGES=1 DEPLOY_CONFIG=deploy.production.env ./scripts/deploy-self
 
 ## 个人上线的执行边界
 
-开发与合入按 [PR 验证流程](../README.md#本地验证)选择本机检查，普通改动不强制跑 macOS 组合；正式公开发布仍执行完整 macOS 验证。一次明确授权可包含提交、推送、创建 PR、合并和指定部署，执行者依次完成，不为已授权步骤再次询问。
+**默认 Fast；明确常规或完整发布才走 Standard。** 入口用于本仓维护者从开发分支发起一次新发布。命令会推送、开 PR、合并及部署，只有这些步骤都获授权才运行。只授权开发、普通 PR 或单独一个环节时不要运行整条命令。指定 `--host` 意味着升级本机，必须明确授权；PWA 或 Relay 部署不隐含本机操作。遇到范围扩大、数据迁移、活跃任务或必要检查失败时停止。
 
-合并前核对最新 PR head、当前 `main` 基线、本机验证和 `Verify required`，绑定核对过的 head 合并，再按实际合入 SHA 构建。复用现有脚本，只更新获授权且实际受影响的组件；协议不能混跑时仍备齐配套版本并同窗切换。遇到范围扩大、迁移、活跃任务可能被中断或必要验证失败，暂停并说明。
+```sh
+# 在包含最新 origin/main 的非 main 分支，先逐项检查并暂存本次改动。三选一：
+pnpm release --pwa -m 'fix(pwa): 修复阅读位置'    # 等价于 pnpm release:fast
+pnpm release:fast --pwa --host                  # 已提交的 HEAD，不再传 -m
+pnpm release:standard --pwa --host              # 同一份产物先预发，验收后上线
+```
 
-本流程不改变下节 staging、生产晋升和平台审批要求，也不自动触发部署。Host 自用可安装已验收的 tarball，来源记录版本、SHA 与包哈希；npm 公开发布仍是独立授权的操作。注意 Host 版本提升合入会触发待审上传。汇报区分已合并、已部署和已公开，并列明实际生效组件、健康检查、未完成项及用时。
+- 用 `-m` 只提交暂存区，工作树不能有未暂存的已跟踪变更，不自动收进未跟踪文件。无组件参数仅发 PWA；`--pwa`、`--relay`、`--host` 可组合。脚本对直接源文件、清单和协议变更做基本范围检查；运行前仍要人工核定依赖、兼容性、版本号和所有受影响电脑。私有协议变化须显式选择 Host 和 PWA，不能混跑。同一窗口暂停操作并保留未发送的本地附件，完成后刷新客户端。
+- 需要 Git、登录 GitHub 的 `gh`、上文工具和已准备的构建缓存。首次从 `deploy.env.example` 创建 `0600` 的 `deploy.production.env`，将示例中的预发目录和 URL 全部替换为生产目标。Standard 另需独立的 `deploy.staging.env`。两者必须填写公网地址并保留至少两个镜像版本；脚本用包版本和合入 SHA 生成所选服务的标签，不修改本机配置。版本以实际容器为准。
+- **Fast**：只对同库所有者本人发起、分支为 `release/fast-<完整 head SHA>` 的首次代码 PR 使用[轻量检查](../README.md#本地验证)。不跑全量回归、容器冒烟、预发、真机或静态资源逐文件比对。风险是业务缺陷可能直接上线；相关功能在开发阶段测。只对所选端并行构建，服务端先装载并校验镜像，确认 `main` 未变才切换，检查实际运行镜像、容器健康、所选公网 HTTPS 和 PWA 默认 Relay。
+- **Standard**：`release/standard-<完整 head SHA>` 保留常规检查，Mac 独立终端执行。`--staging-only` 表示仅到预发验收结束，不切生产、不升级本机；仍会合并并可能触发 npm 待审。只想在新版本确认前暂缓生产时，保持同一次流程，在 iPhone 提示时确认，勿将终止的任务视为已晋升。
+- **共同门禁**：从 `origin` 核对当前基线，等待本轮 Actions `Verify required` 成功，按 PR head 锁定 squash 合并，核对合入 SHA、父提交和代码树。Host 版本升高合入会触发独立 npm 待审；本机使用同源正式 tarball，不等待公开包。npm 2FA、公开状态和 GitHub Release 单独确认。发布完成记录合入 SHA、组件版本、镜像 ID、包摘要、健康结果与耗时。失败时先核实 PR、远端 `.env`、容器和本机状态，不盲目重复提交或部署。
+- **计时**：从命令开始（含 `-m` 提交、推送、排队、CI、合并、构建及切换）到检查完成，扣除 iPhone 交互时间。若提交另行完成，验收还要计入先前的提交时间。Fast 目标 180 秒、Standard 目标 25 分钟；慢网络、冷缓存和 CI 排队都计时。超时如实报告，不中途杀掉切换进程。
+- **本机限制**：`--host` 使用独立 Mac 终端、默认 nvm/npm 全局安装与自有 LaunchAgent，须备好 npm 离线缓存。CLI 的 `ready` 不等于后台任务已结束。自动升级只接受零在线 Worker、无未知写入者或未结算操作；否则等自然回收，或先人工确认所有任务、队列、后台工作及传输均已结束，再在独立终端正常 `pi-deck service stop`。禁止 `stop --all`。暂停新操作直到完成。升级前离线备份，Host 停机期间切生产，随后启动并检查授权、会话与 Relay。若远端切换结果不明，不自动启动可能不兼容的版本，按[回滚说明](#回滚)核实。
 
 ## 候选、staging 与生产晋升
 
-1. **冻结候选。** 同一版本运行 `pnpm verify`、全量本地浏览器套件、仓库外 Host 安装和双容器冒烟。保存 Git SHA、两张镜像的 OCI 摘要及 Host tarball 的 SHA-256、验证结果和上一可回滚版本。Docker 本地 image ID 不是仓库 OCI 摘要；后者在获授权上传到选定 registry 后记录。
-2. **先到 staging。** 使用独立的 HTTPS PWA 域名、WSS Relay 域名和测试 Host 数据/Pi profile。先确认 Relay `/health` 与 WSS，再部署 PWA，确认注入的是 staging Relay；最后用候选 tarball 启动 Host，验证零 Worker 配对和一轮会话。把 macOS 与 iOS 真机结果附到候选记录，再申请生产审批。
+本节仅适用于 Standard。常规代码 PR 的完整 CI 与隔离检出的 `pnpm verify:macos` 并行，完整本机套件已覆盖类型、Lint、构建、各包测试、两组 E2E 和仓库外安装，合入树相同不再串行补跑 `pnpm verify`。使用同一份检出的依赖，在实际合入 SHA 上构建发布产物。
+
+1. **冻结候选。** 同一版本并行构建两张镜像和正式 Host 包，再做双容器冒烟和正式包隔离安装。保存 Git SHA、两张镜像的 OCI 摘要及 Host tarball 的 SHA-256、验证结果和上一可回滚版本。Docker 本地 image ID 不是仓库 OCI 摘要；后者在获授权上传到选定 registry 后记录。
+2. **先到 staging。** 使用独立的 HTTPS PWA 域名、WSS Relay 域名和测试 Host 数据/Pi profile。先确认 Relay `/health` 与 WSS，再部署 PWA，确认注入的是 staging Relay；最后用候选 tarball 启动 Host，验证零 Worker 配对和一轮会话。Mac 浏览器自动验证后，按终端提示用 iPhone 配对并发送 `test`，确认完整回复后输入 `PASS`。程序核对第二设备、独立会话与回复，再撤销临时授权。未通过则停止。
 3. **生产审批后晋升同一候选。** 不重新构建镜像。以 staging 验收的配套版本为准；可以分步替换时按 Relay → PWA → Host 顺序推进，不能混跑时提前备齐受影响组件，在同一维护窗口内切换，需要时准备并行端点，不单独替换会打断现网的组件。上线后检查实际生效的 HTTPS/WSS、重连与基础会话。Host 候选 tarball 可先行部署验收；公开 npm 版本走下文的独立发版流程，待审上传使用发布脚本自身打包并验收的同一份 tarball。
 
 ### GitHub Actions 审批演练
@@ -281,7 +296,7 @@ bash host/scripts/publish-npm.sh --prefetch
 ### 日常发版与补建
 
 1. 升高 `host/package.json` 的版本并合入 `main`。[Host npm](../.github/workflows/release-host.yml) 只在版本变更且 npm 上尚无该版本时提交待审；也可在 Actions 里选择 `main` 手动运行（不比较旧版本，仍检查 npm）。待审提交成功后，独立作业在触发的提交上打注解标签 `host-vX.Y.Z`。
-2. 如涉及协议变更，先在 staging 验证配套的 Relay、PWA 与 Host，再按上文确定生产切换窗口；不能混跑时，受影响版本备齐前不分开替换生产服务。到 npmjs.com 的 **Staged Packages** 核对并用 2FA 批准。待审上传和 Git 标签都不等于 npm 已上线。
+2. 如涉及协议变更，按上文所选发布流程核定配套组件和生产切换窗口；不能混跑时，受影响版本备齐前不分开替换生产服务。到 npmjs.com 的 **Staged Packages** 核对并用 2FA 批准。待审上传和 Git 标签都不等于 npm 已上线。
 3. [Host GitHub Release](../.github/workflows/release-host-github.yml) 按 UTC 每小时第 7 和 37 分钟检查 `main` 的 Host 版本，实际执行时间以 GitHub 调度为准。版本在 npm 上线且标签已存在时才创建 Release，当前版本标记为 **Latest**。若 `main` 已升到新版本，手动在 `main` 运行此工作流并填 `version` 补建历史版本，不会把旧版本设为 Latest。
 
 **A1 发布例外（PWA `0.0.46` / Host `0.2.0`）：** Relay 不变，PWA 与 Host 必须按配套版本切换，不支持新旧端混跑或降级。Host 升级后，浏览器和已安装的 PWA 须刷新到新版，原有配对与会话保留。切换步骤见 [A1 归档方案](plans/completed/20261203-a1-commands-and-compact.md#4-验收与同版切换)。

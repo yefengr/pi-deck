@@ -31,7 +31,7 @@ function validUrl(value, protocol, rootOnly) {
   return URL.canParse(value);
 }
 
-function readConfig(path) {
+export function readConfig(path) {
   const config = Object.create(null);
   let contents;
   try {
@@ -62,7 +62,7 @@ function readConfig(path) {
   checked('KEEP_IMAGE_ARCHIVE', /^[01]$/.test(config.KEEP_IMAGE_ARCHIVE));
   checked('KEEP_IMAGE_VERSIONS', /^[1-9][0-9]*$/.test(config.KEEP_IMAGE_VERSIONS) &&
     Number(config.KEEP_IMAGE_VERSIONS) <= 2147483647);
-  return keys.map((key) => config[key]).join('\n') + '\n';
+  return config;
 }
 
 function verifyHtml(path, expected) {
@@ -72,16 +72,19 @@ function verifyHtml(path, expected) {
   return entries.length === 1 && /^<meta name="pi-deck-default-relay-url" content="([^"]*)"\s*\/?>$/.exec(entries[0][0])?.[1] === expected;
 }
 
-const [, , command, path, expected] = process.argv;
-if (command === 'config') {
-  try {
-    process.stdout.write(readConfig(path));
-  } catch (error) {
-    console.error(error.message);
+if (import.meta.main) {
+  const [, , command, path, expected] = process.argv;
+  if (command === 'config') {
+    try {
+      const config = readConfig(path);
+      process.stdout.write(keys.map((key) => config[key]).join('\n') + '\n');
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else if (command === 'check-html') {
+    process.exitCode = verifyHtml(path, expected) ? 0 : 1;
+  } else {
     process.exitCode = 1;
   }
-} else if (command === 'check-html') {
-  process.exitCode = verifyHtml(path, expected) ? 0 : 1;
-} else {
-  process.exitCode = 1;
 }

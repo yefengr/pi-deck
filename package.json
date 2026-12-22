@@ -11,7 +11,10 @@
     "build": "pnpm -r build",
     "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
     "verify:macos": "bash scripts/verify-macos.sh",
-    "verify:macos:pr": "bash scripts/verify-macos.sh pr"
+    "verify:macos:pr": "bash scripts/verify-macos.sh pr",
+    "release": "node scripts/release.mjs fast",
+    "release:fast": "node scripts/release.mjs fast",
+    "release:standard": "node scripts/release.mjs standard"
   },
   "devDependencies": {
     "eslint": "9.39.4",

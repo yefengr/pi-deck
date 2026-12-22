@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import { cp, mkdir, mkdtemp, readFile, realpath, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import test from 'node:test';
+import { checkHost, switchHost } from '../lib/release-host.mjs';
+
+const RELAY = 'wss://release.example.invalid/';
+const VERSION = '2.0.0';
+const OLD = '1.0.0';
+const LABEL = 'com.pi-deck.host';
+const PACKAGE = '@yefengr/pi-deck';
+const ENTRY = 'dist/packed/cli/main.js';
+const PID = 501;
+const NEW_PID = 502;
+const DOCTOR = { identity_ok: true, node_ok: true, node_path_ok: true, sdk_ok: true, git_ok: true, sh_ok: true };
+
+async function packageAt(pkg, version) {
+  const cli = join(pkg, ENTRY);
+  await mkdir(dirname(cli), { recursive: true });
+  await writeFile(cli, 'fake CLI, never executed');
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: PACKAGE, version, bin: { 'pi-deck': `./${ENTRY}` } }));
+}
+
+async function fixture(t, { loaded = true } = {}) {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'release-host-test-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const root = join(home, '.pi-deck');
+  const agent = join(home, '.pi', 'agent');
+  const sessions = join(agent, 'sessions');
+  const plist = join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
+  const prefix = join(home, '.nvm', 'versions', 'node', 'v24.22.3');
+  const node = join(prefix, 'bin', 'node');
+  const npm = join(prefix, 'bin', 'npm');
+  const npmScript = join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const pkg = join(prefix, 'lib', 'node_modules', PACKAGE);
+  const archive = join(home, 'candidate.tgz');
+  const path = join(root, 'state.json');
+  const socket = join(root, 'deck.sock');
+  const original = join(sessions, 'original.jsonl');
+  const plistArgs = ['/usr/bin/env', '-i', `HOME=${home}`, 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', node, '--no-warnings',
+    join(pkg, ENTRY), 'run', '--data-dir', root, '--agent-dir', agent, '--relay', RELAY];
+  const state = {
+    format: 1, deviceId: 'test-identity', aclRevision: 2, owners: [{ publicKey: 'test-owner' }], projects: [], operations: [],
+    slots: [{ slot_id: 'a', session_id: 'b', state: 'stopped', stopRequested: true }],
+  };
+  for (const dir of [dirname(node), dirname(npmScript), dirname(plist), root, sessions]) await mkdir(dir, { recursive: true });
+  await packageAt(pkg, OLD);
+  await writeFile(node, 'fake Node, never executed');
+  await writeFile(npmScript, 'fake npm, never executed');
+  await symlink(npmScript, npm);
+  await symlink(join(pkg, ENTRY), join(prefix, 'bin', 'pi-deck'));
+  await writeFile(archive, 'fake archive');
+  await writeFile(plist, 'fake plist');
+  await writeFile(join(root, 'identity.json'), 'fixture identity, never print');
+  await writeFile(join(root, 'worker-env.json'), '{}');
+  await writeFile(join(root, 'lock.db'), '');
+  await writeFile(path, JSON.stringify(state));
+  await writeFile(original, 'original session content');
+  if (loaded) await writeFile(socket, 'fixture socket marker');
+  const f = {
+    home, path, state, root, socket, plist, plistArgs, loaded, node, npm, archive,
+    nowPid: loaded ? PID : undefined, ownerRunning: false, extraProcesses: [], calls: [],
+    onPrepare: async () => {}, onStop: async () => {}, onCopy: async () => {}, onInstall: async () => {}, onStart: async () => {},
+    candidateVersion: VERSION, doctor: DOCTOR, relayOnline: true,
+    async version() { return JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8')).version; },
+    async save() { await writeFile(path, JSON.stringify(state)); },
+    async backup() {
+      const dirs = (await readdir(home)).filter((name) => name.startsWith('.pi-deck-release-'));
+      assert.equal(dirs.length, 1);
+      return join(home, dirs[0]);
+    },
+  };
+  f.runtime = {
+    platform: 'darwin', uid: 1000, home: () => home, pid: 42,
+    env: { HOME: home, PATH: '/untrusted/workspace/node_modules/.bin' },
+    sleep: async () => {}, exists: (pid) => f.ownerRunning || pid === f.nowPid,
+    async run(file, args, options) {
+      assert.equal(options.env.HOME, home);
+      assert.ok(options.cwd === home || dirname(options.cwd) === home);
+      assert.doesNotMatch(options.env.PATH, /workspace/);
+      if (file === '/usr/bin/plutil') {
+        assert.deepEqual(args, ['-extract', 'ProgramArguments', 'json', '-o', '-', plist]);
+        return JSON.stringify(plistArgs);
+      }
+      if (file === '/bin/ps') {
+        return [`42 ${f.parent ?? 41} node release.mjs --host`, '41 1 zsh',
+          ...(f.nowPid ? [`${f.nowPid} 1 ${f.hostCommand ?? `${node} --no-warnings ${join(pkg, ENTRY)} run --data-dir ${root}`}`] : []), ...f.extraProcesses].join('\n');
+      }
+      if (file === '/bin/cp') {
+        assert.equal(args[0], '-cpPR');
+        assert.ok(args[1].startsWith(`${home}/`) && args[2].startsWith(`${home}/.pi-deck-release-`));
+        assert.equal(f.loaded, false);
+        f.calls.push(`backup:${basename(args[1])}`);
+        await f.onCopy();
+        await cp(args[1], args[2], { recursive: true, verbatimSymlinks: true });
+        return '';
+      }
+      assert.equal(file, node);
+      if (args[0] === npm) {
+        for (const arg of ['install', '--global', '--offline', '--ignore-scripts', archive]) assert.ok(args.includes(arg));
+        const config = name => args.find(a => a.startsWith(`--${name}config=`)).split('=')[1];
+        assert.notEqual(config('user'), config('global'), 'npm 拒绝重复加载同一份配置');
+        const stage = args[args.indexOf('--prefix') + 1];
+        assert.ok(stage.startsWith(`${home}/.pi-deck-release-`));
+        const candidate = join(stage, 'lib', 'node_modules', PACKAGE);
+        f.calls.push('prepare');
+        await f.onPrepare();
+        await packageAt(candidate, f.candidateVersion);
+        await mkdir(join(stage, 'bin'));
+        await symlink(join(candidate, ENTRY), join(stage, 'bin', 'pi-deck'));
+        return '';
+      }
+      assert.equal(args[0], '--no-warnings');
+      assert.ok(args[1].startsWith(`${home}/`) && args[1].endsWith(ENTRY));
+      const cmd = args.slice(2).join(' ');
+      if (cmd === '--help') return 'fake CLI help';
+      if (cmd === 'service status') return JSON.stringify({ installed: true, loaded: f.loaded, ...(f.nowPid ? { pid: f.nowPid } : {}) });
+      if (cmd === 'status') {
+        return JSON.stringify({ host_running: f.loaded, relay_online: f.loaded && f.relayOnline,
+          active_workers: f.loaded ? state.slots.filter((slot) => slot.state === 'ready').length : 0,
+          acl_revision: state.aclRevision, registered_slots: state.slots.length,
+          unknown_slots: state.slots.filter((slot) => slot.state === 'unknown').length });
+      }
+      if (cmd === 'service stop') {
+        f.calls.push('stop');
+        f.loaded = false;
+        f.nowPid = undefined;
+        await rm(socket);
+        await f.onStop();
+        return '{"loaded":false}';
+      }
+      if (cmd === 'doctor') return JSON.stringify(f.doctor);
+      if (cmd === `service install --relay ${RELAY}`) {
+        assert.equal(f.loaded, false);
+        assert.equal(await f.version(), VERSION);
+        f.calls.push('install');
+        await f.onInstall();
+        return '{"installed":true}';
+      }
+      if (cmd === 'service start') {
+        f.calls.push(`start:${await f.version()}`);
+        f.loaded = true;
+        f.nowPid = NEW_PID;
+        await writeFile(socket, 'fake socket marker');
+        await f.onStart();
+        return '{"loaded":true}';
+      }
+      assert.fail(`Unexpected fake command: ${cmd}`);
+    },
+  };
+  f.switch = (activate = async () => { f.calls.push('activate'); }) => switchHost({ archive, version: VERSION, relay: RELAY, activate }, f.runtime);
+  return f;
+}
+
+for (const loaded of [true, false]) {
+  test(`只读预检并从${loaded ? '在线零 Worker' : '已正常停止'}切换，先切远端再启动`, async (t) => {
+    const f = await fixture(t, { loaded });
+    assert.deepEqual(await checkHost(RELAY, f.runtime), { loaded });
+    assert.deepEqual(f.calls, []);
+    await f.switch(async () => {
+      f.calls.push('activate');
+      assert.equal(f.loaded, false);
+      assert.equal(await f.version(), VERSION);
+    });
+    assert.deepEqual(f.calls, ['prepare', ...(loaded ? ['stop'] : []), 'backup:.pi-deck', `backup:${LABEL}.plist`, 'backup:sessions', 'install', 'activate', `start:${VERSION}`]);
+    const backup = await f.backup();
+    assert.equal(await readFile(join(backup, 'sessions', 'original.jsonl'), 'utf8'), 'original session content');
+    assert.equal(await readFile(join(backup, 'host', 'state.json'), 'utf8'), JSON.stringify(f.state));
+    assert.equal(JSON.parse(await readFile(join(backup, 'package', 'package.json'), 'utf8')).version, OLD);
+  });
+}
+
+for (const [name, change, reason] of [
+  ['在线 Worker 即使 ready', async (f) => { f.state.slots[0].state = 'ready'; }, /零在线 Worker/],
+  ['unknown', async (f) => { f.state.slots[0].state = 'unknown'; }, /未知写入者/],
+  ['未结算请求', async (f) => { f.state.operations.push({ status: 'intent' }); }, /未结算/],
+  ['工作树迁移', async (f) => { f.state.slots[0].workspaceLease = {}; }, /未结算/],
+  ['正在传输的附件', async (f) => {
+    const dir = join(f.root, 'attachments', '.reservations');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'upload'), 'fixture');
+  }, /附件仍在传输/],
+  ['并行 Pi', async (f) => { f.extraProcesses.push('400 1 /usr/local/bin/pi --continue'); }, /其他 Pi/],
+  ['调用者的上级 Host', async (f) => { f.parent = PID; }, /上级服务/],
+  ['已加载但运行的是别的 CLI', async (f) => { f.hostCommand = '/workspace/node_modules/.bin/pi-deck run'; }, /不是预期全局安装/],
+  ['Relay 配置不符', async (f) => { f.plistArgs[13] = 'wss://other.example.invalid/'; }, /路径或 Relay/],
+]) {
+  test(`${name}阻止预检与切换`, async (t) => {
+    const f = await fixture(t);
+    await change(f);
+    await f.save();
+    await assert.rejects(checkHost(RELAY, f.runtime), reason);
+    await assert.rejects(f.switch(), reason);
+    assert.deepEqual(f.calls, []);
+  });
+}
+
+test('拒绝未加载但仍有 socket 的安装，也拒绝未确认旧进程退出', async (t) => {
+  const f = await fixture(t, { loaded: false });
+  await writeFile(f.socket, 'stale socket fixture');
+  await assert.rejects(checkHost(RELAY, f.runtime), /控制 socket/);
+  await rm(f.socket);
+  await rm(join(f.root, 'lock.db'));
+  await assert.rejects(checkHost(RELAY, f.runtime), /登记锁缺失/);
+  assert.ok(!(await readdir(f.root)).includes('lock.db'));
+  assert.deepEqual(f.calls, []);
+  const running = await fixture(t);
+  running.onStop = async () => { running.ownerRunning = true; };
+  await assert.rejects(running.switch(), /未确认旧 Host 进程/);
+  assert.deepEqual(running.calls, ['prepare', 'stop']);
+});
+
+test('准备依赖后重新核对活动；候选版本错误也不停机', async (t) => {
+  const f = await fixture(t);
+  f.onPrepare = async () => { f.state.slots[0].state = 'ready'; await f.save(); };
+  await assert.rejects(f.switch(), /零在线 Worker.*未停机/);
+  assert.deepEqual(f.calls, ['prepare']);
+  const wrong = await fixture(t);
+  wrong.candidateVersion = '3.0.0';
+  await assert.rejects(wrong.switch(), /版本或入口不符.*未停机/);
+  assert.deepEqual(wrong.calls, ['prepare']);
+  const uncached = await fixture(t);
+  uncached.onPrepare = async () => { throw new Error('fake npm cache error'); };
+  await assert.rejects(uncached.switch(), /npm 离线准备失败.*未停机/);
+  assert.deepEqual(uncached.calls, ['prepare']);
+});
+
+test('activate 可能已经部分切换，错误不回滚包、不启动、不泄露细节', async (t) => {
+  const f = await fixture(t);
+  await assert.rejects(f.switch(async () => {
+    f.calls.push('activate');
+    throw new Error(`secret path ${f.home}`);
+  }), (error) => {
+    assert.match(error.message, /未启动 Host.*远端可能已切换/);
+    assert.doesNotMatch(error.message, /secret path|release-host-test-/);
+    return true;
+  });
+  assert.equal(f.calls.filter((call) => call === 'activate').length, 1);
+  assert.ok(f.calls.every((call) => !call.startsWith('start:')));
+  assert.equal(await f.version(), VERSION);
+  assert.equal(f.loaded, false);
+});
+
+test('离线备份或安装失败先核对状态，再安全恢复已在线旧包', async (t) => {
+  const copy = await fixture(t);
+  copy.onCopy = async () => { throw new Error('fake copy error'); };
+  await assert.rejects(copy.switch(), /离线备份失败.*已恢复旧 Host/);
+  assert.deepEqual(copy.calls, ['prepare', 'stop', 'backup:.pi-deck', `start:${OLD}`]);
+  const install = await fixture(t);
+  install.onInstall = async () => { throw new Error('fake install error'); };
+  await assert.rejects(install.switch(), /安装新版失败.*已恢复旧 Host/);
+  assert.equal(install.calls.at(-1), `start:${OLD}`);
+  assert.equal(await install.version(), OLD);
+  assert.ok(!install.calls.includes('activate'));
+});
+
+test('安装失败且授权已变化时，不覆盖登记或启动不确定版本', async (t) => {
+  const f = await fixture(t);
+  f.onInstall = async () => {
+    f.state.aclRevision++;
+    await f.save();
+    throw new Error('fake install error');
+  };
+  await assert.rejects(f.switch(), /未确认旧 Host 恢复/);
+  assert.ok(!f.calls.some((call) => call === 'activate' || call.startsWith('start:')));
+  assert.equal(JSON.parse(await readFile(f.path, 'utf8')).aclRevision, 3);
+});
+
+test('新版启动后，原授权不符或 Relay 离线都不能报告切换成功', async (t) => {
+  const f = await fixture(t);
+  f.onStart = async () => { f.state.aclRevision++; await f.save(); };
+  await assert.rejects(f.switch(), /原身份、授权或启动配置未保持.*已尝试启动新版/);
+  const disconnected = await fixture(t);
+  disconnected.relayOnline = false;
+  await assert.rejects(disconnected.switch(), /未确认 Host 服务及生产 Relay 恢复/);
+  assert.equal(disconnected.calls.at(-1), `start:${VERSION}`);
+});
+
+test('非 macOS 或自定义数据环境不读取实际账户', async () => {
+  for (const runtime of [{ platform: 'linux', env: {} }, { platform: 'darwin', env: { PI_DECK_HOME: '/avoided' } }]) {
+    await assert.rejects(checkHost(RELAY, { ...runtime, uid: 1000, home: () => assert.fail('unexpected home lookup') }), /仅支持 Mac/);
+  }
+});
