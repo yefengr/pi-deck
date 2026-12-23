@@ -54,38 +54,43 @@ const snapshot: ProviderSnapshot = {
 const button = (name: string | RegExp) => browser.getByRole('button', { name, exact: typeof name === 'string' });
 const click = (name: string | RegExp) => button(name).click({ timeout: 3000 });
 const panel = () => browser.getByRole('region', { name: '模型与思考', exact: true });
-sceneTest('desktop', '桌面状态卡可逐项收起且保留模型、低额度和分支', async () => {
+for (const layout of ['desktop', 'mobile'] as const) sceneTest(layout, `${layout} 三组共享结构可逐项收起且保留模型、低额度和分支`, async () => {
   const account: ProviderQuota = { id: id(5), name: '个人账号', value: { kind: 'codex', plan: 'pro', windows: [
     { windowSeconds: 604_800, remainingPercent: 16, resetAt: new Date(new Date().getFullYear(), 11, 27, 10, 29).getTime() },
   ] } };
-  await mountSessionWorkspace('desktop', { providers: { snapshot, model, binding, quotaUpdates: (_group, _action, emit) => {
+  await mountSessionWorkspace(layout, { dark: layout === 'mobile', providers: { snapshot, model, binding, quotaUpdates: (_group, _action, emit) => {
     emit({ kind: 'reset', ids: [account.id] });
     emit({ kind: 'item', entry: account, refreshing: false });
   } } });
   await ready(await defaultSession(), loginConversation());
-  const card = browser.getByRole('complementary', { name: '会话状态' });
+  if (layout === 'mobile') await click('会话状态');
+  const card = browser.getByRole(layout === 'mobile' ? 'dialog' : 'complementary', { name: '会话状态' });
   const usage = card.getByRole('button', { name: /^用量/ });
   await expect.element(usage).toHaveAttribute('aria-expanded', 'false');
   await expect.element(card.getByText('Codex · pro')).toBeVisible();
   await usage.click();
   await userEvent.unhover(usage);
   await expect.element(card.getByText('上次命中率')).toBeVisible();
-  await captureScene('desktop-status-expanded');
+  if (layout === 'desktop') await captureScene('desktop-status-expanded');
+  else await captureScene('mobile-status-expanded', { settleSelector: '.pwa-session-status-drawer' });
   await usage.click();
+  if (layout === 'desktop') await captureScene('desktop-status-mixed');
+  else await captureScene('mobile-status-mixed', { settleSelector: '.pwa-session-status-drawer' });
   await card.getByRole('button', { name: /^上下文/ }).click();
-  const group = card.getByRole('button', { name: /^分组/ });
+  const group = card.getByRole('button', { name: /^模型/ });
   await group.click();
   await userEvent.unhover(group);
   await expect.element(card.getByText('个人账号 · 每周剩余 16%')).toBeVisible();
   await expect.element(card.getByText(model.name, { exact: true })).toBeVisible();
   await expect.element(card.getByText('fix/session-timeout')).toBeVisible();
-  await captureScene('desktop-status-collapsed');
+  if (layout === 'desktop') await captureScene('desktop-status-collapsed');
+  else await captureScene('mobile-status-collapsed', { settleSelector: '.pwa-session-status-drawer' });
 });
 
-sceneTest('desktop', '绑定失效时收起分组也能看到提示', async () => {
+sceneTest('desktop', '绑定失效时收起模型组也能看到提示', async () => {
   await mountSessionWorkspace('desktop', { dark: true, providers: { snapshot, model, binding: { ...binding, stale: true } } });
   await ready(await defaultSession(), loginConversation());
-  const group = button(/^分组.*日常开发/);
+  const group = browser.getByRole('complementary', { name: '会话状态' }).getByRole('button', { name: /^模型/ });
   await group.click();
   await userEvent.unhover(group);
   await expect.element(browser.getByText('绑定失效，请重选分组')).toBeVisible();

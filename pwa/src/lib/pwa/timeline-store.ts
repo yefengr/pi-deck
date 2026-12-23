@@ -32,7 +32,7 @@ export type TimelineSessionSummary = TimelineScope & {
 };
 
 /** 会话在线时从 Pi 状态记下的信息；摘要按记录重建时原样保留。 */
-export type TimelineSessionDetails = Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking">;
+export type TimelineSessionDetails = Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking" | "lastStatus">;
 type SavedSessionDetails = TimelineSessionDetails & Pick<PwaTimelineSessionRecord, "createdAt" | "pinnedAt">;
 const SESSION_DETAIL_KEYS = ["name", "model", "thinking"] as const;
 const FIRST_USER_PREFIX_READ_LIMIT = 32;
@@ -49,7 +49,7 @@ export class TimelineStoreConflictError extends Error {
   }
 }
 
-export function makeTimelineScopeId(scope: TimelineScope): string {
+export function makeTimelineScopeId(scope: Pick<TimelineScope, "deviceId" | "endpointId" | "sessionId"> & Partial<Pick<TimelineScope, "leafId">>): string {
   return [scope.deviceId, scope.endpointId, scope.sessionId]
     .map((value) => encodeURIComponent(value))
     .join(":");
@@ -288,14 +288,22 @@ export async function listTimelineSessions(deviceId?: string): Promise<TimelineS
     .sort((left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id));
 }
 
-function savedSessionDetails(record: SavedSessionDetails | undefined): SavedSessionDetails {
-  const details: SavedSessionDetails = record?.createdAt === undefined ? {} : { createdAt: record.createdAt };
-  if (record?.pinnedAt !== undefined) details.pinnedAt = record.pinnedAt;
+export function timelineSessionDetails(record: TimelineSessionDetails): TimelineSessionDetails {
+  const details: TimelineSessionDetails = {};
   for (const key of SESSION_DETAIL_KEYS) {
-    const value = record?.[key];
+    const value = record[key];
     if (value !== undefined) details[key] = value;
   }
+  if (record.lastStatus) details.lastStatus = record.lastStatus;
   return details;
+}
+
+function savedSessionDetails(record: PwaTimelineSessionRecord | undefined): SavedSessionDetails {
+  return record ? {
+    ...timelineSessionDetails(record),
+    ...(record.createdAt === undefined ? {} : { createdAt: record.createdAt }),
+    ...(record.pinnedAt === undefined ? {} : { pinnedAt: record.pinnedAt }),
+  } : {};
 }
 
 function firstUserFields(record: PwaTimelineSessionRecord | undefined): FirstUserPreviewFields {
@@ -466,9 +474,9 @@ export async function saveTimelineSessionName(scope: TimelineScope, name: string
   });
 }
 
-/** 合并保存会话名称、模型与思考级别；空值不覆盖已保存的内容。 */
-export async function saveTimelineSessionDetails(scope: TimelineScope, details: TimelineSessionDetails): Promise<void> {
-  const updates: TimelineSessionDetails = {};
+/** 合并保存会话信息；空名称、模型、思考不覆盖已有值。有效状态只能更新现有代次。 */
+export async function saveTimelineSessionDetails(scope: TimelineScope, details: TimelineSessionDetails, current?: () => boolean): Promise<void> {
+  const updates: TimelineSessionDetails = details.lastStatus ? { lastStatus: details.lastStatus } : {};
   for (const key of SESSION_DETAIL_KEYS) {
     const value = details[key]?.trim();
     if (value) updates[key] = value;
@@ -478,7 +486,23 @@ export async function saveTimelineSessionDetails(scope: TimelineScope, details: 
   const id = makeTimelineScopeId(scope);
   await db.transaction("rw", db.sessions, async () => {
     const existing = await db.sessions.get(id);
-    await putHistoryRecord({ ...summarizeSession(scope, [], existing, true), ...updates }, existing);
+    if (current && !current() || updates.lastStatus && (!existing || (existing.lastStatus?.updatedAt ?? 0) > updates.lastStatus.updatedAt)) return;
+    await putHistoryRecord(existing ? { ...existing, ...updates } : { ...summarizeSession(scope, [], undefined), ...updates }, existing);
+  });
+}
+
+function withoutSessionContext(record: PwaTimelineSessionRecord): PwaTimelineSessionRecord {
+  return record.lastStatus?.context ? { ...record, lastStatus: { ...record.lastStatus, context: null } } : record;
+}
+
+/** 分支已变化，只使旧上下文失效；会话累计用量和确认时间不变。 */
+export async function invalidateTimelineSessionContext(scope: TimelineScope): Promise<void> {
+  const db = getPwaDatabase();
+  await db.transaction("rw", db.sessions, async () => {
+    const existing = await db.sessions.get(makeTimelineScopeId(scope));
+    if (!existing) return;
+    const next = withoutSessionContext(existing);
+    if (next !== existing) await putHistoryRecord(next, existing);
   });
 }
 
@@ -530,7 +554,8 @@ export async function discardTimelineEventsAfter(scope: TimelineScope, headSeq: 
     const firstUser = headSeq < (existingSession?.firstUserPreviewState?.throughSeq ?? 0)
       ? await readFirstUserPrefix(scope, existingSession?.firstUserPreview ? headSeq : undefined) : firstUserFields(existingSession);
     const bytes = existingSession?.cacheEventBytes;
-    await putHistoryRecord(await summarizeStoredSession(scope, eventCount, existingSession, firstUser), existingSession,
+    const next = await summarizeStoredSession(scope, eventCount, existingSession, firstUser);
+    await putHistoryRecord(withoutSessionContext(next), existingSession,
       bytes === undefined ? undefined : bytes - removedBytes);
   });
 }

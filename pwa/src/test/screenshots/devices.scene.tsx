@@ -220,7 +220,7 @@ async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOption
   await expect.element(main.getByRole("heading", { name: copy.chat.startNew, exact: true })).not.toBeInTheDocument();
   await expect.element(main.getByTestId("chat-target-project")).not.toBeInTheDocument();
   expect(relay.requests.filter(({ type }) => type === "start_slot")).toHaveLength(1);
-  if (layout === "desktop" && start === "waiting") await expect.element(main.getByText(copy.sessionStatus.loading, { exact: true })).toBeVisible();
+  if (layout === "desktop" && start === "waiting") await expect.element(main.getByText(copy.sessionStatus.loading, { exact: true })).not.toBeInTheDocument();
   return main;
 }
 

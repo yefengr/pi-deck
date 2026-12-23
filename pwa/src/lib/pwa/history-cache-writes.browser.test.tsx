@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "vitest";
 import type { TimelineEvent } from "@pi-deck/protocol/session";
 import { getPwaDatabase } from "./db";
-import { bindLiveHistory, clearScope, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint,
+import { bindLiveHistory, clearScope, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, invalidateTimelineSessionContext,
   listTimelineSessions, makeTimelineScopeId, mergeTimelineEvents, replaceTimelineEvents, saveTimelineSessionDetails,
   saveTimelineSessionName, type TimelineScope } from "./timeline-store";
 import { commitManagedHistory, inspectManagedHistory } from "./managed-history-cache";
@@ -48,6 +48,24 @@ test("空摘要、重复序号更新、换支、回退逐次精确计量，后�
   await clearScope(scope);
   await mergeTimelineEvents(scope, [event(1)]);
   expect((await check(1)).cacheGeneration).not.toBe(first.cacheGeneration);
+});
+
+test("消息摘要、普通叶推进和正文替换保留状态；已知换支只撤销上下文", async () => {
+  await bindLiveHistory(scope)(async () => {});
+  const status = { context: { tokens: 120, window: 1000, auto_compact: true, level: "normal" as const }, branch: "master", updatedAt: 700,
+    usage: { input: 777, output: 42, cache_read: 0, cache_write: 0, cost: 1, cache_hit_rate_session: null, cache_hit_rate_latest: null } };
+  await saveTimelineSessionDetails(scope, { model: "confirmed", thinking: "medium", lastStatus: status });
+  await mergeTimelineEvents(scope, [event(2)]);
+  const newLeaf = { ...scope, leafId: "new-leaf" };
+  await mergeTimelineEvents(newLeaf, [{ ...event(3), leaf_id: newLeaf.leafId }]);
+  expect(await check(2)).toMatchObject({ updatedAt: 103, model: "confirmed", thinking: "medium", lastStatus: status });
+  await replaceTimelineEvents(newLeaf, [{ ...event(4), leaf_id: newLeaf.leafId }]);
+  expect(await check(1)).toMatchObject({ updatedAt: 104, lastStatus: status });
+  await discardTimelineEventsAfter(newLeaf, 3);
+  expect(await check(0)).toMatchObject({ model: "confirmed", thinking: "medium", lastStatus: { ...status, context: null } });
+  await saveTimelineSessionDetails(newLeaf, { lastStatus: { ...status, updatedAt: 800 } });
+  await invalidateTimelineSessionContext(newLeaf);
+  expect(await check(0)).toMatchObject({ lastStatus: { ...status, context: null, updatedAt: 800 } });
 });
 
 test("新握手才建立新代次；旧写入不能在清理后或重新打开后回填正文、摘要与名称", async () => {

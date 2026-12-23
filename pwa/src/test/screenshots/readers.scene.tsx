@@ -199,7 +199,9 @@ scene("desktop", "document-markdown", { items: documentItems }, async () => {
   await reader("desktop", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
   await visible(`${TOOL_BODY} .pwa-file-markdown h1`, "工作区导航验收指南");
   await visible('.pwa-reader-toc[data-layout="side"]', "核对滚动位置");
-  await visible(".pwa-session-status-trigger", "42.0%");
+  await visible(".pwa-session-status-trigger");
+  await expect.element(page.getByRole("button", { name: getMessages().sessionStatus.title, exact: true }))
+    .toHaveAttribute("aria-description", `${getMessages().sessionStatus.occupied} 42.0%`);
   await visible(`${TOOL_BODY} .pwa-file-markdown table`, "保留滚动位置");
   await visible(`${TOOL_BODY} .pwa-code-block code`, "test:component:workspace");
 }, () => captureScene("desktop-document-markdown"));

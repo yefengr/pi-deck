@@ -49,7 +49,8 @@ export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, hel
       if (!expected || epoch !== epochRef.current) return;
       const db = getPwaDatabase();
       await db.transaction("rw", [db.devices, db.sessions], async () => {
-        if (!await db.devices.get(makePwaDeviceId(scope.deviceId)) || (await db.sessions.get(key))?.cacheGeneration !== expected) return;
+        const row = await db.sessions.get(key);
+        if (row?.cacheGeneration !== expected || row.lastStatus || !await db.devices.get(makePwaDeviceId(scope.deviceId))) return;
         await saveTimelineSessionDetails(scope, details);
       });
       if (epoch === epochRef.current) await callbacksRef.current.onSaved();

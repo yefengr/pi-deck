@@ -13,7 +13,7 @@ import { TIMELINE_RECENT_LIMIT } from "@/lib/pwa/timeline-reconnect";
 import { QUEUE_SNAPSHOT_TIMEOUT_MS } from "./timeline-queue-snapshot";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
 import { StreamDisplayScheduler } from "@/lib/pwa/stream-display-scheduler";
-import { bindLiveHistory, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
+import { bindLiveHistory, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, invalidateTimelineSessionContext, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
 import { beginTimelinePersistenceEpoch, currentTimelinePersistenceEpoch, enqueueTimelinePersistence } from "@/lib/pwa/timeline-persistence";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { leftQueueIntoTimeline, queuedMessageSnapshot } from "@/lib/pwa/queued-message-display";
@@ -68,7 +68,7 @@ export async function commitTimelineReplacement(runtime: TimelineRuntime, epoch:
 
 /** 检查点必须在新帧写入前登记。正常追加也会推进叶节点，只按同一序号核对事件身份。 */
 export function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, onBranchMismatch }: StartLiveOptions,
-  knownStale: boolean, current: () => boolean, report: (message: string) => void) {
+  knownStale: boolean, current: () => boolean, report: (message: string) => void, sequenceRegressed = false) {
   let verified = false;
   let head: { event: TimelineEvent | null; stale: boolean } | undefined;
   const readHead = async (budget: HistoryReadBudget) => {
@@ -77,12 +77,11 @@ export function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, he
     head = { event, stale: knownStale || (event?.event_seq ?? 0) > headSeq };
     return head;
   };
+  const onWriteFailure = () => { if (current()) report("Could not update local history."); };
+  const invalidateContext = () => enqueueTimelinePersistence(runtime, epoch, () => invalidateTimelineSessionContext(scope)).catch(onWriteFailure);
   // 清理仅随握手排队一次，重试不能删掉握手之后收到的实时事件。
-  if (!knownStale) {
-    void enqueueTimelinePersistence(runtime, epoch, () => discardTimelineEventsAfter(scope, headSeq)).catch(() => {
-      if (current()) report("Could not update local history.");
-    });
-  }
+  if (sequenceRegressed) void invalidateContext();
+  if (!knownStale) void enqueueTimelinePersistence(runtime, epoch, () => discardTimelineEventsAfter(scope, headSeq)).catch(onWriteFailure);
   const register = (budget: HistoryReadBudget) => {
     let mark: TimelineBranchCheckpoint | null | undefined;
     // 等待也要在写队列内限时。旧查询迟到时不能占着队列，或改写重试的检查点。
@@ -110,11 +109,19 @@ export function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, he
       // 登记失败时仍用本次握手的本地末条核验；不要在写队列内等待可能超时的末条查询。
       const mark = pending?.mark === undefined ? markOf(head.event ?? undefined) : pending.mark;
       if (!head.stale && mark) {
-        if (mark.eventSeq > headSeq) { onBranchMismatch(); return false; }
+        if (mark.eventSeq > headSeq) {
+          await invalidateContext();
+          if (current()) onBranchMismatch();
+          return false;
+        }
         onChecking();
         const remoteId = await loader.fetchEventId(mark.eventSeq, budget);
         if (!remoteId || !current()) return false;
-        if (remoteId !== mark.eventId) { onBranchMismatch(); return false; }
+        if (remoteId !== mark.eventId) {
+          await invalidateContext();
+          if (current()) onBranchMismatch();
+          return false;
+        }
         await budget.run(() => enqueueTimelinePersistence(runtime, epoch, () => clearTimelineBranchCheckpoint(scope, mark)).catch(() => {}));
       }
       verified = true;
@@ -331,7 +338,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     const prepared = runtime.prepareLive(scope, headSeq);
     queueSubscription.current = watchQueue(runtime, current, options.onQueueResync);
     const { plan } = prepared;
-    const branch = branchCheck(runtime, epoch, options, force || prepared.sequenceRegressed, current, reportHistoryFailure);
+    const branch = branchCheck(runtime, epoch, options, force || prepared.sequenceRegressed, current, reportHistoryFailure, prepared.sequenceRegressed);
     const protect = prepared.previewMatched || (pending.visible && plan.earliestSeq !== null) || (!!pending.saved && !pending.saved.following);
     const append = plan.mode === "append" && protect && plan.earliestSeq !== null;
     if (append) runtime.stageAppend();
