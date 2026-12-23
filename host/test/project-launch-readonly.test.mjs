@@ -57,6 +57,12 @@ function guardWorker(home, marker) {
   return entry;
 }
 
+const API_ID = '11111111-1111-4111-8111-111111111111';
+const CHAT_ID = '22222222-2222-4222-8222-222222222222';
+const IMAGE_ID = '33333333-3333-4333-8333-333333333333';
+const GROUP_ID = '44444444-4444-4444-8444-444444444444';
+const CODEX_MODEL = 'gpt-5.6-luna';
+
 for (const existingAuth of [true, false]) {
   test(`真实 SDK 零写盘、零外部命令，不污染父进程（${existingAuth ? '已有' : '缺失'} auth.json）`, async (t) => {
     const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'deck-launch-readonly-'));
@@ -70,6 +76,9 @@ for (const existingAuth of [true, false]) {
       npmCommand: [process.execPath, '-e', 'throw Error("must-not-run")'], packages: ['npm:missing'] }));
     if (existingAuth) fs.writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({
       openai: { type: 'api_key', key: '!echo do-not-run' },
+      [`pm-${API_ID}`]: { type: 'api_key', key: 'managed-test-key' },
+      [`pm-${CHAT_ID}`]: { type: 'oauth', access: 'fixture-chat', refresh: 'must-not-refresh', expires: 0 },
+      [`pm-${IMAGE_ID}`]: { type: 'oauth', access: 'fixture-image', refresh: 'must-not-refresh', expires: 0 },
       anthropic: { type: 'oauth', access: 'stale', refresh: 'must-not-refresh', expires: 0 },
     }), { mode: 0o600 });
     fs.writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: {
@@ -78,6 +87,14 @@ for (const existingAuth of [true, false]) {
       'command-fixture': { baseUrl: 'http://127.0.0.1:1/v1', api: 'openai-completions', apiKey: '!echo do-not-run',
         models: [{ id: 'unresolved' }] },
     } }));
+    fs.writeFileSync(join(agentDir, 'provider-manager.json'), JSON.stringify({ version: 4, activeGroupId: GROUP_ID,
+      providers: [{ id: API_ID, name: '/unsafe/channel/path', provider: 'launch-fixture', baseUrl: 'http://127.0.0.1:1/private' }],
+      codexAccounts: [{ id: CHAT_ID, name: 'Chat account' }, { id: IMAGE_ID, name: 'Image account' }],
+      groups: [{ id: GROUP_ID, name: 'Configured group', imageAccountId: IMAGE_ID, routes: [
+        { provider: 'launch-fixture', modelId: 'static', providerId: API_ID },
+        { provider: 'openai-codex', modelId: CODEX_MODEL, kind: 'native-oauth', accountId: CHAT_ID },
+      ] }],
+    }));
     if (existingAuth) fs.writeFileSync(join(agentDir, 'models-store.json'), '{}');
     const store = Store.init(join(home, 'deck'));
     const { dev, ino } = fs.statSync(cwd, { bigint: true });
@@ -106,12 +123,24 @@ for (const existingAuth of [true, false]) {
     assert.equal(process.cwd(), working);
     assert.equal(http.globalAgent, httpAgent);
     assert.equal(https.globalAgent, httpsAgent);
-    assert.equal(responses[0].result.default_model.provider, 'launch-fixture');
-    assert.ok(responses[1].result.items.some((item) => item.provider === 'launch-fixture' && item.id === 'static'));
+    const launch = responses[0].result;
+    const { items } = responses[1].result;
+    assert.equal(launch.default_model.provider, 'launch-fixture');
+    assert.equal(launch.default_model.channel, undefined, '非受管同名模型无渠道');
+    assert.deepEqual(launch.provider_preview, { groupName: 'Configured group', ...(existingAuth ? { imageAccount: 'Image account' } : {}) });
+    assert.ok(items.some((item) => item.provider === 'launch-fixture' && item.id === 'static'));
+    if (existingAuth) {
+      assert.deepEqual(items.find(({ provider, id }) => provider === 'pm' && id === CODEX_MODEL)?.channel,
+        { kind: 'codex', name: 'Chat account' });
+      const unsafeChannel = items.find(({ provider, id }) => provider === 'pm' && id === 'static');
+      assert.ok(unsafeChannel, '不可显示的名称不移除有效模型');
+      assert.equal(unsafeChannel.channel, undefined);
+    } else assert.ok(!items.some(({ provider }) => provider === 'pm'), '缺凭据时不补足模型或渠道');
     assert.ok(!responses[1].result.items.some((item) => item.provider === 'openai'));
     assert.deepEqual(responses[2].result.commands, [{ name: 'safe-prompt', source: 'prompt' }]);
     const serialized = JSON.stringify(responses);
-    for (const value of [home, 'secret /absolute/path body', 'fixture-key', 'must-not-refresh', 'do-not-run']) {
+    for (const value of [home, 'secret /absolute/path body', 'fixture-key', 'must-not-refresh', 'do-not-run',
+      '/unsafe/channel/path', 'http://127.0.0.1:1/private', API_ID, CHAT_ID, IMAGE_ID, 'managed-test-key', 'fixture-chat', 'fixture-image']) {
       assert.equal(serialized.includes(value), false);
     }
   });

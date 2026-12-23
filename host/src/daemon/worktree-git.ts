@@ -4,7 +4,7 @@ import {
   gitBranchSchema, gitObjectIdSchema, worktreeCreateSchema, worktreeSummarySchema, type WorktreeCreate, type WorktreeRemoval,
 } from '@pi-deck/protocol/control';
 import {
-  createWorktree, inspectRemoveWorktree, isStrictlyWithin, listWorktrees, removeWorktree, WorktreeError,
+  createWorktree, inspectRemoveWorktree, isStrictlyWithin, listWorktrees, parseWorktreePorcelain, removeWorktree, WorktreeError,
   type CommandRunner, type RemoveWorktreeInspection, type WorktreeRecord,
 } from '@yefengr/pi-worktree/core';
 import { DeckError, type Project } from './store-types.js';
@@ -97,7 +97,7 @@ export class WorktreeGit {
     // 核心构造 setup 环境时会合并 process.env。显式清掉继承项，仅给脚本最小执行环境。
     const cleared = Object.fromEntries(Object.keys(process.env).map((key) => [key, undefined]));
     const env = { ...cleared, ...gitEnvironment(this.env), PI_CODING_AGENT_DIR: this.agentDir };
-    const { common, root } = repositoryPaths(await readGit(gitRunner(project.cwd, env), '-C', project.cwd, ...DIRECTORY_ARGS));
+    const { common, root } = repositoryPaths(await readGit(gitRunner(project.cwd, env, undefined, signal), '-C', project.cwd, ...DIRECTORY_ARGS));
     let gitDir: string;
     const runner = gitRunner(project.cwd, env, {
       signal, checkMarker: (dir) => checkMarkerPath(common, dir),
@@ -130,6 +130,27 @@ export class WorktreeGit {
       }
       const hook = await hookId(repoPath, runner);
       return { trees, ...(hook ? { hook } : {}) };
+    } catch (error) { throw gitError(error); }
+  }
+
+  async previewTarget(project: Project, id: string, signal: AbortSignal): Promise<Pick<GitTree, 'branch'>> {
+    try {
+      const { runner, common } = await this.context(project, signal);
+      const managed = realpathSync.native(join(dirname(this.agentDir), 'worktrees'));
+      // 共用 Git 登记解析器，但不走完整列表的提交时间、脏状态或钩子读取。
+      const output = await readGit(runner, '-C', project.cwd, 'worktree', 'list', '--porcelain', '-z');
+      if (!output.endsWith('\0\0')) throw unavailable();
+      for (const record of parseWorktreePorcelain(output).slice(1)) {
+        signal.throwIfAborted();
+        const { path: root, branch, head } = record;
+        if (record.bare || record.prunable || !isStrictlyWithin(managed, root) || !gitObjectIdSchema.safeParse(head).success ||
+            record.detached === Boolean(branch) || (branch && !gitBranchSchema.safeParse(branch).success)) continue;
+        try {
+          const gitDir = linkedDirectory(root, common, await readGit(runner, '-C', root, ...DIRECTORY_ARGS));
+          if (worktreeIdentity(root, markerTime(gitDir)) === id && !signal.aborted) return { branch };
+        } catch { /* 无效登记不能作为授权目标。 */ }
+      }
+      throw unavailable();
     } catch (error) { throw gitError(error); }
   }
 

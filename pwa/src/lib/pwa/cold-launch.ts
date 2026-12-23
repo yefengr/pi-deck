@@ -1,4 +1,4 @@
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { LaunchWireModel, ProviderSelection, SlotSummary } from "@pi-deck/protocol/control";
 import type { ThinkingLevel } from "@/lib/pi-deck/types";
 import type { LaunchConfiguration } from "./launch-configuration";
 import type { TimelinePending } from "./timeline-runtime";
@@ -6,7 +6,23 @@ import type { ComposerAttachmentItem } from "@/components/pwa/attachment-cards";
 import type { AttachmentImportReceipt, AttachmentComposerSnapshot } from "./attachment-composer";
 import type { UnifiedSession } from "./unified-sessions";
 
+import type { LaunchPreview } from './use-project-launch-catalog';
+
+// 草稿与首发共用一份配置摘要；模型和思考仍来自已有的发送选择，额度不复制。
+export function launchDisplay(launch: LaunchPreview | null, model: LaunchWireModel | null,
+  selection: ProviderSelection | undefined, confirmedChannel?: string) {
+  const current = selection && selection.groupId === launch?.provider_selection?.groupId
+    && selection.revision === launch.provider_selection.revision;
+  return {
+    branch: launch?.branch,
+    group: current ? launch?.provider_preview : undefined,
+    channel: current && model?.provider === 'pm' ? model.channel : undefined,
+    quota: current && confirmedChannel ? { groupId: selection.groupId, channelId: confirmedChannel } : undefined,
+  };
+}
+
 export type ColdLaunch = {
+  display?: ReturnType<typeof launchDisplay>;
   key: string;
   createdAt: number;
   projectId: string;

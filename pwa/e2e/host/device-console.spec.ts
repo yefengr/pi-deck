@@ -446,8 +446,9 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     await trigger.click();
     await selectSession(unknown.first());
     await expect(sheet).not.toBeVisible();
-    await expect(trigger.getByTitle("状态未知，禁止恢复", { exact: true })).toBeVisible();
+    await expect(page.locator(".pwa-composer").getByRole("status").filter({ hasText: /^状态未知，禁止恢复$/ })).toBeVisible();
     await expect(page.getByPlaceholder("无法发送消息")).toBeDisabled();
+    expect(wire.sent.filter((frame) => inner(frame)?.type === "stop_slot")).toHaveLength(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "resume_slot")).toHaveLength(0);
     expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot")).toHaveLength(0);
     await page.screenshot({ path: "test-results/host/mobile.png", fullPage: true });

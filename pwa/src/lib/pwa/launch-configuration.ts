@@ -27,7 +27,7 @@ export function confirmedLaunchConfig(configuration: LaunchConfiguration, frame:
   const expectedModel = configuration.overrides.model ?? configuration.expectedModel;
   if (frame.type !== "models_list" || expectedModel && !sameLaunchModel(frame.current, expectedModel)
     || expectedThinking !== null && frame.thinking_level !== expectedThinking) return null;
-  if (frame.type === "models_list" && frame.provider_binding?.stale) return null;
-  if (expectedGroupId !== undefined && (frame.type !== "models_list" || (frame.provider_binding?.groupId ?? null) !== expectedGroupId)) return null;
+  if (frame.provider_binding?.stale) return null;
+  if (expectedGroupId !== undefined && (frame.provider_binding?.groupId ?? null) !== expectedGroupId) return null;
   return frame;
 }

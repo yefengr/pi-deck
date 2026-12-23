@@ -73,6 +73,10 @@ test('空配置通过 Control 创建分组并在 Worker 绑定预选', async (t)
   }
   const preview = await call('list_project_models', { provider_selection });
   assert.equal(preview.items?.[0]?.provider, 'pm', JSON.stringify(preview));
+  assert.deepEqual(preview.items[0].channel, { kind: 'api_key', name: '预选线路' });
+  const active = await call('inspect_project_launch', {});
+  assert.deepEqual(active.provider_preview, { groupName: '默认' });
+  assert.deepEqual(active.default_model?.channel, { kind: 'api_key', name: '本地测试' });
   const choice = { groupId: provider_selection.groupId, provider: 'pm', modelId: 'synthetic-1', thinkingLevel: 'off' };
   const defaults = await call('provider_manage', { operation: { kind: 'save_default', choice, revision: s.revision } });
   assert.deepEqual(defaults.projectDefault, choice, JSON.stringify(defaults));
@@ -81,6 +85,13 @@ test('空配置通过 Control 创建分组并在 Worker 绑定预选', async (t)
   assert.deepEqual(launch.project_default, choice, JSON.stringify(launch));
   assert.equal(launch.default_model?.id, choice.modelId);
   assert.deepEqual(launch.provider_selection, provider_selection);
+  assert.deepEqual(launch.provider_preview, { groupName: '首发' });
+  assert.deepEqual(launch.default_model?.channel, { kind: 'api_key', name: '预选线路' });
+  for (const raw of [launch, preview]) {
+    for (const internal of [url, 'isolated-test-key', s.providers[1].id, f.agentDir]) {
+      assert.equal(JSON.stringify(raw).includes(internal), false);
+    }
+  }
   const subscriptionId = crypto.randomUUID();
   const quotaRequest = { type: 'provider_manage', control_version: 1, request_id: crypto.randomUUID(), channel_id: 'provider-panel',
     project_id, operation: { kind: 'quotas', action: 'subscribe', groupId: choice.groupId, subscriptionId } };

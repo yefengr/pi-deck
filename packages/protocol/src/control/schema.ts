@@ -1,4 +1,5 @@
-import { projectModelChoiceSchema, providerSelectionSchema, providerOperationSchema, providerResultSchema } from "./providers.js";
+import { SESSION_STATUS_BRANCH_CHARS } from '../session/session-status.js';
+import { projectModelChoiceSchema, providerBindingSchema, providerSelectionSchema, providerOperationSchema, providerResultSchema } from "./providers.js";
 import { providerQuotaSchema } from "./provider-quota.js";
 import { sessionResourceEventFrameSchema, sessionResourceReplyFrameSchema, sessionResourceRequestFrameSchema } from "./session-resource.js";
 import { z } from "zod";
@@ -58,6 +59,11 @@ export const launchWireModelSchema = z.strictObject({
   id: launchTextSchema(MAX_ID_CHARS).min(1),
   name: launchTextSchema(MAX_ID_CHARS),
   provider: launchTextSchema(MAX_LAUNCH_PROVIDER_CHARS).min(1),
+  // 只随已请求的模型返回该模型的配置渠道，不传路由表或实际绑定。
+  channel: z.strictObject({
+    kind: z.enum(['api_key', 'codex']),
+    name: providerBindingSchema.shape.channel.unwrap(),
+  }).optional(),
   reasoning: wireModelSchema.shape.reasoning,
   context_window: wireModelSchema.shape.context_window,
   vision: wireModelSchema.shape.vision,
@@ -236,7 +242,9 @@ export const listSlotsRequestSchema = z.strictObject({
 }).refine((request) => request.cursor === undefined || request.slot_ids === undefined, "cursor and slot_ids cannot be combined");
 export const inspectProjectLaunchRequestSchema = z.strictObject({
   type: z.literal("inspect_project_launch"),
-  provider_selection:providerSelectionSchema.optional(),
+  worktree_id: worktreeIdSchema.optional(),
+  skip_branch: z.literal(true).optional(),
+  provider_selection: providerSelectionSchema.optional(),
   ...requestBaseShape,
   project_id: uuidSchema,
 });
@@ -429,6 +437,11 @@ export const sessionHistoryPageSchema = z.strictObject({
 export type SessionHistoryPage = z.infer<typeof sessionHistoryPageSchema>;
 
 export const projectLaunchSchema = z.strictObject({
+  branch: launchTextSchema(SESSION_STATUS_BRANCH_CHARS).min(1).optional(),
+  provider_preview: z.strictObject({
+    groupName: providerBindingSchema.shape.groupName.unwrap(),
+    imageAccount: providerBindingSchema.shape.imageAccount,
+  }).optional(),
   project_default: projectModelChoiceSchema.optional(),
   default_unavailable: z.literal(true).optional(),
   provider_selection: providerSelectionSchema.optional(),

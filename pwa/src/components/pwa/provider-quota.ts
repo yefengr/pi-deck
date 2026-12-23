@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProviderQuotaEvent } from "@pi-deck/protocol/control";
+import type { ControlClient } from '@/lib/control/control-client';
 import type { ProviderQuotaHandle } from "@/lib/control/provider-quota-subscription";
 
 type Update = ProviderQuotaEvent["update"];
@@ -8,6 +9,14 @@ export type ProviderQuotaSource = {
   scope: string;
   subscribe: (groupId: string, onUpdate: (update: Update) => void, onError: (error: unknown) => void) => ProviderQuotaHandle;
 };
+
+/** 额度属于授权的项目和分组。切换草稿与正式会话不改变订阅，换组由额度组件处理。 */
+export function useProviderQuotaSource(client: ControlClient | null, project?: string | null) {
+  return useMemo<ProviderQuotaSource | undefined>(() => project && client ? {
+    scope: JSON.stringify([client.channelId, project]),
+    subscribe: (groupId, onUpdate, onError) => client.subscribeProviderQuota(project, groupId, onUpdate, onError),
+  } : undefined, [project, client]);
+}
 
 type QuotaView = {
   rows?: Map<string, Item | undefined>;

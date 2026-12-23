@@ -5,6 +5,7 @@ import type { ProviderQuota, QuotaFailureReason } from "@pi-deck/protocol/contro
 import { useI18n, type Locale } from "@/lib/i18n";
 import { useProviderQuota, type ProviderQuotaSource } from "./provider-quota";
 import { StatusFold } from "./status-fold";
+import { StatusName } from "./status-name";
 import "./provider-quota.css";
 
 const lowQuotaPercent = 20;
@@ -110,7 +111,9 @@ function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, 
       break;
   }
   return <li className="pwa-provider-quota-item">
-    <div className="pwa-provider-quota-pair pwa-provider-quota-summary"><span>{entry.name}</span>{summary !== undefined ? <span>{summary}</span> : null}</div>
+    <div className="pwa-provider-quota-pair pwa-provider-quota-summary" data-kind={value.kind}>
+      <StatusName value={entry.name} />{summary !== undefined ? <span>{summary}</span> : null}
+    </div>
     {detail}
   </li>;
 }
@@ -118,11 +121,15 @@ function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, 
 function quotaAlert(entry: ProviderQuota | undefined, copy: QuotaLabels, format: QuotaFormat) {
   if (!entry) return null;
   const { name, value } = entry;
-  if (value.kind === "failed") return <li key={entry.id} data-tone="error">{name} · {format.failed(value.reason)}</li>;
+  if (value.kind === "failed") return <li key={entry.id} className="pwa-provider-quota-alert" data-tone="error">
+    <StatusName value={name} /><span> · {format.failed(value.reason)}</span>
+  </li>;
   if (value.kind !== "codex") return null;
   const low = value.windows.filter(({ remainingPercent }) => remainingPercent < lowQuotaPercent)
     .map(({ windowSeconds, remainingPercent }) => copy.lowWindow(format.window(windowSeconds), format.percentage(remainingPercent)));
-  return low.length ? <li key={entry.id} data-tone="warning">{name} · {low.join(copy.windowSeparator)}</li> : null;
+  return low.length ? <li key={entry.id} className="pwa-provider-quota-alert" data-tone="warning">
+    <StatusName value={name} /><span> · {low.join(copy.windowSeparator)}</span>
+  </li> : null;
 }
 
 export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId, subscribe, active, collapsed = false, disclosureId, children, onFillingChange }: {
@@ -146,7 +153,7 @@ export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId
   const actionLabel = error === "subscription" ? copy.retry : copy.refresh;
   const section = showQuota ? <section className="pwa-provider-quota" aria-label={copy.heading}>
     <h4 className="pwa-provider-quota-head">{copy.compactHeading}</h4>
-    <ActionIcon className="pwa-provider-quota-refresh" type="button" aria-label={actionLabel} aria-disabled={!canRefresh} data-disabled={!canRefresh || undefined} onClick={() => { if (canRefresh) refresh(); }}>
+    <ActionIcon className="pwa-icon-button pwa-provider-quota-refresh" type="button" aria-label={actionLabel} aria-disabled={!canRefresh} data-disabled={!canRefresh || undefined} onClick={() => { if (canRefresh) refresh(); }}>
       <RefreshCw size={20} className={pending ? "pwa-spin" : undefined} aria-hidden="true" />
     </ActionIcon>
     {rows ? <ul className="pwa-provider-quota-list" role="list">

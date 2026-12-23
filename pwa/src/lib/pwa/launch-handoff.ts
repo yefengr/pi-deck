@@ -7,7 +7,8 @@ export type LaunchHandoff = {
   draftKey: string;
   receipt?: AttachmentImportReceipt;
 };
-export function launchScopeMatches(scope: TimelineScope | null, deviceId: string, slot: SlotSummary): scope is TimelineScope {
+type LaunchIdentity = Pick<TimelineScope, 'deviceId' | 'endpointId' | 'runtimeInstanceId' | 'sessionId'>;
+export function launchScopeMatches<T extends LaunchIdentity>(scope: T | null, deviceId: string, slot: SlotSummary): scope is T {
   return !!scope && scope.deviceId === deviceId && scope.endpointId === slot.slot_id &&
     scope.runtimeInstanceId === slot.runtime_instance_id && scope.sessionId === slot.session_id;
 }

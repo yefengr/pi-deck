@@ -17,7 +17,7 @@ import { useTimeline } from "@/lib/pwa/use-timeline";
 
 vi.mock("@/lib/pwa/timeline-store", () => ({
   bindLiveHistory: () => async (write: () => Promise<void>) => { await write(); return true; },
-  readAttachments: vi.fn(async () => {}),
+  readAttachments: vi.fn(async () => {}), invalidateTimelineSessionContext: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
   ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
   TimelineStoreConflictError: class extends Error {},

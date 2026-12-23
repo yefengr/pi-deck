@@ -1,5 +1,6 @@
 import { ProviderManager } from "@/provider-manager";
-import { useProviderControls } from "./use-provider-controls";
+import { channelLabel, useProviderControls } from "./use-provider-controls";
+import { useProviderQuotaSource } from "./provider-quota";
 import type { ProviderBinding } from "@pi-deck/protocol/control";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-composer";
@@ -70,7 +71,7 @@ import { attachmentRetryDecision, submitMessage, type AttachmentLease } from "@/
 import { clearStoredDeviceDrafts, clearStoredDrafts, draftBelongsToDevice, readStoredDraftSnapshot } from "@/lib/pwa/draft-storage";
 import { NEW_SESSION_DRAFT_KEY, clearNewSessionDraft, newSessionDraftKey, recoverNewSessionDraft } from "@/lib/pwa/new-session-draft";
 import { useSessionWorktreeDraft } from "@/lib/pwa/session-worktree-draft";
-import { coldLaunchMessage, coldLaunchNavigation, launchTiles, type ColdLaunch } from "@/lib/pwa/cold-launch";
+import { coldLaunchMessage, coldLaunchNavigation, launchDisplay, launchTiles, type ColdLaunch } from "@/lib/pwa/cold-launch";
 import { handoffScopeMatches, launchScopeMatches, type LaunchHandoff } from "@/lib/pwa/launch-handoff";
 import { confirmedLaunchConfig, launchConfigFrame, launchConfigurationNeedsReadback, sameLaunchModel, type LaunchConfigStep } from "@/lib/pwa/launch-configuration";
 import { useDraftPersistence, type DraftUpdateMode } from "@/lib/pwa/use-draft-persistence";
@@ -86,7 +87,7 @@ import { useRelayConnection } from "@/lib/pwa/use-relay-connection";
 import { attachmentTargetKey } from "@/lib/pwa/attachment-composer";
 import { useAttachmentComposer } from "@/lib/pwa/use-attachment-composer";
 import { invalidateTimelineSessionContext, makeTimelineScopeId, type TimelineSessionSummary } from "@/lib/pwa/timeline-store";
-import type { SessionStatusProps, StatusCardNotice } from "./session-status";
+import type { SessionStatusProps } from "./session-status";
 import { displayPi } from "@/components/pwa/session-title";
 import { receiveTimelineFrame } from "@/lib/pwa/timeline-frame-handler";
 import { ReconnectState } from "@/lib/pwa/reconnect-state";
@@ -181,7 +182,7 @@ function StandalonePwaApp() {
 }
 
 function PwaAppContent({ operationNotifications, standalone = false }: { operationNotifications: ReturnType<typeof createOperationNotificationController>; standalone?: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   // 全应用滚动条只在滚动时出现；标记写在各滚动容器上，由 CSS 决定显隐。
   useScrollIndicator();
   const [identity, setIdentity] = useState<OwnerKeyPair | null>(null); const [devices, setDevices] = useState<PwaDeviceRecord[]>([]);
@@ -297,6 +298,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [launchAttempt, setLaunchAttempt] = useState<LaunchAttempt | null>(null);
   const launchRef = useRef<LaunchAttempt | null>(null);
   const [ownedLaunch, setOwnedLaunch] = useState<OwnedLaunch | null>(null);
+  const [confirmedLaunchKey, setConfirmedLaunchKey] = useState<string>();
   const storeLaunch = useCallback((attempt: LaunchAttempt | null) => {
     launchRef.current = attempt;
     setLaunchAttempt(attempt);
@@ -2009,7 +2011,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     }
     const attempt: LaunchAttempt = { deviceId, text, files, draftKey, draftVersion, coldVersion,
       controlClient: intent.worktree && client ? client : undefined,
-      cold: { ...intent, phase: "launching", unsettledRequest }, ...(launchReadback(intent) ? { configExchange: launchReadback(intent) } : {}) };
+      cold: { ...intent, phase: "launching", unsettledRequest }, configExchange: launchReadback(intent) };
     void executeLaunch(attempt, () => launcher.start(deviceId, intent.projectId, (requestId, rejection) => {
       unsettledRequest.id = requestId;
       if (!rejection || launchRef.current !== attempt) return;
@@ -2456,12 +2458,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const pmSelection = pmChoice?.key === pmDraftScope ? pmChoice.value : undefined;
   const launchCatalog = useProjectLaunchCatalog(hasLaunchTarget && target?.projectId && controlRuntimeId && !liveTarget && !coldLaunch && !selectedHistory && !offlineKey && !settingsRoute.open
     ? { deviceId: target.deviceId, projectId: target.projectId, controlRuntimeId, selection: pmSelection, version: pmVersion,
-      pairedAt: targetDevice?.device.pairedAt } : null, getControlClient);
+      worktreeId: worktreeChoice?.tree.worktree_id, pairedAt: targetDevice?.device.pairedAt } : null, getControlClient);
   const overrideKey = pmDraftScope;
   if (launchPreset.key !== overrideKey) setLaunchPreset({ key: overrideKey, overrides: {} });
   const preset = launchPreset.key === overrideKey ? launchPreset : { key: overrideKey, overrides: {} };
   const launchOverrides = preset.overrides;
   const { model: launchModel, thinking: launchThinking, selection: launchSelection, start, invalidDefault, unavailableDefault } = draftChoice(launchCatalog.launch, preset, pmSelection);
+  const draftDisplay = launchDisplay(launchCatalog.launch, launchModel, launchSelection,
+    launchCatalog.launchStatus === 'ready' && choiceCurrent && !invalidDefault ? targetClient?.channelId : undefined);
   const setLaunchModel = (model: WireModel) => {
     if (launchRef.current || launcher.busy || sameLaunchModel(model, launchModel)) return;
     const selected = launchCatalog.models.find((candidate) => sameLaunchModel(candidate, model));
@@ -2572,8 +2576,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     : liveTarget && liveStatusSessionId ? { ...liveTarget, sessionId: liveStatusSessionId } : null);
   const storedDetails = useSavedSessionStatus(statusScope);
   const savedStatus = storedDetails?.model || storedDetails?.thinking || storedDetails?.lastStatus ? storedDetails : undefined;
-  const statusCardConnecting = coldLaunch?.phase === "launching" || statusConnecting;
-  const showStatusLoading = useDelayedVisibility(statusCardConnecting || statusView.kind === "loading", undefined, 0, timelineEntryGeneration);
   // 未打开会话时（没有在线 Pi、等待选择或等待快照），标题区与连接提示条只反映 Relay 与网络；没有可连接的 Pi 不是连接故障。
   const liveSessionShown = !coldLaunch && selectedHistory === null && !detachedLive && Boolean(activeDevice && displayEndpoint);
   const recoveryFailed = catchupFailed && !catchingUp;
@@ -2605,9 +2607,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       operationNotifications.notify(getMessages().connection.restored);
     }
   }, [connectionIssueVisible, displayConnection, operationNotifications]);
-  const currentOwnedLaunch = !selectedHistory && ownedLaunch && liveSession?.deviceId === ownedLaunch.deviceId
-    && liveSession.endpointId === ownedLaunch.slot.slot_id && liveSession.runtimeInstanceId === ownedLaunch.slot.runtime_instance_id
-    && liveSession.sessionId === ownedLaunch.slot.session_id ? ownedLaunch : null;
+  const currentOwnedLaunch = !selectedHistory && ownedLaunch && launchScopeMatches(liveSession, ownedLaunch.deviceId, ownedLaunch.slot)
+    ? ownedLaunch : null;
   const releaseLaunchFallback = currentOwnedLaunch && timelineItems.some((item) => item.kind === "pending"
     ? item.clientRequestId === currentOwnedLaunch.cold.key
     : item.kind === "event" && item.event.kind === "user" && item.event.message_id === currentOwnedLaunch.messageId);
@@ -2634,9 +2635,16 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const pmModel = liveTarget ? currentModel : launchModel;
   const pmScope = liveTarget ? JSON.stringify([liveTarget.deviceId, liveTarget.endpointId, liveIdentity?.runtimeInstanceId,
     shownLiveSession?.sessionId, pmProject]) : pmDraftScope;
+  const pmClient = liveTarget ? getControlClient(liveTarget.deviceId) : targetClient;
+  // 首份状态可能早于附件交接，也可能晚于首条气泡。接管一次后，重连只走同会话最近确认路径。
+  const first = coldLaunch ?? currentOwnedLaunch?.cold;
+  const matched = coldLaunch ? launchAttempt?.slot && launchScopeMatches(shownLiveSession, launchAttempt.deviceId, launchAttempt.slot) : currentOwnedLaunch;
+  const takingOver = first && matched && statusView.kind === 'ready';
+  if (takingOver && confirmedLaunchKey !== first.key) setConfirmedLaunchKey(first.key);
+  const quotaSource = useProviderQuotaSource(settingsRoute.open ? null : pmClient, first?.projectId ?? pmProject);
   const pm = useProviderControls({
-    scope: pmScope, project: pmProject, client: liveTarget ? getControlClient(liveTarget.deviceId) : targetClient,
-    model: pmModel, live: !!liveTarget, notify: operationNotifications.notify, version: pmVersion,
+    scope: pmScope, project: pmProject, client: pmClient,
+    model: pmModel, live: !!liveTarget, notify: operationNotifications.notify,
     binding: liveTarget ? pmBinding ?? { groupId: null, stale: false } : launchSelection ? { groupId: launchSelection.groupId, stale: false } : undefined,
     saved(choice, revision) {
       const device = liveTarget ? activeDevice : targetDevice?.device;
@@ -2647,8 +2655,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       if (!liveTarget) {
         launchCatalog.confirmPreview(cached);
         setLaunchPreset(current => current.key === overrideKey && current.unavailableDefault ? { ...current, unavailableDefault: undefined } : current);
-      }
-      void storePreview(key, cached).catch(() => {});
+      } else void storePreview(key, cached).catch(() => {});
     },
     updated(snapshot) {
       setPmVersion(v => v + 1);
@@ -3048,7 +3055,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         if (!project || (!text.trim() && !files.length)) return false;
         const intent: ColdLaunch = { selection: start, key: id(), createdAt: Date.now(), projectId: project.project_id, projectName: project.name,
           worktree: worktreeChoice ? { id: worktreeChoice.tree.worktree_id, name: worktreeChoice.tree.name } : undefined,
-          deviceName: displayDevice(targetDevice.device), configuration: { expectedModel: launchModel, overrides: launchOverrides }, thinking: launchThinking, phase: "launching" };
+          deviceName: displayDevice(targetDevice.device), configuration: { expectedModel: launchModel, overrides: launchOverrides },
+          display: draftDisplay, thinking: launchThinking, phase: "launching" };
         startColdLaunch(targetDevice.device.deviceId, intent, { text, files,
           draftVersion: draftVersionsRef.current.get(newDraftKey) ?? 0, coldVersion: getColdAttachmentVersion() });
         return true;
@@ -3096,33 +3104,36 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         : skeletonVisible || mainLoading
         ? <WorkspaceSkeleton visible={skeletonVisible} />
         : devices.length === 0 ? <UnpairedWorkspace onPair={openPairing} /> : freshWorkspace;
-  const statusNotice: StatusCardNotice | undefined = selectedHistory || offlineKey || exitedDisplay || matchingLiveRow?.liveness === "stopped" ? "offline"
-    : liveTarget && !onlineDevices.has(liveTarget.deviceId) && snapshotDeviceIds.includes(liveTarget.deviceId) ? "disconnected"
-    : !statusCardConnecting && (coldLaunch || liveViewActive && (!sessionOnline || connection !== "online")) ? "unavailable"
-    : undefined;
-  // 草稿只展示 composer 已取得的当前目标预设；不把它当作已确认的 Worker 状态。
-  const draftStatus: SessionStatusProps | undefined = freshSelection && hasLaunchTarget && target && targetDevice
-    ? { view: { kind: "loading" }, title: titleBar.title, identity: pmDraftScope,
-      preview: launchModel ? { model: launchModel.name, thinking: launchThinking ?? undefined } : undefined,
-      deviceName: displayDevice(targetDevice.device) }
-    : undefined;
-  const sessionStatus: SessionStatusProps | undefined = !coldLaunch && (statusScope || !detachedLive && activeDevice && displayEndpoint)
-    ? { view: statusView, preparing: statusView.kind === "loading" && !showStatusLoading, title: titleBar.title, saved: savedStatus, notice: statusNotice,
-      identity: statusScope ? makeTimelineScopeId(statusScope) : undefined,
-      providerBinding: statusLive ? pmBinding : undefined, providerChannel: statusLive ? pm.channel : undefined,
-      providerModel: statusLive ? currentModel?.name ?? currentModel?.id : undefined,
-      quotaSource: statusLive && !settingsRoute.open ? pm.quotaSource : undefined,
-      ...(workspace?.kind === "worktree"
-        ? { deviceName: [computerName, projectLabel].filter(Boolean).join(" · "), worktree: workspace.name }
-        : { deviceName: computerName, cwd: workspace?.name ?? (selectedHistory ? selectedRow?.projectName : displayEndpoint?.cwd) }) }
-    : draftStatus;
-  // 有会话或草稿目标时，桌面卡片与抽屉共用状态。
-  const statusCardOverride = sessionStatus ? undefined : freshSelection && hasOnlineComputer ? "newSession"
-    : statusNotice ?? (statusCardConnecting ? { view: { kind: "loading" as const }, title: titleBar.title, preparing: !showStatusLoading } : undefined);
+  const previewing = first ? !takingOver && confirmedLaunchKey !== first.key : freshSelection && hasLaunchTarget;
+  const display = first ? first.display : draftDisplay;
+  const binding = statusLive && (!coldLaunch || matched) ? pmBinding : undefined;
+  const sameGroup = !binding || !binding.stale && binding.groupId === display?.quota?.groupId;
+  const channel = sameGroup && display?.channel ? channelLabel(display.channel, locale === 'en') : undefined;
+  const group = sameGroup ? display?.group : undefined;
+  const quotaGroupId = binding ? binding.groupId : display?.quota?.channelId === pmClient?.channelId ? display?.quota?.groupId : undefined;
+  const sessionStatus: SessionStatusProps | undefined = previewing ? {
+    view: { kind: 'loading' }, title: titleBar.title, identity: first?.key ?? pmDraftScope,
+    deviceName: first?.deviceName ?? (targetDevice && displayDevice(targetDevice.device)), quotaSource,
+    preview: {
+      model: (first ? first.configuration.expectedModel : launchModel)?.name,
+      thinking: (first ? first.thinking : launchThinking) ?? undefined, branch: display?.branch,
+      groupName: binding?.groupName ?? group?.groupName,
+      channel: binding?.stale ? undefined : binding?.channel ? pm.channel : channel,
+      imageAccount: binding?.stale ? undefined : binding?.imageAccount ?? group?.imageAccount,
+      quotaGroupId: binding?.stale ? undefined : quotaGroupId ?? undefined,
+    },
+  } : statusScope || !detachedLive && activeDevice && displayEndpoint ? {
+    view: statusView, title: titleBar.title, saved: savedStatus,
+    identity: statusScope ? makeTimelineScopeId(statusScope) : undefined,
+    providerBinding: binding, providerChannel: statusLive ? pm.channel : undefined,
+    providerModel: statusLive ? currentModel?.name ?? currentModel?.id : undefined,
+    quotaSource: statusLive ? quotaSource : undefined,
+    deviceName: workspace?.kind === 'worktree' ? [computerName, projectLabel].filter(Boolean).join(' · ') : computerName,
+  } : undefined;
   const managedDeviceId = worktreeDevice && deviceIds.includes(worktreeDevice) ? worktreeDevice
     : targets.find((entry) => entry.online)?.device.deviceId ?? devices[0]?.deviceId ?? "";
   const toolDetailsScope = identity && (selectedHistory ?? liveSession) ? { ownerId: toStoredKey(identity.publicKey), deviceId: (selectedHistory ?? liveSession)!.deviceId, endpointId: (selectedHistory ?? liveSession)!.endpointId, sessionId: (selectedHistory ?? liveSession)!.sessionId } : null;
-  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: resourceKey ?? undefined, online: !!toolConnection(), connection: toolConnection }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout sessionStatus={sessionStatus} statusCardOverride={statusCardOverride} statusMotion={{ ref: statusRef, switching, generation: timelineEntryGeneration, offlineKey }} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
+  return <ToolDetailsProvider value={{ controller: toolDetailsController, scope: toolDetailsScope, sourceKey: resourceKey ?? undefined, online: !!toolConnection(), connection: toolConnection }}><PublishedFilesProvider value={fileView}><PwaWorkspaceLayout sessionStatus={sessionStatus} statusMotion={{ ref: statusRef, switching, generation: timelineEntryGeneration, offlineKey }} navigation={navigation} titleBar={titleBar} connectionState={displayConnection} toast={<PwaStatusError message={historyError ?? error ?? recoveryError} onDismiss={() => { if (historyError) setHistoryError(null); else if (error !== null) setError(null); else setRecoveryError(null); }} />} operationNotifications={standalone ? <PwaOperationNotifications controller={operationNotifications} /> : null} settingsRoute={settingsRoute} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={({ backLabel, titleRef, onShowShortcuts }) => <>
     {settingsRoute.worktrees ? <WorktreeManagement devices={devices.map((device) => ({ id: device.deviceId, name: displayDevice(device) }))}
       client={getControlClient(managedDeviceId)} deviceId={managedDeviceId} onDeviceChange={setWorktreeDevice} onBack={closeSettings}
       onRemoved={() => {

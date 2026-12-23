@@ -919,6 +919,47 @@ test("an upper confirmation consumes Escape without closing status", async () =>
   await expect.poll(() => window.history.state?.piDeckSessionStatus).toBeUndefined();
 });
 
+test("the card and reopened drawer share one fold choice, while Escape closes the full name first", async () => {
+  await page.viewport(1600, 900);
+  if (view.kind !== "ready") throw new Error("Expected ready fixture");
+  const model = "Synthetic long model name that stays truncated in the card and in the narrow drawer";
+  const screen = await renderLayout({ chatMode: true, statusView: { ...view, status: { ...view.status,
+    model: { id: "demo", provider: "demo", name: model, reasoning: true, vision: false, context_window: 200_000 },
+  } } });
+  const disclosureName = `Model ${model}`;
+  await screen.getByRole("button", { name: disclosureName, exact: true }).click();
+  await expect.element(screen.getByRole("button", { name: disclosureName, exact: true })).toHaveAttribute("aria-expanded", "false");
+  await page.viewport(390, 750);
+  const trigger = screen.getByRole("button", { name: /Session status/ });
+  await trigger.click();
+  const drawer = page.getByRole("dialog", { name: "Session status" });
+  const toggle = drawer.getByRole("button", { name: disclosureName, exact: true });
+  const name = drawer.getByRole("button", { name: model, exact: true });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(name).toBeVisible();
+  await name.click();
+  const tooltip = page.getByRole("tooltip");
+  await expect.element(tooltip).toHaveTextContent(model);
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await expect.element(tooltip).not.toBeInTheDocument();
+  await expect.element(name).toHaveFocus();
+  await expect.element(drawer).toBeVisible();
+  document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await expect.element(drawer).not.toBeInTheDocument();
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  const usage = drawer.getByRole("button", { name: /^Usage/ });
+  await usage.click();
+  await expect.element(usage).toHaveAttribute("aria-expanded", "true");
+  await drawer.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.element(drawer).not.toBeInTheDocument();
+  await page.viewport(1600, 900);
+  await expect.element(screen.getByRole("button", { name: disclosureName, exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByRole("button", { name: /^Usage/ })).toHaveAttribute("aria-expanded", "true");
+});
+
 test("mobile status owns one history entry, closes on Escape, and restores its trigger", async () => {
   await page.viewport(390, 700);
   const screen = await renderLayout();

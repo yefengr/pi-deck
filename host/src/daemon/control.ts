@@ -1,5 +1,6 @@
 import { CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlErrorCodeSchema, controlResponseFitsRelayFrame, type ControlRequest, type ControlResponse } from '@pi-deck/protocol/control';
 import { DeckError, type Slot, type Store } from './store.js';
+import { formatStatusBranch } from '../status-branch.js';
 import { samePersistentIdentity } from './filesystem-identity.js';
 import { readSessionHistory, verifySessionHistory } from './worktree-history.js';
 import { readSessionResource } from './session-resources.js';
@@ -164,7 +165,16 @@ export async function executeControl(
       case 'list_project_models':
       case 'list_project_commands': {
         if (!ctx.projectLaunch || ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
-        const response = await ctx.projectLaunch.execute(request);
+        const response = await ctx.projectLaunch.execute(request, { signal, worktreeBranch: async (id, deadline, checkProject) => {
+          const tree = await supervisor.worktrees.previewTarget({ ownerId: owner, signal: deadline, check: (projectId) => {
+            assertControlOwner(ctx, owner);
+            checkProject();
+            const project = store.state.projects.find(({ project_id }) => project_id === projectId);
+            if (!project || projectId !== request.project_id) throw new DeckError('project_unavailable');
+            return project;
+          } }, request.project_id, id);
+          return formatStatusBranch(tree.branch ?? 'HEAD');
+        } });
         assertControlOwner(ctx, owner);
         if (ctx.unavailableProjects.has(request.project_id)) throw new DeckError('project_unavailable');
         return response;

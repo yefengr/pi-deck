@@ -34,7 +34,6 @@ const sessionStatus: SessionStatusProps = {
   },
   title: "Swipe Pi",
   deviceName: "Computer",
-  cwd: "/notes",
 };
 const navigation: WorkspaceNavigationProps = {
   devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {},

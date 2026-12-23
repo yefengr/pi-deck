@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "vitest";
-import { page } from "vitest/browser";
-import { cleanup } from "vitest-browser-react";
+import { cdp, page } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-react";
+import type { CSSProperties } from "react";
 import { renderPwa } from "@/test/browser/render";
+import { PwaUiProvider } from "./pwa-ui-provider";
 import { enableTouch, pointer, resetTouch } from "@/test/browser/swipe";
 import { SessionStatusContent, type SessionStatusProps } from "./session-status";
 
@@ -25,7 +27,13 @@ function renderContent(isDrawer: boolean) {
   return renderPwa(<div className={isDrawer ? "pwa-session-status-body" : undefined} style={{ width: isDrawer ? 320 : 222 }}><SessionStatusContent status={status} /></div>);
 }
 
-afterEach(async () => { await cleanup(); await resetTouch(); await page.viewport(1280, 900); });
+afterEach(async () => {
+  await cleanup();
+  await resetTouch();
+  await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  delete document.documentElement.dataset.pwaTextSize;
+  await page.viewport(1280, 900);
+});
 
 for (const isDrawer of [false, true]) test(`groups share text alignment and compact spacing (${isDrawer ? "touch" : "fine pointer"})`, async () => {
   await page.viewport(isDrawer ? 390 : 1280, 900);
@@ -58,6 +66,54 @@ for (const isDrawer of [false, true]) test(`groups share text alignment and comp
   expect(rect(branch).top - rect(independent).bottom).toBe(8);
   expect(rect(time).top - rect(branch).bottom).toBe(12);
   expect(rect(time).left).toBeCloseTo(rect(heads[0]).left, 0);
+});
+
+for (const touch of [false, true]) test(`card and drawer share all three text tiers (${touch ? "touch" : "desktop"})`, async () => {
+  if (touch) await enableTouch();
+  await renderPwa(<>
+    <div data-status-card style={{ width: 222 }}><SessionStatusContent status={status} /></div>
+    <div className="pwa-session-status-body" style={{ width: 320 }}><SessionStatusContent status={status} /></div>
+  </>);
+  for (const [tier, index] of [["standard", 0], ["large", 1], ["xlarge", 2]] as const) {
+    document.documentElement.dataset.pwaTextSize = tier;
+    const sizes = touch ? [17 + index * 2, 14 + index] : [14 + index * 2, 13 + index];
+    for (const surface of ["[data-status-card]", ".pwa-session-status-body"]) {
+      expect(getComputedStyle(element(`${surface} .pwa-status-toggle`)).fontSize).toBe(`${sizes[0]}px`);
+      expect(getComputedStyle(element(`${surface} .pwa-session-status-meta`)).fontSize).toBe(`${sizes[1]}px`);
+    }
+  }
+});
+
+for (const reduced of [false, true]) test(`handoff reveals actual content ${reduced ? "without" : "with"} layout motion`, async () => {
+  await cdp().send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: reduced ? "reduce" : "no-preference" }] });
+  const preview: SessionStatusProps = { title: status.title, view: { kind: "loading" }, preview: { model: "Atlas", thinking: "medium" } };
+  const fixture = (session: SessionStatusProps) => <PwaUiProvider><div className="pwa-root" style={{ width: 222, "--pwa-duration-collapse-in": "1s" } as CSSProperties}>
+    <SessionStatusContent status={session} />
+  </div></PwaUiProvider>;
+  const screen = await render(fixture(preview));
+  const heading = () => element(".pwa-status-heading[data-model]");
+  const before = heading();
+  const top = rect(before).top;
+  expect(document.querySelector("time")).toBeNull();
+  await screen.rerender(fixture(status));
+  expect(heading()).toBe(before);
+  const arrivals = [...document.querySelectorAll<HTMLElement>("[data-status-arriving]")];
+  expect(arrivals).toHaveLength(3);
+  const motion = arrivals.flatMap(node => node.getAnimations()).filter((animation): animation is CSSTransition => animation instanceof CSSTransition);
+  const grid = motion.filter(animation => animation.transitionProperty === "grid-template-rows");
+  expect(motion.filter(animation => animation.transitionProperty === "opacity")).toHaveLength(3);
+  if (reduced) {
+    expect(grid).toHaveLength(0);
+    expect(rect(before).top).toBeGreaterThan(top);
+  } else {
+    expect(grid).toHaveLength(3);
+    grid.forEach(animation => { animation.pause(); animation.currentTime = 500; });
+    const midway = rect(before).top;
+    grid.forEach(animation => animation.finish());
+    expect(midway).toBeGreaterThan(top);
+    expect(midway).toBeLessThan(rect(before).top);
+  }
+  expect(document.querySelector("time")?.dateTime).toBe(new Date(Date.UTC(2026, 11, 23)).toISOString());
 });
 
 test("press feedback changes foreground only, keeps warning color, and releases after a scroll gesture", async () => {

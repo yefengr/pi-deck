@@ -20,12 +20,26 @@
 .pwa-root .pwa-status-size { overflow: hidden; transition: height var(--pwa-duration-content) var(--pwa-ease-content); }
 .pwa-root .pwa-status-body { display: flow-root; }
 
-.pwa-root .pwa-session-status-content { --pwa-status-head-hit: var(--pwa-hit-target); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); }
+.pwa-root { --pwa-text-status: var(--pwa-text-list); }
+@media (pointer: coarse) {
+  .pwa-root { --pwa-text-status: var(--pwa-text-body); }
+}
+.pwa-root :is(.pwa-session-status-card, .pwa-session-status-body) { overflow-anchor: none; }
+.pwa-root .pwa-session-status-content { --pwa-status-head-hit: var(--pwa-hit-target); font-size: var(--pwa-text-status); line-height: var(--pwa-leading-ui); }
+@starting-style {
+  .pwa-root .pwa-session-status-content .pwa-collapse[data-status-arriving][data-open] { grid-template-rows: 0fr; opacity: 0; }
+  .pwa-root .pwa-session-status-content .pwa-collapse[data-status-arriving][data-open] > .pwa-collapse-inner { transform: translateY(calc(-1 * var(--pwa-collapse-shift) * var(--pwa-motion-shift))); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pwa-root .pwa-status-size { transition: none; }
+  .pwa-root .pwa-session-status-content .pwa-collapse { transition-property: opacity; }
+}
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   .pwa-root .pwa-session-status-content { --pwa-status-head-hit: var(--pwa-button-height); }
 }
 .pwa-root .pwa-session-status-content :is(dl, p) { margin: 0; }
 .pwa-root .pwa-status-heading { margin: 0; font: inherit; }
+.pwa-root .pwa-status-toggle-label { flex: none; color: var(--pwa-ink); }
 /* 点击区的上方空白承担组间留白，下缘结束后就是只读明细。 */
 .pwa-root .pwa-status-toggle { display: flex; align-items: flex-end; gap: var(--pwa-space-status); width: 100%; min-height: var(--pwa-status-head-hit); padding: var(--pwa-space-2xs) 0; border: 0; border-radius: var(--pwa-radius-md); font: inherit; font-weight: var(--pwa-weight-strong); font-variant-numeric: tabular-nums; text-align: start; color: var(--pwa-secondary); background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color var(--pwa-duration-press-out) var(--pwa-ease-content); }
 .pwa-root .pwa-status-toggle:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
@@ -33,8 +47,25 @@
 @media (hover: hover) {
   .pwa-root .pwa-status-toggle:active:hover { color: var(--pwa-ink); transition-duration: var(--pwa-duration-press-in); }
 }
-.pwa-root .pwa-status-summary { margin-inline-start: auto; min-width: 0; text-align: end; overflow-wrap: anywhere; }
-.pwa-root .pwa-status-model { font-weight: var(--pwa-weight-regular); }
+.pwa-root .pwa-status-summary { margin-inline-start: auto; min-width: 0; text-align: end; white-space: nowrap; }
+.pwa-root .pwa-status-heading[data-model] { position: relative; display: flex; align-items: end; gap: var(--pwa-space-xs); }
+.pwa-root .pwa-status-heading[data-model] .pwa-status-toggle { flex: none; width: auto; min-width: var(--pwa-hit-target); }
+.pwa-root .pwa-status-heading[data-model] .pwa-status-toggle::after { position: absolute; inset: 0; border-radius: inherit; content: ""; }
+.pwa-root .pwa-status-heading[data-model] .pwa-status-toggle:focus-visible { outline: none; }
+.pwa-root .pwa-status-heading[data-model] .pwa-status-toggle:focus-visible::after { outline: 2px solid var(--pwa-accent); outline-offset: -2px; }
+.pwa-root .pwa-status-model { flex: 1; margin-block-end: var(--pwa-space-2xs); color: var(--pwa-secondary); font-weight: var(--pwa-weight-regular); }
+.pwa-root .pwa-status-toggle:is([data-pwa-pressed], :active:focus-visible) + .pwa-status-model { color: var(--pwa-ink); }
+.pwa-root .pwa-status-name { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pwa-root .pwa-status-name[data-cut] { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.pwa-root .pwa-status-name[data-cut]:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: -2px; border-radius: var(--pwa-radius-xs); }
+.pwa-root .pwa-status-name[data-cut]:active { color: var(--pwa-accent); }
+@media (hover: hover) {
+  .pwa-root .pwa-status-name[data-cut]:hover { text-decoration: underline; text-decoration-color: var(--pwa-secondary); }
+  .pwa-root .pwa-status-toggle:hover + .pwa-status-model { color: var(--pwa-ink); }
+}
+.pwa-root .pwa-status-name-probe { position: absolute; visibility: hidden; width: max-content; pointer-events: none; }
+.pwa-root .pwa-status-name-full { max-width: min(354px, calc(100vw - 2 * var(--pwa-space-sm))); max-height: calc(var(--pwa-app-height) - var(--pwa-safe-top) - var(--pwa-safe-bottom) - 2 * var(--pwa-space-sm)); overflow: auto; padding: var(--pwa-space-xs) var(--pwa-space-sm); border-radius: var(--pwa-radius-lg); background: var(--pwa-ink); color: var(--pwa-bg); font-size: var(--pwa-text-status); line-height: var(--pwa-leading-ui); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.pwa-root .pwa-status-name-full[data-branch] { font-family: var(--pwa-font-mono); }
 .pwa-root .pwa-status-alerts { margin-block: 0 var(--pwa-space-2xs); }
 .pwa-root .pwa-status-alerts + .pwa-collapse[data-open] { margin-top: var(--pwa-space-2xs); }
 .pwa-root .pwa-session-status-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--pwa-space-2xs) var(--pwa-space-xs); min-width: 0; }
@@ -42,7 +73,8 @@
 .pwa-root .pwa-session-status-meta + dl:not(:empty) { margin-top: var(--pwa-space-2xs); }
 .pwa-root .pwa-session-status-row dt { min-width: 0; color: var(--pwa-secondary); overflow-wrap: anywhere; }
 .pwa-root .pwa-session-status-row dd { min-width: 0; margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.pwa-root .pwa-session-status-meta { color: var(--pwa-secondary); font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-session-status-row[data-name] { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--pwa-space-sm); text-align: end; }
+.pwa-root .pwa-session-status-meta { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); font-variant-numeric: tabular-nums; }
 .pwa-root .pwa-session-status-percent { display: inline-flex; flex: 0 0 auto; align-items: center; gap: var(--pwa-space-status); margin-inline-start: auto; white-space: nowrap; }
 .pwa-root .pwa-session-status-level { display: inline-flex; align-items: center; padding-inline: var(--pwa-space-status); border-radius: var(--pwa-radius-pill); background: var(--pwa-running-wash); color: var(--pwa-running); font-size: var(--pwa-text-meta); font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-session-status-level[data-level="full"] { background: var(--pwa-error-wash); color: var(--pwa-error); }
@@ -57,6 +89,7 @@
 .pwa-root .pwa-session-status-content [data-tone="error"] { color: var(--pwa-error); }
 .pwa-root .pwa-session-status-content .pwa-session-status-static { margin-top: var(--pwa-space-xs); }
 .pwa-root .pwa-session-status-branch-row { display: flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-soft-ink); font-family: var(--pwa-font-mono); overflow-wrap: anywhere; }
+.pwa-root .pwa-session-status-branch-row .pwa-status-name { flex: 1; }
 .pwa-root .pwa-session-status-branch-icon { flex: none; width: 1em; height: 1em; color: var(--pwa-secondary); }
 .pwa-root .pwa-session-status-known { display: grid; gap: var(--pwa-space-2xs); overflow-wrap: anywhere; }
 .pwa-root .pwa-session-status-name { font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
@@ -65,7 +98,6 @@
 .pwa-root .pwa-session-status-drawer { background: var(--pwa-bg); border-radius: 0; }
 .pwa-root .pwa-session-status-head { justify-content: flex-end; padding-inline: 16px calc(var(--pwa-space-2xs) + var(--pwa-safe-right)); background: var(--pwa-bg); }
 .pwa-root .pwa-session-status-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--pwa-space-xs) calc(16px + var(--pwa-safe-right)) max(24px, var(--pwa-safe-bottom)) 16px; }
-.pwa-root .pwa-session-status-body .pwa-session-status-content { font-size: var(--pwa-text-body); }
 .pwa-root:has(.pwa-session-status-drawer) { --pwa-status-backdrop: var(--pwa-bg); }
 @media (max-width: 767.98px) {
   .pwa-root .pwa-session-status-card { display: none; }

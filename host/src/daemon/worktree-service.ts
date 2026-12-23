@@ -55,6 +55,14 @@ export class WorktreeService {
     return { tree, workspace };
   }
 
+  /** 预览只返回已核验的树摘要，不探测卷或派生执行租约。 */
+  async previewTarget(actor: ManagedWorktreeActor, projectId: string, id: string): Promise<Pick<GitTree, 'branch'>> {
+    const project = this.guard(projectId, actor, actor.signal);
+    const tree = await this.git.previewTarget(project, id, actor.signal);
+    this.guard(projectId, actor, actor.signal);
+    return tree;
+  }
+
   checkTarget(projectId: string, workspace: Workspace): void {
     authorizeWorkspace(this.journal.checkProject(projectId), workspace.cwd, this.sessionsRoot, this.identities, workspace, true);
   }

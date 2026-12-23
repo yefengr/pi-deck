@@ -1,5 +1,5 @@
 import { thinkingLevelSchema } from '@pi-deck/protocol/session';
-import type { LaunchWireModel, ProjectModelChoice, ProviderSelection, StartModelOptions } from '@pi-deck/protocol/control';
+import { launchWireModelSchema, type LaunchWireModel, type ProjectModelChoice, type ProviderSelection, type StartModelOptions } from '@pi-deck/protocol/control';
 import type { ControlClient } from '../control/control-client';
 import type { LaunchPreview } from './use-project-launch-catalog';
 import type { ThinkingLevel, WireModel } from '../pi-deck/types';
@@ -26,9 +26,13 @@ export function switchLevel(model: LaunchWireModel, previous: ThinkingLevel | nu
 export function savedPreview(choice: ProjectModelChoice, revision: string, model: WireModel | null,
   levels: readonly ThinkingLevel[] | null | undefined): LaunchPreview | undefined {
   if (!model || model.id !== choice.modelId || model.provider !== choice.provider || !levels?.includes(choice.thinkingLevel)) return;
+  const { id, provider, name, reasoning, context_window, vision } = model;
+  const channel = provider === 'pm' && choice.groupId && 'channel' in model
+    ? launchWireModelSchema.shape.channel.safeParse(model.channel).data : undefined;
   return {
     project_default: choice, thinking_level: choice.thinkingLevel,
-    default_model: { ...model, thinking_level: choice.thinkingLevel, available_thinking_levels: [...levels] },
+    default_model: { id, provider, name, reasoning, context_window, vision, channel,
+      thinking_level: choice.thinkingLevel, available_thinking_levels: [...levels] },
     provider_selection: choice.groupId ? { groupId: choice.groupId, revision } : undefined,
   };
 }

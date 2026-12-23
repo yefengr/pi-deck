@@ -1,10 +1,11 @@
 import { realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentSessionServices, ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { launchWireCommandSchema, launchWireModelSchema, MAX_LAUNCH_COMMANDS, type LaunchWireCommand } from '@pi-deck/protocol/control';
+import { launchWireCommandSchema, launchWireModelSchema, MAX_LAUNCH_COMMANDS, type LaunchWireCommand, type LaunchWireModel } from '@pi-deck/protocol/control';
 import { launchInspectRequestSchema, type LaunchCatalog, type LaunchInspectRequest } from '../launch-inspect-ipc.js';
 import { launchSdkStorage, launchSettings, type ThinkingApi } from './launch-inspect-storage.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
+import { launchProviderPreview } from './launch-provider-preview.js';
 
 type Model = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 const BUILTIN_COMMANDS = new Set(['new', 'compact']);
@@ -18,11 +19,11 @@ function verifyProject({ cwd, dev, ino, agentDir }: LaunchInspectRequest): void 
   if (current.dev !== stats.dev || current.ino !== stats.ino) throw new Error('invalid launch context');
 }
 
-function wireModel(model: Model, settings: SettingsManager, thinking: ThinkingApi) {
+function wireModel(model: Model, settings: SettingsManager, thinking: ThinkingApi, channel?: LaunchWireModel['channel']) {
   const requested = settings.getModelThinkingLevel(model.provider, model.id) ?? settings.getDefaultThinkingLevel() ?? 'medium';
   return launchWireModelSchema.safeParse({
     id: model.id, provider: model.provider, name: model.name, reasoning: model.reasoning,
-    context_window: model.contextWindow, vision: model.input.includes('image'),
+    context_window: model.contextWindow, vision: model.input.includes('image'), ...(channel ? { channel } : {}),
     available_thinking_levels: thinking.getSupportedThinkingLevels(model), thinking_level: thinking.clampThinkingLevel(model, requested),
   }).data;
 }
@@ -68,18 +69,23 @@ async function inspect(request: LaunchInspectRequest): Promise<LaunchCatalog> {
   const scopedModels = patterns?.length ? (await sdk.resolveModelScopeWithDiagnostics(patterns, modelRuntime)).scopedModels : undefined;
   const available = (scopedModels ? scopedModels.map(({ model }) => model) : await modelRuntime.getAvailable())
     .filter(m=>m.provider!=='openai-codex'&&!m.provider.startsWith('pm-line-'));
+  const provider = selection && await launchProviderPreview(agentDir, modelRuntime, selection);
+  const managedIds = new Set(pm.map(({ id }) => id));
+  const project = (model: Model) => wireModel(model, settingsManager, thinking,
+    model.provider === 'pm' && managedIds.has(model.id) ? provider?.channels.get(model.id) : undefined);
   const models = available.flatMap((model) => {
-    const projected = wireModel(model, settingsManager, thinking);
+    const projected = project(model);
     return projected ? [projected] : [];
   });
   const { session } = await sdk.createAgentSessionFromServices({
     services, sessionManager: sdk.SessionManager.inMemory(cwd), scopedModels, noTools: 'all',
   });
   try {
-    const defaultModel = session.model && session.model.provider!=='openai-codex' ? wireModel(session.model,settingsManager,thinking) : models[0];
+    const defaultModel = session.model && session.model.provider !== 'openai-codex' ? project(session.model) : models[0];
     verifyProject(request);
     return {
       ...(selection ? { provider_selection: selection } : {}),
+      ...(provider?.preview ? { provider_preview: provider.preview } : {}),
       models, ...staticCommands(services),
       ...(defaultModel ? { default_model: defaultModel, thinking_level: session.thinkingLevel } : {}),
     };

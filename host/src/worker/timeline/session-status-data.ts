@@ -1,8 +1,7 @@
-import { execFile } from "node:child_process";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { stripVTControlCharacters } from "node:util";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
-  SESSION_STATUS_BRANCH_CHARS, SESSION_STATUS_KEY_CHARS, SESSION_STATUS_LABEL_CHARS,
+  SESSION_STATUS_KEY_CHARS, SESSION_STATUS_LABEL_CHARS,
   SESSION_STATUS_TEXT_CHARS, SESSION_STATUS_MAX_EXTENSIONS,
   type SessionStatus, type SessionStatusExtension,
 } from "@pi-deck/protocol/session";
@@ -10,17 +9,6 @@ import { wireModel } from "../session.js";
 
 export type StatusContext = Pick<AgentSession, "sessionManager" | "getContextUsage" | "model" | "thinkingLevel">;
 export type StatusSnapshot = { sessionId: string; leafId: string | null; status: SessionStatus };
-
-const execFileAsync = promisify(execFile);
-
-export async function readStatusBranch(cwd: string): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync("git", ["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
-      { encoding: "utf8", timeout: 1_000 });
-    const branch = stdout.trim();
-    return branch ? (branch === "HEAD" ? "detached" : branch.slice(0, SESSION_STATUS_BRANCH_CHARS)) : null;
-  } catch { return null; }
-}
 
 export function readSessionStatus(ctx: StatusContext, autoCompact: boolean,
   extensions: SessionStatusExtension[], branch: string | null): StatusSnapshot {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Profiler } from "react";
 import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
-import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, type ControlResponse, type LaunchWireModel, type ProjectModelChoice, type ProviderBinding, type ProviderQuotaEvent, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import { MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
@@ -132,6 +132,8 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
           response = { ...head, type: "provider_manage_result", result: { snapshot: harness.providerSnapshot ?? {
             revision: MODEL_REVISION, groups: [], providers: [], codexAccounts: [], catalog: [],
           } } };
+        } else if (request.type === "provider_manage" && request.operation.kind === "quotas") {
+          response = { ...head, type: "provider_manage_result", result: { quotaSubscriptionId: request.operation.subscriptionId } };
         } else if (request.type === "provider_manage" && request.operation.kind === "save_default") {
           return;
         } else if (request.type === "list_worktrees") {
@@ -2871,6 +2873,132 @@ test.each([1536, 390])("status previews the current new session default without 
   } finally { await screen.unmount(); }
 });
 
+function publishTestBalance({ route, request }: ControlTicket, balance: number) {
+  if (request.type !== "provider_manage" || request.operation.kind !== "quotas") throw new Error("Expected a quota request");
+  const relay = harness.relays[0];
+  const head = { type: "provider_quota" as const, control_version: 1 as const, target_channel_id: request.channel_id,
+    project_id: request.project_id, group_id: request.operation.groupId, subscription_id: request.operation.subscriptionId };
+  const emit = (sequence: number, update: ProviderQuotaEvent["update"]) => relay.emit("route", {
+    ...route, target_owner_id: relay.ownerId, delivery_id: `delivery_${crypto.randomUUID()}`, ct: encodeControlEvent({ ...head, sequence, update }),
+  });
+  emit(1, { kind: "reset", ids: [MODEL_SOURCE] });
+  emit(2, { kind: "item", refreshing: false, entry: { id: MODEL_SOURCE, name: "Test wallet", value: { kind: "deepseek", balances: [{ currency: "USD", balance }] } } });
+}
+
+test("desktop launch status keeps its preview and quota lease until live status takes over", async () => {
+  await page.viewport(1600, 900);
+  harness.deferStart = true;
+  const groupName = "Daily development";
+  const previewChannel = "Draft API";
+  const imageAccount = "Draft images";
+  const previewBranch = "draft-branch";
+  const firstBalance = "7.50 USD";
+  const text = "Send with a known launch preview";
+  harness.launchPreview = { default_model: { ...MANAGED_ALPHA, channel: { kind: "api_key", name: previewChannel } },
+    thinking_level: "medium", has_commands: true, provider_selection: MODEL_SELECTION,
+    project_default: { groupId: MODEL_GROUP, provider: "pm", modelId: MANAGED_ALPHA.id, thinkingLevel: "medium" },
+    branch: previewBranch, provider_preview: { groupName, imageAccount } };
+  const screen = await mountNewWorkspace();
+  const surface = screen.getByRole("complementary", { name: "Session status", exact: true });
+  const matchesQuota = (action: "subscribe" | "refresh", groupId?: string) => ({ request }: ControlTicket) =>
+    request.type === "provider_manage" && request.operation.kind === "quotas" && request.operation.action === action
+    && (!groupId || request.operation.groupId === groupId);
+  const subscriptions = () => controlTraffic().filter(matchesQuota("subscribe"));
+  const expectPreview = async () => {
+    for (const value of [MANAGED_ALPHA.name, "medium", groupName, imageAccount, firstBalance]) {
+      await expect.element(surface.getByText(value, { exact: true })).toBeVisible();
+    }
+    await expect.element(surface.getByText(/Draft API/)).toBeVisible();
+    await expect.element(surface).toHaveTextContent(previewBranch);
+    expect(surface.element().querySelector("time")).toBeNull();
+    expect(subscriptions()).toHaveLength(1);
+    expect(controlTraffic().filter(matchesQuota("refresh"))).toHaveLength(0);
+  };
+  let observer: MutationObserver | undefined;
+  try {
+    const originalQuota = await waitForControl(matchesQuota("subscribe", MODEL_GROUP));
+    expect(originalQuota.request).toMatchObject({ project_id: PROJECT });
+    publishTestBalance(originalQuota, 7.5);
+    await expectPreview();
+    expect(controlTraffic().filter(({ request }) => request.type === "list_project_models" || request.type === "start_slot")).toEqual([]);
+    expect(harness.channels).toHaveLength(0);
+
+    const card = surface.element();
+    const gaps: string[] = [];
+    observer = new MutationObserver(() => {
+      const content = card.textContent ?? "";
+      if (!card.isConnected || ![MANAGED_ALPHA.name, "medium", groupName, previewBranch, firstBalance].every(value => content.includes(value))) gaps.push(content);
+    });
+    observer.observe(card.parentElement!, { childList: true, subtree: true, characterData: true });
+    await screen.getByTestId("chat-first-input").fill(text);
+    await screen.getByTestId("chat-first-send").click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "start_slot");
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    await expectPreview();
+
+    harness.slots = [slot];
+    const relay = harness.relays[0];
+    relay.emit("control", discovery(true));
+    replyControl(relay, route, { type: "start_slot_result", control_version: 1, target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, status: "ok", result: { operation: "start_slot", slot } });
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await vi.waitFor(() => expect(thinkingLevelsProbe(channel)).toBeDefined());
+    acknowledgeThinkingLevels(channel, thinkingLevelsProbe(channel).id);
+    await vi.waitFor(() => expect(modelLists(channel)).toHaveLength(1));
+    channel.emit({ protocol_version: 2, type: "models_list", target_channel_id: channel.channelId, in_reply_to: modelLists(channel)[0].id,
+      models: [MANAGED_ALPHA], current: MANAGED_ALPHA, thinking_level: "medium", available_thinking_levels: MANAGED_ALPHA.available_thinking_levels,
+      provider_binding: { groupId: MODEL_GROUP, stale: false } });
+    await vi.waitFor(() => expect(sentUserMessages(channel)).toEqual([expect.objectContaining({ text })]));
+    const [sent] = sentUserMessages(channel);
+    channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+      session_id: SESSION, leaf_id: null, client_request_id: sent.client_request_id, message_id: "preview-first-message", group_id: "preview-turn", status: "committed" });
+    await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    await expectPreview();
+    observer.disconnect();
+    expect(gaps).toEqual([]);
+
+    const findLease = () => channel.frames.findLast(frame => frame.type === "session_status_subscribe");
+    await vi.waitFor(() => expect(findLease()).toBeDefined());
+    const lease = findLease()!;
+    const liveStatus = (branch: string, provider_binding: ProviderBinding, first = false) => channel.emit({
+      protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+      subscription_id: lease.id, ...(first ? { in_reply_to: lease.id } : {}),
+      status: { model: { ...BETA, provider: "pm" }, thinking_level: "off", branch, context: null, extensions: [], provider_binding,
+        usage: { input: 10, output: 2, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } },
+    });
+    liveStatus("live-branch", { groupId: MODEL_GROUP, groupName, channel: "Live API", stale: false }, true);
+    await expect.element(surface.getByText(BETA.name, { exact: true })).toBeVisible();
+    await expect.element(surface.getByText("off", { exact: true })).toBeVisible();
+    await expect.element(surface).toHaveTextContent("live-branch");
+    await expect.element(surface).not.toHaveTextContent(previewBranch);
+    await expect.element(surface).not.toHaveTextContent(imageAccount);
+    await expect.poll(() => surface.element().querySelector("time")?.dateTime).toBeTruthy();
+    await expect.element(surface.getByText(firstBalance, { exact: true })).toBeVisible();
+    expect(surface.element()).toBe(card);
+    expect(subscriptions()).toHaveLength(1);
+
+    const nextGroupId = crypto.randomUUID();
+    liveStatus("updated-branch", { groupId: nextGroupId, groupName: "Release team", stale: false });
+    const nextQuota = await waitForControl(matchesQuota("subscribe", nextGroupId));
+    await expect.element(surface.getByText("Release team", { exact: true })).toBeVisible();
+    await expect.element(surface).not.toHaveTextContent(firstBalance);
+    publishTestBalance(nextQuota, 16);
+    await expect.element(surface.getByText("16.00 USD", { exact: true })).toBeVisible();
+    expect(controlTraffic().filter(matchesQuota("refresh"))).toHaveLength(0);
+    await surface.getByRole("button", { name: "Refresh quotas", exact: true }).click();
+    await waitForControl(matchesQuota("refresh", nextGroupId));
+    expect(controlTraffic().filter(matchesQuota("refresh"))).toHaveLength(1);
+    expect(subscriptions()).toHaveLength(2);
+
+    relay.emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
+    await vi.waitFor(() => expect(channel.closed).toBe(true));
+    await expect.element(surface).toHaveTextContent("updated-branch");
+    for (const old of [previewBranch, previewChannel, groupName, firstBalance, "16.00 USD"]) await expect.element(surface).not.toHaveTextContent(old);
+  } finally { observer?.disconnect(); await screen.unmount(); }
+});
+
 test("launch catalog appends model pages and replaces them after invalid_cursor", async () => {
   harness.deferModelPages = true;
   const screen = await mountNewWorkspace();
@@ -3432,13 +3560,17 @@ test.each(["control channel changed", "start timed out"] as const)("a lost launc
 test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled start failure from %s reconciliation allows an explicit in-place retry", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
   harness.deferStart = true;
   harness.deferOperationQuery = true;
+  await page.viewport(1600, 900);
+  harness.launchPreview = { default_model: ALPHA_LAUNCH, thinking_level: "medium", has_commands: true, branch: "retry-branch" };
   const screen = await mountNewWorkspace();
+  const surface = screen.getByRole("complementary", { name: "Session status", exact: true });
   const relay = harness.relays[0];
   const text = "Retry after confirming the start failed";
   const starts = () => controlTraffic().filter(({ request }) => request.type === "start_slot");
   const queries = () => controlTraffic().filter(({ request }) => request.type === "get_operation_result");
   const check = screen.getByRole("button", { name: "Check status", exact: true });
   try {
+    await expect.element(surface).toHaveTextContent("retry-branch");
     await screen.getByTestId("chat-first-input").fill(text);
     const startedAt = mode === "resubmitted draft" ? undefined : installLaunchClock();
     await screen.getByTestId("chat-first-send").click();
@@ -3456,6 +3588,7 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
       await expect.element(screen.getByRole("button", RETRY_SEND)).not.toBeInTheDocument();
     }
     await vi.waitFor(() => expect(queries()).toHaveLength(1));
+    await expect.element(surface).toHaveTextContent("retry-branch");
     if (mode === "manual") {
       const [auto] = queries();
       replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: 1, target_channel_id: auto.request.channel_id,
@@ -3469,6 +3602,8 @@ test.each(["automatic", "manual", "resubmitted draft"] as const)("a settled star
     replyControl(relay, route, { type: "get_operation_result_result", control_version: 1, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: mode === "automatic" ? "runtime_error" : "missing_credentials" } });
     await expectColdFailure(screen, text);
+    await expect.element(surface).toHaveTextContent("retry-branch");
+    await expect.element(surface.getByText(ALPHA.name, { exact: true })).toBeVisible();
     await expect.element(check).not.toBeInTheDocument();
     expect(starts()).toHaveLength(1);
     expect(harness.channels).toHaveLength(0);
@@ -4145,8 +4280,12 @@ test("attachment-only launch keeps distinct same-name local previews and maps pr
 });
 
 test("cold first-message attachments stay in the same bubble while the empty composer waits for upload capability", async () => {
+  await page.viewport(1600, 900);
+  harness.launchPreview = { default_model: ALPHA_LAUNCH, thinking_level: "medium", has_commands: true, branch: "upload-branch" };
   const screen = await mountNewWorkspace();
+  const surface = screen.getByRole("complementary", { name: "Session status", exact: true });
   try {
+    await expect.element(surface).toHaveTextContent("upload-branch");
     const channel = await beginColdLaunch(screen);
     readySession(channel, true);
     await vi.waitFor(() => expect(channel.frames.some((frame) => frame.type === "attachment_capabilities_request")).toBe(true));
@@ -4161,11 +4300,22 @@ test("cold first-message attachments stay in the same bubble while the empty com
     const cancel = screen.getByRole("button", { name: "Cancel one.txt", exact: true });
     await expect.element(cancel).toBeEnabled();
     expect(cancel.element().closest(".pwa-message.user")).toBe(bubble);
+    await expect.element(surface.getByText(ALPHA.name, { exact: true })).toBeVisible();
+    await expect.element(surface.getByText("medium", { exact: true })).toBeVisible();
+    await expect.element(surface).toHaveTextContent("upload-branch");
+    // 正式状态早于上传完成，后续气泡交接不能覆盖已确认的分支。
+    const lease = channel.frames.findLast(frame => frame.type === "session_status_subscribe")!;
+    channel.emit({ protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+      subscription_id: lease.id, in_reply_to: lease.id, status: { context: null, usage: { input: 0, output: 0, cache_read: 0,
+        cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null }, branch: "confirmed-branch", extensions: [] } });
+    await expect.element(surface).toHaveTextContent("confirmed-branch");
+    await expect.element(surface).not.toHaveTextContent("upload-branch");
     const uploaded = await completeLaunchUploads(channel);
     const messages = channel.frames.filter((frame) => frame.type === "user_message");
     expect(uploaded.map(({ file_name }) => file_name)).toEqual(["one.txt", "two.txt"]);
     expect(messages[0]).toMatchObject({ text: "  Whole batch\n ", attachment_ids: uploaded.map(({ attachment_id }) => attachment_id) });
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).not.toHaveAttribute("readonly");
+    await expect.element(surface).toHaveTextContent("confirmed-branch");
     expect(document.querySelector(".pwa-message.user")).toBe(bubble);
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
     readySession(channel, true);

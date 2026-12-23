@@ -23,7 +23,7 @@ import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { SidebarToggle } from "./sidebar-toggle";
 import { hasKeyboardOverlay, isKeyboardInput, workspaceShortcut } from "@/lib/pwa/keyboard-shortcuts";
 import { useSessionStatusCardPreference } from "@/lib/pwa/session-status-card-preference";
-import { SessionStatusCard, sessionContextGauge, type SessionStatusProps, type StatusCardMotion, type StatusCardNotice } from "./session-status";
+import { SessionStatusCard, sessionContextGauge, useStatusDisclosure, type SessionStatusProps, type StatusCardMotion } from "./session-status";
 import { SessionStatusDrawer } from "./session-status-drawer";
 import { useSessionStatusSpace } from "./use-session-status-space";
 import { swipeBlocked, SWIPE_EDGE_EXCLUSION_PX } from "./swipe-guards";
@@ -37,7 +37,6 @@ type PwaWorkspaceLayoutProps = {
   navigation: WorkspaceNavigationProps;
   titleBar: Omit<WorkspaceTitleBarProps, "onOpenNavigation" | "navigationExpanded">;
   sessionStatus?: SessionStatusProps;
-  statusCardOverride?: StatusCardNotice | SessionStatusProps;
   statusMotion?: StatusCardMotion;
   /** 当前连接状态，只反映到主区的 data-connection 上；界面不再在标题区显示连接状态（ADR-20261105）。 */
   connectionState?: string;
@@ -58,7 +57,6 @@ export function PwaWorkspaceLayout({
   titleBar,
   connectionState,
   sessionStatus,
-  statusCardOverride,
   statusMotion,
   children,
   toast,
@@ -116,8 +114,10 @@ export function PwaWorkspaceLayout({
   const useStatusDrawer = useMediaQuery(statusDrawerQuery);
   // 分屏时让出预留；与用户开关或窗口变窄一样，只改变状态的展示位置。
   const allowWideStatusDrawer = chatMode && (!showSessionStatusCard || readerSplit);
-  const desktopStatus = !showSessionStatusCard || (chatMode && useStatusDrawer) ? undefined
-    : chatMode ? statusCardOverride ?? sessionStatus ?? "unselected" : sessionStatus;
+  const statusDisclosure = useStatusDisclosure();
+  const showDesktopStatus = showSessionStatusCard && (!chatMode || !useStatusDrawer);
+  const desktopStatus = showDesktopStatus ? sessionStatus : undefined;
+  const reserveEmptyStatus = showDesktopStatus && chatMode && !desktopStatus;
   const canPresentStatus = useCallback(() => allowWideStatusDrawer || window.matchMedia(statusDrawerQuery).matches, [allowWideStatusDrawer, statusDrawerQuery]);
   const showStatusEntry = Boolean(sessionStatus) && (allowWideStatusDrawer || useStatusDrawer);
   const statusGauge = sessionContextGauge(sessionStatus);
@@ -408,19 +408,19 @@ export function PwaWorkspaceLayout({
       {/* 收展入口展开时在侧栏品牌行右端，收起后在会话标题区左端。 */}
       <SidebarToggle ref={sidebarToggleRef} collapsed={sidebarCollapsed} onToggle={toggleSidebar} />
       {!mobileLayout && sidebarCollapsed && navigation.chat && navigation.devices.length > 0 ? <ActionIcon className="pwa-chat-collapsed-new" type="button" data-testid="chat-new" aria-label={t.chat.newSession} title={t.chat.newSession} onClick={navigation.chat.onNew}><Plus size={20} /></ActionIcon> : null}
-      <main ref={setMainElement} className="pwa-main" data-connection={connectionState} data-chat-status-card={chatMode && !readerSplit && Boolean(desktopStatus) || undefined}>
+      <main ref={setMainElement} className="pwa-main" data-connection={connectionState} data-chat-status-card={chatMode && !readerSplit && (Boolean(desktopStatus) || reserveEmptyStatus) || undefined}>
         <WorkspaceTitleBar {...titleBar} chatMode={chatMode} navigationExpanded={sheetOpen} onOpenNavigation={presentNavigation} onOpenStatus={presentStatus} showStatusEntry={showStatusEntry} statusGauge={statusGauge} statusExpanded={statusOpen} />
         <div ref={noticesRef} className="pwa-main-notices">
           {toast}
           {operationNotifications}
         </div>
         <div className="pwa-workspace-body"><div className="pwa-workspace-column"><ReaderLayoutContext.Provider value={readerLayout}>{children}</ReaderLayoutContext.Provider></div></div>
-        <SessionStatusCard status={desktopStatus} motion={statusMotion} yielding={readerSplit} />
+        <SessionStatusCard status={desktopStatus} reserveEmpty={reserveEmptyStatus} motion={statusMotion} yielding={readerSplit} disclosure={statusDisclosure} />
       </main>
       {readerSplit ? <div className="pwa-reader-resizer" role="separator" aria-label={t.navigation.resizeReader} aria-orientation="vertical" aria-controls="pwa-reader-dock" aria-valuemin={READER_MIN_WIDTH} aria-valuemax={readerWidth.cap} aria-valuenow={readerWidth.width} tabIndex={readerWidth.enabled ? 0 : -1} data-resizable={readerWidth.enabled || undefined} onPointerDown={readerWidth.onPointerDown} onKeyDown={readerWidth.onKeyDown} onDoubleClick={readerWidth.onDoubleClick} /> : null}
       <div id="pwa-reader-dock" ref={setReaderTarget} className="pwa-reader-dock" hidden={!readerActive || !readerWidth.split} />
     </div>
-    {statusMounted ? <SessionStatusDrawer {...(sessionStatus ?? { view: { kind: "offline" }, title: titleBar.title })} opened={Boolean(sessionStatus) && (statusOpen || statusDrag.gesture === "dragging")} gesture={statusDrag.gesture} onClose={() => closeBackgroundOverlay(closeStatus)} onExitTransitionEnd={() => {
+    {statusMounted ? <SessionStatusDrawer {...(sessionStatus ?? { view: undefined })} disclosure={statusDisclosure} opened={Boolean(sessionStatus) && (statusOpen || statusDrag.gesture === "dragging")} gesture={statusDrag.gesture} onClose={() => closeBackgroundOverlay(closeStatus)} onExitTransitionEnd={() => {
       if (statusOpen) return;
       statusDrag.onExitTransitionEnd();
       releaseStatus();

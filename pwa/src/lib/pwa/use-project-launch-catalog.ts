@@ -3,11 +3,14 @@ import { projectLaunchSchema, type LaunchWireCommand, type LaunchWireModel, type
 import { getPwaDatabase, PROJECT_MODEL_PREFIX } from './db';
 import { ControlResponseError, type ControlClient } from "../control/control-client";
 
-type LaunchScope = Readonly<{ selection?: ProviderSelection; version?: number; pairedAt?: string; deviceId: string; controlRuntimeId: string; projectId: string }>;
+type LaunchScope = Readonly<{ selection?: ProviderSelection; version?: number; pairedAt?: string; deviceId: string;
+  controlRuntimeId: string; projectId: string; worktreeId?: string }>;
 type GetControlClient = (deviceId: string) => ControlClient | null;
 type ReadStatus = "idle" | "loading" | "ready" | "error";
 // 已有会话保存星标时只知道模型能力，不能据此推断项目是否有静态命令。
 const previewSchema = projectLaunchSchema.partial({ has_commands: true });
+const cachedPreviewSchema = previewSchema.pick({ provider_preview: true, project_default: true, provider_selection: true,
+  default_model: true, thinking_level: true, has_commands: true });
 export type LaunchPreview = ReturnType<typeof previewSchema.parse>;
 type Binding = { scope: LaunchScope | null; client: ControlClient | null; selectionSeq: number };
 
@@ -43,8 +46,13 @@ const EMPTY_CATALOG: Catalog = {
   openCommands: noop, retryCommands: noop,
 };
 
+function sameWorkspace(a: LaunchScope | null, b: LaunchScope | null): boolean {
+  return a === b || Boolean(a && b && a.deviceId === b.deviceId && a.controlRuntimeId === b.controlRuntimeId
+    && a.projectId === b.projectId && a.worktreeId === b.worktreeId && a.pairedAt === b.pairedAt);
+}
+
 function sameScope(a: LaunchScope | null, b: LaunchScope | null): boolean {
-  return a === b || Boolean(a && b && a.deviceId === b.deviceId && a.controlRuntimeId === b.controlRuntimeId && a.projectId === b.projectId && a.pairedAt === b.pairedAt && a.selection === b.selection && a.version === b.version);
+  return sameWorkspace(a, b) && a?.selection === b?.selection && a?.version === b?.version;
 }
 
 export function previewKey(device: string, project: string, pairedAt: string) {
@@ -54,34 +62,63 @@ export function previewKey(device: string, project: string, pairedAt: string) {
 async function cachedPreview(key: string): Promise<LaunchPreview | null> {
   try {
     const cached = await getPwaDatabase().settings.get(key);
-    const value = cached && previewSchema.safeParse(JSON.parse(cached.value)).data;
+    const value = cached && cachedPreviewSchema.safeParse(JSON.parse(cached.value)).data;
     return value?.project_default ? value : null;
   } catch { return null; }
 }
 
+function cacheablePreview(launch: LaunchPreview | null) {
+  if (!launch?.project_default || launch.default_unavailable) return;
+  const { project_default, default_model, has_commands } = launch;
+  const thinking = launch.thinking_level ?? default_model?.thinking_level;
+  const selection = launch.provider_selection;
+  if (!default_model || project_default.provider !== default_model.provider || project_default.modelId !== default_model.id
+    || project_default.thinkingLevel !== thinking || project_default.groupId !== (selection?.groupId ?? null)) return;
+  const channel = selection && default_model.provider === 'pm' ? default_model.channel : undefined;
+  return cachedPreviewSchema.safeParse({ provider_preview: selection ? launch.provider_preview : undefined, project_default,
+    provider_selection: selection, default_model: { ...default_model, channel }, thinking_level: thinking, has_commands }).data;
+}
+
 export async function storePreview(key: string, launch: LaunchPreview | null) {
-  const settings = getPwaDatabase().settings;
-  if (!launch?.project_default) await settings.delete(key);
-  else await settings.put({ key, value: JSON.stringify(launch) });
+  const db = getPwaDatabase();
+  const preview = cacheablePreview(launch);
+  const value = preview ? JSON.stringify(preview) : undefined;
+  // 比较与写入放在同一事务，按调用顺序更新同一项目记录，不为 Git 变化重写。
+  await db.transaction('rw', db.settings, async () => {
+    const previous = await db.settings.get(key);
+    if (previous?.value === value) return;
+    if (value === undefined) await db.settings.delete(key);
+    else await db.settings.put({ key, value });
+  });
 }
 
 function loadCatalog(
-  { projectId, deviceId, pairedAt, selection }: LaunchScope,
+  { projectId, deviceId, pairedAt, selection, worktreeId }: LaunchScope,
   client: ControlClient,
   selectionSeq: number,
   isCurrent: () => boolean,
   publish: (catalog: Catalog) => void,
+  workspace?: Pick<LaunchPreview, 'branch'>,
 ): void {
+  const key = pairedAt ? previewKey(deviceId, projectId, pairedAt) : undefined;
   let nextCursor: string | undefined;
   let saved = false;
+  let projectInvalid = false;
   let catalog: Catalog = {
     ...EMPTY_CATALOG,
     selectionSeq,
     confirmPreview(launch) {
       if (!isCurrent()) return;
-      // 保存回执比本次打开时发出的预览新；忽略尚未返回的旧默认。
+      // 保存只确认项目默认；Git 和命令能力仍取本次目录检查。
       saved = true;
-      update({ launch, launchStatus: 'ready' });
+      const current = catalog.launch;
+      const selected = launch.provider_selection;
+      const previous = current?.provider_selection;
+      const matchingGroup = selected && previous && selected.groupId === previous.groupId && selected.revision === previous.revision;
+      const confirmed = { ...launch, branch: current?.branch, has_commands: current?.has_commands ?? launch.has_commands,
+        provider_preview: launch.provider_preview ?? (matchingGroup ? current?.provider_preview : undefined) };
+      if (key) void storePreview(key, confirmed).catch(() => {});
+      update({ launch: confirmed, launchStatus: 'ready' });
     },
     openModels: () => { if (catalog.modelsStatus === "idle") void readModels(); },
     loadMoreModels: () => { if (nextCursor !== undefined) void readModels(nextCursor); },
@@ -97,22 +134,29 @@ function loadCatalog(
   }
 
   async function inspect(): Promise<void> {
-    const key = !selection && pairedAt ? previewKey(deviceId, projectId, pairedAt) : undefined;
-    update({ launchStatus: "loading" });
-    if (key) void cachedPreview(key).then((launch) => {
-      if (launch && isCurrent() && catalog.launchStatus !== 'ready') update({ launch });
+    update({ launchStatus: "loading", launch: workspace?.branch ? workspace : null });
+    if (key && !selection) void cachedPreview(key).then((launch) => {
+      if (launch && isCurrent() && !projectInvalid && catalog.launchStatus !== 'ready') update({ launch: { ...launch, ...workspace } });
     });
     try {
-      const launch = selection ? await client.inspectProjectLaunch(projectId, selection) : await client.inspectProjectLaunch(projectId);
-      if (saved || !isCurrent()) return;
-      if (JSON.stringify(catalog.launch) === JSON.stringify(launch)) {
-        update({ launchStatus: 'ready' });
+      const launch = workspace ? { ...await client.inspectProjectLaunch(projectId, selection, worktreeId, true), ...workspace }
+        : worktreeId !== undefined ? await client.inspectProjectLaunch(projectId, selection, worktreeId)
+        : selection ? await client.inspectProjectLaunch(projectId, selection) : await client.inspectProjectLaunch(projectId);
+      if (!isCurrent()) return;
+      if (saved) {
+        if (catalog.launch) update({ launch: { ...catalog.launch, branch: launch.branch, has_commands: launch.has_commands } });
         return;
       }
-      if (key) void storePreview(key, launch).catch(() => {});
-      update({ launch, launchStatus: "ready" });
-    } catch {
-      if (!saved && isCurrent()) update({ launchStatus: "error" });
+      if (key && !selection) void storePreview(key, launch).catch(() => {});
+      if (JSON.stringify(catalog.launch) === JSON.stringify(launch)) update({ launchStatus: 'ready' });
+      else update({ launch, launchStatus: 'ready' });
+    } catch (error) {
+      if (saved || !isCurrent()) return;
+      projectInvalid = error instanceof ControlResponseError && (error.code === 'unauthorized' || error.code === 'project_unavailable');
+      if (projectInvalid) {
+        if (key) void storePreview(key, null).catch(() => {});
+        update({ launch: null, launchStatus: 'error' });
+      } else update({ launchStatus: 'error' });
     }
   }
 
@@ -172,6 +216,10 @@ export function useProjectLaunchCatalog(scope: LaunchScope | null, getControlCli
     getClient.current = getControlClient;
     const client = scope ? getControlClient(scope.deviceId) : null;
     if (sameScope(scope, binding.current.scope) && client === binding.current.client) return;
+    // 同一工作区仅切换分组或更新配置时不重读 Git；未完成的首次检查不能当成已有结果。
+    const workspace = client === binding.current.client && sameWorkspace(scope, snapshot.scope)
+      && (snapshot.catalog.launchStatus === 'ready' || snapshot.catalog.launch?.branch)
+      ? { branch: snapshot.catalog.launch?.branch } : undefined;
     const next = { scope, client, selectionSeq: binding.current.selectionSeq + 1 };
     binding.current = next;
     const publish = (catalog: Catalog) => setSnapshot({ scope, catalog });
@@ -180,7 +228,7 @@ export function useProjectLaunchCatalog(scope: LaunchScope | null, getControlCli
       return;
     }
     const isCurrent = () => mounted.current && binding.current === next && getClient.current(scope.deviceId) === client;
-    loadCatalog(scope, client, next.selectionSeq, isCurrent, publish);
+    loadCatalog(scope, client, next.selectionSeq, isCurrent, publish, workspace);
   });
 
   return sameScope(scope, snapshot.scope) ? snapshot.catalog : { ...EMPTY_CATALOG, selectionSeq: snapshot.catalog.selectionSeq + 1 };

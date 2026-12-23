@@ -6,9 +6,10 @@ import {
 } from '@pi-deck/protocol/control';
 import type { LaunchCatalog } from '../launch-inspect-ipc.js';
 import { ProjectLaunchBindings, type ProjectLaunchBinding } from './project-launch-bindings.js';
+import { readLaunchBranch, type LaunchBranchContext } from './project-launch-branch.js';
 import type { LaunchDirectory } from './project-launch-files.js';
 import { inspectInWorker } from './project-launch-child.js';
-import { inspectRoute } from './project-model.js';
+import { inspectPreviewRoute, inspectRoute } from './project-model.js';
 import { DeckError } from './store.js';
 import { resolveWorkerEntry } from './supervisor-process.js';
 
@@ -89,7 +90,26 @@ export class ProjectLaunchInspector {
     return { choice, route: actual.route };
   }
 
-  async execute(request: LaunchRequest): Promise<ControlResponse> {
+  async execute(request: LaunchRequest, context: LaunchBranchContext = {}): Promise<ControlResponse> {
+    if (request.type !== 'inspect_project_launch' || request.skip_branch) return this.executeFromCatalog(request);
+    const { project_id: projectId, worktree_id: worktreeId } = request;
+    const { binding, directory } = this.options.bindings.require(projectId);
+    directory.close();
+    const check = () => this.check(projectId, binding);
+    check();
+    const cancel = new AbortController();
+    try {
+      const [response, branch] = await Promise.all([
+        this.executeFromCatalog(request),
+        readLaunchBranch(binding.canonicalPath, this.env, worktreeId, context, cancel.signal, check),
+      ]);
+      check();
+      if (branch && response.status === 'ok' && response.type === 'inspect_project_launch_result') response.result.branch = branch;
+      return response;
+    } finally { cancel.abort(); }
+  }
+
+  private async executeFromCatalog(request: LaunchRequest): Promise<ControlResponse> {
     const projectId = request.project_id;
     const manual = 'provider_selection' in request ? request.provider_selection : undefined;
     const saved = request.type === 'list_project_commands' || manual ? undefined : this.options.bindings.modelDefault(projectId);
@@ -99,7 +119,7 @@ export class ProjectLaunchInspector {
       const { binding, directory } = this.options.bindings.require(projectId);
       directory.close();
       this.check(projectId, binding);
-      const actual = await inspectRoute(this.agentDir, saved.choice);
+      const actual = await inspectPreviewRoute(this.agentDir, saved.choice);
       this.check(projectId, binding);
       selected = actual.selection;
       sameRoute = actual.route === saved.route;
@@ -110,19 +130,22 @@ export class ProjectLaunchInspector {
       target_channel_id: request.channel_id, status: 'ok' as const };
     switch (request.type) {
       case 'inspect_project_launch': {
-        const { default_model, thinking_level, commands, provider_selection } = snapshot.catalog;
+        const { default_model, thinking_level, commands, provider_selection, provider_preview } = snapshot.catalog;
+        const provider = provider_selection ? { provider_selection, ...(provider_preview ? { provider_preview } : {}) } : {};
         if (saved) {
           const choice = saved.choice;
           const model = snapshot.catalog.models.find((m) => m.provider === choice.provider && m.id === choice.modelId);
           const valid = sameRoute && model?.available_thinking_levels.includes(choice.thinkingLevel);
           return { ...common, type: 'inspect_project_launch_result', result: {
-            project_default: choice, provider_selection, has_commands: commands.length > 0,
+            // 已保存的组消失时，不要把活动组的名称或额度选择套到该默认上。
+            project_default: choice, ...(provider_selection?.groupId === choice.groupId ? provider : {}),
+            has_commands: commands.length > 0,
             ...(valid ? { default_model: model, thinking_level: choice.thinkingLevel } : { default_unavailable: true }),
           } };
         }
         return { ...common, type: 'inspect_project_launch_result', result: {
-          ...(provider_selection ? { provider_selection } : {}),
-          ...(default_model ? { default_model } : {}), ...(thinking_level ? { thinking_level } : {}), has_commands: commands.length > 0,
+          ...provider, ...(default_model ? { default_model } : {}),
+          ...(thinking_level ? { thinking_level } : {}), has_commands: commands.length > 0,
         } };
       }
       case 'list_project_models': return this.modelsPage(request, snapshot, common);
