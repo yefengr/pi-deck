@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **275 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **281 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -30,6 +30,7 @@
 | 项目默认保存 | [切换模型后用单星保存](devices/desktop-project-default-saved.png) | [星标确认与恢复的草稿（深色、特大字号）](devices/mobile-project-default-saved.png) |
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
 | 首发附件 | [启动中可逐件移除附件](devices/desktop-first-message-attachments.png) | [窄屏首发附件](devices/mobile-first-message-attachments.png) |
+| 首发状态预览 | [模型、额度与工作区分支](devices/desktop-launch-status.png) · [查看被截断的模型名](devices/desktop-launch-full-name.png) · [发送时保留状态卡](devices/desktop-launch-sending.png) | [发送前的配置与额度](devices/mobile-launch-status.png) · [点按查看完整模型名](devices/mobile-launch-full-name.png) · [首发中重新打开抽屉](devices/mobile-launch-sending.png) |
 | 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
 | 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [会话菜单重命名与置顶](devices/desktop-session-actions-menu.png) | [统一会话列表](devices/mobile-cross-device-navigation.png) |
 | 会话置顶 | [跨电脑置顶与普通会话](devices/desktop-pinned-sessions.png) | [取消置顶菜单](devices/mobile-pinned-sessions.png) |

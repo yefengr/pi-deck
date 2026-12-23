@@ -1,4 +1,4 @@
-import { decodeControlRequest, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectModelChoice, type ProjectSummary, type SlotSummary, type WorktreePage, type WorktreeSummary } from "@pi-deck/protocol/control";
+import { decodeControlRequest, encodeControlResponse, encodeControlEvent, type ProviderQuotaEvent, type ControlRequest, type ControlResponse, type ProjectModelChoice, type ProjectSummary, type SlotSummary, type WorktreePage, type WorktreeSummary } from "@pi-deck/protocol/control";
 import type { DeviceState, Endpoint, OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
 import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { OwnerKeyPair } from "@/lib/pi-deck/types";
@@ -6,7 +6,7 @@ import { makePwaDeviceId, openPwaDatabase, type PwaDeviceRecord } from "@/lib/pw
 import { DEFAULT_RELAY_META_NAME } from "@/lib/pwa/runtime-config";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { DEMO_BASE_MS } from "./shared/demo-data";
-import { replyWithLaunchCatalog } from "./shared/launch-catalog-fixture";
+import { DEMO_LAUNCH_MODEL, replyWithLaunchCatalog } from "./shared/launch-catalog-fixture";
 
 const RELAY_URL = "http://127.0.0.1:8787";
 const CONTROL_RUNTIME = "dc02f351-d63b-4f07-a4b4-0521c09cee00";
@@ -66,6 +66,7 @@ export type RelaySceneOptions = {
   pin?: "waiting";
   allOffline?: boolean;
   projectDefault?: ProjectModelChoice;
+  launchStatus?: boolean;
 };
 export type DeviceSceneHistory = "offline" | "session-actions";
 
@@ -166,6 +167,21 @@ export class DeviceSceneRelay {
       if (!response) return;
       const reply: RouteToOwner = { ...route, target_owner_id: this.ownerId, delivery_id: `delivery_${request.request_id}`, ct: encodeControlResponse(response) };
       this.emit("route", reply);
+      if (this.options.launchStatus && request.type === 'provider_manage' && request.operation.kind === 'quotas'
+        && request.operation.action === 'subscribe') {
+        const { groupId, subscriptionId } = request.operation;
+        const wallet = '74d91006-3fc6-45d3-adc4-7b5a7d308be4';
+        const account = '74d91006-3fc6-45d3-adc4-7b5a7d308be5';
+        const emit = (sequence: number, update: ProviderQuotaEvent['update']) => this.emit('route', { ...reply,
+          delivery_id: `item_${sequence}`, ct: encodeControlEvent({ type: 'provider_quota', control_version: 1,
+            target_channel_id: request.channel_id, project_id: request.project_id, group_id: groupId,
+            subscription_id: subscriptionId, sequence, update }) });
+        emit(1, { kind: 'reset', ids: [wallet, account] });
+        emit(2, { kind: 'item', refreshing: false, entry: { id: wallet, name: '演示项目共享开发账号',
+          value: { kind: 'deepseek', balances: [{ currency: 'CNY', balance: 58.2 }] } } });
+        emit(3, { kind: 'item', refreshing: false, entry: { id: account, name: '演示订阅',
+          value: { kind: 'codex', plan: 'pro', windows: [{ windowSeconds: 604800, remainingPercent: 12 }] } } });
+      }
     });
     return true;
   }
@@ -201,6 +217,9 @@ export class DeviceSceneRelay {
       }
       case "provider_manage": {
         const operation = request.operation;
+        if (this.options.launchStatus && operation.kind === 'quotas') {
+          return { ...ok, type: 'provider_manage_result', result: { quotaSubscriptionId: operation.subscriptionId } };
+        }
         if (!this.options.projectDefault || !primary || request.project_id !== PROJECT.project_id) return;
         if (operation.kind === "save_default") {
           this.projectDefault = operation.choice;
@@ -217,6 +236,15 @@ export class DeviceSceneRelay {
       case "get_operation_result":
         return { ...head, type: "get_operation_result_result", status: "error", error: { code: "not_found" } };
       default: {
+        if (this.options.launchStatus && request.type === 'inspect_project_launch' && primary && request.project_id === PROJECT.project_id) {
+          return { ...ok, type: 'inspect_project_launch_result', result: {
+            provider_selection: { groupId: '147ab83c-9db8-4abd-a6a4-f90cb885929d', revision: 'a'.repeat(64) },
+            provider_preview: { groupName: '跨平台客户端日常开发与联调', imageAccount: '设计系统图片生成演示账号' },
+            default_model: { ...DEMO_LAUNCH_MODEL, provider: 'pm', name: 'Atlas Pro · Extended Context Preview',
+              channel: { kind: 'codex', name: '演示订阅' } },
+            thinking_level: 'medium', branch: 'feat/demo-workspace-session-configuration-preview', has_commands: true,
+          } };
+        }
         const projects = !primary ? [STUDIO_PROJECT] : this.options.projects === "paged" ? [PROJECT, ...MORE_PROJECTS]
           : this.options.projects ? [] : [PROJECT];
         return replyWithLaunchCatalog(request, projects.map(({ project_id }) => project_id),

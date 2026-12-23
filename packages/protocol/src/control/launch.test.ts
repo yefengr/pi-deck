@@ -56,6 +56,26 @@ const route = (reply: ControlResponse): RouteToOwner => ({
   delivery_id: "d".repeat(96),
 });
 
+test("launch preview carries only display labels and the selected workspace branch", () => {
+  const request = { ...requestHead, type: 'inspect_project_launch', project_id: uuid, worktree_id: 'a'.repeat(64) } as const;
+  expect(decodeControlRequest(encodeControlRequest(request))).toEqual(request);
+  expect(controlRequestSchema.safeParse({ ...request, worktree_id: '/private/repo' }).success).toBe(false);
+  const provider_selection = { groupId: uuid, revision: 'b'.repeat(64) };
+  const provider_preview = { groupName: 'Team', imageAccount: 'Images' };
+  const current = { ...model, provider: 'pm', channel: { name: 'Demo', kind: 'codex' as const } };
+  const result = { provider_selection, provider_preview, default_model: current, branch: 'feat/new-session', has_commands: false };
+  const reply = { ...responseHead, type: 'inspect_project_launch_result', result } as const;
+  for (const frame of [reply, response([current])]) {
+    expect(controlResponseFitsRelayFrame(frame)).toBe(true);
+    expect(decodeControlResponse(encodeControlResponse(frame))).toEqual(frame);
+  }
+  for (const invalid of [{ branch: '/private/path' }, { branch: 'x'.repeat(257) },
+    { provider_preview: { ...provider_preview, stale: false } }, { provider_preview: { ...provider_preview, groupName: '/tmp' } },
+    { default_model: { ...current, channel: { ...current.channel, apiKey: 'invalid' } } }]) {
+    expect(controlResponseSchema.safeParse({ ...reply, result: { ...result, ...invalid } }).success).toBe(false);
+  }
+});
+
 test("slot names and creation timestamps are safe and a full page stays within the Relay frame budget", () => {
   const next_cursor = `p:${Number.MAX_SAFE_INTEGER}:${uuid}`;
   const result = (session_name: string, created_at = Number.MAX_SAFE_INTEGER) => ({

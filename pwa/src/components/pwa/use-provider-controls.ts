@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
+  LaunchWireModel,
   ProjectModelChoice,
   ProviderBinding,
   ProviderOperation,
@@ -8,7 +9,7 @@ import type {
 } from '@pi-deck/protocol/control';
 import type { ControlClient } from '@/lib/control/control-client';
 import { useI18n } from '@/lib/i18n';
-import type { ProviderQuotaSource } from './provider-quota';
+
 
 type Model = { provider: string; id: string };
 type Options = {
@@ -18,12 +19,15 @@ type Options = {
   model?: Model | null;
   binding?: ProviderBinding;
   live: boolean;
-  version: number;
   saved: (choice: ProjectModelChoice, revision: string) => void;
   updated: (snapshot: ProviderSnapshot) => void;
   apply: (selection: ProviderSelection) => Promise<ProviderBinding | undefined>;
   notify: (text: string) => void;
 };
+
+export function channelLabel({ kind, name }: NonNullable<LaunchWireModel['channel']>, en: boolean) {
+  return `${kind === 'api_key' ? 'API Key' : en ? 'Codex subscription' : 'Codex 订阅'} · ${name}`;
+}
 
 // 配置只用来补充与实际绑定一致的渠道类型，不能覆盖 Worker 返回的账号、失效状态或未选择状态。
 function routeLabel(
@@ -40,10 +44,10 @@ function routeLabel(
     ? snapshot?.providers.find((item) => item.id === route.providerId)?.name
     : snapshot?.codexAccounts.find((item) => item.id === route?.accountId)?.name;
   if (!route || !name || (binding && name !== binding.channel)) return binding?.channel;
-  return `${route.providerId ? 'API Key' : en ? 'Codex subscription' : 'Codex 订阅'} · ${name}`;
+  return channelLabel({ kind: route.providerId ? 'api_key' : 'codex', name }, en);
 }
 
-export function useProviderControls({ scope, project, client, model, binding, live, version, saved, updated, apply, notify }: Options) {
+export function useProviderControls({ scope, project, client, model, binding, live, saved, updated, apply, notify }: Options) {
   const { locale } = useI18n();
   const en = locale === 'en';
   const unavailable = en ? 'Select an online computer and project' : '请选择在线电脑与项目';
@@ -75,10 +79,6 @@ export function useProviderControls({ scope, project, client, model, binding, li
     if (op.kind !== 'read' && 'snapshot' in result) updated(result.snapshot);
     return result;
   }
-  const quotaSource = useMemo<ProviderQuotaSource | undefined>(() => live && project && client ? {
-    scope: JSON.stringify([scope, version, client.channelId]),
-    subscribe: (groupId, onUpdate, onError) => client.subscribeProviderQuota(project, groupId, onUpdate, onError),
-  } : undefined, [scope, live, version, project, client]);
   async function saveDefault(choice: ProjectModelChoice, revision: string) {
     try {
       const result = await request({ kind: 'save_default', choice, revision });
@@ -106,5 +106,5 @@ export function useProviderControls({ scope, project, client, model, binding, li
   }
   const current = snapshot?.groups.find((item) => item.id === binding?.groupId);
   const channel = live && binding ? routeLabel(current, snapshot, model, en, binding) : undefined;
-  return { scope, read, select, execute, unavailable, binding, channel, saveDefault, quotaSource };
+  return { scope, read, select, execute, unavailable, binding, channel, saveDefault };
 }

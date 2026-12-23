@@ -24,7 +24,8 @@ import { TimelineHistoryPager } from './timeline/history.js';
 import { TimelineRequestScope } from './timeline/request_scope.js';
 import { TimelineRuntime, type Correlation, type TimelineStarted } from './timeline/runtime.js';
 import { managers, sessionBuses } from './runtime.js';
-import { SessionStatusExtensions, readSessionStatus, readStatusBranch } from './timeline/session-status-data.js';
+import { SessionStatusExtensions, readSessionStatus } from './timeline/session-status-data.js';
+import { readStatusBranch } from '../status-branch.js';
 import { SessionStatusService, type StatusBinding } from './timeline/session-status-service.js';
 import { liveToolPreview } from './timeline/tool_detail_source.js';
 

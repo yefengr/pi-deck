@@ -48,6 +48,10 @@ describe("launch configuration readback", () => {
     expect(confirmedLaunchConfig(config, modelsList({ provider_binding: { ...binding, stale: true } }), "high")).toBeNull();
   });
 
+  test("does not treat an unrelated frame as confirmation even without expected values", () => {
+    expect(confirmedLaunchConfig({ expectedModel: null, overrides: {} }, { ...reply, type: "pong" }, null)).toBeNull();
+  });
+
   test("can verify an explicit group even when no model was selected", () => {
     expect(confirmedLaunchConfig({ expectedModel: null, overrides: {} }, modelsList({ current: undefined }), null, "group")).not.toBeNull();
     expect(confirmedLaunchConfig({ expectedModel: null, overrides: {} }, modelsList({ current: undefined, provider_binding: undefined }), null, null)).not.toBeNull();

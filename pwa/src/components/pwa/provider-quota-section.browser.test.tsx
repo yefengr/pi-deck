@@ -141,7 +141,9 @@ for (const language of ["en", "zh"] as const) {
     await toggle.click();
     expect(detailsFold).toHaveAttribute("inert");
     await expect.poll(() => detailsFold.getBoundingClientRect().height).toBe(0);
-    await expect.element(screen.getByText(zh ? "Studio · 5 小时剩余 16%；每周剩余 8%" : "Studio · 5 hours: 16% left; Weekly: 8% left", { exact: true })).toBeVisible();
+    const studioAlert = document.querySelector(".pwa-provider-quota-alert")!;
+    expect(studioAlert).toBeVisible();
+    expect(studioAlert.textContent).toBe(zh ? "Studio · 5 小时剩余 16%；每周剩余 8%" : "Studio · 5 hours: 16% left; Weekly: 8% left");
     expect(alerts()).toEqual(zh ? ["Studio · 5 小时剩余 16%；每周剩余 8%", "Atlas · 每周剩余 11%"]
       : ["Studio · 5 hours: 16% left; Weekly: 8% left", "Atlas · Weekly: 11% left"]);
     expect(alertsFold).not.toHaveAttribute("inert");
@@ -194,6 +196,26 @@ test("shows pending rows in reset order and keeps the fast result while the slow
   source.item(codex);
   await expect.element(screen.getByText("5 hours")).toBeVisible();
   await expect.element(screen.getByText("Checking quotas…")).not.toBeInTheDocument();
+});
+
+test("the first balance keeps its currency without inflating its row or letting refresh cover the next account", async () => {
+  const accountName = "Synthetic finance wallet with a very long account name";
+  const source = quotaFixture([entry(21, accountName, { kind: "deepseek", balances: [{ currency: "CNY", balance: 58.2 }] }), codex]);
+  const screen = await renderPwa(<div style={{ width: 222 }}><ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active /></div>);
+  const account = screen.getByRole("button", { name: accountName, exact: true });
+  await expect.element(account).toBeVisible();
+  const refresh = screen.getByRole("button", { name: "Refresh quotas" }).element();
+  const box = refresh.getBoundingClientRect();
+  const balance = screen.getByText("58.20 CNY", { exact: true }).element();
+  const [first, next] = items().map(item => item.getBoundingClientRect());
+  expect(balance.getBoundingClientRect().right).toBeLessThan(box.left);
+  expect(balance.scrollWidth).toBeLessThanOrEqual(balance.clientWidth);
+  expect(first.height).toBeCloseTo(parseFloat(getComputedStyle(balance).lineHeight), 0);
+  expect(next.top - first.bottom).toBe(4);
+  expect(next.top).toBeGreaterThanOrEqual(box.bottom);
+  await account.click();
+  await expect.element(screen.getByRole("tooltip")).toHaveTextContent(accountName);
+  expect(source.refresh).not.toHaveBeenCalled();
 });
 
 test("desktop collapse releases filling without interrupting first results", async () => {

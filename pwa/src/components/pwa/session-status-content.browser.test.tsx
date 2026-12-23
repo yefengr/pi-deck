@@ -7,7 +7,7 @@ import { page } from "vitest/browser";
 import type { SessionStatus } from "@pi-deck/protocol/session";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
 import type { TimelineSessionDetails } from "@/lib/pwa/timeline-store";
-import { SessionStatusContent, type SessionStatusProps } from "./session-status";
+import { SessionStatusContent, sessionContextGauge, type SessionStatusProps } from "./session-status";
 import { PwaUiProvider } from "./pwa-ui-provider";
 
 type Extension = SessionStatus["extensions"][number];
@@ -17,7 +17,7 @@ const view = (extensions: Extension[] = [], level: "normal" | "high" = "normal")
   usage: { input: 1_200_000, output: 48_000, cache_read: 840_000, cache_write: 120_000, cost: 1.284, cache_hit_rate_session: 87.5, cache_hit_rate_latest: 92.4 },
   branch: "bugfix/261117-mobile-navigation-focus", extensions,
 } });
-const base = { title: "修复触屏导航焦点圈并恢复键盘焦点提示", deviceName: "MacBook Pro", cwd: "/workspace/pi-deck" };
+const base = { title: "修复触屏导航焦点圈并恢复键盘焦点提示", deviceName: "MacBook Pro" };
 const rect = (element: Element) => element.getBoundingClientRect();
 const statusRow = (text: string) => [...document.querySelectorAll<HTMLElement>(".pwa-session-status-row")].find(row => row.textContent?.includes(text))!;
 
@@ -35,7 +35,7 @@ for (const width of [390, 1280]) {
     await page.viewport(width, 900);
     const subscribe = vi.fn();
     const screen = await renderPwa(<SessionStatusContent status={{ ...base,
-      view: { kind: "offline" }, notice: "disconnected", saved: recordedDetails(),
+      view: { kind: "offline" }, saved: recordedDetails(),
       providerBinding: { groupId: "old", groupName: "Old provider group", stale: false },
       providerChannel: "Old channel", quotaSource: { scope: "old", subscribe },
     }} />);
@@ -64,7 +64,8 @@ for (const width of [390, 1280]) {
     await expect.element(screen.getByText("high", { exact: true })).toBeVisible();
     expect(document.querySelector("time")).toBeNull();
     expect(document.body.innerText).not.toMatch(/\$0\.000|0\.0%|Not recorded|Status updated/);
-    expect([...document.querySelectorAll(".pwa-status-toggle")].map(node => node.textContent)).toEqual(["ModelLegacy model"]);
+    expect(document.querySelectorAll(".pwa-status-toggle")).toHaveLength(1);
+    await expect.element(screen.getByRole("button", { name: "Model Legacy model" })).toBeVisible();
     expect([...document.querySelectorAll("dd")].map(node => node.textContent)).toEqual(["high"]);
   });
 
@@ -97,7 +98,7 @@ test("ready values do not borrow missing model or thinking fields from saved val
 
 test("loading and failed subscriptions keep the same saved values and disclosure choices", async () => {
   const content = (kind: "loading" | "unavailable") => <PwaUiProvider><div className="pwa-root">
-    <SessionStatusContent status={{ ...base, preparing: true, view: { kind }, saved: recordedDetails() }} />
+    <SessionStatusContent status={{ ...base, view: { kind }, saved: recordedDetails() }} />
   </div></PwaUiProvider>;
   const screen = await render(content("loading"));
   await expect.element(screen.getByText("Getting status…")).not.toBeInTheDocument();
@@ -219,7 +220,7 @@ test("context reminder uses the washed pill and only appears above the threshold
 test("desktop folds independently and keeps choices, not values, through a session handoff", async () => {
   setLanguagePreference("zh");
   const session = { ...base, view: view(), providerBinding: { groupId: "a", groupName: "开发", stale: false }, providerModel: "Atlas" };
-  const content = (status: SessionStatusProps | "offline") => <PwaUiProvider><div className="pwa-root" style={{ width: 222 }}>
+  const content = (status?: SessionStatusProps) => <PwaUiProvider><div className="pwa-root" style={{ width: 222 }}>
     <SessionStatusContent status={status} />
   </div></PwaUiProvider>;
   const screen = await render(content(session));
@@ -243,7 +244,7 @@ test("desktop folds independently and keeps choices, not values, through a sessi
   expect(disclosure()).toEqual([["false", true], ["true", false], ["false", true]]);
   await expect.element(screen.getByText("Atlas")).toBeVisible();
   await expect.element(screen.getByText("42.0%")).toBeVisible();
-  await screen.rerender(content("offline"));
+  await screen.rerender(content());
   expect(document.body.textContent).not.toContain("Atlas");
   await screen.rerender(content({ ...session, view: { kind: "loading" } }));
   expect(toggles()).toHaveLength(0);
@@ -253,7 +254,7 @@ test("desktop folds independently and keeps choices, not values, through a sessi
   await expect.element(screen.getByText("偏高")).toBeVisible();
   await usage.click();
   expect(disclosure()).toEqual([["false", true], ["false", true], ["false", true]]);
-  await expect.element(screen.getByText("bugfix/261117-mobile-navigation-focus")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "bugfix/261117-mobile-navigation-focus" })).toBeVisible();
 });
 
 test("a new session shows zero cost and counts without inventing cache hit rates", async () => {
@@ -289,7 +290,7 @@ test("narrow status uses the same disclosure structure and order as the desktop 
 });
 
 test("missing status only shows the wrapping known name and muted computer", async () => {
-  await renderPwa(<div style={{ width: 248 }}><SessionStatusContent status={{ ...base, title: `${base.title}，并确认移动端长标题完整换行显示`, view: { kind: "offline" }, notice: "disconnected" }} /></div>);
+  await renderPwa(<div style={{ width: 248 }}><SessionStatusContent status={{ ...base, title: `${base.title}，并确认移动端长标题完整换行显示`, view: { kind: "offline" } }} /></div>);
   await expect.poll(() => Boolean(document.querySelector(".pwa-session-status-name"))).toBe(true);
   const name = document.querySelector<HTMLElement>(".pwa-session-status-name")!;
   const device = name.parentElement!.querySelector<HTMLElement>(".pwa-session-status-meta")!;
@@ -314,6 +315,44 @@ test("launch preview uses the model group without making up other fields or a ti
   expect(document.getElementById(model.element().getAttribute("aria-controls")!)?.hasAttribute("inert")).toBe(true);
 });
 
+test("preview alone owns provisional values and the same quota subtree survives actual binding", async () => {
+  const wallet: ProviderQuota = { id: "demo", name: "Quota wallet", value: { kind: "deepseek", balances: [{ currency: "USD", balance: 19 }] } };
+  const close = vi.fn();
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>((_group, deliver) => {
+    deliver({ kind: "reset", ids: [wallet.id] });
+    deliver({ kind: "item", entry: wallet, refreshing: false });
+    return { close, refresh: async () => {} };
+  });
+  const preview: SessionStatusProps = { ...base, view: { kind: "loading" }, saved: recordedDetails(),
+    preview: { model: "Draft model", thinking: "medium", groupName: "Draft group", channel: "Draft channel", imageAccount: "Draft image", branch: "draft-branch", quotaGroupId: "current" },
+    providerBinding: { groupId: "old", groupName: "Old group", stale: true }, quotaSource: { scope: "client", subscribe },
+  };
+  const content = (status: SessionStatusProps) => <PwaUiProvider><div className="pwa-root"><SessionStatusContent status={status} /></div></PwaUiProvider>;
+  const screen = await render(content(preview));
+  expect(sessionContextGauge(preview).label).toBeUndefined();
+  await expect.element(screen.getByText("Draft image")).toBeVisible();
+  await expect.element(screen.getByText("draft-branch")).toBeVisible();
+  expect(document.body.innerText).not.toMatch(/Atlas saved|Old group|xhigh|Binding expired|42\.0%/);
+  const quota = screen.getByRole("region", { name: "Provider quotas" });
+  const refresh = quota.getByRole("button", { name: "Refresh quotas" });
+  await expect.element(refresh).not.toBeDisabled();
+  const quotaNode = quota.element();
+  const button = refresh.element() as HTMLButtonElement;
+  button.focus();
+  const ready = view();
+  if (ready.kind !== "ready") throw new Error("Expected ready fixture");
+  await screen.rerender(content({ ...preview, view: { ...ready, updatedAt: savedAt },
+    providerBinding: { groupId: "current", groupName: "Bound group", stale: false }, providerModel: "Actual model",
+  }));
+  await expect.element(screen.getByText("Bound group")).toBeVisible();
+  await expect.element(screen.getByText("42.0%")).toBeVisible();
+  expect(quota.element()).toBe(quotaNode);
+  expect(document.activeElement).toBe(button);
+  expect(subscribe.mock.calls.map(([group]) => group)).toEqual(["current"]);
+  expect(close).not.toHaveBeenCalled();
+  expect(document.body.innerText).not.toMatch(/Draft model|Draft group|Draft channel|Draft image|draft-branch|medium/);
+});
+
 test("Chinese confirmation time is the last line with full month and day, and no prefix or tooltip", async () => {
   setLanguagePreference("zh");
   const statusView = view();
@@ -325,8 +364,9 @@ test("Chinese confirmation time is the last line with full month and day, and no
   expect(time.textContent).toBe("12月23日 13:25");
   expect(time.closest("[title]")).toBeNull();
   expect(time.parentElement?.textContent).toBe(time.textContent);
-  expect(time.parentElement?.previousElementSibling?.classList.contains("pwa-session-status-branch-row")).toBe(true);
-  expect(time.parentElement?.nextElementSibling).toBeNull();
+  const confirmation = time.closest(".pwa-collapse");
+  expect(confirmation?.previousElementSibling?.classList.contains("pwa-session-status-branch-row")).toBe(true);
+  expect(confirmation?.nextElementSibling).toBeNull();
 });
 
 test("extension values share the row when they fit and move whole to a left-aligned second line when they do not", async () => {

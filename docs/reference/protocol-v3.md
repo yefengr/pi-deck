@@ -84,8 +84,8 @@ JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝
 | `list_projects` | `cursor?` | `{items:[{project_id,name}],next_cursor?}` |
 | `list_slots` | `cursor?` 或 `slot_ids?` | `{items:[Slot],next_cursor?}` |
 | `set_session_pin` | `slot_id,session_id,pinned:boolean` | `{slot_id,session_id,pinned_at?}` |
-| `inspect_project_launch` | `project_id` | `{default_model?:LaunchWireModel,thinking_level?:ThinkingLevel,has_commands:boolean}` |
-| `list_project_models` | `project_id,cursor?` | `{items:LaunchWireModel[],next_cursor?}` |
+| `inspect_project_launch` | `project_id,provider_selection?,worktree_id?,skip_branch?:true` | `{default_model?:LaunchWireModel,thinking_level?:ThinkingLevel,has_commands:boolean,project_default?,default_unavailable?,provider_selection?,provider_preview?,branch?}` |
+| `list_project_models` | `project_id,cursor?,provider_selection?` | `{items:LaunchWireModel[],next_cursor?,provider_selection?}` |
 | `list_project_commands` | `project_id` | `{commands:LaunchWireCommand[],truncated:boolean}` |
 | `list_worktrees` | `project_id,cursor?` | `{items:WorktreeSummary[],next_cursor?,setup_hook_blob_id?}` |
 | `create_worktree` | `project_id,worktree:WorktreeCreate` | `WorktreeSummary` |
@@ -159,7 +159,9 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 
 三个启动查询及其 `_result` 成功／失败变体均拒绝未知字段，沿用共用请求、响应头和错误码。
 
-- `LaunchWireModel` 为 `{id,name,provider,reasoning,context_window,vision,available_thinking_levels,thinking_level}`。`id`、`name` 最多 256 个 UTF-16 码元，`provider` 最多 128 个；`id`、`provider` 非空。三者拒绝 C0／DEL／C1 控制字符和本机绝对路径，保留正常的 `provider/model` 身份。`reasoning`、`context_window`、`vision` 与 Session `WireModel` 相同，分别为布尔值、有限非负整数、布尔值。
+- `inspect_project_launch` 默认读取已授权项目主工作区的 Git 分支；提供 `worktree_id` 时只查对应受管工作树，不接收本机路径。`branch` 非空且最多 256 个 UTF-16 码元，分离 HEAD 使用 `detached`。目标不可信、非仓库、读取失败或超时均省略，不回退主工作区。同一工作区只更新配置可传 `skip_branch:true`，此时不查询、不返回分支。
+- `provider_preview?:{groupName,imageAccount?}` 仅描述同一配置版本的分组及独立生图账号。默认模型与分页模型各自可带 `channel?:{kind:"api_key"|"codex",name}`，只描述该模型在该组的配置渠道。缺失即未知；展示名不代表 Session `provider_binding`，不提供凭据、服务地址、额度或调用授权。
+- `LaunchWireModel` 为 `{id,name,provider,reasoning,context_window,vision,available_thinking_levels,thinking_level,channel?}`。`id`、`name` 最多 256 个 UTF-16 码元，`provider` 最多 128 个；`id`、`provider` 非空。三者拒绝 C0／DEL／C1 控制字符和本机绝对路径，保留正常的 `provider/model` 身份。`reasoning`、`context_window`、`vision` 与 Session `WireModel` 相同，分别为布尔值、有限非负整数、布尔值。
 - `ThinkingLevel` 沿用 Session 的 `off|minimal|low|medium|high|xhigh|max`。`available_thinking_levels` 非空且无重复；模型的 `thinking_level` 是基准档位，必须属于该数组。检查结果的 `default_model` 和 `thinking_level` 均可省略，不以假模型填补未配置值。
 - 模型列表的 `cursor`／`next_cursor` 是 `[A-Za-z0-9_:-]{1,96}` token。schema 允许最多 4096 项，不采用固定 32 项页；实际页长还须满足完整 Relay 下行帧预算。
 - `LaunchWireCommand` 为 `{name,source}`；`name` 沿用 Session `commandName` 安全规则并进一步拒绝本机路径（非空、最多 128 个 UTF-16 码元，拒绝 `/`、`\`、空白和 C0／DEL／C1），`source` 仅限 `skill|prompt`。`commands` 最多 `MAX_LAUNCH_COMMANDS=256` 项，`truncated` 必填。

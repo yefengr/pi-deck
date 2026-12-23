@@ -283,14 +283,16 @@ export class ControlClient {
     };
   }
 
-  async inspectProjectLaunch(projectId: string,provider_selection?:import("@pi-deck/protocol/control").ProviderSelection): Promise<OkResult<"inspect_project_launch_result">> {
+  async inspectProjectLaunch(projectId: string, provider_selection?: import("@pi-deck/protocol/control").ProviderSelection,
+    worktreeId?: string, skipBranch = false): Promise<OkResult<"inspect_project_launch_result">> {
     const response = await this.send(
       {
-        type: "inspect_project_launch", provider_selection,
+        type: "inspect_project_launch", provider_selection, ...(skipBranch && { skip_branch: true }),
         control_version: CONTROL_VERSION,
         request_id: newToken("request"),
         channel_id: this.channelIdValue,
         project_id: assertUuid(projectId, "projectId"),
+        ...(worktreeId === undefined ? {} : { worktree_id: worktreeId }),
       },
       "inspect_project_launch_result",
     );

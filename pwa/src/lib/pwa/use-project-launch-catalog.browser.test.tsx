@@ -5,6 +5,7 @@ import type { LaunchWireModel } from "@pi-deck/protocol/control";
 import { ControlClient, ControlResponseError } from "../control/control-client";
 import { previewKey, storePreview, useProjectLaunchCatalog } from "./use-project-launch-catalog";
 import { draftChoice, savedPreview, switchLevel } from './project-model-choice';
+import { getPwaDatabase } from './db';
 
 type Catalog = ReturnType<typeof useProjectLaunchCatalog>;
 type Scope = Parameters<typeof useProjectLaunchCatalog>[0];
@@ -19,6 +20,8 @@ const scope = {
 const otherProject = { ...scope, projectId: "00000000-0000-4000-8000-000000000003" };
 const nextRuntime = { ...scope, controlRuntimeId: "00000000-0000-4000-8000-000000000004" };
 const nextCursor = "catalog_v1:next";
+const group = { groupId: '00000000-0000-4000-8000-000000000005', revision: 'a'.repeat(64) };
+const providerPreview = { groupName: 'Current group', imageAccount: 'Images' };
 
 async function act(change: () => Promise<void>) {
   const env = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -71,13 +74,16 @@ test('缓存只预览相同配对与项目，刷新不覆盖手选，失败不�
   try {
     const app = await mount({ ...scope, pairedAt }, () => client);
     await vi.waitFor(() => expect(app.state()).toMatchObject({ launch: prior, launchStatus: 'loading' }));
-    const chosen = model('manual');
-    const preset = { key, model: chosen, overrides: { model: chosen, thinkingLevel: 'off' as const } };
+    const chosen: LaunchWireModel = { ...model('manual'), provider: 'pm', channel: { kind: 'api_key', name: 'Chosen' } };
+    const preset = { key, model: chosen, selection: group, overrides: { model: chosen, thinkingLevel: 'off' as const } };
     await act(async () => { refresh.resolve({ project_default: saved, default_unavailable: true, has_commands: false }); });
+    expect(draftChoice(app.state().launch, { key, overrides: {} }).invalidDefault).toEqual(saved);
     const actual = draftChoice(app.state().launch, preset);
-    expect(actual.model).toEqual(chosen);
+    expect(actual).toMatchObject({ model: chosen, thinking: 'off', selection: group });
     expect(actual.invalidDefault).toBeUndefined();
-    expect(actual.start).toEqual({ model_choice: { ...saved, modelId: chosen.id, thinkingLevel: 'off' } });
+    expect(actual.start).toEqual({ model_choice: { groupId: group.groupId, provider: chosen.provider, modelId: chosen.id, thinkingLevel: 'off' },
+      provider_selection: group });
+    await vi.waitFor(async () => expect(await getPwaDatabase().settings.get(key)).toBeUndefined());
     inspect.mockRejectedValue(new Error('offline'));
     for (const target of [{ ...scope, pairedAt: 're-paired' }, { ...otherProject, pairedAt }]) {
       await app.select(target);
@@ -89,21 +95,56 @@ test('缓存只预览相同配对与项目，刷新不覆盖手选，失败不�
   } finally { await storePreview(key, null); }
 });
 
-test('已确认的星标抢先于旧预览，在线会话的真实档位也能直接用于缓存', async () => {
+test('控制端明确拒绝项目授权后不再复用曾缓存的默认', async () => {
+  const pairedAt = 'unauthorized-pairing';
+  const key = previewKey(scope.deviceId, scope.projectId, pairedAt);
+  const { client, inspect } = stubClient();
+  const launch = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
+  const prior = { project_default: { provider: 'test', modelId: 'prior', groupId: null, thinkingLevel: 'medium' as const },
+    default_model: model('prior'), has_commands: false };
+  inspect.mockReturnValueOnce(launch.promise).mockRejectedValueOnce(new Error('offline'));
+  await storePreview(key, prior);
+  try {
+    const app = await mount({ ...scope, pairedAt }, () => client);
+    await vi.waitFor(() => expect(app.state()).toMatchObject({ launch: prior, launchStatus: 'loading' }));
+    await act(async () => { launch.reject(new ControlResponseError('unauthorized', 'not allowed')); });
+    expect(app.state()).toMatchObject({ launch: null, launchStatus: 'error' });
+    await vi.waitFor(async () => expect(await getPwaDatabase().settings.get(key)).toBeUndefined());
+    await app.select({ ...scope, pairedAt, version: 1 });
+    expect(app.state()).toMatchObject({ launch: null, launchStatus: 'error' });
+  } finally { await storePreview(key, null); }
+});
+
+test('保存项目默认只缓存匹配字段，保留本次 Git，旧检查不能倒灌默认', async () => {
+  const pairedAt = 'confirmed-pairing';
+  const key = previewKey(scope.deviceId, scope.projectId, pairedAt);
   const { client, inspect } = stubClient();
   const launch = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
   inspect.mockReturnValueOnce(launch.promise);
-  const app = await mount(scope, () => client);
-  const choice = { provider: 'test', modelId: 'confirmed', groupId: null, thinkingLevel: 'medium' as const };
-  const live = { id: 'confirmed', provider: 'test', name: 'Confirmed', reasoning: true, context_window: 1000, vision: false };
-  expect(savedPreview(choice, 'a'.repeat(64), live, undefined)).toBeUndefined();
-  const saved = savedPreview(choice, 'a'.repeat(64), live, ['off', 'medium'])!;
-  await act(async () => {
-    app.state().confirmPreview(saved);
-    launch.resolve({ default_model: model('old'), has_commands: true });
-  });
-  expect(app.state().launch).toMatchObject({ project_default: choice, default_model: { id: live.id, thinking_level: 'medium' } });
-  expect(draftChoice(app.state().launch, { key: '', overrides: {} }).start).toEqual({ expected_default: choice });
+  const app = await mount({ ...scope, pairedAt, selection: group }, () => client);
+  const choice = { provider: 'pm', modelId: 'confirmed', groupId: group.groupId, thinkingLevel: 'medium' as const };
+  const channel = { kind: 'codex' as const, name: 'Chosen' };
+  const live = { ...model(choice.modelId), provider: 'pm', channel, irrelevant: 'not-in-cache' };
+  expect(savedPreview(choice, group.revision, live, undefined)).toBeUndefined();
+  const saved = savedPreview(choice, group.revision, live, ['off', 'medium'])!;
+  expect(saved.default_model).not.toHaveProperty('irrelevant');
+  try {
+    await act(async () => {
+      app.state().confirmPreview({ ...saved, provider_preview: providerPreview });
+      launch.resolve({ default_model: model('old'), has_commands: true, branch: 'feature/preview' });
+    });
+    expect(app.state().launch).toMatchObject({ project_default: choice, default_model: { id: live.id, thinking_level: 'medium', channel },
+      branch: 'feature/preview', has_commands: true, provider_preview: providerPreview });
+    expect(draftChoice(app.state().launch, { key: '', overrides: {} }).start).toEqual({ expected_default: choice, provider_selection: group });
+    const revisedChoice = { ...choice, thinkingLevel: 'off' as const };
+    const revised = savedPreview(revisedChoice, group.revision, live, ['off', 'medium'])!;
+    await act(async () => { app.state().confirmPreview(revised); });
+    expect(app.state().launch).toMatchObject({ project_default: revisedChoice, branch: 'feature/preview', provider_preview: providerPreview });
+    const cachedEntry = await getPwaDatabase().settings.get(key);
+    expect(cachedEntry).toBeDefined();
+    expect(JSON.parse(cachedEntry!.value)).toEqual({ project_default: revisedChoice, default_model: { ...revised.default_model },
+      has_commands: true, provider_selection: group, provider_preview: providerPreview, thinking_level: 'off' });
+  } finally { await storePreview(key, null); }
 });
 
 test('手选思考档位保留原值，不可用时先向上，再退到最高支持档', () => {
@@ -231,6 +272,58 @@ test("drops late launch, command and continuation replies after switching A to B
     launch: { default_model: model("fresh") }, launchStatus: "ready", models: [], modelsStatus: "idle", modelsHasMore: false,
     commands: [], commandsStatus: "idle", commandsTruncated: false,
   });
+});
+
+test('同工作区切组不重读 Git，请求期间仅沿用分支，不沿用旧组或渠道', async () => {
+  const { client, inspect } = stubClient();
+  const workspace = { ...scope, worktreeId: '2'.repeat(64) };
+  const delayed = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
+  inspect.mockResolvedValueOnce({ branch: 'topic', has_commands: false, provider_preview: { groupName: 'Old' } })
+    .mockReturnValueOnce(delayed.promise);
+  const app = await mount(workspace, () => client);
+  await app.select({ ...workspace, selection: group });
+  expect(inspect).toHaveBeenLastCalledWith(scope.projectId, group, workspace.worktreeId, true);
+  expect(app.state().launch).toEqual({ branch: 'topic' });
+  await act(async () => delayed.resolve({ has_commands: false, provider_selection: group, provider_preview: providerPreview }));
+  expect(app.state().launch).toMatchObject({ branch: 'topic', provider_preview: providerPreview });
+});
+
+test('切换工作树立即隔离分支和请求，旧确认不能覆盖当前目录或缓存', async () => {
+  const pairedAt = 'worktree-pairing';
+  const main = { ...scope, pairedAt };
+  const first = { ...main, worktreeId: '1'.repeat(64) };
+  const second = { ...main, worktreeId: '2'.repeat(64) };
+  const key = previewKey(scope.deviceId, scope.projectId, pairedAt);
+  const { client, inspect, models, commands } = stubClient();
+  const delayed = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
+  const choice = { provider: 'pm', modelId: 'chosen', groupId: group.groupId, thinkingLevel: 'medium' as const };
+  const saved = { project_default: choice, default_model: { ...model(choice.modelId), provider: 'pm',
+    channel: { kind: 'api_key' as const, name: 'Team key' } }, provider_selection: group, provider_preview: providerPreview,
+    thinking_level: choice.thinkingLevel, has_commands: false };
+  inspect.mockResolvedValueOnce({ ...saved, branch: 'main' }).mockReturnValueOnce(delayed.promise)
+    .mockResolvedValueOnce({ ...saved, branch: 'feature/second' }).mockRejectedValueOnce(new Error('offline'));
+  try {
+    const app = await mount(main, () => client);
+    expect(app.state().launch?.branch).toBe('main');
+    await app.select(first);
+    const old = app.state();
+    expect(old.launchStatus).toBe('loading');
+    expect(old.launch?.branch).toBeUndefined();
+    await app.select(second);
+    await act(async () => {
+      old.confirmPreview({ ...saved, provider_preview: { groupName: 'Obsolete' } });
+      delayed.resolve({ ...saved, branch: 'obsolete', provider_preview: { groupName: 'Obsolete' } });
+    });
+    expect(app.state().selectionSeq).toBeGreaterThan(old.selectionSeq);
+    expect(app.state().launch).toMatchObject({ ...saved, branch: 'feature/second' });
+    await app.select({ ...first, version: 1 });
+    await vi.waitFor(() => expect(app.state()).toMatchObject({ launch: saved, launchStatus: 'error' }));
+    expect(app.state().launch?.branch).toBeUndefined();
+    expect(inspect.mock.calls).toEqual([[scope.projectId], [scope.projectId, undefined, first.worktreeId],
+      [scope.projectId, undefined, second.worktreeId], [scope.projectId, undefined, first.worktreeId]]);
+    expect(models).not.toHaveBeenCalled();
+    expect(commands).not.toHaveBeenCalled();
+  } finally { await storePreview(key, null); }
 });
 
 test("uses the actual client identity, does not restart an obsolete cursor, and clears caches on disconnect", async () => {

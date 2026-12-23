@@ -192,7 +192,8 @@ test('30秒 TTL、三个请求共享缓存、并发去重与失败可重试', as
 test('多字节和 JSON 转义的模型按完整 relayToOwner 真实字节动态分页，身份不截短', async (t) => {
   const f = setup(t);
   const models = Array.from({ length: 230 }, (_, index) => model(`${index}-` + '模x\\y"'.repeat(48), {
-    provider: '供x\\y"'.repeat(24), name: '名x\\y"'.repeat(48),
+    provider: 'pm', name: '名x\\y"'.repeat(48),
+    channel: { kind: index % 2 ? 'api_key' : 'codex', name: '渠道"'.repeat(38) },
   }));
   let current = models;
   let clock = 0;

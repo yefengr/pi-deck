@@ -198,6 +198,51 @@ for (const layout of ["desktop", "mobile"] as const) {
   });
 }
 
+for (const layout of ['desktop', 'mobile'] as const) {
+  sceneTest(layout, '新会话核对长名称、额度和分支，发送期间保持预览', async () => {
+    const mobile = layout === 'mobile';
+    const relay = await mountApp(layout, { launchStatus: true, start: 'waiting', dark: mobile });
+    relay.publishDiscovery();
+    await page.getByTestId('chat-target-computer').click();
+    await page.getByTestId('chat-computer').filter({ hasText: DEMO_MAC.nickname! }).click();
+    const open = async () => {
+      if (mobile) await page.getByRole('button', { name: copy.sessionStatus.title, exact: true }).click();
+      const status = page.getByRole(mobile ? 'dialog' : 'complementary', { name: copy.sessionStatus.title });
+      await expect.element(status.getByText(/58\.20 CNY/)).toBeVisible();
+      await expect.element(status.getByText('Codex · pro')).toBeVisible();
+      expect(status.element().querySelector('time')).toBeNull();
+      return status;
+    };
+    const status = await open();
+    const model = status.getByText('Atlas Pro · Extended Context Preview', { exact: true });
+    await expect.element(model).toHaveAttribute('data-cut');
+    noStartOrResume(relay);
+    if (mobile) await captureScene('mobile-launch-status', { settleSelector: '.pwa-session-status-drawer' });
+    else await captureScene('desktop-launch-status');
+    await model.click();
+    await expect.element(page.getByRole('tooltip')).toBeVisible();
+    if (mobile) {
+      const head = status.element().querySelector('.pwa-session-status-head')!;
+      await expect.poll(() => page.getByRole('tooltip').element().getBoundingClientRect().top)
+        .toBeGreaterThanOrEqual(head.getBoundingClientRect().bottom);
+      await captureScene('mobile-launch-full-name');
+    } else await captureScene('desktop-launch-full-name');
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument();
+    await expect.element(status).toBeVisible();
+    if (mobile) {
+      await userEvent.keyboard('{Escape}');
+      await expect.element(status).not.toBeInTheDocument();
+    }
+    await page.getByTestId('chat-first-input').fill('请检查组件目录，列出需要补充的交互状态。');
+    await page.getByTestId('chat-first-send').click();
+    await expect.poll(() => relay.requests.filter(request => request.type === 'start_slot')).toHaveLength(1);
+    await open();
+    if (mobile) await captureScene('mobile-launch-sending', { settleSelector: '.pwa-session-status-drawer' });
+    else await captureScene('desktop-launch-sending');
+  });
+}
+
 async function sendDemoFirstMessage(layout: SceneLayout, start: RelaySceneOptions["start"], withFiles = false) {
   const relay = await mountApp(layout, { start });
   relay.publishDiscovery();

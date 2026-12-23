@@ -1,8 +1,9 @@
 import type { ProviderBinding } from "@pi-deck/protocol/control";
 import type { SessionStatus } from "@pi-deck/protocol/session";
 import { GitBranch } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { StatusFold } from "./status-fold";
+import { StatusName } from "./status-name";
 import { useWorkspaceTimelineEntry } from "./use-timeline-enter-fade";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
 import type { TimelineSessionDetails } from "@/lib/pwa/timeline-store";
@@ -12,33 +13,40 @@ import { ProviderQuotaSection } from "./provider-quota-section";
 import { useProviderQuotaCardVisibility, type ProviderQuotaSource } from "./provider-quota";
 
 export type SessionStatusProps = {
-  view: SessionStatusView; saved?: TimelineSessionDetails; notice?: StatusCardNotice; preparing?: boolean;
-  title: string; deviceName?: string | null; cwd?: string | null; worktree?: string;
+  view: SessionStatusView; saved?: TimelineSessionDetails;
+  title: string; deviceName?: string | null;
   providerBinding?: ProviderBinding; providerModel?: string; providerChannel?: string; quotaSource?: ProviderQuotaSource;
-  identity?: string; preview?: { model?: string; thinking?: string };
+  identity?: string;
+  preview?: { model?: string; thinking?: string; groupName?: string; channel?: string; imageAccount?: string; branch?: string; quotaGroupId?: string };
 };
-
-export type StatusCardNotice = "unselected" | "newSession" | "offline" | "disconnected" | "unavailable";
 export type StatusCardMotion = { ref: RefObject<HTMLDivElement | null>; switching: boolean; generation: number; offlineKey: string | null };
 
-export function SessionStatusCard({ status, motion, yielding = false }: { status?: SessionStatusProps | StatusCardNotice; motion?: StatusCardMotion; yielding?: boolean }) {
+export function SessionStatusCard({ status, reserveEmpty = false, motion, yielding = false, disclosure }: {
+  status?: SessionStatusProps; reserveEmpty?: boolean; motion?: StatusCardMotion; yielding?: boolean; disclosure?: StatusDisclosure;
+}) {
   const { t } = useI18n();
-  const presence = usePresence(status && !yielding ? true : null, Object.is, { exit: yielding ? "--pwa-duration-sidebar" : "--pwa-duration-fade" });
+  const presence = usePresence((status || reserveEmpty) && !yielding ? true : null, Object.is, { exit: yielding ? "--pwa-duration-sidebar" : "--pwa-duration-fade" });
   const [surface, setSurface] = useState<HTMLElement | null>(null);
   const localRef = useRef<HTMLDivElement>(null);
   const content = motion?.ref ?? localRef;
   const entry = useWorkspaceTimelineEntry(motion?.generation ?? 0, motion?.offlineKey ?? undefined);
   const [filling, setFilling] = useState(false);
-  const session = typeof status === "object" ? status : undefined;
+  const session = status;
+  const source = statusSource(session);
   const kind = session?.view.kind;
   const identity = session ? session.identity ?? motion?.generation ?? session.title : null;
   const sizing = useRef<{ identity: typeof identity; wasReady: boolean; retained: boolean; manual: boolean }>({ identity, wasReady: false, retained: false, manual: false });
-  const quotaVisible = useProviderQuotaCardVisibility(surface, Boolean(session?.quotaSource));
+  const quotaVisible = useProviderQuotaCardVisibility(surface, !presence.leaving && Boolean(session?.quotaSource));
+  const previousSource = useRef(source);
+  const handoffGeneration = useRef<number>(null);
 
-  // 与正文共享代次，但独立消费入场：空的加载状态不占用新数值的淡入。
+  // 预览已占据同一位置：正式数据只展开新增行，不让原有内容再次整体淡入。
   useLayoutEffect(() => {
-    if (content.current && !motion?.switching && kind && kind !== "loading") entry.start(content.current);
-  }, [content, motion?.switching, kind, entry]);
+    if (previousSource.current === "preview" && source === "ready") handoffGeneration.current = entry.generation;
+    previousSource.current = source;
+    if (content.current && !motion?.switching && kind && kind !== "loading" && source !== "preview"
+      && handoffGeneration.current !== entry.generation) entry.start(content.current);
+  }, [content, motion?.switching, kind, source, entry]);
 
   useLayoutEffect(() => {
     const state = sizing.current;
@@ -47,11 +55,12 @@ export function SessionStatusCard({ status, motion, yielding = false }: { status
     state.wasReady = kind === "ready";
   }, [identity, kind]);
 
-  // 内层按内容自然排版，只有同一会话从实时状态回落时才保留已测高度。
+  // 在线切换时立即清掉来源数据；目标还没有可量取的内容时，暂不收缩外壳。
+  const waitingForContent = kind === "loading" && !session?.preview && !session?.saved;
   useLayoutEffect(() => {
     const body = content.current;
     const box = body?.parentElement;
-    if (!surface || !body || !box || !status) return;
+    if (!surface || !body || !box || presence.leaving || waitingForContent) return;
     const observer = new ResizeObserver(([entry]) => {
       const state = sizing.current;
       const height = entry.borderBoxSize[0].blockSize;
@@ -65,14 +74,14 @@ export function SessionStatusCard({ status, motion, yielding = false }: { status
     });
     observer.observe(body, { box: "border-box" });
     return () => observer.disconnect();
-  }, [surface, content, status, kind, filling]);
+  }, [surface, content, kind, identity, presence.leaving, filling, waitingForContent]);
 
   if (!presence.rendered) return null;
   return <aside ref={setSurface} className="pwa-session-status-card pwa-presence" aria-label={t.sessionStatus.title}
-    aria-busy={kind === "loading" || undefined} {...presenceProps(presence)}>
+    aria-busy={kind === "loading" && source !== "preview" || undefined} {...presenceProps(presence)}>
     <div className="pwa-status-size">
       <div ref={content} className="pwa-status-body">
-        <SessionStatusContent status={status} quotaVisible={quotaVisible} onFillingChange={setFilling} onToggle={() => {
+        <SessionStatusContent status={session} disclosure={disclosure} quotaVisible={quotaVisible} onFillingChange={setFilling} onToggle={() => {
           sizing.current.retained = false;
           sizing.current.manual = true;
         }} />
@@ -90,7 +99,10 @@ export function formatStatusTokens(value: number): string {
 }
 
 export function sessionContextGauge(session?: SessionStatusProps) {
-  const context = session?.view.kind === "ready" ? session.view.status.context : session?.saved?.lastStatus?.context;
+  return contextGauge(statusValues(session).context);
+}
+
+function contextGauge(context: SessionStatus["context"] | undefined) {
   const percent = context && context.tokens !== null ? context.tokens / context.window * 100 : null;
   return { context, percent, level: percent === null ? null : context?.level ?? null, label: percent === null ? undefined : `${percent.toFixed(1)}%` };
 }
@@ -106,44 +118,77 @@ export function ContextPie({ percent, level }: Pick<ReturnType<typeof sessionCon
 
 const initialSections = { context: true, usage: false, model: true };
 type StatusSection = keyof typeof initialSections;
+export type StatusDisclosure = { open: typeof initialSections; toggle: (key: StatusSection) => void };
+
+export function useStatusDisclosure(): StatusDisclosure {
+  const [open, setOpen] = useState(initialSections);
+  const toggle = useCallback((key: StatusSection) => setOpen(current => ({ ...current, [key]: !current[key] })), []);
+  return { open, toggle };
+}
+
 type StatusContentProps = {
-  status?: SessionStatusProps | StatusCardNotice;
+  status?: SessionStatusProps;
+  disclosure?: StatusDisclosure;
   quotaVisible?: boolean;
   onFillingChange?: (filling: boolean) => void;
   onToggle?: () => void;
 };
 
-function statusValues(session: SessionStatusProps) {
-  const { view, saved, preview } = session;
-  const status = view.kind === "ready" ? view.status : null;
+function statusSource(session?: SessionStatusProps) {
+  return session?.view.kind === "ready" ? "ready" : session?.preview ? "preview" : "saved";
+}
+
+type StatusValues = Omit<NonNullable<SessionStatusProps["preview"]>, "branch"> & {
+  context?: SessionStatus["context"];
+  usage?: SessionStatus["usage"];
+  branch?: SessionStatus["branch"];
+  extensions?: SessionStatus["extensions"];
+  updatedAt?: number;
+  stale?: boolean;
+  quotaSource?: ProviderQuotaSource;
+};
+
+function statusValues(session?: SessionStatusProps): StatusValues {
+  if (!session) return {};
+  const { view, saved, preview, providerBinding, providerChannel, providerModel, quotaSource } = session;
+  if (view.kind === "ready") {
+    const { status, updatedAt } = view;
+    return {
+      model: status.model?.name ?? status.model?.id ?? providerModel,
+      thinking: status.thinking_level,
+      groupName: providerBinding?.groupName,
+      ...(providerBinding && !providerBinding.stale ? {
+        channel: providerChannel ?? providerBinding.channel,
+        imageAccount: providerBinding.imageAccount,
+        quotaGroupId: providerBinding.groupId ?? undefined,
+        quotaSource,
+      } : {}),
+      stale: providerBinding?.stale, context: status.context, usage: status.usage, extensions: status.extensions,
+      branch: status.branch, updatedAt,
+    };
+  }
+  if (preview) return { ...preview, quotaSource };
   // 历史只展示记录值，不继承在线绑定、额度或扩展状态。
-  const recorded = status ? undefined : saved?.lastStatus;
+  const recorded = saved?.lastStatus;
   return {
-    status,
-    providerBinding: status ? session.providerBinding : undefined,
-    providerChannel: status ? session.providerChannel : undefined,
-    quotaSource: status ? session.quotaSource : undefined,
-    model: status ? status.model?.name ?? status.model?.id ?? session.providerModel : saved?.model ?? preview?.model,
-    thinking: status ? status.thinking_level : saved?.thinking ?? preview?.thinking,
-    usage: status ? status.usage : recorded?.usage,
-    branch: status ? status.branch : recorded?.branch,
-    updatedAt: view.kind === "ready" ? view.updatedAt : recorded?.updatedAt,
+    model: saved?.model, thinking: saved?.thinking, context: recorded?.context,
+    usage: recorded?.usage, branch: recorded?.branch, updatedAt: recorded?.updatedAt,
   };
 }
 
-function StatusConfirmation({ updatedAt }: { updatedAt?: number }) {
+function StatusConfirmation({ updatedAt, arriving }: { updatedAt?: number; arriving: boolean }) {
   const { locale } = useI18n();
   if (updatedAt === undefined) return null;
   const date = new Date(updatedAt);
   if (!Number.isFinite(date.getTime())) return null;
   const day = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(date);
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(locale === "zh-CN" && { hourCycle: "h23", hour: "2-digit" }) }).format(date);
-  return <p className="pwa-session-status-time"><time dateTime={date.toISOString()}>{day} {time}</time></p>;
+  return <StatusFold open arriving={arriving}><p className="pwa-session-status-time"><time dateTime={date.toISOString()}>{day} {time}</time></p></StatusFold>;
 }
 
-function StatusRow({ label, value, tone }: { label: string; value?: string | null; tone?: string }) {
+function StatusRow({ label, value, tone, name }: { label: string; value?: string | null; tone?: string; name?: boolean }) {
   if (!value) return null;
-  return <div className="pwa-session-status-row"><dt>{label}</dt><dd data-tone={tone}>{value}</dd></div>;
+  return <div className="pwa-session-status-row" data-name={name || undefined}><dt>{label}</dt><dd data-tone={tone}>{name ? <StatusName value={value} /> : value}</dd></div>;
 }
 
 function StatusUsageRows({ usage }: { usage?: SessionStatus["usage"] }) {
@@ -160,23 +205,36 @@ function StatusUsageRows({ usage }: { usage?: SessionStatus["usage"] }) {
   </>;
 }
 
-export function SessionStatusContent({ status: session, quotaVisible = true, onFillingChange, onToggle }: StatusContentProps) {
+export function SessionStatusContent(props: StatusContentProps) {
+  return props.disclosure ? <StatusDetails {...props} disclosure={props.disclosure} /> : <StandaloneStatusContent {...props} />;
+}
+
+function StandaloneStatusContent(props: StatusContentProps) {
+  const disclosure = useStatusDisclosure();
+  return <StatusDetails {...props} disclosure={disclosure} />;
+}
+
+function StatusDetails({ status: session, quotaVisible = true, onFillingChange, onToggle, disclosure }: StatusContentProps & { disclosure: StatusDisclosure }) {
   const { t } = useI18n();
   const copy = t.sessionStatus;
-  // 只记住展开偏好，不留存会话数值。
-  const [open, setOpen] = useState(initialSections);
   const id = useId();
-  if (!session || typeof session === "string") return null;
-  const { status, providerBinding, providerChannel, quotaSource, model, thinking, usage, branch, updatedAt } = statusValues(session);
-  const { context, percent, level, label } = sessionContextGauge(session);
-  const extensions = (section?: "context" | "usage" | "session", alerts?: boolean) => (status?.extensions ?? [])
+  const source = statusSource(session);
+  const [arrival, setArrival] = useState({ source, arriving: false });
+  if (arrival.source !== source) setArrival({ source, arriving: arrival.source === "preview" && source === "ready" });
+  if (!session) return null;
+  const { quotaSource, model, thinking, groupName, channel, imageAccount, quotaGroupId, stale, usage, branch, updatedAt, extensions: entries, context } = statusValues(session);
+  const { percent, level, label } = contextGauge(context);
+  const { open } = disclosure;
+  const extensions = (section?: "context" | "usage" | "session", alerts?: boolean) => (entries ?? [])
     .filter(entry => entry.section === section && (alerts === undefined || Boolean(entry.tone) === alerts))
     .map(entry => <StatusRow key={entry.key} label={entry.label} value={entry.text} tone={entry.tone} />);
-  const toggle = (key: StatusSection, summary?: ReactNode) => <h3 className="pwa-status-heading">
-    <button type="button" className="pwa-status-toggle" aria-expanded={open[key]} aria-controls={`${id}-${key}`} onClick={() => {
-      onToggle?.();
-      setOpen(current => ({ ...current, [key]: !current[key] }));
-    }}><span>{copy[key]}</span>{summary}</button>
+  const heading = (key: StatusSection, summary?: ReactNode, name?: string) => <h3 className="pwa-status-heading" data-model={name ? "" : undefined}>
+    <button type="button" className="pwa-status-toggle" aria-expanded={open[key]} aria-controls={`${id}-${key}`}
+      aria-labelledby={name ? `${id}-model-label ${id}-model-name` : undefined} onClick={() => {
+        onToggle?.();
+        disclosure.toggle(key);
+      }}><span className="pwa-status-toggle-label" id={name ? `${id}-model-label` : undefined}>{copy[key]}</span>{summary}</button>
+    {name ? <StatusName id={`${id}-model-name`} className="pwa-status-summary pwa-status-model" value={name} /> : null}
   </h3>;
   const alerts = (key: "context" | "usage" | "session") => {
     const rows = extensions(key, true);
@@ -186,40 +244,37 @@ export function SessionStatusContent({ status: session, quotaVisible = true, onF
   const contextMeta = context ? `${context.tokens === null ? `${copy.window} ${formatStatusTokens(context.window)}` : `${formatStatusTokens(context.tokens)} / ${formatStatusTokens(context.window)}`} · ${context.auto_compact ? copy.autoCompact : copy.autoCompactOff}` : "";
   const modelRows = <dl>
     <StatusRow label={t.commands.thinkingLevel} value={thinking} />
-    <StatusRow label={copy.group} value={providerBinding?.groupName} />
-    {!providerBinding?.stale ? <>
-      <StatusRow label={copy.channel} value={providerBinding ? providerChannel ?? providerBinding.channel : undefined} />
-      <StatusRow label={copy.imageAccount} value={providerBinding?.imageAccount} />
-    </> : null}
+    <StatusRow label={copy.group} value={groupName} name />
+    <StatusRow label={copy.channel} value={channel} name />
+    <StatusRow label={copy.imageAccount} value={imageAccount} name />
     {extensions("session", false)}
   </dl>;
-  const quotaGroupId = !providerBinding?.stale ? providerBinding?.groupId : undefined;
   const modelId = `${id}-model`;
   const independent = extensions();
   const showContext = context || extensions("context").length > 0;
   const showUsage = usage || extensions("usage").length > 0;
-  const showModel = model || thinking || providerBinding || extensions("session").length > 0;
-  const missing = !status && !showContext && !showUsage && !showModel && !branch && updatedAt === undefined;
+  const showModel = model || thinking || groupName || channel || imageAccount || stale || (quotaSource && quotaGroupId) || extensions("session").length > 0;
+  const missing = !showContext && !showUsage && !showModel && !independent.length && !branch && updatedAt === undefined;
   return <div className="pwa-session-status-content">
-    {showContext ? <section className="pwa-session-status-block">
-      {toggle("context", <><span className="pwa-session-status-percent"><ContextPie percent={percent} level={level} />{label}</span>{levelTag}</>)}
+    {showContext ? <section className="pwa-session-status-block"><StatusFold open arriving={arrival.arriving}>
+      {heading("context", <><span className="pwa-session-status-percent"><ContextPie percent={percent} level={level} />{label}</span>{levelTag}</>)}
       {alerts("context")}
       <StatusFold id={`${id}-context`} open={open.context}>
         {context && <p className="pwa-session-status-meta">{contextMeta}</p>}
         <dl>{extensions("context", false)}</dl>
       </StatusFold>
-    </section> : null}
-    {showUsage ? <section className="pwa-session-status-block">
-      {toggle("usage", usage ? <span className="pwa-status-summary"><span className="pwa-sr-only">{copy.cost} </span>${usage.cost.toFixed(3)}</span> : null)}
+    </StatusFold></section> : null}
+    {showUsage ? <section className="pwa-session-status-block"><StatusFold open arriving={arrival.arriving}>
+      {heading("usage", usage ? <span className="pwa-status-summary"><span className="pwa-sr-only">{copy.cost} </span>${usage.cost.toFixed(3)}</span> : null)}
       {alerts("usage")}
       <StatusFold id={`${id}-usage`} open={open.usage}>
         <dl><StatusUsageRows usage={usage} />{extensions("usage", false)}</dl>
       </StatusFold>
-    </section> : null}
+    </StatusFold></section> : null}
     {showModel ? <section className="pwa-session-status-block">
-      {toggle("model", model ? <span className="pwa-status-summary pwa-status-model">{model}</span> : null)}
+      {heading("model", undefined, model)}
       {alerts("session")}
-      {providerBinding?.stale ? <p className="pwa-status-alerts" data-tone="error">{copy.expired}</p> : null}
+      {stale ? <p className="pwa-status-alerts" data-tone="error">{copy.expired}</p> : null}
       {quotaSource && quotaGroupId ? <ProviderQuotaSection key={JSON.stringify([quotaSource.scope, quotaGroupId])} groupId={quotaGroupId}
         subscribe={quotaSource.subscribe} active={quotaVisible} collapsed={!open.model} disclosureId={modelId} onFillingChange={onFillingChange}>
         {modelRows}
@@ -231,8 +286,8 @@ export function SessionStatusContent({ status: session, quotaVisible = true, onF
     </div> : null}
     {independent.length ? <dl className="pwa-session-status-static" aria-label={copy.otherStatus}>{independent}</dl> : null}
     {branch ? <div className="pwa-session-status-static pwa-session-status-branch-row">
-      <span className="pwa-sr-only">{copy.branch}</span><GitBranch aria-hidden="true" className="pwa-session-status-branch-icon" /><span>{branch}</span>
+      <span className="pwa-sr-only">{copy.branch}</span><GitBranch aria-hidden="true" className="pwa-session-status-branch-icon" /><StatusName value={branch} middle />
     </div> : null}
-    <StatusConfirmation updatedAt={updatedAt} />
+    <StatusConfirmation updatedAt={updatedAt} arriving={arrival.arriving} />
   </div>;
 }

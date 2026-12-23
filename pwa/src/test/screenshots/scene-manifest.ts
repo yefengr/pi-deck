@@ -37,6 +37,7 @@ export const PWA_SCENE_GROUPS = [
     row("项目默认保存", scene("desktop-project-default-saved", "切换模型后用单星保存"), scene("mobile-project-default-saved", "星标确认与恢复的草稿（深色、特大字号）")),
     row("新会话草稿与边界", scene("desktop-new-session-no-projects", "已选电脑没有项目"), scene("mobile-new-session-attachments", "首条消息的本地附件草稿")),
     row("首发附件", scene("desktop-first-message-attachments", "启动中可逐件移除附件"), scene("mobile-first-message-attachments", "窄屏首发附件")),
+    row("首发状态预览", scene("desktop-launch-status", "模型、额度与工作区分支"), scene("mobile-launch-status", "发送前的配置与额度"), scene("desktop-launch-full-name", "查看被截断的模型名"), scene("mobile-launch-full-name", "点按查看完整模型名"), scene("desktop-launch-sending", "发送时保留状态卡"), scene("mobile-launch-sending", "首发中重新打开抽屉")),
     row("首条消息", scene("desktop-first-message-launching", "首条气泡与临时在线行"), scene("mobile-first-message-failed", "明确失败，原地重试"), scene("mobile-first-message-unconfirmed", "启动结果未知，仅核对")),
     row("跨电脑会话导航", scene("desktop-sidebar-collapsed", "侧栏收起"), scene("desktop-session-actions-menu", "会话菜单重命名与置顶"), scene("mobile-cross-device-navigation", "统一会话列表")),
     row("会话置顶", scene("desktop-pinned-sessions", "跨电脑置顶与普通会话"), scene("mobile-pinned-sessions", "取消置顶菜单")),

@@ -695,8 +695,8 @@ describe("ControlClient", () => {
     const transport = new FakeTransport();
     const client = createClient(transport);
     const model: LaunchWireModel = {
-      provider: "provider", id: "group/model", name: "Model", reasoning: true, context_window: 16_384, vision: false,
-      available_thinking_levels: ["off", "medium"], thinking_level: "medium",
+      provider: "pm", id: "group/model", name: "Model", reasoning: true, context_window: 16_384, vision: false,
+      available_thinking_levels: ["off", "medium"], thinking_level: "medium", channel: { kind: "api_key", name: "Team key" },
     };
     const nextCursor = "catalog_v1:2-snapshot";
     const metadata = { default_model: model, thinking_level: "medium" as const, has_commands: true };
@@ -706,6 +706,7 @@ describe("ControlClient", () => {
     const [inspectRequest, modelsRequest, commandsRequest] = transport.sent.map((route) => decodeControlRequest(route.ct));
     const common = { channel_id: client.channelId, control_version: CONTROL_VERSION, project_id: PROJECT_ID };
     expect(inspectRequest).toMatchObject({ ...common, type: "inspect_project_launch" });
+    expect(inspectRequest).not.toHaveProperty("worktree_id");
     expect(modelsRequest).toMatchObject({ ...common, type: "list_project_models" });
     expect(modelsRequest).not.toHaveProperty("cursor");
     expect(commandsRequest).toMatchObject({ ...common, type: "list_project_commands" });
@@ -739,10 +740,32 @@ describe("ControlClient", () => {
     expect(transport.sent).toHaveLength(4);
   });
 
+  test("routes a worktree launch preview with its provider selection", async () => {
+    const transport = new FakeTransport();
+    const client = createClient(transport);
+    const selection = { groupId: PROJECT_ID, revision: "a".repeat(64) };
+    const worktreeId = "b".repeat(64);
+    const inspect = client.inspectProjectLaunch(PROJECT_ID, selection, worktreeId);
+    const request = lastRequest(transport);
+    expect(request).toMatchObject({ type: "inspect_project_launch", project_id: PROJECT_ID,
+      worktree_id: worktreeId, provider_selection: selection });
+    const result = { has_commands: false, branch: "feature/preview", provider_selection: selection,
+      provider_preview: { groupName: "Team", imageAccount: "Images" },
+      default_model: { provider: "pm", id: "chosen", name: "Chosen", reasoning: true, context_window: 16_384,
+        vision: false, available_thinking_levels: ["medium"], thinking_level: "medium",
+        channel: { kind: "codex", name: "Account" } } } satisfies Awaited<ReturnType<ControlClient["inspectProjectLaunch"]>>;
+    transport.emitRoute(routeFor(encodeControlResponse({
+      control_version: CONTROL_VERSION, target_channel_id: client.channelId, type: "inspect_project_launch_result",
+      in_reply_to: request.request_id, status: "ok", result,
+    })));
+    await expect(inspect).resolves.toEqual(result);
+  });
+
   test("rejects malformed launch ids and model cursor tokens before routing", async () => {
     const transport = new FakeTransport();
     const client = createClient(transport);
     await expect(client.inspectProjectLaunch("bad-project")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.inspectProjectLaunch(PROJECT_ID, undefined, "/home/project")).rejects.toMatchObject({ code: "invalid" });
     await expect(client.listProjectModels("bad-project")).rejects.toMatchObject({ code: "invalid" });
     await expect(client.listProjectCommands("bad-project")).rejects.toMatchObject({ code: "invalid" });
     await expect(client.listProjectModels(PROJECT_ID, "bad cursor")).rejects.toMatchObject({ code: "invalid" });

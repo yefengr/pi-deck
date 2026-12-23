@@ -12,7 +12,7 @@ export function gitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 type GitGuards = { signal?: AbortSignal; beforeWrite: (branch: boolean) => void; checkMarker: (dir: string) => void };
 
-export function gitRunner(cwd: string, env: NodeJS.ProcessEnv, guards?: GitGuards): CommandRunner {
+export function gitRunner(cwd: string, env: NodeJS.ProcessEnv, guards?: GitGuards, readSignal?: AbortSignal): CommandRunner {
   let writing = false;
   return {
     async run(command, args, options) {
@@ -23,7 +23,7 @@ export function gitRunner(cwd: string, env: NodeJS.ProcessEnv, guards?: GitGuard
         guards.beforeWrite(args[2] === 'branch');
         writing = true;
       }
-      const signal = options?.signal ?? (writing ? undefined : guards?.signal);
+      const signal = options?.signal ?? (writing ? undefined : guards?.signal ?? readSignal);
       if (signal?.aborted) throw new DeckError('worktree_unavailable');
       if (args[2] === 'hash-object' && !isStrictlyWithin(args[1], realpathSync.native(args[4]))) throw new DeckError('worktree_unsafe');
       const result = await new Promise<CommandResult>((resolve, reject) => {
