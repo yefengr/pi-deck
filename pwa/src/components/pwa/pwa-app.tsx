@@ -2723,25 +2723,20 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (blocksWritesRef.current(scope) || findRuntimeRow(row) && verifiedLiveSessionId !== undefined && row.sessionId !== verifiedLiveSessionId) return null;
     return scope;
   };
-  const canPinRow = (row: UnifiedSession) => !!row.slot && !launchAttempt && !!deviceReads.get(row.deviceId)?.controlReady
-    && (row.liveReady ? liveScopeForRow(row) !== null : row.liveness === "stopped" || row.pinnedAt !== undefined);
-  const resolvePinRow = (row: UnifiedSession, pinned: boolean, generation: number, controlRuntimeId?: string) => {
+  const sessionsByKey = useMemo(() => new Map(sessions.map(row => [row.key, row])), [sessions]);
+  const resolvePinRow = (row: UnifiedSession, generation: number, controlRuntimeId?: string) => {
     if (generation !== relayConnectionGeneration || controlRuntimeId !== deviceReads.get(row.deviceId)?.controlRuntimeId
-      || !getControlClient(row.deviceId) || launchRef.current || launcher.busy || isSwitchPending()) return null;
-    const current = sessions.find(candidate => candidate.key === row.key);
-    if (!current || !canPinRow(current) || current.liveReady !== row.liveReady || current.slot?.runtime_instance_id !== row.slot?.runtime_instance_id
-      || (current.pinnedAt !== undefined) === pinned) return null;
-    if (findRuntimeRow(current)) {
-      const channel = channelRef.current;
-      const scope = channel && !channel.closed ? getCurrentLiveScope(channel) : null;
-      if (timelineRuntimeRef.current.replacing || !scope || scope.deviceId !== current.deviceId || scope.endpointId !== current.slotId
-        || scope.runtimeInstanceId !== current.slot?.runtime_instance_id || scope.sessionId !== current.sessionId) return null;
-    }
+      || !getControlClient(row.deviceId)) return null;
+    const current = sessionsByKey.get(row.key);
+    if (!current?.slot || current.slotId !== row.slotId || current.sessionId !== row.sessionId
+      || (current.slot.state === "unknown" && current.pinnedAt === undefined)) return null;
+    // 已核实原生会话被替换时不能借旧列表投递；Worker 正在换代本身不限制元数据操作。
+    if (findRuntimeRow(current) && verifiedLiveSessionId !== undefined && current.sessionId !== verifiedLiveSessionId) return null;
     return current;
   };
+  const canPinRow = (row: UnifiedSession) => !!resolvePinRow(row, relayConnectionGeneration, deviceReads.get(row.deviceId)?.controlRuntimeId);
   const resolvePinRowRef = useRef<typeof resolvePinRow | null>(null);
   useLayoutEffect(() => {
-    // 菜单等退场后才交接；用最新清单和握手范围复核点击时保存的目标。
     resolvePinRowRef.current = resolvePinRow;
     return () => { resolvePinRowRef.current = null; };
   });
@@ -2789,15 +2784,16 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       pinPendingKeys,
       canPin: canPinRow,
       onSetPinned: (row, pinned) => {
-        if (pendingPins.current.has(row.key)) return;
-        const current = resolvePinRowRef.current?.(row, pinned, relayConnectionGeneration, deviceReads.get(row.deviceId)?.controlRuntimeId);
-        if (!current) return;
+        if (pendingPins.current.has(row.key)) return false;
+        const current = resolvePinRowRef.current?.(row, relayConnectionGeneration, deviceReads.get(row.deviceId)?.controlRuntimeId);
+        if (!current || (current.pinnedAt !== undefined) === pinned) return false;
         pendingPins.current.add(row.key);
         setPinPendingKeys(new Set(pendingPins.current));
-        void unified.setSessionPin(current, pinned).catch(() => setError(t.chat.pinFailed)).finally(() => {
+        void unified.setSessionPin(current, pinned, () => setError(t.chat.pinUnknown)).catch(() => setError(t.chat.pinFailed)).finally(() => {
           pendingPins.current.delete(row.key);
           setPinPendingKeys(new Set(pendingPins.current));
         });
+        return true;
       },
       canRename: (row) => row.canResume && !launchAttempt || renameScopeForRow(row) !== null,
       onRename: (row, origin) => {

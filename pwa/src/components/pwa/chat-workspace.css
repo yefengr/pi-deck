@@ -1,6 +1,7 @@
 /* 会话优先导航；将裁切边界外移，给 2px 焦点环留空间，保持按钮与列表原有对齐。 */
 .pwa-root .pwa-navigation-scroll:has(> .pwa-chat-nav-actions) {
   --pwa-chat-navigation-focus-gutter: 2px;
+  position: relative;
   margin-inline: calc(-1 * var(--pwa-chat-navigation-focus-gutter));
   padding-inline: var(--pwa-chat-navigation-focus-gutter);
   scroll-padding-block: var(--pwa-chat-navigation-focus-gutter);
@@ -8,7 +9,8 @@
 .pwa-root .pwa-chat-nav-actions { display: flex; align-items: center; gap: var(--pwa-space-2xs); padding: var(--pwa-space-2xs) 0 var(--pwa-space-xs); }
 /* Button 根是 inline-flex，inner 即使左对齐也会被根居中；两层都从起始边排列。 */
 .pwa-root .pwa-button.pwa-chat-new-button { flex: 1; min-width: 0; min-height: var(--pwa-hit-target); justify-content: flex-start; }
-.pwa-root .pwa-chat-nav-group > h2 { margin: 0; font-weight: var(--pwa-weight-strong); }
+.pwa-root :is(.pwa-chat-nav-group > h2, .pwa-nav-section-heading[data-flip-ghost]) { margin: 0; font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-nav-section-heading[data-flip-ghost] { position: absolute; pointer-events: none; overflow-anchor: none; }
 .pwa-root .pwa-chat-session-row { display: flex; align-items: center; min-height: var(--pwa-hit-target); border-radius: var(--pwa-radius-md); }
 .pwa-root .pwa-chat-nav-group > .pwa-chat-session-row + .pwa-chat-session-row { margin-block-start: var(--pwa-space-2xs); }
 .pwa-root .pwa-chat-session-row[data-current] { background: var(--pwa-selected); }

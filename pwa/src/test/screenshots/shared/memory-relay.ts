@@ -26,6 +26,20 @@ const audit = {
   sessionResource: { ...newTraffic(), events: {} as Record<string, number> }, errors: [] as string[],
 };
 let activeConversation: (() => void) | null = null;
+let heldPinReply: { promise: Promise<void>; release: () => void } | null = null;
+
+/** 仅让下一次置顶回包等待录屏操作，稳定覆盖菜单退场后仍未确认的画面。 */
+export function holdNextRecordingPin(): void {
+  if (heldPinReply) throw new Error("已有置顶回包正在等待释放");
+  const gate = Promise.withResolvers<void>();
+  heldPinReply = { promise: gate.promise, release: () => gate.resolve() };
+}
+
+export function releaseRecordingPin(): void {
+  if (!heldPinReply) throw new Error("没有等待中的置顶回包");
+  heldPinReply.release();
+  heldPinReply = null;
+}
 
 function count(counts: Record<string, number>, type: string): void { counts[type] = (counts[type] ?? 0) + 1; }
 
@@ -47,10 +61,14 @@ const controlHeader = (request: ControlRequest) => ({
   control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id,
 });
 
-function controlReply(request: ControlRequest, device: RecordingDevice, showSession: boolean): ControlResponse | undefined {
+function controlReply(request: ControlRequest, device: RecordingDevice, showSession: boolean, pins: ReadonlyMap<string, number>): ControlResponse | undefined {
   const header = { ...controlHeader(request), status: "ok" as const };
   if (request.type === "list_projects") return { ...header, type: "list_projects_result", result: { items: [device.project] } };
-  if (request.type === "list_slots") return { ...header, type: "list_slots_result", result: { items: showSession ? [device.slot] : [] } };
+  if (request.type === "list_slots") {
+    const pinnedAt = pins.get(device.deviceId);
+    const slot = { ...device.slot, ...(pinnedAt === undefined ? {} : { pinned_at: pinnedAt }) };
+    return { ...header, type: "list_slots_result", result: { items: showSession ? [slot] : [] } };
+  }
   return replyWithLaunchCatalog(request, [device.project.project_id]);
 }
 
@@ -64,6 +82,8 @@ export class MemoryRelayClient {
   private readonly companionReplies = new SessionReplies({ sessionId: COMPANION_SESSION_ID, leafId: COMPANION_LEAF_ID, timeline: COMPANION_TIMELINE });
   private readonly pairAttempts = new Map<string, string>();
   private working = false;
+  private readonly pins = new Map<string, number>();
+  private pinClock = 0;
   private conversationRoute?: OwnerRoute;
   private readonly advanceFromRecording = () => this.advanceConversation();
   private readonly conversation = this.scenario === "03-conversation" ? new ConversationReplies({
@@ -148,7 +168,22 @@ export class MemoryRelayClient {
         this.admit(route, (isCurrent) => this.replyResource(route, device, request, isCurrent));
         return true;
       }
-      const response = controlReply(request, device, this.scenario !== "01-onboarding");
+      if (request.type === "set_session_pin") {
+        if (request.slot_id !== device.slot.slot_id || request.session_id !== device.slot.session_id) return false;
+        const gate = heldPinReply;
+        this.admit(route, async (isCurrent) => {
+          await gate?.promise;
+          if (!isCurrent()) return;
+          if (request.pinned) this.pins.set(device.deviceId, ++this.pinClock);
+          else this.pins.delete(device.deviceId);
+          const pinnedAt = this.pins.get(device.deviceId);
+          const response = { ...controlHeader(request), type: "set_session_pin_result", status: "ok",
+            result: { slot_id: request.slot_id, session_id: request.session_id, ...(pinnedAt === undefined ? {} : { pinned_at: pinnedAt }) } } as const;
+          this.emitRoute(route, encodeControlResponse(response), audit.control, response.type);
+        });
+        return true;
+      }
+      const response = controlReply(request, device, this.scenario !== "01-onboarding", this.pins);
       if (!response) return false;
       this.admit(route, () => this.emitRoute(route, encodeControlResponse(response), audit.control, response.type));
       return true;

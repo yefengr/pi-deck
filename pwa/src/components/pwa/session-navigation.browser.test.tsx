@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { useSettingsRoute } from "@/lib/pwa/settings-route";
@@ -218,14 +218,16 @@ test("pinned sessions are grouped first without changing the row order or paging
   } finally { await screen.unmount(); }
 });
 
-test("pin and unpin wait for menu exit, block repeats while pending, and return focus to the moved row", async () => {
+test("pin sends before menu exit, blocks same-row repeats only, and returns focus to the moved row", async () => {
   const events: string[] = [];
   const props = navigation((event) => events.push(event));
   const chat = props.chat!;
   chat.canPin = (row) => row.key === online.key;
+  chat.busy = true;
   chat.onSetPinned = (row, pinned) => {
-    expect(document.querySelector("[role=menu]")).toBeNull();
+    expect(document.querySelector("[role=menu]")).not.toBeNull();
     events.push(`pin:${row.key}:${pinned}`);
+    return true;
   };
   const view = (chat: NonNullable<WorkspaceNavigationProps["chat"]>) => <PwaUiProvider><div className="pwa-root"><DesktopSidebar {...props} chat={chat} /></div></PwaUiProvider>;
   const screen = await render(view(chat));
@@ -244,14 +246,14 @@ test("pin and unpin wait for menu exit, block repeats while pending, and return 
     flushSync(() => pin.click());
     expect(panel.isConnected).toBe(true);
     expect(panel.hasAttribute("inert")).toBe(true);
-    expect(events).toEqual([]);
-    await expect.poll(() => events).toEqual(["pin:live:true"]);
-    await expect.element(trigger).toHaveFocus();
-
+    expect(events).toEqual(["pin:live:true"]);
+    expect(row.element().closest("section")?.getAttribute("aria-labelledby")).toMatch(/chat-sessions$/);
     await screen.rerender(view({ ...chat, pinPendingKeys: new Set([online.key]) }));
+    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
+    await expect.element(pinned.getByRole("button", { name: online.title })).toBeVisible();
     await expect.element(trigger).toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    const pending = menu.getByRole("menuitem", { name: "Pin session", exact: true });
+    const pending = menu.getByRole("menuitem", { name: "Unpin session", exact: true });
     await expect.element(pending).toHaveAttribute("aria-disabled", "true");
     await expect.element(menu.getByRole("menuitem", { name: "Rename session" })).not.toBeDisabled();
     flushSync(() => (pending.element() as HTMLButtonElement).click());
@@ -262,7 +264,6 @@ test("pin and unpin wait for menu exit, block repeats while pending, and return 
     await expect.element(trigger).toHaveFocus();
 
     await screen.rerender(view({ ...chat, sessions: [{ ...online, pinnedAt: 10 }, offline, unknown] }));
-    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
     await expect.element(pinned.getByRole("button", { name: online.title })).toBeVisible();
     await expect.element(trigger).toHaveFocus();
     await userEvent.keyboard("{Enter}");
@@ -278,6 +279,73 @@ test("pin and unpin wait for menu exit, block repeats while pending, and return 
     await expect.element(trigger).toHaveFocus();
     await expect.element(screen.getByRole("button", { name: unknown.title })).toHaveAttribute("aria-current", "true");
   } finally { await screen.unmount(); }
+});
+
+test.each(["success", "failure", "reduced"] as const)("a fast pin (%s) keeps the menu anchor and only animates the resulting layout", async (mode) => {
+  const props = navigation(noop);
+  const chat = props.chat!;
+  const calls = vi.spyOn(HTMLElement.prototype, "animate");
+  const sessions = [online, offline, unknown];
+  const view = (rows: readonly UnifiedSession[], deviceId: string | null = null) => <PwaUiProvider>
+    <div className="pwa-root" ref={(node) => { if (node && mode === "reduced") node.style.setProperty("--pwa-motion-shift", "0"); }}>
+      <DesktopSidebar {...props} chat={{ ...chat, sessions: rows, computerFilter: { deviceId, onChange: noop },
+        canPin: ({ key }) => key === online.key,
+        onSetPinned: () => true }} />
+    </div>
+  </PwaUiProvider>;
+  const screen = await render(view(sessions));
+  const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
+  const row = screen.getByTestId("chat-session-row").filter({ hasText: online.title });
+  const trigger = row.getByTestId("chat-session-menu");
+  const menu = screen.getByRole("menu");
+  const layoutCalls = () => calls.mock.contexts.flatMap((node, index) => node instanceof HTMLElement &&
+    (node.hasAttribute("data-flip-key") || node.hasAttribute("data-flip-ghost")) ? [{ node, frames: calls.mock.calls[index][0] as Keyframe[] }] : []);
+  const choose = async (name: string) => {
+    await trigger.click();
+    await expect.poll(() => getComputedStyle(menu.element()).opacity).toBe("1");
+    const menuPanel = menu.element();
+    const item = menu.getByRole("menuitem", { name, exact: true }).element() as HTMLButtonElement;
+    flushSync(() => item.click());
+    return menuPanel;
+  };
+  try {
+    expect(layoutCalls()).toHaveLength(0);
+    const initialTop = trigger.element().getBoundingClientRect().top;
+    const panel = await choose("Pin session");
+    // 模拟写回包及外部更新先于退场结束。第二行必须一起冻结，否则也会拖动锚点。
+    const confirmed = [{ ...offline, pinnedAt: 20 }, { ...online, pinnedAt: 10 }, unknown];
+    await screen.rerender(view(mode === "failure" ? sessions : confirmed));
+    expect(panel.isConnected).toBe(true);
+    expect(trigger.element().getBoundingClientRect().top).toBe(initialTop);
+    expect(layoutCalls()).toHaveLength(0);
+    await expect.element(menu).not.toBeInTheDocument();
+    if (mode === "failure") {
+      await expect.element(pinned).not.toBeInTheDocument();
+      expect(layoutCalls()).toHaveLength(0);
+      return;
+    }
+    await expect.element(pinned.getByRole("button", { name: online.title })).toBeVisible();
+    expect(layoutCalls().some(({ node, frames }) => node.id.endsWith("chat-pinned") && frames[0].opacity === 0)).toBe(true);
+    expect(layoutCalls().some(({ node, frames }) => node.dataset.testid === "chat-session-row" && typeof frames[0].transform === "string")).toBe(mode !== "reduced");
+    calls.mockClear();
+    const newer = [{ ...online, pinnedAt: 30 }, confirmed[0], unknown];
+    const select = row.getByRole("button", { name: online.title });
+    select.element().focus();
+    await screen.rerender(view(newer));
+    expect(pinned.getByTestId("chat-session-row").first().element().textContent).toContain(online.title);
+    await expect.element(select).toHaveFocus();
+    expect(layoutCalls().some(({ frames }) => typeof frames[0].transform === "string")).toBe(mode !== "reduced");
+    calls.mockClear();
+    const paged = [...newer, { ...offline, key: "page", title: "Another page" }];
+    await screen.rerender(view(paged));
+    await screen.rerender(view(paged, device.deviceId));
+    expect(layoutCalls()).toHaveLength(0);
+    const exiting = await choose("Unpin session");
+    await screen.rerender(view([online, offline, unknown], device.deviceId));
+    expect(exiting.isConnected).toBe(true);
+    await expect.element(pinned).not.toBeInTheDocument();
+    expect(layoutCalls().some(({ node }) => node.hasAttribute("data-flip-ghost") && node.inert && node.getAttribute("aria-hidden") === "true")).toBe(true);
+  } finally { calls.mockRestore(); await screen.unmount(); }
 });
 
 function SheetHarness({ onEvent, pinFirst = false }: { onEvent: (event: string) => void; pinFirst?: boolean }) {
@@ -381,7 +449,7 @@ test("mobile can pin without rename permission and leaves navigation open", asyn
   const props = navigation((event) => events.push(event));
   props.chat!.canRename = () => false;
   props.chat!.canPin = (row) => row.key === offline.key;
-  props.chat!.onSetPinned = (row, pinned) => events.push(`pin:${row.key}:${pinned}`);
+  props.chat!.onSetPinned = (row, pinned) => { events.push(`pin:${row.key}:${pinned}`); return true; };
   const screen = await renderPwa(<SessionSheet {...props} opened onClose={() => events.push("close")} />);
   try {
     const trigger = screen.getByTestId("chat-session-menu");

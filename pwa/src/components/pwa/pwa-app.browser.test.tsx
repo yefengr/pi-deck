@@ -593,7 +593,7 @@ test.each(["bye", "reset"] as const)("remote replacement keeps source drafts sep
   } finally { await screen.unmount(); }
 });
 
-test("pin session is discarded when Pi replaces it during menu exit", async () => {
+test("an immediate pin stays bound to the original session if Pi replaces it during menu exit", async () => {
   const { screen, channel } = await enterSession(true);
   try {
     const trigger = screen.getByTestId("chat-session-menu");
@@ -606,14 +606,30 @@ test("pin session is discarded when Pi replaces it during menu exit", async () =
     flushSync(() => (pin.element() as HTMLButtonElement).click());
     expect(panel.isConnected).toBe(true);
     expect(panel.hasAttribute("inert")).toBe(true);
-    expect(controlTraffic().some(({ request }) => request.type === "set_session_pin")).toBe(false);
+    const request = controlTraffic().find(({ request }) => request.type === "set_session_pin")?.request;
+    expect(request).toMatchObject({ slot_id: SLOT, session_id: SESSION, pinned: true });
     replaceSession(channel);
     const replacement = await waitForHello(1);
     readySession(replacement, true, NEW_SESSION);
     await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
     await expect.element(trigger).not.toBeInTheDocument();
     expect(panel.isConnected).toBe(false);
-    expect(controlTraffic().some(({ request }) => request.type === "set_session_pin")).toBe(false);
+    expect(controlTraffic().filter(({ request }) => request.type === "set_session_pin").map(({ request }) => request)).toEqual([request]);
+  } finally { await screen.unmount(); }
+});
+
+test("pin admission follows the managed session during a Worker replacement", async () => {
+  const { screen } = await enterSession(true);
+  try {
+    const state = discovery(true);
+    state.endpoints[0].runtime_instance_id = OTHER_PROJECT;
+    harness.slots = [{ ...slot, runtime_instance_id: OTHER_PROJECT }];
+    harness.relays[0].emit("control", state);
+    await waitForHello(1); // 新 Worker 还未握手，不是置顶权限的前置条件。
+    await screen.getByTestId("chat-session-menu").click();
+    await screen.getByRole("menuitem", { name: "Pin session", exact: true }).click();
+    const { request } = await waitForControl(({ request }) => request.type === "set_session_pin");
+    expect(request).toMatchObject({ slot_id: SLOT, session_id: SESSION, pinned: true });
   } finally { await screen.unmount(); }
 });
 
@@ -643,19 +659,20 @@ test("two rows have independent pending pin operations", async () => {
   };
   try {
     await draft.fill("Keep the live draft");
+    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
     const first = await requestPin(slot, sourceTitle);
+    await expect.element(pinned.getByRole("button", { name: sourceTitle, exact: true })).toBeVisible();
     await openActions(sourceTitle);
-    await expect.element(pinItem()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(menu.getByRole("menuitem", { name: "Unpin session", exact: true })).toHaveAttribute("aria-disabled", "true");
     await expect.element(menu.getByRole("menuitem", { name: "Rename session", exact: true })).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     const second = await requestPin(saved, savedTitle);
-    const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
-    await expect.element(pinned).not.toBeInTheDocument();
+    await expect.element(pinned.getByRole("button", { name: savedTitle, exact: true })).toBeVisible();
     confirmPin(first, slot, 10);
     await expect.element(pinned.getByRole("button", { name: sourceTitle, exact: true })).toHaveAttribute("aria-current", "true");
     await openActions(savedTitle);
-    await expect.element(pinItem()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(menu.getByRole("menuitem", { name: "Unpin session", exact: true })).toHaveAttribute("aria-disabled", "true");
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     confirmPin(second, saved, 11);
@@ -3487,6 +3504,27 @@ test.each(["ready", "minimal", "leave", "handshake failure"] as const)("only a m
   } finally { await screen.unmount(); }
 });
 
+test("starting a new session does not block pinning a different managed session", async () => {
+  harness.deferStart = true;
+  const screen = await mountNewWorkspace();
+  const saved: SlotSummary = { slot_id: OTHER_PROJECT, session_id: NEW_SESSION, project_id: PROJECT, state: "stopped", session_name: "Saved discussion" };
+  try {
+    harness.slots = [saved];
+    await screen.getByRole("button", { name: "Refresh sessions", exact: true }).click();
+    await expect.element(screen.getByRole("button", { name: "Saved discussion", exact: true })).toBeVisible();
+    await screen.getByTestId("chat-first-input").fill("Start a different session");
+    await screen.getByTestId("chat-first-send").click();
+    await waitForControl(({ request }) => request.type === "start_slot");
+    const row = screen.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: "Saved discussion", exact: true }) });
+    await row.getByTestId("chat-session-menu").click();
+    await screen.getByRole("menuitem", { name: "Pin session", exact: true }).click();
+    const { request } = await waitForControl(({ request }) => request.type === "set_session_pin");
+    expect(request).toMatchObject({ slot_id: saved.slot_id, session_id: saved.session_id, pinned: true });
+    await expect.element(screen.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: "Saved discussion" })).toBeVisible();
+    await expect.element(screen.getByText("Start a different session", { exact: true })).toBeVisible();
+  } finally { await screen.unmount(); }
+});
+
 test("the first send immediately opens the conversation and keeps its bubble mounted through sync and pending handoff", async () => {
   harness.deferStart = true;
   await page.viewport(1600, 900);
@@ -4521,6 +4559,12 @@ test.each(["send draft", "leave target"] as const)("the recovery wait belongs to
     await expect.element(resume).not.toBeInTheDocument();
     expect(topResume()).toBeNull();
     expect(badge()).toBeNull();
+    await other.getByTestId("chat-session-menu").click();
+    await screen.getByRole("menuitem", { name: "Pin session", exact: true }).click();
+    const pin = await waitForControl(({ request }) => request.type === "set_session_pin");
+    expect(pin.request).toMatchObject({ slot_id: secondSlotId, session_id: NEW_SESSION, pinned: true });
+    await expect.element(screen.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: "Other project" })).toBeVisible();
+    await expect.element(waiting).toBeVisible();
     if (mode === "leave target") {
       await other.getByRole("button", { name: "Other project", exact: true }).click();
       await expect.element(other.getByRole("button", { name: "Other project", exact: true })).toHaveAttribute("aria-current", "true");

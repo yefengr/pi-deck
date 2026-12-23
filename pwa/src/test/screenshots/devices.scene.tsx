@@ -528,6 +528,32 @@ for (const layout of ["desktop", "mobile"] as const) {
     noStartOrResume(relay);
   });
 
+  sceneTest(layout, "置顶请求在途时已经换位，同条防重复且保留重命名", async () => {
+    const mobile = layout === "mobile";
+    const relay = await mountApp(layout, {
+      slots: [{ ...RUNNING, session_name: RUNNING_PI, created_at: 3 }, { ...STOPPED, session_name: RESUMED_PI, created_at: 1 }],
+      studioSlots: [{ ...STUDIO_READY, session_name: "整理设计评审记录", created_at: 2 }],
+      pin: "waiting",
+    });
+    const initial = mobile ? await openMobileNavigation() : desktopNavigation();
+    await initial.getByTestId("chat-new").click();
+    if (mobile) await expect.element(initial).not.toBeInTheDocument();
+    relay.publishDiscovery();
+    const navigation = mobile ? await openMobileNavigation() : desktopNavigation();
+    const target = navigation.getByTestId("chat-session-row").filter({ hasText: RESUMED_PI });
+    await target.getByTestId("chat-session-menu").click();
+    await page.getByRole("menuitem", { name: copy.chat.pinSession, exact: true }).click();
+    const pinned = navigation.getByRole("region", { name: copy.chat.pinnedSessions, exact: true });
+    await expect.element(pinned.getByRole("button", { name: RESUMED_PI, exact: true })).toBeVisible();
+    expect(relay.requests.filter(({ type }) => type === "set_session_pin")).toHaveLength(1);
+    await target.getByTestId("chat-session-menu").click();
+    await expect.element(page.getByRole("menuitem", { name: copy.chat.unpinSession, exact: true })).toHaveAttribute("aria-disabled", "true");
+    await expect.element(page.getByRole("menuitem", { name: copy.chat.renameSession, exact: true })).toBeEnabled();
+    if (mobile) await captureScene("mobile-session-pin-pending", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
+    else await captureScene("desktop-session-pin-pending", { settleSelector: ".pwa-peer-menu-panel:not([inert])" });
+    noStartOrResume(relay);
+  });
+
   sceneTest(layout, "筛选后仅列出该电脑的会话，保留主区与新会话目标选择", async () => {
     const relay = await mountApp(layout, { slots: [{ ...RUNNING, session_name: RUNNING_PI }, { ...STOPPED, session_name: RESUMED_PI }], studioSlots: [STUDIO_READY] });
     const mobile = layout === "mobile";

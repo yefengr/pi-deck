@@ -8,7 +8,7 @@ const FLIP_ITEMS = `[${FLIP_KEY_ATTRIBUTE}]`;
 const FLIP_MIN_DELTA_PX = 0.5;
 
 type Point = { x: number; y: number };
-type Snapshot = { keys: string; boxes: Map<string, Point>; top: number };
+type Snapshot = { keys: string; boxes: Map<string, Point>; fades: Map<string, { node: HTMLElement; rect: DOMRect; opacity: string }>; top: number };
 
 const flipItems = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>(FLIP_ITEMS)].filter((item) => item.dataset.detached === undefined);
 const flipKeys = (items: HTMLElement[]) => items.map((item) => item.getAttribute(FLIP_KEY_ATTRIBUTE)).join("\n");
@@ -35,23 +35,27 @@ class FlipCapture extends Component<{ capture: () => void }> {
  * 上沿随之过渡，收缩时以上内边距、增长时以裁切从旧上沿走到新上沿。减少动态效果时一次到位。
  * 返回值须渲染在列表组件的输出中（位置不限），否则取不到旧位置、不播放。
  */
-export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = false }: { edge?: boolean } = {}): ReactElement {
+export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = false, shouldCapture }: { edge?: boolean; shouldCapture?: () => boolean } = {}): ReactElement {
   const duration = usePwaMotionDuration("--pwa-duration-reorder");
   const beforeRef = useRef<Snapshot | null>(null);
   const runningRef = useRef(new Map<Element, Animation>());
   const edgeRef = useRef<Animation | null>(null);
+  const ghosts = useRef(new Map<string, { node: HTMLElement; animation: Animation }>());
 
   const capture = useCallback(() => {
     const root = rootRef.current;
-    if (!root) { beforeRef.current = null; return; }
+    if (!root || shouldCapture?.() === false) { beforeRef.current = null; return; }
     const items = flipItems(root);
     const boxes = new Map<string, Point>();
+    const fades: Snapshot["fades"] = new Map();
     for (const item of items) {
       const rect = item.getBoundingClientRect();
-      boxes.set(item.getAttribute(FLIP_KEY_ATTRIBUTE) ?? "", { x: rect.left, y: rect.top });
+      const key = item.getAttribute(FLIP_KEY_ATTRIBUTE) ?? "";
+      boxes.set(key, { x: rect.left, y: rect.top });
+      if (item.hasAttribute("data-flip-fade")) fades.set(key, { node: item.cloneNode(true) as HTMLElement, rect, opacity: getComputedStyle(item).opacity });
     }
-    beforeRef.current = { keys: flipKeys(items), boxes, top: root.getBoundingClientRect().top };
-  }, [rootRef]);
+    beforeRef.current = { keys: flipKeys(items), boxes, fades, top: root.getBoundingClientRect().top };
+  }, [rootRef, shouldCapture]);
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -59,9 +63,29 @@ export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = f
     beforeRef.current = null;
     if (!root || !before || typeof root.animate !== "function") return;
     const items = flipItems(root);
-    if (before.keys === flipKeys(items) || pwaMotionShiftDisabled(root)) return;
+    if (before.keys === flipKeys(items)) return;
+    const noShift = pwaMotionShiftDisabled(root);
     const running = runningRef.current;
     const easing = pwaContentEasing(root);
+    const visible = new Set(items.map(item => item.getAttribute(FLIP_KEY_ATTRIBUTE)));
+    const fadingOut = ghosts.current;
+    const rootRect = root.getBoundingClientRect();
+    for (const [key, { node, rect, opacity }] of before.fades) {
+      if (visible.has(key) || rect.bottom < rootRect.top || rect.top >= rootRect.bottom) continue;
+      // 只有视觉组头留在原位淡出；没有 id、交互、读屏内容或布局占位。
+      node.removeAttribute(FLIP_KEY_ATTRIBUTE);
+      node.removeAttribute("id");
+      node.setAttribute("data-flip-ghost", "");
+      node.setAttribute("aria-hidden", "true");
+      node.setAttribute("inert", "");
+      Object.assign(node.style, { left: `${rect.left - rootRect.left + root.scrollLeft - root.clientLeft}px`,
+        top: `${rect.top - rootRect.top + root.scrollTop - root.clientTop}px`, width: `${rect.width}px` });
+      root.append(node);
+      const animation = node.animate([{ opacity }, { opacity: 0 }], { duration, easing });
+      fadingOut.set(key, { node, animation });
+      animation.onfinish = () => { node.remove(); if (fadingOut.get(key)?.node === node) fadingOut.delete(key); };
+    }
+    if (noShift && !before.fades.size && !items.some(item => item.hasAttribute("data-flip-fade"))) return;
     // 旧位置已含在途补位的位移；先撤销旧动画，再统一量新布局，避免逐项读写交错。
     items.forEach((item) => { running.get(item)?.cancel(); running.delete(item); });
     edgeRef.current?.cancel();
@@ -69,17 +93,30 @@ export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = f
     const rects = items.map((item) => item.getBoundingClientRect());
     const top = root.getBoundingClientRect().top;
     items.forEach((item, index) => {
-      const start = before.boxes.get(item.getAttribute(FLIP_KEY_ATTRIBUTE) ?? "");
-      if (!start) return;
-      const dx = start.x - rects[index].left;
-      const dy = start.y - rects[index].top;
-      if (Math.abs(dx) < FLIP_MIN_DELTA_PX && Math.abs(dy) < FLIP_MIN_DELTA_PX) return;
-      const animation = item.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration, easing });
+      const key = item.getAttribute(FLIP_KEY_ATTRIBUTE) ?? "";
+      const start = before.boxes.get(key);
+      let frames: Keyframe[];
+      if (!start) {
+        if (!item.hasAttribute("data-flip-fade")) return;
+        const ghost = fadingOut.get(key);
+        const opacity = ghost ? getComputedStyle(ghost.node).opacity : 0;
+        ghost?.animation.cancel();
+        ghost?.node.remove();
+        fadingOut.delete(key);
+        frames = [{ opacity }, { opacity: 1 }];
+      } else {
+        if (noShift) return;
+        const dx = start.x - rects[index].left;
+        const dy = start.y - rects[index].top;
+        if (Math.abs(dx) < FLIP_MIN_DELTA_PX && Math.abs(dy) < FLIP_MIN_DELTA_PX) return;
+        frames = [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }];
+      }
+      const animation = item.animate(frames, { duration, easing });
       running.set(item, animation);
       animation.onfinish = () => { if (running.get(item) === animation) running.delete(item); };
     });
     const shift = top - before.top;
-    if (edge && Math.abs(shift) >= FLIP_MIN_DELTA_PX) {
+    if (!noShift && edge && Math.abs(shift) >= FLIP_MIN_DELTA_PX) {
       const style = getComputedStyle(root);
       // 贴下沿的面板：加回上内边距让上沿停在原处、内容不动，再收回；增长时裁掉新露出的部分再展开。
       edgeRef.current = shift > 0
@@ -92,6 +129,8 @@ export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = f
     runningRef.current.forEach((animation) => animation.cancel());
     runningRef.current.clear();
     edgeRef.current?.cancel();
+    for (const { node, animation } of ghosts.current.values()) { animation.cancel(); node.remove(); }
+    ghosts.current.clear();
   }, []);
 
   return <FlipCapture capture={capture} />;

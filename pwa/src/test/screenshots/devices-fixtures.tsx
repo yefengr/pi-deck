@@ -63,6 +63,7 @@ export type RelaySceneOptions = {
   slots?: readonly SlotSummary[];
   studioSlots?: readonly SlotSummary[];
   start?: "waiting" | "rejected" | "unconfirmed";
+  pin?: "waiting";
   allOffline?: boolean;
   projectDefault?: ProjectModelChoice;
 };
@@ -210,6 +211,9 @@ export class DeviceSceneRelay {
         } } };
         return;
       }
+      case "set_session_pin":
+        if (this.options.pin === "waiting") return;
+        throw new Error("置顶截图必须显式设置回包策略");
       case "get_operation_result":
         return { ...head, type: "get_operation_result_result", status: "error", error: { code: "not_found" } };
       default: {
