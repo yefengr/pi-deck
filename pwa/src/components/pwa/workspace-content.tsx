@@ -26,7 +26,7 @@ import type { TimelineEntry } from "./use-timeline-enter-fade";
 export { useDelayedVisibility };
 
 
-type HistoryConversationProps = Pick<React.ComponentProps<typeof MessageList>, "onWithdrawMessage" | "withdrawDisabled" | "fileSourceCurrent" | "timelineKey"> & {
+type HistoryConversationProps = Pick<React.ComponentProps<typeof MessageList>, "onWithdrawMessage" | "withdrawDisabled" | "fileSourceCurrent" | "timelineKey" | "coldMessage" | "immediateWorking"> & {
   initialBudget?: HistoryReadBudget;
   cachedPreview?: boolean;
   /** 只读历史的真实来源；切换历史时清理上一份展示与阅读器选择。 */
@@ -73,7 +73,7 @@ export function TimelineWorkspace(props: { timeline: ReactNode; footer: ReactNod
   const { onWithdrawMessage, withdrawDisabled, fileSourceCurrent, timelineKey, initialBudget, cachedPreview, sourceKey, entry, onReadingChange, items, resolvePosition, earlierAttempt, hasEarlier, loadingEarlier, loadEarlierFailed, retryHistory, onLoadEarlier, loading, viewport, modelName, thinking, footer } = props;
   const following = viewport.followingOutput;
   return <>
-    <MessageList timelineKey={timelineKey} fileSourceCurrent={fileSourceCurrent} onWithdrawMessage={onWithdrawMessage} withdrawDisabled={withdrawDisabled} initialBudget={initialBudget} cachedPreview={cachedPreview} sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} resolvePosition={resolvePosition} earlierAttempt={earlierAttempt} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />
+    <MessageList timelineKey={timelineKey} coldMessage={props.coldMessage} immediateWorking={props.immediateWorking} fileSourceCurrent={fileSourceCurrent} onWithdrawMessage={onWithdrawMessage} withdrawDisabled={withdrawDisabled} initialBudget={initialBudget} cachedPreview={cachedPreview} sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} resolvePosition={resolvePosition} earlierAttempt={earlierAttempt} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />
     <div className="pwa-chat-footer">
       <PwaMessageActions show={viewport.latestEntryVisible || !!retryHistory} showRetry={!!retryHistory} showLatest={viewport.latestEntryVisible} unreadOutput={0} onRetry={() => retryHistory?.()} onLatest={viewport.showLatest} />
       {footer === undefined ? <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} /> : footer}

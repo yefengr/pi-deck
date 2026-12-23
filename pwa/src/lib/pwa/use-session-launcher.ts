@@ -16,26 +16,39 @@ export type UseSessionLauncherOptions = {
 };
 
 type StartProgress = (requestId: string | null, rejection?: SessionControlErrorCode) => void;
+type ResumeState = "pending" | "settled" | "unknown";
+export type ResumeProgress = (requestId: string, state: ResumeState, error?: SessionControlErrorCode) => void;
 
 export type SessionLauncher = {
   busy: boolean;
   pendingOperations: () => PendingOperation[];
   start: (deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string, selection?: StartModelOptions) => Promise<SlotSummary | null>;
   checkStart: (deviceId: string, requestId: string) => Promise<void>;
-  resume: (deviceId: string, slot: SlotSummary) => Promise<SlotSummary | null>;
+  resume: (deviceId: string, slot: SlotSummary, progress?: ResumeProgress) => Promise<SlotSummary | null>;
+  checkResume: (deviceId: string, requestId: string) => Promise<void>;
 };
 
+type ResumeListeners = {
+  deviceId: string;
+  access: symbol;
+  callbacks: Map<ResumeProgress, "pending" | "unknown">;
+};
 type OwnerScope = {
   ownerId: string;
   ledger: OperationLedger;
   flights: Map<string, { binding: Binding; foreground: boolean }>;
   checkedChannels: Map<string, Binding>;
+  resumeListeners: Map<string, ResumeListeners>;
 };
 type ActiveScope = { scope: OwnerScope; options: UseSessionLauncherOptions; access: ReadonlyMap<string, symbol> };
 type Binding = { scope: OwnerScope; deviceId: string; access: symbol; client: ControlClient };
 
 /** Control v1 查账先查 Owner 和槽位（对应 unauthorized/not_found）；这三种失败由 Host 的操作记录返回。 */
 const SETTLED_RESPONSE_ERRORS: ReadonlySet<string> = new Set(["runtime_error", "missing_credentials", "slot_unknown"]);
+/** Host 在准入、租约预检或启动复核明确拒绝；这些码只用于结算直接恢复回包。 */
+const RESUME_REJECTIONS: ReadonlySet<string> = new Set([
+  "slot_active", "stale", "not_found", "project_unavailable", "request_conflict", "unauthorized", "shutting_down", "capacity",
+]);
 
 /** 仅直接回包能确认工作树预检拒绝；查账 not_found 仍是未知结果。 */
 function worktreeRejected(entry: PendingOperation, code: string): boolean {
@@ -45,6 +58,23 @@ function worktreeRejected(entry: PendingOperation, code: string): boolean {
 function errorCode(reason: unknown): SessionControlErrorCode {
   if (reason instanceof ControlResponseError) return controlErrorCodeSchema.safeParse(reason.code).data ?? "unknown";
   return reason instanceof ControlClientError ? "transport" : "local";
+}
+
+function reportResume(callback: ResumeProgress, requestId: string, state: ResumeState, error?: SessionControlErrorCode): void {
+  try {
+    if (error === undefined) callback(requestId, state);
+    else callback(requestId, state, error);
+  } catch { /* 界面监听异常不能中断控制意图。 */ }
+}
+
+function watchResume({ scope, deviceId, access }: Binding, requestId: string, callback: ResumeProgress): void {
+  let listeners = scope.resumeListeners.get(requestId);
+  if (listeners?.access !== access) {
+    listeners = { deviceId, access, callbacks: new Map() };
+    scope.resumeListeners.set(requestId, listeners);
+  }
+  listeners.callbacks.set(callback, "pending");
+  reportResume(callback, requestId, "pending");
 }
 
 function ownerLedger(ownerId: string): OperationLedger {
@@ -90,15 +120,19 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     setBusyOwner(busy ? scope.ownerId : null);
   }, [currentOptions]);
 
-  useLayoutEffect(() => () => { current.current = null; }, []);
+  useLayoutEffect(() => () => {
+    current.current?.scope.resumeListeners.clear();
+    current.current = null;
+  }, []);
   useLayoutEffect(() => {
     const prior = current.current;
+    if (prior?.scope.ownerId !== options.ownerId) prior?.scope.resumeListeners.clear();
     if (!options.ownerId) {
       current.current = null;
       return;
     }
     const scope: OwnerScope = prior?.scope.ownerId === options.ownerId ? prior.scope : {
-      ownerId: options.ownerId, ledger: ownerLedger(options.ownerId), flights: new Map(), checkedChannels: new Map(),
+      ownerId: options.ownerId, ledger: ownerLedger(options.ownerId), flights: new Map(), checkedChannels: new Map(), resumeListeners: new Map(),
     };
     const devices = new Set(options.deviceIds);
     const priorAccess = scope === prior?.scope ? prior.access : undefined;
@@ -108,6 +142,9 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     }
     // 撤销并重新配对也不能复活原请求的授权。
     const access = new Map([...devices].map((id) => [id, priorAccess?.get(id) ?? Symbol()]));
+    for (const [id, listener] of scope.resumeListeners) {
+      if (access.get(listener.deviceId) !== listener.access) scope.resumeListeners.delete(id);
+    }
     current.current = { scope, options, access };
     queueMicrotask(() => {
       if (current.current?.scope !== scope || current.current.access !== access) return;
@@ -142,24 +179,47 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       if (!silent) currentOptions(binding)?.onError(errorCode(reason));
     });
   }, [currentOptions]);
-  const settle = useCallback((binding: Binding, entry: PendingOperation, silent = false) => {
+  const notifyResume = useCallback(({ scope, deviceId, access }: Binding, entry: PendingOperation, state: "settled" | "unknown", error?: SessionControlErrorCode) => {
+    if (entry.operation !== "resume_slot") return false;
+    // 断线后同一次设备授权仍可收到 unknown，也可由新通道查账结算。
+    const authorized = () => current.current?.scope === scope && current.current.access.get(deviceId) === access;
+    const listeners = scope.resumeListeners.get(entry.requestId);
+    if (listeners?.deviceId !== deviceId || listeners.access !== access || !authorized()) return false;
+    if (state === "settled") scope.resumeListeners.delete(entry.requestId);
+    for (const [callback, previous] of listeners.callbacks) {
+      if (!authorized()) break;
+      if (state === previous) continue;
+      if (state === "unknown") listeners.callbacks.set(callback, state);
+      reportResume(callback, entry.requestId, state, error);
+    }
+    return true;
+  }, []);
+  const settle = useCallback((binding: Binding, entry: PendingOperation, silent = false, error?: SessionControlErrorCode) => {
     binding.scope.ledger.settle(entry.requestId);
+    const notified = notifyResume(binding, entry, "settled", error);
     refresh(binding, silent);
-  }, [refresh]);
-  const handleDirectFailure = useCallback((binding: Binding, reason: unknown, entry: PendingOperation) => {
+    return notified;
+  }, [notifyResume, refresh]);
+  const handleDirectFailure = useCallback((binding: Binding, reason: unknown, entry: PendingOperation, message = false) => {
     const active = currentOptions(binding);
     if (!active) return;
     try {
       if (reason instanceof ControlResponseError) {
-        if (SETTLED_RESPONSE_ERRORS.has(reason.code) || worktreeRejected(entry, reason.code)) settle(binding, entry);
-        else refresh(binding);
+        const { code } = reason;
+        const rejected = SETTLED_RESPONSE_ERRORS.has(code) || worktreeRejected(entry, code)
+          || message && (RESUME_REJECTIONS.has(code) || code.startsWith("worktree_"));
+        if (rejected) settle(binding, entry, message, errorCode(reason));
+        else refresh(binding, message);
       }
-      active.onError(errorCode(reason));
-    } catch (localReason) { active.onError(errorCode(localReason)); }
+      if (!message) active.onError(errorCode(reason));
+    } catch (localReason) { if (!message) active.onError(errorCode(localReason)); }
   }, [currentOptions, refresh, settle]);
 
   const queryBound = useCallback(async (binding: Binding, entry: PendingOperation, silent = false): Promise<void> => {
-    if (!currentOptions(binding)) return;
+    if (!currentOptions(binding)) {
+      notifyResume(binding, entry, "unknown");
+      return;
+    }
     const finish = track(binding, entry.requestId, !silent);
     if (!finish) return;
     try {
@@ -173,15 +233,17 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
       if (!active) return;
       try {
         if (reason instanceof ControlResponseError && SETTLED_RESPONSE_ERRORS.has(reason.code)) {
-          settle(binding, entry, silent);
-          active.onSettledFailure?.(binding.deviceId, entry.requestId);
+          if (!settle(binding, entry, silent, errorCode(reason))) active.onSettledFailure?.(binding.deviceId, entry.requestId);
         }
         if (!silent) active.onError(errorCode(reason));
       } catch (localReason) {
         if (!silent) active.onError(errorCode(localReason));
       }
-    } finally { finish(); }
-  }, [currentOptions, settle, track]);
+    } finally {
+      finish();
+      notifyResume(binding, entry, "unknown");
+    }
+  }, [currentOptions, notifyResume, settle, track]);
 
   const checkChannel = useCallback(async (binding: Binding) => {
     const { scope, deviceId } = binding;
@@ -212,35 +274,41 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
     }
   });
 
-  const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: StartProgress, resumeProjectId?: string, selection?: StartModelOptions): Promise<SlotSummary | null> => {
+  const mutate = useCallback(async (intent: OperationLedgerInput, onUnsettled?: StartProgress, resumeProjectId?: string, selection?: StartModelOptions,
+    resumeProgress?: ResumeProgress): Promise<SlotSummary | null> => {
     const binding = bind(intent.deviceId);
     if (!binding) return null;
+    const silent = Boolean(onUnsettled || resumeProgress);
     try {
       const { entry, fresh } = binding.scope.ledger.begin(intent);
       onUnsettled?.(entry.requestId);
       if (!fresh) {
-        await queryBound(binding, entry, Boolean(onUnsettled));
+        if (resumeProgress) watchResume(binding, entry.requestId, resumeProgress);
+        await queryBound(binding, entry, silent);
         return null;
       }
-      const finish = track(binding, entry.requestId);
+      const finish = track(binding, entry.requestId, !resumeProgress);
       if (!finish) return null;
       let timedOut = false;
       try {
+        if (resumeProgress) watchResume(binding, entry.requestId, resumeProgress);
+        if (resumeProgress && !currentOptions(binding)) return null;
         const result = entry.operation === "start_slot"
           ? await binding.client.startSlot(entry.projectId!, entry.requestId, entry.worktreeId,selection)
           : await binding.client.resumeSlot(entry.slotId!, entry.sessionId!, entry.requestId);
         const active = currentOptions(binding);
         if (!active) return null;
         if (!matchesResult(entry, result) || resumeProjectId !== undefined && result.slot.project_id !== resumeProjectId) {
-          if (!onUnsettled) active.onError("unknown");
+          if (!silent) active.onError("unknown");
           return null;
         }
-        settle(binding, entry, Boolean(onUnsettled));
+        settle(binding, entry, silent);
         onUnsettled?.(null);
+        if (resumeProgress && !currentOptions(binding)) return null;
         return isSendable(result.slot) && !workspaceReadOnly(result.slot.workspace) ? result.slot : null;
       } catch (reason) {
         timedOut = reason instanceof ControlClientError && reason.code === "timeout";
-        if (!onUnsettled) handleDirectFailure(binding, reason, entry);
+        if (!onUnsettled) handleDirectFailure(binding, reason, entry, Boolean(resumeProgress));
         else if (currentOptions(binding) && reason instanceof ControlResponseError) {
           if (entry.operation === 'start_slot' && (reason.code === 'stale' || reason.code === 'missing_credentials')) {
             settle(binding, entry, true);
@@ -255,32 +323,35 @@ export function useSessionLauncher(options: UseSessionLauncherOptions): SessionL
         }
       } finally {
         finish();
+        notifyResume(binding, entry, "unknown");
         // 丢回包但通道仍在：直接等待结束后也只补查一次原请求。
         if (timedOut) void queryBound(binding, entry, true);
       }
-    } catch (reason) { if (!onUnsettled) currentOptions(binding)?.onError(errorCode(reason)); }
+    } catch (reason) { if (!silent) currentOptions(binding)?.onError(errorCode(reason)); }
     return null;
-  }, [bind, currentOptions, handleDirectFailure, queryBound, refresh, settle, track]);
+  }, [bind, currentOptions, handleDirectFailure, notifyResume, queryBound, refresh, settle, track]);
 
   const start = useCallback((deviceId: string, projectId: string, onUnsettled?: StartProgress, worktreeId?: string, selection?: StartModelOptions) =>
     mutate({ deviceId, operation: "start_slot", projectId, worktreeId }, onUnsettled,undefined,selection), [mutate]);
-  const checkStart = useCallback(async (deviceId: string, requestId: string) => {
+  const checkOperation = useCallback(async (deviceId: string, requestId: string, operation: PendingOperation["operation"]) => {
     const binding = bind(deviceId);
     if (!binding) return;
     try {
-      const entry = binding.scope.ledger.list(deviceId).find((saved) => saved.operation === "start_slot" && saved.requestId === requestId);
+      const entry = binding.scope.ledger.list(deviceId).find((saved) => saved.operation === operation && saved.requestId === requestId);
       if (entry) await queryBound(binding, entry, true);
     } catch { /* 只读核对失败不改变未知态或清除台账。 */ }
   }, [bind, queryBound]);
-  const resume = useCallback((deviceId: string, slot: SlotSummary) => {
+  const checkStart = useCallback((deviceId: string, requestId: string) => checkOperation(deviceId, requestId, "start_slot"), [checkOperation]);
+  const checkResume = useCallback((deviceId: string, requestId: string) => checkOperation(deviceId, requestId, "resume_slot"), [checkOperation]);
+  const resume = useCallback((deviceId: string, slot: SlotSummary, progress?: ResumeProgress) => {
     // 运行代只用于正在运行的槽位；恢复请求核对停止态、slot 和 session。
     if (workspaceReadOnly(slot.workspace) || (slot.state !== "stopped" && slot.state !== "failed" && slot.state !== "crashed")) return Promise.resolve(null);
-    return mutate({ deviceId, operation: "resume_slot", slotId: slot.slot_id, sessionId: slot.session_id, worktreeId: slot.workspace?.worktree_id }, undefined, slot.project_id);
+    return mutate({ deviceId, operation: "resume_slot", slotId: slot.slot_id, sessionId: slot.session_id, worktreeId: slot.workspace?.worktree_id }, undefined, slot.project_id, undefined, progress);
   }, [mutate]);
   const pendingOperations = useCallback(() => {
     const active = current.current;
     if (!active) return [];
     return [...active.access.keys()].flatMap(deviceId => active.scope.ledger.list(deviceId));
   }, []);
-  return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, pendingOperations };
+  return { busy: ownerId !== null && busyOwner === ownerId, start, checkStart, resume, checkResume, pendingOperations };
 }

@@ -6,81 +6,22 @@ import {
 import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
 import type { TimelineScope } from "./timeline-runtime";
 import type { SubmitOutcome } from "./message-submission";
-import type { AttachmentCapability, AttachmentUploadProgress } from "./attachment-upload-types";
+import type { AttachmentCapability } from "./attachment-upload-types";
 import { validateAttachmentFiles } from "./cold-attachment-draft";
 import { watchDraftIdentityRemoval } from "./draft-storage";
 import { sessionDraftKey } from "./session-draft-key";
+import {
+  attachmentTargetKey, matchesAttachmentConnection, snapshotAttachmentDraft,
+  type AttachmentComposerIssue, type AttachmentComposerSnapshot, type AttachmentImportReceipt,
+  type AttachmentReadyMessage, type AttachmentSendContext, type AttachmentUploadPort, type IdleAttachmentDraft,
+  type Batch, type DraftEntry, type LocalAttachmentTarget, type TargetDraft,
+} from "./attachment-composer-target";
 
-export type AttachmentUploadPort = {
-  connect(scope: TimelineScope, send: (frame: ClientFrame) => boolean): void;
-  disconnect(): void;
-  receive(frame: ServerFrame): boolean;
-  upload(file: File, uploadId: string, progress: (value: AttachmentUploadProgress) => void, signal?: AbortSignal): Promise<AttachmentDescriptor>;
-  cancel(uploadId: string): Promise<void>;
-  cancelAttachment(attachmentId: string, uploadScope: string): Promise<void>;
-  release(uploadId: string): void;
-  dispose(): void;
-};
-export type AttachmentComposerIssue = "too_many" | "too_large" | "total_too_large" | "invalid_file" |
-  "unsupported" | "failed" | "disconnected" | "send_failed";
-export type AttachmentDraftItem = {
-  id: string;
-  fileName: string;
-  byteLength: number;
-  status: "draft" | "preparing" | "uploading" | "paused" | "complete" | "failed";
-  receivedBytes: number;
-  attachment?: AttachmentDescriptor;
-  errorCode?: string;
-};
-export type AttachmentComposerSnapshot = {
-  target: string | null;
-  capability: AttachmentCapability;
-  items: readonly AttachmentDraftItem[];
-  active: boolean;
-  sending?: Pick<Batch, "id" | "text" | "context" | "createdAt">;
-  committing: boolean;
-  issue?: AttachmentComposerIssue;
-};
-export type AttachmentSendContext = {
-  draftKey: string; draftVersion: number; queueExpected?: boolean; clientRequestId?: string;
-  /** 目标切换或交接失败时，只在输入框仍属于本次发送时退回正文。 */
-  restoreText?: () => boolean;
-  /** 投递接管或用户移除最后一件且没有正文时，结束原稿的保留。 */
-  settleText?: () => void;
-  onUploaded?: (scope: TimelineScope, file: File, attachment: AttachmentDescriptor) => void;
-};
-export type AttachmentReadyMessage = {
-  target: string;
-  clientRequestId: string;
-  text: string;
-  attachments: readonly AttachmentDescriptor[];
-  /** 交接时全部附件共同所属的上传租约；由交接点同步给出，不依赖渲染后的缓存。 */
-  uploadScope: string;
-  context: AttachmentSendContext;
-};
-type DraftEntry = AttachmentDraftItem & {
-  file?: File;
-  uploadId?: string;
-  uploadScope?: string;
-  renewOnRetry?: boolean;
-  revision: number;
-  abort?: AbortController;
-};
-type Batch = { id: string; createdAt: number; text: string; context: AttachmentSendContext; committing: boolean; suspended?: boolean };
-export type IdleAttachmentDraft = { target: string; revision: number };
-export type AttachmentImportReceipt = { target: string; uploadScope: string; itemIds: readonly string[]; token: string };
-type LocalAttachmentTarget = Pick<TimelineScope, "deviceId" | "endpointId" | "sessionId"> & { selfSenderRef?: string };
-type DraftConnection = { key: string; scope: TimelineScope; client: AttachmentUploadPort };
-type TargetDraft = {
-  revision: number;
-  address: LocalAttachmentTarget;
-  connection?: DraftConnection;
-  capability: AttachmentCapability;
-  items: Map<string, DraftEntry>;
-  batch?: Batch;
-  imported?: AttachmentImportReceipt;
-  issue?: AttachmentComposerIssue;
-};
+export { attachmentTargetKey } from "./attachment-composer-target";
+export type {
+  AttachmentComposerIssue, AttachmentComposerSnapshot, AttachmentDraftItem, AttachmentImportReceipt,
+  AttachmentReadyMessage, AttachmentSendContext, AttachmentUploadPort, IdleAttachmentDraft,
+} from "./attachment-composer-target";
 type ComposerOptions = {
   createClient(onCapability: (value: AttachmentCapability) => void): AttachmentUploadPort;
   onChange(): void;
@@ -88,9 +29,6 @@ type ComposerOptions = {
   onReady(message: AttachmentReadyMessage): SubmitOutcome;
 };
 
-export function attachmentTargetKey(scope: TimelineScope): string {
-  return JSON.stringify([scope.deviceId, scope.endpointId, scope.runtimeInstanceId, scope.sessionId, scope.selfSenderRef]);
-}
 function errorCode(error: unknown): string {
   return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
     ? error.code : "io_error";
@@ -102,23 +40,21 @@ export class AttachmentComposer {
   private readonly owners = new Map<string, { deviceId: string; senderRef: string }>();
   private unwatch?: () => void;
   private current: TargetDraft | null = null;
-  private connected = false;
   private disposed = false;
 
   constructor(private readonly options: ComposerOptions) {}
 
-  snapshot(): AttachmentComposerSnapshot {
-    const current = this.current;
-    return {
-      target: current?.connection?.key ?? null,
-      capability: current?.capability ?? { status: "unknown" },
-      items: [...(current?.items.values() ?? [])].map(({ id, fileName, byteLength, status, receivedBytes, attachment, errorCode }) =>
-        ({ id, fileName, byteLength, status, receivedBytes, ...(attachment ? { attachment } : {}), ...(errorCode ? { errorCode } : {}) })),
-      active: current?.batch !== undefined,
-      ...(current?.batch ? { sending: { id: current.batch.id, text: current.batch.text, createdAt: current.batch.createdAt, context: current.batch.context } } : {}),
-      committing: current?.batch?.committing ?? false,
-      ...(current?.issue ? { issue: current.issue } : {}),
-    };
+  snapshot(): AttachmentComposerSnapshot { return snapshotAttachmentDraft(this.current); }
+
+  snapshotFor(scope: TimelineScope): AttachmentComposerSnapshot | null {
+    const draft = this.connectedDraft(scope);
+    return draft ? snapshotAttachmentDraft(draft) : null;
+  }
+
+  /** 恢复编辑可能早于前台通道接管，按消息原目标检查新附件，不读取上一页的 current。 */
+  hasOtherFiles(target: LocalAttachmentTarget, original: readonly string[]): boolean {
+    const draft = this.drafts.get(this.localKey(target, this.owners.get(this.addressKey(target))?.senderRef));
+    return !!draft && [...draft.items.keys()].some(id => !original.includes(id));
   }
 
   /** 切走的附件仍持有本页原件；只暴露关联身份，不泄露文件。 */
@@ -162,10 +98,25 @@ export class AttachmentComposer {
     return draft;
   }
 
+  private lookupScopeDraft(scope: TimelineScope): TargetDraft | undefined {
+    return this.drafts.get(this.localKey(scope, scope.selfSenderRef)) ??
+      (this.owners.has(this.addressKey(scope)) ? undefined : this.drafts.get(this.localKey(scope)));
+  }
+
+  private connectedDraft(scope: TimelineScope): TargetDraft | undefined {
+    const draft = this.drafts.get(this.localKey(scope, scope.selfSenderRef));
+    if (!draft || !matchesAttachmentConnection(draft.connection, scope) || draft.connection.mode === "offline") return undefined;
+    return draft;
+  }
+
+  private notifyDraft(draft: TargetDraft): void {
+    if (draft === this.current || draft.connection?.mode === "background") this.options.onChange();
+  }
+
   private leaveCurrent(next: TargetDraft): void {
     const previous = this.current;
-    if (!previous || previous === next) return;
-    this.connected = false;
+    if (!previous || previous === next || previous.connection?.mode === "background") return;
+    if (previous.connection) previous.connection.mode = "offline";
     // 已主动停止的失败件不再重置；回到相同租约仍可复用成功件。
     if (!previous.batch?.suspended) this.stop(previous, true);
     previous.connection?.client.disconnect();
@@ -190,10 +141,9 @@ export class AttachmentComposer {
   selectLocal(target: LocalAttachmentTarget): void {
     if (this.disposed) return;
     const draft = this.draftFor(target);
-    if (this.current === draft && !draft.connection) return;
+    if (this.current === draft && (!draft.connection || draft.connection.mode === "background")) return;
     this.leaveCurrent(draft);
-    this.connected = false;
-    this.retireConnection(draft);
+    if (draft.connection?.mode !== "background") this.retireConnection(draft);
     this.current = draft;
     this.options.onChange();
   }
@@ -206,34 +156,85 @@ export class AttachmentComposer {
 
   connect(scope: TimelineScope, send: (frame: ClientFrame) => boolean): void {
     if (this.disposed) return;
-    const key = attachmentTargetKey(scope);
     const draft = this.draftFor(scope);
     this.leaveCurrent(draft);
-    const wasConnected = this.connected && this.current === draft && draft.connection?.key === key;
-    if (draft.connection?.key !== key) {
-      this.connected = false;
+    this.current = draft;
+    this.bindConnection(draft, scope, send, "foreground");
+  }
+
+  /** 已点击的普通或恢复附件批次保留原通道；未发送的草稿和冷首发仍沿用前台流程。 */
+  park(scope: TimelineScope): boolean {
+    const draft = this.current;
+    const connection = draft?.connection;
+    if (!draft?.batch || draft.imported || !matchesAttachmentConnection(connection, scope) || connection.mode === "offline") return false;
+    connection.mode = "background";
+    this.current = null;
+    this.options.onChange();
+    return true;
+  }
+
+  /** 恢复成功后为原本地稿核对能力，既不选中该目标，也不替换其他已连接通道。 */
+  connectBackground(scope: TimelineScope, send: (frame: ClientFrame) => boolean): void {
+    if (this.disposed) return;
+    const existing = this.lookupScopeDraft(scope);
+    if (!existing?.items.size || existing.imported) return;
+    const connection = existing.connection;
+    if (connection?.mode === "foreground" ||
+        (connection?.mode === "background" && !matchesAttachmentConnection(connection, scope)) ||
+        (connection?.mode === "offline" && existing.batch)) return;
+    const draft = existing.address.selfSenderRef ? existing : this.draftFor(scope);
+    this.bindConnection(draft, scope, send, "background");
+  }
+
+  private bindConnection(draft: TargetDraft, scope: TimelineScope, send: (frame: ClientFrame) => boolean,
+    mode: "foreground" | "background"): void {
+    const key = attachmentTargetKey(scope);
+    let connection = draft.connection;
+    const wasConnected = connection?.key === key && connection.mode === mode;
+    // 只有同一后台通道能无缝接回；前台普通重连仍允许同目标续传。
+    if (connection?.key !== key || (connection.mode === "background" && !matchesAttachmentConnection(connection, scope))) {
       this.retireConnection(draft);
       const client = this.options.createClient((capability) => {
         if (draft.connection?.client === client) this.capabilityChanged(draft, capability);
       });
-      draft.connection = { key, scope, client };
+      connection = { key, scope, client, mode };
+      draft.connection = connection;
     }
-    const connection = draft.connection;
-    this.current = draft;
     connection.scope = scope;
-    this.connected = true;
+    connection.mode = mode;
     connection.client.connect(scope, send);
     if (!wasConnected) this.options.onChange();
   }
 
   disconnect(): void {
-    this.connected = false;
-    this.current?.connection?.client.disconnect();
-    if (this.current?.batch) this.current.issue = "disconnected";
+    const draft = this.current;
+    const connection = draft?.connection;
+    if (draft && connection?.mode !== "background") {
+      if (connection) {
+        connection.mode = "offline";
+        connection.client.disconnect();
+      }
+      if (draft.batch) draft.issue = "disconnected";
+    }
     this.options.onChange();
   }
 
-  receive(frame: ServerFrame): boolean { return this.current?.connection?.client.receive(frame) ?? false; }
+  receive(frame: ServerFrame): boolean {
+    const connection = this.current?.connection;
+    return connection?.mode === "background" ? false : connection?.client.receive(frame) ?? false;
+  }
+
+  receiveBackground(scope: TimelineScope, frame: ServerFrame): boolean {
+    const connection = this.connectedDraft(scope)?.connection;
+    return connection?.mode === "background" && connection.client.receive(frame);
+  }
+
+  disconnectBackground(scope: TimelineScope): void {
+    const draft = this.connectedDraft(scope);
+    if (draft?.connection?.mode !== "background") return;
+    this.retireConnection(draft);
+    this.options.onChange();
+  }
 
   /** 预检必须早于 cancelIntent：已进入批次的原件不能转成空闲稿。 */
   captureIdleDraft(): IdleAttachmentDraft | "missing-files" | null {
@@ -244,8 +245,7 @@ export class AttachmentComposer {
   }
 
   revisionForScope(scope: TimelineScope): number {
-    return (this.drafts.get(this.localKey(scope, scope.selfSenderRef)) ??
-      (this.owners.has(this.addressKey(scope)) ? undefined : this.drafts.get(this.localKey(scope))))?.revision ?? 0;
+    return this.lookupScopeDraft(scope)?.revision ?? 0;
   }
 
   /** 仅新建确认成功后显式调用；原件及预览 ID 搬移，上传租约与批次始终重建。 */
@@ -276,7 +276,7 @@ export class AttachmentComposer {
 
   addFiles(files: readonly File[]): AttachmentComposerIssue | null {
     const draft = this.current;
-    if (!draft || draft.batch || draft.imported || (draft.connection && (!this.connected || draft.capability.status !== "supported"))) return "unsupported";
+    if (!draft || draft.batch || draft.imported || (draft.connection && (draft.connection.mode !== "foreground" || draft.capability.status !== "supported"))) return "unsupported";
     const issue = validateAttachmentFiles(files, [...draft.items.values()]);
     if (issue) { draft.issue = issue; this.options.onChange(); return issue; }
     draft.revision++;
@@ -303,7 +303,7 @@ export class AttachmentComposer {
 
   ownsImport(receipt: AttachmentImportReceipt): boolean {
     const draft = this.current;
-    return !!draft && draft.imported === receipt && draft.connection?.key === receipt.target && this.connected &&
+    return !!draft && draft.imported === receipt && draft.connection?.key === receipt.target && draft.connection.mode === "foreground" &&
       draft.capability.status === "supported" && draft.capability.uploadScope === receipt.uploadScope &&
       [...draft.items.keys()].every((id) => receipt.itemIds.includes(id));
   }
@@ -322,7 +322,7 @@ export class AttachmentComposer {
 
   restoreAttachments(attachments: readonly AttachmentDescriptor[]): boolean {
     const draft = this.current;
-    if (!draft?.connection || draft.batch || draft.imported || !this.connected || draft.capability.status !== "supported" || !draft.capability.uploadScope) return false;
+    if (draft?.connection?.mode !== "foreground" || draft.batch || draft.imported || draft.capability.status !== "supported" || !draft.capability.uploadScope) return false;
     if (draft.items.size + attachments.length > ATTACHMENT_MAX_COUNT ||
         [...draft.items.values()].reduce((sum, item) => sum + item.byteLength, 0) +
         attachments.reduce((sum, item) => sum + item.byte_length, 0) > ATTACHMENT_MAX_MESSAGE_BYTES ||
@@ -339,14 +339,25 @@ export class AttachmentComposer {
   }
 
   private reusable(draft: TargetDraft, item: DraftEntry): boolean {
-    return this.connected && draft === this.current && draft.capability.status === "supported" && !!item.attachment &&
+    return !!draft.connection && draft.connection.mode !== "offline" && draft.capability.status === "supported" && !!item.attachment &&
       !!item.uploadScope && item.uploadScope === draft.capability.uploadScope;
   }
 
   start(text: string, context: AttachmentSendContext): boolean {
     const draft = this.current;
-    if (!draft?.connection || draft.batch || !this.connected || draft.capability.status !== "supported" || !draft.capability.uploadScope ||
-        draft.items.size === 0 || !this.canSubmitLocal()) return false;
+    return draft?.connection?.mode === "foreground" && this.startDraft(draft, text, context);
+  }
+
+  startFor(scope: TimelineScope, text: string, context: AttachmentSendContext, itemIds: readonly string[]): boolean {
+    const draft = this.connectedDraft(scope);
+    if (!draft || draft.imported || draft.items.size !== itemIds.length || new Set(itemIds).size !== itemIds.length ||
+        itemIds.some((id) => !draft.items.has(id))) return false;
+    return this.startDraft(draft, text, context);
+  }
+
+  private startDraft(draft: TargetDraft, text: string, context: AttachmentSendContext): boolean {
+    if (draft.batch || draft.capability.status !== "supported" || !draft.capability.uploadScope || !draft.items.size ||
+        [...draft.items.values()].some((item) => !item.file && !this.reusable(draft, item))) return false;
     draft.revision++;
     draft.batch = { id: context.clientRequestId ?? crypto.randomUUID(), createdAt: Date.now(), text, context, committing: false };
     draft.issue = undefined;
@@ -380,7 +391,7 @@ export class AttachmentComposer {
   retry(id: string): void {
     const draft = this.current;
     const item = draft?.items.get(id);
-    if (!draft?.batch || !draft.connection || !this.connected || draft.capability.status !== "supported" || draft.batch.committing ||
+    if (!draft?.batch || draft.connection?.mode !== "foreground" || draft.capability.status !== "supported" || draft.batch.committing ||
         !item || item.status !== "failed" || !(item.file || this.reusable(draft, item))) return;
     if (!item.attachment && ["integrity_mismatch", "cancelled", "aborted"].includes(item.errorCode ?? "")) {
       if (item.uploadId) void draft.connection.client.cancel(item.uploadId).catch(() => undefined);
@@ -415,7 +426,7 @@ export class AttachmentComposer {
     draft.capability = { ...capability, ...(capability.uploadScope ? {} : previous.uploadScope ? { uploadScope: previous.uploadScope } : {}) };
     if (capability.status === "unsupported") draft.issue = "unsupported";
     else if (capability.status === "supported") this.refreshIssue(draft);
-    if (draft === this.current) this.options.onChange();
+    this.notifyDraft(draft);
     if (capability.status === "supported") this.maybeReady(draft);
   }
 
@@ -437,7 +448,7 @@ export class AttachmentComposer {
       item.status = progress.status;
       item.receivedBytes = progress.receivedBytes;
       this.refreshIssue(draft);
-      if (draft === this.current) this.options.onChange();
+      this.notifyDraft(draft);
     }, abort.signal).then((attachment) => {
       if (!current()) return;
       item.attachment = attachment;
@@ -446,21 +457,21 @@ export class AttachmentComposer {
       item.receivedBytes = attachment.byte_length;
       batch.context.onUploaded?.(connection.scope, file, attachment);
       this.refreshIssue(draft);
-      if (draft === this.current) this.options.onChange();
+      this.notifyDraft(draft);
       this.maybeReady(draft);
     }, (error: unknown) => {
       if (!current()) return;
       item.status = "failed";
       item.errorCode = errorCode(error);
       draft.issue = "failed";
-      if (draft === this.current) this.options.onChange();
+      this.notifyDraft(draft);
     });
   }
 
   private maybeReady(draft: TargetDraft): void {
     const batch = draft.batch;
     const connection = draft.connection;
-    if (!batch || !connection || batch.suspended || batch.committing || this.current !== draft || !this.connected ||
+    if (!batch || !connection || batch.suspended || batch.committing || connection.mode === "offline" ||
         draft.capability.status !== "supported" || !draft.capability.uploadScope) return;
     if ([...draft.items.values()].some((item) => item.status !== "complete")) return;
     if ([...draft.items.values()].some((item) => item.uploadScope !== draft.capability.uploadScope)) {
@@ -479,6 +490,7 @@ export class AttachmentComposer {
     // 同步锁提交点：ready回调内的取消/连点不能改变已经交给timeline的集合。
     batch.committing = true;
     this.options.onChange();
+    if (draft.batch !== batch || draft.connection !== connection) return;
     let accepted = false;
     try {
       accepted = this.options.onReady({ target: connection.key, clientRequestId: batch.id, text: batch.text,
@@ -503,7 +515,7 @@ export class AttachmentComposer {
   }
 
   private refreshIssue(draft: TargetDraft): void {
-    if (draft.batch) draft.issue = !this.connected ? "disconnected"
+    if (draft.batch) draft.issue = !draft.connection || draft.connection.mode === "offline" ? "disconnected"
       : [...draft.items.values()].some((item) => item.status === "failed") ? "failed" : undefined;
     else if (draft.issue === "disconnected" || draft.issue === "unsupported") draft.issue = undefined;
   }
@@ -551,7 +563,7 @@ export class AttachmentComposer {
   private forgetIdentity(deviceId?: string): void {
     for (const [key, draft] of this.drafts) {
       if (deviceId !== undefined && draft.address.deviceId !== deviceId) continue;
-      if (this.current === draft) { this.current = null; this.connected = false; }
+      if (this.current === draft) this.current = null;
       // 撤销配对不能再通过旧批次的恢复回调写回正文。
       draft.batch = undefined;
       this.retireConnection(draft);

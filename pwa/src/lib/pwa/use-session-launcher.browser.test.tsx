@@ -79,7 +79,7 @@ type HarnessOptions = {
 };
 type HarnessResult = { launcher: SessionLauncher; reader: UnifiedSessions };
 
-async function mount(options: Partial<HarnessOptions> = {}) {
+async function mount(options: Partial<HarnessOptions> = {}, refresh?: (deviceId: string) => Promise<void>) {
   const onError = vi.fn();
   const onSettledFailure = vi.fn<(deviceId: string, requestId: string) => PendingOperation[]>(pending);
   const relay = new ProbeRelay();
@@ -88,7 +88,7 @@ async function mount(options: Partial<HarnessOptions> = {}) {
   function Harness({ relay, ownerId, devices, discovered }: HarnessOptions) {
     const reader = useUnifiedSessions({ relay, devices, onlineDevices: new Map(discovered.map((item) => [item.deviceId, item])), histories: HISTORIES });
     const launcher = useSessionLauncher({ ownerId, deviceIds: devices.map((device) => device.deviceId), getControlClient: reader.getControlClient,
-      refresh: reader.refresh, onError, onSettledFailure });
+      refresh: refresh ?? reader.refresh, onError, onSettledFailure });
     useLayoutEffect(() => { latest = { launcher, reader }; }, [launcher, reader]);
     return null;
   }
@@ -340,6 +340,7 @@ test("checks resume identity, gates unsafe state, and settles a known journal fa
   const resuming = launcher.resume(DEVICE, { ...STOPPED, runtime_instance_id: WORKER });
   const [first] = relay.requests("resume_slot");
   expect(first.request).toMatchObject({ slot_id: SLOT, session_id: SESSION });
+  await vi.waitFor(() => expect(app.get().launcher.busy).toBe(true));
   relay.reply(first, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, session_id: OTHER_SESSION } } });
   await expect(resuming).resolves.toBeNull();
   expect(app.onError).toHaveBeenLastCalledWith("unknown");
@@ -414,4 +415,172 @@ test.each(["owner", "pairing"] as const)("a result cannot cross %s changes", asy
   await app.update({ ownerId: OWNER, relay: originalRelay, devices: DEVICES });
   await vi.waitFor(() => expect(originalRelay.requests("get_operation_result")).toHaveLength(1));
   expect(originalRelay.requests("get_operation_result")[0].request).toMatchObject({ target_request_id: saved.requestId });
+});
+
+test("reports a message resume synchronously, without global busy or a refresh error", async () => {
+  const refresh = vi.fn().mockRejectedValue(new Error("refresh failed"));
+  const app = await mount({}, refresh);
+  const { relay } = app;
+  const progress = vi.fn();
+  const launcher = app.get().launcher;
+  await expect(launcher.resume(DEVICE, READY, progress)).resolves.toBeNull();
+  expect(progress).not.toHaveBeenCalled();
+
+  const resuming = launcher.resume(DEVICE, STOPPED, progress);
+  const [original] = relay.requests("resume_slot");
+  const id = original.request.request_id;
+  expect(progress.mock.calls).toEqual([[id, "pending"]]);
+  expect(pending()).toEqual([expect.objectContaining({ requestId: id })]);
+  await app.update({});
+  expect(app.get().launcher.busy).toBe(false);
+  await expect(launcher.checkResume(DEVICE, id)).resolves.toBeUndefined();
+  const attached = vi.fn();
+  const repeated = launcher.resume(DEVICE, STOPPED, attached);
+  expect(attached).toHaveBeenCalledExactlyOnceWith(id, "pending");
+  await expect(repeated).resolves.toBeNull();
+  expect(relay.requests("resume_slot")).toHaveLength(1);
+  expect(relay.requests("get_operation_result")).toHaveLength(0);
+
+  relay.reply(original, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  await expect(resuming).resolves.toEqual(READY);
+  expect(progress.mock.calls).toEqual([[id, "pending"], [id, "settled"]]);
+  expect(attached.mock.calls).toEqual([[id, "pending"], [id, "settled"]]);
+  expect(pending()).toEqual([]);
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith(DEVICE));
+  expect(app.onError).not.toHaveBeenCalled();
+});
+
+test.each(["slot_active", "stale", "not_found", "project_unavailable", "request_conflict", "unauthorized", "shutting_down", "capacity"] as const)(
+  "settles a directly rejected message resume with %s",
+  async (code) => {
+    const app = await mount();
+    const { relay } = app;
+    const progress = vi.fn();
+    const resuming = app.get().launcher.resume(DEVICE, STOPPED, progress);
+    const [original] = relay.requests("resume_slot");
+    const id = original.request.request_id;
+    relay.reply(original, { type: "resume_slot_result", status: "error", error: { code } });
+    await expect(resuming).resolves.toBeNull();
+    expect(progress.mock.calls).toEqual([[id, "pending"], [id, "settled", code]]);
+    expect(pending()).toEqual([]);
+    await app.get().launcher.checkResume(DEVICE, id);
+    expect(relay.requests("get_operation_result")).toHaveLength(0);
+    expect(app.onError).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["automatic", "manual"] as const)("notifies a message resume after timeout and %s reconciliation without returning a slot", async (mode) => {
+  const app = await mount({ discovered: [discovery(), discovery(SECOND_DEVICE)] });
+  const { relay } = app;
+  const queries = () => relay.requests("get_operation_result");
+  vi.useFakeTimers();
+  try {
+    const progress = vi.fn();
+    const launcher = app.get().launcher;
+    const resuming = launcher.resume(DEVICE, STOPPED, progress);
+    const [original] = relay.requests("resume_slot");
+    const id = original.request.request_id;
+    await vi.advanceTimersByTimeAsync(SLOT_LAUNCH_TIMEOUT_MS);
+    await expect(resuming).resolves.toBeNull();
+    expect(progress.mock.calls).toEqual([[id, "pending"], [id, "unknown"]]);
+    expect(queries()[0].request).toMatchObject({ target_request_id: id });
+    if (mode === "manual") {
+      relay.reply(queries()[0], { type: "get_operation_result_result", status: "error", error: { code: "not_found" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(progress).toHaveBeenCalledTimes(2);
+      expect(pending()).toEqual([expect.objectContaining({ requestId: id })]);
+      await launcher.checkResume(SECOND_DEVICE, id);
+      await launcher.checkStart(DEVICE, id);
+      expect(queries()).toHaveLength(1);
+
+      const check = launcher.checkResume(DEVICE, id);
+      expect(queries()[1].request).toMatchObject({ target_request_id: id });
+      relay.reply(queries()[1], { type: "get_operation_result_result", status: "error", error: { code: "slot_active" } });
+      await expect(check).resolves.toBeUndefined();
+      expect(progress).toHaveBeenCalledTimes(2);
+      expect(pending()).toHaveLength(1);
+
+      const failure = launcher.checkResume(DEVICE, id);
+      expect(queries()[2].request).toMatchObject({ target_request_id: id });
+      relay.reply(queries()[2], { type: "get_operation_result_result", status: "error", error: { code: "slot_unknown" } });
+      await expect(failure).resolves.toBeUndefined();
+      expect(progress).toHaveBeenLastCalledWith(id, "settled", "slot_unknown");
+    } else {
+      relay.reply(queries()[0], { type: "get_operation_result_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(progress).toHaveBeenLastCalledWith(id, "settled");
+    }
+    expect(progress).toHaveBeenCalledTimes(3);
+    expect(relay.requests("resume_slot")).toHaveLength(1);
+    expect(pending()).toEqual([]);
+    expect(app.onError).not.toHaveBeenCalled();
+    expect(app.onSettledFailure).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+test("attaches a message to an existing ledger entry without retrying or handing off a queried slot", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const launcher = app.get().launcher;
+  const original = launcher.resume(DEVICE, STOPPED);
+  const [direct] = relay.requests("resume_slot");
+  const id = direct.request.request_id;
+  relay.reply(direct, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: { ...READY, project_id: OTHER_PROJECT } } });
+  await expect(original).resolves.toBeNull();
+  expect(app.onError).toHaveBeenCalledExactlyOnceWith("unknown");
+  const progress = vi.fn();
+  const lookup = launcher.resume(DEVICE, STOPPED, progress);
+  const [query] = relay.requests("get_operation_result");
+  expect(progress).toHaveBeenCalledExactlyOnceWith(id, "pending");
+  expect(query.request).toMatchObject({ target_request_id: id });
+  relay.reply(query, { type: "get_operation_result_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  await expect(lookup).resolves.toBeNull();
+  expect(progress.mock.calls).toEqual([[id, "pending"], [id, "settled"]]);
+  expect(relay.requests("resume_slot")).toHaveLength(1);
+  expect(pending()).toEqual([]);
+  expect(app.onError).toHaveBeenCalledTimes(1);
+});
+
+test("a disconnected message resume becomes unknown then settles on the replacement channel", async () => {
+  const app = await mount();
+  const { relay } = app;
+  const progress = vi.fn();
+  const resuming = app.get().launcher.resume(DEVICE, STOPPED, progress);
+  const [original] = relay.requests("resume_slot");
+  const id = original.request.request_id;
+  relay.setState("closed");
+  await expect(resuming).resolves.toBeNull();
+  expect(progress.mock.calls).toEqual([[id, "pending"], [id, "unknown"]]);
+  relay.setState("open");
+  const queries = () => relay.requests("get_operation_result");
+  await vi.waitFor(() => expect(queries()).toHaveLength(1));
+  const [query] = queries();
+  expect(query.request).toMatchObject({ target_request_id: id });
+  expect(query.request.channel_id).not.toBe(original.request.channel_id);
+  relay.reply(original, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  expect(progress).toHaveBeenCalledTimes(2);
+  relay.reply(query, { type: "get_operation_result_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  await vi.waitFor(() => expect(progress.mock.calls).toEqual([[id, "pending"], [id, "unknown"], [id, "settled"]]));
+  expect(app.onError).not.toHaveBeenCalled();
+});
+
+test.each(["owner", "pairing"] as const)("drops message resume listeners across %s changes", async (mode) => {
+  const app = await mount();
+  const { relay } = app;
+  const progress = vi.fn();
+  const resuming = app.get().launcher.resume(DEVICE, STOPPED, progress);
+  const [original] = relay.requests("resume_slot");
+  const id = original.request.request_id;
+  if (mode === "owner") await app.update({ ownerId: SECOND_OWNER, relay: new ProbeRelay(SECOND_OWNER) });
+  else await app.update({ devices: DEVICES.filter(({ deviceId }) => deviceId !== DEVICE) });
+  relay.reply(original, { type: "resume_slot_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  await expect(resuming).resolves.toBeNull();
+  expect(progress).toHaveBeenCalledExactlyOnceWith(id, "pending");
+  await app.update({ ownerId: OWNER, relay, devices: DEVICES });
+  const queries = () => relay.requests("get_operation_result");
+  await vi.waitFor(() => expect(queries()).toHaveLength(1));
+  expect(queries()[0].request).toMatchObject({ target_request_id: id });
+  relay.reply(queries()[0], { type: "get_operation_result_result", status: "ok", result: { operation: "resume_slot", slot: READY } });
+  await vi.waitFor(() => expect(pending()).toEqual([]));
+  expect(progress).toHaveBeenCalledExactlyOnceWith(id, "pending");
 });

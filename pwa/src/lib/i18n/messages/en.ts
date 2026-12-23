@@ -617,6 +617,7 @@ export const en = {
     deliveryCheck: "Check status",
     deliveryRetry: "Retry send",
     launchUnconfirmed: "Session start has not been confirmed",
+    resumeUnconfirmed: "Send preparation not confirmed",
     deliveryUnsupported: "Update the Pi extension to check status",
     deliveryOffline: "Reconnect to check status",
     deliveryTargetUnavailable: "Original target is unavailable; content is kept for copying",

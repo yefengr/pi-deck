@@ -92,7 +92,7 @@ const harness = vi.hoisted(() => ({
   worktree: undefined as SessionWorkspaceOptions["worktree"],
   providers: undefined as SessionWorkspaceOptions['providers'],
   context: undefined as SessionWorkspaceOptions["context"],
-  holdResume: false,
+  resumeResult: undefined as "hold" | "rejected" | "unconfirmed" | undefined,
   shopRuntimeId: undefined as string | undefined,
   failHistoryOnce: false,
   readingHistory: undefined as SequencedTimelineEvent[] | undefined,
@@ -142,7 +142,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
       if (this.state !== "open" || route.purpose !== "control") return false;
       const request = decodeControlRequest(route.ct);
       this.requests.push(request);
-      if (request.type === "resume_slot" && harness.holdResume) return true;
+      if (request.type === "resume_slot" && harness.resumeResult === "hold") return true;
       const slots: SlotSummary[] = SLOTS.slice();
       if (harness.shopRuntimeId) slots[0] = { ...slots[0], runtime_instance_id: harness.shopRuntimeId };
       if (harness.replacedSessionId || harness.unnamed) {
@@ -179,7 +179,8 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         }
         providerResult = { quotaSubscriptionId: subscriptionId };
       }
-      const response: ControlResponse | null = failHistory
+      const response: ControlResponse | null = request.type === "resume_slot" && harness.resumeResult === "rejected"
+        ? { ...header, type: "resume_slot_result", status: "error", error: { code: "capacity" } } : failHistory
         ? { ...header, type: "read_session_history_result", status: "error", error: { code: "stale" } }
         : providerResult ? { ...header, type: "provider_manage_result", result: providerResult } : request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
@@ -292,7 +293,7 @@ beforeEach(() => {
   harness.offlineSlot = undefined;
   harness.providers = undefined;
   harness.context = undefined;
-  harness.holdResume = false;
+  harness.resumeResult = undefined;
   harness.shopRuntimeId = undefined;
   harness.failHistoryOnce = false;
   harness.readingHistory = undefined;
@@ -453,7 +454,7 @@ type SessionWorkspaceOptions = {
   statusOnly?: boolean;
   reading?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
-  holdResume?: boolean;
+  resumeResult?: typeof harness.resumeResult;
   failHistoryOnce?: boolean;
   unnamed?: boolean;
 };
@@ -471,7 +472,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   if (options.worktree === "long" && layout === "desktop") localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_MIN_WIDTH));
   harness.providers = options.providers;
   harness.context = options.context;
-  harness.holdResume = options.holdResume ?? false;
+  harness.resumeResult = options.resumeResult;
   harness.failHistoryOnce = options.failHistoryOnce ?? false;
   harness.unnamed = options.unnamed ?? false;
   await seedWorkspace(options);

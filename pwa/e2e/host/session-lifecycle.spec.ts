@@ -95,15 +95,17 @@ test("真实 Host：同树交接，停机可读原件，忙时保留草稿且空
     await expect(link).toBeVisible();
     expect(sent("session_hello")).toHaveLength(2);
 
-    // 占用失败后保留 A 的草稿；B 后台结束也不自动把草稿发出去。
+    // 占用失败后内容留在 A 的气泡；B 后台结束也不自动补发。
     await composer(page).fill(FOLLOWUP);
     await expect(sendMessage(page)).toBeEnabled();
     await sendMessage(page).click();
     await expect.poll(() => received("resume_slot_result")).toEqual([
       expect.objectContaining({ status: "error", error: expect.objectContaining({ code: "slot_active" }) }),
     ]);
-    await expect(composer(page)).toHaveValue(FOLLOWUP);
-    await expect(sendMessage(page)).toBeEnabled();
+    const retry = timeline.getByRole("button", { name: "重试发送", exact: true });
+    await expect(composer(page)).toHaveValue("");
+    await expect(timeline.locator(".pwa-pending")).toContainText(FOLLOWUP);
+    await expect(retry).toBeEnabled();
     expect(sent("user_message").map(frame => frame?.text)).toEqual([FIRST, BUSY]);
     expect((await world.cli("status")).active_workers).toBe(1);
     world.inputs[1].release?.();
@@ -118,12 +120,13 @@ test("真实 Host：同树交接，停机可读原件，忙时保留草稿且空
     await expect(unseen).toHaveCount(0);
     await expect(composer(page)).toHaveValue("");
     await selectSession(row("stopped", FIRST));
-    await expect(composer(page)).toHaveValue(FOLLOWUP);
+    await expect(composer(page)).toHaveValue("");
+    await expect(timeline.locator(".pwa-pending")).toContainText(FOLLOWUP);
     expect(sent("session_hello")).toHaveLength(2);
     expect(sent("resume_slot")).toHaveLength(1);
     expect(sent("user_message")).toHaveLength(2);
 
-    await sendMessage(page).click();
+    await retry.click();
     await expect(reply(page)).toHaveCount(2);
     const resumed = (await slotById(first.slot_id))!;
     expect(resumed).toMatchObject({ session_id: first.session_id, workspace: { worktree_id: worktreeId } });
