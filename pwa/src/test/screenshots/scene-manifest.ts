@@ -40,6 +40,7 @@ export const PWA_SCENE_GROUPS = [
     row("首条消息", scene("desktop-first-message-launching", "首条气泡与临时在线行"), scene("mobile-first-message-failed", "明确失败，原地重试"), scene("mobile-first-message-unconfirmed", "启动结果未知，仅核对")),
     row("跨电脑会话导航", scene("desktop-sidebar-collapsed", "侧栏收起"), scene("desktop-session-actions-menu", "会话菜单重命名与置顶"), scene("mobile-cross-device-navigation", "统一会话列表")),
     row("会话置顶", scene("desktop-pinned-sessions", "跨电脑置顶与普通会话"), scene("mobile-pinned-sessions", "取消置顶菜单")),
+    row("置顶请求在途", scene("desktop-session-pin-pending", "先换位、保留重命名入口"), scene("mobile-session-pin-pending", "窄屏同条置顶防重复")),
     row("会话命名", scene("desktop-rename-session", "重命名在线会话"), scene("mobile-rename-session", "重命名在线会话")),
     row("按电脑筛选", scene("desktop-computer-management", "全部电脑面板"), scene("desktop-computer-selected", "单选与取消筛选"), scene("desktop-computer-filter", "只列出一台电脑的会话"), scene("mobile-computer-management", "筛选与管理抽屉"), scene("mobile-computer-filter", "筛选后保留导航")),
     row("筛选离线电脑后新建", scene("desktop-filter-offline-new", "提示另选在线电脑"), scene("mobile-filter-offline-new", "另选在线电脑前禁发")),

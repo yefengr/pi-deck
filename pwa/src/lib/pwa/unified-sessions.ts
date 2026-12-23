@@ -66,12 +66,19 @@ function fallbackTitle(id: string, name?: string): string {
   return name?.trim() || id.slice(0, SHORT_ID_LENGTH);
 }
 
-function compareSessions(a: UnifiedSession, b: UnifiedSession): number {
-  if (a.pinnedAt !== b.pinnedAt) return (b.pinnedAt ?? -1) - (a.pinnedAt ?? -1);
-  if (a.pinnedAt === undefined && a.createdAt !== b.createdAt) return (b.createdAt ?? -1) - (a.createdAt ?? -1);
+function compareIdentity(a: UnifiedSession, b: UnifiedSession): number {
   const left = a.endpointId ?? "", right = b.endpointId ?? "";
   if (left !== right) return left < right ? -1 : 1;
   return a.key < b.key ? -1 : Number(a.key > b.key);
+}
+
+export function compareSessionCreation(a: UnifiedSession, b: UnifiedSession): number {
+  return (b.createdAt ?? -1) - (a.createdAt ?? -1) || compareIdentity(a, b);
+}
+
+export function compareSessions(a: UnifiedSession, b: UnifiedSession): number {
+  if (a.pinnedAt !== b.pinnedAt) return (b.pinnedAt ?? -1) - (a.pinnedAt ?? -1);
+  return a.pinnedAt === undefined ? compareSessionCreation(a, b) : compareIdentity(a, b);
 }
 
 function addDeviceSessions(

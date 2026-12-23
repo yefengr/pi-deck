@@ -10,6 +10,71 @@ function expectNoWorkerRequests({ control: { requests } }) {
   for (const type of ["start_slot", "resume_slot", "stop_slot"]) expect(requests[type] ?? 0).toBe(0);
 }
 
+async function checkSessionPinning({ page, navigation, action, step }) {
+  const menu = page.getByRole("menu");
+  const pinned = navigation.getByRole("region", { name: "置顶", exact: true });
+  const row = (computer) => navigation.getByTestId("chat-session-row")
+    .filter({ has: page.locator(`${sessionSelect}[aria-description^="${computer}"]`) });
+  const audit = () => page.evaluate(() => window.__pwaRecording.snapshot());
+  const openActions = async (computer) => {
+    await action(row(computer).getByTestId("chat-session-menu"));
+    await expect(menu).toBeVisible();
+  };
+  const initial = await audit();
+  const writesBefore = initial.control.requests.set_session_pin ?? 0;
+  const repliesBefore = initial.control.responses.set_session_pin_result ?? 0;
+  const draft = page.getByRole("main").getByTestId("chat-first-input");
+  const draftBefore = await draft.inputValue();
+
+  await step("打开会话菜单，置顶请求将与原位退场并行", async () => {
+    await page.evaluate(() => window.__pwaRecording.holdNextPin());
+    await openActions(DEMO_COMPUTER);
+    await expect(menu.getByRole("menuitem", { name: "置顶会话", exact: true })).toBeEnabled();
+  });
+  await step("慢回包：菜单收起后先换位，其他会话平滑补位", async () => {
+    await action(menu.getByRole("menuitem", { name: "置顶会话", exact: true }));
+    await expect(menu).toHaveCount(0);
+    await expect(pinned.locator(`${sessionSelect}[aria-description^="${DEMO_COMPUTER}"]`)).toBeVisible();
+    const protocol = await audit();
+    expect(protocol.control.requests.set_session_pin).toBe(writesBefore + 1);
+    expect(protocol.control.responses.set_session_pin_result ?? 0).toBe(repliesBefore);
+  });
+  await step("请求在途仅禁止同条置顶，菜单重命名仍可用", async () => {
+    await openActions(DEMO_COMPUTER);
+    await expect(menu.getByRole("menuitem", { name: "取消置顶", exact: true })).toHaveAttribute("aria-disabled", "true");
+    await expect(menu.getByRole("menuitem", { name: "重命名会话", exact: true })).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  });
+  await step("释放正式回包，确认结果接管而不重复跳动", async () => {
+    await page.evaluate(() => window.__pwaRecording.releasePin());
+    await expect.poll(async () => (await audit()).control.responses.set_session_pin_result ?? 0).toBe(repliesBefore + 1);
+    await expect(pinned.getByTestId("chat-session-row")).toHaveCount(1);
+    await expect(draft).toHaveValue(draftBefore);
+  });
+  await step("快回包：另一台电脑置顶，两组之间连贯交接", async () => {
+    await openActions(COMPANION_COMPUTER);
+    await action(menu.getByRole("menuitem", { name: "置顶会话", exact: true }));
+    await expect(menu).toHaveCount(0);
+    await expect(pinned.getByTestId("chat-session-row")).toHaveCount(2);
+    await expect(navigation.getByRole("region", { name: "会话", exact: true })).toHaveCount(0);
+  });
+  for (const [index, computer] of [DEMO_COMPUTER, COMPANION_COMPUTER].entries()) {
+    await step(index === 0 ? "取消置顶，普通组标题进入并平滑补位" : "取消最后一条置顶，组标题退出且列表保持稳定", async () => {
+      await openActions(computer);
+      await action(menu.getByRole("menuitem", { name: "取消置顶", exact: true }));
+      await expect(menu).toHaveCount(0);
+      await expect(navigation.getByRole("region", { name: "会话", exact: true })
+        .locator(`${sessionSelect}[aria-description^="${computer}"]`)).toBeVisible();
+      if (index === 1) await expect(pinned).toHaveCount(0);
+      await expect(draft).toHaveValue(draftBefore);
+    });
+  }
+  const protocol = await audit();
+  expect(protocol.control.requests.set_session_pin).toBe(writesBefore + 4);
+  expect(protocol.control.responses.set_session_pin_result).toBe(repliesBefore + 4);
+}
+
 async function checkComputerManagement({ page, mobile, navigation, openNavigation, action, step }) {
   const entry = navigation.getByRole("button").filter({ hasText: "全部电脑" });
   const panel = page.getByRole("dialog", { name: mobile ? "按电脑筛选" : /全部电脑/, exact: mobile });
@@ -209,6 +274,7 @@ export async function runWorkspace({ page, url, layout, step }) {
       await expect(collapse).toBeVisible();
     });
   }
+  await checkSessionPinning({ page, navigation, action, step });
   await checkComputerManagement({ page, mobile, navigation, openNavigation, action, step });
   await step("切换到设计电脑的在线会话，等待新握手和正文", async () => {
     await expect(companionRow).toHaveAttribute("data-liveness", "online");

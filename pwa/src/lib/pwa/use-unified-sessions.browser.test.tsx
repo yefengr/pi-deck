@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { DEFAULT_CONTROL_TIMEOUT_MS } from "../control/control-client";
 import type { DiscoveredDevice } from "../pi-deck/device-discovery";
 import { getPwaDatabase, makePwaDeviceId } from "./db";
 import { listTimelineSessions, mergeTimelineEvents, type TimelineSessionSummary } from "./timeline-store";
@@ -31,6 +32,7 @@ class LoopbackControl {
   readonly ownerId = owner;
   readonly state = "open";
   readonly requests: { route: OwnerRoute; request: ControlRequest }[] = [];
+  refusePin = false;
   private readonly routes = new Set<(route: RouteToOwner) => void>();
   on(event: "route", listener: (route: RouteToOwner) => void): () => void;
   on(event: "state", listener: (state: string) => void): () => void;
@@ -41,8 +43,9 @@ class LoopbackControl {
     return () => { this.routes.delete(routeListener); };
   }
   sendRoute(route: OwnerRoute) {
-    this.requests.push({ route, request: decodeControlRequest(route.ct) });
-    return true;
+    const request = decodeControlRequest(route.ct);
+    this.requests.push({ route, request });
+    return !(this.refusePin && request.type === "set_session_pin");
   }
   pinsChanged({ route }: LoopbackControl["requests"][number]) {
     const ct = encodeControlEvent({ type: "session_pins_changed", control_version: 1 });
@@ -107,12 +110,100 @@ test("pin invalidation refreshes that Host; unpinning returns an old session to 
   await more;
   await vi.waitFor(() => expect(app.state().sessions.map(row => [row.slotId, row.pinnedAt])).toEqual([[fresh.slot_id, undefined], [old.slot_id, undefined]]));
   const retry = app.state().setSessionPin(app.state().sessions[1], true);
+  const rejected = expect(retry).rejects.toMatchObject({ code: "stale" });
   relay.reply(relay.requests[6], "failure");
+  await rejected;
   await vi.waitFor(() => expect(relay.requests[7]?.request.type).toBe("list_slots"));
   relay.reply(relay.requests[7], { items: [fresh, old] });
-  await expect(retry).rejects.toMatchObject({ code: "stale" });
   expect(relay.requests.filter(s => s.request.type === "set_session_pin")).toHaveLength(2);
   expect(app.state().sessions.some(row => row.pinnedAt !== undefined)).toBe(false);
+});
+
+test("a direct confirmation survives an old read and a failed refresh; later Host reads take over", async () => {
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  const row = stopped(10);
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests) relay.reply(sent, { items: [row] });
+    await vi.waitFor(() => expect(app.state().sessions[0]?.slot).toEqual(row));
+    relay.pinsChanged(relay.requests[0]);
+    await vi.waitFor(() => expect(relay.requests[2]?.request.type).toBe("list_slots"));
+    const write = app.state().setSessionPin(app.state().sessions[0], true);
+    relay.reply(relay.requests[3]);
+    await write;
+    await vi.waitFor(() => expect(app.state().sessions[0]?.pinnedAt).toBe(10));
+    relay.reply(relay.requests[2], { items: [] });
+    await vi.waitFor(() => expect(relay.requests[4]?.request.type).toBe("list_slots"));
+    expect(app.state().sessions[0]?.pinnedAt).toBe(10);
+    relay.reply(relay.requests[4], "failure");
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.slotError).toBe("capacity"));
+    expect(app.state().sessions[0]?.pinnedAt).toBe(10);
+    relay.pinsChanged(relay.requests[4]);
+    await vi.waitFor(() => expect(relay.requests[5]?.request.type).toBe("list_slots"));
+    relay.reply(relay.requests[5], { items: [row] });
+    await vi.waitFor(() => expect(app.state().sessions[0]?.pinnedAt).toBeUndefined());
+    expect(relay.requests.filter(sent => sent.request.type === "set_session_pin")).toHaveLength(1);
+  } finally { await app.unmount(); }
+});
+
+test.each(["transport", "timeout"] as const)("a %s pin is checked by reading, not resending, and a failed read leaves it unknown", async (mode) => {
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  const row = stopped(10);
+  let settled = false;
+  const unknown = vi.fn();
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests) relay.reply(sent, { items: [row] });
+    await vi.waitFor(() => expect(app.state().sessions[0]?.slot).toEqual(row));
+    relay.refusePin = mode === "transport";
+    if (mode === "timeout") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const write = app.state().setSessionPin(app.state().sessions[0], true, unknown).then(() => { settled = true; });
+    if (mode === "timeout") {
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(relay.requests[3]?.request.type).toBe("list_slots"));
+    expect(unknown).toHaveBeenCalledOnce();
+    expect(settled).toBe(false);
+    relay.reply(relay.requests[3], "failure");
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.slotError).toBe("capacity"));
+    expect(settled).toBe(false);
+    expect(relay.requests).toHaveLength(4);
+    relay.pinsChanged(relay.requests[3]);
+    await vi.waitFor(() => expect(relay.requests[4]?.request.type).toBe("list_slots"));
+    relay.reply(relay.requests[4], { items: [{ ...row, pinned_at: 22 }] });
+    await write;
+    await vi.waitFor(() => expect(app.state().sessions[0]?.pinnedAt).toBe(22));
+    expect(relay.requests.filter(sent => sent.request.type === "set_session_pin")).toHaveLength(1);
+  } finally { vi.useRealTimers(); await app.unmount(); }
+});
+
+test("control generation and slot session turnover cannot reuse an old pin target or its reply", async () => {
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  const row = stopped(10);
+  const replacement = { ...row, session_id: uuid(990) };
+  const unknown = vi.fn();
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests) relay.reply(sent, { items: [row] });
+    await vi.waitFor(() => expect(app.state().sessions[0]?.slot).toEqual(row));
+    const original = app.state().sessions[0];
+    const write = app.state().setSessionPin(original, true, unknown);
+    const sent = relay.requests[2];
+    await app.update([discovery(a, second)]);
+    await write;
+    expect(unknown).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(5));
+    for (const entry of relay.requests.slice(3)) relay.reply(entry, { items: [replacement] });
+    await vi.waitFor(() => expect(app.state().sessions[0]?.slot).toEqual(replacement));
+    relay.reply(sent);
+    await expect(app.state().setSessionPin(original, true)).rejects.toMatchObject({ code: "stale" });
+    expect(relay.requests.filter(entry => entry.request.type === "set_session_pin")).toEqual([sent]);
+    expect(app.state().sessions[0]?.pinnedAt).toBeUndefined();
+  } finally { await app.unmount(); }
 });
 
 test("updates existing offline entries only and distinguishes a page of pins from a completed group", async () => {

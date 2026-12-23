@@ -45,7 +45,7 @@ export type UnifiedSessions = UnifiedSessionList & {
   refresh: (deviceId?: string) => Promise<void>;
   loadMoreSlots: (deviceId: string) => Promise<void>;
   loadMoreProjects: (deviceId: string) => Promise<void>;
-  setSessionPin: (row: UnifiedSession, pinned: boolean) => Promise<void>;
+  setSessionPin: (row: UnifiedSession, pinned: boolean, onUnknown?: () => void) => Promise<void>;
   /** 写操作复用当前读通道；换代、离线或撤销配对后不得借旧通道操作。 */
   getControlClient: (deviceId: string) => ControlClient | null;
 };
@@ -59,6 +59,7 @@ type Pager<T> = {
   onPage?: (items: T[], hasMore: boolean, append: boolean) => void;
   supplementFirst?: (items: T[], isCurrent: () => boolean, hasMore: boolean) => Promise<void>;
   pages: number;
+  revision: number;
   items: T[];
   cursor?: string;
   error: UnifiedSessionReadError | null;
@@ -77,6 +78,7 @@ type DeviceReader = {
   selectedKey?: string;
   selectedLookup?: symbol;
   pinsComplete?: boolean;
+  readonly pinChecks: Set<() => void>;
   closed: boolean;
 };
 
@@ -100,12 +102,18 @@ async function readPage<T>(read: Pager<T>["read"], cursor?: string): Promise<{ p
 }
 
 function makePager<T>(read: Pager<T>["read"], itemId: Pager<T>["itemId"]): Pager<T> {
-  return { read, itemId, items: [], pages: 0, loaded: false, error: null };
+  return { read, itemId, items: [], pages: 0, revision: 0, loaded: false, error: null };
+}
+
+function finishPinChecks(reader: DeviceReader): void {
+  for (const finish of reader.pinChecks) finish();
+  reader.pinChecks.clear();
 }
 
 function closeReader(reader: DeviceReader): void {
   reader.closed = true;
   reader.client.close();
+  finishPinChecks(reader);
 }
 
 function snapshot({ relay, runtimeId, slots, projects, pinsComplete }: DeviceReader): ReaderSnapshot {
@@ -157,15 +165,19 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
   }
   const cursor = more ? pager.cursor : undefined;
   if (more && cursor === undefined) return Promise.resolve();
+  let checkedRevision: number | undefined;
   const task: ReadTask = {
     first: !more,
     sent: false,
     promise: Promise.resolve().then(async () => {
       if (!isCurrent()) return;
       task.sent = true;
+      const revision = pager.revision;
+      // 置顶确认会改变分页边界，旧页不能覆盖新值，也不能因旧边界把刚确认的项挤掉。
+      const canCommit = () => isCurrent() && revision === pager.revision;
       try {
         const { page, append } = await readPage(pager.read, cursor);
-        if (!isCurrent()) return;
+        if (!canCommit()) return;
         const items = [...page.items];
         let pages = append ? pager.pages + 1 : 1;
         let next = page.next_cursor;
@@ -173,7 +185,7 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
           // 刷新只重读用户已经翻开的页数。补查返回的端点不计页数，也不改变续页位置。
           while (next && pages < pager.pages) {
             const continuation = await readPage(pager.read, next);
-            if (!isCurrent()) return;
+            if (!canCommit()) return;
             next = continuation.page.next_cursor;
             if (!continuation.append) {
               // 翻页锚点刚被移除时，只接受重新读到的首页，不能拼接两次快照。
@@ -185,26 +197,29 @@ function loadPage<T>(reader: DeviceReader, pager: Pager<T>, more: boolean, publi
             pages++;
           }
         }
-        pager.onPage?.(items, next !== undefined, append);
+        const pagedItems = pager.onPage ? [...items] : items;
         if (!append && pager.supplementFirst) {
           try {
-            await pager.supplementFirst(items, isCurrent, next !== undefined);
+            await pager.supplementFirst(items, canCommit, next !== undefined);
           } catch {
             // 补查失败只让缺失端点保持未核对；首屏和已核对槽位仍然有效。
           }
         }
-        if (!isCurrent()) return;
+        if (!canCommit()) return;
+        pager.onPage?.(pagedItems, next !== undefined, append);
         pager.items = mergePage(pager, items, append);
         pager.pages = pages;
         pager.cursor = next;
         pager.loaded = true;
         pager.error = null;
+        if (Object.is(pager, reader.slots) && !append) checkedRevision = revision;
       } catch (reason) {
-        if (isCurrent()) pager.error = readError(reason);
+        if (canCommit()) pager.error = readError(reason);
       }
     }).finally(() => {
       pager.task = undefined;
       if (isCurrent()) publish();
+      if (checkedRevision === pager.revision) finishPinChecks(reader);
     }),
   };
   pager.task = task;
@@ -327,9 +342,10 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
           const { slots } = reader;
           void (slots.queuedRefresh ?? slots.task?.promise ?? Promise.resolve()).then(async () => {
             if (reader.closed || selected !== reader.selectedKey || !slots.cursor) return;
+            const revision = slots.revision;
             const slot = await readSelectedSlot(reader, slots.items, targets.current.onlineDevices.get(id));
-            // 查询在途仍可翻页；以新页中已有的槽位为准，不能覆盖或重复追加。
-            if (!slot || !slots.cursor || slots.items.some(item => item.slot_id === slot.slot_id)) return;
+            // 查询在途仍可翻页或确认置顶；较旧的补查既不能覆盖，也不能重新追加。
+            if (!slot || revision !== slots.revision || !slots.cursor || slots.items.some(item => item.slot_id === slot.slot_id)) return;
             slots.items = [...slots.items, slot];
             publish();
           });
@@ -344,7 +360,7 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
         },
       });
       const next: DeviceReader = {
-        relay: transport, client, runtimeId: device.controlRuntimeId, endpointSet, selectedKey: selected, closed: false,
+        relay: transport, client, runtimeId: device.controlRuntimeId, endpointSet, selectedKey: selected, closed: false, pinChecks: new Set(),
         slots: makePager((cursor) => client.listSlots(cursor), (item) => item.slot_id),
         projects: makePager((cursor) => client.listProjects(cursor), (item) => item.project_id),
       };
@@ -399,20 +415,53 @@ export function useUnifiedSessions({ relay, devices, onlineDevices, histories, o
     const reader = readers.current.get(deviceId);
     if (reader) await refreshReader(reader, publish);
   }, [publish]);
-  const setSessionPin = useCallback(async (row: UnifiedSession, pinned: boolean) => {
+  const setSessionPin = useCallback(async (row: UnifiedSession, pinned: boolean, onUnknown?: () => void) => {
     const { deviceId, slotId, sessionId } = row;
     const reader = readers.current.get(deviceId);
-    if (!reader || !slotId || !sessionId || reader.client !== getControlClient(deviceId)
-      || !reader.slots.items.some(slot => slot.slot_id === slotId && slot.session_id === sessionId)) {
+    const matches = (slot: SlotSummary) => slot.slot_id === slotId && slot.session_id === sessionId;
+    const isCurrent = () => !!reader && reader.client === getControlClient(deviceId);
+    const current = reader?.slots.items.find(matches);
+    if (!reader || !slotId || !sessionId || !isCurrent() || !current || (pinned && current.state === "unknown")) {
       throw new ControlClientError("stale", "session changed");
     }
+    const { slots } = reader;
+    const refreshPins = () => { if (isCurrent()) void loadPage(reader, slots, false, publish); };
+    const checkUnknown = async () => {
+      onUnknown?.();
+      if (!isCurrent()) return; // 重新连上时由新 reader 正常读取，不借用旧通道。
+      slots.revision++;
+      const checked = new Promise<void>((resolve) => reader.pinChecks.add(resolve));
+      refreshPins();
+      // 只主动读一次；若失败，后续正常刷新或读通道关闭才结束这次核对。
+      await checked;
+    };
+    let result;
     try {
-      await reader.client.setSessionPin(slotId, sessionId, pinned);
-    } finally {
-      // 写入只发一次；回包丢失、并发取消或换页都以之后的 Host 清单为准。
-      if (!reader.closed) await loadPage(reader, reader.slots, false, publish);
+      result = await reader.client.setSessionPin(slotId, sessionId, pinned);
+    } catch (reason) {
+      if (reason instanceof ControlResponseError) {
+        refreshPins();
+        throw reason;
+      }
+      await checkUnknown();
+      return;
     }
-    if (reader.closed || reader.slots.error) throw new ControlClientError("stale", "session list unavailable");
+    if (result.slot_id !== slotId || result.session_id !== sessionId) {
+      await checkUnknown();
+      return;
+    }
+    if (!isCurrent()) return;
+    slots.revision++;
+    const listed = slots.items.find(matches);
+    if (listed) {
+      const confirmed = { ...listed };
+      if (result.pinned_at === undefined) delete confirmed.pinned_at;
+      else confirmed.pinned_at = result.pinned_at;
+      slots.items = slots.items.map(slot => matches(slot) ? confirmed : slot);
+      void syncOfflinePins(deviceId, [confirmed], false).catch(() => { /* 不阻塞确认。 */ });
+      publish();
+    }
+    refreshPins();
   }, [getControlClient, publish]);
   const loadMoreSlots = useCallback(async (deviceId: string) => {
     const reader = readers.current.get(deviceId);

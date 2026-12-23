@@ -12,7 +12,7 @@ import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
 import { installHairlineDetection } from "@/lib/ui/hairline";
 import { applyStoredTextSize, installSystemTextSizeTracking } from "@/lib/ui/text-size";
 import { DEMO_RELAY_URL } from "../shared/demo-data";
-import { advanceRecordingConversation, recordingSnapshot } from "../shared/memory-relay";
+import { advanceRecordingConversation, holdNextRecordingPin, recordingSnapshot, releaseRecordingPin } from "../shared/memory-relay";
 import { configureRecordingScenario } from "../shared/recording-scenario";
 import { seedRecordingWorkspace } from "../shared/seed-workspace";
 import { holdRecordingStartup } from "./recording-startup";
@@ -23,6 +23,8 @@ declare global {
       snapshot: typeof recordingSnapshot;
       releaseStartup?: () => void;
       advanceConversation?: typeof advanceRecordingConversation;
+      holdNextPin: typeof holdNextRecordingPin;
+      releasePin: typeof releaseRecordingPin;
     }>;
   }
 }
@@ -47,6 +49,8 @@ installSystemTextSizeTracking();
 installHairlineDetection();
 Object.defineProperty(window, "__pwaRecording", { value: Object.freeze({
   snapshot: recordingSnapshot,
+  holdNextPin: holdNextRecordingPin,
+  releasePin: releaseRecordingPin,
   ...(releaseStartup ? { releaseStartup } : {}),
   ...(scenario === "03-conversation" ? { advanceConversation: advanceRecordingConversation } : {}),
 }) });
