@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **281 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **284 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -74,11 +74,11 @@
 | 正文缓存已回收 | [电脑离线时保留入口与回读提示](session/desktop-evicted-offline.png) | [离线时不可恢复（深色）](session/mobile-evicted-offline.png) |
 | 已停止的受管会话 | [阅读本地历史并可直接输入](session/desktop-stopped-resumable.png) · [读取失败时可重试](session/desktop-history-retry.png) | [回读电脑历史并可直接输入（深色）](session/mobile-stopped-resumable.png) · [读取失败时可重试（深色）](session/mobile-history-retry.png) |
 | 已停止会话的待发附件 | [选本地附件与编辑草稿，不唤醒实例](session/desktop-stopped-session-attachments.png) | [窄屏预览待发附件，不上传（深色）](session/mobile-stopped-session-attachments.png) |
-| 发送时按需恢复 | [发送后保留历史并显示等待进度](session/desktop-resuming-session.png) | [窄屏等待恢复，不提供实例操作（深色）](session/mobile-resuming-session.png) |
+| 发送时按需恢复 | [历史、待发消息与下一条草稿](session/desktop-resuming-session.png) · [恢复失败，重试或恢复编辑](session/desktop-resume-rejected.png) · [恢复结果未知，核对状态](session/desktop-resume-unconfirmed.png) | [窄屏等待发送（深色）](session/mobile-resuming-session.png) · [窄屏恢复失败](session/mobile-resume-rejected.png) · [窄屏核对恢复结果](session/mobile-resume-unconfirmed.png) |
 | 运行实例换代 | [同一会话保留正文和未发草稿](session/desktop-runtime-replaced-draft.png) | [窄屏保留未发草稿及本地附件（深色）](session/mobile-runtime-replaced-draft.png) |
 | 预计排队的附件 | [本窗口上传与下一条草稿](session/desktop-queue-upload.png) | [窄屏排队区上传](session/mobile-queue-upload.png) |
 | 图片上传 | [图片缩略图与上传进度（深色、大字号）](session/desktop-image-upload.png) | [窄屏图片上传进度](session/mobile-image-upload.png) |
-| 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) · [离开上传确认](session/mobile-attachment-upload-leave-confirm.png) |
+| 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) |
 | 会话热重载 | [重载中保留草稿](session/desktop-session-reload-pending.png) | [重载中保留草稿](session/mobile-session-reload-pending.png) |
 | 消息撤回编辑 | [分支中间消息的撤回编辑入口](session/desktop-message-withdraw-action.png) · [确认保留旧分支、不回滚文件](session/desktop-message-withdraw-confirm.png) · [撤回处理中，停止按钮禁用](session/desktop-message-withdraw-pending.png) | [窄屏消息操作入口](session/mobile-message-withdraw-action.png) · [运行中确认先停止任务](session/mobile-message-withdraw-confirm.png) · [窄屏撤回处理中，停止按钮禁用](session/mobile-message-withdraw-pending.png) |
 | 撤回结果 | [撤回后回填原文和图片缩略图](session/desktop-message-withdraw-preview.png) · [目标已变化，未发送撤回请求](session/desktop-message-withdraw-unconfirmed.png) | [窄屏回填原文和图片缩略图](session/mobile-message-withdraw-preview.png) · [窄屏未发送撤回请求提示](session/mobile-message-withdraw-unconfirmed.png) |

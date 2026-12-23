@@ -297,8 +297,8 @@ sceneTest(MOBILE, "窄屏工作树长名称、导航及状态抽屉", async () =
   await captureScene("mobile-worktree-details", { settleSelector: ".pwa-session-status-drawer" });
 });
 
-for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "发送前不恢复实例，发送后保留历史和待发草稿", async () => {
-  const { relay, channel } = await openLogin(layout, { offlineSlot: "stopped", holdResume: true, dark: layout === MOBILE });
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "发送前不恢复实例，发送后保留历史并允许输入下一条", async () => {
+  const { relay, channel } = await openLogin(layout, { offlineSlot: "stopped", resumeResult: "hold", dark: layout === MOBILE });
   await selectStoppedSession(layout);
   const history = page.getByText(STOPPED_REPLY, { exact: true });
   await expect.element(history).toBeVisible();
@@ -307,16 +307,39 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "发送前不
   await input().fill(draft);
   expect(sessionStarts(relay)).toEqual([]);
   await sendButton().click();
-  await expect.element(page.getByText(getMessages().chat.resumingNotice, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(draft, { exact: true })).toBeVisible();
+  await expect.poll(() => document.querySelector('.pwa-turn-activity[data-working]')).not.toBeNull();
   await expect.element(history).toBeVisible();
-  await expect.element(input()).toHaveValue(draft);
-  await expect.element(input()).toHaveAttribute("readonly");
+  await expect.element(input()).toHaveValue("");
+  await input().fill("再帮我确认重试次数。");
+  await expect.element(sendButton()).toBeDisabled();
   expect(sessionStarts(relay)).toEqual([expect.objectContaining({ type: "resume_slot", slot_id: STOPPED_SLOT_ID, session_id: STOPPED_SESSION_ID })]);
   expect(channel.frames.some(({ type }) => type === "user_message")).toBe(false);
   expect(document.querySelector(".pwa-title-bar .pwa-chat-title-status")).toBeNull();
   if (layout === DESKTOP) await captureScene("desktop-resuming-session");
   else await captureScene("mobile-resuming-session");
 });
+
+for (const layout of [DESKTOP, MOBILE] as const) for (const resumeResult of ["rejected", "unconfirmed"] as const) {
+  sceneTest(layout, `恢复发送原位处理：${resumeResult}`, async () => {
+    await openLogin(layout, { offlineSlot: "stopped", resumeResult });
+    await selectStoppedSession(layout);
+    await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();
+    const draft = "请继续检查并发请求的锁释放路径。";
+    await input().fill(draft);
+    await sendButton().click();
+    const timeline = getMessages().timeline;
+    const action = resumeResult === "rejected" ? timeline.deliveryRetry : timeline.deliveryCheck;
+    await expect.element(page.getByRole("button", { name: action, exact: true })).toBeVisible();
+    await expect.element(page.getByText(draft, { exact: true })).toBeVisible();
+    await expect.element(input()).toHaveValue("");
+    if (resumeResult === "rejected") {
+      if (layout === DESKTOP) await captureScene("desktop-resume-rejected");
+      else await captureScene("mobile-resume-rejected");
+    } else if (layout === DESKTOP) await captureScene("desktop-resume-unconfirmed");
+    else await captureScene("mobile-resume-unconfirmed");
+  });
+}
 
 sceneTest(DESKTOP, "desktop conversation and sidebar history", async () => {
   await openLogin();
@@ -968,7 +991,7 @@ for (const layout of [DESKTOP, MOBILE] as const) {
   });
 }
 
-for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews attachments, shows upload progress and confirms leaving", async () => {
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews attachments, shows upload progress and switches without cancelling", async () => {
   const { channel } = await openLogin(layout);
   await expect.element(page.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
   await input().fill("请按这两份材料再检查一次。");
@@ -1001,8 +1024,9 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews att
 
   await page.getByRole("button", { name: "打开导航", exact: true }).click();
   await onlineSession(API, page.getByRole("dialog")).click();
-  await expect.element(page.getByRole("dialog", { name: "停止发送附件？", exact: true })).toBeVisible();
-  await captureScene("mobile-attachment-upload-leave-confirm");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(progress).not.toBeInTheDocument();
+  expect(channel.frames.some(({ type }) => type === "attachment_cancel")).toBe(false);
 }, 12000);
 
 for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "queue upload stays local until submitted", async () => {

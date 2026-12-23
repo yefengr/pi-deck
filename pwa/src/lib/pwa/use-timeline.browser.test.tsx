@@ -530,6 +530,19 @@ test.each([390, 1440])("at %ipx A → B → A uses the saved preview, isolates u
   } finally { await screen.unmount(); }
 });
 
+test("a verified resume on the same page preserves reading more than two screens from the end", async () => {
+  const screen = await render(<Harness />);
+  try {
+    const { list, offset, top } = await readMiddle();
+    expect(list.scrollHeight - list.scrollTop - list.clientHeight).toBeGreaterThan(2 * list.clientHeight);
+    const retained = api.park();
+    if (!retained) throw new Error("Expected a verified timeline");
+    flushSync(() => api.restore(retained, { preserveReading: true, send: () => true, onHistoryChanged: vi.fn(), onQueueResync: vi.fn() }));
+    await expect.poll(() => api.followingOutput).toBe(false);
+    expect(Math.abs(offset()! - top)).toBeLessThanOrEqual(1);
+  } finally { await screen.unmount(); }
+});
+
 test("A → B → A reuses the prefetched window across a Worker change and restores reading after verification", async () => {
   const screen = await render(<Harness />);
   try {

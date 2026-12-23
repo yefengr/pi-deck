@@ -509,7 +509,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [disposeLoader, selectRuntime, streamDisplay]);
 
   const restore = useCallback((data: { runtime: TimelineRuntime; fragments: TimelineEventFragmentAssembler | null },
-    options: Pick<StartLiveOptions, "send" | "onQueueResync" | "onHistoryChanged">) => {
+    options: Pick<StartLiveOptions, "send" | "onQueueResync" | "onHistoryChanged"> & { preserveReading?: boolean }) => {
     const { runtime, fragments } = data;
     const scope = runtime.currentScope!;
     leaveTarget();
@@ -532,8 +532,8 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
     });
     historyLoaderRef.current = loader;
     attachEarlier(loader);
-    // 切回是重新进入会话，仍按两屏距离判定；仅原页重连保留更远的阅读位置。
-    reading.history(scope, false, headSeq);
+    // 切回按两屏距离判定；同一页从停机历史接回实时通道，保留更远的阅读位置。
+    reading.history(scope, !!options.preserveReading, headSeq);
     applyTimelineChange(runtime.snapshot(), true);
   }, [applyTimelineChange, attachEarlier, earlierHandlers, leaveTarget, reading, selectRuntime]);
 

@@ -44,12 +44,13 @@ afterEach(() => {
 function setup(ready: (message: AttachmentReadyMessage) => SubmitOutcome = () => "handled") {
   const clients: UploadPort[] = [];
   const onReady = vi.fn(ready);
-  const composer = new AttachmentComposer({ onReady, onChange: vi.fn(), createClient: (changed) => {
+  const onChange = vi.fn();
+  const composer = new AttachmentComposer({ onReady, onChange, createClient: (changed) => {
     const client = new UploadPort(changed); clients.push(client); return client;
   } });
   composers.add(composer);
   composer.connect(scope, () => true);
-  return { composer, onReady, clients, client: clients[0] };
+  return { composer, onReady, onChange, clients, client: clients[0] };
 }
 
 describe("session attachment message intent", () => {
@@ -623,6 +624,203 @@ describe("session attachment message intent", () => {
     expect(composer.snapshot().items).toEqual([]);
     await clearStoredDrafts();
     expect(composer.previewItemIds()).toEqual([]);
+  });
+
+  test("different targets can finish out of order while the selected draft stays independent", async () => {
+    const { composer, client, clients, onReady } = setup();
+    const second = { ...scope, sessionId: "second", channelId: "second" };
+    const third = { ...scope, sessionId: "third", channelId: "third" };
+    const firstFile = file("first");
+    composer.addFiles([firstFile]);
+    expect(composer.park(scope)).toBe(false);
+    expect(composer.start("first text", { ...context, clientRequestId: "first-request" })).toBe(true);
+    expect(composer.park(scope)).toBe(true);
+    expect(composer.snapshot()).toMatchObject({ target: null, active: false });
+    composer.disconnect();
+    composer.selectLocal(second);
+    composer.connect(second, () => true);
+    composer.addFiles([file("second")]);
+    expect(composer.start("second text", context)).toBe(true);
+    expect(composer.park(second)).toBe(true);
+    composer.selectLocal(third);
+    composer.connect(third, () => true);
+    composer.addFiles([file("third")]);
+    const current = composer.snapshot();
+    expect(client.disconnect).not.toHaveBeenCalled();
+    expect(client.job("first").file).toBe(firstFile);
+    await clients[1].finish("second");
+    await client.finish("first");
+    expect(onReady.mock.calls.map(([message]) => [message.target, message.text, message.attachments[0].file_name])).toEqual([
+      [attachmentTargetKey(second), "second text", "second"], [attachmentTargetKey(scope), "first text", "first"],
+    ]);
+    expect(onReady.mock.calls[1][0].clientRequestId).toBe("first-request");
+    expect(composer.snapshot()).toEqual(current);
+    expect(composer.previewItemIds()).toEqual(current.items.map((item) => item.id));
+  });
+
+  test("only the exact target and channel can claim a parked batch or receive its frames", async () => {
+    const { composer, client, clients, onReady } = setup();
+    const frame = { protocol_version: 2, type: "protocol_error", in_reply_to: "request",
+      target_channel_id: scope.channelId, code: "unsupported_type", message: "Unsupported" } as const;
+    const wrong = ["deviceId", "endpointId", "runtimeInstanceId", "sessionId", "selfSenderRef", "channelId"] as const;
+    composer.addFiles([file("one")]);
+    composer.start("in flight", context);
+    const job = client.job("one");
+    for (const field of wrong) expect(composer.park({ ...scope, [field]: "other" })).toBe(false);
+    expect(composer.park({ ...scope, leafId: "advanced" })).toBe(true);
+    client.receive.mockReturnValue(true);
+    for (const field of wrong) {
+      const candidate = { ...scope, [field]: "other" };
+      expect(composer.snapshotFor(candidate)).toBeNull();
+      expect(composer.receiveBackground(candidate, frame)).toBe(false);
+      composer.disconnectBackground(candidate);
+    }
+    expect(composer.receiveBackground({ ...scope, leafId: "advanced" }, frame)).toBe(true);
+    expect(client.receive).toHaveBeenCalledExactlyOnceWith(frame);
+    expect(client.dispose).not.toHaveBeenCalled();
+    composer.connect({ ...scope, leafId: "advanced" }, () => true);
+    composer.disconnectBackground(scope);
+    expect(clients).toEqual([client]);
+    expect(client.disconnect).not.toHaveBeenCalled();
+    expect(client.dispose).not.toHaveBeenCalled();
+    expect(client.job("one")).toBe(job);
+    expect(job.signal?.aborted).toBe(false);
+    expect(composer.receive(frame)).toBe(true);
+    await client.finish("one");
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: attachmentTargetKey(scope), text: "in flight" }));
+  });
+
+  test("a failed batch can be parked; background failures notify without changing the selected draft", async () => {
+    const { composer, client, onReady, onChange } = setup();
+    composer.addFiles([file("done"), file("first failure"), file("second failure")]);
+    composer.start("retry only failures", context);
+    await client.finish("done");
+    await client.fail("first failure");
+    expect(composer.snapshot().issue).toBe("failed");
+    expect(composer.park(scope)).toBe(true);
+    composer.connect({ ...scope, sessionId: "unrelated" }, () => true);
+    const current = composer.snapshot();
+    onChange.mockClear();
+    await client.fail("second failure");
+    expect(onChange).toHaveBeenCalled();
+    expect(composer.snapshot()).toEqual(current);
+    const completed = client.job("done");
+    composer.connect(scope, () => true);
+    expect(composer.snapshot().items.map(item => item.status)).toEqual(["complete", "failed", "failed"]);
+    for (const item of composer.snapshot().items.filter(item => item.status === "failed")) composer.retry(item.id);
+    await client.finish("first failure");
+    expect(onReady).not.toHaveBeenCalled();
+    await client.finish("second failure");
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(client.job("done")).toBe(completed);
+  });
+
+  test("background recovery binds originals by exact item IDs without selecting their draft", async () => {
+    const { composer, clients, onReady, onChange } = setup();
+    const local = { deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: "stopped" };
+    const resumed = { ...scope, ...local, runtimeInstanceId: "resumed", channelId: "resumed" };
+    const originals = [file("one"), file("two")];
+    composer.selectLocal(local);
+    composer.addFiles(originals);
+    const ids = composer.snapshot().items.map(item => item.id);
+    composer.connect(scope, () => true);
+    composer.addFiles([file("unrelated")]);
+    const current = composer.snapshot();
+    expect(composer.hasOtherFiles(local, ids)).toBe(false);
+    expect(composer.hasOtherFiles(local, [ids[0]])).toBe(true);
+    expect(composer.hasOtherFiles(scope, ids)).toBe(true);
+    composer.connectBackground(resumed, () => true);
+    expect(composer.hasOtherFiles(local, ids)).toBe(false);
+    const resumedClient = clients[1];
+    expect(composer.snapshot()).toEqual(current);
+    expect(composer.snapshotFor(resumed)?.items.map(item => item.id)).toEqual(ids);
+    onChange.mockClear();
+    resumedClient.changed({ status: "checking" });
+    expect(onChange).toHaveBeenCalled();
+    expect(composer.startFor(resumed, "not ready", context, ids)).toBe(false);
+    resumedClient.changed({ status: "supported", uploadScope: "lease" });
+    expect(composer.startFor(resumed, "missing", context, [ids[0]])).toBe(false);
+    expect(composer.startFor(resumed, "duplicate", context, [ids[0], ids[0]])).toBe(false);
+    expect(composer.startFor(resumed, "wrong", context, [ids[0], current.items[0].id])).toBe(false);
+    expect(composer.startFor({ ...resumed, channelId: "other" }, "wrong channel", context, ids)).toBe(false);
+    expect(resumedClient.jobs.size).toBe(0);
+    expect(composer.startFor(resumed, "original", context, ids)).toBe(true);
+    expect(composer.startFor(resumed, "duplicate", context, ids)).toBe(false);
+    expect(resumedClient.job("one").file).toBe(originals[0]);
+    expect(resumedClient.job("two").file).toBe(originals[1]);
+    await resumedClient.finish("one");
+    await resumedClient.finish("two");
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: attachmentTargetKey(resumed), text: "original" }));
+    expect(composer.snapshot()).toEqual(current);
+  });
+
+  test("the selected local draft can see its background connection without owning its disconnect", async () => {
+    const { composer, clients, onReady } = setup();
+    const resumed = { ...scope, sessionId: "stopped", channelId: "resumed" };
+    composer.selectLocal(resumed);
+    composer.addFiles([file("one")]);
+    composer.connectBackground(resumed, () => true);
+    composer.selectLocal(resumed);
+    expect(composer.snapshot()).toEqual(composer.snapshotFor(resumed));
+    expect(composer.startFor(resumed, "resumed", context, composer.previewItemIds())).toBe(true);
+    composer.disconnect();
+    composer.selectLocal(scope);
+    expect(clients[1].disconnect).not.toHaveBeenCalled();
+    await clients[1].finish("one");
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["close", "channelId", "runtimeInstanceId"] as const)("a background %s does not carry an old commit to the replacement", async (change) => {
+    const { composer, client, clients, onReady } = setup();
+    const original = file("one");
+    const restoreText = vi.fn(() => false);
+    composer.addFiles([original]);
+    composer.start("disconnected batch", { ...context, restoreText });
+    composer.park(scope);
+    if (change === "close") composer.disconnectBackground(scope);
+    const replacement = change === "close" ? scope : { ...scope, [change]: "replacement" };
+    composer.connect(replacement, () => true);
+    expect(composer.snapshotFor(scope)).toEqual(change === "close" ? composer.snapshot() : null);
+    expect(client.dispose).toHaveBeenCalledTimes(1);
+    expect(client.job("one").signal?.aborted).toBe(true);
+    expect(restoreText).toHaveBeenCalledTimes(1);
+    expect(composer.snapshot()).toMatchObject({ sending: { text: "disconnected batch" }, items: [{ status: "failed" }] });
+    await client.finish("one");
+    expect(onReady).not.toHaveBeenCalled();
+    expect(clients[1].jobs.size).toBe(0);
+    composer.retry(composer.snapshot().items[0].id);
+    expect(clients[1].job("one").file).toBe(original);
+    await clients[1].finish("one");
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: attachmentTargetKey(replacement), text: "disconnected batch" }));
+  });
+
+  test("cold import never transfers to the background attachment path", () => {
+    const { composer } = setup();
+    const receipt = composer.importEmptyDraft([file("cold")], attachmentTargetKey(scope), "lease")!;
+    expect(composer.startFor(scope, "cold must use start", context, receipt.itemIds)).toBe(false);
+    expect(composer.start("cold", context)).toBe(true);
+    expect(composer.park(scope)).toBe(false);
+    expect(composer.ownsImport(receipt)).toBe(true);
+  });
+
+  test.each(["revoke", "dispose"])("background original and callbacks are discarded on %s", async (mode) => {
+    const { composer, client, onReady } = setup();
+    vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem: vi.fn() }, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const restoreText = vi.fn(() => true);
+    composer.addFiles([file("stale")]);
+    composer.start("discard", { ...context, restoreText });
+    composer.park(scope);
+    composer.selectLocal({ ...scope, deviceId: "other device" });
+    composer.addFiles([file("unrelated")]);
+    if (mode === "revoke") await clearStoredDeviceDrafts(scope.deviceId);
+    else composer.dispose();
+    expect(client.dispose).toHaveBeenCalledTimes(1);
+    expect(client.job("stale").signal?.aborted).toBe(true);
+    expect(composer.snapshotFor(scope)).toBeNull();
+    await client.finish("stale");
+    expect(restoreText).not.toHaveBeenCalled();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(composer.snapshot().items.map(item => item.fileName)).toEqual(mode === "revoke" ? ["unrelated"] : []);
   });
 
   test("target identity includes owner/runtime/session, not leaf or channel", () => {

@@ -1,6 +1,6 @@
 import { useContext, useState } from "react";
 import { ActionIcon, Button } from "@mantine/core";
-import { RefreshCw, Undo2 } from "lucide-react";
+import { Pencil, RefreshCw, Undo2 } from "lucide-react";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import type { TimelinePending } from "@/lib/pwa/timeline-runtime";
 import type { AttachmentMetadata } from "@pi-deck/protocol/session";
@@ -24,7 +24,8 @@ export type UploadPresentation = {
   disabled: boolean;
 };
 export type ColdMessagePresentation = { clientRequestId: string; tiles: readonly ComposerAttachmentItem[]; unconfirmed: boolean }
-  & Partial<Pick<UploadPresentation, "onRemove" | "onRetry" | "disabled">>;
+  & Partial<Pick<UploadPresentation, "onRemove" | "onRetry" | "disabled">>
+  & { recovery?: { retry?: () => void; check?: () => void; restore: () => void; reason?: string } };
 
 type Props = {
   cold?: ColdMessagePresentation;
@@ -55,13 +56,18 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
   const [animateEntrance] = useState(() => entering && !emptyHintExiting);
   const pending = value.kind === "pending" ? value : null;
   const event = value.kind === "user" ? value : null;
+  const recovery = cold?.recovery;
+  const retry = recovery ? recovery.retry : onRetryFailed;
+  const check = recovery ? recovery.check : onCheckStatus;
   const failure = pending?.delivery === "failed" ? pending.deliveryFailure : undefined;
   const cancelled = pending?.delivery === "cancelled";
   const scopeInvalid = pending?.scopeInvalid === true;
   const unknown = pending?.delivery === "unknown_delivery";
   const queued = !scopeInvalid && pending?.delivery === "accepted" && pending.messageId === undefined && pending.cancelable === true;
   // 普通 pending／received／accepted 不占状态行，异常才在气泡下方按正常文档流排布。
-  const status = scopeInvalid ? t.timeline.deliveryTargetUnavailable
+  const status = recovery && unknown ? t.timeline.resumeUnconfirmed
+    : recovery && failure ? recovery.reason ?? t.timeline.deliveryFailed.unavailable
+    : scopeInvalid ? t.timeline.deliveryTargetUnavailable
     : cancelled ? t.timeline.cancelledKept
       : failure ? failure.code === "invalid_target" && pending?.attachments?.length
         ? t.timeline.deliveryAttachmentUnavailable : failureReason(t.timeline.deliveryFailed, failure.code)
@@ -69,9 +75,9 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
   const querying = pending?.statusQuery !== undefined;
   // 旧扩展无法回答查询，核对说明取代无效点击；离线时说明恢复连接后可核对。
   const unsupported = unknown && pending?.statusQueryUnsupported === true;
-  const checkable = !scopeInvalid && unknown && !unsupported && !querying && canCheckStatus && onCheckStatus !== undefined;
-  const offlineUnknown = !scopeInvalid && unknown && !unsupported && !canCheckStatus;
-  const retryable = !scopeInvalid && failure?.retryable === true && onRetryFailed !== undefined;
+  const checkable = !scopeInvalid && unknown && !unsupported && !querying && (recovery || canCheckStatus) && check !== undefined;
+  const offlineUnknown = !scopeInvalid && unknown && !unsupported && (recovery ? !check : !canCheckStatus);
+  const retryable = !scopeInvalid && failure?.retryable === true && retry !== undefined;
   const attachments = pending?.attachments ?? metadata?.attachments;
   const localUpload = pending ? cold : undefined;
   const text = pending?.text ?? metadata?.text;
@@ -110,9 +116,10 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
       <span>{status}</span>
       {unknown && pending.statusQueryUnsupported ? <span>{t.timeline.deliveryUnsupported}</span> : null}
       {offlineUnknown ? <span>{t.timeline.deliveryOffline}</span> : null}
-      {checkable ? <ActionIcon className="pwa-delivery-action" type="button" onClick={() => onCheckStatus(pending.clientRequestId)} aria-label={t.timeline.deliveryCheck} title={t.timeline.deliveryCheck}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
+      {checkable ? <ActionIcon className="pwa-delivery-action" type="button" onClick={() => check(pending.clientRequestId)} aria-label={t.timeline.deliveryCheck} title={t.timeline.deliveryCheck}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
       {unknown && querying && !unsupported && canCheckStatus ? <ActionIcon className="pwa-delivery-action" type="button" disabled aria-label={t.timeline.deliveryCheck} title={t.timeline.deliveryCheck}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
-      {retryable ? <ActionIcon className="pwa-delivery-action" type="button" onClick={() => onRetryFailed(pending.clientRequestId)} aria-label={t.timeline.deliveryRetry} title={t.timeline.deliveryRetry}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
+      {retryable ? <ActionIcon className="pwa-delivery-action" type="button" onClick={() => retry(pending.clientRequestId)} aria-label={t.timeline.deliveryRetry} title={t.timeline.deliveryRetry}><RefreshCw size={16} aria-hidden="true" /></ActionIcon> : null}
+      {recovery && failure ? <ActionIcon className="pwa-delivery-action" type="button" onClick={recovery.restore} aria-label={t.queued.restore} title={t.queued.restore}><Pencil size={16} aria-hidden="true" /></ActionIcon> : null}
       {queued && onCancelQueued ? <Button className="pwa-delivery-action" variant="transparent" size="compact-sm" type="button" onClick={() => onCancelQueued(pending.clientRequestId)} aria-label={t.timeline.cancelQueued}>{t.common.cancel}</Button> : null}
     </p> : null}
   </div>;

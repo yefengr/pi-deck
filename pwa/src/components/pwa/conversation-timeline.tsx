@@ -262,7 +262,8 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
   });
   // 活动区跟随本轮运行：开始运行起保留（出现时机与发送过渡、留白优先规则衔接），本轮结束呈现
   // （显示已追上的 run_end）、Pi 空闲或离线时收起；Working 是其中的空窗兜底。
-  const slotPresent = !compacting && (activity.working || live && immediateWorking);
+  // 已停止会话的待发气泡可先于实时通道出现，不因此开放实时操作。
+  const slotPresent = !compacting && (activity.working || immediateWorking);
   // 立即态不预跑防抖。关联与首包同时可展示的提交，由这里启动新的空窗。
   const workingVisible = useIdleWorking(view.entries, slotPresent && !immediateWorking, toolMotionVisible);
   const entered = useEnteredKeys(view.entries, live);
@@ -420,7 +421,7 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
         const event = entry.item.event;
         return <SummaryEntry key={entry.key} timelineKey={entry.key} event={event} onRead={trigger => openSummaryReader(entry.key, event.session_id, trigger)} />;
       }
-      return <Fragment key={entry.key}>{renderRecord(entry.item, openFileReader, live && entry.userMessageIn === true, entry.key)}</Fragment>;
+      return <Fragment key={entry.key}>{renderRecord(entry.item, openFileReader, (live || immediateWorking && entry.item.kind === "pending") && entry.userMessageIn === true, entry.key)}</Fragment>;
     }
     // 思考与工具只经过程组呈现。
     if (entry.kind !== "text") return null;

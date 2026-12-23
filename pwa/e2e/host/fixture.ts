@@ -72,6 +72,7 @@ export function resourceFrame(frame: Wire): Record<string, unknown> | undefined 
 }
 export async function observeWire(page: Page, world: World, options: {
   loseFirstStartResult?: boolean; holdFirstSessionReady?: boolean;
+  deliverOutbound?: (frame: Wire, deliver: () => void) => void;
   deliverHistory?: (result: SessionHistoryPage, deliver: () => void) => void;
   deliverLaunchPreview?: (deliver: () => void) => void;
   deliverFileOpened?: (deliver: () => void) => void;
@@ -86,7 +87,9 @@ export async function observeWire(page: Page, world: World, options: {
     disconnect = () => socket.close({ code: 1012, reason: "isolated test reconnect" });
     socket.onMessage((message) => {
       const frame = JSON.parse(String(message)) as Wire;
-      sent.push(frame); server.send(message);
+      const deliver = () => { sent.push(frame); server.send(message); };
+      if (options.deliverOutbound) options.deliverOutbound(frame, deliver);
+      else deliver();
     });
     server.onMessage((message) => {
       const frame = JSON.parse(String(message)) as Wire;

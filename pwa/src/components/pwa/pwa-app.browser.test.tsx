@@ -273,9 +273,9 @@ function uploadReplies(channel: TestChannel, { firstChunkAcknowledged = false, f
   const completed = new Map<string, AttachmentDescriptor>();
   const received = new Map<string, number>();
   // Blob 分片读取要等真实时间；vi.waitFor 每轮会按 interval 推进假时钟，不能消耗业务超时预算。
-  const until = (verify: () => void) => vi.waitFor(() => {
+  const until = (verify: () => void, hold?: "attachment_finish") => vi.waitFor(() => {
     for (const request of channel.frames) {
-      if (!("upload_id" in request) || answered.has(request.id)) continue;
+      if (!("upload_id" in request) || answered.has(request.id) || request.type === hold) continue;
       answered.add(request.id);
       const base = { protocol_version: 2 as const, target_channel_id: channel.channelId, session_id: SESSION, in_reply_to: request.id,
         upload_id: request.upload_id, upload_scope: "launch-lease" };
@@ -343,6 +343,19 @@ const REMOTE_SWITCH = "Pi switched to a new session";
 
 function replaceSession(channel: TestChannel, session_id = SESSION) {
   channel.emit({ protocol_version: 2, type: "bye", session_id, leaf_id: null, reason: "session_replaced" });
+}
+
+function singleRecordSyncs(channel: TestChannel, event: Extract<ServerFrame, { type: "timeline_event" }>["event"]) {
+  const answered = new Set<string>();
+  return { answered, until: (verify: () => void) => vi.waitFor(() => {
+    for (const frame of channel.frames) {
+      if (frame.type !== "session_sync" || answered.has(frame.id)) continue;
+      answered.add(frame.id);
+      channel.emit({ protocol_version: 2, type: "session_history_chunk", session_id: event.session_id, leaf_id: event.leaf_id,
+        target_channel_id: channel.channelId, in_reply_to: frame.id, chunk_index: 0, final_chunk: true, eos: true, fragments: [], events: [event] });
+    }
+    verify();
+  }) };
 }
 
 function sendAssistantRecord(channel: TestChannel, session_id: string, text: string) {
@@ -540,27 +553,196 @@ test("workspace continuation can be stopped before any model output on a fresh b
   } finally { await screen.unmount(); }
 });
 
-test("a leave-upload confirmation cannot switch away from a replacement session", async () => {
-  const { screen, channel } = await enterSession(true);
-  try {
-    replyAttachmentCapabilities(channel);
-    await expect.element(screen.getByRole("button", { name: "Add attachments", exact: true })).toBeEnabled();
-    addColdFiles([new File(["original"], "scope.txt", { type: "text/plain" })]);
-    await screen.getByRole("button", { name: "Send message", exact: true }).click();
-    await expect.poll(() => channel.frames.some(({ type }) => type === "attachment_status_request" || type === "attachment_begin")).toBe(true);
-    await screen.getByTestId("chat-new").click();
-    const dialog = screen.getByRole("dialog", { name: "Stop sending attachments?", exact: true });
-    await expect.element(dialog).toBeVisible();
+const SEND_SOURCE = { ...slot, session_id: SESSION, session_name: "First" };
+const SEND_DESTINATION = { ...slot, slot_id: CURSOR, runtime_instance_id: OTHER_PROJECT, session_id: NEW_SESSION, session_name: "Second" };
 
-    replaceSession(channel);
-    const replacement = await waitForHello(1);
-    readySession(replacement, true, NEW_SESSION);
-    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
-    await dialog.getByRole("button", { name: "Stop and switch", exact: true }).click();
+function announceSendSessions(sourceOnline: boolean, source: SlotSummary = SEND_SOURCE) {
+  harness.slots = [source, SEND_DESTINATION];
+  const state = discovery(sourceOnline);
+  state.endpoints.push({ endpoint_id: CURSOR, runtime_instance_id: OTHER_PROJECT, metadata: { name: "Second" } });
+  harness.relays[0].emit("control", state);
+}
+
+async function waitForSendPeer(endpointId: string) {
+  return vi.waitFor(() => {
+    const peer = harness.channels.findLast(channel => channel.endpointId === endpointId && !channel.closed
+      && channel.frames.some(frame => frame.type === "session_hello"));
+    expect(peer).toBeDefined();
+    return peer!;
+  });
+}
+
+function readySendSession(channel: TestChannel, session: { session_id: string; session_name: string }, headSeq = 0) {
+  const hello = channel.frames.find(frame => frame.type === "session_hello")!;
+  channel.emit({ protocol_version: 2, type: "session_ready", target_channel_id: channel.channelId, in_reply_to: hello.id,
+    session_id: session.session_id, session_name: session.session_name, leaf_id: null, head_seq: headSeq, self_sender_ref: "self",
+    tool_details: 1, background_active: false });
+}
+
+function acknowledgeSend(channel: TestChannel, sent: ReturnType<typeof sentUserMessages>[number], eventSeq = 1) {
+  const scope = { session_id: sent.session_id, leaf_id: null, group_id: "send-source-turn", timestamp: 1 };
+  channel.emit({ protocol_version: 2, type: "user_message_status", target_channel_id: channel.channelId, in_reply_to: sent.id,
+    ...scope, client_request_id: sent.client_request_id, message_id: "committed-send", status: "committed" });
+  channel.emit({ protocol_version: 2, type: "timeline_event", session_id: sent.session_id, leaf_id: null, event: { ...scope,
+    event_id: "committed-send", message_id: "committed-send", event_seq: eventSeq, kind: "user", origin: "pwa", sender_ref: "self",
+    delivery: "normal", status: "committed", blocks: [{ type: "text", text: sent.text }] } });
+}
+
+test.each([
+  { mode: "online", returnDuringUpload: false }, { mode: "online", returnDuringUpload: true },
+  { mode: "resumed", returnDuringUpload: false }, { mode: "resumed", returnDuringUpload: true },
+] as const)("$mode attachment sending continues on A while B sends independently (return during upload: $returnDuringUpload)", async ({ mode, returnDuringUpload }) => {
+  harness.slots = mode === "online" ? [SEND_SOURCE] : [{ ...SEND_SOURCE, state: "stopped", runtime_instance_id: undefined }];
+  const screen = await renderPwa(<PwaApp />);
+  const input = screen.getByPlaceholder(LIVE_INPUT);
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
+  const firstRow = screen.getByRole("button", { name: "First", exact: true });
+  const secondRow = screen.getByRole("button", { name: "Second", exact: true });
+  const text = "Send these files only to A";
+  const secondText = "B can send before A finishes";
+  const secondDraft = "Keep this next draft in B";
+  let workingGaps = 0;
+  const watchWorking = new MutationObserver(() => { if (!workingActivity()) workingGaps++; });
+  try {
+    await discoverDevice(mode === "online");
+    if (mode === "resumed") await firstRow.click();
+    else {
+      const first = await waitForHello();
+      readySendSession(first, SEND_SOURCE);
+      replyAttachmentCapabilities(first);
+    }
+    const add = screen.getByRole("button", { name: "Add attachments", exact: true });
+    await expect.element(add).toBeEnabled();
+    await input.fill(text);
+    addColdFiles([new File(["original"], "source.txt", { type: "text/plain" })]);
+    await expect.element(attachmentAction(screen, "Remove", "source.txt")).toBeVisible();
+    await send.click();
+    if (mode === "resumed") {
+      await waitForControl(({ request }) => request.type === "resume_slot");
+      await expect.element(add).toBeDisabled();
+      await expect.element(input).toHaveValue("");
+      expect(workingActivity()).toHaveTextContent("Working…");
+      watchWorking.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-working"] });
+      announceSendSessions(true);
+      const first = await waitForSendPeer(SLOT);
+      readySendSession(first, SEND_SOURCE);
+      await expect.poll(() => first.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true);
+      replyAttachmentCapabilities(first);
+    }
+    const first = await waitForSendPeer(SLOT);
+    const { until, completed } = uploadReplies(first);
+    await until(() => expect(first.frames.some(frame => frame.type === "attachment_finish")).toBe(true), "attachment_finish");
+    if (mode === "resumed") {
+      watchWorking.disconnect();
+      expect(workingActivity()).toHaveTextContent("Working…");
+      expect(workingGaps, "Working must not disappear during recovery or attachment handoff").toBe(0);
+    } else announceSendSessions(true);
+    await secondRow.click();
+    await expect.element(screen.getByRole("dialog", { name: "Stop sending attachments?", exact: true })).not.toBeInTheDocument();
+    const second = await waitForSendPeer(CURSOR);
+    readySendSession(second, SEND_DESTINATION);
+    await expect.element(secondRow).toHaveAttribute("aria-current", "true");
+    await expect.element(input).toHaveValue("");
+    await expect.element(attachmentAction(screen, "Remove", "source.txt")).not.toBeInTheDocument();
+    expect(workingActivity()).toBeNull();
+    await input.fill(secondText);
+    await send.click();
+    expect(sentUserMessages(second)).toEqual([expect.objectContaining({ session_id: NEW_SESSION, text: secondText })]);
+    await input.fill(secondDraft);
+    expect(first.closed).toBe(false);
+    expect(sentUserMessages(first)).toHaveLength(0);
+    if (returnDuringUpload) {
+      await firstRow.click();
+      await expect.element(firstRow).toHaveAttribute("aria-current", "true");
+      await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+      if (mode === "resumed") expect(workingActivity()).toHaveTextContent("Working…");
+      expect(completed.size).toBe(0);
+      expect(sentUserMessages(first)).toHaveLength(0);
+    }
+
+    await until(() => {
+      expect(completed.has("source.txt")).toBe(true);
+      expect(sentUserMessages(first)).toEqual([expect.objectContaining({ session_id: SESSION, text,
+        attachment_ids: [completed.get("source.txt")!.attachment_id] })]);
+    });
+    const [sent] = sentUserMessages(first);
+    const sourcePeers = () => harness.channels.filter(channel => channel.endpointId === SLOT);
+    const observed = () => sourcePeers().flatMap(channel => channel.frames.filter(frame => frame.type === "user_message_observed"));
+    acknowledgeSend(first, sent);
+    await expect.poll(observed).toMatchObject([{ client_request_id: sent.client_request_id, message_id: "committed-send" }]);
+    if (!returnDuringUpload) {
+      await expect.element(secondRow).toHaveAttribute("aria-current", "true");
+      await expect.element(input).toHaveValue(secondDraft);
+      await expect.element(input).toHaveFocus();
+      await expect.element(screen.getByText(text, { exact: true })).not.toBeInTheDocument();
+      await firstRow.click();
+    }
+    await expect.element(firstRow).toHaveAttribute("aria-current", "true");
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("");
+    expect(first.frames.filter(frame => frame.type === "attachment_begin")).toHaveLength(1);
+    expect(first.frames.filter(frame => frame.type === "attachment_finish")).toHaveLength(1);
+    expect(first.frames.some(frame => frame.type === "attachment_cancel")).toBe(false);
+    expect(second.frames.some(frame => frame.type === "attachment_begin")).toBe(false);
+    await secondRow.click();
+    await expect.element(input).toHaveValue(secondDraft);
+    expect(sourcePeers().flatMap(sentUserMessages)).toEqual([sent]);
+    expect(observed()).toHaveLength(1);
+    expect(harness.channels.filter(channel => channel.endpointId === CURSOR).flatMap(sentUserMessages)).toEqual([
+      expect.objectContaining({ session_id: NEW_SESSION, text: secondText }),
+    ]);
+  } finally { watchWorking.disconnect(); await screen.unmount(); }
+});
+
+test.each([false, true])("independent reader transfers still require confirmation, bound to the original session (replaced=%s)", async replaced => {
+  const { screen, channel } = await enterSession(true);
+  const dialog = screen.getByRole("dialog", { name: "Cancel file fetching?", exact: true });
+  const newChat = screen.getByTestId("chat-new");
+  try {
+    sendAssistantRecord(channel, SESSION, "Look at [script](./script.py)");
+    await screen.getByRole("button", { name: "script", exact: true }).click();
+    const { request, route } = await waitForControl(({ request }) => request.type === "session_resource" && request.frame.type === "file_reference_open");
+    if (request.type !== "session_resource" || request.frame.type !== "file_reference_open") throw new Error("Expected a file reference open");
+    const transferId = "script-transfer";
+    replyControl(harness.relays[0], route, { type: "session_resource_result", control_version: 1, status: "ok",
+      target_channel_id: request.channel_id, in_reply_to: request.request_id, result: { slot_id: SLOT, session_id: SESSION, frame: {
+        protocol_version: 2, type: "file_opened", target_channel_id: request.frame.channel_id, in_reply_to: request.frame.id,
+        session_id: SESSION, reference: request.frame.reference, file_version: "a".repeat(64), transfer_id: transferId,
+        file_name: "script.py", mime_type: "text/plain", byte_length: 20, preview: { kind: "text" },
+      } } });
+    await waitForControl(({ request }) => request.type === "session_resource" && request.frame.type === "file_read" && request.frame.transfer_id === transferId);
+    await expect.poll(() => document.querySelector(".pwa-file-reader")?.isConnected).toBe(true);
+    const reader = document.querySelector(".pwa-file-reader")!;
+    const fileCloses = () => controlTraffic().flatMap(({ request }) =>
+      request.type === "session_resource" && request.frame.type === "file_close" ? [request] : []);
+    await newChat.click();
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Stay", exact: true }).click();
     await expect.element(dialog).not.toBeInTheDocument();
-    await expect.element(screen.getByPlaceholder("Message your agent…")).toBeVisible();
-    await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
-    expect(replacement.frames.some(({ type }) => type === "attachment_cancel")).toBe(false);
+    expect(reader.isConnected).toBe(true);
+    expect(channel.closed).toBe(false);
+    expect(fileCloses()).toHaveLength(0);
+
+    await newChat.click();
+    await expect.element(dialog).toBeVisible();
+    if (replaced) {
+      replaceSession(channel);
+      const replacement = await waitForHello(1);
+      readySession(replacement, true, NEW_SESSION);
+      await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
+      const closedByReplacement = fileCloses();
+      await dialog.getByRole("button", { name: "Cancel and switch", exact: true }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toBeVisible();
+      await expect.element(screen.getByText(REMOTE_SWITCH, { exact: true })).toBeVisible();
+      expect(fileCloses()).toEqual(closedByReplacement);
+      expect(fileCloses().some(request => request.session_id === NEW_SESSION)).toBe(false);
+    } else {
+      await dialog.getByRole("button", { name: "Cancel and switch", exact: true }).click();
+      await waitForNewTarget(screen);
+      await expect.poll(() => reader.isConnected).toBe(false);
+      expect(fileCloses()).toMatchObject([{ slot_id: SLOT, session_id: SESSION, frame: { transfer_id: transferId } }]);
+    }
   } finally { await screen.unmount(); }
 });
 
@@ -3486,6 +3668,8 @@ test.each(["empty", "loading", "error"] as const)("explicit computer B with %s p
 const LIVE_INPUT = "Message your agent…";
 const LAUNCH_FAILURE = "Sending is currently unavailable";
 const RETRY_SEND = { name: "Retry send", exact: true };
+const RESTORE_SEND = { name: "Restore to composer", exact: true };
+const workingActivity = () => document.querySelector(".pwa-turn-activity[data-working]");
 
 async function expectColdFailure(screen: Awaited<ReturnType<typeof renderPwa>>, text: string, { started = false }: { started?: boolean } = {}) {
   await expect.element(screen.getByText(LAUNCH_FAILURE, { exact: true })).toBeVisible();
@@ -4794,7 +4978,7 @@ test.each([1280, 390])("a stopped session selection blocks the outgoing new comp
   } finally { await screen.unmount(); }
 });
 
-test.each(["send draft", "leave target"] as const)("the recovery wait belongs to the requested offline row: %s", async mode => {
+test.each(["stay", "leave target"] as const)("recovery failure stays in A and only restores to an empty draft (%s)", async mode => {
   const secondSlotId = "11111111-1111-4111-8111-111111111111";
   harness.extraProject = true;
   harness.deferResume = true;
@@ -4808,7 +4992,8 @@ test.each(["send draft", "leave target"] as const)("the recovery wait belongs to
   const other = row("Other project");
   const resume = screen.getByTestId("chat-resume");
   const input = screen.getByPlaceholder(LIVE_INPUT);
-  const waiting = screen.getByText("Resuming session…", { exact: true });
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
+  const restore = screen.getByRole("button", RESTORE_SEND);
   const topResume = () => document.querySelector('.pwa-chat-top-menu[aria-label="Resume session"]');
   const badge = () => document.querySelector(".pwa-title-bar-heading .pwa-chat-title-status");
   const draft = "Keep the text for this stopped session";
@@ -4821,13 +5006,19 @@ test.each(["send draft", "leave target"] as const)("the recovery wait belongs to
     await expect.element(resume).not.toBeInTheDocument();
     expect(badge()).toBeNull();
     expect(topResume()).toBeNull();
-    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    flushSync(() => (send.element() as HTMLButtonElement).click());
+    const bubble = document.querySelector(".pwa-message.user");
+    expect(bubble).toHaveTextContent(draft);
+    expect(workingActivity()).toHaveTextContent("Working…");
     const { route, request } = await waitForControl(({ request }) => request.type === "resume_slot");
     expect(request).toMatchObject({ slot_id: SLOT });
-    await expect.element(target.getByRole("button", { name: "Demo", exact: true })).toHaveAttribute("aria-current", "true");
-    await expect.element(waiting).toBeVisible();
-    await expect.element(input).toHaveValue(draft);
-    await expect.element(input).toHaveAttribute("readonly");
+    await expect.element(targetButton).toHaveAttribute("aria-current", "true");
+    await expect.element(input).toHaveValue("");
+    await expect.element(input).not.toHaveAttribute("readonly");
+    await expect.element(screen.getByText("Resuming session…", { exact: true })).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Stop current task", exact: true })).not.toBeInTheDocument();
+    await input.fill("A's next draft");
+    await expect.element(send).toBeDisabled();
     await expect.element(resume).not.toBeInTheDocument();
     expect(topResume()).toBeNull();
     expect(badge()).toBeNull();
@@ -4836,26 +5027,45 @@ test.each(["send draft", "leave target"] as const)("the recovery wait belongs to
     const pin = await waitForControl(({ request }) => request.type === "set_session_pin");
     expect(pin.request).toMatchObject({ slot_id: secondSlotId, session_id: NEW_SESSION, pinned: true });
     await expect.element(screen.getByRole("region", { name: "Pinned", exact: true }).getByRole("button", { name: "Other project" })).toBeVisible();
-    await expect.element(waiting).toBeVisible();
+    expect(workingActivity()).not.toBeNull();
+    const otherButton = other.getByRole("button", { name: "Other project", exact: true });
     if (mode === "leave target") {
-      await other.getByRole("button", { name: "Other project", exact: true }).click();
-      await expect.element(other.getByRole("button", { name: "Other project", exact: true })).toHaveAttribute("aria-current", "true");
-      await expect.element(waiting).not.toBeInTheDocument();
+      await otherButton.click();
+      await expect.element(otherButton).toHaveAttribute("aria-current", "true");
       await expect.element(input).not.toHaveAttribute("readonly");
+      await expect.element(input).toHaveValue("");
+      await input.fill("Only in B");
+      await expect.element(send).toBeEnabled();
+      expect(workingActivity()).toBeNull();
       expect(badge()).toBeNull();
     }
     replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "runtime_error" } });
-    await expect.element(waiting).not.toBeInTheDocument();
-    await expect.element(input).not.toHaveAttribute("readonly");
-    if (mode === "leave target") await targetButton.click();
+    if (mode === "leave target") {
+      await expect.element(otherButton).toHaveAttribute("aria-current", "true");
+      await expect.element(input).toHaveValue("Only in B");
+      await expect.element(restore).not.toBeInTheDocument();
+      await targetButton.click();
+    }
     await expect.element(targetButton).toHaveAttribute("aria-current", "true");
+    await expect.element(screen.getByRole("button", RETRY_SEND)).toBeEnabled();
+    await expect.poll(workingActivity).toBeNull();
+    await expect.element(screen.getByText(draft, { exact: true })).toBeVisible();
+    if (mode === "stay") expect(document.querySelector(".pwa-message.user")).toBe(bubble);
+    await expect.element(input).not.toHaveAttribute("readonly");
+    await restore.click();
+    await expect.element(input).toHaveValue("A's next draft");
+    await expect.element(screen.getByText(draft, { exact: true })).toBeVisible();
+    await input.fill("");
+    await restore.click();
     await expect.element(input).toHaveValue(draft);
+    await expect.element(restore).not.toBeInTheDocument();
+    expect(harness.channels.flatMap(sentUserMessages)).toHaveLength(0);
     expect(badge()).toBeNull();
   } finally { await screen.unmount(); }
 });
 
-test.each(["/name Review", "/reload", "model_set", "thinking_set"] as const)("a stopped session resumes for %s only after the action, without sending a chat message", async action => {
+test.each(["/name Review", "/reload", "/compact Keep context", "model_set", "thinking_set"] as const)("a stopped session resumes for %s only after the action, without sending a chat message", async action => {
   harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Offline Alpha" }];
   harness.modelPage = { items: [ALPHA_LAUNCH, BETA_LAUNCH] };
   const scope = { deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null };
@@ -4879,6 +5089,7 @@ test.each(["/name Review", "/reload", "model_set", "thinking_set"] as const)("a 
     else if (action === "thinking_set") await stepThinking(screen, "ArrowRight");
     else await screen.getByRole("button", { name: "Send message", exact: true }).click();
     await waitForControl(({ request }) => request.type === "resume_slot");
+    expect(document.querySelector(".pwa-message.user")).toBeNull();
     harness.slots = [slot];
     harness.relays[0].emit("control", discovery(true));
     const channel = await waitForHello();
@@ -4900,6 +5111,11 @@ test.each(["/name Review", "/reload", "model_set", "thinking_set"] as const)("a 
       await expect.poll(() => reloadRequests(channel)).toMatchObject([{ session_id: SESSION }]);
       replyReload(channel, reloadRequests(channel)[0].id, "completed");
       await expect.element(input).toHaveValue("");
+    } else if (action === "/compact Keep context") {
+      const requests = () => channel.frames.filter(frame => frame.type === "session_compact");
+      await expect.poll(requests).toMatchObject([{ session_id: SESSION, instructions: "Keep context" }]);
+      replyCompact(channel, requests()[0].id, "completed");
+      await expect.element(input).toHaveValue("");
     } else {
       await expect.poll(() => channel.frames.filter(frame => frame.type === action)).toMatchObject([action === "model_set"
         ? { session_id: SESSION, model_id: BETA.id, provider: BETA.provider } : { session_id: SESSION, level: "high" }]);
@@ -4910,32 +5126,137 @@ test.each(["/name Review", "/reload", "model_set", "thinking_set"] as const)("a 
   } finally { await screen.unmount(); }
 });
 
+test.each(["stay in B", "return during sync", "branch changed before upload"] as const)("recovery sends exactly once despite switching views unless invalidated (%s)", async mode => {
+  harness.deferResume = true;
+  const stopped: SlotSummary = { ...SEND_SOURCE, state: "stopped", runtime_instance_id: undefined };
+  harness.slots = [stopped];
+  const screen = await renderPwa(<PwaApp />);
+  const firstRow = screen.getByRole("button", { name: "First", exact: true });
+  const secondRow = screen.getByRole("button", { name: "Second", exact: true });
+  const input = screen.getByPlaceholder(LIVE_INPUT);
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
+  const text = "Continue in A even when I leave";
+  try {
+    await discoverDevice(false);
+    await firstRow.click();
+    await input.fill(text);
+    if (mode === "branch changed before upload") {
+      addColdFiles([new File(["original"], "branch.txt", { type: "text/plain" })]);
+      await expect.element(attachmentAction(screen, "Remove", "branch.txt")).toBeVisible();
+    }
+    await send.click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "resume_slot");
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    await input.fill("A's unsent next turn");
+    await expect.element(send).toBeDisabled();
+
+    announceSendSessions(false, stopped);
+    await secondRow.click();
+    const second = await waitForSendPeer(CURSOR);
+    readySendSession(second, SEND_DESTINATION);
+    await expect.element(secondRow).toHaveAttribute("aria-current", "true");
+    await expect.element(input).toHaveValue("");
+    await input.fill("Leave B's draft alone");
+    await expect.element(send).toBeEnabled();
+    expect(harness.channels.some(channel => channel.endpointId === SLOT)).toBe(false);
+    expect(workingActivity()).toBeNull();
+
+    // 即使目录先出现原端点，也要等对应的恢复回包才可自动交接。
+    announceSendSessions(true);
+    await expect.element(screen.getByTestId("chat-session-row").filter({ has: page.getByRole("button", { name: "First", exact: true }) }))
+      .toHaveAttribute("data-liveness", "online");
+    expect(harness.channels.some(channel => channel.endpointId === SLOT)).toBe(false);
+    replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, status: "ok", result: { operation: "resume_slot", slot: SEND_SOURCE },
+      target_channel_id: request.channel_id, in_reply_to: request.request_id });
+    const first = await waitForSendPeer(SLOT);
+    if (mode === "branch changed before upload") {
+      readySendSession(first, SEND_SOURCE);
+      await expect.poll(() => first.frames.some(frame => frame.type === "attachment_capabilities_request")).toBe(true);
+      first.emit({ protocol_version: 2, type: "reset", target_channel_id: first.channelId, session_id: SESSION, leaf_id: null, reason: "branch_changed" });
+      const nextHello = first.frames.filter(frame => frame.type === "session_hello")[1];
+      readySession(first, true, SESSION, nextHello.id);
+      replyAttachmentCapabilities(first);
+      await expect.element(input).toHaveValue("Leave B's draft alone");
+      await firstRow.click();
+      await expect.element(screen.getByRole("button", RESTORE_SEND)).toBeEnabled();
+      await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+      await expect.element(input).toHaveValue("A's unsent next turn");
+      expect(harness.channels.flatMap(sentUserMessages)).toHaveLength(0);
+      expect(first.frames.some(frame => frame.type === "attachment_begin")).toBe(false);
+      return;
+    }
+    readySendSession(first, SEND_SOURCE, 1);
+    await expect.poll(() => first.frames.some(frame => frame.type === "session_sync")).toBe(true);
+    expect(sentUserMessages(first)).toHaveLength(0);
+    if (mode === "return during sync") {
+      await firstRow.click();
+      await expect.element(firstRow).toHaveAttribute("aria-current", "true");
+      await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+      expect(workingActivity()).toHaveTextContent("Working…");
+    }
+    const sync = singleRecordSyncs(first, { session_id: SESSION, leaf_id: null, event_id: "existing-a", event_seq: 1, group_id: "old-turn",
+      timestamp: 1, kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Existing history in A" }] });
+    await sync.until(() => expect(sentUserMessages(first)).toEqual([expect.objectContaining({ session_id: SESSION, text })]));
+    acknowledgeSend(first, sentUserMessages(first)[0], 2);
+    if (mode === "stay in B") {
+      await expect.element(secondRow).toHaveAttribute("aria-current", "true");
+      await expect.element(input).toHaveValue("Leave B's draft alone");
+      await expect.element(input).toHaveFocus();
+      await expect.element(screen.getByText(text, { exact: true })).not.toBeInTheDocument();
+      await firstRow.click();
+    }
+    await expect.element(firstRow).toHaveAttribute("aria-current", "true");
+    await expect.element(input).toHaveValue("A's unsent next turn");
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    expect(harness.channels.flatMap(sentUserMessages)).toEqual(sentUserMessages(first));
+    expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1);
+    await secondRow.click();
+    await expect.element(input).toHaveValue("Leave B's draft alone");
+  } finally { await screen.unmount(); }
+});
+
 test("slot_active and an exact lookup only reconnect to the already resumed session, never submit the draft", async () => {
   harness.deferResume = true;
-  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", workspace: { ...treeWorkspace, busy: true } }];
+  const other: SlotSummary = { slot_id: CURSOR, session_id: NEW_SESSION, project_id: PROJECT, state: "stopped", session_name: "Other session" };
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", workspace: { ...treeWorkspace, busy: true } }, other];
   const screen = await renderPwa(<PwaApp />);
   const draft = "Keep until I send again";
   try {
     await discoverDevice(false);
-    await screen.getByTestId("chat-session-row").getByRole("button").first().click();
+    const firstRow = screen.getByTestId("chat-session-row").getByRole("button", { name: "Demo", exact: true });
+    const otherRow = screen.getByTestId("chat-session-row").getByRole("button", { name: "Other session", exact: true });
+    await firstRow.click();
     const input = screen.getByPlaceholder(LIVE_INPUT);
     await input.fill(draft);
     const send = screen.getByRole("button", { name: "Send message", exact: true });
     await send.click();
     const { route, request } = await waitForControl(({ request }) => request.type === "resume_slot");
-    harness.slots = [{ ...slot, workspace: treeWorkspace }];
+    await otherRow.click();
+    await expect.element(otherRow).toHaveAttribute("aria-current", "true");
+    await input.fill("Keep the other draft");
+    harness.slots = [{ ...slot, workspace: treeWorkspace }, other];
+    const previousRequests = new Set(controlTraffic().map(({ request }) => request.request_id));
     replyControl(harness.relays[0], route, { type: "resume_slot_result", control_version: 1, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "slot_active" } });
-    await waitForControl(({ request }) => request.type === "list_slots" && request.slot_ids?.includes(SLOT) === true);
+    const exact = await waitForControl(({ request }) => request.type === "list_slots"
+      && request.slot_ids?.includes(SLOT) === true && !previousRequests.has(request.request_id));
+    expect(exact.request).toMatchObject({ slot_ids: [SLOT] });
     harness.relays[0].emit("control", discovery(true));
+    const retry = screen.getByRole("button", RETRY_SEND);
+    await expect.element(otherRow).toHaveAttribute("aria-current", "true");
+    await expect.element(input).toHaveValue("Keep the other draft");
+    await expect.element(retry).not.toBeInTheDocument();
+    expect(harness.channels.flatMap(sentUserMessages)).toHaveLength(0);
+    await firstRow.click();
     const channel = await waitForHello();
     readySession(channel, true);
-    await expect.element(input).toHaveValue(draft);
-    await expect.element(send).toBeEnabled();
+    await expect.element(input).toHaveValue("");
+    await expect.element(screen.getByText(draft, { exact: true })).toBeVisible();
+    await expect.element(retry).toBeEnabled();
     expect(sentUserMessages(channel)).toHaveLength(0);
+    await retry.click();
+    await expect.poll(() => sentUserMessages(channel)).toEqual([expect.objectContaining({ session_id: SESSION, text: draft })]);
     expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1);
-    await send.click();
-    await expect.poll(() => sentUserMessages(channel)).toHaveLength(1);
   } finally { await screen.unmount(); }
 });
 
@@ -5048,10 +5369,11 @@ test.each([false, true])("stopped history shares the local entry budget and rene
 
 test("resume shows the exact cached model and thinking only on the button until a matching reply", async () => {
   harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Prior recovery" }];
+  const event = { session_id: SESSION, leaf_id: null, event_id: "cached-reply", event_seq: 1, group_id: "cached-turn",
+    timestamp: Date.now(), kind: "assistant" as const, status: "complete" as const, blocks: [{ type: "text" as const, text: "Earlier answer" }] };
   for (const [sessionId, name, model, thinking] of [[SESSION, "Prior recovery", "Historic Alpha", "high"], [NEW_SESSION, "Another history", "Unrelated model", "max"]]) {
     const scope = { deviceId: DEVICE, endpointId: SLOT, sessionId, leafId: null };
-    await mergeTimelineEvents(scope, [{ session_id: sessionId, leaf_id: null, event_id: "cached-reply", event_seq: 1, group_id: "cached-turn",
-      timestamp: Date.now(), kind: "assistant", status: "complete", blocks: [{ type: "text", text: name }] }]);
+    await mergeTimelineEvents(scope, [sessionId === SESSION ? event : { ...event, session_id: sessionId, blocks: [{ type: "text", text: name }] }]);
     await saveTimelineSessionDetails(scope, { name, model, thinking });
   }
   const screen = await renderPwa(<PwaApp />);
@@ -5065,7 +5387,10 @@ test("resume shows the exact cached model and thinking only on the button until 
     harness.relays[0].emit("control", discovery(true));
     const channel = await waitForHello();
     await expectModelChip(screen, "Historic Alpha", "high");
-    readySession(channel, true);
+    readySession(channel, true, SESSION, undefined, event.event_seq);
+    const sync = singleRecordSyncs(channel, event);
+    await sync.until(() => expect(sentUserMessages(channel)).toEqual([expect.objectContaining({ text: "Continue after recovery" })]));
+    expect(sync.answered.size).toBeGreaterThan(0);
     await expectModelChip(screen, "Historic Alpha", "high");
     await showThinking(screen);
     await expect.element(modelPanel(screen).getByRole("button", { name: "Change model · Current model unavailable", exact: true })).toBeVisible();
@@ -5121,7 +5446,7 @@ test.each(["fast", "slow", "failed"] as const)("live catchup delays only the vis
   } finally { await screen.unmount(); }
 });
 
-test.each(["timeout", "different session", "ready"] as const)("a resumed first draft is handed off only to its intended, ready session (%s)", { timeout: DEFAULT_CONTROL_TIMEOUT_MS + 10_000 }, async (mode) => {
+test.each(["worker late", "different session", "runtime changed", "ready"] as const)("a resumed draft is handed off only to its intended, ready session (%s)", async mode => {
   harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
   const screen = await renderPwa(<PwaApp />);
   try {
@@ -5131,50 +5456,108 @@ test.each(["timeout", "different session", "ready"] as const)("a resumed first d
     await expect.element(targetButton).toHaveAttribute("aria-current", "true");
     const draft = "Keep the original recovery draft\nWith a second line";
     const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
-    const restore = screen.getByRole("button", { name: "Retrieve draft", exact: true });
-    const input = screen.getByPlaceholder("Message your agent…");
+    const restore = screen.getByRole("button", RESTORE_SEND);
+    const input = screen.getByPlaceholder(LIVE_INPUT);
     await input.fill(draft);
     await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBe(draft));
-    if (mode === "timeout") installLaunchClock();
+    if (mode === "worker late") installLaunchClock();
     await screen.getByRole("button", { name: "Send message", exact: true }).click();
-    await vi.waitFor(() => expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1));
+    await waitForControl(({ request }) => request.type === "resume_slot");
     harness.slots = [slot];
-    harness.relays[0].emit("control", discovery(true));
+    const relay = harness.relays[0];
+    relay.emit("control", discovery(true));
     const channel = await waitForHello();
-    const messages = () => channel.frames.filter((frame) => frame.type === "user_message");
+    const messages = () => harness.channels.flatMap(sentUserMessages);
+    await expect.element(input).toHaveValue("");
     await expect.element(restore).not.toBeInTheDocument();
+    expect(readStoredDrafts()[sourceKey]).toBe(draft);
     expect(messages()).toHaveLength(0);
 
-    if (mode === "timeout") {
-      // Worker 迟到：让首发计时器先到期，再处理真实的 session_ready 帧。
+    if (mode === "worker late") {
       await vi.advanceTimersByTimeAsync(DEFAULT_CONTROL_TIMEOUT_MS);
+      await expect.element(restore).toBeEnabled();
+    } else if (mode === "runtime changed") {
+      const changed = discovery(true);
+      changed.endpoints[0].runtime_instance_id = OTHER_PROJECT;
+      harness.slots = [{ ...slot, runtime_instance_id: OTHER_PROJECT }];
+      relay.emit("control", changed);
+      const replacement = await waitForHello(1);
+      readySession(replacement, true);
     }
-    const otherSession = "88888888-8888-4888-8888-888888888888";
-    readySession(channel, true, mode === "different session" ? otherSession : SESSION);
-    await expect.element(input).toBeVisible();
-    await expect.element(input).toHaveValue(mode === "timeout" ? draft : "");
+    readySession(channel, true, mode === "different session" ? NEW_SESSION : SESSION);
 
     if (mode === "ready") {
-      await vi.waitFor(() => expect(messages()).toHaveLength(1));
-      expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: draft });
-      await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBeUndefined());
+      await expect.poll(messages).toEqual([expect.objectContaining({ channel_id: channel.channelId, session_id: SESSION, text: draft })]);
+      await expect.poll(() => readStoredDrafts()[sourceKey]).toBeUndefined();
       await expect.element(restore).not.toBeInTheDocument();
-    } else if (mode === "different session") {
-      await expect.element(restore).not.toBeInTheDocument();
-      expect(messages()).toHaveLength(0);
-      expect(readStoredDrafts()[sourceKey]).toBe(draft);
     } else {
-      await expect.element(restore).not.toBeInTheDocument();
+      await expect.element(restore).toBeEnabled();
+      await expect.element(input).toHaveValue("");
+      await expect.poll(workingActivity).toBeNull();
       expect(messages()).toHaveLength(0);
       expect(readStoredDrafts()[sourceKey]).toBe(draft);
-      const merged = `${draft}\n\nEdited after the timeout`;
-      await input.fill(merged);
-      await vi.waitFor(() => expect(readStoredDrafts()[sourceKey]).toBe(merged));
+      await restore.click();
+      await expect.element(input).toHaveValue(draft);
+      const edited = `${draft}\n\nEdited explicitly after failure`;
+      await input.fill(edited);
+      await expect.poll(() => readStoredDrafts()[sourceKey]).toBe(edited);
       expect(messages()).toHaveLength(0);
-      await screen.getByRole("button", { name: "Send message", exact: true }).click();
-      expect(messages()).toHaveLength(1);
-      expect(messages()[0]).toMatchObject({ channel_id: channel.channelId, session_id: SESSION, text: merged });
     }
+    expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1);
+  } finally { vi.useRealTimers(); await screen.unmount(); }
+});
+
+test("a direct resume timeout only checks the original request; reconciliation never sends the draft", async () => {
+  harness.deferResume = true;
+  harness.deferOperationQuery = true;
+  harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped" }];
+  const screen = await renderPwa(<PwaApp />);
+  const text = "Keep this draft through an unknown resume";
+  const sourceKey = JSON.stringify([DEVICE, "resume", SLOT, SESSION]);
+  const check = screen.getByRole("button", { name: "Check status", exact: true });
+  const retry = screen.getByRole("button", RETRY_SEND);
+  const restore = screen.getByRole("button", RESTORE_SEND);
+  const unconfirmed = screen.getByText("Send preparation not confirmed", { exact: true });
+  const input = screen.getByPlaceholder(LIVE_INPUT);
+  try {
+    await discoverDevice(false);
+    await screen.getByTestId("chat-session-row").getByRole("button", { name: "Demo", exact: true }).click();
+    await input.fill(text);
+    await expect.poll(() => readStoredDrafts()[sourceKey]).toBe(text);
+    installLaunchClock();
+    await screen.getByRole("button", { name: "Send message", exact: true }).click();
+    const original = await waitForControl(({ request }) => request.type === "resume_slot");
+    await vi.advanceTimersByTimeAsync(SLOT_LAUNCH_TIMEOUT_MS);
+    const auto = await waitForControl(({ request }) => request.type === "get_operation_result");
+    expect(auto.request).toMatchObject({ target_request_id: original.request.request_id });
+    await expect.element(unconfirmed).toBeVisible();
+    await expect.element(retry).not.toBeInTheDocument();
+    await expect.element(restore).not.toBeInTheDocument();
+    expect(harness.channels).toHaveLength(0);
+
+    const relay = harness.relays[0];
+    replyControl(relay, auto.route, { type: "get_operation_result_result", control_version: 1, status: "error", error: { code: "not_found" },
+      target_channel_id: auto.request.channel_id, in_reply_to: auto.request.request_id });
+    await expect.element(check).toBeEnabled();
+    await expect.element(unconfirmed).toBeVisible();
+    await check.click();
+    const manual = await waitForControl(({ request }) => request.type === "get_operation_result" && request.request_id !== auto.request.request_id);
+    expect(manual.request).toMatchObject({ target_request_id: original.request.request_id });
+    harness.slots = [slot];
+    replyControl(relay, manual.route, { type: "get_operation_result_result", control_version: 1, status: "ok", result: { operation: "resume_slot", slot },
+      target_channel_id: manual.request.channel_id, in_reply_to: manual.request.request_id });
+    await expect.element(unconfirmed).not.toBeInTheDocument();
+    await expect.element(check).not.toBeInTheDocument();
+    relay.emit("control", discovery(true));
+    const channel = await waitForHello();
+    readySession(channel, true);
+    await expect.element(retry).toBeEnabled();
+    await expect.element(restore).toBeEnabled();
+    await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("");
+    expect(readStoredDrafts()[sourceKey]).toBe(text);
+    expect(harness.channels.flatMap(sentUserMessages)).toHaveLength(0);
+    expect(controlTraffic().filter(({ request }) => request.type === "resume_slot")).toHaveLength(1);
   } finally { vi.useRealTimers(); await screen.unmount(); }
 });
 
