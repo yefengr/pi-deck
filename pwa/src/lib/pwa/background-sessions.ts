@@ -5,12 +5,13 @@ import type { ConnectionContext } from "./runtime";
 import { workspaceSessionKey } from "./active-selection-keys";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS, type ExecutionSnapshot } from "./operation-feedback";
 import { SessionStatusController } from "./session-status";
+import { sessionStatusPersistence } from "./session-status-persistence";
 import { receiveTimelineFrame } from "./timeline-frame-handler";
 import { HistoryReadBudget } from "./history-read-budget";
 import { TimelineHistoryLoader } from "./timeline-history-loader";
 import { beginTimelinePersistenceEpoch } from "./timeline-persistence";
 import type { TimelineRuntime, TimelineScope } from "./timeline-runtime";
-import { bindLiveHistory } from "./timeline-store";
+import { bindLiveHistory, invalidateTimelineSessionContext } from "./timeline-store";
 import { TimelineEventFragmentAssembler } from "./timeline-transfer";
 import { branchCheck, commitTimelineReplacement, watchQueue } from "./use-timeline";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
@@ -20,7 +21,8 @@ export function subscribeSessionStatus(status: SessionStatusController, channel:
   const scope = runtime.currentScope!;
   status.setVisible(!document.hidden);
   status.start({ origin: channel, channelId: channel.channelId, sessionId: scope.sessionId,
-    get leafId() { return runtime.currentScope?.leafId ?? null; }, send: frame => channel.send(frame) });
+    get leafId() { return runtime.currentScope?.leafId ?? null; }, send: frame => channel.send(frame),
+    onStatus: sessionStatusPersistence(runtime, () => !channel.closed) });
 }
 
 export type RetainedSession = {
@@ -199,6 +201,7 @@ export class BackgroundSessions {
     if (frame.type === "reset" || frame.type === "bye") {
       if (frame.type === "bye" || frame.reason === "session_replaced") { this.close(entry); return; }
       entry.invalidated = true;
+      if (frame.reason === "branch_changed") void invalidateTimelineSessionContext(scope).catch(() => {});
       runtime.invalidateScope();
       this.hello(entry);
       return;
@@ -238,7 +241,7 @@ export class BackgroundSessions {
       this.hello(entry);
     };
     const stale = !!entry.invalidated || sequenceRegressed;
-    const branch = branchCheck(runtime, epoch, { scope, headSeq, send, onBranchMismatch, onHistoryChanged: this.callbacks.history }, stale, current, () => {});
+    const branch = branchCheck(runtime, epoch, { scope, headSeq, send, onBranchMismatch, onHistoryChanged: this.callbacks.history }, stale, current, () => {}, sequenceRegressed);
     const loader: TimelineHistoryLoader = new TimelineHistoryLoader({ scope, headSeq, send, currentLeafId: () => runtime.currentScope?.leafId ?? null,
       load: (target, range) => branch.cached(target, range, this.callbacks.history), persist: async () => {},
       onPage: rows => { if (current()) runtime.prependHistory(rows); }, onState() {}, onError() {} });

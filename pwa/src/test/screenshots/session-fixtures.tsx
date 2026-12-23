@@ -75,6 +75,7 @@ const MODELS: WireModel[] = [
 ];
 export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "xhigh"];
 const STATUS: SessionStatus = {
+  model: MODELS[0], thinking_level: "medium",
   context: { tokens: 84_000, window: 200_000, auto_compact: true, level: "normal" },
   usage: { input: 121_000, output: 4_800, cache_read: 84_000, cache_write: 12_000, cost: 0.226, cache_hit_rate_session: 68.7, cache_hit_rate_latest: 92.4 },
   branch: "fix/session-timeout", extensions: [{ key: "ci", label: "CI", text: "12 项测试通过" }],
@@ -221,7 +222,13 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
       });
       return true;
     }
-    emit(frame: ServerFrame) { if (!this.closed) this.receive(frame); }
+    emit(frame: ServerFrame) {
+      if (this.closed) return;
+      if (frame.type !== "session_status") { this.receive(frame); return; }
+      // 只固定状态确认时间，避免截图随采集时刻变化；动效和其他计时沿用真实时钟。
+      const clock = vi.spyOn(Date, "now").mockReturnValue(DEMO_BASE_MS);
+      try { this.receive(frame); } finally { clock.mockRestore(); }
+    }
     close() { this.closed = true; }
   },
 }));
@@ -262,7 +269,7 @@ function demoReply(frame: ClientFrame, syncHistory?: SequencedTimelineEvent[]): 
     case "session_status_subscribe": return {
       ...header, type: "session_status", session_id: frame.session_id, leaf_id: frame.leaf_id, subscription_id: frame.id,
       status: frame.session_id === API_SESSION ? { ...STATUS, branch: "refactor/order-export", extensions: [{ key: "ci", label: "CI", text: "验证进行中" }] }
-        : { ...STATUS, provider_binding:harness.providers?.binding, context: harness.context ?? STATUS.context },
+        : { ...STATUS, model: harness.providers?.model ?? STATUS.model, provider_binding:harness.providers?.binding, context: harness.context ?? STATUS.context },
     };
     case "attachment_capabilities_request": return {
       ...header, type: "attachment_capabilities", session_id: frame.session_id, upload_scope: "demo-upload",
@@ -398,7 +405,7 @@ export function orderConversation() {
   return turn(API_SESSION, DEMO_BASE_MS - 2 * MINUTE, "把订单导出改成分批写入，先验证内存占用。", RUN_MARKER, false);
 }
 
-async function seedWorkspace({ history = true, offlineSlot, worktree, failHistoryOnce, evicted }: SessionWorkspaceOptions) {
+async function seedWorkspace({ history = true, offlineSlot, worktree, failHistoryOnce, evicted, statusOnly }: SessionWorkspaceOptions) {
   const db = await openPwaDatabase();
   await Promise.all(db.tables.map((table) => table.clear()));
   const identity = await generateOwnerKeyPair();
@@ -410,7 +417,11 @@ async function seedWorkspace({ history = true, offlineSlot, worktree, failHistor
     state: "stopped", session_name: STOPPED_TITLE, updatedAt: STOPPED_AT });
   // 移除场景从空缓存点击来源链接，经真实控制客户端只读回查。
   if (offlineSlot === "stopped" && worktree !== "removed" && worktree !== "linked" && !failHistoryOnce) {
-    await saveHistory(OFFLINE_SLOT.session_id, STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
+    if (statusOnly) {
+      const scope = { deviceId: DEVICE, endpointId: OFFLINE_SLOT.slot_id, sessionId: OFFLINE_SLOT.session_id, leafId: null };
+      await saveTimelineSessionDetails(scope, { name: STOPPED_TITLE, model: MODELS[0].name, thinking: "medium" });
+      await saveTimelineSessionDetails(scope, { lastStatus: { context: STATUS.context, usage: STATUS.usage, branch: STATUS.branch, updatedAt: DEMO_BASE_MS } });
+    } else await saveHistory(OFFLINE_SLOT.session_id, STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
   }
   if (!history) return;
   await Promise.all([
@@ -423,7 +434,8 @@ async function seedWorkspace({ history = true, offlineSlot, worktree, failHistor
 async function saveHistory(sessionId: string, timestamp: number, question: string, reply: string, endpointId = SHOP.endpoint_id) {
   const scope = { deviceId: DEVICE, endpointId, sessionId, leafId: LEAF };
   await mergeTimelineEvents(scope, turn(sessionId, timestamp, question, reply));
-  await saveTimelineSessionDetails(scope, { name: question, model: MODELS[0].name, thinking: "medium" });
+  await saveTimelineSessionDetails(scope, { name: question, model: MODELS[0].name, thinking: "medium",
+    lastStatus: { context: STATUS.context, usage: STATUS.usage, branch: STATUS.branch, updatedAt: timestamp + MINUTE } });
 }
 
 type SessionWorkspaceOptions = {
@@ -438,6 +450,7 @@ type SessionWorkspaceOptions = {
   offlineSlot?: "stopped" | "unknown";
   worktree?: "switch" | "unavailable" | "removed" | "long" | "linked";
   history?: boolean;
+  statusOnly?: boolean;
   reading?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
   holdResume?: boolean;

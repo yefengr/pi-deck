@@ -14,6 +14,7 @@ type SessionProfile = { sessionId: string; leafId: string; timeline?: readonly S
 const DEMO_PROFILE: SessionProfile = { sessionId: DEMO_SESSION_ID, leafId: DEMO_LEAF_ID };
 const MODEL: WireModel = { provider: "demo", id: "atlas-pro", name: "Atlas Pro", reasoning: true, context_window: 200_000, vision: true };
 const STATUS: SessionStatus = {
+  model: MODEL, thinking_level: "medium",
   context: { tokens: 24_000, window: 200_000, auto_compact: true, level: "normal" },
   usage: { input: 24_000, output: 1_100, cache_read: 8_000, cache_write: 0, cost: 0.012, cache_hit_rate_session: 33.3, cache_hit_rate_latest: 50 },
   branch: "demo/workspace-layout", extensions: [{ key: "ci", label: "CI", text: "布局验收通过" }],

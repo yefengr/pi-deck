@@ -1,5 +1,6 @@
 import Dexie, { type Table } from "dexie";
 import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
+import type { SessionStatus } from "@pi-deck/protocol/session";
 import type { ToolDetailsCacheRecord } from "./tool-details-cache";
 import type { PwaOriginalBlobRecord, PwaOriginalRecord } from "./original-cache";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
@@ -68,6 +69,8 @@ export type PwaTimelineEventRecord = {
 
 export type PwaCacheGuard = { pageId: string; keys: string[] };
 
+export type SavedSessionStatus = Pick<SessionStatus, "context" | "usage" | "branch"> & { updatedAt: number };
+
 export type PwaTimelineSessionRecord = {
   id: string;
   /** 旧记录按需分批补计。回收顺序与消息更新时间、分支和运行代相互独立。 */
@@ -83,6 +86,8 @@ export type PwaTimelineSessionRecord = {
   /** 该会话在线时 Pi 最后报告的模型与思考级别，供只读历史显示；不建索引，无需升级版本。 */
   model?: string;
   thinking?: string;
+  /** 最近一次有效状态确认，独立于消息更新时间。 */
+  lastStatus?: SavedSessionStatus;
   /** 来自匹配槽位的 Pi 会话创建时间；不建索引，不参与 LRU。 */
   createdAt?: number;
   /** 离线列表只读展示；不参与缓存回收或会话身份。 */

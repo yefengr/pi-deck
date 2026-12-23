@@ -286,6 +286,45 @@ export async function runWorkspace({ page, url, layout, step }) {
     await expect(main.locator(".pwa-message.assistant").getByText(COMPANION_REPLY, { exact: true })).toBeVisible();
     await expect.poll(readyCount).toBeGreaterThan(before);
   });
+  const status = mobile ? page.getByRole("dialog", { name: "会话状态", exact: true }) : page.getByRole("complementary", { name: "会话状态", exact: true });
+  await step("查看当前确认的模型、思考与状态时间", async () => {
+    if (mobile) await action(main.getByRole("button", { name: "会话状态", exact: true }));
+    await expect(status.getByText("Atlas Pro", { exact: true })).toBeVisible();
+    await expect(status.getByText("medium", { exact: true })).toBeVisible();
+    await expect(status.getByText("12.0%", { exact: true })).toBeVisible();
+    await expect(status.locator("time")).toHaveCount(1);
+  });
+  await step("三组可独立开合：全展开后原位收起用量", async () => {
+    const usage = status.getByRole("button", { name: /^用量/ });
+    const controls = await usage.getAttribute("aria-controls");
+    const detail = page.locator(`[id="${controls}"]`);
+    await action(usage);
+    await expect(usage).toHaveAttribute("aria-expanded", "true");
+    await expect(detail).not.toHaveAttribute("inert");
+    await expect(status.getByText("输入", { exact: true })).toBeVisible();
+    await action(usage);
+    await expect(usage).toHaveAttribute("aria-expanded", "false");
+    await expect(detail).toHaveAttribute("inert");
+    await expect.poll(() => detail.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(0.5);
+    await expect(status.getByText("medium", { exact: true })).toBeVisible();
+  });
+  await step("电脑断线：最近确认信息原位保留，动态扩展撤下", async () => {
+    await page.evaluate(() => window.__pwaRecording.disconnectCompanion());
+    await expect(status.getByText("电脑已离线。", { exact: true })).toHaveCount(0);
+    await expect(status.getByText("Atlas Pro", { exact: true })).toBeVisible();
+    await expect(status.getByText("12.0%", { exact: true })).toBeVisible();
+    await expect(status.getByText("demo/workspace-layout", { exact: true })).toBeVisible();
+    await expect(status.locator("time")).toHaveText(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
+    await expect(status.getByText("布局验收通过", { exact: true })).toHaveCount(0);
+  });
+  if (mobile) await step("收起并重新打开离线状态抽屉，记录保持可读", async () => {
+    await page.keyboard.press("Escape");
+    await expect(status).toHaveCount(0);
+    await expect(main.getByRole("button", { name: "会话状态", exact: true })).toBeFocused();
+    await action(main.getByRole("button", { name: "会话状态", exact: true }));
+    await expect(status.getByText("Atlas Pro", { exact: true })).toBeVisible();
+    await expect(status.locator("time")).toHaveText(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
+  });
   const protocol = await audit();
   expectNoWorkerRequests(protocol);
   expect(protocol.errors).toEqual([]);

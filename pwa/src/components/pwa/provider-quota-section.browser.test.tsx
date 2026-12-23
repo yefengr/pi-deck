@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup } from "vitest-browser-react";
 import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/control";
 import { renderPwa } from "@/test/browser/render";
-import { formattersFor, setLanguagePreference } from "@/lib/i18n";
+import { setLanguagePreference } from "@/lib/i18n";
 import { ProviderQuotaSection } from "./provider-quota-section";
 import type { ProviderQuotaSource } from "./provider-quota";
 
@@ -34,14 +34,15 @@ function quotaFixture(initial?: ProviderQuota[]) {
   return { subscribe, refresh, item, reset: (...ids: string[]) => update({ kind: "reset", ids }), disconnect: () => error(new Error("private details")) };
 }
 const items = () => Array.from(document.querySelectorAll(".pwa-provider-quota-item"));
-const alerts = () => Array.from(document.querySelectorAll(".pwa-provider-quota-alerts li"), (row) => row.textContent);
+const alerts = () => Array.from(document.querySelectorAll(".pwa-provider-quota-alerts li"))
+  .filter(row => row.closest(".pwa-collapse")?.hasAttribute("data-open")).map(row => row.textContent);
 
 function renderFoldableQuota(source: ReturnType<typeof quotaFixture>, onFillingChange?: (filling: boolean) => void) {
   function FoldableQuota() {
     const [collapsed, setCollapsed] = useState(false);
     return <>
       <button type="button" onClick={() => setCollapsed((value) => !value)}>Toggle fold</button>
-      <ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={false} collapsed={collapsed} onFillingChange={onFillingChange} />
+      <ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active collapsed={collapsed} onFillingChange={onFillingChange} />
     </>;
   }
   return renderPwa(<FoldableQuota />);
@@ -51,18 +52,18 @@ afterEach(async () => { await cleanup(); setLanguagePreference("system"); });
 
 test("shows separate account IDs, actual Codex windows, multiple currencies and plan-only responses", async () => {
   const { subscribe } = quotaFixture([codex, imageOnly, deepseek, sub2api, unlimited]);
-  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={subscribe} active mobile collapsed />);
-  await expect.element(screen.getByRole("region", { name: "Provider quotas" }).getByRole("heading", { name: "Provider quotas" })).toBeVisible();
+  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={subscribe} active />);
+  await expect.element(screen.getByRole("region", { name: "Provider quotas" }).getByRole("heading", { name: "Quotas" })).toBeVisible();
   await expect.poll(() => items().length).toBe(5);
   expect(alerts()).toEqual([]);
   const [first, second, balances, plan, noAmounts] = items();
   expect(first.textContent).toContain("Shared name");
-  expect(first.textContent).toContain("Codex subscription · Plus");
+  expect(first.textContent).toContain("Codex · Plus");
   expect(first.textContent).toContain("5 hours");
   expect(first.textContent).toContain("72.5%");
   expect(first.textContent).not.toContain("Weekly");
   expect(first.querySelector("time")?.dateTime).toBe(new Date(resetAt).toISOString());
-  expect(first.querySelector("time")?.parentElement?.textContent).toBe(`Resets ${formattersFor("en").dateTime(resetAt)}`);
+  expect(first.querySelector("time")?.parentElement?.textContent).toMatch(/^Resets .*Dec /);
   expect(second.textContent).toContain("Shared name");
   expect(second.textContent).toContain("Weekly5%");
   expect(second.textContent).toContain("90 minutes83%");
@@ -74,15 +75,30 @@ test("shows separate account IDs, actual Codex windows, multiple currencies and 
   expect(plan.textContent).toContain("Available10.00 USD");
   expect(plan.textContent).toContain("Monthly · Used64.80 / 100.00 USD");
   expect(noAmounts.textContent).toBe("Other relayUnlimited");
-  const box = screen.getByRole("button", { name: "Refresh quotas" }).element().getBoundingClientRect();
-  expect(box.width).toBeGreaterThanOrEqual(44);
-  expect(box.height).toBeGreaterThanOrEqual(44);
+  const refreshButton = screen.getByRole("button", { name: "Refresh quotas" }).element();
+  const box = refreshButton.getBoundingClientRect();
+  expect(box.width).toBe(44);
+  expect(box.height).toBe(44);
+  const heading = screen.getByRole("heading", { name: "Quotas" }).element().getBoundingClientRect();
+  const account = first.querySelector(".pwa-provider-quota-summary")!;
+  const accountBounds = account.getBoundingClientRect();
+  const detailBounds = first.querySelector(".pwa-provider-quota-window")!.getBoundingClientRect();
+  expect(heading.height).toBeLessThan(box.height);
+  expect(heading.top).toBeCloseTo(box.top, 0);
+  expect(accountBounds.top).toBeLessThan(box.bottom);
+  expect(detailBounds.top).toBeGreaterThanOrEqual(box.bottom);
+  expect([...account.children].every(child => child.getBoundingClientRect().right < box.left)).toBe(true);
+  // 取圆形热区的中心和四边中点，圆角外部不属于命中区。
+  for (const [x, y] of [[22, 22], [22, 2], [2, 22], [42, 22], [22, 42]]) {
+    expect(document.elementFromPoint(box.left + x, box.top + y)?.closest("button")).toBe(refreshButton);
+  }
+  expect(refreshButton.hasAttribute("title")).toBe(false);
   expect(subscribe).toHaveBeenCalledExactlyOnceWith(id(10), expect.any(Function), expect.any(Function));
 });
 
 for (const language of ["en", "zh"] as const) {
   const zh = language === "zh";
-  test(`uses compact desktop copy without changing the region name, plan or reset dates (${language})`, async () => {
+  test(`uses shared compact copy without changing the region name, plan or reset dates (${language})`, async () => {
     setLanguagePreference(language);
     const year = new Date().getFullYear();
     const thisYear = new Date(year, 11, 27, 10, 29);
@@ -91,7 +107,7 @@ for (const language of ["en", "zh"] as const) {
       { windowSeconds: 18_000, remainingPercent: 16, resetAt: thisYear.getTime() },
       { windowSeconds: 604_800, remainingPercent: 84, resetAt: nextYear.getTime() },
     ] }), imageOnly]);
-    const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={false} />);
+    const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active />);
     const section = screen.getByRole("region", { name: zh ? "供应商额度" : "Provider quotas" });
     await expect.element(section.getByRole("heading", { name: zh ? "额度" : "Quotas", exact: true })).toBeVisible();
     await expect.element(section.getByText("Codex · Pro PLUS", { exact: true })).toBeVisible();
@@ -152,7 +168,7 @@ for (const language of ["en", "zh"] as const) {
     ];
     const original = structuredClone(entries);
     const source = quotaFixture(entries);
-    await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={language === "zh"} />);
+    await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active />);
     await expect.poll(() => items().length).toBe(entries.length);
     const [single, multi, wallet, debt, account] = items();
     expect(single.textContent).toContain("12.35 CNY");
@@ -169,7 +185,7 @@ for (const language of ["en", "zh"] as const) {
 
 test("shows pending rows in reset order and keeps the fast result while the slow row has no value", async () => {
   const source = quotaFixture([{ ...codex, value: { kind: "pending" } }, { ...deepseek, value: { kind: "pending" } }]);
-  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={false} />);
+  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active />);
   await expect.poll(() => items().map((row) => row.textContent)).toEqual(["Shared nameChecking quotas…", "DeepSeekChecking quotas…"]);
   source.item(deepseek);
   await expect.element(screen.getByText("3.25", { exact: true })).toBeVisible();
@@ -199,7 +215,7 @@ test("desktop collapse releases filling without interrupting first results", asy
 test("reports filling until every first result, including a failed row, is available", async () => {
   const source = quotaFixture();
   const onFillingChange = vi.fn<(filling: boolean) => void>();
-  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={false} onFillingChange={onFillingChange} />);
+  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active onFillingChange={onFillingChange} />);
   await expect.poll(() => source.subscribe.mock.calls.length).toBe(1);
   expect(onFillingChange.mock.calls).toEqual([[true]]);
 
@@ -221,7 +237,7 @@ for (const ending of ["empty reset", "disconnect", "unmount"] as const) {
   test(`clears filling on ${ending} before the first result`, async () => {
     const source = quotaFixture();
     const onFillingChange = vi.fn<(filling: boolean) => void>();
-    const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={false} onFillingChange={onFillingChange} />);
+    const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active onFillingChange={onFillingChange} />);
     await expect.poll(() => source.subscribe.mock.calls.length).toBe(1);
     expect(onFillingChange.mock.calls).toEqual([[true]]);
 
@@ -247,7 +263,7 @@ test("refresh acceptance keeps display until each row completes, with unchanged 
     source.item(codex, true);
     return accepted.promise;
   });
-  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={false} onFillingChange={onFillingChange} />);
+  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active onFillingChange={onFillingChange} />);
   const button = screen.getByRole("button", { name: "Refresh quotas" });
   await expect.element(button).not.toBeDisabled();
   expect(onFillingChange).toHaveBeenLastCalledWith(false);
@@ -303,7 +319,7 @@ test("a rejected refresh stops loading, and a disconnect clears values until the
     source.item(deepseek, true);
     throw new Error("private refresh details");
   });
-  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile={false} />);
+  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active />);
   const button = screen.getByRole("button", { name: "Refresh quotas" });
   await expect.element(button).not.toBeDisabled();
   await button.click();
@@ -333,7 +349,7 @@ for (const mode of ["throw", "error", "closed"] as const) {
       }
       return { refresh, close() {} };
     });
-    const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={subscribe} active mobile={false} />);
+    const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={subscribe} active />);
     await expect.poll(() => attempts.length).toBe(1);
     if (mode === "closed") attempts[0]({ kind: "closed" });
     const retry = screen.getByRole("button", { name: "Retry quotas" });
@@ -358,10 +374,10 @@ for (const mode of ["throw", "error", "closed"] as const) {
 test("localizes fixed failure reasons and hides the entire section after an empty reset", async () => {
   setLanguagePreference("zh");
   const source = quotaFixture([{ ...deepseek, value: { kind: "failed", reason: "invalid_key" } }]);
-  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active mobile />);
+  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active />);
   const section = screen.getByRole("region", { name: "供应商额度" });
-  await expect.element(section.getByRole("heading", { name: "供应商额度" })).toBeVisible();
-  await expect.element(screen.getByText("密钥无效")).toBeVisible();
+  await expect.element(section.getByRole("heading", { name: "额度" })).toBeVisible();
+  await expect.element(section.getByText("密钥无效", { exact: true })).toBeVisible();
   source.reset();
   await expect.element(section).not.toBeInTheDocument();
 });

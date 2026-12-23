@@ -3,8 +3,10 @@ import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/contro
 import { cleanup, render } from "vitest-browser-react";
 import { renderPwa } from "@/test/browser/render";
 import { setLanguagePreference } from "@/lib/i18n";
+import { page } from "vitest/browser";
 import type { SessionStatus } from "@pi-deck/protocol/session";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
+import type { TimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { SessionStatusContent, type SessionStatusProps } from "./session-status";
 import { PwaUiProvider } from "./pwa-ui-provider";
 
@@ -17,30 +19,115 @@ const view = (extensions: Extension[] = [], level: "normal" | "high" = "normal")
 } });
 const base = { title: "修复触屏导航焦点圈并恢复键盘焦点提示", deviceName: "MacBook Pro", cwd: "/workspace/pi-deck" };
 const rect = (element: Element) => element.getBoundingClientRect();
-const mobileRow = (text: string) => [...document.querySelectorAll<HTMLElement>(".pwa-session-status-content[data-mobile] .pwa-session-status-row")].find(row => row.textContent?.includes(text))!;
+const statusRow = (text: string) => [...document.querySelectorAll<HTMLElement>(".pwa-session-status-row")].find(row => row.textContent?.includes(text))!;
 
-afterEach(async () => { await cleanup(); setLanguagePreference("system"); });
+const savedAt = Date.UTC(2026, 11, 23, 4, 25);
+function recordedDetails(): TimelineSessionDetails {
+  const ready = view();
+  if (ready.kind !== "ready") throw new Error("Expected ready fixture");
+  return { model: "Atlas saved", thinking: "xhigh", lastStatus: {
+    context: ready.status.context, usage: ready.status.usage, branch: "fix/saved-branch", updatedAt: savedAt,
+  } };
+}
 
-for (const mobile of [false, true]) test(`provider binding rows and expired state (mobile=${mobile})`, async () => {
+for (const width of [390, 1280]) {
+  test(`last confirmed values omit lifecycle text and live bindings at ${width}px`, async () => {
+    await page.viewport(width, 900);
+    const subscribe = vi.fn();
+    const screen = await renderPwa(<SessionStatusContent status={{ ...base,
+      view: { kind: "offline" }, notice: "disconnected", saved: recordedDetails(),
+      providerBinding: { groupId: "old", groupName: "Old provider group", stale: false },
+      providerChannel: "Old channel", quotaSource: { scope: "old", subscribe },
+    }} />);
+    await expect.element(screen.getByText("Computer offline.")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("42.0%")).toBeVisible();
+    await expect.element(screen.getByText("Atlas saved")).toBeVisible();
+    await expect.element(screen.getByText("xhigh")).toBeVisible();
+    await expect.element(screen.getByText("fix/saved-branch")).toBeVisible();
+    const time = document.querySelector("time")!;
+    expect(time.dateTime).toBe(new Date(savedAt).toISOString());
+    expect(time.textContent).toMatch(/December \d+ \d+:\d{2} [AP]M/);
+    expect(time.parentElement?.textContent).toBe(time.textContent);
+    expect(time.parentElement?.hasAttribute("title")).toBe(false);
+    await screen.getByRole("button", { name: /Usage/ }).click();
+    await expect.element(screen.getByText("1.2M", { exact: true })).toBeVisible();
+    expect(document.body.innerText).not.toMatch(/Old provider group|Old channel|CI|Checks passed/);
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  test(`legacy details show only recorded values at ${width}px`, async () => {
+    await page.viewport(width, 900);
+    const screen = await renderPwa(<SessionStatusContent status={{ ...base,
+      view: { kind: "offline" }, saved: { model: "Legacy model", thinking: "high" },
+    }} />);
+    await expect.element(screen.getByText("Legacy model")).toBeVisible();
+    await expect.element(screen.getByText("high", { exact: true })).toBeVisible();
+    expect(document.querySelector("time")).toBeNull();
+    expect(document.body.innerText).not.toMatch(/\$0\.000|0\.0%|Not recorded|Status updated/);
+    expect([...document.querySelectorAll(".pwa-status-toggle")].map(node => node.textContent)).toEqual(["ModelLegacy model"]);
+    expect([...document.querySelectorAll("dd")].map(node => node.textContent)).toEqual(["high"]);
+  });
+
+  test(`actual model, thinking and confirmation time do not require provider binding at ${width}px`, async () => {
+    await page.viewport(width, 900);
+    const ready = view();
+    if (ready.kind !== "ready") throw new Error("Expected ready fixture");
+    const screen = await renderPwa(<SessionStatusContent status={{ ...base, saved: recordedDetails(), view: {
+      ...ready, updatedAt: savedAt + 60_000, status: { ...ready.status,
+        model: { id: "actual", provider: "demo", name: "Actual model", reasoning: true, context_window: 200_000, vision: true },
+        thinking_level: "low", context: null, branch: null,
+      },
+    } }} />);
+    await expect.element(screen.getByText("Actual model")).toBeVisible();
+    await expect.element(screen.getByText("low", { exact: true })).toBeVisible();
+    expect(document.body.innerText).not.toMatch(/Atlas saved|fix\/saved-branch|42\.0%|xhigh/);
+    expect(document.querySelector("time")?.dateTime).toBe(new Date(savedAt + 60_000).toISOString());
+    expect(document.querySelector("time")?.parentElement?.textContent).not.toContain("Status updated");
+  });
+}
+
+test("ready values do not borrow missing model or thinking fields from saved values or draft previews", async () => {
+  const screen = await renderPwa(<SessionStatusContent status={{ ...base, view: view(), saved: recordedDetails(),
+    preview: { model: "Draft model", thinking: "medium" },
+  }} />);
+  await expect.element(screen.getByText("42.0%")).toBeVisible();
+  expect(document.body.innerText).not.toMatch(/Atlas saved|xhigh|Draft model|medium/);
+  expect(screen.getByRole("button", { name: /^Model/ }).query()).toBeNull();
+});
+
+test("loading and failed subscriptions keep the same saved values and disclosure choices", async () => {
+  const content = (kind: "loading" | "unavailable") => <PwaUiProvider><div className="pwa-root">
+    <SessionStatusContent status={{ ...base, preparing: true, view: { kind }, saved: recordedDetails() }} />
+  </div></PwaUiProvider>;
+  const screen = await render(content("loading"));
+  await expect.element(screen.getByText("Getting status…")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Atlas saved")).toBeVisible();
+  await screen.getByRole("button", { name: /Usage/ }).click();
+  await screen.rerender(content("unavailable"));
+  await expect.element(screen.getByText("Status is temporarily unavailable.")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("1.2M", { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: /Usage/ })).toHaveAttribute("aria-expanded", "true");
+  expect(document.querySelector("time")?.dateTime).toBe(new Date(savedAt).toISOString());
+});
+
+afterEach(async () => { await cleanup(); setLanguagePreference("system"); await page.viewport(1280, 900); });
+
+for (const width of [390, 1280]) test(`provider binding belongs to model details and retains the expired alert at ${width}px`, async () => {
+  await page.viewport(width, 900);
   const binding = { groupId: 'a', groupName: 'Development', channel: 'Personal', imageAccount: 'Personal', stale: false };
   const content = (stale: boolean) => <PwaUiProvider><div className="pwa-root">
-    <SessionStatusContent mobile={mobile} status={{ ...base, view: view(), providerBinding: { ...binding, stale }, providerChannel: "Codex · Personal", providerModel: "Atlas" }} />
+    <SessionStatusContent status={{ ...base, view: view(), providerBinding: { ...binding, stale }, providerChannel: "Codex · Personal", providerModel: "Atlas" }} />
   </div></PwaUiProvider>;
   const screen = await render(content(false));
   const rows = () => Array.from(document.querySelectorAll('.pwa-session-status-row'), row => row.textContent);
-  expect(rows()).toEqual(expect.arrayContaining(['ChannelCodex · Personal', 'Image accountPersonal']));
-  if (mobile) expect(rows()).toEqual(expect.arrayContaining(['GroupDevelopment', 'Current modelAtlas']));
-  else {
-    expect(rows()).toContain('ModelAtlas');
-    await screen.getByRole('button', { name: 'Group Development' }).click();
-  }
+  expect(rows()).toEqual(expect.arrayContaining(['ChannelCodex · Personal', 'Image accountPersonal', 'GroupDevelopment']));
+  expect(rows()).not.toContain("ModelAtlas");
+  const toggle = screen.getByRole("button", { name: "Model Atlas" });
+  await toggle.click();
   await screen.rerender(content(true));
-  if (mobile) expect(rows()).toContain('ChannelBinding expired. Select a group again.');
-  else {
-    await expect.element(screen.getByText('Binding expired. Reselect the group.')).toBeVisible();
-    await expect.element(screen.getByText('Atlas')).toBeVisible();
-    await expect.element(screen.getByRole('button', { name: 'Group Development' })).toHaveAttribute('aria-expanded', 'false');
-  }
+  await expect.element(screen.getByText("Binding expired. Reselect the group.")).toBeVisible();
+  await expect.element(screen.getByText("Atlas")).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
   expect(document.body.innerText).not.toContain('Personal');
 });
 
@@ -89,7 +176,7 @@ test("quota results stay scoped to the current client, group and ready binding",
   expect(subscribe).toHaveBeenCalledTimes(4);
 });
 
-test("desktop summaries keep the context gauge, warnings and branch visible with hairline separators", async () => {
+test("shared summaries keep the context gauge, scoped warnings and independent branch without separators", async () => {
   const screen = await renderPwa(<SessionStatusContent status={{ ...base, view: view([
     { key: "quota", label: "Quota", text: "82% used", tone: "warning", section: "usage" },
     { key: "ci", label: "CI", text: "Checks passed", section: "session" },
@@ -100,10 +187,10 @@ test("desktop summaries keep the context gauge, warnings and branch visible with
   await expect.element(screen.getByText("Checks passed")).toBeVisible();
   await expect.element(screen.getByText("3 items")).toBeVisible();
   const blocks = [...document.querySelectorAll<HTMLElement>(".pwa-session-status-block")];
-  expect(blocks.length).toBe(4);
-  expect(parseFloat(getComputedStyle(blocks[1]).borderTopWidth)).toBeGreaterThan(0);
+  expect(blocks.length).toBe(3);
+  expect(parseFloat(getComputedStyle(blocks[1]).borderTopWidth)).toBe(0);
+  expect(blocks[2].textContent).toContain("Checks passed");
   const contextRow = screen.getByRole("button", { name: "Context 42.0%" }).element();
-  expect(rect(contextRow).height).toBeGreaterThanOrEqual(44);
   expect(document.querySelector(".pwa-session-status-level")).toBeNull();
   const percent = contextRow.querySelector(".pwa-session-status-percent")!;
   const number = document.createRange();
@@ -142,10 +229,10 @@ test("desktop folds independently and keeps choices, not values, through a sessi
     return [button.getAttribute("aria-expanded"), panel.hasAttribute("inert") || !!panel.querySelector(":scope > [inert]")];
   });
   expect(disclosure()).toEqual([["true", false], ["false", true], ["true", false]]);
-  expect(toggles().every(button => rect(button).height >= 44)).toBe(true);
+  expect(toggles()).toHaveLength(3);
   const context = screen.getByRole("button", { name: /上下文/ });
   const usage = screen.getByRole("button", { name: /用量.*1\.284/ });
-  const group = screen.getByRole("button", { name: /分组.*开发/ });
+  const group = screen.getByRole("button", { name: /模型.*Atlas/ });
   await usage.click();
   expect(disclosure()).toEqual([["true", false], ["true", false], ["true", false]]);
   for (const label of ["输入", "输出", "缓存读", "缓存写", "累计命中率", "上次命中率"]) {
@@ -186,24 +273,23 @@ test("a new session shows zero cost and counts without inventing cache hit rates
   expect(panel.textContent).not.toMatch(/hit rate/i);
 });
 
-test("mobile drawer groups keep 44px rows with inset separators and a right-aligned occupancy line", async () => {
-  await renderPwa(<SessionStatusContent status={{ ...base, view: view() }} mobile />);
-  expect(document.querySelector(".pwa-status-toggle")).toBeNull();
-  await expect.poll(() => Boolean(document.querySelector(".pwa-session-status-context-row"))).toBe(true);
-  const contextRow = document.querySelector<HTMLElement>(".pwa-session-status-context-row")!;
-  const percent = contextRow.querySelector<HTMLElement>(".pwa-session-status-percent")!;
-  expect(rect(contextRow).height).toBeGreaterThanOrEqual(43.5);
-  expect(Math.round(rect(percent).right)).toBe(Math.round(rect(contextRow).right - 16));
-  expect(Math.round(rect(contextRow.querySelector(".pwa-session-status-context-key")!).left)).toBe(Math.round(rect(contextRow).left + 16));
-  const usageRow = [...document.querySelectorAll<HTMLElement>(".pwa-session-status-content[data-mobile] .pwa-session-status-row")].find(row => row.textContent?.includes("Output"))!;
-  expect(Math.round(rect(usageRow.querySelector("dd")!).right)).toBe(Math.round(rect(usageRow).right - 16));
-  const separator = getComputedStyle(usageRow, "::before");
-  expect(parseFloat(separator.height)).toBeGreaterThan(0);
-  expect(separator.left).toBe("16px");
+test("narrow status uses the same disclosure structure and order as the desktop card", async () => {
+  await page.viewport(390, 700);
+  const screen = await renderPwa(<SessionStatusContent status={{ ...base, view: view(), providerModel: "Atlas" }} />);
+  const toggles = [...document.querySelectorAll(".pwa-status-toggle")];
+  expect(toggles.map(toggle => toggle.firstElementChild?.textContent)).toEqual(["Context", "Usage", "Model"]);
+  expect(toggles.map(toggle => toggle.getAttribute("aria-expanded"))).toEqual(["true", "false", "true"]);
+  expect(toggles[0].querySelectorAll("svg")).toHaveLength(1);
+  expect(toggles[1].querySelectorAll("svg")).toHaveLength(0);
+  expect(toggles[2].querySelectorAll("svg")).toHaveLength(0);
+  await screen.getByRole("button", { name: /Usage/ }).click();
+  await expect.element(screen.getByText("87.5%")).toBeVisible();
+  const usage = statusRow("Output");
+  expect(Math.round(rect(usage.querySelector("dd")!).right)).toBe(Math.round(rect(usage).right));
 });
 
-test("mobile session block shows a bold wrapping name, muted device line and a single-line short path", async () => {
-  await renderPwa(<SessionStatusContent status={{ ...base, title: `${base.title}，并确认移动端长标题完整换行显示`, view: view() }} mobile />);
+test("missing status only shows the wrapping known name and muted computer", async () => {
+  await renderPwa(<div style={{ width: 248 }}><SessionStatusContent status={{ ...base, title: `${base.title}，并确认移动端长标题完整换行显示`, view: { kind: "offline" }, notice: "disconnected" }} /></div>);
   await expect.poll(() => Boolean(document.querySelector(".pwa-session-status-name"))).toBe(true);
   const name = document.querySelector<HTMLElement>(".pwa-session-status-name")!;
   const device = name.parentElement!.querySelector<HTMLElement>(".pwa-session-status-meta")!;
@@ -212,38 +298,55 @@ test("mobile session block shows a bold wrapping name, muted device line and a s
   expect(getComputedStyle(name).whiteSpace).toBe("normal");
   expect(device.textContent).toBe("MacBook Pro");
   expect(parseFloat(getComputedStyle(device).fontSize)).toBeLessThan(parseFloat(getComputedStyle(name).fontSize));
-  const path = document.querySelector<HTMLTextAreaElement>(".pwa-session-status-path textarea")!;
-  expect(path.rows).toBe(1);
-  expect(rect(path).height).toBeLessThan(30);
+  expect(document.querySelector(".pwa-session-status-content")?.textContent).toBe(`${name.textContent}${device.textContent}`);
+  expect(document.querySelector("textarea")).toBeNull();
 });
 
-test("a long working directory wraps inside the one-row field instead of guessed blank rows", async () => {
-  await renderPwa(<div data-stage style={{ width: "320px" }}><SessionStatusContent status={{ ...base, cwd: "/workspace/pi-deck/pwa/src/components/pwa", view: view() }} mobile /></div>);
-  await expect.poll(() => Boolean(document.querySelector(".pwa-session-status-path textarea"))).toBe(true);
-  const path = document.querySelector<HTMLTextAreaElement>(".pwa-session-status-path textarea")!;
-  expect(path.rows).toBe(1);
-  expect(rect(path).height).toBeGreaterThan(30);
-  expect(getComputedStyle(path).overflowWrap).toBe("anywhere");
+test("launch preview uses the model group without making up other fields or a time", async () => {
+  const screen = await renderPwa(<SessionStatusContent status={{ ...base, view: { kind: "loading" }, preview: { model: "Atlas", thinking: "medium" } }} />);
+  const model = screen.getByRole("button", { name: "Model Atlas" });
+  await expect.element(model).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("medium")).toBeVisible();
+  expect(document.querySelectorAll(".pwa-status-toggle")).toHaveLength(1);
+  expect(document.querySelector("time")).toBeNull();
+  expect(document.querySelector(".pwa-session-status-content")?.textContent).not.toMatch(/Status|Getting|Not recorded|0\.000/);
+  await model.click();
+  expect(document.getElementById(model.element().getAttribute("aria-controls")!)?.hasAttribute("inert")).toBe(true);
 });
 
-test("mobile extension values share the row when they fit and move whole to a left-aligned second line when they do not", async () => {
+test("Chinese confirmation time is the last line with full month and day, and no prefix or tooltip", async () => {
+  setLanguagePreference("zh");
+  const statusView = view();
+  if (statusView.kind !== "ready") throw new Error("Expected ready fixture");
+  const confirmed = new Date(2026, 11, 23, 13, 25, 48);
+  await renderPwa(<SessionStatusContent status={{ ...base, view: { ...statusView, updatedAt: confirmed.getTime() } }} />);
+  const time = document.querySelector("time")!;
+  expect(time.dateTime).toBe(confirmed.toISOString());
+  expect(time.textContent).toBe("12月23日 13:25");
+  expect(time.closest("[title]")).toBeNull();
+  expect(time.parentElement?.textContent).toBe(time.textContent);
+  expect(time.parentElement?.previousElementSibling?.classList.contains("pwa-session-status-branch-row")).toBe(true);
+  expect(time.parentElement?.nextElementSibling).toBeNull();
+});
+
+test("extension values share the row when they fit and move whole to a left-aligned second line when they do not", async () => {
   await renderPwa(<div data-stage style={{ width: "390px" }}>
-    <SessionStatusContent mobile status={{ ...base, view: view([
+    <SessionStatusContent status={{ ...base, view: view([
       { key: "short", label: "Short", text: "OK" },
       { key: "long", label: "Long", text: "Checks passing on the release branch" },
     ]) }} />
   </div>);
   await expect.poll(() => Boolean(document.querySelector("[data-stage] .pwa-session-status-content"))).toBe(true);
   const stage = document.querySelector<HTMLElement>("[data-stage]")!;
-  const longValue = mobileRow("Checks passing on the release branch").querySelector("dd")!;
-  const longLabel = mobileRow("Checks passing on the release branch").querySelector("dt")!;
+  const longValue = statusRow("Checks passing on the release branch").querySelector("dd")!;
+  const longLabel = statusRow("Checks passing on the release branch").querySelector("dt")!;
   expect(Math.round(rect(longValue).top)).toBe(Math.round(rect(longLabel).top));
-  expect(Math.round(rect(longValue).right)).toBe(Math.round(rect(mobileRow("Checks passing on the release branch")).right - 16));
-  stage.style.width = "200px";
+  expect(Math.round(rect(longValue).right)).toBe(Math.round(rect(statusRow("Checks passing on the release branch")).right));
+  stage.style.width = "170px";
   await expect.poll(() => Math.round(rect(longValue).top) > Math.round(rect(longLabel).top)).toBe(true);
   expect(Math.round(rect(longValue).left)).toBe(Math.round(rect(longLabel).left));
-  const shortValue = mobileRow("Short").querySelector("dd")!;
-  expect(Math.round(rect(shortValue).top)).toBe(Math.round(rect(mobileRow("Short").querySelector("dt")!).top));
-  expect(Math.round(rect(shortValue).right)).toBe(Math.round(rect(mobileRow("Short")).right - 16));
+  const shortValue = statusRow("Short").querySelector("dd")!;
+  expect(Math.round(rect(shortValue).top)).toBe(Math.round(rect(statusRow("Short").querySelector("dt")!).top));
+  expect(Math.round(rect(shortValue).right)).toBe(Math.round(rect(statusRow("Short")).right));
   expect(shortValue.textContent).toBe("OK");
 });

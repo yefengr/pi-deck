@@ -26,6 +26,7 @@ const audit = {
   sessionResource: { ...newTraffic(), events: {} as Record<string, number> }, errors: [] as string[],
 };
 let activeConversation: (() => void) | null = null;
+let activeCompanionDisconnect: (() => void) | null = null;
 let heldPinReply: { promise: Promise<void>; release: () => void } | null = null;
 
 /** 仅让下一次置顶回包等待录屏操作，稳定覆盖菜单退场后仍未确认的画面。 */
@@ -39,6 +40,11 @@ export function releaseRecordingPin(): void {
   if (!heldPinReply) throw new Error("没有等待中的置顶回包");
   heldPinReply.release();
   heldPinReply = null;
+}
+
+export function disconnectRecordingCompanion(): void {
+  if (!activeCompanionDisconnect) throw new Error("尚无录屏电脑可断开");
+  activeCompanionDisconnect();
 }
 
 function count(counts: Record<string, number>, type: string): void { counts[type] = (counts[type] ?? 0) + 1; }
@@ -83,6 +89,7 @@ export class MemoryRelayClient {
   private readonly pairAttempts = new Map<string, string>();
   private working = false;
   private readonly pins = new Map<string, number>();
+  private readonly disconnected = new Set<string>();
   private pinClock = 0;
   private conversationRoute?: OwnerRoute;
   private readonly advanceFromRecording = () => this.advanceConversation();
@@ -119,6 +126,11 @@ export class MemoryRelayClient {
     if (this.state === "open") return;
     this.setState("open");
     if (this.conversation) activeConversation = this.advanceFromRecording;
+    activeCompanionDisconnect = () => {
+      this.disconnected.add(companion.deviceId);
+      this.companionReplies.close();
+      this.emitControl({ type: "device_offline", device_id: companion.deviceId, control_runtime_id: companion.controlId });
+    };
     this.emit("authenticated");
     this.emitControl({ type: "relay_info", version: "recording" });
   }
@@ -154,7 +166,7 @@ export class MemoryRelayClient {
   sendRoute(route: OwnerRoute): boolean {
     if (this.state !== "open") return false;
     const device = this.findDevice(route.device_id);
-    if (!device) return false;
+    if (!device || this.disconnected.has(route.device_id)) return false;
     parseOuter("ownerToRelay", route);
     const target = route.target;
     if (target.kind === "control") {
@@ -247,7 +259,7 @@ export class MemoryRelayClient {
 
   private deviceState(device_id: string): DeviceState {
     const device = this.findDevice(device_id);
-    if (!device) return { type: "device_state", device_id, online: false };
+    if (!device || this.disconnected.has(device_id)) return { type: "device_state", device_id, online: false };
     return { type: "device_state", device_id, online: true, control_runtime_id: device.controlId,
       endpoints: this.scenario === "01-onboarding" ? [] : [device === primary ? this.primaryEndpoint() : device.endpoint] };
   }

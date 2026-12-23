@@ -1,8 +1,12 @@
 import { SESSION_STATUS_KEEPALIVE_MS, SESSION_STATUS_LEASE_MS, SESSION_STATUS_REQUEST_TIMEOUT_MS, type ClientFrame, type ServerFrame, type SessionStatus } from "@pi-deck/protocol/session";
 
-export type SessionStatusView = { kind: "offline" | "loading" | "unsupported" | "unavailable" } | { kind: "ready"; status: SessionStatus };
-export type SessionStatusConnection = { origin: object; channelId: string; sessionId: string; leafId: string | null; send: (frame: ClientFrame) => boolean };
-type Subscription = { connection: SessionStatusConnection; id: string; confirmed: boolean; renewedAt: number; retry: boolean; ping?: { id: string; sentAt: number } };
+export type SessionStatusView = { kind: "offline" | "loading" | "unsupported" | "unavailable" } | { kind: "ready"; status: SessionStatus; updatedAt?: number };
+export type SessionStatusConnection = { origin: object; channelId: string; sessionId: string; leafId: string | null; send: (frame: ClientFrame) => boolean; onStatus?: (status: SessionStatus, updatedAt: number) => void };
+type Subscription = { connection: SessionStatusConnection; id: string; confirmed: boolean; renewedAt: number; retry: boolean; savedSignature?: string; ping?: { id: string; sentAt: number } };
+
+function savedSignature({ model, thinking_level, context, usage, branch }: SessionStatus): string {
+  return JSON.stringify([model?.name, thinking_level, context, usage, branch]);
+}
 const PREFIX = "session-status:";
 
 /** 状态只属于当前 ready 代次，不借快照的 tip 推进或校验时间线。 */
@@ -17,6 +21,11 @@ export class SessionStatusController {
   private unsupported = false;
   constructor(private readonly makeId: () => string = () => crypto.randomUUID()) {}
   getSnapshot = (): SessionStatusView => this.view;
+  isLive(origin: object, view: SessionStatusView): boolean {
+    const current = this.current;
+    return view === this.view && view.kind === "ready" && !!current?.confirmed
+      && current.connection.origin === origin && Date.now() < current.renewedAt + SESSION_STATUS_LEASE_MS;
+  }
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(view: SessionStatusView): void { this.view = view; for (const listener of this.listeners) listener(); }
   private stop(): void { if (this.timer !== undefined) clearTimeout(this.timer); this.timer = undefined; }
@@ -51,7 +60,7 @@ export class SessionStatusController {
     this.stop();
     const current: Subscription = { connection, id: `${PREFIX}${this.makeId()}`, confirmed: false, renewedAt: Date.now(), retry };
     this.current = current;
-    if (this.view.kind !== "ready") this.publish({ kind: "loading" });
+    this.publish({ kind: "loading" });
     this.schedule(() => this.fail(current), SESSION_STATUS_REQUEST_TIMEOUT_MS);
     if (!connection.send({ protocol_version: 2, type: "session_status_subscribe", id: current.id, channel_id: connection.channelId, session_id: connection.sessionId, leaf_id: connection.leafId })) this.fail(current);
   }
@@ -113,9 +122,17 @@ export class SessionStatusController {
       current.retry = false;
       this.schedule(() => this.heartbeat(current), current.renewedAt + SESSION_STATUS_KEEPALIVE_MS - Date.now());
     }
-    if (Date.now() >= current.renewedAt + SESSION_STATUS_LEASE_MS) { this.recover(current); return true; }
+    const updatedAt = Date.now();
+    if (updatedAt >= current.renewedAt + SESSION_STATUS_LEASE_MS) { this.recover(current); return true; }
     this.viewSessionId = current.connection.sessionId;
-    this.publish({ kind: "ready", status: frame.status });
+    if (current.connection.onStatus) {
+      const signature = savedSignature(frame.status);
+      if (current.savedSignature !== signature) {
+        current.savedSignature = signature;
+        current.connection.onStatus(frame.status, updatedAt);
+      }
+    }
+    this.publish({ kind: "ready", status: frame.status, updatedAt });
     return true;
   }
 }

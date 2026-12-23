@@ -289,7 +289,8 @@ sceneTest(MOBILE, "窄屏工作树长名称、导航及状态抽屉", async () =
   await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   await page.getByRole("button", { name: "会话状态", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "会话状态", exact: true });
-  await expect.element(drawer.getByText(LONG_WORKTREE, { exact: true })).toBeVisible();
+  // 工作树位置已在工作区顶栏说明，状态内容不再另设工作环境块。
+  await expect.element(drawer.getByText(LONG_WORKTREE, { exact: true })).not.toBeInTheDocument();
   const branch = drawer.getByText("fix/session-timeout", { exact: true });
   await expect.element(branch).toBeVisible();
   branch.element().scrollIntoView({ block: "center", behavior: "instant" });
@@ -715,17 +716,50 @@ sceneTest(DESKTOP, "drops the Relay while retaining the timeline and draft", asy
   await captureScene("desktop-relay-reconnecting");
 });
 
-sceneTest(DESKTOP, "当前电脑断线时保留状态卡高度，不再显示实时数值", async () => {
+sceneTest(DESKTOP, "当前电脑断线时保留状态卡高度并展示最近确认信息", async () => {
   const { relay } = await openLogin();
   const card = page.getByRole("complementary", { name: getMessages().sessionStatus.title });
   await expect.element(card.getByRole("button", { name: /^用量/ })).toHaveAttribute("aria-expanded", "false");
   await expect.poll(() => card.element().querySelector<HTMLElement>(".pwa-status-size")?.style.height).toBeTruthy();
+  await expect.poll(() => card.element().querySelector(".pwa-status-size")?.getAnimations().length).toBe(0);
   const height = card.element().getBoundingClientRect().height;
   disconnectComputer(relay);
-  await expect.element(card.getByText(getMessages().sessionStatus.disconnected)).toBeVisible();
+  await expect.element(card.getByText(getMessages().sessionStatus.disconnected)).not.toBeInTheDocument();
+  await expect.element(card.getByText("42.0%")).toBeVisible();
+  await expect.element(card.getByText("Atlas Pro")).toBeVisible();
+  await expect.element(card.getByText("fix/session-timeout", { exact: true })).toBeVisible();
+  expect(card.element().querySelector("time")?.textContent).toMatch(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
   await expect.element(liveReply()).toBeVisible();
   await captureScene("desktop-computer-disconnected");
   expect(card.element().getBoundingClientRect().height).toBe(height);
+});
+
+sceneTest(MOBILE, "电脑断线后从状态抽屉查看最近确认信息", async () => {
+  const { relay } = await openLogin(MOBILE);
+  disconnectComputer(relay);
+  await page.getByRole("button", { name: "会话状态", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "会话状态", exact: true });
+  await expect.element(drawer.getByText(getMessages().sessionStatus.disconnected)).not.toBeInTheDocument();
+  await expect.element(drawer.getByText("42.0%")).toBeVisible();
+  await expect.element(drawer.getByText("Atlas Pro")).toBeVisible();
+  expect(drawer.element().textContent).not.toContain("12 项测试通过");
+  expect(drawer.element().querySelector("time")?.textContent).toMatch(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
+  expect(sessionStarts(relay)).toEqual([]);
+  await captureScene("mobile-computer-disconnected-status", { settleSelector: ".pwa-session-status-drawer" });
+});
+
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, `${layout} 无本地正文时按会话身份读取状态记录`, async () => {
+  const { relay } = await mountSessionWorkspace(layout, { offline: true, evicted: true, offlineSlot: "stopped", statusOnly: true, history: false });
+  await selectStoppedSession(layout);
+  if (layout === MOBILE) await page.getByRole("button", { name: "会话状态", exact: true }).click();
+  const status = layout === DESKTOP ? page.getByRole("complementary", { name: "会话状态", exact: true }) : page.getByRole("dialog", { name: "会话状态", exact: true });
+  await expect.element(status.getByText("42.0%")).toBeVisible();
+  await expect.element(status.getByText("Atlas Pro")).toBeVisible();
+  await expect.element(status.getByText("fix/session-timeout")).toBeVisible();
+  expect(status.element().querySelector("time")?.textContent).toMatch(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
+  expect(sessionStarts(relay)).toEqual([]);
+  if (layout === DESKTOP) await captureScene("desktop-session-status-no-body");
+  else await captureScene("mobile-session-status-no-body", { settleSelector: ".pwa-session-status-drawer" });
 });
 
 sceneTest(MOBILE, "keeps conversation and draft after the browser goes offline", async () => {

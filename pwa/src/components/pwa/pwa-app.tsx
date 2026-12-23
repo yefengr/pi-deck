@@ -80,11 +80,13 @@ import { BackgroundSessions, subscribeSessionStatus } from "@/lib/pwa/background
 import { sessionDraftKey } from "@/lib/pwa/session-draft-key";
 import { useHistorySessionList } from "@/lib/pwa/use-history-session-list";
 import { useHistorySessionDetails } from "@/lib/pwa/use-history-session-details";
+import { useSavedSessionStatus } from "@/lib/pwa/use-saved-session-status";
 import { matchesSessionNameScope, readSessionNameBroadcast, requestSessionName, sessionNameEndpointKey, type SessionNameScope, type SessionNameTarget } from "@/lib/pwa/session-name-action";
 import { useRelayConnection } from "@/lib/pwa/use-relay-connection";
 import { attachmentTargetKey } from "@/lib/pwa/attachment-composer";
 import { useAttachmentComposer } from "@/lib/pwa/use-attachment-composer";
-import type { TimelineSessionSummary } from "@/lib/pwa/timeline-store";
+import { invalidateTimelineSessionContext, makeTimelineScopeId, type TimelineSessionSummary } from "@/lib/pwa/timeline-store";
+import type { SessionStatusProps, StatusCardNotice } from "./session-status";
 import { displayPi } from "@/components/pwa/session-title";
 import { receiveTimelineFrame } from "@/lib/pwa/timeline-frame-handler";
 import { ReconnectState } from "@/lib/pwa/reconnect-state";
@@ -1427,6 +1429,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       clearCommandCatalog();
       operationNotifications.clearSession();
       sessionStatusController.current.disconnect(false);
+      if (frame.type === "reset" && frame.reason === "branch_changed") void invalidateTimelineSessionContext(scope).catch(() => {});
       if (frame.type === "reset" || frame.reason === "session_replaced") invalidateResources(scope);
     }
     const recoveryAction = recoverServerFrame(frame, {
@@ -1679,9 +1682,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (pendingAction?.phase !== "unknown" || pendingActionRef.current !== pendingAction
       || !context || request?.connectionGeneration !== context.generation) return;
     // 回执或预期的 reset 丢失时，只重新读实际分支；绝不重发撤回或在新连接补回填。
+    const scope = timelineRuntimeRef.current.currentScope;
+    if (scope) void invalidateTimelineSessionContext(scope).catch(() => {});
     invalidateTimelineScope();
     restartSession("branch_changed");
-  }, [invalidateTimelineScope, pendingAction, pendingActionRef, restartSession]);
+  }, [invalidateTimelineScope, pendingAction, pendingActionRef, restartSession, timelineRuntimeRef]);
   useEffect(() => {
     if (stopRequest && stopHasEnded(stopRequest, timelineItems)) { setStopRequest(null); operationNotifications.clearStop(); }
   }, [operationNotifications, setStopRequest, stopRequest, timelineItems]);
@@ -1689,7 +1694,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     activeEndpointModelRef.current = activeEndpoint?.model;
   }, [activeEndpoint?.model]);
   useEffect(() => {
-    if (sessionStatusView.kind !== "ready" || connection !== "online" || !liveSession || liveSession.channel !== channelRef.current) return;
+    if (sessionStatusView.kind !== "ready" || connection !== "online" || !liveSession || liveSession.channel !== channelRef.current
+      || !sessionStatusController.current.isLive(liveSession.channel, sessionStatusView)) return;
     const scope = getCurrentLiveScope(liveSession.channel);
     const { model, thinking_level, provider_binding } = sessionStatusView.status;
     if (!scope || !model) return;
@@ -1697,14 +1703,14 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     const changed = previous.model?.provider !== model.provider || previous.model.id !== model.id;
     let cancelled = false;
     queueMicrotask(() => {
-      if (cancelled || liveSession.channel !== channelRef.current || sessionStatusController.current.getSnapshot() !== sessionStatusView) return;
+      if (cancelled || liveSession.channel !== channelRef.current || !sessionStatusController.current.isLive(liveSession.channel, sessionStatusView)) return;
       if (provider_binding) setPmBinding(provider_binding);
       confirmModelConfiguration(scope, { model, thinking: thinking_level ?? null,
         availableThinkingLevels: changed ? null : previous.availableThinkingLevels });
       if (changed && !modelRequestRef.current && !launchRef.current) sendModelsRequest(scope, liveSession.channel);
     });
     return () => { cancelled = true; };
-  }, [sessionStatusView, connection, liveSession, getCurrentLiveScope, confirmModelConfiguration, sendModelsRequest]);
+  }, [sessionStatusView, connection, liveSession, getCurrentLiveScope, confirmModelConfiguration, sendModelsRequest, sessionStatusController]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2554,8 +2560,18 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   // 加载延迟与最短展示期只属于当前会话，不延续到接管的新会话。
   const sessionSkeletonVisible = useDelayedVisibility(sessionLoading, undefined, undefined, timelineEntryGeneration);
   const statusConnecting = sessionOnline && connection === "connecting";
-  const statusView = selectedHistory || exitedDisplay ? { kind: "offline" as const }
-    : statusConnecting && !shownLiveSession ? { kind: "loading" as const } : sessionStatusView;
+  const statusLive = !selectedHistory && !exitedDisplay && !detachedLive && sessionOnline && connection === "online"
+    && shownLiveSession !== null && !shownLiveSession.channel.closed && shownLiveSession.channel === channelRef.current;
+  const statusView = statusLive && (sessionStatusView.kind !== "ready" || statusController.isLive(shownLiveSession.channel, sessionStatusView)) ? sessionStatusView
+    : statusConnecting ? { kind: "loading" as const }
+    : selectedHistory || offlineKey || exitedDisplay ? { kind: "offline" as const } : { kind: "unavailable" as const };
+  const liveStatusSessionId = shownLiveSession?.sessionId ?? runtimeRow?.sessionId
+    ?? (displayEndpoint && draftSessions[`${endpointDraftKey}\u0000${displayEndpoint.runtimeInstanceId}`]) ?? liveTarget?.preview?.sessionId;
+  const statusScope = selectedHistory ?? (offlineKey && knownSession?.[2]
+    ? { deviceId: knownSession[0], endpointId: knownSession[1], sessionId: knownSession[2] }
+    : liveTarget && liveStatusSessionId ? { ...liveTarget, sessionId: liveStatusSessionId } : null);
+  const storedDetails = useSavedSessionStatus(statusScope);
+  const savedStatus = storedDetails?.model || storedDetails?.thinking || storedDetails?.lastStatus ? storedDetails : undefined;
   const statusCardConnecting = coldLaunch?.phase === "launching" || statusConnecting;
   const showStatusLoading = useDelayedVisibility(statusCardConnecting || statusView.kind === "loading", undefined, 0, timelineEntryGeneration);
   // 未打开会话时（没有在线 Pi、等待选择或等待快照），标题区与连接提示条只反映 Relay 与网络；没有可连接的 Pi 不是连接故障。
@@ -2824,8 +2840,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     prefix: sessionLocation(coldLaunch.deviceName, coldLaunch.projectName, undefined, t.sessionStatus.worktree, coldLaunch.worktree?.name),
     showTitle: true, navigationNotice: completedSessionKeys.size > 0 } : {
     title: activeTitle ?? "Pi Deck", prefix: titleContext, showTitle: Boolean(activeTitle),
-    statusLabel: !resumingTarget && !offlineRow?.canResume && (offlineKey || exitedDisplay || detachedLive)
-      ? workspaceReadOnly(workspace) ? t.common.readOnly : controlNotice(offlineRow ?? selectedRow) : undefined,
+    statusLabel: liveReadOnly ? t.common.readOnly : undefined,
     navigationNotice: completedSessionKeys.size > 0,
   };
   const connectionHintView = connectionHint(connectionIssue, connectionStage, displayConnection === "connecting" || displayConnection === "retrying", {
@@ -3081,21 +3096,29 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         : skeletonVisible || mainLoading
         ? <WorkspaceSkeleton visible={skeletonVisible} />
         : devices.length === 0 ? <UnpairedWorkspace onPair={openPairing} /> : freshWorkspace;
-  // 主动读历史与当前电脑断线不同。历史是否已有缓存不影响桌面状态卡。
-  const statusCardOverride = freshSelection && hasOnlineComputer ? "newSession"
-    : offlineKey || exitedDisplay || matchingLiveRow?.liveness === "stopped" ? "offline"
+  const statusNotice: StatusCardNotice | undefined = selectedHistory || offlineKey || exitedDisplay || matchingLiveRow?.liveness === "stopped" ? "offline"
     : liveTarget && !onlineDevices.has(liveTarget.deviceId) && snapshotDeviceIds.includes(liveTarget.deviceId) ? "disconnected"
-    : statusCardConnecting ? { view: { kind: "loading" as const }, title: titleBar.title, preparing: !showStatusLoading }
-    : coldLaunch || liveViewActive && (!sessionOnline || connection !== "online") ? "unavailable"
+    : !statusCardConnecting && (coldLaunch || liveViewActive && (!sessionOnline || connection !== "online")) ? "unavailable"
     : undefined;
-  const sessionStatus = !coldLaunch && (selectedHistory || !detachedLive && activeDevice && displayEndpoint)
-    ? { view: statusView, preparing: statusView.kind === "loading" && !showStatusLoading, title: titleBar.title,
-      providerBinding: selectedHistory ? undefined : pmBinding, providerChannel: pm.channel, providerModel: currentModel?.name ?? currentModel?.id,
-      quotaSource: !selectedHistory && connection === 'online' && !settingsRoute.open ? pm.quotaSource : undefined,
+  // 草稿只展示 composer 已取得的当前目标预设；不把它当作已确认的 Worker 状态。
+  const draftStatus: SessionStatusProps | undefined = freshSelection && hasLaunchTarget && target && targetDevice
+    ? { view: { kind: "loading" }, title: titleBar.title, identity: pmDraftScope,
+      preview: launchModel ? { model: launchModel.name, thinking: launchThinking ?? undefined } : undefined,
+      deviceName: displayDevice(targetDevice.device) }
+    : undefined;
+  const sessionStatus: SessionStatusProps | undefined = !coldLaunch && (statusScope || !detachedLive && activeDevice && displayEndpoint)
+    ? { view: statusView, preparing: statusView.kind === "loading" && !showStatusLoading, title: titleBar.title, saved: savedStatus, notice: statusNotice,
+      identity: statusScope ? makeTimelineScopeId(statusScope) : undefined,
+      providerBinding: statusLive ? pmBinding : undefined, providerChannel: statusLive ? pm.channel : undefined,
+      providerModel: statusLive ? currentModel?.name ?? currentModel?.id : undefined,
+      quotaSource: statusLive && !settingsRoute.open ? pm.quotaSource : undefined,
       ...(workspace?.kind === "worktree"
         ? { deviceName: [computerName, projectLabel].filter(Boolean).join(" · "), worktree: workspace.name }
         : { deviceName: computerName, cwd: workspace?.name ?? (selectedHistory ? selectedRow?.projectName : displayEndpoint?.cwd) }) }
-    : undefined;
+    : draftStatus;
+  // 有会话或草稿目标时，桌面卡片与抽屉共用状态。
+  const statusCardOverride = sessionStatus ? undefined : freshSelection && hasOnlineComputer ? "newSession"
+    : statusNotice ?? (statusCardConnecting ? { view: { kind: "loading" as const }, title: titleBar.title, preparing: !showStatusLoading } : undefined);
   const managedDeviceId = worktreeDevice && deviceIds.includes(worktreeDevice) ? worktreeDevice
     : targets.find((entry) => entry.online)?.device.deviceId ?? devices[0]?.deviceId ?? "";
   const toolDetailsScope = identity && (selectedHistory ?? liveSession) ? { ownerId: toStoredKey(identity.publicKey), deviceId: (selectedHistory ?? liveSession)!.deviceId, endpointId: (selectedHistory ?? liveSession)!.endpointId, sessionId: (selectedHistory ?? liveSession)!.sessionId } : null;

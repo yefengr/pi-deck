@@ -384,12 +384,12 @@ export const en = {
   sessionStatus: {
     title: "Session status", context: "Context", occupied: "Used", high: "High", full: "Nearly full", window: "Window",
     autoCompact: "Auto-compaction", autoCompactOff: "Auto-compaction off", usage: "Usage", input: "Input", output: "Output",
-    cacheRead: "Cache read", cacheWrite: "Cache write", cacheHit: "Cache hit rate", cacheHitLatest: "Latest cache hit rate",
-    card: { cacheRead: "Cache read", cacheWrite: "Cache write", cacheHit: "Total hit rate", cacheHitLatest: "Last hit rate", model: "Model", expired: "Binding expired. Reselect the group." },
-    group: "Group", unbound: "Not bound", notSelected: "Not selected", currentModel: "Current model", channel: "Channel", imageAccount: "Image account", expired: "Binding expired. Select a group again.",
-    cost: "Cost", usageNote: "Session totals, preserved after compaction.", session: "Session", otherStatus: "Other status", name: "Name", computer: "Computer", worktree: "Worktree", branch: "Branch",
+    cacheRead: "Cache read", cacheWrite: "Cache write", cacheHit: "Total hit rate", cacheHitLatest: "Last hit rate", model: "Model",
+    group: "Group", unbound: "Not bound", notSelected: "Not selected", currentModel: "Current model", channel: "Channel", imageAccount: "Image account", expired: "Binding expired. Reselect the group.",
+    cost: "Cost", usageNote: "Session totals, preserved after compaction and branch changes.", session: "Session", otherStatus: "Other status", name: "Name", computer: "Computer", worktree: "Worktree", branch: "Branch",
+    noRecord: "Not recorded", updatedAt: "Status updated", lastConfirmed: "Last confirmed", lastBranch: "Last branch",
     unselected: "Select a session to see its status.", newSession: "Status will appear after you send a message.", disconnected: "Computer offline.",
-    loading: "Getting status…", unavailable: "Status is temporarily unavailable.", unsupported: "Update the Pi Deck extension to view session status.", offline: "Status is unavailable for offline sessions.",
+    loading: "Getting status…", unavailable: "Status is temporarily unavailable.", unsupported: "Update the Pi Deck extension to view session status.", offline: "Session is offline.",
   },
   actions: {
     tryAgain: "Try again",

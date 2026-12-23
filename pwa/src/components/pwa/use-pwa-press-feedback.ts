@@ -9,7 +9,7 @@ const ROW_TARGET = [
   ".pwa-settings-choice", ".pwa-settings-row-button",
   ".mantine-Menu-item[data-menu-item]", "[data-composer-panel-item]", ".pwa-composer-model",
   ".pwa-timeline-toggle", ".pwa-thinking-process-row-action",
-  ".pwa-queued-messages-toggle", ".pwa-attachment-open",
+  ".pwa-queued-messages-toggle", ".pwa-attachment-open", ".pwa-status-toggle",
 ].join(", ");
 const PRESS_TARGET = `${BUTTON_TARGET}, ${ROW_TARGET}`;
 /** 行几乎都在滚动列表里：按下后延迟显示，滚动起手（随即移动或被浏览器接管）不闪。 */

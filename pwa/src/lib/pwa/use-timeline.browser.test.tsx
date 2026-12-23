@@ -17,13 +17,13 @@ import { MessageList } from "@/components/pwa/message-list";
 import { SCROLL_IDLE_MS } from "./scroll-idle-gate";
 import { PwaUiProvider } from "@/components/pwa/pwa-ui-provider";
 import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
-import { clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents } from "./timeline-store";
+import { clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, invalidateTimelineSessionContext, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents } from "./timeline-store";
 
 vi.mock("./timeline-store", () => ({
   bindLiveHistory: () => async (write: () => Promise<void>) => { await write(); return true; },
   readAttachments: vi.fn(async () => {}),
   loadTimeline: vi.fn(async () => []), mergeTimelineEvents: vi.fn(async () => {}), replaceTimelineEvents: vi.fn(async () => {}), latestTimelineEvent: vi.fn(async () => null), discardTimelineEventsAfter: vi.fn(async () => {}),
-  ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}),
+  ensureTimelineBranchCheckpoint: vi.fn(async () => null), clearTimelineBranchCheckpoint: vi.fn(async () => {}), invalidateTimelineSessionContext: vi.fn(async () => {}),
   TimelineStoreConflictError: class extends Error {},
 }));
 const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime", sessionId: "session", leafId: "generation", selfSenderRef: "self", channelId: "channel" };
@@ -61,7 +61,7 @@ function reply(frames: ClientFrame[], records: TimelineEvent[], target = scope) 
 function sequences() { return api.items.flatMap((item) => item.kind === "event" ? [item.event.event_seq] : []); }
 // 固定机制时钟，避免弹簧起步与尾段的亚像素位移被整数 scrollTop 采样掩盖。
 beforeEach(pinMechanismMotion);
-afterEach(async () => { unpinMechanismMotion(); piRunning = false; vi.useRealTimers(); vi.restoreAllMocks(); vi.mocked(loadTimeline).mockReset().mockResolvedValue([]); vi.mocked(mergeTimelineEvents).mockReset().mockResolvedValue(undefined); vi.mocked(replaceTimelineEvents).mockReset().mockResolvedValue(undefined); vi.mocked(latestTimelineEvent).mockReset().mockResolvedValue(null); branchMismatch.mockClear(); vi.mocked(discardTimelineEventsAfter).mockReset().mockResolvedValue(undefined); vi.mocked(ensureTimelineBranchCheckpoint).mockReset().mockResolvedValue(null); vi.mocked(clearTimelineBranchCheckpoint).mockReset().mockResolvedValue(undefined); report.mockClear(); recoveryReport.mockClear(); recoveryClear.mockClear(); await page.viewport(1280, 900); });
+afterEach(async () => { unpinMechanismMotion(); piRunning = false; vi.useRealTimers(); vi.restoreAllMocks(); vi.mocked(loadTimeline).mockReset().mockResolvedValue([]); vi.mocked(mergeTimelineEvents).mockReset().mockResolvedValue(undefined); vi.mocked(replaceTimelineEvents).mockReset().mockResolvedValue(undefined); vi.mocked(latestTimelineEvent).mockReset().mockResolvedValue(null); branchMismatch.mockClear(); vi.mocked(discardTimelineEventsAfter).mockReset().mockResolvedValue(undefined); vi.mocked(ensureTimelineBranchCheckpoint).mockReset().mockResolvedValue(null); vi.mocked(clearTimelineBranchCheckpoint).mockReset().mockResolvedValue(undefined); vi.mocked(invalidateTimelineSessionContext).mockClear(); report.mockClear(); recoveryReport.mockClear(); recoveryClear.mockClear(); await page.viewport(1280, 900); });
 
 test("complete empty queue snapshots notify React independently of stream display changes", async () => {
   const screen = await render(<Harness />);
@@ -1697,6 +1697,7 @@ test("checks the latest saved record against the current branch after catching u
     await expect.poll(() => vi.mocked(clearTimelineBranchCheckpoint).mock.calls.length).toBe(1);
     expect(vi.mocked(clearTimelineBranchCheckpoint)).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: scope.sessionId }), checkpoint50);
     expect(branchMismatch).not.toHaveBeenCalled();
+    expect(invalidateTimelineSessionContext).not.toHaveBeenCalled();
     expect(vi.mocked(replaceTimelineEvents)).not.toHaveBeenCalled();
     // 检查点须在补齐记录写入前记下，否则会被新写入的当前分支记录顶替。
     expect(vi.mocked(ensureTimelineBranchCheckpoint).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(mergeTimelineEvents).mock.invocationCallOrder[0]!);
@@ -1713,7 +1714,8 @@ test("a saved record from an abandoned branch triggers branch recovery", async (
     await expect.poll(() => frames.length).toBe(2);
     reply(frames, [{ ...events(50, 50)[0]!, event_id: "new-branch-50" }]);
     await expect.poll(() => branchMismatch.mock.calls.length).toBe(1);
-    // 检查点由随后的整段替换清除。
+    // 已知换支后旧上下文先失效，检查点由随后的整段替换清除。
+    expect(invalidateTimelineSessionContext).toHaveBeenCalledWith(scope);
     expect(vi.mocked(clearTimelineBranchCheckpoint)).not.toHaveBeenCalled();
   } finally { await screen.unmount(); }
 });

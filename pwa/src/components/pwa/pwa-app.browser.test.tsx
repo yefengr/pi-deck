@@ -10,10 +10,10 @@ import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { OwnerKeyPair } from "@/lib/pi-deck/types";
 import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
-import { makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
+import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
 import { DRAFT_STORAGE_KEY, draftEditTime, readStoredDrafts, readStoredDraftMetadata, writeDraftChanges } from "@/lib/pwa/draft-storage";
-import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
+import { makeTimelineScopeId, mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { DEFAULT_CONTROL_TIMEOUT_MS, SLOT_LAUNCH_TIMEOUT_MS } from "@/lib/control/control-client";
@@ -447,8 +447,7 @@ test.each([1440, 320])("workspace identity follows the confirmed slot, including
       const status = screen.getByRole("button", { name: "Session status", exact: true });
       await status.click();
       const drawer = screen.getByRole("dialog", { name: "Session status" });
-      await expect.element(drawer.getByText("Worktree", { exact: true })).toBeVisible();
-      await expect.element(drawer.getByText("Demo", { exact: true }).first()).toBeVisible();
+      await expect.element(drawer).toBeVisible();
       await userEvent.keyboard("{Escape}");
       await expect.element(drawer).not.toBeInTheDocument();
       await expect.element(status).toHaveFocus();
@@ -970,6 +969,14 @@ test.each([1440, 390])("switching A → B → A retains the channel and shows ba
     }
     harness.relays[0].emit("control", state);
     for (const channel of [first, second]) expect(channel.frames.filter(frame => frame.type === "session_status_subscribe")).toHaveLength(2);
+    for (const [channel, endpointId, sessionId, branch] of [[first, SLOT, SESSION, "parked"], [second, CURSOR, NEW_SESSION, "visible"]] as const) {
+      const id = channel.frames.findLast(frame => frame.type === "session_status_subscribe")!.id;
+      channel.emit({ protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: sessionId, leaf_id: null,
+        subscription_id: id, in_reply_to: id, status: { model: ALPHA, thinking_level: "high", context: null,
+          usage: { input: 13, output: 2, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null }, branch, extensions: [] } });
+      const key = makeTimelineScopeId({ deviceId: DEVICE, endpointId, sessionId });
+      await expect.poll(() => getPwaDatabase().sessions.get(key)).toMatchObject({ model: ALPHA.name, thinking: "high", lastStatus: { branch, usage: { input: 13 } } });
+    }
     sendAssistantRecord(first, SESSION, "Arrived in the background");
     await expect.element(screen.getByPlaceholder(LIVE_INPUT)).toHaveValue("Second draft");
     await expect.element(screen.getByText("Arrived in the background")).not.toBeInTheDocument();
@@ -1381,6 +1388,58 @@ test("withdraw cancellation and queue errors release the send gate without repla
     await expect.element(send).toBeEnabled();
     await expect.element(input).toHaveValue("keep my draft");
     expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
+test("withdrawal timeout only re-handshakes and invalidates the saved context", async () => {
+  await page.viewport(1536, 910);
+  const { screen, channel } = await enterSession(true);
+  try {
+    withdrawRecords(channel);
+    const usage = { input: 237, output: 31, cache_read: 0, cache_write: 0, cost: 0.123,
+      cache_hit_rate_session: null, cache_hit_rate_latest: null };
+    const context = { tokens: 380, window: 1000, level: "normal", auto_compact: true } as const;
+    const subscription = channel.frames.find(frame => frame.type === "session_status_subscribe")!;
+    channel.emit({ protocol_version: 2, type: "session_status", target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+      subscription_id: subscription.id, in_reply_to: subscription.id, status: { context, usage, branch: "previous-branch", extensions: [] } });
+    const key = makeTimelineScopeId({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION });
+    const record = () => getPwaDatabase().sessions.get(key).then(record => record?.lastStatus);
+    await expect.poll(record).toMatchObject({ context, usage, branch: "previous-branch" });
+    const previous = (await record())!;
+    const card = screen.getByRole("complementary", { name: "Session status", exact: true });
+    const usageToggle = card.getByRole("button", { name: /^Usage/ });
+    const contextValue = card.getByText("38.0%", { exact: true });
+    await expect.element(contextValue).toBeVisible();
+    if (usageToggle.element().getAttribute("aria-expanded") === "false") await usageToggle.click();
+    await expect.element(card.getByText(String(usage.input), { exact: true })).toBeVisible();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const reply = await beginWithdraw(screen, channel);
+      channel.emit({ ...reply, phase: "accepted" });
+      await expect.element(screen.getByText("Withdrawing message…", { exact: true })).toBeVisible();
+      flushSync(() => vi.advanceTimersByTime(OPERATION_CONFIRMATION_TIMEOUT_MS));
+    } finally { vi.useRealTimers(); }
+
+    const next = await waitForHello(1);
+    expect(channel.closed).toBe(true);
+    expect(next.frames.map(frame => frame.type)).toEqual(["session_hello"]);
+    await expect.poll(record).toEqual({ ...previous, context: null });
+    const expectRetainedStatus = async () => {
+      await expect.element(contextValue).not.toBeInTheDocument();
+      await expect.element(card.getByText(String(usage.input), { exact: true })).toBeVisible();
+      await expect.element(card.getByText("previous-branch", { exact: true })).toBeVisible();
+      await expect.poll(() => card.element().querySelector("time")?.dateTime).toBe(new Date(previous.updatedAt).toISOString());
+    };
+    await expectRetainedStatus();
+    readySession(next, true);
+    await expectRetainedStatus();
+    harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
+    await expect.poll(() => next.closed).toBe(true);
+    await expectRetainedStatus();
+    expect(harness.channels.flatMap(peer => peer.frames).filter(frame => frame.type === "session_message_withdraw")).toHaveLength(1);
+    expect(harness.channels.flatMap(userWrites)).toEqual([]);
+    expect(controlTraffic().some(({ request }) => request.type === "resume_slot" || request.type === "start_slot")).toBe(false);
   } finally { await screen.unmount(); }
 });
 
@@ -2268,9 +2327,12 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
     expect(document.querySelectorAll(`.pwa-worktree-name .lucide-${removed ? "folder-x" : "folder-git-2"}`).length).toBeGreaterThanOrEqual(2);
     const statusBody = document.querySelector<HTMLElement>(".pwa-status-body");
     if (mode === "busy") {
-      expect(statusBody?.textContent).toContain("Status is unavailable for offline sessions.");
+      expect(statusBody?.querySelector('[role="status"]')).toBeNull();
       await expect.poll(() => statusBody?.getAnimations().length).toBe(0);
     }
+    const badge = document.querySelector(".pwa-title-bar-heading .pwa-chat-title-status");
+    if (removed) expect(badge?.textContent).toBe("Read only");
+    else expect(badge).toBeNull();
     if (mode === "late") {
       await back.click();
       await expect.element(source).toHaveAttribute("aria-current", "true");
@@ -2397,6 +2459,12 @@ test("auto-enters the only online session, then stays in a new draft without sta
 test("desktop chat keeps its status lane through uncached history, read failure and a new draft", async () => {
   await page.viewport(1536, 910);
   harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Stopped session" }];
+  await saveTimelineSessionDetails({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null }, { name: "Stopped session" });
+  await saveTimelineSessionDetails({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null }, {
+    model: "Last confirmed model", thinking: "high", lastStatus: { branch: "previous-branch", updatedAt: 700,
+      context: { tokens: 50, window: 1000, level: "normal", auto_compact: true },
+      usage: { input: 211, output: 44, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } },
+  });
   const screen = await renderPwa(<PwaApp />);
   try {
     await discoverDevice(false);
@@ -2406,18 +2474,25 @@ test("desktop chat keeps its status lane through uncached history, read failure 
     const changes: MutationRecord[] = [];
     const lane = new MutationObserver(records => changes.push(...records));
     lane.observe(main, { attributes: true, attributeFilter: ["data-chat-status-card"] });
-    expect(card.textContent).toContain("Status will appear after you send a message.");
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await expect.poll(() => card.textContent).toContain(ALPHA.name);
+    expect(card.querySelector('[role="status"]')).toBeNull();
     await screen.getByRole("button", { name: "Stopped session", exact: true }).click();
     const { route, request } = await waitForControl(({ request }) => request.type === "read_session_history");
-    const offline = "Status is unavailable for offline sessions.";
-    expect(card.textContent).toContain(offline);
+    expect(card.querySelector('[role="status"]')).toBeNull();
+    expect(card.textContent).not.toContain(ALPHA.name);
+    expect(document.querySelector(".pwa-chat-title-status")).toBeNull();
+    await expect.poll(() => card.textContent).toContain("Last confirmed model");
+    await expect.poll(() => card.textContent).toContain("previous-branch");
     replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "slot_unknown" } });
     await expect.element(screen.getByText("Could not read session history. Try again.", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("No local history cached", { exact: true })).toBeVisible();
-    expect(card.textContent).toContain(offline);
+    expect(card.textContent).toContain("Last confirmed model");
     await screen.getByTestId("chat-new").click();
-    await expect.poll(() => card.textContent).toContain("Status will appear after you send a message.");
+    await expect.poll(() => card.textContent).toContain(ALPHA.name);
+    expect(card.querySelector('[role="status"]')).toBeNull();
+    expect(card.textContent).not.toContain("Last confirmed model");
     expect(main.querySelector(".pwa-session-status-card")).toBe(card);
     changes.push(...lane.takeRecords());
     lane.disconnect();
@@ -2512,12 +2587,16 @@ test("an online handoff preserves the menu and status shell and shows the named 
     sample();
     expect(frames).toEqual(new Set([`Session actions:${height}:source`, `Session actions:${height}:target`]));
     expect(first.closed).toBe(false);
-    await expect.poll(() => card.querySelector('[role="status"]')?.textContent).toBe("Getting status…");
+    expect(card.querySelector('[role="status"]')).toBeNull();
     expect(card.getBoundingClientRect().height).toBe(height);
     harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
-    await expect.poll(() => card.textContent).toContain("Computer offline.");
-    expect(card.getBoundingClientRect().height).toBe(height);
-    expect(box.getAnimations()).toHaveLength(0);
+    await expect.poll(() => harness.channels[1].closed).toBe(true);
+    expect(card.querySelector('[role="status"]')).toBeNull();
+    expect(document.querySelector(".pwa-chat-title-status")).toBeNull();
+    // 未确认过状态的目标断线后可以收成空壳，不沿用来源会话的内容或高度。
+    expect(document.querySelector(".pwa-session-status-card")).toBe(card);
+    expect(card.textContent).not.toContain("111");
+    await expect.poll(() => box.getAnimations().length).toBe(0);
   } finally { cancelAnimationFrame(raf); await screen.unmount(); }
 });
 
@@ -2746,6 +2825,49 @@ test("the target menu paginates projects and choosing one does not start a worke
     await waitForNewTarget(screen);
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
+test.each([1536, 390])("status previews the current new session default without starting a worker at %ipx", async width => {
+  await page.viewport(width, 910);
+  harness.extraProject = true;
+  const screen = await mountNewWorkspace();
+  const mobile = width < 768;
+  const surface = screen.getByRole(mobile ? "dialog" : "complementary", { name: "Session status", exact: true });
+  const trigger = screen.getByRole("button", { name: "Session status", exact: true });
+  const show = async () => { if (mobile) await trigger.click(); };
+  const hide = async () => {
+    if (!mobile) return;
+    await userEvent.keyboard("{Escape}");
+    await expect.element(surface).not.toBeInTheDocument();
+  };
+  try {
+    await expectLaunchPreset(screen, ALPHA, "medium");
+    await show();
+    await expect.element(surface.getByText(ALPHA.name, { exact: true })).toBeVisible();
+    await expect.element(surface.getByText("medium", { exact: true })).toBeVisible();
+    await expect.element(surface.getByRole("button", { name: /^(Context|Usage)/ })).not.toBeInTheDocument();
+    expect(surface.element().querySelector("time")).toBeNull();
+    await hide();
+
+    harness.deferLaunchInspect = true;
+    await screen.getByTestId("chat-target-project").click();
+    await screen.getByTestId("chat-project").filter({ hasText: "Other project" }).click();
+    const { route, request } = await waitForControl(({ request }) => request.type === "inspect_project_launch" && request.project_id === OTHER_PROJECT);
+    await show();
+    await expect.element(surface).toBeVisible();
+    await expect.element(surface.getByText(ALPHA.name, { exact: true })).not.toBeInTheDocument();
+    await expect.element(surface.getByText("medium", { exact: true })).not.toBeInTheDocument();
+    replyControl(harness.relays[0], route, { control_version: 1, type: "inspect_project_launch_result", in_reply_to: request.request_id,
+      target_channel_id: request.channel_id, status: "ok", result: { default_model: GAMMA_LAUNCH, thinking_level: "high", has_commands: true } });
+    await expect.element(surface.getByText(GAMMA.name, { exact: true })).toBeVisible();
+    await expect.element(surface.getByText("high", { exact: true })).toBeVisible();
+    await hide();
+    await expectLaunchPreset(screen, GAMMA, "high");
+    const requests = controlTraffic().map(({ request }) => request.type);
+    expect(requests.filter(type => type === "inspect_project_launch")).toHaveLength(2);
+    expect(requests.filter(type => type === "list_project_models" || type === "start_slot" || type === "resume_slot")).toEqual([]);
+    expect(harness.channels).toHaveLength(0);
   } finally { await screen.unmount(); }
 });
 

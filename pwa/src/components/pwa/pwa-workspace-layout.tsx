@@ -23,7 +23,7 @@ import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { SidebarToggle } from "./sidebar-toggle";
 import { hasKeyboardOverlay, isKeyboardInput, workspaceShortcut } from "@/lib/pwa/keyboard-shortcuts";
 import { useSessionStatusCardPreference } from "@/lib/pwa/session-status-card-preference";
-import { SessionStatusCard, type SessionStatusProps, type StatusCardMotion, type StatusCardNotice } from "./session-status";
+import { SessionStatusCard, sessionContextGauge, type SessionStatusProps, type StatusCardMotion, type StatusCardNotice } from "./session-status";
 import { SessionStatusDrawer } from "./session-status-drawer";
 import { useSessionStatusSpace } from "./use-session-status-space";
 import { swipeBlocked, SWIPE_EDGE_EXCLUSION_PX } from "./swipe-guards";
@@ -120,9 +120,7 @@ export function PwaWorkspaceLayout({
     : chatMode ? statusCardOverride ?? sessionStatus ?? "unselected" : sessionStatus;
   const canPresentStatus = useCallback(() => allowWideStatusDrawer || window.matchMedia(statusDrawerQuery).matches, [allowWideStatusDrawer, statusDrawerQuery]);
   const showStatusEntry = Boolean(sessionStatus) && (allowWideStatusDrawer || useStatusDrawer);
-  const statusView = sessionStatus?.view;
-  const context = statusView?.kind === "ready" ? statusView.status.context : null;
-  const statusPercent = chatMode && context && context.tokens !== null ? `${(context.tokens / context.window * 100).toFixed(1)}%` : undefined;
+  const statusGauge = sessionContextGauge(sessionStatus);
   const [statusOpen, setStatusOpen] = useState(false);
   const [statusMounted, setStatusMounted] = useState(false);
   const statusBlockedRef = useRef(false);
@@ -411,7 +409,7 @@ export function PwaWorkspaceLayout({
       <SidebarToggle ref={sidebarToggleRef} collapsed={sidebarCollapsed} onToggle={toggleSidebar} />
       {!mobileLayout && sidebarCollapsed && navigation.chat && navigation.devices.length > 0 ? <ActionIcon className="pwa-chat-collapsed-new" type="button" data-testid="chat-new" aria-label={t.chat.newSession} title={t.chat.newSession} onClick={navigation.chat.onNew}><Plus size={20} /></ActionIcon> : null}
       <main ref={setMainElement} className="pwa-main" data-connection={connectionState} data-chat-status-card={chatMode && !readerSplit && Boolean(desktopStatus) || undefined}>
-        <WorkspaceTitleBar {...titleBar} chatMode={chatMode} navigationExpanded={sheetOpen} onOpenNavigation={presentNavigation} onOpenStatus={presentStatus} showStatusEntry={showStatusEntry} statusPercent={statusPercent} statusExpanded={statusOpen} />
+        <WorkspaceTitleBar {...titleBar} chatMode={chatMode} navigationExpanded={sheetOpen} onOpenNavigation={presentNavigation} onOpenStatus={presentStatus} showStatusEntry={showStatusEntry} statusGauge={statusGauge} statusExpanded={statusOpen} />
         <div ref={noticesRef} className="pwa-main-notices">
           {toast}
           {operationNotifications}
