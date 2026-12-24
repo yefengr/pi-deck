@@ -6,13 +6,13 @@ import { workspaceSessionKey } from "./active-selection-keys";
 import { attachmentTargetKey } from "./attachment-composer";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS, type ExecutionSnapshot } from "./operation-feedback";
 import { SessionStatusController } from "./session-status";
-import { sessionStatusPersistence } from "./session-status-persistence";
+import { endDisplayBatch, invalidateDisplayContext, scheduleContextInvalidation, sessionStatusPersistence } from "./session-status-persistence";
 import { receiveTimelineFrame } from "./timeline-frame-handler";
 import { HistoryReadBudget } from "./history-read-budget";
 import { TimelineHistoryLoader, type TimelineHistoryLoaderOptions } from "./timeline-history-loader";
 import { beginTimelinePersistenceEpoch } from "./timeline-persistence";
 import { TimelineRuntime, type TimelineRuntimeChange, type TimelineScope } from "./timeline-runtime";
-import { bindLiveHistory, invalidateTimelineSessionContext, latestTimelineEvent } from "./timeline-store";
+import { bindLiveHistory, latestTimelineEvent } from "./timeline-store";
 import { TimelineEventFragmentAssembler } from "./timeline-transfer";
 import { branchCheck, commitTimelineReplacement, watchQueue } from "./use-timeline";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
@@ -181,7 +181,8 @@ export class BackgroundSessions {
     entry.watch = undefined;
   }
 
-  private disconnectEntry(entry: Entry) {
+  private disconnectEntry(entry: Entry, reason: "leave" | "invalidate") {
+    endDisplayBatch(entry.runtime, reason);
     const { channel } = entry.context;
     const scope = entry.runtime.currentScope;
     // 关闭后才通知，上传交接不能在取消回调中重新取得这个通道。
@@ -194,14 +195,14 @@ export class BackgroundSessions {
     entry.runtime.markDisconnected();
   }
 
-  private close(entry: Entry) {
+  private close(entry: Entry, reason: "leave" | "invalidate" = "invalidate") {
     if (this.entries.get(entry.context.channel) !== entry) return;
     this.release(entry);
-    this.disconnectEntry(entry);
+    this.disconnectEntry(entry, reason);
   }
 
   clear(deviceId?: string) {
-    for (const entry of this.entries.values()) if (!deviceId || entry.context.deviceId === deviceId) this.close(entry);
+    for (const entry of this.entries.values()) if (!deviceId || entry.context.deviceId === deviceId) this.close(entry, deviceId ? "invalidate" : "leave");
   }
 
   pendingScopes() { return [...this.entries.values()].flatMap(entry => entry.runtime.pendingScopes()); }
@@ -228,7 +229,7 @@ export class BackgroundSessions {
       const ready = !context.channel.closed && context.relay === relay && !entry.hello && !entry.loader && !entry.invalidated
         && !entry.runtime.replacing && entry.runtime.currentScope !== null;
       if (ready) this.release(entry);
-      else this.close(entry);
+      else this.close(entry, "leave");
       return { entry, ready };
     }
   }
@@ -242,7 +243,7 @@ export class BackgroundSessions {
       entry.loader?.dispose();
       entry.watch = undefined;
       entry.loader = undefined;
-      this.disconnectEntry(entry);
+      this.disconnectEntry(entry, "leave");
     }
   }
 
@@ -254,7 +255,8 @@ export class BackgroundSessions {
       if (!relay || relay.state !== "open" || !confirmed.includes(context.deviceId) || key === active && !entry.preparation) continue;
       const row = rows.find(candidate => candidate.key === key);
       if (!row?.endpoint) {
-        if (!rows.some(candidate => candidate.deviceId === context.deviceId && candidate.endpointId === context.endpointId && candidate.endpoint && !candidate.sessionId)) this.close(entry);
+        const matching = rows.filter(candidate => candidate.deviceId === context.deviceId && candidate.endpointId === context.endpointId && candidate.endpoint);
+        if (!matching.some(candidate => !candidate.sessionId)) this.close(entry, matching.length ? "invalidate" : "leave");
         continue;
       }
       const runtimeInstanceId = row.endpoint.runtime_instance_id;
@@ -263,7 +265,7 @@ export class BackgroundSessions {
         continue;
       }
       if (!context.channel.closed && context.relay === relay && context.runtimeInstanceId === runtimeInstanceId || document.hidden) continue;
-      this.close(entry);
+      this.close(entry, context.runtimeInstanceId === runtimeInstanceId ? "leave" : "invalidate");
       entry.context = this.connect({ ...context, runtimeInstanceId, relay }, context.channel.channelId);
       this.entries.set(entry.context.channel, entry);
       this.hello(entry);
@@ -272,11 +274,12 @@ export class BackgroundSessions {
 
   private hello(entry: Entry, initialPrepare = false, previousScope = entry.runtime.currentScope) {
     // 正在准备的发送只认原握手；常规后台改分支仍沿用原来的重订阅流程。
-    if (entry.preparation && !initialPrepare) { this.close(entry); return; }
+    if (entry.preparation && !initialPrepare) { this.close(entry, "leave"); return; }
     const { channel } = entry.context;
+    if (previousScope) endDisplayBatch(entry.runtime, entry.invalidated ? "invalidate" : "leave");
     const id = crypto.randomUUID();
     this.endHello(entry);
-    entry.hello = { id, timer: setTimeout(() => this.close(entry), OPERATION_CONFIRMATION_TIMEOUT_MS) };
+    entry.hello = { id, timer: setTimeout(() => this.close(entry, "leave"), OPERATION_CONFIRMATION_TIMEOUT_MS) };
     if (previousScope) this.callbacks.disconnected?.(previousScope);
     entry.status.disconnect(false);
     entry.watch?.dispose();
@@ -284,7 +287,7 @@ export class BackgroundSessions {
     entry.watch = undefined;
     entry.loader = undefined;
     entry.fragments = null;
-    if (!channel.send({ protocol_version: 2, type: "session_hello", id, channel_id: channel.channelId, tool_details: 1 })) this.close(entry);
+    if (!channel.send({ protocol_version: 2, type: "session_hello", id, channel_id: channel.channelId, tool_details: 1 })) this.close(entry, "leave");
   }
 
   route(frame: ServerFrame, context: ConnectionContext) {
@@ -308,9 +311,13 @@ export class BackgroundSessions {
     const scope = runtime.currentScope;
     if (!scope || "session_id" in frame && scope.sessionId !== frame.session_id) return;
     if (frame.type === "reset" || frame.type === "bye") {
-      if (frame.type === "bye" || frame.reason === "session_replaced" || entry.preparation) { this.close(entry); return; }
+      if (frame.type === "reset" && frame.reason === "branch_changed") invalidateDisplayContext(runtime);
+      if (frame.type === "bye" || frame.reason === "session_replaced" || entry.preparation) {
+        this.close(entry, frame.type === "bye" && frame.reason !== "session_replaced" ? "leave" : "invalidate");
+        return;
+      }
       entry.invalidated = true;
-      if (frame.reason === "branch_changed") void invalidateTimelineSessionContext(scope).catch(() => {});
+      endDisplayBatch(runtime, "invalidate");
       runtime.invalidateScope();
       this.hello(entry, false, scope);
       return;
@@ -393,7 +400,8 @@ export class BackgroundSessions {
     if (preparation?.anchor && preparation.anchor.seq > headSeq) { this.close(entry); return; }
     const { plan, sequenceRegressed } = runtime.prepareLive(scope, headSeq);
     if (preparation && (entry.invalidated || sequenceRegressed)) { this.close(entry); return; }
-    const epoch = beginTimelinePersistenceEpoch(runtime, bindLiveHistory(scope));
+    const writer = bindLiveHistory(scope);
+    const epoch = beginTimelinePersistenceEpoch(runtime, writer);
     if (!runtime.replacing) runtime.stageAppend();
     const current = () => this.entries.get(channel) === entry && entry.loader === loader && !channel.closed;
     const send = channel.send.bind(channel);
@@ -401,6 +409,7 @@ export class BackgroundSessions {
       if (!current()) return;
       if (preparation) { this.close(entry); return; }
       entry.invalidated = true;
+      endDisplayBatch(runtime, "invalidate");
       runtime.invalidateScope();
       this.hello(entry, false, scope);
     };
@@ -416,7 +425,11 @@ export class BackgroundSessions {
       // 常规核对会裁剪回退的缓存尾部；自动交接必须先停，不主动换支或裁剪原历史。
       const localHead = await budget.run(() => latestTimelineEvent(scope));
       if (!current()) return;
-      if ((localHead?.event_seq ?? 0) > headSeq) { this.close(entry); return; }
+      if ((localHead?.event_seq ?? 0) > headSeq) {
+        if (writer.started) void scheduleContextInvalidation(runtime, scope, epoch, writer.started).catch(() => {});
+        this.close(entry);
+        return;
+      }
     }
     const stale = !!entry.invalidated || sequenceRegressed;
     const branch = branchCheck(runtime, epoch, { scope, headSeq, send, onBranchMismatch, onHistoryChanged: this.callbacks.history }, stale, current, () => {}, sequenceRegressed);

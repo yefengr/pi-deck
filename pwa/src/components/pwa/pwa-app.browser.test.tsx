@@ -10,6 +10,9 @@ import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
 import type { OwnerKeyPair } from "@/lib/pi-deck/types";
 import { setLanguagePreference } from "@/lib/i18n";
 import { toStoredKey } from "@/lib/pwa/runtime";
+import { displayOrder } from '@/lib/pwa/display-snapshot';
+import { previewKey, storePreview } from '@/lib/pwa/use-project-launch-catalog';
+import { projectQuotaPrefix } from '@/lib/pwa/project-quota-key';
 import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
 import { DRAFT_STORAGE_KEY, draftEditTime, readStoredDrafts, readStoredDraftMetadata, writeDraftChanges } from "@/lib/pwa/draft-storage";
@@ -460,6 +463,11 @@ test.each([1440, 320])("workspace identity follows the confirmed slot, including
     expect(icon.getBoundingClientRect().width).toBeGreaterThan(0);
     if (width < 768) {
       const status = screen.getByRole("button", { name: "Session status", exact: true });
+      await expect.element(status).not.toBeInTheDocument();
+      const subscription = channel.frames.find(frame => frame.type === 'session_status_subscribe')!;
+      channel.emit({ protocol_version: 2, type: 'session_status', target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+        subscription_id: subscription.id, in_reply_to: subscription.id, status: { context: null, branch: 'worktree', extensions: [],
+          usage: { input: 1, output: 0, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } } });
       await status.click();
       const drawer = screen.getByRole("dialog", { name: "Session status" });
       await expect.element(drawer).toBeVisible();
@@ -2678,9 +2686,14 @@ test("desktop chat keeps its status lane through uncached history, read failure 
   harness.slots = [{ slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped", session_name: "Stopped session" }];
   await saveTimelineSessionDetails({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null }, { name: "Stopped session" });
   await saveTimelineSessionDetails({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION, leafId: null }, {
-    model: "Last confirmed model", thinking: "high", lastStatus: { branch: "previous-branch", updatedAt: 700,
+    model: "Last confirmed model", thinking: "high",
+    lastStatus: { branch: "previous-branch", updatedAt: 700, extensions: [{ label: "Build", text: "3 / 5" }],
       context: { tokens: 50, window: 1000, level: "normal", auto_compact: true },
       usage: { input: 211, output: 44, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } },
+  });
+  await getPwaDatabase().sessions.update(makeTimelineScopeId({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION }), {
+    modelDisplay: { projectId: PROJECT, provider: "pm", modelId: "last", channelKind: "api_key",
+      binding: { groupId: MODEL_GROUP, groupName: "Recorded group", channel: "Offline API", imageAccount: "Image account", stale: false } },
   });
   const screen = await renderPwa(<PwaApp />);
   try {
@@ -2701,6 +2714,8 @@ test("desktop chat keeps its status lane through uncached history, read failure 
     expect(document.querySelector(".pwa-chat-title-status")).toBeNull();
     await expect.poll(() => card.textContent).toContain("Last confirmed model");
     await expect.poll(() => card.textContent).toContain("previous-branch");
+    for (const value of ["3 / 5", "Recorded group", "API Key · Offline API", "Image account"]) expect(card.textContent).toContain(value);
+    await expect.poll(() => document.querySelector('[title*="Last confirmed model"]:is(button, [aria-label])')?.getAttribute('title')).toContain('Offline API');
     replyControl(harness.relays[0], route, { type: "read_session_history_result", control_version: 1, target_channel_id: request.channel_id,
       in_reply_to: request.request_id, status: "error", error: { code: "slot_unknown" } });
     await expect.element(screen.getByText("Could not read session history. Try again.", { exact: true })).toBeVisible();
@@ -3071,12 +3086,13 @@ test.each([1536, 390])("status previews the current new session default without 
     await screen.getByTestId("chat-target-project").click();
     await screen.getByTestId("chat-project").filter({ hasText: "Other project" }).click();
     const { route, request } = await waitForControl(({ request }) => request.type === "inspect_project_launch" && request.project_id === OTHER_PROJECT);
-    await show();
-    await expect.element(surface).toBeVisible();
+    if (mobile) await expect.element(trigger).not.toBeInTheDocument();
+    else await expect.element(surface).toBeVisible();
     await expect.element(surface.getByText(ALPHA.name, { exact: true })).not.toBeInTheDocument();
     await expect.element(surface.getByText("medium", { exact: true })).not.toBeInTheDocument();
     replyControl(harness.relays[0], route, { control_version: 1, type: "inspect_project_launch_result", in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: "ok", result: { default_model: GAMMA_LAUNCH, thinking_level: "high", has_commands: true } });
+    await show();
     await expect.element(surface.getByText(GAMMA.name, { exact: true })).toBeVisible();
     await expect.element(surface.getByText("high", { exact: true })).toBeVisible();
     await hide();
@@ -3099,6 +3115,61 @@ function publishTestBalance({ route, request }: ControlTicket, balance: number) 
   emit(1, { kind: "reset", ids: [MODEL_SOURCE] });
   emit(2, { kind: "item", refreshing: false, entry: { id: MODEL_SOURCE, name: "Test wallet", value: { kind: "deepseek", balances: [{ currency: "USD", balance }] } } });
 }
+
+test('a saved default may preview its group balance before inspection without subscribing or starting a worker', async () => {
+  await page.viewport(1600, 900);
+  const preview = { default_model: MANAGED_ALPHA, thinking_level: 'medium' as const, has_commands: true, provider_selection: MODEL_SELECTION,
+    project_default: { groupId: MODEL_GROUP, provider: 'pm', modelId: MANAGED_ALPHA.id, thinkingLevel: 'medium' as const } };
+  const db = getPwaDatabase();
+  const { pairedAt } = (await db.devices.get(makePwaDeviceId(DEVICE)))!;
+  await storePreview(previewKey(DEVICE, PROJECT, pairedAt), preview);
+  const batch = displayOrder();
+  await db.settings.put({ key: projectQuotaPrefix(DEVICE, pairedAt, PROJECT) + MODEL_GROUP, value: JSON.stringify({ generation: crypto.randomUUID(),
+    snapshot: { projectId: PROJECT, groupId: MODEL_GROUP, batch, rows: [{ id: MODEL_SOURCE, successBatch: batch, order: displayOrder(),
+      entry: { id: MODEL_SOURCE, name: 'Test wallet', value: { kind: 'deepseek', balances: [{ currency: 'USD', balance: 60 }] } } }] } }) });
+  harness.deferLaunchInspect = true;
+  const screen = await mountNewWorkspace();
+  try {
+    const card = screen.getByRole('complementary', { name: 'Session status' });
+    const { route, request } = await waitForControl(({ request }) => request.type === 'inspect_project_launch');
+    await expect.element(card.getByText('60.00 USD')).toBeVisible();
+    expect(controlTraffic().some(({ request }) => request.type === 'provider_manage')).toBe(false);
+    replyControl(harness.relays[0], route, { control_version: 1, type: 'inspect_project_launch_result', in_reply_to: request.request_id,
+      target_channel_id: request.channel_id, status: 'ok', result: preview });
+    const ticket = await waitForControl(({ request }) => request.type === 'provider_manage' && request.operation.kind === 'quotas');
+    await expect.element(card.getByText('60.00 USD')).toBeVisible();
+    publishTestBalance(ticket, 55);
+    await expect.element(card.getByText('55.00 USD')).toBeVisible();
+    expect(await db.sessions.count()).toBe(0);
+    expect(harness.channels).toHaveLength(0);
+  } finally { await screen.unmount(); }
+});
+
+test('a fresh offline app restores the last live status, extensions, channel and wallet from its own row', async () => {
+  await page.viewport(1600, 900);
+  const { screen, channel } = await enterSession(true);
+  const key = makeTimelineScopeId({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION });
+  try {
+    withdrawRecords(channel);
+    const subscription = channel.frames.find(frame => frame.type === 'session_status_subscribe')!;
+    channel.emit({ protocol_version: 2, type: 'session_status', target_channel_id: channel.channelId, session_id: SESSION, leaf_id: null,
+      subscription_id: subscription.id, in_reply_to: subscription.id, status: { model: MANAGED_ALPHA, thinking_level: 'high',
+        context: null, usage: { input: 237, output: 31, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null },
+        provider_binding: { groupId: MODEL_GROUP, groupName: 'Example group', channel: 'Example API', imageAccount: 'Demo images', stale: false },
+        branch: 'feat/restore', extensions: [{ key: 'private-key-id', label: 'Progress', text: '3 / 5' }] } });
+    publishTestBalance(await waitForControl(({ request }) => request.type === 'provider_manage' && request.operation.kind === 'quotas'), 100);
+    await expect.poll(() => getPwaDatabase().sessions.get(key)).toMatchObject({ lastStatus: { branch: 'feat/restore' },
+      quotaSnapshot: { rows: [{ entry: { value: { balances: [{ balance: 100 }] } } }] } });
+  } finally { await screen.unmount(); }
+  const offline = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  const reopened = await renderPwa(<PwaApp />);
+  try {
+    const card = reopened.getByRole('complementary', { name: 'Session status' });
+    for (const value of ['3 / 5', 'Example group', 'Example API', 'Demo images', 'feat/restore', '100.00 USD']) await expect.element(card.getByText(value, { exact: true })).toBeVisible();
+    await expect.element(reopened.getByRole('button', { name: /Model and thinking settings, current Alpha.*high.*channel Example API/i })).toBeDisabled();
+    expect(harness.channels).toHaveLength(1);
+  } finally { await reopened.unmount(); offline.mockRestore(); }
+});
 
 test("desktop launch status keeps its preview and quota lease until live status takes over", async () => {
   await page.viewport(1600, 900);
@@ -3185,6 +3256,11 @@ test("desktop launch status keeps its preview and quota lease until live status 
     });
     liveStatus("live-branch", { groupId: MODEL_GROUP, groupName, channel: "Live API", stale: false }, true);
     await expect.element(surface.getByText(BETA.name, { exact: true })).toBeVisible();
+    const key = makeTimelineScopeId({ deviceId: DEVICE, endpointId: SLOT, sessionId: SESSION });
+    const read = () => getPwaDatabase().sessions.get(key);
+    await expect.poll(read).toMatchObject({ model: BETA.name, modelDisplay: { binding: { channel: 'Live API' } },
+      quotaSnapshot: { groupId: MODEL_GROUP, rows: [{ entry: { value: { balances: [{ balance: 7.5 }] } } }] } });
+    await expect.element(screen.getByRole('button', { name: /Model and thinking settings, current Beta.*channel Live API/i })).toBeVisible();
     await expect.element(surface.getByText("off", { exact: true })).toBeVisible();
     await expect.element(surface).toHaveTextContent("live-branch");
     await expect.element(surface).not.toHaveTextContent(previewBranch);
@@ -3210,7 +3286,9 @@ test("desktop launch status keeps its preview and quota lease until live status 
     relay.emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
     await vi.waitFor(() => expect(channel.closed).toBe(true));
     await expect.element(surface).toHaveTextContent("updated-branch");
-    for (const old of [previewBranch, previewChannel, groupName, firstBalance, "16.00 USD"]) await expect.element(surface).not.toHaveTextContent(old);
+    for (const old of [previewBranch, previewChannel, groupName, firstBalance]) await expect.element(surface).not.toHaveTextContent(old);
+    await expect.element(surface).toHaveTextContent("16.00 USD");
+    await expect.poll(read).toMatchObject({ quotaSnapshot: { groupId: nextGroupId, rows: [{ entry: { value: { balances: [{ balance: 16 }] } } }] } });
   } finally { observer?.disconnect(); await screen.unmount(); }
 });
 

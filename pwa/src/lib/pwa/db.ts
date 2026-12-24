@@ -1,6 +1,8 @@
 import Dexie, { type Table, type Transaction } from "dexie";
 import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
 import type { SessionStatus } from "@pi-deck/protocol/session";
+import type { SavedExtension, SessionDisplayFields } from "./display-snapshot";
+import { projectQuotaPrefix } from "./project-quota-key";
 import type { ToolDetailsCacheRecord } from "./tool-details-cache";
 import type { PwaOriginalBlobRecord, PwaOriginalRecord } from "./original-cache";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
@@ -72,9 +74,12 @@ export type PwaTimelineEventRecord = {
 
 export type PwaCacheGuard = { pageId: string; keys: string[] };
 
-export type SavedSessionStatus = Pick<SessionStatus, "context" | "usage" | "branch"> & { updatedAt: number };
+export type SavedSessionStatus = Pick<SessionStatus, "context" | "usage" | "branch"> & {
+  updatedAt: number;
+  extensions?: SavedExtension[];
+};
 
-export type PwaTimelineSessionRecord = {
+export type PwaTimelineSessionRecord = SessionDisplayFields & {
   id: string;
   /** 旧记录按需分批补计。回收顺序与消息更新时间、分支和运行代相互独立。 */
   cacheEventBytes?: number;
@@ -398,6 +403,7 @@ export async function removePwaDeviceData(deviceId: string, deviceRecordId: stri
     await Promise.all([
       db.devices.delete(deviceRecordId),
       db.settings.where('key').startsWith(`${PROJECT_MODEL_PREFIX}${deviceId}:`).delete(),
+      db.settings.where('key').startsWith(projectQuotaPrefix(deviceId)).delete(),
       db.projects.where("deviceId").equals(deviceId).delete(),
       db.slots.where("deviceId").equals(deviceId).delete(),
       db.toolDetails.where("deviceId").equals(deviceId).delete(),
@@ -428,6 +434,7 @@ export async function clearPwaData(): Promise<void> {
       db.settings.delete(ACTIVE_DEVICE_SETTING),
       db.settings.where("key").startsWith(ACTIVE_ENDPOINT_SETTING_PREFIX).delete(),
       db.settings.where('key').startsWith(PROJECT_MODEL_PREFIX).delete(),
+      db.settings.where('key').startsWith(projectQuotaPrefix()).delete(),
     ]);
   });
 }

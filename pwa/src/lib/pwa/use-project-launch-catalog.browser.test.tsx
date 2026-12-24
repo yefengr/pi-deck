@@ -6,6 +6,7 @@ import { ControlClient, ControlResponseError } from "../control/control-client";
 import { previewKey, storePreview, useProjectLaunchCatalog } from "./use-project-launch-catalog";
 import { draftChoice, savedPreview, switchLevel } from './project-model-choice';
 import { getPwaDatabase } from './db';
+import { projectQuotaPrefix } from './project-quota-key';
 
 type Catalog = ReturnType<typeof useProjectLaunchCatalog>;
 type Scope = Parameters<typeof useProjectLaunchCatalog>[0];
@@ -95,24 +96,35 @@ test('缓存只预览相同配对与项目，刷新不覆盖手选，失败不�
   } finally { await storePreview(key, null); }
 });
 
-test('控制端明确拒绝项目授权后不再复用曾缓存的默认', async () => {
-  const pairedAt = 'unauthorized-pairing';
+test.each(['unauthorized', 'project_unavailable'] as const)('控制端明确拒绝项目（%s）后清除同一配对的默认和组额度', async (code) => {
+  const pairedAt = `${code}-pairing`;
   const key = previewKey(scope.deviceId, scope.projectId, pairedAt);
+  const quotaPrefix = projectQuotaPrefix(scope.deviceId, pairedAt, scope.projectId);
+  const quotaKeys = [`${quotaPrefix}a`, `${quotaPrefix}b`];
+  const unaffected = `${projectQuotaPrefix(scope.deviceId, pairedAt, `${scope.projectId}:other`)}a`;
+  const settings = getPwaDatabase().settings;
   const { client, inspect } = stubClient();
   const launch = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
   const prior = { project_default: { provider: 'test', modelId: 'prior', groupId: null, thinkingLevel: 'medium' as const },
     default_model: model('prior'), has_commands: false };
   inspect.mockReturnValueOnce(launch.promise).mockRejectedValueOnce(new Error('offline'));
   await storePreview(key, prior);
+  await settings.bulkPut([...quotaKeys, unaffected].map(key => ({ key, value: '{}' })));
   try {
     const app = await mount({ ...scope, pairedAt }, () => client);
     await vi.waitFor(() => expect(app.state()).toMatchObject({ launch: prior, launchStatus: 'loading' }));
-    await act(async () => { launch.reject(new ControlResponseError('unauthorized', 'not allowed')); });
+    await act(async () => { launch.reject(new ControlResponseError(code, 'not allowed')); });
     expect(app.state()).toMatchObject({ launch: null, launchStatus: 'error' });
-    await vi.waitFor(async () => expect(await getPwaDatabase().settings.get(key)).toBeUndefined());
+    await vi.waitFor(async () => expect(await settings.bulkGet([key, ...quotaKeys])).toEqual([undefined, undefined, undefined]));
+    await act(async () => { app.state().confirmPreview(prior); });
+    expect(app.state()).toMatchObject({ launch: null, launchStatus: 'error' });
+    expect(await settings.get(key)).toBeUndefined();
+    expect(await settings.get(unaffected)).toBeDefined();
+    await settings.put({ key: quotaKeys[0]!, value: '{}' });
     await app.select({ ...scope, pairedAt, version: 1 });
     expect(app.state()).toMatchObject({ launch: null, launchStatus: 'error' });
-  } finally { await storePreview(key, null); }
+    expect(await settings.get(quotaKeys[0]!)).toBeDefined();
+  } finally { await settings.bulkDelete([key, ...quotaKeys, unaffected]); }
 });
 
 test('保存项目默认只缓存匹配字段，保留本次 Git，旧检查不能倒灌默认', async () => {

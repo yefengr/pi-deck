@@ -3,7 +3,8 @@ import { RefreshCw } from "lucide-react";
 import { memo, useLayoutEffect, useMemo, type ReactNode } from "react";
 import type { ProviderQuota, QuotaFailureReason } from "@pi-deck/protocol/control";
 import { useI18n, type Locale } from "@/lib/i18n";
-import { useProviderQuota, type ProviderQuotaSource } from "./provider-quota";
+import type { QuotaRow } from "@/lib/pwa/display-snapshot";
+import type { ProviderQuotaView } from "./provider-quota";
 import { StatusFold } from "./status-fold";
 import { StatusName } from "./status-name";
 import "./provider-quota.css";
@@ -71,7 +72,7 @@ function quotaFormat(locale: Locale, dateTime: (timestamp: number) => string) {
 
 type QuotaFormat = ReturnType<typeof quotaFormat>;
 
-function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, dateTime } }: { entry: ProviderQuota; copy: QuotaLabels; format: QuotaFormat }) {
+const QuotaItem = memo(function QuotaItem({ entry, failure, copy, format: { amount, percentage, window, failed, dateTime } }: { entry: ProviderQuota; failure?: QuotaFailureReason; copy: QuotaLabels; format: QuotaFormat }) {
   const value = entry.value;
   let summary: ReactNode;
   let detail: ReactNode;
@@ -115,26 +116,28 @@ function QuotaItem({ entry, copy, format: { amount, percentage, window, failed, 
       <StatusName value={entry.name} />{summary !== undefined ? <span>{summary}</span> : null}
     </div>
     {detail}
+    {failure && value.kind !== "failed" ? <div className="pwa-provider-quota-detail" data-tone="error">{failed(failure)}</div> : null}
   </li>;
-}
+});
 
-function quotaAlert(entry: ProviderQuota | undefined, copy: QuotaLabels, format: QuotaFormat) {
-  if (!entry) return null;
+function quotaAlerts({ id, entry, failure }: QuotaRow, copy: QuotaLabels, format: QuotaFormat) {
+  const reason = entry?.value.kind === "failed" ? entry.value.reason : failure;
+  const alerts: ReactNode[] = [];
+  if (reason) alerts.push(<li key={`error-${id}`} className="pwa-provider-quota-alert" data-tone="error">
+    {entry ? <StatusName value={entry.name} /> : null}<span>{entry ? " · " : ""}{format.failed(reason)}</span>
+  </li>);
+  if (entry?.value.kind !== "codex") return alerts;
   const { name, value } = entry;
-  if (value.kind === "failed") return <li key={entry.id} className="pwa-provider-quota-alert" data-tone="error">
-    <StatusName value={name} /><span> · {format.failed(value.reason)}</span>
-  </li>;
-  if (value.kind !== "codex") return null;
   const low = value.windows.filter(({ remainingPercent }) => remainingPercent < lowQuotaPercent)
     .map(({ windowSeconds, remainingPercent }) => copy.lowWindow(format.window(windowSeconds), format.percentage(remainingPercent)));
-  return low.length ? <li key={entry.id} className="pwa-provider-quota-alert" data-tone="warning">
+  if (low.length) alerts.push(<li key={`low-${id}`} className="pwa-provider-quota-alert" data-tone="warning">
     <StatusName value={name} /><span> · {low.join(copy.windowSeparator)}</span>
-  </li> : null;
+  </li>);
+  return alerts;
 }
 
-export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId, subscribe, active, collapsed = false, disclosureId, children, onFillingChange }: {
-  groupId: string;
-  subscribe: ProviderQuotaSource["subscribe"];
+export const ProviderQuotaSection = memo(function ProviderQuotaSection({ quota, active, collapsed = false, disclosureId, children, onFillingChange }: {
+  quota: ProviderQuotaView;
   active: boolean;
   collapsed?: boolean;
   disclosureId?: string;
@@ -143,32 +146,33 @@ export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId
 }) {
   const { locale } = useI18n();
   const copy = labels[locale];
-  const { rows, initial, pending, error, refresh } = useProviderQuota(groupId, subscribe, active);
+  const { rows, initial, pending, error, refresh } = quota;
   const display = useMemo(() => quotaFormat(locale, compactDateTime(locale)), [locale]);
-  const filling = active && !collapsed && !error && (initial || (rows !== undefined && Array.from(rows.values()).some((row) => !row || row.entry.value.kind === "pending")));
+  const filling = active && !collapsed && quota.filling;
   useLayoutEffect(() => { onFillingChange?.(filling); }, [onFillingChange, filling]);
   useLayoutEffect(() => () => { onFillingChange?.(false); }, [onFillingChange]);
-  const showQuota = rows?.size !== 0 && (initial || rows || error);
-  const canRefresh = active && !collapsed && !pending && (Boolean(rows?.size) || error === "subscription");
+  const showQuota = rows.length > 0 || initial || error;
+  const canRefresh = quota.active && active && !collapsed && !pending && error !== "transport" && (rows.length > 0 || error === "subscription");
+  const failureText = error === "transport" ? display.failed("connection_failed") : copy.failed;
   const actionLabel = error === "subscription" ? copy.retry : copy.refresh;
   const section = showQuota ? <section className="pwa-provider-quota" aria-label={copy.heading}>
     <h4 className="pwa-provider-quota-head">{copy.compactHeading}</h4>
     <ActionIcon className="pwa-icon-button pwa-provider-quota-refresh" type="button" aria-label={actionLabel} aria-disabled={!canRefresh} data-disabled={!canRefresh || undefined} onClick={() => { if (canRefresh) refresh(); }}>
-      <RefreshCw size={16} className={pending ? "pwa-spin" : undefined} aria-hidden="true" />
+      <RefreshCw size={16} className={active && pending ? "pwa-spin" : undefined} aria-hidden="true" />
     </ActionIcon>
-    {rows ? <ul className="pwa-provider-quota-list" role="list">
-      {Array.from(rows, ([id, row]) => row ? <QuotaItem key={id} entry={row.entry} copy={copy} format={display} />
-        : <li key={id} className="pwa-provider-quota-item pwa-provider-quota-pending" role="listitem"><span className="pwa-provider-quota-summary" role="status">{copy.pending}</span></li>)}
+    {rows.length ? <ul className="pwa-provider-quota-list" role="list">
+      {rows.map(({ id, entry, failure }) => entry ? <QuotaItem key={id} entry={entry} failure={failure} copy={copy} format={display} />
+        : <li key={id} className="pwa-provider-quota-item pwa-provider-quota-pending" role="listitem"><span className="pwa-provider-quota-summary" role="status" data-tone={failure ? "error" : undefined}>{failure ? display.failed(failure) : copy.pending}</span></li>)}
     </ul> : null}
-    {initial || error ? <p className="pwa-provider-quota-message pwa-provider-quota-pending" role="status" data-tone={error ? "error" : undefined}>{error ? copy.failed : copy.pending}</p> : null}
+    {(initial && !rows.length) || error ? <p className="pwa-provider-quota-message pwa-provider-quota-pending" role="status" data-tone={error ? "error" : undefined}>{error ? failureText : copy.pending}</p> : null}
   </section> : null;
-  const alerts = Array.from(rows?.values() ?? [], (row) => quotaAlert(row?.entry, copy, display)).filter((alert) => alert !== null);
+  const alerts = rows.flatMap(row => quotaAlerts(row, copy, display));
   return <>
     <StatusFold id={disclosureId} open={!collapsed}>{children}{section}</StatusFold>
     <StatusFold open={collapsed && (alerts.length > 0 || Boolean(error))}>
       {alerts.length || error ? <ul className="pwa-provider-quota-alerts" role="list">
         {alerts}
-        {error ? <li data-tone="error">{copy.summaryFailed}</li> : null}
+        {error ? <li data-tone="error">{error === "transport" ? failureText : copy.summaryFailed}</li> : null}
       </ul> : null}
     </StatusFold>
   </>;

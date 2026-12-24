@@ -14,6 +14,11 @@ type Lease = {
 
 export type ProviderQuotaHandle = { refresh(): Promise<void>; close(): void };
 
+/** 只有传输中断会保留句柄，等待 ControlClient 重新连接。 */
+export class QuotaTransportDisconnected extends Error {
+  constructor() { super("quota transport disconnected"); }
+}
+
 /** 同一个可见期可跨 Relay 重连，但每次连接都建立全新的只读订阅。 */
 export class ProviderQuotaSubscription {
   private connected = false;
@@ -38,7 +43,7 @@ export class ProviderQuotaSubscription {
   disconnect(closed = false): void {
     if (!this.connected && !closed) return;
     this.connected = false;
-    this.invalidate(new Error(closed ? "control client closed" : "quota transport disconnected"));
+    this.invalidate(closed ? new Error("control client closed") : new QuotaTransportDisconnected());
   }
 
   close(): void {

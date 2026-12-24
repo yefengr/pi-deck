@@ -9,12 +9,13 @@ type ReadOnlyComposerProps = {
   /** 该 Pi 最后已知的模型；本地没有记录时不显示模型标签。 */
   modelName: string | null;
   thinking: ThinkingLevel | null;
+  displayChannel?: string;
 };
 
 /** 只读历史与已退出 Pi 的输入区：与在线输入框同一结构和样式，卡片内提示行说明不能发送的原因。 */
-export function ReadOnlyComposer({ notice, modelName, thinking }: ReadOnlyComposerProps) {
+export function ReadOnlyComposer({ notice, modelName, thinking, displayChannel }: ReadOnlyComposerProps) {
   const { t } = useI18n();
-  const modelLabel = modelName ? t.commands.modelChipLabel(modelName, thinking) : null;
+  const modelLabel = modelName ? t.commands.modelChipLabel(modelName, thinking, displayChannel) : null;
   return (
     <div className="pwa-composer">
       <div className="pwa-composer-card">

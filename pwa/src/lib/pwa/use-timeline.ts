@@ -13,8 +13,10 @@ import { TIMELINE_RECENT_LIMIT } from "@/lib/pwa/timeline-reconnect";
 import { QUEUE_SNAPSHOT_TIMEOUT_MS } from "./timeline-queue-snapshot";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
 import { StreamDisplayScheduler } from "@/lib/pwa/stream-display-scheduler";
-import { bindLiveHistory, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, invalidateTimelineSessionContext, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
-import { beginTimelinePersistenceEpoch, currentTimelinePersistenceEpoch, enqueueTimelinePersistence } from "@/lib/pwa/timeline-persistence";
+import { bindLiveHistory, clearTimelineBranchCheckpoint, discardTimelineEventsAfter, ensureTimelineBranchCheckpoint, latestTimelineEvent, loadTimeline, mergeTimelineEvents, replaceTimelineEvents, type TimelineBranchCheckpoint, type TimelineScope as StoreScope } from "@/lib/pwa/timeline-store";
+import { beginTimelinePersistenceEpoch, currentTimelinePersistenceEpoch, enqueueTimelinePersistence, timelineWriter } from "@/lib/pwa/timeline-persistence";
+import { displayOrder } from "./display-snapshot";
+import { endDisplayBatch, scheduleContextInvalidation } from "./session-status-persistence";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { leftQueueIntoTimeline, queuedMessageSnapshot } from "@/lib/pwa/queued-message-display";
 import { useTimelineEarlier } from "@/lib/pwa/use-timeline-earlier";
@@ -69,19 +71,22 @@ export async function commitTimelineReplacement(runtime: TimelineRuntime, epoch:
 /** 检查点必须在新帧写入前登记。正常追加也会推进叶节点，只按同一序号核对事件身份。 */
 export function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, headSeq, onBranchMismatch }: StartLiveOptions,
   knownStale: boolean, current: () => boolean, report: (message: string) => void, sequenceRegressed = false) {
+  const started = timelineWriter(runtime, epoch)?.started ?? displayOrder();
+  const onWriteFailure = () => { if (current()) report("Could not update local history."); };
+  const invalidateContext = (order: string) => scheduleContextInvalidation(runtime, scope, epoch, order).catch(onWriteFailure);
   let verified = false;
   let head: { event: TimelineEvent | null; stale: boolean } | undefined;
   const readHead = async (budget: HistoryReadBudget) => {
     if (head) return head;
     const event = knownStale ? null : await budget.run(() => latestTimelineEvent(scope).catch(() => null));
     head = { event, stale: knownStale || (event?.event_seq ?? 0) > headSeq };
+    // 回退会立即触发重握手，不能依赖可能被 epoch 取消的正文裁剪来保护旧上下文。
+    if (!knownStale && head.stale && current()) void invalidateContext(started);
     return head;
   };
-  const onWriteFailure = () => { if (current()) report("Could not update local history."); };
-  const invalidateContext = () => enqueueTimelinePersistence(runtime, epoch, () => invalidateTimelineSessionContext(scope)).catch(onWriteFailure);
   // 清理仅随握手排队一次，重试不能删掉握手之后收到的实时事件。
-  if (sequenceRegressed) void invalidateContext();
-  if (!knownStale) void enqueueTimelinePersistence(runtime, epoch, () => discardTimelineEventsAfter(scope, headSeq)).catch(onWriteFailure);
+  if (sequenceRegressed) void invalidateContext(started);
+  if (!knownStale) void enqueueTimelinePersistence(runtime, epoch, () => discardTimelineEventsAfter(scope, headSeq, started), true).catch(onWriteFailure);
   const register = (budget: HistoryReadBudget) => {
     let mark: TimelineBranchCheckpoint | null | undefined;
     // 等待也要在写队列内限时。旧查询迟到时不能占着队列，或改写重试的检查点。
@@ -110,7 +115,8 @@ export function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, he
       const mark = pending?.mark === undefined ? markOf(head.event ?? undefined) : pending.mark;
       if (!head.stale && mark) {
         if (mark.eventSeq > headSeq) {
-          await invalidateContext();
+          endDisplayBatch(runtime, "invalidate");
+          await invalidateContext(started);
           if (current()) onBranchMismatch();
           return false;
         }
@@ -118,7 +124,8 @@ export function branchCheck(runtime: TimelineRuntime, epoch: number, { scope, he
         const remoteId = await loader.fetchEventId(mark.eventSeq, budget);
         if (!remoteId || !current()) return false;
         if (remoteId !== mark.eventId) {
-          await invalidateContext();
+          endDisplayBatch(runtime, "invalidate");
+          await invalidateContext(displayOrder());
           if (current()) onBranchMismatch();
           return false;
         }
@@ -383,7 +390,11 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
       if ((protect || cachedHead >= (plan.startSeq ?? Infinity)) && !await verify()) return false;
       if (!loaded && plan.startSeq !== null) loaded = await loader.loadRange(plan.startSeq, plan.endSeq, budget);
       if (!loaded || !current()) return false;
-      if (!located) located = await reading.prepare({ loader, head: headSeq, mismatch: onBranchMismatch, current }, pending, stale, budget);
+      if (!located) located = await reading.prepare({ loader, head: headSeq, mismatch: () => {
+        if (!current()) return;
+        void scheduleContextInvalidation(runtime, scope, epoch, displayOrder()).catch(() => {});
+        onBranchMismatch();
+      }, current }, pending, stale, budget);
       if (!located || !current()) return false;
       if (!committed) {
         if (runtime.replacing) {
@@ -456,6 +467,7 @@ export function useTimeline({ channelRef, reportHistoryFailure, reportRecoveryFa
   }, [applyTimelineChange, disposeLoader]);
 
   const invalidateScope = useCallback((replacedSession = false) => {
+    endDisplayBatch(runtimeRef.current, "invalidate");
     forceAuthoritativeReplacementRef.current = !replacedSession;
     previewTokenRef.current++;
     if (replacedSession) reading.remember();

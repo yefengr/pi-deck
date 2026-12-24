@@ -11,8 +11,8 @@
   --pwa-model-list-floor: var(--pwa-hit-target);
   grid-template-rows: max-content minmax(var(--pwa-model-list-floor), 1fr) max-content;
 }
+.pwa-composer-model-summary { grid-row: 1; min-width: 0; }
 .pwa-composer-model-header {
-  grid-row: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -21,6 +21,16 @@
 .pwa-composer-model-header > button { width: auto; margin: 0; font-weight: var(--pwa-weight-strong); }
 .pwa-composer-model-header > .pwa-composer-manage { flex: none; margin-inline-start: auto; color: var(--pwa-accent); }
 .pwa-composer-group-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pwa-composer-model-channel {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--pwa-space-xs);
+  margin: 0;
+  padding: var(--pwa-space-2xs) var(--pwa-space-sm);
+  color: var(--pwa-secondary);
+  font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui);
+}
+.pwa-composer-model-channel > [title] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pwa-ink); }
 
 .pwa-composer-model-options {
   grid-row: 2;

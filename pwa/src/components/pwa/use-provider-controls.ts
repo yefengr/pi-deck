@@ -20,7 +20,7 @@ type Options = {
   binding?: ProviderBinding;
   live: boolean;
   saved: (choice: ProjectModelChoice, revision: string) => void;
-  updated: (snapshot: ProviderSnapshot) => void;
+  updated: (snapshot: ProviderSnapshot, operation: ProviderOperation) => void;
   apply: (selection: ProviderSelection) => Promise<ProviderBinding | undefined>;
   notify: (text: string) => void;
 };
@@ -30,21 +30,22 @@ export function channelLabel({ kind, name }: NonNullable<LaunchWireModel['channe
 }
 
 // 配置只用来补充与实际绑定一致的渠道类型，不能覆盖 Worker 返回的账号、失效状态或未选择状态。
-function routeLabel(
+function routeDisplay(
   group: ProviderSnapshot['groups'][number] | undefined,
   snapshot: ProviderSnapshot | undefined,
   model: Model | null | undefined,
   en: boolean,
   binding?: ProviderBinding,
 ) {
-  if (binding?.stale) return en ? 'Binding expired' : '绑定已失效';
-  if (model && model.provider !== 'pm') return en ? 'Unmanaged model' : '非受管模型';
+  if (binding?.stale) return { label: en ? 'Binding expired' : '绑定已失效' };
+  if (model && model.provider !== 'pm') return { label: en ? 'Unmanaged model' : '非受管模型' };
   const route = group?.routes.find((item) => item.modelId === model?.id);
   const name = route?.providerId
     ? snapshot?.providers.find((item) => item.id === route.providerId)?.name
     : snapshot?.codexAccounts.find((item) => item.id === route?.accountId)?.name;
-  if (!route || !name || (binding && name !== binding.channel)) return binding?.channel;
-  return channelLabel({ kind: route.providerId ? 'api_key' : 'codex', name }, en);
+  if (!route || !name || (binding && name !== binding.channel)) return { label: binding?.channel };
+  const kind = route.providerId ? 'api_key' as const : 'codex' as const;
+  return { label: channelLabel({ kind, name }, en), kind };
 }
 
 export function useProviderControls({ scope, project, client, model, binding, live, saved, updated, apply, notify }: Options) {
@@ -76,7 +77,7 @@ export function useProviderControls({ scope, project, client, model, binding, li
   }, [request, unavailable]);
   async function execute(op: ProviderOperation) {
     const result = await request(op);
-    if (op.kind !== 'read' && 'snapshot' in result) updated(result.snapshot);
+    if (op.kind !== 'read' && 'snapshot' in result) updated(result.snapshot, op);
     return result;
   }
   async function saveDefault(choice: ProjectModelChoice, revision: string) {
@@ -97,7 +98,7 @@ export function useProviderControls({ scope, project, client, model, binding, li
     const actual = await apply(selection);
     const group = snapshot?.groups.find((item) => item.id === selection.groupId);
     const name = actual?.groupName ?? group?.name;
-    const channel = routeLabel(group, snapshot, model, en, actual);
+    const channel = routeDisplay(group, snapshot, model, en, actual).label;
     notify(
       [en ? `Applied ${name ?? 'group'}` : name ? `已应用「${name}」` : '已应用分组', channel]
         .filter(Boolean)
@@ -105,6 +106,6 @@ export function useProviderControls({ scope, project, client, model, binding, li
     );
   }
   const current = snapshot?.groups.find((item) => item.id === binding?.groupId);
-  const channel = live && binding ? routeLabel(current, snapshot, model, en, binding) : undefined;
-  return { scope, read, select, execute, unavailable, binding, channel, saveDefault };
+  const route = live && binding ? routeDisplay(current, snapshot, model, en, binding) : undefined;
+  return { scope, read, select, execute, unavailable, binding, channel: route?.label, channelKind: route?.kind, saveDefault };
 }

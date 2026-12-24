@@ -16,7 +16,8 @@ import { makePwaDeviceId, makePwaEndpointId, openPwaDatabase } from "@/lib/pwa/d
 import { previewTextSize, resetTextSizeStateForTest, type PwaTextSize } from "@/lib/ui/text-size";
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
 import { toStoredKey } from "@/lib/pwa/runtime";
-import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
+import { displayOrder } from '@/lib/pwa/display-snapshot';
+import { makeTimelineScopeId, mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { prepareScene, renderScene, type SceneLayout } from "./scenes";
 import { DEMO_BASE_MS } from "./shared/demo-data";
 
@@ -421,7 +422,18 @@ async function seedWorkspace({ history = true, offlineSlot, worktree, failHistor
     if (statusOnly) {
       const scope = { deviceId: DEVICE, endpointId: OFFLINE_SLOT.slot_id, sessionId: OFFLINE_SLOT.session_id, leafId: null };
       await saveTimelineSessionDetails(scope, { name: STOPPED_TITLE, model: MODELS[0].name, thinking: "medium" });
-      await saveTimelineSessionDetails(scope, { lastStatus: { context: STATUS.context, usage: STATUS.usage, branch: STATUS.branch, updatedAt: DEMO_BASE_MS } });
+      const projectId = OFFLINE_SLOT.project_id;
+      const groupId = '45454545-4545-4545-8545-454545454545';
+      const id = '67676767-6767-4767-8767-676767676767';
+      const batch = displayOrder(DEMO_BASE_MS);
+      await db.sessions.update(makeTimelineScopeId(scope), {
+        lastStatus: { context: STATUS.context, usage: STATUS.usage, branch: STATUS.branch, updatedAt: DEMO_BASE_MS,
+          extensions: [{ label: '检查进度', text: '3 / 5' }] },
+        modelDisplay: { projectId, modelId: MODELS[0].id, provider: 'pm', channelKind: 'api_key',
+          binding: { groupId, groupName: '日常开发', channel: '演示线路', imageAccount: '插画工作室', stale: false } },
+        quotaSnapshot: { projectId, groupId, batch, rows: [{ id, order: displayOrder(DEMO_BASE_MS), successBatch: batch,
+          entry: { id, name: '演示线路', value: { kind: 'deepseek', balances: [{ currency: 'CNY', balance: 68.5 }] } } }] },
+      });
     } else await saveHistory(OFFLINE_SLOT.session_id, STOPPED_AT, STOPPED_TITLE, STOPPED_REPLY, OFFLINE_SLOT.slot_id);
   }
   if (!history) return;

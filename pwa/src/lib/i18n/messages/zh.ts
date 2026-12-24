@@ -418,7 +418,7 @@ export const zh: Messages = {
     thinkingLevelsUnconfirmed: "尚未确认可用的思考级别。",
     currentThinkingLevel: "当前思考级别",
     thinkingLevelValue: (level) => `思考级别：${level}`,
-    modelChipLabel: (model, level) => `模型与思考设置，当前 ${model}${level === null ? "" : `，思考级别 ${level}`}`,
+    modelChipLabel: (model, level, channel) => `模型与思考设置，当前 ${model}${level === null ? "" : `，思考级别 ${level}`}${channel ? `，渠道 ${channel}` : ""}`,
     compactContext: "压缩上下文",
     reloadSession: "重载会话资源",
     builtIn: "内置命令",

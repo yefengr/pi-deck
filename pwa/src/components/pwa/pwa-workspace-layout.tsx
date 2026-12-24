@@ -24,7 +24,8 @@ import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { SidebarToggle } from "./sidebar-toggle";
 import { hasKeyboardOverlay, isKeyboardInput, workspaceShortcut } from "@/lib/pwa/keyboard-shortcuts";
 import { useSessionStatusCardPreference } from "@/lib/pwa/session-status-card-preference";
-import { SessionStatusCard, sessionContextGauge, useStatusDisclosure, type SessionStatusProps, type StatusCardMotion } from "./session-status";
+import { SessionStatusCard, hasStatusContent, sessionContextGauge, statusQuotaInput, useStatusDisclosure, type SessionStatusProps, type StatusCardMotion } from "./session-status";
+import { useProviderQuota, type ProviderQuotaView } from "./provider-quota";
 import { SessionStatusDrawer } from "./session-status-drawer";
 import { useSessionStatusSpace } from "./use-session-status-space";
 import { swipeBlocked, SWIPE_EDGE_EXCLUSION_PX } from "./swipe-guards";
@@ -119,8 +120,10 @@ export function PwaWorkspaceLayout({
   const showDesktopStatus = showSessionStatusCard && (!chatMode || !useStatusDrawer);
   const desktopStatus = showDesktopStatus ? sessionStatus : undefined;
   const reserveEmptyStatus = showDesktopStatus && chatMode && !desktopStatus;
-  const canPresentStatus = useCallback(() => allowWideStatusDrawer || window.matchMedia(statusDrawerQuery).matches, [allowWideStatusDrawer, statusDrawerQuery]);
-  const showStatusEntry = Boolean(sessionStatus) && (allowWideStatusDrawer || useStatusDrawer);
+  const [cardVisible, setCardVisible] = useState(false);
+  const statusOwner = sessionStatus?.quotaOwner ?? sessionStatus?.identity;
+  const statusAllowed = useRef(false);
+  const canPresentStatus = useCallback(() => statusAllowed.current && (allowWideStatusDrawer || window.matchMedia(statusDrawerQuery).matches), [allowWideStatusDrawer, statusDrawerQuery]);
   const statusGauge = sessionContextGauge(sessionStatus);
   const [statusOpen, setStatusOpen] = useState(false);
   const [statusMounted, setStatusMounted] = useState(false);
@@ -153,16 +156,35 @@ export function PwaWorkspaceLayout({
   }, [statusMounted, onOpenSettings, closeBackgroundOverlay, closeStatus]);
   useSessionStatusSpace(mainElement, !chatMode && !readerSplit && Boolean(desktopStatus));
   const openStatus = useCallback(() => {
+    if (!canPresentStatus()) return;
     if (statusPresentFrameRef.current !== null) {
       cancelAnimationFrame(statusPresentFrameRef.current);
       statusPresentFrameRef.current = null;
     }
     setStatusMounted(true);
     setStatusOpen(true);
-  }, []);
+  }, [canPresentStatus]);
   const statusDrag = useNavigationDrag({ rootRef, mainElement, sheetOpen: statusOpen, setSheetOpen: setStatusOpen, openNavigation: openStatus, selector: ".pwa-session-status-drawer", triggerSelector: ".pwa-session-status-trigger", side: "right" });
+  const quotaVisible = !settingsRoute.open && ((cardVisible && Boolean(desktopStatus) && !readerSplit) || (statusOpen && statusDrag.gesture === null));
+  const quota = useProviderQuota(statusQuotaInput(sessionStatus), quotaVisible);
+  const readable = hasStatusContent(sessionStatus, quota);
+  const inDrawer = allowWideStatusDrawer || useStatusDrawer;
+  const showStatusEntry = readable && inDrawer;
+  useLayoutEffect(() => { statusAllowed.current = showStatusEntry && !settingsRoute.open && !transitioning; }, [showStatusEntry, settingsRoute.open, transitioning]);
+
+  // 慢读仅延续同一目标已打开的展示，不据此重新订阅或开放入口。
+  const [lastOpen, setLastOpen] = useState<{ owner: string; status: SessionStatusProps; rows: ProviderQuotaView["rows"] }>();
+  const retaining = statusOpen && lastOpen && lastOpen.owner === statusOwner && !readable
+    && sessionStatus?.view.kind === "loading" && !sessionStatus.preview && !sessionStatus.saved;
+  const drawerStatus = retaining ? lastOpen.status : sessionStatus;
+  const drawerQuota = retaining ? { ...quota, active: false, rows: lastOpen.rows } : quota;
+  if (statusOpen && statusOwner && sessionStatus && readable && (lastOpen?.status !== sessionStatus || lastOpen.rows !== quota.rows)) {
+    setLastOpen({ owner: statusOwner, status: sessionStatus, rows: quota.rows });
+  } else if (lastOpen && !retaining && (!statusOpen || !readable || lastOpen.owner !== statusOwner)) setLastOpen(undefined);
+  if (statusOpen && (settingsRoute.open || !inDrawer || (!readable && !retaining))) setStatusOpen(false);
+
   const presentStatus = useCallback(() => {
-    if (!sessionStatus || !canPresentStatus() || settingsRoute.open || transitioning || sheetOpen || statusMounted || statusPresentFrameRef.current !== null || (mainElement && swipeBlocked(mainElement))) return;
+    if (!showStatusEntry || !canPresentStatus() || settingsRoute.open || transitioning || sheetOpen || statusMounted || statusPresentFrameRef.current !== null || (mainElement && swipeBlocked(mainElement))) return;
     flushSync(() => setStatusMounted(true));
     statusPresentFrameRef.current = requestAnimationFrame(() => {
       if (!canPresentStatus()) {
@@ -172,7 +194,7 @@ export function PwaWorkspaceLayout({
       statusPresentFrameRef.current = null;
       setStatusOpen(true);
     });
-  }, [sessionStatus, settingsRoute.open, transitioning, sheetOpen, statusMounted, mainElement, cancelPendingStatus, canPresentStatus]);
+  }, [showStatusEntry, settingsRoute.open, transitioning, sheetOpen, statusMounted, mainElement, cancelPendingStatus, canPresentStatus]);
   useEffect(() => () => {
     if (statusPresentFrameRef.current !== null) cancelAnimationFrame(statusPresentFrameRef.current);
   }, []);
@@ -182,15 +204,10 @@ export function PwaWorkspaceLayout({
     mainElement.addEventListener("pointerdown", down, true);
     return () => mainElement.removeEventListener("pointerdown", down, true);
   }, [mainElement]);
-  useSwipe(mainElement, { direction: "left", enabled: Boolean(sessionStatus) && !settingsRoute.open && !transitioning && (!statusOpen || statusDrag.gesture === "dragging"), onSwipe: () => { if (!statusBlockedRef.current) presentStatus(); }, canSwipe: () => !statusBlockedRef.current && (!sheetOpen || Boolean(rootRef.current?.querySelector('.pwa-session-sheet[data-swipe-drag]'))) && statusDrag.canSwipe(), drag: statusDrag.drag });
+  useSwipe(mainElement, { direction: "left", enabled: showStatusEntry && !settingsRoute.open && !transitioning && (!statusOpen || statusDrag.gesture === "dragging"), onSwipe: () => { if (!statusBlockedRef.current) presentStatus(); }, canSwipe: () => !statusBlockedRef.current && (!sheetOpen || Boolean(rootRef.current?.querySelector('.pwa-session-sheet[data-swipe-drag]'))) && statusDrag.canSwipe(), drag: statusDrag.drag });
   useLayoutEffect(() => {
     if (settingsRoute.open || !showStatusEntry || transitioning || sheetOpen) cancelPendingStatus();
   }, [settingsRoute.open, showStatusEntry, transitioning, sheetOpen, cancelPendingStatus]);
-  const [statusContext, setStatusContext] = useState({ settingsOpen: settingsRoute.open, available: showStatusEntry });
-  if (statusContext.settingsOpen !== settingsRoute.open || statusContext.available !== showStatusEntry) {
-    setStatusContext({ settingsOpen: settingsRoute.open, available: showStatusEntry });
-    if (settingsRoute.open || !showStatusEntry) setStatusOpen(false);
-  }
   const openNavigation = useCallback((origin: HTMLElement | null) => {
     if (statusMounted) return;
     setSheetFocusOrigin(origin);
@@ -418,12 +435,12 @@ export function PwaWorkspaceLayout({
           {operationNotifications}
         </div>
         <div className="pwa-workspace-body"><div className="pwa-workspace-column"><ReaderLayoutContext.Provider value={readerLayout}>{children}</ReaderLayoutContext.Provider></div></div>
-        <SessionStatusCard status={desktopStatus} reserveEmpty={reserveEmptyStatus} motion={statusMotion} yielding={readerSplit} disclosure={statusDisclosure} />
+        <SessionStatusCard status={desktopStatus} reserveEmpty={reserveEmptyStatus} motion={statusMotion} yielding={readerSplit} disclosure={statusDisclosure} quota={quota} onVisibleChange={setCardVisible} />
       </main>
       {readerSplit ? <div className="pwa-reader-resizer" role="separator" aria-label={t.navigation.resizeReader} aria-orientation="vertical" aria-controls="pwa-reader-dock" aria-valuemin={READER_MIN_WIDTH} aria-valuemax={readerWidth.cap} aria-valuenow={readerWidth.width} tabIndex={readerWidth.enabled ? 0 : -1} data-resizable={readerWidth.enabled || undefined} onPointerDown={readerWidth.onPointerDown} onKeyDown={readerWidth.onKeyDown} onDoubleClick={readerWidth.onDoubleClick} /> : null}
       <div id="pwa-reader-dock" ref={setReaderTarget} className="pwa-reader-dock" hidden={!readerActive || !readerWidth.split} />
     </div>
-    {statusMounted ? <SessionStatusDrawer {...(sessionStatus ?? { view: undefined })} disclosure={statusDisclosure} opened={Boolean(sessionStatus) && (statusOpen || statusDrag.gesture === "dragging")} gesture={statusDrag.gesture} onClose={() => closeBackgroundOverlay(closeStatus)} onExitTransitionEnd={() => {
+    {statusMounted ? <SessionStatusDrawer {...(drawerStatus ?? { view: undefined })} quota={drawerQuota} disclosure={statusDisclosure} opened={Boolean(drawerStatus) && (statusOpen || statusDrag.gesture === "dragging")} gesture={statusDrag.gesture} onClose={() => closeBackgroundOverlay(closeStatus)} onExitTransitionEnd={() => {
       if (statusOpen) return;
       statusDrag.onExitTransitionEnd();
       releaseStatus();

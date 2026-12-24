@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MessageComposer } from "./message-composer";
+import { zh } from "@/lib/i18n/messages/zh";
+import { MessageComposer, ReadOnlyComposer } from "./message-composer";
 import { PwaUiProvider } from "./pwa-ui-provider";
 
 const commonProps = {
@@ -169,4 +170,27 @@ test("keeps the live model settings label without claiming an unknown thinking l
   const chip = button(renderComposer({ commandCurrentModelFallback: "Atlas Pro", commandThinking: null }), label);
   expect(chip).toContain(`title="${label}"`);
   expect(chip).not.toContain("pwa-composer-model-thinking");
+});
+
+test("puts the display channel in the recovery chip's exact accessible name and title without changing its content or send gate", () => {
+  const html = renderComposer({ draft: "Keep this draft", sendReady: false, commandCurrentModelFallback: "Catalog model", commandButtonPresentation: { modelName: "Saved model", thinking: "high" }, displayChannel: "Confirmed route" });
+  const label = "Model and thinking settings, current Saved model, thinking level high, channel Confirmed route";
+  const chip = button(html, label);
+  expect(chip).toContain(`title="${label}"`);
+  expect(chip.split(">").slice(1).join(">")).toBe('<span class="pwa-composer-model-name">Saved model</span></button>');
+  expect(button(html, "Send message")).toContain('disabled=""');
+  expect(zh.commands.modelChipLabel("已确认模型", "high", "已确认线路")).toBe("模型与思考设置，当前 已确认模型，思考级别 high，渠道 已确认线路");
+});
+
+test.each([
+  { thinking: "medium", level: ", thinking level medium", visibleLevel: '<span class="pwa-composer-model-thinking" aria-hidden="true"> · medium</span>' },
+  { thinking: null, level: "", visibleLevel: "" },
+] as const)("keeps the read-only chip disabled and adds channel only to its complete name (thinking=$thinking)", ({ thinking, level, visibleLevel }) => {
+  const html = renderToStaticMarkup(<PwaUiProvider><ReadOnlyComposer notice="Offline history" modelName="Saved model" thinking={thinking} displayChannel="Saved route" /></PwaUiProvider>);
+  const label = `Model and thinking settings, current Saved model${level}, channel Saved route`;
+  const chip = button(html, label);
+  expect(chip).toContain(`title="${label}"`);
+  expect(chip).toContain('disabled=""');
+  expect(chip.split(">").slice(1).join(">")).toBe(`<span class="pwa-composer-model-name">Saved model</span>${visibleLevel}</button>`);
+  expect(button(html, "Send message")).toContain('disabled=""');
 });

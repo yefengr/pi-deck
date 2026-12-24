@@ -52,6 +52,7 @@ type HistoryConversationProps = Pick<React.ComponentProps<typeof MessageList>, "
   /** 该 Pi 最后已知的模型与思考级别，只读输入区按在线样式显示。 */
   modelName: string | null;
   thinking: ThinkingLevel | null;
+  displayChannel?: string;
   footer?: ReactNode;
 };
 
@@ -70,13 +71,13 @@ export function TimelineWorkspace(props: { timeline: ReactNode; footer: ReactNod
     {props.timeline}
     <div className="pwa-chat-footer">{props.footer}</div>
   </>;
-  const { onWithdrawMessage, withdrawDisabled, fileSourceCurrent, timelineKey, initialBudget, cachedPreview, sourceKey, entry, onReadingChange, items, resolvePosition, earlierAttempt, hasEarlier, loadingEarlier, loadEarlierFailed, retryHistory, onLoadEarlier, loading, viewport, modelName, thinking, footer } = props;
+  const { onWithdrawMessage, withdrawDisabled, fileSourceCurrent, timelineKey, initialBudget, cachedPreview, sourceKey, entry, onReadingChange, items, resolvePosition, earlierAttempt, hasEarlier, loadingEarlier, loadEarlierFailed, retryHistory, onLoadEarlier, loading, viewport, modelName, thinking, displayChannel, footer } = props;
   const following = viewport.followingOutput;
   return <>
     <MessageList timelineKey={timelineKey} coldMessage={props.coldMessage} immediateWorking={props.immediateWorking} fileSourceCurrent={fileSourceCurrent} onWithdrawMessage={onWithdrawMessage} withdrawDisabled={withdrawDisabled} initialBudget={initialBudget} cachedPreview={cachedPreview} sourceKey={sourceKey} entry={entry} onReadingChange={onReadingChange} items={items} projectionItems={projection} resolvePosition={resolvePosition} earlierAttempt={earlierAttempt} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={onLoadEarlier} loadEarlierFailed={loadEarlierFailed} autoLoadEarlier={!following} earlierLocal gapBefore={gapBefore} topNotice={!hasEarlier && missingStart ? t.timeline.earlierNotSaved : null} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive={false} loading={loading || skeletonVisible} skeletonVisible={skeletonVisible} />
     <div className="pwa-chat-footer">
       <PwaMessageActions show={viewport.latestEntryVisible || !!retryHistory} showRetry={!!retryHistory} showLatest={viewport.latestEntryVisible} unreadOutput={0} onRetry={() => retryHistory?.()} onLatest={viewport.showLatest} />
-      {footer === undefined ? <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} /> : footer}
+      {footer === undefined ? <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={modelName} thinking={thinking} displayChannel={displayChannel} /> : footer}
     </div>
   </>;
 }

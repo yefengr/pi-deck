@@ -29,7 +29,7 @@ import type {
 } from "@pi-deck/protocol/control";
 import { identitySchema, tokenSchema, uuidSchema } from "@pi-deck/protocol/outer";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import { ProviderQuotaSubscription, type ProviderQuotaHandle } from "./provider-quota-subscription";
+import { ProviderQuotaSubscription, QuotaTransportDisconnected, type ProviderQuotaHandle } from "./provider-quota-subscription";
 
 /** 单次控制请求的等待上限；超时只表示结果未知，调用方应通过 operation ledger 查询。 */
 export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
@@ -255,6 +255,9 @@ export class ControlClient {
     assertUuid(projectId, "projectId");
     assertUuid(groupId, "groupId");
     if (this.closed) throw new ControlClientError("closed", "control client is closed");
+    const close = () => {
+      if (this.quotaSubscriptions.delete(subscription)) subscription.close();
+    };
     const subscription = new ProviderQuotaSubscription(projectId, groupId, async (operation, signal) => {
       const response = await this.send({
         type: "provider_manage",
@@ -266,21 +269,21 @@ export class ControlClient {
       }, "provider_manage_result", signal);
       if (response.status === "ok") return;
       const error = new ControlResponseError(response.error.code, "quota operation failed");
-      if (operation.action === "refresh" && (error.code === "unauthorized" || error.code === "not_found" || error.code === "stale")) {
+      if (operation.action === "refresh" && (error.code === "unauthorized" || error.code === "project_unavailable" || error.code === "not_found" || error.code === "stale")) {
         if (!signal?.aborted) subscription.invalidate(error);
       }
       throw error;
-    }, onUpdate, onError);
+    }, update => {
+      if (update.kind === "closed") close();
+      onUpdate(update);
+    }, error => {
+      if (!(error instanceof QuotaTransportDisconnected)) close();
+      onError(error);
+    });
     this.quotaSubscriptions.add(subscription);
     if (this.relay.state === "open") subscription.connect();
-    else onError(new ControlClientError("offline", "relay is not open"));
-    return {
-      refresh: () => subscription.refresh(),
-      close: () => {
-        if (!this.quotaSubscriptions.delete(subscription)) return;
-        subscription.close();
-      },
-    };
+    else onError(new QuotaTransportDisconnected());
+    return { refresh: () => subscription.refresh(), close };
   }
 
   async inspectProjectLaunch(projectId: string, provider_selection?: import("@pi-deck/protocol/control").ProviderSelection,

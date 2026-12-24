@@ -415,7 +415,7 @@ export const en = {
     thinkingLevelsUnconfirmed: "Available thinking levels not confirmed.",
     currentThinkingLevel: "Current thinking level",
     thinkingLevelValue: (level: string) => `Thinking level: ${level}`,
-    modelChipLabel: (model: string, level: string | null) => `Model and thinking settings, current ${model}${level === null ? "" : `, thinking level ${level}`}`,
+    modelChipLabel: (model: string, level: string | null, channel?: string) => `Model and thinking settings, current ${model}${level === null ? "" : `, thinking level ${level}`}${channel ? `, channel ${channel}` : ""}`,
     compactContext: "Compact context",
     reloadSession: "Reload session resources",
     builtIn: "Built-in commands",

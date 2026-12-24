@@ -201,6 +201,42 @@ test.each(["/provider", "/provider list", "/provider group"])("sends %s as ordin
   } finally { await screen.unmount(); }
 });
 
+test.each([1280, 390])("shows a read-only display channel without changing model selection at %ipx", async width => {
+  await page.viewport(width, 900);
+  const onSetModel = vi.fn();
+  const other = { ...model, id: "older-model", name: "Saved model" };
+  const screen = await renderPwa(<ContractComposer overrides={{
+    commandModels: [model, other], commandButtonPresentation: { modelName: other.name, thinking: "high" },
+    displayChannel: "Confirmed route", onSetModel,
+  }} />);
+  try {
+    const label = "Model and thinking settings, current Saved model, thinking level high, channel Confirmed route";
+    const trigger = screen.getByRole("button", { name: label, exact: true });
+    await expect.element(trigger).toHaveAttribute("title", label);
+    expect(trigger.element().textContent).toBe(other.name);
+    const channel = screen.getByText("Confirmed route", { exact: true });
+    await expect.element(channel).not.toBeInTheDocument();
+    await trigger.click();
+    const menu = screen.getByRole("region", { name: "Model and thinking", exact: true });
+    await expect.element(menu.getByText("Channel", { exact: true })).toBeVisible();
+    await expect.element(channel).toBeVisible();
+    expect(channel.element().closest("button, [data-composer-panel-item]")).toBeNull();
+    const modelToggle = menu.getByRole("button", { name: `Change model · ${model.name}`, exact: true });
+    await modelToggle.click();
+    await expect.element(channel).not.toBeInTheDocument();
+    const choices = menu.getByRole("group", { name: "Change model", exact: true });
+    await expect.element(choices.getByRole("button", { name: /Claude Sonnet 4/ })).toHaveAttribute("aria-pressed", "true");
+    await expect.element(choices.getByRole("button", { name: /Saved model/ })).toHaveAttribute("aria-pressed", "false");
+    await menu.getByRole("button", { name: "Collapse model list", exact: true }).click();
+    await expect.element(modelToggle).toHaveFocus();
+    await expect.element(channel).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+    expect(onSetModel).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); await page.viewport(1280, 900); }
+});
+
 test.each([1280, 390])("shares four mutually exclusive overlays with the inline panel inside the card at %ipx", async width => {
   await page.viewport(width, 900);
   const screen = await renderPwa(<ContractComposer />);

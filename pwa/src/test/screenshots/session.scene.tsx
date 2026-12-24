@@ -765,7 +765,7 @@ sceneTest(MOBILE, "电脑断线后从状态抽屉查看最近确认信息", asyn
   await expect.element(drawer.getByText(getMessages().sessionStatus.disconnected)).not.toBeInTheDocument();
   await expect.element(drawer.getByText("42.0%")).toBeVisible();
   await expect.element(drawer.getByText("Atlas Pro")).toBeVisible();
-  expect(drawer.element().textContent).not.toContain("12 项测试通过");
+  await expect.element(drawer.getByText("12 项测试通过")).toBeVisible();
   expect(drawer.element().querySelector("time")?.textContent).toMatch(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
   expect(sessionStarts(relay)).toEqual([]);
   await captureScene("mobile-computer-disconnected-status", { settleSelector: ".pwa-session-status-drawer" });
@@ -778,6 +778,7 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, `${layout} �
   const status = layout === DESKTOP ? page.getByRole("complementary", { name: "会话状态", exact: true }) : page.getByRole("dialog", { name: "会话状态", exact: true });
   await expect.element(status.getByText("42.0%")).toBeVisible();
   await expect.element(status.getByText("Atlas Pro")).toBeVisible();
+  for (const name of ['API Key · 演示线路', '插画工作室', '68.50 CNY', '3 / 5']) await expect.element(status.getByText(name, { exact: true })).toBeVisible();
   await expect.element(status.getByText("fix/session-timeout")).toBeVisible();
   expect(status.element().querySelector("time")?.textContent).toMatch(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
   expect(sessionStarts(relay)).toEqual([]);

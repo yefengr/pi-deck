@@ -355,6 +355,38 @@ test("desktop card subscribes only in the visible lane and reopens after setting
   await expect.poll(() => subscribe.mock.calls.map(([group]) => group)).toEqual([quotaGroupId, quotaGroupId]);
 });
 
+test("split reader and drawer reuse visible results without overlapping subscriptions", async () => {
+  await page.viewport(1600, 900);
+  const entry = quotaEntry("Shared balance");
+  let live = 0;
+  let peak = 0;
+  const subscribe = vi.fn<NonNullable<SessionStatusProps["quotaSource"]>["subscribe"]>((_group, update) => {
+    peak = Math.max(peak, ++live);
+    update({ kind: "reset", ids: [entry.id] });
+    if (subscribe.mock.calls.length === 1) update({ kind: "item", entry, refreshing: false });
+    return { close() { live--; }, async refresh() {} };
+  });
+  const screen = await renderLayout({ chatMode: true, toggleReader: true, quotaSource: { scope: "session", subscribe } });
+  const toggle = screen.getByRole("button", { name: "Toggle split reader" });
+  const drawer = page.getByRole("dialog", { name: "Session status" });
+  for (let i = 0; i < 2; i++) {
+    await expect.element(screen.getByText("Shared balance")).toBeVisible();
+    await expect.poll(() => live).toBe(1);
+    await toggle.click();
+    await expect.poll(() => live).toBe(0);
+    await screen.getByRole("button", { name: "Session status", exact: true }).click();
+    await expect.poll(() => live).toBe(1);
+    await expect.element(drawer.getByText("Shared balance")).toBeVisible();
+    await drawer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(() => live).toBe(0);
+    await expect.element(drawer).not.toBeInTheDocument();
+    await toggle.click();
+  }
+  await expect.poll(() => live).toBe(1);
+  expect(subscribe).toHaveBeenCalledTimes(5);
+  expect(peak).toBe(1);
+});
+
 test("drawer preserves displayed quotas through exit and drops quota updates after close", async () => {
   await page.viewport(390, 700);
   const entry = quotaEntry("Current account");
@@ -450,7 +482,7 @@ test("all view kinds keep the same named card shell and lane while stale live va
       expect(card.textContent).not.toContain("1.2M");
       expect(card.textContent).not.toContain("$0.000");
       expect(card.querySelector('[role="status"]')).toBeNull();
-      expect(card.textContent).toBe("Status exampleOffice");
+      expect(card.textContent).toBe("");
       const box = card.getBoundingClientRect();
       expect([box.left, box.top, box.width].map(Math.round)).toEqual([shellBox.left, shellBox.top, shellBox.width].map(Math.round));
       await expectLane(true);
@@ -463,19 +495,18 @@ test("all view kinds keep the same named card shell and lane while stale live va
 test.each([
   ["loading", "offline"],
   ["offline", "loading"],
-] as const)("switches from %s to %s without drawing lifecycle copy or losing the known identity", async (from, to) => {
+] as const)("switches from %s to %s without drawing lifecycle copy or duplicating the title", async (from, to) => {
   await page.viewport(1600, 900);
   const fixture = (statusView: SessionStatusView) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout statusView={statusView} /></PwaAppShell></PwaUiProvider>;
   const screen = await render(fixture({ kind: from }));
   await expectLane(true);
   layoutElement(".pwa-root").style.setProperty("--pwa-duration-fade", "1s");
   const card = layoutElement(".pwa-session-status-card");
-  const name = card.querySelector(".pwa-session-status-name");
-  expect(name?.textContent).toBe(status.title);
+  expect(card.textContent).toBe("");
   await screen.rerender(fixture({ kind: to }));
-  expect(card.querySelector(".pwa-session-status-name")).toBe(name);
+  expect(layoutElement(".pwa-session-status-card")).toBe(card);
   expect(card.querySelector('[role="status"]')).toBeNull();
-  expect(card.textContent).toBe(`${status.title}${status.deviceName}`);
+  expect(card.textContent).toBe("");
   await expectLane(true);
 });
 
@@ -577,9 +608,47 @@ test.each([true, false])("wide desktop restores the card preference %s after spl
   else await expect.element(entry).toHaveAttribute("aria-description", "Used 42.0%");
 });
 
+test("empty status has neither a trigger nor a swipe-open path", async () => {
+  await page.viewport(390, 700);
+  await enableTouch();
+  const screen = await renderLayout({ chatMode: true, statusView: { kind: "offline" }, savedStatus: {} });
+  await expect.element(screen.getByRole("button", { name: "Session status" })).not.toBeInTheDocument();
+  await touch("touchStart", [{ x: 300, y: 350, id: 1 }]);
+  for (const x of [285, 70]) {
+    await touch("touchMove", [{ x, y: 350, id: 1 }]);
+    await new Promise(requestAnimationFrame);
+    expect(document.querySelector(".pwa-session-status-drawer")).toBeNull();
+  }
+  await touchReleaseAtRest();
+  await new Promise(requestAnimationFrame);
+  expect(document.querySelector(".pwa-session-status-drawer")).toBeNull();
+  expect(window.history.state?.piDeckSessionStatus).toBeUndefined();
+});
+
+test("open drawer keeps the same session during a slow reconnect but releases on confirmed empty or replacement", async () => {
+  await page.viewport(390, 700);
+  const fixture = (statusView: SessionStatusView, identity = "A") => <PwaUiProvider><PwaAppShell runtimeNotice={null}>
+    <Layout chatMode statusView={statusView} identity={identity} />
+  </PwaAppShell></PwaUiProvider>;
+  const screen = await render(fixture(view));
+  const trigger = screen.getByRole("button", { name: "Session status" });
+  const drawer = page.getByRole("dialog", { name: "Session status" });
+  for (const target of ["A", "B"]) {
+    await screen.rerender(fixture(view));
+    await trigger.click();
+    await expect.element(drawer.getByText("42.0%")).toBeVisible();
+    await screen.rerender(fixture({ kind: "loading" }));
+    await expect.element(drawer.getByText("42.0%")).toBeVisible();
+    await screen.rerender(fixture({ kind: target === "A" ? "offline" : "loading" }, target));
+    expect(document.body.textContent).not.toContain("42.0%");
+    await expect.element(drawer).not.toBeInTheDocument();
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
+  }
+});
+
 test("narrow desktop offers an icon-only status entry when occupancy is unknown", async () => {
   await page.viewport(1100, 900);
-  const screen = await renderLayout({ chatMode: true, statusView: { kind: "offline" } });
+  const screen = await renderLayout({ chatMode: true, statusView: { kind: "offline" }, savedStatus: { model: "Recorded model" } });
   const entry = screen.getByRole("button", { name: "Session status", exact: true });
   await expect.element(entry).toBeVisible();
   expect(entry.element().textContent).toBe("");
@@ -587,7 +656,8 @@ test("narrow desktop offers an icon-only status entry when occupancy is unknown"
   expect(entry.element().querySelector(".pwa-session-status-pie-fill")).toBeNull();
   await entry.click();
   const drawer = page.getByRole("dialog", { name: "Session status", exact: true });
-  await expect.element(drawer.getByText("Status example")).toBeVisible();
+  await expect.element(drawer.getByText("Recorded model")).toBeVisible();
+  await expect.element(drawer.getByText("Status example")).not.toBeInTheDocument();
   await expect.element(drawer.getByText("Session is offline.")).not.toBeInTheDocument();
 });
 

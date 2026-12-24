@@ -166,14 +166,52 @@ test("只保存有效的首份与持久字段变更；同值的新订阅仍有�
   expect(controller.isLive(connection.origin, controller.getSnapshot())).toBe(true);
   const extension = { key: "status", label: "test", text: "extension only" };
   receive({ ...first, in_reply_to: undefined, status: { ...status, extensions: [extension] } });
-  expect(persist.mock.calls).toEqual([[status, 100]]);
+  const extended = { ...status, extensions: [extension] };
+  receive({ ...first, in_reply_to: undefined, status: { ...extended, extensions: [{ ...extension, key: "another-key" }] } });
+  expect(persist.mock.calls).toEqual([[status, 100], [extended, 100]]);
   vi.setSystemTime(200);
   const changed = { ...status, branch: "other-branch" };
   receive({ ...first, in_reply_to: undefined, status: changed });
   controller.start(connection);
   vi.setSystemTime(300);
   receive({ ...snapshot(frames.at(-1)!.id), status: changed });
-  expect(persist.mock.calls).toEqual([[status, 100], [changed, 200], [changed, 300]]);
+  expect(persist.mock.calls).toEqual([[status, 100], [extended, 100], [changed, 200], [changed, 300]]);
+});
+
+test("仅绑定变化也保存；状态实时投影与持久化共同排除敏感文本", () => {
+  const persist = vi.fn();
+  const { controller, snapshot, receive } = setup(persist);
+  const first = snapshot();
+  receive(first);
+  const provider_binding = { groupId: "g", stale: false, channel: "first" };
+  const extension = { key: "k", text: "3 / 5", label: "/compact" };
+  const changed = { ...status, branch: "feat/chat", extensions: [extension], provider_binding };
+  for (const channel of ["first", "second", "second"]) {
+    receive({ ...first, in_reply_to: undefined, status: { ...changed,
+      extensions: [extension, { ...extension, text: "token: /Users/owner/secret" }],
+      provider_binding: { ...provider_binding, imageAccount: "password=redacted", channel } } });
+  }
+  const expected = { ...changed, provider_binding: { ...provider_binding, channel: "second" } };
+  expect(persist.mock.calls).toEqual([[status, 0], [changed, 0], [expected, 0]]);
+  expect(controller.getSnapshot()).toEqual({ kind: "ready", status: expected, updatedAt: 0 });
+});
+
+test("保存未确认时合并同值，失败后再报可重试；A→B→A 不丢末次 A", async () => {
+  const save = Promise.withResolvers<boolean>();
+  const persist = vi.fn().mockReturnValueOnce(save.promise).mockResolvedValue(true);
+  const { snapshot, receive } = setup(persist);
+  const first = snapshot();
+  const push = { ...first, in_reply_to: undefined };
+  receive(first); receive(push);
+  expect(persist).toHaveBeenCalledTimes(1);
+  save.resolve(false);
+  await save.promise;
+  receive(push);
+  await Promise.resolve();
+  receive(push);
+  receive({ ...push, status: { ...status, branch: null } });
+  receive(push);
+  expect(persist.mock.calls.map(([saved]) => saved.branch)).toEqual(["synthetic", "synthetic", null, "synthetic"]);
 });
 
 test("工具详情与状态共用心跳，pong 按发送时刻续租且仍交工具详情消费", () => {

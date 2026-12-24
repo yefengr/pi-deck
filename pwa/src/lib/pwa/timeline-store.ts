@@ -6,7 +6,9 @@ import { getPwaDatabase, makePwaDeviceId, SAVED_CONVERSATION_PREVIEW, timelineEv
 import { compareSavedTimelineEvents } from "./timeline-order";
 import { deriveFirstUserPreview } from "./session-first-user-preview";
 import { historyRecordBytes } from "./history-cache-usage";
-import { historyWriter, mergedHistoryBytes, putHistoryRecord } from "./history-cache-record";
+import { historyWriter, mergedHistoryBytes, putHistoryRecord, type HistoryWriter } from "./history-cache-record";
+import { displayOrder, type SessionDisplayFields } from "./display-snapshot";
+import { withoutSessionContext } from "./session-display-record";
 
 /** Runtime identity deliberately does not participate in persistent history keys. */
 export type TimelineScope = {
@@ -32,7 +34,7 @@ export type TimelineSessionSummary = TimelineScope & {
 };
 
 /** 会话在线时从 Pi 状态记下的信息；摘要按记录重建时原样保留。 */
-export type TimelineSessionDetails = Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking" | "lastStatus">;
+export type TimelineSessionDetails = SessionDisplayFields & Pick<PwaTimelineSessionRecord, "name" | "model" | "thinking" | "lastStatus">;
 type SavedSessionDetails = TimelineSessionDetails & Pick<PwaTimelineSessionRecord, "createdAt" | "pinnedAt">;
 const SESSION_DETAIL_KEYS = ["name", "model", "thinking"] as const;
 const FIRST_USER_PREFIX_READ_LIMIT = 32;
@@ -283,27 +285,26 @@ export async function listTimelineSessions(deviceId?: string): Promise<TimelineS
       eventCount: record.eventCount,
       preview: record.preview,
       ...(record.firstUserPreview ? { firstUserPreview: record.firstUserPreview } : {}),
-      ...savedSessionDetails(record),
+      ...listSessionDetails(record),
     }))
     .sort((left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id));
 }
 
+function listSessionDetails(record: SavedSessionDetails) {
+  const { name, model, thinking, createdAt, pinnedAt } = record;
+  return { ...(name !== undefined && { name }), ...(model !== undefined && { model }), ...(thinking !== undefined && { thinking }),
+    ...(createdAt !== undefined && { createdAt }), ...(pinnedAt !== undefined && { pinnedAt }) };
+}
+
+/** 仅单条读取、正文重建保留完整快照。 */
 export function timelineSessionDetails(record: TimelineSessionDetails): TimelineSessionDetails {
-  const details: TimelineSessionDetails = {};
-  for (const key of SESSION_DETAIL_KEYS) {
-    const value = record[key];
-    if (value !== undefined) details[key] = value;
-  }
-  if (record.lastStatus) details.lastStatus = record.lastStatus;
-  return details;
+  const { lastStatus, modelDisplay, displayMeta, quotaSnapshot } = record;
+  return { ...listSessionDetails(record), ...(lastStatus && { lastStatus }), ...(modelDisplay && { modelDisplay }),
+    ...(displayMeta && { displayMeta }), ...(quotaSnapshot && { quotaSnapshot }) };
 }
 
 function savedSessionDetails(record: PwaTimelineSessionRecord | undefined): SavedSessionDetails {
-  return record ? {
-    ...timelineSessionDetails(record),
-    ...(record.createdAt === undefined ? {} : { createdAt: record.createdAt }),
-    ...(record.pinnedAt === undefined ? {} : { pinnedAt: record.pinnedAt }),
-  } : {};
+  return record ? timelineSessionDetails(record) : {};
 }
 
 function firstUserFields(record: PwaTimelineSessionRecord | undefined): FirstUserPreviewFields {
@@ -430,11 +431,12 @@ async function summarizeStoredSession(
 export function bindLiveHistory(scope: TimelineScope) {
   const db = getPwaDatabase();
   const id = makeTimelineScopeId(scope);
-  return historyWriter(id, db.transaction("rw", db.sessions, async () => {
-    const previous = await db.sessions.get(id);
-    if (previous?.cacheGeneration) return previous.cacheGeneration;
-    await putHistoryRecord(previous ?? summarizeSession(scope, [], undefined), previous);
-    return (await db.sessions.get(id))?.cacheGeneration;
+  const target = { ...scope, id };
+  return historyWriter(target, db.transaction("rw", [db.sessions, db.devices], async () => {
+    const [previous, paired] = await Promise.all([db.sessions.get(id), db.devices.get(makePwaDeviceId(target.deviceId))]);
+    if (!previous?.cacheGeneration) await putHistoryRecord(previous ?? summarizeSession(target, [], undefined), previous);
+    const generation = previous?.cacheGeneration ?? (await db.sessions.get(id))?.cacheGeneration;
+    return { generation, pairedAt: paired?.pairedAt };
   }));
 }
 
@@ -491,18 +493,21 @@ export async function saveTimelineSessionDetails(scope: TimelineScope, details: 
   });
 }
 
-function withoutSessionContext(record: PwaTimelineSessionRecord): PwaTimelineSessionRecord {
-  return record.lastStatus?.context ? { ...record, lastStatus: { ...record.lastStatus, context: null } } : record;
-}
-
 /** 分支已变化，只使旧上下文失效；会话累计用量和确认时间不变。 */
-export async function invalidateTimelineSessionContext(scope: TimelineScope): Promise<void> {
+export async function invalidateTimelineSessionContext(scope: TimelineScope, order = displayOrder(), writer?: HistoryWriter): Promise<void> {
+  const id = makeTimelineScopeId(scope);
+  if (writer) {
+    if (writer.target?.id !== id) return;
+    const result = await writer.display?.((row, pairedAt) => withoutSessionContext(row, order, pairedAt));
+    if (result === "failed") throw new Error("Could not update local history.");
+    return;
+  }
   const db = getPwaDatabase();
-  await db.transaction("rw", db.sessions, async () => {
-    const existing = await db.sessions.get(makeTimelineScopeId(scope));
+  await db.transaction("rw", [db.sessions, db.devices], async () => {
+    const existing = await db.sessions.get(id);
     if (!existing) return;
-    const next = withoutSessionContext(existing);
-    if (next !== existing) await putHistoryRecord(next, existing);
+    const next = withoutSessionContext(existing, order, (await db.devices.get(makePwaDeviceId(scope.deviceId)))?.pairedAt);
+    if (next !== existing) await putHistoryRecord(next, existing, existing.cacheEventBytes, "display");
   });
 }
 
@@ -541,9 +546,9 @@ export async function latestTimelineEvent(scope: TimelineScope): Promise<Timelin
 }
 
 /** 删除序号高于 headSeq 的记录：Pi 切换分支后序号回退，留下的是旧分支内容。会话摘要随之更新。 */
-export async function discardTimelineEventsAfter(scope: TimelineScope, headSeq: number): Promise<void> {
+export async function discardTimelineEventsAfter(scope: TimelineScope, headSeq: number, order = displayOrder()): Promise<void> {
   const db = getPwaDatabase();
-  await db.transaction("rw", [db.events, db.sessions], async () => {
+  await db.transaction("rw", [db.events, db.sessions, db.devices], async () => {
     const tail = db.events.where("[deviceId+endpointId+sessionId+eventSeq]")
       .between([...scopeWhere(scope), headSeq + 1], [...scopeWhere(scope), Dexie.maxKey], true, true);
     const existingSession = await db.sessions.get(makeTimelineScopeId(scope));
@@ -555,7 +560,8 @@ export async function discardTimelineEventsAfter(scope: TimelineScope, headSeq: 
       ? await readFirstUserPrefix(scope, existingSession?.firstUserPreview ? headSeq : undefined) : firstUserFields(existingSession);
     const bytes = existingSession?.cacheEventBytes;
     const next = await summarizeStoredSession(scope, eventCount, existingSession, firstUser);
-    await putHistoryRecord(withoutSessionContext(next), existingSession,
+    const pairedAt = (await db.devices.get(makePwaDeviceId(scope.deviceId)))?.pairedAt;
+    await putHistoryRecord(withoutSessionContext(next, order, pairedAt), existingSession,
       bytes === undefined ? undefined : bytes - removedBytes);
   });
 }

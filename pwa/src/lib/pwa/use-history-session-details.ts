@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef } from "react";
 import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
 import { getPwaDatabase, makePwaDeviceId, type PwaEndpointRecord } from "./db";
 import type { TimelineRuntime, TimelineScope } from "./timeline-runtime";
-import { makeTimelineScopeId, saveTimelineSessionDetails, saveTimelineSessionName, type TimelineScope as PersistedTimelineScope, type TimelineSessionDetails } from "./timeline-store";
+import { makeTimelineScopeId, saveTimelineSessionName, type TimelineScope as PersistedTimelineScope } from "./timeline-store";
+import { currentTimelinePersistenceEpoch, timelineWriter } from "./timeline-persistence";
+import { safeText } from "./safe-display";
+import type { HistoryWriter } from "./history-cache-record";
 
 type MutableRef<T> = { current: T };
 type Options = {
@@ -14,19 +17,13 @@ type Options = {
   onError: (message: string) => void;
 };
 
-function endpointSessionDetails(endpoint: PwaEndpointRecord): TimelineSessionDetails {
-  const model = endpoint.model?.trim();
-  const thinking = endpoint.thinking?.trim();
-  return { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
-}
-
 /** 发现元数据只提供诊断信息，真正的会话名只接受会话或控制层报告。 */
 export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, helloRequestRef, onSaved, onError }: Options) {
   const endpointRef = useRef(endpoint);
   const callbacksRef = useRef({ onSaved, onError });
   const epochRef = useRef(0);
   const pendingRef = useRef(Promise.resolve());
-  const scheduledDetailsRef = useRef(new Map<string, string>());
+  const scheduledDetailsRef = useRef(new WeakMap<HistoryWriter, string>());
 
   useEffect(() => { callbacksRef.current = { onSaved, onError }; }, [onSaved, onError]);
 
@@ -35,31 +32,46 @@ export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, hel
     if (!current?.online || current.deviceId !== scope.deviceId || current.endpointId !== scope.endpointId
       || current.runtimeInstanceId !== scope.runtimeInstanceId || channelRef.current?.channelId !== scope.channelId
       || helloRequestRef.current !== null) return;
-    const details = endpointSessionDetails(current);
-    if (Object.keys(details).length === 0) return;
-    const key = makeTimelineScopeId(scope);
-    const signature = JSON.stringify(details);
-    if (scheduledDetailsRef.current.get(key) === signature) return;
-    scheduledDetailsRef.current.set(key, signature);
+    const model = safeText(current.model?.trim());
+    const thinking = safeText(current.thinking?.trim());
+    if (!model && !thinking) return;
+    const runtime = runtimeRef.current;
+    const liveEpoch = currentTimelinePersistenceEpoch(runtime);
+    const writer = timelineWriter(runtime, liveEpoch);
+    const write = writer?.display;
+    if (!writer || !write || writer.target?.id !== makeTimelineScopeId(scope)
+      || writer.target.runtimeInstanceId !== scope.runtimeInstanceId || writer.target.channelId !== scope.channelId) return;
+    const signature = JSON.stringify([model, thinking]);
+    if (scheduledDetailsRef.current.get(writer) === signature) return;
+    scheduledDetailsRef.current.set(writer, signature);
     const epoch = epochRef.current;
-    const generation = getPwaDatabase().sessions.get(key).then(row => row?.cacheGeneration).catch(() => undefined);
-    // 顺序写入，避免旧值的异步保存晚于新值落盘。
+    const valid = () => epoch === epochRef.current && runtime === runtimeRef.current && currentTimelinePersistenceEpoch(runtime) === liveEpoch
+      && runtime.currentScope?.sessionId === scope.sessionId && runtime.currentScope.channelId === scope.channelId
+      && runtime.currentScope.deviceId === scope.deviceId && runtime.currentScope.endpointId === scope.endpointId
+      && runtime.currentScope.runtimeInstanceId === scope.runtimeInstanceId
+      && channelRef.current?.channelId === scope.channelId && !channelRef.current.closed && helloRequestRef.current === null
+      && endpointRef.current?.online === true && endpointRef.current.runtimeInstanceId === scope.runtimeInstanceId
+      && endpointRef.current.deviceId === scope.deviceId && endpointRef.current.endpointId === scope.endpointId;
     pendingRef.current = pendingRef.current.then(async () => {
-      const expected = await generation;
-      if (!expected || epoch !== epochRef.current) return;
-      const db = getPwaDatabase();
-      await db.transaction("rw", [db.devices, db.sessions], async () => {
-        const row = await db.sessions.get(key);
-        if (row?.cacheGeneration !== expected || row.lastStatus || !await db.devices.get(makePwaDeviceId(scope.deviceId))) return;
-        await saveTimelineSessionDetails(scope, details);
-      });
-      if (epoch === epochRef.current) await callbacksRef.current.onSaved();
+      // 已有运行状态不等于确认过模型；清除过的字段即使当前为空也不能用发现信息补回。
+      const result = await write((row, pairedAt) => {
+        const meta = row.displayMeta;
+        const id = row.modelDisplay?.modelId;
+        const fillModel = model && !row.model && !id && !meta?.modelOrder;
+        const matches = !current.model?.trim() || fillModel || (model && (model === row.model || model === id));
+        const fillThinking = thinking && !row.thinking && !meta?.thinkingOrder && matches;
+        if (!fillModel && !fillThinking) return row;
+        return { ...row, displayMeta: meta ?? { pairedAt }, ...(fillModel && { model }), ...(fillThinking && { thinking }) };
+      }, valid);
+      if (result === "failed") throw new Error("Could not update local history.");
+      if (result === "invalid" && scheduledDetailsRef.current.get(writer) === signature) scheduledDetailsRef.current.delete(writer);
+      if (result === "committed" && valid()) await callbacksRef.current.onSaved();
     }).catch(() => {
       if (epoch !== epochRef.current) return;
-      if (scheduledDetailsRef.current.get(key) === signature) scheduledDetailsRef.current.delete(key);
+      if (scheduledDetailsRef.current.get(writer) === signature) scheduledDetailsRef.current.delete(writer);
       callbacksRef.current.onError("Could not update local history.");
     });
-  }, [channelRef, helloRequestRef]);
+  }, [channelRef, helloRequestRef, runtimeRef]);
 
   useEffect(() => {
     endpointRef.current = endpoint;
@@ -87,7 +99,7 @@ export function useHistorySessionDetails({ endpoint, runtimeRef, channelRef, hel
 
   const invalidateSessionDetails = useCallback(async () => {
     epochRef.current += 1;
-    scheduledDetailsRef.current.clear();
+    scheduledDetailsRef.current = new WeakMap();
     await pendingRef.current;
   }, []);
 
