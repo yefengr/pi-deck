@@ -55,6 +55,7 @@ test("Git retains visible ends, while touch and keyboard can read and dismiss th
   await expect.element(name).toHaveFocus();
   const layer = page.getByRole("tooltip");
   await expect.element(layer).toHaveTextContent(branch);
+  expect(getComputedStyle(layer.element()).fontFamily).toBe(getComputedStyle(name.element()).fontFamily);
   await userEvent.keyboard("{Escape}");
   await expect.element(layer).not.toBeInTheDocument();
   await expect.element(name).toHaveFocus();

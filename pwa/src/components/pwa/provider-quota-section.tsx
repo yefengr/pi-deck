@@ -154,7 +154,7 @@ export const ProviderQuotaSection = memo(function ProviderQuotaSection({ groupId
   const section = showQuota ? <section className="pwa-provider-quota" aria-label={copy.heading}>
     <h4 className="pwa-provider-quota-head">{copy.compactHeading}</h4>
     <ActionIcon className="pwa-icon-button pwa-provider-quota-refresh" type="button" aria-label={actionLabel} aria-disabled={!canRefresh} data-disabled={!canRefresh || undefined} onClick={() => { if (canRefresh) refresh(); }}>
-      <RefreshCw size={20} className={pending ? "pwa-spin" : undefined} aria-hidden="true" />
+      <RefreshCw size={16} className={pending ? "pwa-spin" : undefined} aria-hidden="true" />
     </ActionIcon>
     {rows ? <ul className="pwa-provider-quota-list" role="list">
       {Array.from(rows, ([id, row]) => row ? <QuotaItem key={id} entry={row.entry} copy={copy} format={display} />

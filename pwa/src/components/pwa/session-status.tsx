@@ -176,14 +176,24 @@ function statusValues(session?: SessionStatusProps): StatusValues {
   };
 }
 
-function StatusConfirmation({ updatedAt, arriving }: { updatedAt?: number; arriving: boolean }) {
+function StatusConfirmation({ date, arriving }: { date: Date; arriving: boolean }) {
   const { locale } = useI18n();
-  if (updatedAt === undefined) return null;
-  const date = new Date(updatedAt);
-  if (!Number.isFinite(date.getTime())) return null;
   const day = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(date);
   const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(locale === "zh-CN" && { hourCycle: "h23", hour: "2-digit" }) }).format(date);
   return <StatusFold open arriving={arriving}><p className="pwa-session-status-time"><time dateTime={date.toISOString()}>{day} {time}</time></p></StatusFold>;
+}
+
+function StatusFooter({ branch, updatedAt, arriving }: Pick<StatusValues, "branch" | "updatedAt"> & { arriving: boolean }) {
+  const { t } = useI18n();
+  const date = updatedAt === undefined ? undefined : new Date(updatedAt);
+  const confirmation = date && Number.isFinite(date.getTime()) ? <StatusConfirmation date={date} arriving={arriving} /> : null;
+  if (!branch && !confirmation) return null;
+  return <div className="pwa-session-status-footer">
+    {branch ? <div className="pwa-session-status-branch-row">
+      <span className="pwa-sr-only">{t.sessionStatus.branch}</span><GitBranch aria-hidden="true" className="pwa-session-status-branch-icon" /><StatusName value={branch} middle />
+    </div> : null}
+    {confirmation}
+  </div>;
 }
 
 function StatusRow({ label, value, tone, name }: { label: string; value?: string | null; tone?: string; name?: boolean }) {
@@ -285,9 +295,6 @@ function StatusDetails({ status: session, quotaVisible = true, onFillingChange, 
       {session.deviceName && <p className="pwa-session-status-meta">{session.deviceName}</p>}
     </div> : null}
     {independent.length ? <dl className="pwa-session-status-static" aria-label={copy.otherStatus}>{independent}</dl> : null}
-    {branch ? <div className="pwa-session-status-static pwa-session-status-branch-row">
-      <span className="pwa-sr-only">{copy.branch}</span><GitBranch aria-hidden="true" className="pwa-session-status-branch-icon" /><StatusName value={branch} middle />
-    </div> : null}
-    <StatusConfirmation updatedAt={updatedAt} arriving={arrival.arriving} />
+    <StatusFooter branch={branch} updatedAt={updatedAt} arriving={arrival.arriving} />
   </div>;
 }
