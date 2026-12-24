@@ -18,7 +18,7 @@ const WAIT_POLLS = 60;
 const EXPECT_IDLE = '自动切换只接受零在线 Worker；请暂停新操作，等待回收，或在独立终端确认空闲后正常执行 pi-deck service stop';
 const CONFIG_FILES = ['identity.json', 'worker-env.json', 'settings.json'];
 
-class HostReleaseError extends Error {}
+export class HostReleaseError extends Error {}
 function requireHost(value, message) {
   if (!value) throw new HostReleaseError(message);
 }
@@ -56,15 +56,18 @@ async function defaultDirectory(path) {
   requireHost(st.isDirectory() && await realpath(path) === path, '数据不在默认规范目录');
 }
 
+// 历史维护只在本机运行，不要求具备部署配置。发布入口仍须显式传入预期 Relay。
+const INSTALLED_RELAY = Symbol('installed relay');
+export function historyContext(runtime = runtimeDefaults()) {
+  return context(INSTALLED_RELAY, runtime);
+}
+
 async function context(relay, runtime) {
   requireHost(runtime.platform === 'darwin' && runtime.uid > 0 &&
     !['PI_SESSION_ID', 'PI_DECK_DATA_ROOT', 'PI_DECK_HOME', 'PI_DECK_AGENT_DIR', 'PI_CODING_AGENT_DIR'].some((key) => key in runtime.env),
   '仅支持 Mac 独立终端中的默认用户 LaunchAgent');
   const home = runtime.home();
   requireHost(runtime.env.HOME === home && await realpath(home) === home, '不是默认账户主目录');
-  const url = typeof relay === 'string' ? URL.parse(relay) : null;
-  requireHost(url?.protocol === 'wss:' && url.pathname === '/' && !url.username &&
-    !url.password && !/[?#]/.test(relay), '生产 Relay 必须是无凭据的根路径 WSS URL');
   const root = join(home, '.pi-deck');
   const agent = join(home, '.pi', 'agent');
   const sessions = join(agent, 'sessions');
@@ -73,6 +76,10 @@ async function context(relay, runtime) {
     runtime.run(file, args, { cwd, timeout, env: { HOME: home, PATH: path, LC_ALL: 'C' } });
   requireHost((await stat(plist))?.isFile() && await realpath(plist) === plist, '没有合法的默认 LaunchAgent');
   const args = JSON.parse(await run('/usr/bin/plutil', ['-extract', 'ProgramArguments', 'json', '-o', '-', plist]));
+  if (relay === INSTALLED_RELAY) relay = args?.[13];
+  const url = typeof relay === 'string' ? URL.parse(relay) : null;
+  requireHost(url?.protocol === 'wss:' && url.pathname === '/' && !url.username &&
+    !url.password && !/[?#]/.test(relay), '生产 Relay 必须是无凭据的根路径 WSS URL');
   const node = args?.[4];
   const nvm = join(home, '.nvm', 'versions', 'node');
   requireHost(typeof node === 'string' && /^v\d+\.\d+\.\d+\/bin\/node$/.test(relative(nvm, node)), '只支持 nvm/npm 全局 Host');
@@ -103,7 +110,7 @@ function validPid(pid) {
   return Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fff_ffff;
 }
 
-async function noOtherWriter(ctx, hostPid) {
+export async function noOtherWriter(ctx, hostPid) {
   const rows = (await ctx.run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='])).trim().split('\n').map((line) => {
     const row = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
     requireHost(row, '无法核对本机进程归属');
@@ -123,9 +130,10 @@ async function noOtherWriter(ctx, hostPid) {
       !/(?:^|\s)(?:\S*\/)?(?:pi|pi-deck)(?=\s|$)|\/(?:pi-deck|pi-coding-agent)\/dist\//.test(row.command),
     '发现其他 Pi、Deck 或 Host 子进程，无法排除并发写入');
   }
+  return rows.map(row => row.command);
 }
 
-async function noUploads(ctx) {
+export async function noUploads(ctx) {
   const attachments = join(ctx.root, 'attachments');
   const path = join(attachments, '.reservations');
   const base = await stat(attachments);
@@ -161,6 +169,16 @@ async function readState(ctx) {
   return { bytes, state, acl };
 }
 
+export function requireSettled(state) {
+  requireHost(state.slots.every((slot) => !slot.workspaceLease) && state.operations.every((op) =>
+    ['started', 'failed'].includes(op.status) ||
+    (['create_worktree', 'remove_worktree'].includes(op.operation) && ('result' in op || 'error' in op))), '有未结算的请求或工作树迁移');
+}
+
+export async function backupAnchor(ctx) {
+  return { config: await config(ctx), plistHash: await hash(ctx.plist) };
+}
+
 async function inspect(ctx, packageDir = ctx.pkg, stoppedPid) {
   const job = await ctx.cli(packageDir, 'service', 'status');
   requireHost(job.installed === true && typeof job.loaded === 'boolean' && (job.loaded ? validPid(job.pid) : job.pid === undefined),
@@ -179,13 +197,11 @@ async function inspect(ctx, packageDir = ctx.pkg, stoppedPid) {
     '存在未知写入者；请人工核实，不处理 unknown 槽位');
   requireHost(status.active_workers === 0 && current.state.slots.every((slot) =>
     INACTIVE.has(slot.state) && !slot.workerGroup && !slot.runtime_instance_id), EXPECT_IDLE);
-  requireHost(current.state.slots.every((slot) => !slot.workspaceLease) && current.state.operations.every((op) =>
-    ['started', 'failed'].includes(op.status) ||
-    (['create_worktree', 'remove_worktree'].includes(op.operation) && ('result' in op || 'error' in op))), '有未结算的请求或工作树迁移');
+  requireSettled(current.state);
   await noOtherWriter(ctx, job.pid);
   await noUploads(ctx);
   requireHost((await readState(ctx)).bytes === current.bytes, '检查期间 Host 登记已变化');
-  return { ...current, job, config: await config(ctx), plistHash: await hash(ctx.plist) };
+  return { ...current, job, ...await backupAnchor(ctx) };
 }
 
 // 正式调用不传适配器；测试隔离账户、进程表和全部外部命令。
@@ -220,7 +236,7 @@ async function prepare(ctx, folder, archive, version) {
   return { stage, candidate };
 }
 
-async function backup(ctx, folder, anchor) {
+export async function backup(ctx, folder, anchor) {
   const copy = { root: join(folder, 'host'), plist: join(folder, basename(ctx.plist)) };
   for (const [from, to] of [[ctx.root, copy.root], [ctx.plist, copy.plist], [ctx.sessions, join(folder, 'sessions')]]) {
     if (from !== ctx.sessions || await stat(from)) await ctx.run('/bin/cp', ['-cpPR', from, to], { timeout: 60_000 });

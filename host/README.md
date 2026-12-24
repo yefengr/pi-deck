@@ -108,6 +108,34 @@ pi-deck service uninstall    # 不再自动启动，保留身份、配对与会�
 - Worker 连续安全空闲 30 分钟后会自动退出。读取历史、资源和心跳不重置计时；执行、排队、重试、上传、子代理和运行中的监听会保活。无法确认原生分支和名称已持久化时不回收。空闲或交接回收的实例在服务重启后保持停止，下一次执行操作时再恢复。
 - 用 `pi-deck ps` 查看结果。普通启动失败可在修好配置后再次发起操作，或等下次启动重新检查；Relay 重连和浏览器刷新不会触发重试。首次升级和回退见[切换说明](../docs/DEPLOYMENT.md#host-会话自动恢复)。
 
+## 历史数据维护
+
+遇到旧版本遗留的 `unknown`，先确认旧 Worker、Pi TUI、子代理及其他写入者确已退出。`unknown` 不代表任务已结束，**无法确认时不要应用**。维护工具独立于升级和日常启动，不会自动启停服务、安装软件、删除会话或重置配对。项目目录身份失效请看[项目重绑](#macos-重启后修复旧项目登记)。
+
+使用对应项目版本的工具。开发机在仓库根安装锁定依赖后，运行 `pnpm host:history:build`，将生成的 `host/dist/maintain-history.mjs` 单文件复制到目标 Mac，用 `shasum -a 256 maintain-history.mjs` 对照构建输出。目标机无需源码、pnpm 或部署配置，需使用项目支持的 Node 24（至少 24.20.0）、默认用户目录和 nvm/npm 全局安装的自有 LaunchAgent（根路径 WSS Relay）。请在**独立终端**中操作，不用 sudo。
+
+```sh
+# 先预览，记下这台机器的清单码。若 unknown 为 0，至此结束。
+node maintain-history.mjs unknown
+pi-deck ps
+# 暂停新操作，等所有任务、队列、清理和传输结束，退出其他 Pi，正常停服。
+pi-deck service stop
+# 将 TOKEN 替换为上面输出的清单码，核实后按提示输入 STOP 和目标数量。
+node maintain-history.mjs unknown --apply TOKEN
+pi-deck status
+pi-deck ps
+# 若正配套升级，先按对应版本的切换说明完成安装；否则核验后启动原服务。
+pi-deck service start
+pi-deck status
+```
+
+在已安装依赖的项目根目录，也可以用 `pnpm host:history unknown` 和 `pnpm host:history unknown --apply TOKEN`，会先重新构建工具。
+
+- `unknown` 规则只处理本机预览过的整批历史槽位。停机新增 `unknown`、文件变化、无法排除写入者、未结算操作或不支持的登记格式都会中止。先核查差异，不能直接换码重试。原件缺失仅允许无文件身份、无既往 Owner、无工作区的记录；不会补造原件。
+- 旧登记仅设备号变化时，额外核对项目和工作目录、目录与文件 inode、会话头 ID 与 cwd，并将当前 APFS 持久身份绑定到本次清单。仅用于确认停止，不重绑项目或原件。已有持久身份的记录必须匹配，不回退到旧规则。预览会按原因列出阻塞项，全部通过才输出可直接执行的完整命令；槽位 ID 不是清单码。
+- 持锁后备份 Host 根目录、LaunchAgent 和原生会话到打印的私有目录 `~/.pi-deck-before-history-*`。备份含敏感身份与会话，请留在本机。复核后只写 `state: stopped` 和 `stopRequested: true`，禁止这批记录在启动时自动重开；不改变主动恢复时的身份和权限检查。重复执行零目标时不写入。
+- 完成后核对 `unknown_slots` 为 0、目标均为 `stopped`，启动后核对 `relay_online`。异常时服务保持原状，先核对实际登记和备份，按[回退规则](../docs/DEPLOYMENT.md#host-会话自动恢复)处理，不用旧备份整目录覆盖最新授权。
+
 ## macOS 重启后修复旧项目登记
 
 旧版用 `dev:ino` 记录身份；APFS 重启后设备号可能变化，原目录和会话文件因此被判为不可用。新版有 APFS 稳定身份的记录不需要因设备号变化重绑。旧记录遇到这种情况可在本机迁移，不要删除再添加项目：

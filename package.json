@@ -12,6 +12,8 @@
     "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
     "verify:macos": "bash scripts/verify-macos.sh",
     "verify:macos:pr": "bash scripts/verify-macos.sh pr",
+    "host:history:build": "pnpm --filter @pi-deck/protocol build && pnpm --filter @yefengr/pi-deck build && node host/scripts/build-history.mjs",
+    "host:history": "pnpm host:history:build && node host/dist/maintain-history.mjs",
     "merge": "node scripts/release.mjs fast --merge-only",
     "merge:standard": "node scripts/release.mjs standard --merge-only",
     "release": "node scripts/release.mjs fast",

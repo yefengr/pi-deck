@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, readdir, rm, symlink, writeFile
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
-import { checkHost, switchHost } from '../lib/release-host.mjs';
+import { checkHost, historyContext, switchHost } from '../lib/release-host.mjs';
 
 const RELAY = 'wss://release.example.invalid/';
 const VERSION = '2.0.0';
@@ -309,6 +309,24 @@ test('新版启动后，原授权不符或 Relay 离线都不能报告切换成�
   disconnected.relayOnline = false;
   await assert.rejects(disconnected.switch(), /未确认 Host 服务及生产 Relay 恢复/);
   assert.equal(disconnected.calls.at(-1), `start:${VERSION}`);
+});
+
+test('历史维护读取本机已有的安装和 Relay，不改变生产切换的目标或 unknown 检查', async t => {
+  const f = await fixture(t, { loaded: false });
+  f.plistArgs[13] = 'wss://local.example.invalid/';
+  const ctx = await historyContext(f.runtime);
+  assert.equal(ctx.relay, f.plistArgs[13]);
+  assert.equal(ctx.node, f.node);
+  assert.equal(ctx.root, f.root);
+  assert.equal(ctx.version, OLD);
+  assert.deepEqual(f.calls, []);
+  await assert.rejects(checkHost(RELAY, f.runtime), /Relay/);
+  await assert.rejects(checkHost(undefined, f.runtime), /Relay/);
+  f.state.slots[0].state = 'unknown';
+  await f.save();
+  await assert.rejects(checkHost(ctx.relay, f.runtime), /未知写入者/);
+  f.plistArgs[13] = 'wss://user:secret@example.invalid/';
+  await assert.rejects(historyContext(f.runtime), /无凭据/);
 });
 
 test('非 macOS 或自定义数据环境不读取实际账户', async () => {
