@@ -9,6 +9,7 @@ import { PWA_DRAWER_EASE, pwaDrawerTransitions, pwaFadeTransition, useDrawerMovi
 import { ReaderLayoutContext } from "./reader-layout";
 import { useReaderSurface } from "./reader-session";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
+import { notifyTimelineOverlayExit } from "@/lib/pwa/timeline-viewport-observers";
 import "./tool-reader.css";
 
 type ReaderShellProps = {
@@ -83,13 +84,18 @@ export function ReaderShell({ opened, onClose, onExitTransitionEnd, onEnterTrans
   const { drag, canSwipe } = useDrawerSwipeClose({ surface, opened, direction: "right", requestClose: close, skipExit, resetSkipExit });
   useSwipe(surface, { direction: "right", enabled: opened && mobile && !lightbox, onSwipe: close, canSwipe, drag });
   const enter = () => { motion.onEnterTransitionEnd(); onEnterTransitionEnd?.(); };
+  const exit = () => {
+    const workspace = surface?.closest<HTMLElement>(".pwa-root") ?? null;
+    onExitTransitionEnd?.();
+    notifyTimelineOverlayExit(workspace);
+  };
   const previousDock = useRef(dock);
   useLayoutEffect(() => {
     if (previousDock.current === dock) return;
     previousDock.current = dock;
     // 断点切换可能中断 Transition，新的已打开表面不会补发进入回调。
     if (opened) enter();
-    else if (motion.moving && surface) onExitTransitionEnd?.();
+    else if (motion.moving && surface) exit();
   });
   useLayoutEffect(() => {
     if (!opened || !surface) return;
@@ -112,9 +118,9 @@ export function ReaderShell({ opened, onClose, onExitTransitionEnd, onEnterTrans
   };
   const classes = `pwa-tool-reader ${className}`.trim();
   return <>
-    {dock ? createPortal(<Transition mounted={opened} transition={pwaFadeTransition} duration={duration} exitDuration={instant ? 0 : out} onEntered={enter} onExited={onExitTransitionEnd}>
+    {dock ? createPortal(<Transition mounted={opened} transition={pwaFadeTransition} duration={duration} exitDuration={instant ? 0 : out} onEntered={enter} onExited={exit}>
       {style => <div ref={attach} className={classes} role="region" tabIndex={-1} {...props} style={style} />}
-    </Transition>, dock) : <Drawer.Root opened={opened} onClose={close} onEnterTransitionEnd={enter} onExitTransitionEnd={onExitTransitionEnd}
+    </Transition>, dock) : <Drawer.Root opened={opened} onClose={close} onEnterTransitionEnd={enter} onExitTransitionEnd={exit}
       position="right" size={mobile || lightbox ? "100%" : "var(--pwa-reader-drawer-width)"}
       withinPortal portalProps={{ target: ".pwa-root" }} zIndex="var(--pwa-z-reader)" trapFocus returnFocus={false} closeOnEscape={false}
       transitionProps={{ transition: lightbox ? pwaFadeTransition : pwaDrawerTransitions.right, duration, exitDuration: instant ? 0 : out, timingFunction: PWA_DRAWER_EASE }}>

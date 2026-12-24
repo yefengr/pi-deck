@@ -2,6 +2,13 @@ import { chatFooterOf, COMPOSER_PANEL_SLOT_SELECTOR, syncChatFooterSpaceDetailed
 import type { ViewportInputDirection, ViewportLift } from "./timeline-viewport-coordinator";
 
 export const TIMELINE_GEOMETRY_EVENT = "pwa:timeline-geometry";
+const OVERLAY_EXIT = "overlay-exit";
+
+/** Portal 退场不会冒泡经过列表；通知可见性检查，不改变阅读位置。 */
+export function notifyTimelineOverlayExit(workspace: HTMLElement | null) {
+  workspace?.querySelector(".pwa-message-list")?.dispatchEvent(new CustomEvent(TIMELINE_GEOMETRY_EVENT, { detail: { reason: OVERLAY_EXIT } }));
+}
+
 const EXCLUSIONS = ".pwa-earlier, .pwa-earlier-loading, .pwa-bottom-sentinel, .pwa-chat-empty-slot";
 const TOUCH_READ_THRESHOLD = 4;
 const UPWARD_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
@@ -57,6 +64,7 @@ export class TimelineViewportObservers {
     const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0;
     const geometry = (event: Event) => {
       const detail = event instanceof CustomEvent ? event.detail : null;
+      if (detail?.reason === OVERLAY_EXIT) return;
       if (detail?.reason === "collapse") {
         const lift = detail.lift && typeof detail.lift === "object" ? { distance: finite(detail.lift.distance), duration: finite(detail.lift.duration) } : undefined;
         events.collapse(finite(detail.removed), finite(detail.duration), detail.live === true, lift);

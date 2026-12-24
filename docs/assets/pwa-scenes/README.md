@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **284 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **286 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -93,6 +93,7 @@
 | --- | --- | --- |
 | 工具过程与详情 | [展开工具摘要](readers/desktop-tool-summary-expanded.png) · [按需获取详情](readers/desktop-tool-demand-details.png) · [命令与输出](readers/desktop-tool-command-and-output.png) · [代码差异](readers/desktop-tool-diff-reader.png) | [窄屏代码差异](readers/mobile-tool-diff-reader.png) · [详情加载中](readers/mobile-tool-details-loading.png) · [获取详情失败](readers/mobile-tool-details-error.png) · [运行中输出预览](readers/mobile-tool-details-live-preview.png) · [搜索参数与结果](readers/mobile-tool-search-and-results.png) |
 | 压缩分隔线 | [点击「上下文已压缩」阅读摘要](readers/desktop-compaction-divider.png) | [窄屏压缩记录与工具组](readers/mobile-compaction-divider.png) |
+| 模型服务错误 | [错误描述与重试次数](readers/desktop-model-error-reader.png) | [窄屏错误详情](readers/mobile-model-error-reader.png) |
 | 思考与摘要 | [上下文压缩摘要](readers/desktop-compaction-summary.png) | [思考正文](readers/mobile-thinking-reader.png) · [分支摘要](readers/mobile-branch-summary.png) |
 | 文档阅读 | [分屏阅读与常驻目录](readers/desktop-document-markdown.png) · [阅读时查看会话状态](readers/desktop-document-status.png) | [横向章节条](readers/mobile-document-contents.png) |
 | 会话文件链接 | [正文中的文件链接](readers/desktop-file-links.png) | [正文中的文件链接](readers/mobile-file-links.png) |

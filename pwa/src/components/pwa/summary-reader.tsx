@@ -42,7 +42,9 @@ export function SummaryReader({ event, opened, onClose, onExitTransitionEnd }: {
     historyKey="piDeckSummaryReader" className="pwa-summary-reader"
     actions={content ? <CopyButton text={content.text} label={t.summaryReader.copy} /> : null}>
     <div className="pwa-tool-reader-scroll pwa-summary-reader-scroll" ref={scrollRef}>
-      {content ? <MarkdownContent text={content.text} /> : null}
+      {content && (content.error
+        ? <div className="pwa-summary-error-text">{content.text}</div>
+        : <MarkdownContent text={content.text} />)}
     </div>
   </ReaderShell>;
 }

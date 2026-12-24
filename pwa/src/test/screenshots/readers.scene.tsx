@@ -182,6 +182,15 @@ async function checkDivider() {
 scene("desktop", "compaction-divider", { items: compactionTimeline }, checkDivider, () => captureScene("desktop-compaction-divider"));
 scene("mobile", "compaction-divider", { items: compactionTimeline }, checkDivider, () => captureScene("mobile-compaction-divider"));
 
+for (const layout of ["desktop", "mobile"] as const) {
+  scene(layout, "model-error-reader", { items: summaries }, async () => {
+    await click(".provider_error button");
+    await reader(layout, getMessages().summaryReader.providerError);
+    await visible(".pwa-summary-error-text", "503: Service Unavailable");
+    await visible(".pwa-summary-error-text", getMessages().summaryReader.errorRetryCount(2));
+  }, () => layout === "desktop" ? captureScene("desktop-model-error-reader") : captureScene("mobile-model-error-reader"));
+}
+
 scene("desktop", "compaction-summary", { items: summaries }, async () => {
   await click(".pwa-summary-action");
   await reader("desktop", getMessages().summaryReader.compaction);

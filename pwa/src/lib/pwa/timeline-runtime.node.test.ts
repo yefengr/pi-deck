@@ -194,7 +194,7 @@ test("replaces assistant and thinking partials with a provider error", () => {
     type: "timeline_event",
     session_id: scope.sessionId,
     leaf_id: scope.leafId,
-    event: { event_id: "error", session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 3, group_id: "group", kind: "provider_error", message: "failed" },
+    event: { event_id: "error", session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 3, group_id: "group", kind: "provider_error", description: "503 Service Unavailable" },
   });
   expect(changed.items.filter((item) => item.kind === "partial")).toEqual([]);
   expect(changed.items).toContainEqual(expect.objectContaining({ kind: "event", event: expect.objectContaining({ kind: "provider_error" }) }));

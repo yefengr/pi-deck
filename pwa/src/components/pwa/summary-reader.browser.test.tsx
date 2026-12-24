@@ -9,8 +9,10 @@ import { MessageList } from "./message-list";
 import type { SummaryEvent } from "./summary-presentation";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 
-const summary: SummaryEvent = { event_id: "summary", session_id: "session", leaf_id: "leaf", timestamp: 1, kind: "compaction", payload: { summary: "## Original heading\n\nOriginal English instructions.", details: "HIDDEN_DETAIL", internal_id: "HIDDEN_ID" }, truncated: false };
-const error: SummaryEvent = { ...summary, group_id: "group", kind: "provider_error", message: "HTTP 429 Authorization: Bearer PRIVATE_TOKEN\nrequest body\nstack trace" };
+const base = { event_id: "summary", session_id: "session", leaf_id: "leaf", timestamp: 1 };
+const summary: SummaryEvent = { ...base, kind: "compaction", payload: { summary: "## Original heading\n\nOriginal English instructions.", details: "HIDDEN_DETAIL", internal_id: "HIDDEN_ID" }, truncated: false };
+const error = { ...base, group_id: "group", kind: "provider_error" } satisfies SummaryEvent;
+const oldError = { ...error, message: "HTTP 429 Authorization: Bearer PRIVATE_TOKEN\nrequest body\nstack trace" };
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -68,6 +70,7 @@ test.each([1280, 390, 320])("summary entry opens a named, scrollable reader with
   const before = list.scrollTop;
   const reader = await openReader(trigger);
   await expect.element(screen.getByRole("dialog", { name: "Context summary", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("heading", { name: "Original heading", exact: true })).toBeVisible();
   await expect.poll(() => Math.round(reader.getBoundingClientRect().right)).toBe(width);
   expect(Math.round(reader.getBoundingClientRect().width)).toBe(width >= 768 ? 720 : width);
   expect(Math.round(reader.getBoundingClientRect().height)).toBe(844);
@@ -131,19 +134,38 @@ test("browser back closes only the branch reader and a later open starts with fr
   await closed();
 });
 
-test("provider error entry, reader and clipboard contain only fixed explanation and recovery advice", async () => {
-  const { screen } = await harness([error]);
+test("provider error entry stays unchanged and legacy messages never reach the reader or clipboard", async () => {
+  const { screen } = await harness([oldError]);
   expect(document.querySelector(".pwa-message-list")?.textContent).toBe("Model service error");
   expect(document.querySelector(".pwa-summary-entry[data-compaction]")).toBeNull();
   expect(document.querySelector(".pwa-summary-action .lucide-circle-alert")).not.toBeNull();
-  await openReader();
-  const reader = document.querySelector<HTMLElement>(".pwa-summary-reader")!;
-  expect(reader.textContent).toContain("Reliable error details are unavailable here.");
-  expect(reader.textContent).toContain("Choose Manage to check routes or accounts");
+  const reader = await openReader();
+  const text = "No error details can be safely displayed.";
+  expect(reader.querySelector(".pwa-summary-reader-scroll")?.textContent).toBe(text);
   expect(document.body.textContent).not.toMatch(/PRIVATE_TOKEN|429|request body|stack trace/);
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   await userEvent.click(screen.getByRole("button", { name: "Copy reader text" }));
+  expect(write).toHaveBeenCalledWith(text);
   expect(write.mock.calls[0]?.[0]).not.toMatch(/PRIVATE_TOKEN|429|request body|stack trace/);
+  await userEvent.keyboard("{Escape}");
+  await closed();
+});
+
+test("provider error details wrap as plain text and copy exactly what is shown", async () => {
+  await page.viewport(320, 844);
+  const description = `503 Service Unavailable [status](#status) ![detail](./fixture.png) <strong>${"x".repeat(120)}</strong>`;
+  const { screen } = await harness([{ ...error, description, model: "example-model", retry_count: 2 }]);
+  const reader = await openReader();
+  const scroll = reader.querySelector<HTMLElement>(".pwa-summary-reader-scroll")!;
+  const content = scroll.querySelector<HTMLElement>(".pwa-summary-error-text")!;
+  const text = `${description}\n\nModel: example-model\nRetry count: 2`;
+  expect(content.textContent).toBe(text);
+  expect(content.querySelector("a, img, strong")).toBeNull();
+  expect(getComputedStyle(content).whiteSpace).toBe("pre-wrap");
+  expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await userEvent.click(screen.getByRole("button", { name: "Copy reader text" }));
+  expect(write).toHaveBeenCalledWith(content.textContent);
   await userEvent.keyboard("{Escape}");
   await closed();
 });

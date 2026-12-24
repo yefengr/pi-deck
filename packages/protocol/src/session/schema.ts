@@ -270,10 +270,16 @@ const groupedSystemShape = {
   truncated: z.boolean(),
 };
 export const timelineSystemEventSchema = strictObject(groupedSystemShape);
+// 只接收 Host 筛选后的单行详情；旧 message 可能包含整个响应体，不能作为新字段的别名。
+const diagnosticId = idSchema.regex(/^[a-z0-9][a-z0-9._+-]*(?:\/[a-z0-9][a-z0-9._+-]*)*$/i)
+  .refine(value => !/^(?:pm-line-|sk-|key-|bearer\b)|^[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]{20,}$/i.test(value));
 export const timelineProviderErrorEventSchema = strictObject({
   ...groupedTimelineBaseShape,
   kind: z.literal("provider_error"),
-  message: nonEmptyTextSchema,
+  description: z.string().min(1).max(512).refine(value => value.trim() === value && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)).optional(),
+  provider: diagnosticId.optional(),
+  model: diagnosticId.optional(),
+  retry_count: z.number().int().positive().optional(),
 });
 
 /** One Pi run (agent_start → agent_end) has finished; the group it closes is `group_id`. */
@@ -292,10 +298,12 @@ export const timelineEventSchema = z.union([
   timelineRunEndEventSchema,
 ]);
 export const TimelineEventSchema = timelineEventSchema;
-export const sequencedTimelineEventSchema = timelineEventSchema.and(
-  z.object({ event_seq: eventSequenceSchema }),
-);
 export type TimelineEvent = z.infer<typeof timelineEventSchema>;
+// 基础事件已校验序号取值。不要与只声明 event_seq 的对象取交集：Zod 会吞掉未知字段错误。
+export const sequencedTimelineEventSchema = timelineEventSchema.refine(
+  (event): event is TimelineEvent & { event_seq: number } => event.event_seq !== undefined,
+  { path: ["event_seq"], message: "wire event requires event_seq" },
+);
 export type SequencedTimelineEvent = z.infer<typeof sequencedTimelineEventSchema>;
 export type TimelineUserEvent = z.infer<typeof timelineUserEventSchema>;
 export type TimelineRunEndEvent = z.infer<typeof timelineRunEndEventSchema>;

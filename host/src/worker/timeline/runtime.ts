@@ -5,6 +5,7 @@ import { TimelineEventSchema, type JsonValue, type TimelineEvent, type TimelineP
 import { attachmentRecords, attachmentDisplayBlocks, collectBranchAttachments } from "./attachment_content.js";
 import type { AttachmentMetadata } from "@pi-deck/protocol/session";
 import { partialDeltaChunks } from "./partial_delta.js";
+import { providerErrorDetails } from "./provider-error.js";
 import { TimelinePublications } from "./publication.js";
 import { isRunEndMarker, runEndEvent, runEndMarker, runEndStatus } from "./run_end.js";
 import { sequenceTimelineProjections, type TimelineProjection } from "./sequence.js";
@@ -262,7 +263,7 @@ export class TimelineRuntime {
     this.preparingContext.clear();
   }
 
-  onMessageStart(message: unknown, sessionManager: SessionManager): TimelineStarted | null {
+  onMessageStart(message: unknown, sessionManager: SessionManager, retryCount = 0): TimelineStarted | null {
     this.attach(sessionManager);
     this.deferConfirmedFiles(sessionManager);
     const record = this.asMessageRecord(message);
@@ -270,7 +271,7 @@ export class TimelineRuntime {
     if (!this.active) this.onAgentStart();
     const correlation = this.correlationFor(message);
     const groupId = this.activeGroupId!;
-    const markerData = this.buildMarker(record.role, groupId, correlation);
+    const markerData = this.buildMarker(record.role, groupId, correlation, retryCount);
     const markerId = sessionManager.appendCustomEntry(TIMELINE_MARKER, markerData);
     if (!isMessageMarker(markerData)) return null;
     const marker: MessageMarker = { ...markerData, event_id: markerId };
@@ -629,7 +630,7 @@ export class TimelineRuntime {
     return known ? { ...known } : { origin: "unknown", delivery: "unknown" };
   }
 
-  private buildMarker(role: MessageRole, groupId: string, correlation: Correlation): MarkerV2 {
+  private buildMarker(role: MessageRole, groupId: string, correlation: Correlation, retryCount: number): MarkerV2 {
     if (role === "user") {
       const marker: Record<string, unknown> = {
         version: 2, group_id: groupId, kind: "user",
@@ -638,7 +639,10 @@ export class TimelineRuntime {
       if (correlation.senderRef !== undefined) marker.sender_ref = correlation.senderRef;
       return MarkerSchemaV2.parse(marker) as MessageMarker;
     }
-    return MarkerSchemaV2.parse({ version: 2, group_id: groupId, kind: role === "assistant" ? "assistant" : "tool" }) as MarkerV2;
+    // 仅在重试实际开始输出时关联 SDK 计数，等待中取消不计次；不能从历史失败条数推断。
+    return MarkerSchemaV2.parse({ version: 2, group_id: groupId, kind: role === "assistant" ? "assistant" : "tool",
+      ...(role === "assistant" && retryCount > 0 ? { retry_count: retryCount } : {}),
+    });
   }
 
   private parseMarker(data: unknown): MarkerV2 | null {
@@ -692,7 +696,8 @@ export class TimelineRuntime {
           ...base,
           group_id: groupId,
           kind: "provider_error",
-          message: this.nonEmpty(message.errorMessage ?? this.textFromContent(message.content) ?? "Provider error"),
+          ...providerErrorDetails(message),
+          ...("retry_count" in marker ? { retry_count: marker.retry_count } : {}),
         });
       }
       return TimelineEventSchema.parse({
@@ -733,19 +738,4 @@ export class TimelineRuntime {
       return [];
     });
   }
-
-  private textFromContent(content: unknown): string {
-    if (typeof content === "string") return content;
-    if (!Array.isArray(content)) return "";
-    return content.flatMap((part): string[] => {
-      if (!part || typeof part !== "object") return [];
-      const text = (part as { text?: unknown }).text;
-      return typeof text === "string" ? [text] : [];
-    }).join(" ");
-  }
-
-  private nonEmpty(value: string): string {
-    return value.trim() || "tool failed";
-  }
-
 }

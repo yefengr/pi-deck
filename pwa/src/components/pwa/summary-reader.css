@@ -31,6 +31,7 @@
 }
 
 .pwa-root .pwa-summary-reader-scroll { font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-ui); overflow-wrap: anywhere; }
+.pwa-root .pwa-summary-error-text { white-space: pre-wrap; }
 /* 长代码和表格在块内横滚，不阻断正文其他位置的右滑返回。 */
 .pwa-root .pwa-summary-reader-scroll .pwa-code-block pre,
 .pwa-root .pwa-summary-reader-scroll .pwa-markdown-table { touch-action: auto; }

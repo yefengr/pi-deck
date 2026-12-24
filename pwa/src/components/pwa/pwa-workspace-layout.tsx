@@ -18,6 +18,7 @@ import { useWorkspaceDrag } from "@/components/pwa/use-workspace-drag";
 import { useNavigationDrag } from "@/components/pwa/use-navigation-drag";
 import { useSwipe } from "@/components/pwa/use-swipe";
 import type { SettingsOrigin, SettingsRoute } from "@/lib/pwa/settings-route";
+import { notifyTimelineOverlayExit } from "@/lib/pwa/timeline-viewport-observers";
 import { useI18n } from "@/lib/i18n";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
 import { SidebarToggle } from "./sidebar-toggle";
@@ -228,6 +229,7 @@ export function PwaWorkspaceLayout({
     releaseNavigationDrag();
     // 完整退出后释放实例，让下一轮跟手打开同步挂载全新的 Drawer；点击打开由 presentNavigation 先挂载再打开。
     setSheetMounted(false);
+    notifyTimelineOverlayExit(rootRef.current);
   }, [releaseNavigationDrag]);
   useSwipe(mainElement, {
     direction: "right",
@@ -275,6 +277,7 @@ export function PwaWorkspaceLayout({
       setSettingsMounted(false);
       setSheetInstant(false);
       setSheetRestore(null);
+      notifyTimelineOverlayExit(rootRef.current);
     }
   }, [settingsRoute.change, settingsRoute.open]);
   const pageTransition = usePageTransition({ open: settingsRoute.open, change: settingsRoute.change, animate: settingsRoute.animate, rootRef, workspaceRef, settingsRef, scrimRef, onSettled });
@@ -424,6 +427,7 @@ export function PwaWorkspaceLayout({
       if (statusOpen) return;
       statusDrag.onExitTransitionEnd();
       releaseStatus();
+      notifyTimelineOverlayExit(rootRef.current);
     }} /> : null}
     {sheetMounted ? <PwaMobileNavigation navigation={mobileNavigation} opened={sheetOpen || navigationDrag.gesture === "dragging"} onClose={() => closeBackgroundOverlay(() => setSheetOpen(false))} focusOrigin={navigationDrag.gesture === "rollback" ? null : sheetFocusOrigin} instant={sheetInstant} restoreScrollTop={sheetRestore?.scrollTop} focusSettings={sheetRestore !== null} preview={workspaceDrag.previewing} gesture={navigationDrag.gesture} onExitTransitionEnd={onNavigationExitTransitionEnd} /> : null}
     </div>

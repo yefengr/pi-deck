@@ -1123,6 +1123,39 @@ test.each(["online", "reconnect"] as const)("previously opened sessions keep the
   } finally { await screen.unmount(); }
 });
 
+test("mobile navigation retains the failure badge until the error is uncovered on exit", async () => {
+  await page.viewport(390, 844);
+  const { screen, channel } = await enterSession(true);
+  const trigger = document.querySelector<HTMLButtonElement>(".pwa-session-trigger")!;
+  const list = document.querySelector<HTMLDivElement>(".pwa-message-list")!;
+  const sheet = () => document.querySelector<HTMLElement>(".pwa-session-sheet");
+  const rowDot = () => sheet()?.querySelector(".pwa-chat-session-status .pwa-notice-dot") ?? null;
+  const triggerDot = () => trigger.querySelector(".pwa-notice-dot");
+  const error = { session_id: SESSION, leaf_id: null, timestamp: 1, group_id: "failure" };
+  try {
+    trigger.click();
+    await expect.poll(() => Boolean(sheet())).toBe(true);
+    await expect.poll(() => sheet()?.hasAttribute("data-pwa-moving")).toBe(false);
+    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
+      ...error, kind: "provider_error", event_id: "only-error", event_seq: 1,
+    } });
+    channel.emit({ protocol_version: 2, type: "timeline_event", session_id: SESSION, leaf_id: null, event: {
+      ...error, kind: "run_end", status: "error", event_id: "failure-end", event_seq: 2,
+    } });
+    await expect.poll(() => Boolean(rowDot())).toBe(true);
+    expect(triggerDot()).not.toBeNull();
+    const scroll = vi.fn();
+    list.addEventListener("scroll", scroll);
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(sheet()).not.toBeNull();
+    expect(rowDot()).not.toBeNull();
+    await expect.poll(sheet).toBeNull();
+    await expect.poll(triggerDot).toBeNull();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+  } finally { await screen.unmount(); }
+});
+
 test.each([1440, 390])("switching A → B → A retains the channel and shows background output without replay at %ipx", async width => {
   await page.viewport(width, 844);
   harness.slots = [{ ...slot, session_name: "First", created_at: 2 }];

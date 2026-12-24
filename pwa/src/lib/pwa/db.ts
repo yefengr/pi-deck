@@ -1,4 +1,4 @@
-import Dexie, { type Table } from "dexie";
+import Dexie, { type Table, type Transaction } from "dexie";
 import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
 import type { SessionStatus } from "@pi-deck/protocol/session";
 import type { ToolDetailsCacheRecord } from "./tool-details-cache";
@@ -11,6 +11,9 @@ export const PROJECT_MODEL_PREFIX = "project-model:";
 
 const DATABASE_NAME = "pi-deck";
 const DATABASE_OPEN_TIMEOUT_MS = 10000;
+const CACHE_MIGRATION_BATCH_SIZE = 64;
+const PROVIDER_ERROR_PREVIEW = "模型服务错误";
+export const SAVED_CONVERSATION_PREVIEW = "Saved conversation";
 
 export type PwaDatabaseErrorCode = "blocked" | "versionchange" | "open_failed";
 
@@ -122,10 +125,69 @@ export function timelineEventPreview(event: TimelineEvent): string {
   let text = "";
   if (event.kind === "user" || event.kind === "assistant") {
     text = event.blocks.map((block) => "text" in block ? block.text : "").join(" ");
-  } else if (event.kind === "provider_error") text = event.message;
+  } else if (event.kind === "provider_error") return PROVIDER_ERROR_PREVIEW;
   else if (event.kind === "tool") text = event.tool;
   else if (event.kind !== "run_end" && typeof event.payload === "string") text = event.payload;
   return text.replace(/\s+/g, " ").trim().slice(0, 160);
+}
+
+function timelineScopeRecordId(scope: Pick<PwaTimelineSessionRecord, "deviceId" | "endpointId" | "sessionId">): string {
+  return [scope.deviceId, scope.endpointId, scope.sessionId].map(encodeURIComponent).join(":");
+}
+
+function migrationBatch<Row extends { id: string }>(table: Table<Row, string>, after: string | undefined): Promise<Row[]> {
+  return (after === undefined ? table.orderBy("id") : table.where("id").above(after))
+    .limit(CACHE_MIGRATION_BATCH_SIZE).toArray();
+}
+
+async function removeLegacyProviderErrors(transaction: Transaction): Promise<void> {
+  const events = transaction.table<PwaTimelineEventRecord, string>("events");
+  const sessions = transaction.table<PwaTimelineSessionRecord, string>("sessions");
+  const changedScopes = new Set<string>();
+  let after: string | undefined;
+  while (true) {
+    const batch = await migrationBatch(events, after);
+    if (!batch.length) break;
+    after = batch.at(-1)!.id;
+    const updates = batch.filter((row) => {
+      const { event } = row;
+      if (event.kind !== "provider_error") return false;
+      // v16 的错误详情未经筛选，只能保留正式事件身份。
+      const { kind, event_id, event_seq, session_id, leaf_id, timestamp, group_id } = event;
+      row.event = { kind, event_id, ...(event_seq === undefined ? {} : { event_seq }), session_id, leaf_id, timestamp, group_id };
+      row.hasPreview = 1;
+      changedScopes.add(timelineScopeRecordId(row));
+      return true;
+    });
+    if (updates.length) await events.bulkPut(updates);
+  }
+
+  after = undefined;
+  while (true) {
+    const batch: PwaTimelineSessionRecord[] = await migrationBatch(sessions, after);
+    if (!batch.length) break;
+    after = batch.at(-1)!.id;
+    // 旧分支替换可能保留无来源的预览文字，即使原错误事件已经删除，也不能沿用。
+    const sourceIds = batch.flatMap((session) => session.previewEventId === undefined
+      ? [] : [`${session.id}:${encodeURIComponent(session.previewEventId)}`]);
+    const sources = new Map((await events.bulkGet(sourceIds)).flatMap((row) => row ? [[row.id, row] as const] : []));
+    const updates = batch.filter((session) => {
+      const source = session.previewEventId === undefined
+        ? undefined : sources.get(`${session.id}:${encodeURIComponent(session.previewEventId)}`);
+      const text = source && timelineEventPreview(source.event);
+      const preview = text || SAVED_CONVERSATION_PREVIEW;
+      const previewEventId = text ? source?.eventId : undefined;
+      // 旧的正文计量已失效，交给现有分批补计，保留访问顺序和会话代次。
+      const remeasure = changedScopes.has(session.id) && session.cacheEventBytes !== undefined;
+      if (!remeasure && session.preview === preview && session.previewEventId === previewEventId) return false;
+      if (remeasure) delete session.cacheEventBytes;
+      session.preview = preview;
+      if (previewEventId === undefined) delete session.previewEventId;
+      else session.previewEventId = previewEventId;
+      return true;
+    });
+    if (updates.length) await sessions.bulkPut(updates);
+  }
 }
 
 type PwaSettingRecord = {
@@ -193,9 +255,7 @@ export class PwaDatabase extends Dexie {
       const records = await events.toArray();
       const migratedById = new Map<string, PwaTimelineEventRecord>();
       for (const record of records) {
-        record.id = [record.deviceId, record.endpointId, record.sessionId, record.eventId]
-          .map((value) => encodeURIComponent(value))
-          .join(":");
+        record.id = `${timelineScopeRecordId(record)}:${encodeURIComponent(record.eventId)}`;
         record.eventSeq = record.event.event_seq;
         record.hasPreview = timelineEventPreview(record.event) ? 1 : undefined;
         const previous = migratedById.get(record.id);
@@ -227,7 +287,7 @@ export class PwaDatabase extends Dexie {
       for (const recordsForSession of grouped.values()) {
         const first = recordsForSession[0];
         if (!first) continue;
-        const id = [first.deviceId, first.endpointId, first.sessionId].map((value) => encodeURIComponent(value)).join(":");
+        const id = timelineScopeRecordId(first);
         await events.bulkPut(recordsForSession);
         const existing = await sessions.get(id);
         const sorted = [...recordsForSession].sort((left, right) => left.timestamp - right.timestamp || left.eventId.localeCompare(right.eventId));
@@ -244,7 +304,7 @@ export class PwaDatabase extends Dexie {
           startedAt: firstRecord.timestamp,
           updatedAt: lastRecord.timestamp,
           eventCount: recordsForSession.length,
-          preview: previewRecord ? timelineEventPreview(previewRecord.event) : "Saved conversation",
+          preview: previewRecord ? timelineEventPreview(previewRecord.event) : SAVED_CONVERSATION_PREVIEW,
           ...(previewRecord ? { previewEventId: previewRecord.eventId } : {}),
           firstEventId: firstRecord.eventId,
           lastEventId: lastRecord.eventId,
@@ -262,6 +322,7 @@ export class PwaDatabase extends Dexie {
     });
     this.version(15).stores({ cacheGuards: "pageId" });
     this.version(16).stores({ originals: "id, deviceId, usedAt", originalBlobs: "id, deviceId" });
+    this.version(17).stores({}).upgrade(removeLegacyProviderErrors);
   }
 
   onOpenFailure(listener: (error: PwaDatabaseError) => void): () => void {
