@@ -94,6 +94,7 @@ export const PWA_SCENE_GROUPS = [
   group("readers", "阅读器与文件",
     row("工具过程与详情", scene("desktop-tool-summary-expanded", "展开工具摘要"), scene("desktop-tool-demand-details", "按需获取详情"), scene("desktop-tool-command-and-output", "命令与输出"), scene("desktop-tool-diff-reader", "代码差异"), scene("mobile-tool-diff-reader", "窄屏代码差异"), scene("mobile-tool-details-loading", "详情加载中"), scene("mobile-tool-details-error", "获取详情失败"), scene("mobile-tool-details-live-preview", "运行中输出预览"), scene("mobile-tool-search-and-results", "搜索参数与结果")),
     row("压缩分隔线", scene("desktop-compaction-divider", "点击「上下文已压缩」阅读摘要"), scene("mobile-compaction-divider", "窄屏压缩记录与工具组")),
+    row("模型服务错误", scene("desktop-model-error-reader", "错误描述与重试次数"), scene("mobile-model-error-reader", "窄屏错误详情")),
     row("思考与摘要", scene("desktop-compaction-summary", "上下文压缩摘要"), scene("mobile-thinking-reader", "思考正文"), scene("mobile-branch-summary", "分支摘要")),
     row("文档阅读", scene("desktop-document-markdown", "分屏阅读与常驻目录"), scene("desktop-document-status", "阅读时查看会话状态"), scene("mobile-document-contents", "横向章节条")),
     row("会话文件链接", scene("desktop-file-links", "正文中的文件链接"), scene("mobile-file-links", "正文中的文件链接")),

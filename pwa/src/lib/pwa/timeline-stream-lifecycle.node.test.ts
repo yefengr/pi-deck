@@ -60,7 +60,7 @@ test.each(["assistant", "provider_error"] as const)("a late %s completion clears
   const runtime = new TimelineRuntime(); runtime.setScope(scope);
   runtime.receive(partial("A", "First"));
   runtime.receive(partial("B", "Next"));
-  const event: TimelineEvent = kind === "assistant" ? answer("A", 1) : { ...base, kind, event_id: "A", event_seq: 1, timestamp: 1, message: "failed" };
+  const event: TimelineEvent = kind === "assistant" ? answer("A", 1) : { ...base, kind, event_id: "A", event_seq: 1, timestamp: 1 };
   const changed = runtime.commit(event);
   expect(changed.items.filter(item => item.kind === "partial").map(item => item.partial.partial_id)).toEqual(["B:assistant:0"]);
   const late = runtime.receive(partial("A", " stale"));

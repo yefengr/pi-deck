@@ -1,11 +1,58 @@
 import { expect, test } from "playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inner, observeWire, pairPage, prepareContext, reply, startLiveSession, startWorld } from "./fixture";
+import { composer, inner, observeWire, pairPage, prepareContext, reply, sendMessage, startLiveSession, startWorld } from "./fixture";
 
 const RETRY_MESSAGE = "fixture-retry-twice 浏览器重试样本";
 const QUEUED_MESSAGE = "取消后保留的排队消息";
 const RETRY_DELAY_MS = 20_000;
+
+test("真实 Host：手机抽屉挡住最终失败时保持蓝点，退出后无需点详情即可已读", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, serviceWorkers: "block", reducedMotion: "no-preference" });
+  try {
+    const settings = join(world.agentDir, "settings.json");
+    writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")),
+      retry: { enabled: true, maxRetries: 1, baseDelayMs: 3000, provider: { maxRetries: 0 } },
+    }));
+    await world.cli("project", "add", world.project);
+    await world.host(); await world.online();
+    await prepareContext(context, world);
+    const page = await context.newPage();
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    await startLiveSession(page, wire);
+    await composer(page).fill(RETRY_MESSAGE);
+    await sendMessage(page).click();
+    await expect(page.getByRole("button", { name: "取消重试" })).toBeEnabled();
+    const open = page.getByRole("button", { name: "打开导航" });
+    const drawer = page.getByRole("dialog", { name: /Pi Deck.*工作区/ });
+    const dot = drawer.getByRole("img", { name: "运行已结束，尚未查看", exact: true });
+    await open.click();
+    await expect(drawer.getByTestId("chat-session-row")).toBeVisible();
+    await expect(dot).toHaveCount(0);
+    const failures = page.locator(".pwa-message.provider_error button");
+    await expect(failures).toHaveCount(2);
+    await expect(dot).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(drawer).not.toBeAttached();
+    await expect(failures.last()).toBeInViewport();
+    await open.click();
+    await expect(drawer.getByTestId("chat-session-row")).toBeVisible();
+    await expect(dot).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(drawer).not.toBeAttached();
+    await failures.last().click();
+    const details = page.locator(".pwa-summary-error-text");
+    await expect(details).toContainText("429: rate_limit_exceeded");
+    await expect(details).toContainText("模型：synthetic-1");
+    await expect(details).toContainText("重试次数：1");
+    await expect(details).not.toContainText("Synthetic rate limit");
+  } finally {
+    await context.close();
+    await world.cleanup();
+  }
+});
 
 test("真实 Host：Relay 重连恢复正在等待的重试，取消后保留队列", async ({ browser }) => {
   const world = await startWorld();

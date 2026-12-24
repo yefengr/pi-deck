@@ -26,7 +26,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); await clearPwaData(); });
 
-test("v11 升级到 v16 保留正式历史、设置与内联输出，详情、跨页保护和原件缓存表初始为空", async () => {
+test("v11 升级到 v17 保留正式历史、设置与内联输出，详情、跨页保护和原件缓存表初始为空", async () => {
   const name = `synthetic-tool-details-upgrade-${crypto.randomUUID()}`;
   const legacy = new Dexie(name);
   legacy.version(11).stores({
@@ -34,11 +34,12 @@ test("v11 升级到 v16 保留正式历史、设置与内联输出，详情、�
     events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+endpointId+sessionId+eventSeq], [deviceId+endpointId+sessionId+timestamp+eventId], [deviceId+endpointId+sessionId+hasPreview+timestamp+eventId], [deviceId+timestamp], timestamp, eventId",
     sessions: "id, deviceId, updatedAt", settings: "key",
   });
-  const record: PwaTimelineEventRecord = { id: "synthetic:formal", deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: scope.sessionId, leafId: "leaf", eventId: "formal", eventSeq: 7, timestamp: 1,
+  const id = makeTimelineScopeId(scope);
+  const record: PwaTimelineEventRecord = { id: `${id}:formal`, deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: scope.sessionId, leafId: "leaf", eventId: "formal", eventSeq: 7, timestamp: 1, hasPreview: 1,
     event: { event_id: "formal", event_seq: 7, session_id: scope.sessionId, leaf_id: "leaf", timestamp: 1, group_id: "group", kind: "tool", tool_call_id: "call", tool: "read", args: { path: "synthetic.txt" }, result: "COMPLETE_SYNTHETIC_INLINE", status: "complete", truncated: false } };
   await legacy.open();
   await legacy.table("events").put(record);
-  const savedSession = { id: "synthetic:session", deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: scope.sessionId, leafId: "leaf", startedAt: 1, updatedAt: 1, eventCount: 1, preview: "Synthetic saved preview" };
+  const savedSession = { id, deviceId: scope.deviceId, endpointId: scope.endpointId, sessionId: scope.sessionId, leafId: "leaf", startedAt: 1, updatedAt: 1, eventCount: 1, preview: "read", previewEventId: "formal" };
   await legacy.table("sessions").put(savedSession);
   await legacy.table("settings").put({ key: "synthetic-setting", value: "kept" });
   legacy.close();
@@ -52,7 +53,7 @@ test("v11 升级到 v16 保留正式历史、设置与内联输出，详情、�
     expect(await upgraded.cacheGuards.count()).toBe(0);
     expect(await upgraded.originals.count()).toBe(0);
     expect(await upgraded.originalBlobs.count()).toBe(0);
-    expect(upgraded.verno).toBe(16);
+    expect(upgraded.verno).toBe(17);
   } finally { upgraded.close(); await Dexie.delete(name); }
 });
 test("删除后同一历史重新打开也不接收旧订阅迟到的工具详情", async () => {

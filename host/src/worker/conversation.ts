@@ -254,7 +254,7 @@ export class WorkerConversation {
         break;
       }
       case 'message_start': {
-        const started = this.timeline.onMessageStart(event.message, manager);
+        const started = this.timeline.onMessageStart(event.message, manager, this.session.retryAttempt);
         const attempt = this.attempt;
         if (event.message.role === 'user' && started) {
           const inserted = this.steered.get(started.correlation.deliveryToken ?? '');

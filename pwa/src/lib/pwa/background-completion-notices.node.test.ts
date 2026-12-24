@@ -132,6 +132,51 @@ test("a discovery-only transition cannot use a known older end or a newer unfini
   expect(notices.matchingEnd(key, [previous, newReply, current])).toBe(current);
 });
 
+test("provider errors mark unfinished output but do not complete a turn or let discovery match an older end", () => {
+  const { notices, update, snapshot } = observer();
+  const previous = end("prior", 2);
+  const failureEnd = { ...end("retry", 4), status: "error" } as const;
+  const failedAttempt: TimelineEvent = {
+    kind: "provider_error", group_id: "retry", event_id: "attempt-1", event_seq: 3, session_id: "native-a", leaf_id: null, timestamp: 3,
+  };
+  update([row(true)]);
+  notices.noteReply(key, failedAttempt);
+  expect(snapshot().completedSessionKeys.size).toBe(0);
+  expect(update([row(false)]).completedSessionKeys).toEqual(new Set([key]));
+  expect(notices.matchingEnd(key, [previous])).toBeUndefined();
+  expect(notices.matchingEnd(key, [previous, failedAttempt])).toBeUndefined();
+  expect(notices.matchingEnd(key, [previous, failedAttempt, failureEnd])).toBe(failureEnd);
+});
+
+test("an unobserved failed attempt on the current branch also prevents matching an older end", () => {
+  const { notices, update } = observer();
+  const previous = end("prior", 2);
+  const failedAttempt: TimelineEvent = {
+    kind: "provider_error", group_id: "retry", event_id: "attempt-1", event_seq: 3, session_id: "native-a", leaf_id: null, timestamp: 3,
+  };
+  update([row(true)]);
+  update([row(false)]);
+  expect(notices.matchingEnd(key, [previous, failedAttempt])).toBeUndefined();
+});
+
+test("only the latest formal end may match, and a delayed acknowledgement cannot clear a newer failure", () => {
+  const { notices, update, snapshot } = observer();
+  const earlier = end("earlier", 2);
+  const failure = { ...end("failed", 4), status: "error" } as const;
+  update();
+  notices.noteReply(key, earlier);
+  expect(notices.matchingEnd(key, [earlier])).toBe(earlier);
+  // 单独另一条分支的结束不能覆盖原提醒；同一分支经历史补齐可推进，无需再收到实时回调。
+  expect(notices.matchingEnd(key, [failure])).toBeUndefined();
+  expect(notices.matchingEnd(key, [earlier, failure])).toBe(failure);
+  notices.acknowledge(key, earlier);
+  expect(snapshot().completedSessionKeys).toEqual(new Set([key]));
+  expect(notices.matchingEnd(key, [earlier])).toBeUndefined();
+  expect(notices.matchingEnd(key, [earlier, failure])).toBe(failure);
+  notices.acknowledge(key, failure);
+  expect(snapshot().completedDeviceIds.size).toBe(0);
+});
+
 test("device summary deduplicates native completions and clears only for seen, unpaired or changed owner", () => {
   const { notices, update, snapshot } = observer();
   const other = workspaceSessionKey("a", "other-slot", "native-b");

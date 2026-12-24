@@ -37,25 +37,39 @@ function visibleRow(list: HTMLDivElement, row: HTMLElement): boolean {
 }
 
 function replySelectors(events: readonly TimelineEvent[], end: RunEnd): string[] {
+  const turn = CSS.escape(end.group_id);
+  const completionSelector = `[data-viewport-completion=${turn}]`;
+  const endIndex = events.indexOf(end);
+  // 即使失败行在缺口另一侧，也不能把这轮中断当成一般正文结束。
+  const interruptedAfterFailure = end.status === "interrupted" && events.some((event, index) =>
+    index < endIndex && event.kind === "provider_error" && event.group_id === end.group_id);
   let nextSeq = end.event_seq;
   let hasProcess = false;
-  for (let i = events.indexOf(end) - 1; i >= 0; i--) {
+  for (let i = endIndex - 1; i >= 0; i--) {
     const event = events[i]!;
     if (nextSeq !== undefined && event.event_seq !== nextSeq - 1) return [];
     nextSeq = event.event_seq;
+    if (event.kind === "run_end") break;
     if (event.group_id !== end.group_id) continue;
+    if (event.kind === "provider_error") {
+      // 失败必须能从正式结束连续回溯到对应的那次尝试，不能由同组更早的正文或错误代替。
+      if (end.status === "error") return end.event_seq === undefined ? [] : [`.pwa-message.provider_error[data-viewport-row=${CSS.escape(event.event_id)}]`];
+      if (end.status === "interrupted") return end.event_seq === undefined ? [] : [completionSelector];
+      // 成功轮只认最后一次失败之后的回复或过程。
+      break;
+    }
     if (event.kind === "tool") hasProcess = true;
     if (event.kind !== "assistant") continue;
+    if (end.status === "error") return [];
+    if (interruptedAfterFailure) continue;
     const projected = projectTimeline([{ kind: "event", event }]).entries;
-    const replyKeys = projected.flatMap(entry => entry.kind === "text" ? [entry.key] : []);
-    if (replyKeys.length) {
-      const turn = CSS.escape(end.group_id);
-      return replyKeys.map(key => `.pwa-message.assistant:not(.partial)[data-viewport-turn=${turn}][data-viewport-row=${CSS.escape(key)}]`);
-    }
+    const reply = projected.flatMap(entry => entry.kind === "text"
+      ? [`.pwa-message.assistant:not(.partial)[data-viewport-turn=${turn}][data-viewport-row=${CSS.escape(entry.key)}]`] : []);
+    if (reply.length) return reply;
     if (projected.length) hasProcess = true;
   }
   // 只有过程的轮次没有正文行；正式结束标记是现有时间线对应这轮的可见结尾。
-  return hasProcess ? [`[data-viewport-completion=${CSS.escape(end.group_id)}]`] : [];
+  return hasProcess && end.status !== "error" && !interruptedAfterFailure ? [completionSelector] : [];
 }
 
 export function useBackgroundCompletionNotices({ ownerId, devices, sessions, viewingKey, items, listRef }: CompletionInput): CompletionNotices {

@@ -2,7 +2,7 @@ import Dexie from "dexie";
 import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, attachmentMessageBindingSchema } from "@pi-deck/protocol/session";
 import { preserveToolInline } from "./tool-details-inline";
 import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
-import { getPwaDatabase, makePwaDeviceId, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
+import { getPwaDatabase, makePwaDeviceId, SAVED_CONVERSATION_PREVIEW, timelineEventPreview, type PwaTimelineBranchCheckpoint, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
 import { compareSavedTimelineEvents } from "./timeline-order";
 import { deriveFirstUserPreview } from "./session-first-user-preview";
 import { historyRecordBytes } from "./history-cache-usage";
@@ -361,7 +361,7 @@ function summarizeSession(
     startedAt: first?.timestamp ?? existing?.startedAt ?? Date.now(),
     updatedAt: last?.timestamp ?? existing?.updatedAt ?? Date.now(),
     eventCount: records.length > 0 || !preserveEmptySummary ? records.length : existing?.eventCount ?? 0,
-    preview: previewRecord ? timelineEventPreview(previewRecord.event) : existing?.preview ?? "Saved conversation",
+    preview: previewRecord ? timelineEventPreview(previewRecord.event) : SAVED_CONVERSATION_PREVIEW,
     ...(preserveEmptySummary ? firstUserFields(existing) : firstUserFieldsFromRecords(records)),
     ...(previewRecord
       ? { previewEventId: previewRecord.eventId }
@@ -417,7 +417,7 @@ async function summarizeStoredSession(
     startedAt: first.timestamp,
     updatedAt: last.timestamp,
     eventCount,
-    preview: previewRecord ? timelineEventPreview(previewRecord.event) : "Saved conversation",
+    preview: previewRecord ? timelineEventPreview(previewRecord.event) : SAVED_CONVERSATION_PREVIEW,
     ...firstUser,
     ...(previewRecord ? { previewEventId: previewRecord.eventId } : {}),
     firstEventId: first.eventId,

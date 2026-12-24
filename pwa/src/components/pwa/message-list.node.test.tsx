@@ -277,14 +277,16 @@ test("keeps compaction and branch summaries visible alongside hidden custom even
 
 test("summary and provider-error rows expose only safe reader entries", () => {
   const base = { event_id: "summary", session_id: "session", leaf_id: "leaf", timestamp: 1 };
+  const error = { ...base, event_id: "error", kind: "provider_error", group_id: "group", description: "503 Service Unavailable" } satisfies TimelineEvent;
+  const oldError = { ...error, message: "PRIVATE_TOKEN HTTP 429 <script>request body</script>" };
   const html = renderList([
     { kind: "event", event: { ...base, kind: "compaction", payload: { summary: "ORIGINAL_BODY", details: "INTERNAL_DETAILS" }, truncated: false } },
-    { kind: "event", event: { ...base, event_id: "error", kind: "provider_error", group_id: "group", message: "PRIVATE_TOKEN HTTP 429 <script>request body</script>" } },
+    { kind: "event", event: oldError },
   ]);
   expect(html).toContain(">Context compacted<");
   expect(html).toContain("Model service error");
   expect(html).toContain('aria-haspopup="dialog"');
-  expect(html).not.toMatch(/ORIGINAL_BODY|INTERNAL_DETAILS|PRIVATE_TOKEN|429|request body/);
+  expect(html).not.toMatch(/ORIGINAL_BODY|INTERNAL_DETAILS|PRIVATE_TOKEN|429|request body|503 Service Unavailable/);
 });
 
 describe("attachment history presentation", () => {

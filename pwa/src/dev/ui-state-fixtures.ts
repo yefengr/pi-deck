@@ -144,7 +144,7 @@ function conversationItems(state: GalleryState): TimelineViewItem[] {
   if (state === "summaries") return [
     { kind: "event", event: { ...base, event_id: "compact", kind: "compaction", truncated: false, payload: { summary: "## 上下文摘要\n\n保留当前目标、草稿与阅读上下文。" } } },
     { kind: "event", event: { ...base, event_id: "branch", kind: "branch_summary", truncated: false, payload: { summary: "## 分支摘要\n\n此分支使用内存中的演示数据。" } } },
-    { kind: "event", event: { ...base, event_id: "provider", kind: "provider_error", message: "演示服务暂不可用，请稍后重试。" } },
+    { kind: "event", event: { ...base, event_id: "provider", kind: "provider_error", description: "503: Service Unavailable", provider: "pm", model: "example-model", retry_count: 2 } },
   ];
   if (state === "delivery") return [
     { kind: "pending", id: "sending", clientRequestId: "sending", requestId: "sending", createdAt: 1, text: "这条消息正在等接收回执，气泡下方不再显示发送状态。", delivery: "pending" },

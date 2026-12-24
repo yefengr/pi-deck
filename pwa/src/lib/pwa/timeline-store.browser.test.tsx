@@ -71,6 +71,33 @@ test("stores and replays run_end without using it as the history preview", async
   expect((await listTimelineSessions(scope.deviceId))[0]).toMatchObject({ preview: "committed", updatedAt: 3 });
 });
 
+test("模型错误缓存保留新契约详情，但预览只用固定文字且不沿用已替换分支的错误", async () => {
+  const first = { ...userEvent("first prompt", "group", 1), event_seq: 1 };
+  const error: Extract<TimelineEvent, { kind: "provider_error" }> = {
+    event_id: "error", event_seq: 2, session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 2, group_id: "group",
+    kind: "provider_error", description: "503 Service Unavailable", provider: "provider", model: "model", retry_count: 1,
+  };
+  const bareError: Extract<TimelineEvent, { kind: "provider_error" }> = {
+    event_id: "bare-error", event_seq: 3, session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 3, group_id: "group", kind: "provider_error",
+  };
+  const db = getPwaDatabase();
+  const scopeId = makeTimelineScopeId(scope);
+  await mergeTimelineEvents(scope, [first, error]);
+  expect(await db.sessions.get(scopeId)).toMatchObject({ preview: "模型服务错误", previewEventId: error.event_id, firstUserPreview: "first prompt" });
+  await mergeTimelineEvents(scope, [bareError]);
+  expect(await loadTimeline(scope, undefined, { limit: 3, preview: true })).toEqual([first, error, bareError]);
+  expect(await db.events.get(makePwaTimelineEventId(scope, error.event_id))).toMatchObject({ event: error, hasPreview: 1 });
+  expect(await db.sessions.get(scopeId)).toMatchObject({ preview: "模型服务错误", previewEventId: bareError.event_id, firstUserPreview: "first prompt" });
+
+  const runEnd: TimelineEvent = { event_id: "run-end", event_seq: 1, session_id: scope.sessionId, leaf_id: "new-leaf", timestamp: 4, group_id: "new", kind: "run_end", status: "error" };
+  await replaceTimelineEvents({ ...scope, leafId: runEnd.leaf_id }, [runEnd]);
+  expect(await loadTimeline(scope)).toEqual([runEnd]);
+  const summary = await db.sessions.get(scopeId);
+  expect(summary).toMatchObject({ preview: "Saved conversation", eventCount: 1 });
+  expect(summary).not.toHaveProperty("previewEventId");
+  expect(summary).not.toHaveProperty("firstUserPreview");
+});
+
 test("orders sequenced formal events independently of reversed timestamps", async () => {
   const first = { ...userEvent("first", "group-1", 200), event_seq: 1 };
   const second = { ...userEvent("second", "group-2", 100), event_seq: 2 };

@@ -94,6 +94,12 @@ export async function fixture(t, { extension, relay = true, hostname = 'deck-fix
     const input = { text, outputClosed: false };
     inputs.push(input);
     res.on('close', () => { input.outputClosed = true; });
+    if (text.includes('fixture-unsafe-error')) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
+        message: 'Bearer PRIVATE_TOKEN /private/path\nRequest body: echoed-input', type: 'unknown_fixture_failure',
+      } }));
+      return;
+    }
     // 只让标记输入的前两次请求失败，SDK 是否重试由测试临时配置决定。
     if (text.includes(retryMarker) && ++retryInputs <= 2) {
       res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {

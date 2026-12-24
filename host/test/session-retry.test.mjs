@@ -18,8 +18,8 @@ async function pushed(client, match) {
   return inner(await client.next((packet) => { const frame = inner(packet); return frame && match(frame); }, 8_000));
 }
 
-async function start(t) {
-  const f = await fixture(t);
+async function start(t, extension) {
+  const f = await fixture(t, { extension });
   const path = join(f.agentDir, 'settings.json');
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')),
     compaction: { enabled: false }, retry: { enabled: true, maxRetries: 2, baseDelayMs, maxAgentDelayMs: 2_500, provider: { maxRetries: 0 } } }));
@@ -74,6 +74,19 @@ async function cancel(client, f, slot, scope, subscription, retry_id, result) {
 
 function runEnd(client, groupId) {
   return pushed(client, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === groupId);
+}
+
+function slotUpdate(frame, f, slot) {
+  return frame.type === 'endpoint_upserted' && frame.device_id === f.device && frame.endpoint.endpoint_id === slot.slot_id &&
+    frame.endpoint.runtime_instance_id === slot.runtime_instance_id;
+}
+
+async function workingUpdate(client, f, slot) {
+  return (await client.next((frame) => slotUpdate(frame, f, slot))).endpoint.metadata.working;
+}
+
+function slotState(f, slot) {
+  return f.state().slots.find((record) => record.slot_id === slot.slot_id)?.state;
 }
 
 async function history(client, f, slot, channelId) {
@@ -173,19 +186,63 @@ test('真实 SDK 重试订阅隔离、重连和过期 ID；只取消等待，保
   for (const client of [owner, resumed]) assert.ok(client.frames.map(inner).every((frame) => frame?.type !== 'retry_state'));
 });
 
+test('未排队时取消重试等待：SDK 只发 agent_settled 收尾，发现恢复空闲后可切模型并继续', async (t) => {
+  const { owner, f, slot } = await start(t, `import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+export default (pi) => {
+  const file = join(process.env.PI_CODING_AGENT_DIR, 'retry-sdk-events');
+  for (const type of ['agent_end', 'agent_settled']) {
+    pi.on(type, () => { appendFileSync(file, type + '\\n'); });
+  }
+};`);
+  assert.equal(await workingUpdate(owner, f, slot), false);
+  const channel_id = 'owner';
+  const scope = { channel_id, leaf_id: (await hello(owner, f, slot, channel_id)).leaf_id };
+  const idle = await watch(owner, f, slot, scope);
+  const request = await message(owner, f, slot, scope, retryMarker);
+  const receipt = await committed(owner, request);
+  const waiting = await activity(owner, idle, 'waiting', 1);
+  assert.equal(await workingUpdate(owner, f, slot), true);
+  assert.equal(slotState(f, slot), 'running');
+  await cancel(owner, f, slot, scope, idle, waiting.retry_id, 'accepted');
+  const end = await runEnd(owner, receipt.group_id);
+  assert.equal(end.event.status, 'interrupted');
+  assert.deepEqual(readFileSync(join(f.agentDir, 'retry-sdk-events'), 'utf8').trim().split('\n'), ['agent_end', 'agent_settled']);
+  assert.equal(f.inputs.length, 1);
+  assert.equal(await workingUpdate(owner, f, slot), false);
+  assert.equal(slotState(f, slot), 'ready');
+
+  const nextScope = { channel_id, leaf_id: (await hello(owner, f, slot, channel_id)).leaf_id };
+  const model = await session(owner, f, slot, sessionFrame(slot, 'model_set', { ...nextScope, provider: 'fixture', model_id: 'synthetic-2' }));
+  assert.equal(model.model.id, 'synthetic-2');
+  const next = await message(owner, f, slot, nextScope, 'after retry cancellation');
+  const nextReceipt = await committed(owner, next);
+  assert.equal((await runEnd(owner, nextReceipt.group_id)).event.status, 'complete');
+  assert.equal(await workingUpdate(owner, f, slot), true);
+  assert.equal(await workingUpdate(owner, f, slot), false);
+  assert.equal(slotState(f, slot), 'ready');
+  assert.equal(f.inputs.length, 2);
+});
+
 for (const stop of [false, true]) {
-  test(`真实 SDK 重试已发出后${stop ? '仍可用普通停止' : '继续到最终成功'}，同组只落一个 run_end`, async (t) => {
+  test(`真实 SDK 重试已发出后${stop ? '仍可用普通停止' : '继续到最终成功'}，期间保持运行且同组只落一个 run_end`, async (t) => {
     const { owner, f, slot } = await start(t);
+    assert.equal(await workingUpdate(owner, f, slot), false);
     const scope = { channel_id: 'owner', leaf_id: (await hello(owner, f, slot, 'owner')).leaf_id };
     const idle = await watch(owner, f, slot, scope);
     const req = await message(owner, f, slot, scope, `${retryMarker} fixture-hold`);
     const receipt = await committed(owner, req);
     await activity(owner, idle, 'waiting', 1);
+    assert.equal(await workingUpdate(owner, f, slot), true);
+    assert.equal(slotState(f, slot), 'running');
     await activity(owner, idle, 'idle');
     const second = await activity(owner, idle, 'waiting', 2);
+    assert.equal(slotState(f, slot), 'running');
     await activity(owner, idle, 'idle');
     const held = await eventually(() => f.inputs.find((input) => input.release));
     await cancel(owner, f, slot, scope, idle, second.retry_id, 'not_waiting');
+    assert.equal(slotState(f, slot), 'running');
+    assert.ok(owner.frames.every((frame) => !slotUpdate(frame, f, slot)));
     if (stop) {
       const ended = await session(owner, f, slot, sessionFrame(slot, 'cancel', { ...scope, group_id: receipt.group_id }));
       assert.equal(ended.type, 'cancelled');
@@ -193,6 +250,8 @@ for (const stop of [false, true]) {
     } else held.release();
     const end = await runEnd(owner, receipt.group_id);
     assert.equal(end.event.status, stop ? 'interrupted' : 'complete');
+    assert.equal(await workingUpdate(owner, f, slot), false);
+    assert.equal(slotState(f, slot), 'ready');
     const events = await history(owner, f, slot, scope.channel_id);
     assert.deepEqual(events.filter((event) => event.kind === 'user').map((event) => event.event_id), [receipt.message_id]);
     assert.deepEqual(events.filter((event) => event.kind === 'run_end'), [end.event]);

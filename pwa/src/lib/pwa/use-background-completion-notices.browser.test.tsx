@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
+import { page } from "vitest/browser";
 import { MessageList } from "@/components/pwa/message-list";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import { renderPwa } from "@/test/browser/render";
@@ -25,13 +26,17 @@ function row(working: boolean, verified = true): UnifiedSession {
   };
 }
 
-function reply(group: string, seq: number, text: string): TimelineEvent {
+function reply(group: string, seq: number, text: string): Extract<TimelineEvent, { kind: "assistant" }> {
   return { session_id: sessionId, leaf_id: null, timestamp: seq, event_seq: seq, event_id: `reply-${seq}`, group_id: group,
     kind: "assistant", status: "complete", blocks: [{ type: "text", text }] };
 }
 
-function end(group: string, seq: number): TimelineEvent {
-  return { session_id: sessionId, leaf_id: null, timestamp: seq, event_seq: seq, event_id: `end-${seq}`, group_id: group, kind: "run_end", status: "complete" };
+function end(group: string, seq: number, status: Extract<TimelineEvent, { kind: "run_end" }>["status"] = "complete"): TimelineEvent {
+  return { session_id: sessionId, leaf_id: null, timestamp: seq, event_seq: seq, event_id: `end-${seq}`, group_id: group, kind: "run_end", status };
+}
+
+function providerError(group: string, seq: number): TimelineEvent {
+  return { session_id: sessionId, leaf_id: null, timestamp: seq, event_seq: seq, event_id: `error-${seq}`, group_id: group, kind: "provider_error" };
 }
 
 const earlier = [reply("old-turn", 1, Array.from({ length: 42 }, (_, index) => `Older text ${index}`).join("\n\n")), end("old-turn", 2)];
@@ -151,4 +156,144 @@ test("an earlier reply in the same turn and a final reply hidden by preparation 
   expect(app.result().completedSessionKeys).toEqual(new Set([key]));
   app.list.removeAttribute("data-preparing");
   await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+});
+
+test("a pure model failure stays unread in the background and clears when foregrounded without scrolling", async () => {
+  const hidden = setHidden(true);
+  const error = providerError("new-turn", 1);
+  const failure = end("new-turn", 2, "error");
+  const app = await mount({ viewingKey: key, events: [error] });
+  app.result().noteReply(key, error);
+  await painted();
+  expect(app.result().completedSessionKeys.size).toBe(0);
+  app.result().noteReply(key, failure);
+  app.update({ sessions: [row(false)], events: [error, failure] });
+  await painted();
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  hidden(false);
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+  expect(app.list.scrollTop).toBe(0);
+});
+
+test.each(["error", "complete"] as const)("earlier body and attempts do not clear a retry ending with %s", async status => {
+  const app = await mount({ events: [] });
+  const attempt1 = providerError("retry", 2);
+  const attempt2 = providerError("retry", 3);
+  const filler = reply("retry", 4, Array.from({ length: 30 }, (_, i) => `Between attempts ${i}`).join("\n\n"));
+  const final = status === "error" ? providerError("retry", 5) : reply("retry", 5, "Recovered reply");
+  const finalEnd = end("retry", 6, status);
+  app.result().noteReply(key, attempt1);
+  app.result().noteReply(key, attempt2);
+  const earlierAttempts = [reply("retry", 1, "Previous body"), attempt1, attempt2, filler];
+  app.update({ viewingKey: key, events: earlierAttempts });
+  await painted();
+  expect(app.result().completedSessionKeys.size).toBe(0);
+  app.result().noteReply(key, finalEnd);
+  app.update({ sessions: [row(false)], events: [...earlierAttempts, final, finalEnd] });
+  await painted();
+  const listBounds = app.list.getBoundingClientRect();
+  for (const attempt of [attempt1, attempt2]) {
+    const row = app.list.querySelector(`[data-viewport-row="${attempt.event_id}"]`)!;
+    expect(row.getBoundingClientRect().top).toBeLessThan(listBounds.bottom);
+  }
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  app.showLatest();
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+});
+
+test("a successful retry with only a tool process clears on the end marker, not the body before the failure", async () => {
+  const body = reply("retry", 1, Array.from({ length: 35 }, (_, i) => `Earlier body ${i}`).join("\n\n"));
+  const error = providerError("retry", 2);
+  const tool: TimelineEvent = {
+    kind: "tool", session_id: sessionId, leaf_id: null, timestamp: 3, event_seq: 3, event_id: "tool-3", group_id: "retry",
+    tool_call_id: "call-3", tool: "read", args: {}, result: "Read complete", truncated: false, status: "complete",
+  };
+  const completed = end("retry", 4);
+  const app = await mount({ viewingKey: key, events: [body, error, tool] });
+  app.result().noteReply(key, completed);
+  app.update({ sessions: [row(false)], events: [body, error, tool, completed] });
+  await painted();
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  app.showLatest();
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+});
+
+test("a normal interrupted reply still clears on the visible body", async () => {
+  const hidden = setHidden(true);
+  const body = { ...reply("new-turn", 1, "Partial output"), status: "interrupted" } as const;
+  const interrupted = end("new-turn", 2, "interrupted");
+  const app = await mount({ viewingKey: key, events: [body] });
+  app.result().noteReply(key, interrupted);
+  app.update({ sessions: [row(false)], events: [body, interrupted] });
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  hidden(false);
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+});
+
+test("discovery-only final failure waits for its missing attempt instead of acknowledging the visible older error", async () => {
+  const attempt = providerError("retry", 1);
+  const final = providerError("retry", 2);
+  const failed = end("retry", 3, "error");
+  const app = await mount({ events: [attempt], sessions: [row(true, false)] });
+  app.update({ sessions: [row(false, false)] });
+  expect(app.result().completedSessionKeys).toEqual(new Set([discoveryKey]));
+  app.update({ sessions: [row(false)], viewingKey: key, events: [attempt, failed] });
+  await painted();
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  app.update({ events: [attempt, final, failed] });
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+  expect(app.list.scrollTop).toBe(0);
+});
+
+test("reconnected history advances a pending reminder to a later failure on the same branch without a live callback", async () => {
+  const previous = end("previous", 2, "error");
+  const app = await mount({ sessions: [row(false)], events: [providerError("previous", 1), previous] });
+  app.result().noteReply(key, previous);
+  const body = reply("later", 3, Array.from({ length: 30 }, (_, i) => `Before failure ${i}`).join("\n\n"));
+  app.update({ viewingKey: key, events: [providerError("previous", 1), previous, body, providerError("later", 4), end("later", 5, "error")] });
+  await painted();
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  app.showLatest();
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+});
+
+test("cancelling a retry without body clears only on seeing the interrupted completion marker", async () => {
+  const error = providerError("retry", 3);
+  const interrupted = end("retry", 4, "interrupted");
+  const app = await mount({ events: [...earlier, error, interrupted] });
+  const errorRow = app.list.querySelector(`[data-viewport-row="${error.event_id}"]`)!;
+  const marker = app.list.querySelector("[data-viewport-completion=retry]")!;
+  const bottom = app.list.getBoundingClientRect().bottom;
+  app.list.scrollTo({ top: errorRow.getBoundingClientRect().top - bottom + 16, behavior: "instant" });
+  expect(errorRow.getBoundingClientRect().top).toBeLessThan(bottom);
+  expect(marker.getBoundingClientRect().top).toBeGreaterThan(bottom);
+  app.result().noteReply(key, interrupted);
+  app.update({ sessions: [row(false)], viewingKey: key });
+  await painted();
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  app.showLatest();
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+});
+
+test("the model error remains unread behind its reader and clears after the Portal exits without scrolling", async () => {
+  const error = providerError("new-turn", 1);
+  const failure = end("new-turn", 2, "error");
+  const app = await mount({ viewingKey: key, events: [error] });
+  const trigger = app.list.querySelector<HTMLButtonElement>(".provider_error button")!;
+  trigger.focus();
+  trigger.click();
+  const reader = page.getByRole("dialog", { name: "Model service error", exact: true });
+  await expect.element(reader).toBeVisible();
+  await expect.element(reader).not.toHaveAttribute("data-pwa-moving");
+  const scroll = vi.fn();
+  app.list.addEventListener("scroll", scroll);
+  app.result().noteReply(key, failure);
+  app.update({ sessions: [row(false)], events: [error, failure] });
+  await painted();
+  expect(app.result().completedSessionKeys).toEqual(new Set([key]));
+  document.querySelector<HTMLButtonElement>(".pwa-summary-reader .pwa-tool-reader-close")!.click();
+  await expect.element(reader).not.toBeInTheDocument();
+  await expect.poll(() => app.result().completedSessionKeys.size).toBe(0);
+  expect(scroll).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(trigger);
 });

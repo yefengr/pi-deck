@@ -9,10 +9,12 @@ import {
   removePwaDeviceData,
   RELAY_SETTING,
   type PwaTimelineEventRecord,
+  type PwaTimelineSessionRecord,
 } from "./db";
 import { ACTIVE_DEVICE_SETTING, activeEndpointSettingKey } from "./active-selection-keys";
 
 const legacyTimelineSchema = "id, [deviceId+endpointId+sessionId+leafId], timestamp, eventId";
+const attachmentTimelineSchema = "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+endpointId+sessionId+eventSeq], [deviceId+endpointId+sessionId+timestamp+eventId], [deviceId+endpointId+sessionId+hasPreview+timestamp+eventId], [deviceId+timestamp], timestamp, eventId, [deviceId+endpointId+sessionId+event.payload.data.message_id], [deviceId+endpointId+sessionId+event.payload.data.client_request_id]";
 
 function timelineRecord(deviceId: string): PwaTimelineEventRecord {
   return {
@@ -52,7 +54,7 @@ test("upgrading v13 indexes existing attachment records in place and preserves p
   const record = timelineRecord("paired");
   const binding = { ...record, event: { ...record.event, payload: { data: { message_id: "msg", client_request_id: "req" } } } };
   const device = { id: "paired", deviceId: "paired", pairedAt: 123 };
-  const summary = { id: "saved", deviceId: "paired", eventCount: 1, branchCheckpoint: { eventSeq: 1, eventId: "event" } };
+  const summary = { id: "saved", deviceId: "paired", eventCount: 1, preview: "Saved conversation", branchCheckpoint: { eventSeq: 1, eventId: "event" } };
   await legacy.open();
   await legacy.table("events").put(binding);
   await legacy.table("devices").put(device);
@@ -75,26 +77,100 @@ test("v16 adds original file stores without changing v15 pairing, history or cac
   const legacy = new Dexie(name);
   legacy.version(15).stores({
     devices: "id, deviceId, relayUrl, pairedAt",
+    events: attachmentTimelineSchema,
     sessions: "id, deviceId, updatedAt",
     cacheGuards: "pageId",
   });
   const device = { id: "paired", deviceId: "paired", pairedAt: "2026-09-01", relayUrl: "ws://127.0.0.1:9" };
-  const summary = { id: "saved", deviceId: "paired", eventCount: 1, preview: "Kept preview" };
+  const summary = { id: "paired:endpoint:session", deviceId: "paired", eventCount: 1, preview: "Kept preview", previewEventId: "event" };
+  const record = timelineRecord(device.id);
+  const preview = { ...record, id: `${summary.id}:event`, event: { ...record.event, payload: summary.preview }, hasPreview: 1 };
   const guard = { pageId: "page", keys: [summary.id] };
   await legacy.open();
   await legacy.table("devices").put(device);
+  await legacy.table("events").put(preview);
   await legacy.table("sessions").put(summary);
   await legacy.table("cacheGuards").put(guard);
   legacy.close();
   const upgraded = new PwaDatabase(name);
   try {
     await upgraded.open();
-    expect(upgraded.verno).toBe(16);
+    expect(upgraded.verno).toBe(17);
     expect(await upgraded.devices.get(device.id)).toEqual(device);
     expect(await upgraded.sessions.get(summary.id)).toEqual(summary);
     expect(await upgraded.cacheGuards.get(guard.pageId)).toEqual(guard);
     expect(await upgraded.originals.count()).toBe(0);
     expect(await upgraded.originalBlobs.count()).toBe(0);
+  } finally { upgraded.close(); await Dexie.delete(name); }
+});
+
+test("v17 清除 v16 错误原文和无来源预览，保留正式事件、普通预览、首条用户消息与配对", async () => {
+  const name = `pi-deck-v16-upgrade-${crypto.randomUUID()}`;
+  const legacy = new Dexie(name);
+  legacy.version(16).stores({
+    identities: "id, publicKey", devices: "id, deviceId, relayUrl, pairedAt",
+    endpoints: "id, deviceId, [deviceId+endpointId], endpointId, updatedAt",
+    projects: "id, deviceId, [deviceId+project_id]",
+    slots: "id, deviceId, [deviceId+slot_id], [deviceId+session_id]",
+    events: attachmentTimelineSchema,
+    sessions: "id, deviceId, updatedAt", cacheGuards: "pageId", toolDetails: "id, deviceId, usedAt",
+    originals: "id, deviceId, usedAt", originalBlobs: "id, deviceId", settings: "key",
+  });
+  const device = { id: "paired", deviceId: "paired", pairedAt: "2026-09-01", relayUrl: "ws://127.0.0.1:9" };
+  const firstPreview = "A normal first user message";
+  const raw = "Bearer SYNTHETIC_SECRET /Users/fixture/debug.ts [unsafe](https://fixture.test/raw)";
+  const eventBase = {
+    deviceId: device.deviceId, endpointId: "slot/a", sessionId: "session", leafId: "leaf",
+    groupId: "group", timestamp: 1, eventSeq: 1, hasPreview: 1,
+  };
+  const timelineIdentity = { event_id: "prompt", session_id: eventBase.sessionId, leaf_id: eventBase.leafId, group_id: eventBase.groupId, timestamp: 1, event_seq: 1 };
+  const scopeId = "paired:slot%2Fa:session";
+  const prompt = {
+    ...eventBase, id: `${scopeId}:prompt`, eventId: "prompt",
+    event: { ...timelineIdentity, kind: "user", message_id: "prompt", origin: "extension", delivery: "normal", status: "committed", blocks: [{ type: "text", text: firstPreview }] },
+  };
+  const error = {
+    ...eventBase, id: `${scopeId}:error%3A1`, eventId: "error:1", timestamp: 2, eventSeq: 2,
+    event: { ...timelineIdentity, event_id: "error:1", timestamp: 2, event_seq: 2, kind: "provider_error" },
+  };
+  const normal = { ...prompt, id: "paired:slot%2Fa:normal:prompt", sessionId: "normal", event: { ...prompt.event, session_id: "normal" } };
+  const orphan = {
+    ...eventBase, id: "paired:slot%2Fa:orphan:run-end", sessionId: "orphan", eventId: "run-end", hasPreview: undefined,
+    event: { ...timelineIdentity, event_id: "run-end", session_id: "orphan", kind: "run_end", status: "error" },
+  };
+  const summary: PwaTimelineSessionRecord = {
+    id: scopeId, deviceId: eventBase.deviceId, endpointId: eventBase.endpointId, sessionId: eventBase.sessionId, leafId: eventBase.leafId,
+    startedAt: 1, updatedAt: 2, name: "Kept name", eventCount: 2, preview: raw, previewEventId: error.eventId,
+    firstEventId: prompt.eventId, lastEventId: error.eventId, firstUserPreview: firstPreview, firstUserPreviewState: { throughSeq: 1, settled: true },
+    cacheEventBytes: 1_000, cacheGeneration: "keep-generation", lastAccessedAt: 123,
+    branchCheckpoint: { eventSeq: 2, eventId: error.eventId },
+  };
+  const normalSummary = {
+    ...summary, id: "paired:slot%2Fa:normal", sessionId: "normal", eventCount: 1, updatedAt: 1,
+    lastEventId: prompt.eventId, preview: firstPreview, previewEventId: prompt.eventId, branchCheckpoint: undefined,
+  };
+  const orphanSummary = {
+    ...normalSummary, id: "paired:slot%2Fa:orphan", sessionId: "orphan", preview: raw, previewEventId: undefined,
+    firstEventId: orphan.eventId, lastEventId: orphan.eventId, firstUserPreview: undefined, firstUserPreviewState: undefined,
+  };
+  await legacy.open();
+  await legacy.table("events").bulkPut([prompt, { ...error, event: { ...error.event, message: raw } }, normal, orphan]);
+  await legacy.table("sessions").bulkPut([summary, normalSummary, orphanSummary]);
+  await legacy.table("devices").put(device);
+  legacy.close();
+
+  const upgraded = new PwaDatabase(name);
+  try {
+    await upgraded.open();
+    expect(upgraded.verno).toBe(17);
+    expect(await upgraded.events.count()).toBe(4);
+    expect(await upgraded.events.bulkGet([error.id, prompt.id, normal.id, orphan.id])).toEqual([error, prompt, normal, orphan]);
+    expect(await upgraded.events.where("[deviceId+endpointId+sessionId+eventSeq]").equals(["paired", "slot/a", "session", 2]).first()).toEqual(error);
+    expect(await upgraded.sessions.get(summary.id)).toEqual({ ...summary, preview: "模型服务错误", cacheEventBytes: undefined });
+    expect(await upgraded.sessions.get(normalSummary.id)).toEqual(normalSummary);
+    expect(await upgraded.sessions.get(orphanSummary.id)).toEqual({ ...orphanSummary, preview: "Saved conversation" });
+    expect(JSON.stringify([await upgraded.events.toArray(), await upgraded.sessions.toArray()])).not.toContain("SYNTHETIC_SECRET");
+    expect(await upgraded.devices.get(device.id)).toEqual(device);
   } finally { upgraded.close(); await Dexie.delete(name); }
 });
 

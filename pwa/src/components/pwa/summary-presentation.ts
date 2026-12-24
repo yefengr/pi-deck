@@ -17,8 +17,14 @@ export function summaryText(payload: unknown): string | null {
 
 export function summaryPresentation(event: SummaryEvent, t: Messages["summaryReader"]) {
   if (event.kind === "provider_error") {
-    // message 没有可靠的字段筛选契约；不展示、复制或从字符串推断状态码和原因。
-    return { title: t.providerError, text: `${t.errorExplanation}\n\n${t.recoveryAdvice}`, error: true };
+    const { description, provider, model, retry_count } = event;
+    const body = description?.trim() ? description : t.errorDetailsUnavailable;
+    const diagnostics: string[] = [];
+    if (provider) diagnostics.push(t.errorProvider(provider));
+    if (model) diagnostics.push(t.errorModel(model));
+    if (retry_count !== undefined) diagnostics.push(t.errorRetryCount(retry_count));
+    const text = diagnostics.length ? `${body}\n\n${diagnostics.join("\n")}` : body;
+    return { title: t.providerError, text, error: true };
   }
   return {
     title: event.kind === "compaction" ? t.compaction : t.branchSummary,

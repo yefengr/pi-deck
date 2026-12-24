@@ -45,6 +45,7 @@ const markerUser = z.strictObject({
 const markerGrouped = z.strictObject({
   ...markerGroupedBase,
   kind: z.enum(["assistant", "tool", "provider_error"]),
+  retry_count: z.number().int().positive().optional(),
 });
 const markerRunEnd = z.strictObject({
   ...markerGroupedBase,

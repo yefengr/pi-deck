@@ -36,8 +36,16 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return a.size === b.size && [...a].every(key => b.has(key));
 }
 
+const isRunEnd = (event: TimelineEvent): event is RunEnd => event.kind === "run_end";
+
+type TurnOutput = Extract<TimelineEvent, { kind: "assistant" | "tool" | "provider_error" }>;
+
+function isTurnOutput(event: TimelineEvent): event is TurnOutput {
+  return event.kind === "assistant" || event.kind === "tool" || event.kind === "provider_error";
+}
+
 function startsOrEndsTurn(event: TimelineEvent): boolean {
-  return event.kind === "user" || event.kind === "assistant" || event.kind === "tool" || event.kind === "run_end";
+  return event.kind === "user" || isTurnOutput(event) || isRunEnd(event);
 }
 
 /** 仅在本页保存观察结果；运行代用于把 discovery 证据绑定到原生会话，不用于清除未读。 */
@@ -142,7 +150,7 @@ export class BackgroundCompletionNotices {
     const [deviceId, endpointId, sessionId] = key.split("\0");
     if (!deviceId || !endpointId || !sessionId || sessionId !== event.session_id || !this.paired.has(deviceId)
       || key !== workspaceSessionKey(deviceId, endpointId, sessionId)) return;
-    if (event.kind === "assistant" || event.kind === "tool") {
+    if (isTurnOutput(event)) {
       const state = this.session(key, deviceId);
       state.outputGroupId = event.group_id;
       if (state.completion && !state.completion.exact) state.completion.groupId = event.group_id;
@@ -166,18 +174,23 @@ export class BackgroundCompletionNotices {
     const [deviceId, endpointId, sessionId] = key.split("\0");
     if (!deviceId || !endpointId || !sessionId || !this.paired.has(deviceId) || key !== workspaceSessionKey(deviceId, endpointId, sessionId)) return;
     const state = this.native.get(key);
+    const latestEnd = events.findLast((event): event is RunEnd => event.session_id === sessionId && isRunEnd(event));
     if (!state?.completion) {
       // 已核对的时间线边界可作为下次仅靠 discovery 检测完成的下界。
-      const latest = events.findLast((event): event is RunEnd => event.kind === "run_end" && event.session_id === sessionId);
-      if (latest) {
+      if (latestEnd) {
         const known = state ?? this.session(key, deviceId);
-        if (runAfter(latest, known.latestEnd)) known.latestEnd = latest;
+        if (runAfter(latestEnd, known.latestEnd)) known.latestEnd = latestEnd;
       }
       return;
     }
-    if (state.completion.exact) {
-      const { event_id } = state.completion.exact;
-      return events.findLast((event): event is RunEnd => event.kind === "run_end" && event.session_id === sessionId && event.event_id === event_id);
+    const exact = state.completion.exact;
+    if (exact) {
+      if (!latestEnd || latestEnd.event_id === exact.event_id) return latestEnd;
+      // 断线期间可能又完成一轮，补齐历史不会触发实时通知。只有同一分支能同时定位两个结束标记才推进。
+      if (!runAfter(latestEnd, exact) || !events.some(event => isRunEnd(event) && event.session_id === sessionId && event.event_id === exact.event_id)) return;
+      state.latestEnd = latestEnd;
+      state.completion = { exact: latestEnd };
+      return latestEnd;
     }
     const latest = events.findLast(event => event.session_id === sessionId && startsOrEndsTurn(event));
     const { after, groupId } = state.completion;

@@ -160,9 +160,17 @@ export async function bindRuntime(sdk: Sdk, runtime: AgentSessionRuntime, getLea
     if (!session.sessionFile || session.sessionFile !== getLeasedPath()) throw new Error('unleased native target');
     unsubscribe?.();
     await hooks.rebind?.(session);
+    let retryPending = false;
     unsubscribe = session.subscribe((event) => {
       if (event.type === 'agent_start') hooks.working(true);
-      if (event.type === 'agent_end') hooks.working(false);
+      if (event.type === 'agent_end') {
+        retryPending = event.willRetry === true;
+        if (!retryPending) hooks.working(false);
+      } else if (event.type === 'agent_settled' && retryPending) {
+        // 取消重试等待时，SDK 可能不再发送 agent_end。
+        retryPending = false;
+        hooks.working(false);
+      }
       hooks.event?.(event);
     });
     const switching = hooks.workspace.transferring;

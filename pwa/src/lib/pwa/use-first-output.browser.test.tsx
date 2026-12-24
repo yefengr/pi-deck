@@ -26,7 +26,7 @@ async function mount() {
 }
 
 const outputs: [string, TimelineViewItem][] = [
-  ["a provider error", { kind: "event", event: { ...formal, kind: "provider_error", message: "Provider unavailable" } }],
+  ["a provider error", { kind: "event", event: { ...formal, kind: "provider_error" } }],
   ["an empty thinking partial", { kind: "partial", createdAt: 1, partial: { ...partial, kind: "thinking" } }],
   ["an empty thinking block", { kind: "event", event: { ...formal, kind: "assistant", status: "complete", blocks: [{ type: "thinking", text: "" }] } }],
 ];
