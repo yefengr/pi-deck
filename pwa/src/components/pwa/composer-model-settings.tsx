@@ -24,6 +24,7 @@ export type ComposerModelSettingsMenuPanelProps = {
   onRetryModels?: () => void;
   currentModel: WireModel | null;
   currentModelFallback: string | null;
+  displayChannel?: string;
   thinking: ThinkingLevel | null;
   availableThinkingLevels?: readonly ThinkingLevel[] | null;
   onSetModel: (model: WireModel) => void;
@@ -128,7 +129,7 @@ function ModelOptions({ models, modelsStatus = "success", modelsHasMore, onMoreM
 }
 
 export function ComposerModelSettingsMenuPanel(props: ComposerModelSettingsMenuPanelProps) {
-  const { view, isOnline, pendingAction, currentModel, currentModelFallback, thinking, availableThinkingLevels, onSetModel, onSetThinking,
+  const { view, isOnline, pendingAction, currentModel, currentModelFallback, displayChannel, thinking, availableThinkingLevels, onSetModel, onSetThinking,
     onBack, onProvider, providerContext, working, onOpenGroups, onApplied, onOpenModels } = props;
   const { locale, t } = useI18n();
   const c = t.commands;
@@ -145,14 +146,18 @@ export function ComposerModelSettingsMenuPanel(props: ComposerModelSettingsMenuP
     <ProviderChoices groups={groups} model={currentModel} disabled={disabled || !!working} select={providerContext.select} chooseModel={() => changeView(onOpenModels)} done={onApplied} />
   </div>;
   const expanded = view === "models";
+  const channel = view === "settings" ? displayChannel : undefined;
   const label = invalid ? currentModelFallback || invalid.modelId : currentModel ? modelName(currentModel) : currentModelFallback || c.currentModelUnavailable;
   return <div ref={panelRef} tabIndex={-1} className="pwa-command-menu-panel pwa-composer-model-settings" role="group" aria-label={c.modelSettings}
     data-model-list-expanded={expanded || undefined}>
-    {(onOpenGroups || manage) && <div className="pwa-composer-model-header">
-      {onOpenGroups && <ComposerPanelItem className="pwa-composer-group-trigger" aria-label={`${groups.title} · ${groups.name}`} onClick={() => changeView(onOpenGroups)}>
-        <Layers size={16} aria-hidden="true" /><span>{groups.name}</span><ChevronDown size={16} aria-hidden="true" />
-      </ComposerPanelItem>}
-      {manage}
+    {(onOpenGroups || manage || channel) && <div className="pwa-composer-model-summary">
+      {(onOpenGroups || manage) && <div className="pwa-composer-model-header">
+        {onOpenGroups && <ComposerPanelItem className="pwa-composer-group-trigger" aria-label={`${groups.title} · ${groups.name}`} onClick={() => changeView(onOpenGroups)}>
+          <Layers size={16} aria-hidden="true" /><span>{groups.name}</span><ChevronDown size={16} aria-hidden="true" />
+        </ComposerPanelItem>}
+        {manage}
+      </div>}
+      {channel && <p className="pwa-composer-model-channel"><span>{t.sessionStatus.channel}</span><span title={channel}>{channel}</span></p>}
     </div>}
     <ModelOptions {...props} expanded={expanded} disabled={disabled} invalid={invalid} groups={groups} listRef={listRef} onSetModel={model => {
       if (!invalid) changeView(onBack);

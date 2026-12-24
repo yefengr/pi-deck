@@ -237,7 +237,7 @@ for (const layout of ['desktop', 'mobile'] as const) {
     await click('仍然保存');
     expect(writes[1]).toMatchObject({ mutation: { kind: 'edit_provider', baseUrl: 'http://fixture.invalid/v1', quotaTemplate: 'sub2api' } });
   });
-  sceneTest(layout, '会话额度逐项显示，单项刷新失败不保留旧余额', async () => {
+  sceneTest(layout, '会话额度逐项显示，同批刷新失败保留成功金额和失败提示', async () => {
     const calls: { groupId: string; action: string }[] = [];
     const slowQuota = Promise.withResolvers<void>();
     let closeQuota: (() => void) | undefined;
@@ -289,7 +289,7 @@ for (const layout of ['desktop', 'mobile'] as const) {
     } else await captureScene('desktop-provider-quota');
     await quotas.getByRole('button', { name: '刷新额度', exact: true }).click();
     await expect.element(quotas.getByText('查询超时', { exact: true })).toBeVisible();
-    await expect.element(quotas.getByText(/21\.50 USD$/)).not.toBeInTheDocument();
+    await expect.element(quotas.getByText(/21\.50 USD$/)).toBeVisible();
     await expect.element(quotas.getByText('36.50 CNY', { exact: true })).toBeVisible();
     expect(calls).toEqual([{ groupId: id(1), action: 'subscribe' }, { groupId: id(1), action: 'refresh' }]);
     if (dark) await captureScene('mobile-provider-quota-failed', { settleSelector: '.pwa-session-status-drawer' });

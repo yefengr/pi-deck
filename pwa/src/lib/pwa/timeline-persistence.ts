@@ -1,4 +1,4 @@
-type Writer = (write: () => Promise<void>) => Promise<boolean>;
+import type { HistoryWriter as Writer } from "./history-cache-record";
 
 type PersistenceState = {
   epoch: number;
@@ -27,22 +27,31 @@ export function currentTimelinePersistenceEpoch(owner: object): number {
   return stateFor(owner).epoch;
 }
 
+/** 在接收时捕获写入器，不能等到排队结束再取新握手的代次。 */
+export function timelineWriter(owner: object, epoch: number): Writer | undefined {
+  const state = stateFor(owner);
+  return state.epoch === epoch ? state.writer : undefined;
+}
+
+export function enqueueTimelineTask<T>(owner: object, operation: () => Promise<T>): Promise<T> {
+  const state = stateFor(owner);
+  const result = state.tail.then(operation);
+  state.tail = result.then(() => undefined, () => undefined);
+  return result;
+}
+
 /** Serializes merge/replace writes and skips work superseded before execution. */
 export function enqueueTimelinePersistence(
   owner: object,
   epoch: number,
   operation: () => Promise<void>,
+  truncate = false,
 ): Promise<boolean> {
   const state = stateFor(owner);
-  const previous = state.tail;
-  const result = previous
-    .catch(() => undefined)
-    .then(async () => {
-      if (state.epoch !== epoch) return false;
-      if (state.writer) return state.writer(operation);
-      await operation();
-      return true;
-    });
-  state.tail = result.then(() => undefined, () => undefined);
-  return result;
+  return enqueueTimelineTask(owner, async () => {
+    if (state.epoch !== epoch) return false;
+    if (state.writer) return state.writer(operation, truncate);
+    await operation();
+    return true;
+  });
 }

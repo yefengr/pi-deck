@@ -128,7 +128,6 @@
 .pwa-root .pwa-session-status-branch-row { display: flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-secondary); overflow-wrap: anywhere; }
 .pwa-root .pwa-session-status-branch-row .pwa-status-name { flex: 1; }
 .pwa-root .pwa-session-status-branch-icon { flex: none; width: 1em; height: 1em; }
-.pwa-root .pwa-session-status-known { display: grid; gap: var(--pwa-space-2xs); overflow-wrap: anywhere; }
 .pwa-root .pwa-session-status-name { font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-session-status-content .pwa-session-status-time { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); text-align: start; }
 

@@ -8,6 +8,7 @@ import {
 } from "@pi-deck/protocol/control";
 import type { ControlRequest, ControlResponse, LaunchWireModel, ProviderQuotaEvent, SessionResourceEvent, SlotSummary, WorktreeSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { QuotaTransportDisconnected } from "./provider-quota-subscription";
 import {
   ControlClient,
   ControlResponseError,
@@ -284,7 +285,7 @@ describe("ControlClient quota subscription", () => {
       transport.setState("reconnecting");
       transport.setState("closed");
       await outcome;
-      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledExactlyOnceWith(expect.any(QuotaTransportDisconnected));
       transport.setState("open");
       transport.setState("open");
       const reconnected = quotaRequest(transport);
@@ -338,6 +339,10 @@ describe("ControlClient quota subscription", () => {
       expect(transport.sent).toHaveLength(4);
       expect(quotaRequest(transport).operation.action).toBe("unsubscribe");
       quotaAck(transport, quotaRequest(transport));
+      transport.setState("reconnecting");
+      transport.setState("open");
+      expect(transport.sent).toHaveLength(4);
+      expect(error).toHaveBeenCalledTimes(2);
     } finally { client.close(); }
   });
 
@@ -378,6 +383,8 @@ describe("ControlClient quota subscription", () => {
       pushQuota(transport, quotaEvent(first, 1, { kind: "closed" }));
       pushQuota(transport, quotaEvent(first, 2, { kind: "reset", ids: [] }));
       expect(update).toHaveBeenCalledExactlyOnceWith({ kind: "closed" });
+      transport.setState("reconnecting");
+      transport.setState("open");
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(2 * QUOTA_SUBSCRIPTION_RENEW_MS);
       expect(transport.sent).toHaveLength(1);

@@ -1,11 +1,27 @@
 import { SESSION_STATUS_KEEPALIVE_MS, SESSION_STATUS_LEASE_MS, SESSION_STATUS_REQUEST_TIMEOUT_MS, type ClientFrame, type ServerFrame, type SessionStatus } from "@pi-deck/protocol/session";
+import { displayStatus, statusSignature } from "./session-display-record";
 
 export type SessionStatusView = { kind: "offline" | "loading" | "unsupported" | "unavailable" } | { kind: "ready"; status: SessionStatus; updatedAt?: number };
-export type SessionStatusConnection = { origin: object; channelId: string; sessionId: string; leafId: string | null; send: (frame: ClientFrame) => boolean; onStatus?: (status: SessionStatus, updatedAt: number) => void };
-type Subscription = { connection: SessionStatusConnection; id: string; confirmed: boolean; renewedAt: number; retry: boolean; savedSignature?: string; ping?: { id: string; sentAt: number } };
+type SaveStatus = ((status: SessionStatus, updatedAt: number) => void | Promise<boolean>) & { revision?: () => number };
+export type SessionStatusConnection = { origin: object; channelId: string; sessionId: string; leafId: string | null; send: (frame: ClientFrame) => boolean; onStatus?: SaveStatus };
+type Subscription = { connection: SessionStatusConnection; id: string; confirmed: boolean; renewedAt: number; retry: boolean;
+  savedSignature?: string; pending?: { signature: string }; ping?: { id: string; sentAt: number } };
 
-function savedSignature({ model, thinking_level, context, usage, branch }: SessionStatus): string {
-  return JSON.stringify([model?.name, thinking_level, context, usage, branch]);
+function persist(current: Subscription, status: SessionStatus, updatedAt: number) {
+  const save = current.connection.onStatus;
+  if (!save) return;
+  const signature = `${save.revision?.() ?? 0}:${statusSignature(status)}`;
+  if ((current.pending?.signature ?? current.savedSignature) === signature) return;
+  const pending = current.pending = { signature };
+  const finish = (success: boolean) => {
+    if (current.pending !== pending) return;
+    current.pending = undefined;
+    // 期间可能有另一份不同的确认已落盘，失败后不能沿用更早的成功签名。
+    current.savedSignature = success ? signature : undefined;
+  };
+  const saved = save(status, updatedAt);
+  if (saved) void saved.then(finish, () => finish(false));
+  else finish(true);
 }
 const PREFIX = "session-status:";
 
@@ -125,14 +141,9 @@ export class SessionStatusController {
     const updatedAt = Date.now();
     if (updatedAt >= current.renewedAt + SESSION_STATUS_LEASE_MS) { this.recover(current); return true; }
     this.viewSessionId = current.connection.sessionId;
-    if (current.connection.onStatus) {
-      const signature = savedSignature(frame.status);
-      if (current.savedSignature !== signature) {
-        current.savedSignature = signature;
-        current.connection.onStatus(frame.status, updatedAt);
-      }
-    }
-    this.publish({ kind: "ready", status: frame.status, updatedAt });
+    const status = displayStatus(frame.status);
+    persist(current, status, updatedAt);
+    this.publish({ kind: "ready", status, updatedAt });
     return true;
   }
 }

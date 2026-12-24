@@ -1329,7 +1329,7 @@ test("a cold start of an empty session clears saved records left from another br
   try {
     expect(start(0)).toEqual([]);
     await expect.poll(() => vi.mocked(discardTimelineEventsAfter).mock.calls.length).toBe(1);
-    expect(vi.mocked(discardTimelineEventsAfter)).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: scope.sessionId }), 0);
+    expect(vi.mocked(discardTimelineEventsAfter)).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: scope.sessionId }), 0, expect.any(String));
     expect(vi.mocked(replaceTimelineEvents)).not.toHaveBeenCalled();
   } finally { await screen.unmount(); }
 });
@@ -1728,7 +1728,7 @@ test("a saved record from an abandoned branch triggers branch recovery", async (
     reply(frames, [{ ...events(50, 50)[0]!, event_id: "new-branch-50" }]);
     await expect.poll(() => branchMismatch.mock.calls.length).toBe(1);
     // 已知换支后旧上下文先失效，检查点由随后的整段替换清除。
-    expect(invalidateTimelineSessionContext).toHaveBeenCalledWith(scope);
+    expect(invalidateTimelineSessionContext).toHaveBeenCalledWith(scope, expect.any(String), expect.any(Function));
     expect(vi.mocked(clearTimelineBranchCheckpoint)).not.toHaveBeenCalled();
   } finally { await screen.unmount(); }
 });

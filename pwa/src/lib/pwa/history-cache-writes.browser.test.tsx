@@ -68,6 +68,22 @@ test("消息摘要、普通叶推进和正文替换保留状态；已知换支�
   expect(await check(0)).toMatchObject({ lastStatus: { ...status, context: null, updatedAt: 800 } });
 });
 
+test("正文重建保留完整展示，历史列表不携带扩展和额度", async () => {
+  await mergeTimelineEvents(scope, [event(1)]);
+  const display = { modelDisplay: { provider: "pm", modelId: "m" }, displayMeta: { pairedAt: "paired" },
+    quotaSnapshot: { projectId: "p", groupId: "g", batch: "batch", rows: [{ id: "account" }] },
+    lastStatus: { context: null, branch: null, updatedAt: 700, extensions: [{ label: "job", text: "done" }],
+      usage: { input: 3, output: 4, cache_read: 0, cache_write: 0, cost: 0, cache_hit_rate_session: null, cache_hit_rate_latest: null } } };
+  await db.sessions.update(id, { ...display, name: "name", model: "model", thinking: "high" });
+  await mergeTimelineEvents(scope, [event(2)]);
+  expect(await check(2)).toMatchObject(display);
+  await replaceTimelineEvents(scope, [event(3)]);
+  expect(await check(1)).toMatchObject(display);
+  const [summary] = await listTimelineSessions(scope.deviceId);
+  expect(summary).toMatchObject({ name: "name", model: "model", thinking: "high" });
+  for (const field of Object.keys(display)) expect(summary).not.toHaveProperty(field);
+});
+
 test("新握手才建立新代次；旧写入不能在清理后或重新打开后回填正文、摘要与名称", async () => {
   const writer = bindLiveHistory(scope);
   expect(await writer(() => mergeTimelineEvents(scope, [event(1)]))).toBe(true);

@@ -408,7 +408,11 @@ test("removing a pairing deletes only that computer's history", async () => {
     })));
   });
 
+  const groupKey = (device: string) => `project-quota:${encodeURIComponent(device)}:paired:project:group`;
+  await database.settings.bulkPut(['first', 'first:second'].map(device => ({ key: groupKey(device), value: 'quota' })));
   await removePwaDeviceData("first", makePwaDeviceId("first"));
+  expect(await database.settings.get(groupKey('first'))).toBeUndefined();
+  expect(await database.settings.get(groupKey('first:second'))).toBeDefined();
 
   expect(await database.events.where("deviceId").equals("first").count()).toBe(0);
   expect(await database.events.where("deviceId").equals("second").count()).toBe(1);

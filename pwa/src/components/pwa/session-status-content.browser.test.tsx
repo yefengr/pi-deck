@@ -289,18 +289,33 @@ test("narrow status uses the same disclosure structure and order as the desktop 
   expect(Math.round(rect(usage.querySelector("dd")!).right)).toBe(Math.round(rect(usage).right));
 });
 
-test("missing status only shows the wrapping known name and muted computer", async () => {
-  await renderPwa(<div style={{ width: 248 }}><SessionStatusContent status={{ ...base, title: `${base.title}，并确认移动端长标题完整换行显示`, view: { kind: "offline" } }} /></div>);
-  await expect.poll(() => Boolean(document.querySelector(".pwa-session-status-name"))).toBe(true);
-  const name = document.querySelector<HTMLElement>(".pwa-session-status-name")!;
-  const device = name.parentElement!.querySelector<HTMLElement>(".pwa-session-status-meta")!;
-  expect(getComputedStyle(name).fontWeight).toBe("600");
-  expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth);
-  expect(getComputedStyle(name).whiteSpace).toBe("normal");
-  expect(device.textContent).toBe("MacBook Pro");
-  expect(parseFloat(getComputedStyle(device).fontSize)).toBeLessThan(parseFloat(getComputedStyle(name).fontSize));
-  expect(document.querySelector(".pwa-session-status-content")?.textContent).toBe(`${name.textContent}${device.textContent}`);
+test("missing status leaves the shell blank rather than repeating the title and computer", async () => {
+  await renderPwa(<div style={{ width: 248 }}><SessionStatusContent status={{ ...base, view: { kind: "offline" } }} /></div>);
+  expect(document.querySelector(".pwa-session-status-content")?.textContent).toBe("");
   expect(document.querySelector("textarea")).toBeNull();
+});
+
+test("saved binding and unkeyed extensions replay without enabling quota operations", async () => {
+  const subscribe = vi.fn();
+  const recorded = recordedDetails();
+  const saved = { ...recorded, modelDisplay: { binding: { groupId: "g", groupName: "Recorded group", stale: false,
+    channel: "Recorded route", imageAccount: "Recorded image" } }, lastStatus: { ...recorded.lastStatus!, extensions: [
+    { label: "CI", text: "Building" }, { label: "Rate", text: "Slow", section: "usage" as const, tone: "warning" as const },
+    { label: "Progress", text: "3 / 5" },
+  ] } };
+  const screen = await renderPwa(<SessionStatusContent status={{ ...base, view: { kind: "offline" }, saved,
+    providerChannel: "Codex · Recorded route", quotaSource: { scope: "stale", subscribe },
+    quotaHistory: { projectId: "p", groupId: "g", batch: "b", rows: [{ id: "a", entry: {
+      id: "a", name: "Wallet", value: { kind: "sub2api", balance: 50, currency: "USD" },
+    } }] },
+  }} />);
+  for (const value of ["Recorded group", "Codex · Recorded route", "Recorded image", "Slow", "50.00 USD"]) {
+    await expect.element(screen.getByText(value)).toBeVisible();
+  }
+  expect(document.querySelector(".pwa-session-status-static")?.textContent).toBe("CIBuildingProgress3 / 5");
+  expect(statusRow("Slow").querySelector("dd")).toHaveAttribute("data-tone", "warning");
+  await expect.element(screen.getByRole("button", { name: "Refresh quotas" })).toBeDisabled();
+  expect(subscribe).not.toHaveBeenCalled();
 });
 
 test("launch preview uses the model group without making up other fields or a time", async () => {

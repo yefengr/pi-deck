@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { projectLaunchSchema, type LaunchWireCommand, type LaunchWireModel, type ProviderSelection } from "@pi-deck/protocol/control";
 import { getPwaDatabase, PROJECT_MODEL_PREFIX } from './db';
+import { clearProjectQuota } from './project-quota';
 import { ControlResponseError, type ControlClient } from "../control/control-client";
 
 type LaunchScope = Readonly<{ selection?: ProviderSelection; version?: number; pairedAt?: string; deviceId: string;
@@ -108,7 +109,7 @@ function loadCatalog(
     ...EMPTY_CATALOG,
     selectionSeq,
     confirmPreview(launch) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || projectInvalid) return;
       // 保存只确认项目默认；Git 和命令能力仍取本次目录检查。
       saved = true;
       const current = catalog.launch;
@@ -155,6 +156,7 @@ function loadCatalog(
       projectInvalid = error instanceof ControlResponseError && (error.code === 'unauthorized' || error.code === 'project_unavailable');
       if (projectInvalid) {
         if (key) void storePreview(key, null).catch(() => {});
+        if (pairedAt) void clearProjectQuota({ deviceId, pairedAt, projectId }).catch(() => {});
         update({ launch: null, launchStatus: 'error' });
       } else update({ launchStatus: 'error' });
     }

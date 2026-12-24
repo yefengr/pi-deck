@@ -1,12 +1,20 @@
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
+import { QuotaTransportDisconnected } from "@/lib/control/provider-quota-subscription";
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup } from "vitest-browser-react";
 import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/control";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch } from "@/test/browser/swipe";
 import { setLanguagePreference } from "@/lib/i18n";
-import { ProviderQuotaSection } from "./provider-quota-section";
-import type { ProviderQuotaSource } from "./provider-quota";
+import { ProviderQuotaSection as QuotaSection } from "./provider-quota-section";
+import { useProviderQuota, type ProviderQuotaSource } from "./provider-quota";
+
+function ProviderQuotaSection({ groupId, subscribe, ...props }: Omit<ComponentProps<typeof QuotaSection>, "quota"> & {
+  groupId: string; subscribe: ProviderQuotaSource["subscribe"];
+}) {
+  const quota = useProviderQuota({ groupId, source: { scope: "test", subscribe } }, props.active);
+  return <QuotaSection {...props} quota={quota} />;
+}
 
 const id = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 const entry = (index: number, name: string, value: ProviderQuota["value"]): ProviderQuota => ({ id: id(index), name, value });
@@ -32,7 +40,8 @@ function quotaFixture(initial?: ProviderQuota[]) {
     }
     return { close() {}, refresh };
   });
-  return { subscribe, refresh, item, reset: (...ids: string[]) => update({ kind: "reset", ids }), disconnect: () => error(new Error("private details")) };
+  return { subscribe, refresh, item, reset: (...ids: string[]) => update({ kind: "reset", ids }),
+    disconnect: () => error(new QuotaTransportDisconnected()), fail: () => error(new Error("private details")) };
 }
 const items = () => Array.from(document.querySelectorAll(".pwa-provider-quota-item"));
 const alerts = () => Array.from(document.querySelectorAll(".pwa-provider-quota-alerts li"))
@@ -301,7 +310,8 @@ for (const ending of ["empty reset", "disconnect", "unmount"] as const) {
       await expect.element(screen.getByRole("region", { name: "Provider quotas" })).not.toBeInTheDocument();
     } else if (ending === "disconnect") {
       source.disconnect();
-      await expect.element(screen.getByText("Query failed", { exact: true })).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Refresh quotas" })).toBeDisabled();
+      await expect.element(screen.getByRole("status")).toHaveTextContent("Connection failed");
     } else {
       await screen.unmount();
     }
@@ -334,11 +344,25 @@ test("refresh acceptance keeps display until each row completes, with unchanged 
   await expect.element(button).toBeDisabled();
   source.item({ ...deepseek, value: { kind: "failed", reason: "rate_limited" } });
   await expect.element(screen.getByText("Rate limited", { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("3.25")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("3.25")).toBeVisible();
   await expect.element(screen.getByText("72.5%", { exact: false })).toBeVisible();
   await expect.element(button).not.toBeDisabled();
   await expect.element(button).toHaveFocus();
   expect(onFillingChange).not.toHaveBeenCalled();
+});
+
+test("a low window and a same-batch query failure remain visible together when folded", async () => {
+  const source = quotaFixture([imageOnly]);
+  const screen = await renderFoldableQuota(source);
+  await expect.poll(() => items().length).toBe(1);
+  source.item({ ...imageOnly, value: { kind: "failed", reason: "rate_limited" } });
+  await expect.poll(() => items()[0].textContent).toContain("Rate limited");
+  expect(items()[0].textContent).toContain("Weekly5%");
+  await screen.getByRole("button", { name: "Toggle fold" }).click();
+  await expect.poll(alerts).toEqual(["Shared name · Rate limited", "Shared name · Weekly: 5% left"]);
+  source.item(imageOnly);
+  await expect.poll(alerts).toEqual(["Shared name · Weekly: 5% left"]);
+  expect(source.subscribe).toHaveBeenCalledTimes(1);
 });
 
 test("keeps account and overall failures distinct while desktop actions are folded", async () => {
@@ -357,8 +381,8 @@ test("keeps account and overall failures distinct while desktop actions are fold
   await expect.element(refreshButton).toBeDisabled();
   (refreshButton.element() as HTMLButtonElement).click();
   expect(source.refresh).toHaveBeenCalledTimes(1);
-  source.disconnect();
-  await expect.poll(alerts).toEqual(["Quota query failed"]);
+  source.fail();
+  await expect.poll(alerts).toEqual(["DeepSeek · Rate limited", "Quota query failed"]);
   await expect.element(retryButton).toBeDisabled();
   expect(retryButton.element().closest("[inert]")).not.toBeNull();
   (retryButton.element() as HTMLButtonElement).click();
@@ -368,7 +392,7 @@ test("keeps account and overall failures distinct while desktop actions are fold
   await expect.element(retryButton).not.toBeDisabled();
 });
 
-test("a rejected refresh stops loading, and a disconnect clears values until the next reset", async () => {
+test("a rejected refresh stops loading; transport loss retains values until the next automatic reset", async () => {
   const source = quotaFixture([deepseek]);
   source.refresh.mockImplementationOnce(async () => {
     source.item(deepseek, true);
@@ -381,11 +405,14 @@ test("a rejected refresh stops loading, and a disconnect clears values until the
   await expect.element(screen.getByRole("status")).toHaveTextContent("Query failed");
   await expect.element(button).not.toBeDisabled();
   source.disconnect();
-  await expect.element(screen.getByText("3.25")).not.toBeInTheDocument();
-  await expect.element(screen.getByRole("button", { name: "Retry quotas" })).not.toBeDisabled();
+  await expect.element(screen.getByText("3.25")).toBeVisible();
+  await expect.element(button).toBeDisabled();
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Connection failed");
+  expect(source.subscribe).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).not.toContain("private");
   source.reset(codex.id);
   source.item(codex);
+  await expect.element(screen.getByText("3.25")).not.toBeInTheDocument();
   await expect.element(button).not.toBeDisabled();
   await expect.element(screen.getByText("5 hours")).toBeVisible();
 });
@@ -393,6 +420,7 @@ test("a rejected refresh stops loading, and a disconnect clears values until the
 for (const mode of ["throw", "error", "closed"] as const) {
   test(`explicit retry reopens a ${mode} subscription without polling or accepting old events`, async () => {
     const attempts: ((update: Update) => void)[] = [];
+    const close = vi.fn();
     const refresh = vi.fn(async () => {});
     const subscribe = vi.fn<ProviderQuotaSource["subscribe"]>((_group, update, error) => {
       attempts.push(update);
@@ -402,7 +430,7 @@ for (const mode of ["throw", "error", "closed"] as const) {
         update({ kind: "reset", ids: [deepseek.id] });
         update({ kind: "item", entry: deepseek, refreshing: false });
       }
-      return { refresh, close() {} };
+      return { refresh, close };
     });
     const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={subscribe} active />);
     await expect.poll(() => attempts.length).toBe(1);
@@ -411,6 +439,11 @@ for (const mode of ["throw", "error", "closed"] as const) {
     await expect.element(retry).not.toBeDisabled();
     await expect.element(screen.getByRole("status")).toHaveTextContent("Query failed");
     expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(mode === "throw" ? 0 : 1);
+    if (mode === "closed") {
+      attempts[0]({ kind: "reset", ids: [] });
+      await expect.element(screen.getByText("3.25")).toBeVisible();
+    }
     await retry.click();
     await expect.element(screen.getByText("3.25")).toBeVisible();
     expect(subscribe).toHaveBeenCalledTimes(2);

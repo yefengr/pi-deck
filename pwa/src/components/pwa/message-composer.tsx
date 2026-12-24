@@ -49,6 +49,8 @@ type MessageComposerProps = {
   commandCurrentModel: WireModel | null;
   commandCurrentModelFallback: string | null;
   commandButtonPresentation?: { modelName: string; thinking: ThinkingLevel | null };
+  /** 已本地化的渠道，仅用于展示，不参与模型设置或发送。 */
+  displayChannel?: string;
   commandThinking: ThinkingLevel | null;
   commandAvailableThinkingLevels?: readonly ThinkingLevel[] | null;
   commandPendingAction: ComposerCommandAction | null;
@@ -116,7 +118,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   attachments, canAttach, sendingAttachments, attachmentNotice, operationHint = null, connectionHint = null,
   isOnline: online, sendReady = true, isWorking, canStop = isWorking, stopping, draft, onDraftChange, onProvider, providerContext, onSend, onStop, onAddFiles,
   onRemoveAttachment, onRetryAttachment, commandModels, commandModelsStatus, commandCurrentModel, commandCurrentModelFallback,
-  commandButtonPresentation, commandThinking, commandAvailableThinkingLevels, commandPendingAction, commands, commandsTruncated, commandsStatus,
+  commandButtonPresentation, displayChannel, commandThinking, commandAvailableThinkingLevels, commandPendingAction, commands, commandsTruncated, commandsStatus,
   onRetryCommands, onCommandMenuOpen, showSessionNameCommand, commandModelsHasMore, onMoreModels, onRetryModels, commandsEnabled = true,
   modelSettingsEnabled = true, newSession = false, hideBuiltins = newSession, launchPending = false, readOnly = false,
   menuScopeKey, onCompactSession, onReloadSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
@@ -374,7 +376,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (openedRef.current !== "model" || commitPendingRef.current || !isOnline || actionsLocked || !modelSettingsEnabled || commandPendingAction !== null) return;
     run();
   };
-  const modelChipLabel = t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, shownThinking);
+  const modelChipLabel = t.commands.modelChipLabel(modelName ?? t.commands.currentModelUnavailable, shownThinking, displayChannel);
   const label = active === "commands" ? t.commands.piCommands : t.commands.modelSettings;
   const controls = active || closingMode !== "idle" ? panelId : undefined;
 
@@ -387,7 +389,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
             commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} showSessionNameCommand={showSessionNameCommand} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
             prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onCompactSession={() => commitCommand(onCompactSession)}
             onReloadSession={onReloadSession ? () => commit("commands", onReloadSession) : undefined} />
-          : <ComposerModelSettingsMenuPanel providerContext={providerContext} working={isWorking}
+          : <ComposerModelSettingsMenuPanel providerContext={providerContext} displayChannel={displayChannel} working={isWorking}
             onApplied={() => guardAction(() => { if (openedRef.current === "model") setModelView(view => view === "groups" ? "settings" : view); })()}
             onOpenGroups={providerContext ? () => setModelView("groups") : undefined} onProvider={onProvider ? page => commit("model", () => onProvider(page)) : undefined}
             view={shownModelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")}

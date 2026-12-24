@@ -7,13 +7,15 @@ import { useSwipe } from "./use-swipe";
 import { swipeBlocked } from "./swipe-guards";
 import { PWA_DRAWER_EASE, pwaDrawerTransitions, usePwaMotionDuration } from "./use-pwa-motion";
 import type { NavigationGesture } from "./use-navigation-drag";
+import type { ProviderQuotaView } from "./provider-quota";
 import { SessionStatusContent, type SessionStatusProps, type StatusDisclosure } from "./session-status";
 
 type SessionStatusDrawerProps = (SessionStatusProps | { view?: never }) & {
   opened: boolean; gesture: NavigationGesture | null; onClose: () => void; onExitTransitionEnd: () => void; disclosure?: StatusDisclosure;
+  quota?: ProviderQuotaView;
 };
 
-export function SessionStatusDrawer({ opened, gesture, onClose, onExitTransitionEnd, disclosure, ...status }: SessionStatusDrawerProps) {
+export function SessionStatusDrawer({ opened, gesture, onClose, onExitTransitionEnd, disclosure, quota, ...status }: SessionStatusDrawerProps) {
   const { t } = useI18n();
   const duration = usePwaMotionDuration("--pwa-duration-drawer");
   const exitDuration = usePwaMotionDuration("--pwa-duration-drawer-out");
@@ -67,7 +69,7 @@ export function SessionStatusDrawer({ opened, gesture, onClose, onExitTransition
     <Drawer.Overlay className="pwa-scrim" />
     <Drawer.Content ref={setSurface} role="dialog" aria-modal={gesture ? undefined : true} data-swipe-drag={gesture === "dragging" ? "" : undefined}>
       <Drawer.Header><Drawer.Title>{t.sessionStatus.title}</Drawer.Title><Drawer.CloseButton className="pwa-icon-button" aria-label={t.common.close} /></Drawer.Header>
-      <Drawer.Body><SessionStatusContent status={status.view ? status : undefined} disclosure={disclosure} quotaVisible={opened && gesture === null} /></Drawer.Body>
+      <Drawer.Body><SessionStatusContent status={status.view ? status : undefined} disclosure={disclosure} quota={quota} quotaVisible={opened && gesture === null} /></Drawer.Body>
     </Drawer.Content>
   </Drawer.Root>;
 }
