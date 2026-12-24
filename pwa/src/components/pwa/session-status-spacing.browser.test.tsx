@@ -43,13 +43,21 @@ for (const isDrawer of [false, true]) test(`groups share text alignment and comp
   const context = screen.getByRole("button", { name: /^Context/ });
   const usage = screen.getByRole("button", { name: /^Usage/ });
   const model = screen.getByRole("button", { name: /^Model/ });
-  for (const button of [context, usage, model]) expect(rect(button.element()).height).toBe(isDrawer ? 44 : 36);
-  const heads = [context, usage, model].map(button => button.element().firstElementChild!);
+  const buttons = [context, usage, model].map(button => button.element());
+  const heads = buttons.map(button => button.firstElementChild!);
+  for (const button of buttons) expect(rect(button).height).toBe(isDrawer ? 44 : 32);
+  const top = rect(element(isDrawer ? ".pwa-session-status-body" : ".pwa-session-status-content")).top;
+  expect(rect(buttons[0]).top).toBe(top);
+  if (!isDrawer) expect(Math.round(rect(heads[0]).top - top)).toBe(12);
   const contextDetail = element(".pwa-session-status-block .pwa-session-status-meta");
   const modelDetail = element(".pwa-session-status-block:last-of-type dt");
   for (const [head, detail] of [[heads[0], contextDetail], [heads[2], modelDetail]]) {
     expect(rect(detail).top - rect(head).bottom).toBeCloseTo(4, 0);
     expect(rect(detail).left).toBeCloseTo(rect(head).left, 0);
+  }
+  if (!isDrawer) {
+    expect(Math.round(rect(heads[1]).top - rect(contextDetail).bottom)).toBe(12);
+    expect(Math.round(rect(heads[2]).top - rect(heads[1]).bottom)).toBe(12);
   }
   await usage.click();
   const usageDetail = element(".pwa-session-status-block:nth-child(2) dt");
@@ -63,9 +71,37 @@ for (const isDrawer of [false, true]) test(`groups share text alignment and comp
   const branch = element(".pwa-session-status-branch-row");
   const time = element(".pwa-session-status-time");
   await expect.poll(() => rect(independent).top - rect(model.element()).bottom).toBe(8);
-  expect(rect(branch).top - rect(independent).bottom).toBe(8);
-  expect(rect(time).top - rect(branch).bottom).toBe(12);
+  const footer = element(".pwa-session-status-footer");
+  const line = parseFloat(getComputedStyle(footer).borderTopWidth);
+  expect(line).toBeGreaterThan(0);
+  expect(rect(footer).top - rect(independent).bottom).toBe(8);
+  expect(rect(branch).top - rect(footer).top - line).toBe(8);
+  expect(rect(time).top - rect(branch).bottom).toBe(4);
   expect(rect(time).left).toBeCloseTo(rect(heads[0]).left, 0);
+});
+
+test("the divider belongs to the footer, even with only a time or branch, never to an empty region", async () => {
+  if (status.view.kind !== "ready") throw new Error("Expected ready fixture");
+  const live = { ...status.view.status, branch: null };
+  const fixture = (props: SessionStatusProps) => <PwaUiProvider><div className="pwa-root">
+    <SessionStatusContent status={props} />
+  </div></PwaUiProvider>;
+  const confirmed = (updatedAt: number) => fixture({ ...status, view: { kind: "ready", status: live, updatedAt } });
+  const preview = (model?: string, branch?: string) => fixture({ title: "Demo", view: { kind: "loading" }, preview: { model, branch } });
+  const screen = await render(confirmed(0));
+  const footer = () => element(".pwa-session-status-footer");
+  const border = () => parseFloat(getComputedStyle(footer()).borderTopWidth);
+  expect(border()).toBeGreaterThan(0);
+  expect(rect(element("time").parentElement!).top - rect(footer()).top - border()).toBe(8);
+  await screen.rerender(preview("Atlas", "main"));
+  expect(border()).toBeGreaterThan(0);
+  expect(footer().querySelector("time")).toBeNull();
+  await screen.rerender(preview(undefined, "main"));
+  expect(border()).toBe(0);
+  await screen.rerender(confirmed(Number.NaN));
+  expect(footer()).toBeNull();
+  await screen.rerender(preview("Atlas"));
+  expect(footer()).toBeNull();
 });
 
 for (const touch of [false, true]) test(`card and drawer share all three text tiers (${touch ? "touch" : "desktop"})`, async () => {
@@ -82,6 +118,34 @@ for (const touch of [false, true]) test(`card and drawer share all three text ti
       expect(getComputedStyle(element(`${surface} .pwa-session-status-meta`)).fontSize).toBe(`${sizes[1]}px`);
     }
   }
+});
+
+test("only section labels emphasize normal status data, including after model hover", async () => {
+  const screen = await renderContent(false);
+  await screen.getByRole("button", { name: /^Usage/ }).click();
+  await screen.getByRole("button", { name: /^Model/ }).hover();
+  const normal = getComputedStyle(element(".pwa-session-status-meta"));
+  const ink = getComputedStyle(element(".pwa-root")).color;
+  expect(normal.color).not.toBe(ink);
+  const labels = document.querySelectorAll(".pwa-status-toggle-label");
+  expect(labels).toHaveLength(3);
+  for (const label of labels) {
+    expect(getComputedStyle(label).color).toBe(ink);
+    expect(getComputedStyle(label).fontWeight).toBe("600");
+  }
+  const selectors = [".pwa-session-status-percent", ".pwa-status-toggle .pwa-status-summary", ".pwa-status-model",
+    ".pwa-session-status-row dt", ".pwa-session-status-row dd", ".pwa-session-status-branch-row .pwa-status-name", ".pwa-session-status-time"];
+  for (const selector of selectors) {
+    const nodes = document.querySelectorAll(selector);
+    expect(nodes.length, selector).toBeGreaterThan(0);
+    for (const node of nodes) {
+      const style = getComputedStyle(node);
+      expect(style.color, selector).toBe(normal.color);
+      expect(style.fontWeight, selector).toBe("400");
+      expect(style.fontFamily, selector).toBe(normal.fontFamily);
+    }
+  }
+  expect(getComputedStyle(element(".pwa-session-status-level")).color).not.toBe(normal.color);
 });
 
 for (const reduced of [false, true]) test(`handoff reveals actual content ${reduced ? "without" : "with"} layout motion`, async () => {

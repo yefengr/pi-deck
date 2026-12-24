@@ -116,10 +116,31 @@
   }
   .pwa-root[data-chat-workspace] .pwa-title-bar-heading { gap: 0; padding-top: calc((var(--pwa-workspace-title-band) - var(--pwa-text-title) * var(--pwa-leading-ui)) / 2); }
   .pwa-root[data-chat-workspace] .pwa-title-bar-actions { min-height: var(--pwa-workspace-title-band); }
-  /* 网格和状态预留已在逐帧重排。跟手拖动时不要再给标题叠加一层延迟。 */
-  .pwa-root[data-chat-workspace]:is([data-sidebar-resizing], [data-reader-resizing]) .pwa-main > .pwa-title-bar { transition: none; }
+
+  /* 外层保留阅读列定位，只有滚动盒向右铺满。百分比内边距仍以原列宽为基准。 */
+  .pwa-root[data-chat-workspace] .pwa-workspace-column {
+    --pwa-chat-margin: max(var(--pwa-gutter), (var(--pwa-chat-width) - var(--pwa-workspace-status-reserve) - var(--pwa-reading-width)) / 2);
+  }
+  .pwa-root[data-chat-workspace] .pwa-message-list {
+    width: var(--pwa-chat-width);
+    padding-right: calc(var(--pwa-chat-margin) + var(--pwa-workspace-status-reserve));
+  }
+  /* 空态退场时脱离文档流，和预备中的骨架一样按阅读列而非整块滚动盒定位。 */
+  .pwa-root[data-chat-workspace] .pwa-chat-empty-slot[data-leaving] > .pwa-chat-new-content,
+  .pwa-root[data-chat-workspace] .pwa-message-list[data-preparing] > .pwa-skeleton-rows {
+    width: auto;
+    inset-inline: var(--pwa-chat-margin) calc(var(--pwa-chat-margin) + var(--pwa-workspace-status-reserve));
+  }
+  .pwa-root[data-chat-workspace] .pwa-message-list > .pwa-earlier-loading { inset-inline-end: var(--pwa-workspace-status-reserve); }
+  /* 底部渐隐和点击拦截仅覆盖正文，不挡住卡片、两侧滚动区域和原生滑块。 */
+  .pwa-root[data-chat-workspace] .pwa-chat-footer::before,
+  .pwa-root[data-chat-workspace] .pwa-chat-footer::after,
+  .pwa-root[data-chat-workspace] .pwa-chat-footer > .pwa-message-actions { inset-inline: var(--pwa-chat-margin); }
+  .pwa-root[data-chat-workspace][data-view="workspace"] .pwa-operation-notifications[data-position="top-center"]:has(.pwa-operation-notification) {
+    left: calc(var(--pwa-main-center, 50%) + (var(--pwa-main-safe-left) - var(--pwa-main-safe-right)) / 2);
+    width: min(400px, var(--pwa-main-width, 100%) - var(--pwa-main-safe-left) - var(--pwa-main-safe-right) - var(--pwa-space-xl));
+  }
 }
-.pwa-root .pwa-main[data-chat-status-card] { --pwa-chat-status-reserve: calc(var(--pwa-status-card-width) + var(--pwa-status-card-inset) + var(--pwa-status-card-gap)); }
 
 @media (any-pointer: coarse), (hover: none), (max-width: 767.98px) {
   .pwa-ui-scope .pwa-root .pwa-chat-row-menu:not([aria-haspopup="menu"]) { display: none; }

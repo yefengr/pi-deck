@@ -152,6 +152,6 @@ export function StatusName({ value, middle = false, className, id }: { value: st
         {middle ? <span ref={probe} className="pwa-status-name-probe" aria-hidden="true" /> : null}
       </span>
     </Popover.Target>
-    <Popover.Dropdown ref={dropdown} role="tooltip" data-branch={middle || undefined} data-swipe-ignore onPointerEnter={cancelExit} onPointerLeave={leave}>{value}</Popover.Dropdown>
+    <Popover.Dropdown ref={dropdown} role="tooltip" data-swipe-ignore onPointerEnter={cancelExit} onPointerLeave={leave}>{value}</Popover.Dropdown>
   </Popover>;
 }

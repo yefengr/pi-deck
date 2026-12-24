@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { cleanup } from "vitest-browser-react";
 import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/control";
 import { renderPwa } from "@/test/browser/render";
+import { enableTouch, resetTouch } from "@/test/browser/swipe";
 import { setLanguagePreference } from "@/lib/i18n";
 import { ProviderQuotaSection } from "./provider-quota-section";
 import type { ProviderQuotaSource } from "./provider-quota";
@@ -77,23 +78,38 @@ test("shows separate account IDs, actual Codex windows, multiple currencies and 
   expect(noAmounts.textContent).toBe("Other relayUnlimited");
   const refreshButton = screen.getByRole("button", { name: "Refresh quotas" }).element();
   const box = refreshButton.getBoundingClientRect();
-  expect(box.width).toBe(44);
-  expect(box.height).toBe(44);
+  expect(box.width).toBe(24);
+  expect(box.height).toBe(24);
   const heading = screen.getByRole("heading", { name: "Quotas" }).element().getBoundingClientRect();
   const account = first.querySelector(".pwa-provider-quota-summary")!;
   const accountBounds = account.getBoundingClientRect();
-  const detailBounds = first.querySelector(".pwa-provider-quota-window")!.getBoundingClientRect();
-  expect(heading.height).toBeLessThan(box.height);
-  expect(heading.top).toBeCloseTo(box.top, 0);
-  expect(accountBounds.top).toBeLessThan(box.bottom);
-  expect(detailBounds.top).toBeGreaterThanOrEqual(box.bottom);
-  expect([...account.children].every(child => child.getBoundingClientRect().right < box.left)).toBe(true);
+  const meter = first.querySelector(".pwa-provider-quota-meter")!.getBoundingClientRect();
+  expect(meter.height).toBe(3);
+  expect(heading.top + heading.height / 2).toBeCloseTo(box.top + box.height / 2, 0);
+  expect(accountBounds.top - heading.bottom).toBe(4);
+  expect(accountBounds.top).toBeGreaterThanOrEqual(box.bottom);
+  expect(account.lastElementChild!.getBoundingClientRect().right).toBeCloseTo(meter.right, 0);
   // 取圆形热区的中心和四边中点，圆角外部不属于命中区。
-  for (const [x, y] of [[22, 22], [22, 2], [2, 22], [42, 22], [22, 42]]) {
+  for (const [x, y] of [[12, 12], [12, 2], [2, 12], [22, 12], [12, 22]]) {
     expect(document.elementFromPoint(box.left + x, box.top + y)?.closest("button")).toBe(refreshButton);
   }
   expect(refreshButton.hasAttribute("title")).toBe(false);
   expect(subscribe).toHaveBeenCalledExactlyOnceWith(id(10), expect.any(Function), expect.any(Function));
+});
+
+test("balances, accounts and quota values use the same secondary text except for low quota", async () => {
+  const { subscribe } = quotaFixture([codex, imageOnly, deepseek, sub2api]);
+  const screen = await renderPwa(<ProviderQuotaSection groupId={id(10)} subscribe={subscribe} active />);
+  await expect.poll(() => items().length).toBe(4);
+  const heading = screen.getByRole("heading", { name: "Quotas" }).element();
+  const normal = getComputedStyle(heading).color;
+  expect(normal).not.toBe(getComputedStyle(heading.closest(".pwa-root")!).color);
+  for (const text of ["Quotas", "DeepSeek", "Codex · Plus", "72.5% left", "3.25", "10.00 USD", "64.80 / 100.00 USD"]) {
+    const style = getComputedStyle(screen.getByText(text, { exact: true }).element());
+    expect(style.color, text).toBe(normal);
+    expect(style.fontWeight, text).toBe("400");
+  }
+  expect(getComputedStyle(screen.getByText("5% left", { exact: true }).element()).color).not.toBe(normal);
 });
 
 for (const language of ["en", "zh"] as const) {
@@ -118,8 +134,8 @@ for (const language of ["en", "zh"] as const) {
       ? ["12/27 10:29 重置", `${year + 1}/1/2 14:05 重置`]
       : ["Resets Dec 27, 10:29 AM", `Resets Jan 2, ${year + 1}, 2:05 PM`]);
     const box = section.getByRole("button", { name: zh ? "刷新额度" : "Refresh quotas" }).element().getBoundingClientRect();
-    expect(box.width).toBeGreaterThanOrEqual(44);
-    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBe(24);
+    expect(box.height).toBe(24);
   });
 
   test(`shows only low quota windows by account and keeps live values through a desktop fold (${language})`, async () => {
@@ -198,17 +214,34 @@ test("shows pending rows in reset order and keeps the fast result while the slow
   await expect.element(screen.getByText("Checking quotas…")).not.toBeInTheDocument();
 });
 
-test("the first balance keeps its currency without inflating its row or letting refresh cover the next account", async () => {
+for (const touch of [false, true]) test(`first balance aligns at the right edge below refresh (${touch ? "touch" : "mouse"})`, async ({ onTestFinished }) => {
+  if (touch) {
+    await enableTouch();
+    onTestFinished(resetTouch);
+  }
   const accountName = "Synthetic finance wallet with a very long account name";
   const source = quotaFixture([entry(21, accountName, { kind: "deepseek", balances: [{ currency: "CNY", balance: 58.2 }] }), codex]);
-  const screen = await renderPwa(<div style={{ width: 222 }}><ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active /></div>);
+  const screen = await renderPwa(<div style={{ width: 222 }}><ProviderQuotaSection groupId={id(10)} subscribe={source.subscribe} active>
+    <div data-last-detail>Account</div>
+  </ProviderQuotaSection></div>);
   const account = screen.getByRole("button", { name: accountName, exact: true });
   await expect.element(account).toBeVisible();
   const refresh = screen.getByRole("button", { name: "Refresh quotas" }).element();
   const box = refresh.getBoundingClientRect();
   const balance = screen.getByText("58.20 CNY", { exact: true }).element();
   const [first, next] = items().map(item => item.getBoundingClientRect());
-  expect(balance.getBoundingClientRect().right).toBeLessThan(box.left);
+  const heading = screen.getByRole("heading", { name: "Quotas" }).element().getBoundingClientRect();
+  const previous = document.querySelector("[data-last-detail]")!.getBoundingClientRect();
+  expect(heading.top - previous.bottom).toBe(12);
+  expect(box.width).toBe(touch ? 28 : 24);
+  expect(box.height).toBe(box.width);
+  const icon = refresh.querySelector("svg")!.getBoundingClientRect();
+  expect(icon.width).toBe(14);
+  expect(icon.right).toBe(first.right);
+  expect(box.top).toBeGreaterThanOrEqual(previous.bottom);
+  expect(box.bottom).toBeLessThanOrEqual(first.top);
+  expect(balance.getBoundingClientRect().right).toBe(first.right);
+  expect(document.elementFromPoint(first.right - 2, first.top + 1)?.closest("button")).toBeNull();
   expect(balance.scrollWidth).toBeLessThanOrEqual(balance.clientWidth);
   expect(first.height).toBeCloseTo(parseFloat(getComputedStyle(balance).lineHeight), 0);
   expect(next.top - first.bottom).toBe(4);
