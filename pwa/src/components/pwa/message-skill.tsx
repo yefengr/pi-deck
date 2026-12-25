@@ -3,6 +3,7 @@ import { createContext, useContext, useRef, useState } from "react";
 import { commandNameSchema, type WireCommand } from "@pi-deck/protocol/session";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import { useI18n } from "@/lib/i18n";
+import { commandLabel } from "@/lib/pwa/composer-slash-commands";
 import { matchesLocalCommand, type LocalCommand } from "@/lib/pwa/pending-command";
 import { ComposerCommandIcon } from "./composer-command-icon";
 import { CopyButton } from "./copy-button";
@@ -35,8 +36,7 @@ export function messagePendingCommand(text: string, command?: LocalCommand): Pen
 }
 
 function MessageCommandLabel({ command }: { command: LocalCommand }) {
-  const name = command.source === "skill" ? command.name.slice("skill:".length) : `/${command.name}`;
-  return <><ComposerCommandIcon command={command} /><span>{name}</span></>;
+  return <><ComposerCommandIcon command={command} /><span>{commandLabel(command)}</span></>;
 }
 
 export function MessageSkill({ reference }: { reference: SkillReference | PendingReference }) {
@@ -57,7 +57,7 @@ function FormalSkill({ reference: { name, remainder, copy } }: { reference: Skil
   return <><button ref={opener} type="button" className="pwa-message-command pwa-message-skill" aria-label={t.commands.skillDetails(name)}
     title={`/${command.name}`} aria-haspopup="dialog" onClick={() => setOpened(true)}>
     <MessageCommandLabel command={command} />
-  </button>{remainder}<SkillDetails name={name} opened={opened} close={close} description={detail?.description}
+  </button>{remainder}<SkillDetails command={command} opened={opened} close={close} description={detail?.description}
     afterClose={() => opener.current?.focus({ preventScroll: true })}>
     <Button type="button" variant="default" onClick={close}>{t.common.close}</Button>
     {copy && <CopyButton text={copy} feedback="button" label={t.commands.copyInvocation} />}

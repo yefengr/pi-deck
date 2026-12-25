@@ -104,7 +104,7 @@ export function ComposerCommandMenuPanel(props: ComposerCommandMenuPanelProps) {
     {commandsStatus === "error" && <><p className="pwa-command-empty" role="status">{c.loadError}</p><ComposerPanelItem className="pwa-command-row" leftSection={<RefreshCw size={16} />} disabled={!isOnline || !onRetryCommands} onClick={onRetryCommands}>{t.common.retry}</ComposerPanelItem></>}
     {commandsStatus === "success" && !rows.length && !truncated && <p className="pwa-command-empty" role="status">{prefix ? c.noMatches : c.empty}</p>}
     {truncated && <p className="pwa-command-empty">{c.truncated}</p>}
-    <SkillDetails opened={opened && !!skill && !frozen} close={close} afterClose={finishDetail} name={skill?.label}
+    <SkillDetails opened={opened && !!skill && !frozen} close={close} afterClose={finishDetail} command={skill?.command}
       description={highlight(skill?.command.description ?? c.noDescription, skill?.hit?.field === "description" ? skill.hit : undefined)}>
         <Button type="button" variant="default" onClick={close}>{t.common.cancel}</Button>
         <Button type="button" disabled={cannotInsertSkill} onClick={() => {

@@ -1,7 +1,7 @@
 import { Button } from '@mantine/core';
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useI18n } from '@/lib/i18n';
-import { slashCommandPrefix, type ComposerCommand } from '@/lib/pwa/composer-slash-commands';
+import { commandLabel, slashCommandPrefix, type ComposerCommand } from '@/lib/pwa/composer-slash-commands';
 import { ComposerCommandIcon } from './composer-command-icon';
 import { SkillDetails } from './skill-details';
 import './composer-reference.css';
@@ -91,7 +91,7 @@ export function DraftCommandButton({ reference, input, disabled, onChange, onRem
   const { t } = useI18n();
   const { command, prefix } = reference;
   const { source, name, description } = command;
-  const label = source === 'skill' ? name.replace(/^skill:/, '') : `/${name}`;
+  const label = commandLabel(command);
   const [opened, setOpened] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   const action = useRef<'change' | 'remove' | null>(null);
@@ -110,7 +110,7 @@ export function DraftCommandButton({ reference, input, disabled, onChange, onRem
       aria-label={`${t.commands.kind[source]} · ${label}`} ref={opener} onClick={() => setOpened(true)}>
       <ComposerCommandIcon command={command} /><span>{label}</span>
     </button>
-    <SkillDetails opened={opened && !disabled} name={label} description={description} close={close} afterClose={finish}>
+    <SkillDetails opened={opened && !disabled} command={command} description={description} close={close} afterClose={finish}>
       <Button type="button" variant="default" onClick={() => { action.current = 'remove'; close(); }}>{t.commands.removeReference}</Button>
       <Button type="button" onClick={() => { action.current = 'change'; close(); }}>{t.commands.changeReference}</Button>
     </SkillDetails>
