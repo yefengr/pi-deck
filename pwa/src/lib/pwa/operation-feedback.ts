@@ -30,7 +30,7 @@ export type OperationHint = {
   text: string;
   /** 追加在提示文字之后，窄屏只省略前文，保留剩余秒数和单位。 */
   countdown?: { seconds: number; suffix: string };
-  tone: "running" | "neutral";
+  tone: "running" | "neutral" | "error" | "warning";
   busy: boolean;
   /** 同一语义状态共用键：不含翻译、计数或回调。 */
   transitionKey?: string;

@@ -22,15 +22,3 @@
 }
 .pwa-composer-model-options .pwa-command-choice:not([data-selected]) .pwa-command-copy > span { font-weight: var(--pwa-weight-regular); }
 .pwa-composer-model-options .pwa-command-copy > small { font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
-.pwa-composer-invalid-default {
-  display: flex;
-  align-items: center;
-  gap: var(--pwa-space-xs);
-  min-height: var(--pwa-hit-target);
-  margin: 0;
-  padding: var(--pwa-space-composer) var(--pwa-space-sm);
-  color: var(--pwa-secondary);
-  font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui);
-}
-.pwa-composer-invalid-default > svg { flex: none; width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); color: var(--pwa-running); }
-.pwa-composer-invalid-default > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

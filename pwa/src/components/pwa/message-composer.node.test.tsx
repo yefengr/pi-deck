@@ -95,7 +95,7 @@ test("model label shows an icon only while configuration is pending", () => {
 
 const reconnectingHint = { text: "Reconnecting…", tone: "neutral" as const, busy: true };
 
-test("keeps offline text editable and places its one hint and the attachments inside the card above the text", () => {
+test("keeps offline text editable and places the hint above the card but keeps attachments inside", () => {
   // 断线 3 秒内的抖动不提示：只有应用层给出连接提示时才出现提示行（ADR-20261105）。
   expect(renderComposer({ isOnline: false, canAttach: false })).not.toContain("pwa-composer-hint-line");
   const html = renderComposer({ isOnline: false, canAttach: false, attachments: [attachment], connectionHint: reconnectingHint });
@@ -104,13 +104,34 @@ test("keeps offline text editable and places its one hint and the attachments in
   expect(button(html, "Send message")).toContain('disabled=""');
   const card = html.indexOf('class="pwa-composer-card"');
   expect(card).toBeGreaterThan(-1);
-  expect(html.indexOf("pwa-composer-hint-line")).toBeGreaterThan(card);
-  expect(html.indexOf("pwa-composer-hint-line")).toBeLessThan(html.indexOf("pwa-attachment-tiles"));
+  expect(html.indexOf("pwa-composer-hint-line")).toBeGreaterThan(-1);
+  expect(html.indexOf("pwa-composer-hint-line")).toBeLessThan(card);
+  expect(card).toBeLessThan(html.indexOf("pwa-attachment-tiles"));
   expect(html.indexOf("pwa-attachment-tiles")).toBeLessThan(html.indexOf("<textarea"));
   // 附件提示优先于连接提示，同一时刻只有一行。
-  const explicit = renderComposer({ isOnline: false, attachmentNotice: "Uploads paused", connectionHint: reconnectingHint });
+  const explicit = renderComposer({ isOnline: false, attachmentNotice: { text: "Uploads paused", tone: "error", busy: false }, connectionHint: reconnectingHint });
   expect(explicit).toContain("Uploads paused");
   expect(explicit).not.toContain("Reconnecting…");
+});
+
+test("a command conflict takes precedence over current feedback without moving the draft or tray", () => {
+  const props = {
+    draft: "/review notes", attachments: [attachment], commands: [{ name: "review", source: "prompt" as const }],
+    operationHint: { text: "Checking operation", tone: "running" as const, busy: true },
+    attachmentNotice: { text: "Upload failed", tone: "error" as const, busy: false },
+    connectionHint: reconnectingHint, topTray: <aside>Target tray</aside>,
+  };
+  const conflict = renderComposer(props);
+  expect(conflict).toContain("Prompts and extensions cannot include files");
+  expect(conflict).not.toMatch(/Checking operation|Upload failed|Reconnecting…/);
+  expect(conflict.indexOf("pwa-composer-hint-line")).toBeLessThan(conflict.indexOf("Target tray"));
+  expect(conflict).toContain("/review notes</textarea>");
+  expect(conflict).toContain("Remove notes.txt");
+  expect(button(conflict, "Send message")).toContain('disabled=""');
+  const skill = renderComposer({ ...props, commands: [{ name: "review", source: "skill" }] });
+  expect(skill).toContain("Checking operation");
+  expect(skill).not.toMatch(/cannot include files|Upload failed|Reconnecting…/);
+  expect(button(skill, "Send message")).not.toContain('disabled=""');
 });
 
 test("allows the next draft but locks adding and sending during the previous upload", () => {

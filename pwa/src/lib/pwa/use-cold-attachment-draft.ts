@@ -24,6 +24,7 @@ export function useColdAttachmentDraft(t: Messages["attachments"]) {
     remove(id: string) { draft.remove(id); setIssue(null); setItems(draft.items()); },
     clear() { draft.clear(); setIssue(null); setItems(draft.items()); },
   }), [draft]);
-  const notice = issue ? ({ too_many: t.tooMany, too_large: t.tooLarge, total_too_large: t.totalTooLarge, invalid_file: t.invalidFile } as Partial<Record<AttachmentComposerIssue, string>>)[issue] ?? null : null;
+  const text = issue ? ({ too_many: t.tooMany, too_large: t.tooLarge, total_too_large: t.totalTooLarge, invalid_file: t.invalidFile } as Partial<Record<AttachmentComposerIssue, string>>)[issue] ?? null : null;
+  const notice = useMemo(() => text ? { text, tone: "neutral" as const, busy: false, transitionKey: `attachment:${issue}` } : null, [text, issue]);
   return { items, notice, ...actions };
 }

@@ -6,6 +6,7 @@ import { cdp, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { useTimelineViewport, type TimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { activityFollowSpace } from "@/lib/pwa/timeline-follow-motion";
+import type { OperationHint } from "@/lib/pwa/operation-feedback";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { MessageComposer } from "./message-composer";
@@ -17,6 +18,7 @@ import { PwaUiProvider } from "./pwa-ui-provider";
 import { applyStandaloneRules } from "@/test/browser/standalone";
 
 const longCommandList = Array.from({ length: 24 }, (_, index) => ({ name: `command-${index}`, source: "extension" as const }));
+const queuedItems = Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }));
 
 const items: TimelineViewItem[] = Array.from({ length: 5 }, (_, index) => ({
   kind: "event", event: {
@@ -25,6 +27,14 @@ const items: TimelineViewItem[] = Array.from({ length: 5 }, (_, index) => ({
     blocks: [{ type: "text", text: Array.from({ length: 12 }, (_, paragraph) => `Answer ${index}, paragraph ${paragraph}: this text stays readable while the input and keyboard change height.`).join("\n\n") }],
   },
 }));
+
+const shortItems: TimelineViewItem[] = [{
+  kind: "event", event: {
+    session_id: "keyboard", leaf_id: "generation", event_id: "short-answer", group_id: "short-answer",
+    timestamp: 1, kind: "assistant", status: "complete",
+    blocks: [{ type: "text", text: "One short answer." }],
+  },
+}];
 
 class ViewportMock extends EventTarget {
   width = window.innerWidth;
@@ -41,29 +51,35 @@ async function settle() {
   for (let frame = 0; frame < 6; frame += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 }
 
-async function renderWorkspace(initialDraft = "", withQueue = false) {
+async function renderWorkspace(initialDraft = "", withQueue = false, timelineItems = items) {
   let changeDraft!: (text: string) => void;
   let changeAttachment!: (value: ComposerAttachmentItem | null) => void;
+  let changeHint!: (value: OperationHint | null) => void;
+  let changeQueue!: (value: typeof queuedItems) => void;
   let timeline!: TimelineViewport;
   function Harness() {
     const [draft, setDraft] = useState(initialDraft);
     const [attachment, setAttachment] = useState<ComposerAttachmentItem | null>(null);
+    const [hint, setHint] = useState<OperationHint | null>(null);
+    const [queue, setQueue] = useState(queuedItems);
     changeDraft = setDraft;
     changeAttachment = setAttachment;
-    timeline = useTimelineViewport(items);
+    changeHint = setHint;
+    changeQueue = setQueue;
+    timeline = useTimelineViewport(timelineItems);
     return <PwaAppShell runtimeNotice={null}><div className="pwa-root">
       <div className="pwa-layout">
         <div className="pwa-desktop-navigation"><aside className="pwa-sidebar">Sessions</aside></div>
         <main className="pwa-main">
           <header className="pwa-title-bar">Pi Deck</header>
-          <MessageList items={items} hasEarlier={false} listRef={timeline.messageListRef} bottomSentinelRef={timeline.bottomSentinelRef} onScroll={timeline.handleScroll} />
+          <MessageList items={timelineItems} hasEarlier={false} listRef={timeline.messageListRef} bottomSentinelRef={timeline.bottomSentinelRef} onScroll={timeline.handleScroll} />
           <div className="pwa-chat-footer"><MessageComposer
-            attachments={attachment ? [attachment] : []} canAttach sendingAttachments={false} isOnline isWorking={false} stopping={false}
+            attachments={attachment ? [attachment] : []} canAttach sendingAttachments={false} operationHint={hint} isOnline isWorking={false} stopping={false}
             draft={draft} onDraftChange={setDraft} onSend={() => {}} onStop={() => {}} onAddFiles={() => {}} onRemoveAttachment={() => setAttachment(null)} onRetryAttachment={() => {}}
             commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback={null} commandThinking="off" commandPendingAction={null}
             commands={withQueue ? longCommandList : undefined}
             onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}}
-            queuedDrawer={withQueue ? <QueuedMessages items={Array.from({ length: 3 }, (_, index) => ({ id: String(index), text: `Message ${index}`, status: "Queued", canManage: false }))} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
+            queuedDrawer={withQueue ? <QueuedMessages items={queue} isOnline onInsert={() => {}} onCancel={() => {}} /> : null}
           /></div>
         </main>
       </div>
@@ -76,6 +92,8 @@ async function renderWorkspace(initialDraft = "", withQueue = false) {
   const shell = document.querySelector<HTMLElement>(".pwa-app-shell")!;
   return {
     screen, input, list, shell, timeline: () => timeline,
+    setHint: (value: OperationHint | null) => { flushSync(() => changeHint(value)); },
+    setQueueCount: (count: number) => { flushSync(() => changeQueue(queuedItems.slice(0, count))); },
     draft: async (text: string) => { flushSync(() => changeDraft(text)); await settle(); },
     // 附件行的高度随进出过渡，等过渡结束再断言稳定布局。
     attachment: async (value: ComposerAttachmentItem | null) => {
@@ -97,14 +115,82 @@ const bottomGap = (list: HTMLElement) => list.scrollHeight - list.clientHeight -
 const draftAttachment: ComposerAttachmentItem = { id: "attachment", fileName: "Attachment", byteLength: 1024, status: "draft" };
 /** 附件行进出的过渡时长（collapse-in 400ms）加余量；采样窗口只覆盖一次过渡。 */
 const GROW_SAMPLE_MS = 520;
-async function sampleFrames(sample: () => void) {
+async function sampleFrames(sample: () => void, settled?: () => boolean) {
   const start = performance.now();
   while (performance.now() - start < GROW_SAMPLE_MS) {
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     sample();
+    if (settled?.()) return;
   }
 }
 const offset = (node: Element, list: Element) => node.getBoundingClientRect().top - list.getBoundingClientRect().top;
+
+async function sampleComposerMotion(footer: HTMLElement, sample: () => void, completed = () => true) {
+  let quietFrames = 0;
+  await sampleFrames(sample, () => {
+    // 忽略转圈等无限动画；多观察两帧，以覆盖挂载后启动的过渡及其末帧布局同步。
+    const moving = footer.getAnimations({ subtree: true }).some(animation =>
+      (animation.pending || animation.playState === "running") && Number.isFinite(animation.effect?.getComputedTiming().endTime));
+    quietFrames = moving || !completed() ? 0 : quietFrames + 1;
+    return quietFrames >= 3;
+  });
+  expect(quietFrames, "Composer motion settled").toBeGreaterThanOrEqual(3);
+}
+
+function preserveReading(view: Awaited<ReturnType<typeof renderWorkspace>>, paragraph: Element) {
+  const { list, input } = view;
+  const main = input.closest<HTMLElement>(".pwa-main")!;
+  const geometry = () => {
+    const style = getComputedStyle(list);
+    const draft = input.getBoundingClientRect();
+    return {
+      footerSpace: parseFloat(style.getPropertyValue("--pwa-chat-footer-space")),
+      bottomPadding: parseFloat(style.paddingBottom),
+      scrollPadding: parseFloat(style.scrollPaddingBottom),
+      listHeight: list.clientHeight,
+      scrollRange: list.scrollHeight - list.clientHeight,
+      scrollTop: list.scrollTop,
+      paragraphOffset: offset(paragraph, list),
+      draftTop: draft.top,
+      draftHeight: draft.height,
+    };
+  };
+  const before = geometry();
+  const { followingOutput } = view.timeline();
+  const budget = main.dataset.composerBudget;
+  return (label: string) => {
+    const current = geometry();
+    for (const key of Object.keys(before) as (keyof typeof before)[]) {
+      expect(Math.abs(current[key] - before[key]), `${label}: ${key}`).toBeLessThanOrEqual(1);
+    }
+    expect(view.timeline().followingOutput, label).toBe(followingOutput);
+    expect(main.dataset.composerBudget, label).toBe(budget);
+  };
+}
+
+const liveHint = () => document.querySelector<HTMLElement>(".pwa-composer-hint");
+const queueSurface = () => document.querySelector<HTMLElement>(".pwa-queued-messages");
+const top = (element: Element) => element.getBoundingClientRect().top;
+const reconnectingHint: OperationHint = { text: "Reconnecting…", tone: "running", busy: true, transitionKey: "connecting" };
+function checkHintPlacement(hint: HTMLElement, card: HTMLElement, safeTop: number, label: string) {
+  expect(hint.closest(".pwa-composer"), label).toBe(card.closest(".pwa-composer"));
+  expect(card.contains(hint), label).toBe(false);
+  const queue = queueSurface();
+  // 新行加入时 FLIP 先裁掉新增的那段；完整边框不是这一帧可见的上沿。
+  const clipped = queue && getComputedStyle(queue).clipPath.match(/^inset\(([\d.]+)px/);
+  const limit = Math.min(top(card), queue ? top(queue) + Number(clipped?.[1] ?? 0) : top(card));
+  const box = hint.getBoundingClientRect();
+  if (box.height <= 1) return;
+  expect(box.top, label).toBeGreaterThanOrEqual(safeTop - 1);
+  expect(box.bottom, label).toBeLessThanOrEqual(limit + 1);
+  const action = hint.querySelector("button");
+  if (!action) return;
+  const { top: y, left: x, bottom, width, height } = action.getBoundingClientRect();
+  expect(y, label).toBeGreaterThanOrEqual(safeTop - 1);
+  expect(bottom, label).toBeLessThanOrEqual(limit + 1);
+  expect(height, label).toBeGreaterThanOrEqual(44 - 1);
+  expect(action.contains(document.elementFromPoint(x + width / 2, y + height / 2)), label).toBe(true);
+}
 
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -209,6 +295,167 @@ test.each([[1280, 900], [390, 520]])("keeps the slash menu inside the changing c
     expect(window.scrollY).toBe(0);
   } finally {
     document.documentElement.style.removeProperty("--pwa-safe-top");
+    await view.screen.unmount();
+  }
+});
+
+test.each([
+  { width: 1280, height: 900, following: true },
+  { width: 390, height: 520, following: false },
+])("keeps a long timeline still under hints, queue and panels at $width×$height (following=$following)", async ({ width, height, following }) => {
+  await page.viewport(width, height);
+  const safeTop = following ? 5 : 28;
+  document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
+  if (!following) setTextSize("xlarge");
+  const view = await renderWorkspace("Existing draft", true);
+  try {
+    const { screen, input, list } = view;
+    const card = input.closest<HTMLElement>(".pwa-composer-card")!;
+    const footer = card.closest<HTMLElement>(".pwa-chat-footer")!;
+    const paragraph = screen.getByText(following ? /^Answer 4, paragraph 11:/ : /^Answer 3, paragraph 9:/).element();
+    if (!following) {
+      list.scrollTop += offset(paragraph, list) - 120;
+      list.dispatchEvent(new Event("scroll", { bubbles: true }));
+    }
+    await finishCssTransitions();
+    await settle();
+    expect(list.scrollHeight - list.clientHeight).toBeGreaterThan(0);
+    expect(view.timeline().followingOutput).toBe(following);
+    if (following) expect(bottomGap(list)).toBeLessThanOrEqual(1);
+    const checkReading = preserveReading(view, paragraph);
+    const restoredFooter = footer.getBoundingClientRect().height;
+    const restoredQueueTop = top(queueSurface()!);
+    const queueToggle = screen.getByTestId("queued-messages-toggle").element() as HTMLButtonElement;
+    const click = (button: HTMLElement) => { flushSync(() => button.click()); };
+    const observe = (label: string, done?: () => boolean, extra?: () => void) => sampleComposerMotion(footer, () => {
+      checkReading(label);
+      const hint = liveHint();
+      if (hint) checkHintPlacement(hint, card, safeTop, label);
+      extra?.();
+    }, done);
+
+    view.setHint(reconnectingHint);
+    await observe("show reconnecting");
+    expect(liveHint()?.textContent).toContain(reconnectingHint.text);
+    const onRetry = vi.fn();
+    view.setHint({ text: "Connection interrupted", tone: "neutral", busy: false, transitionKey: "connection-retry", action: { label: "Retry now", onAction: onRetry } });
+    await observe("switch to retry");
+    await screen.getByRole("button", { name: "Retry now", exact: true }).click();
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    const expandedHintTop = top(liveHint()!);
+    view.setQueueCount(1);
+    await observe("remove queued rows");
+    expect(top(queueSurface()!)).toBeGreaterThan(restoredQueueTop + 1);
+    expect(top(liveHint()!)).toBeGreaterThan(expandedHintTop + 1);
+    view.setQueueCount(queuedItems.length);
+    await observe("add queued rows");
+    expect(Math.abs(top(liveHint()!) - expandedHintTop)).toBeLessThanOrEqual(1);
+
+    const openQueueTop = top(queueSurface()!);
+    const queueTops: number[] = [];
+    const trackQueue = () => { const queue = queueSurface(); if (queue) queueTops.push(top(queue)); };
+    click(queueToggle);
+    await observe("collapse queue", () => queueSurface() === null, trackQueue);
+    expect(queueToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(top(liveHint()!)).toBeGreaterThan(expandedHintTop + 1);
+    const closingTop = Math.max(...queueTops);
+    expect(queueTops.some(y => y > openQueueTop + 1 && y < closingTop - 1)).toBe(true);
+
+    for (const { trigger, name } of [
+      { trigger: "Pi commands", name: "Pi commands" },
+      { trigger: /^Model and thinking settings, current/, name: "Model and thinking" },
+    ]) {
+      const button = screen.getByRole("button", { name: trigger }).element() as HTMLButtonElement;
+      const region = screen.getByRole("region", { name, exact: true });
+      click(button);
+      await observe(`open ${name}`);
+      await expect.element(region).toBeVisible();
+      const panel = region.element();
+      expect(card.contains(panel)).toBe(true);
+      click(button);
+      await observe(`close ${name}`, () => !panel.isConnected);
+    }
+
+    queueTops.length = 0;
+    click(queueToggle);
+    await observe("expand queue", undefined, trackQueue);
+    expect(queueToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(queueTops.some(y => y > openQueueTop + 1 && y < closingTop - 1)).toBe(true);
+    expect(Math.abs(top(liveHint()!) - expandedHintTop)).toBeLessThanOrEqual(1);
+    const retired = liveHint()!;
+    view.setHint(null);
+    await observe("hide retry", () => !retired.isConnected);
+    expect(liveHint()).toBeNull();
+    expect(Math.abs(footer.getBoundingClientRect().height - restoredFooter)).toBeLessThanOrEqual(1);
+    expect(Math.abs(top(queueSurface()!) - restoredQueueTop)).toBeLessThanOrEqual(1);
+  } finally {
+    document.documentElement.style.removeProperty("--pwa-safe-top");
+    await view.screen.unmount();
+  }
+});
+
+test("keeps a short conversation and a height-limited draft still through hint updates", async () => {
+  await page.viewport(390, 420);
+  const safeTop = 28;
+  const safeBottom = 34;
+  document.documentElement.style.setProperty("--pwa-safe-top", `${safeTop}px`);
+  document.documentElement.style.setProperty("--pwa-safe-bottom", `${safeBottom}px`);
+  const draft = "Draft line\n".repeat(8);
+  const view = await renderWorkspace(draft, false, shortItems);
+  try {
+    const { screen, input, list } = view;
+    const card = input.closest<HTMLElement>(".pwa-composer-card")!;
+    const footer = card.closest<HTMLElement>(".pwa-chat-footer")!;
+    const paragraph = screen.getByText("One short answer.").element();
+    const send = screen.getByRole("button", { name: "Send message", exact: true }).element();
+    expect(list.scrollHeight - list.clientHeight).toBeLessThanOrEqual(1);
+    const checkShort = preserveReading(view, paragraph);
+    view.setHint(reconnectingHint);
+    await sampleComposerMotion(footer, () => checkShort("show over short conversation"));
+    view.setHint(null);
+    await sampleComposerMotion(footer, () => checkShort("hide over short conversation"), () => !footer.querySelector(".pwa-composer-hint-slot"));
+    // 附件属于草稿，允许它增大滚动范围；后续提示不能再改变这个范围。
+    await view.attachment(draftAttachment);
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(2, 7);
+    await settle();
+    expect(view.timeline().followingOutput).toBe(true);
+    expect(input.scrollHeight).toBeGreaterThan(input.clientHeight);
+    expect(input.getBoundingClientRect().height).toBeLessThan(sixLineHeight(input));
+    const checkReading = preserveReading(view, paragraph);
+    const restoredFooter = footer.getBoundingClientRect().height;
+    const checkDraft = (label: string) => {
+      checkReading(label);
+      expect(document.activeElement, label).toBe(input);
+      expect(input.value, label).toBe(draft);
+      expect([input.selectionStart, input.selectionEnd], label).toEqual([2, 7]);
+      expect(send.getBoundingClientRect().bottom, label).toBeLessThanOrEqual(window.innerHeight - safeBottom + 1);
+    };
+
+    const retryCountdown: OperationHint = {
+      text: "Model retry in ", tone: "running", busy: true, transitionKey: "model-retry",
+      countdown: { seconds: 10, suffix: "s" }, action: { label: "Cancel retry", onAction: vi.fn() },
+    };
+    view.setHint(retryCountdown);
+    await sampleComposerMotion(footer, () => checkDraft("show countdown"));
+    const hint = liveHint()!;
+    checkHintPlacement(hint, card, safeTop, "shown countdown");
+    const countdownTop = top(hint);
+    view.setHint({ ...retryCountdown, countdown: { seconds: 9, suffix: "s" } });
+    await sampleComposerMotion(footer, () => {
+      checkDraft("tick countdown");
+      expect(Math.abs(top(hint) - countdownTop)).toBeLessThanOrEqual(1);
+      checkHintPlacement(hint, card, safeTop, "tick countdown");
+    });
+    expect(liveHint()?.textContent).toContain("9s");
+    view.setHint(null);
+    await sampleComposerMotion(footer, () => checkDraft("hide countdown"), () => !hint.isConnected);
+    expect(liveHint()).toBeNull();
+    expect(Math.abs(footer.getBoundingClientRect().height - restoredFooter)).toBeLessThanOrEqual(1);
+  } finally {
+    document.documentElement.style.removeProperty("--pwa-safe-top");
+    document.documentElement.style.removeProperty("--pwa-safe-bottom");
     await view.screen.unmount();
   }
 });

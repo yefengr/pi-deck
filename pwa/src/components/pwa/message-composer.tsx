@@ -1,7 +1,7 @@
 import { createContext, Fragment, memo, useContext, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FocusEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { WireCommand } from "@pi-deck/protocol/session";
 import { ActionIcon, Textarea, UnstyledButton } from "@mantine/core";
-import { ArrowUp, CircleAlert, LoaderCircle, Plus, Slash, Square } from "lucide-react";
+import { ArrowUp, LoaderCircle, Plus, Slash, Square } from "lucide-react";
 import type { ComposerAttachmentItem } from "./attachment-cards";
 import { ComposerAttachmentTiles } from "./composer-attachment-tiles";
 import { ComposerHint } from "./composer-hint";
@@ -28,7 +28,7 @@ type MessageComposerProps = {
   attachments: readonly ComposerAttachmentItem[];
   canAttach: boolean;
   sendingAttachments: boolean;
-  attachmentNotice?: string | null;
+  attachmentNotice?: OperationHint | null;
   operationHint?: OperationHint | null;
   connectionHint?: OperationHint | null;
   isOnline: boolean;
@@ -300,8 +300,10 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const sendDisabled = !!invalidDefault || actionsLocked || (newSession && modelExitPending) || !sendReady || !isOnline
     || reloadPending || !hasMessage || (attachments.length > 0 && (!canAttach || fileConflict));
   const canSubmit = () => !sendDisabled && !sendPendingRef.current && !(newSession && commitPendingRef.current);
-  const hint = fileConflict && attachments.length ? { text: t.commands.incompatibleFiles, tone: 'neutral' as const, busy: false, transitionKey: 'command-files' }
-    : operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false, transitionKey: "attachment-notice" } : connectionHint);
+  const hint: OperationHint | null = invalidDefault
+    ? { text: invalidMessage, tone: "warning", busy: false, transitionKey: "invalid-default", exitImmediately: true }
+    : fileConflict && attachments.length ? { text: t.commands.incompatibleFiles, tone: "neutral", busy: false, transitionKey: "command-files" }
+    : operationHint ?? attachmentNotice ?? connectionHint;
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit()) return;
@@ -432,6 +434,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const controls = active || closingMode !== "idle" ? panelId : undefined;
 
   return <form className="pwa-composer" onSubmit={handleSubmit} data-file-drag={fileDrop.active || undefined} {...fileDrop.handlers}>
+    <ComposerHint hint={hint} focusFallbackRef={invalidDefault ? modelTriggerRef : textareaRef} />
     <ComposerTopTray />
     <ComposerCardStack><div ref={cardRef} className="pwa-composer-card">
       <ComposerInlinePanel key={menuScopeKey} ref={panelRef} opened={active} providerId={providerId} id={panelId} label={label} scopeKey={menuScopeKey}
@@ -450,10 +453,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
             currentModel={commandCurrentModel} currentModelFallback={commandCurrentModelFallback} thinking={commandThinking} availableThinkingLevels={commandAvailableThinkingLevels}
             onSetModel={model => applyModelSetting(() => { setModelView("settings"); onSetModel(model); })} onSetThinking={level => applyModelSetting(() => onSetThinking(level))} />}
       </ComposerInlinePanel>
-      {invalidDefault ? <p className="pwa-composer-invalid-default" role="status"><CircleAlert size={16} aria-hidden="true" /><span>{invalidMessage}</span></p> : <>
-        <ComposerHint hint={hint} focusFallbackRef={textareaRef} />
-        <ComposerAttachmentTiles items={attachments} disabled={readOnly || actionsLocked} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
-      </>}
+      {!invalidDefault && <ComposerAttachmentTiles items={attachments} disabled={readOnly || actionsLocked} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />}
       <div className="pwa-draft-editor">
       <Textarea ref={textareaRef} className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} data-composer-overlay-scope={providerId}
         wrapperProps={invalidDefault ? { hidden: true } : undefined}

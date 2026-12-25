@@ -117,7 +117,7 @@ function ComposerHarness({
         attachments={attachments}
         canAttach={isOnline && canAttach}
         sendingAttachments={sendingImage}
-        attachmentNotice={attachmentNotice}
+        attachmentNotice={attachmentNotice ? { text: attachmentNotice, tone: "error", busy: false } : null}
         operationHint={operationHint}
         isOnline={isOnline}
         sendReady={ready}
@@ -749,7 +749,7 @@ test.each([[1280, 900], [390, 844]])("keeps a single Composer surface, frameless
   }
 });
 
-test.each([320, 390, 1440])("places the single attachment notice and the attachment tiles inside the card above the text at %ipx", async width => {
+test.each([320, 390, 1440])("keeps the batch failure above the card and the attachment tiles inside at %ipx", async width => {
   await page.viewport(width, 900);
   const screen = await renderPwa(<ComposerHarness attachmentNotice="Uploads paused" />);
   screen.getByTestId("composer-set-attachment").element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -759,13 +759,21 @@ test.each([320, 390, 1440])("places the single attachment notice and the attachm
   const tiles = document.querySelector<HTMLElement>(".pwa-attachment-tiles")!;
   const surface = document.querySelector<HTMLElement>(".pwa-composer-card")!;
   const input = screen.getByRole("textbox").element();
-  // 提示与附件都属于当前草稿，位于卡片内文本框之上，聚焦边框一并覆盖；左缘与文本对齐。
-  expect(surface.contains(notice)).toBe(true);
+  expect(surface.contains(notice)).toBe(false);
+  expect(notice.getBoundingClientRect().bottom).toBeLessThanOrEqual(surface.getBoundingClientRect().top);
+  const icon = notice.querySelector("svg")!;
+  const probe = document.createElement("span");
+  surface.append(probe);
+  probe.style.color = "var(--pwa-error)";
+  expect(getComputedStyle(icon).color).toBe(getComputedStyle(probe).color);
+  probe.style.color = "var(--pwa-secondary)";
+  expect(getComputedStyle(notice).color).toBe(getComputedStyle(probe).color);
+  probe.remove();
   expect(surface.contains(tiles)).toBe(true);
   expect(document.querySelectorAll(".pwa-composer-hint")).toHaveLength(1);
   expect(Math.round(notice.getBoundingClientRect().bottom)).toBeLessThanOrEqual(Math.round(tiles.getBoundingClientRect().top));
   expect(Math.round(tiles.getBoundingClientRect().bottom)).toBeLessThanOrEqual(Math.round(input.getBoundingClientRect().top));
-  expect(Math.round(notice.getBoundingClientRect().left)).toBe(Math.round(input.getBoundingClientRect().left));
+  expect(notice.getBoundingClientRect().left).toBe(surface.getBoundingClientRect().left);
   const tile = tiles.querySelector<HTMLElement>(".pwa-attachment-tile")!.getBoundingClientRect();
   expect([Math.round(tile.width), Math.round(tile.height)]).toEqual([72, 72]);
   expect(Math.round(tile.left)).toBe(Math.round(input.getBoundingClientRect().left));
@@ -1785,7 +1793,7 @@ test("keeps the model settings and the Pi command menu exclusive, closes on Esca
 });
 
 
-test("operation hint owns the single in-card notice line with a text-sized spinner", async () => {
+test("operation hint owns the single overlaid notice line with a text-sized spinner", async () => {
   await page.viewport(390, 844);
   const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Compacting context…", tone: "running", busy: true }} attachmentNotice="Uploads paused" />);
   try {
@@ -1800,8 +1808,8 @@ test("operation hint owns the single in-card notice line with a text-sized spinn
     expect(Math.round(Number.parseFloat(getComputedStyle(spinner).width))).toBe(fontSize);
     expect(Math.round(text.getBoundingClientRect().left - spinner.getBoundingClientRect().right)).toBe(6);
     const card = document.querySelector<HTMLElement>(".pwa-composer-card")!;
-    expect(card.contains(hint)).toBe(true);
-    expect(Math.round(hint.getBoundingClientRect().left)).toBe(Math.round(screen.getByRole("textbox").element().getBoundingClientRect().left));
+    expect(card.contains(hint)).toBe(false);
+    expect(hint.getBoundingClientRect().bottom).toBe(card.getBoundingClientRect().top);
   } finally { await screen.unmount(); }
 });
 
@@ -1869,7 +1877,7 @@ test("returns focused action to the draft even when the hint exits immediately",
   } finally { await screen.unmount(); }
 });
 
-test("the in-card hint fades in and out, keeping its height until the fade ends and staying silent while it leaves", async () => {
+test("the overlaid hint fades without resizing the card and stays silent while it leaves", async () => {
   await page.viewport(390, 844);
   const hint = { text: "Compacting context…", tone: "running" as const, busy: true };
   const screen = await renderPwa(<ComposerHarness operationHint={hint} />);
@@ -1891,11 +1899,11 @@ test("the in-card hint fades in and out, keeping its height until the fade ends 
     expect(leaving.hasAttribute("inert")).toBe(true);
     expect(Math.round(card.getBoundingClientRect().height)).toBe(shown);
     await expect.poll(() => document.querySelector(".pwa-composer-hint-line")).toBeNull();
-    expect(Math.round(card.getBoundingClientRect().height)).toBeLessThan(shown);
+    expect(Math.round(card.getBoundingClientRect().height)).toBe(shown);
   } finally { await screen.unmount(); }
 });
 
-test("the in-card hint leaves at once while the own-send transition owns the footer height", async () => {
+test("the overlaid hint leaves at once while the own-send transition owns the footer height", async () => {
   await page.viewport(390, 844);
   const harness = (operationHint: OperationHint | null) => <PwaUiProvider><div className="pwa-root"><div className="pwa-chat-footer" data-own-send=""><ComposerHarness operationHint={operationHint} /></div></div></PwaUiProvider>;
   const screen = await renderPwa(<div className="pwa-chat-footer" data-own-send=""><ComposerHarness operationHint={{ text: "Compacting context…", tone: "running", busy: true }} /></div>);
@@ -1907,7 +1915,7 @@ test("the in-card hint leaves at once while the own-send transition owns the foo
     const leaving = document.querySelector<HTMLElement>(".pwa-composer-hint-line");
     if (leaving) expect(getComputedStyle(leaving).display).toBe("none");
     const settled = Math.round(card.getBoundingClientRect().height);
-    expect(settled).toBeLessThan(shown);
+    expect(settled).toBe(shown);
     // 过渡先结束、标记移除后，尚未卸载的副本也不能重新占位。
     delete document.querySelector<HTMLElement>(".pwa-chat-footer")!.dataset.ownSend;
     expect(Math.round(card.getBoundingClientRect().height)).toBe(settled);
@@ -1916,23 +1924,19 @@ test("the in-card hint leaves at once while the own-send transition owns the foo
   } finally { await screen.unmount(); }
 });
 
-test("the in-card hint sits 13px below the card edge and 14px above the text", async () => {
+test("the hint sits above the card without a separate surface", async () => {
   await page.viewport(390, 844);
   const screen = await renderPwa(<ComposerHarness operationHint={{ text: "Compacting context…", tone: "neutral", busy: false }} />);
   try {
-    // 提示行随出现过渡高度，等过渡结束再量静止几何。
     await finishCssTransitions();
     const card = document.querySelector<HTMLElement>(".pwa-composer-card")!.getBoundingClientRect();
-    const text = document.querySelector<HTMLElement>(".pwa-composer-hint span")!.getBoundingClientRect();
-    const input = document.querySelector<HTMLElement>(".pwa-composer-input")!;
-    const textTop = input.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(input).paddingTop);
-    // 提示离卡片上沿略近于离正文，读作卡片的状态行而不是正文的一部分；发丝线按整像素取整。
-    expect(Math.round(text.top - card.top)).toBe(13);
-    expect(Math.round(textTop - text.bottom)).toBe(14);
-    // 提示行与正文同一左缘。
     const line = document.querySelector<HTMLElement>(".pwa-composer-hint-line")!;
-    const hintLeft = line.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(line).paddingLeft);
-    expect(Math.round(hintLeft)).toBe(Math.round(input.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(input).paddingLeft)));
+    const text = line.querySelector("span")!.getBoundingClientRect();
+    expect(line.getBoundingClientRect().bottom).toBe(card.top);
+    expect(card.top - text.bottom).toBeGreaterThanOrEqual(8);
+    expect(card.top - text.bottom).toBeLessThanOrEqual(13);
+    expect(getComputedStyle(line).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(line).boxShadow).toBe("none");
   } finally { await screen.unmount(); }
 });
 

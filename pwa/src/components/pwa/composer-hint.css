@@ -1,4 +1,30 @@
+/* 锚点在托盘之前。绝对定位让提示不进入 footer、草稿伸缩和发送回缩的高度。 */
+.pwa-chat-footer .pwa-composer-hint-anchor { position: relative; }
+.pwa-chat-footer .pwa-composer-hint-layer { position: absolute; inset-inline: 0; bottom: var(--pwa-queue-rise, 0px); }
+.pwa-chat-footer[data-own-send] .pwa-composer-hint-slot[data-presence="leaving"] { display: none; }
 .pwa-composer-hint-slot { position: relative; }
+.pwa-composer-hint-slot[data-instant] > .pwa-composer-hint-line { transition: none; }
+.pwa-root .pwa-composer-hint-line {
+  display: flex;
+  align-items: center;
+  gap: var(--pwa-space-status);
+  height: var(--pwa-hit-target);
+  margin: 0;
+  padding-inline: 24px 16px;
+  color: var(--pwa-secondary);
+  font-size: var(--pwa-text-meta);
+  line-height: var(--pwa-leading-ui);
+  text-align: left;
+}
+.pwa-composer-hint-line > span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pwa-composer-hint-line > svg { flex: none; color: var(--pwa-running); }
+.pwa-composer-hint-line[data-tone="error"] > svg { color: var(--pwa-error); }
+@container pwa-composer (max-width: 380px) {
+  .pwa-root .pwa-composer-hint-line { padding-inline: 16px 8px; }
+}
+@container pwa-composer (max-width: 320px) {
+  .pwa-root .pwa-composer-hint-line { padding-inline: 8px 0; }
+}
 
 /* 取消按钮已有内边距，带操作的倒计时只在图标后留 4px，给不同系统字体的大字号提示留足空间。 */
 .pwa-composer-countdown { display: flex; align-items: baseline; }
@@ -11,14 +37,6 @@
 .pwa-composer-countdown > :last-child { flex: none; }
 /* 部分字体下 2ch 比两个等宽数字的实际宽度小一个布局单位，向上取整避免跨位时单位移位。 */
 .pwa-composer-seconds { display: inline-block; min-width: 2ch; min-width: round(up, 2ch, 1px); text-align: right; }
-
-/* 按钮保留完整点击区，计入 Flex 行高的尺寸只等于一行文字。 */
-.pwa-root .pwa-composer-hint-slot .pwa-composer-hint-action {
-  margin-block: min(0px, calc((1lh - var(--pwa-hit-target)) / 2));
-}
-.pwa-root .pwa-composer-hint-slot > .pwa-composer-hint-line:has(> .pwa-composer-hint-action) {
-  overflow-clip-margin: var(--pwa-space-sm);
-}
 
 /* 退场视觉沿用同一行的排版，但不参与尺寸、命中与读屏。 */
 .pwa-composer-hint-visuals, .pwa-composer-hint-visual { position: absolute; inset: 0; pointer-events: none; }

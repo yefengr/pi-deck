@@ -295,7 +295,7 @@ function ComposerFixture() {
     <button type="button" onClick={() => setAppearance("dark")}>Dark fixture</button>
     <button type="button" onClick={() => setWidth(800)}>Widen fixture</button>
     <div data-testid="composer-container" style={{ width, maxWidth: "100%" }}>
-      <MessageComposer enterSends={false} attachments={[]} canAttach sendingAttachments={false} attachmentNotice="Attachment limit fixture" isOnline isWorking={false} stopping={false}
+      <MessageComposer enterSends={false} attachments={[]} canAttach sendingAttachments={false} attachmentNotice={{ text: "Attachment limit fixture", tone: "neutral", busy: false }} isOnline isWorking={false} stopping={false}
         draft={draft} onDraftChange={setDraft} onSend={() => {}} onStop={() => {}} onAddFiles={() => {}} onRemoveAttachment={() => {}} onRetryAttachment={() => {}}
         commandModels={[model]} commandCurrentModel={model} commandCurrentModelFallback={null} commandThinking="high" commandPendingAction={null}
         onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}} />
@@ -311,10 +311,8 @@ test("Composer owns its radius and light elevation without changing the shared r
   expect(getComputedStyle(card).borderRadius).toBe("32px");
   expect(getComputedStyle(document.documentElement).getPropertyValue("--pwa-radius-lg").trim()).toBe("12px");
   const notice = screen.getByText("Attachment limit fixture").element();
-  // 提示行位于输入框卡片内、文本框之上（DESIGN「Composer」）。
-  expect(card.contains(notice)).toBe(true);
-  // 提示行以高度过渡进入，结束后再比较位置。
-  await expect.poll(() => notice.getBoundingClientRect().bottom <= card.querySelector<HTMLElement>(".pwa-composer-input")!.getBoundingClientRect().top).toBe(true);
+  expect(card.contains(notice)).toBe(false);
+  expect(notice.getBoundingClientRect().bottom).toBeLessThanOrEqual(card.getBoundingClientRect().top);
   await screen.getByRole("button", { name: "Dark fixture" }).click();
   await expect.poll(() => getComputedStyle(card).boxShadow).toBe("none");
   expect(getComputedStyle(card).borderRadius).toBe("32px");

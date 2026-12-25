@@ -36,6 +36,10 @@ const FALLBACK_HIT_TARGET = 44;
 const number = (style: CSSStyleDeclaration, name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
 
 export const COMPOSER_COLUMN_SELECTOR = ".pwa-workspace-column, .pwa-workspace-body";
+export function composerHintLayer(card: HTMLElement) {
+  return card.closest(".pwa-composer")?.querySelector<HTMLElement>(".pwa-composer-hint-layer");
+}
+
 export function composerViewportBounds(card: HTMLElement) {
   const viewport = window.visualViewport;
   const viewportTop = viewport?.offsetTop ?? 0;
@@ -53,7 +57,7 @@ export function composerPanelAvailableHeight(card: HTMLElement, openingList = fa
   const slotHeight = slot?.getBoundingClientRect().height ?? 0;
   const fixedHeight = rect.height - slotHeight;
   const tray = card.closest(".pwa-composer")?.querySelector<HTMLElement>(":scope > .pwa-chat-target-tray-slot");
-  const trayHeight = tray?.getBoundingClientRect().height ?? 0;
+  const aboveCard = (tray?.getBoundingClientRect().height ?? 0) + (composerHintLayer(card)?.getBoundingClientRect().height ?? 0);
   const style = getComputedStyle(card);
   const panel = slot?.querySelector<HTMLElement>(".pwa-composer-inline-panel");
   const decoration = panel ? (() => {
@@ -64,7 +68,7 @@ export function composerPanelAvailableHeight(card: HTMLElement, openingList = fa
       + number(clipStyle, "border-bottom-width") + number(clipStyle, "margin-bottom");
   })() : number(style, "--pwa-space-xs") * 2 + number(style, "--pwa-hairline");
   const anchor = rect.bottom - fixedHeight;
-  if (rect.bottom > bottom || anchor - trayHeight < top || rect.bottom - fixedHeight < top) return 0;
+  if (rect.bottom > bottom || anchor - aboveCard < top) return 0;
   // dvh 不等同于缩放后的 visualViewport.height；用真实 dvh 探针读取 CSS 的设计上限。
   const probe = document.createElement("div");
   probe.style.height = "100dvh";
@@ -73,7 +77,7 @@ export function composerPanelAvailableHeight(card: HTMLElement, openingList = fa
   card.append(probe);
   const dvh = probe.getBoundingClientRect().height;
   probe.remove();
-  const available = Math.floor(Math.min(MAX_PANEL_HEIGHT, VIEWPORT_FRACTION * dvh, anchor - trayHeight - top - decoration));
+  const available = Math.floor(Math.min(MAX_PANEL_HEIGHT, VIEWPORT_FRACTION * dvh, anchor - aboveCard - top - decoration));
   const hitTarget = number(style, "--pwa-hit-target") || FALLBACK_HIT_TARGET;
   const scroll = panel?.querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll");
   // 滚区内留白包含在 border-box 限高中，不再当作外层装饰重复扣除。
@@ -241,7 +245,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
     };
     measure();
     const observer = new ResizeObserver(scheduleMeasure);
-    const targets = [card.closest(COMPOSER_COLUMN_SELECTOR), card, card.closest(".pwa-composer"), slot.querySelector(".pwa-command-subview-header")];
+    const targets = [card.closest(COMPOSER_COLUMN_SELECTOR), card, card.closest(".pwa-composer"), composerHintLayer(card), slot.querySelector(".pwa-command-subview-header")];
     targets.forEach(target => { if (target) observer.observe(target); });
     const mutation = new MutationObserver(scheduleMeasure);
     mutation.observe(document.documentElement, { attributes: true, attributeFilter: ["data-soft-keyboard"] });
