@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import type { AttachmentMetadata } from "@pi-deck/protocol/session";
@@ -9,6 +10,7 @@ import { renderPwa } from "@/test/browser/render";
 import { resetTouch, touch, touchOrigin } from "@/test/browser/swipe";
 import { PublishedFilesProvider, type PublishedFilesView } from "./published-files-context";
 import { UserMessage } from "./user-message";
+import { MessageCommandCatalog } from "./message-skill";
 import "./timeline-content.css";
 
 const POINTER_FINE = "(hover: hover) and (pointer: fine) and (not (any-pointer: coarse))";
@@ -32,6 +34,85 @@ afterEach(async () => {
   await resetTouch();
   await page.viewport(1280, 900);
   setLanguagePreference("system");
+});
+
+test("only a confirmed skill opens read-only details, and copies the original invocation rather than the label", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const text = "/skill:review check /skill:other";
+  const original = { ...event, blocks: [{ type: "text" as const, text }] };
+  const screen = await renderPwa(<MessageCommandCatalog value={[{ source: "skill", name: "skill:review", description: "Review the changes" }]}>
+    <UserMessage {...fixture} value={original} />
+    <UserMessage {...fixture} value={{ ...original, skill_ref: true }} />
+  </MessageCommandCatalog>);
+  await expect.element(screen.getByText(text, { exact: true })).toBeVisible();
+  const trigger = screen.getByRole("button", { name: "View full description of review" });
+  expect(trigger.all()).toHaveLength(1);
+  expect(trigger.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "review" });
+  await expect.element(dialog).toHaveTextContent("Review the changes");
+  await expect.element(dialog.getByRole("button", { name: "Use skill" })).not.toBeInTheDocument();
+  await dialog.getByRole("button", { name: getMessages().commands.copyInvocation }).click();
+  expect(write).toHaveBeenCalledExactlyOnceWith(text);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(trigger).toHaveFocus();
+});
+
+test.each([
+  { name: "skill:review", source: "skill", label: "review", icon: "sparkles" },
+  { name: "write-summary", source: "prompt", label: "/write-summary", icon: "file-text" },
+  { name: "ReviewNow", source: "extension", label: "/ReviewNow", icon: "puzzle" },
+] as const)("pending $source uses the captured invocation but the formal event does not inherit it", async ({ name, source, label, icon }) => {
+  const text = `/${name} check\nsecond line`;
+  const pending: TimelinePending = {
+    kind: "pending", id: "pending", clientRequestId: "request", requestId: "send", text,
+    localCommand: { name, source }, delivery: "pending", createdAt: 0,
+  };
+  function Handoff() {
+    const [submitted, submit] = useState(false);
+    return <MessageCommandCatalog value={[{ name, source }]}>
+      <button onClick={() => submit(true)}>Commit</button>
+      <UserMessage {...fixture} value={submitted ? { ...event, blocks: [{ type: "text", text }] } : pending} />
+      <UserMessage {...fixture} value={{ ...pending, id: "mismatch", text: `/${name}-other check` }} />
+      <UserMessage {...fixture} value={{ ...pending, id: "unconfirmed", localCommand: undefined }} />
+    </MessageCommandCatalog>;
+  }
+  const screen = await renderPwa(<Handoff />);
+  const rows = document.querySelectorAll(".pwa-user-row");
+  const row = rows[0];
+  const reference = row.querySelector(".pwa-message-command");
+  expect(reference?.textContent).toBe(label);
+  expect(reference?.querySelector(`svg.lucide-${icon}`)).not.toBeNull();
+  expect(row.querySelector(".pwa-user-blocks p")?.textContent).toBe(`${label} check\nsecond line`);
+  expect(rows[1].querySelector(".pwa-message-command")).toBeNull();
+  expect(rows[1].querySelector(".pwa-user-blocks p")?.textContent).toBe(`/${name}-other check`);
+  expect(rows[2].querySelector(".pwa-message-command")).toBeNull();
+  expect(rows[2].querySelector(".pwa-user-blocks p")?.textContent).toBe(text);
+  await screen.getByRole("button", { name: "Commit" }).click();
+  expect(document.querySelector(".pwa-user-row")).toBe(row);
+  expect(row.querySelector(".pwa-message-command")).toBeNull();
+  expect(row.querySelector(".pwa-user-blocks p")?.textContent).toBe(text);
+});
+
+test("late attachment metadata replaces the fallback without copying filenames or truncating multiline captions", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const text = "/skill:review";
+  const value = { ...event, skill_ref: true as const, blocks: [{ type: "text" as const, text: `${text}\nfixture.txt` }] };
+  const caption = `${text} check\nsecond line`;
+  function LateMetadata() {
+    const [bound, bind] = useState(false);
+    return <><button onClick={() => bind(true)}>Bind</button>
+      <UserMessage {...fixture} value={value} metadata={bound ? { ...metadata, text: caption } : undefined} /></>;
+  }
+  const screen = await renderPwa(<LateMetadata />);
+  const copy = screen.getByRole("button", { name: getMessages().timeline.copyUserMessage });
+  await expect.element(copy).not.toBeInTheDocument();
+  expect(document.querySelector(".pwa-user-blocks p")?.textContent).toBe("review\nfixture.txt");
+  await screen.getByRole("button", { name: "Bind" }).click();
+  await expect.element(copy).toBeInTheDocument();
+  await userEvent.hover(document.querySelector(".pwa-user-blocks p")!);
+  await copy.click();
+  expect(write).toHaveBeenCalledExactlyOnceWith(caption);
 });
 
 test("desktop actions reveal on bubble hover and keyboard focus without resizing or covering the text", async () => {

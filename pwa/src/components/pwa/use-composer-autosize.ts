@@ -3,6 +3,7 @@ import { TIMELINE_GEOMETRY_EVENT } from "@/lib/pwa/use-timeline-viewport";
 import { ownSendFooterChrome, stageOwnSendInputSize } from "@/lib/pwa/own-send-transition";
 import { effectiveFooterHeight } from "@/lib/pwa/chat-footer-space";
 import { usePwaTextSize } from "./use-pwa-text-size";
+import { measureReference } from './composer-reference';
 
 const MAX_VISUAL_LINES = 6;
 const MIN_INPUT_HEIGHT = 44;
@@ -63,11 +64,12 @@ function contentHeight(input: HTMLTextAreaElement) {
 }
 
 /** 按实际视觉行增长；读高度不写 scrollTop，由 useTimelineViewport 维持贴底或阅读锚点。 */
-export function useComposerAutosize(inputRef: RefObject<HTMLTextAreaElement | null>, value: string) {
+export function useComposerAutosize(inputRef: RefObject<HTMLTextAreaElement | null>, value: string, invocation?: string) {
   const { textSize } = usePwaTextSize();
   const resize = useCallback(() => {
     const input = inputRef.current;
     if (!input || input.getBoundingClientRect().width === 0) return;
+    measureReference(input);
     const { border, lineHeight, padding } = inputMetrics(input);
     const minimum = Math.max(MIN_INPUT_HEIGHT, lineHeight + padding + border);
     const sixLines = MAX_VISUAL_LINES * lineHeight + padding + border;
@@ -89,7 +91,16 @@ export function useComposerAutosize(inputRef: RefObject<HTMLTextAreaElement | nu
   }, [inputRef]);
 
   // 草稿和字号变化立即测量；附件、队列和外层空间变化由 ResizeObserver 合并处理。
-  useLayoutEffect(() => { resize(); }, [resize, value, textSize]);
+  useLayoutEffect(() => { resize(); }, [resize, value, textSize, invocation]);
+  // 系统字体、字号或字形回退会改变长调用名的宽度，但输入框外尺寸可能完全不变。
+  useLayoutEffect(() => {
+    if (!invocation) return;
+    const measure = inputRef.current?.closest('.pwa-draft-editor')?.querySelector('.pwa-draft-measure');
+    if (!measure) return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(measure);
+    return () => observer.disconnect();
+  }, [inputRef, invocation, resize]);
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;

@@ -1,4 +1,4 @@
-import { compactInstructionsSchema, type WireCommand } from "@pi-deck/protocol/session";
+import { compactInstructionsSchema, MAX_COMMAND_DESCRIPTION_CHARS, type WireCommand } from "@pi-deck/protocol/session";
 import { normalizeSessionName } from "./session-name-action";
 
 export const NO_SLASH_COMMANDS: readonly WireCommand[] = [];
@@ -21,6 +21,45 @@ export function parseSessionNameCommand(text: string): { name: string } | "usage
   if (!value) return "usage";
   const name = normalizeSessionName(value);
   return name === undefined ? "invalid" : { name };
+}
+
+const reservedCommands = new Set(["new", "compact", SESSION_NAME_COMMAND, SESSION_RELOAD_COMMAND]);
+export type ComposerCommand = WireCommand | { name: "compact" | "name" | "reload"; source: "builtin"; description: string };
+export type CommandMatch = {
+  command: ComposerCommand;
+  label: string;
+  hit?: { field: "name" | "description"; start: number; end: number };
+};
+
+/** 下标始终指向原文；搜索不改变 SDK 调用名，也不会把搜索词当作调用。 */
+export function matchCommands(prefix: string, builtins: readonly ComposerCommand[], commands: readonly WireCommand[]): CommandMatch[] {
+  const skillsOnly = prefix.toLowerCase().startsWith("skill:");
+  const query = skillsOnly ? prefix.slice("skill:".length) : prefix;
+  if (query.length > MAX_COMMAND_DESCRIPTION_CHARS) return [];
+  const pattern = query ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : null;
+  const rows: CommandMatch[] = [];
+  for (const command of [...builtins, ...commands]) {
+    if (command.source !== "builtin" && reservedCommands.has(command.name)) continue;
+    if (skillsOnly && command.source !== "skill") continue;
+    const label = command.source === "skill" ? command.name.replace(/^skill:/, "") : `/${command.name}`;
+    rows.push({ command, label });
+  }
+  if (!pattern) return rows;
+  const exact: CommandMatch[] = [], starts: CommandMatch[] = [], contains: CommandMatch[] = [];
+  for (const row of rows) {
+    const hit = pattern.exec(row.label);
+    if (!hit) continue;
+    const start = hit.index, end = start + hit[0].length;
+    const first = row.command.source === "skill" ? 0 : 1;
+    const group = start !== first ? contains : end === row.label.length ? exact : starts;
+    group.push({ ...row, hit: { field: "name", start, end } });
+  }
+  if (exact.length || starts.length || contains.length) return [...exact, ...starts, ...contains];
+  return rows.flatMap(row => {
+    const hit = pattern.exec(row.command.description ?? "");
+    if (!hit) return [];
+    return [{ ...row, hit: { field: "description" as const, start: hit.index, end: hit.index + hit[0].length } }];
+  });
 }
 
 /** 仅识别输入框整体是一个命令 token 的情况，不保留正文区间。 */

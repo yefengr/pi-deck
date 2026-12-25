@@ -73,7 +73,7 @@ async function harness({ width = 390, compact = false, working = false, draft = 
     };
     return <div className="pwa-app-shell" data-compact-height={compact ? "short" : undefined}><main className="pwa-main" data-composer-budget={compact ? "constrained" : undefined} style={{ position: "relative", display: "flex", flexDirection: "column", width: "100vw", height: height ?? (compact ? 280 : 650), flex: "none" }}>
       <MessageList items={items} isLive={online} running={running} hasEarlier={false} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} onRetryFailed={noop} onCheckStatus={noop} onCancelQueued={noop} />
-      <div className="pwa-chat-footer"><PwaMessageActions show={!viewport.followingOutput} showLatest={!viewport.followingOutput} showRetry={false} unreadOutput={viewport.unreadOutput} onRetry={noop} onLatest={viewport.showLatest} /><MessageComposer {...composer} attachments={files} draft={text} onDraftChange={setText} onSend={send} /></div>
+      <div className="pwa-chat-footer"><PwaMessageActions show={!viewport.followingOutput} showLatest={!viewport.followingOutput} showRetry={false} unreadOutput={viewport.unreadOutput} onRetry={noop} onLatest={viewport.showLatest} /><MessageComposer {...composer} attachments={files} draft={text} onDraftChange={setText} onSend={() => send()} /></div>
     </main></div>;
   }
   const screen = await renderPwa(<Harness />);

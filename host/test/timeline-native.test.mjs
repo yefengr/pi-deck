@@ -376,6 +376,35 @@ test('Skill 展开的开始和原生历史共享安全投影，不改变原生�
   assert.equal(readFileSync(file, 'utf8'), bytes);
 });
 
+test('正式引用须同时有本次技能关联、无歧义展开和有效 PWA marker，旧历史不补标', () => {
+  const manager = SessionManager.inMemory('/fixture');
+  const runtime = new TimelineRuntime();
+  const invocation = '/skill:example';
+  const valid = '<skill name="example" location="/fixture/SKILL.md">\nReferences are relative to /fixture.\n\nprivate\n</skill>';
+  const cases = [
+    [valid, invocation, true], [valid + '\n\n参数', invocation, true],
+    [valid, undefined, false], [valid, '/skill:other', false], [invocation, invocation, false],
+    [valid + '\n\nnot arguments\n</skill>', invocation, false],
+  ];
+  for (const [text, skillInvocation, expected] of cases) {
+    const user = messageUser(text, 101);
+    const correlation = { origin: 'pwa', delivery: 'normal', senderRef: 'owner-a', skillInvocation };
+    const start = runtime.runWithCorrelation(correlation, () => runtime.onMessageStart(user, manager));
+    const marker = manager.getEntry(start.eventId).data;
+    assert.equal(marker.skill_ref, expected ? true : undefined);
+    assert.ok(!('skillInvocation' in marker));
+    manager.appendMessage(user);
+    runtime.onMessageEnd(user, manager);
+    runtime.onTurnEnd(manager);
+  }
+  const old = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser('legacy', 'owner-a'));
+  manager.appendMessage(messageUser(valid, 120));
+  const users = new TimelineRuntime().recover(manager).filter(({ kind }) => kind === 'user');
+  assert.equal(users.at(-1).event_id, old);
+  assert.deepEqual(users.map(({ skill_ref }) => skill_ref), [true, true, undefined, undefined, undefined, undefined, undefined]);
+  assert.ok(!JSON.stringify(users).includes('private'));
+});
+
 test('同一原生文件保留分支、压缩、附件和可信发布的正式序号', async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), 'deck-native-history-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));

@@ -215,6 +215,8 @@
   --pwa-lightbox-hover: color-mix(in srgb, var(--pwa-lightbox-ink) 12%, transparent);
   --pwa-lightbox-active: color-mix(in srgb, var(--pwa-lightbox-ink) 20%, transparent);
   --pwa-tile-track: color-mix(in srgb, var(--pwa-ink) 48%, transparent);
+  --pwa-effort-track: color-mix(in srgb, var(--pwa-secondary) 32%, var(--pwa-surface));
+  --pwa-effort-tick: color-mix(in srgb, var(--pwa-secondary) 64%, var(--pwa-surface));
   /* 会话内容接管骨架时的淡入起点；脚本副本 CONTENT_ENTER_OPACITY 由 pwa-script-token-guard 校验同值。 */
   --pwa-opacity-enter: 0.32;
 

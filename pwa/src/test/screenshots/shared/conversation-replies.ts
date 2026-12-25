@@ -1,4 +1,4 @@
-import type { ClientFrame, SequencedTimelineEvent, ServerFrame, WireModel } from "@pi-deck/protocol/session";
+import type { ClientFrame, SequencedTimelineEvent, ServerFrame } from "@pi-deck/protocol/session";
 import { CONVERSATION_REPLY_CHUNKS, CONVERSATION_THINKING_TITLE } from "./conversation-data";
 import { DEMO_BASE_MS, DEMO_GROUP, DEMO_LEAF_ID, DEMO_SENDER, DEMO_SESSION_ID, DEMO_TOOL, DEMO_TOOL_PATH } from "./demo-data";
 import { SessionReplies } from "./session-replies";
@@ -7,9 +7,11 @@ const SCOPE = { protocol_version: 2 as const, session_id: DEMO_SESSION_ID, leaf_
 const TURN = { session_id: DEMO_SESSION_ID, leaf_id: DEMO_LEAF_ID, group_id: DEMO_GROUP };
 const TOOL = { tool: DEMO_TOOL.tool, tool_call_id: DEMO_TOOL.tool_ref.tool_call_id, tool_ref: DEMO_TOOL.tool_ref,
   representation: "summary" as const, summary: { action: "read" as const, path: DEMO_TOOL_PATH } };
-const MORE_MODELS: WireModel[] = [
-  { provider: "demo", id: "atlas-fast", name: "Atlas Fast", reasoning: true, context_window: 128_000, vision: true },
-  { provider: "local", id: "cedar-code", name: "Cedar Code", reasoning: false, context_window: 32_000, vision: false },
+const MORE_MODELS: Extract<ServerFrame, { type: "models_list" }>["models"] = [
+  { provider: "demo", id: "atlas-fast", name: "Atlas Fast", reasoning: true, context_window: 128_000, vision: true,
+    available_thinking_levels: ["off", "medium", "high"] },
+  { provider: "local", id: "cedar-code", name: "Cedar Code", reasoning: false, context_window: 32_000, vision: false,
+    available_thinking_levels: ["off"] },
 ];
 const STREAM_CHUNK_DELAY_MS = 1_200;
 const FIRST_USER_ID = "recording-conversation-user";

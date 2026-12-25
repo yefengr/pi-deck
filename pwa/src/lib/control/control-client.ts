@@ -319,7 +319,7 @@ export class ControlClient {
     return response.result;
   }
 
-  async listProjectCommands(projectId: string): Promise<OkResult<"list_project_commands_result">> {
+  async listProjectCommands(projectId: string, cursor?: string): Promise<OkResult<"list_project_commands_result">> {
     const response = await this.send(
       {
         type: "list_project_commands",
@@ -327,6 +327,7 @@ export class ControlClient {
         request_id: newToken("request"),
         channel_id: this.channelIdValue,
         project_id: assertUuid(projectId, "projectId"),
+        ...(cursor === undefined ? {} : { cursor: assertToken(cursor, "cursor") }),
       },
       "list_project_commands_result",
     );

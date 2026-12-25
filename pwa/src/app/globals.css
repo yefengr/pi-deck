@@ -317,6 +317,7 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-ui-scope .pwa-composer .pwa-composer-input:hover,
 .pwa-ui-scope .pwa-composer .pwa-composer-input:focus,
 .pwa-ui-scope .pwa-composer .pwa-composer-input:focus-within { display: block; width: 100%; min-width: 0; height: var(--pwa-hit-target); min-height: var(--pwa-hit-target); max-height: calc(6lh + 20px); resize: none; overflow-y: hidden; padding: var(--pwa-space-composer) 12px; border: 0; border-radius: 0; outline: none; box-shadow: none; color: var(--pwa-ink); background: transparent; font: var(--pwa-weight-regular) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
+.pwa-ui-scope .pwa-composer .pwa-composer-input[data-command-prefix] { color: var(--pwa-accent); }
 .pwa-ui-scope .pwa-composer .pwa-composer-input:disabled { background: transparent; }
 .pwa-composer .pwa-composer-input::placeholder { color: var(--pwa-secondary); }
 .pwa-composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -376,7 +377,6 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-command-copy code,
 .pwa-command-copy > span { overflow: hidden; color: var(--pwa-ink); font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); text-overflow: ellipsis; white-space: nowrap; }
 .pwa-command-copy small,
-.pwa-command-menu-heading,
 .pwa-command-empty { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
 .pwa-command-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 模型名称与标识可完整换行；菜单自身滚动，不把长名字截成无法区分的前缀。 */
@@ -384,7 +384,6 @@ body:has(.pwa-root) { overflow: hidden; }
 .pwa-command-check { flex: 0 0 auto; color: var(--pwa-ink); }
 /* 当前模型／思考等级：持久的 selected 中性底与 ink 文字，悬停和键盘高亮时保持不变。 */
 .pwa-command-choice[data-selected] .pwa-command-copy > span { color: var(--pwa-ink); }
-.pwa-command-menu-heading { padding: 8px var(--pwa-space-menu-pad) 6px; font-weight: var(--pwa-weight-strong); }
 .pwa-command-back { color: var(--pwa-secondary); }
 .pwa-command-empty { margin: 0; padding: 12px var(--pwa-space-menu-pad); line-height: var(--pwa-leading-ui); }
 

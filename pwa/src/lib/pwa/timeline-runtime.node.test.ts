@@ -4,6 +4,7 @@ import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
 import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES, type AttachmentDescriptor, type TimelineEvent } from "../pi-deck/protocol-v2/schema";
 import { pendingPayloadBytes } from "./timeline-pending";
 import { DELIVERY_STATUS_RETRY_DELAYS_MS } from "./delivery-query-retry";
+import { captureLocalCommand, matchesLocalCommand } from "./pending-command";
 
 const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime-a", sessionId: "session", leafId: "generation", selfSenderRef: "self", channelId: "channel" };
 function userEvent(messageId: string): Extract<TimelineEvent, { kind: "user" }> { return { event_id: messageId, message_id: messageId, session_id: scope.sessionId, leaf_id: scope.leafId, timestamp: 2, group_id: "group", kind: "user", blocks: [{ type: "text", text: "hello" }], origin: "pwa", sender_ref: scope.selfSenderRef, delivery: "normal", status: "committed" }; }
@@ -394,6 +395,45 @@ test("sends only attachment ids on the wire while keeping previews out of the fr
   const pending = runtime.pendingItems.find((item) => item.clientRequestId === "req-1");
   expect(pending).toMatchObject({ text: "", attachments: descriptors, senderRef: scope.selfSenderRef });
   expect(pending?.attachments?.[0]?.preview).toEqual(imagePreview());
+});
+
+test.each([false, true])("local command stays with the original pending request through retry (attachments: %s)", (withAttachments) => {
+  const runtime = new TimelineRuntime(); runtime.beginLive(scope, 0);
+  const text = "/skill:review check\nsecond line";
+  const localCommand = { source: "skill", name: "skill:review" } as const;
+  const requestIds = { clientRequestId: "local-command", requestId: "first-send" };
+  const sent = (withAttachments
+    ? runtime.sendUserWithAttachments(text, [attachment("report")], requestIds, { localCommand })
+    : runtime.sendUser(text, undefined, requestIds, { localCommand }))!;
+  expect(sent.frame).toMatchObject({ text, client_request_id: requestIds.clientRequestId, id: requestIds.requestId });
+  expect(sent.frame).not.toHaveProperty("localCommand");
+  runtime.markDeliveryFailed(requestIds.clientRequestId, "transport_unavailable", true);
+  expect(runtime.pendingItems[0]).toMatchObject({ text, localCommand, delivery: "failed" });
+  const retry = runtime.retryFailed(requestIds.clientRequestId)!;
+  expect(retry.frame.id).not.toBe(sent.frame.id);
+  expect(retry.frame).toEqual({ ...sent.frame, id: retry.frame.id });
+  const other = runtime.sendUser(text)!;
+  expect(runtime.pendingItems[0]).toMatchObject({ localCommand, clientRequestId: requestIds.clientRequestId, delivery: "pending" });
+  expect(runtime.findPendingOrUnknown(other.frame.client_request_id)?.localCommand).toBeUndefined();
+
+  const formal = { ...userEvent("formal-command"), event_seq: 1, blocks: [{ type: "text" as const, text }] };
+  runtime.receive({ ...deliveryReply(retry.frame), status: "committed", message_id: formal.message_id });
+  const change = runtime.commit(formal);
+  expect(change.items).toContainEqual({ kind: "event", event: formal });
+  expect(change.items).not.toContainEqual(expect.objectContaining({ clientRequestId: requestIds.clientRequestId }));
+  expect(change.committed).toEqual([formal]);
+});
+
+test("recognizes only the exact confirmed invocation at the beginning of the original text", () => {
+  const command = { source: "extension", name: "ReviewNow" } as const;
+  for (const text of ["/ReviewNow", "/ReviewNow check\n/ReviewNow again"]) expect(matchesLocalCommand(text, command)).toBe(true);
+  for (const text of ["/reviewnow", "/ReviewNow-2", " /ReviewNow", "/ReviewNow\tcheck", "/ReviewNow\ncheck", "ask /ReviewNow"]) {
+    expect(matchesLocalCommand(text, command)).toBe(false);
+  }
+  expect(matchesLocalCommand("/ReviewNow", undefined)).toBe(false);
+  expect(matchesLocalCommand("/ReviewNow", { ...command, source: "skill" })).toBe(false);
+  const catalogEntry = { ...command, description: "For the command picker only" };
+  expect(captureLocalCommand("/ReviewNow", catalogEntry)).toEqual(command);
 });
 
 test("rejects attachment messages that break count, per-file, total, uniqueness, or descriptor rules", () => {

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { encodeControlResponse, decodeControlResponse } from '@pi-deck/protocol/control';
+import { encodeControlResponse, decodeControlResponse, MAX_LAUNCH_COMMANDS } from '@pi-deck/protocol/control';
 import { encodeOuter, LIMITS } from '@pi-deck/protocol/outer';
 import { executeControl } from '../dist/daemon/control.js';
 import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
@@ -23,6 +23,9 @@ const UUID = '11111111-1111-4111-8111-111111111111';
 const empty = () => ({ models: [], commands: [], truncated: false });
 const model = (id = 'model', extra = {}) => ({ id, provider: 'test', name: id, reasoning: true,
   context_window: 8192, vision: false, available_thinking_levels: ['off', 'high'], thinking_level: 'high', ...extra });
+const launchCommands = (count = MAX_LAUNCH_COMMANDS) => Array.from({ length: count }, (_, index) => ({
+  name: `命令${index}`, source: index % 2 ? 'prompt' : 'skill', description: '中文"\\示例\n\t🙂'.repeat(90),
+}));
 
 function setup(t, { drift = false, persistent = false } = {}) {
   const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'deck-launch-'));
@@ -219,7 +222,7 @@ test('多字节和 JSON 转义的模型按完整 relayToOwner 真实字节动态
   await assert.rejects(inspector.execute(f.request('list_project_models', { cursor: first.result.next_cursor })), { code: 'invalid_cursor' });
 });
 
-test('单条异常模型不会静默丢帧或循环游标；命令同时按字节和256条截断', async (t) => {
+test('单条异常模型不会静默丢帧或循环游标', async (t) => {
   const f = setup(t);
   const oversized = model('x'.repeat(60_000));
   const inspector = f.create({ loadCatalog: async () => ({ ...empty(), models: [oversized, model('valid')] }) });
@@ -227,18 +230,158 @@ test('单条异常模型不会静默丢帧或循环游标；命令同时按字�
   frame(response);
   assert.deepEqual(response.result.items.map(({ id }) => id), ['valid']);
   assert.equal(inspector.diagnostics.rejectedModels, 1);
-  for (const escaped of [false, true]) {
-    const commands = Array.from({ length: 300 }, (_, index) => ({
-      name: `${index}-` + (escaped ? '模"'.repeat(60) : 'a'), source: 'prompt',
-    }));
-    const service = f.create({ loadCatalog: async () => ({ ...empty(), commands }) });
-    const result = await service.execute(f.request('list_project_commands'));
-    frame(result);
-    assert.equal(result.result.truncated, true);
-    assert.equal(result.result.commands.length <= 256, true);
-    if (escaped) assert.ok(result.result.commands.length < 256);
-    else assert.equal(result.result.commands.length, 256);
+});
+
+test('命令分页保留完整中文及转义描述，每页通过真实 Relay 帧预算；续页不算来源截断', async (t) => {
+  const f = setup(t);
+  const commands = launchCommands();
+  for (const truncated of [false, true]) {
+    const inspector = f.create({ loadCatalog: async () => ({ ...empty(), commands, truncated }) });
+    t.after(() => inspector.close());
+    const received = [];
+    const cursors = new Set();
+    let cursor;
+    do {
+      const response = await inspector.execute(f.request('list_project_commands', cursor ? { cursor } : {}));
+      frame(response);
+      assert.equal(response.result.truncated, truncated);
+      assert.ok(response.result.commands.length > 0);
+      received.push(...response.result.commands);
+      cursor = response.result.next_cursor;
+      if (cursor) {
+        assert.ok(!cursors.has(cursor));
+        cursors.add(cursor);
+      }
+    } while (cursor);
+    assert.ok(cursors.size > 1);
+    assert.deepEqual(received, commands);
   }
+});
+
+test('命令总数上限不因分页扩大', async (t) => {
+  const f = setup(t);
+  const commands = launchCommands(MAX_LAUNCH_COMMANDS + 1).map(({ name, source }) => ({ name, source }));
+  const inspector = f.create({ loadCatalog: async () => ({ ...empty(), commands }) });
+  t.after(() => inspector.close());
+  const response = await inspector.execute(f.request('list_project_commands'));
+  frame(response);
+  assert.deepEqual(response.result, { commands: commands.slice(0, MAX_LAUNCH_COMMANDS), truncated: true });
+});
+
+test('命令快照过期后，原文、顺序或来源截断状态变化均使旧游标失效', async (t) => {
+  const f = setup(t);
+  const commands = launchCommands(48);
+  let clock = 0;
+  let catalog = { ...empty(), commands };
+  const inspector = f.create({ now: () => clock, loadCatalog: async () => catalog });
+  t.after(() => inspector.close());
+  const first = await inspector.execute(f.request('list_project_commands'));
+  const cursor = first.result.next_cursor;
+  assert.ok(cursor);
+  const more = f.request('list_project_commands', { cursor });
+  const second = await inspector.execute(more);
+  clock += 30_000;
+  assert.deepEqual(await inspector.execute(more), second, '过期重采但投影不变可继续');
+  for (const changed of [
+    { commands: commands.map((command, index) => index === commands.length - 1 ? { ...command, description: '新说明' } : command) },
+    { commands: [...commands].reverse() },
+    { truncated: true },
+  ]) {
+    clock += 30_000;
+    catalog = { ...empty(), commands, ...changed };
+    await assert.rejects(inspector.execute(more), { code: 'invalid_cursor' });
+  }
+});
+
+test('命令游标拒绝跨类型、跨项目、伪造位置及同目录重授权', async (t) => {
+  const f = setup(t);
+  const secondProject = join(f.home, 'second-project');
+  fs.mkdirSync(secondProject);
+  const { dev, ino } = fs.statSync(secondProject, { bigint: true });
+  const project_id = randomUUID();
+  f.store.update((draft) => draft.projects.push({ project_id, name: 'second', cwd: secondProject, dev: String(dev), ino: String(ino) }));
+  const commands = launchCommands(48);
+  const models = Array.from({ length: 120 }, (_, index) => model(`${index}-${'模'.repeat(200)}`));
+  const inspector = f.create({ loadCatalog: async () => ({ ...empty(), commands, models }) });
+  t.after(() => inspector.close());
+  const first = await inspector.execute(f.request('list_project_commands'));
+  const cursor = first.result.next_cursor;
+  const modelsCursor = (await inspector.execute(f.request('list_project_models'))).result.next_cursor;
+  assert.ok(cursor && modelsCursor);
+  for (const invalid of ['garbage', modelsCursor, ...[0, 1, commands.length, Number.MAX_SAFE_INTEGER + 1]
+    .map((index) => cursor.replace(/:\d+$/, `:${index}`))]) {
+    await assert.rejects(inspector.execute(f.request('list_project_commands', { cursor: invalid })), { code: 'invalid_cursor' });
+  }
+  await assert.rejects(inspector.execute(f.request('list_project_models', { cursor })), { code: 'invalid_cursor' });
+  await assert.rejects(inspector.execute(f.request('list_project_commands', { cursor, project_id })), { code: 'invalid_cursor' });
+  f.bindings.confirm(f.project.project_id);
+  await assert.rejects(inspector.execute(f.request('list_project_commands', { cursor })), { code: 'invalid_cursor' });
+  const renewed = await inspector.execute(f.request('list_project_commands'));
+  assert.deepEqual(renewed.result.commands, first.result.commands);
+  assert.notEqual(renewed.result.next_cursor, cursor);
+});
+
+test('命令与分组模型查询交错时复用在途及缓存快照，不驱逐模型页', async (t) => {
+  const f = setup(t);
+  const commands = launchCommands(48);
+  const models = (group) => Array.from({ length: 120 }, (_, index) => model(`${group}-${index}-${'模'.repeat(200)}`));
+  const provider = (groupId) => ({ groupId, revision: 'a'.repeat(64) });
+  const groupA = provider(UUID);
+  const groupB = provider(randomUUID());
+  const gateA = Promise.withResolvers();
+  const gateB = Promise.withResolvers();
+  let loads = 0;
+  const inspector = f.create({ loadCatalog: () => {
+    if (++loads === 1) return gateA.promise;
+    if (loads === 2) return gateB.promise;
+    throw new Error('不应为命令另起冷查询');
+  } });
+  t.after(() => inspector.close());
+  const modelRequest = (provider_selection, cursor) => f.request('list_project_models', { provider_selection, ...(cursor ? { cursor } : {}) });
+  const pendingA = inspector.execute(modelRequest(groupA));
+  const pendingCommands = inspector.execute(f.request('list_project_commands'));
+  gateA.resolve({ ...empty(), commands, models: models('a'), provider_selection: groupA });
+  const [pageA, first] = await Promise.all([pendingA, pendingCommands]);
+  assert.equal(loads, 1);
+  assert.deepEqual(pageA.result.provider_selection, groupA);
+  const cursor = first.result.next_cursor;
+  assert.ok(cursor && pageA.result.next_cursor);
+  const more = f.request('list_project_commands', { cursor });
+
+  const pendingB = inspector.execute(modelRequest(groupB));
+  const pendingNext = inspector.execute(more);
+  // 同一命令投影的对象键顺序不同、模型与分组变化，命令续页仍有效。
+  gateB.resolve({ ...empty(), commands: commands.map(({ name, source, description }) => ({ description, source, name })),
+    models: models('b'), provider_selection: groupB });
+  const [pageB, second] = await Promise.all([pendingB, pendingNext]);
+  frame(second);
+  assert.deepEqual(await inspector.execute(more), second);
+  assert.deepEqual(second.result.commands[0], commands[first.result.commands.length]);
+  assert.ok(pageB.result.next_cursor);
+  assert.deepEqual(pageB.result.provider_selection, groupB);
+  const moreB = await inspector.execute(modelRequest(groupB, pageB.result.next_cursor));
+  assert.deepEqual(moreB.result.items[0], models('b')[pageB.result.items.length]);
+  await assert.rejects(inspector.execute(modelRequest(groupB, pageA.result.next_cursor)), { code: 'invalid_cursor' });
+  assert.equal(loads, 2);
+});
+
+test('先发的命令冷查询较晚返回时，不驱逐已供翻页的分组模型快照', async (t) => {
+  const f = setup(t);
+  const commands = launchCommands(2);
+  const models = Array.from({ length: 120 }, (_, i) => model(`${i}-${'模'.repeat(200)}`));
+  const provider_selection = { groupId: UUID, revision: 'a'.repeat(64) };
+  const slow = Promise.withResolvers();
+  let loads = 0;
+  const inspector = f.create({ loadCatalog: async () => ++loads === 1 ? slow.promise : { ...empty(), commands, models, provider_selection } });
+  t.after(() => inspector.close());
+  const pending = inspector.execute(f.request('list_project_commands'));
+  const first = await inspector.execute(f.request('list_project_models', { provider_selection }));
+  slow.resolve({ ...empty(), commands });
+  assert.deepEqual((await pending).result.commands, commands);
+  assert.ok(first.result.next_cursor);
+  const next = await inspector.execute(f.request('list_project_models', { provider_selection, cursor: first.result.next_cursor }));
+  assert.deepEqual(next.result.items[0], models[first.result.items.length]);
+  assert.equal(loads, 2);
 });
 
 test('Control 路由复用目录服务且不触发 Supervisor；异步撤权后返回安全错误', async (t) => {

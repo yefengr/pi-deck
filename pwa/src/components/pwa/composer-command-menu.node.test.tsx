@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { WireCommand } from "@pi-deck/protocol/session";
+import { MODEL_LIST_LIMIT, type WireCommand } from "@pi-deck/protocol/session";
 import type { WireModel } from "@/lib/pi-deck/types";
 import { ComposerCommandMenuPanel, type ComposerCommandMenuPanelProps } from "./composer-command-menu";
 import { ComposerModelSettingsMenuPanel, type ComposerModelSettingsMenuPanelProps } from "./composer-model-settings";
@@ -64,8 +64,9 @@ test("reserves /name for the live built-in instead of presenting a duplicate dis
   expect(renderSession({ commands, prefix: "na" })).toContain("No matching commands.");
   const options = { commands, prefix: "nAm", showSessionNameCommand: true, canInsert: true, onSelect: () => {} };
   const html = renderSession(options);
-  expect(html.match(/<code>\/name<\/code>/g)).toHaveLength(1);
-  expect(html).toContain('aria-label="Built-in commands"');
+  expect(html.match(/title="\/name"/g)).toHaveLength(1);
+  expect(html).toContain('lucide-pencil');
+  expect(html).toContain('aria-description="Built-in"');
   expect(html).toContain("Rename session");
   expect(html).not.toContain('disabled=""');
   expect(renderSession({ ...options, isOnline: false })).toContain('disabled=""');
@@ -75,7 +76,7 @@ test("shows /reload only as an online managed built-in and disables it while bus
   const commands: WireCommand[] = [{ name: "reload", source: "extension" }, { name: "reload-other", source: "extension" }];
   const options = { commands, prefix: "ReL", canInsert: true, onSelect: () => {}, onReloadSession: () => {} };
   const html = renderSession(options);
-  expect(html.match(/<code>\/reload<\/code>/g)).toHaveLength(1);
+  expect(html.match(/title="\/reload"/g)).toHaveLength(1);
   expect(html).toContain("Reload session resources");
   expect(html).not.toContain('disabled=""');
   for (const override of [{ hideBuiltins: true }, { isOnline: false }, { onReloadSession: undefined }]) {
@@ -94,15 +95,24 @@ test("withdraw is only an operation gate, not a slash command", () => {
   expect(html).not.toMatch(/\/withdraw|\/session_message_withdraw/i);
 });
 
-test("groups discovered commands by source, preserves spelling and reports truncation", () => {
+test("maps each command to its icon, keeps categories accessible and preserves invocation spelling and truncation", () => {
   const commands: WireCommand[] = [
     { name: "skill:Review", source: "skill" }, { name: "Daily", source: "prompt" }, { name: "ReviewNow", source: "extension" },
   ];
-  const list = renderSession({ commands, truncated: true });
-  expect(list).toContain('role="group" aria-label="Built-in commands"');
-  expect(list).toContain('role="group" aria-label="Skills"');
-  expect(list).toContain('role="group" aria-label="Prompt templates"');
-  expect(list).toContain('role="group" aria-label="Extension commands"');
+  const list = renderSession({ commands, truncated: true, showSessionNameCommand: true, onReloadSession: () => {} });
+  const rows = list.match(/<button\b[^>]*title="\/[^" ]+"[^>]*>.*?<\/button>/g) ?? [];
+  expect(rows).toHaveLength(6);
+  for (const [name, icon, kind] of [
+    ["compact", "minimize-2", "Built-in"], ["reload", "refresh-cw", "Built-in"], ["name", "pencil", "Built-in"],
+    ["skill:Review", "sparkles", "Skill"], ["Daily", "file-text", "Prompt"], ["ReviewNow", "puzzle", "Extension"],
+  ]) {
+    const row = rows.find(button => button.includes(`title="/${name}"`));
+    expect(row).toContain(`lucide-${icon}`);
+    expect(row).toContain(`aria-description="${kind}"`);
+    expect(row).not.toContain(`>${kind}<`);
+  }
+  expect(list).toContain('<code>Review</code>');
+  expect(list).not.toContain('pwa-command-menu-heading');
   expect(list).toContain("/ReviewNow");
   expect(list).toContain("Only part of the command list is shown.");
   const filtered = renderSession({ commands, prefix: "sKILL:r" });
@@ -110,7 +120,7 @@ test("groups discovered commands by source, preserves spelling and reports trunc
   expect(filtered).not.toContain("/Daily");
   expect(filtered).not.toContain("/ReviewNow");
   expect(filtered).not.toContain("/compact");
-  expect(renderSession({ commands, prefix: "eview" })).toContain("No matching commands.");
+  expect(renderSession({ commands, prefix: "eview" }).match(/<mark>eview<\/mark>/g)).toHaveLength(2);
 });
 
 test("cold command catalogs hide builtins and distinguish loading, error, empty and filtered misses", () => {
@@ -144,7 +154,7 @@ test("renders the compact model and thinking control without a separate thinking
   const html = renderSettings("settings");
   expect(html).toMatch(/role="group" aria-label="Model and thinking"/);
   expect(html).toContain('aria-label="Change model · Claude Sonnet 4"');
-  expect(html).toMatch(/aria-label="Change model"[^>]*inert=""/);
+  expect(html).not.toContain("pwa-composer-model-options");
   expect(html).toContain('type="range" aria-label="Thinking level" aria-valuetext="medium"');
   expect(html).not.toMatch(/\/new|\/compact/);
 });
@@ -168,25 +178,37 @@ test("disables every settings entry offline or when another action is pending", 
   }
 });
 
-test("renders the model name above its provider and ID, marking only the current model", () => {
+test("adds only the distinguishing source to duplicate names and marks only the current model", () => {
   const html = renderSettings("models", { models: [model, { ...model, provider: "local", id: "local-sonnet" }, { ...model, name: " ", id: "untitled" }] });
 
   expect(html).toMatch(/role="group" aria-label="Change model"/);
   expect(html).toMatch(/data-composer-panel-item="true"/);
   expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
-  expect(html).toMatch(/Collapse model list/);
-  expect(html).toContain("<span>Claude Sonnet 4</span><small>anthropic · claude-sonnet-4</small>");
-  expect(html).toContain("<span>Claude Sonnet 4</span><small>local · local-sonnet</small>");
-  expect(html).toContain("<span>untitled</span><small>anthropic · untitled</small>");
+  expect(html).toContain("Choose model");
+  expect(html).toContain("<span>Claude Sonnet 4</span><small>anthropic</small>");
+  expect(html).toContain("<span>Claude Sonnet 4</span><small>local</small>");
+  expect(html).toContain("<span>untitled</span></span>");
+  expect(html).toContain("<small>3</small>");
+  expect(html).not.toContain('type="range"');
+  const sameProvider = renderSettings("models", { models: [model, { ...model, id: "another-id" }], modelsHasMore: true });
+  expect(sameProvider).toContain("<small>another-id</small>");
+  expect(sameProvider).not.toContain("<small>2</small>");
   expect(html).toMatch(/aria-label="Current model"/);
+});
+
+test("does not present the live model limit as a confirmed total", () => {
+  const models = Array.from({ length: MODEL_LIST_LIMIT }, (_, i) => ({ ...model, name: `Example ${i}`, id: `id-${i}` }));
+  const html = renderSettings("models", { models });
+  expect(html).not.toContain(`<small>${MODEL_LIST_LIMIT}</small>`);
+  expect(html).toContain(`Example ${MODEL_LIST_LIMIT - 1}`);
 });
 
 test("shows reported thinking levels in host order and marks the active tick", () => {
   const full = renderSettings("settings");
   for (const level of ["Off", "Minimal", "Low", "Medium", "High", "XHigh", "Max"]) expect(full).toMatch(new RegExp(`>${level}<`));
-  expect(full).toContain('data-current="true">Medium');
-  const html = renderSettings("models", { availableThinkingLevels: ["xhigh", "off", "low"], thinking: "low" });
-  expect([...html.matchAll(/<span[^>]*>(XHigh|Off|Low)<\/span>/g)].map((match) => match[1])).toEqual(["XHigh", "Off", "Low"]);
+  expect(full).toContain('data-current="true"><b>Medium');
+  const html = renderSettings("settings", { availableThinkingLevels: ["xhigh", "off", "low"], thinking: "low" });
+  expect([...html.matchAll(/<b>(XHigh|Off|Low)<\/b>/g)].map((match) => match[1])).toEqual(["XHigh", "Off", "Low"]);
   expect(html).toContain('aria-valuetext="low"');
 });
 
@@ -200,7 +222,7 @@ test.each([undefined, null, [], ["off"], ["high", "xhigh"]] as const)("hides the
 test("keeps collapse enabled while model options are pending and hides the previous model's dial", () => {
   const html = renderSettings("models", { pendingAction: "model_set" });
   expect(html).not.toContain('type="range"');
-  const collapse = html.match(/<button[^>]*aria-label="Collapse model list"[^>]*>/)?.[0];
+  const collapse = html.match(/<button[^>]*data-command-view="models"[^>]*>/)?.[0];
   expect(collapse).toBeDefined();
   expect(collapse).not.toContain('disabled=""');
 });
@@ -209,5 +231,5 @@ test("keeps an empty model catalog readable with a collapse action", () => {
   const html = renderSettings("models", { models: [] });
   expect(html).toContain("No models available.");
   expect(html.match(/data-composer-panel-item="true"/g)).toHaveLength(1);
-  expect(html).toContain("Collapse model list");
+  expect(html).toContain("Back</button>");
 });

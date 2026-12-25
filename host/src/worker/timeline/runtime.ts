@@ -9,7 +9,7 @@ import { providerErrorDetails } from "./provider-error.js";
 import { TimelinePublications } from "./publication.js";
 import { isRunEndMarker, runEndEvent, runEndMarker, runEndStatus } from "./run_end.js";
 import { sequenceTimelineProjections, type TimelineProjection } from "./sequence.js";
-import { displayUserBlocks } from "./skill-display.js";
+import { projectUserContent } from "./skill-display.js";
 import { SteerCorrelations } from "./steer_correlations.js";
 import { recoverToolCalls, ToolLifecycleTracker, toolPartial, toolTimelineEvent, type ToolCallDetails } from "./tool_lifecycle.js";
 import { systemTimelineEvent } from "./system_event.js";
@@ -44,6 +44,8 @@ type MessageRecord = {
 export type Correlation = {
   /** 内部投递令牌只在内存回调链中流转，不写入 marker 或协议帧。 */
   deliveryToken?: string;
+  /** 仅用于与 SDK 展开结果核对；不以目录或斜杠文本推断历史来源。 */
+  skillInvocation?: string;
   clientRequestId?: string;
   channelId?: string;
   requestId?: string;
@@ -271,7 +273,8 @@ export class TimelineRuntime {
     if (!this.active) this.onAgentStart();
     const correlation = this.correlationFor(message);
     const groupId = this.activeGroupId!;
-    const markerData = this.buildMarker(record.role, groupId, correlation, retryCount);
+    const user = record.role === "user" ? projectUserContent(record.content) : undefined;
+    const markerData = this.buildMarker(record.role, groupId, correlation, retryCount, user?.invocation);
     const markerId = sessionManager.appendCustomEntry(TIMELINE_MARKER, markerData);
     if (!isMessageMarker(markerData)) return null;
     const marker: MessageMarker = { ...markerData, event_id: markerId };
@@ -285,7 +288,7 @@ export class TimelineRuntime {
       groupId,
       role: record.role,
       correlation: { ...correlation },
-      blocks: record.role === "user" ? displayUserBlocks(record.content) : [],
+      blocks: user?.blocks ?? [],
     };
     started = this.prepareStarted?.(started, sessionManager, this) ?? started;
     this.onStarted?.(started);
@@ -630,13 +633,14 @@ export class TimelineRuntime {
     return known ? { ...known } : { origin: "unknown", delivery: "unknown" };
   }
 
-  private buildMarker(role: MessageRole, groupId: string, correlation: Correlation, retryCount: number): MarkerV2 {
+  private buildMarker(role: MessageRole, groupId: string, correlation: Correlation, retryCount: number, invocation?: string): MarkerV2 {
     if (role === "user") {
       const marker: Record<string, unknown> = {
         version: 2, group_id: groupId, kind: "user",
         origin: correlation.origin, delivery: correlation.delivery,
       };
       if (correlation.senderRef !== undefined) marker.sender_ref = correlation.senderRef;
+      if (correlation.origin === "pwa" && invocation && invocation === correlation.skillInvocation) marker.skill_ref = true;
       return MarkerSchemaV2.parse(marker) as MessageMarker;
     }
     // 仅在重试实际开始输出时关联 SDK 计数，等待中取消不计次；不能从历史失败条数推断。
@@ -681,11 +685,15 @@ export class TimelineRuntime {
     const groupId = marker.group_id;
     if (!groupId) return null;
     if (message.role === "user") {
-      const senderRef = marker.kind === "user" && marker.sender_ref ? { sender_ref: marker.sender_ref } : {};
+      if (marker.kind !== "user") return null;
+      const senderRef = marker.sender_ref ? { sender_ref: marker.sender_ref } : {};
+      const attachment = attachmentMetadata?.sender_ref === marker.sender_ref ? attachmentMetadata : undefined;
+      const { blocks, invocation } = projectUserContent(message.content);
+      const skill = marker.skill_ref && invocation && (!attachment || attachment.text.split(" ", 1)[0] === invocation);
       return TimelineEventSchema.parse({
         ...base, group_id: groupId, kind: "user", message_id: marker.event_id,
-        blocks: attachmentMetadata && attachmentMetadata.sender_ref === senderRef.sender_ref
-          ? attachmentDisplayBlocks(attachmentMetadata) : displayUserBlocks(message.content),
+        blocks: attachment ? attachmentDisplayBlocks(attachment) : blocks,
+        ...(skill ? { skill_ref: true } : {}),
         origin: correlation.origin, delivery: correlation.delivery,
         status: "committed", ...senderRef,
       });

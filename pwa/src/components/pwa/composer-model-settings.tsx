@@ -1,6 +1,7 @@
-import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, Cpu, Layers, LoaderCircle, RefreshCw } from "lucide-react";
 import type { ProjectModelChoice } from "@pi-deck/protocol/control";
+import { MODEL_LIST_LIMIT } from "@pi-deck/protocol/session";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import { useI18n } from "@/lib/i18n";
 import type { ComposerCommandAction, ModelListStatus } from "./composer-command-menu";
@@ -17,6 +18,8 @@ export type ComposerModelSettingsMenuPanelProps = {
   view: ComposerModelSettingsView;
   isOnline: boolean;
   pendingAction: ComposerCommandAction | null;
+  configuration?: import('@/lib/pwa/online-configuration').OnlineView;
+  configurationHeld?: boolean;
   models: WireModel[];
   modelsStatus?: ModelListStatus;
   modelsHasMore?: boolean;
@@ -24,7 +27,6 @@ export type ComposerModelSettingsMenuPanelProps = {
   onRetryModels?: () => void;
   currentModel: WireModel | null;
   currentModelFallback: string | null;
-  displayChannel?: string;
   thinking: ThinkingLevel | null;
   availableThinkingLevels?: readonly ThinkingLevel[] | null;
   onSetModel: (model: WireModel) => void;
@@ -88,13 +90,28 @@ function useDefaultStar({ providerContext, currentModel, thinking }: ComposerMod
 
 type ModelOptionsProps = Pick<ComposerModelSettingsMenuPanelProps, "models" | "modelsStatus" | "modelsHasMore" | "onMoreModels" | "onRetryModels" | "currentModel" | "onSetModel"> & {
   groups: ReturnType<typeof useProviderGroups>;
-  expanded: boolean;
   disabled: boolean;
   invalid?: ProjectModelChoice;
-  listRef: RefObject<HTMLDivElement | null>;
+  onBack: () => void;
 };
 
-function ModelOptions({ models, modelsStatus = "success", modelsHasMore, onMoreModels, onRetryModels, currentModel, onSetModel, groups, expanded, invalid, disabled, listRef }: ModelOptionsProps) {
+// 分页可能带来新重名项；仅给当前目录里需要消歧的模型补来源。
+function modelSources(models: WireModel[]) {
+  const names = new Map<string, Map<string, number>>();
+  for (const model of models) {
+    const name = modelName(model);
+    const providers = names.get(name) ?? new Map<string, number>();
+    providers.set(model.provider, (providers.get(model.provider) ?? 0) + 1);
+    names.set(name, providers);
+  }
+  return (model: WireModel) => {
+    const providers = names.get(modelName(model))!;
+    if (providers.get(model.provider)! > 1) return providers.size > 1 ? `${model.provider} · ${model.id}` : model.id;
+    return providers.size > 1 ? model.provider : undefined;
+  };
+}
+
+function ModelOptions({ models, modelsStatus = "success", modelsHasMore, onMoreModels, onRetryModels, currentModel, onSetModel, groups, invalid, disabled, onBack }: ModelOptionsProps) {
   const { locale, t } = useI18n();
   const frozen = useContext(ComposerPanelFrozenContext);
   const loading = useDelayedVisibility(modelsStatus === "loading");
@@ -105,7 +122,15 @@ function ModelOptions({ models, modelsStatus = "success", modelsHasMore, onMoreM
   const invalidText = locale === "en" ? "Default model unavailable" : "默认模型不可用";
   const needsConfirmation = (model: WireModel) => sameGroup && invalid?.provider === model.provider && invalid.modelId === model.id;
   const missingDefault = invalid && (sameGroup || !groups.data?.groups.some(group => group.id === invalid.groupId)) && !models.some(needsConfirmation);
-  return <div className="pwa-composer-model-options" ref={listRef} role="group" aria-label={t.commands.changeModel} aria-hidden={!expanded || undefined} inert={!expanded}>
+  const distinguish = modelSources(models);
+  // 在线目录达到 Host 上限时可能还有未返回的模型，不能将页内数量当总数。
+  const countKnown = modelsStatus === "success" && (modelsHasMore === false || (modelsHasMore === undefined && models.length < MODEL_LIST_LIMIT));
+  return <div className="pwa-composer-model-options" role="group" aria-label={t.commands.changeModel}>
+    <div className="pwa-command-subview-header pwa-composer-model-header">
+      <ComposerPanelItem className="pwa-command-back" data-command-view="models" leftSection={<ArrowLeft size={16} />} onClick={onBack}>{t.common.back}</ComposerPanelItem>
+      <strong>{locale === "en" ? "Choose model" : "选择模型"}</strong>
+      {countKnown && <small>{locale === "en" ? models.length : `${models.length} 个`}</small>}
+    </div>
     {loadingVisible && <p className="pwa-command-empty pwa-operation-list-status" role="status"><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.operationFeedback.modelsLoading}</p>}
     {modelsStatus === "error" && !loadingVisible && <><p className="pwa-command-empty" role="status">{t.operationFeedback.modelsError}</p><ComposerPanelItem className="pwa-command-row" leftSection={<RefreshCw size={16} />} disabled={disabled || !onRetryModels} onClick={onRetryModels}>{t.common.retry}</ComposerPanelItem></>}
     {missingDefault && <ComposerPanelItem className="pwa-command-row pwa-command-choice" disabled aria-pressed="true" leftSection={<Cpu size={16} />}>
@@ -116,55 +141,55 @@ function ModelOptions({ models, modelsStatus = "success", modelsHasMore, onMoreM
       const selected = sameModel(currentModel, model);
       const managed = model.provider === "pm";
       const source = managed && groups.data ? groups.routeInfo(groups.group, model) : undefined;
-      const details = managed ? source?.text : `${model.provider} · ${model.id}`;
+      const identity = `${model.provider} · ${model.id}`;
+      const reason = replacesDefault ? invalidText : undefined;
+      const qualifier = distinguish(model);
+      const details = [qualifier, (source?.unavailable || replacesDefault) && source?.text, reason].filter(Boolean).join(" · ");
+      const fullSource = [source?.text, (!source || qualifier) && identity, reason].filter(Boolean).join(" · ");
       return <ComposerPanelItem className="pwa-command-row pwa-command-choice" data-selected={selected || undefined} aria-pressed={selected}
+        title={`${modelName(model)} · ${identity}`} aria-label={`${modelName(model)} ${fullSource}`}
         key={`${model.provider}:${model.id}`} disabled={disabled || source?.unavailable || (replacesDefault && managed && !source)} leftSection={<Cpu size={16} />}
         rightSection={selected ? <Check className="pwa-command-check" size={16} aria-label={t.commands.currentModel} /> : null} onClick={() => onSetModel(model)}>
-        <span className="pwa-command-copy"><span>{modelName(model)}</span>{(details || replacesDefault) && <small>{[details, replacesDefault && invalidText].filter(Boolean).join(" · ")}</small>}</span>
+        <span className="pwa-command-copy"><span>{modelName(model)}</span>{details && <small>{details}</small>}</span>
       </ComposerPanelItem>;
     })}
     {!models.length && !missingDefault && modelsStatus === "success" && !loadingVisible && <p className="pwa-command-empty">{t.commands.noModels}</p>}
-    {modelsHasMore && <ComposerPanelItem className="pwa-command-row" disabled={disabled || modelsStatus === "loading" || !onMoreModels} onClick={onMoreModels}>{t.commands.moreModels}</ComposerPanelItem>}
+    {modelsHasMore && onMoreModels && <ComposerPanelItem className="pwa-command-row" disabled={disabled || modelsStatus === "loading" || !onMoreModels} onClick={onMoreModels}>{t.commands.moreModels}</ComposerPanelItem>}
   </div>;
 }
 
 export function ComposerModelSettingsMenuPanel(props: ComposerModelSettingsMenuPanelProps) {
-  const { view, isOnline, pendingAction, currentModel, currentModelFallback, displayChannel, thinking, availableThinkingLevels, onSetModel, onSetThinking,
+  const { view, isOnline, pendingAction, currentModel, currentModelFallback, thinking, availableThinkingLevels, onSetModel, onSetThinking,
     onBack, onProvider, providerContext, working, onOpenGroups, onApplied, onOpenModels } = props;
   const { locale, t } = useI18n();
   const c = t.commands;
   const frozen = useContext(ComposerPanelFrozenContext);
   const { panelRef, changeView } = useModelViewFocus(view, frozen);
-  const listRef = useRef<HTMLDivElement>(null);
-  const disabled = !isOnline || pendingAction !== null;
+  const disabled = !isOnline || pendingAction !== null || !!props.configuration?.grouping || !!props.configurationHeld;
+  const shown = props.configuration?.preview?.model ?? currentModel;
   const invalid = providerContext?.invalidDefault;
   const groups = useProviderGroups(providerContext, currentModel, frozen);
-  const star = useDefaultStar(props, groups, frozen);
+  const confirmedStar = useDefaultStar(props, groups, frozen);
+  const star = props.configuration?.changing || props.configuration?.unverified ? undefined : confirmedStar;
   const manage = onProvider && <ComposerPanelItem className="pwa-composer-manage" onClick={() => onProvider("groups")}>{locale === "en" ? "Manage" : "管理"}</ComposerPanelItem>;
   if (view === "groups" && providerContext && onApplied) return <div ref={panelRef} tabIndex={-1} className="pwa-command-menu-panel" role="group" aria-label={groups.title}>
     <div className="pwa-command-subview-header pwa-composer-model-header"><ComposerPanelItem className="pwa-command-back" data-command-view="groups" leftSection={<ArrowLeft size={16} />} onClick={() => changeView(onBack)}>{t.common.back}</ComposerPanelItem><strong>{groups.title}</strong>{manage}</div>
     <ProviderChoices groups={groups} model={currentModel} disabled={disabled || !!working} select={providerContext.select} chooseModel={() => changeView(onOpenModels)} done={onApplied} />
   </div>;
-  const expanded = view === "models";
-  const channel = view === "settings" ? displayChannel : undefined;
-  const label = invalid ? currentModelFallback || invalid.modelId : currentModel ? modelName(currentModel) : currentModelFallback || c.currentModelUnavailable;
-  return <div ref={panelRef} tabIndex={-1} className="pwa-command-menu-panel pwa-composer-model-settings" role="group" aria-label={c.modelSettings}
-    data-model-list-expanded={expanded || undefined}>
-    {(onOpenGroups || manage || channel) && <div className="pwa-composer-model-summary">
-      {(onOpenGroups || manage) && <div className="pwa-composer-model-header">
-        {onOpenGroups && <ComposerPanelItem className="pwa-composer-group-trigger" aria-label={`${groups.title} · ${groups.name}`} onClick={() => changeView(onOpenGroups)}>
-          <Layers size={16} aria-hidden="true" /><span>{groups.name}</span><ChevronDown size={16} aria-hidden="true" />
-        </ComposerPanelItem>}
-        {manage}
-      </div>}
-      {channel && <p className="pwa-composer-model-channel"><span>{t.sessionStatus.channel}</span><span title={channel}>{channel}</span></p>}
+  if (view === "models") return <div ref={panelRef} tabIndex={-1} className="pwa-command-menu-panel pwa-composer-model-settings" role="group" aria-label={c.modelSettings}>
+    <ModelOptions {...props} modelsHasMore={props.configuration ? props.configuration.truncated : props.modelsHasMore} disabled={disabled} invalid={invalid} groups={groups}
+      onBack={() => changeView(onBack)} onSetModel={model => changeView(() => onSetModel(model))} />
+  </div>;
+  const label = invalid ? currentModelFallback || invalid.modelId : shown ? modelName(shown) : currentModelFallback || c.currentModelUnavailable;
+  return <div ref={panelRef} tabIndex={-1} className="pwa-command-menu-panel pwa-composer-model-settings" role="group" aria-label={c.modelSettings}>
+    {(onOpenGroups || manage) && <div className="pwa-composer-model-header">
+      {onOpenGroups && <ComposerPanelItem className="pwa-composer-group-trigger" aria-label={`${groups.title} · ${groups.name}`} onClick={() => changeView(onOpenGroups)}>
+        <Layers size={16} aria-hidden="true" /><span>{groups.name}</span><ChevronDown size={16} aria-hidden="true" />
+      </ComposerPanelItem>}
+      {manage}
     </div>}
-    <ModelOptions {...props} expanded={expanded} disabled={disabled} invalid={invalid} groups={groups} listRef={listRef} onSetModel={model => {
-      if (!invalid) changeView(onBack);
-      onSetModel(model);
-    }} />
-    <ComposerModelDial key={currentModel ? `${currentModel.provider}:${currentModel.id}` : label} modelName={label}
-      levels={pendingAction === "model_set" ? null : availableThinkingLevels} thinking={thinking} expanded={expanded} disabled={disabled} invalid={!!invalid}
-      adjusting={isOnline && pendingAction === 'thinking_set'} onToggle={() => changeView(expanded ? onBack : onOpenModels)} onSetThinking={onSetThinking} star={star} />
+    <ComposerModelDial key={shown ? `${shown.provider}:${shown.id}` : label} modelName={label}
+      levels={pendingAction === "model_set" ? null : availableThinkingLevels} thinking={thinking} disabled={disabled} invalid={!!invalid}
+      adjusting={isOnline && pendingAction === 'thinking_set'} onToggle={() => changeView(onOpenModels)} onSetThinking={onSetThinking} star={star} />
   </div>;
 }

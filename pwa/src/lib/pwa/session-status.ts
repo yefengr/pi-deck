@@ -27,6 +27,13 @@ const PREFIX = "session-status:";
 
 /** 状态只属于当前 ready 代次，不借快照的 tip 推进或校验时间线。 */
 export class SessionStatusController {
+  // 与订阅共用通道寿命，但页面隐藏暂停心跳时不取消配置写入。
+  configuration?: import('./online-configuration').OnlineConfiguration;
+  syncConfiguration() {
+    if (this.configuration && this.view.kind === 'ready') {
+      this.publish({ ...this.view, status: this.configuration.overlay(this.view.status) });
+    }
+  }
   private current: Subscription | null = null;
   private connection: SessionStatusConnection | null = null;
   private view: SessionStatusView = { kind: "offline" };
@@ -47,6 +54,8 @@ export class SessionStatusController {
   private stop(): void { if (this.timer !== undefined) clearTimeout(this.timer); this.timer = undefined; }
   private schedule(callback: () => void, delay: number): void { this.stop(); this.timer = setTimeout(callback, Math.max(0, delay)); }
   disconnect = (preserve = true): void => {
+    this.configuration?.close();
+    this.configuration = undefined;
     this.stop(); this.current = null; this.connection = null; this.unsupported = false;
     if (!preserve || this.view.kind !== "ready") {
       this.viewSessionId = null;
@@ -141,7 +150,7 @@ export class SessionStatusController {
     const updatedAt = Date.now();
     if (updatedAt >= current.renewedAt + SESSION_STATUS_LEASE_MS) { this.recover(current); return true; }
     this.viewSessionId = current.connection.sessionId;
-    const status = displayStatus(frame.status);
+    const status = displayStatus(this.configuration?.project(frame.status) ?? frame.status);
     persist(current, status, updatedAt);
     this.publish({ kind: "ready", status, updatedAt });
     return true;

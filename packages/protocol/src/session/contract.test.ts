@@ -229,7 +229,7 @@ describe("command discovery and manual compaction", () => {
   const list = { ...version, ...channel, type: "list_commands" as const, id: "commands-1" };
   const reply = { ...version, ...direct, type: "commands_list" as const, in_reply_to: list.id, truncated: false, commands: [] };
 
-  test("isolates a strict, directional command query and a metadata-free reply", () => {
+  test("isolates a strict, directional command query and bounded plain-text descriptions", () => {
     expect(decodeClientFrameV2(encodeClientFrameV2(list))).toEqual(list);
     expect(decodeClientFrameV2({ ...list, leaf_id: null })).toHaveProperty("leaf_id", null);
     expect(decodeServerFrameV2(encodeServerFrameV2(reply))).toEqual(reply);
@@ -248,7 +248,13 @@ describe("command discovery and manual compaction", () => {
       const valid = { ...reply, commands: [{ name: "z", source }] };
       expect(decodeServerFrameV2(valid)).toEqual(valid);
     }
-    for (const extra of [{ source: "builtin" }, { path: "/fixture" }, { description: "fixture" }]) {
+    const description = "\t多行\n" + "🙂".repeat(510);
+    const described = { ...reply, commands: [{ name: "skill:sample", source: "skill" as const, description }] };
+    expect(decodeServerFrameV2(encodeServerFrameV2(described))).toEqual(described);
+    for (const invalid of ["", " \t\n", description + "x", "a\rb", "a\u007f", "a\u0085", "a\ud800", "\udfffz", "a\u061c", "a\u200e", "a\u202e", "a\u2069"]) {
+      expectCode(() => decodeServerFrameV2({ ...reply, commands: [{ name: "z", source: "skill", description: invalid }] }), "schema");
+    }
+    for (const extra of [{ source: "builtin" }, { path: "/fixture" }, { content: "fixture" }]) {
       expectCode(() => decodeServerFrameV2({ ...reply, commands: [{ name: "z", source: "skill", ...extra }] }), "schema");
     }
   });
@@ -259,7 +265,7 @@ describe("command discovery and manual compaction", () => {
     for (const name of ["", value + "a", "/skill:sample", "skill:/sample", "a b", "a\tb", "a\nb", "a\u00a0b", "a\uFEFFb", "a\x00b", "a\x1fb", "a\x7fb", "a\x9fb"]) {
       expectCode(() => decodeServerFrameV2({ ...reply, commands: [{ name, source: "prompt" }] }), "schema");
     }
-    const commands = Array.from({ length: 256 }, (_, index) => ({ name: `${"命".repeat(125)}${index.toString().padStart(3, "0")}`, source: "prompt" as const }));
+    const commands = Array.from({ length: 256 }, (_, index) => ({ name: `${"命".repeat(125)}${index.toString().padStart(3, "0")}`, source: "prompt" as const, description: "例".repeat(1024) }));
     const full = { ...reply, truncated: true, commands };
     const encoded = encodeServerFrameV2(full);
     expect(encoded.byteLength).toBeGreaterThan(64 * 1024);

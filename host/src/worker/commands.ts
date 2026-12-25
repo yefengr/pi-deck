@@ -1,10 +1,15 @@
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import { commandNameSchema, MAX_COMMANDS, type ServerFrame, type WireCommand } from '@pi-deck/protocol/session';
+import { launchWireCommandSchema, MAX_LAUNCH_COMMANDS, type LaunchWireCommand } from '@pi-deck/protocol/control';
+import { commandNameSchema, MAX_COMMANDS, type WireCommand } from '@pi-deck/protocol/session';
+import { commandDescription } from './command-description.js';
+import type { Sdk } from './runtime.js';
 
 const BUILTIN_COMMANDS = new Set(['new', 'compact', 'name', 'reload']);
-const DISPLAY_SOURCES = ['skill', 'prompt', 'extension'] as const;
 
-type CommandList = Pick<Extract<ServerFrame, { type: 'commands_list' }>, 'commands' | 'truncated'>;
+// 两个入口使用相同的可替换工厂，是否启用、重名后缀均交给 SDK 解析。
+export function mcpCommandFactory(sdk: Sdk) {
+  return { name: 'mcp', factory: sdk.createMcpExtension(), builtin: true, replaceable: true } as const;
+}
 
 export function getExtensionCommand(session: AgentSession, input: string) {
   if (!input.startsWith('/')) return undefined;
@@ -13,28 +18,60 @@ export function getExtensionCommand(session: AgentSession, input: string) {
   return session.extensionRunner.getCommand(input.slice(1, space === -1 ? undefined : space));
 }
 
+/** 可手打隐藏技能，不以可见目录或截断结果作为调用依据。 */
+export function skillInvocation(session: AgentSession, text: string): string | undefined {
+  if (!text.startsWith('/skill:') || getExtensionCommand(session, text)) return;
+  const token = text.split(' ', 1)[0]!;
+  const name = token.slice('/skill:'.length);
+  return session.resourceLoader.getSkills().skills.some((skill) => skill.name === name) ? token : undefined;
+}
+
 export function isSessionReloadCommand(text: string): boolean {
   return /^\/reload(?:$|\s)/.test(text);
 }
 
-export function listCommands(session: AgentSession): CommandList {
-  const resolved = new Map<string, WireCommand['source']>();
-  // 先按 SDK 派发顺序确定胜者；隐藏的命令仍会执行，不能让下层模板替代展示。
-  for (const { invocationName } of session.extensionRunner.getRegisteredCommands()) resolved.set(invocationName, 'extension');
-  for (const { name } of session.resourceLoader.getSkills().skills) {
-    const command = `skill:${name}`;
-    if (!resolved.has(command)) resolved.set(command, 'skill');
-  }
-  for (const { name } of session.promptTemplates) if (!resolved.has(name)) resolved.set(name, 'prompt');
+function byName(left: WireCommand, right: WireCommand): number {
+  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
+}
 
+function catalog(session: AgentSession, launch: boolean) {
+  const taken = new Set(BUILTIN_COMMANDS);
   const showSkills = session.settingsManager.getEnableSkillCommands();
-  const groups: Record<WireCommand['source'], WireCommand[]> = { skill: [], prompt: [], extension: [] };
-  for (const [name, source] of resolved) {
-    if (source === 'skill' && !showSkills) continue;
-    if (BUILTIN_COMMANDS.has(name) || !commandNameSchema.safeParse(name).success) continue;
-    groups[source].push({ name, source });
+  const skills: LaunchWireCommand[] = [];
+  const prompts: LaunchWireCommand[] = [];
+  const extensions: WireCommand[] = [];
+  const nameSchema = launch ? launchWireCommandSchema.shape.name : commandNameSchema;
+  // 先按 SDK 派发顺序占名，再判断入口和可见性；隐藏项也不能让同名模板冒充。
+  function claim(name: string): boolean {
+    if (taken.has(name)) return false;
+    taken.add(name);
+    return nameSchema.safeParse(name).success;
   }
-  const visible = DISPLAY_SOURCES.flatMap((source) => groups[source].sort((left, right) =>
-    left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  for (const { invocationName: name, description } of session.extensionRunner.getRegisteredCommands()) {
+    if (claim(name) && !launch) extensions.push({ name, source: 'extension', ...describe(description) });
+  }
+  for (const skill of session.resourceLoader.getSkills().skills) {
+    const name = `skill:${skill.name}`;
+    if (claim(name) && showSkills) skills.push({ name, source: 'skill', ...describe(skill.description) });
+  }
+  for (const { name, description, content } of session.promptTemplates) {
+    if (claim(name)) prompts.push({ name, source: 'prompt', ...describe(description, content) });
+  }
+  return { resources: [...skills.sort(byName), ...prompts.sort(byName)], extensions: extensions.sort(byName) };
+}
+
+function describe(value: unknown, templateBody?: string) {
+  const description = commandDescription(value, templateBody);
+  return description === undefined ? {} : { description };
+}
+
+export function listCommands(session: AgentSession) {
+  const { resources, extensions } = catalog(session, false);
+  const visible = [...resources, ...extensions];
   return { commands: visible.slice(0, MAX_COMMANDS), truncated: visible.length > MAX_COMMANDS };
+}
+
+export function staticCommands(session: AgentSession) {
+  const { resources } = catalog(session, true);
+  return { commands: resources.slice(0, MAX_LAUNCH_COMMANDS), truncated: resources.length > MAX_LAUNCH_COMMANDS };
 }

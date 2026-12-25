@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
-  MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus,
+  thinkingLevelSchema, type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus,
 } from "@pi-deck/protocol/session";
 import { CONTROL_VERSION, decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type ProjectSummary, type ProviderBinding, type ProviderQuotaEvent, type ProviderResult, type ProviderSnapshot, type SlotSummary } from "@pi-deck/protocol/control";
 import type { OwnerRoute } from "@pi-deck/protocol/outer";
@@ -75,6 +75,9 @@ const MODELS: WireModel[] = [
   { provider: "local", id: "cedar-code", name: "Cedar Code", reasoning: false, context_window: 32_000, vision: false },
 ];
 export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "xhigh"];
+const FAST_LEVELS: ThinkingLevel[] = ["off", "medium", "high"];
+const levelsFor = (model: WireModel): ThinkingLevel[] => !model.reasoning ? ["off"] : model.id === "atlas-fast" ? FAST_LEVELS : THINKING_LEVELS;
+type DemoSettings = { model: WireModel; thinking: ThinkingLevel };
 const STATUS: SessionStatus = {
   model: MODELS[0], thinking_level: "medium",
   context: { tokens: 84_000, window: 200_000, auto_compact: true, level: "normal" },
@@ -89,6 +92,7 @@ type DemoChannel = { channelId: string; endpointId: string; frames: ClientFrame[
 const harness = vi.hoisted(() => ({
   relays: [] as DemoRelay[], channels: [] as DemoChannel[], acceptReconnect: true,
   modelOutcome: "ready" as "ready" | "loading" | "error",
+  holdModelSwitch: false,
   offlineSlot: undefined as SessionWorkspaceOptions["offlineSlot"],
   worktree: undefined as SessionWorkspaceOptions["worktree"],
   providers: undefined as SessionWorkspaceOptions['providers'],
@@ -207,36 +211,39 @@ vi.mock("@/lib/pi-deck/peer-channel", () => ({
     readonly frames: ClientFrame[] = [];
     syncHistory?: SequencedTimelineEvent[];
     closed = false;
-    private readonly receive: DemoChannel["emit"];
-    constructor(options: { channelId: string; endpoint: { endpointId: string }; onFrame: DemoChannel["emit"] }) {
+    private readonly settings: DemoSettings = { model: harness.providers?.model ?? MODELS[0], thinking: "medium" };
+    constructor(private readonly options: { channelId: string; endpoint: { endpointId: string }; onFrame: DemoChannel["emit"]; canSend?: (frame: ClientFrame) => boolean }) {
       this.channelId = options.channelId;
       this.endpointId = options.endpoint.endpointId;
-      this.receive = options.onFrame;
       harness.channels.push(this);
     }
     send(frame: ClientFrame) {
-      if (this.closed) return false;
+      if (this.closed || this.options.canSend?.(frame) === false) return false;
       this.frames.push(frame);
       queueMicrotask(() => {
         if (this.closed) return;
-        const response = demoReply(frame, this.syncHistory);
+        const response = demoReply(frame, this.settings, this.syncHistory);
         if (response) this.emit(response);
       });
       return true;
     }
     emit(frame: ServerFrame) {
       if (this.closed) return;
-      if (frame.type !== "session_status") { this.receive(frame); return; }
+      if (frame.type !== "session_status") { this.options.onFrame(frame); return; }
       // 只固定状态确认时间，避免截图随采集时刻变化；动效和其他计时沿用真实时钟。
       const clock = vi.spyOn(Date, "now").mockReturnValue(DEMO_BASE_MS);
-      try { this.receive(frame); } finally { clock.mockRestore(); }
+      try { this.options.onFrame(frame); } finally { clock.mockRestore(); }
     }
     close() { this.closed = true; }
   },
 }));
 
-function demoReply(frame: ClientFrame, syncHistory?: SequencedTimelineEvent[]): ServerFrame | undefined {
-  const header = { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id };
+function replyHeader(frame: ClientFrame) {
+  return { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id };
+}
+
+function demoReply(frame: ClientFrame, settings: DemoSettings, syncHistory?: SequencedTimelineEvent[], modelOutcome = harness.modelOutcome): ServerFrame | undefined {
+  const header = replyHeader(frame);
   switch (frame.type) {
     case "session_sync": {
       const history = syncHistory ?? harness.readingHistory;
@@ -249,29 +256,45 @@ function demoReply(frame: ClientFrame, syncHistory?: SequencedTimelineEvent[]): 
       return { ...header, type: "session_history_chunk", session_id: SESSION, leaf_id: LEAF, chunk_index: 0,
         events, fragments: [], final_chunk: true, ...(eos ? { eos: true } : { eos: false, next_before: events[0]!.event_seq }) };
     }
-    case "ping": return { ...header, type: "pong", ...(frame.model_thinking_levels ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
+    case "ping": return { ...header, type: "pong" };
     case "list_models": {
-      if (harness.modelOutcome === "loading") return;
-      if (harness.modelOutcome === "error") return { ...header, type: "protocol_error", code: "internal_error", message: "Demo models unavailable" };
+      if (modelOutcome === "loading") return;
+      if (modelOutcome === "error") return { ...header, type: "protocol_error", code: "internal_error", message: "Demo models unavailable" };
       const models = harness.providers ? [harness.providers.model, ...MODELS] : MODELS;
-      return { ...header, type: "models_list", models, current: models[0], provider_binding:harness.providers?.binding, thinking_level: "medium",
-        ...(frame.model_thinking_levels ? { available_thinking_levels: THINKING_LEVELS } : {}) };
+      return { ...header, type: "models_list", models: models.map(model => ({ ...model, available_thinking_levels: levelsFor(model) })),
+        truncated: false, current: settings.model, provider_binding: harness.providers?.binding, thinking_level: settings.thinking,
+        available_thinking_levels: levelsFor(settings.model) };
     }
-    case "thinking_set": return { ...header, type: "action_ok", action: "thinking_set", thinking_level: frame.level };
+    case "thinking_set": {
+      if (settings.model.provider !== frame.provider || settings.model.id !== frame.model_id) {
+        return { ...header, type: "protocol_error", code: "invalid_message", message: "Demo model changed" };
+      }
+      settings.thinking = frame.level;
+      return { ...header, type: "action_ok", action: "thinking_set", thinking_level: settings.thinking };
+    }
     case "model_set": {
-      const model = MODELS.find(item => item.provider === frame.provider && item.id === frame.model_id);
+      if (harness.holdModelSwitch) return;
+      const models = harness.providers ? [harness.providers.model, ...MODELS] : MODELS;
+      const model = models.find(item => item.provider === frame.provider && item.id === frame.model_id);
       if (!model) return;
-      return { ...header, type: "action_ok", action: "model_set", model, thinking_level: model.reasoning ? "high" : "off",
-        ...(frame.model_thinking_levels ? { available_thinking_levels: model.reasoning ? ["off", "medium", "high"] : [] } : {}) };
+      const levels = levelsFor(model);
+      const ordered = thinkingLevelSchema.options;
+      settings.model = model;
+      settings.thinking = ordered.slice(ordered.indexOf(settings.thinking)).find(level => levels.includes(level)) ?? levels.at(-1) ?? "off";
+      return { ...header, type: "action_ok", action: "model_set", model, provider_binding: harness.providers?.binding,
+        thinking_level: settings.thinking, available_thinking_levels: levels };
     }
     case "list_commands": return { ...header, type: "commands_list", truncated: false, commands: [
-      { name: "skill:review", source: "skill" }, { name: "release-notes", source: "prompt" }, { name: "check-build", source: "extension" },
+      { name: "skill:review", source: "skill", description: "审查当前代码变更，检查常见错误、权限边界和测试覆盖情况。\n按风险排序，列出问题位置、触发条件与修复建议。" },
+      { name: "release-notes", source: "prompt", description: "整理版本更新说明" },
+      { name: "check-build", source: "extension", description: "检查本地构建结果" },
     ] };
     case "extension_info_request": return { ...header, type: "extension_info", version: "1.2.0" };
     case "session_status_subscribe": return {
       ...header, type: "session_status", session_id: frame.session_id, leaf_id: frame.leaf_id, subscription_id: frame.id,
       status: frame.session_id === API_SESSION ? { ...STATUS, branch: "refactor/order-export", extensions: [{ key: "ci", label: "CI", text: "验证进行中" }] }
-        : { ...STATUS, model: harness.providers?.model ?? STATUS.model, provider_binding:harness.providers?.binding, context: harness.context ?? STATUS.context },
+        : { ...STATUS, model: settings.model, thinking_level: settings.thinking, provider_binding: harness.providers?.binding,
+          context: harness.context ?? STATUS.context },
     };
     case "attachment_capabilities_request": return {
       ...header, type: "attachment_capabilities", session_id: frame.session_id, upload_scope: "demo-upload",
@@ -291,6 +314,7 @@ beforeEach(() => {
   harness.channels.length = 0;
   harness.acceptReconnect = true;
   harness.modelOutcome = "ready";
+  harness.holdModelSwitch = false;
   harness.offlineSlot = undefined;
   harness.providers = undefined;
   harness.context = undefined;
@@ -466,6 +490,7 @@ type SessionWorkspaceOptions = {
   statusOnly?: boolean;
   reading?: boolean;
   modelOutcome?: typeof harness.modelOutcome;
+  holdModelSwitch?: boolean;
   resumeResult?: typeof harness.resumeResult;
   failHistoryOnce?: boolean;
   unnamed?: boolean;
@@ -479,6 +504,7 @@ export async function mountSessionWorkspace(layout: SceneLayout, options: Sessio
   }
   if (options.offline) vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
   harness.modelOutcome = options.modelOutcome ?? "ready";
+  harness.holdModelSwitch = options.holdModelSwitch ?? false;
   harness.offlineSlot = options.offlineSlot;
   harness.worktree = options.worktree;
   if (options.worktree === "long" && layout === "desktop") localStorage.setItem(SIDEBAR_WIDTH_KEY, String(SIDEBAR_MIN_WIDTH));
@@ -569,6 +595,22 @@ export async function request<T extends ClientFrame["type"]>(channel: DemoChanne
   const latest = () => channel.frames.findLast((frame): frame is Extract<ClientFrame, { type: T }> => frame.type === type);
   await vi.waitFor(() => expect(latest()).toBeDefined());
   return latest()!;
+}
+
+export async function rejectHeldModelSwitch(channel: DemoChannel, change: Extract<ClientFrame, { type: "model_set" }>) {
+  const queries = () => channel.frames.filter(frame => frame.type === "list_models");
+  expect(queries()).toHaveLength(1);
+  // 先扣住失败后的新查询，场景可在回读前继续操作输入框。
+  harness.modelOutcome = "loading";
+  channel.emit({ ...replyHeader(change), type: "action_error", action: "model_set", error: "Demo model switch rejected" });
+  await vi.waitFor(() => expect(queries()).toHaveLength(2));
+  const [initial, readback] = queries();
+  expect(readback.id).not.toBe(initial.id);
+  expect(readback).toMatchObject({ channel_id: channel.channelId, session_id: change.session_id, leaf_id: change.leaf_id });
+  return (outcome: "ready" | "error") => {
+    // 被拒绝的模型写入未修改替身状态；成功读回仍是初次握手的模型。
+    channel.emit(demoReply(readback, { model: MODELS[0], thinking: "medium" }, undefined, outcome)!);
+  };
 }
 
 export async function ready(channel: DemoChannel, events: SequencedTimelineEvent[] = channel.syncHistory ?? [], sessionId = SESSION) {

@@ -87,13 +87,16 @@ export class SessionResources {
 
   closeChannel(channelId: string): void { this.uploads.closeChannel(channelId, this.channelValid); }
 
-  prepare(frame: Prompt, ownerId: string, senderRef: string, timeline: TimelineRuntime, key?: string): { body: string; metadata: AttachmentMetadata } {
+  prepare(frame: Prompt, ownerId: string, senderRef: string, timeline: TimelineRuntime, key?: string,
+    skillInvocation?: string): { body: string; metadata: AttachmentMetadata } {
     const attachmentIds = frame.attachment_ids ?? [];
     const scope = this.scope(ownerId, frame.session_id);
     const files = key === undefined ? this.uploads.resolve(scope, attachmentIds) : this.uploads.resolveHeld(scope, attachmentIds, key);
     const metadata = attachmentMetadataSchema.parse({ version: 1, client_request_id: frame.client_request_id, sender_ref: senderRef,
       text: frame.text, attachments: files.map((file) => file.descriptor) });
-    const body = attachmentContent(frame.text, files);
+    // SDK 只按 ASCII 空格拆技能名；不能让换行后的附件 JSON 成为技能名的一部分。
+    const sdkText = skillInvocation === frame.text ? `${frame.text} ` : frame.text;
+    const body = attachmentContent(sdkText, files);
     // 先保护引用再交给 SDK；任何后续异常也不能按“未发送”删掉可能被引用的文件。
     this.uploads.retain(scope, attachmentIds, key);
     timeline.appendDeferredCustom(this.manager, ATTACHMENT_METADATA_TYPE, metadata);

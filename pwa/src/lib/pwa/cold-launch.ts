@@ -5,6 +5,7 @@ import type { TimelinePending } from "./timeline-runtime";
 import type { ComposerAttachmentItem } from "@/components/pwa/attachment-cards";
 import type { AttachmentImportReceipt, AttachmentComposerSnapshot } from "./attachment-composer";
 import type { UnifiedSession } from "./unified-sessions";
+import type { LocalCommand } from "./pending-command";
 
 import type { LaunchPreview } from './use-project-launch-catalog';
 
@@ -25,6 +26,7 @@ export type ColdLaunch = {
   display?: ReturnType<typeof launchDisplay>;
   key: string;
   createdAt: number;
+  localCommand?: LocalCommand;
   projectId: string;
   projectName: string;
   worktree?: { id: string; name: string };
@@ -52,7 +54,7 @@ export function launchTiles(files: readonly File[], source: readonly ComposerAtt
 export function coldLaunchMessage(cold: ColdLaunch, text: string): TimelinePending {
   return {
     kind: "pending", id: `pending:${cold.key}`, clientRequestId: cold.key, requestId: cold.key,
-    text: text.trim(), createdAt: cold.createdAt,
+    text: text.trim(), localCommand: cold.localCommand, createdAt: cold.createdAt,
     delivery: cold.phase === "launching" ? "pending" : cold.phase === "failed" ? "failed" : "unknown_delivery",
     ...(cold.phase === "failed" ? { deliveryFailure: { code: "unavailable", retryable: true } } : {}),
   };

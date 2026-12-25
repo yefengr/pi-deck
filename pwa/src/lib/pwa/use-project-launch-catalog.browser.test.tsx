@@ -1,7 +1,7 @@
 import { act as reactAct, StrictMode, useLayoutEffect } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import type { LaunchWireModel } from "@pi-deck/protocol/control";
+import { MAX_LAUNCH_COMMANDS, type LaunchWireModel } from "@pi-deck/protocol/control";
 import { ControlClient, ControlResponseError } from "../control/control-client";
 import { previewKey, storePreview, useProjectLaunchCatalog } from "./use-project-launch-catalog";
 import { draftChoice, savedPreview, switchLevel } from './project-model-choice';
@@ -39,6 +39,10 @@ function model(id: string): LaunchWireModel {
   };
 }
 
+function command(name: string) {
+  return { name, source: "skill" as const, description: `${name}\n说明` };
+}
+
 function stubClient(clientScope = scope) {
   const client = new ControlClient({
     relay: { ownerId: "owner", state: "open", sendRoute: () => false, on: () => () => {} },
@@ -62,6 +66,26 @@ async function mount(initialScope: Scope, getClient: GetClient) {
   const screen = await render(tree(initialScope));
   return { state: () => state, select: (selected: Scope) => screen.rerender(tree(selected)) };
 }
+
+test('仅本次检查明确无命令才跳过请求；检查中失权不发布旧目录', async () => {
+  const { client, inspect, commands } = stubClient();
+  inspect.mockResolvedValueOnce({ has_commands: false });
+  const app = await mount(scope, () => client);
+  await act(async () => { app.state().openCommands(); });
+  expect(commands).not.toHaveBeenCalled();
+  expect(app.state()).toMatchObject({ commands: [], commandsStatus: 'ready' });
+  const pending = Promise.withResolvers<Result<'inspectProjectLaunch'>>();
+  inspect.mockReturnValue(pending.promise);
+  const first = Promise.withResolvers<Result<'listProjectCommands'>>();
+  commands.mockReturnValue(first.promise);
+  await app.select({ ...scope, controlRuntimeId: 'changed' });
+  await act(async () => { app.state().openCommands(); });
+  expect(commands).toHaveBeenCalledTimes(1);
+  await act(async () => { pending.reject(new ControlResponseError('unauthorized', 'inspect')); });
+  await act(async () => { first.resolve({ commands: [command('old')], truncated: false, next_cursor: 'old:1' }); });
+  expect(commands).toHaveBeenCalledTimes(1);
+  expect(app.state()).toMatchObject({ commands: [], commandsStatus: 'error' });
+});
 
 test('缓存只预览相同配对与项目，刷新不覆盖手选，失败不伪造失效', async () => {
   const pairedAt = '2026-12-17T00:00:00Z';
@@ -212,6 +236,103 @@ test("inspects on selection, loads both menus lazily, and caches even empty resu
   expect(commands).toHaveBeenCalledTimes(1);
 });
 
+test('命令串行取完才发布，保留描述、顺序和来源截断状态', async () => {
+  const { client, models, commands } = stubClient();
+  const first = Promise.withResolvers<Result<'listProjectCommands'>>();
+  const last = Promise.withResolvers<Result<'listProjectCommands'>>();
+  commands.mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise);
+  const app = await mount(scope, () => client);
+  await act(async () => { app.state().openCommands(); });
+  expect(commands).toHaveBeenCalledExactlyOnceWith(scope.projectId);
+  await act(async () => { first.resolve({ commands: [command('review')], truncated: true, next_cursor: nextCursor }); });
+  expect(commands.mock.calls).toEqual([[scope.projectId], [scope.projectId, nextCursor]]);
+  expect(app.state()).toMatchObject({ commands: [], commandsStatus: 'loading', commandsTruncated: false });
+  await act(async () => { last.resolve({ commands: [{ ...command('outline'), source: 'prompt' }], truncated: true }); });
+  expect(app.state()).toMatchObject({ commands: [command('review'), { ...command('outline'), source: 'prompt' }],
+    commandsStatus: 'ready', commandsTruncated: true });
+  await act(async () => { app.state().openCommands(); });
+  expect(commands).toHaveBeenCalledTimes(2);
+  expect(models).not.toHaveBeenCalled();
+});
+
+test('命令续页游标失效时丢弃整轮，重取的分页不混入旧目录', async () => {
+  const { client, commands } = stubClient();
+  const restart = Promise.withResolvers<Result<'listProjectCommands'>>();
+  const freshCursor = 'commands_v1:fresh';
+  commands.mockResolvedValueOnce({ commands: [command('old')], truncated: true, next_cursor: nextCursor })
+    .mockRejectedValueOnce(new ControlResponseError('invalid_cursor', 'expired cursor'))
+    .mockReturnValueOnce(restart.promise)
+    .mockResolvedValueOnce({ commands: [command('last')], truncated: false });
+  const app = await mount(scope, () => client);
+  await act(async () => { app.state().openCommands(); });
+  expect(commands.mock.calls).toEqual([[scope.projectId], [scope.projectId, nextCursor], [scope.projectId]]);
+  expect(app.state()).toMatchObject({ commands: [], commandsStatus: 'loading', commandsTruncated: false });
+  await act(async () => { restart.resolve({ commands: [command('fresh')], truncated: false, next_cursor: freshCursor }); });
+  expect(commands).toHaveBeenLastCalledWith(scope.projectId, freshCursor);
+  expect(app.state()).toMatchObject({ commands: [command('fresh'), command('last')], commandsStatus: 'ready', commandsTruncated: false });
+});
+
+test('两轮命令续页均失效时等待手动重试', async () => {
+  const { client, commands } = stubClient();
+  const invalid = new ControlResponseError('invalid_cursor', 'expired cursor');
+  const secondCursor = 'commands_v1:second';
+  commands.mockResolvedValueOnce({ commands: [command('old')], truncated: false, next_cursor: nextCursor })
+    .mockRejectedValueOnce(invalid)
+    .mockResolvedValueOnce({ commands: [command('restarted')], truncated: false, next_cursor: secondCursor })
+    .mockRejectedValueOnce(invalid)
+    .mockResolvedValueOnce({ commands: [command('manual')], truncated: false });
+  const app = await mount(scope, () => client);
+  await act(async () => { app.state().openCommands(); });
+  expect(commands.mock.calls).toEqual([[scope.projectId], [scope.projectId, nextCursor], [scope.projectId], [scope.projectId, secondCursor]]);
+  expect(app.state()).toMatchObject({ commands: [], commandsStatus: 'error', commandsTruncated: false });
+  await act(async () => { app.state().openCommands(); app.state().retryCommands(); app.state().retryCommands(); });
+  expect(commands).toHaveBeenCalledTimes(5);
+  expect(commands).toHaveBeenLastCalledWith(scope.projectId);
+  expect(app.state()).toMatchObject({ commands: [command('manual')], commandsStatus: 'ready', commandsTruncated: false });
+});
+
+const secondCommandCursor = 'commands_v1:second';
+test.each([
+  { title: '首页为空但有续页', pages: [{ commands: [], next_cursor: nextCursor }], cursors: [] },
+  { title: '续页不含命令', pages: [{ commands: [command('first')], next_cursor: nextCursor }, { commands: [] }], cursors: [nextCursor] },
+  { title: '游标循环', pages: [{ commands: [command('first')], next_cursor: nextCursor },
+    { commands: [command('second')], next_cursor: secondCommandCursor }, { commands: [command('third')], next_cursor: nextCursor }],
+  cursors: [nextCursor, secondCommandCursor] },
+  { title: '合计超过目录上限', pages: [{ commands: Array.from({ length: MAX_LAUNCH_COMMANDS - 1 }, (_, i) => command(`skill-${i}`)),
+    next_cursor: nextCursor }, { commands: [command('extra-1'), command('extra-2')] }], cursors: [nextCursor] },
+])('命令分页异常不发布半份目录：$title', async ({ pages, cursors }) => {
+  const { client, commands } = stubClient();
+  for (const page of pages) commands.mockResolvedValueOnce({ ...page, truncated: false });
+  const app = await mount(scope, () => client);
+  await act(async () => { app.state().openCommands(); });
+  expect(commands.mock.calls).toEqual([[scope.projectId], ...cursors.map(cursor => [scope.projectId, cursor])]);
+  expect(app.state()).toMatchObject({ commands: [], commandsStatus: 'error', commandsTruncated: false });
+});
+
+test.each([
+  { title: '换项目', target: otherProject, expired: false },
+  { title: '换请求代次', target: { ...scope, version: 1 }, expired: true },
+])('命令续页在$title 后失效，不追加也不重启', async ({ target, expired }) => {
+  const { client, commands } = stubClient();
+  const old = Promise.withResolvers<Result<'listProjectCommands'>>();
+  commands.mockResolvedValueOnce({ commands: [command('old-first')], truncated: false, next_cursor: nextCursor })
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce({ commands: [command('fresh')], truncated: false });
+  const app = await mount(scope, () => client);
+  await act(async () => { app.state().openCommands(); });
+  const selectionSeq = app.state().selectionSeq;
+  await app.select(target);
+  expect(app.state().selectionSeq).toBeGreaterThan(selectionSeq);
+  expect(app.state()).toMatchObject({ commands: [], commandsStatus: 'idle', commandsTruncated: false });
+  await act(async () => {
+    app.state().openCommands();
+    if (expired) old.reject(new ControlResponseError('invalid_cursor', 'expired cursor'));
+    else old.resolve({ commands: [command('old-next')], truncated: true, next_cursor: secondCommandCursor });
+  });
+  expect(commands.mock.calls).toEqual([[scope.projectId], [scope.projectId, nextCursor], [target.projectId]]);
+  expect(app.state()).toMatchObject({ commands: [command('fresh')], commandsStatus: 'ready', commandsTruncated: false });
+});
+
 test("retries a failed model continuation without losing rows and retries commands independently", async () => {
   const { client, models, commands } = stubClient();
   models.mockResolvedValueOnce({ items: [model("base")], next_cursor: nextCursor })
@@ -277,8 +398,9 @@ test("drops late launch, command and continuation replies after switching A to B
   await act(async () => {
     launch.resolve({ has_commands: false, default_model: model("obsolete") });
     page.resolve({ items: [model("obsolete")] });
-    commandList.resolve({ commands: [{ name: "obsolete", source: "skill" }], truncated: true });
+    commandList.resolve({ commands: [{ name: "obsolete", source: "skill" }], truncated: true, next_cursor: nextCursor });
   });
+  expect(commands).toHaveBeenCalledExactlyOnceWith(scope.projectId);
   expect(inspect.mock.calls).toEqual([[scope.projectId], [otherProject.projectId], [scope.projectId]]);
   expect(app.state()).toMatchObject({
     launch: { default_model: model("fresh") }, launchStatus: "ready", models: [], modelsStatus: "idle", modelsHasMore: false,

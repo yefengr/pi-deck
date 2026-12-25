@@ -11,6 +11,8 @@ import {
   idSchema,
   MAX_ARRAY_ITEMS,
   MAX_COMMANDS,
+  MODEL_LIST_LIMIT,
+  listedModelSchema,
   MAX_FRAGMENT_BYTES,
   MAX_TOOL_DETAILS_BYTES,
   LEGACY_SESSION_SYNC_LIMIT,
@@ -25,6 +27,7 @@ import {
   timelineEventFragmentSchema,
   timelinePartialSchema,
   thinkingLevelSchema,
+  thinkingLevelsSchema,
   MAX_QUEUED_MESSAGES,
   timestampSchema,
   userBlockSchema,
@@ -79,10 +82,8 @@ const fileChannelRequest = { ...protocol, channel_id: channelIdSchema, session_i
 const fileResponse = { ...directResponse, in_reply_to: idSchema, session_id: idSchema };
 const safeOffsetSchema = z.number().int().nonnegative().finite().max(Number.MAX_SAFE_INTEGER);
 
-export const MODEL_THINKING_LEVELS_CAPABILITY = 1;
-const modelThinkingLevelsCapability = { model_thinking_levels: z.literal(MODEL_THINKING_LEVELS_CAPABILITY).optional() };
-const availableThinkingLevels = { available_thinking_levels: z.array(thinkingLevelSchema).max(thinkingLevelSchema.options.length)
-  .refine((levels) => levels.length === new Set(levels).size, "Thinking levels must be unique").optional() };
+const modelTarget = { provider: idSchema, model_id: idSchema };
+const currentThinkingLevels = { available_thinking_levels: thinkingLevelsSchema.optional() };
 
 export const sessionHelloFrameSchema = strictObject({ ...protocol, type: z.literal("session_hello"), id: idSchema, channel_id: channelIdSchema, tool_details: z.literal(TOOL_DETAILS_CAPABILITY).optional() });
 export const extensionInfoRequestFrameSchema = strictObject({ ...protocol, type: z.literal("extension_info_request"), id: idSchema, ...channelRequest });
@@ -100,7 +101,7 @@ export const userMessageFrameSchema = strictObject({ ...protocol, type: z.litera
 export const userMessageStatusRequestFrameSchema = strictObject({ ...protocol, type: z.literal("user_message_status_request"), id: idSchema, ...channelRequest, client_request_id: idSchema });
 export const userMessageObservedFrameSchema = strictObject({ ...protocol, type: z.literal("user_message_observed"), id: idSchema, ...channelRequest, client_request_id: idSchema, message_id: idSchema, status: z.literal("committed") });
 export const sessionSyncFrameSchema = strictObject({ ...protocol, type: z.literal("session_sync"), id: idSchema, ...channelRequest, before: eventSequenceSchema.nullable(), limit: z.number().int().min(1).finite().max(MAX_SESSION_SYNC_LIMIT).default(LEGACY_SESSION_SYNC_LIMIT) });
-export const pingFrameSchema = strictObject({ ...protocol, type: z.literal("ping"), id: idSchema, ...channelRequest, ...modelThinkingLevelsCapability });
+export const pingFrameSchema = strictObject({ ...protocol, type: z.literal("ping"), id: idSchema, ...channelRequest });
 export const cancelFrameSchema = strictObject({ ...protocol, type: z.literal("cancel"), id: idSchema, ...channelRequest, group_id: idSchema.optional() });
 export const sessionCompactFrameSchema = strictObject({ ...protocol, type: z.literal("session_compact"), id: idSchema, ...channelRequest, instructions: compactInstructionsSchema.optional() });
 export const sessionNameSetFrameSchema = strictObject({ ...channelRequest, type: z.literal("session_name_set"), id: idSchema,
@@ -109,9 +110,9 @@ export const sessionReloadFrameSchema = strictObject({ ...channelRequest, type: 
 export const sessionMessageWithdrawFrameSchema = strictObject({ ...channelRequest, type: z.literal("session_message_withdraw"), id: idSchema, message_id: idSchema });
 export const SESSION_RELOAD_BUSY = "session_reload_busy";
 export const SESSION_RELOAD_FAILED = "session_reload_failed";
-export const modelSetFrameSchema = strictObject({ ...protocol, type: z.literal("model_set"), id: idSchema, ...channelRequest, provider: idSchema, model_id: idSchema, ...modelThinkingLevelsCapability });
-export const thinkingSetFrameSchema = strictObject({ ...protocol, type: z.literal("thinking_set"), id: idSchema, ...channelRequest, level: thinkingLevelSchema });
-export const listModelsFrameSchema = strictObject({ ...protocol, type: z.literal("list_models"), id: idSchema, ...channelRequest, ...modelThinkingLevelsCapability });
+export const modelSetFrameSchema = strictObject({ ...protocol, type: z.literal("model_set"), id: idSchema, ...channelRequest, ...modelTarget });
+export const thinkingSetFrameSchema = strictObject({ ...protocol, type: z.literal("thinking_set"), id: idSchema, ...channelRequest, ...modelTarget, level: thinkingLevelSchema });
+export const listModelsFrameSchema = strictObject({ ...protocol, type: z.literal("list_models"), id: idSchema, ...channelRequest });
 export const listCommandsFrameSchema = strictObject({ ...channelRequest, type: z.literal("list_commands"), id: idSchema });
 export const queuedMessageSetFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_set"), id: idSchema, ...channelRequest, text: textSchema, images: z.array(wireImageSchema).max(1).optional() });
 export const queuedMessageClearFrameSchema = strictObject({ ...protocol, type: z.literal("queued_message_clear"), id: idSchema, ...channelRequest, target_id: idSchema });
@@ -200,7 +201,7 @@ export const protocolErrorFrameSchema = z.union([
   strictObject(protocolErrorFields),
 ]);
 export const resetFrameSchema = strictObject({ ...directResponse, type: z.literal("reset"), session_id: idSchema, leaf_id: leafIdSchema, reason: z.enum(["branch_changed", "session_replaced", "conflict", "invalid_cursor"]) });
-export const pongFrameSchema = strictObject({ ...directResponse, type: z.literal("pong"), in_reply_to: idSchema, ...modelThinkingLevelsCapability });
+export const pongFrameSchema = strictObject({ ...directResponse, type: z.literal("pong"), in_reply_to: idSchema });
 export const cancelledFrameSchema = strictObject({ ...directResponse, type: z.literal("cancelled"), in_reply_to: idSchema });
 const actionOkBase = { ...directResponse, type: z.literal("action_ok"), in_reply_to: idSchema };
 const messageWithdrawOkBase = { ...actionOkBase, action: z.literal("session_message_withdraw"), session_id: idSchema, message_id: idSchema };
@@ -211,7 +212,7 @@ export const sessionMessageWithdrawOkFrameSchema = z.discriminatedUnion("phase",
 ]);
 export const actionOkFrameSchema = z.discriminatedUnion("action", [
   strictObject({...actionOkBase, action:z.literal("provider_select"),provider_binding:providerBindingSchema}),
-  strictObject({ ...actionOkBase, action: z.literal("model_set"), provider_binding:providerBindingSchema.optional(), model: wireModelSchema, thinking_level: thinkingLevelSchema, ...availableThinkingLevels }),
+  strictObject({ ...actionOkBase, action: z.literal("model_set"), provider_binding:providerBindingSchema.optional(), model: wireModelSchema, thinking_level: thinkingLevelSchema, ...currentThinkingLevels }),
   strictObject({ ...actionOkBase, action: z.literal("thinking_set"), thinking_level: thinkingLevelSchema }),
   strictObject({ ...actionOkBase, action: z.literal("session_compact"), phase: z.enum(["accepted", "completed", "cancelled"]) }),
   strictObject({ ...actionOkBase, action: z.literal("session_name_set"), session_id: idSchema, session_name: displayNameSchema }),
@@ -233,7 +234,9 @@ export const retryCancelResultFrameSchema = strictObject({ ...retryResponse, typ
   retry_id: idSchema, result: z.enum(["accepted", "not_waiting", "forbidden"]) });
 export const compactionActivityFrameSchema = strictObject({ ...ownerBroadcast, type: z.literal("compaction_activity"), status: z.enum(["running", "completed", "failed", "cancelled"]), reason: z.enum(["manual", "threshold", "overflow"]) });
 export const actionErrorFrameSchema = strictObject({ ...directResponse, type: z.literal("action_error"), in_reply_to: idSchema, action: actionNameSchema, error: textSchema.min(1) });
-export const modelsListFrameSchema = strictObject({ ...directResponse, type: z.literal("models_list"), in_reply_to: idSchema, models: z.array(wireModelSchema).max(MAX_ARRAY_ITEMS), current: wireModelSchema.optional(), provider_binding:providerBindingSchema.optional(), thinking_level: thinkingLevelSchema, ...availableThinkingLevels });
+export const modelsListFrameSchema = strictObject({ ...directResponse, type: z.literal("models_list"), in_reply_to: idSchema,
+  models: z.array(listedModelSchema).max(MODEL_LIST_LIMIT), truncated: z.boolean(), current: wireModelSchema.optional(),
+  provider_binding: providerBindingSchema.optional(), thinking_level: thinkingLevelSchema, ...currentThinkingLevels });
 export const commandsListFrameSchema = strictObject({ ...directResponse, type: z.literal("commands_list"), in_reply_to: idSchema, commands: z.array(wireCommandSchema).max(MAX_COMMANDS), truncated: z.boolean() });
 export const queuedMessageItemSchema = strictObject({
   id: idSchema, sender_ref: idSchema, client_request_id: idSchema.optional(), created_at: timestampSchema,

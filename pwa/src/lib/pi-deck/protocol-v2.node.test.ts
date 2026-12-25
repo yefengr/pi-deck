@@ -115,7 +115,7 @@ test("accepts the closed client catalog, including queue and approval frames", (
     { ...version, type: "cancel", id: "X1", ...channel, group_id: "GR1" },
     { ...version, type: "session_compact", id: "N2", ...channel },
     { ...version, type: "model_set", id: "N3", ...channel, provider: "openai", model_id: "model" },
-    { ...version, type: "thinking_set", id: "N4", ...channel, level: "high" },
+    { ...version, type: "thinking_set", id: "N4", ...channel, provider: "openai", model_id: "model", level: "high" },
     { ...version, type: "list_models", id: "N5", ...channel },
     { ...version, type: "queued_message_set", id: "N6", ...channel, text: "later", images: [{ data: "abc", mime: "image/png" }] },
     { ...version, type: "queued_message_clear", id: "N7", ...channel, target_id: "Q1" },
@@ -161,7 +161,7 @@ test("accepts server frames while rejecting old wrappers and direction drift", (
     { ...version, type: "cancelled", ...direct, in_reply_to: "X1" },
     { ...version, type: "action_ok", ...direct, in_reply_to: "N1", action: "session_reload", session_id: "S1", phase: "completed" },
     { ...version, type: "action_error", ...direct, in_reply_to: "N2", action: "session_compact", error: "busy" },
-    { ...version, type: "models_list", ...direct, in_reply_to: "N5", models: [], thinking_level: "off" },
+    { ...version, type: "models_list", ...direct, in_reply_to: "N5", models: [], truncated: false, thinking_level: "off" },
     { ...version, type: "queued_message_state", ...session, snapshot_id: "1", chunk_index: 0, final: true, items: [{ id: "Q1", text: "queued image", sender_ref: "sender", attachment_count: 1, editable: true, insertable: false, created_at: 1 }] },
     { ...version, type: "bye", ...session, reason: "shutdown" },
   ];
@@ -191,6 +191,34 @@ test("accepts server frames while rejecting old wrappers and direction drift", (
   }), "schema");
   expectCode(() => decodeServerFrameV2({ ...ready, extra: true }), "schema");
   expectCode(() => decodeServerFrameV2({ ...version, type: "cancelled", ...direct, in_reply_to: "X1", target_id: "R1" }), "schema");
+});
+
+test("keeps thinking capabilities on catalog entries and scoped replies, not ordinary models", () => {
+  const model = { provider: "fixture", id: "atlas", name: "Atlas", context_window: 4096, reasoning: true, vision: false };
+  const candidate = { ...model, available_thinking_levels: ["off", "high"] };
+  const reply = { ...version, ...direct, in_reply_to: "model-request", thinking_level: "off" };
+  const list = { ...reply, type: "models_list", models: [candidate], truncated: true, current: model, available_thinking_levels: ["off", "high"] };
+  expect(decodeServerFrameV2(list)).toEqual(list);
+  expectCode(() => decodeServerFrameV2({ ...list, truncated: undefined }), "schema");
+  expectCode(() => decodeServerFrameV2({ ...list, models: [model] }), "schema");
+  expectCode(() => decodeServerFrameV2({ ...list, models: [{ ...candidate, available_thinking_levels: ["high", "high"] }] }), "schema");
+  expectCode(() => decodeServerFrameV2({ ...list, current: candidate }), "schema");
+
+  const changed = { ...reply, type: "action_ok", action: "model_set", model, available_thinking_levels: ["off", "high"] };
+  expect(decodeServerFrameV2(changed)).toEqual(changed);
+  expectCode(() => decodeServerFrameV2({ ...changed, model: candidate }), "schema");
+});
+
+test("requires the selected model identity on thinking writes and rejects removed probes", () => {
+  const request = { ...version, ...channel, id: "model-request" };
+  const thinking = { ...request, type: "thinking_set", provider: "fixture", model_id: "atlas", level: "high" };
+  expect(decodeClientFrameV2(thinking)).toEqual(thinking);
+  expectCode(() => decodeClientFrameV2({ ...thinking, provider: undefined }), "schema");
+  expectCode(() => decodeClientFrameV2({ ...thinking, model_id: undefined }), "schema");
+  for (const fields of [{ type: "ping" }, { type: "list_models" }, { type: "model_set", provider: "fixture", model_id: "atlas" }]) {
+    expectCode(() => decodeClientFrameV2({ ...request, ...fields, model_thinking_levels: 1 }), "schema");
+  }
+  expectCode(() => decodeServerFrameV2({ ...version, ...direct, in_reply_to: request.id, type: "pong", model_thinking_levels: 1 }), "schema");
 });
 
 test("validates fragments and history chunk overlap/final rules", () => {

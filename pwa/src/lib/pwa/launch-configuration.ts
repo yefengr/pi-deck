@@ -1,5 +1,5 @@
 import type { LaunchWireModel, StartModelOptions } from "@pi-deck/protocol/control";
-import { MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import type { ClientFrame, ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import type { TimelineScope } from "./timeline-runtime";
 
@@ -19,7 +19,7 @@ export function sameLaunchModel(left: WireModel | null | undefined, right: WireM
 
 export function launchConfigFrame(scope: TimelineScope, id: string): ClientFrame {
   return { protocol_version: 2, type: "list_models", id, channel_id: scope.channelId, session_id: scope.sessionId,
-    leaf_id: scope.leafId, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY };
+    leaf_id: scope.leafId };
 }
 
 export function confirmedLaunchConfig(configuration: LaunchConfiguration, frame: ServerFrame,

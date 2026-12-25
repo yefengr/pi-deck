@@ -185,7 +185,7 @@ test('真实 Host 在运行或排队时拒绝重载，重载期间跨 Owner 拒�
     assert.equal((await second.call('session_compact', { leaf_id: end.leaf_id })).type, 'action_error');
     assert.equal((await second.call('list_commands', { leaf_id: end.leaf_id })).message, SESSION_RELOAD_BUSY);
     assert.equal((await second.call('model_set', { leaf_id: end.leaf_id, provider: 'fixture', model_id: 'synthetic-2' })).message, SESSION_RELOAD_BUSY);
-    assert.equal((await second.call('thinking_set', { leaf_id: end.leaf_id, level: 'off' })).message, SESSION_RELOAD_BUSY);
+    assert.equal((await second.call('thinking_set', { leaf_id: end.leaf_id, provider: 'fixture', model_id: 'synthetic-1', level: 'off' })).message, SESSION_RELOAD_BUSY);
     assert.equal((await second.call('session_name_set', { leaf_id: end.leaf_id, session_name: 'not written' })).message, SESSION_RELOAD_BUSY);
     assert.equal((await second.call('ping', { leaf_id: end.leaf_id })).type, 'pong');
     const sync = second.request('session_sync', { leaf_id: end.leaf_id, before: null });

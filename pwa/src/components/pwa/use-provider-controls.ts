@@ -95,7 +95,9 @@ export function useProviderControls({ scope, project, client, model, binding, li
     }
   }
   async function select(selection: ProviderSelection) {
+    if (active.current !== target) throw new Error(unavailable);
     const actual = await apply(selection);
+    if (active.current !== target) return;
     const group = snapshot?.groups.find((item) => item.id === selection.groupId);
     const name = actual?.groupName ?? group?.name;
     const channel = routeDisplay(group, snapshot, model, en, actual).label;

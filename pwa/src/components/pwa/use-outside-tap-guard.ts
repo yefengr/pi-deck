@@ -64,6 +64,8 @@ export function useOutsideTapGuard(): void {
       if (top) pointerDownOverlays.add(event);
       if (event.pointerType !== "touch" || !event.isPrimary || !(event.target instanceof Element)) return;
       if (!top || allowedTarget(top, event.target)) return;
+      // 命令详情在内嵌面板上方，遮罩和内容都交给 Modal 处理。
+      if (top.matches(INLINE_PANEL) && event.target.closest(".pwa-skill-modal")) return;
       armed = true;
       swallowed.add(event);
       if (top.matches(INLINE_PANEL)) top.dispatchEvent(new CustomEvent(COMPOSER_INLINE_DISMISS_EVENT, { bubbles: true }));

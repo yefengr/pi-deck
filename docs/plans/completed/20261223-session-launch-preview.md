@@ -2,7 +2,7 @@
 
 > 确认日期：2026-12-23 · 核对基线：`7705501` · 视觉定稿：方案 A（长名称单行省略）
 >
-> 本文是 [W36 最近确认状态](../active/20261223-session-interaction-adjustments.md#w36-最后确认信息)的独立后续方案，安排在 [W37 恢复发送](../active/20261223-session-interaction-adjustments.md#w37-恢复发送交接)前交付。项目排期和状态以 [ROADMAP](../../ROADMAP.md) 为准。Host 与 PWA 需配套发布。
+> 本文是 [W36 最近确认状态](20261223-session-interaction-adjustments.md#w36-最后确认信息)的独立后续方案，安排在 [W37 恢复发送](20261223-session-interaction-adjustments.md#w37-恢复发送交接)前交付。项目排期和状态以 [ROADMAP](../../ROADMAP.md) 为准。Host 与 PWA 需配套发布。
 
 ## 1. 用户应该看到什么
 

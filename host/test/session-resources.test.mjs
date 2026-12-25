@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
@@ -14,8 +15,9 @@ function inner(packet) {
   return packet.type === 'route' && packet.purpose === 'session' ? decodeServerFrameV2(Buffer.from(packet.ct, 'base64')) : null;
 }
 
-async function world(t) {
+async function world(t, seed) {
   const f = await fixture(t);
+  seed?.(f);
   const project = await f.cli('project', 'add', f.project);
   await f.host();
   await eventually(async () => (await f.cli('status')).relay_online);
@@ -72,6 +74,40 @@ async function upload(owner, f, slot, scope, bytes, { uploadId = randomUUID(), f
   assert.equal(typeof finished.attachment.attachment_id, 'string');
   return { uploadId, attachmentId: finished.attachment.attachment_id, sha256 };
 }
+
+test('裸技能配附件由 SDK 展开，实时和历史只展示原调用与文件名', async (t) => {
+  const { f, owner, slot } = await world(t, ({ agentDir }) => {
+    const dir = join(agentDir, 'skills', 'inspect-file');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: inspect-file\ndescription: 检查附件\n---\nprivate fixture skill body');
+  });
+  const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
+  const caps = await session(owner, f, slot, sessionFrame(slot, 'attachment_capabilities_request', { leaf_id: ready.leaf_id }));
+  const sent = await upload(owner, f, slot, caps.upload_scope, PNG);
+  const text = '/skill:inspect-file';
+  const request = sessionFrame(slot, 'user_message', {
+    leaf_id: ready.leaf_id, text, client_request_id: randomUUID(), attachment_ids: [sent.attachmentId],
+  });
+  assert.equal((await session(owner, f, slot, request)).status, 'received');
+  const committed = inner(await owner.next((packet) => inner(packet)?.in_reply_to === request.id, 8000));
+  assert.equal(committed.status, 'committed');
+  const event = async (kind) => inner(await owner.next((packet) => {
+    const frame = inner(packet);
+    return frame?.type === 'timeline_event' && frame.event.group_id === committed.group_id && frame.event.kind === kind;
+  }, 8000));
+  const live = (await event('user')).event;
+  const end = await event('run_end');
+  assert.equal(live.skill_ref, true);
+  assert.deepEqual(live.blocks, [{ type: 'text', text: `${text}\n${PNG_NAME}` }]);
+  const events = await readHistory(owner, f, slot, end.leaf_id);
+  const restored = events.find((item) => item.event_id === committed.message_id);
+  assert.deepEqual(restored.blocks, live.blocks);
+  assert.equal(restored.skill_ref, true);
+  assert.doesNotMatch(JSON.stringify(events), /private fixture skill body|SKILL\.md|"path"/);
+  assert.equal(f.inputs.length, 1);
+  assert.match(f.inputs[0].text, /private fixture skill body/);
+  assert.ok(f.inputs[0].text.includes(PNG_NAME));
+});
 
 test('附件经上传、发送、历史与原件下载保持同一内容且不暴露源路径', async (t) => {
   const { f, owner, generation, slot } = await world(t);

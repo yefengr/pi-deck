@@ -53,6 +53,242 @@ function setup(ready: (message: AttachmentReadyMessage) => SubmitOutcome = () =>
   return { composer, onReady, onChange, clients, client: clients[0] };
 }
 
+describe("attachments held for online configuration", () => {
+  function config(clientRequestId = "configured-message") {
+    return { ...context, clientRequestId, onUnsubmitted: vi.fn(), settleText: vi.fn(), restoreText: vi.fn(() => true) };
+  }
+
+  test("holds originals without starting and only releases the exact parked batch once", async () => {
+    const { composer, client, onReady } = setup();
+    const input = config();
+    const original = file("waiting");
+    composer.addFiles([original]);
+    const [id] = composer.previewItemIds();
+    const alternate = { ...scope, channelId: "other" };
+    expect(composer.holdForConfiguration(alternate, "previous", input)).toBe(false);
+    expect(composer.holdForConfiguration(scope, "previous", input)).toBe(true);
+    const revision = composer.revisionForScope(scope);
+    expect(composer.holdForConfiguration(scope, "duplicate", config("second"))).toBe(false);
+    expect(composer.start("duplicate", context)).toBe(false);
+    expect(composer.addFiles([file("replacement")])).toBe("unsupported");
+    composer.remove(id);
+    composer.retry(id);
+    expect(composer.revisionForScope(scope)).toBe(revision);
+    expect(composer.snapshot()).toMatchObject({ active: true, items: [{ id, status: "draft" }],
+      sending: { id: input.clientRequestId, waitingForConfiguration: true } });
+    expect(composer.releaseConfiguration(alternate, input.clientRequestId)).toBe("failed");
+    expect(composer.releaseConfiguration(scope, "wrong-id")).toBe("failed");
+    expect(composer.park(scope)).toBe(true);
+    composer.disconnect();
+    composer.connect({ ...scope, sessionId: "next" }, () => true);
+    composer.addFiles([file("next session")]);
+    const next = composer.snapshot();
+    for (const status of ["checking", "unknown"] as const) {
+      client.changed({ status });
+      expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("checking");
+    }
+    client.changed({ status: "supported", uploadScope: "lease" });
+    expect(client.jobs.size).toBe(0);
+    expect(onReady).not.toHaveBeenCalled();
+    const advanced = { ...scope, leafId: "advanced" };
+    expect(composer.releaseConfiguration(advanced, input.clientRequestId)).toBe("started");
+    expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("failed");
+    expect(composer.snapshot()).toEqual(next);
+    const upload = client.job("waiting");
+    expect(upload.file).toBe(original);
+    composer.connect(advanced, () => true);
+    expect(client.job("waiting")).toBe(upload);
+    expect(composer.snapshot().sending?.waitingForConfiguration).toBeUndefined();
+    await client.fail("waiting");
+    expect(input.onUnsubmitted).not.toHaveBeenCalled();
+    composer.retry(id);
+    await client.finish("waiting");
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientRequestId: input.clientRequestId,
+      text: "previous", attachments: [descriptor("waiting")] }));
+    expect(input.settleText).toHaveBeenCalledTimes(1);
+    expect(input.restoreText).not.toHaveBeenCalled();
+    expect(composer.isolate(scope, input.clientRequestId)).toBe(false);
+  });
+
+  test.each(["handled", "not-handled", "throw"] as const)("descriptor-only release can synchronously settle (%s)", outcome => {
+    const { composer, client, onReady } = setup(() => {
+      if (outcome === "throw") throw new Error("prepare failed");
+      return outcome;
+    });
+    const input = config();
+    composer.restoreAttachments([descriptor("withdrawn")]);
+    expect(composer.holdForConfiguration(scope, "parked", input)).toBe(true);
+    expect(composer.park(scope)).toBe(true);
+    composer.connect({ ...scope, sessionId: "unrelated" }, () => true);
+    input.onUnsubmitted.mockImplementation(() => {
+      expect(composer.snapshotFor(scope)?.active).toBe(false);
+      expect(composer.canRestoreIsolated(scope, input.clientRequestId)).toBe(true);
+    });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("started");
+    expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("failed");
+    expect(client.jobs.size).toBe(0);
+    expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attachments: [descriptor("withdrawn")], uploadScope: "lease" }));
+    expect(composer.snapshotFor(scope)).toMatchObject({ active: false, items: [] });
+    if (outcome === "handled") {
+      expect(input.settleText).toHaveBeenCalledTimes(1);
+      expect(input.onUnsubmitted).not.toHaveBeenCalled();
+      expect(composer.restoreIsolated(scope, input.clientRequestId)).toBe(false);
+    } else {
+      expect(input.onUnsubmitted).toHaveBeenCalledTimes(1);
+      expect(input.settleText).not.toHaveBeenCalled();
+      expect(composer.restoreIsolated(scope, input.clientRequestId)).toBe(true);
+      expect(composer.snapshotFor(scope)?.items[0].attachment).toEqual(descriptor("withdrawn"));
+    }
+    expect(input.restoreText).not.toHaveBeenCalled();
+  });
+
+  test.each(["handled", "not-handled"] as const)("a disconnect inside synchronous handoff follows the submission outcome (%s)", async outcome => {
+    const { composer, client } = setup(() => {
+      expect(client.release).toHaveBeenCalledTimes(1);
+      composer.disconnect();
+      return outcome;
+    });
+    const input = config();
+    composer.addFiles([file("uploaded")]);
+    composer.holdForConfiguration(scope, "previous", input);
+    expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("started");
+    await client.finish("uploaded");
+    expect(composer.snapshot()).toMatchObject({ active: false, items: [] });
+    if (outcome === "handled") {
+      expect(input.settleText).toHaveBeenCalledTimes(1);
+      expect(input.onUnsubmitted).not.toHaveBeenCalled();
+      expect(composer.canRestoreIsolated(scope, input.clientRequestId)).toBe(false);
+    } else {
+      expect(input.onUnsubmitted).toHaveBeenCalledTimes(1);
+      expect(input.settleText).not.toHaveBeenCalled();
+      expect(composer.canRestoreIsolated(scope, input.clientRequestId)).toBe(true);
+    }
+  });
+
+  test("the same Owner can recover a descriptor on a new channel only with a currently verified matching lease", () => {
+    const { composer, client, onReady } = setup();
+    const input = config();
+    composer.restoreAttachments([descriptor("remote")]);
+    composer.holdForConfiguration(scope, "previous", input);
+    composer.isolate(scope, input.clientRequestId);
+    composer.disconnect();
+    const replacement = { ...scope, channelId: "replacement" };
+    expect(composer.canRestoreIsolated(replacement, input.clientRequestId)).toBe(false);
+    client.checking = true;
+    composer.connect(replacement, () => true);
+    expect(composer.restoreIsolated(replacement, input.clientRequestId)).toBe(false);
+    client.changed({ status: "supported", uploadScope: "different" });
+    expect(composer.restoreIsolated(replacement, input.clientRequestId)).toBe(false);
+    client.changed({ status: "supported", uploadScope: "lease" });
+    expect(composer.restoreIsolated(replacement, input.clientRequestId)).toBe(true);
+    expect(composer.snapshot()).toMatchObject({ active: false, items: [{ attachment: descriptor("remote"), status: "draft" }] });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(client.jobs.size).toBe(0);
+  });
+
+  test("explicit isolation aborts released uploads and restores originals only into an empty scoped draft", async () => {
+    const { composer, client, onReady, clients } = setup();
+    const input = config();
+    const originals = [file("completed"), file("incomplete")];
+    composer.addFiles(originals);
+    const ids = composer.previewItemIds();
+    expect(composer.holdForConfiguration(scope, "previous", input)).toBe(true);
+    expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("started");
+    await client.finish("completed");
+    const stale = client.job("incomplete");
+    const revision = composer.revisionForScope(scope);
+    expect(composer.isolate({ ...scope, channelId: "wrong" }, input.clientRequestId)).toBe(false);
+    expect(composer.isolate(scope, input.clientRequestId)).toBe(true);
+    expect(composer.isolate(scope, input.clientRequestId)).toBe(false);
+    expect(stale.signal?.aborted).toBe(true);
+    expect(composer.revisionForScope(scope)).toBe(revision);
+    expect(composer.snapshot().items).toEqual([]);
+    expect(composer.previewItemIds()).toEqual(ids);
+    expect(composer.hasOtherFiles(scope, [])).toBe(false);
+    expect(client.cancelAttachment).not.toHaveBeenCalled();
+    expect(input.onUnsubmitted).not.toHaveBeenCalled();
+    composer.addFiles([file("M2")]);
+    expect(composer.canRestoreIsolated(scope, input.clientRequestId)).toBe(false);
+    expect(composer.restoreIsolated(scope, input.clientRequestId)).toBe(false);
+    composer.remove(composer.snapshot().items[0].id);
+    composer.disconnect();
+    composer.selectLocal(scope);
+    expect(composer.canRestoreIsolated({ ...scope, selfSenderRef: "other" }, input.clientRequestId)).toBe(false);
+    expect(composer.restoreIsolated(scope, input.clientRequestId)).toBe(true);
+    expect(composer.restoreIsolated(scope, input.clientRequestId)).toBe(false);
+    expect(composer.snapshot()).toMatchObject({ active: false, items: ids.map(id => ({ id, status: "draft" })) });
+    await client.finish("incomplete");
+    expect(onReady).not.toHaveBeenCalled();
+    composer.connect({ ...scope, runtimeInstanceId: "new", channelId: "new" }, () => true);
+    expect(composer.start("explicit new send", context)).toBe(true);
+    expect([...clients[1].jobs.values()].map(job => job.file)).toEqual(originals);
+    expect(clients[1].job("completed").file).toBe(originals[0]);
+    expect(clients[1].job("incomplete").file).toBe(originals[1]);
+  });
+
+  test.each(["disconnect", "background-close", "replace-channel", "new-lease", "unsupported", "invalid_scope"] as const)(
+    "%s isolates instead of resuming the configuration send", async mode => {
+      const { composer, client, onReady } = setup();
+      const input = config();
+      composer.addFiles([file("old")]);
+      const [id] = composer.previewItemIds();
+      expect(composer.holdForConfiguration(scope, "previous", input)).toBe(true);
+      const waiting = mode === "unsupported" || mode === "new-lease";
+      if (!waiting) expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("started");
+      input.onUnsubmitted.mockImplementation(() => {
+        expect(composer.canRestoreIsolated(scope, input.clientRequestId)).toBe(true);
+        expect(composer.previewItemIds()).toContain(id);
+      });
+      if (mode === "disconnect") composer.disconnect();
+      if (mode === "background-close") { composer.park(scope); composer.disconnectBackground(scope); }
+      if (mode === "replace-channel") composer.connect({ ...scope, channelId: "new" }, () => true);
+      if (mode === "new-lease") client.changed({ status: "supported", uploadScope: "new" });
+      if (mode === "unsupported") client.changed({ status: "unsupported" });
+      if (mode === "invalid_scope") await client.fail("old", "invalid_scope");
+      expect(composer.releaseConfiguration(scope, input.clientRequestId)).toBe("failed");
+      if (!waiting) {
+        expect(client.job("old").signal?.aborted).toBe(true);
+        await client.finish("old");
+      } else expect(client.jobs.size).toBe(0);
+      expect(input.onUnsubmitted).toHaveBeenCalledTimes(1);
+      composer.connect({ ...scope, channelId: "reconnect" }, () => true);
+      expect(onReady).not.toHaveBeenCalled();
+      expect(input.settleText).not.toHaveBeenCalled();
+      expect(input.restoreText).not.toHaveBeenCalled();
+      expect(composer.snapshot()).toMatchObject({ active: false, items: [] });
+    });
+
+  test.each(["owner", "revoke"] as const)("%s change clears retained originals and pending callbacks only for that identity", async mode => {
+    const { composer, client, onReady } = setup();
+    const input = config();
+    const next = config("second");
+    composer.addFiles([file("isolated")]);
+    expect(composer.holdForConfiguration(scope, "first", input)).toBe(true);
+    expect(composer.isolate(scope, input.clientRequestId)).toBe(true);
+    composer.addFiles([file("pending")]);
+    expect(composer.holdForConfiguration(scope, "second", next)).toBe(true);
+    expect(composer.releaseConfiguration(scope, next.clientRequestId)).toBe("started");
+    composer.park(scope);
+    composer.selectLocal({ ...scope, deviceId: "another computer" });
+    composer.addFiles([file("keep")]);
+    const [keep] = composer.snapshot().items;
+    if (mode === "owner") composer.connect({ ...scope, selfSenderRef: "new-owner" }, () => true);
+    else {
+      vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem: vi.fn() } });
+      await clearStoredDeviceDrafts(scope.deviceId);
+    }
+    expect(composer.previewItemIds()).toEqual([keep.id]);
+    expect(composer.canRestoreIsolated(scope, input.clientRequestId)).toBe(false);
+    expect(composer.restoreIsolated(scope, next.clientRequestId)).toBe(false);
+    expect(client.job("pending").signal?.aborted).toBe(true);
+    await client.finish("pending");
+    expect(onReady).not.toHaveBeenCalled();
+    expect(input.onUnsubmitted).not.toHaveBeenCalled();
+    expect(next.onUnsubmitted).not.toHaveBeenCalled();
+  });
+});
+
 describe("session attachment message intent", () => {
   test("cold import permits partial removal and retry but rollback only owns the original items", async () => {
     const { composer, client, onReady } = setup();

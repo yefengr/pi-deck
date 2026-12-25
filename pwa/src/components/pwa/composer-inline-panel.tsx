@@ -1,4 +1,5 @@
 import { createContext, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { showScrollHint } from "@/lib/ui/scroll-indicator";
 import { hasKeyboardOverlay, ignoreShortcutEvent } from "@/lib/pwa/keyboard-shortcuts";
 import { pwaContentEasing, pwaMotionShiftDisabled, usePwaMotionDuration } from "./use-pwa-motion";
 import { COMPOSER_INLINE_DISMISS_EVENT } from "./use-outside-tap-guard";
@@ -45,7 +46,7 @@ export function composerViewportBounds(card: HTMLElement) {
 }
 
 /** 所有锚点都用绘制坐标；卡片中的临时高度先扣掉，固定装饰只在此扣一次。 */
-export function composerPanelAvailableHeight(card: HTMLElement): number {
+export function composerPanelAvailableHeight(card: HTMLElement, openingList = false): number {
   const { top, bottom } = composerViewportBounds(card);
   const rect = card.getBoundingClientRect();
   const slot = card.querySelector<HTMLElement>(".pwa-composer-panel-slot");
@@ -77,7 +78,9 @@ export function composerPanelAvailableHeight(card: HTMLElement): number {
   const scroll = panel?.querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll");
   // 滚区内留白包含在 border-box 限高中，不再当作外层装饰重复扣除。
   const scrollPadding = scroll ? number(getComputedStyle(scroll), "padding-bottom") : number(style, "--pwa-space-xs");
-  return available >= hitTarget + scrollPadding ? available : 0;
+  const header = scroll?.querySelector<HTMLElement>(".pwa-command-subview-header");
+  const headerHeight = openingList ? hitTarget : header?.getBoundingClientRect().height ?? 0;
+  return available >= headerHeight + hitTarget + scrollPadding ? available : 0;
 }
 
 /** 聚焦只滚自己的滚区，不让裁切层或主工作区被浏览器连带滚动。 */
@@ -86,8 +89,7 @@ export function focusComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
   revealComposerPanelItem(scroll, item);
 }
 
-function revealComposerPanelItem(panel: HTMLElement, item: HTMLElement) {
-  const scroll = item.closest<HTMLElement>(".pwa-composer-model-options") ?? panel;
+function revealComposerPanelItem(scroll: HTMLElement, item: HTMLElement) {
   const bounds = scroll.getBoundingClientRect();
   const row = item.getBoundingClientRect();
   const sticky = scroll.querySelector<HTMLElement>(".pwa-command-subview-header, .pwa-command-back");
@@ -239,7 +241,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
     };
     measure();
     const observer = new ResizeObserver(scheduleMeasure);
-    const targets = [card.closest(COMPOSER_COLUMN_SELECTOR), card, card.closest(".pwa-composer")];
+    const targets = [card.closest(COMPOSER_COLUMN_SELECTOR), card, card.closest(".pwa-composer"), slot.querySelector(".pwa-command-subview-header")];
     targets.forEach(target => { if (target) observer.observe(target); });
     const mutation = new MutationObserver(scheduleMeasure);
     mutation.observe(document.documentElement, { attributes: true, attributeFilter: ["data-soft-keyboard"] });
@@ -273,7 +275,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
       window.visualViewport?.removeEventListener("scroll", scheduleMeasure);
       window.removeEventListener("resize", scheduleMeasure);
     };
-  }, [opened, scopeKey]);
+  }, [opened, scopeKey, viewKey]);
 
   const isOpen = opened !== null;
   useLayoutEffect(() => {
@@ -304,11 +306,7 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
       const from = animationRef.current?.playState === "running" ? clip.getBoundingClientRect().height : height;
       animationRef.current?.cancel();
       height = next;
-      // 模型列表自己补间行高，外层不能对每一帧变化再启动一次高度动画。
-      const listMotion = panel.querySelector(".pwa-composer-model-settings")?.getAnimations().some(
-        animation => animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows",
-      );
-      if (!stable || listMotion || pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
+      if (!stable || pwaMotionShiftDisabled(clip) || typeof clip.animate !== "function") return;
       animationRef.current = clip.animate([{ height: `${from}px` }, { height: `${next}px` }], { duration: resizeDuration, easing: pwaContentEasing(clip) });
     };
     // React 提交与异步内容变高都在绘制前启动；只观察自然内容，并按目标高度去重，避免祖先补间递归。
@@ -330,14 +328,37 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
     };
   }, [isOpen, resizeDuration]);
   useLayoutEffect(() => { resizeRef.current?.(); });
+  const awaitingChoices = useRef(false);
+  const previousModelView = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
+    const previous = previousModelView.current;
+    previousModelView.current = opened === "model" ? viewKey : undefined;
     const scroll = scrollRef.current;
     if (!opened || !scroll) return;
+    awaitingChoices.current = viewKey === "models" && !scroll.querySelector(".pwa-command-choice");
     const selected = scroll.querySelector<HTMLElement>("[data-selected]:not([inert] *)");
     if (selected) revealComposerPanelItem(scroll, selected);
     else scroll.scrollTop = 0;
-    if (!pwaMotionShiftDisabled(scroll)) scroll.firstElementChild?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: viewDuration, easing: pwaContentEasing(scroll) });
+    showScrollHint(scroll);
+    if (pwaMotionShiftDisabled(scroll)) return;
+    // 模型子页互斥挂载，不能从全透明起步，否则会闪过一帧空面板。
+    const swap = previous && opened === "model" && previous !== viewKey;
+    const shift = viewKey === "settings" ? "calc(-1 * var(--pwa-overlay-shift))" : "var(--pwa-overlay-shift)";
+    const from = swap ? { opacity: "var(--pwa-opacity-enter)", transform: `translateX(${shift})` } : { opacity: 0 };
+    const animation = scroll.firstElementChild?.animate?.([from, { opacity: 1, transform: "none" }],
+      { duration: viewDuration, easing: pwaContentEasing(scroll) });
+    return () => animation?.cancel();
   }, [opened, viewKey, viewDuration]);
+  useLayoutEffect(() => {
+    // 首次打开时目录可能还没到。只补定位一次，续页、重刷和键盘浏览都不抢位置。
+    const scroll = scrollRef.current;
+    if (!opened || !awaitingChoices.current || !scroll?.querySelector(".pwa-command-choice")) return;
+    awaitingChoices.current = false;
+    if (scroll.scrollTop || scroll.querySelector(".pwa-command-row:focus")) return;
+    const selected = scroll.querySelector<HTMLElement>("[data-selected]");
+    if (selected) revealComposerPanelItem(scroll, selected);
+    showScrollHint(scroll);
+  }, [opened, children]);
 
   if (!rendered) return null;
   return <div ref={slotRef} id={id} className="pwa-composer-grow pwa-composer-panel-slot" role="region" aria-label={rendered.label}
@@ -352,6 +373,8 @@ export const ComposerInlinePanel = forwardRef<ComposerInlinePanelHandle, Props>(
           || (event.target instanceof HTMLInputElement && event.target.type === "range")) return;
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         const scroll = event.currentTarget;
+        // Portal 弹窗的合成事件同样冒泡到面板，不能劫持弹窗内的导航键。
+        if (!scroll.contains(event.target as Node)) return;
         const items = panelItems(scroll);
         if (!items.length) return;
         const current = items.indexOf(document.activeElement as HTMLButtonElement);

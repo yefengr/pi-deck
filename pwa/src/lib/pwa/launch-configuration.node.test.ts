@@ -1,19 +1,20 @@
 import { describe, expect, test } from "vitest";
 import type { LaunchWireModel } from "@pi-deck/protocol/control";
-import { confirmedLaunchConfig, launchConfigFrame, launchConfigurationNeedsReadback } from "./launch-configuration";
+import { confirmedLaunchConfig, launchConfigFrame, launchConfigurationNeedsReadback, type LaunchConfigReply } from "./launch-configuration";
 import type { TimelineScope } from "./timeline-runtime";
 
-const model: LaunchWireModel = { provider: "fixture", id: "atlas", name: "Atlas", context_window: 4096, reasoning: true, vision: false,
-  available_thinking_levels: ["off", "medium", "high"], thinking_level: "medium" };
+const current = { provider: "fixture", id: "atlas", name: "Atlas", context_window: 4096, reasoning: true, vision: false };
+const available: LaunchWireModel["available_thinking_levels"] = ["off", "medium", "high"];
+const model: LaunchWireModel = { ...current, available_thinking_levels: available, thinking_level: "medium" };
 const scope: TimelineScope = { deviceId: "device", endpointId: "slot", runtimeInstanceId: "runtime", sessionId: "session", leafId: null,
   channelId: "channel", selfSenderRef: "self" };
 const config = { expectedModel: model, overrides: { model, thinkingLevel: "high" as const } };
 const binding = { groupId: "group", stale: false };
 const reply = { protocol_version: 2 as const, in_reply_to: "request", target_channel_id: "channel" };
 
-function modelsList(overrides: Record<string, unknown> = {}) {
-  return { ...reply, type: "models_list" as const, models: [model], current: model, thinking_level: "high" as const,
-    provider_binding: binding, ...overrides };
+function modelsList(overrides: Partial<LaunchConfigReply> = {}): LaunchConfigReply {
+  return { ...reply, type: "models_list", models: [{ ...current, available_thinking_levels: available }], truncated: false,
+    current, thinking_level: "high", available_thinking_levels: available, provider_binding: binding, ...overrides };
 }
 
 describe("launch configuration readback", () => {
@@ -29,19 +30,20 @@ describe("launch configuration readback", () => {
   test("confirms the selected model override even when it differs from the project default", () => {
     const override = { ...model, id: "selected" };
     const config = { expectedModel: model, overrides: { model: override } };
-    expect(confirmedLaunchConfig(config, modelsList({ current: override }), "high")).not.toBeNull();
+    const readback = modelsList({ current: { ...current, id: override.id }, truncated: true });
+    expect(confirmedLaunchConfig(config, readback, "high")).toBe(readback);
     expect(confirmedLaunchConfig(config, modelsList(), "high")).toBeNull();
     expect(confirmedLaunchConfig({ expectedModel: null, overrides: { model: override } }, modelsList({ current: undefined }), "high")).toBeNull();
   });
 
   test("creates only a scoped readback request", () => {
-    expect(launchConfigFrame(scope, "request")).toMatchObject({ protocol_version: 2, type: "list_models", id: "request",
-      channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId, model_thinking_levels: 1 });
+    expect(launchConfigFrame(scope, "request")).toEqual({ protocol_version: 2, type: "list_models", id: "request",
+      channel_id: scope.channelId, session_id: scope.sessionId, leaf_id: scope.leafId });
   });
 
   test("confirms model identity, requested thinking level, and selected group", () => {
     expect(confirmedLaunchConfig(config, modelsList(), "high", "group")).not.toBeNull();
-    expect(confirmedLaunchConfig(config, modelsList({ current: { ...model, provider: "other" } }), "high", "group")).toBeNull();
+    expect(confirmedLaunchConfig(config, modelsList({ current: { ...current, provider: "other" } }), "high", "group")).toBeNull();
     expect(confirmedLaunchConfig(config, modelsList({ thinking_level: "medium" }), "high", "group")).toBeNull();
     expect(confirmedLaunchConfig(config, modelsList({ provider_binding: { ...binding, groupId: "other" } }), "high", "group")).toBeNull();
     expect(confirmedLaunchConfig(config, modelsList({ provider_binding: { ...binding, stale: true } }), "high", "group")).toBeNull();

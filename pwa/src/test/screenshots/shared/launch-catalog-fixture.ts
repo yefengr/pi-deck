@@ -11,8 +11,8 @@ export const DEMO_LAUNCH_ALTERNATIVE: LaunchWireModel = {
 export const DEMO_LAUNCH_SKILL = "skill:review";
 export const DEMO_LAUNCH_PROMPT = "review-notes";
 const commands: LaunchWireCommand[] = [
-  { name: DEMO_LAUNCH_SKILL, source: "skill" },
-  { name: DEMO_LAUNCH_PROMPT, source: "prompt" },
+  { name: DEMO_LAUNCH_SKILL, source: "skill", description: "审查当前代码变更，检查测试覆盖情况。" },
+  { name: DEMO_LAUNCH_PROMPT, source: "prompt", description: "整理审查结果" },
 ];
 
 /** 只模拟配对电脑已列出的项目，不创建槽位或接入 Session。 */

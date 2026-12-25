@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **286 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **304 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -25,7 +25,7 @@
 | 新会话 | [电脑菜单与项目默认模型](devices/desktop-new-session-target.png) · [没有在线电脑](devices/desktop-no-online-computers.png) | [手机项目菜单与默认模型](devices/mobile-new-session-target.png) |
 | 新会话工作区 | [主工作区与已有工作树](devices/desktop-worktree-picker.png) | [使用中的工作树可选（深色）](devices/mobile-worktree-picker.png) |
 | 新建工作树 | [高级选项与自定义分支](devices/desktop-worktree-create.png) | [指定提交与初始化确认（深色）](devices/mobile-worktree-create.png) |
-| 新会话项目目录 | [项目模型列表与思考滑杆](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
+| 新会话项目目录 | [项目模型选择列表](devices/desktop-new-session-models.png) | [项目静态命令](devices/mobile-new-session-commands.png) |
 | 项目默认不可用 | [禁发并暂时隐藏草稿](devices/desktop-project-default-unavailable.png) | [保留草稿与切换入口（深色、特大字号）](devices/mobile-project-default-unavailable.png) |
 | 项目默认保存 | [切换模型后用单星保存](devices/desktop-project-default-saved.png) | [星标确认与恢复的草稿（深色、特大字号）](devices/mobile-project-default-saved.png) |
 | 新会话草稿与边界 | [已选电脑没有项目](devices/desktop-new-session-no-projects.png) | [首条消息的本地附件草稿](devices/mobile-new-session-attachments.png) |
@@ -78,11 +78,18 @@
 | 运行实例换代 | [同一会话保留正文和未发草稿](session/desktop-runtime-replaced-draft.png) | [窄屏保留未发草稿及本地附件（深色）](session/mobile-runtime-replaced-draft.png) |
 | 预计排队的附件 | [本窗口上传与下一条草稿](session/desktop-queue-upload.png) | [窄屏排队区上传](session/mobile-queue-upload.png) |
 | 图片上传 | [图片缩略图与上传进度（深色、大字号）](session/desktop-image-upload.png) | [窄屏图片上传进度](session/mobile-image-upload.png) |
-| 命令与附件 | [斜杠命令与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) |
+| 命令与附件 | [六类命令图标与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) |
+| 草稿行内引用 | [先写正文再选择技能](session/desktop-draft-reference.png) · [草稿引用详情与更换、移除](session/desktop-draft-details.png) | [技能引用与正文续排（深色）](session/mobile-draft-reference.png) · [窄屏草稿引用详情（深色）](session/mobile-draft-details.png) |
+| 技能等待确认 | [发送后保留本次选择的技能](session/desktop-pending-skill.png) | [窄屏等待确认的技能消息（深色）](session/mobile-pending-skill.png) |
+| 技能详情 | [从命令面板查看技能原文](session/desktop-skill-description.png) | [窄屏技能详情与填入入口](session/mobile-skill-description.png) |
+| 正式技能消息 | [已确认的技能引用](session/desktop-skill-message.png) · [只读详情与复制](session/desktop-sent-skill-details.png) | [技能引用与正文换行（深色）](session/mobile-skill-message.png) · [窄屏只读详情（深色）](session/mobile-sent-skill-details.png) |
 | 会话热重载 | [重载中保留草稿](session/desktop-session-reload-pending.png) | [重载中保留草稿](session/mobile-session-reload-pending.png) |
 | 消息撤回编辑 | [分支中间消息的撤回编辑入口](session/desktop-message-withdraw-action.png) · [确认保留旧分支、不回滚文件](session/desktop-message-withdraw-confirm.png) · [撤回处理中，停止按钮禁用](session/desktop-message-withdraw-pending.png) | [窄屏消息操作入口](session/mobile-message-withdraw-action.png) · [运行中确认先停止任务](session/mobile-message-withdraw-confirm.png) · [窄屏撤回处理中，停止按钮禁用](session/mobile-message-withdraw-pending.png) |
 | 撤回结果 | [撤回后回填原文和图片缩略图](session/desktop-message-withdraw-preview.png) · [目标已变化，未发送撤回请求](session/desktop-message-withdraw-unconfirmed.png) | [窄屏回填原文和图片缩略图](session/mobile-message-withdraw-preview.png) · [窄屏未发送撤回请求提示](session/mobile-message-withdraw-unconfirmed.png) |
-| 模型与思考 | [展开列表与外焦点框](session/desktop-model-picker.png) · [键盘调整分档滑杆](session/desktop-thinking-levels.png) | [展开列表与外焦点框（深色、特大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考档位（深色、特大字号）](session/mobile-thinking-levels.png) |
+| 模型与思考 | [展开列表与外焦点框](session/desktop-model-picker.png) · [键盘调整短滑杆](session/desktop-thinking-levels.png) | [展开列表与外焦点框（深色、特大字号）](session/mobile-model-picker.png) · [模型加载中](session/mobile-model-loading.png) · [模型加载失败](session/mobile-model-error.png) · [模型支持的思考档位（深色、特大字号）](session/mobile-thinking-levels.png) |
+| 模型切换在途 | [预览目标模型和档位，仅底部转圈](session/desktop-model-pending.png) | [窄屏预览目标模型和档位（深色）](session/mobile-model-pending.png) |
+| 模型切换失败 | [读回确认继续使用原模型](session/desktop-model-fallback.png) | [读回确认继续使用原模型（深色）](session/mobile-model-fallback.png) |
+| 配置核实失败 | [原气泡提示发送失败，保留下一条草稿](session/desktop-send-failed.png) | [原气泡可重试，下一条草稿仍可编辑（深色）](session/mobile-send-failed.png) |
 | 无正文的状态记录 | [离线恢复额度、渠道与扩展，无需正文](session/desktop-session-status-no-body.png) | [抽屉只读展示最近确认值，不启动实例](session/mobile-session-status-no-body.png) |
 | 三组状态折叠 | [三组全开与模型账号额度](session/desktop-status-expanded.png) · [仅收起用量，紧凑首行间距](session/desktop-status-mixed.png) · [全部收起后仍显示模型与低额度](session/desktop-status-collapsed.png) · [收起模型后保留失效提示（深色）](session/desktop-status-expired.png) | [抽屉内三组全开（深色）](session/mobile-status-expanded.png) · [两端同结构，仅收起用量（深色）](session/mobile-status-mixed.png) · [三组全收，Git 与时间独立（深色）](session/mobile-status-collapsed.png) |
 | 供应商额度 | [会话状态卡显示账号和供应商额度](session/desktop-provider-quota.png) · [快项已到、慢项正在查询](session/desktop-provider-quota-partial.png) · [同批刷新失败保留金额并标明超时](session/desktop-provider-quota-failed.png) · [订阅失败后可在原卡片重试](session/desktop-provider-quota-subscription-failed.png) | [状态抽屉显示额度（深色）](session/mobile-provider-quota.png) · [快项已到、慢项正在查询（深色）](session/mobile-provider-quota-partial.png) · [同批刷新失败保留金额和提示（深色）](session/mobile-provider-quota-failed.png) · [订阅失败后可在原抽屉重试（深色）](session/mobile-provider-quota-subscription-failed.png) |

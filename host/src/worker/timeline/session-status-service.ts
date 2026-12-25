@@ -6,6 +6,9 @@ type Subscription = { request: Subscribe; expires: number; last: string | null; 
 type Binding = { valid: (request: Subscribe) => boolean; send: (frame: ServerFrame) => boolean; subscriptions: Map<string, Subscription> };
 export type StatusBinding = { subscribe(request: Subscribe): void; renew(channel: string): void; close(channel: string): void; dispose(): void };
 const UPDATE_INTERVAL_MS = 500;
+export const DISCARD_STATUS = Symbol("discard_status");
+type Sample = StatusSnapshot | typeof DISCARD_STATUS | null;
+type Computation = { generation: number; configurationGeneration: number };
 
 /** 一个 endpoint 共用计算窗口；身份来自已认证的 Owner binding，不接收客户端自报身份。 */
 export class SessionStatusService {
@@ -15,8 +18,10 @@ export class SessionStatusService {
   private lastComputed = -Infinity;
   private dirty = true;
   private generation = 0;
-  private inFlight: { generation: number } | undefined;
-  constructor(private readonly read: () => StatusSnapshot | null | Promise<StatusSnapshot | null>) {}
+  private configurationGeneration = 0;
+  private pendingConfigurationChanges = 0;
+  private inFlight: Computation | undefined;
+  constructor(private readonly read: () => Sample | Promise<Sample>) {}
 
   bind(valid: Binding["valid"], send: Binding["send"]): StatusBinding {
     const binding: Binding = { valid, send, subscriptions: new Map() };
@@ -51,6 +56,18 @@ export class SessionStatusService {
   }
 
   changed(): void { this.dirty = true; this.schedule(); }
+  configurationChanged(): void { this.configurationGeneration += 1; this.changed(); }
+
+  /** 只暂停状态取样；配置操作仍由原有请求机制执行。 */
+  beginConfigurationChange(): () => void {
+    this.pendingConfigurationChanges += 1;
+    this.configurationChanged();
+    return () => {
+      this.pendingConfigurationChanges -= 1;
+      this.changed();
+    };
+  }
+
   invalidate(): void {
     this.generation += 1;
     this.inFlight = undefined;
@@ -77,32 +94,38 @@ export class SessionStatusService {
     }
   }
   private schedule(): void {
-    if (this.timer || this.inFlight || ![...this.bindings].some((item) => item.subscriptions.size > 0)) return;
+    if (this.timer || this.inFlight || this.pendingConfigurationChanges || ![...this.bindings].some((item) => item.subscriptions.size > 0)) return;
     const delay = Math.max(0, this.lastComputed + UPDATE_INTERVAL_MS - Date.now());
     if (delay === 0) { this.compute(); return; }
     this.timer = setTimeout(() => { this.timer = undefined; this.compute(); }, delay);
     this.timer.unref?.();
   }
   private compute(): void {
+    if (this.pendingConfigurationChanges) return;
     for (const binding of this.bindings) for (const subscription of binding.subscriptions.values()) {
       if (!this.active(binding, subscription)) this.close(binding, subscription.request.channel_id);
     }
     if (![...this.bindings].some((item) => item.subscriptions.size > 0)) return;
-    const computation = { generation: this.generation };
+    const computation = { generation: this.generation, configurationGeneration: this.configurationGeneration };
     this.inFlight = computation;
     this.lastComputed = Date.now();
     // 只消费开始前的变更，等待 reader 期间的变更需在完成后追赶。
     this.dirty = false;
-    let snapshot: StatusSnapshot | null | Promise<StatusSnapshot | null> = null;
+    let snapshot: Sample | Promise<Sample> = null;
     try { snapshot = this.read(); } catch { /* 错误帧只携带固定描述，不转发状态或 SDK 异常。 */ }
-    if (snapshot !== null && "then" in snapshot) {
+    if (snapshot !== null && snapshot !== DISCARD_STATUS && "then" in snapshot) {
       void snapshot.then((value) => this.complete(computation, value), () => this.complete(computation, null));
       return;
     }
     this.complete(computation, snapshot);
   }
-  private complete(computation: { generation: number }, snapshot: StatusSnapshot | null): void {
+  private complete(computation: Computation, snapshot: Sample): void {
     if (computation.generation !== this.generation || this.inFlight !== computation) return;
+    if (snapshot === DISCARD_STATUS || computation.configurationGeneration !== this.configurationGeneration) {
+      this.inFlight = undefined;
+      this.changed();
+      return;
+    }
     this.cached = snapshot;
     for (const binding of this.bindings) for (const subscription of binding.subscriptions.values()) {
       if (computation.generation !== this.generation) return;

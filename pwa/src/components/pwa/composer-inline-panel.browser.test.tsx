@@ -150,8 +150,8 @@ test("reduced motion cancels an in-flight resize and closes without a retained h
   }
 });
 
-test.each([1280, 390])("model list scrolls independently of the dial at %ipx, including keyboard wrap", async width => {
-  await page.viewport(width, 900);
+test.each([1280, 390, 402])("the model list replaces the dial at %ipx and wraps keys around the sticky header", async width => {
+  await page.viewport(width, 844);
   const models = Array.from({ length: 15 }, (_, index): WireModel => ({ name: `Model ${index}`, provider: "demo", id: `model-${index}`, reasoning: true, context_window: 10_000, vision: false }));
   const screen = await renderPwa(<AttachmentEntry commandCurrentModel={models[0]} commandModels={models} commandThinking="xhigh" commandAvailableThinkingLevels={["off", "low", "medium", "high", "xhigh"]} />);
   try {
@@ -159,22 +159,20 @@ test.each([1280, 390])("model list scrolls independently of the dial at %ipx, in
     const slot = document.querySelector<HTMLElement>(".pwa-composer-panel-slot")!;
     await settled(slot);
     await screen.getByRole("button", { name: /Change model/ }).click();
-    const settings = slot.querySelector<HTMLElement>(".pwa-composer-model-settings")!;
-    await settled(settings);
-    const list = slot.querySelector<HTMLElement>(".pwa-composer-model-options")!;
-    const slider = screen.getByRole("slider", { name: "Thinking level" }).element();
-    const collapse = screen.getByRole("button", { name: "Collapse model list" }).element();
-    const dialY = slider.getBoundingClientRect().top;
-    expect(slider.getAttribute("aria-valuetext")).toBe("xhigh");
-    expect(slider.getBoundingClientRect().height).toBe(54);
-    expect(list.getBoundingClientRect().bottom).toBeLessThanOrEqual(collapse.getBoundingClientRect().top);
+    await settled(slot.querySelector<HTMLElement>(".pwa-composer-inline-panel-clip")!);
+    const list = slot.querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll")!;
+    const collapse = screen.getByRole("button", { name: "Back", exact: true }).element();
+    expect(list.querySelector("input[type=range]")).toBeNull();
+    const headerY = collapse.getBoundingClientRect().top;
+    const visible = [...list.querySelectorAll(".pwa-command-choice")].filter(row => row.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom - 8);
+    expect(visible.length).toBeGreaterThanOrEqual(4);
     expect(document.activeElement).toBe(collapse);
     const expectVisible = (item: HTMLElement) => {
       const row = item.getBoundingClientRect();
-      expect(row.top).toBeGreaterThanOrEqual(list.getBoundingClientRect().top - 1);
+      expect(row.top).toBeGreaterThanOrEqual(collapse.getBoundingClientRect().bottom - 1);
       expect(row.bottom).toBeLessThanOrEqual(list.getBoundingClientRect().bottom + 1);
       expect(getComputedStyle(item, "::before").outlineWidth).toBe("2px");
-      expect(slider.getBoundingClientRect().top).toBeCloseTo(dialY);
+      expect(collapse.getBoundingClientRect().top).toBeCloseTo(headerY);
     };
     await userEvent.keyboard("{ArrowUp}");
     const last = list.querySelector<HTMLElement>(".pwa-command-choice:last-child")!;
@@ -188,14 +186,45 @@ test.each([1280, 390])("model list scrolls independently of the dial at %ipx, in
     expect(document.activeElement).toBe(first);
     expectVisible(first);
     expect(list.scrollTop).toBe(0);
+    await userEvent.keyboard("{Home}{Enter}");
+    await expect.element(screen.getByRole("slider", { name: "Thinking level" })).toHaveAttribute("aria-valuetext", "xhigh");
   } finally { await screen.unmount(); await page.viewport(1280, 900); }
 });
 
-test("same-name models show the full provider and ID and stay distinct by keyboard at narrow extra-large text", async () => {
+test("a late catalog reveals the current model once without taking keyboard focus or resetting a later scroll", async () => {
+  const models = Array.from({ length: 16 }, (_, i): WireModel => ({ name: `Model ${i}`, provider: "demo", id: `m${i}`, reasoning: false, context_window: 10000, vision: false }));
+  function Catalog() {
+    const [items, setItems] = useState<WireModel[]>([]);
+    return <>
+      <button hidden data-testid="catalog-update" onClick={() => setItems([...models])} />
+      <AttachmentEntry commandCurrentModel={models[14]} commandModels={items} commandModelsStatus={items.length ? "success" : "loading"} />
+    </>;
+  }
+  const screen = await renderPwa(<Catalog />);
+  try {
+    await screen.getByRole("button", { name: /^Model and thinking settings/ }).click();
+    await screen.getByRole("button", { name: /^Change model/ }).click();
+    const back = screen.getByRole("button", { name: "Back", exact: true });
+    await expect.element(back).toHaveFocus();
+    const refresh = () => flushSync(() => (screen.getByTestId("catalog-update").element() as HTMLButtonElement).click());
+    refresh();
+    const scroll = document.querySelector<HTMLElement>(".pwa-composer-inline-panel-scroll")!;
+    const selected = scroll.querySelector<HTMLElement>("[data-selected]")!;
+    await expect.poll(() => scroll.scrollTop).toBeGreaterThan(0);
+    expect(selected.getBoundingClientRect().bottom).toBeLessThanOrEqual(scroll.getBoundingClientRect().bottom - 7);
+    await expect.element(back).toHaveFocus();
+    scroll.scrollTop = 0;
+    refresh();
+    await frames();
+    expect(scroll.scrollTop).toBe(0);
+  } finally { await screen.unmount(); }
+});
+
+test("same-name models show just the distinct provider and expose full identity at narrow extra-large text", async () => {
   await page.viewport(320, 844);
   setTextSize("xlarge");
   const current: WireModel = { name: "Model Pro", provider: "demo", id: "model-pro", reasoning: true, context_window: 10_000, vision: false };
-  const other = { ...current, provider: "local-research", id: "long-capability-identifier-for-local-equivalent-model-pro" };
+  const other = { ...current, provider: "local-research-for-long-model-identification", id: "long-capability-identifier-for-local-equivalent-model-pro" };
   const onSetModel = vi.fn();
   const screen = await renderPwa(<AttachmentEntry commandModels={[current, other]} commandCurrentModel={current} onSetModel={onSetModel}
     commandModelsHasMore onMoreModels={noop} />);
@@ -211,11 +240,12 @@ test("same-name models show the full provider and ID and stay distinct by keyboa
     await expect.element(selected).toHaveAttribute("aria-pressed", "true");
     await expect.element(selected.getByLabelText("Current model")).toBeVisible();
     await expect.element(alternative).toHaveAttribute("aria-pressed", "false");
-    await expect.element(screen.getByRole("button", { name: "Collapse model list", exact: true })).toHaveFocus();
+    const back = screen.getByRole("button", { name: "Back", exact: true });
+    await expect.element(back).toHaveFocus();
     await settled(document.querySelector<HTMLElement>(".pwa-composer-model-settings")!);
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(selected).toHaveFocus();
-    expect(selected.element().getBoundingClientRect().top - models.element().getBoundingClientRect().top).toBeCloseTo(0);
+    expect(selected.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(back.element().getBoundingClientRect().bottom);
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(alternative).toHaveFocus();
     const row = alternative.element() as HTMLElement;
@@ -225,6 +255,8 @@ test("same-name models show the full provider and ID and stay distinct by keyboa
     const copy = row.querySelector(".pwa-command-copy")!;
     const name = copy.querySelector("span")!;
     const details = copy.querySelector("small")!;
+    expect(details.textContent).toBe(other.provider);
+    expect(row.title).toContain(other.id);
     const secondary = getComputedStyle(details);
     expect(Number.parseFloat(getComputedStyle(name).fontSize)).toBeGreaterThan(Number.parseFloat(secondary.fontSize));
     expect(name.getBoundingClientRect().bottom).toBeLessThan(details.getBoundingClientRect().top);

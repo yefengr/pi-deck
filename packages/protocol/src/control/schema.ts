@@ -4,6 +4,7 @@ import { providerQuotaSchema } from "./provider-quota.js";
 import { sessionResourceEventFrameSchema, sessionResourceReplyFrameSchema, sessionResourceRequestFrameSchema } from "./session-resource.js";
 import { z } from "zod";
 import {
+  commandDescriptionSchema,
   commandNameSchema,
   eventSequenceSchema,
   idSchema,
@@ -80,6 +81,7 @@ export const launchWireCommandSchema = z.strictObject({
   name: commandNameSchema.refine((name) => !name.includes('\\') && !launchAbsolutePath.test(name),
     "launch command must not contain local paths"),
   source: z.enum(["skill", "prompt"]),
+  description: commandDescriptionSchema.optional(),
 });
 export type LaunchWireCommand = z.infer<typeof launchWireCommandSchema>;
 
@@ -259,6 +261,7 @@ export const listProjectCommandsRequestSchema = z.strictObject({
   type: z.literal("list_project_commands"),
   ...requestBaseShape,
   project_id: uuidSchema,
+  cursor: tokenSchema.optional(),
 });
 export const listWorktreesRequestSchema = z.strictObject({
   type: z.literal("list_worktrees"),
@@ -456,6 +459,7 @@ export const projectModelsPageSchema = z.strictObject({
 });
 export const projectCommandsSchema = z.strictObject({
   commands: z.array(launchWireCommandSchema).max(MAX_LAUNCH_COMMANDS),
+  next_cursor: tokenSchema.optional(),
   truncated: z.boolean(),
 });
 

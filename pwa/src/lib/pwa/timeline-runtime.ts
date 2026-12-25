@@ -21,6 +21,7 @@ import { compareSavedTimelineEvents } from "./timeline-order";
 import { QueueSnapshots, type QueueSnapshot } from "./timeline-queue-snapshot";
 import { TimelineQueue, clearQueueAction, markInsertionUnconfirmed } from "./timeline-queue-state";
 import { deliveryQueryRetryAt, recordDeliveryQueryTimeout, type DeliveryQueryRetry } from "./delivery-query-retry";
+import type { LocalCommand } from "./pending-command";
 
 export { PendingCapacityError } from "./timeline-pending";
 type UserMessageFrame = Extract<ClientFrame, { type: "user_message" }>;
@@ -46,15 +47,18 @@ const DELIVERY_QUERY_ASSOCIATION_TTL_MS = 60_000;
 export type PendingDelivery = "pending" | "received" | "accepted" | "committed" | "unknown_delivery" | "failed" | "cancelled";
 export type QueuedInsertionStatus = "waiting" | "unconfirmed";
 /** 只影响展示的发送选项，不改变投递帧与确认流程。 */
-export type SendDisplayOptions = { queueExpected?: boolean };
+export type SendDisplayOptions = { queueExpected?: boolean; localCommand?: LocalCommand };
 export type TimelinePending = {
   kind: "pending";
   id: string;
   clientRequestId: string;
   text: string;
+  localCommand?: LocalCommand;
   images?: UserMessageImages;
   /** 展示用附件描述（含预览）；承诺已提交前保留以驱动卡片展示，不含任何原件。 */
   attachments?: AttachmentDescriptor[];
+  /** 本地气泡展示，不作为已上传附件交给投递账本。 */
+  localFiles?: readonly { id: string; fileName: string; byteLength: number }[];
   /** 消息真实 sender_ref；本端发送为 selfSenderRef，队列取 item.sender_ref，用于元信息关联。 */
   senderRef?: string;
   cancelable?: boolean;
@@ -404,7 +408,9 @@ export class TimelineRuntime {
     const requestId = requestIds?.requestId ?? randomId();
     const candidate: PendingPayload = { text, ...(hasImages ? { images } : {}) };
     if (exceedsPendingCapacity([...this.pendingPayloads(), candidate], this.limits)) throw new PendingCapacityError();
-    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text, ...(hasImages ? { images } : {}), senderRef: scope.selfSenderRef, ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate);
+    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text,
+      ...(hasImages ? { images } : {}), ...(display.localCommand ? { localCommand: display.localCommand } : {}), senderRef: scope.selfSenderRef,
+      ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate);
     return { frame: this.userMessageFrame(scope, requestId, clientRequestId, text, images), change: this.change() };
   }
   /**
@@ -432,7 +438,9 @@ export class TimelineRuntime {
     const requestId = requestIds?.requestId ?? randomId();
     const candidate: PendingPayload = { text, attachments: descriptors };
     if (exceedsPendingCapacity([...this.pendingPayloads(), candidate], this.limits)) throw new PendingCapacityError();
-    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text, attachments: descriptors, senderRef: scope.selfSenderRef, ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate);
+    this.storePending({ kind: "pending", scope, id: `pending:${clientRequestId}`, clientRequestId, requestId, text, attachments: descriptors,
+      ...(display.localCommand ? { localCommand: display.localCommand } : {}), senderRef: scope.selfSenderRef,
+      ...(display.queueExpected ? { queueExpected: true } : {}), createdAt: Date.now(), confirmationStartedAt: Date.now(), delivery: "pending" }, candidate);
     return { frame: this.userMessageFrame(scope, requestId, clientRequestId, text, undefined, descriptors.map((descriptor) => descriptor.attachment_id)), change: this.change() };
   }
   actOnQueued(clientRequestId: string, action: "insert" | "cancel", groupId?: string): { frame: ClientFrame; change: TimelineRuntimeChange } | null {

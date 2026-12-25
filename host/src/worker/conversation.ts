@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
-import { type AttachmentMetadata, type ClientFrame, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, MODEL_THINKING_LEVELS_CAPABILITY, SESSION_RELOAD_BUSY,
+import { type AttachmentMetadata, type ClientFrame, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, SESSION_RELOAD_BUSY,
   SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_FAILED, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY,
   type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
 import { AgentRetry } from './agent-retry.js';
 import { QueuePublisher, queueFrames } from './queue-snapshot.js';
-import { getExtensionCommand, isSessionReloadCommand, listCommands } from './commands.js';
+import { getExtensionCommand, isSessionReloadCommand, listCommands, skillInvocation } from './commands.js';
 import { ExtensionCommandRun, type CommandDisposition } from './extension-command-run.js';
 import { confirmsNativeUser } from './native-receipt.js';
 import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
@@ -26,7 +26,7 @@ import { TimelineRuntime, type Correlation, type TimelineStarted } from './timel
 import { managers, sessionBuses } from './runtime.js';
 import { SessionStatusExtensions, readSessionStatus } from './timeline/session-status-data.js';
 import { readStatusBranch } from '../status-branch.js';
-import { SessionStatusService, type StatusBinding } from './timeline/session-status-service.js';
+import { DISCARD_STATUS, SessionStatusService, type StatusBinding } from './timeline/session-status-service.js';
 import { liveToolPreview } from './timeline/tool_detail_source.js';
 
 const MAX_CHANNELS = 256;
@@ -118,10 +118,13 @@ export class WorkerConversation {
     this.history = new TimelineHistoryPager(session.sessionManager, () => this.timeline.recover(session.sessionManager));
     this.requestScope = new TimelineRequestScope(session.sessionManager);
     this.statusService = new SessionStatusService(async () => {
+      const { model, thinkingLevel } = session;
       const [branch, binding] = await Promise.all([
         readStatusBranch(session.sessionManager.getCwd()), managers.get(session)?.binding(),
       ]);
-      const snapshot = readSessionStatus(session, session.settingsManager.getCompactionSettings(session.model).enabled,
+      // 扩展也能切模型，不一定经过 Deck 的配置操作。
+      if (model !== session.model || thinkingLevel !== session.thinkingLevel) return DISCARD_STATUS;
+      const snapshot = readSessionStatus(session, session.settingsManager.getCompactionSettings(model).enabled,
         this.statusExtensions.snapshot(), branch);
       if (binding) snapshot.status.provider_binding = binding;
       return snapshot;
@@ -203,7 +206,7 @@ export class WorkerConversation {
   }
 
   noteStatus(payload: unknown): void { if (this.statusExtensions.update(payload) && !this.reloadTask) this.statusService.changed(); }
-  modelChanged(): void { this.statusService.changed(); }
+  beginConfigurationChange(): () => void { return this.statusService.beginConfigurationChange(); }
 
   unsupportedInteraction(): boolean {
     if (this.reloadTask?.noteFailure()) return true;
@@ -340,7 +343,7 @@ export class WorkerConversation {
           ...(name === undefined ? {} : { session_name: name }) });
         break;
       }
-      case 'thinking_level_changed': this.statusService.changed(); break;
+      case 'thinking_level_changed': this.statusService.configurationChanged(); break;
       case 'tool_execution_start': this.timeline.onToolExecutionStart(event, manager); break;
       case 'tool_execution_update': this.timeline.onToolExecutionUpdate(event, manager); break;
       case 'tool_execution_end': this.timeline.onToolExecutionEnd(event, manager); break;
@@ -426,8 +429,7 @@ export class WorkerConversation {
         this.snapshots.renew(owner);
         this.statusBinding.renew(frame.channel_id);
       }
-      return { ...direct, type: 'pong', ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
-        ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) };
+      return { ...direct, type: 'pong' };
     }
     if (frame.type === 'session_reload') return this.startReload(frame, owner);
     if (invalid) return sessionError(frame, 'unsupported_type', SESSION_WITHDRAW_BUSY);
@@ -726,6 +728,7 @@ export class WorkerConversation {
 
   private async insertIntoSdk(item: Queued, active: Execution): Promise<boolean> {
     const correlation: Correlation = { deliveryToken: randomUUID(), origin: 'pwa', delivery: 'queued', senderRef: senderRef(item.owner),
+      skillInvocation: skillInvocation(this.session, item.frame.text),
       clientRequestId: item.frame.client_request_id, requestId: item.frame.id, channelId: item.frame.channel_id };
     const group = this.timeline.currentGroupId;
     const before = this.session.getSteeringMessages().length;
@@ -875,6 +878,7 @@ export class WorkerConversation {
     const task = new SessionReloadTask(frame, owner);
     if (!this.canReplace || sdkReloadBusy(this.session)) return task.reply(SESSION_RELOAD_BUSY);
     this.reloadTask = task;
+    const finishConfigurationChange = this.beginConfigurationChange();
     this.run = task.run(this.session, this.permitTurn, () => this.reloadIsCurrent(task), (phase) => {
       if (phase === 'before_start') this.statusExtensions.clear();
       this.activity.resetBackground();
@@ -886,7 +890,7 @@ export class WorkerConversation {
         // SDK 已改动当前会话时，结果与发起请求的通道寿命无关。
         void this.broadcast({ type: 'session_reloaded', protocol_version: 2, session_id: frame.session_id, leaf_id: this.leaf });
       }
-      if (!this.closed) this.statusService.changed();
+      finishConfigurationChange();
       this.schedule();
     });
     return task.reply('accepted');
@@ -942,8 +946,9 @@ export class WorkerConversation {
     this.didObserveInput = false;
     try {
       let input = frame.text;
+      if (!item.delegated) attempt.correlation.skillInvocation = skillInvocation(this.session, frame.text);
       if (frame.attachment_ids?.length) {
-        const prepared = this.resources.prepare(frame, owner, senderRef(owner), this.timeline, item.id);
+        const prepared = this.resources.prepare(frame, owner, senderRef(owner), this.timeline, item.id, attempt.correlation.skillInvocation);
         input = prepared.body;
         attempt.attachment = prepared.metadata;
       }

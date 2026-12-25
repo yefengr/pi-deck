@@ -101,7 +101,7 @@ test('软链加载 pm 动态 provider 和技能，项目模型 scope 不强塞�
   f.put(join(skills, 'linked-skill', 'SKILL.md'), '---\nname: linked-skill\ndescription: fixture\n---\nprivate-body');
   fs.symlinkSync(extensions, join(f.agentDir, 'extensions'));
   fs.symlinkSync(skills, join(f.agentDir, 'skills'));
-  for (const name of ['compact', 'new', 'visible', 'skill:linked-skill']) {
+  for (const name of ['compact', 'new', 'name', 'reload', 'extension-only', 'visible', 'skill:linked-skill', 'mcp']) {
     f.put(join(f.cwd, '.pi', 'prompts', `${name}.md`), 'private-body');
   }
   f.put(join(f.agentDir, 'settings.json'), settings);
@@ -113,11 +113,11 @@ test('软链加载 pm 动态 provider 和技能，项目模型 scope 不强塞�
   assert.equal(initial.thinking_level, 'xhigh');
   assert.deepEqual(filtered.items.map(({ provider, id, thinking_level }) => [provider, id, thinking_level]), [['pm', 'scoped', 'high']]);
   assert.ok(!filtered.items[0].available_thinking_levels.includes('low'));
-  assert.deepEqual(commands, { commands: [{ name: 'skill:linked-skill', source: 'skill' }, { name: 'visible', source: 'prompt' }], truncated: false });
-  f.put(projectSettings, { enableSkillCommands: false });
+  assert.deepEqual(commands, { commands: [{ name: 'skill:linked-skill', source: 'skill', description: 'fixture' }, { name: 'visible', source: 'prompt' }], truncated: false });
+  f.put(projectSettings, { enableSkillCommands: false, extensions: ['-builtin:mcp'] });
   const [, unfiltered, hidden] = await f.inspect(options);
   assert.deepEqual(unfiltered.items.map(({ id }) => id).sort(), [MODEL, 'scoped'].sort());
-  assert.deepEqual(hidden.commands, [{ name: 'visible', source: 'prompt' }]);
+  assert.deepEqual(hidden.commands, [{ name: 'mcp', source: 'prompt' }, { name: 'visible', source: 'prompt' }]);
   assert.equal(fs.existsSync(started), false);
   assert.equal(fs.existsSync(join(f.agentDir, 'auth.json')), false);
 });

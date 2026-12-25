@@ -4,6 +4,18 @@
 .pwa-message { min-width: 0; margin: 12px 0; color: var(--pwa-ink); font-size: var(--pwa-text-body); line-height: var(--pwa-leading-body); overflow-wrap: anywhere; }
 .pwa-message > p, .pwa-user-blocks p { margin: 0; white-space: pre-wrap; }
 .pwa-user-blocks { display: grid; gap: 8px; }
+.pwa-user-blocks .pwa-message-command {
+  display: inline-flex; align-items: center; gap: calc(var(--pwa-space-xs) / 2); vertical-align: middle;
+  max-width: 100%; color: var(--pwa-accent); font: inherit; font-weight: var(--pwa-weight-strong);
+}
+.pwa-user-blocks .pwa-message-skill {
+  min-width: var(--pwa-hit-target); height: var(--pwa-hit-target);
+  margin-block: calc((1lh - var(--pwa-hit-target)) / 2); padding: 0; border: 0;
+  background: none; cursor: pointer; outline-offset: -5px;
+}
+.pwa-message-command > svg { flex: none; width: 1em; height: 1em; }
+.pwa-message-command > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (hover: hover) { .pwa-message-skill:hover > span { text-decoration: underline; } }
 .pwa-message.user { width: fit-content; max-width: 80%; margin-left: auto; padding: 12px; border-radius: var(--pwa-radius-bubble); background: var(--pwa-message); }
 .pwa-message.assistant { padding: 0; }
 /* 同轮直接相邻只收紧正文对应一侧，外边距仍自然折叠，不随过程组开合改变。 */

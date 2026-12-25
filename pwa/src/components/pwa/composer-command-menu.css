@@ -1,0 +1,12 @@
+.pwa-command-line { display: flex; align-items: center; min-width: 0; }
+.pwa-command-line .pwa-command-row { flex: 1; white-space: nowrap; padding-inline: var(--pwa-space-xs); }
+.pwa-command-line:has(.pwa-skill-info) .pwa-command-row { padding-inline-end: 0; }
+.pwa-command-line .pwa-command-row > svg { color: var(--pwa-secondary); }
+.pwa-command-line :is(code, small) { overflow: hidden; text-overflow: ellipsis; }
+.pwa-command-line code { font: inherit; font-weight: var(--pwa-weight-strong); }
+.pwa-command-line small { flex: 1 0 4.8em; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
+.pwa-command-line .pwa-skill-info { width: var(--pwa-hit-target); flex: none; padding: 0; justify-content: center; color: var(--pwa-secondary); }
+.pwa-command-line mark, .pwa-skill-description mark { background: none; color: var(--pwa-accent); font-weight: var(--pwa-weight-strong); text-decoration: underline; text-underline-offset: 2px; }
+.pwa-skill-modal .pwa-confirm-title { overflow-wrap: anywhere; }
+.pwa-skill-description { margin-block: var(--pwa-space-md); max-height: 45dvh; overflow-y: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-ui); }
+.pwa-skill-actions { display: flex; gap: var(--pwa-space-xs); justify-content: flex-end; flex-wrap: wrap; }

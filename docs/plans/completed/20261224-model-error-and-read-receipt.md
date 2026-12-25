@@ -2,7 +2,7 @@
 
 > 确认日期：2026-12-24 · 核对基线：`67f5398` · Pi SDK / TUI `1.10.0`
 >
-> 交付记录见 [ROADMAP](../../ROADMAP.md#已交付的-pwa-工作区功能)。W38 独立于[会话操作与交接调整](../active/20261223-session-interaction-adjustments.md)。与当前 Pi SDK 和内置 Provider Manager `0.2.0` 配套。
+> 交付记录见 [ROADMAP](../../ROADMAP.md#已交付的-pwa-工作区功能)。W38 独立于[会话操作与交接调整](20261223-session-interaction-adjustments.md)。与当前 Pi SDK 和内置 Provider Manager `0.2.0` 配套。
 
 ## 1. 用户看到什么
 

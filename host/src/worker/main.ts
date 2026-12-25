@@ -235,6 +235,7 @@ class Worker {
 
   private async execute(active: Active): Promise<void> {
     let ct: string | undefined;
+    let finishConfigurationChange: (() => void) | undefined;
     try {
       const frame = decodeSession(active.task.ct);
       if (!this.runtime || this.stopping || active.cancelled) return;
@@ -243,6 +244,7 @@ class Worker {
       const owner = active.task.ownerId;
       const emit = (outgoing: ServerFrame) => this.output(active, outgoing);
       let result: ServerFrame | undefined;
+      let providerMayHaveChanged = false;
       try {
         const controlOnly = frame.type.startsWith('file_') || frame.type === 'tool_details_open' || frame.type === 'tool_details_close';
         const advanced = !controlOnly && conversation?.isAdvanced(frame.channel_id, owner) === true;
@@ -265,15 +267,27 @@ class Worker {
               result = await executeSession(runtime, frame, owner);
             });
             if (!allowed) result = sessionError(frame, 'unsupported_type', '当前会话不可投递');
-          } else result = await executeSession(runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
+          } else {
+            providerMayHaveChanged = frame.type === 'provider_select' || frame.type === 'model_set';
+            if (providerMayHaveChanged || frame.type === 'thinking_set') finishConfigurationChange = conversation?.beginConfigurationChange();
+            result = await executeSession(runtime, frame, owner, advanced && 'leaf_id' in frame ? frame.leaf_id : null, advanced);
+          }
         }
       } catch { result = sessionError(frame, 'internal_error', '会话操作未完成'); }
-      if (result?.type === 'action_ok') {await this.reportProvider();if(result.action==='model_set'||result.action==='provider_select')conversation?.modelChanged();}
+      if (result?.type === 'action_ok') await this.reportProvider();
+      else if (providerMayHaveChanged && (result?.type === 'action_error' ||
+        (result?.type === 'protocol_error' && result.code === 'internal_error'))) {
+        // 切组和模型写入都可能先修改实际配置、再于 SDK 后续步骤报错。
+        await this.reportProvider().catch(() => undefined);
+      }
       if (active.unsupportedUi) result = sessionError(frame, 'unsupported_type', 'extension_ui_unsupported');
       if (result && !active.cancelled && !this.stopping) ct = Buffer.from(encodeServerFrameV2(result)).toString('base64');
     } catch {
       // 不解码未知域、不输出正文或 SDK 错误详情。
-    } finally { await this.finish(active, ct); }
+    } finally {
+      finishConfigurationChange?.();
+      await this.finish(active, ct);
+    }
   }
 
   private async reportProvider(){
