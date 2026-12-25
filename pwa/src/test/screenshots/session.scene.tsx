@@ -695,6 +695,20 @@ sceneTest(MOBILE, "the queue opens automatically and can be collapsed on touch",
   await captureScene("mobile-queued-messages-collapsed");
 });
 
+for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "模型重试提示在排队抽屉之上", async () => {
+  await openLogin(layout, { dark: layout === MOBILE });
+  if (layout === MOBILE) await page.getByRole("button", { name: "打开导航", exact: true }).click();
+  const channel = await pickSession(API);
+  await ready(channel, orderConversation(), API_SESSION);
+  await showQueue(channel);
+  await emitAutoRetry(channel);
+  const retry = page.getByRole("button", { name: "取消重试", exact: true });
+  await expect.element(retry).toBeEnabled();
+  await expect.element(page.getByRole("region", { name: "排队的消息", exact: true })).toBeVisible();
+  if (layout === DESKTOP) await captureScene("desktop-queue-retry");
+  else await captureScene("mobile-queue-retry");
+});
+
 for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "withdrawal preserves new input and offers manual restore", async () => {
   await openLogin(layout);
   if (layout === MOBILE) await page.getByRole("button", { name: "打开导航", exact: true }).click();

@@ -5,7 +5,7 @@ import { useI18n, type Messages } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 import { detachInPlace, useLeavingItems, withLeavingItems } from "./use-leaving-items";
 import { FLIP_KEY_ATTRIBUTE, useFlipLayout } from "./use-flip-layout";
-import { COMPOSER_COLUMN_SELECTOR, composerViewportBounds } from "./composer-inline-panel";
+import { COMPOSER_COLUMN_SELECTOR, composerHintLayer, composerViewportBounds } from "./composer-inline-panel";
 import { ComposerQueueLayerContext } from "./composer-queue-layer";
 import { ArrowUp, CircleAlert, Clock, LoaderCircle, Paperclip, Pencil, X } from "lucide-react";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
@@ -156,11 +156,12 @@ function useQueueViewportBudget(triggerRef: DrawerRefs["trigger"], regionRef: Dr
     const region = regionRef.current;
     const card = triggerRef.current?.closest<HTMLElement>(".pwa-composer-card");
     if (!visible || !region || !card) return;
+    const hint = composerHintLayer(card);
     let frame = 0;
     const measure = () => {
       frame = 0;
       const { top } = composerViewportBounds(card);
-      const height = Math.max(0, Math.floor(card.getBoundingClientRect().top - top));
+      const height = Math.max(0, Math.floor(card.getBoundingClientRect().top - top - (hint?.getBoundingClientRect().height ?? 0)));
       const value = `${height}px`;
       if (region.style.getPropertyValue("--pwa-queued-available-height") !== value) {
         region.style.setProperty("--pwa-queued-available-height", value);
@@ -170,6 +171,7 @@ function useQueueViewportBudget(triggerRef: DrawerRefs["trigger"], regionRef: Dr
     measure();
     const observer = new ResizeObserver(schedule);
     observer.observe(card);
+    if (hint) observer.observe(hint);
     const column = card.closest(COMPOSER_COLUMN_SELECTOR);
     if (column) observer.observe(column);
     const viewport = window.visualViewport;
@@ -186,12 +188,54 @@ function useQueueViewportBudget(triggerRef: DrawerRefs["trigger"], regionRef: Dr
   }, [triggerRef, regionRef, visible]);
 }
 
+/** 抽屉开合走 transform，增删行由 useFlipLayout 过渡上沿；只在动画期间逐帧追踪绘制位置。 */
+function useQueueHintPosition(sectionRef: RefObject<HTMLDivElement | null>) {
+  const update = useRef<() => void>(null);
+  useLayoutEffect(() => {
+    const section = sectionRef.current;
+    const composer = section?.closest<HTMLElement>(".pwa-composer");
+    const card = composer?.querySelector<HTMLElement>(".pwa-composer-card");
+    if (!section || !composer || !card) return;
+    const owner = composer.closest<HTMLElement>(".pwa-chat-footer") ?? composer;
+    const hint = composerHintLayer(card);
+    let frame = 0;
+    const sync = () => {
+      if (!hint?.offsetHeight) { owner.style.removeProperty("--pwa-queue-rise"); return; }
+      const clip = getComputedStyle(section).clipPath;
+      const inset = clip.startsWith("inset(") ? Number.parseFloat(clip.slice("inset(".length)) : 0;
+      const rise = Math.max(0, card.getBoundingClientRect().top - section.getBoundingClientRect().top - inset);
+      const value = `${rise}px`;
+      if (owner.style.getPropertyValue("--pwa-queue-rise") !== value) owner.style.setProperty("--pwa-queue-rise", value);
+      if (!frame && section.getAnimations().some(animation => animation.pending || animation.playState === "running")) {
+        frame = requestAnimationFrame(tick);
+      }
+    };
+    const tick = () => { frame = 0; sync(); };
+    update.current = sync;
+    // @starting-style 的首帧可能还没创建过渡；保留首个采样，不因 React 同帧再次提交而重排时钟。
+    if (hint?.offsetHeight) frame = requestAnimationFrame(tick);
+    const observer = new ResizeObserver(sync);
+    observer.observe(section);
+    if (hint) observer.observe(hint);
+    section.addEventListener("transitionrun", sync);
+    return () => {
+      observer.disconnect();
+      section.removeEventListener("transitionrun", sync);
+      cancelAnimationFrame(frame);
+      update.current = null;
+      owner.style.removeProperty("--pwa-queue-rise");
+    };
+  }, [sectionRef]);
+  useLayoutEffect(() => { update.current?.(); });
+}
+
 function QueuedMessageList({ rows, numbered, leaving, ...actions }: Omit<QueuedMessagesProps, "onActiveChange" | "items" | "upload" | "restores"> & {
   rows: QueueDisplayRow[]; numbered: boolean; leaving: boolean;
 }) {
   const sectionRef = useRef<HTMLDivElement>(null);
   const leavingRows = useLeavingItems(rows);
   const flip = useFlipLayout(sectionRef, { edge: true });
+  useQueueHintPosition(sectionRef);
   // 首批行随抽屉滑出，之后加入的行才单独淡入。
   useLayoutEffect(() => {
     const section = sectionRef.current;

@@ -3877,7 +3877,10 @@ test("an unavailable project default blocks first send and restores the hidden d
     const choice: ProjectModelChoice = { groupId: MODEL_GROUP, provider: "pm", modelId: MANAGED_ALPHA.id, thinkingLevel: "high" };
     replyControl(harness.relays[0], route, { control_version: 1, type: "inspect_project_launch_result", in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: "ok", result: { default_unavailable: true, project_default: choice, provider_selection: MODEL_SELECTION, has_commands: true } });
-    await expect.element(screen.getByText("Default model unavailable. Choose another model.", { exact: true })).toBeVisible();
+    const warning = screen.getByText("Default model unavailable. Choose another model.", { exact: true });
+    await expect.element(warning).toBeVisible();
+    const tray = document.querySelector(".pwa-chat-target-tray-slot")!;
+    expect(warning.element().closest(".pwa-composer-hint")!.getBoundingClientRect().bottom).toBeLessThanOrEqual(tray.getBoundingClientRect().top);
     await expect.element(input).not.toBeVisible();
     await expect.element(input).toHaveAttribute("readonly");
     await expect.element(input).toHaveValue("");

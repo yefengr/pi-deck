@@ -110,7 +110,7 @@ export function UiStateWorkspace({ state }: { state: GalleryState }) {
       <div className="pwa-chat-footer" ref={initializeAssets} hidden={state === "history"} inert={state === "history"} style={state === "history" ? { display: "none" } : undefined}>
         <MessageComposer enterSends={true} menuScopeKey={sourceKey} queuedDrawer={<QueuedMessages items={queued.map(item => queuedMessageView(item, t.queued))} isOnline={conversation.online}
           onInsert={() => setResult("已演示插入排队消息；未发送到 Pi。")} onCancel={conversation.cancelQueued} onDismissNotice={() => setNoticeDismissed(true)} />}
-          draft={draft} onDraftChange={setDraft} attachmentNotice={conversation.online ? result : null}
+          draft={draft} onDraftChange={setDraft} attachmentNotice={conversation.online && result ? { text: result, tone: "neutral", busy: false } : null}
           connectionHint={conversation.online ? null : state === "offline"
             ? { text: "网络不可用，恢复后自动重新连接", tone: "neutral", busy: false }
             : { text: "无法连接 Relay，正在自动重试…", tone: "neutral", busy: true, action: { label: "立即重试", onAction: () => setResult("已演示立即重试；不连接远程服务。") } }}

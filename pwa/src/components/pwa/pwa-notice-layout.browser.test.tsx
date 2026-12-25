@@ -14,6 +14,7 @@ function NoticeLayoutHarness({ onSend, initialDraft }: { onSend: () => void; ini
   const [draft, setDraft] = useState(initialDraft);
   const [error, setError] = useState<string | null>("The saved conversation could not be updated. Reconnect and try again.");
   const [notice, setNotice] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const noticesRef = useRef<HTMLDivElement>(null);
   useMainNoticesSpace(rootRef, noticesRef);
@@ -30,7 +31,7 @@ function NoticeLayoutHarness({ onSend, initialDraft }: { onSend: () => void; ini
         </div>
         <div className="pwa-message-list">Current session output</div>
         <div className="pwa-chat-footer"><MessageComposer
-          connectionHint={{ text: "Can't reach Relay. Retrying automatically…", tone: "neutral", busy: true, action: { label: "Retry now", onAction: () => {} } }}
+          connectionHint={retrying ? null : { text: "Can't reach Relay. Retrying automatically…", tone: "neutral", busy: true, action: { label: "Retry now", onAction: () => setRetrying(true) } }}
           attachments={[]} canAttach={false} sendingAttachments={false} isOnline isWorking={false} stopping={false}
           draft={draft} onDraftChange={setDraft} onSend={onSend} onStop={() => {}}
           onAddFiles={() => {}} onRemoveAttachment={() => {}} onRetryAttachment={() => {}}
@@ -166,7 +167,14 @@ test.each(viewports.flatMap((viewport) => [3, 10].map((lines) => ({ ...viewport,
   contentRange.selectNodeContents(list);
   const contentBox = contentRange.getBoundingClientRect();
   expect(contentBox.bottom).toBeLessThanOrEqual(listBox.bottom);
-  expect(list.contains(document.elementFromPoint(contentBox.x + contentBox.width / 2, contentBox.y + contentBox.height / 2))).toBe(true);
+  // 矮屏下提示可以临时盖住正文，但不允许穿透点击；提示解除后正文必须在原位可点。
+  const hitContent = () => document.elementFromPoint(contentBox.x + contentBox.width / 2, contentBox.y + contentBox.height / 2);
+  if (contentBox.y + contentBox.height / 2 >= retryBox.top) expect(hitContent()?.closest(".pwa-chat-footer")).not.toBeNull();
+  else expect(list.contains(hitContent())).toBe(true);
+  await screen.getByRole("button", { name: "Retry now" }).click();
+  await expect.poll(() => document.querySelector(".pwa-composer-hint-slot")).toBeNull();
+  expect(contentRange.getBoundingClientRect().top).toBe(contentBox.top);
+  expect(list.contains(hitContent())).toBe(true);
   for (const notice of document.querySelectorAll(".pwa-status-error")) {
     const box = notice.getBoundingClientRect();
     expect(box.bottom <= composerBox.top || box.top >= composerBox.bottom, JSON.stringify({ notice: notice.className, noticeBox: box.toJSON(), composerBox: composerBox.toJSON() })).toBe(true);

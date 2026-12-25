@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **306 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **308 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -66,6 +66,7 @@
 | 历史补页失败 | [首次及三次重试失败后的纯文字提示](session/desktop-earlier-failed.png) | [再次上翻重试的文字提示（深色）](session/mobile-earlier-failed.png) |
 | 运行与投递 | [切入正在运行的 Pi](session/desktop-switch-to-running-pi.png) · [流式回复](session/desktop-streaming-reply.png) · [投递未确认与发送失败](session/desktop-message-delivery-status.png) · [停止中，方块按钮禁用](session/desktop-stopping-task.png) · [回看时出现最新输出入口](session/desktop-floating-latest.png) | — |
 | 撤回时已输入新草稿 | [保留新草稿，手动恢复或放弃](session/desktop-queue-restore.png) | [窄屏撤回暂存](session/mobile-queue-restore.png) |
+| 排队时模型自动重试 | [倒计时与取消操作位于抽屉上方](session/desktop-queue-retry.png) | [窄屏重试与排队抽屉（深色）](session/mobile-queue-retry.png) |
 | 共享排队抽屉 | [入队时默认展开](session/desktop-queued-messages.png) · [键盘收起，数字入口保留焦点](session/desktop-queued-messages-collapsed.png) | [窄屏默认展开，多条消息与操作（深色）](session/mobile-queued-messages.png) · [手动收起，工具栏只显示数字（深色）](session/mobile-queued-messages-collapsed.png) |
 | 过程组焦点 | [工具明细的完整外焦点框](session/desktop-process-detail-focus.png) | [窄屏工具明细的完整外焦点框](session/mobile-process-detail-focus.png) |
 | 仅后台执行 | [停止已受理，后台退出前仍可停止](session/desktop-background-stop.png) | [停止已受理，后台退出前仍可停止](session/mobile-background-stop.png) |

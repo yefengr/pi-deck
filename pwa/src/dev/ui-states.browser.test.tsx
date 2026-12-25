@@ -73,18 +73,19 @@ test("one real Composer retains its draft through theme, speed, width and fixtur
   expect(composer.value).toBe("保留这个草稿");
   expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("dark");
   expect(Math.round(document.querySelector(".pwa-ui-states-workspace")!.getBoundingClientRect().width)).toBe(760);
-  const command = document.querySelector<HTMLButtonElement>(".pwa-composer-command button")!;
+  const command = document.querySelector<HTMLButtonElement>(".pwa-composer-tools button[aria-expanded]")!;
   command.focus();
   await userEvent.click(command);
-  await expect.poll(() => document.querySelector('[role="menu"]')).not.toBeNull();
+  await expect.poll(() => document.querySelector(".pwa-composer-panel-slot")).not.toBeNull();
   await userEvent.keyboard("{Escape}");
-  await expect.poll(() => document.querySelector('[role="menu"]')).toBeNull();
+  // 展厅已切到慢速，等内嵌面板完整退场。
+  await expect.poll(() => document.querySelector(".pwa-composer-panel-slot"), { timeout: 5000 }).toBeNull();
   await expect.poll(() => document.activeElement).toBe(command);
   await userEvent.click(document.querySelector<HTMLButtonElement>(".pwa-composer-send")!);
   await expect.element(page.getByText("已演示发送，草稿保留；未发送到 Pi。", { exact: true })).toBeVisible();
-  // 提示行在输入框卡片内、文本框之上。
+  // 切换演示状态保留原稿，发送反馈显示在卡片上方。
   const notice = document.querySelector(".pwa-composer-hint")!;
-  expect(document.querySelector(".pwa-composer-card")!.contains(notice)).toBe(true);
+  expect(notice.getBoundingClientRect().bottom).toBeLessThanOrEqual(document.querySelector(".pwa-composer-card")!.getBoundingClientRect().top);
   expect(notice.compareDocumentPosition(document.querySelector(".pwa-composer-input")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(composer.value).toBe("保留这个草稿");
 });

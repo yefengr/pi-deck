@@ -277,22 +277,8 @@
 .pwa-root .pwa-message-list > .pwa-worktree-source { padding-inline: 0; margin-bottom: var(--pwa-space-md); }
 .pwa-root .pwa-turn-worktree-links { flex-direction: column; align-items: flex-start; gap: 0; padding-inline: 0; overflow: visible; }
 .pwa-root .pwa-message.assistant:has(+ .pwa-turn-worktree-links) { margin-bottom: var(--pwa-space-xs); }
-/* 输入约束与操作状态共用一行；进行中只由旋转图标表达，文字保持中性色。 */
-.pwa-root .pwa-composer-hint { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 0 0 8px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); text-align: left; }
-.pwa-root .pwa-composer-hint > svg { flex: 0 0 auto; }
-/*
- * 卡片内提示（DESIGN「Composer」）：位于附件与文本框之上，与文本框左缘对齐；距卡片上沿 13、距正文 14，提示归属卡片而非贴着正文。进出沿用 .pwa-presence：出现淡入、隐藏淡出后再移除，
- * 高度一次到位，不逐帧改变布局。本端发送过渡期间（footer 带 data-own-send）淡出中的副本直接隐藏，不与输入区回缩争抢高度。
- */
-.pwa-chat-footer[data-own-send] .pwa-composer-hint-slot[data-presence="leaving"] { display: none; }
-/* 提示行随包裹层收拢时裁切，不溢出到正文上；裁切范围上下各外扩 10，留给文字操作 44 的点击区与悬停底色。 */
-.pwa-root .pwa-composer-hint-slot > .pwa-composer-hint-line { overflow: clip; overflow-clip-margin: 10px; }
-.pwa-root .pwa-composer-card .pwa-composer-hint-line { display: flex; align-items: center; gap: var(--pwa-space-status); margin: 0; padding: 2px 12px 4px; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); line-height: var(--pwa-leading-ui); text-align: left; }
-.pwa-root .pwa-composer-card .pwa-composer-hint-line > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pwa-root .pwa-composer-card .pwa-composer-hint-line > svg { flex: 0 0 auto; }
-/* 提示行的文字操作（如「立即重试」）：中性色、600，靠右；点击区 44，越出提示行的部分由负外边距抵消，不撑高提示行；悬停底色上下各内缩 10。 */
-.pwa-root .pwa-composer-card .pwa-composer-hint-line > span { flex: 1 1 auto; }
-.pwa-root .pwa-composer-hint-action { position: relative; z-index: 1; isolation: isolate; flex: 0 0 auto; min-height: var(--pwa-hit-target); margin-block: -10px; padding: 0 8px; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font: inherit; font-weight: var(--pwa-weight-strong); white-space: nowrap; }
+/* 顶部提示操作与行等高，悬停底色上下各内缩 10。 */
+.pwa-root .pwa-composer-hint-action { position: relative; z-index: 1; isolation: isolate; flex: 0 0 auto; min-width: var(--pwa-hit-target); min-height: var(--pwa-hit-target); padding: 0 8px; border-radius: var(--pwa-radius-md); color: var(--pwa-ink); font: inherit; font-weight: var(--pwa-weight-strong); white-space: nowrap; }
 .pwa-root .pwa-composer-hint-action::before { content: ""; position: absolute; z-index: -1; inset: 10px 0; border-radius: var(--pwa-chip-radius); background: transparent; transition: background-color var(--pwa-duration-fade) var(--pwa-ease-standard); }
 .pwa-ui-scope .pwa-composer-hint-action:focus-visible { outline: none; }
 .pwa-root .pwa-composer-hint-action:focus-visible::before { outline: 2px solid var(--pwa-accent); }

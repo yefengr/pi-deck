@@ -21,9 +21,8 @@ const composerProps: ComponentProps<typeof MessageComposer> = {
 
 afterEach(async () => { await page.viewport(1280, 900); });
 
-// 断线 10 秒后，「立即重试」放在输入框卡片顶部的提示行（ADR-20261105）。
-// 320 宽与较宽的字体下文字放不下时，提示文字省略，「立即重试」仍完整留在卡片内。
-test.each([{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 640 }])("keeps the hint-line retry visible, keyboard accessible and inside the card at $width", async ({ width, height }) => {
+// 320 宽也优先保留卡片上方的「立即重试」操作。
+test.each([{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 640 }])("keeps the hint-line retry visible, keyboard accessible and above the card at $width", async ({ width, height }) => {
   await page.viewport(width, height);
   const onRetry = vi.fn();
   const hint = { text: "Can't reach Relay. Retrying automatically…", tone: "neutral" as const, busy: true, action: { label: "Retry now", onAction: onRetry } };
@@ -39,7 +38,7 @@ test.each([{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 3
     expect(rect.height).toBeGreaterThanOrEqual(44);
     expect(rect.left).toBeGreaterThanOrEqual(card.left);
     expect(rect.right).toBeLessThanOrEqual(card.right);
-    // 提示行裁切时上下各外扩 10，越出行高的点击区仍可命中。
+    expect(rect.bottom).toBeLessThanOrEqual(card.top);
     for (const y of [rect.top + 2, rect.top + rect.height / 2, rect.bottom - 2]) {
       expect(button.contains(document.elementFromPoint(rect.left + rect.width / 2, y))).toBe(true);
     }

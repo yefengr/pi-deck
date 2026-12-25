@@ -1,6 +1,6 @@
 import { Component, createRef, useRef, type RefObject } from "react";
 import { UnstyledButton } from "@mantine/core";
-import { LoaderCircle } from "lucide-react";
+import { CircleAlert, LoaderCircle } from "lucide-react";
 import type { OperationHint } from "@/lib/pwa/operation-feedback";
 import { hasValidPageFocus } from "./composer-menu-state";
 import { hideDuringOwnSend, presenceProps, usePresence } from "./use-presence";
@@ -26,8 +26,8 @@ const opacity = (node: Element) => Number(getComputedStyle(node).opacity);
 
 function visuals(hint: OperationHint) {
   return {
-    icon: hint.busy ? "spinner" : null,
-    // 旋转图标的增减会改变文字左缘，也需要保留原位置的旧文字。
+    icon: hint.busy ? "spinner" : hint.tone === "error" || hint.tone === "warning" ? hint.tone : null,
+    // 图标的增减会改变文字左缘，也需要保留原位置的旧文字。
     text: JSON.stringify([hint.text, hint.countdown, hint.tone, hint.busy]),
     action: hint.action ? JSON.stringify([hint.action.label, Boolean(hint.action.disabled)]) : null,
   };
@@ -76,7 +76,7 @@ type HintLineProps = {
   leaving: boolean;
   instant: boolean;
   duration: number;
-  focusFallbackRef?: RefObject<HTMLTextAreaElement | null>;
+  focusFallbackRef?: RefObject<HTMLElement | null>;
 };
 
 /** 提交前采样实际透明度；业务 DOM 在同一次提交里直接交给当前提示。 */
@@ -187,7 +187,8 @@ class ComposerHintLine extends Component<HintLineProps, object, HintSnapshot> {
     return <>
       <p ref={this.lineRef} className={leaving ? "pwa-composer-hint-line pwa-presence" : "pwa-composer-hint pwa-composer-hint-line pwa-presence"}
         role={leaving ? undefined : "status"} data-tone={shown.tone} {...presenceProps({ rendered: shown, leaving })}>
-        {shown.busy ? <LoaderCircle data-hint-part="icon" className="pwa-spin" size={16} aria-hidden="true" /> : null}
+        {shown.busy ? <LoaderCircle data-hint-part="icon" className="pwa-spin" size={16} aria-hidden="true" />
+          : shown.tone === "error" || shown.tone === "warning" ? <CircleAlert data-hint-part="icon" size={16} aria-hidden="true" /> : null}
         {shown.countdown ? <span data-hint-part="text" className="pwa-composer-countdown pwa-tabular">
           <span>{shown.text}</span>
           <span><span className="pwa-composer-seconds">{shown.countdown.seconds}</span>{shown.countdown.suffix}</span>
@@ -202,19 +203,20 @@ class ComposerHintLine extends Component<HintLineProps, object, HintSnapshot> {
   }
 }
 
-/** 高度与显隐仍由 usePresence 负责；只读提示随输入区出现，本端发送不保留退场副本。 */
+/** 外层锚定托盘或卡片上沿；内层让面板能持续观察实际可用高度，不必跟踪提示节点的挂载。 */
 export function ComposerHint({ hint, instant = false, focusFallbackRef }: {
   hint: OperationHint | null;
   instant?: boolean;
-  focusFallbackRef?: RefObject<HTMLTextAreaElement | null>;
+  focusFallbackRef?: RefObject<HTMLElement | null>;
 }) {
   const slotRef = useRef<HTMLDivElement>(null);
   const duration = usePwaMotionDuration("--pwa-duration-fade");
-  const presence = usePresence(hint, sameHint, { exit: "--pwa-duration-collapse-out", skipExit: () => hideDuringOwnSend(slotRef.current) });
-  const shown = presence.rendered;
+  const presence = usePresence(hint, sameHint, { skipExit: () => hideDuringOwnSend(slotRef.current) });
   // 同步结束与发送解锁同帧提交，不能让淡出副本继续显示相反的状态。
-  if (!shown || (presence.leaving && shown.exitImmediately)) return null;
-  return <div ref={slotRef} className="pwa-composer-grow pwa-composer-hint-slot" data-instant={instant || undefined} {...presenceProps(presence)}>
-    <ComposerHintLine shown={shown} leaving={presence.leaving} instant={instant} duration={duration} focusFallbackRef={focusFallbackRef} />
-  </div>;
+  const shown = presence.leaving && presence.rendered?.exitImmediately ? null : presence.rendered;
+  return <div className="pwa-composer-hint-anchor"><div className="pwa-composer-hint-layer">
+    {shown && <div ref={slotRef} className="pwa-composer-hint-slot" data-instant={instant || undefined} {...presenceProps(presence)}>
+      <ComposerHintLine shown={shown} leaving={presence.leaving} instant={instant} duration={duration} focusFallbackRef={focusFallbackRef} />
+    </div>}
+  </div></div>;
 }

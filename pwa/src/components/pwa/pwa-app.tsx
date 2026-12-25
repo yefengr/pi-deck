@@ -2961,7 +2961,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const workspaceHint: OperationHint | null = workspaceBusy
     ? { transitionKey: "workspace:switch", text: t.workspace.switching, busy: true, tone: "running", exitImmediately: true } : null;
   const composerRecoveryHint: OperationHint | null = liveSessionShown && connection === "online" && !sendReady
-    ? recoveryFailed ? { transitionKey: "history:recovery-failed", text: t.composer.historyRecoveryFailed, tone: "neutral", busy: false }
+    ? recoveryFailed ? { transitionKey: "history:recovery-failed", text: t.composer.historyRecoveryFailed, tone: "error", busy: false }
       : recoveringRecords && recoveringHintVisible ? { transitionKey: "history:recovering", text: t.composer.historyRecovering, tone: "running", busy: true, exitImmediately: true } : null
     : null;
   const composerRetryHint = liveSessionShown && connection === "online" && !exitedDisplay && !compactionVisible ? agentRetryHint : null;

@@ -5,6 +5,7 @@ import { AttachmentComposer, type AttachmentReadyMessage } from "./attachment-co
 import { AttachmentUploadClient } from "./attachment-upload";
 import { localPreview, type LocalPreview } from "./local-attachment-preview";
 import type { SubmitOutcome } from "./message-submission";
+import type { OperationHint } from "./operation-feedback";
 
 export function attachmentErrorText(code: string | undefined, t: Messages["attachments"]): string {
   switch (code) {
@@ -83,11 +84,16 @@ export function useAttachmentComposer(onReady: (message: AttachmentReadyMessage)
   const items: readonly ComposerAttachmentItem[] = useMemo(() => snapshot.items.map((item) => ({
     ...item, ...(item.errorCode ? { errorText: attachmentErrorText(item.errorCode, t) } : {}),
   })), [snapshot.items, t]);
-  const notice = snapshot.committing ? t.committingNotice : snapshot.issue ? {
+  const text = snapshot.committing ? t.committingNotice : snapshot.issue ? {
     too_many: t.tooMany, too_large: t.tooLarge, total_too_large: t.totalTooLarge, invalid_file: t.invalidFile,
     unsupported: t.upgrade, failed: t.failedNotice, disconnected: t.disconnectedNotice,
     send_failed: t.sendFailedNotice,
   }[snapshot.issue] : snapshot.capability.status === "unsupported" ? t.upgrade : null;
+  const { committing, issue } = snapshot;
+  const notice = useMemo<OperationHint | null>(() => text ? {
+    text, busy: committing, transitionKey: `attachment:${committing ? "committing" : issue ?? "unsupported"}`,
+    tone: committing ? "running" : issue === "failed" || issue === "send_failed" ? "error" : "neutral",
+  } : null, [text, committing, issue]);
   const actions = useMemo(() => ({
     addFiles(files: readonly File[]) { bridge.addFiles(files); },
     remove(id: string) { composer.remove(id); },

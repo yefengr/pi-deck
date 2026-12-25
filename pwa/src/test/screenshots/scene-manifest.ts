@@ -70,6 +70,7 @@ export const PWA_SCENE_GROUPS = [
     row("历史补页失败", scene("desktop-earlier-failed", "首次及三次重试失败后的纯文字提示"), scene("mobile-earlier-failed", "再次上翻重试的文字提示（深色）")),
     row("运行与投递", scene("desktop-switch-to-running-pi", "切入正在运行的 Pi"), scene("desktop-streaming-reply", "流式回复"), scene("desktop-message-delivery-status", "投递未确认与发送失败"), scene("desktop-stopping-task", "停止中，方块按钮禁用"), scene("desktop-floating-latest", "回看时出现最新输出入口")),
     row("撤回时已输入新草稿", scene("desktop-queue-restore", "保留新草稿，手动恢复或放弃"), scene("mobile-queue-restore", "窄屏撤回暂存")),
+    row("排队时模型自动重试", scene("desktop-queue-retry", "倒计时与取消操作位于抽屉上方"), scene("mobile-queue-retry", "窄屏重试与排队抽屉（深色）")),
     row("共享排队抽屉", scene("desktop-queued-messages", "入队时默认展开"), scene("desktop-queued-messages-collapsed", "键盘收起，数字入口保留焦点"), scene("mobile-queued-messages", "窄屏默认展开，多条消息与操作（深色）"), scene("mobile-queued-messages-collapsed", "手动收起，工具栏只显示数字（深色）")),
     row("过程组焦点", scene("desktop-process-detail-focus", "工具明细的完整外焦点框"), scene("mobile-process-detail-focus", "窄屏工具明细的完整外焦点框")),
     row("仅后台执行", scene("desktop-background-stop", "停止已受理，后台退出前仍可停止"), scene("mobile-background-stop", "停止已受理，后台退出前仍可停止")),
