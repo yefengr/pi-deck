@@ -10,6 +10,12 @@ export const SCROLL_HINTS_ATTRIBUTE = "data-scroll-hints";
 export const SCROLL_EDGE_ATTRIBUTE = "data-scroll-edge";
 /** 停止滚动到隐藏的延迟；覆盖惯性滚动与连续滚动，并按用户要求延长到 3 秒。 */
 export const SCROLL_HIDE_DELAY_MS = 3000;
+const SHOW_SCROLL_HINT = "pwa-show-scroll-hint";
+
+/** 刚切入长列表时沿用实际滚动的显隐时钟，不伪造滚动事件。 */
+export function showScrollHint(target: HTMLElement) {
+  if (target.scrollHeight > target.clientHeight) target.dispatchEvent(new Event(SHOW_SCROLL_HINT));
+}
 
 /**
  * 统一滚动条显隐与滚动边缘：`scroll` 不冒泡，但捕获阶段能拿到任意滚动容器的事件，
@@ -41,8 +47,10 @@ export function useScrollIndicator() {
     };
     root.setAttribute(SCROLL_HINTS_ATTRIBUTE, "true");
     document.addEventListener("scroll", markScrolling, { capture: true, passive: true });
+    document.addEventListener(SHOW_SCROLL_HINT, markScrolling, true);
     return () => {
       document.removeEventListener("scroll", markScrolling, { capture: true });
+      document.removeEventListener(SHOW_SCROLL_HINT, markScrolling, true);
       for (const [element, timer] of timers) {
         window.clearTimeout(timer);
         element.removeAttribute(SCROLLING_ATTRIBUTE);

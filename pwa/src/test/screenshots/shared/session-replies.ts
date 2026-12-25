@@ -1,8 +1,8 @@
 import { RESOURCE_CHUNK_BYTES, type SessionResourceEvent, type SessionResourceFrame, type SessionResourceRequest } from "@pi-deck/protocol/control";
 import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES,
-  LEGACY_SESSION_SYNC_LIMIT, MODEL_THINKING_LEVELS_CAPABILITY, TOOL_DETAILS_CAPABILITY, toolDetailsContentSchema,
-  type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus, type WireModel,
+  LEGACY_SESSION_SYNC_LIMIT, TOOL_DETAILS_CAPABILITY, toolDetailsContentSchema,
+  type ClientFrame, type SequencedTimelineEvent, type ServerFrame, type SessionStatus, type ThinkingLevel, type WireModel,
 } from "@pi-deck/protocol/session";
 import { encodeBase64 } from "@/lib/pi-deck/encoding";
 import {
@@ -13,6 +13,7 @@ import {
 type SessionProfile = { sessionId: string; leafId: string; timeline?: readonly SequencedTimelineEvent[] };
 const DEMO_PROFILE: SessionProfile = { sessionId: DEMO_SESSION_ID, leafId: DEMO_LEAF_ID };
 const MODEL: WireModel = { provider: "demo", id: "atlas-pro", name: "Atlas Pro", reasoning: true, context_window: 200_000, vision: true };
+const AVAILABLE_THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high"];
 const STATUS: SessionStatus = {
   model: MODEL, thinking_level: "medium",
   context: { tokens: 24_000, window: 200_000, auto_compact: true, level: "normal" },
@@ -75,14 +76,14 @@ export class SessionReplies {
       case "session_status_subscribe": return [{ ...reply, ...scope, type: "session_status", subscription_id: frame.id, status: STATUS }];
       case "retry_subscribe": return [{ protocol_version: 2, target_channel_id: frame.channel_id, type: "retry_state",
         session_id: scope.session_id, subscription_id: frame.id, revision: 0, status: "idle" }];
-      case "list_models": return [{ ...reply, type: "models_list", models: [MODEL], current: MODEL, thinking_level: "medium",
-        ...(frame.model_thinking_levels ? { available_thinking_levels: ["off", "low", "medium", "high"] } : {}) }];
+      case "list_models": return [{ ...reply, type: "models_list", models: [{ ...MODEL, available_thinking_levels: AVAILABLE_THINKING_LEVELS }],
+        truncated: false, current: MODEL, thinking_level: "medium", available_thinking_levels: AVAILABLE_THINKING_LEVELS }];
       case "list_commands": return [{ ...reply, type: "commands_list", commands: [], truncated: false }];
       case "extension_info_request": return [{ ...reply, type: "extension_info", version: "1.2.0" }];
       case "attachment_capabilities_request": return [{ ...reply, type: "attachment_capabilities", session_id: scope.session_id,
         upload_scope: "demo-recording-attachments", max_file_bytes: ATTACHMENT_MAX_FILE_BYTES, max_message_bytes: ATTACHMENT_MAX_MESSAGE_BYTES,
         max_attachments: ATTACHMENT_MAX_COUNT, chunk_bytes: ATTACHMENT_CHUNK_BYTES, max_in_flight: ATTACHMENT_MAX_IN_FLIGHT }];
-      case "ping": return [{ ...reply, type: "pong", ...(frame.model_thinking_levels ? { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY } : {}) }];
+      case "ping": return [{ ...reply, type: "pong" }];
       default: return [];
     }
   }

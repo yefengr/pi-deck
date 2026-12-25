@@ -1,6 +1,5 @@
 import { expect } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { MODEL_THINKING_LEVELS_CAPABILITY } from "@pi-deck/protocol/session";
 import { createDemoImage } from "./shared/demo-data";
 import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
 import { getMessages } from "@/lib/i18n";
@@ -9,7 +8,7 @@ import {
   API, API_SESSION, SESSION, HISTORY_REPLY, HISTORY_TITLE, LEAF, LIVE_MARKER, LONG_WORKTREE, NO_CACHE_TITLE, READING_LATEST_QUESTION, READING_LATEST_REPLY, RUN_MARKER, SHOP, STOPPED_REPLY, STOPPED_SESSION_ID, STOPPED_SLOT_ID, STOPPED_TITLE, STREAM_MARKER, THINKING_LEVELS,
   UNNAMED_PROJECT, UNNAMED_QUESTION, backgroundConversation, defaultSession, delegationConversation, disconnectComputer, dropNetwork, dropRelay, emitAutoRetry, emitLoginReply, emitQueue, emitStreaming, simulateEarlierHistory, failNextLocalTimelineWrite,
   fastConnectionHints, loginConversation, loginConversationWithFollowups, mountSessionWorkspace, onlineSession, orderConversation, pickSession, ready, readyReadingWindow,
-  publishWorking, replaceDefaultRuntime, replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
+  publishWorking, rejectHeldModelSwitch, replaceDefaultRuntime, replaceDefaultSession, request, requestAttachmentBegin, unnamedConversation, messageWithdrawConversation, WITHDRAW_QUESTION,
 } from "./session-fixtures";
 
 const DESKTOP = "desktop";
@@ -57,6 +56,56 @@ async function openLogin(layout: SceneLayout = DESKTOP, options?: Parameters<typ
 }
 
 for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, 'W39 草稿行内引用与更换入口', async () => {
+    const { channel } = await openLogin(layout, { dark: layout === MOBILE });
+    const text = '请检查本次修改，重点看看并发刷新失败时，原有会话的锁能不能正常释放。';
+    await input().fill(text);
+    await commandButton().click();
+    await page.getByRole('button', { name: '/skill:review', exact: true }).click();
+    await expect.element(input()).toHaveValue(`/skill:review ${text}`);
+    const reference = page.getByRole('button', { name: '技能 · review', exact: true });
+    await expect.element(reference).toBeVisible();
+    await expect.element(page.getByRole('region', { name: 'Pi 命令', exact: true })).not.toBeInTheDocument();
+    if (layout === DESKTOP) await captureScene('desktop-draft-reference');
+    else await captureScene('mobile-draft-reference');
+    await reference.click();
+    await expect.element(page.getByRole('button', { name: '更换引用' })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: '移除引用' })).toBeVisible();
+    if (layout === DESKTOP) await captureScene('desktop-draft-details', { settleSelector: '.pwa-skill-modal .pwa-confirm-dialog' });
+    else await captureScene('mobile-draft-details', { settleSelector: '.pwa-skill-modal .pwa-confirm-dialog' });
+    await userEvent.keyboard('{Escape}');
+    await expect.element(reference).toHaveFocus();
+    await sendButton().click();
+    await expect.element(input()).toHaveValue('');
+    expect(channel.frames.filter(frame => frame.type === 'user_message')).toEqual([expect.objectContaining({ text: `/skill:review ${text}` })]);
+    await expect.element(page.getByTitle('/skill:review', { exact: true })).toBeVisible();
+    if (layout === DESKTOP) await captureScene('desktop-pending-skill');
+    else await captureScene('mobile-pending-skill');
+  });
+
+  sceneTest(layout, "W39 正式技能引用与只读详情", async () => {
+    await mountSessionWorkspace(layout, { history: false, dark: layout === MOBILE });
+    const events = loginConversation();
+    const user = events[0];
+    if (user.kind !== "user") throw new Error("expected a question");
+    events[0] = { ...user, skill_ref: true, blocks: [{ type: "text", text: "/skill:review 帮我排查登录接口超时，检查会话锁的释放路径。" }] };
+    await ready(await defaultSession(), events);
+    await expect.element(liveReply()).toBeVisible();
+    const trigger = page.getByRole("button", { name: "查看 review 的完整描述" });
+    await expect.element(trigger).toBeVisible();
+    trigger.element().scrollIntoView({ block: "center" });
+    if (layout === DESKTOP) await captureScene("desktop-skill-message");
+    else await captureScene("mobile-skill-message");
+    await trigger.click();
+    const detail = page.getByRole("dialog", { name: "review" });
+    await expect.element(detail).toHaveTextContent("审查当前代码变更");
+    await expect.element(detail.getByRole("button", { name: "使用技能" })).not.toBeInTheDocument();
+    if (layout === DESKTOP) await captureScene("desktop-sent-skill-details", { settleSelector: ".pwa-skill-modal .pwa-confirm-dialog" });
+    else await captureScene("mobile-sent-skill-details", { settleSelector: ".pwa-skill-modal .pwa-confirm-dialog" });
+    await userEvent.keyboard("{Escape}");
+    await expect.element(trigger).toHaveFocus();
+  });
+
   sceneTest(layout, `${layout} 从中间一条正式消息进入撤回编辑确认`, async () => {
     await mountSessionWorkspace(layout, { history: false, dark: layout === MOBILE });
     const channel = await defaultSession();
@@ -100,12 +149,16 @@ for (const layout of [DESKTOP, MOBILE] as const) {
   });
 }
 
+const modelButton = () => page.getByRole("button", { name: /^模型与思考设置/ });
 const modelPanel = () => page.getByRole("region", { name: "模型与思考", exact: true });
+const currentModelButton = (name: string) => modelPanel().getByRole("button", { name: `切换模型 · ${name}`, exact: true });
+const modelPanelCapture = { settleSelector: '[data-composer-inline-panel="open"]' };
 const thinkingSlider = () => modelPanel().getByRole("slider", { name: "思考级别", exact: true });
 const modelList = () => modelPanel().getByRole("group", { name: "切换模型", exact: true });
 
 async function openModelView(expanded = false) {
-  await page.getByRole("button", { name: /^模型与思考设置/ }).click();
+  await expect.element(modelButton()).toBeEnabled();
+  await modelButton().click();
   if (expanded) await modelPanel().getByRole("button", { name: /^切换模型/ }).click();
 }
 
@@ -843,6 +896,10 @@ sceneTest(DESKTOP, "lists slash commands without /new; /compact has its own runn
   (skill.element() as HTMLElement).focus();
   await expect.element(skill).toHaveFocus();
   await captureScene("desktop-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
+  await menu.getByRole("button", { name: "查看 review 的完整描述" }).click();
+  await captureScene("desktop-skill-description", { settleSelector: ".pwa-skill-modal .pwa-confirm-dialog" });
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog", { name: "review" })).not.toBeInTheDocument();
 
   await expect.element(menu.getByRole("button", { name: /^\/new\b/ })).not.toBeInTheDocument();
   await menu.getByRole("button", { name: /^\/compact/ }).click();
@@ -865,11 +922,13 @@ async function focusModelOption() {
 
 sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
   const { channel } = await openLogin(DESKTOP);
+  const modelsRequest = await request(channel, "list_models");
   await openModelView(true);
   const models = modelList();
   const selected = models.getByRole("button", { name: /^Atlas Pro/ });
   await expect.element(selected).toHaveAttribute("data-selected", "true");
-  await expect.element(selected.getByText("demo · atlas-pro", { exact: true })).toBeVisible();
+  await expect.element(selected).toHaveAttribute("title", "Atlas Pro · demo · atlas-pro");
+  expect(selected.element().querySelector("small")).toBeNull();
   await focusModelOption();
   await captureScene("desktop-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
   await closeOverlay();
@@ -880,21 +939,23 @@ sceneTest(DESKTOP, "opens the inline model picker on desktop", async () => {
   await userEvent.keyboard("{End}");
   await expect.element(range).toHaveFocus();
   await expect.element(range).toHaveAttribute("aria-valuetext", "xhigh");
-  expect(await request(channel, "thinking_set")).toMatchObject({ level: "xhigh" });
-  await captureScene("desktop-thinking-levels", { settleSelector: '[data-composer-inline-panel="open"]' });
+  expect(await request(channel, "thinking_set")).toMatchObject({ provider: "demo", model_id: "atlas-pro", level: "xhigh" });
+  await expect.element(modelButton()).not.toHaveAttribute("aria-busy");
+  await captureScene("desktop-thinking-levels", modelPanelCapture);
 
   await modelPanel().getByRole("button", { name: /^切换模型/ }).click();
-  await expect.element(range).toHaveAttribute("aria-valuetext", "xhigh");
+  await expect.element(range).not.toBeInTheDocument();
   await modelList().getByRole("button", { name: /^Atlas Fast/ }).click();
   await expect.element(modelPanel()).toBeVisible();
   await expect.element(modelList()).not.toBeInTheDocument();
   await expect.element(range).toHaveAttribute("aria-valuetext", "high");
   await expect.element(range).toHaveAttribute("max", "2");
-  expect(await request(channel, "model_set")).toMatchObject({ model_id: "atlas-fast" });
+  expect(await request(channel, "model_set")).toMatchObject({ provider: "demo", model_id: "atlas-fast" });
   await modelPanel().getByRole("button", { name: /^切换模型/ }).click();
   await modelList().getByRole("button", { name: /^Cedar Code/ }).click();
   await expect.element(modelPanel().getByRole("button", { name: /^切换模型.*Cedar Code/ })).toBeVisible();
   await expect.element(range).not.toBeInTheDocument();
+  expect(channel.frames.filter(frame => frame.type === "list_models")).toEqual([modelsRequest]);
 });
 
 sceneTest(MOBILE, "shows inline slash commands on mobile", async () => {
@@ -906,6 +967,10 @@ sceneTest(MOBILE, "shows inline slash commands on mobile", async () => {
   await expect.element(menu.getByRole("button", { name: /^\/reload/ })).toBeEnabled();
   await expect.element(menu.getByRole("button", { name: /^\/new\b/ })).not.toBeInTheDocument();
   await captureScene("mobile-slash-commands", { settleSelector: '[data-composer-inline-panel="open"]' });
+  await menu.getByRole("button", { name: "查看 review 的完整描述" }).click();
+  await captureScene("mobile-skill-description", { settleSelector: ".pwa-skill-modal .pwa-confirm-dialog" });
+  await page.getByRole("button", { name: "使用技能" }).click();
+  await expect.element(input()).toHaveValue("/skill:review ");
 });
 
 async function showReloadProgress(layout: SceneLayout) {
@@ -934,12 +999,13 @@ sceneTest(MOBILE, "窄屏重载会话资源时保留草稿", async () => {
   await captureScene("mobile-session-reload-pending");
 });
 
-sceneTest(MOBILE, "shows available models and only the negotiated thinking levels at large text size", async () => {
+sceneTest(MOBILE, "shows available models and only the listed thinking levels at large text size", async () => {
   const { channel } = await openLogin(MOBILE, { dark: true, textSize: "xlarge" });
+  const modelsRequest = await request(channel, "list_models");
   await openModelView(true);
   const models = modelList();
   await expect.element(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
-  await expect.element(models.getByRole("button", { name: /^Cedar Code/ }).getByText("local · cedar-code", { exact: true })).toBeVisible();
+  await expect.element(models.getByRole("button", { name: /^Cedar Code/ })).toHaveAttribute("title", "Cedar Code · local · cedar-code");
   await focusModelOption();
   await captureScene("mobile-model-picker", { settleSelector: '[data-composer-inline-panel="open"]' });
 
@@ -948,17 +1014,22 @@ sceneTest(MOBILE, "shows available models and only the negotiated thinking level
   const range = thinkingSlider();
   await expect.element(range).toHaveAttribute("aria-valuetext", "medium");
   expect([...modelPanel().element().querySelectorAll(".pwa-composer-effort-ticks > span")].map((tick) => tick.textContent?.toLowerCase())).toEqual(THINKING_LEVELS);
-  expect(await request(channel, "list_models")).toHaveProperty("model_thinking_levels", MODEL_THINKING_LEVELS_CAPABILITY);
+  expect(channel.frames.filter(frame => frame.type === "list_models")).toEqual([modelsRequest]);
+  expect(channel.frames.some(frame => "model_thinking_levels" in frame)).toBe(false);
   (range.element() as HTMLInputElement).focus();
   await userEvent.keyboard("{End}");
   await expect.element(range).toHaveFocus();
   await expect.element(range).toHaveAttribute("aria-valuetext", "xhigh");
-  expect(range.element().getBoundingClientRect().height).toBe(54);
-  await captureScene("mobile-thinking-levels", { settleSelector: '[data-composer-inline-panel="open"]' });
+  expect(range.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  const current = modelPanel().element().querySelector(".pwa-composer-effort-ticks [data-current] b")!;
+  expect(current.getClientRects()).toHaveLength(1);
+  await expect.element(modelButton()).not.toHaveAttribute("aria-busy");
+  await captureScene("mobile-thinking-levels", modelPanelCapture);
 });
 
 async function showModelPickerState(modelOutcome: "loading" | "error", label: string) {
-  await openLogin(MOBILE, { modelOutcome });
+  const { channel } = await openLogin(MOBILE, { modelOutcome });
+  await request(channel, "list_models");
   await openModelView(true);
   await expect.element(modelList().getByText(label, { exact: true })).toBeVisible();
   await expect.element(thinkingSlider()).not.toBeInTheDocument();
@@ -971,8 +1042,82 @@ sceneTest(MOBILE, "shows the model picker loading state", async () => {
 
 sceneTest(MOBILE, "shows the model picker error state", async () => {
   await showModelPickerState("error", "未能加载模型。");
-  await captureScene("mobile-model-error", { settleSelector: '[data-composer-inline-panel="open"]' });
+  await captureScene("mobile-model-error", modelPanelCapture);
 });
+
+async function startModelSwitch(layout: SceneLayout) {
+  const { channel } = await openLogin(layout, { dark: layout === MOBILE, holdModelSwitch: true });
+  const initial = await request(channel, "list_models");
+  await openModelView(true);
+  await expect.element(modelList().getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
+  await modelList().getByRole("button", { name: /^Atlas Fast/ }).click();
+  const change = await request(channel, "model_set");
+  expect(change).toMatchObject({ provider: "demo", model_id: "atlas-fast", session_id: SESSION, channel_id: channel.channelId, leaf_id: LEAF });
+  expect(channel.frames.filter(frame => frame.type === "list_models")).toEqual([initial]);
+  return { channel, change };
+}
+
+for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, "W39 模型切换在途预览，只有底部模型转圈", async () => {
+    const { channel, change } = await startModelSwitch(layout);
+    await expect.element(modelList()).not.toBeInTheDocument();
+    await expect.element(currentModelButton("Atlas Fast")).toBeVisible();
+    await expect.element(thinkingSlider()).toBeEnabled();
+    await expect.element(thinkingSlider()).toHaveAttribute("aria-valuetext", "medium");
+    await expect.element(thinkingSlider()).toHaveAttribute("max", "2");
+    await expect.element(modelButton()).toHaveTextContent("Atlas Fast");
+    await expect.element(modelButton()).toHaveAttribute("aria-busy", "true");
+    const spinner = modelButton().element().querySelector(".pwa-operation-model-pending");
+    expect(spinner).not.toBeNull();
+    expect(Array.from(modelButton().element().closest("form")!.querySelectorAll(".pwa-spin"))).toEqual([spinner]);
+    if (layout === DESKTOP) await captureScene("desktop-model-pending", modelPanelCapture);
+    else await captureScene("mobile-model-pending", modelPanelCapture);
+    expect(channel.frames.filter(frame => frame.type === "model_set" || frame.type === "thinking_set" || frame.type === "user_message")).toEqual([change]);
+  });
+
+  sceneTest(layout, "W39 模型切换失败，按回读继续使用原模型", async () => {
+    const { channel, change } = await startModelSwitch(layout);
+    const finishReadback = await rejectHeldModelSwitch(channel, change);
+    await expect.element(modelButton()).toHaveAttribute("aria-busy", "true");
+    finishReadback("ready");
+    await expect.element(page.getByText(getMessages().operationFeedback.modelFallback("Atlas Pro", true), { exact: true })).toBeVisible();
+    await expect.element(currentModelButton("Atlas Pro")).toBeVisible();
+    await expect.element(modelButton()).toHaveTextContent("Atlas Pro");
+    await expect.element(modelButton()).not.toHaveAttribute("aria-busy");
+    await expect.element(thinkingSlider()).toHaveAttribute("max", "4");
+    if (layout === DESKTOP) await captureScene("desktop-model-fallback", modelPanelCapture);
+    else await captureScene("mobile-model-fallback", modelPanelCapture);
+    expect(channel.frames.filter(frame => frame.type === "model_set" || frame.type === "thinking_set" || frame.type === "user_message")).toEqual([change]);
+    expect(channel.frames.filter(frame => frame.type === "list_models")).toHaveLength(2);
+  });
+
+  sceneTest(layout, "W39 模型回读失败，原气泡可重试且不覆盖下一条草稿", async () => {
+    const { channel, change } = await startModelSwitch(layout);
+    await closeOverlay();
+    const first = "请核对并发刷新时的锁释放路径。";
+    const draft = "再补一条会话超时的回归用例。";
+    await input().fill(first);
+    await expect.element(sendButton()).toBeEnabled();
+    await sendButton().click();
+    await expect.element(input()).toHaveValue("");
+    await expect.element(page.getByText(first, { exact: true })).toBeVisible();
+    expect(channel.frames.filter(frame => frame.type === "user_message")).toEqual([]);
+    const finishReadback = await rejectHeldModelSwitch(channel, change);
+    await input().fill(draft);
+    await expect.element(input()).toHaveValue(draft);
+    finishReadback("error");
+    const timeline = getMessages().timeline;
+    await expect.element(page.getByRole("status").filter({ hasText: timeline.deliveryFailed.unavailable })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: timeline.deliveryRetry, exact: true })).toBeVisible();
+    await expect.element(input()).toHaveValue(draft);
+    await expect.element(modelButton()).not.toHaveAttribute("aria-busy");
+    expect(page.getByText(first, { exact: true }).elements()).toHaveLength(1);
+    if (layout === DESKTOP) await captureScene("desktop-send-failed");
+    else await captureScene("mobile-send-failed");
+    expect(channel.frames.filter(frame => frame.type === "model_set" || frame.type === "thinking_set" || frame.type === "user_message")).toEqual([change]);
+    expect(channel.frames.filter(frame => frame.type === "list_models")).toHaveLength(2);
+  });
+}
 
 for (const layout of [DESKTOP, MOBILE] as const) {
   sceneTest(layout, "图片在上传时保持可见", async () => {

@@ -237,9 +237,11 @@ export function QueuedMessages({ items, upload, restores, onActiveChange, ...act
   }, [visible, onActiveChange]);
   // 计数清零时保留最后一份显示内容与占位，淡完再让同排控件补位。
   const hasRestore = Boolean(restores?.length);
-  const queueLabel = localUpload ? items.length ? q.countWithUpload(q.count(items.length)) : q.localUpload : items.length ? q.count(items.length) : "";
+  const waiting = localUpload?.tiles.length === 0;
+  const queueLabel = waiting ? [items.length ? q.count(items.length) : '', q.notYetQueued].filter(Boolean).join(' · ')
+    : localUpload ? items.length ? q.countWithUpload(q.count(items.length)) : q.localUpload : items.length ? q.count(items.length) : '';
   const triggerPresence = usePresence(nonempty ? {
-    count: items.length, uploading: Boolean(localUpload), restoring: hasRestore,
+    count: items.length, uploading: Boolean(localUpload?.tiles.length), restoring: hasRestore,
     label: hasRestore ? q.withRestore(queueLabel) : queueLabel,
     attention: hasRestore || items.some(item => item.attention),
   } : null, (left, right) => left.count === right.count && left.uploading === right.uploading && left.label === right.label && left.attention === right.attention && left.restoring === right.restoring);
@@ -256,6 +258,7 @@ export function QueuedMessages({ items, upload, restores, onActiveChange, ...act
       onMouseDown={event => { if (document.activeElement?.matches(".pwa-composer-input") && event.currentTarget.closest(".pwa-composer-card")?.contains(document.activeElement)) event.preventDefault(); }}
       onClick={nonempty ? () => setCollapsed(!collapsed) : undefined}>
       {triggerView.count ? <span aria-hidden="true">{triggerView.count}</span> : null}
+      {!triggerView.count && !triggerView.uploading && !triggerView.restoring ? <span aria-hidden="true">…</span> : null}
       {triggerView.uploading ? <Paperclip className="pwa-queued-upload-indicator" size={16} aria-hidden="true" /> : null}
       {triggerView.restoring ? <CircleAlert className="pwa-queued-restore-indicator" size={16} aria-hidden="true" /> : null}
     </ActionIcon> : null}

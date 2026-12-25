@@ -7,6 +7,7 @@ import { attachmentTargetKey, type AttachmentComposer, type AttachmentSendContex
 import type { BackgroundSessions, RetainedSession } from './background-sessions';
 import { launchScopeMatches } from './launch-handoff';
 import { submitMessage, type SubmitOutcome } from './message-submission';
+import type { LocalCommand } from './pending-command';
 import type { TimelineRuntime, TimelineScope } from './timeline-runtime';
 import type { TimelineHistoryLoader } from './timeline-history-loader';
 import { workspaceReadOnly, type UnifiedSession } from './unified-sessions';
@@ -18,6 +19,7 @@ export type ResumeSend = {
   deviceId: string;
   slot: SlotSummary;
   text: string;
+  localCommand?: LocalCommand;
   anchor?: { seq: number; id: string };
   createdAt: number;
   context: AttachmentSendContext;
@@ -48,7 +50,7 @@ type Inputs = {
   submit: (send: ResumeSend) => SubmitOutcome;
 };
 
-export function submitInBackground(background: BackgroundSessions, entry: RetainedSession, payload: Pick<Parameters<typeof submitMessage>[0], 'text' | 'clientRequestId' | 'attachments' | 'queueExpected'>) {
+export function submitInBackground(background: BackgroundSessions, entry: RetainedSession, payload: Pick<Parameters<typeof submitMessage>[0], 'text' | 'clientRequestId' | 'attachments' | 'queueExpected' | 'localCommand'>) {
   const { runtime, context: { channel } } = entry;
   return submitMessage({ ...payload, runtime, channel, scope: runtime.currentScope, online: !channel.closed,
     historyOpen: false, reloadPending: false, capture: () => null, follow: () => {}, following: () => false,
@@ -190,8 +192,10 @@ class ResumeSends {
     this.clearTimer(send);
     const queueExpected = !!entry?.execution?.group_id;
     const handled = send.files.length
-      ? attachments.startFor(scope, send.text.trim(), { ...send.context, queueExpected: entry ? queueExpected : send.context.queueExpected }, send.files)
-      : (entry ? submitInBackground(background, entry, { text: send.text.trim(), clientRequestId: send.id, queueExpected }) : options.submit(send)) === 'handled';
+      ? attachments.startFor(scope, send.text.trim(), { ...send.context, localCommand: send.localCommand,
+        queueExpected: entry ? queueExpected : send.context.queueExpected }, send.files)
+      : (entry ? submitInBackground(background, entry, { text: send.text.trim(), clientRequestId: send.id,
+        queueExpected, localCommand: send.localCommand }) : options.submit(send)) === 'handled';
     if (!handled) this.pending.set(send.row.key, { ...send, phase: 'failed' });
     else if (!send.files.length) send.context.settleText?.();
     this.publish(new Map(this.pending));

@@ -34,9 +34,13 @@ const markerUser = z.strictObject({
   origin: z.enum(["pwa", "extension", "unknown"]),
   delivery: z.enum(["normal", "queued", "unknown"]),
   sender_ref: idSchema.optional(),
+  skill_ref: z.literal(true).optional(),
 }).superRefine((value, ctx) => {
   if (value.origin === "pwa" && value.sender_ref === undefined) {
     ctx.addIssue({ code: "custom", path: ["sender_ref"], message: "pwa marker users require sender_ref" });
+  }
+  if (value.origin !== "pwa" && value.skill_ref !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["skill_ref"], message: "only pwa markers can reference skills" });
   }
   if (value.origin !== "pwa" && value.sender_ref !== undefined) {
     ctx.addIssue({ code: "custom", path: ["sender_ref"], message: "non-pwa marker users must not include sender_ref" });

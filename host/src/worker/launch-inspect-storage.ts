@@ -1,25 +1,19 @@
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { findPackageJSON } from 'node:module';
-import { pathToFileURL } from 'node:url';
-import type { CreateModelRuntimeOptions, ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { ThinkingLevel } from '@pi-deck/protocol/session';
+import { join } from 'node:path';
+import type { CreateModelRuntimeOptions } from '@earendil-works/pi-coding-agent';
+import { loadSdkThinkingApi } from './model-thinking-levels.js';
 import type { Sdk } from './runtime.js';
+
+export type { ThinkingApi } from './model-thinking-levels.js';
 
 type Credentials = NonNullable<CreateModelRuntimeOptions['credentials']>;
 type ModelsStore = NonNullable<CreateModelRuntimeOptions['modelsStore']>;
 type StoredModels = NonNullable<Awaited<ReturnType<ModelsStore['read']>>>;
-type Model = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 type StorageResult<T> = { result: T; next?: string };
 type AuthBackend = {
   withLock<T>(read: (current: string | undefined) => StorageResult<T>): T;
   withLockAsync<T>(read: (current: string | undefined) => Promise<StorageResult<T>>, options?: { signal?: AbortSignal }): Promise<T>;
 };
-export type ThinkingApi = {
-  getSupportedThinkingLevels(model: Model): ThinkingLevel[];
-  clampThinkingLevel(model: Model, level: ThinkingLevel): ThinkingLevel;
-};
-
 function readIfPresent(path: string): string | undefined {
   try { return readFileSync(path, 'utf8'); }
   catch (error) {
@@ -93,13 +87,10 @@ function skipLegacyNpmProbe(sdk: Sdk): void {
 
 export async function launchSdkStorage(sdk: Sdk, agentDir: string) {
   const sdkEntry = import.meta.resolve('@earendil-works/pi-coding-agent');
-  // 用 SDK 自身解析到的 pi-ai，不依赖包管理器是否把传递依赖提升到 Host。
-  const piAi = findPackageJSON('@earendil-works/pi-ai', sdkEntry);
-  if (!piAi) throw new Error('missing SDK model library');
   skipLegacyNpmProbe(sdk);
   const [credentials, thinking] = await Promise.all([
     launchCredentials(agentDir, sdkEntry),
-    import(pathToFileURL(join(dirname(piAi), 'dist', 'index.js')).href) as Promise<ThinkingApi>,
+    loadSdkThinkingApi(),
   ]);
   return { credentials, modelsStore: launchModelsStore(agentDir), thinking };
 }

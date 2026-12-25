@@ -1,8 +1,10 @@
 import { managers } from './runtime.js';
 import { createHash } from 'node:crypto';
 import type { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
-import { decodeClientFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+import { boundedJsonByteLength, decodeClientFrameV2, getUtf8ByteLengthV2, MAX_FRAME_BYTES, MODEL_LIST_LIMIT,
+  type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
 import { SDK_VERSION } from '../daemon/environment.js';
+import { loadSdkThinkingApi, type ThinkingApi } from './model-thinking-levels.js';
 
 export function decodeSession(ct: string): ClientFrame {
   const bytes = Buffer.from(ct, 'base64');
@@ -10,10 +12,31 @@ export function decodeSession(ct: string): ClientFrame {
   return decodeClientFrameV2(bytes);
 }
 
-const MODEL_LIST_LIMIT = 1024;
-export function wireModel(model: NonNullable<AgentSessionRuntime['session']['model']>) {
+type Model = NonNullable<AgentSessionRuntime['session']['model']>;
+type ModelsList = Extract<ServerFrame, { type: 'models_list' }>;
+
+export function wireModel(model: Model) {
   return { id: model.id, name: model.name, provider: model.provider, reasoning: model.reasoning,
     context_window: model.contextWindow, vision: model.input.includes('image') };
+}
+
+function fitModelsList(base: Omit<ModelsList, 'models' | 'truncated'>, available: Model[], thinking: ThinkingApi): ModelsList | undefined {
+  const reply: ModelsList = { ...base, models: [], truncated: available.length > 0 };
+  let remaining = MAX_FRAME_BYTES - getUtf8ByteLengthV2(reply);
+  if (remaining < 0) return undefined;
+  for (const model of available) {
+    if (reply.models.length === MODEL_LIST_LIMIT) break;
+    const entry = { ...wireModel(model), available_thinking_levels: thinking.getSupportedThinkingLevels(model) };
+    const complete = reply.models.length + 1 === available.length;
+    // 空数组已计入信封；追加时只需计入逗号，以及转为 false 时多出的一个字节。
+    const overhead = Number(reply.models.length > 0) + Number(complete);
+    const bytes = boundedJsonByteLength(entry, remaining - overhead);
+    if (bytes === null) break;
+    reply.models.push(entry);
+    remaining -= bytes + overhead;
+    if (complete) reply.truncated = false;
+  }
+  return reply;
 }
 
 const UNSUPPORTED: Extract<ServerFrame, { type: 'protocol_error' }>['code'] = 'unsupported_type';
@@ -70,15 +93,20 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
     }
     case 'list_models': {
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
-      const available=await availableModels();
+      const [available, thinking] = await Promise.all([availableModels(), loadSdkThinkingApi()]);
+      const provider_binding = await manager?.binding();
       const current = session.model;
-      return { ...direct, type: 'models_list', provider_binding:await manager?.binding(), models: available.slice(0, MODEL_LIST_LIMIT).map(wireModel),
+      return fitModelsList({ ...direct, type: 'models_list', provider_binding,
         ...(current ? { current: wireModel(current) } : {}), thinking_level: session.thinkingLevel,
-        ...(frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY
-          ? { available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] } : {}) };
+        available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] }, available, thinking)
+        ?? sessionError(frame, 'too_large', '当前模型目录超出会话回执预算');
     }
     case 'thinking_set': {
       if (!advanced) return sessionError(frame, UNSUPPORTED, '当前未接通此能力');
+      const current = session.model;
+      if (!current || current.provider !== frame.provider || current.id !== frame.model_id) {
+        return sessionError(frame, 'invalid_message', '当前模型与调档目标不一致');
+      }
       session.setThinkingLevel(frame.level, { persist: false });
       return { ...direct, type: 'action_ok', action: 'thinking_set', thinking_level: session.thinkingLevel };
     }
@@ -90,11 +118,11 @@ export async function executeSession(runtime: AgentSessionRuntime, frame: Client
       await session.setModel(model, { persist: false });
       // Pi 的 setThinkingLevel 负责按新模型支持范围就近调整，不写终端默认设置。
       session.setThinkingLevel(previous, { persist: false });
-      const includeThinkingLevels = advanced && frame.model_thinking_levels === MODEL_THINKING_LEVELS_CAPABILITY;
+      const provider_binding = await manager?.binding();
       const current = session.model;
-      return { ...direct, type: 'action_ok', action: 'model_set', provider_binding:await manager?.binding(), thinking_level: session.thinkingLevel,
-        model: wireModel(includeThinkingLevels && current ? current : model),
-        ...(includeThinkingLevels ? { available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] } : {}) };
+      return { ...direct, type: 'action_ok', action: 'model_set', provider_binding, thinking_level: session.thinkingLevel,
+        model: wireModel(advanced && current ? current : model),
+        ...(advanced ? { available_thinking_levels: current ? session.getAvailableThinkingLevels() : [] } : {}) };
     }
     default: return sessionError(frame, UNSUPPORTED, '本阶段不支持此会话操作');
   }

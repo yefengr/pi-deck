@@ -122,7 +122,7 @@ for (const layout of ['desktop', 'mobile'] as const) {
     const current = button(/GPT-6.3 Astra.*个人账号 · Codex 订阅/);
     await expect.element(current).toHaveAttribute('aria-pressed', 'true');
     expect(channel.frames.some((frame) => frame.type === 'provider_select')).toBe(false);
-    await click('收起模型列表');
+    await panel().getByRole('button', { name: '返回', exact: true }).click();
     await expect.element(panel()).toBeVisible();
     await click(/^切换分组/);
     await click(/^按量计费/);

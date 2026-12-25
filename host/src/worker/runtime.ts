@@ -7,6 +7,7 @@ import { registerDeckWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
+import { mcpCommandFactory } from './commands.js';
 import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
 import { createHeadlessTheme } from './headless-theme.js';
 import type { WorkspaceLifecycle } from './workspace-lifecycle.js';
@@ -97,7 +98,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
           } },
           { name: 'codemode', factory: sdk.createCodemodeExtension(), builtin: true, replaceable: true },
           { name: 'tool-search', factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },
-          { name: 'mcp', factory: sdk.createMcpExtension(), builtin: true, replaceable: true },
+          mcpCommandFactory(sdk),
         ],
       },
     });

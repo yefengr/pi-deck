@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
   CONTROL_VERSION, MAX_LAUNCH_COMMANDS, controlResponseFitsRelayFrame,
@@ -15,6 +15,19 @@ import { resolveWorkerEntry } from './supervisor-process.js';
 
 const CACHE_TTL_MS = 30_000;
 const CURSOR = /^([a-f0-9]{64}):([1-9][0-9]*)$/;
+const COMMAND_CURSOR_PREFIX = 'cmd-v1:';
+
+function cursorIndex(cursor: string | undefined, length: number, revisionAt: (index: number) => string, prefix = ''): number {
+  if (cursor === undefined) return 0;
+  const match = cursor.startsWith(prefix) ? CURSOR.exec(cursor.slice(prefix.length)) : null;
+  if (!match) throw new DeckError('invalid_cursor');
+  const index = Number(match[2]);
+  if (!Number.isSafeInteger(index) || index >= length ||
+      !timingSafeEqual(Buffer.from(match[1]!, 'hex'), Buffer.from(revisionAt(index), 'hex'))) {
+    throw new DeckError('invalid_cursor');
+  }
+  return index;
+}
 
 type LaunchRequest = Extract<ControlRequest, {
   type: 'inspect_project_launch' | 'list_project_models' | 'list_project_commands';
@@ -22,6 +35,7 @@ type LaunchRequest = Extract<ControlRequest, {
 
 type Snapshot = { key:string; binding: ProjectLaunchBinding; catalog: LaunchCatalog; revision: string; expiresAt: number };
 type Collection = { key:string; binding: ProjectLaunchBinding; abort: AbortController; promise: Promise<Snapshot> };
+type LaunchResponseHead = { control_version: 1; in_reply_to: string; target_channel_id: string; status: 'ok' };
 export type ProjectLaunchOptions = {
   bindings: ProjectLaunchBindings;
   agentDir: string;
@@ -39,6 +53,7 @@ export class ProjectLaunchInspector {
   private readonly cache = new Map<string, Snapshot>();
   private readonly inflight = new Map<string, Collection>();
   private readonly collections = new Set<Collection>();
+  private readonly commandGenerations = new WeakMap<ProjectLaunchBinding, string>();
   private readonly env: Readonly<NodeJS.ProcessEnv>;
   private readonly workerEntry: string;
   private readonly agentDir: string;
@@ -81,7 +96,7 @@ export class ProjectLaunchInspector {
 
   async validateDefault(projectId: string, choice: ProjectModelChoice, revision: string) {
     const selection = choice.groupId ? { groupId: choice.groupId, revision } : undefined;
-    const { catalog, binding } = await this.snapshot(projectId, selection, true);
+    const { catalog, binding } = await this.snapshot(projectId, selection, 'fresh');
     const model = catalog.models.find((m) => m.provider === choice.provider && m.id === choice.modelId);
     if (!model?.available_thinking_levels.includes(choice.thinkingLevel)) throw new DeckError('missing_credentials');
     const actual = await inspectRoute(this.agentDir, choice);
@@ -124,7 +139,7 @@ export class ProjectLaunchInspector {
       selected = actual.selection;
       sameRoute = actual.route === saved.route;
     }
-    const snapshot = await this.snapshot(projectId, selected);
+    const snapshot = await this.snapshot(projectId, selected, request.type === 'list_project_commands' ? 'commands' : 'catalog');
     this.check(request.project_id, snapshot.binding);
     const common = { control_version: CONTROL_VERSION, in_reply_to: request.request_id,
       target_channel_id: request.channel_id, status: 'ok' as const };
@@ -149,30 +164,49 @@ export class ProjectLaunchInspector {
         } };
       }
       case 'list_project_models': return this.modelsPage(request, snapshot, common);
-      case 'list_project_commands': {
-        // false 比 true 多一个字节，先按更大的成功帧测量。
-        const result = { commands: [] as LaunchWireCommand[], truncated: false };
-        const response = { ...common, type: 'list_project_commands_result' as const, result };
-        for (const command of snapshot.catalog.commands) {
-          if (result.commands.length >= MAX_LAUNCH_COMMANDS) break;
-          result.commands.push(command);
-          if (!controlResponseFitsRelayFrame(response)) { result.commands.pop(); break; }
-        }
-        result.truncated = snapshot.catalog.truncated || result.commands.length < snapshot.catalog.commands.length;
-        return response;
-      }
+      case 'list_project_commands': return this.commandsPage(request, snapshot, common);
     }
   }
 
-  private modelsPage(request: Extract<LaunchRequest, { type: 'list_project_models' }>, snapshot: Snapshot,
-    common: { control_version: 1; in_reply_to: string; target_channel_id: string; status: 'ok' }): ControlResponse {
-    let from = 0;
-    if (request.cursor !== undefined) {
-      const match = CURSOR.exec(request.cursor);
-      if (!match || match[1] !== snapshot.revision) throw new DeckError('invalid_cursor');
-      from = Number(match[2]);
-      if (!Number.isSafeInteger(from) || from >= snapshot.catalog.models.length) throw new DeckError('invalid_cursor');
+  private commandsPage(request: Extract<LaunchRequest, { type: 'list_project_commands' }>, snapshot: Snapshot,
+    common: LaunchResponseHead): ControlResponse {
+    const { binding, catalog } = snapshot;
+    const commands = catalog.commands.slice(0, MAX_LAUNCH_COMMANDS);
+    const truncated = catalog.truncated || commands.length < catalog.commands.length;
+    let generation = this.commandGenerations.get(binding);
+    if (generation === undefined) {
+      generation = randomUUID();
+      this.commandGenerations.set(binding, generation);
     }
+    // 静态命令不绑定供应商分组；按字段顺序归一，避免同一投影因对象键顺序不同而失效。
+    const revision = createHash('sha256').update(JSON.stringify([
+      request.project_id, binding.dev, binding.ino, truncated,
+      commands.map(({ name, source, description }) => [name, source, description]),
+    ])).digest('hex');
+    const revisionAt = (index: number) => createHmac('sha256', generation).update(`${COMMAND_CURSOR_PREFIX}${revision}:${index}`).digest('hex');
+    const from = cursorIndex(request.cursor, commands.length, revisionAt, COMMAND_CURSOR_PREFIX);
+    const result: { commands: LaunchWireCommand[]; truncated: boolean; next_cursor?: string } = { commands: [], truncated };
+    const response = { ...common, type: 'list_project_commands_result' as const, result };
+    for (let index = from; index < commands.length; index++) {
+      const previousCursor = result.next_cursor;
+      result.commands.push(commands[index]!);
+      const next = index + 1;
+      if (next < commands.length) result.next_cursor = `${COMMAND_CURSOR_PREFIX}${revisionAt(next)}:${next}`;
+      else delete result.next_cursor;
+      if (!controlResponseFitsRelayFrame(response)) {
+        // 不遗漏无法编码的条目；协议允许的单条命令总能装入一页。
+        if (previousCursor === undefined) throw new DeckError('capacity');
+        result.commands.pop();
+        result.next_cursor = previousCursor;
+        return response;
+      }
+    }
+    return response;
+  }
+
+  private modelsPage(request: Extract<LaunchRequest, { type: 'list_project_models' }>, snapshot: Snapshot,
+    common: LaunchResponseHead): ControlResponse {
+    const from = cursorIndex(request.cursor, snapshot.catalog.models.length, () => snapshot.revision);
     const result: { items: LaunchWireModel[]; next_cursor?: string; provider_selection?: LaunchCatalog['provider_selection'] } = {
       items: [], ...(snapshot.catalog.provider_selection ? { provider_selection: snapshot.catalog.provider_selection } : {}),
     };
@@ -204,20 +238,23 @@ export class ProjectLaunchInspector {
     this.options.bindings.check(projectId, binding);
   }
 
-  private async snapshot(projectId: string, selection?: import('@pi-deck/protocol/control').ProviderSelection, fresh = false): Promise<Snapshot> {
+  private async snapshot(projectId: string, selection?: import('@pi-deck/protocol/control').ProviderSelection,
+    mode: 'catalog' | 'fresh' | 'commands' = 'catalog'): Promise<Snapshot> {
     if (this.closed) throw new DeckError('shutting_down');
     for (const [id, snapshot] of this.cache) if (snapshot.expiresAt <= this.now()) this.cache.delete(id);
     const { binding, directory } = this.options.bindings.require(projectId);
     directory.close();
     this.check(projectId, binding);
     const key=JSON.stringify(selection??null);
+    const reusable = (entry: Snapshot | Collection | undefined) =>
+      mode !== 'fresh' && entry?.binding === binding && (mode === 'commands' || entry.key === key);
     const cached = this.cache.get(projectId);
-    if (!fresh && cached?.binding === binding && cached.key===key && cached.expiresAt > this.now()) {
+    if (cached && reusable(cached) && cached.expiresAt > this.now()) {
       this.check(projectId, binding);
       return cached;
     }
     const pending = this.inflight.get(projectId);
-    if (!fresh && pending?.binding === binding && pending.key===key) {
+    if (pending && reusable(pending)) {
       const snapshot = await pending.promise;
       this.check(projectId, binding);
       return snapshot;
@@ -229,7 +266,10 @@ export class ProjectLaunchInspector {
     this.collections.add(entry);
     try {
       const snapshot = await promise;
+      abort.signal.throwIfAborted();
       this.check(projectId, binding);
+      // 静态命令可以来自任意分组；迟到的命令查询不能覆盖已用于模型翻页的快照。
+      if (mode !== 'commands' || !this.cache.has(projectId)) this.cache.set(projectId, snapshot);
       return snapshot;
     } finally {
       if (this.inflight.get(projectId) === entry) this.inflight.delete(projectId);
@@ -248,9 +288,7 @@ export class ProjectLaunchInspector {
       this.check(projectId, binding);
       const catalog = structuredClone(loaded);
       const revision = createHash('sha256').update(JSON.stringify([projectId,key, binding.canonicalPath, binding.dev, binding.ino, catalog.models])).digest('hex');
-      const snapshot = { key,binding, catalog, revision, expiresAt: this.now() + (this.options.ttlMs ?? CACHE_TTL_MS) };
-      this.cache.set(projectId, snapshot);
-      return snapshot;
+      return { key, binding, catalog, revision, expiresAt: this.now() + (this.options.ttlMs ?? CACHE_TTL_MS) };
     } finally { directory.close(); }
   }
 

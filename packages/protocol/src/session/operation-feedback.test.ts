@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { clientFrameTypes, decodeClientFrameV2, decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, serverFrameTypes } from "./index.js";
+import { clientFrameTypes, decodeClientFrameV2, decodeServerFrameV2, encodeClientFrameV2, encodeServerFrameV2, MODEL_LIST_LIMIT, serverFrameTypes } from "./index.js";
 
 const direct = { protocol_version: 2, target_channel_id: "channel", in_reply_to: "request" };
 const request = { protocol_version: 2, channel_id: "channel", id: "request", session_id: "session", leaf_id: null };
@@ -85,42 +85,61 @@ describe("operation feedback strict contract", () => {
     expect(() => decodeServerFrameV2({ ...reloaded, path: "/private/config" })).toThrow();
     expect(() => decodeServerFrameV2({ ...direct, type: "action_ok", action: "session_reload", session_id: "session", phase: "cancelled" })).toThrow();
   });
-  test("models list always carries actual thinking level", () => {
-    const frame = { ...direct, type: "models_list", models: [model] };
-    expect(() => decodeServerFrameV2(frame)).toThrow();
-    expect(decodeServerFrameV2({ ...frame, thinking_level: "high" })).toHaveProperty("thinking_level", "high");
-  });
-  test.each([{ type: "ping" }, { type: "list_models" }, { type: "model_set", model_id: "model", provider: "provider" }])(
-    "accepts model thinking capability only at the supported version on $type", (fields) => {
-      const legacy = { ...request, ...fields };
-      const optedIn = { ...legacy, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY };
-      expect(decodeClientFrameV2(legacy)).toEqual(legacy);
-      expect(decodeClientFrameV2(optedIn)).toEqual(optedIn);
-      expect(() => decodeClientFrameV2({ ...legacy, model_thinking_levels: true })).toThrow();
-      expect(() => decodeClientFrameV2({ ...legacy, model_thinking_levels: 2 })).toThrow();
-      expect(() => decodeClientFrameV2({ ...optedIn, extra: true })).toThrow();
-    },
-  );
-  test("pong can echo the model thinking capability without changing legacy replies", () => {
+  test("rejects the removed model thinking capability without changing ordinary requests or pong", () => {
+    const obsolete = { model_thinking_levels: 1 };
+    for (const fields of [{ type: "ping" }, { type: "list_models" }, { type: "model_set", model_id: "model", provider: "provider" }]) {
+      const frame = { ...request, ...fields };
+      expect(decodeClientFrameV2(frame)).toEqual(frame);
+      expect(() => decodeClientFrameV2({ ...frame, ...obsolete })).toThrow();
+    }
     const pong = { ...direct, type: "pong" };
     expect(decodeServerFrameV2(pong)).toEqual(pong);
-    const echo = { ...pong, model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY };
-    expect(decodeServerFrameV2(echo)).toEqual(echo);
-    expect(() => decodeServerFrameV2({ ...pong, model_thinking_levels: 2 })).toThrow();
+    expect(() => decodeServerFrameV2({ ...pong, ...obsolete })).toThrow();
   });
-  test.each([{ type: "models_list", models: [model], current: model }, { type: "action_ok", action: "model_set", model }])(
-    "accepts a bounded, unique list of thinking levels on $type only as an optional field", (fields) => {
-      const legacy = { ...direct, ...fields, thinking_level: "off" };
-      expect(decodeServerFrameV2(legacy)).toEqual(legacy);
+  test("thinking_set requires the same model identity as model_set", () => {
+    const frame = { ...request, protocol_version: 2 as const, type: "thinking_set" as const, level: "max" as const,
+      provider: model.provider, model_id: model.id };
+    expect(decodeClientFrameV2(encodeClientFrameV2(frame))).toEqual(frame);
+    for (const field of ["provider", "model_id"] as const) {
+      for (const invalid of [undefined, "", "x".repeat(257), null, 1]) {
+        expect(() => decodeClientFrameV2({ ...frame, [field]: invalid })).toThrow();
+      }
+    }
+  });
+  test("models list requires bounded candidates, a boolean truncation flag, and the actual thinking level", () => {
+    const available_thinking_levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+    const listed = { ...model, available_thinking_levels: [...available_thinking_levels] };
+    const frame = { ...direct, protocol_version: 2 as const, type: "models_list" as const, models: [listed], current: model,
+      truncated: false, thinking_level: "high" as const };
+    expect(decodeServerFrameV2(encodeServerFrameV2(frame))).toEqual(frame);
+    expect(decodeServerFrameV2({ ...frame, truncated: true, models: Array(MODEL_LIST_LIMIT).fill(listed) })).toHaveProperty("truncated", true);
+    for (const fields of [{ thinking_level: undefined }, { truncated: undefined }, { truncated: 0 },
+      { models: [model] }, { models: Array(MODEL_LIST_LIMIT + 1).fill(listed) }, { current: listed }]) {
+      expect(() => decodeServerFrameV2({ ...frame, ...fields })).toThrow();
+    }
+    for (const levels of [["high", "high"], ["other"], [...available_thinking_levels, "off"], "off"]) {
+      expect(() => decodeServerFrameV2({ ...frame, models: [{ ...model, available_thinking_levels: levels }] })).toThrow();
+    }
+    expect(decodeServerFrameV2({ ...frame, models: [{ ...model, available_thinking_levels: [] }] })).toHaveProperty("models.0.available_thinking_levels", []);
+  });
+  test.each([{ type: "models_list", models: [], current: model, truncated: false }, { type: "action_ok", action: "model_set", model }])(
+    "allows optional current-model capabilities on $type", (fields) => {
+      const frame = { ...direct, ...fields, thinking_level: "off" };
+      expect(decodeServerFrameV2(frame)).toEqual(frame);
       for (const levels of [[], ["off"], ["low", "off", "max"]]) {
-        expect(decodeServerFrameV2({ ...legacy, available_thinking_levels: levels })).toHaveProperty("available_thinking_levels", levels);
+        expect(decodeServerFrameV2({ ...frame, available_thinking_levels: levels })).toHaveProperty("available_thinking_levels", levels);
       }
       for (const levels of [["high", "high"], ["other"], Array(8).fill("off"), "off"]) {
-        expect(() => decodeServerFrameV2({ ...legacy, available_thinking_levels: levels })).toThrow();
+        expect(() => decodeServerFrameV2({ ...frame, available_thinking_levels: levels })).toThrow();
       }
-      expect(() => decodeServerFrameV2({ ...direct, type: "action_ok", action: "thinking_set", thinking_level: "off", available_thinking_levels: ["off"] })).toThrow();
     },
   );
+  test("thinking_set success still carries only the actual level", () => {
+    const frame = { ...direct, type: "action_ok", action: "thinking_set", thinking_level: "high" };
+    expect(decodeServerFrameV2(frame)).toEqual(frame);
+    expect(() => decodeServerFrameV2({ ...frame, available_thinking_levels: ["high"] })).toThrow();
+    expect(() => decodeServerFrameV2({ ...frame, provider: model.provider, model_id: model.id })).toThrow();
+  });
   test("compaction activity is registered, broadcast-only, and carries no sensitive fields", () => {
     expect(serverFrameTypes.has("compaction_activity")).toBe(true);
     for (const status of ["running", "completed", "failed", "cancelled"]) {

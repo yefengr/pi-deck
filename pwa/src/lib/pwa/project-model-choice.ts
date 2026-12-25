@@ -17,10 +17,14 @@ export type DraftPreset = {
 
 // 与 Pi clampThinkingLevel 保持一致：先向上寻找，再取能用的最高级别。
 export function switchLevel(model: LaunchWireModel, previous: ThinkingLevel | null): ThinkingLevel {
-  if (!previous) return model.thinking_level;
+  return previewLevel(model.available_thinking_levels, previous) ?? model.thinking_level;
+}
+
+export function previewLevel(levels: readonly ThinkingLevel[] | null, previous: ThinkingLevel | null): ThinkingLevel | null {
+  if (!previous || !levels?.length) return null;
   const ordered = thinkingLevelSchema.options;
-  const allowed = ordered.filter((level) => model.available_thinking_levels.includes(level));
-  return allowed.find((level) => ordered.indexOf(level) >= ordered.indexOf(previous)) ?? allowed.at(-1) ?? model.thinking_level;
+  const allowed = ordered.filter(level => levels.includes(level));
+  return allowed.find(level => ordered.indexOf(level) >= ordered.indexOf(previous)) ?? allowed.at(-1) ?? null;
 }
 
 export function savedPreview(choice: ProjectModelChoice, revision: string, model: WireModel | null,

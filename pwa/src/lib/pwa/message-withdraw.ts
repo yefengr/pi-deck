@@ -7,6 +7,7 @@ export type MessageWithdrawTarget = {
   sessionId: string;
   messageId: string;
   text: string;
+  skillName?: string;
   attachments?: readonly AttachmentDescriptor[];
 };
 export type MessageWithdrawRequest = MessageWithdrawTarget & {

@@ -77,8 +77,11 @@ async function sendMessage(owner, f, slot, leaf, text) {
   return { receipt, event: event.event, leaf: end.leaf_id };
 }
 
-const VISIBLE_TEMPLATES = ['B-template', 'a-template', 'variant', '变-template'].map((name) => ({ name, source: 'prompt' }));
-const VISIBLE_EXTENSIONS = ['blocked-template', 'mcp', 'skill:extension-win', 'variant:1', 'variant:2'].map((name) => ({ name, source: 'extension' }));
+const VISIBLE_TEMPLATES = ['B-template', 'a-template', 'variant', '变-template'].map((name) => ({ name, source: 'prompt', description: 'synthetic prompt metadata' }));
+const VISIBLE_EXTENSIONS = ['blocked-template', 'mcp', 'skill:extension-win', 'variant:1', 'variant:2'].map((name) => ({
+  name, source: 'extension', description: name === 'mcp' ? 'Manage MCP servers: sign in, reconnect, enable or disable, and change exposure'
+    : name === 'variant:1' ? 'synthetic duplicate' : 'synthetic extension metadata',
+}));
 
 test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能、模板和扩展', async (t) => {
   const { f, owner, slot } = await world(t);
@@ -100,7 +103,7 @@ test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能�
 
   const response = await session(owner, f, slot, request);
   assert.deepEqual(response, { protocol_version: 2, type: 'commands_list', target_channel_id: request.channel_id, in_reply_to: request.id,
-    commands: [...['skill:a-display', 'skill:b-collide'].map((name) => ({ name, source: 'skill' })),
+    commands: [...['skill:a-display', 'skill:b-collide'].map((name) => ({ name, source: 'skill', description: 'synthetic skill metadata' })),
       ...VISIBLE_TEMPLATES, ...VISIBLE_EXTENSIONS], truncated: false });
   assert.equal(f.inputs.length, 0);
   const prompt = await sendMessage(owner, f, slot, ready.leaf_id, '/B-template example');
@@ -109,11 +112,15 @@ test('真实 Worker 只向正式通道返回按 SDK 实际派发去重的技能�
   const args = 'synthetic argument\nsecond line';
   const skill = await sendMessage(owner, f, slot, prompt.leaf, `/skill:a-display   ${args} `);
   assert.deepEqual(skill.event.blocks, [{ type: 'text', text: `/skill:a-display ${args}` }]);
+  assert.equal(skill.event.skill_ref, true);
+  assert.ok(!('skill_ref' in prompt.event));
   assert.ok(f.inputs[1]?.text.includes(join(f.agentDir, 'skills', 'a-display', 'SKILL.md')));
   assert.ok(f.inputs[1]?.text.includes(SKILL_BODY));
   const history = await session(owner, f, slot, sessionFrame(slot, 'session_sync', { leaf_id: skill.leaf, before: null }));
   assert.equal(history.type, 'session_history_chunk');
-  assert.deepEqual(history.events.find((event) => event.event_id === skill.receipt.message_id)?.blocks, skill.event.blocks);
+  const replayed = history.events.find((event) => event.event_id === skill.receipt.message_id);
+  assert.deepEqual(replayed.blocks, skill.event.blocks);
+  assert.equal(replayed.skill_ref, true);
 });
 
 test('冷、热目录隐藏同名命令，旧请求和手输 /new 均不能替换受管会话', async (t) => {
@@ -124,6 +131,7 @@ test('冷、热目录隐藏同名命令，旧请求和手输 /new 均不能替�
   const ready = await open(owner, f, slot);
   const hot = await session(owner, f, slot, sessionFrame(slot, 'list_commands', { leaf_id: ready.leaf_id }));
   assert.ok(!hot.commands.some(({ name }) => name === 'new'));
+  assert.deepEqual(cold.commands, hot.commands.filter(({ source }) => source !== 'extension'));
 
   // 绕过新客户端编码器，模拟旧客户端发送曾经有效的帧。后续同通道命令作处理屏障。
   const previous = sessionFrame(slot, 'session_new', { leaf_id: ready.leaf_id });
@@ -152,6 +160,7 @@ test('隐藏 Skill 仍遮蔽模板；真实展开只在模型与原生历史保�
   const rawPath = join(f.agentDir, 'skills', 'b-collide', 'SKILL.md');
   const result = await sendMessage(owner, f, slot, ready.leaf_id, '/skill:b-collide synthetic-argument');
   assert.deepEqual(result.event.blocks, [{ type: 'text', text: '/skill:b-collide' }]);
+  assert.ok(!('skill_ref' in result.event), '闭合边界有歧义，不标引用');
   assert.equal(result.event.event_id, result.receipt.message_id);
   assert.equal(result.event.sender_ref, ready.self_sender_ref);
   const modelInput = f.inputs[0]?.text;
@@ -192,5 +201,5 @@ test('真实 Worker 只按有效去重后的命令数量截断目录', async (t)
   assert.equal(response.type, 'commands_list');
   assert.equal(response.truncated, true); // 2 技能 + 4 个常规模板 + 248 个额外模板 + 5 个扩展命令。
   assert.equal(response.commands.length, 256);
-  assert.deepEqual(response.commands.slice(-3), [{ name: names.at(-1), source: 'prompt' }, ...VISIBLE_EXTENSIONS.slice(0, 2)]);
+  assert.deepEqual(response.commands.slice(-3), [{ name: names.at(-1), source: 'prompt', description: 'synthetic prompt metadata' }, ...VISIBLE_EXTENSIONS.slice(0, 2)]);
 });

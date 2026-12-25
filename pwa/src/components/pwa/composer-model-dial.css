@@ -1,0 +1,164 @@
+.pwa-composer-model-dial { min-width: 0; }
+.pwa-composer-model-selection {
+  display: grid;
+  grid-template-columns: var(--pwa-hit-target) minmax(0, 1fr) var(--pwa-hit-target);
+  justify-items: center;
+  align-items: center;
+}
+.pwa-composer-model-selection > .pwa-composer-model-toggle {
+  grid-column: 2;
+  width: auto;
+  min-width: min(112px, 100%);
+  max-width: 100%;
+  justify-content: center;
+  padding-inline: 0;
+  border-radius: var(--pwa-radius-lg);
+  text-align: center;
+}
+/* 两边预留等宽位置，箭头和星标都不改变文字的中心。 */
+.pwa-composer-dial-model-name {
+  display: grid;
+  grid-template-columns: var(--pwa-icon-inline) minmax(0, 1fr) var(--pwa-icon-inline);
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui);
+}
+.pwa-composer-dial-model-name > span { grid-column: 2; }
+.pwa-composer-dial-model-name > svg { grid-column: 3; width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); color: var(--pwa-secondary); }
+.pwa-composer-model-selection > .pwa-composer-default-star {
+  grid-column: 3;
+  justify-content: center;
+  width: var(--pwa-hit-target);
+  padding: 0;
+  border-radius: 50%;
+  color: var(--pwa-secondary);
+}
+.pwa-composer-default-star > svg {
+  width: var(--pwa-icon-control);
+  height: var(--pwa-icon-control);
+  fill: transparent;
+  transition: fill var(--pwa-duration-fade), color var(--pwa-duration-fade);
+}
+.pwa-composer-default-star[aria-pressed="true"] > svg { color: var(--pwa-accent); fill: currentColor; }
+
+.pwa-composer-model-effort {
+  --pwa-effort-cell-size: max(50px, var(--pwa-effort-label-cell-size, 0px));
+  --pwa-effort-track-size: 2px;
+  --pwa-effort-thumb-size: 12px;
+  --pwa-effort-tick-size: 5px;
+  --pwa-effort-track-center: 13px;
+  --pwa-effort-edge-gutter: max(0px, calc((var(--pwa-effort-edge-label-width, 0px) - var(--pwa-hit-target)) / 2));
+  width: min(100%, calc(var(--pwa-effort-cell-size) * var(--pwa-composer-level-count) + 2 * var(--pwa-effort-edge-gutter)));
+  margin: var(--pwa-space-2xs) auto 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pwa-composer-model-effort:has(input:focus-visible) {
+  outline: 2px solid var(--pwa-accent);
+  outline-offset: -2px;
+  border-radius: var(--pwa-radius-md);
+}
+.pwa-composer-effort-content {
+  box-sizing: border-box;
+  min-width: calc(var(--pwa-hit-target) * var(--pwa-composer-level-count) + 2 * var(--pwa-effort-edge-gutter));
+  padding-inline: var(--pwa-effort-edge-gutter);
+}
+.pwa-composer-effort-rail { position: relative; }
+.pwa-composer-effort-rail > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  appearance: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.pwa-composer-effort-rail > input:is(:disabled, [aria-disabled="true"]) { pointer-events: none; }
+.pwa-composer-effort-rail > input::-webkit-slider-runnable-track { height: 100%; }
+.pwa-composer-effort-rail > input::-webkit-slider-thumb { appearance: none; width: calc(100% / var(--pwa-composer-level-count)); height: 100%; }
+.pwa-composer-effort-rail > input::-moz-range-thumb { width: calc(100% / var(--pwa-composer-level-count)); height: var(--pwa-hit-target); border: 0; }
+.pwa-composer-effort-ticks {
+  display: grid;
+  grid-template-columns: repeat(var(--pwa-composer-level-count), minmax(var(--pwa-hit-target), 1fr));
+  pointer-events: none;
+}
+@media (pointer: coarse) {
+  .pwa-composer-model-effort[data-overflow] .pwa-composer-effort-ticks { pointer-events: auto; }
+  .pwa-composer-model-effort[data-overflow] input {
+    clip-path: inset(0
+      calc((var(--pwa-composer-level-count) - 1 - var(--pwa-composer-level-selected)) * 100% / var(--pwa-composer-level-count))
+      0 calc(var(--pwa-composer-level-selected) * 100% / var(--pwa-composer-level-count)));
+  }
+}
+.pwa-composer-effort-ticks::before, .pwa-composer-effort-ticks::after {
+  content: "";
+  position: absolute;
+  top: var(--pwa-effort-track-center);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.pwa-composer-effort-ticks::before {
+  inset-inline: calc(50% / var(--pwa-composer-level-count));
+  height: var(--pwa-effort-track-size);
+  border-radius: var(--pwa-radius-xs);
+  background: var(--pwa-effort-track);
+}
+.pwa-composer-effort-ticks::after {
+  z-index: 1;
+  left: calc((var(--pwa-composer-level-step) + 0.5) * 100% / var(--pwa-composer-level-count));
+  width: var(--pwa-effort-thumb-size);
+  height: var(--pwa-effort-thumb-size);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--pwa-surface);
+  background: var(--pwa-accent);
+  transition: left var(--pwa-duration-menu-view) var(--pwa-ease-content), transform var(--pwa-duration-feedback) var(--pwa-ease-content);
+}
+.pwa-composer-model-effort[data-adjusting] .pwa-composer-effort-ticks::after {
+  transform: translate(-50%, -50%) scale(1.13);
+  transition-property: transform;
+}
+.pwa-composer-effort-ticks > span {
+  position: relative;
+  font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui);
+  color: var(--pwa-secondary);
+  min-height: max(48px, var(--pwa-hit-target), calc(var(--pwa-effort-track-center) + var(--pwa-space-xs) + 1lh + var(--pwa-space-2xs)));
+}
+.pwa-composer-effort-ticks > span > b {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--pwa-effort-track-center) + var(--pwa-space-xs));
+  transform: translateX(-50%);
+  font-weight: inherit;
+  white-space: nowrap;
+}
+.pwa-composer-effort-ticks > span::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: var(--pwa-effort-track-center);
+  transform: translate(-50%, -50%);
+  width: var(--pwa-effort-tick-size);
+  height: var(--pwa-effort-tick-size);
+  border-radius: 50%;
+  background: var(--pwa-effort-tick);
+}
+.pwa-composer-effort-ticks > [data-current] { color: var(--pwa-ink); }
+.pwa-composer-model-effort[data-current-only] .pwa-composer-effort-ticks > span:not([data-current]) > b { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .pwa-composer-default-star > svg, .pwa-composer-effort-ticks::after { transition: none; }
+}
+@media (forced-colors: active) {
+  .pwa-composer-effort-ticks::before, .pwa-composer-effort-ticks::after, .pwa-composer-effort-ticks > span::before { forced-color-adjust: none; background: GrayText; }
+  .pwa-composer-effort-ticks::after { background: Highlight; box-shadow: 0 0 0 2px Canvas; }
+  .pwa-composer-model-effort:has(input:focus-visible) { outline-color: Highlight; }
+}

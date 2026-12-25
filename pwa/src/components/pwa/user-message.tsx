@@ -8,6 +8,7 @@ import { useI18n, type Messages } from "@/lib/i18n";
 import { AttachmentCards, readonlyAttachmentItems, type ComposerAttachmentItem } from "./attachment-cards";
 import { LaunchAttachmentTiles } from "./composer-attachment-tiles";
 import { CopyButton } from "./copy-button";
+import { MessageSkill, messagePendingCommand, messageSkill } from "./message-skill";
 import type { PublishedFileRead } from "./published-file";
 import { SentAttachmentCards } from "./sent-attachment-cards";
 import { EmptyHintExitContext } from "./empty-hint-exit";
@@ -84,7 +85,9 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
   const label = event?.origin === "extension" ? t.timeline.srRemote : t.timeline.srYou;
   // 复制与撤回共用已展示的正文来源，不拼入附件卡片或存放路径。
   const originalText = event ? captureWithdrawText(event.blocks, metadata?.text) : "";
-  const hasCopyText = originalText.trim().length > 0;
+  const skill = messageSkill(event, metadata?.text);
+  const reference = pending ? messagePendingCommand(pending.text, pending.localCommand) : skill;
+  const hasCopyText = originalText.trim().length > 0 && (!skill || !!skill.copy);
   // 气泡沿用 pending 的 React key 保持动效；跨页面的定位只认已提交事件的稳定身份。
   return <div className={`pwa-user-row${pending ? " pwa-pending" : ""}`} data-viewport-row={event?.event_id ?? timelineKey}>
     <div className="pwa-user-bubble-frame">
@@ -92,12 +95,13 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
       <span className="pwa-sr-only">{label}</span>
       <div className="pwa-user-blocks">
         {pending || metadata ? <>
-          {text ? <p>{text}</p> : null}
+          {text ? <p>{reference ? <MessageSkill reference={reference} /> : text}</p> : null}
           {pending?.images?.map((image, index) => <img className="pwa-message-image" key={index} src={`data:${image.mime};base64,${image.data}`} alt={t.timeline.attachmentAlt(index + 1)} />)}
           {attachments?.length ? event && onReadFile ? <SentAttachmentCards attachments={attachments} onRead={onReadFile} />
             : <AttachmentCards items={readonlyAttachmentItems(attachments)} /> : localUpload?.tiles.length
-              ? <LaunchAttachmentTiles items={localUpload.tiles} onRemove={localUpload.onRemove} onRetry={localUpload.onRetry} disabled={localUpload.disabled} /> : null}
-        </> : event?.blocks.map((block, index) => block.type === "text" ? <p key={index}>{block.text}</p> : "omitted" in block ? <div className="pwa-image-omitted" key={index}>{t.timeline.imageOmitted(block.mime_type, format.number(block.byte_length))}</div> : <img className="pwa-message-image" key={index} src={`data:${block.mime_type};base64,${block.data}`} alt={t.timeline.attachmentAlt(index + 1)} />)}
+              ? <LaunchAttachmentTiles items={localUpload.tiles} onRemove={localUpload.onRemove} onRetry={localUpload.onRetry} disabled={localUpload.disabled} />
+              : pending?.localFiles?.length ? <AttachmentCards items={pending.localFiles.map(file => ({ ...file, status: 'draft' }))} /> : null}
+        </> : event?.blocks.map((block, index) => block.type === "text" ? <p key={index}>{index === 0 && skill ? <MessageSkill reference={skill} /> : block.text}</p> : "omitted" in block ? <div className="pwa-image-omitted" key={index}>{t.timeline.imageOmitted(block.mime_type, format.number(block.byte_length))}</div> : <img className="pwa-message-image" key={index} src={`data:${block.mime_type};base64,${block.data}`} alt={t.timeline.attachmentAlt(index + 1)} />)}
       </div>
     </article>
     </div>
@@ -105,7 +109,8 @@ export function UserMessage({ value, metadata, entering, timelineKey, onRetryFai
       {onWithdraw ? <ActionIcon className="pwa-message-withdraw" variant="subtle" type="button" disabled={withdrawDisabled}
         aria-label={t.confirm.withdrawConfirm} title={t.confirm.withdrawConfirm}
         onClick={(click) => onWithdraw({ sessionId: event.session_id, messageId: event.message_id,
-          text: originalText, attachments: metadata?.attachments }, click.currentTarget)}>
+          text: originalText, attachments: metadata?.attachments,
+          skillName: skill?.copy === originalText ? `skill:${skill.name}` : undefined }, click.currentTarget)}>
         <Undo2 size={16} aria-hidden="true" />
       </ActionIcon> : null}
       {hasCopyText ? <CopyButton className="pwa-user-copy" text={originalText} label={t.timeline.copyUserMessage} /> : null}

@@ -166,7 +166,11 @@ test("launch model preserves identities and uses UTF-16 limits with session mode
 test("launch commands reuse session name rules and exclude extension commands", () => {
   expect(MAX_LAUNCH_COMMANDS).toBe(256);
   for (const source of ["skill", "prompt"] as const) {
-    expect(launchWireCommandSchema.parse({ name: "命令".repeat(64), source })).toEqual({ name: "命令".repeat(64), source });
+    const command = { name: "命令".repeat(64), source, description: "\t多行\n说明 🙂" };
+    expect(launchWireCommandSchema.parse(command)).toEqual(command);
+    for (const description of ["\t", "a\u2067", "a\ud800", "例".repeat(1025)]) {
+      expect(launchWireCommandSchema.safeParse({ ...command, description }).success).toBe(false);
+    }
   }
   for (const name of ["", "x".repeat(129), "a/b", "C:\\Users\\private", "a b", "a\nb", "a\u0000b", "a\u0085b"]) {
     expect(launchWireCommandSchema.safeParse({ name, source: "skill" }).success).toBe(false);
@@ -180,6 +184,7 @@ test("launch requests round trip and reject unknown fields, versions and invalid
     { ...requestHead, type: "inspect_project_launch", project_id: uuid },
     { ...requestHead, type: "list_project_models", project_id: uuid, cursor: "snapshot:offset_32" },
     { ...requestHead, type: "list_project_commands", project_id: uuid },
+    { ...requestHead, type: "list_project_commands", project_id: uuid, cursor: "catalog:32" },
   ];
   for (const request of requests) {
     expect(decodeControlRequest(encodeControlRequest(request))).toEqual(request);
@@ -189,9 +194,9 @@ test("launch requests round trip and reject unknown fields, versions and invalid
   }
   for (const cursor of ["", "x".repeat(97), "opaque/token", "with space"]) {
     expect(controlRequestSchema.safeParse({ ...requests[1], cursor }).success).toBe(false);
+    expect(controlRequestSchema.safeParse({ ...requests[2], cursor }).success).toBe(false);
   }
   expect(controlRequestSchema.safeParse({ ...requests[0], cursor: "unexpected" }).success).toBe(false);
-  expect(controlRequestSchema.safeParse({ ...requests[2], cursor: "unexpected" }).success).toBe(false);
 });
 
 test("all launch responses have strict ok/error variants and command bounds", () => {
@@ -199,6 +204,7 @@ test("all launch responses have strict ok/error variants and command bounds", ()
     { ...responseHead, type: "inspect_project_launch_result", result: { has_commands: false } },
     { ...responseHead, type: "inspect_project_launch_result", result: { default_model: model, thinking_level: "off", has_commands: true } },
     response([model]),
+    { ...responseHead, type: "list_project_commands_result", result: { commands: [{ name: "test", source: "prompt", description: "多行\n说明" }], next_cursor: "catalog:1", truncated: false } },
     { ...responseHead, type: "list_project_commands_result", result: { commands: Array.from({ length: MAX_LAUNCH_COMMANDS }, () => ({ name: "skill", source: "skill" })), truncated: true } },
   ];
   for (const reply of responses) {
@@ -212,7 +218,7 @@ test("all launch responses have strict ok/error variants and command bounds", ()
   }
   for (const result of [
     { commands: [], truncated: false, path: "/fixture" }, { commands: [] },
-    { commands: [], truncated: "false" },
+    { commands: [], truncated: "false" }, { commands: [], truncated: false, next_cursor: "bad/token" },
     { commands: Array.from({ length: MAX_LAUNCH_COMMANDS + 1 }, () => ({ name: "skill", source: "skill" })), truncated: true },
   ]) expect(controlResponseSchema.safeParse({ ...responseHead, type: "list_project_commands_result", result }).success).toBe(false);
   expect(controlResponseSchema.safeParse({ ...responseHead, type: "inspect_project_launch_result", result: {} }).success).toBe(false);

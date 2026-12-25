@@ -50,14 +50,33 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
     await composer.pressSequentially("/skill:deck-a1");
     const command = page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: `/skill:${SKILL_NAME}`, exact: true });
     await expect(command).toBeVisible();
-    await command.click();
+    await expect(command).toContainText("Isolated command discovery fixture");
+    await page.getByRole("button", { name: `查看 ${SKILL_NAME} 的完整描述` }).click();
+    const detail = page.getByRole("dialog", { name: SKILL_NAME });
+    await expect(detail).toContainText("Isolated command discovery fixture");
+    await detail.getByRole("button", { name: "使用技能" }).click();
     await expect(composer).toHaveValue(`/skill:${SKILL_NAME} `);
+    const draftSkill = page.locator(".pwa-draft-reference");
+    await expect(draftSkill).toHaveText(SKILL_NAME);
+    await draftSkill.click();
+    await expect(detail).toContainText("Isolated command discovery fixture");
+    await page.keyboard.press("Escape");
+    await expect(draftSkill).toBeFocused();
     expect(world.inputs).toHaveLength(inputBaseline);
     await send.click();
+    await expect(draftSkill).toHaveCount(0);
     await expect(timeline.getByText("local fixture", { exact: true })).toBeVisible();
     expect(world.inputs[inputBaseline].text).toContain(SKILL_BODY);
     expect(world.inputs[inputBaseline].text).toContain(skillFile);
-    await expect(timeline.getByText(`/skill:${SKILL_NAME}`, { exact: true })).toBeVisible();
+    await expect.poll(() => received().some(frame => frame?.type === "timeline_event" && (frame.event as { skill_ref?: boolean })?.skill_ref === true)).toBe(true);
+    expect(JSON.stringify(received())).not.toContain(SKILL_BODY);
+    const reference = timeline.getByRole("button", { name: `查看 ${SKILL_NAME} 的完整描述` });
+    await expect(reference).toBeVisible();
+    await reference.click();
+    await expect(detail).toContainText("Isolated command discovery fixture");
+    await expect(detail.getByRole("button", { name: "使用技能" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(reference).toBeFocused();
     expect(JSON.stringify(received())).not.toContain(skillFile);
 
     const endCount = () => received().filter((frame) => frame?.type === "timeline_event" && (frame.event as { kind?: string })?.kind === "run_end").length;
@@ -65,7 +84,7 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
     await expect.poll(endCount).toBe(1);
     await nav.getByTestId("chat-new").click();
     await selectSession(sessionRows(nav, "online"));
-    await expect(timeline.getByText(`/skill:${SKILL_NAME}`, { exact: true })).toBeVisible();
+    await expect(reference).toBeVisible();
     expect(JSON.stringify(received())).not.toContain(skillFile);
 
     // 保留足够的会话历史，使 SDK 的手动压缩真正调用摘要模型。

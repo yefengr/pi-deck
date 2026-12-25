@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { projectLaunchSchema, type LaunchWireCommand, type LaunchWireModel, type ProviderSelection } from "@pi-deck/protocol/control";
+import { MAX_LAUNCH_COMMANDS, projectLaunchSchema, type LaunchWireCommand, type LaunchWireModel, type ProviderSelection } from "@pi-deck/protocol/control";
 import { getPwaDatabase, PROJECT_MODEL_PREFIX } from './db';
 import { clearProjectQuota } from './project-quota';
 import { ControlResponseError, type ControlClient } from "../control/control-client";
@@ -105,6 +105,7 @@ function loadCatalog(
   let nextCursor: string | undefined;
   let saved = false;
   let projectInvalid = false;
+  let inspectedCommands: boolean | undefined;
   let catalog: Catalog = {
     ...EMPTY_CATALOG,
     selectionSeq,
@@ -124,7 +125,12 @@ function loadCatalog(
     openModels: () => { if (catalog.modelsStatus === "idle") void readModels(); },
     loadMoreModels: () => { if (nextCursor !== undefined) void readModels(nextCursor); },
     retryModels: () => { if (catalog.modelsStatus === "error") void readModels(nextCursor); },
-    openCommands: () => { if (catalog.commandsStatus === "idle") void readCommands(); },
+    openCommands: () => {
+      if (catalog.commandsStatus !== "idle" || projectInvalid || !isCurrent()) return;
+      // 缓存预览与确认默认配置不代表本次目录为空。
+      if (inspectedCommands === false) update({ commandsStatus: "ready" });
+      else void readCommands();
+    },
     retryCommands: () => { if (catalog.commandsStatus === "error") void readCommands(); },
   };
 
@@ -144,6 +150,7 @@ function loadCatalog(
         : worktreeId !== undefined ? await client.inspectProjectLaunch(projectId, selection, worktreeId)
         : selection ? await client.inspectProjectLaunch(projectId, selection) : await client.inspectProjectLaunch(projectId);
       if (!isCurrent()) return;
+      inspectedCommands = launch.has_commands;
       if (saved) {
         if (catalog.launch) update({ launch: { ...catalog.launch, branch: launch.branch, has_commands: launch.has_commands } });
         return;
@@ -157,7 +164,7 @@ function loadCatalog(
       if (projectInvalid) {
         if (key) void storePreview(key, null).catch(() => {});
         if (pairedAt) void clearProjectQuota({ deviceId, pairedAt, projectId }).catch(() => {});
-        update({ launch: null, launchStatus: 'error' });
+        update({ launch: null, launchStatus: 'error', commands: [], commandsStatus: 'error', commandsTruncated: false });
       } else update({ launchStatus: 'error' });
     }
   }
@@ -188,13 +195,43 @@ function loadCatalog(
   }
 
   async function readCommands(): Promise<void> {
-    if (!isCurrent() || catalog.commandsStatus === "loading") return;
+    if (projectInvalid || !isCurrent() || catalog.commandsStatus === "loading") return;
     update({ commandsStatus: "loading" });
-    try {
-      const { commands, truncated } = await client.listProjectCommands(projectId);
-      if (isCurrent()) update({ commands, commandsTruncated: truncated, commandsStatus: "ready" });
-    } catch {
-      if (isCurrent()) update({ commandsStatus: "error" });
+    const commands: LaunchWireCommand[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let restarted = false;
+    // 命令补全要基于完整快照，续页或换代失败时不发布已取到的部分。
+    while (isCurrent() && !projectInvalid) {
+      try {
+        const page = cursor === undefined ? await client.listProjectCommands(projectId) : await client.listProjectCommands(projectId, cursor);
+        if (!isCurrent() || projectInvalid) return;
+        const next = page.next_cursor;
+        const total = commands.length + page.commands.length;
+        const emptyPage = page.commands.length === 0 && (cursor !== undefined || next !== undefined);
+        const blockedContinuation = next !== undefined && (seenCursors.has(next) || total >= MAX_LAUNCH_COMMANDS);
+        if (emptyPage || blockedContinuation || total > MAX_LAUNCH_COMMANDS) {
+          update({ commandsStatus: "error" });
+          return;
+        }
+        commands.push(...page.commands);
+        if (next === undefined) {
+          update({ commands, commandsTruncated: page.truncated, commandsStatus: "ready" });
+          return;
+        }
+        seenCursors.add(next);
+        cursor = next;
+      } catch (reason) {
+        if (!isCurrent() || projectInvalid) return;
+        if (restarted || cursor === undefined || !(reason instanceof ControlResponseError) || reason.code !== "invalid_cursor") {
+          update({ commandsStatus: "error" });
+          return;
+        }
+        restarted = true;
+        cursor = undefined;
+        commands.length = 0;
+        seenCursors.clear();
+      }
     }
   }
 

@@ -4,6 +4,7 @@ import type { PeerChannel } from "../pi-deck/peer-channel";
 import { type TimelinePending, type TimelineRuntime, type TimelineRuntimeChange, type TimelineScope } from "./timeline-runtime";
 import type { OwnSendCapture } from "./use-timeline-viewport";
 import type { AttachmentCapability } from "./attachment-upload-types";
+import type { LocalCommand } from "./pending-command";
 
 export type SubmitOutcome = "not-handled" | "handled";
 export type AttachmentLease = { target: string; uploadScope: string };
@@ -32,6 +33,7 @@ export function attachmentRetryDecision(input: {
 /** 建立 pending 即完成草稿所有权交接；transport 失败仍由原消息承担恢复。 */
 export function submitMessage(input: {
   text: string;
+  localCommand?: LocalCommand;
   attachments?: readonly AttachmentDescriptor[];
   /** 乐观首发沿用气泡身份，仍由运行时分配实际发送请求 ID。 */
   clientRequestId?: string;
@@ -64,9 +66,10 @@ export function submitMessage(input: {
   let prepared;
   try {
     const requestIds = input.clientRequestId ? { clientRequestId: input.clientRequestId, requestId: crypto.randomUUID() } : undefined;
+    const display = { queueExpected: input.queueExpected, localCommand: input.localCommand };
     prepared = input.attachments?.length
-      ? runtime.sendUserWithAttachments(input.text, input.attachments, requestIds, { queueExpected: input.queueExpected })
-      : runtime.sendUser(input.text, undefined, requestIds, { queueExpected: input.queueExpected });
+      ? runtime.sendUserWithAttachments(input.text, input.attachments, requestIds, display)
+      : runtime.sendUser(input.text, undefined, requestIds, display);
   } catch (error) {
     input.onPrepareError?.(error);
     return "not-handled";

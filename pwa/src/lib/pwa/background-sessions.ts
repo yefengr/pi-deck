@@ -185,12 +185,12 @@ export class BackgroundSessions {
     endDisplayBatch(entry.runtime, reason);
     const { channel } = entry.context;
     const scope = entry.runtime.currentScope;
+    entry.status.disconnect(false);
     // 关闭后才通知，上传交接不能在取消回调中重新取得这个通道。
     if (!channel.closed) {
       channel.close();
       if (scope) this.callbacks.disconnected?.(scope);
     }
-    entry.status.disconnect(false);
     beginTimelinePersistenceEpoch(entry.runtime);
     entry.runtime.markDisconnected();
   }
@@ -280,8 +280,8 @@ export class BackgroundSessions {
     const id = crypto.randomUUID();
     this.endHello(entry);
     entry.hello = { id, timer: setTimeout(() => this.close(entry, "leave"), OPERATION_CONFIRMATION_TIMEOUT_MS) };
-    if (previousScope) this.callbacks.disconnected?.(previousScope);
     entry.status.disconnect(false);
+    if (previousScope) this.callbacks.disconnected?.(previousScope);
     entry.watch?.dispose();
     entry.loader?.dispose();
     entry.watch = undefined;
@@ -306,7 +306,7 @@ export class BackgroundSessions {
     }
     if (entry.hello || entry.loader?.receive(frame)) return;
     if (entry.status.channelExpired(frame, channel)) { this.hello(entry); return; }
-    if (entry.status.receive(frame, channel)) return;
+    if (entry.status.configuration?.receive(frame) || entry.status.receive(frame, channel)) return;
     const { runtime } = entry;
     const scope = runtime.currentScope;
     if (!scope || "session_id" in frame && scope.sessionId !== frame.session_id) return;

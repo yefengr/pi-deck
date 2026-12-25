@@ -5,12 +5,13 @@ import { ArrowUp, CircleAlert, LoaderCircle, Plus, Slash, Square } from "lucide-
 import type { ComposerAttachmentItem } from "./attachment-cards";
 import { ComposerAttachmentTiles } from "./composer-attachment-tiles";
 import { ComposerHint } from "./composer-hint";
-import { ComposerCommandMenu, type ComposerCommandAction, type ModelListStatus } from "./composer-command-menu";
+import { commandMatches, ComposerCommandMenu, type ComposerCommandAction, type ModelListStatus } from "./composer-command-menu";
 import { ComposerModelSettingsMenuPanel, type ComposerModelSettingsView } from "./composer-model-settings";
 import { ComposerInlinePanel, composerPanelAvailableHeight, type ComposerInlinePanelHandle, type InlinePanelKind } from "./composer-inline-panel";
 import { ComposerOverlayProvider, useComposerActionGuard, useComposerOverlay, type ComposerOverlay } from "./composer-overlay";
 import { ComposerQueueLayerContext } from "./composer-queue-layer";
 import { useComposerAutosize } from "./use-composer-autosize";
+import { DraftCommandButton, editInvocation, positionReference, useDraftReference, useReferenceDeletion } from './composer-reference';
 import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
 import type { OperationHint } from "@/lib/pwa/operation-feedback";
 import { useI18n } from "@/lib/i18n";
@@ -37,9 +38,10 @@ type MessageComposerProps = {
   stopping: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
+  withdrawnSkill?: string | null;
   providerContext?: import('./composer-provider-groups').ProviderContext;
   onProvider?:(page:import("@/provider-manager").Page)=>void;
-  onSend: () => boolean | void | Promise<boolean | void>;
+  onSend: (command?: Pick<WireCommand, 'source' | 'name'>) => boolean | void | Promise<boolean | void>;
   onStop: () => void;
   onAddFiles: (files: File[]) => void;
   onRemoveAttachment: (id: string) => void;
@@ -54,6 +56,8 @@ type MessageComposerProps = {
   commandThinking: ThinkingLevel | null;
   commandAvailableThinkingLevels?: readonly ThinkingLevel[] | null;
   commandPendingAction: ComposerCommandAction | null;
+  configuration?: import('@/lib/pwa/online-configuration').OnlineView;
+  configurationHeld?: boolean;
   commands?: readonly WireCommand[];
   showSessionNameCommand?: boolean;
   commandsTruncated?: boolean;
@@ -70,8 +74,8 @@ type MessageComposerProps = {
   launchPending?: boolean;
   readOnly?: boolean;
   menuScopeKey?: string;
-  onCompactSession: () => void;
-  onReloadSession?: () => void;
+  onCompactSession: (prefix?: string) => boolean | void;
+  onReloadSession?: (prefix?: string) => boolean | void;
   onSetModel: (model: WireModel) => void;
   onSetThinking: (level: ThinkingLevel) => void;
   onCommandsOpen: () => void;
@@ -116,9 +120,9 @@ const PersistedMessageComposer = memo(function PersistedMessageComposer(props: C
 
 const MessageComposerContent = memo(function MessageComposerContent({
   attachments, canAttach, sendingAttachments, attachmentNotice, operationHint = null, connectionHint = null,
-  isOnline: online, sendReady = true, isWorking, canStop = isWorking, stopping, draft, onDraftChange, onProvider, providerContext, onSend, onStop, onAddFiles,
+  isOnline: online, sendReady = true, isWorking, canStop = isWorking, stopping, draft, withdrawnSkill, onDraftChange, onProvider, providerContext, onSend, onStop, onAddFiles,
   onRemoveAttachment, onRetryAttachment, commandModels, commandModelsStatus, commandCurrentModel, commandCurrentModelFallback,
-  commandButtonPresentation, displayChannel, commandThinking, commandAvailableThinkingLevels, commandPendingAction, commands, commandsTruncated, commandsStatus,
+  commandButtonPresentation, displayChannel, commandThinking, commandAvailableThinkingLevels, commandPendingAction, configuration, configurationHeld, commands, commandsTruncated, commandsStatus,
   onRetryCommands, onCommandMenuOpen, showSessionNameCommand, commandModelsHasMore, onMoreModels, onRetryModels, commandsEnabled = true,
   modelSettingsEnabled = true, newSession = false, hideBuiltins = newSession, launchPending = false, readOnly = false,
   menuScopeKey, onCompactSession, onReloadSession, onSetModel, onSetThinking, onCommandsOpen, onInlinePanelActiveChange, enterSends,
@@ -138,20 +142,21 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const commandOriginRef = useRef<"trigger" | "textarea">("trigger");
   const insertedCommandRef = useRef<string | null>(null);
   const composingRef = useRef(false);
+  const [composing, setComposing] = useState(false);
   const sendPendingRef = useRef<object | null>(null);
   const cancelKeyboardDismissRef = useRef<() => void>(() => {});
   const guardAction = useComposerActionGuard(menuScopeKey);
   const pendingActionRef = useRef<(() => void) | null>(null);
-  const [closeState, setCloseState] = useState<{ scopeKey?: string; mode: "idle" | "dismiss" | "commit"; kind: "commands" | "model" | null }>({ scopeKey: menuScopeKey, mode: "idle", kind: null });
-  if (closeState.scopeKey !== menuScopeKey) setCloseState({ scopeKey: menuScopeKey, mode: "idle", kind: null });
+  const [closeState, setCloseState] = useState<{ scopeKey?: string; mode: "idle" | "dismiss" | "commit" }>({ scopeKey: menuScopeKey, mode: "idle" });
+  if (closeState.scopeKey !== menuScopeKey) setCloseState({ scopeKey: menuScopeKey, mode: "idle" });
   const closingMode = closeState.scopeKey === menuScopeKey ? closeState.mode : "idle";
-  const commitKind = closeState.scopeKey === menuScopeKey ? closeState.kind : null;
-  const setClosingMode = (mode: "idle" | "dismiss" | "commit", kind: "commands" | "model" | null = null) => setCloseState({ scopeKey: menuScopeKey, mode, kind });
+  const setClosingMode = (mode: "idle" | "dismiss" | "commit") => setCloseState({ scopeKey: menuScopeKey, mode });
   const [modelView, setModelView] = useState<ComposerModelSettingsView>("settings");
   const [commandOrigin, setCommandOrigin] = useState<"trigger" | "textarea">("trigger");
   const [stateScope, setStateScope] = useState(menuScopeKey);
   if (stateScope !== menuScopeKey) {
     setStateScope(menuScopeKey);
+    setComposing(false);
     setModelView("settings");
     setCommandOrigin("trigger");
   }
@@ -159,14 +164,31 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const active = inlineKind(opened);
   const invalidDefault = providerContext?.invalidDefault;
   const invalidMessage = locale === "en" ? "Default model unavailable. Choose another model." : "默认模型不可用，请切换模型";
-  const shownModelView = invalidDefault && modelView === "settings" ? "models" : modelView;
   const visibleDraft = invalidDefault ? "" : draft;
   const canOpenCommands = commandsEnabled && !invalidDefault;
   const actionsLocked = launchPending || sendingAttachments;
+  // 粘贴和恢复只预取目录，不打开面板、移动光标或改写草稿。
+  const needsCatalog = commandsStatus === "idle" && isOnline && canOpenCommands && visibleDraft.startsWith("/");
+  useLayoutEffect(() => {
+    if (needsCatalog) onCommandMenuOpen?.();
+  }, [needsCatalog, onCommandMenuOpen, menuScopeKey]);
   const draftReadOnly = readOnly || !!invalidDefault || (launchPending && !sendingAttachments);
-  const addDisabled = readOnly || !!invalidDefault || !canAttach || actionsLocked;
-  const gateRef = useRef({ isOnline, isWorking, commandPendingAction, canOpenCommands, modelSettingsEnabled, actionsLocked });
-  useLayoutEffect(() => { gateRef.current = { isOnline, isWorking, commandPendingAction, canOpenCommands, modelSettingsEnabled, actionsLocked }; });
+  const findCommand = (name: string) => {
+    if (!canOpenCommands || name === 'reload' || name === 'new') return;
+    if (name === 'name') return showSessionNameCommand ? { name, source: 'builtin' as const, description: t.chat.renameSession } as const : undefined;
+    if (name === 'compact') return !hideBuiltins ? { name, source: 'builtin' as const, description: t.commands.compactContext } as const : undefined;
+    return commands?.find(item => item.name === name);
+  };
+  const reference = useDraftReference(menuScopeKey, visibleDraft, composing, name => {
+    const command = findCommand(name);
+    if (withdrawnSkill === undefined) return command;
+    if (withdrawnSkill !== name) return;
+    return command?.source === 'skill' ? command : { name, source: 'skill' };
+  });
+  const fileConflict = reference?.command.source === 'prompt' || reference?.command.source === 'extension';
+  const addDisabled = readOnly || !!invalidDefault || !canAttach || actionsLocked || fileConflict || reference?.command.source === 'builtin';
+  const gateRef = useRef({ isOnline, commandPendingAction, modelSettingsEnabled, actionsLocked });
+  useLayoutEffect(() => { gateRef.current = { isOnline, commandPendingAction, modelSettingsEnabled, actionsLocked }; });
   const cancelFocus = () => { if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current); focusFrameRef.current = null; };
   const finishExit = () => {
     const action = pendingActionRef.current;
@@ -191,13 +213,14 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (commitPendingRef.current || actionsLocked) return;
     if (!isOnline || !(kind === "commands" ? canOpenCommands : modelSettingsEnabled)) return;
     if (openedRef.current === kind) { dismiss(); return; }
-    if (!cardRef.current || !composerPanelAvailableHeight(cardRef.current)) return;
+    const openList = kind === "model" && (requestedModels || !!invalidDefault);
+    if (!cardRef.current || !composerPanelAvailableHeight(cardRef.current, openList)) return;
     cancelFocus();
     setClosingMode("idle");
     originRef.current = kind === "model" ? modelTriggerRef.current : origin === "textarea" ? textareaRef.current : commandTriggerRef.current;
     focusIntentRef.current = keyboard ? last ? "last" : "first" : null;
     if (kind === "commands") { commandOriginRef.current = origin; setCommandOrigin(origin); onCommandMenuOpen?.(); }
-    if (kind === "model") { setModelView(requestedModels ? "models" : "settings"); onCommandsOpen(); }
+    if (kind === "model") { setModelView(openList ? "models" : "settings"); onCommandsOpen(); }
     setOpened(kind);
   };
   const openRequestedModels = useEffectEvent(() => {
@@ -210,16 +233,16 @@ const MessageComposerContent = memo(function MessageComposerContent({
     lastModelRequest.current = providerContext?.chooseModelRequest;
     openRequestedModels();
   }, [providerContext?.chooseModelRequest]);
-  const commit = (kind: "commands" | "model", run: () => void) => {
-    if (commitPendingRef.current || openedRef.current !== kind) return;
+  const openManagerAfterExit = (run: () => void) => {
+    if (commitPendingRef.current || openedRef.current !== "model") return;
     commitPendingRef.current = true;
     pendingActionRef.current = guardAction(() => {
       const gate = gateRef.current;
       if (!gate.isOnline || gate.actionsLocked || gate.commandPendingAction !== null) return;
-      if (kind === "commands" ? !gate.canOpenCommands || gate.isWorking : !gate.modelSettingsEnabled) return;
+      if (!gate.modelSettingsEnabled) return;
       run();
     });
-    setClosingMode("commit", kind);
+    setClosingMode("commit");
     originRef.current?.focus({ preventScroll: true });
     setOpened(null);
   };
@@ -259,7 +282,7 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (!active || !focusIntentRef.current) return;
     if (panelRef.current?.focusItem(focusIntentRef.current === "last")) focusIntentRef.current = null;
   });
-  useComposerAutosize(textareaRef, visibleDraft);
+  useComposerAutosize(textareaRef, visibleDraft, reference?.prefix);
   useLayoutEffect(() => {
     if (insertedCommandRef.current === null) return;
     const inserted = insertedCommandRef.current;
@@ -268,16 +291,17 @@ const MessageComposerContent = memo(function MessageComposerContent({
   }, [draft]);
 
   const hasMessage = Boolean(draft.trim() || attachments.length);
-  const modelExitPending = closingMode === "commit" && commitKind === "model";
-  const modelPending = modelExitPending || commandPendingAction === "model_set" || commandPendingAction === "thinking_set";
+  const modelExitPending = closingMode === "commit";
+  const modelPending = configuration?.changing || modelExitPending || commandPendingAction === "model_set" || commandPendingAction === "thinking_set";
   const reloadPending = commandPendingAction === "session_reload";
   const showStop = !invalidDefault && !actionsLocked && !reloadPending && isOnline && canStop && !hasMessage;
   const sendLabel = launchPending ? t.composer.launchingMessage : t.composer.send;
   const stopLabel = stopping ? t.composer.stoppingTask : t.composer.stopTask;
   const sendDisabled = !!invalidDefault || actionsLocked || (newSession && modelExitPending) || !sendReady || !isOnline
-    || reloadPending || !hasMessage || (attachments.length > 0 && !canAttach);
+    || reloadPending || !hasMessage || (attachments.length > 0 && (!canAttach || fileConflict));
   const canSubmit = () => !sendDisabled && !sendPendingRef.current && !(newSession && commitPendingRef.current);
-  const hint = operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false, transitionKey: "attachment-notice" } : connectionHint);
+  const hint = fileConflict && attachments.length ? { text: t.commands.incompatibleFiles, tone: 'neutral' as const, busy: false, transitionKey: 'command-files' }
+    : operationHint ?? (attachmentNotice ? { text: attachmentNotice, tone: "neutral" as const, busy: false, transitionKey: "attachment-notice" } : connectionHint);
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit()) return;
@@ -290,7 +314,9 @@ const MessageComposerContent = memo(function MessageComposerContent({
     });
     try {
       // void 保留旧消费者的行为；应用入口返回显式 false 拒绝，不能拿表单门禁冒充接管。
-      if (await onSend() !== false) accepted();
+      const command = reference?.command;
+      const result = command && command.source !== 'builtin' ? onSend({ name: command.name, source: command.source }) : onSend();
+      if (await result !== false) accepted();
     } finally { if (sendPendingRef.current === submission) sendPendingRef.current = null; }
   };
   const keepComposerFocus = (event: ReactMouseEvent<HTMLButtonElement>) => {
@@ -299,8 +325,9 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const fileDrop = useFileDropTarget({ disabled: addDisabled, onFiles: onAddFiles });
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData.files);
-    if (!files.length || addDisabled) return;
-    event.preventDefault(); onAddFiles(files);
+    if (!files.length) return;
+    if (fileConflict) { event.preventDefault(); return; }
+    if (!addDisabled) { event.preventDefault(); onAddFiles(files); }
   };
   const chooseFiles = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (addDisabled || commitPendingRef.current) return;
@@ -314,9 +341,12 @@ const MessageComposerContent = memo(function MessageComposerContent({
   const typedMenuOpen = () => openedRef.current === "commands" && commandOriginRef.current === "textarea";
   const isEditingPrefix = (textarea: HTMLTextAreaElement) => slashCommandPrefix(textarea.value) !== null
     && textarea.selectionStart === textarea.value.length && textarea.selectionEnd === textarea.value.length;
-  const prefix = active === "commands" && commandOrigin === "textarea" ? slashCommandPrefix(draft) : "";
-  const canInsertCommand = canOpenCommands && !actionsLocked && !attachments.length
-    && (commandOrigin === "textarea" ? prefix !== null : draft === "");
+  const query = canOpenCommands ? slashCommandPrefix(visibleDraft) : null;
+  const matches = query === null ? undefined : commandMatches(t, query, { commands, isOnline, hideBuiltins, showSessionNameCommand, onReloadSession });
+  const prefix = active === "commands" && commandOrigin === "textarea" ? query : "";
+  const canInsertSkill = canOpenCommands && !actionsLocked && !draftReadOnly && !composing
+    && (commandOrigin !== 'textarea' || prefix !== null);
+  const canInsertCommand = canInsertSkill && !attachments.length && (!!reference || commandOrigin === 'textarea' || draft === '');
   const handleDraftChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     if (draftReadOnly) return;
     const textarea = event.currentTarget;
@@ -332,20 +362,37 @@ const MessageComposerContent = memo(function MessageComposerContent({
     const next = event.relatedTarget;
     if (typedMenuOpen() && next && next !== commandTriggerRef.current && !panelRef.current?.element()?.contains(next)) dismiss();
   };
+  const keepEditingAfterChoice = () => document.activeElement === textareaRef.current
+    || (window.matchMedia(DESKTOP_LAYOUT_QUERY).matches && window.matchMedia(FINE_POINTER_QUERY).matches);
   const insertCommand = (name: string) => {
     const textarea = textareaRef.current;
     const typed = typedMenuOpen();
-    if (!textarea || openedRef.current !== "commands" || !canInsertCommand || (typed ? !isEditingPrefix(textarea) : textarea.value !== "")) return;
-    const keepEditing = typed || (window.matchMedia(DESKTOP_LAYOUT_QUERY).matches && window.matchMedia(FINE_POINTER_QUERY).matches);
-    const next = `/${name} `;
-    if (keepEditing) insertedCommandRef.current = next;
-    onDraftChange(next);
-    if (keepEditing) textarea.focus({ preventScroll: true });
+    const command = findCommand(name);
+    if (!textarea || !command || openedRef.current !== 'commands' || textarea.value !== draft || composingRef.current
+      || !(command.source === 'skill' ? canInsertSkill : canInsertCommand) || (typed && !isEditingPrefix(textarea))) return;
+    const keepEditing = typed || keepEditingAfterChoice();
+    const end = typed ? draft.length : reference?.prefix.length ?? 0;
+    const invocation = `/${name} `;
+    const next = invocation + draft.slice(end);
+    if (keepEditing && draft !== next) insertedCommandRef.current = next;
+    editInvocation(textarea, end, invocation, keepEditing, onDraftChange);
     dismiss();
   };
+  const removeReference = (field: HTMLTextAreaElement, fromButton = false) => {
+    if (!reference || draftReadOnly || composingRef.current || field.value !== draft
+      || (!fromButton && (field.selectionStart !== field.selectionEnd || field.selectionStart !== reference.prefix.length))) return false;
+    const caret = Math.max(0, field.selectionStart - reference.prefix.length);
+    const keepEditing = !fromButton || keepEditingAfterChoice();
+    editInvocation(field, reference.prefix.length, '', keepEditing, onDraftChange);
+    field.setSelectionRange(caret, caret);
+    if (!keepEditing) commandTriggerRef.current?.focus({ preventScroll: true });
+    return true;
+  };
+  useReferenceDeletion(textareaRef, removeReference);
   const handleTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     const native = event.nativeEvent;
     if (invalidDefault || ignoreShortcutEvent(native) || composingRef.current) return;
+    if (event.key === 'Backspace' && removeReference(event.currentTarget)) { event.preventDefault(); return; }
     if (openedRef.current === "commands" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       if (panelRef.current?.focusItem(event.key === "ArrowUp")) event.preventDefault();
       return;
@@ -363,10 +410,14 @@ const MessageComposerContent = memo(function MessageComposerContent({
     if (openedRef.current === kind) panelRef.current?.focusItem(event.key === "ArrowUp");
     else openPanel(kind, true, "trigger", event.key === "ArrowUp");
   };
-  const commitCommand = (run: () => void) => {
-    if (actionsLocked) return;
-    if (typedMenuOpen() && textareaRef.current && isEditingPrefix(textareaRef.current)) onDraftChange("");
-    commit("commands", run);
+  const commitCommand = (run: MessageComposerProps["onCompactSession"]) => {
+    if (openedRef.current !== "commands" || commitPendingRef.current || actionsLocked || !isOnline || !canOpenCommands || isWorking || commandPendingAction) return;
+    const typed = typedMenuOpen();
+    if (typed && (!textareaRef.current || !isEditingPrefix(textareaRef.current) || textareaRef.current.value !== draft)) return;
+    // dismiss 同步清除 openedRef，挡住重复点击；退场中仍能开始下一次输入。
+    dismiss();
+    originRef.current?.focus({ preventScroll: true });
+    run(typed ? draft : undefined);
   };
   const modelName = invalidDefault ? commandCurrentModelFallback || invalidDefault.modelId
     : commandButtonPresentation?.modelName ?? commandCurrentModel?.name ?? commandCurrentModelFallback;
@@ -384,17 +435,18 @@ const MessageComposerContent = memo(function MessageComposerContent({
     <ComposerTopTray />
     <ComposerCardStack><div ref={cardRef} className="pwa-composer-card">
       <ComposerInlinePanel key={menuScopeKey} ref={panelRef} opened={active} providerId={providerId} id={panelId} label={label} scopeKey={menuScopeKey}
-        slashTyped={commandOrigin === "textarea"} viewKey={active === "model" ? (shownModelView === "groups" ? "model-groups" : "model") : active ?? undefined} skipExit={opened === "computer" || opened === "project"} onDismiss={dismiss} onExited={finishExit} onActiveChange={onInlinePanelActiveChange}>
-        {active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !actionsLocked && canOpenCommands} isWorking={isWorking} pendingAction={commandPendingAction}
+        slashTyped={commandOrigin === "textarea"} viewKey={active === "model" ? modelView : active ?? undefined} skipExit={opened === "computer" || opened === "project"} onDismiss={dismiss} onExited={finishExit} onActiveChange={onInlinePanelActiveChange}>
+        {active === "commands" ? <ComposerCommandMenu isOnline={isOnline && !actionsLocked && canOpenCommands} isWorking={isWorking || !!configuration?.changing || !!configurationHeld} pendingAction={commandPendingAction}
             commands={commands} truncated={commandsTruncated} hideBuiltins={hideBuiltins} showSessionNameCommand={showSessionNameCommand} commandsStatus={commandsStatus} onRetryCommands={onRetryCommands}
-            prefix={prefix ?? undefined} canInsert={canInsertCommand} onSelect={insertCommand} onCompactSession={() => commitCommand(onCompactSession)}
-            onReloadSession={onReloadSession ? () => commit("commands", onReloadSession) : undefined} />
-          : <ComposerModelSettingsMenuPanel providerContext={providerContext} displayChannel={displayChannel} working={isWorking}
+            prefix={prefix ?? undefined} matches={commandOrigin === "textarea" ? matches : undefined} canInsertSkill={canInsertSkill} selectedName={reference?.command.name} canInsert={canInsertCommand} onSelect={insertCommand} onCompactSession={() => commitCommand(onCompactSession)}
+            onReloadSession={onReloadSession ? () => commitCommand(onReloadSession) : undefined} />
+          : <ComposerModelSettingsMenuPanel providerContext={providerContext} working={isWorking || configuration?.changing || configurationHeld}
+            configuration={configuration} configurationHeld={configurationHeld}
             onApplied={() => guardAction(() => { if (openedRef.current === "model") setModelView(view => view === "groups" ? "settings" : view); })()}
-            onOpenGroups={providerContext ? () => setModelView("groups") : undefined} onProvider={onProvider ? page => commit("model", () => onProvider(page)) : undefined}
-            view={shownModelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")}
+            onOpenGroups={providerContext ? () => setModelView("groups") : undefined} onProvider={onProvider ? page => openManagerAfterExit(() => onProvider(page)) : undefined}
+            view={modelView} onBack={() => setModelView("settings")} onOpenModels={() => setModelView("models")}
             isOnline={isOnline && !actionsLocked && modelSettingsEnabled} pendingAction={commandPendingAction} models={commandModels} modelsStatus={commandModelsStatus}
-            modelsHasMore={commandModelsHasMore} onMoreModels={onMoreModels ?? onCommandsOpen} onRetryModels={onRetryModels ?? onCommandsOpen}
+            modelsHasMore={commandModelsHasMore} onMoreModels={configuration ? undefined : onMoreModels ?? onCommandsOpen} onRetryModels={onRetryModels ?? onCommandsOpen}
             currentModel={commandCurrentModel} currentModelFallback={commandCurrentModelFallback} thinking={commandThinking} availableThinkingLevels={commandAvailableThinkingLevels}
             onSetModel={model => applyModelSetting(() => { setModelView("settings"); onSetModel(model); })} onSetThinking={level => applyModelSetting(() => onSetThinking(level))} />}
       </ComposerInlinePanel>
@@ -402,13 +454,25 @@ const MessageComposerContent = memo(function MessageComposerContent({
         <ComposerHint hint={hint} focusFallbackRef={textareaRef} />
         <ComposerAttachmentTiles items={attachments} disabled={readOnly || actionsLocked} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
       </>}
+      <div className="pwa-draft-editor">
       <Textarea ref={textareaRef} className="pwa-textarea" classNames={{ root: "pwa-composer-textarea", input: "pwa-composer-input" }} data-composer-overlay-scope={providerId}
         wrapperProps={invalidDefault ? { hidden: true } : undefined}
-        resize="none" value={visibleDraft} onChange={handleDraftChange} onKeyDown={handleTextareaKeyDown} onBlur={handleTextareaBlur}
-        onSelect={event => { if (typedMenuOpen() && !isEditingPrefix(event.currentTarget)) dismiss(); }}
-        onCompositionStart={() => { composingRef.current = true; if (typedMenuOpen()) dismiss(); }} onCompositionEnd={() => { composingRef.current = false; }}
+        data-command-prefix={query === "" || !!matches?.length || undefined} resize="none" value={visibleDraft} onChange={handleDraftChange} onKeyDown={handleTextareaKeyDown} onBlur={handleTextareaBlur}
+        onScroll={event => positionReference(event.currentTarget)}
+        onSelect={event => {
+          const field = event.currentTarget;
+          if (typedMenuOpen() && !isEditingPrefix(field)) dismiss();
+          if (reference && !composingRef.current && field.value === visibleDraft && field.selectionStart === field.selectionEnd
+            && field.selectionStart < reference.prefix.length) field.setSelectionRange(reference.prefix.length, reference.prefix.length);
+        }}
+        onCompositionStart={() => { composingRef.current = true; setComposing(true); if (typedMenuOpen()) dismiss(); }}
+        onCompositionEnd={() => { composingRef.current = false; setComposing(false); }}
         onPaste={handlePaste} data-testid={newSession ? "chat-first-input" : undefined} placeholder={newSession ? t.chat.firstMessage : t.composer.placeholder}
         readOnly={draftReadOnly} rows={1} />
+      {reference && <DraftCommandButton key={JSON.stringify([menuScopeKey, reference.prefix])} reference={reference} input={textareaRef}
+        disabled={draftReadOnly || actionsLocked || !isOnline} onRemove={() => { if (textareaRef.current) removeReference(textareaRef.current, true); }}
+        onChange={() => openPanel('commands', true)} />}
+      </div>
       <div className="pwa-composer-footer">
         <input ref={fileChooserRef} className="pwa-image-input" type="file" multiple disabled={addDisabled} onChange={event => {
           const files = Array.from(event.currentTarget.files ?? []);

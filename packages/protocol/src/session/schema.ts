@@ -55,8 +55,10 @@ export const protocolVersionSchema = z.literal(PROTOCOL_VERSION);
 export const channelIdSchema = idSchema;
 export const leafIdSchema = idSchema.nullable();
 
+export const MODEL_LIST_LIMIT = 1024;
 export const MAX_COMMANDS = 256;
 export const MAX_COMMAND_NAME_CHARS = 128;
+export const MAX_COMMAND_DESCRIPTION_CHARS = 1024;
 export const MAX_COMPACT_INSTRUCTIONS_CHARS = 4096;
 // Wire limits use JavaScript string length (UTF-16 code units).
 const commandNameForbidden = /[\/\s\x00-\x1f\x7f-\x9f]/;
@@ -64,7 +66,14 @@ const compactInstructionsForbidden = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
 export const commandNameSchema = z.string()
   .refine((name) => name.length >= 1 && name.length <= MAX_COMMAND_NAME_CHARS && !commandNameForbidden.test(name), "invalid command name");
 export const commandSourceSchema = z.enum(["skill", "prompt", "extension"]);
-export const wireCommandSchema = strictObject({ name: commandNameSchema, source: commandSourceSchema });
+// 保留说明原文中的 LF、Tab 和合法代理对；不允许改变视觉顺序的控制字符。
+const descriptionForbidden = /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Surrogate}\p{Bidi_Control}]/u;
+export const commandDescriptionSchema = z.string()
+  .refine((text) => text.length <= MAX_COMMAND_DESCRIPTION_CHARS && text.trim().length > 0
+    && !descriptionForbidden.test(text), "invalid command description");
+export const wireCommandSchema = strictObject({
+  name: commandNameSchema, source: commandSourceSchema, description: commandDescriptionSchema.optional(),
+});
 export type WireCommand = z.infer<typeof wireCommandSchema>;
 export const compactInstructionsSchema = z.string()
   .refine((instructions) => instructions.length <= MAX_COMPACT_INSTRUCTIONS_CHARS
@@ -135,6 +144,7 @@ const userEventShape = {
   blocks: z.array(userBlockSchema).max(MAX_ARRAY_ITEMS),
   origin: z.enum(["pwa", "extension", "unknown"]),
   sender_ref: idSchema.optional(),
+  skill_ref: z.literal(true).optional(),
   delivery: z.enum(["normal", "queued", "unknown"]),
   status: z.literal("committed"),
 };
@@ -144,6 +154,9 @@ export const timelineUserEventSchema = strictObject(userEventShape).superRefine(
   }
   if (event.origin === "pwa" && event.sender_ref === undefined) {
     ctx.addIssue({ code: "custom", path: ["sender_ref"], message: "pwa user events require sender_ref" });
+  }
+  if (event.origin !== "pwa" && event.skill_ref !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["skill_ref"], message: "only pwa user events can reference skills" });
   }
   if (event.origin !== "pwa" && event.sender_ref !== undefined) {
     ctx.addIssue({ code: "custom", path: ["sender_ref"], message: "non-pwa user events must not include sender_ref" });
@@ -371,6 +384,8 @@ export const HistoryFragmentSchema = historyFragmentSchema;
 
 export const thinkingLevelSchema = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 export type ThinkingLevel = z.infer<typeof thinkingLevelSchema>;
+export const thinkingLevelsSchema = z.array(thinkingLevelSchema).max(thinkingLevelSchema.options.length)
+  .refine((levels) => levels.length === new Set(levels).size, "Thinking levels must be unique");
 export const actionNameSchema = z.enum(["session_compact", "session_name_set", "session_reload", "session_message_withdraw", "model_set", "provider_select", "thinking_set"]);
 export const byeReasonSchema = z.enum(["peer_stop", "session_replaced", "shutdown"]);
 export const wireImageSchema = strictObject({
@@ -389,6 +404,7 @@ export const wireModelSchema = strictObject({
   vision: z.boolean(),
 });
 export type WireModel = z.infer<typeof wireModelSchema>;
+export const listedModelSchema = wireModelSchema.extend({ available_thinking_levels: thinkingLevelsSchema });
 export const harnessSchema = strictObject({ name: idSchema, version: idSchema });
 
 export const CLIENT_FRAME_TYPES = [

@@ -706,6 +706,8 @@ describe("ControlClient", () => {
       available_thinking_levels: ["off", "medium"], thinking_level: "medium", channel: { kind: "api_key", name: "Team key" },
     };
     const nextCursor = "catalog_v1:2-snapshot";
+    const commandPage = { commands: [{ name: "review", source: "skill", description: "核对变更\n列出问题" }],
+      next_cursor: "commands_v1:1-snapshot", truncated: true } satisfies Awaited<ReturnType<ControlClient["listProjectCommands"]>>;
     const metadata = { default_model: model, thinking_level: "medium" as const, has_commands: true };
     const inspect = client.inspectProjectLaunch(PROJECT_ID);
     const modelPage = client.listProjectModels(PROJECT_ID);
@@ -717,12 +719,12 @@ describe("ControlClient", () => {
     expect(modelsRequest).toMatchObject({ ...common, type: "list_project_models" });
     expect(modelsRequest).not.toHaveProperty("cursor");
     expect(commandsRequest).toMatchObject({ ...common, type: "list_project_commands" });
+    expect(commandsRequest).not.toHaveProperty("cursor");
     expect(new Set([inspectRequest.request_id, modelsRequest.request_id, commandsRequest.request_id]).size).toBe(3);
 
     const reply = { control_version: CONTROL_VERSION, target_channel_id: client.channelId, status: "ok" as const };
     transport.emitRoute(routeFor(encodeControlResponse({
-      ...reply, type: "list_project_commands_result", in_reply_to: commandsRequest.request_id,
-      result: { commands: [{ name: "review", source: "skill" }], truncated: true },
+      ...reply, type: "list_project_commands_result", in_reply_to: commandsRequest.request_id, result: commandPage,
     })));
     transport.emitRoute(routeFor(encodeControlResponse({
       ...reply, type: "list_project_models_result", in_reply_to: modelsRequest.request_id,
@@ -733,7 +735,16 @@ describe("ControlClient", () => {
     })));
     await expect(inspect).resolves.toEqual(metadata);
     await expect(modelPage).resolves.toEqual({ items: [model], next_cursor: nextCursor });
-    await expect(commands).resolves.toEqual({ commands: [{ name: "review", source: "skill" }], truncated: true });
+    await expect(commands).resolves.toEqual(commandPage);
+
+    const nextCommands = client.listProjectCommands(PROJECT_ID, commandPage.next_cursor);
+    const nextCommandsRequest = lastRequest(transport);
+    expect(nextCommandsRequest).toMatchObject({ ...common, type: "list_project_commands", cursor: commandPage.next_cursor });
+    const lastCommandPage = { commands: [{ name: "sample", source: "prompt" as const }], truncated: true };
+    transport.emitRoute(routeFor(encodeControlResponse({
+      ...reply, type: "list_project_commands_result", in_reply_to: nextCommandsRequest.request_id, result: lastCommandPage,
+    })));
+    await expect(nextCommands).resolves.toEqual(lastCommandPage);
 
     const nextPage = client.listProjectModels(PROJECT_ID, nextCursor);
     const nextRequest = lastRequest(transport);
@@ -744,7 +755,7 @@ describe("ControlClient", () => {
     })));
     await expect(nextPage).rejects.toBeInstanceOf(ControlResponseError);
     await expect(nextPage).rejects.toMatchObject({ code: "invalid_cursor" });
-    expect(transport.sent).toHaveLength(4);
+    expect(transport.sent).toHaveLength(5);
   });
 
   test("routes a worktree launch preview with its provider selection", async () => {
@@ -768,7 +779,7 @@ describe("ControlClient", () => {
     await expect(inspect).resolves.toEqual(result);
   });
 
-  test("rejects malformed launch ids and model cursor tokens before routing", async () => {
+  test("rejects malformed launch ids and cursor tokens before routing", async () => {
     const transport = new FakeTransport();
     const client = createClient(transport);
     await expect(client.inspectProjectLaunch("bad-project")).rejects.toMatchObject({ code: "invalid" });
@@ -776,6 +787,7 @@ describe("ControlClient", () => {
     await expect(client.listProjectModels("bad-project")).rejects.toMatchObject({ code: "invalid" });
     await expect(client.listProjectCommands("bad-project")).rejects.toMatchObject({ code: "invalid" });
     await expect(client.listProjectModels(PROJECT_ID, "bad cursor")).rejects.toMatchObject({ code: "invalid" });
+    await expect(client.listProjectCommands(PROJECT_ID, "bad cursor")).rejects.toMatchObject({ code: "invalid" });
     expect(transport.sent).toHaveLength(0);
   });
 

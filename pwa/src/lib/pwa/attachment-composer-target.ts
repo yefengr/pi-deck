@@ -1,6 +1,7 @@
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
 import type { TimelineScope } from "./timeline-runtime";
+import type { LocalCommand } from "./pending-command";
 import type { AttachmentCapability, AttachmentUploadProgress } from "./attachment-upload-types";
 
 export type AttachmentUploadPort = {
@@ -29,14 +30,19 @@ export type AttachmentComposerSnapshot = {
   capability: AttachmentCapability;
   items: readonly AttachmentDraftItem[];
   active: boolean;
-  sending?: Pick<Batch, "id" | "text" | "context" | "createdAt">;
+  sending?: Pick<Batch, "id" | "text" | "context" | "createdAt"> & { waitingForConfiguration?: boolean };
   committing: boolean;
   issue?: AttachmentComposerIssue;
 };
 export type AttachmentSendContext = {
   draftKey: string; draftVersion: number; queueExpected?: boolean; clientRequestId?: string;
+  localCommand?: LocalCommand;
   /** 目标切换或交接失败时，只在输入框仍属于本次发送时退回正文。 */
   restoreText?: () => boolean;
+  /** 配置等待批次未交接且已隔离；是否退回原稿由调用方决定。 */
+  onUnsubmitted?: () => void;
+  /** 显式取消只放弃本批，与断线时保护原件分开。 */
+  onDiscard?: () => void;
   /** 投递接管或用户移除最后一件且没有正文时，结束原稿的保留。 */
   settleText?: () => void;
   onUploaded?: (scope: TimelineScope, file: File, attachment: AttachmentDescriptor) => void;
@@ -58,7 +64,11 @@ export type DraftEntry = AttachmentDraftItem & {
   revision: number;
   abort?: AbortController;
 };
-export type Batch = { id: string; createdAt: number; text: string; context: AttachmentSendContext; committing: boolean; suspended?: boolean };
+export type Batch = {
+  id: string; createdAt: number; text: string; context: AttachmentSendContext; committing: boolean; suspended?: boolean;
+  configuration?: { uploadScope: string; waiting: boolean };
+};
+export type ConfigurationSendContext = AttachmentSendContext & { clientRequestId: string; onUnsubmitted: () => void };
 export type IdleAttachmentDraft = { target: string; revision: number };
 export type AttachmentImportReceipt = { target: string; uploadScope: string; itemIds: readonly string[]; token: string };
 export type LocalAttachmentTarget = Pick<TimelineScope, "deviceId" | "endpointId" | "sessionId"> & { selfSenderRef?: string };
@@ -69,6 +79,7 @@ export type TargetDraft = {
   connection?: DraftConnection;
   capability: AttachmentCapability;
   items: Map<string, DraftEntry>;
+  isolated?: Map<string, Map<string, DraftEntry>>;
   batch?: Batch;
   imported?: AttachmentImportReceipt;
   issue?: AttachmentComposerIssue;
@@ -89,7 +100,8 @@ export function snapshotAttachmentDraft(draft: TargetDraft | null): AttachmentCo
     items: [...(draft?.items.values() ?? [])].map(({ id, fileName, byteLength, status, receivedBytes, attachment, errorCode }) =>
       ({ id, fileName, byteLength, status, receivedBytes, ...(attachment ? { attachment } : {}), ...(errorCode ? { errorCode } : {}) })),
     active: draft?.batch !== undefined,
-    ...(draft?.batch ? { sending: { id: draft.batch.id, text: draft.batch.text, createdAt: draft.batch.createdAt, context: draft.batch.context } } : {}),
+    ...(draft?.batch ? { sending: { id: draft.batch.id, text: draft.batch.text, createdAt: draft.batch.createdAt, context: draft.batch.context,
+      ...(draft.batch.configuration?.waiting ? { waitingForConfiguration: true } : {}) } } : {}),
     committing: draft?.batch?.committing ?? false,
     ...(draft?.issue ? { issue: draft.issue } : {}),
   };

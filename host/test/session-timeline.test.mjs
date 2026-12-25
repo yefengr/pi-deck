@@ -6,7 +6,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { decodeControlEvent } from '@pi-deck/protocol/control';
-import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, MODEL_THINKING_LEVELS_CAPABILITY, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
@@ -476,61 +476,72 @@ test('真实 SDK publish_file 通过成功 toolResult 确认，由 Daemon 提供
   assert.equal(Buffer.from(chunk.data_base64, 'base64').toString(), fileContents);
 });
 
-test('真实 Worker 按请求协商当前模型推理档位', async (t) => {
+test('真实 Worker 直接返回模型档位；另一 Owner 切换后拒绝写入旧模型的档位', async (t) => {
   const { f, owner, slot } = await world(t);
+  const second = await Client.connect(f.server.port, 'owner');
+  t.after(() => second.close());
+  await pair(f, second);
+  await subscribe(second, f.device);
   const channel_id = 'model-thinking-levels';
-  const optIn = { model_thinking_levels: MODEL_THINKING_LEVELS_CAPABILITY };
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1, channel_id }));
+  const otherChannel = 'other-thinking-levels';
+  const otherReady = await session(second, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1, channel_id: otherChannel }));
   assert.equal(ready.type, 'session_ready');
-  assert.ok(!Object.hasOwn(ready, 'model_thinking_levels'));
+  assert.equal(otherReady.type, 'session_ready');
   const scoped = (type, fields = {}) => sessionFrame(slot, type, { leaf_id: ready.leaf_id, channel_id, ...fields });
-  for (const fields of [optIn, {}]) {
-    const ping = scoped('ping', fields);
-    assert.deepEqual(await session(owner, f, slot, ping), { protocol_version: 2, type: 'pong',
-      in_reply_to: ping.id, target_channel_id: channel_id, ...fields });
-  }
+  const send = (frame) => session(owner, f, slot, frame, { trafficClass: 'normal' });
+  const list = () => send(scoped('list_models'));
+  const ping = scoped('ping');
+  assert.deepEqual(await send(ping), { protocol_version: 2, type: 'pong', in_reply_to: ping.id, target_channel_id: channel_id });
 
-  const list = (fields) => session(owner, f, slot, scoped('list_models', fields));
-  const switchModel = (model_id, fields) => session(owner, f, slot, scoped('model_set', { provider: 'fixture', model_id, ...fields }));
-  const legacyList = await list();
-  assert.equal(legacyList.type, 'models_list');
-  assert.ok(!Object.hasOwn(legacyList, 'available_thinking_levels'));
-  const initial = await list(optIn);
+  const initial = await list();
+  assert.equal(initial.type, 'models_list');
+  assert.equal(initial.truncated, false);
   assert.equal(initial.current.id, 'synthetic-1');
   assert.equal(initial.thinking_level, 'off');
   assert.deepEqual(initial.available_thinking_levels, ['off']);
+  const target = { provider: 'fixture', model_id: 'synthetic-thinking' };
+  const supported = ['off', 'minimal', 'low', 'medium', 'high'];
+  assert.deepEqual(initial.models.find(({ id }) => id === target.model_id)?.available_thinking_levels, supported);
+  assert.deepEqual(initial.models.find(({ id }) => id === initial.current.id)?.available_thinking_levels, ['off']);
 
-  const reasoning = await switchModel('synthetic-thinking', optIn);
+  const reasoning = await session(second, f, slot, sessionFrame(slot, 'model_set', {
+    channel_id: otherChannel, leaf_id: otherReady.leaf_id, ...target,
+  }), { trafficClass: 'normal' });
   assert.equal(reasoning.type, 'action_ok');
   assert.equal(reasoning.action, 'model_set');
-  assert.equal(reasoning.model.id, 'synthetic-thinking');
-  assert.deepEqual(reasoning.available_thinking_levels, ['off', 'minimal', 'low', 'medium', 'high']);
-  assert.ok(reasoning.available_thinking_levels.includes(reasoning.thinking_level));
-  const active = await list(optIn);
+  assert.equal(reasoning.model.id, target.model_id);
+  assert.deepEqual(reasoning.available_thinking_levels, supported);
+  assert.equal(reasoning.thinking_level, 'off');
+  for (const stale of [{ ...target, model_id: initial.current.id }, { ...target, provider: 'wrong-provider' }]) {
+    const request = scoped('thinking_set', { ...stale, level: 'high' });
+    assert.partialDeepStrictEqual(await send(request), { type: 'protocol_error', code: 'invalid_message',
+      target_channel_id: channel_id, in_reply_to: request.id });
+  }
+  const active = await list();
   assert.deepEqual(active.current, reasoning.model);
-  assert.equal(active.thinking_level, reasoning.thinking_level);
-  assert.deepEqual(active.available_thinking_levels, reasoning.available_thinking_levels);
+  assert.equal(active.thinking_level, 'off');
+  assert.deepEqual(active.available_thinking_levels, supported);
 
-  const thinking = await session(owner, f, slot, scoped('thinking_set', { level: 'xhigh' }));
-  assert.equal(thinking.action, 'thinking_set');
-  assert.equal(thinking.thinking_level, 'high');
-  const plain = await switchModel('synthetic-1', optIn);
-  assert.equal(plain.model.id, 'synthetic-1');
-  assert.equal(plain.thinking_level, 'off');
-  assert.deepEqual(plain.available_thinking_levels, ['off']);
-  const legacySwitch = await switchModel('synthetic-thinking');
-  assert.equal(legacySwitch.action, 'model_set');
-  assert.ok(!Object.hasOwn(legacySwitch, 'available_thinking_levels'));
+  const request = scoped('thinking_set', { ...target, level: 'xhigh' });
+  assert.deepEqual(await send(request), { protocol_version: 2, type: 'action_ok', action: 'thinking_set', thinking_level: 'high',
+    target_channel_id: channel_id, in_reply_to: request.id });
+  assert.equal((await list()).thinking_level, 'high');
 
   const minimal = { channel_id: 'minimal-model-thinking-levels' };
-  assert.equal((await session(owner, f, slot, sessionFrame(slot, 'session_hello', minimal))).type, 'session_ready');
-  const minimalPing = sessionFrame(slot, 'ping', { ...minimal, ...optIn });
-  assert.deepEqual(await session(owner, f, slot, minimalPing), { protocol_version: 2, type: 'pong',
+  assert.equal((await send(sessionFrame(slot, 'session_hello', minimal))).type, 'session_ready');
+  const minimalPing = sessionFrame(slot, 'ping', minimal);
+  assert.deepEqual(await send(minimalPing), { protocol_version: 2, type: 'pong',
     in_reply_to: minimalPing.id, target_channel_id: minimalPing.channel_id });
-  const minimalSwitch = await session(owner, f, slot, sessionFrame(slot, 'model_set', { ...minimal, ...optIn,
-    provider: 'fixture', model_id: 'synthetic-1' }));
-  assert.equal(minimalSwitch.action, 'model_set');
-  assert.ok(!Object.hasOwn(minimalSwitch, 'available_thinking_levels'));
+  for (const [type, fields] of [['list_models', {}], ['thinking_set', { ...target, level: 'low' }]]) {
+    assert.partialDeepStrictEqual(await send(sessionFrame(slot, type, { ...minimal, ...fields })),
+      { type: 'protocol_error', code: 'unsupported_type' });
+  }
+  const switched = await send(sessionFrame(slot, 'model_set', { ...minimal, ...target, model_id: initial.current.id }));
+  assert.equal(switched.action, 'model_set');
+  assert.equal(switched.model.id, initial.current.id);
+  assert.equal(switched.thinking_level, 'off');
+  assert.ok(!Object.hasOwn(switched, 'available_thinking_levels'));
 });
 
 test('切换模型刷新状态订阅；手动压缩不会堵住 ping 和历史同步', async (t) => {
@@ -545,7 +556,9 @@ test('切换模型刷新状态订阅；手动压缩不会堵住 ping 和历史�
   const updated = await waitPush(owner, (frame) => frame.type === 'session_status' && frame.subscription_id === status.id);
   assert.equal(updated.status.context.window, 16384);
   assert.equal(updated.status.context.auto_compact, false);
-  const level = await session(owner, f, slot, sessionFrame(slot, 'thinking_set', { leaf_id: ready.leaf_id, level: 'low' }));
+  const level = await session(owner, f, slot, sessionFrame(slot, 'thinking_set', {
+    leaf_id: ready.leaf_id, provider: 'fixture', model_id: 'synthetic-thinking', level: 'low',
+  }));
   assert.equal(level.thinking_level, 'low');
   let leaf = ready.leaf_id;
   for (let index = 0; index < 3; index++) {

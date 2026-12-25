@@ -1,17 +1,3 @@
-.pwa-composer-model-settings {
-  --pwa-model-list-floor: 0px;
-  display: grid;
-  /* 补间时不足 1fr 的剩余高度不能摊给滑杆行，整组从输入框上沿向上展开。 */
-  align-content: safe end;
-  grid-template-rows: max-content minmax(var(--pwa-model-list-floor), 0fr) max-content;
-  max-height: max(var(--pwa-hit-target), calc(var(--pwa-composer-panel-max-height, 288px) - var(--pwa-space-xs)));
-  transition: grid-template-rows var(--pwa-duration-menu-resize) var(--pwa-ease-content);
-}
-.pwa-composer-model-settings[data-model-list-expanded] {
-  --pwa-model-list-floor: var(--pwa-hit-target);
-  grid-template-rows: max-content minmax(var(--pwa-model-list-floor), 1fr) max-content;
-}
-.pwa-composer-model-summary { grid-row: 1; min-width: 0; }
 .pwa-composer-model-header {
   display: flex;
   align-items: center;
@@ -21,132 +7,21 @@
 .pwa-composer-model-header > button { width: auto; margin: 0; font-weight: var(--pwa-weight-strong); }
 .pwa-composer-model-header > .pwa-composer-manage { flex: none; margin-inline-start: auto; color: var(--pwa-accent); }
 .pwa-composer-group-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pwa-composer-model-channel {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--pwa-space-xs);
-  margin: 0;
-  padding: var(--pwa-space-2xs) var(--pwa-space-sm);
-  color: var(--pwa-secondary);
-  font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui);
-}
-.pwa-composer-model-channel > [title] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pwa-ink); }
-
-.pwa-composer-model-options {
-  grid-row: 2;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  opacity: 1;
-  transition: opacity var(--pwa-duration-menu-resize) var(--pwa-ease-content);
-}
-.pwa-composer-model-options[inert] { overflow: hidden; opacity: 0; }
-.pwa-composer-model-options .pwa-command-copy > span { font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
-.pwa-composer-model-options .pwa-command-copy > small { font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
-.pwa-composer-model-dial { grid-row: 3; min-width: 0; }
-.pwa-composer-model-dial[data-expanded] { border-top: var(--pwa-hairline) solid var(--pwa-separator); }
-.pwa-composer-model-selection {
+.pwa-composer-model-options .pwa-composer-model-header {
   display: grid;
-  grid-template-columns: var(--pwa-hit-target) minmax(0, 1fr) var(--pwa-hit-target);
-  justify-items: center;
-  align-items: start;
+  grid-template-columns: minmax(max-content, 1fr) auto 1fr;
+  padding-inline-end: var(--pwa-space-menu-pad);
 }
-.pwa-composer-model-selection > .pwa-composer-model-toggle {
-  grid-column: 2;
-  width: auto;
-  max-width: 100%;
-  flex-direction: column;
-  justify-content: center;
-  gap: var(--pwa-space-2xs);
-  border-radius: var(--pwa-radius-lg);
-  text-align: center;
-  font-weight: var(--pwa-weight-strong);
-}
-.pwa-composer-level-title { font: var(--pwa-weight-strong) var(--pwa-text-title)/var(--pwa-leading-ui) var(--pwa-font-ui); color: var(--pwa-accent); }
-.pwa-composer-dial-model-name { display: flex; align-items: center; gap: var(--pwa-space-2xs); min-width: 0; max-width: 100%; overflow-wrap: anywhere; font: var(--pwa-weight-strong) var(--pwa-text-body)/var(--pwa-leading-ui) var(--pwa-font-ui); }
-.pwa-composer-dial-model-name > svg { flex: none; width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); color: var(--pwa-secondary); }
-.pwa-composer-model-selection > .pwa-composer-default-star { grid-column: 3; justify-content: center; width: var(--pwa-hit-target); border-radius: 50%; color: var(--pwa-secondary); }
-.pwa-composer-default-star > svg { width: var(--pwa-icon-control); height: var(--pwa-icon-control); }
-.pwa-composer-default-star[aria-pressed="true"] > svg { color: var(--pwa-accent); fill: currentColor; }
-
-.pwa-composer-model-effort {
-  --pwa-effort-track-size: 4px;
-  --pwa-effort-thumb-size: 18px;
-  --pwa-effort-tick-size: 6px;
-  --pwa-effort-track-center: 15px;
-  position: relative;
-  width: min(100%, 420px);
-  height: 54px;
-  margin-inline: auto;
-  user-select: none;
-  touch-action: pan-y;
-}
-.pwa-composer-model-effort:has(input:focus-visible) { outline: 2px solid var(--pwa-accent); border-radius: var(--pwa-radius-lg); }
-.pwa-composer-model-effort > input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  appearance: none;
-  cursor: pointer;
-  touch-action: pan-y;
-}
-.pwa-composer-model-effort > input:is(:disabled, [aria-disabled="true"]) { pointer-events: none; }
-.pwa-composer-model-effort > input::-webkit-slider-thumb { appearance: none; width: calc(100% / var(--pwa-composer-level-count)); height: 100%; }
-.pwa-composer-model-effort > input::-moz-range-thumb { width: calc(100% / var(--pwa-composer-level-count)); height: var(--pwa-hit-target); border: 0; }
-.pwa-composer-effort-ticks {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  grid-template-columns: repeat(var(--pwa-composer-level-count), minmax(0, 1fr));
-  pointer-events: none;
-}
-.pwa-composer-effort-ticks::before, .pwa-composer-effort-ticks::after { content: ""; position: absolute; top: var(--pwa-effort-track-center); transform: translateY(-50%); }
-.pwa-composer-effort-ticks::before {
-  inset-inline: calc(50% / var(--pwa-composer-level-count));
-  height: var(--pwa-effort-track-size);
-  border-radius: var(--pwa-radius-xs);
-  background: linear-gradient(var(--pwa-accent), var(--pwa-accent)) left center no-repeat, var(--pwa-control-line);
-  background-size: calc(100% * var(--pwa-composer-level-step) / (var(--pwa-composer-level-count) - 1)) 100%;
-}
-.pwa-composer-effort-ticks::after {
-  left: calc((var(--pwa-composer-level-step) + 0.5) * 100% / var(--pwa-composer-level-count));
-  width: var(--pwa-effort-thumb-size);
-  height: var(--pwa-effort-thumb-size);
-  box-sizing: border-box;
-  transform: translate(-50%, -50%);
-  border: 2px solid var(--pwa-surface);
-  border-radius: 50%;
-  background: var(--pwa-accent);
-}
-.pwa-composer-effort-ticks > span {
-  position: relative;
-  overflow: hidden;
-  padding-top: calc(var(--pwa-effort-track-center) + var(--pwa-space-sm));
-  font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui);
-  color: var(--pwa-secondary);
-  text-align: center;
-  text-overflow: ellipsis;
+.pwa-composer-model-options .pwa-command-back { justify-self: start; }
+.pwa-composer-model-options .pwa-composer-model-header > strong { text-align: center; }
+.pwa-composer-model-options .pwa-composer-model-header > small {
+  justify-self: end;
   white-space: nowrap;
+  color: var(--pwa-secondary);
+  font-size: var(--pwa-text-meta);
 }
-.pwa-composer-effort-ticks > span::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: var(--pwa-effort-track-center);
-  transform: translate(-50%, -50%);
-  width: var(--pwa-effort-tick-size);
-  height: var(--pwa-effort-tick-size);
-  border-radius: 50%;
-  background: var(--pwa-accent);
-}
-.pwa-composer-effort-ticks > [data-current] { color: var(--pwa-accent); font-weight: var(--pwa-weight-strong); }
-.pwa-composer-effort-ticks > [data-current] ~ span::before { background: var(--pwa-control-line); }
+.pwa-composer-model-options .pwa-command-choice:not([data-selected]) .pwa-command-copy > span { font-weight: var(--pwa-weight-regular); }
+.pwa-composer-model-options .pwa-command-copy > small { font: var(--pwa-weight-regular) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); }
 .pwa-composer-invalid-default {
   display: flex;
   align-items: center;
@@ -159,10 +34,3 @@
 }
 .pwa-composer-invalid-default > svg { flex: none; width: var(--pwa-icon-inline); height: var(--pwa-icon-inline); color: var(--pwa-running); }
 .pwa-composer-invalid-default > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) {
-  .pwa-composer-model-settings { transition: none; }
-}
-@media (forced-colors: active) {
-  .pwa-composer-effort-ticks::before, .pwa-composer-effort-ticks::after, .pwa-composer-effort-ticks > span::before { forced-color-adjust: none; background-color: GrayText; }
-  .pwa-composer-effort-ticks::after, .pwa-composer-effort-ticks > [data-current]::before { background-color: Highlight; }
-}

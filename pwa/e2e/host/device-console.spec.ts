@@ -71,7 +71,9 @@ test("真实生产 PWA：零 Worker 配对、启动丢回包重连只查询、�
     await page.locator(".pwa-composer-model").click();
     await page.getByRole("button", { name: /切换模型/ }).click();
     await page.getByRole("button", { name: /synthetic-2/ }).click();
-    await expect.poll(() => received('action_ok').find(f => f?.action === 'model_set')?.model).toMatchObject({ id: 'synthetic-2' });
+    await expect.poll(() => received('action_ok').find(f => f?.action === 'model_set')).toMatchObject({
+      model: { provider: 'fixture', id: 'synthetic-2' }, available_thinking_levels: ['off'],
+    });
     expect(JSON.parse(readFileSync(join(world.agentDir, 'settings.json'), 'utf8')).defaultModel).toBe('synthetic-1');
     await page.keyboard.press('Escape');
     await expect.poll(() => wire.received.some((frame) => inner(frame)?.type === "session_status")).toBe(true);
@@ -538,7 +540,9 @@ test("同一 Relay 双 Host：第二台读取冷目录，确认模型与思考�
     await page.keyboard.press('Escape');
 
     await page.getByRole("button", { name: "Pi 命令", exact: true }).click();
-    await page.getByRole("group", { name: "提示模板", exact: true }).getByRole("button", { name: `/${templateName}`, exact: true }).click();
+    const template = page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: `/${templateName}`, exact: true });
+    await expect(template).toHaveAccessibleDescription(/^模板/);
+    await template.click();
     const input = firstMessageInput(page);
     await expect(input).toHaveValue(`/${templateName} `);
     await input.press("End");
@@ -673,14 +677,16 @@ function assertPeerLaunchHandoff(routes: ReturnType<typeof recordRouteOrder>, de
     ["list_models", "models_list", "attachment_begin", "attachment_finish", "user_message"].includes(String(payload.type)) ||
     (payload.type === "attachment_state" && payload.status === "complete"));
   expect(handoff).toMatchObject([
-    { direction: "sent", route: routeScope, payload: { ...scope, type: "list_models", model_thinking_levels: 1 } },
-    { direction: "received", route: routeScope, payload: { ...replyScope, type: "models_list", current: model, thinking_level: "medium" } },
+    { direction: "sent", route: routeScope, payload: { ...scope, type: "list_models" } },
+    { direction: "received", route: routeScope, payload: { ...replyScope, type: "models_list", current: model, thinking_level: "medium",
+      truncated: false, available_thinking_levels: ["off", "minimal", "low", "medium", "high"] } },
     { direction: "sent", route: routeScope, payload: { ...uploadScope, channel_id: scope.channel_id, type: "attachment_begin", ...attachment } },
     { direction: "sent", route: routeScope, payload: { ...uploadScope, channel_id: scope.channel_id, type: "attachment_finish" } },
     { direction: "received", route: routeScope, payload: { ...uploadScope, ...replyScope, type: "attachment_state", status: "complete", attachment } },
     { direction: "sent", route: routeScope, payload: { ...scope, type: "user_message", text } },
   ]);
   const [readbackRequest, readback, begin, finish, complete, message] = handoff.map(({ payload }) => payload);
+  expect(routes.some(({ route, payload }) => route.device_id === deviceId && "model_thinking_levels" in payload)).toBe(false);
   expect(readback.in_reply_to).toBe(readbackRequest.id);
   expect(finish.upload_id).toBe(begin.upload_id);
   expect(complete.upload_id).toBe(begin.upload_id);

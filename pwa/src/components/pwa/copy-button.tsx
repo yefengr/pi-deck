@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ActionIcon, Tooltip } from "@mantine/core";
+import { ActionIcon, Button, Tooltip } from "@mantine/core";
 import { Check, Copy } from "lucide-react";
 import { useToast } from "@/components/pwa/pwa-operation-notifications";
 import { useI18n } from "@/lib/i18n";
@@ -7,7 +7,7 @@ import { useFloatingSafeMiddlewares } from "@/lib/ui/safe-area";
 import "./copy-button.css";
 
 const COPY_FEEDBACK_MS = 2000;
-type CopyFeedback = "toast" | "inline" | "inline-text";
+type CopyFeedback = "toast" | "inline" | "inline-text" | "button";
 type InlineResult = { request: number; kind: "success" | "error" };
 
 /**
@@ -38,7 +38,7 @@ export function CopyButton({ text, label, className, feedback = "inline" }: { te
     const timer = window.setTimeout(() => {
       setCopied(false);
       // inline-text 的可见文字与图标一起回落；失败说明保留到下一次操作。
-      if (feedback === "inline-text") setInlineResult(null);
+      if (feedback === "inline-text" || feedback === "button") setInlineResult(null);
     }, COPY_FEEDBACK_MS);
     return () => window.clearTimeout(timer);
   }, [copied, inlineResult, feedback]);
@@ -62,6 +62,14 @@ export function CopyButton({ text, label, className, feedback = "inline" }: { te
   };
   const failed = feedback === "inline" && inlineResult?.kind === "error";
   const currentLabel = feedback === "toast" && copied ? t.workspace.copied : label;
+  if (feedback === "button") return <>
+    <Button type="button" className={className} onClick={() => { void copy(); }} aria-label={label}>
+      {copied && <Check size={16} aria-hidden="true" />}{label}
+    </Button>
+    <span role="status" className={inlineResult?.kind === "error" ? undefined : "pwa-sr-only"}>
+      {inlineResult && (copied ? t.workspace.copied : t.workspace.copyFailed)}
+    </span>
+  </>;
   if (feedback === "inline-text") {
     const status = inlineResult ? (inlineResult.kind === "error" ? t.workspace.copyFailed : t.workspace.copied) : null;
     return <span className="pwa-copy-inline">

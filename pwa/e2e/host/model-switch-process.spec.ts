@@ -53,10 +53,18 @@ for (const width of [1280, 390]) {
       const page = await context.newPage();
       const pageErrors: string[] = [];
       page.on("pageerror", error => pageErrors.push(error.message));
-      const wire = await observeWire(page, world);
+      let pendingModelChange: (() => void) | undefined;
+      const wire = await observeWire(page, world, {
+        deliverOutbound: (route, deliver) => {
+          if (inner(route)?.type === "model_set") pendingModelChange = deliver;
+          else deliver();
+        },
+      });
       await pairPage(page, world, wire);
       await startLiveSession(page, wire);
       const offset = wire.received.length;
+      const sentOffset = wire.sent.length;
+      const sentSince = () => wire.sent.slice(sentOffset).map(inner);
       const events = () => wire.received.slice(offset).map(inner).filter(frame => frame?.type === "timeline_event")
         .map(frame => parseTimelineEventV2(frame!.event));
       const partials = () => wire.received.slice(offset).map(inner).filter(frame => frame?.type === "timeline_partial")
@@ -75,9 +83,26 @@ for (const width of [1280, 390]) {
       await model.click();
       await page.getByRole("button", { name: /^切换模型/ }).click();
       await page.getByRole("button", { name: /synthetic-2/ }).click();
-      await expect.poll(() => wire.received.slice(offset).map(inner).some(frame =>
-        frame?.type === "action_ok" && frame.action === "model_set" &&
-        (frame.model as { id?: string } | undefined)?.id === "synthetic-2")).toBe(true);
+      await expect.poll(() => pendingModelChange).toBeDefined();
+      await expect(page.getByRole("button", { name: /^切换模型.*Synthetic 1/ })).toBeVisible();
+      await expect(page.locator(".pwa-composer-model-options")).toHaveCount(0);
+      const pending = page.locator(".pwa-operation-model-pending");
+      await expect(model.locator(".pwa-operation-model-pending")).toBeVisible();
+      await expect(pending).toHaveCount(1);
+      const configurationToast = page.locator(".pwa-operation-notification").filter({ hasText: /模型已切换|正在更新模型与思考级别/ });
+      await expect(configurationToast).toHaveCount(0);
+      expect(sentSince().filter(frame => frame?.type === "model_set")).toHaveLength(0);
+      pendingModelChange!();
+      pendingModelChange = undefined;
+      const writes = sentSince().filter(frame => frame?.type === "model_set");
+      expect(writes).toEqual([expect.objectContaining({ provider: "fixture", model_id: "synthetic-2" })]);
+      await expect.poll(() => wire.received.slice(offset).map(inner).find(frame => frame?.in_reply_to === writes[0]?.id)).toMatchObject({
+        type: "action_ok", action: "model_set", model: { provider: "fixture", id: "synthetic-2" },
+        available_thinking_levels: ["off"], thinking_level: "off",
+      });
+      await expect(pending).toHaveCount(0);
+      await expect(configurationToast).toHaveCount(0);
+      expect(sentSince().filter(frame => frame && ["cancel", "thinking_set"].includes(String(frame.type)))).toHaveLength(0);
       await page.keyboard.press("Escape");
       release();
       await expect.poll(() => events().filter(event => event.kind === "tool").length).toBe(2);

@@ -1,7 +1,28 @@
 import { MAX_DISPLAY_NAME_BYTES } from "@pi-deck/protocol/outer";
 import { MAX_COMPACT_INSTRUCTIONS_CHARS } from "@pi-deck/protocol/session";
 import { expect, test } from "vitest";
-import { parseCompactCommand, parseSessionNameCommand, parseSessionReloadCommand, slashCommandPrefix } from "./composer-slash-commands";
+import { matchCommands, parseCompactCommand, parseSessionNameCommand, parseSessionReloadCommand, slashCommandPrefix } from "./composer-slash-commands";
+
+test("matches all visible names before descriptions, keeps source order within each rank and treats queries literally", () => {
+  const builtins = [{ name: "name", source: "builtin", description: "重命名" }] as const;
+  const commands = [
+    { name: "skill:operate-pdf", source: "skill", description: "预览 CSS" },
+    { name: "skill:pdf-reader", source: "skill", description: "name" },
+    { name: "PDF", source: "prompt", description: "读取" },
+    { name: "pdf-test", source: "extension", description: "测试 [.*] PDF" },
+  ] as const;
+  const names = (prefix: string) => matchCommands(prefix, builtins, commands).map(row => row.command.name);
+  expect(names("")).toEqual(["name", ...commands.map(entry => entry.name)]);
+  expect(names("Na")).toEqual(["name"]);
+  expect(names("pdf")).toEqual(["PDF", "skill:pdf-reader", "pdf-test", "skill:operate-pdf"]);
+  expect(names("skill:")).toEqual(["skill:operate-pdf", "skill:pdf-reader"]);
+  expect(names("SKILL:pdf")).toEqual(["skill:pdf-reader", "skill:operate-pdf"]);
+  expect(names("skill:测试")).toEqual([]);
+  expect(names("预")).toEqual(["skill:operate-pdf"]);
+  expect(names("[.*]")).toEqual(["pdf-test"]);
+  expect(names("xyz")).toEqual([]);
+  expect(matchCommands("css", builtins, commands)[0]).toMatchObject({ label: "operate-pdf", hit: { field: "description", start: 3, end: 6 } });
+});
 
 test("reads one whole slash token without treating trailing text as an editable prefix", () => {
   expect(slashCommandPrefix("/")).toBe("");
