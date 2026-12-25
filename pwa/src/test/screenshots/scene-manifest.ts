@@ -83,6 +83,7 @@ export const PWA_SCENE_GROUPS = [
     row("预计排队的附件", scene("desktop-queue-upload", "本窗口上传与下一条草稿"), scene("mobile-queue-upload", "窄屏排队区上传")),
     row("图片上传", scene("desktop-image-upload", "图片缩略图与上传进度（深色、大字号）"), scene("mobile-image-upload", "窄屏图片上传进度")),
     row("命令与附件", scene("desktop-slash-commands", "六类命令图标与技能聚焦"), scene("mobile-slash-commands", "窄屏斜杠命令"), scene("desktop-compact-in-progress", "正在压缩上下文"), scene("desktop-attachment-preview", "图片与文件草稿（深色、大字号）"), scene("mobile-attachment-preview", "发送前的附件预览"), scene("desktop-attachment-upload-in-progress", "普通文件上传中的名称、进度与大小"), scene("mobile-attachment-upload-in-progress", "窄屏普通文件上传中"), scene("mobile-attachment-upload-failed", "附件上传失败与重试")),
+    row('命令名称', scene('desktop-command-labels', '待发模板与已选重命名命令'), scene('mobile-command-labels', '窄屏命令引用（深色）')),
     row('草稿行内引用', scene('desktop-draft-reference', '先写正文再选择技能'), scene('mobile-draft-reference', '技能引用与正文续排（深色）'), scene('desktop-draft-details', '草稿引用详情与更换、移除'), scene('mobile-draft-details', '窄屏草稿引用详情（深色）')),
     row('技能等待确认', scene('desktop-pending-skill', '发送后保留本次选择的技能'), scene('mobile-pending-skill', '窄屏等待确认的技能消息（深色）')),
     row("技能详情", scene("desktop-skill-description", "从命令面板查看技能原文"), scene("mobile-skill-description", "窄屏技能详情与填入入口")),

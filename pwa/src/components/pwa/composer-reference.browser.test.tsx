@@ -18,7 +18,7 @@ const body = "正文";
 const noop = () => {};
 
 type ComposerProps = ComponentProps<typeof MessageComposer>;
-type Catalog = Pick<ComposerProps, "commands" | "commandsStatus">;
+type Catalog = Pick<ComposerProps, "commands" | "commandsStatus" | "showSessionNameCommand">;
 type HarnessProps = Catalog & {
   initialDraft?: string;
   onSend: ComposerProps["onSend"];
@@ -113,6 +113,32 @@ function dropFile(input: HTMLTextAreaElement, file: File) {
 }
 
 beforeEach(async () => { await page.viewport(1280, 900); });
+
+test.each([390, 1280])("keeps /name editable until selection, then shows just name at %ipx", async width => {
+  await page.viewport(width, 844);
+  const h = await setup("", { commands, commandsStatus: "success", showSessionNameCommand: true });
+  try {
+    h.input.focus();
+    await userEvent.keyboard("/name");
+    await h.assertDraft("/name");
+    const choice = h.menu.getByRole("button", { name: /^\/name / });
+    await expect.element(choice).toBeVisible();
+    expect(choice.element().querySelector("code")?.textContent).toBe("name");
+    await choice.click();
+    await h.assertDraft("/name ", "name");
+    await expect.element(h.menu).not.toBeInTheDocument();
+    expect(h.input.selectionStart).toBe("/name ".length);
+    insertText(h.input, body);
+    await h.assertDraft(`/name ${body}`, "name");
+    const dialog = await h.openDetails();
+    expect(dialog.element().querySelector(".pwa-confirm-title")?.textContent).toBe("name");
+    expect(dialog.element().querySelector(".pwa-confirm-title .lucide-pencil")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await h.send();
+    expect(h.onSubmitDraft.mock.calls).toEqual([[`/name ${body}`]]);
+  } finally { await h.screen.unmount(); }
+});
 
 test("undoes and redoes text and reference edits in native order in one draft", async () => {
   const h = await setup();
@@ -375,7 +401,7 @@ test("opens reference details, removes only the reference, and changes it throug
     await expect.element(changeDetails).not.toBeInTheDocument();
     await expect.element(h.menu).toBeVisible();
     await h.choice(report.name).click();
-    await h.assertDraft(`/report ${body}`, "/report");
+    await h.assertDraft(`/report ${body}`, "report");
     expect(h.onSend).not.toHaveBeenCalled();
     await h.send();
     expect(h.onSubmitDraft.mock.calls).toEqual([[`/report ${body}`]]);
@@ -389,16 +415,16 @@ test.each([daily, report])("blocks file selection, paste and drop while a $sourc
     await h.openMenu();
     await h.choice(command.name).click();
     const prefix = `/${command.name} `;
-    await h.assertDraft(prefix, `/${command.name}`);
+    await h.assertDraft(prefix, command.name);
     insertText(h.input, body);
-    await h.assertDraft(prefix + body, `/${command.name}`);
+    await h.assertDraft(prefix + body, command.name);
     await expect.element(h.addAttachment).toBeDisabled();
     // 模拟系统选择器迟来的 change，以及绕过加号按钮的文件输入。
     selectFile(h.input, new File(["chosen"], "selected.txt"));
     pasteFile(h.input, new File(["pasted"], "pasted.txt"));
     dropFile(h.input, new File(["dropped"], "dropped.txt"));
     expect(h.onAddFiles).not.toHaveBeenCalled();
-    await h.assertDraft(prefix + body, `/${command.name}`);
+    await h.assertDraft(prefix + body, command.name);
     expect(h.onSend).not.toHaveBeenCalled();
     await h.send();
     expect(h.onSubmitDraft.mock.calls).toEqual([[prefix + body]]);

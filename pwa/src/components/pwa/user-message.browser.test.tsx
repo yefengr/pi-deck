@@ -60,8 +60,8 @@ test("only a confirmed skill opens read-only details, and copies the original in
 
 test.each([
   { name: "skill:review", source: "skill", label: "review", icon: "sparkles" },
-  { name: "write-summary", source: "prompt", label: "/write-summary", icon: "file-text" },
-  { name: "ReviewNow", source: "extension", label: "/ReviewNow", icon: "puzzle" },
+  { name: "write-summary", source: "prompt", label: "write-summary", icon: "file-text" },
+  { name: "ReviewNow", source: "extension", label: "ReviewNow", icon: "puzzle" },
 ] as const)("pending $source uses the captured invocation but the formal event does not inherit it", async ({ name, source, label, icon }) => {
   const text = `/${name} check\nsecond line`;
   const pending: TimelinePending = {

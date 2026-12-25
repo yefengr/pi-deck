@@ -65,6 +65,7 @@ test("reserves /name for the live built-in instead of presenting a duplicate dis
   const options = { commands, prefix: "nAm", showSessionNameCommand: true, canInsert: true, onSelect: () => {} };
   const html = renderSession(options);
   expect(html.match(/title="\/name"/g)).toHaveLength(1);
+  expect(html).toContain('<code><mark>nam</mark>e</code>');
   expect(html).toContain('lucide-pencil');
   expect(html).toContain('aria-description="Built-in"');
   expect(html).toContain("Rename session");
@@ -108,10 +109,10 @@ test("maps each command to its icon, keeps categories accessible and preserves i
   ]) {
     const row = rows.find(button => button.includes(`title="/${name}"`));
     expect(row).toContain(`lucide-${icon}`);
+    expect(row).toContain(`<code>${name === 'skill:Review' ? 'Review' : name}</code>`);
     expect(row).toContain(`aria-description="${kind}"`);
     expect(row).not.toContain(`>${kind}<`);
   }
-  expect(list).toContain('<code>Review</code>');
   expect(list).not.toContain('pwa-command-menu-heading');
   expect(list).toContain("/ReviewNow");
   expect(list).toContain("Only part of the command list is shown.");

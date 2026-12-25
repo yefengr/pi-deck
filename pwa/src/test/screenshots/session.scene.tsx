@@ -56,6 +56,25 @@ async function openLogin(layout: SceneLayout = DESKTOP, options?: Parameters<typ
 }
 
 for (const layout of [DESKTOP, MOBILE] as const) {
+  sceneTest(layout, '命令纯名称：待发模板与选定的重命名命令', async () => {
+    const { channel } = await openLogin(layout, { dark: layout === MOBILE });
+    await commandButton().click();
+    await page.getByRole('button', { name: '/release-notes', exact: true }).click();
+    await input().fill('/release-notes 帮我整理一下这次登录超时修复的更新说明。');
+    await sendButton().click();
+    await expect.element(input()).toHaveValue('');
+    expect(channel.frames.find(frame => frame.type === 'user_message')?.text).toMatch(/^\/release-notes /);
+    await expect.element(page.getByTitle('/release-notes', { exact: true })).toHaveTextContent(/^release-notes$/);
+    await input().click();
+    await userEvent.keyboard('/name');
+    await page.getByRole('button', { name: /^\/name / }).click();
+    await expect.element(input()).toHaveValue('/name ');
+    await expect.element(page.getByRole('region', { name: 'Pi 命令', exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByTitle('/name', { exact: true })).toHaveTextContent(/^name$/);
+    if (layout === DESKTOP) await captureScene('desktop-command-labels');
+    else await captureScene('mobile-command-labels');
+  });
+
   sceneTest(layout, 'W39 草稿行内引用与更换入口', async () => {
     const { channel } = await openLogin(layout, { dark: layout === MOBILE });
     const text = '请检查本次修改，重点看看并发刷新失败时，原有会话的锁能不能正常释放。';

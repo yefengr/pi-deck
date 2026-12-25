@@ -7,6 +7,7 @@
 .pwa-command-line small { flex: 1 0 4.8em; color: var(--pwa-secondary); font-size: var(--pwa-text-meta); }
 .pwa-command-line .pwa-skill-info { width: var(--pwa-hit-target); flex: none; padding: 0; justify-content: center; color: var(--pwa-secondary); }
 .pwa-command-line mark, .pwa-skill-description mark { background: none; color: var(--pwa-accent); font-weight: var(--pwa-weight-strong); text-decoration: underline; text-underline-offset: 2px; }
-.pwa-skill-modal .pwa-confirm-title { overflow-wrap: anywhere; }
+.pwa-skill-modal .pwa-confirm-title { display: flex; align-items: flex-start; gap: var(--pwa-space-xs); overflow-wrap: anywhere; }
+.pwa-skill-modal .pwa-confirm-title > svg { flex: none; width: 1em; height: 1lh; }
 .pwa-skill-description { margin-block: var(--pwa-space-md); max-height: 45dvh; overflow-y: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--pwa-text-body)/var(--pwa-leading-body) var(--pwa-font-ui); }
 .pwa-skill-actions { display: flex; gap: var(--pwa-space-xs); justify-content: flex-end; flex-wrap: wrap; }

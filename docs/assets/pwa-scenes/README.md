@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **304 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **306 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -79,6 +79,7 @@
 | 预计排队的附件 | [本窗口上传与下一条草稿](session/desktop-queue-upload.png) | [窄屏排队区上传](session/mobile-queue-upload.png) |
 | 图片上传 | [图片缩略图与上传进度（深色、大字号）](session/desktop-image-upload.png) | [窄屏图片上传进度](session/mobile-image-upload.png) |
 | 命令与附件 | [六类命令图标与技能聚焦](session/desktop-slash-commands.png) · [正在压缩上下文](session/desktop-compact-in-progress.png) · [图片与文件草稿（深色、大字号）](session/desktop-attachment-preview.png) · [普通文件上传中的名称、进度与大小](session/desktop-attachment-upload-in-progress.png) | [窄屏斜杠命令](session/mobile-slash-commands.png) · [发送前的附件预览](session/mobile-attachment-preview.png) · [窄屏普通文件上传中](session/mobile-attachment-upload-in-progress.png) · [附件上传失败与重试](session/mobile-attachment-upload-failed.png) |
+| 命令名称 | [待发模板与已选重命名命令](session/desktop-command-labels.png) | [窄屏命令引用（深色）](session/mobile-command-labels.png) |
 | 草稿行内引用 | [先写正文再选择技能](session/desktop-draft-reference.png) · [草稿引用详情与更换、移除](session/desktop-draft-details.png) | [技能引用与正文续排（深色）](session/mobile-draft-reference.png) · [窄屏草稿引用详情（深色）](session/mobile-draft-details.png) |
 | 技能等待确认 | [发送后保留本次选择的技能](session/desktop-pending-skill.png) | [窄屏等待确认的技能消息（深色）](session/mobile-pending-skill.png) |
 | 技能详情 | [从命令面板查看技能原文](session/desktop-skill-description.png) | [窄屏技能详情与填入入口](session/mobile-skill-description.png) |

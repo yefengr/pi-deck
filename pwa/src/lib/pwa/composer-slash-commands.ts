@@ -31,7 +31,12 @@ export type CommandMatch = {
   hit?: { field: "name" | "description"; start: number; end: number };
 };
 
-/** 下标始终指向原文；搜索不改变 SDK 调用名，也不会把搜索词当作调用。 */
+/** 只用于展示和搜索。草稿、复制与发送仍使用完整调用名。 */
+export function commandLabel(command: ComposerCommand): string {
+  return command.source === "skill" ? command.name.replace(/^skill:/, "") : command.name;
+}
+
+/** 命中下标相对于展示名称或原始说明，不包含调用前缀。 */
 export function matchCommands(prefix: string, builtins: readonly ComposerCommand[], commands: readonly WireCommand[]): CommandMatch[] {
   const skillsOnly = prefix.toLowerCase().startsWith("skill:");
   const query = skillsOnly ? prefix.slice("skill:".length) : prefix;
@@ -41,8 +46,7 @@ export function matchCommands(prefix: string, builtins: readonly ComposerCommand
   for (const command of [...builtins, ...commands]) {
     if (command.source !== "builtin" && reservedCommands.has(command.name)) continue;
     if (skillsOnly && command.source !== "skill") continue;
-    const label = command.source === "skill" ? command.name.replace(/^skill:/, "") : `/${command.name}`;
-    rows.push({ command, label });
+    rows.push({ command, label: commandLabel(command) });
   }
   if (!pattern) return rows;
   const exact: CommandMatch[] = [], starts: CommandMatch[] = [], contains: CommandMatch[] = [];
@@ -50,8 +54,7 @@ export function matchCommands(prefix: string, builtins: readonly ComposerCommand
     const hit = pattern.exec(row.label);
     if (!hit) continue;
     const start = hit.index, end = start + hit[0].length;
-    const first = row.command.source === "skill" ? 0 : 1;
-    const group = start !== first ? contains : end === row.label.length ? exact : starts;
+    const group = start !== 0 ? contains : end === row.label.length ? exact : starts;
     group.push({ ...row, hit: { field: "name", start, end } });
   }
   if (exact.length || starts.length || contains.length) return [...exact, ...starts, ...contains];
