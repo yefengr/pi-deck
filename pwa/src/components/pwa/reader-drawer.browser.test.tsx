@@ -4,6 +4,7 @@ import { Modal, Button } from "@mantine/core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import { enableTouch, resetTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
 import { PUBLISHED_FILE_TYPE, type ClientFrame, type PublishedFileDescriptor, type ToolDetailsContent } from "@pi-deck/protocol/session";
 import { ToolDetailsController } from "@/lib/pwa/tool-details";
 import { ToolDetailsProvider, type ToolDetailsView } from "./tool-details-context";
@@ -23,7 +24,7 @@ const navigation: WorkspaceNavigationProps = {
   snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {},
 };
 const base = { session_id: "reader-drawer", leaf_id: "leaf", group_id: "group", timestamp: 1 };
-const fileText = "# Reading notes\n\n" + "Keep this independent reading position.\n\n".repeat(160);
+const fileText = "# Reading notes\n\n" + "Keep this independent reading position.\n\n".repeat(160) + "## Last chapter";
 const fileBytes = new TextEncoder().encode(fileText).length;
 const file: PublishedFileDescriptor = { publication_id: "note", file_name: "Reader notes.md", mime_type: "text/markdown", byte_length: fileBytes, tool_call_id: "publish" };
 function tool(id: string, name: string): TimelineViewItem {
@@ -311,6 +312,7 @@ test("appended output never takes over the open reader and the single reader kee
   await expect.poll(dialog).toBeNull();
   await userEvent.click(document.querySelectorAll<HTMLButtonElement>(".pwa-tool-card .pwa-tool-action")[1]!);
   await expect.poll(() => dialog()?.querySelector("h2")?.textContent).toBe("bash");
+  await settle();
   await screen.getByRole("button", { name: "Close tool details", exact: true }).click();
   await expect.poll(dialog).toBeNull();
 });
@@ -450,6 +452,45 @@ test("wide desktop swaps content without another history entry, locks or a draft
   await expect.poll(fileReader).toBeNull();
   expect(unpin).toHaveBeenCalledTimes(1);
   expect(reader(".pwa-root")?.hasAttribute("data-sidebar-collapsed")).toBe(false);
+});
+
+test("split TOC respects modal and draft focus, blocks the first touch resize and returns focus after a jump", async () => {
+  await page.viewport(1440, 900);
+  const { screen, controls } = await mount();
+  try {
+    await screen.getByRole("button", { name: "View", exact: true }).click();
+    const toggle = screen.getByRole("button", { name: "Contents", exact: true });
+    await expect.element(toggle).toBeVisible();
+    await settle();
+    expect(reader(".pwa-file-reader-header")!.getBoundingClientRect().height).toBe(76);
+    await toggle.click();
+    draft().focus();
+    await userEvent.keyboard("{Escape}");
+    expect(toggle.element()).toHaveAttribute("aria-expanded", "true");
+    controls.current!.top();
+    const modal = screen.getByRole("dialog", { name: "Top confirmation" });
+    await expect.element(modal).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(modal).not.toBeInTheDocument();
+    await settle();
+    expect(toggle.element()).toHaveAttribute("aria-expanded", "true");
+    const separator = screen.getByRole("separator", { name: "Resize reader" });
+    await enableTouch();
+    await touchDrag(touchOrigin(separator.element()), -56, 0);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(separator.element()).toHaveAttribute("aria-valuenow", "680");
+    expect(localStorage.getItem("pi-deck-reader-width")).toBeNull();
+    await touchDrag(touchOrigin(separator.element()), -56, 0);
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "736");
+    await resetTouch();
+    await toggle.click();
+    await screen.getByRole("button", { name: "Last chapter", exact: true }).click();
+    await expect.element(toggle).toHaveFocus();
+    await expect.poll(() => fileReader()!.scrollTop).toBeGreaterThan(0);
+    expect(scrollLocked()).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(fileReader).toBeNull();
+  } finally { await resetTouch(); await screen.unmount(); }
 });
 
 test("a long document and live replies keep independent follow and review positions across a session switch", async () => {

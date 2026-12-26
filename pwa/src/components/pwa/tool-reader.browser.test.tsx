@@ -128,13 +128,16 @@ test("an available preview remains readable during a nonterminal detail update",
   try {
     await expect.poll(() => requests.length).toBe(1);
     const envelope = detailsReply(requests[0]!);
-    const bytes = new TextEncoder().encode(JSON.stringify(detailsContent("preview", text)));
+    const toggle = screen.getByRole("button", { name: "Source", exact: true });
+    expect(toggle.query()).toBeNull();
+    const bytes = new TextEncoder().encode(JSON.stringify({ ...detailsContent("preview", text), args: { path: "delayed.md" } }));
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
     controller.receive({ ...envelope, type: "tool_details_chunk", index: 0, data_base64: encodeBase64(bytes), final: true, total_bytes: bytes.length, sha256 });
     await expect.element(screen.getByText(tools.detailsPreview, { exact: true })).toBeVisible();
     const preview = screen.getByText(text, { exact: true });
     await expect.element(preview).toBeVisible();
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
     const previewNode = preview.element();
     expect(body()).toHaveAttribute("aria-busy", "false");
 
@@ -284,37 +287,37 @@ test.each([
 ])("Markdown frontmatter follows the real tool source origin: %j", async ({ tool, offset, recognized }) => {
   const text = "---\nname: example-skill\ndescription: metadata\n---\n\n# Body";
   const current: ToolValue = { ...base, tool, args: { path: "notes.md", ...(offset === undefined ? {} : { offset }), ...(tool === "write" ? { content: text } : {}) }, result: [{ type: "text", text: tool === "write" ? "Successfully wrote to notes.md" : text }] };
-  const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   const screen = await renderPwa(<ToolReader value={current} opened onClose={() => {}} />);
   try {
-    await screen.getByRole("button", { name: "Preview", exact: true }).click();
+    const toggle = screen.getByRole("button", { name: "Source", exact: true });
+    await expect.element(toggle).toHaveAttribute("aria-pressed", String(!recognized));
+    if (!recognized) await toggle.click();
     const body = document.querySelector(".pwa-tool-reader-scroll")!;
     expect(body.querySelector(".pwa-code-language")?.textContent === "yaml").toBe(recognized);
     expect(body.querySelector(".pwa-file-markdown hr") !== null).toBe(!recognized);
     expect(body.querySelector(".pwa-file-markdown h1")?.textContent).toBe("Body");
-    await screen.getByRole("button", { name: "Copy content", exact: true }).click();
-    expect(copied).toHaveBeenLastCalledWith(text);
-  } finally { copied.mockRestore(); await screen.unmount(); }
+    expect(screen.getByRole("button", { name: "Copy content", exact: true }).query()).toBeNull();
+    expect(document.querySelector(".pwa-tool-reader-header")?.contains(toggle.element())).toBe(true);
+  } finally { await screen.unmount(); }
 });
 
-test("Read shows actual file lines and copies only the returned source", async () => {
+test("Read shows actual file lines and no source switch or whole-file copy for plain text", async () => {
   const current: ToolValue = { ...base, args: { path: "notes.txt", offset: 20, limit: 100 }, result: [{ type: "text", text: "alpha\nbeta\n\n[3 more lines in file. Use offset=22 to continue.]" }] };
-  const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   const screen = await renderPwa(<ToolReader value={current} opened onClose={() => {}} />);
   try {
     await expect.element(screen.getByText("Showing lines 20–21")).toBeVisible();
     const body = document.querySelector<HTMLElement>(".pwa-tool-reader-scroll")!;
     expect(body.textContent).not.toContain("offset:");
     expect(body.textContent).toContain("3 more lines in file");
-    await screen.getByRole("button", { name: "Copy content", exact: true }).click();
-    expect(copied).toHaveBeenLastCalledWith("alpha\nbeta");
+    expect(screen.getByRole("button", { name: "Copy content", exact: true }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Source", exact: true }).query()).toBeNull();
+    expect([...body.querySelectorAll(".pwa-reader-source-text")].map(line => line.textContent)).toEqual(["alpha", "beta"]);
     expect(body.querySelector(".pwa-tool-reader-command")).toBeNull();
-  } finally { copied.mockRestore(); await screen.unmount(); }
+  } finally { await screen.unmount(); }
 });
 
-test("Read preserves a selected empty last line and copies its original newline", async () => {
+test("Read preserves a selected empty last line and its original newline", async () => {
   const current: ToolValue = { ...base, args: { path: "a.ts", offset: 1, limit: 2 }, result: [{ type: "text", text: "alpha\n\n\n[2 more lines in file. Use offset=3 to continue.]" }] };
-  const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   const screen = await renderPwa(<ToolReader value={current} opened onClose={() => {}} />);
   try {
     await expect.element(screen.getByText("Showing lines 1–2")).toBeVisible();
@@ -322,9 +325,8 @@ test("Read preserves a selected empty last line and copies its original newline"
     expect(rows).toHaveLength(2);
     expect(rows[1].querySelector(".pwa-reader-line-number")?.textContent).toBe("2");
     expect(rows[1].querySelector(".pwa-reader-source-text")?.textContent).toBe("");
-    await screen.getByRole("button", { name: "Copy content", exact: true }).click();
-    expect(copied).toHaveBeenLastCalledWith("alpha\n");
-  } finally { copied.mockRestore(); await screen.unmount(); }
+    expect([...rows].map(row => row.querySelector(".pwa-reader-source-text")?.textContent).join("\n")).toBe("alpha\n");
+  } finally { await screen.unmount(); }
 });
 
 test.each([390, 320])("full paths wrap without a toggle or body overflow at %s", async width => {
@@ -333,10 +335,12 @@ test.each([390, 320])("full paths wrap without a toggle or body overflow at %s",
   const current: ToolValue = { ...base, args: { path, offset: 53, limit: 60 }, result: [{ type: "text", text: "body" }] };
   const screen = await renderPwa(<ToolReader value={current} opened onClose={() => {}} />);
   try {
-    await expect.element(screen.getByText("Showing lines 53–53")).toBeVisible();
+    await expect.element(screen.getByText("Showing lines 53–53 · Markdown", { exact: true })).toBeVisible();
     const body = document.querySelector<HTMLElement>(".pwa-tool-reader-scroll")!;
     const pathNode = body.querySelector<HTMLElement>(".pwa-reader-file-path")!;
     expect(pathNode.textContent).toBe(path);
+    expect(getComputedStyle(pathNode).userSelect).toBe("text");
+    expect(body.textContent?.split(path)).toHaveLength(2);
     expect(pathNode.clientHeight).toBeGreaterThan(parseFloat(getComputedStyle(pathNode).lineHeight));
     expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
     expect(body.querySelector("details, [aria-expanded]")).toBeNull();
@@ -449,8 +453,10 @@ test("the desktop header identifies the action with readable status and keeps cl
     expect(title.textContent).toBe("Runpnpm test");
     expect(getComputedStyle(title).fontSize).toBe("18px");
     expect(status.textContent).toBe("Complete");
-    expect(status.querySelector(".pwa-sr-only")).toBeNull();
-    expect(getComputedStyle(status).fontWeight).toBe("400");
+    expect(status.querySelector(".pwa-sr-only")?.textContent).toBe("Complete");
+    expect(status).toHaveAttribute("title", "Complete");
+    expect(status.querySelector("svg")).toHaveAttribute("width", "16");
+    expect(status.getBoundingClientRect().width).toBe(status.querySelector("svg")!.getBoundingClientRect().width);
     expect(Math.round(status.getBoundingClientRect().left)).toBeGreaterThanOrEqual(Math.round(title.getBoundingClientRect().right));
     expect(document.querySelector(".pwa-tool-reader-actions .pwa-tool-reader-close")).not.toBeNull();
   } finally { await screen.unmount(); }
@@ -515,13 +521,13 @@ test("the desktop reader header clears a translucent status bar", async () => {
     const screen = await renderPwa(<ToolReader value={value("done")} opened onClose={() => {}} />);
     await expect.element(screen.getByRole("dialog")).toBeVisible();
     const header = document.querySelector<HTMLElement>(".pwa-tool-reader-header")!;
-    // 阅读器贯通全高，顶栏与会话标题区同为安全区之下 48px，关闭按钮垂直居中。
+    // 安全区下方留 12px，关闭按钮在 64px 标题带内垂直居中。
     const children = [...header.children].filter(child => child.getBoundingClientRect().height > 0);
     expect(children.length).toBeGreaterThan(0);
     for (const child of children) expect(Math.round(child.getBoundingClientRect().top), child.className).toBeGreaterThanOrEqual(safeTop);
-    expect(Math.round(header.getBoundingClientRect().height)).toBe(48 + safeTop);
+    expect(Math.round(header.getBoundingClientRect().height)).toBe(76 + safeTop);
     const close = header.querySelector(".pwa-tool-reader-close")!.getBoundingClientRect();
-    expect(Math.abs(close.top + close.height / 2 - (safeTop + 24))).toBeLessThanOrEqual(1);
+    expect(Math.abs(close.top + close.height / 2 - (safeTop + 44))).toBeLessThanOrEqual(1);
   } finally {
     document.documentElement.style.removeProperty("--pwa-safe-top");
   }

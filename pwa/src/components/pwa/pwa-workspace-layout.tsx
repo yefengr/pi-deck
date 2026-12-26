@@ -40,6 +40,8 @@ type PwaWorkspaceLayoutProps = {
   navigation: WorkspaceNavigationProps;
   titleBar: Omit<WorkspaceTitleBarProps, "onOpenNavigation" | "navigationExpanded">;
   sessionStatus?: SessionStatusProps;
+  /** 仅无已配对电脑的引导空态隐藏卡片，不能用是否已有状态数据推断。 */
+  unpaired?: boolean;
   statusMotion?: StatusCardMotion;
   /** 当前连接状态，只反映到主区的 data-connection 上；界面不再在标题区显示连接状态（ADR-20261105）。 */
   connectionState?: string;
@@ -60,6 +62,7 @@ export function PwaWorkspaceLayout({
   titleBar,
   connectionState,
   sessionStatus,
+  unpaired = false,
   statusMotion,
   children,
   toast,
@@ -119,7 +122,7 @@ export function PwaWorkspaceLayout({
   // 分屏时让出预留；与用户开关或窗口变窄一样，只改变状态的展示位置。
   const allowWideStatusDrawer = chatMode && (!showSessionStatusCard || readerSplit);
   const statusDisclosure = useStatusDisclosure();
-  const showDesktopStatus = showSessionStatusCard && (!chatMode || !useStatusDrawer);
+  const showDesktopStatus = !unpaired && showSessionStatusCard && (!chatMode || !useStatusDrawer);
   const desktopStatus = showDesktopStatus ? sessionStatus : undefined;
   const reserveEmptyStatus = showDesktopStatus && chatMode && !desktopStatus;
   const [cardVisible, setCardVisible] = useState(false);

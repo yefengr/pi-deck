@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **324 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **326 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -106,7 +106,8 @@
 | 压缩分隔线 | [点击「上下文已压缩」阅读摘要](readers/desktop-compaction-divider.png) | [窄屏压缩记录与工具组](readers/mobile-compaction-divider.png) |
 | 模型服务错误 | [错误描述与重试次数](readers/desktop-model-error-reader.png) | [窄屏错误详情](readers/mobile-model-error-reader.png) |
 | 思考与摘要 | [上下文压缩摘要](readers/desktop-compaction-summary.png) | [思考正文](readers/mobile-thinking-reader.png) · [分支摘要](readers/mobile-branch-summary.png) |
-| 文档阅读 | [分屏阅读与常驻目录](readers/desktop-document-markdown.png) · [阅读时查看会话状态](readers/desktop-document-status.png) | [横向章节条](readers/mobile-document-contents.png) |
+| 文档阅读 | [默认分屏阅读，目录收起](readers/desktop-document-markdown.png) · [阅读时查看会话状态](readers/desktop-document-status.png) | — |
+| 文档目录 | [从顶栏弹出目录](readers/desktop-document-contents.png) · [调宽分屏后的常驻目录](readers/desktop-document-contents-side.png) | [窄屏顶栏弹出目录](readers/mobile-document-contents.png) |
 | 视频封面 | [用户附件与交付视频](readers/desktop-video-cards.png) | [窄屏静态封面与时长](readers/mobile-video-cards.png) |
 | 视频阅读器 | [右侧分屏播放](readers/desktop-video-reader.png) | [直接进入视频灯箱](readers/mobile-video-reader.png) |
 | 视频加载 | [完整读取前保留封面和进度](readers/desktop-video-loading.png) | [窄屏加载与关闭入口](readers/mobile-video-loading.png) |

@@ -89,7 +89,8 @@ export const en = {
     markdown: "Markdown",
     plainText: "Plain text",
     partialPreview: "Partial preview",
-    copyContent: "Copy content",
+    showSource: "Show Markdown source",
+    showPreview: "Show Markdown preview",
     copyCode: "Copy code",
     closeContents: "Close contents",
     closeReader: "Close file reader",
@@ -660,7 +661,6 @@ export const en = {
     processGroup: "Thinking and tools",
     readThinking: "Read thinking",
     closeThinkingReader: "Close thinking",
-    copyThinking: "Copy thinking",
     otherRunningTools: (count: number) => `${count} other running tools`,
   },
   summaryReader: {
@@ -675,7 +675,6 @@ export const en = {
     errorProvider: (provider: string) => `Provider: ${provider}`,
     errorModel: (model: string) => `Model: ${model}`,
     errorRetryCount: (count: number) => `Retry count: ${count}`,
-    copy: "Copy reader text",
     closeReader: "Close summary reader",
   },
   tools: {

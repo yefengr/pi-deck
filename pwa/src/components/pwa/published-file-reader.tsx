@@ -10,9 +10,7 @@ import { fileKey, isAttachmentFile, type FileSource } from "@/lib/pwa/file-sourc
 import { useI18n } from "@/lib/i18n";
 import { FILE_TEXT_PREVIEW_BYTES, fileSaveName, textFilePreview } from "@/lib/pwa/file-preview";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
-import type { DocumentHeading } from "./file-text-content";
-import { ReaderDocument } from "./reader-document";
-import { ReaderToc } from "./reader-toc";
+import { ReaderDocument, useReaderDocument } from "./reader-document";
 import { attachmentSizeLabel } from "./attachment-cards";
 import { usePublishedFilesView, type PublishedFileViewState } from "./published-files-context";
 import { downloadBlocked, IMAGE_MIME } from "./published-file";
@@ -88,8 +86,6 @@ export function PublishedFileReader({ file, opened, closing = false, poster, onC
     else void (files.retry?.(file, intent) ?? files.open(file, intent)).catch(() => undefined);
   };
   const [entered, setEntered] = useState(opened);
-  const [headings, setHeadings] = useState<readonly DocumentHeading[]>([]);
-  const [documentPreview, setDocumentPreview] = useState(false);
   const ready = state?.phase === "ready" && !download;
   const text = ready ? state.text : undefined;
   const size = state?.byteLength ?? ("byte_length" in file ? file.byte_length : undefined);
@@ -102,6 +98,7 @@ export function PublishedFileReader({ file, opened, closing = false, poster, onC
   const mime = state?.mimeType ?? ("mime_type" in file ? file.mime_type : undefined);
   const markdown = mime === "text/markdown" || mime === "text/plain" && /\.(md|markdown)$/i.test(name);
   const { attach, scroll, initialSource } = useDocumentPosition("reference" in file ? state?.sha256 : undefined);
+  const reader = useReaderDocument(key, scroll);
   const mobile = useMediaQuery(MOBILE_LAYOUT_QUERY, undefined, { getInitialValueInEffect: false });
   const image = state?.preview ? state.preview.kind === "image" : mime ? IMAGE_MIME.test(mime) : undefined;
   const reference = "reference" in file;
@@ -171,7 +168,7 @@ export function PublishedFileReader({ file, opened, closing = false, poster, onC
       closeLabel={t.files.closeReader} historyKey="piDeckFileReader" className="pwa-file-reader" onSurface={setSurface}
       publicationId={"publication_id" in file ? file.publication_id : undefined} attachmentId={isAttachmentFile(file) ? file.attachment_id : undefined}
       lightbox={lightbox} covered={overlay} imageEnter={allowImageEnter} actions={<>
-        {preview && documentPreview ? <ReaderToc headings={headings} scroll={scroll} partial={preview.truncated} /> : null}
+        {reader.actions}
         {(imageUrl || videoUrl) && !mobile ? <ActionIcon className="pwa-icon-button" aria-haspopup="dialog" aria-label={fullscreenLabel} title={fullscreenLabel} onClick={event => fullscreen.open(event.currentTarget)}><Maximize2 size={20} /></ActionIcon> : null}
         {lightbox ? <div className="pwa-file-reader-save-slot">{save}</div> : save}
       </>}>
@@ -181,7 +178,7 @@ export function PublishedFileReader({ file, opened, closing = false, poster, onC
       </div> : imageUrl ? <PublishedImage key={imageUrl} {...imageProps} url={imageUrl} opened={shellOpened} lightbox={lightbox} source={lightbox ? source : undefined}
         surface={surface} allowEnter={allowImageEnter && !entered} enterDuration={imageIn} onDismiss={() => { if (!readerHasOverlay(surface)) close(); }} />
       : !entered && text !== undefined ? <div className="pwa-file-reader-scroll" aria-busy="true" /> : preview && size !== undefined ? <div ref={attach} className="pwa-file-reader-scroll">
-        <ReaderDocument text={preview.text} markdown={markdown} initialSource={initialSource} fileInfo={`${markdown ? t.files.markdown : t.files.plainText} · ${attachmentSizeLabel(size, locale)}${preview.truncated ? ` · ${t.files.partialPreview}` : ""}`} partial={preview.truncated} onHeadings={setHeadings} onPreviewChange={setDocumentPreview} />
+        <ReaderDocument key={key} {...reader.props} text={preview.text} markdown={markdown} initialSource={initialSource} fileInfo={`${markdown ? t.files.markdown : t.files.plainText} · ${attachmentSizeLabel(size, locale)}${preview.truncated ? ` · ${t.files.partialPreview}` : ""}`} partial={preview.truncated} />
         {preview.truncated ? <p className="pwa-published-meta" role="status">{t.files.truncated}</p> : null}
       </div> : feedback}
     </ReaderShell> : null}

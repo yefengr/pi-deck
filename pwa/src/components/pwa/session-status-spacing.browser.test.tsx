@@ -57,7 +57,7 @@ for (const isDrawer of [false, true]) test(`groups share text alignment and comp
   }
   if (!isDrawer) {
     expect(Math.round(rect(heads[1]).top - rect(contextDetail).bottom)).toBe(12);
-    expect(Math.round(rect(heads[2]).top - rect(heads[1]).bottom)).toBe(12);
+    expect(Math.round(rect(heads[2]).top - rect(heads[1]).bottom)).toBe(25);
   }
   await usage.click();
   const usageDetail = element(".pwa-session-status-block:nth-child(2) dt");
@@ -65,24 +65,28 @@ for (const isDrawer of [false, true]) test(`groups share text alignment and comp
   await context.click();
   await usage.click();
   await model.click();
+  await expect.poll(() => element(".pwa-session-status-content").getAnimations({ subtree: true }).filter(animation => animation instanceof CSSTransition).length).toBe(0);
   await expect.poll(() => rect(usage.element()).top - rect(context.element()).bottom).toBe(0);
-  await expect.poll(() => rect(model.element()).top - rect(usage.element()).bottom).toBe(0);
+  await expect.poll(() => rect(model.element()).top - rect(usage.element()).bottom).toBeCloseTo(12 + parseFloat(getComputedStyle(element('[data-status-group="model"]')).borderTopWidth), 0);
   const independent = element(".pwa-session-status-static");
   const branch = element(".pwa-session-status-branch-row");
   const time = element(".pwa-session-status-time");
-  await expect.poll(() => rect(independent).top - rect(model.element()).bottom).toBe(8);
-  const footer = element(".pwa-session-status-footer");
-  const line = parseFloat(getComputedStyle(footer).borderTopWidth);
+  const environment = element(".pwa-session-status-environment");
+  const line = parseFloat(getComputedStyle(environment).borderTopWidth);
+  await expect.poll(() => rect(independent).top - rect(model.element()).bottom).toBeCloseTo(24 + line, 0);
   expect(line).toBeGreaterThan(0);
-  expect(rect(footer).top - rect(independent).bottom).toBe(8);
-  expect(rect(branch).top - rect(footer).top - line).toBe(8);
+  expect(rect(environment).top - rect(model.element()).bottom).toBe(12);
+  const footer = element(".pwa-session-status-footer");
+  expect(parseFloat(getComputedStyle(footer).borderTopWidth)).toBe(0);
+  expect(rect(footer).top - rect(independent).bottom).toBe(4);
+  expect(rect(branch).top - rect(footer).top).toBe(0);
   expect(rect(time).top - rect(branch).bottom).toBe(4);
   expect(rect(time).left).toBeCloseTo(rect(heads[0]).left, 0);
 });
 
-test("the divider belongs to the footer, even with only a time or branch, never to an empty region", async () => {
+test("the divider belongs to the environment group, even with only time or branch, never to an empty region", async () => {
   if (status.view.kind !== "ready") throw new Error("Expected ready fixture");
-  const live = { ...status.view.status, branch: null };
+  const live = { ...status.view.status, branch: null, extensions: [] };
   const fixture = (props: SessionStatusProps) => <PwaUiProvider><div className="pwa-root">
     <SessionStatusContent status={props} />
   </div></PwaUiProvider>;
@@ -90,9 +94,10 @@ test("the divider belongs to the footer, even with only a time or branch, never 
   const preview = (model?: string, branch?: string) => fixture({ title: "Demo", view: { kind: "loading" }, preview: { model, branch } });
   const screen = await render(confirmed(0));
   const footer = () => element(".pwa-session-status-footer");
-  const border = () => parseFloat(getComputedStyle(footer()).borderTopWidth);
+  const environment = () => element(".pwa-session-status-environment");
+  const border = () => parseFloat(getComputedStyle(environment()).borderTopWidth);
   expect(border()).toBeGreaterThan(0);
-  expect(rect(element("time").parentElement!).top - rect(footer()).top - border()).toBe(8);
+  expect(rect(footer()).top - rect(environment()).top - border()).toBe(12);
   await screen.rerender(preview("Atlas", "main"));
   expect(border()).toBeGreaterThan(0);
   expect(footer().querySelector("time")).toBeNull();
@@ -118,6 +123,27 @@ for (const touch of [false, true]) test(`card and drawer share all three text ti
       expect(getComputedStyle(element(`${surface} .pwa-session-status-meta`)).fontSize).toBe(`${sizes[1]}px`);
     }
   }
+});
+
+test("quota boundary belongs to the model fold and its empty track uses edge", async () => {
+  const screen = await renderPwa(<SessionStatusContent status={status} quota={{
+    rows: [{ id: "quota", entry: { id: "quota", name: "Codex", value: { kind: "codex", windows: [{ windowSeconds: 18_000, remainingPercent: 50 }] } } }],
+    initial: false, filling: false, pending: false, active: true, error: undefined, refresh() {},
+  }} />);
+  const quota = element(".pwa-provider-quota");
+  const border = parseFloat(getComputedStyle(quota).borderTopWidth);
+  const head = element(".pwa-provider-quota-head");
+  expect(border).toBeGreaterThan(0);
+  expect(getComputedStyle(quota).marginTop).toBe("12px");
+  expect(rect(head).top - rect(quota).top - border).toBe(12);
+  const track = element(".pwa-provider-quota-meter");
+  const probe = document.createElement("span");
+  probe.style.backgroundColor = "var(--pwa-edge)";
+  track.append(probe);
+  expect(getComputedStyle(track).backgroundColor).toBe(getComputedStyle(probe).backgroundColor);
+  await screen.getByRole("button", { name: /^Model/ }).click();
+  await expect.poll(() => rect(quota.closest(".pwa-collapse")!).height).toBe(0);
+  expect(quota.closest(".pwa-collapse")!.hasAttribute("inert")).toBe(true);
 });
 
 test("only section labels emphasize normal status data, including after model hover", async () => {

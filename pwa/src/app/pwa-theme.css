@@ -428,6 +428,8 @@
   /* 横屏刘海与圆角的左右安全区；只由实际贴住该屏幕边缘的布局层使用，同一边不重复叠加（见 DESIGN「安全区」）。 */
   --pwa-safe-left: env(safe-area-inset-left, 0px);
   --pwa-safe-right: env(safe-area-inset-right, 0px);
+  --pwa-config-drawer-width: 480px;
+  --pwa-config-drawer-total: calc(var(--pwa-config-drawer-width) + var(--pwa-safe-right));
   /* 应用整体高度；独立窗口见下方覆盖。 */
   --pwa-app-height: 100dvh;
 }

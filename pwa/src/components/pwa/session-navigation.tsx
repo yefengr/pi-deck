@@ -120,11 +120,41 @@ function pairedDeviceName(devices: readonly PwaDeviceRecord[], deviceId: string)
 
 type NavigationProps = { chat: ChatNavigation; devices: readonly PwaDeviceRecord[]; idPrefix: string; restoreScrollTop?: number };
 
+/** 只监听导航滚区；分组重挂、空列表与分页改变内容高度时同样更新底边。 */
+function useNavigationBottomEdge(scroll: RefObject<HTMLDivElement | null>) {
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (!node) return;
+    const measure = () => {
+      const remaining = node.scrollHeight - node.scrollTop - node.clientHeight > 1;
+      if (node.hasAttribute("data-scroll-bottom-edge") !== remaining) node.toggleAttribute("data-scroll-bottom-edge", remaining);
+    };
+    const resize = new ResizeObserver(measure);
+    const observeContent = () => {
+      resize.disconnect();
+      resize.observe(node);
+      for (const child of node.children) resize.observe(child);
+      measure();
+    };
+    const mutation = new MutationObserver(observeContent);
+    mutation.observe(node, { childList: true, subtree: true, characterData: true });
+    node.addEventListener("scroll", measure, { passive: true });
+    observeContent();
+    return () => {
+      resize.disconnect();
+      mutation.disconnect();
+      node.removeEventListener("scroll", measure);
+      node.removeAttribute("data-scroll-bottom-edge");
+    };
+  }, [scroll]);
+}
+
 export function SessionNavigation({ chat, devices, idPrefix, active = true, scrollRef, restoreScrollTop }: NavigationProps & {
   active?: boolean; scrollRef?: (node: HTMLDivElement | null) => void;
 }) {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  useNavigationBottomEdge(rootRef);
   const attach = useCallback((node: HTMLDivElement | null) => { rootRef.current = node; scrollRef?.(node); }, [scrollRef]);
   const { paging } = chat;
   const { visible, reading } = useNavigationScroll(rootRef, paging, active && devices.length > 0, chat.sessions.length, restoreScrollTop, chat.scopeKey);

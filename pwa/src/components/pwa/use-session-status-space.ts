@@ -16,7 +16,7 @@ export function useSessionStatusSpace(main: HTMLElement | null, enabled: boolean
       main.removeAttribute("data-session-status-card");
       main.removeAttribute("data-session-status-instant");
       main.style.removeProperty("--pwa-status-reserve");
-      main.style.removeProperty("--pwa-status-top");
+      main.style.removeProperty("--pwa-title-bar-height");
     };
   }, [main]);
 
@@ -39,9 +39,9 @@ export function useSessionStatusSpace(main: HTMLElement | null, enabled: boolean
         main.toggleAttribute("data-session-status-card", available);
         main.style.setProperty("--pwa-status-reserve", `${available ? reserve : 0}px`);
       }
-      // 卡片与标题区的间距取右侧留白，四周留白一致。
+      // 只测标题高度；顶部三档留白由 CSS 与消息区同步，不把瞬态提示高度算入卡片位置。
       const title = main.querySelector<HTMLElement>(".pwa-title-bar");
-      main.style.setProperty("--pwa-status-top", `${(title?.offsetHeight ?? 0) + number("--pwa-status-card-inset")}px`);
+      main.style.setProperty("--pwa-title-bar-height", `${title?.offsetHeight ?? 0}px`);
     };
     measure();
     const observer = new ResizeObserver(measure);

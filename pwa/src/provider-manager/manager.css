@@ -1,23 +1,38 @@
 .pwa-root .pm-drawer {
   display: flex;
   flex-direction: column;
-  background: var(--pwa-panel);
+  background: var(--pwa-grouped-bg);
   color: var(--pwa-ink);
   border-radius: 0;
   overflow: hidden;
 }
-.pm-drawer header {
+.pwa-root:has(.pm-drawer) { --pwa-status-backdrop: var(--pwa-grouped-bg); }
+.pwa-root .pm-drawer > header.pwa-topbar {
+  position: relative;
   display: flex;
   align-items: center;
-  padding: var(--pwa-safe-top) 8px 0;
-  min-height: calc(72px + var(--pwa-safe-top));
+  gap: 0;
+  padding: calc(var(--pwa-safe-top) + var(--pwa-float-inset)) calc(4px + var(--pwa-safe-right)) 0 16px;
+  min-height: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + 64px);
   flex: none;
 }
+.pwa-root .pm-drawer > header.pwa-topbar::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-bottom: var(--pwa-hairline) solid var(--pwa-separator);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard);
+}
+.pwa-root .pm-drawer:has(.pm-stage > .mantine-Drawer-body[data-scroll-edge]) > header.pwa-topbar::after { opacity: 1; }
 .pm-drawer header div {
   min-width: 0;
   flex: 1;
-  margin-inline: 12px;
 }
+/* 根标题与正文同在 16px 左缘；子视图返回图标同样在 16px 视觉左缘，标题接在按钮之后。 */
+.pwa-root .pm-drawer > header.pwa-topbar:has(> button:first-child) { padding-left: 4px; }
+.pm-drawer header > button:first-child + div { margin-left: 4px; }
 .pm-drawer header :is(h2, small) {
   display: block;
   white-space: nowrap;
@@ -81,8 +96,6 @@
 }
 .pm-drawer button svg {
   flex: none;
-  width: 18px;
-  height: 18px;
 }
 .pm-tabs,
 .pm-drawer input {
@@ -152,7 +165,7 @@
   position: sticky;
   bottom: 0;
   padding: 8px 0 max(8px, var(--pwa-safe-bottom));
-  background: var(--pwa-panel);
+  background: var(--pwa-grouped-bg);
 }
 .pm-drawer .pm-batch-action button {
   justify-content: center;
@@ -207,7 +220,7 @@
 /* 保留全屏点击区域，桌面只给右侧抽屉着色，窄屏抽屉仍覆盖整页。 */
 @media not all and (max-width: 767.98px) {
   .pwa-scrim.pwa-drawer-local-scrim {
-    padding-left: max(0px, calc(100% - var(--pwa-reader-drawer-width)));
+    padding-left: max(0px, calc(100% - var(--pwa-config-drawer-total)));
     background-clip: content-box !important;
   }
 }
@@ -217,6 +230,12 @@
   gap: 8px;
 }
 @media (max-width: 767.98px) {
+  .pwa-root .pm-drawer > header.pwa-topbar,
+  .pwa-root .pm-drawer > header.pwa-topbar:has(> button:first-child) {
+    min-height: calc(var(--pwa-topbar-height) + var(--pwa-safe-top));
+    padding-top: var(--pwa-safe-top);
+    padding-left: calc(4px + var(--pwa-safe-left));
+  }
   .pm-actions {
     flex-direction: column;
   }

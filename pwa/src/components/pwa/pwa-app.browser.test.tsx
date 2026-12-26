@@ -29,7 +29,7 @@ import { OPERATION_CONFIRMATION_TIMEOUT_MS } from "@/lib/pwa/operation-feedback"
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
 import { renderPwa } from "@/test/browser/render";
-import { enableTouch, resetTouch } from "@/test/browser/swipe";
+import { enableTouch, resetTouch, touch } from "@/test/browser/swipe";
 import { timelineActionHeight } from "@/test/browser/button-height";
 import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { CONTENT_ENTER_OPACITY } from "./use-timeline-enter-fade";
@@ -2780,21 +2780,41 @@ test("worktree drafts cannot follow a new control channel or a different project
   } finally { await screen.unmount(); }
 });
 
-test("worktree management returns to the same settings page without opening a worker", async () => {
+test.each([1280, 390])("worktree management restores the same settings scroll position without opening a worker (%ipx)", async width => {
+  await page.viewport(width, 900);
   const screen = await mountNewWorkspace();
   const entry = screen.getByTestId("settings-worktrees");
   try {
+    if (width === 390) {
+      await enableTouch();
+      await screen.getByRole("button", { name: "Open navigation", exact: true }).click();
+    }
     await screen.getByRole("button", { name: "Open settings", exact: true }).click();
+    await expect.poll(() => document.querySelector(".pwa-root[data-view-transition]")).toBeNull();
+    const view = document.querySelector<HTMLElement>(".pwa-settings-view")!;
+    entry.element().scrollIntoView({ block: "center", behavior: "instant" });
+    await expect.poll(() => view.scrollTop).toBeGreaterThan(0);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const scrollTop = view.scrollTop;
     await entry.click();
     await expect.element(screen.getByRole("heading", { name: "Worktree management" })).toBeVisible();
+    expect(document.querySelector<HTMLElement>(".pwa-settings-home")!.hidden).toBe(true);
+    expect(view.scrollTop).toBe(0);
     await expect.element(screen.getByText(tree.name, { exact: true })).toBeVisible();
-    await screen.getByRole("button", { name: "Back to settings" }).click();
+    if (width === 390) {
+      await touch("touchStart", [{ x: 40, y: 500, id: 1 }]);
+      await touch("touchMove", [{ x: 80, y: 500, id: 1 }]);
+      await touch("touchMove", [{ x: 300, y: 500, id: 1 }]);
+      await touch("touchEnd", []);
+    } else await screen.getByRole("button", { name: "Back to settings" }).click();
     await expect.element(entry).toHaveFocus();
-    await screen.getByRole("button", { name: "Back to workspace" }).click();
+    await expect.poll(() => view.scrollTop).toBe(scrollTop);
+    expect(view.closest<HTMLElement>(".pwa-root")!.dataset.view).toBe("settings");
+    await screen.getByRole("button", { name: width === 390 ? "Back to navigation" : "Back to workspace" }).click();
     await waitForNewTarget(screen);
     expect(harness.channels).toHaveLength(0);
     expect(controlTraffic().some(({ request }) => request.type === "start_slot" || request.type === "resume_slot")).toBe(false);
-  } finally { await screen.unmount(); }
+  } finally { await screen.unmount(); if (width === 390) await resetTouch(); }
 });
 
 test("worktree cleanup updates the current session in place and reads final history without restoring the worker", async () => {

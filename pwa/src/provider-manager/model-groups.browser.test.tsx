@@ -4,6 +4,12 @@ import { providerOperationSchema, type ProviderOperation, type ProviderResult, t
 import { setLanguagePreference } from '@/lib/i18n/locale';
 import { renderPwa } from '@/test/browser/render';
 import { ProviderManager, type Page } from './index';
+import { useScrollIndicator } from '@/lib/ui/scroll-indicator';
+
+function ScrollIndicator() {
+  useScrollIndicator();
+  return null;
+}
 
 const codex = 'openai-codex';
 const [daily, imageOnly, personal, team, expired, gateway, deepseek] = Array.from({ length: 7 }, () => crypto.randomUUID());
@@ -68,13 +74,33 @@ async function mount(tab: Page, execute: (op: ProviderOperation) => ProviderResu
   setLanguagePreference('en');
   await page.viewport(width, 850);
   const calls: ProviderOperation[] = [];
-  await renderPwa(<ProviderManager page={tab} computer="Demo" busy={false} close={() => {}} select={async () => {}}
+  await renderPwa(<><ScrollIndicator /><ProviderManager page={tab} computer="Demo" busy={false} close={() => {}} select={async () => {}}
     model={active ? { id: alpha.modelId, provider: 'pm' } : undefined}
-    execute={async (op) => { calls.push(providerOperationSchema.parse(op)); return execute(op); }} />);
+    execute={async (op) => { calls.push(providerOperationSchema.parse(op)); return execute(op); }} /></>);
   await ready('Provider management');
   await expect.poll(() => document.querySelector('.pm-drawer')?.getBoundingClientRect().right).toBeCloseTo(width, 0);
   return calls;
 }
+
+test('顶栏滚动线只读取当前正文，不读取离场克隆的滚动标记', async () => {
+  const snapshot = initial();
+  snapshot.providers.push(...Array.from({ length: 24 }, (_, index) => ({ ...api, id: crypto.randomUUID(), name: `Extra ${index}` })));
+  await mount('providers', () => ({ snapshot }));
+  const body = document.querySelector<HTMLElement>('.pm-stage > .mantine-Drawer-body')!;
+  const header = document.querySelector('.pm-drawer > header')!;
+  const line = () => getComputedStyle(header, '::after').opacity;
+  expect(line()).toBe('0');
+  body.scrollTop = 120;
+  await expect.poll(() => body.hasAttribute('data-scroll-edge')).toBe(true);
+  await expect.poll(line).toBe('1');
+  const clone = body.cloneNode(true) as HTMLElement;
+  document.querySelector('.pm-leaving')!.append(clone);
+  body.scrollTop = 0;
+  await expect.poll(() => body.hasAttribute('data-scroll-edge')).toBe(false);
+  expect(clone.hasAttribute('data-scroll-edge')).toBe(true);
+  await expect.poll(line).toBe('0');
+  clone.remove();
+});
 
 test('供应商先选、单来源去重批量添加；并发冲突后保留选项和搜索，复核后用新版本提交', async () => {
   const snapshot = initial();

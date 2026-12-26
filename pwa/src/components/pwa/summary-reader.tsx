@@ -2,7 +2,6 @@ import { useLayoutEffect, useRef } from "react";
 import { Button } from "@mantine/core";
 import { ChevronRight, CircleAlert, CircleCheck } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { CopyButton } from "./copy-button";
 import { MarkdownContent } from "./timeline-content";
 import { ReaderShell } from "./reader-shell";
 import { useReaderTrigger } from "./reader-layout";
@@ -26,6 +25,12 @@ export function SummaryEntry({ event, onRead, timelineKey }: { event: SummaryEve
   </article>;
 }
 
+// 仅跳过行首空白行及 ATX 标题允许的至多三个空格，不能把缩进代码当成标题。
+function withoutRepeatedTitle(text: string, title: string) {
+  const heading = /^(?:[ \t]*\r?\n)* {0,3}#{1,2}[ \t]+([^\r\n]*)(?:\r?\n|$)/.exec(text);
+  return heading?.[1].trimEnd() === title ? text.slice(heading[0].length) : text;
+}
+
 export function SummaryReader({ event, opened, onClose, onExitTransitionEnd }: {
   event: SummaryEvent | null;
   opened: boolean;
@@ -39,12 +44,11 @@ export function SummaryReader({ event, opened, onClose, onExitTransitionEnd }: {
   useLayoutEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [key]);
   return <ReaderShell opened={opened} onClose={onClose} onExitTransitionEnd={onExitTransitionEnd}
     title={content?.title ?? t.summaryReader.compaction} closeLabel={t.summaryReader.closeReader}
-    historyKey="piDeckSummaryReader" className="pwa-summary-reader"
-    actions={content ? <CopyButton text={content.text} label={t.summaryReader.copy} /> : null}>
+    historyKey="piDeckSummaryReader" className="pwa-summary-reader">
     <div className="pwa-tool-reader-scroll pwa-summary-reader-scroll" ref={scrollRef}>
       {content && (content.error
         ? <div className="pwa-summary-error-text">{content.text}</div>
-        : <MarkdownContent text={content.text} />)}
+        : <MarkdownContent text={withoutRepeatedTitle(content.text, content.title)} />)}
     </div>
   </ReaderShell>;
 }

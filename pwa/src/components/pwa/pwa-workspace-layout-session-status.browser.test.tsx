@@ -47,10 +47,10 @@ function ReaderToggle() {
   return <button type="button" onClick={() => setActive((current) => !current)}>Toggle split reader</button>;
 }
 
-function Layout({ children, overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, toggleReader = false, chatMode = false, quotaSource, savedStatus, identity = status.identity }: { children?: ReactNode; overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; toggleReader?: boolean; chatMode?: boolean; quotaSource?: SessionStatusProps["quotaSource"]; savedStatus?: SessionStatusProps["saved"]; identity?: string }) {
+function Layout({ children, overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, toggleReader = false, chatMode = false, unpaired = false, quotaSource, savedStatus, identity = status.identity }: { children?: ReactNode; overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; toggleReader?: boolean; chatMode?: boolean; unpaired?: boolean; quotaSource?: SessionStatusProps["quotaSource"]; savedStatus?: SessionStatusProps["saved"]; identity?: string }) {
   const settings = useSettingsRoute();
   const chat = chatMode ? { computerFilter: { deviceId: null, onChange() {} }, sessions: [], selectedKey: null, busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {} } : undefined;
-  return <PwaWorkspaceLayout sessionStatus={statusAvailable ? { ...status, identity, view: statusView, saved: savedStatus, providerBinding: quotaSource ? providerBinding : undefined, quotaSource } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: !chatMode || statusAvailable, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
+  return <PwaWorkspaceLayout unpaired={unpaired} sessionStatus={statusAvailable ? { ...status, identity, view: statusView, saved: savedStatus, providerBinding: quotaSource ? providerBinding : undefined, quotaSource } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: !chatMode || statusAvailable, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
     {/* 与正式会话共用消息内边距、浮动 footer、Composer 卡片和 Latest，不给夹具另造居中规则。 */}
     <div className="pwa-message-list">{children ?? <div data-reading-content>Conversation{togglePreference ? <StatusPreferenceToggle /> : null}{toggleReader ? <ReaderToggle /> : null}</div>}</div>
     <div className="pwa-chat-footer">
@@ -190,7 +190,7 @@ test("desktop reading, composer, Latest, error and Toast share the fixed status 
   const card = layoutElement(".pwa-session-status-card").getBoundingClientRect();
   expect(Math.round(card.width)).toBe(248);
   expect(Math.round(main.getBoundingClientRect().right - card.right)).toBe(12);
-  expect(Math.round(card.top - layoutElement(".pwa-title-bar").getBoundingClientRect().bottom)).toBe(12);
+  expect(Math.round(card.top - layoutElement(".pwa-title-bar").getBoundingClientRect().bottom)).toBe(24);
   expect(Math.round(card.left - layoutElement(".pwa-message-list").getBoundingClientRect().right)).toBe(12);
   notifications.show("model_set-error");
   await expect.poll(() => document.querySelector(".pwa-operation-notification")).not.toBeNull();
@@ -238,7 +238,7 @@ test("safe areas are deducted once and a taller title keeps the card below it", 
   expect(Math.round(layoutElement(".pwa-main").getBoundingClientRect().right - layoutElement(".pwa-session-status-card").getBoundingClientRect().right)).toBe(12 + 47);
   const title = layoutElement(".pwa-title-bar");
   title.style.minHeight = "120px";
-  await expect.poll(() => Math.round(layoutElement(".pwa-session-status-card").getBoundingClientRect().top - title.getBoundingClientRect().bottom)).toBe(12);
+  await expect.poll(() => Math.round(layoutElement(".pwa-session-status-card").getBoundingClientRect().top - title.getBoundingClientRect().bottom)).toBe(24);
   await screen.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
   await expectLane(true);
   await page.viewport(1069, 900);
@@ -553,7 +553,7 @@ test("chat keeps the desktop lane without a session; only the preference or brea
   const during = parseFloat(getComputedStyle(body).paddingRight);
   const opacity = parseFloat(getComputedStyle(card).opacity);
   expect(during).toBeGreaterThan(from);
-  expect(during).toBeLessThan(from + 136);
+  expect(during).toBeLessThan(from + 296);
   expect(parseFloat(getComputedStyle(notices).right)).toBeCloseTo(during - from, 0);
   const [heading, row, composer] = position();
   expect(row).toBeCloseTo(heading!, 0);
@@ -562,7 +562,7 @@ test("chat keeps the desktop lane without a session; only the preference or brea
   expect(opacity).toBeGreaterThan(0);
   expect(opacity).toBeLessThan(1);
   for (const animation of motion) animation!.finish();
-  expect(parseFloat(getComputedStyle(body).paddingRight)).toBe(from + 136);
+  expect(parseFloat(getComputedStyle(body).paddingRight)).toBe(from + 296);
   expect(Math.round(card.getBoundingClientRect().left - layoutElement(".pwa-composer-card").getBoundingClientRect().right)).toBe(48);
 });
 
@@ -576,7 +576,7 @@ test.each([true, false])("wide desktop restores the card preference %s after spl
   const root = layoutElement(".pwa-root");
   const reserve = () => parseFloat(getComputedStyle(body).paddingRight);
   const entry = screen.getByRole("button", { name: "Session status", exact: true });
-  await expect.poll(reserve).toBe(pinned ? 136 : 0);
+  await expect.poll(reserve).toBe(pinned ? 296 : 0);
   if (pinned) await expect.element(entry).not.toBeInTheDocument();
   else await expect.element(entry).toHaveAttribute("aria-description", "Used 42.0%");
   const toggle = screen.getByRole("button", { name: "Toggle split reader" });
@@ -601,11 +601,82 @@ test.each([true, false])("wide desktop restores the card preference %s after spl
   await expect.poll(() => document.querySelector(".pwa-operation-notification")).toBeNull();
   await toggle.click();
   await expect.poll(() => main.hasAttribute("data-chat-status-card")).toBe(pinned);
-  await expect.poll(reserve).toBe(pinned ? 136 : 0);
+  await expect.poll(reserve).toBe(pinned ? 296 : 0);
   expect(root.hasAttribute("data-reader-split")).toBe(false);
   expect(localStorage.getItem(SESSION_STATUS_CARD_STORAGE_KEY)).toBe(String(pinned));
   if (pinned) await expect.element(entry).not.toBeInTheDocument();
   else await expect.element(entry).toHaveAttribute("aria-description", "Used 42.0%");
+});
+
+test("only unpaired onboarding hides the chat card; paired new sessions and uncached history keep it", async () => {
+  await page.viewport(1440, 900);
+  const fixture = (unpaired: boolean, available = false, statusView: SessionStatusView = { kind: "loading" }) => <PwaUiProvider><PwaAppShell runtimeNotice={null}>
+    <Layout chatMode unpaired={unpaired} statusAvailable={available} statusView={statusView} />
+  </PwaAppShell></PwaUiProvider>;
+  const screen = await render(fixture(true));
+  const main = layoutElement(".pwa-main");
+  expect(main.hasAttribute("data-chat-status-card")).toBe(false);
+  expect(document.querySelector(".pwa-session-status-card")).toBeNull();
+  expect(center(".pwa-composer-card")).toBe(center(".pwa-main"));
+  await screen.rerender(fixture(false));
+  await expect.poll(() => Math.round(parseFloat(getComputedStyle(layoutElement(".pwa-workspace-body")).paddingRight))).toBe(296);
+  const card = layoutElement(".pwa-session-status-card");
+  expect(card.textContent).toBe("");
+  for (const kind of ["loading", "unavailable", "offline"] as const) {
+    await screen.rerender(fixture(false, true, { kind }));
+    expect(layoutElement(".pwa-session-status-card")).toBe(card);
+    expect(main.hasAttribute("data-chat-status-card")).toBe(true);
+    await expect.poll(() => layoutElement(".pwa-status-size").getBoundingClientRect().height).toBe(12);
+  }
+  await screen.rerender(fixture(true));
+  await expect.poll(() => document.querySelector(".pwa-session-status-card")).toBeNull();
+  await expect.poll(() => center(".pwa-composer-card") - center(".pwa-main")).toBe(0);
+});
+
+test("status top follows the three message gaps without following transient notices", async () => {
+  await page.viewport(1440, 900);
+  await renderLayout({ chatMode: true });
+  const root = layoutElement(".pwa-root");
+  const app = layoutElement(".pwa-app-shell");
+  const main = layoutElement(".pwa-main");
+  const list = layoutElement(".pwa-message-list");
+  const gap = () => layoutElement(".pwa-session-status-card").getBoundingClientRect().top - layoutElement(".pwa-title-bar").getBoundingClientRect().bottom;
+  expect(gap()).toBe(24);
+  const worktree = document.createElement("div");
+  worktree.className = "pwa-worktree-source";
+  list.prepend(worktree);
+  expect(gap()).toBe(12);
+  app.toggleAttribute("data-compact-height", true);
+  expect(gap()).toBe(8);
+  expect(parseFloat(getComputedStyle(list).paddingTop) - parseFloat(root.style.getPropertyValue("--pwa-top-notices-space") || "0")).toBe(8);
+  app.removeAttribute("data-compact-height");
+  main.toggleAttribute("data-composer-budget", true);
+  expect(gap()).toBe(8);
+  main.removeAttribute("data-composer-budget");
+  worktree.remove();
+  layoutElement(".pwa-status-error").style.height = "150px";
+  await new Promise(requestAnimationFrame);
+  expect(gap()).toBe(24);
+});
+
+for (const width of [390, 1100]) test(`status drawer uses a panel surface, visible title and scroll edge at ${width}px`, async () => {
+  await page.viewport(width, 900);
+  const screen = await renderLayout({ chatMode: true });
+  await screen.getByRole("button", { name: "Session status", exact: true }).click();
+  await expect.element(page.getByRole("dialog", { name: "Session status", exact: true })).toBeVisible();
+  const head = layoutElement(".pwa-session-status-head");
+  const drawer = layoutElement(".pwa-session-status-drawer");
+  const body = layoutElement(".pwa-session-status-body");
+  expect(head.getBoundingClientRect().height).toBe(width < 768 ? 48 : 76);
+  const panel = getComputedStyle(layoutElement(".pwa-root")).getPropertyValue("--pwa-panel").trim();
+  const backdrop = getComputedStyle(layoutElement(".pwa-root")).getPropertyValue("--pwa-status-backdrop").trim();
+  expect(backdrop).toBe(panel);
+  expect(getComputedStyle(drawer).backgroundColor).toBe(getComputedStyle(head).backgroundColor);
+  expect(getComputedStyle(head, "::after").opacity).toBe("0");
+  body.setAttribute("data-scroll-edge", "");
+  await expect.poll(() => getComputedStyle(head, "::after").opacity).toBe("1");
+  body.removeAttribute("data-scroll-edge");
+  await expect.poll(() => getComputedStyle(head, "::after").opacity).toBe("0");
 });
 
 test("empty status has neither a trigger nor a swipe-open path", async () => {
@@ -802,7 +873,7 @@ test("manual folds follow the detail height even while quotas are loading, witho
   expect(subscribe).toHaveBeenCalledTimes(1);
 });
 
-test("chat centers the reading column first and keeps the native scrollbar at the work area's right edge", async () => {
+test("chat centers reading, gap and card together while keeping the native scrollbar at the work area's right edge", async () => {
   await page.viewport(1680, 900);
   const notifications = createOperationNotificationController();
   const screen = await renderLayout({ chatMode: true, togglePreference: true, notifications });
@@ -826,20 +897,20 @@ test("chat centers the reading column first and keeps the native scrollbar at th
         center(".pwa-latest-button") - center(".pwa-composer-card"), center(".pwa-status-error") - center(".pwa-composer-card")].map(pixels);
     }).toEqual([left, readingWidth, gap, 248, 0, 0, 0, 0, 0, 0, 0]);
   };
-  await check(1680, 360, 48);
+  await check(1680, 212, 48);
   const toggle = screen.getByRole("button", { name: "Toggle session status card", exact: true });
   await toggle.click();
   await expect.poll(() => main.querySelector(".pwa-session-status-card")).toBeNull();
-  expect(center(".pwa-composer-card")).toBe(center(".pwa-main"));
+  await expect.poll(() => center(".pwa-composer-card") - center(".pwa-main")).toBe(0);
   await toggle.click();
   await expect.poll(() => main.getAnimations().length).toBe(0);
-  await check(1576, 308, 48);
-  await check(1440, 172, 48);
-  await check(1281, 20, 41);
+  await check(1576, 160, 48);
+  await check(1440, 92, 48);
+  await check(1281, 20, 33);
   root.style.setProperty("--pwa-sidebar-width", "360px");
-  await check(1281, 20, 32, 0, 609);
+  await check(1281, 20, 32, 0, 601);
   root.style.removeProperty("--pwa-sidebar-width");
-  await check(1440, 172, 48);
+  await check(1440, 92, 48);
   root.style.setProperty("--pwa-sidebar-motion", "1s");
   await screen.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
   const motion = layoutElement(".pwa-layout").getAnimations().find(animation => animation instanceof CSSTransition && animation.transitionProperty === "grid-template-columns")!;
@@ -852,10 +923,10 @@ test("chat centers the reading column first and keeps the native scrollbar at th
     expect(list.getBoundingClientRect().right).toBeCloseTo(main.getBoundingClientRect().right, 0);
   }
   motion.finish();
-  await check(1920, 620, 48);
+  await check(1920, 472, 48);
   root.style.setProperty("--pwa-safe-left", "30px");
   root.style.setProperty("--pwa-safe-right", "46px");
-  await check(1680, 492, 48, 46);
+  await check(1680, 344, 48, 46);
   notifications.show("model_set-error");
   await expect.poll(() => pixels(center(".pwa-operation-notification") - center(".pwa-composer-card"))).toBe(0);
   // 设置页独占整个视口，不沿用聊天阅读列。
@@ -868,7 +939,7 @@ test("the live empty hint keeps its bounds while leaving a narrow desktop readin
   await page.viewport(1281, 900);
   await renderLayout({ chatMode: true, children: <div className="pwa-chat-empty-slot"><SessionEmptyContent /></div> });
   layoutElement(".pwa-root").style.setProperty("--pwa-sidebar-width", "360px");
-  await expect.poll(() => layoutElement(".pwa-composer-card").offsetWidth).toBe(609);
+  await expect.poll(() => layoutElement(".pwa-composer-card").offsetWidth).toBe(601);
   const hint = layoutElement(".pwa-chat-new-content");
   const before = hint.getBoundingClientRect();
   layoutElement(".pwa-chat-empty-slot").toggleAttribute("data-leaving", true);
@@ -1144,8 +1215,9 @@ test("mobile status owns one history entry, closes on Escape, and restores its t
   await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
   expect(drawer.element().closest(".pwa-root")).not.toBeNull();
   const title = drawer.getByText("Session status", { exact: true }).element();
-  expect(title.classList.contains("pwa-sr-only")).toBe(true);
-  expect(title.getBoundingClientRect().width).toBe(1);
+  expect(title.classList.contains("pwa-sr-only")).toBe(false);
+  expect(title.getBoundingClientRect().width).toBeGreaterThan(1);
+  await expect.element(drawer.getByText("Session status", { exact: true })).toBeVisible();
   await expect.element(drawer.getByRole("button", { name: "Close" })).toBeVisible();
   await expect.poll(() => document.body.hasAttribute("data-scroll-locked")).toBe(true);
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

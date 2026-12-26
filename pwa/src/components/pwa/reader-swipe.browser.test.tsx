@@ -257,7 +257,8 @@ test("swiping the loading file link reader closed cancels the read and restores 
   const cancel = vi.fn(() => pending.resolve());
   const view: PublishedFilesView = {
     scopeToken: {}, canFetch: true, active: true, open: vi.fn(), pin: vi.fn(), unpin: vi.fn(), cancel,
-    refreshReference: () => pending.promise, getState: () => ({ phase: "opening", receivedBytes: 0 }),
+    // 移动端收到元数据后才挂载可右滑的阅读器，此前是原位等待层。
+    refreshReference: () => pending.promise, getState: () => ({ phase: "reading", fileName: "notes.md", mimeType: "text/markdown", receivedBytes: 0 }),
   };
   mounted = await renderPwa(<PublishedFilesProvider value={view}><MessageList items={[reply]} hasEarlier={false}
     listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} /></PublishedFilesProvider>);

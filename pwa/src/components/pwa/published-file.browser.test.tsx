@@ -735,7 +735,8 @@ test("safe bounded file reader escapes raw HTML and blocks external resources", 
   await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
   await expect.element(h.screen.getByRole("button", { name: "Source", exact: true })).toHaveAttribute("aria-pressed", "true");
   expect(document.querySelector(".pwa-reader-file-info")?.textContent).toContain("107.4 KiB");
-  await h.screen.getByRole("button", { name: "Preview", exact: true }).click();
+  expect(document.querySelector(".pwa-reader-meta-line")?.textContent).toContain("Partial preview");
+  await h.screen.getByRole("button", { name: "Source", exact: true }).click();
   await expect.element(h.screen.getByRole("heading", { name: "Report" })).toBeVisible();
   expect(document.querySelector(".pwa-file-reader img, .pwa-file-reader script, .pwa-file-reader iframe")).toBeNull();
   expect(document.querySelector('.pwa-file-reader a[href^="javascript:"], .pwa-file-reader a[href^="file:"]')).toBeNull();
@@ -764,26 +765,29 @@ test("published Markdown shares document preview, original metadata, TOC and sav
   await h.screen.getByRole("button", { name: "View", exact: true }).click();
   await expect.element(h.screen.getByRole("heading", { name: "First", exact: true })).toBeVisible();
   expect(document.querySelector(".pwa-reader-file-info")?.textContent).toBe("Markdown · 3 KiB");
-  const toolbar = document.querySelector<HTMLElement>(".pwa-file-reader .pwa-reader-document-toolbar")!;
-  expect(toolbar.contains(document.querySelector(".pwa-reader-file-info"))).toBe(true);
-  expect(document.querySelectorAll(".pwa-file-reader .pwa-reader-document-toolbar")).toHaveLength(1);
-  expect(Math.round(document.querySelector(".pwa-file-markdown")!.getBoundingClientRect().top - toolbar.getBoundingClientRect().bottom)).toBe(16);
+  const info = document.querySelector<HTMLElement>(".pwa-file-reader-scroll .pwa-reader-meta-line")!;
+  expect(info).toBe(document.querySelector(".pwa-reader-file-info"));
+  expect(document.querySelector(".pwa-file-reader .pwa-reader-document-toolbar")).toBeNull();
+  expect(h.screen.getByRole("button", { name: "Copy content", exact: true }).query()).toBeNull();
+  expect(Math.round(document.querySelector(".pwa-file-markdown")!.getBoundingClientRect().top - info.getBoundingClientRect().bottom)).toBe(16);
   const contents = h.screen.getByRole("button", { name: "Contents", exact: true });
   const header = document.querySelector<HTMLElement>(".pwa-file-reader-header")!;
   expect(header.scrollWidth).toBe(header.clientWidth);
   const save = header.querySelector<HTMLElement>('a[download]')!;
+  const toggle = h.screen.getByRole("button", { name: "Source", exact: true });
+  expect(header.contains(toggle.element())).toBe(true);
+  expect(toggle.element().nextElementSibling).toBe(contents.element());
   expect(Math.round(contents.element().getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(save.getBoundingClientRect().left));
   expect(Math.round(save.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
   (contents.element() as HTMLButtonElement).focus();
   await contents.click();
   const chapter = h.screen.getByRole("button", { name: "Second", exact: true });
   await chapter.click();
-  await expect.element(chapter).toBeVisible();
-  await contents.click();
+  await expect.element(chapter).not.toBeInTheDocument();
   await expect.poll(() => document.querySelector(".pwa-reader-toc")).toBeNull();
   expect(document.activeElement).toBe(contents.element());
   expect(document.querySelector(".pwa-file-reader")).not.toBeNull();
-  await h.screen.getByRole("button", { name: "Source", exact: true }).click();
+  await toggle.click();
   expect(contents.query()).toBeNull();
   expect(document.querySelector(".pwa-file-plain")?.textContent).toBe(text);
   expect(document.querySelector(".pwa-file-reader a[download]")?.getAttribute("href")).toBe(url);
@@ -793,6 +797,33 @@ test("published Markdown shares document preview, original metadata, TOC and sav
   await h.screen.unmount();
 });
 
+test("only a reverified matching reference restores the Markdown source choice and scroll position", async () => {
+  const text = "# Report\n\n## Details\n\n" + "Saved lines.\n\n".repeat(200);
+  const ready = { ...linkedReady, fileName: "notes.md", mimeType: "text/markdown", text, byteLength: text.length, sha256: "a".repeat(64) };
+  const h = await harness({ items: [linkedReply] });
+  h.refreshReference.mockImplementationOnce(async () => h.publish(ready));
+  await h.screen.getByRole("button", { name: "Linked file", exact: true }).click();
+  const toggle = h.screen.getByRole("button", { name: "Source", exact: true });
+  const scroll = () => document.querySelector<HTMLElement>(".pwa-file-reader-scroll");
+  try {
+    await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+    await toggle.click();
+    expect(scroll()!.querySelector("[data-reader-preview]")).toBeNull();
+    scroll()!.scrollTop = 320;
+    for (const match of [true, false]) {
+      h.update({ phase: "opening", receivedBytes: 0, fileName: "notes.md" });
+      await expect.element(toggle).not.toBeInTheDocument();
+      expect(scroll()).toBeNull();
+      h.update(match ? ready : { ...ready, sha256: "b".repeat(64) });
+      await expect.element(toggle).toHaveAttribute("aria-pressed", String(match));
+      await expect.poll(() => scroll()?.scrollTop).toBe(match ? 320 : 0);
+      expect(Boolean(scroll()!.querySelector("[data-reader-preview]"))).toBe(!match);
+    }
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(scroll).toBeNull();
+  } finally { await h.screen.unmount(); }
+});
+
 test("plain text reader follows the code text size token", async () => {
   setTextSize("large");
   const plainFile: PublishedFileDescriptor = { ...descriptor, file_name: "notes.txt", mime_type: "text/plain" };
@@ -800,6 +831,7 @@ test("plain text reader follows the code text size token", async () => {
   await h.screen.getByRole("button", { name: "View", exact: true }).click();
   await expect.poll(() => document.querySelector(".pwa-file-plain")?.textContent).toContain("plain content");
   expect(getComputedStyle(document.querySelector(".pwa-file-plain")!).fontSize).toBe("16px");
+  expect(document.querySelector(".pwa-reader-source-toggle, .pwa-reader-toc-toggle")).toBeNull();
   await h.screen.getByRole("button", { name: "Close file reader" }).click();
   await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
   await h.screen.unmount();
@@ -1090,13 +1122,14 @@ test("the desktop file reader header clears a translucent status bar on the main
     await h.screen.getByRole("button", { name: "View", exact: true }).click();
     await expect.element(h.screen.getByRole("dialog", { name: descriptor.file_name, exact: true })).toBeVisible();
     const header = document.querySelector<HTMLElement>(".pwa-file-reader-header")!;
-    // 阅读器贯通全高，顶栏与会话标题区同为安全区之下 48px，标题、保存与关闭垂直居中。
+    // 正文挂载后，标题、源码、保存与关闭均在安全区下方的 12 + 64px 标题带内。
+    await expect.element(h.screen.getByRole("button", { name: "Source", exact: true })).toBeVisible();
     const children = [...header.children].filter(child => child.getBoundingClientRect().height > 0);
-    expect(children.length).toBe(3);
-    expect(Math.round(header.getBoundingClientRect().height)).toBe(48 + safeTop);
+    expect(children.length).toBe(4);
+    expect(Math.round(header.getBoundingClientRect().height)).toBe(76 + safeTop);
     for (const child of children) {
       const box = child.getBoundingClientRect();
-      expect(Math.abs(box.top + box.height / 2 - (safeTop + 24)), child.className).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.top + box.height / 2 - (safeTop + 44)), child.className).toBeLessThanOrEqual(1);
     }
     // 顶栏与阅读器同用主界面底色，状态栏与主界面一致。
     const probe = document.createElement("div");
@@ -1143,11 +1176,13 @@ test("reader mounts text only after its enter motion ends", async () => {
   await page.viewport(width, 844);
   const h = await harness({ items: [event(published())], initial: { phase: "ready", receivedBytes: 13, byteLength: 13, preview: { kind: "text" }, mimeType: "text/markdown", text: "# Report\nbody", url: blobUrl() } });
   let pendingSeen = false;
+  let prematureToggle = false;
   let contentLeft: number | null = null;
   const observer = new MutationObserver(() => {
     const reader = document.querySelector<HTMLElement>(".pwa-file-reader");
     if (!reader) return;
     if (reader.querySelector(".pwa-file-reader-scroll[aria-busy]") && !reader.querySelector("h1")) pendingSeen = true;
+    if (!reader.querySelector(".pwa-reader-document") && reader.querySelector(".pwa-reader-source-toggle")) prematureToggle = true;
     if (contentLeft === null && reader.querySelector("h1")) contentLeft = Math.round(reader.getBoundingClientRect().left);
   });
   observer.observe(document.body, { subtree: true, childList: true });
@@ -1157,6 +1192,8 @@ test("reader mounts text only after its enter motion ends", async () => {
     // 滑入期间只有占位，正文在进入动画结束时才挂载，解析不推迟滑入起点。
     // 过渡计时与 CSS 时钟可能差一帧，只要求面板已基本到位（不足屏宽一成）。
     expect(pendingSeen).toBe(true);
+    expect(prematureToggle).toBe(false);
+    await expect.element(h.screen.getByRole("button", { name: "Source", exact: true })).toBeVisible();
     expect(contentLeft).not.toBeNull();
     expect(contentLeft!).toBeLessThan(width / 10);
     await h.screen.unmount();

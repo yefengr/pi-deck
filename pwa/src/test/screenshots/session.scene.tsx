@@ -311,8 +311,9 @@ for (const layout of [DESKTOP, MOBILE] as const) {
     await expect.element(link).toBeVisible();
     expect(link.element().textContent).toBe(STOPPED_TITLE);
     await expect.element(input()).toBeEnabled();
-    if (layout === DESKTOP) await captureScene("desktop-worktree-links");
-    else await captureScene("mobile-worktree-links");
+    // 首次接管骨架的列表通过 Web Animations 淡入，不在 CSS 过渡等待范围内。
+    if (layout === DESKTOP) await captureScene("desktop-worktree-links", { settleSelector: ".pwa-message-list" });
+    else await captureScene("mobile-worktree-links", { settleSelector: ".pwa-message-list" });
 
     await link.click();
     await expect.element(page.getByText(STOPPED_REPLY, { exact: true })).toBeVisible();

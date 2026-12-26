@@ -241,7 +241,12 @@ for (const touch of [false, true]) test(`first balance aligns at the right edge 
   const [first, next] = items().map(item => item.getBoundingClientRect());
   const heading = screen.getByRole("heading", { name: "Quotas" }).element().getBoundingClientRect();
   const previous = document.querySelector("[data-last-detail]")!.getBoundingClientRect();
-  expect(heading.top - previous.bottom).toBe(12);
+  const quota = refresh.closest(".pwa-provider-quota")!;
+  const separatorTop = quota.getBoundingClientRect().top;
+  const separatorWidth = parseFloat(getComputedStyle(quota).borderTopWidth);
+  expect(separatorWidth).toBeGreaterThan(0);
+  expect(separatorTop - previous.bottom).toBe(12);
+  expect(heading.top - separatorTop - separatorWidth).toBe(12);
   expect(box.width).toBe(touch ? 28 : 24);
   expect(box.height).toBe(box.width);
   const icon = refresh.querySelector("svg")!.getBoundingClientRect();
