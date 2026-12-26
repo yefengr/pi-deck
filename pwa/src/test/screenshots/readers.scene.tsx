@@ -1,10 +1,11 @@
 import { expect } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { detailToolItems, galleryItems } from "@/dev/ui-state-fixtures";
+import { readerDocument, sentAttachmentItems } from "./shared/reader-assets";
+import { summaryTools } from "./shared/reader-tools";
 import { getMessages } from "@/lib/i18n";
 import {
   ReaderWorkspace, assistantText, navigationDiff, publicationEvent, publishedCode, publishedError,
-  publishedImage, publishedMarkdown, publishedNotes, publishedWaiting, readerEventBase, referenceArchiveName, sentAttachmentItems,
+  publishedImage, publishedMarkdown, publishedNotes, publishedWaiting, readerEventBase, referenceArchiveName,
   thoughtItems, timelineItem, toolResult, verificationGuide, verificationLog, verificationSource, type ReaderSceneOptions,
 } from "./readers-fixtures";
 import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } from "./scenes";
@@ -68,10 +69,26 @@ async function openFile(id: string, image = false) {
 }
 
 const fileItems = (file: Parameters<typeof publicationEvent>[0], text: string) => [assistantText(text), timelineItem(publicationEvent(file))];
-const mixedTools = galleryItems("tool-types", false).filter(item => item.kind === "event" && item.event.event_id.startsWith("types-")
-  && !["types-edit-only", "types-edit-a", "types-edit-b", "types-end"].includes(item.event.event_id));
-const summaryTools = detailToolItems();
-const summaries = galleryItems("summaries", false);
+const toolPath = "pwa/src/components/pwa/tool-card.tsx";
+const editPatch = `--- a/${toolPath}\n+++ b/${toolPath}\n@@ -18,2 +18,3 @@\n-// 只有修改用文件外形\n+// 只有修改用文件外形，内含 ± 与增删行数呼应\n+// 读取用眼睛、写入用铅笔\n const TOOL_TYPE_ICONS = {};`;
+const mixedTools = [
+  assistantText("五类工具各一次，展开过程组查看类型图标。"),
+  toolResult("read", { path: toolPath, offset: 53, limit: 40 }, "export function ToolCard() {\n  return <button>Read file</button>;\n}\n"),
+  toolResult("bash", { command: "pnpm typecheck" }, "仅本页演示：命令没有实际执行。\n" + "检查模块与类型…\n".repeat(80) + "类型检查完成。"),
+  toolResult("grep", { pattern: "TOOL_TYPE_ICONS", path: "pwa/src" }, `${toolPath}:16: export const TOOL_TYPE_ICONS = {\npwa/src/components/pwa/tool-reader.tsx:7: import { TOOL_TYPE_ICONS } from "./tool-card";`),
+  toolResult("edit", { path: toolPath }, `Successfully replaced 1 block(s) in ${toolPath}.`, { patch: editPatch }),
+  toolResult("write", { path: "docs/notes.md", content: readerDocument }, "Successfully wrote to docs/notes.md"),
+  timelineItem({ ...readerEventBase, event_id: "types-run-end", kind: "run_end", status: "complete" }),
+].map(item => {
+  // 保留这组截图原有的 08:00 完成时间（Asia/Shanghai）。
+  if (item.kind !== "event") return item;
+  return timelineItem({ ...item.event, timestamp: item.event.kind === "run_end" ? 1000 : 1 });
+});
+const summaries = [
+  timelineItem({ ...readerEventBase, event_id: "compact", kind: "compaction", truncated: false, payload: { summary: "## 上下文摘要\n\n保留当前目标、草稿与阅读上下文。" } }),
+  timelineItem({ ...readerEventBase, event_id: "branch", kind: "branch_summary", truncated: false, payload: { summary: "## 分支摘要\n\n此分支使用内存中的演示数据。" } }),
+  timelineItem({ ...readerEventBase, event_id: "provider", kind: "provider_error", description: "503: Service Unavailable", provider: "pm", model: "example-model", retry_count: 2 }),
+];
 const documentItems = [assistantText("我把导航的检查步骤、运行命令和回归观察整理成了文档。"),
   toolResult("write", { path: "docs/navigation-checklist.md", content: verificationGuide }, "Successfully wrote to docs/navigation-checklist.md")];
 

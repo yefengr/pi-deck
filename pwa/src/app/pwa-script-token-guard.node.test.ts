@@ -12,8 +12,8 @@ import { DESKTOP_LAYOUT_QUERY, MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-que
 
 const SOURCE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const THEME = readFileSync(new URL("./pwa-theme.css", import.meta.url), "utf8");
-/** 开发展厅与测试夹具不属于产品界面。 */
-const EXCLUDED_DIRECTORIES = new Set(["dev", "test"]);
+/** 测试夹具不属于产品界面。 */
+const EXCLUDED_DIRECTORIES = new Set(["test"]);
 const VIEWPORT_QUERIES_FILE = "lib/ui/viewport-queries.ts";
 /** 动效时长与曲线只经这两个文件的公共函数读取计算样式（DESIGN「动效」）。 */
 const MOTION_READER_FILES = new Set(["lib/ui/motion-duration.ts", "lib/ui/motion.ts"]);

@@ -51,6 +51,41 @@ function rows(): HTMLElement[] {
 beforeEach(() => { setLanguagePreference("en"); markdownProbe.parse.mockClear(); copyProbe.render.mockClear(); });
 afterEach(() => { setLanguagePreference("system"); });
 
+const code = 'const panel = { connected: false };\nconsole.log(panel);';
+async function renderCodeCopy() {
+  const screen = await renderPwa(<MarkdownContent text={`\`\`\`ts\n${code}\n\`\`\``} />);
+  return screen.getByRole("button", { name: "Copy code", exact: true });
+}
+
+test("code copy waits for confirmation and clears success on a rejected write", async () => {
+  const copy = await renderCodeCopy();
+  let finish!: () => void;
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  try {
+    await copy.click();
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(code);
+    expect(copy.element().querySelector("[data-copied]")).toBeNull();
+    finish();
+    await expect.poll(() => copy.element().querySelector("[data-copied]")).not.toBeNull();
+    clipboard.mockRejectedValueOnce(new Error("Denied"));
+    await copy.click();
+    await expect.poll(() => document.querySelector(".pwa-copy-error")).not.toBeNull();
+    expect(copy.element().querySelector("[data-copied]")).toBeNull();
+  } finally { clipboard.mockRestore(); }
+});
+
+test("code copy feedback matches the native clipboard outcome", async () => {
+  const copy = await renderCodeCopy();
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText");
+  try {
+    await copy.click();
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(code);
+    const succeeded = await clipboard.mock.results[0].value.then(() => true, () => false);
+    await expect.poll(() => copy.element().querySelector("[data-copied]") !== null).toBe(succeeded);
+    if (!succeeded) await expect.poll(() => document.querySelector(".pwa-copy-error")).not.toBeNull();
+  } finally { clipboard.mockRestore(); }
+});
+
 test("advancing the tail parses one markdown message and keeps the others mounted", async () => {
   const screen = await renderPwa(<Transcript tail="Streaming tail" />);
   await expect.poll(() => rows().length).toBe(paragraphs.length + 1);

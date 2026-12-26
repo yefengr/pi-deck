@@ -11,9 +11,6 @@ export const DEFAULT_TEXT_SIZE_PREFERENCE: PwaTextSizePreference = "system";
 
 const TEXT_SIZES: readonly PwaTextSize[] = ["standard", "large", "xlarge"];
 
-/** 开发展厅使用受控字号，不继承正式应用的持久化偏好。 */
-const REVIEW_ONLY_PATHS = new Set(["/app/ui-states"]);
-
 /**
  * WebKit 的系统正文字体关键字：字号随 iOS「文字大小」设置变化（默认 17px）。
  * 其他浏览器不识别该值，按不支持处理，`system` 偏好回退标准档。
@@ -119,7 +116,7 @@ export function setTextSize(preference: PwaTextSizePreference): void {
   publish(next);
 }
 
-/** 只改当前页面的档位、不写存储：开发展厅用它让实际字号与内存中的选择保持同一份。 */
+/** 截图场景只改当前页面的字号，不写存储。 */
 export function previewTextSize(preference: PwaTextSizePreference): void {
   publish(isPwaTextSizePreference(preference) ? preference : DEFAULT_TEXT_SIZE_PREFERENCE);
 }
@@ -129,10 +126,6 @@ export function subscribeTextSize(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
-}
-
-export function shouldRestoreTextSize(pathname: string): boolean {
-  return !REVIEW_ONLY_PATHS.has(pathname);
 }
 
 /** 在 React 渲染前恢复偏好，避免首屏先按标准档排版再跳变。 */

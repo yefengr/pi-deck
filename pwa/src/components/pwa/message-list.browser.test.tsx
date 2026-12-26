@@ -1553,6 +1553,26 @@ test("reports the bottom with one-pixel rounding tolerance without treating bott
   } finally { await screen.unmount(); }
 });
 
+test("checking an unknown delivery and retrying a failure target only their own messages", async () => {
+  const failed: TimelinePending = { ...unknownPending, id: "failed", requestId: "failed", clientRequestId: "second", text: "Second message",
+    delivery: "failed", deliveryFailure: { code: "transport_unavailable", retryable: true } };
+  const onCheckStatus = vi.fn();
+  const onRetryFailed = vi.fn();
+  const { screen, update } = await liveList([unknownPending, failed], { onCheckStatus, onRetryFailed });
+  const check = screen.getByRole("button", { name: "Check status" });
+  const retry = screen.getByRole("button", { name: "Retry send" });
+  await check.click();
+  expect(onCheckStatus).toHaveBeenCalledExactlyOnceWith(unknownPending.clientRequestId);
+  expect(onRetryFailed).not.toHaveBeenCalled();
+  const sending = { ...unknownPending, delivery: "pending" } as const;
+  await update([sending, failed]);
+  await expect.element(check).not.toBeInTheDocument();
+  await retry.click();
+  expect(onRetryFailed).toHaveBeenCalledExactlyOnceWith(failed.clientRequestId);
+  await update([sending, { ...failed, delivery: "pending", deliveryFailure: undefined }]);
+  await expect.element(retry).not.toBeInTheDocument();
+});
+
 test("message list keeps a body-height group head and other 44px touch targets", async () => {
   await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   expect(matchMedia("(any-pointer: coarse)").matches).toBe(true);
@@ -1629,6 +1649,16 @@ test("keeps inline code and tool names in neutral text while links keep the acce
     expect(getComputedStyle(document.querySelector(".pwa-markdown a")!).color).toBe(accent);
     expect(getComputedStyle(document.querySelector(".pwa-tool-action-copy strong")!).color).toBe(ink);
   } finally { await screen.unmount(); }
+});
+
+test("collapsed process heads distinguish mixed tools from edits and expansion keeps the diff counts", async () => {
+  const edit = (id: string) => eventItem({ ...toolEvent, tool: "edit", tool_call_id: id, event_id: id, args: { path: "notes.md" },
+    result: { details: { patch: "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1,2 @@\n-old\n+new\n+added" } } });
+  await renderMessageList([eventItem(toolEvent), edit("first"), eventItem({ ...assistantEvent, blocks: [{ type: "text", text: "Next" }] }), edit("second"), edit("third"), runEndItem()]);
+  expect(groupButton().querySelector(".pwa-process-status-slot svg")).toHaveClass("lucide-list-tree");
+  expect(groupButton(1).querySelector(".pwa-process-status-slot svg")).toHaveClass("lucide-file-diff");
+  await userEvent.click(groupButton());
+  await expect.poll(() => document.querySelector(".pwa-tool-diff")?.textContent).toBe("+2−1");
 });
 
 test("groups adjacent tools of one turn including failures, and marks the failure on the group", async () => {

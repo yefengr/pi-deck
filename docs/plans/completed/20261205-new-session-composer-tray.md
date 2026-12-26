@@ -156,7 +156,7 @@ flowchart LR
 - [`pwa/src/components/pwa/message-composer.tsx`](../../../pwa/src/components/pwa/message-composer.tsx) / [`composer-command-menu.tsx`](../../../pwa/src/components/pwa/composer-command-menu.tsx) / `composer-menu-position.ts`：`queuedMessages` 泛化为 `topTray`、统一 5 浮层互斥与退出回调失效机制、测量真实顶托盘上沿锚点、`hideBuiltins` 与加载/失败/截断/模型续页 UI；
 - [`pwa/src/components/pwa/chat-workspace.css`](../../../pwa/src/components/pwa/chat-workspace.css) & [`pwa-style-guard.node.test.ts`](../../../pwa/src/app/pwa-style-guard.node.test.ts)：新增 `.pwa-chat-target-tray-slot` / `.pwa-chat-target-tray`，清理废弃 `.pwa-chat-target` 规则并**同步更新样式守卫**；
 - [`pwa/src/components/pwa/pwa-app.tsx`](../../../pwa/src/components/pwa/pwa-app.tsx)：区分初始自动选设备与显式锁定无项目设备、切到单一新会话草稿键并实现存量旧稿取回规则、新增冷草稿附件与锁门禁整批原子移交；
-- 同步中英文文案、演示台 [`ui-state-main.tsx`](../../../pwa/src/dev/ui-state-main.tsx)、[`docs/DESIGN.md`](../../DESIGN.md)、组件单测、**真实 Host E2E [`device-console.spec.ts`](../../../pwa/e2e/host/device-console.spec.ts)（迁移双 Host 投递、移动端项目分页与 Escape 回焦断言）及 [`fixture.ts`](../../../pwa/e2e/host/fixture.ts)（保留/同步共用 `chat-first-input` / `chat-first-send` 定位，确保 PR 1 通过整套 `verify-macos.sh`）**与受影响截图。
+- 同步中英文文案、当时的演示台 `ui-state-main.tsx`（已移除）、[`docs/DESIGN.md`](../../DESIGN.md)、组件单测、**真实 Host E2E [`device-console.spec.ts`](../../../pwa/e2e/host/device-console.spec.ts)（迁移双 Host 投递、移动端项目分页与 Escape 回焦断言）及 [`fixture.ts`](../../../pwa/e2e/host/fixture.ts)（保留/同步共用 `chat-first-input` / `chat-first-send` 定位，确保 PR 1 通过整套 `verify-macos.sh`）**与受影响截图。
 
 ### PR 2（Protocol + Host：Control v1 只读冷路径 + 真实字节预算）
 - [`packages/protocol/src/control/schema.ts`](../../../packages/protocol/src/control/schema.ts) & `codec.ts`：新增 Control 投影 schema 与 3 个只读请求（不改 Session v2 原 schema），补齐多字节/转义/完整 `relayToOwner` 64 KiB 边界单测；

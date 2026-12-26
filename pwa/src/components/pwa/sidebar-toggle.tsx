@@ -4,7 +4,7 @@ import { PanelLeft } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { shortcutLabel } from "@/lib/pwa/keyboard-shortcuts";
 
-/** 桌面侧栏收展入口：正式工作区与开发展厅共用，位置由 `.pwa-sidebar-toggle` 样式按收展状态决定。 */
+/** 桌面侧栏收展入口：位置由 `.pwa-sidebar-toggle` 样式按收展状态决定。 */
 export function SidebarToggle({ collapsed, onToggle, ref }: { collapsed: boolean; onToggle: () => void; ref?: Ref<HTMLButtonElement> }) {
   const { t } = useI18n();
   const label = collapsed ? t.navigation.expandSidebar : t.navigation.collapseSidebar;

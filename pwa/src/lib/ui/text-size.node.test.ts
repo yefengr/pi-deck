@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { DEFAULT_TEXT_SIZE, TEXT_SIZE_STORAGE_KEY, isPwaTextSize, resolveTextSize, resolveTextSizePreference, shouldRestoreTextSize, textSizeForSystemBody } from "./text-size";
+import { DEFAULT_TEXT_SIZE, TEXT_SIZE_STORAGE_KEY, isPwaTextSize, resolveTextSize, resolveTextSizePreference, textSizeForSystemBody } from "./text-size";
 
 describe("text size preference", () => {
   test("accepts only the three supported tiers", () => {
@@ -39,15 +39,6 @@ describe("text size preference", () => {
     expect(isPwaTextSize("large")).toBe(true);
     expect(isPwaTextSize("small")).toBe(false);
     expect(isPwaTextSize(null)).toBe(false);
-  });
-
-  test("keeps review-only pages on their controlled text size", () => {
-    expect(shouldRestoreTextSize("")).toBe(true);
-    expect(shouldRestoreTextSize("/app")).toBe(true);
-    expect(shouldRestoreTextSize("/app/settings")).toBe(true);
-    // 已删除的历史评审页地址按正式应用处理，恢复持久化字号。
-    expect(shouldRestoreTextSize("/app/ui-review")).toBe(true);
-    expect(shouldRestoreTextSize("/app/ui-states")).toBe(false);
   });
 });
 

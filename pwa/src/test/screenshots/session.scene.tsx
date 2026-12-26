@@ -1,7 +1,7 @@
 import { expect } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createDemoImage } from "./shared/demo-data";
-import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
+import { readerDocument } from "./shared/reader-assets";
 import { getMessages } from "@/lib/i18n";
 import { captureScene, sceneTest, type SceneLayout } from "./scenes";
 import {
@@ -1177,7 +1177,7 @@ for (const layout of [DESKTOP, MOBILE] as const) sceneTest(layout, "previews att
   const samples = Array.from({ length: 16_000 }, (_, index) => `example-${index + 1},${2000 + index}`).join("\n");
   pasteAttachments(
     new File([`request_id,duration_ms\n${samples}\n`], "延迟样本.csv", { type: "text/csv" }),
-    new File([GALLERY_DOCUMENT], "交互回归说明.md", { type: "text/markdown" }),
+    new File([readerDocument], "交互回归说明.md", { type: "text/markdown" }),
   );
   await expect.element(page.getByRole("group", { name: "交互回归说明.md", exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "发送消息", exact: true })).toBeEnabled();
@@ -1236,7 +1236,7 @@ sceneTest(MOBILE, "offers to retry an attachment rejected for insufficient disk 
   const { attachments } = getMessages();
   await expect.element(page.getByRole("button", { name: attachments.add, exact: true })).toBeEnabled();
   await input().fill(draft);
-  pasteAttachments(new File([GALLERY_DOCUMENT], fileName, { type: "text/markdown" }));
+  pasteAttachments(new File([readerDocument], fileName, { type: "text/markdown" }));
   await expect.element(page.getByRole("group", { name: fileName, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   const { upload, begin } = await requestAttachmentBegin(channel);

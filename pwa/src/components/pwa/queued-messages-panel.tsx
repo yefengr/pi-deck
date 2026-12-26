@@ -9,8 +9,8 @@ import { isQueuedMessage } from "@/lib/pwa/queued-message-display";
 
 export { isQueuedMessage };
 
-/** 排队区单行的展示状态：只由 pending 字段推导，正式排队区与开发展厅共用，保证两处显示一致。 */
-export function queuedMessageView(item: TimelinePending, q: Messages["queued"]): QueuedMessageView {
+/** 排队区单行的展示状态只由 pending 字段推导。 */
+function queuedMessageView(item: TimelinePending, q: Messages["queued"]): QueuedMessageView {
   const status = item.insertionStatus === "unconfirmed" ? q.unconfirmed
     : item.insertionStatus === "waiting" ? q.inserting
       : item.delivery === "unknown_delivery" ? q.waitingReconnect

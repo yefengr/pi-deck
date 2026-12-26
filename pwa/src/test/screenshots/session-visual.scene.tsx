@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
-import { GALLERY_DOCUMENT } from "@/dev/ui-state-fixtures";
+import { readerDocument } from "./shared/reader-assets";
 import { getMessages } from "@/lib/i18n";
 import { timelineActionHeight } from "@/test/browser/button-height";
 import { touch, touchOrigin } from "@/test/browser/swipe";
@@ -239,7 +239,7 @@ sceneTest("desktop", "深色大字号会话里的图片和文档草稿都有移�
   const input = page.getByPlaceholder(getMessages().composer.placeholder);
   const data = new DataTransfer();
   data.items.add(new File([bytes], image, { type: "image/png" }));
-  data.items.add(new File([GALLERY_DOCUMENT], notes, { type: "text/markdown" }));
+  data.items.add(new File([readerDocument], notes, { type: "text/markdown" }));
   await input.fill("请对照截图和说明检查回归。");
   input.element().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
   await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-attachment-tile-image")?.naturalWidth ?? 0).toBeGreaterThan(0);
