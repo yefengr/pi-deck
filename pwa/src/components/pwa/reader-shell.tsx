@@ -108,8 +108,16 @@ export function ReaderShell({ opened, onClose, onExitTransitionEnd, onEnterTrans
     return () => document.removeEventListener("keydown", escape);
   }, [opened, surface, dock, close]);
   const file = className === "pwa-file-reader";
+  const restoreCloseFocus = useRef(false);
+  const attachClose = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    // Host 推翻图片提示时，关闭入口从右侧 X 换成左侧返回，不丢失当前焦点。
+    if (restoreCloseFocus.current && document.activeElement === document.body) button.focus({ preventScroll: true });
+    restoreCloseFocus.current = false;
+    return () => { restoreCloseFocus.current = document.activeElement === button; };
+  }, []);
   const controls = <>{actions}
-    {mobile && !lightbox ? null : <ActionIcon className="pwa-icon-button pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={close}><X size={20} /></ActionIcon>}
+    {mobile && !lightbox ? null : <ActionIcon ref={file ? attachClose : undefined} className="pwa-icon-button pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={close}><X size={20} /></ActionIcon>}
   </>;
   const props = {
     "aria-labelledby": heading, "aria-describedby": describedBy, inert: covered || undefined,
@@ -129,7 +137,7 @@ export function ReaderShell({ opened, onClose, onExitTransitionEnd, onEnterTrans
     </Drawer.Root>}
     {opened || surface ? createPortal(<>
       <header className={`pwa-topbar pwa-tool-reader-header${file ? " pwa-file-reader-header" : ""}`}>
-        {mobile && !lightbox ? <ActionIcon className="pwa-icon-button pwa-topbar-back pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={close}><ChevronLeft size={20} /></ActionIcon> : null}
+        {mobile && !lightbox ? <ActionIcon ref={file ? attachClose : undefined} className="pwa-icon-button pwa-topbar-back pwa-tool-reader-close" aria-label={closeLabel} title={closeLabel} onClick={close}><ChevronLeft size={20} /></ActionIcon> : null}
         <h2 id={heading} className="pwa-tool-reader-title" tabIndex={-1} title={title} aria-label={title}>{titleNode ?? title}</h2>
         {file ? controls : <div className="pwa-tool-reader-actions">{controls}</div>}
       </header>

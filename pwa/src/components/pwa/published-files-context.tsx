@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { FilePreview } from "@pi-deck/protocol/session";
 import type { FileReferenceSource, FileSourceDescriptor } from "@/lib/pwa/file-source";
+import type { FileTransferConsumer, FileTransferIntent } from "@/lib/pwa/file-transfer";
 
 export type PublishedFileViewState = {
   phase: "idle" | "opening" | "manual" | "reading" | "ready" | "error";
@@ -18,12 +19,14 @@ export type PublishedFilesView = {
   readonly scopeToken: object;
   canFetch: boolean;
   active: boolean;
+  readonly activeKey?: string;
+  readonly activeIntent?: FileTransferIntent;
   getState: (id: string) => PublishedFileViewState | undefined;
-  open: (descriptor: FileSourceDescriptor, intent: "auto" | "view" | "download") => Promise<void>;
+  open: (descriptor: FileSourceDescriptor, intent: FileTransferIntent) => Promise<void>;
   retry?: (descriptor: FileSourceDescriptor, intent: "view" | "download") => Promise<void>;
   refreshReference?: (source: FileReferenceSource, intent: "view" | "download") => Promise<void>;
   touch?: (descriptor: FileSourceDescriptor) => void;
-  cancel: () => void;
+  cancel: (key?: string, consumer?: FileTransferConsumer) => void;
   pin: (id: string) => void;
   unpin: (id: string) => void;
   onReadingChange?: (reading: boolean) => void;

@@ -30,6 +30,26 @@ test("uses semantic rows regardless of tag or visual classes and ignores unmarke
   list.remove();
 });
 
+test("交付卡从视口顶端移到长回复之后时保持正在阅读的正文位置", () => {
+  const list = viewportList();
+  const card = document.createElement("article");
+  card.dataset.viewportRow = "file";
+  card.dataset.publicationId = "file";
+  const reply = document.createElement("article");
+  reply.dataset.viewportRow = "answer";
+  list.append(card, reply);
+  const imageBox = vi.spyOn(card, "getBoundingClientRect").mockReturnValue(rect(41, 101));
+  const textBox = vi.spyOn(reply, "getBoundingClientRect").mockReturnValue(rect(109, 909));
+  const anchor = captureTimelineViewportAnchor(list)!;
+  expect(anchor.rowElement).toBe(card);
+  list.append(card);
+  textBox.mockReturnValue(rect(41, 841));
+  imageBox.mockReturnValue(rect(849, 909));
+  expect(restoreTimelineViewportAnchor(list, anchor)).toBe(true);
+  expect(list.scrollTop).toBe(32);
+  list.remove();
+});
+
 test("does not reuse a DOM node whose semantic row identity changed", () => {
   const list = viewportList();
   const row = document.createElement("article");

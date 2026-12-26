@@ -1,11 +1,12 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { ActionIcon, Button } from "@mantine/core";
-import { Minus, Plus, RotateCcw } from "lucide-react";
+import { LoaderCircle, Minus, Plus, RotateCcw } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { doubleTapImage, IMAGE_DOUBLE_TAP_MS, IMAGE_DOUBLE_TAP_RADIUS_PX, IMAGE_MAX_ZOOM, IMAGE_PULL_DISMISS_PX, IMAGE_RESET, IMAGE_TAP_SLOP_PX, imageGesture, pullScale, zoomImage, type ImagePoint, type ImageTransform } from "./published-image-gesture";
 import { beginSwipe, finishSwipe, IDLE_SWIPE, moveSwipe, projectedStop, trackedDistance, type SwipeState } from "./swipe-gesture";
 import { pwaContentEasing, pwaMotionShiftDisabled, usePwaMotionDuration } from "./use-pwa-motion";
-import { usePublishedImageMotion } from "./published-image-motion";
+import { publishedImageBounds, usePublishedImageMotion } from "./published-image-motion";
+import "./file-reference-wait.css";
 
 const swipePoint = (event: PointerEvent<HTMLDivElement>) => ({ pointerId: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp });
 const imageTransform = (value: ImageTransform) => `translate(${value.x}px, ${value.y}px) scale(${value.scale})`;
@@ -23,10 +24,24 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
   const [transform, setTransform] = useState<ImageTransform>({ ...IMAGE_RESET });
   // 未缩放时下拉的位移；与缩放平移分开保存，关闭时图片从下拉后的位置回到来源缩略图。
   const [pull, setPull] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const pointers = useRef(new Map<number, ImagePoint>());
   const [image, setImage] = useState<HTMLImageElement | null>(null);
-  usePublishedImageMotion({ image, source, root: surface, url, opened, instant, zoomed: transform.scale !== 1 || transform.x !== 0 || transform.y !== 0, allowEnter, enterDuration, exitDuration });
+  const attach = useCallback((node: HTMLImageElement | null) => {
+    setImage(node);
+    const thumbnail = source?.querySelector("img") ?? null;
+    // 已在屏幕上绘制的同一缩略图可同步交接，保留首帧的几何过渡。
+    if (node?.complete && node.naturalWidth > 0 && (typeof node.decode !== "function"
+      || thumbnail?.currentSrc === node.currentSrc && publishedImageBounds(thumbnail))) setStatus("ready");
+  }, [source]);
+  useLayoutEffect(() => {
+    if (!image || status !== "loading" || typeof image.decode !== "function") return;
+    let current = true;
+    void image.decode().then(() => { if (current) setStatus("ready"); }, () => { if (current) setStatus("error"); });
+    return () => { current = false; };
+  }, [image, status]);
+  const ready = status === "ready";
+  usePublishedImageMotion({ image: ready ? image : null, source, root: surface, url, opened, instant, zoomed: transform.scale !== 1 || transform.x !== 0 || transform.y !== 0, allowEnter, enterDuration, exitDuration });
   const transformRef = useRef(transform);
   const updateTransform = (value: ImageTransform) => { transformRef.current = value; setTransform(value); };
   const zoomDuration = usePwaMotionDuration("--pwa-duration-image-zoom");
@@ -63,7 +78,7 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
     if (from > 0 && image) image.animate([{ translate: `0 ${from}px`, scale: pullScale(from, stageHeight()) }, { translate: "0 0", scale: 1 }], { duration: exitDuration, easing: pwaContentEasing(image) });
   };
   const down = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (!ready || !opened || event.pointerType === "mouse" && event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.current.size > 1) freezeZoom();
@@ -71,7 +86,7 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
     const single = pointers.current.size === 1;
     tapRef.current.down = single ? { x: event.clientX, y: event.clientY, time: event.timeStamp, id: event.pointerId } : null;
     const current = transformRef.current;
-    if (single && current.scale === 1 && current.x === 0 && current.y === 0 && !failed) {
+    if (single && current.scale === 1 && current.x === 0 && current.y === 0) {
       pullRef.current = { state: beginSwipe(IDLE_SWIPE, swipePoint(event), "down", event.pointerType, event.isPrimary), follow: false, distance: 0 };
     } else if (pullRef.current.state.phase !== "idle") settlePull(pullRef.current.distance);
   };
@@ -122,7 +137,7 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
     }
     const start = tapRef.current.down;
     tapRef.current.down = null;
-    if (!released || !start || start.id !== event.pointerId || failed) return;
+    if (!released || !start || start.id !== event.pointerId || !ready) return;
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > IMAGE_TAP_SLOP_PX || event.timeStamp - start.time > IMAGE_DOUBLE_TAP_MS) { tapRef.current.last = null; return; }
     const bounds = image?.getBoundingClientRect();
     if (lightbox && bounds && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) {
@@ -139,13 +154,17 @@ export function PublishedImage({ url, name, onRetry, canRetry, source, surface =
   const imageRadius = imageRadiusFor(transform.scale);
   const pulled = pull > 0 ? { translate: `0 ${pull}px`, scale: pullScale(pull, stageHeight()) } : null;
   return <>
-    <div className="pwa-file-image-stage" data-swipe-ignore data-image-pull={pulled ? "" : undefined} onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}>
-      {failed ? <div role="alert"><p className="pwa-published-error">{t.files.decodeError}</p><Button variant="transparent" disabled={!canRetry} onClick={onRetry}>{t.common.retry}</Button></div> : <img ref={setImage} src={url} alt={name} draggable={false} onError={() => setFailed(true)} style={{ borderRadius: imageRadius, transform: imageTransform(transform), ...pulled }} />}
+    <div className="pwa-file-image-stage" data-swipe-ignore data-image-ready={ready || undefined} data-image-pull={pulled ? "" : undefined} onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}>
+      <img ref={attach} src={url} alt={name} draggable={false} onError={() => setStatus("error")}
+        onLoad={event => { if (typeof event.currentTarget.decode !== "function") setStatus("ready"); }}
+        style={{ borderRadius: imageRadius, transform: imageTransform(transform), ...pulled }} />
+      {status === "error" ? <div className="pwa-file-image-status"><p className="pwa-published-error" role="alert">{t.files.decodeError}</p><Button variant="transparent" disabled={!canRetry} onClick={onRetry}>{t.common.retry}</Button></div>
+        : !ready ? <div className="pwa-file-feedback pwa-file-image-status" role="status"><span><LoaderCircle className="pwa-spin" size={16} aria-hidden="true" />{t.files.fetching}</span></div> : null}
     </div>
-    <div className="pwa-file-zoom">
-      <ActionIcon variant="subtle" aria-label={t.files.zoomOut} onClick={() => glideTo(zoomImage(transformRef.current, transformRef.current.scale / 1.5), zoomDuration)}><Minus size={20} /></ActionIcon>
-      <Button variant="transparent" leftSection={<RotateCcw size={16} />} onClick={() => glideTo({ ...IMAGE_RESET }, zoomDuration)} aria-label={t.files.resetZoom}>{Math.round(transform.scale * 100)}%</Button>
-      <ActionIcon variant="subtle" aria-label={t.files.zoomIn} onClick={() => glideTo(zoomImage(transformRef.current, transformRef.current.scale * 1.5), zoomDuration)}><Plus size={20} /></ActionIcon>
-    </div>
+    {status !== "loading" ? <div className="pwa-file-zoom">
+      <ActionIcon variant="subtle" disabled={!ready} aria-label={t.files.zoomOut} onClick={() => glideTo(zoomImage(transformRef.current, transformRef.current.scale / 1.5), zoomDuration)}><Minus size={20} /></ActionIcon>
+      <Button variant="transparent" disabled={!ready} leftSection={<RotateCcw size={16} />} onClick={() => glideTo({ ...IMAGE_RESET }, zoomDuration)} aria-label={t.files.resetZoom}>{Math.round(transform.scale * 100)}%</Button>
+      <ActionIcon variant="subtle" disabled={!ready} aria-label={t.files.zoomIn} onClick={() => glideTo(zoomImage(transformRef.current, transformRef.current.scale * 1.5), zoomDuration)}><Plus size={20} /></ActionIcon>
+    </div> : null}
   </>;
 }

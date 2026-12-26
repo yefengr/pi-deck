@@ -242,8 +242,8 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
     refreshReference: async (file, intent) => {
       const id = fileKey(file);
       const { event_id } = file.reference;
-      if (event_id === "loading") {
-        files.set(id, { phase: "opening", receivedBytes: 0 });
+      if (event_id === "loading" || event_id === "metadata" || event_id === "image-loading") {
+        files.set(id, event_id === "loading" ? { phase: "reading", preview: { kind: "text" }, receivedBytes: 0 } : { phase: "opening", receivedBytes: 0 });
         setFiles(new Map(files));
         return new Promise<void>(() => {});
       }
@@ -263,6 +263,14 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
       setFiles(new Map(files));
     },
     open: async (file, intent) => {
+      if (intent === "download" && "publication_id" in file) {
+        const failed = file.publication_id === "missing-archive";
+        files.set(file.publication_id, failed ? { phase: "error", receivedBytes: 0, error: "not_available" }
+          : { phase: "reading", receivedBytes: file.byte_length / 2, byteLength: file.byte_length });
+        setFiles(new Map(files));
+        if (!failed) return new Promise<void>(() => {});
+        return;
+      }
       // 已发送附件只在点击后取得现成内存内容，模拟原件状态交接，不下载任何文件。
       if (intent !== "view" || !("attachment_id" in file)) return;
       const source = files.get(file.mime_type.startsWith("image/") ? publishedImage.publication_id : publishedMarkdown.publication_id);

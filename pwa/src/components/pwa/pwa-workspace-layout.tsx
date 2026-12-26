@@ -11,6 +11,7 @@ import { usePageTransition } from "@/components/pwa/use-page-transition";
 import { useSidebarWidth } from "./use-sidebar-width";
 import { useReaderWidth } from "./use-reader-width";
 import { ReaderLayoutContext, type ReaderPresence } from "./reader-layout";
+import { FileReferenceWaitContext } from "./file-reference-wait";
 import { useMainNoticesSpace } from "./use-main-notices-space";
 import { SIDEBAR_MIN_WIDTH, SIDEBAR_OUTER_GAP } from "@/lib/ui/sidebar-width";
 import { READER_MIN_WIDTH, SPLIT_CHAT_MIN_WIDTH } from "@/lib/ui/reader-width";
@@ -96,6 +97,7 @@ export function PwaWorkspaceLayout({
   const canResize = !settingsRoute.open && !transitioning;
   const sidebarWidth = useSidebarWidth(rootRef, !sidebarCollapsed && canResize, chatMode);
   const [readerActive, setReaderActive] = useState<ReaderPresence>(false);
+  const [referenceWaiting, setReferenceWaiting] = useState(false);
   const [readerTarget, setReaderTarget] = useState<HTMLDivElement | null>(null);
   const leftWidth = sidebarCollapsed ? 0 : sidebarWidth.width + (chatMode ? 0 : SIDEBAR_OUTER_GAP);
   const readerWidth = useReaderWidth(sidebarWidth.space, leftWidth, readerActive === true, canResize);
@@ -148,12 +150,13 @@ export function PwaWorkspaceLayout({
     if (!cancelPendingStatus()) setStatusOpen(false);
   }, [cancelPendingStatus]);
   const requestSettings = useCallback((origin: SettingsOrigin) => {
+    if (referenceWaiting) return;
     if (!statusMounted) { onOpenSettings(origin); return; }
     closeBackgroundOverlay(() => {
       pendingSettingsRef.current = origin;
       closeStatus();
     });
-  }, [statusMounted, onOpenSettings, closeBackgroundOverlay, closeStatus]);
+  }, [referenceWaiting, statusMounted, onOpenSettings, closeBackgroundOverlay, closeStatus]);
   useSessionStatusSpace(mainElement, !chatMode && !readerSplit && Boolean(desktopStatus));
   const openStatus = useCallback(() => {
     if (!canPresentStatus()) return;
@@ -170,7 +173,7 @@ export function PwaWorkspaceLayout({
   const readable = hasStatusContent(sessionStatus, quota);
   const inDrawer = allowWideStatusDrawer || useStatusDrawer;
   const showStatusEntry = readable && inDrawer;
-  useLayoutEffect(() => { statusAllowed.current = showStatusEntry && !settingsRoute.open && !transitioning; }, [showStatusEntry, settingsRoute.open, transitioning]);
+  useLayoutEffect(() => { statusAllowed.current = showStatusEntry && !settingsRoute.open && !transitioning && !referenceWaiting; }, [showStatusEntry, settingsRoute.open, transitioning, referenceWaiting]);
 
   // 慢读仅延续同一目标已打开的展示，不据此重新订阅或开放入口。
   const [lastOpen, setLastOpen] = useState<{ owner: string; status: SessionStatusProps; rows: ProviderQuotaView["rows"] }>();
@@ -204,16 +207,16 @@ export function PwaWorkspaceLayout({
     mainElement.addEventListener("pointerdown", down, true);
     return () => mainElement.removeEventListener("pointerdown", down, true);
   }, [mainElement]);
-  useSwipe(mainElement, { direction: "left", enabled: showStatusEntry && !settingsRoute.open && !transitioning && (!statusOpen || statusDrag.gesture === "dragging"), onSwipe: () => { if (!statusBlockedRef.current) presentStatus(); }, canSwipe: () => !statusBlockedRef.current && (!sheetOpen || Boolean(rootRef.current?.querySelector('.pwa-session-sheet[data-swipe-drag]'))) && statusDrag.canSwipe(), drag: statusDrag.drag });
+  useSwipe(mainElement, { direction: "left", enabled: showStatusEntry && !referenceWaiting && !settingsRoute.open && !transitioning && (!statusOpen || statusDrag.gesture === "dragging"), onSwipe: () => { if (!statusBlockedRef.current) presentStatus(); }, canSwipe: () => !statusBlockedRef.current && (!sheetOpen || Boolean(rootRef.current?.querySelector('.pwa-session-sheet[data-swipe-drag]'))) && statusDrag.canSwipe(), drag: statusDrag.drag });
   useLayoutEffect(() => {
     if (settingsRoute.open || !showStatusEntry || transitioning || sheetOpen) cancelPendingStatus();
   }, [settingsRoute.open, showStatusEntry, transitioning, sheetOpen, cancelPendingStatus]);
   const openNavigation = useCallback((origin: HTMLElement | null) => {
-    if (statusMounted) return;
+    if (statusMounted || referenceWaiting) return;
     setSheetFocusOrigin(origin);
     setSheetMounted(true);
     setSheetOpen(true);
-  }, [statusMounted]);
+  }, [statusMounted, referenceWaiting]);
   const presentFrameRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (presentFrameRef.current !== null) cancelAnimationFrame(presentFrameRef.current);
@@ -223,7 +226,7 @@ export function PwaWorkspaceLayout({
    * 因此未挂载时先同步挂载收起态，下一帧再打开；跟手拖动需要同步打开，仍直接调用 openNavigation。
    */
   const presentNavigation = useCallback((origin: HTMLElement | null) => {
-    if (statusMounted || presentFrameRef.current !== null) return;
+    if (statusMounted || referenceWaiting || presentFrameRef.current !== null) return;
     if (sheetMountedRef.current) {
       openNavigation(origin);
       return;
@@ -237,7 +240,7 @@ export function PwaWorkspaceLayout({
       // 等待的一帧内已切到桌面布局则放弃；收起态实例保留，下次打开直接过渡。
       if (window.matchMedia(MOBILE_LAYOUT_QUERY).matches) setSheetOpen(true);
     });
-  }, [openNavigation, statusMounted]);
+  }, [openNavigation, statusMounted, referenceWaiting]);
   const navigationDrag = useNavigationDrag({ rootRef, mainElement, sheetOpen, setSheetOpen, openNavigation });
   const releaseNavigationDrag = navigationDrag.onExitTransitionEnd;
   const onNavigationExitTransitionEnd = useCallback(() => {
@@ -251,7 +254,7 @@ export function PwaWorkspaceLayout({
   useSwipe(mainElement, {
     direction: "right",
     // 只豁免本次拖动自己设置的 sheetOpen；设置页、转场等其余门禁照常生效。
-    enabled: (!statusMounted || statusDrag.gesture === "dragging") && !settingsRoute.open && !transitioning && (!sheetOpen || navigationDrag.gesture === "dragging"),
+    enabled: !referenceWaiting && (!statusMounted || statusDrag.gesture === "dragging") && !settingsRoute.open && !transitioning && (!sheetOpen || navigationDrag.gesture === "dragging"),
     onSwipe: () => presentNavigation(mainElement?.querySelector<HTMLElement>(".pwa-session-trigger") ?? null),
     canSwipe: navigationDrag.canSwipe,
     drag: navigationDrag.drag,
@@ -403,7 +406,7 @@ export function PwaWorkspaceLayout({
     const handleShortcut = (event: KeyboardEvent) => {
       const root = rootRef.current;
       // 统一叠层门禁也包含非菜单语义的 Composer 内嵌面板。
-      if (!root || transitioning || workspaceDrag.dragging || !window.matchMedia(DESKTOP_LAYOUT_QUERY).matches
+      if (!root || referenceWaiting || transitioning || workspaceDrag.dragging || !window.matchMedia(DESKTOP_LAYOUT_QUERY).matches
         || isKeyboardInput(event.target) || hasKeyboardOverlay(root)) return;
       if (event.target instanceof Element && event.target !== document.body && !root.contains(event.target)) return;
       const action = workspaceShortcut(event);
@@ -415,8 +418,10 @@ export function PwaWorkspaceLayout({
     };
     document.addEventListener("keydown", handleShortcut);
     return () => document.removeEventListener("keydown", handleShortcut);
-  }, [requestSettings, settingsRoute.open, showShortcuts, toggleSidebar, transitioning, workspaceDrag.dragging]);
+  }, [referenceWaiting, requestSettings, settingsRoute.open, showShortcuts, toggleSidebar, transitioning, workspaceDrag.dragging]);
 
+  const referenceWaitBlocked = settingsRoute.open || transitioning || sheetMounted || statusMounted || shortcutsOpen;
+  const referenceWait = useMemo(() => ({ blocked: referenceWaitBlocked, setWaiting: setReferenceWaiting }), [referenceWaitBlocked]);
   const backLabel = settingsRoute.origin?.kind === "navigation" ? t.settings.backToNavigation : t.settings.backToWorkspace;
   const settingsView = settingsRoute.open ? "settings" : "workspace";
 
@@ -435,7 +440,7 @@ export function PwaWorkspaceLayout({
           {toast}
           {operationNotifications}
         </div>
-        <div className="pwa-workspace-body"><div className="pwa-workspace-column"><ReaderLayoutContext.Provider value={readerLayout}>{children}</ReaderLayoutContext.Provider></div></div>
+        <div className="pwa-workspace-body"><div className="pwa-workspace-column"><ReaderLayoutContext.Provider value={readerLayout}><FileReferenceWaitContext.Provider value={referenceWait}>{children}</FileReferenceWaitContext.Provider></ReaderLayoutContext.Provider></div></div>
         <SessionStatusCard status={desktopStatus} reserveEmpty={reserveEmptyStatus} motion={statusMotion} yielding={readerSplit} disclosure={statusDisclosure} quota={quota} onVisibleChange={setCardVisible} />
       </main>
       {readerSplit ? <div className="pwa-reader-resizer" role="separator" aria-label={t.navigation.resizeReader} aria-orientation="vertical" aria-controls="pwa-reader-dock" aria-valuemin={READER_MIN_WIDTH} aria-valuemax={readerWidth.cap} aria-valuenow={readerWidth.width} tabIndex={readerWidth.enabled ? 0 : -1} data-resizable={readerWidth.enabled || undefined} onPointerDown={readerWidth.onPointerDown} onKeyDown={readerWidth.onKeyDown} onDoubleClick={readerWidth.onDoubleClick} /> : null}

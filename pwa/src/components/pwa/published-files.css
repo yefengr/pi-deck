@@ -1,22 +1,22 @@
-.pwa-root .pwa-published-file { min-width: 0; color: var(--pwa-ink); }
-/* 只限制图片预览的宽度；文件名行始终占满阅读列。 */
-.pwa-root .pwa-published-file.is-image > .pwa-published-image { max-width: 560px; }
-/* 保持行首图标贴齐阅读列左缘，整行作为预览触点。 */
-.pwa-root .pwa-published-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--pwa-hit-target); padding: 4px 0; border-radius: var(--pwa-radius-md); }
+.pwa-root .pwa-published-file.pwa-card { width: min(100%, 560px); min-width: 0; border-radius: var(--pwa-radius-lg); color: var(--pwa-ink); }
+.pwa-root .pwa-published-file + .pwa-published-file { margin-block-start: var(--pwa-space-xs); }
+.pwa-root .pwa-published-controls { display: flex; align-items: center; gap: var(--pwa-space-pair); min-height: calc(var(--pwa-hit-target) + var(--pwa-space-sm)); padding: var(--pwa-space-2xs); }
+.pwa-root .pwa-published-controls > .pwa-published-icon-action { flex: none; }
+.pwa-root .pwa-published-row { display: flex; flex: 1; align-items: center; gap: var(--pwa-space-xs); min-width: 0; min-height: var(--pwa-hit-target); padding: var(--pwa-space-2xs) var(--pwa-space-xs); border-radius: var(--pwa-radius-md); line-height: 1.4; text-align: start; }
 @media (hover: hover) {
-  .pwa-root button.pwa-published-row:hover { background: var(--pwa-panel); }
+  .pwa-root button.pwa-published-row:hover { background: var(--pwa-hover); }
 }
-.pwa-root button.pwa-published-row:active { background: var(--pwa-panel); }
+.pwa-root button.pwa-published-row:active { background: var(--pwa-neutral-active); }
 .pwa-root .pwa-published-row > svg { flex: none; color: var(--pwa-secondary); }
 .pwa-root .pwa-published-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--pwa-space-pair); }
-.pwa-root .pwa-published-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-published-name { display: flex; min-width: 0; white-space: nowrap; font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-published-extension { flex: none; }
 .pwa-root .pwa-published-meta, .pwa-root .pwa-published-error { font-size: var(--pwa-text-meta); line-height: 1.4; color: var(--pwa-secondary); overflow-wrap: anywhere; }
 .pwa-root .pwa-published-error { color: var(--pwa-error); }
-.pwa-root .pwa-published-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 2px; margin-inline-end: calc((var(--pwa-icon-control) - var(--pwa-hit-target)) / 2); }
 /* 原件下载的进度占用大小行，等宽数字避免百分比变化时抖动。 */
-.pwa-root .pwa-published-progress { display: flex; align-items: center; gap: 8px; }
-.pwa-root .pwa-published-progress .mantine-Progress-root { flex: 1; min-width: 48px; max-width: 160px; }
-.pwa-root .pwa-published-progress [role="status"] { flex: none; font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-published-progress { display: flex; align-items: center; gap: var(--pwa-space-xs); font-variant-numeric: tabular-nums; }
+.pwa-root .pwa-published-progress-track { flex: 1; min-width: 0; max-width: 112px; height: var(--pwa-space-2xs); overflow: hidden; border-radius: var(--pwa-radius-xs); background: var(--pwa-neutral-active); }
+.pwa-root .pwa-published-progress-track > span { display: block; height: 100%; background: var(--pwa-accent); }
 /* 状态行固定一行：错误文字截断，完整内容由 title 提供。 */
 .pwa-root .pwa-published-slot { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .pwa-root .pwa-published-image { display: block; width: 100%; min-height: var(--pwa-hit-target); border: 0; padding: 0; background: var(--pwa-panel); cursor: zoom-in; border-radius: var(--pwa-radius-lg); overflow: hidden; }
@@ -60,8 +60,6 @@
   .pwa-root .pwa-file-reader-scroll[data-swipe-horizontal] { touch-action: auto; }
   .pwa-root .pwa-file-reader-header { padding-right: calc(4px + var(--pwa-safe-right)); padding-left: calc(4px + var(--pwa-safe-left)); }
   .pwa-root .pwa-file-reader-scroll { padding: 16px calc(16px + var(--pwa-safe-right)) max(16px, var(--pwa-safe-bottom)) calc(16px + var(--pwa-safe-left)); }
-  .pwa-root .pwa-published-row { flex-wrap: wrap; }
-  .pwa-root .pwa-published-actions { margin-left: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   /* Mantine已挂载Transition可能保留旧数值；系统偏好在当前帧取消几何并缩短淡化。 */

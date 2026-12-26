@@ -287,6 +287,54 @@ scene("mobile", "file-link-download", archiveLink, () => inspectArchiveLink("mob
 scene("desktop", "file-link-save", archiveLink, () => inspectArchiveLink("desktop", true), () => captureScene("desktop-file-link-save"));
 scene("mobile", "file-link-save", archiveLink, () => inspectArchiveLink("mobile", true), () => captureScene("mobile-file-link-save"));
 
+const deliveryArchive = { ...publishedNotes, publication_id: "archive", file_name: "验收材料.zip", byte_length: 3_145_728, mime_type: "application/zip" };
+const delivery: ReaderSceneOptions = { files: "ready", items: [
+  timelineItem(publicationEvent(publishedImage)),
+  timelineItem(publicationEvent(publishedMarkdown)),
+  timelineItem(publicationEvent({ ...deliveryArchive, publication_id: "word", file_name: "工作区导航布局与交互验收说明（桌面与手机）.docx", mime_type: "application/zip", byte_length: 86_016 })),
+  timelineItem(publicationEvent(deliveryArchive)),
+  assistantText("材料已整理好，另见[导航源码](src/navigation.ts)和[参考图](docs/layout.png)。"),
+  timelineItem({ ...readerEventBase, event_id: "end", kind: "run_end", status: "complete" }),
+] };
+async function inspectDelivery() {
+  await expect.poll(() => document.querySelector<HTMLImageElement>(".pwa-published-image img")?.naturalWidth).toBeGreaterThan(0);
+  const list = document.querySelector<HTMLElement>(".pwa-message-list")!;
+  // 将引用行放在标题栏下方，同时展示末尾完成时间，避免默认贴底裁去正文。
+  const reply = list.querySelector<HTMLElement>(".pwa-message.assistant")!;
+  list.scrollTop += reply.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
+  await visible(".pwa-message-list .pwa-file-reference");
+  await visible(".pwa-published-file + .pwa-turn-meta");
+  expect(document.querySelectorAll(".pwa-published-file")).toHaveLength(4);
+  expect(document.querySelectorAll(".pwa-published-file .lucide-eye")).toHaveLength(2);
+  expect(document.querySelectorAll(".pwa-published-file .lucide-download")).toHaveLength(4);
+}
+scene("desktop", "delivery", delivery, inspectDelivery, () => captureScene("desktop-delivery"));
+scene("mobile", "delivery", delivery, inspectDelivery, () => captureScene("mobile-delivery"));
+
+const downloads: ReaderSceneOptions = { files: "states", items: [
+  assistantText("归档包和原始设计图可以分别下载。"),
+  timelineItem(publicationEvent({ ...deliveryArchive, publication_id: "missing-archive", file_name: "旧版材料.zip" })),
+  timelineItem(publicationEvent(deliveryArchive)),
+  timelineItem(publicationEvent({ ...publishedImage, publication_id: "large", file_name: "导航设计原图.png", byte_length: 14 * 1024 * 1024 })),
+] };
+async function inspectDownloads() {
+  await click('[data-publication-id="missing-archive"] button');
+  await visible('[data-publication-id="missing-archive"] .pwa-published-error');
+  await click('[data-publication-id="archive"] button');
+  await visible('[data-publication-id="archive"] .pwa-published-progress', "50%");
+  await visible('[data-publication-id="large"]', getMessages().files.largeImage);
+}
+scene("desktop", "delivery-downloads", downloads, inspectDownloads, () => captureScene("desktop-delivery-downloads"));
+scene("mobile", "delivery-downloads", downloads, inspectDownloads, () => captureScene("mobile-delivery-downloads"));
+scene("mobile", "reference-wait", referenceOptions("我把要点写在了[最新验收指南](docs/checklist.md)里。", "metadata"), async () => {
+  await click(".pwa-file-reference");
+  await visible(".pwa-reference-wait button", getMessages().common.cancel);
+}, () => captureScene("mobile-reference-wait"));
+scene("mobile", "reference-image", referenceOptions("请查看[导航布局图](docs/layout.png)。", "image-loading"), async () => {
+  await openLinkReader("mobile", "导航布局图");
+  await visible('.pwa-file-reader[data-image-reader] [role="status"]', getMessages().files.fetching);
+}, () => captureScene("mobile-reference-image"));
+
 scene("mobile", "published-markdown", { items: fileItems(publishedMarkdown, "示例已经发布，可以直接打开对照 Markdown 排版。"), files: "ready" }, async () => {
   await openFile(publishedMarkdown.publication_id);
   await reader("mobile", publishedMarkdown.file_name);
@@ -337,7 +385,7 @@ scene("desktop", "published-error", { items: fileItems(publishedError, "打开�
 scene("desktop", "published-offline-original", { items: fileItems(publishedMarkdown, "历史里保存了已发布文件的名称与大小。"), files: "offline" }, async () => {
   await visible(".pwa-published-file", publishedMarkdown.file_name);
   await visible(".pwa-published-file", getMessages().files.offline);
-  expect(document.querySelector(".pwa-published-actions button, .pwa-published-actions a")).toBeNull();
+  expect(document.querySelector(".pwa-published-file button, .pwa-published-file a")).toBeNull();
 }, () => captureScene("desktop-published-offline-original"));
 
 scene("desktop", "sent-image-original", { items: sentAttachmentItems, files: "ready" }, async () => {

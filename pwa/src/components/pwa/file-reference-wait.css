@@ -1,0 +1,42 @@
+/* 等待层拦住工作区，不参与聊天排版；已知类型入场前只保留透明门禁。 */
+.pwa-root .pwa-reference-wait {
+  position: fixed;
+  z-index: var(--pwa-z-reader);
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--pwa-gutter);
+  touch-action: none;
+}
+.pwa-root .pwa-reference-wait[data-reference-wait-visible] { background: var(--pwa-scrim); }
+.pwa-root .pwa-reference-wait-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pwa-space-xs);
+  padding: var(--pwa-space-sm) var(--pwa-gutter);
+  border-radius: var(--pwa-radius-lg);
+  color: var(--pwa-ink);
+  background: var(--pwa-panel);
+  box-shadow: var(--pwa-shadow-modal);
+}
+.pwa-root .pwa-reference-wait-controls span[id] { display: flex; align-items: center; gap: var(--pwa-space-xs); }
+.pwa-root .pwa-reference-wait-controls button { min-height: var(--pwa-hit-target); }
+.pwa-root .pwa-file-reference[data-reference-waiting] { text-decoration-style: dotted; }
+
+.pwa-root .pwa-file-reader-save-slot { display: flex; flex: 0 0 var(--pwa-hit-target); }
+.pwa-root .pwa-file-reader[data-image-reader] :is(.pwa-published-error, .pwa-file-feedback button, .pwa-file-feedback [role="alert"] svg, .pwa-file-feedback .pwa-spin, .pwa-file-image-status button, .pwa-file-image-status .pwa-spin) { color: var(--pwa-lightbox-ink); }
+/* 真实 img 始终参加布局。加载和解码失败的信息叠在原位，不换掉舞台。 */
+.pwa-root .pwa-file-image-stage { position: relative; }
+.pwa-root .pwa-file-image-stage:not([data-image-ready]) > img { visibility: hidden; }
+.pwa-root .pwa-file-image-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--pwa-space-xs);
+  padding: var(--pwa-gutter);
+  text-align: center;
+}

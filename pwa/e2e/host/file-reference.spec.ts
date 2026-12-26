@@ -125,7 +125,7 @@ async function verifyDesktopImage(page: Page, link: Locator): Promise<void> {
   await closeReader(preview);
 }
 
-test("会话文件链接只在点击后取回原件，重开读取最新版本，窄屏支持灯箱和下载", async ({ browser }) => {
+test("会话文件链接只在点击后取回原件，重开读取最新版本，窄屏支持灯箱和下载", async ({ browser }, testInfo) => {
   let reply = "";
   let system = "";
   const world = await startWorld({ modelReply: ({ messages }) => {
@@ -133,7 +133,8 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     return reply;
   } });
   // 展开的默认左栏占 280px，960px 桌面不足以分屏，保留原覆盖式场景。
-  const context = await browser.newContext({ acceptDownloads: true, hasTouch: true, serviceWorkers: "block", viewport: NARROW });
+  const context = await browser.newContext({ acceptDownloads: true, hasTouch: true, serviceWorkers: "block", viewport: NARROW,
+    reducedMotion: "no-preference", recordVideo: process.env.W42_VIDEO ? { dir: testInfo.outputPath("motion"), size: WIDE } : undefined });
   try {
     const script = join(world.scratch, "fix.py");
     const report = join(world.project, "中文 报告.md");
@@ -179,7 +180,9 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     const checkPrompt = () => {
       expect(system).toContain("W20 append fixture");
       expect(system).toContain("W20 project fixture");
-      expect(system.match(/在 Pi Deck 回复中提供可查看的文件时/g)).toHaveLength(1);
+      expect(system.match(/按用户意图区分交付和引用/g)).toHaveLength(1);
+      expect(system).toContain("主动逐件调用 publish_file");
+      expect(system).toContain("使用 Markdown 文件链接，不调用 publish_file");
     };
     checkPrompt();
     expect(opens()).toHaveLength(0);
@@ -228,17 +231,56 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     await verifyDesktopImage(page, imageLink);
     writeFileSync(report, reportContent(CURRENT_TEXT));
     await page.setViewportSize(PHONE);
+    const pendingDoc = holdNextOpen();
+    await reportLink.tap();
+    await expect(page.locator(".pwa-reference-wait")).toBeVisible();
+    await expect(reader).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => history.state?.piDeckFileReader)).toBe(true);
+    await page.goBack();
+    await expect(page.locator(".pwa-reference-wait")).toHaveCount(0);
+    (await pendingDoc)();
+    await expect(reportLink).toBeFocused();
     await reportLink.tap();
     await expect(reader.getByRole("heading", { name: REPORT_TITLE, exact: true })).toBeVisible();
     await closeReader(reader);
+    const beforeImage = await imageLink.boundingBox();
+    const pendingImage = holdNextOpen();
+    // 逐帧检查点击到实际解码之间的所有可见表面，而不只断言最终灯箱。
+    const frames = await page.evaluateHandle(() => {
+      const samples: { lightbox: boolean; closeX: number; closeY: number; covered: boolean; content: boolean }[] = [];
+      let id = 0;
+      const sample = () => {
+        const surface = document.querySelector<HTMLElement>(".pwa-file-reader");
+        const close = surface?.querySelector(".pwa-tool-reader-close")?.getBoundingClientRect();
+        if (surface && close?.width && Number(getComputedStyle(surface).opacity) > 0) {
+          const img = surface.querySelector<HTMLImageElement>("[data-image-ready] img");
+          samples.push({ lightbox: surface.hasAttribute("data-image-reader"), closeX: Math.round(close.x), closeY: Math.round(close.y),
+            covered: !!document.querySelector(".pwa-file-reader-overlay[data-image-reader]"),
+            content: !!surface.querySelector('[role="status"]') || !!img?.naturalWidth });
+        }
+        id = requestAnimationFrame(sample);
+      };
+      sample();
+      return () => { cancelAnimationFrame(id); return samples; };
+    });
     await imageLink.tap();
     await expect(reader).toHaveAttribute("data-image-reader", "true");
+    await expect(reader.getByRole("status")).toHaveText("正在获取…");
+    await expect(reader).not.toHaveAttribute("data-pwa-moving");
+    (await pendingImage)();
     await expect(page.locator(".pwa-file-reader")).toHaveCount(1);
-    await expect(reader.locator(".pwa-file-image-stage img")).toBeVisible();
+    await expect(reader.locator(".pwa-file-image-stage[data-image-ready] img")).toBeVisible();
+    const samples = await frames.evaluate(stop => stop());
+    await frames.dispose();
+    expect(samples.length).toBeGreaterThan(1);
+    expect(samples.filter(s => !s.lightbox || !s.content || !s.covered)).toEqual([]);
+    expect(new Set(samples.map(s => `${s.closeX}:${s.closeY}`)).size).toBe(1);
     await reader.getByRole("button", { name: "放大", exact: true }).tap();
     await expect(reader.getByText("150%")).toBeVisible();
     await page.goBack();
     await expect(reader).toHaveCount(0);
+    await expect(imageLink).toBeFocused();
+    expect(await imageLink.boundingBox()).toEqual(beforeImage);
     const message = page.locator(".pwa-message-list .pwa-markdown").filter({ has: links.first() });
     const original = await message.innerText();
     await links.filter({ hasText: "数据" }).tap();

@@ -5,6 +5,8 @@ import { PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
 import { Type } from 'typebox';
 import { publicationDataSchema, PUBLISHED_FILE_TOOL_NAME } from './publications.js';
 
+export const FILE_DELIVERY_GUIDANCE = '按用户意图区分交付和引用。用户要拿到独立成果（如生成的文档、图片、原型、压缩包或要求发送的现有文件）时，主动逐件调用 publish_file，无需用户指定文件卡片。仅在项目内开发、维护源码、README 或方案，以及顺带提到文件时，使用 Markdown 文件链接，不调用 publish_file。不要根据扩展名、新建或修改动作决定交付。';
+
 const parameters = Type.Object({ path: Type.String({ minLength: 1 }) }, { additionalProperties: false });
 export type PublishFileToolOptions = {
   getManager: () => SessionManager | null;
@@ -27,7 +29,7 @@ export function createPublishFileTool(options: PublishFileToolOptions): ToolDefi
   return {
     name: PUBLISHED_FILE_TOOL_NAME,
     label: '发布文件',
-    description: '仅在明确交付文件卡片或展示图片时使用；普通文件引用请在回复中使用 Markdown 文件链接。已授权 PWA 可能自动获取受支持的小图片。path 相对当前工作目录或为绝对路径，允许项目外的普通文件；只保存引用，不复制原件。',
+    description: `${FILE_DELIVERY_GUIDANCE}已授权 PWA 可能自动获取受支持的小图片。path 相对当前工作目录或为绝对路径，允许项目外的普通文件；只保存引用，不复制原件。`,
     parameters,
     executionMode: 'sequential',
     async execute(toolCallId, args, signal, _onUpdate, ctx) {
