@@ -18,7 +18,7 @@ import { PublishedFilesProvider, type PublishedFilesView } from "./published-fil
 import type { WorkspaceNavigationProps } from "./workspace-view";
 
 const navigation: WorkspaceNavigationProps = {
-  chat: { computerFilter: { deviceId: null, onChange() {} }, sessions: [], selectedKey: null, moreSlots: [], busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onMoreSlots() {} },
+  chat: { computerFilter: { deviceId: null, onChange() {} }, sessions: [], selectedKey: null, busy: false, onNew() {}, onRefresh() {}, onSelect() {} },
   devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null,
   snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {},
 };

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ConnectionIssueKind } from "@/lib/pwa/connection-hint";
 import type { ConnectionViewState } from "@/components/pwa/workspace-view";
 import { RelayClient } from "@/lib/pi-deck/relay-client";
@@ -14,6 +14,8 @@ type UseRelayConnectionOptions = {
   ready: boolean;
   relayUrl: string;
   devices: readonly PwaDeviceRecord[];
+  pendingDeviceIds?: readonly string[];
+  onRecovery?: () => void;
   onControl: (frame: ControlFrame) => void;
   onSessionDisconnect: (retainSnapshot: boolean) => void;
   onAllEndpointsOffline: () => void;
@@ -28,6 +30,8 @@ export function useRelayConnection({
   ready,
   relayUrl,
   devices,
+  pendingDeviceIds,
+  onRecovery,
   onControl,
   onSessionDisconnect,
   onAllEndpointsOffline,
@@ -41,15 +45,20 @@ export function useRelayConnection({
   // Relay 与网络本身的状态，与会话连接分开：未打开会话时标题区和连接提示条只看它。
   const [relayStatus, setRelayStatus] = useState<ConnectionViewState>("connecting");
   const [relayVersion, setRelayVersion] = useState<string | null>(null);
+  const [relayUnavailable, setRelayUnavailable] = useState(false);
   const devicesRef = useRef(devices);
+  const discoveryRef = useRef({ pendingDeviceIds, onRecovery });
   const relayRef = useRef<RelayClient | null>(null);
+  const subscribeRef = useRef<((force: boolean) => boolean) | null>(null);
   const reconnectNowRef = useRef<(() => void) | null>(null);
+  const retryDiscoveryRef = useRef<(() => void) | null>(null);
   const intentionalCloseRef = useRef(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryAttemptRef = useRef(0);
   const onlineRef = useRef(typeof navigator === "undefined" || navigator.onLine);
 
-  useEffect(() => { devicesRef.current = devices; }, [devices]);
+  useLayoutEffect(() => { devicesRef.current = devices; }, [devices]);
+  useLayoutEffect(() => { discoveryRef.current = { pendingDeviceIds, onRecovery }; }, [onRecovery, pendingDeviceIds]);
 
   useEffect(() => {
     if (!identity || !ready) return;
@@ -61,13 +70,29 @@ export function useRelayConnection({
     let connectRelay: (token: number) => void = () => undefined;
     let probeTimer: ReturnType<typeof setTimeout> | null = null;
     let replacingConnection = false;
-    let foregroundRecoveryPending = false;
+    let foregroundReconnectPending = false;
+    let foregroundDiscovery: { pendingAtStart: readonly string[] | undefined } | null = null;
+    let subscribedPairings: ReadonlyMap<string, string> | null = null;
     const cancelProbe = () => {
       if (probeTimer) clearTimeout(probeTimer);
       probeTimer = null;
     };
+    const subscribe = (force: boolean) => {
+      if (cancelled || relay.state !== "open") return false;
+      // 首次订阅由 connect 完成回调负责，配对 effect 只更新已订阅的连接。
+      if (!force && !subscribedPairings) return false;
+      const next = new Map(devicesRef.current.map(({ deviceId, pairedAt }) => [deviceId, pairedAt]));
+      if (!force && subscribedPairings?.size === next.size && [...next].every(([id, stamp]) => subscribedPairings?.get(id) === stamp)) return true;
+      if (!relay.subscribeDevices([...next.keys()])) return false;
+      subscribedPairings = next;
+      if (next.size === 0) { cancelProbe(); foregroundDiscovery = null; }
+      return true;
+    };
+    subscribeRef.current = subscribe;
     // Relay 层的状态变化同时写入会话连接状态（保持原有行为）与独立的 Relay 状态。
     const reportRelay = (state: ConnectionViewState) => {
+      // 手动重连清零退避次数，但不会让失联的 Relay 在握手途中变为可用。
+      if (state === "no_network" || state === "offline" || (state === "retrying" && relay.state !== "open")) setRelayUnavailable(true);
       setRelayStatus(state);
       setConnection(state);
     };
@@ -105,20 +130,25 @@ export function useRelayConnection({
       reportRelay("connecting");
       void relay.connect().then(() => {
         if (cancelled || relayRef.current !== relay || !onlineRef.current || token !== activeToken) return;
-        foregroundRecoveryPending = false;
+        // 已在前台建立的新连接自带状态核对，不再为紧随其后的亮屏事件重复读。
+        if (document.visibilityState === "visible" && devicesRef.current.length > 0) {
+          foregroundDiscovery = { pendingAtStart: discoveryRef.current.pendingDeviceIds };
+        }
+        foregroundReconnectPending = false;
         activeToken = controller.beginConnection();
         retryAttemptRef.current = 0;
         setRetryAttempt(0);
-        if (!relay.subscribeDevices(devicesRef.current.map((device) => device.deviceId))) {
+        if (!subscribe(true)) {
           relay.close(1000, "Relay subscription failed");
           return;
         }
+        setRelayUnavailable(false);
         setRelayStatus("online");
         setConnectedRelay(relay);
         setGeneration((current) => current + 1);
       }).catch(() => {
         if (cancelled || relayRef.current !== relay || !onlineRef.current || token !== activeToken) return;
-        foregroundRecoveryPending = false;
+        foregroundReconnectPending = false;
         setConnectionFeedback("relay");
         scheduleReconnect("connect_rejected");
       });
@@ -139,7 +169,7 @@ export function useRelayConnection({
         return;
       }
       prepareRecovery();
-      foregroundRecoveryPending = true;
+      foregroundReconnectPending = true;
       // 未结束的握手会合并 connect()；先废弃旧 socket，且不为主动替换排退避任务。
       if (relay.state === "connecting" || relay.state === "authenticating") {
         replacingConnection = true;
@@ -152,15 +182,17 @@ export function useRelayConnection({
     // 移动端切到后台后，Relay 可能已因心跳超时断开，而浏览器在回到前台时仍报告连接打开。
     // 重新订阅必然得到每台电脑的 device_state 回包；时限内收不到任何 Relay 帧就按失效连接立即重连。
     // 没有已配对电脑时订阅没有回包，无从确认，保持原连接。
-    const resubscribeAndProbe = () => {
-      cancelProbe();
-      const deviceIds = devicesRef.current.map((device) => device.deviceId);
-      if (!relay.subscribeDevices(deviceIds)) {
+    const resubscribeAndProbe = (foreground: boolean) => {
+      prepareRecovery();
+      if (devicesRef.current.length > 0) foregroundDiscovery = { pendingAtStart: discoveryRef.current.pendingDeviceIds };
+      // 回前台先开启整轮核实；手动补缺只重发订阅和探针，不能重置已确认电脑或重读其首页。
+      if (foreground) discoveryRef.current.onRecovery?.();
+      if (!subscribe(true)) {
         relay.close(1000, "Relay probe send failed");
         reconnectNow();
         return false;
       }
-      if (deviceIds.length === 0) return true;
+      if (devicesRef.current.length === 0) return true;
       probeTimer = setTimeout(() => {
         probeTimer = null;
         if (cancelled || relayRef.current !== relay || relay.state !== "open") return;
@@ -169,6 +201,14 @@ export function useRelayConnection({
       }, RELAY_PROBE_TIMEOUT_MS);
       return true;
     };
+
+    const retryDiscovery = (foreground = false) => {
+      if (probeTimer !== null || foregroundReconnectPending) return;
+      if (onlineRef.current && relay.state === "open") {
+        if (resubscribeAndProbe(foreground)) setRelayStatus("online");
+      } else reconnectNow();
+    };
+    retryDiscoveryRef.current = retryDiscovery;
 
     const unsubscribeRoute = relay.on("route", cancelProbe);
     const unsubscribeControl = relay.on("control", (frame) => {
@@ -183,6 +223,9 @@ export function useRelayConnection({
     const unsubscribeState = relay.on("state", (state) => {
       if (cancelled || relayRef.current !== relay || state !== "closed") return;
       cancelProbe();
+      foregroundDiscovery = null;
+      subscribedPairings = null;
+      setRelayUnavailable(true);
       setRelayVersion(null);
       setConnectedRelay(null);
       onSessionDisconnect(!intentionalCloseRef.current);
@@ -211,7 +254,8 @@ export function useRelayConnection({
     const handleOffline = () => {
       onlineRef.current = false;
       intentionalCloseRef.current = false;
-      foregroundRecoveryPending = false;
+      foregroundReconnectPending = false;
+      foregroundDiscovery = null;
       cancelProbe();
       controller.cancel();
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
@@ -225,19 +269,20 @@ export function useRelayConnection({
     const handleOnline = () => {
       onlineRef.current = true;
       setConnectionFeedback((current) => current === "network" ? "relay" : current);
-      if (foregroundRecoveryPending || probeTimer !== null) return;
-      if (relay.state === "open") {
-        prepareRecovery();
-        if (!resubscribeAndProbe()) return;
-        // 原 socket 仍在使用；通道和在途操作只随真正的重连换代。
-        setRelayStatus("online");
-      } else reconnectNow();
+      if (foregroundReconnectPending || probeTimer !== null) return;
+      if (relay.state !== "open") { reconnectNow(); return; }
+      if (document.visibilityState !== "visible") return;
+      const pending = discoveryRef.current.pendingDeviceIds;
+      // 任意帧能证明 socket 活着，却不能证明本轮配对均已回复。首次提交前也合并连续事件。
+      if (foregroundDiscovery && pending && (pending === foregroundDiscovery.pendingAtStart || pending.length > 0)) return;
+      retryDiscovery(true);
     };
     const handleVisibility = () => {
       // 后台计时器可能被挂起，回到前台时再重新确认。
       if (document.visibilityState !== "visible") {
         cancelProbe();
-        foregroundRecoveryPending = false;
+        foregroundReconnectPending = false;
+        foregroundDiscovery = null;
       } else if (navigator.onLine) handleOnline();
     };
     const handlePageShow = () => { if (navigator.onLine) handleOnline(); };
@@ -247,6 +292,7 @@ export function useRelayConnection({
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("pageshow", handlePageShow);
     onlineRef.current = typeof navigator === "undefined" || navigator.onLine;
+    onAllEndpointsOffline();
     activeToken = controller.beginConnection();
     if (onlineRef.current) connectRelay(activeToken);
     else {
@@ -268,23 +314,19 @@ export function useRelayConnection({
       unsubscribeControl();
       unsubscribeState();
       unsubscribeError();
+      if (subscribeRef.current === subscribe) subscribeRef.current = null;
       if (reconnectNowRef.current === reconnectNow) reconnectNowRef.current = null;
+      if (retryDiscoveryRef.current === retryDiscovery) retryDiscoveryRef.current = null;
       if (relayRef.current === relay) relayRef.current = null;
       relay.close();
     };
   }, [identity, onAllEndpointsOffline, onControl, onRetryFinished, onSessionDisconnect, ready, relayUrl, setConnection, setConnectionFeedback]);
 
-  useEffect(() => {
-    const relay = relayRef.current;
-    if (!relay || relay.state !== "open") return;
-    relay.subscribeDevices(devices.map((device) => device.deviceId));
-  }, [devices]);
+  useEffect(() => { subscribeRef.current?.(false); }, [devices]);
 
   const reconnectNow = useCallback(() => reconnectNowRef.current?.(), []);
-  const resubscribe = useCallback(() => {
-    const relay = relayRef.current;
-    return Boolean(relay?.state === "open" && relay.subscribeDevices(devicesRef.current.map((device) => device.deviceId)));
-  }, []);
+  const retryDiscovery = useCallback(() => retryDiscoveryRef.current?.(), []);
+  const resubscribe = useCallback(() => subscribeRef.current?.(true) ?? false, []);
   const closeIntentionally = useCallback((reason: string) => {
     const relay = relayRef.current;
     if (!relay) return;
@@ -292,5 +334,5 @@ export function useRelayConnection({
     relay.close(1000, reason);
   }, []);
 
-  return { relay: relayStatus === "online" ? connectedRelay : null, relayRef, onlineRef, relayStatus, relayVersion, retryAttempt, generation, reconnectNow, resubscribe, closeIntentionally };
+  return { relay: relayStatus === "online" ? connectedRelay : null, relayRef, onlineRef, relayStatus, relayVersion, relayUnavailable, retryAttempt, generation, reconnectNow, resubscribe, retryDiscovery, closeIntentionally };
 }

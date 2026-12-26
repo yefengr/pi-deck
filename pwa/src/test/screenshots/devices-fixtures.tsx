@@ -64,6 +64,7 @@ export type RelaySceneOptions = {
   studioSlots?: readonly SlotSummary[];
   start?: "waiting" | "rejected" | "unconfirmed";
   pin?: "waiting";
+  continuation?: "loading" | "failed";
   allOffline?: boolean;
   projectDefault?: ProjectModelChoice;
   launchStatus?: boolean;
@@ -207,7 +208,14 @@ export class DeviceSceneRelay {
       case "list_slots": {
         if (primary && this.options.projects === "loading") return;
         const slots = primary ? this.slots : this.options.studioSlots ?? [];
-        return { ...ok, type: "list_slots_result", result: { items: slots.filter(({ slot_id }) => !request.slot_ids || request.slot_ids.includes(slot_id)) } };
+        if (primary && this.options.continuation && !request.slot_ids) {
+          if (!request.cursor) return { ...ok, type: "list_slots_result", result: { items: [...slots], next_cursor: "older" } };
+          if (this.options.continuation === "loading") return;
+          return { ...head, type: "list_slots_result", status: "error", error: { code: "capacity" } };
+        }
+        const items = slots.filter(({ slot_id }) => !request.slot_ids || request.slot_ids.includes(slot_id));
+        items.sort((a, b) => (b.pinned_at ?? -1) - (a.pinned_at ?? -1) || (b.created_at ?? -1) - (a.created_at ?? -1));
+        return { ...ok, type: "list_slots_result", result: { items } };
       }
       case "start_slot": {
         if (this.options.start === "waiting") return;

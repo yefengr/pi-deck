@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { act as reactAct, useEffect, useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
-import { renderPwa } from "@/test/browser/render";
+import { render } from "vitest-browser-react";
 import { getPwaDatabase, makePwaDeviceId, makePwaEndpointId, openPwaDatabase, type PwaDeviceRecord } from "./db";
 import { useEndpointRegistry, type EndpointRegistry } from "./use-endpoint-registry";
 
@@ -10,18 +10,29 @@ const runtime = "123e4567-e89b-42d3-a456-426614174002";
 const generation = "123e4567-e89b-42d3-a456-426614174003";
 const nextGeneration = "123e4567-e89b-42d3-a456-426614174004";
 const endpoint = { endpoint_id: endpointId, runtime_instance_id: runtime, metadata: { name: "受管会话", working: false } };
-function Harness({ expose }: { expose: (value: EndpointRegistry) => void }) {
+const second = { ...device, id: makePwaDeviceId("second"), deviceId: "second" };
+const third = { ...device, id: makePwaDeviceId("third"), deviceId: "third" };
+function Harness({ expose, pairingList }: { expose: (value: EndpointRegistry) => void; pairingList?: readonly PwaDeviceRecord[] }) {
   const [renderCount, setRenderCount] = useState(0);
-  const registry = useEndpointRegistry({ devices: [device], activeDevice: device, onError: () => {} });
+  const registry = useEndpointRegistry({ devices: pairingList ?? [device], activeDevice: device, onError: () => {} });
   useEffect(() => { expose(registry); }, [expose, registry]);
   useEffect(() => { const timer = setTimeout(() => setRenderCount(1), 0); return () => clearTimeout(timer); }, []);
   return <output>{renderCount}</output>;
 }
-async function setup() {
+async function act(change: () => Promise<void>) {
+  const env = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previous = env.IS_REACT_ACT_ENVIRONMENT;
+  env.IS_REACT_ACT_ENVIRONMENT = true;
+  try { await reactAct(change); }
+  finally { env.IS_REACT_ACT_ENVIRONMENT = previous; }
+}
+async function setup(devices?: readonly PwaDeviceRecord[]) {
   let current: EndpointRegistry | undefined;
-  const view = await renderPwa(<Harness expose={(value) => { current = value; }} />);
+  const expose = (value: EndpointRegistry) => { current = value; };
+  const tree = (pairingList?: readonly PwaDeviceRecord[]) => <Harness pairingList={pairingList} expose={expose} />;
+  const view = await render(tree(devices));
   await vi.waitFor(() => expect(current).toBeDefined());
-  return { view, registry: () => current! };
+  return { view, registry: () => current!, update: (next: readonly PwaDeviceRecord[]) => view.rerender(tree(next)) };
 }
 beforeEach(async () => {
   const db = await openPwaDatabase(); await db.devices.clear(); await db.endpoints.clear(); await db.devices.put(device);
@@ -70,5 +81,66 @@ test("disconnect clears all live state without deleting local data", async () =>
   await vi.waitFor(async () => expect(await getPwaDatabase().endpoints.count()).toBe(1)); registry().markAllOffline();
   await vi.waitFor(() => expect(registry().endpoints).toEqual([])); expect(registry().snapshotDeviceIds).toEqual([]);
   expect(await getPwaDatabase().devices.count()).toBe(1); expect(await getPwaDatabase().endpoints.count()).toBe(1);
+  expect(registry().pendingDeviceIds).toEqual([device.deviceId]);
   await view.unmount();
+});
+
+test("recovery waits per device without clearing discovery, and counts only valid confirmations", async () => {
+  const { view, registry } = await setup([device, second]);
+  try {
+    const online = { type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: nextGeneration, endpoints: [] } as const;
+    const offline = { type: "device_state", device_id: second.deviceId, online: false } as const;
+    expect(registry().pendingDeviceIds).toEqual([device.deviceId, second.deviceId]);
+    await act(async () => {
+      registry().applyControl({ ...online, endpoints: [], control_runtime_id: generation });
+      registry().applyControl({ ...online, endpoints: [] });
+      registry().applyControl(offline);
+    });
+    expect(registry().pendingDeviceIds).toEqual([]);
+    const previous = registry().onlineDevices;
+    await act(async () => { registry().beginRecovery(); });
+    expect(registry().pendingDeviceIds).toEqual([device.deviceId, second.deviceId]);
+    expect(registry().onlineDevices).toBe(previous);
+    expect(registry().snapshotDeviceIds).toEqual([device.deviceId, second.deviceId]);
+    await act(async () => {
+      registry().applyControl({ ...online, endpoints: [], control_runtime_id: generation });
+      registry().applyControl({ type: "device_offline", device_id: device.deviceId, control_runtime_id: generation });
+      registry().applyControl({ type: "endpoint_upserted", device_id: device.deviceId, control_runtime_id: nextGeneration, endpoint });
+    });
+    expect(registry().pendingDeviceIds).toEqual([device.deviceId, second.deviceId]);
+    await act(async () => { registry().applyControl({ type: "device_offline", device_id: device.deviceId, control_runtime_id: nextGeneration }); });
+    expect(registry().pendingDeviceIds).toEqual([second.deviceId]);
+    await act(async () => { registry().applyControl(offline); });
+    expect(registry().pendingDeviceIds).toEqual([]);
+    expect(registry().onlineDevices.size).toBe(0);
+  } finally { await view.unmount(); }
+});
+
+test("pairing edits retain unrelated confirmations and discard same-ID re-pairing evidence", async () => {
+  const { view, registry, update } = await setup([device, second, third]);
+  try {
+    const state = { type: "device_state", device_id: device.deviceId, online: true, control_runtime_id: generation, endpoints: [] } as const;
+    await act(async () => {
+      registry().applyControl({ ...state, endpoints: [] });
+      registry().applyControl({ ...state, endpoints: [], device_id: second.deviceId });
+      registry().applyControl({ ...state, endpoints: [], device_id: third.deviceId });
+      registry().beginRecovery();
+      registry().applyControl({ ...state, endpoints: [] });
+      registry().applyControl({ ...state, endpoints: [], device_id: second.deviceId });
+    });
+    expect(registry().pendingDeviceIds).toEqual([third.deviceId]);
+    await update([{ ...device, nickname: "renamed" }, second, third]);
+    expect(registry().pendingDeviceIds).toEqual([third.deviceId]);
+    const added = { ...device, id: makePwaDeviceId("added"), deviceId: "added" };
+    await update([device, { ...second, pairedAt: "2026-12-21" }, third, added]);
+    expect(registry().pendingDeviceIds).toEqual([second.deviceId, third.deviceId, added.deviceId]);
+    expect(registry().onlineDevices.has(second.deviceId)).toBe(false);
+    expect(registry().snapshotDeviceIds).not.toContain(second.deviceId);
+    await act(async () => { registry().applyControl({ type: "device_offline", device_id: second.deviceId, control_runtime_id: generation }); });
+    expect(registry().pendingDeviceIds).toContain(second.deviceId);
+    await update([device, { ...second, pairedAt: "2026-12-21" }, added]);
+    expect(registry().pendingDeviceIds).toEqual([second.deviceId, added.deviceId]);
+    await act(async () => { registry().applyControl({ ...state, endpoints: [], device_id: second.deviceId }); });
+    expect(registry().pendingDeviceIds).toEqual([added.deviceId]);
+  } finally { await view.unmount(); }
 });

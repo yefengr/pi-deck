@@ -189,8 +189,8 @@ function readerNavigation(online: boolean): WorkspaceNavigationProps {
     chat: {
       sessions, selectedKey: online ? endpoint.id : history.id,
       computerFilter: { deviceId: null, onChange: NOOP },
-      moreSlots: [], busy: false,
-      onNew: NOOP, onRefresh: NOOP, onSelect: NOOP, onMoreSlots: NOOP,
+      busy: false,
+      onNew: NOOP, onRefresh: NOOP, onSelect: NOOP,
     },
   };
 }

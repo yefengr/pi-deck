@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { FolderGit2, FolderX } from "lucide-react";
-import type { SlotSummary } from "@pi-deck/protocol/control";
+
+type WorkspaceLabel = { kind?: "main" | "worktree"; name: string; removed?: boolean };
 
 export type SessionLocation = { description: string; content: ReactNode };
 
@@ -18,9 +19,9 @@ function WorktreeName({ name, removed }: { name: string; removed?: boolean }) {
   </span>;
 }
 
-export function sessionLocation(device: string, project: string | null | undefined, workspace: SlotSummary["workspace"], label: string, launchWorktreeName?: string): SessionLocation {
+export function sessionLocation(device: string, project: string | null | undefined, workspace: WorkspaceLabel | undefined, label: string, launchWorktreeName?: string): SessionLocation {
   const base = [device, project].filter(Boolean).join(" · ");
-  const name = workspace?.kind === "worktree" ? workspace.name : launchWorktreeName;
+  const name = workspace && workspace.kind !== "main" ? workspace.name : launchWorktreeName;
   if (!name) return { description: base, content: base };
   const description = [base, `${label} ${name}`].filter(Boolean).join(" · ");
   const separator = <span className="pwa-worktree-separator">·</span>;

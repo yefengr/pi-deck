@@ -35,14 +35,22 @@ class FlipCapture extends Component<{ capture: () => void }> {
  * 上沿随之过渡，收缩时以上内边距、增长时以裁切从旧上沿走到新上沿。减少动态效果时一次到位。
  * 返回值须渲染在列表组件的输出中（位置不限），否则取不到旧位置、不播放。
  */
-export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = false, shouldCapture }: { edge?: boolean; shouldCapture?: () => boolean } = {}): ReactElement {
+export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = false, shouldCapture, reset, lift }: { edge?: boolean; shouldCapture?: () => boolean; reset?: boolean; lift?: (key: string) => boolean } = {}): ReactElement {
   const duration = usePwaMotionDuration("--pwa-duration-reorder");
   const beforeRef = useRef<Snapshot | null>(null);
   const runningRef = useRef(new Map<Element, Animation>());
   const edgeRef = useRef<Animation | null>(null);
   const ghosts = useRef(new Map<string, { node: HTMLElement; animation: Animation }>());
 
+  const cancel = useCallback(() => {
+    runningRef.current.forEach((animation) => animation.cancel());
+    runningRef.current.clear();
+    edgeRef.current?.cancel();
+    for (const { node, animation } of ghosts.current.values()) { animation.cancel(); node.remove(); }
+    ghosts.current.clear();
+  }, []);
   const capture = useCallback(() => {
+    if (reset) cancel();
     const root = rootRef.current;
     if (!root || shouldCapture?.() === false) { beforeRef.current = null; return; }
     const items = flipItems(root);
@@ -55,7 +63,7 @@ export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = f
       if (item.hasAttribute("data-flip-fade")) fades.set(key, { node: item.cloneNode(true) as HTMLElement, rect, opacity: getComputedStyle(item).opacity });
     }
     beforeRef.current = { keys: flipKeys(items), boxes, fades, top: root.getBoundingClientRect().top };
-  }, [rootRef, shouldCapture]);
+  }, [rootRef, shouldCapture, reset, cancel]);
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -82,6 +90,11 @@ export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = f
         top: `${rect.top - rootRect.top + root.scrollTop - root.clientTop}px`, width: `${rect.width}px` });
       root.append(node);
       const animation = node.animate([{ opacity }, { opacity: 0 }], { duration, easing });
+      if (reset !== undefined) {
+        const previous = fadingOut.get(key);
+        previous?.animation.cancel();
+        previous?.node.remove();
+      }
       fadingOut.set(key, { node, animation });
       animation.onfinish = () => { node.remove(); if (fadingOut.get(key)?.node === node) fadingOut.delete(key); };
     }
@@ -109,7 +122,9 @@ export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = f
         const dx = start.x - rects[index].left;
         const dy = start.y - rects[index].top;
         if (Math.abs(dx) < FLIP_MIN_DELTA_PX && Math.abs(dy) < FLIP_MIN_DELTA_PX) return;
-        frames = [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }];
+        // 主动跨组的行经过其他行和标题时必须遮住底下的文字；结束和中断均由 WAAPI 一起撤销。
+        const cover = lift?.(key) ? { position: "relative", zIndex: 1, backgroundColor: "var(--pwa-panel)" } : {};
+        frames = [{ ...cover, transform: `translate(${dx}px, ${dy}px)` }, { ...cover, transform: "none" }];
       }
       const animation = item.animate(frames, { duration, easing });
       running.set(item, animation);
@@ -125,13 +140,7 @@ export function useFlipLayout(rootRef: RefObject<HTMLElement | null>, { edge = f
     }
   });
 
-  useLayoutEffect(() => () => {
-    runningRef.current.forEach((animation) => animation.cancel());
-    runningRef.current.clear();
-    edgeRef.current?.cancel();
-    for (const { node, animation } of ghosts.current.values()) { animation.cancel(); node.remove(); }
-    ghosts.current.clear();
-  }, []);
+  useLayoutEffect(() => cancel, [cancel]);
 
   return <FlipCapture capture={capture} />;
 }

@@ -337,7 +337,7 @@ for (const width of [1440, 390]) {
           if (innerWidth === 1440) {
             const rows = document.querySelectorAll('.pwa-desktop-navigation [data-testid="chat-session-row"]');
             if (rows.length !== 2 || !Array.from(rows).some(row => row.querySelector('[aria-current="true"]')?.textContent?.includes(title))) {
-              issues.add("sidebar changed");
+              issues.add(`sidebar changed: ${Array.from(rows, row => `${row.getAttribute("data-liveness")}:${row.hasAttribute("data-current")}:${row.textContent}`).join(", ")}`);
             }
           }
           if (!document.querySelector("textarea.pwa-composer-input:enabled:not([readonly])")) issues.add("composer unavailable");

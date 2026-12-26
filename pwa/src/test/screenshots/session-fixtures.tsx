@@ -190,7 +190,8 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         : providerResult ? { ...header, type: "provider_manage_result", result: providerResult } : request.type === "list_projects"
         ? { ...header, type: "list_projects_result", result: { items: PROJECTS } }
         : request.type === "list_slots" ? { ...header, type: "list_slots_result", result: {
-          items: slots.filter(({ slot_id }) => !request.slot_ids || request.slot_ids.includes(slot_id)),
+          items: slots.filter(({ slot_id }) => !request.slot_ids || request.slot_ids.includes(slot_id))
+            .sort((a, b) => (b.created_at ?? -1) - (a.created_at ?? -1)),
         } } : request.type === "read_session_history" && harness.offlineSlot === "stopped" && request.slot_id === OFFLINE_SLOT.slot_id && request.session_id === OFFLINE_SLOT.session_id
           ? { ...header, type: "read_session_history_result", result: { slot_id: request.slot_id, session_id: request.session_id, leaf_id: LEAF, fragments: [],
             snapshot_id: "stopped", start_seq: 1, end_seq: 3, head_seq: 3,
