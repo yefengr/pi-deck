@@ -266,13 +266,13 @@ test("an empty historical Thinking trace has no Reader entry or invented body", 
   expect(view.reading.mock.calls.at(-1)?.[0]).toBe(false);
 });
 
-test("copy uses the complete raw Thinking text rather than the rendered or truncated excerpt", async () => {
-  const text = "## Original model heading\n\n**Original raw formatting**\n\n" + "原始思考正文\n\n".repeat(80);
-  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+test("Thinking still renders the full text without a whole-document copy action", async () => {
+  const text = "## Original model heading\n\n**Original raw formatting**\n\n" + "原始思考正文\n\n".repeat(80) + "Final paragraph";
   await harness({ items: [formalThought(text)] });
   await openThought();
-  await page.getByRole("button", { name: "Copy thinking", exact: true }).click();
-  expect(copy).toHaveBeenLastCalledWith(text);
+  expect(page.getByRole("button", { name: "Copy thinking", exact: true }).query()).toBeNull();
+  expect(thinkingDialog()?.querySelector("strong")?.textContent).toBe("Original raw formatting");
+  expect(thinkingDialog()?.textContent).toContain("Final paragraph");
   await closeThought();
 });
 
@@ -384,8 +384,8 @@ test("a late file acquire cannot replace a newer Thinking selection", async () =
 
 test("file selection excludes Thinking until close and its Reader pin is actually released", async () => {
   const view = await harness({ items: [publication, thought("**Thinking after file**\nText.")] });
-  await expect.poll(() => view.pin.mock.calls.length - view.unpin.mock.calls.length).toBe(1);
-  const baselinePins = view.pin.mock.calls.length - view.unpin.mock.calls.length;
+  // 文本卡片不持有图片预览 pin，只有打开后的阅读器固定原件。
+  expect(view.pin).not.toHaveBeenCalled();
   const trigger = await prepareThought();
   await userEvent.click(fileButton());
   await expect.poll(fileDialog).not.toBeNull();
@@ -393,10 +393,11 @@ test("file selection excludes Thinking until close and its Reader pin is actuall
   trigger.click();
   expect(thinkingDialog()).toBeNull();
   expect(allReaders()).toHaveLength(1);
-  expect(view.pin.mock.calls.length - view.unpin.mock.calls.length).toBe(baselinePins + 1);
+  expect(view.pin).toHaveBeenCalledExactlyOnceWith("publication");
+  expect(view.unpin).not.toHaveBeenCalled();
   await userEvent.click(fileDialog()!.querySelector<HTMLButtonElement>(".pwa-tool-reader-close")!);
   await expect.poll(fileDialog).toBeNull();
-  await expect.poll(() => view.pin.mock.calls.length - view.unpin.mock.calls.length).toBe(baselinePins);
+  await expect.poll(() => view.unpin.mock.calls).toEqual(view.pin.mock.calls);
   await openThought();
   await closeThought();
 });

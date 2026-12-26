@@ -1,4 +1,6 @@
 import { Drawer } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
+import { MOBILE_LAYOUT_QUERY } from '@/lib/ui/viewport-queries';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useManagerTransition } from './use-manager-transition';
 import { useProviderOperations } from './use-provider-operations';
@@ -29,6 +31,7 @@ type View = { group?: string; person?: Source; add?: true; source?: Source; imag
 
 export function ProviderManager({ page, computer, close, execute, select, model, binding, busy, onChooseModel }: Props) {
   const { t } = useI18n();
+  const mobile = useMediaQuery(MOBILE_LAYOUT_QUERY, undefined, { getInitialValueInEffect: false });
   const { text, missing, models, groups: count, current: currentLabel, defaultGroup } = useLabels();
   const { type, configured, channel } = useSourceLabels();
   const quotaLabel = useQuotaLabel();
@@ -203,7 +206,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
         <h3>
           {text('模型线路', 'Model routes')} · {g.routes.length}
           <button onClick={() => push({ group: id, add: true })}>
-            <Plus />
+            <Plus size={16} />
             {addModel}
           </button>
         </h3>
@@ -400,7 +403,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             <h3>
               {count(groups.length)}
               <button onClick={() => groupForm()}>
-                <Plus />
+                <Plus size={16} />
                 {create}
               </button>
             </h3>
@@ -452,7 +455,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
                   })
                 }
               >
-                <Copy />
+                <Copy size={16} />
                 {text('复制已有分组', 'Copy existing group')}
               </button>
             )}
@@ -484,7 +487,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
                   })
                 }
               >
-                <Plus />
+                <Plus size={16} />
                 {text('添加', 'Add')}
               </button>
             </h3>
@@ -515,7 +518,7 @@ export function ProviderManager({ page, computer, close, execute, select, model,
     <Drawer.Root
       opened={opened}
       position="right"
-      size="var(--pwa-reader-drawer-width)"
+      size="var(--pwa-config-drawer-total)"
       onClose={closeLayer}
       onExitTransitionEnd={chooseAfterExit ? onChooseModel : close}
       classNames={{ content: 'pm-drawer' }}
@@ -529,9 +532,9 @@ export function ProviderManager({ page, computer, close, execute, select, model,
       <Drawer.Overlay className="pwa-scrim" />
       <Drawer.Content>
         <header className="pwa-topbar">
-          {stack.length > 1 && (
-            <button aria-label={t.common.back} disabled={adding} onClick={back}>
-              <ChevronLeft />
+          {(mobile || stack.length > 1) && (
+            <button aria-label={t.common.back} disabled={adding} onClick={stack.length > 1 ? back : dismiss}>
+              <ChevronLeft size={20} />
             </button>
           )}
           <div>
@@ -540,9 +543,9 @@ export function ProviderManager({ page, computer, close, execute, select, model,
             </Drawer.Title>
             <small>{subtitle}</small>
           </div>
-          <button aria-label={t.common.close} disabled={adding} onClick={dismiss}>
-            <X />
-          </button>
+          {!mobile && <button aria-label={t.common.close} disabled={adding} onClick={dismiss}>
+            <X size={20} />
+          </button>}
         </header>
         <div className="pm-stage">
           <Drawer.Body ref={body} key={stack.length + tab}>

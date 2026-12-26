@@ -1,5 +1,8 @@
-/* 非聊天工作区沿用测量得到的固定预留。聊天工作区只在正文会碰到卡片时让位。 */
-.pwa-root .pwa-main { --pwa-status-card-width: 248px; --pwa-status-card-inset: 12px; --pwa-status-card-gap: 12px; --pwa-workspace-status-reserve: var(--pwa-status-reserve, 0px); }
+/* 非聊天工作区沿用固定预留；聊天工作区将阅读列、间距与卡片作为整体居中。 */
+.pwa-root .pwa-main { --pwa-status-card-width: 248px; --pwa-status-card-inset: 12px; --pwa-status-card-gap: 12px; --pwa-workspace-status-reserve: var(--pwa-status-reserve, 0px); --pwa-status-top-gap: var(--pwa-space-lg); --pwa-status-top: calc(var(--pwa-title-bar-height, 0px) + var(--pwa-status-top-gap)); }
+.pwa-root .pwa-main:has(.pwa-message-list > .pwa-worktree-source) { --pwa-status-top-gap: var(--pwa-space-sm); }
+.pwa-app-shell[data-compact-height] .pwa-root .pwa-main,
+.pwa-app-shell .pwa-root .pwa-main[data-composer-budget] { --pwa-status-top-gap: var(--pwa-space-xs); }
 .pwa-root .pwa-main .pwa-workspace-body { padding-right: calc(var(--pwa-main-safe-right) + var(--pwa-workspace-status-reserve)); transition: padding-right var(--pwa-sidebar-motion) var(--pwa-ease-content); }
 .pwa-root .pwa-main-notices { right: var(--pwa-workspace-status-reserve, 0px); transition: right var(--pwa-sidebar-motion) var(--pwa-ease-content); }
 /* 只过渡开关进度。窗口、侧栏和阅读器改变宽度时直接按当帧主区计算，避免逐帧重启过渡。 */
@@ -12,13 +15,11 @@
   .pwa-root[data-chat-workspace] .pwa-main {
     container-type: inline-size;
     transition: --pwa-chat-status-progress var(--pwa-sidebar-motion) var(--pwa-ease-content);
-    /* 在主区保留安全区值，100cqi 只在其子级使用。扣掉预留居中，相当于正文左移预留的一半。 */
+    /* 安全区只扣一次；仅开关进度插值，窗口与侧栏调宽直接消费当帧容器宽度。 */
     --pwa-chat-width: calc(100cqi - var(--pwa-main-safe-left) - var(--pwa-main-safe-right));
-    --pwa-chat-free: calc(var(--pwa-chat-width) - var(--pwa-reading-width));
-    --pwa-chat-side: calc(var(--pwa-status-card-width) + var(--pwa-status-card-inset));
-    --pwa-chat-ideal: calc(var(--pwa-chat-side) + var(--pwa-space-2xl));
-    /* 先保住 48px 间距，抵达左边距后再收紧，最后才缩窄正文。 */
-    --pwa-chat-yield: clamp(0px, 2 * var(--pwa-chat-ideal) - var(--pwa-chat-free), max(var(--pwa-chat-side) + var(--pwa-status-card-gap), var(--pwa-chat-free) - 2 * var(--pwa-gutter)));
+    --pwa-chat-status-gap: clamp(var(--pwa-space-xl), var(--pwa-chat-width) - var(--pwa-reading-width) - var(--pwa-status-card-width) - 2 * var(--pwa-gutter), var(--pwa-space-2xl));
+    --pwa-chat-yield: calc(var(--pwa-status-card-width) + var(--pwa-chat-status-gap));
+    --pwa-chat-status-margin: max(var(--pwa-gutter), (var(--pwa-chat-width) - var(--pwa-reading-width) - var(--pwa-chat-yield)) / 2);
     --pwa-workspace-status-reserve: calc(var(--pwa-chat-status-progress) * var(--pwa-chat-yield));
   }
   .pwa-root[data-chat-workspace] .pwa-main[data-chat-status-card] { --pwa-chat-status-progress: 1; }
@@ -26,7 +27,7 @@
   .pwa-root[data-chat-workspace]:is([data-sidebar-resizing], [data-reader-resizing]) .pwa-main,
   .pwa-root[data-chat-workspace] .pwa-main[data-session-status-instant] { transition: none; }
   .pwa-root[data-chat-workspace] .pwa-main > .pwa-session-status-card {
-    right: calc(var(--pwa-main-safe-right) + var(--pwa-status-card-inset) + max(0px, var(--pwa-chat-free) / 2 - var(--pwa-chat-ideal)) + var(--pwa-workspace-status-reserve) - var(--pwa-chat-yield));
+    right: calc(var(--pwa-main-safe-right) + var(--pwa-chat-status-margin) + var(--pwa-workspace-status-reserve) - var(--pwa-chat-yield));
     overscroll-behavior-y: contain;
   }
 }
@@ -122,8 +123,11 @@
 .pwa-root .pwa-session-status-pie[data-level="unknown"] .pwa-session-status-pie-track { stroke-dasharray: 4 4; }
 .pwa-root .pwa-session-status-content [data-tone="warning"] { color: var(--pwa-running); }
 .pwa-root .pwa-session-status-content [data-tone="error"] { color: var(--pwa-error); }
-.pwa-root .pwa-session-status-content .pwa-session-status-static:not(:first-child) { margin-top: var(--pwa-space-xs); }
-.pwa-root .pwa-session-status-footer:not(:first-child) { margin-top: var(--pwa-space-xs); border-top: var(--pwa-hairline) solid var(--pwa-separator); padding-top: var(--pwa-space-xs); }
+/* 四大逻辑主组只在真实边界画线；组头自带线后的 12px，静态环境区显式补齐。 */
+.pwa-root .pwa-session-status-block[data-status-group="model"]:not(:first-child),
+.pwa-root .pwa-session-status-environment:not(:first-child) { margin-top: var(--pwa-space-sm); border-top: var(--pwa-hairline) solid var(--pwa-separator); }
+.pwa-root .pwa-session-status-environment:not(:first-child) { padding-top: var(--pwa-space-sm); }
+.pwa-root .pwa-session-status-footer:not(:first-child) { margin-top: var(--pwa-space-2xs); }
 .pwa-root .pwa-session-status-branch-row + .pwa-collapse .pwa-session-status-time { margin-top: var(--pwa-space-2xs); }
 .pwa-root .pwa-session-status-branch-row { display: flex; align-items: center; gap: var(--pwa-space-status); color: var(--pwa-secondary); overflow-wrap: anywhere; }
 .pwa-root .pwa-session-status-branch-row .pwa-status-name { flex: 1; }
@@ -131,10 +135,16 @@
 .pwa-root .pwa-session-status-name { font-size: var(--pwa-text-body); font-weight: var(--pwa-weight-strong); }
 .pwa-root .pwa-session-status-content .pwa-session-status-time { color: var(--pwa-secondary); font-size: var(--pwa-text-meta); text-align: start; }
 
-.pwa-root .pwa-session-status-drawer { background: var(--pwa-bg); border-radius: 0; }
-.pwa-root .pwa-session-status-head { justify-content: flex-end; padding-inline: 16px calc(var(--pwa-space-2xs) + var(--pwa-safe-right)); background: var(--pwa-bg); }
+.pwa-root .pwa-session-status-drawer { background: var(--pwa-panel); border-radius: 0; }
+.pwa-root .pwa-session-status-head { position: relative; padding-inline: 16px calc(var(--pwa-space-2xs) + var(--pwa-safe-right)); background: var(--pwa-panel); }
+.pwa-root .pwa-session-status-head .mantine-Drawer-title { font-size: var(--pwa-text-title); font-weight: var(--pwa-weight-strong); }
+.pwa-root .pwa-session-status-head::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-session-status-drawer:has(.pwa-session-status-body[data-scroll-edge]) .pwa-session-status-head::after { opacity: 1; }
+@media not all and (max-width: 767.98px) {
+  .pwa-root .pwa-session-status-head { min-height: calc(var(--pwa-float-inset) + 64px + var(--pwa-safe-top)); padding-top: calc(var(--pwa-safe-top) + var(--pwa-float-inset)); }
+}
 .pwa-root .pwa-session-status-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--pwa-space-xs) calc(16px + var(--pwa-safe-right)) max(24px, var(--pwa-safe-bottom)) 16px; }
-.pwa-root:has(.pwa-session-status-drawer) { --pwa-status-backdrop: var(--pwa-bg); }
+.pwa-root:has(.pwa-session-status-drawer) { --pwa-status-backdrop: var(--pwa-panel); }
 @media (max-width: 767.98px) {
   .pwa-root .pwa-session-status-card { display: none; }
 }

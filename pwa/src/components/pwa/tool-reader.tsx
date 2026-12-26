@@ -7,9 +7,7 @@ import type { ToolDetailsState } from "@/lib/pwa/tool-details";
 import { ToolImage } from "./tool-output";
 import { TOOL_TYPE_ICONS } from "./tool-card";
 import { CopyButton } from "./copy-button";
-import { ReaderDocument } from "./reader-document";
-import { ReaderToc } from "./reader-toc";
-import type { DocumentHeading } from "./file-text-content";
+import { ReaderDocument, useReaderDocument } from "./reader-document";
 import { readToolContent, readerResultBlocks, writeToolContent } from "./reader-content";
 import { toolDiffView } from "./tool-diff";
 import { isToolPreparing, toolAction, toolError, toolIdentity, toolInput, toolStatus, toolWasTruncated, type ToolContentBlock, type ToolStatus, type ToolValue } from "./tool-presentation";
@@ -44,10 +42,9 @@ function ResultBlock({ block, index, label, copyLabel, command }: { block: ToolC
 }
 
 /** 只读本次调用记录；文件正文、请求的写入内容与真实执行状态分别取值。 */
-function ToolBody({ value, status, onHeadings, onPreviewChange }: {
+function ToolBody({ value, status, documentProps }: {
   value: ToolValue; status: ToolStatus;
-  onHeadings: (headings: readonly DocumentHeading[]) => void;
-  onPreviewChange: (preview: boolean) => void;
+  documentProps: ReturnType<typeof useReaderDocument>["props"];
 }) {
   const { t } = useI18n();
   const model = useMemo(() => {
@@ -87,7 +84,7 @@ function ToolBody({ value, status, onHeadings, onPreviewChange }: {
     {error ? <div className="pwa-reader-error" role="alert"><CircleAlert size={16} aria-hidden="true" /><pre>{error}</pre></div> : null}
     {action.kind === "command" ? <div className="pwa-reader-command"><pre className="pwa-reader-text"><span aria-hidden="true">$ </span>{action.detail}</pre><CopyButton text={action.detail} label={t.tools.copyCommand} className="pwa-icon-button" /></div> : null}
     {action.kind === "search" ? <div className="pwa-reader-search"><div className="pwa-reader-toolbar"><span>{t.tools.searchHeader(searchPath)}</span><CopyButton text={action.detail} label={t.tools.copySearchTerm} className="pwa-icon-button" /></div><pre className="pwa-reader-text">{action.detail}</pre></div> : null}
-    {source !== undefined ? <ReaderDocument text={source} markdown={markdown} allowFrontmatter={read === undefined || read.startLine === 1} sourceLabel={sourceLabel} partial={read?.partial ?? false} initialSource={read?.partial ?? false} startLine={read?.startLine} endLine={read?.endLine} onHeadings={onHeadings} onPreviewChange={onPreviewChange} /> : null}
+    {source !== undefined ? <ReaderDocument text={source} markdown={markdown} allowFrontmatter={read === undefined || read.startLine === 1} sourceLabel={sourceLabel} partial={read?.partial ?? false} startLine={read?.startLine} endLine={read?.endLine} {...documentProps} /> : null}
     {read?.notice ? <p className="pwa-tool-notice">{read.notice}</p> : null}
     {diff ? <div className="pwa-reader-diff" style={{ "--pwa-reader-diff-line-width": `${model.diffWidth}ch` } as CSSProperties} role="region" aria-label={t.tools.diffRegion}>
       {diff.rows.map((row, index) => row.kind === "omission" ? <div className="pwa-reader-diff-omission" key={index} aria-label={t.tools.omittedContent}>⋯</div> : <div className={`pwa-reader-diff-row${row.sign === "+" ? " pwa-reader-diff-add" : row.sign === "-" ? " pwa-reader-diff-remove" : ""}`} key={index}>
@@ -126,9 +123,7 @@ export function ToolReader({ value: sourceValue, sourceKey, status: statusOverri
   const setScrollNode = useCallback((node: HTMLDivElement | null) => { scrollRef.current = node; setScroll(node); }, []);
   const followRef = useRef(true);
   const identity = value ? toolIdentity(value) : "";
-  const [documentState, setDocumentState] = useState<{ identity: string; headings: readonly DocumentHeading[]; preview: boolean }>({ identity: "", headings: [], preview: false });
-  const onHeadings = useCallback((headings: readonly DocumentHeading[]) => setDocumentState(previous => ({ ...previous, identity, headings })), [identity]);
-  const onPreviewChange = useCallback((preview: boolean) => setDocumentState(previous => ({ ...previous, identity, preview })), [identity]);
+  const reader = useReaderDocument(identity, scroll);
   useLayoutEffect(() => { if (opened) followRef.current = true; }, [opened, identity]);
   const output = value ? ("blocks" in value ? value.blocks : "result" in value ? value.result : null) : null;
   useLayoutEffect(() => {
@@ -146,8 +141,8 @@ export function ToolReader({ value: sourceValue, sourceKey, status: statusOverri
   return <ReaderShell opened={opened} onClose={close} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)}
     title={title} titleNode={action ? <span className="pwa-reader-heading">{TypeIcon ? <TypeIcon size={16} aria-hidden="true" /> : null}<span className="pwa-reader-verb">{action.kind === "generic" ? value!.tool : action.label}</span>{action.kind !== "generic" ? <span className="pwa-reader-object">{object}</span> : null}</span> : undefined}
     closeLabel={t.tools.closeReader} historyKey="piDeckToolReader" describedBy="pwa-tool-reader-description"
-    actions={<><span id="pwa-tool-reader-description" className={`pwa-tool-reader-status pwa-tool-status-${status}${preparing ? " pwa-tool-status-preparing" : ""}`} role="status" aria-live="polite" aria-atomic="true"><StatusIcon status={status} /><span>{statusLabel}</span></span>
-      {documentState.identity === identity && documentState.preview ? <ReaderToc headings={documentState.headings} scroll={scroll} partial={value ? toolWasTruncated(value) : false} /> : null}</>}>
+    actions={<><span id="pwa-tool-reader-description" className={`pwa-tool-reader-status pwa-tool-status-${status}${preparing ? " pwa-tool-status-preparing" : ""}`} role="status" title={statusLabel} aria-live="polite" aria-atomic="true"><StatusIcon status={status} /><span className="pwa-sr-only">{statusLabel}</span></span>
+      {reader.actions}</>}>
     <div className="pwa-tool-reader-scroll" ref={setScrollNode} aria-busy={opened && (!entered || phase === "loading")} onScroll={event => {
       const target = event.currentTarget;
       followRef.current = target.scrollHeight - target.scrollTop - target.clientHeight <= READER_FOLLOW_THRESHOLD_PX;
@@ -155,7 +150,7 @@ export function ToolReader({ value: sourceValue, sourceKey, status: statusOverri
       <ToolDetailsFeedback state={details.state} onRetry={details.retry} />
       {value === null || (details.pending && phase === "idle") ? <p className="pwa-tool-empty">{t.tools.noDetails}</p> : entered && !details.pending ? <>
         {phase === "ready" && details.state.content?.source === "preview" ? <p className="pwa-tool-notice" role="status">{t.tools.detailsPreview}</p> : null}
-        <ToolBody key={identity} value={value} status={status} onHeadings={onHeadings} onPreviewChange={onPreviewChange} />
+        <ToolBody key={identity} value={value} status={status} documentProps={reader.props} />
       </> : null}
     </div>
   </ReaderShell>;

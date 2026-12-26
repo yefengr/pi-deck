@@ -220,11 +220,18 @@ scene("mobile", "branch-summary", { items: summaries }, async () => {
   await visible(".pwa-summary-reader-scroll p", "此分支使用内存中的演示数据");
 }, () => captureScene("mobile-branch-summary"));
 
-scene("desktop", "document-markdown", { items: documentItems }, async () => {
+async function openGuide(layout: SceneLayout) {
   await openTool();
-  await reader("desktop", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
+  await reader(layout, `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
   await visible(`${TOOL_BODY} .pwa-file-markdown h1`, "工作区导航验收指南");
-  await visible('.pwa-reader-toc[data-layout="side"]', "核对滚动位置");
+  const toggle = page.getByRole("button", { name: getMessages().files.contents, exact: true });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(document.querySelector(".pwa-reader-toc")).toBeNull();
+  return toggle;
+}
+
+scene("desktop", "document-markdown", { items: documentItems }, async () => {
+  await openGuide("desktop");
   await visible(".pwa-session-status-trigger");
   await expect.element(page.getByRole("button", { name: getMessages().sessionStatus.title, exact: true }))
     .toHaveAttribute("aria-description", `${getMessages().sessionStatus.occupied} 42.0%`);
@@ -233,22 +240,37 @@ scene("desktop", "document-markdown", { items: documentItems }, async () => {
 }, () => captureScene("desktop-document-markdown"));
 
 scene("desktop", "document-status", { items: documentItems }, async () => {
-  await openTool();
-  await reader("desktop", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
+  await openGuide("desktop");
   await click(".pwa-session-status-trigger");
   await visible(".pwa-session-status-drawer", getMessages().sessionStatus.title);
   await visible(".pwa-reader-dock .pwa-file-markdown h1", "工作区导航验收指南");
 }, () => captureScene("desktop-document-status"));
 
-scene("mobile", "document-contents", { items: documentItems }, async () => {
-  await openTool();
-  await reader("mobile", `${getMessages().tools.actionWrite} docs/navigation-checklist.md`);
-  await page.getByRole("button", { name: getMessages().files.contents, exact: true }).click();
+async function inspectContents(mode: "popover" | "side") {
   const contents = page.getByRole("navigation", { name: getMessages().files.contents, exact: true });
+  await expect.element(contents).toHaveAttribute("data-layout", mode);
   await expect.element(contents.getByRole("button", { name: "核对滚动位置", exact: true })).toBeVisible();
   await expect.poll(() => getComputedStyle(contents.element()).opacity).toBe("1");
   await visible(".pwa-reader-toc [aria-current='location']", "工作区导航验收指南");
-}, () => captureScene("mobile-document-contents"));
+}
+
+for (const layout of ["desktop", "mobile"] as const) {
+  scene(layout, "document-contents", { items: documentItems }, async () => {
+    const toggle = await openGuide(layout);
+    await toggle.click();
+    await inspectContents("popover");
+  }, () => layout === "desktop" ? captureScene("desktop-document-contents") : captureScene("mobile-document-contents"));
+}
+
+scene("desktop", "document-contents-side", { items: documentItems }, async () => {
+  await openGuide("desktop");
+  const separator = page.getByRole("separator", { name: getMessages().navigation.resizeReader, exact: true }).element();
+  separator.focus();
+  await userEvent.keyboard("{End}");
+  separator.blur();
+  await expect.poll(() => document.querySelector(".pwa-tool-reader-body")!.getBoundingClientRect().width).toBeGreaterThanOrEqual(760);
+  await inspectContents("side");
+}, () => captureScene("desktop-document-contents-side"));
 
 const links = [assistantText("已整理好工作区导航的验收材料。你可以先看 [验收指南](docs/checklist.md)，再对照 [导航源码](src/navigation.ts)。\n\n运行 `pnpm test` 可复查项目排序。")];
 const LINK_READER = ".pwa-file-reader";

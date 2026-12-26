@@ -22,12 +22,21 @@ async function scrollSettingsSection(layout: SceneLayout, heading: string) {
   const section = page.getByRole("region", { name: heading, exact: true });
   const target = await section.findElement();
   const view = target.closest<HTMLElement>(".pwa-settings-view")!;
-  const headerHeight = layout === "mobile" ? view.querySelector(".pwa-settings-header")!.getBoundingClientRect().height : 0;
-  const inset = headerHeight + 12;
-  view.scrollBy({ top: target.getBoundingClientRect().top - inset, behavior: "instant" });
+  const header = view.querySelector(".pwa-settings-header")!;
+  expect(header.getBoundingClientRect().height).toBe(layout === "desktop" ? 76 : 48);
+  if (layout === "desktop") {
+    const anchor = page.getByRole("navigation", { name: getMessages().settings.title, exact: true })
+      .getByRole("button", { name: heading, exact: true });
+    await anchor.click();
+    await expect.element(anchor).toHaveAttribute("aria-current", "location");
+  } else {
+    view.scrollBy({ top: target.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 12, behavior: "instant" });
+  }
   await expect.poll(() => {
     const { top, bottom } = target.getBoundingClientRect();
-    return top >= headerHeight - 1 && bottom <= window.innerHeight + 1;
+    const viewport = view.getBoundingClientRect();
+    const bar = header.getBoundingClientRect();
+    return Math.abs(bar.top - viewport.top) <= 1 && top >= bar.bottom - 1 && bottom <= viewport.bottom + 1;
   }).toBe(true);
 }
 

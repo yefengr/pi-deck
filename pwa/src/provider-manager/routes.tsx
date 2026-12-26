@@ -48,13 +48,13 @@ export function Row({
 }) {
   const children = (
     <>
-      <Icon size={18} aria-hidden />
+      <Icon size={16} aria-hidden />
       <span className="pm-copy">
         {title}
         {sub && <small>{sub}</small>}
       </span>
       {note && <small>{note}</small>}
-      {checked ? <Check size={18} aria-hidden /> : click && pressed === undefined && <ChevronRight size={16} aria-hidden />}
+      {checked ? <Check size={16} aria-hidden /> : click && pressed === undefined && <ChevronRight size={16} aria-hidden />}
     </>
   );
   return click ? (

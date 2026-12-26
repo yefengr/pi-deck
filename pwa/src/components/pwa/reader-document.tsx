@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Button } from "@mantine/core";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { ActionIcon } from "@mantine/core";
+import { Code2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { CopyButton } from "./copy-button";
+import { ReaderToc } from "./reader-toc";
 import { FileTextContent, type DocumentHeading } from "./file-text-content";
 import "./reader-document.css";
 
@@ -15,9 +16,38 @@ export type ReaderDocumentProps = {
   onHeadings?: (headings: readonly DocumentHeading[]) => void;
   onPreviewChange?: (preview: boolean) => void;
   initialSource?: boolean;
+  source?: boolean;
+  onMarkdownChange?: (view: MarkdownView | null) => void;
   startLine?: number;
   endLine?: number;
 };
+
+type MarkdownView = { source: boolean; partial: boolean };
+type DocumentState = MarkdownView & { identity: string; headings: readonly DocumentHeading[] };
+
+/** 正文挂载后才有可靠的初始模式。后续流式更新只更新部分预览标志，不覆盖用户选择。 */
+export function useReaderDocument(identity: string, scroll: HTMLElement | null) {
+  const { t } = useI18n();
+  const [state, setState] = useState<DocumentState | null>(null);
+  const view = state?.identity === identity ? state : null;
+  const onMarkdownChange = useCallback((next: MarkdownView | null) => {
+    setState(previous => {
+      if (!next) return previous?.identity === identity ? null : previous;
+      if (previous?.identity === identity) return { ...previous, partial: next.partial };
+      return { ...next, identity, headings: [] };
+    });
+  }, [identity]);
+  const onHeadings = useCallback((headings: readonly DocumentHeading[]) => {
+    setState(previous => previous?.identity === identity ? { ...previous, headings } : previous);
+  }, [identity]);
+  const toggle = () => setState(previous => previous && { ...previous, source: !previous.source, headings: [] });
+  const actions = view && <>
+    <ActionIcon className="pwa-icon-button pwa-reader-source-toggle" aria-label={t.files.source} aria-pressed={view.source}
+      title={view.source ? t.files.showPreview : t.files.showSource} onClick={toggle}><Code2 size={20} aria-hidden="true" /></ActionIcon>
+    {!view.source && <ReaderToc key={identity} headings={view.headings} scroll={scroll} partial={view.partial} />}
+  </>;
+  return { actions, props: { source: view?.source, onMarkdownChange, onHeadings } };
+}
 
 function sourceLines(text: string, startLine: number, endLine?: number) {
   const result = text.split("\n");
@@ -34,11 +64,15 @@ function NumberedSource({ lines, startLine }: { lines: readonly string[]; startL
   </span>)}</pre>;
 }
 
-/** 直接复制原文；文档排版和行号均不参与复制内容转换。 */
-export function ReaderDocument({ text, markdown, allowFrontmatter = true, partial = false, sourceLabel, fileInfo, onHeadings, onPreviewChange, initialSource, startLine, endLine }: ReaderDocumentProps) {
+export function ReaderDocument({ text, markdown, allowFrontmatter = true, partial = false, sourceLabel, fileInfo, onHeadings, onPreviewChange, initialSource, source, onMarkdownChange, startLine, endLine }: ReaderDocumentProps) {
   const { t } = useI18n();
-  const [source, setSource] = useState(initialSource ?? partial);
-  const preview = markdown && !source;
+  const preview = markdown && !(source ?? initialSource ?? partial);
+  useLayoutEffect(() => {
+    if (markdown) onMarkdownChange?.({ source: initialSource ?? partial, partial });
+  }, [markdown, initialSource, partial, onMarkdownChange]);
+  useLayoutEffect(() => {
+    if (markdown) return () => onMarkdownChange?.(null);
+  }, [markdown, onMarkdownChange]);
   const callbacks = useRef({ onHeadings, onPreviewChange });
   useLayoutEffect(() => { callbacks.current = { onHeadings, onPreviewChange }; }, [onHeadings, onPreviewChange]);
   // 通知由视图状态驱动，父组件内联回调的身份变化不能重复清空目录。
@@ -47,16 +81,9 @@ export function ReaderDocument({ text, markdown, allowFrontmatter = true, partia
   const lines = useMemo(() => startLine === undefined ? [] : sourceLines(text, startLine, endLine), [text, startLine, endLine]);
   const numbered = Number.isSafeInteger(startLine) && startLine! > 0 && lines.length - 1 <= Number.MAX_SAFE_INTEGER - startLine!;
   return <div className="pwa-reader-document" data-reader-preview={preview || undefined}>
-    <div className="pwa-reader-document-toolbar">
-      {fileInfo || sourceLabel || !markdown ? <span className={`pwa-reader-source-label${fileInfo ? " pwa-reader-file-info" : ""}`}>{fileInfo ?? <>{sourceLabel ?? t.files.plainText}{markdown ? ` · ${t.files.markdown}` : ""}</>}</span> : null}
-      <div className="pwa-reader-document-actions">
-        {markdown ? <div className="pwa-reader-view-switch" role="group" aria-label={t.files.markdown}>
-          <Button variant="transparent" aria-pressed={preview} onClick={() => setSource(false)}>{t.files.preview}</Button>
-          <Button variant="transparent" aria-pressed={!preview} onClick={() => setSource(true)}>{t.files.source}</Button>
-        </div> : null}
-        <CopyButton text={text} label={t.files.copyContent} className="pwa-icon-button" />
-      </div>
-    </div>
+    {fileInfo || sourceLabel || !markdown ? <div className={`pwa-reader-meta-line ${fileInfo ? "pwa-reader-file-info" : "pwa-reader-source-label"}`}>
+      {fileInfo ?? <>{sourceLabel ?? t.files.plainText}{markdown ? ` · ${t.files.markdown}` : ""}</>}
+    </div> : null}
     {preview ? <FileTextContent text={text} markdown allowFrontmatter={allowFrontmatter && (startLine === undefined || startLine === 1)} onHeadings={onHeadings} /> : <>
       {numbered ? <NumberedSource lines={lines} startLine={startLine!} /> : <FileTextContent text={text} markdown={false} />}
     </>}

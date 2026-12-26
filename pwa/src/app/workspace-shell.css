@@ -215,7 +215,9 @@
 
 /* 桌面与移动导航共用同一行底部入口：电脑选择器与设置操作固定，导航列表独立滚动。 */
 .pwa-root .pwa-sidebar-foot,
-.pwa-root .pwa-session-sheet-foot { min-width: 0; flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 8px 0 max(8px, var(--pwa-safe-bottom)); }
+.pwa-root .pwa-session-sheet-foot { position: relative; min-width: 0; flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 8px 0 max(8px, var(--pwa-safe-bottom)); }
+.pwa-root :is(.pwa-sidebar-foot, .pwa-session-sheet-foot)::before { content: ""; position: absolute; top: 0; right: var(--pwa-space-xs); left: var(--pwa-space-xs); border-top: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-navigation-content:has(.pwa-navigation-scroll[data-scroll-bottom-edge]) > :is(.pwa-sidebar-foot, .pwa-session-sheet-foot)::before { opacity: 1; }
 .pwa-root .pwa-session-sheet-foot { padding-bottom: max(24px, var(--pwa-safe-bottom)); }
 .pwa-root .pwa-desktop-navigation .pwa-sidebar-foot { padding: 8px 0; }
 .pwa-root[data-chat-workspace] .pwa-desktop-navigation .pwa-sidebar-foot { padding-bottom: var(--pwa-main-bottom-gap); }
@@ -226,7 +228,7 @@
 .pwa-root .pwa-sidebar-foot .pwa-nav-settings,
 .pwa-root .pwa-session-sheet-foot .pwa-nav-settings { flex: 0 0 var(--pwa-hit-target); }
 .pwa-root .pwa-sidebar-foot .pwa-button,
-.pwa-root .pwa-session-sheet-foot .pwa-button { min-width: 0; width: 100%; justify-content: flex-start; padding-inline: 10px; }
+.pwa-root .pwa-session-sheet-foot .pwa-button { min-width: 0; width: 100%; justify-content: flex-start; padding-inline: var(--pwa-space-xs); border: 0; }
 .pwa-root .pwa-sidebar-foot .pwa-button .mantine-Button-inner,
 .pwa-root .pwa-session-sheet-foot .pwa-button .mantine-Button-inner { justify-content: flex-start; }
 /* 浏览器能力提示位于导航底部、电脑入口上方（ADR-20261105）：surface 卡片与导航 panel 底区分，导航较窄，内容纵向排列。 */

@@ -241,10 +241,10 @@ function EdgeFixture() {
       </div>
     </main>
     <div className="pwa-settings-view" data-scroller="settings" style={{ position: "relative", height: 240 }}>
-      <div className="pwa-settings-page"><div className="pwa-settings-inner">
-        <header className="pwa-settings-header">Settings</header>
-        <div style={{ height: 1200 }} />
-      </div></div>
+      <div className="pwa-settings-page pwa-settings-home">
+        <header className="pwa-settings-header"><div className="pwa-settings-header-inner">Settings</div></header>
+        <div className="pwa-settings-inner"><div style={{ height: 1200 }} /></div>
+      </div>
     </div>
   </>;
 }
@@ -277,13 +277,20 @@ test("a fixed top bar shows its hairline only while the scroller below has left 
   await expect.poll(() => edgeStyle(".pwa-settings-header").opacity).toBe("1");
 });
 
-test("the desktop settings header scrolls away without a scroll-edge hairline", async () => {
+test("the desktop settings header sticks with a fading scroll-edge hairline", async () => {
   await page.viewport(1280, 900);
   await renderPwa(<EdgeFixture />);
   const settings = scroller("settings");
+  const header = document.querySelector(".pwa-settings-header")!;
+  const top = header.getBoundingClientRect().top;
+  expect(header.getBoundingClientRect().height).toBe(76);
+  expect(edgeStyle(".pwa-settings-header").opacity).toBe("0");
   settings.scrollTop = 80;
   await expect.poll(() => settings.hasAttribute(SCROLL_EDGE_ATTRIBUTE)).toBe(true);
-  expect(edgeStyle(".pwa-settings-header").content).toBe("none");
+  await expect.poll(() => edgeStyle(".pwa-settings-header").opacity).toBe("1");
+  expect(header.getBoundingClientRect().top).toBe(top);
+  settings.scrollTop = 0;
+  await expect.poll(() => edgeStyle(".pwa-settings-header").opacity).toBe("0");
 });
 
 test("horizontal scrolling does not mark the scroll edge", async () => {

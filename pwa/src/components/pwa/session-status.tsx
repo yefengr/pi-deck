@@ -42,7 +42,7 @@ export function SessionStatusCard({ status, reserveEmpty = false, motion, yieldi
   const source = statusSource(session);
   const kind = session?.view.kind;
   const identity = session ? session.identity ?? motion?.generation ?? session.title : null;
-  const sizing = useRef<{ identity: typeof identity; wasReady: boolean; retained: boolean; manual: boolean }>({ identity, wasReady: false, retained: false, manual: false });
+  const sizing = useRef({ identity, wasReady: false, retained: false, manual: false, presented: false, handoff: false });
   const quotaVisible = useProviderQuotaCardVisibility(surface, !presence.leaving && !yielding && Boolean(session));
   useLayoutEffect(() => { onVisibleChange?.(quotaVisible); }, [onVisibleChange, quotaVisible]);
   const previousSource = useRef(source);
@@ -58,7 +58,7 @@ export function SessionStatusCard({ status, reserveEmpty = false, motion, yieldi
 
   useLayoutEffect(() => {
     const state = sizing.current;
-    if (state.identity !== identity) Object.assign(state, { identity, wasReady: false, retained: false, manual: false });
+    if (state.identity !== identity) Object.assign(state, { identity, wasReady: false, retained: false, manual: false, handoff: state.presented, presented: false });
     if (state.wasReady && kind && kind !== "ready") state.retained = true;
     state.wasReady = kind === "ready";
   }, [identity, kind]);
@@ -68,10 +68,14 @@ export function SessionStatusCard({ status, reserveEmpty = false, motion, yieldi
   useLayoutEffect(() => {
     const body = content.current;
     const box = body?.parentElement;
-    if (!surface || !body || !box || presence.leaving || waitingForContent) return;
+    if (!surface || !body || !box || presence.leaving) return;
     const observer = new ResizeObserver(([entry]) => {
       const state = sizing.current;
+      // 首次无缓存仍按空内容测量；只有确实展示过内容的重连或换目标交接才保留外壳高度。
+      if (waitingForContent && (state.retained || state.handoff)) return;
       const height = entry.borderBoxSize[0].blockSize;
+      if (body.querySelector(".pwa-session-status-content > *") && getComputedStyle(surface).visibility === "visible") state.presented = true;
+      state.handoff = false;
       const folding = body.getAnimations({ subtree: true }).some(animation =>
         animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows");
       if (kind === "ready" && !filling) state.retained = false;
@@ -326,7 +330,7 @@ function StatusDetails({ status: session, quota, quotaVisible = true, onFillingC
         <dl><StatusUsageRows usage={usage} />{extensions("usage", false)}</dl>
       </StatusFold>
     </StatusFold></section> : null}
-    {showModel ? <section className="pwa-session-status-block">
+    {showModel ? <section className="pwa-session-status-block" data-status-group="model">
       {heading("model", undefined, model)}
       {alerts("session")}
       {stale ? <p className="pwa-status-alerts" data-tone="error">{copy.expired}</p> : null}
@@ -334,7 +338,9 @@ function StatusDetails({ status: session, quota, quotaVisible = true, onFillingC
         {modelRows}
       </ProviderQuotaSection> : <StatusFold id={modelId} open={open.model}>{modelRows}</StatusFold>}
     </section> : null}
-    {independent.length ? <dl className="pwa-session-status-static" aria-label={copy.otherStatus}>{independent}</dl> : null}
-    <StatusFooter branch={branch} updatedAt={updatedAt} arriving={arrival.arriving} />
+    {independent.length || branch || updatedAt !== undefined && Number.isFinite(updatedAt) ? <div className="pwa-session-status-environment">
+      {independent.length ? <dl className="pwa-session-status-static" aria-label={copy.otherStatus}>{independent}</dl> : null}
+      <StatusFooter branch={branch} updatedAt={updatedAt} arriving={arrival.arriving} />
+    </div> : null}
   </div>;
 }

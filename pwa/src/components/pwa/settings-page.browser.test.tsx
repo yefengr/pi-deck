@@ -178,8 +178,8 @@ test.each([1280, 390])("lays out sections, back entry and reachable actions with
     expect(getComputedStyle(back.querySelector(".pwa-settings-back-label")!).display).toBe("none");
     expect(getComputedStyle(title).fontSize).toBe("18px");
   } else {
-    expect(title.getBoundingClientRect().top).toBeGreaterThanOrEqual(back.getBoundingClientRect().bottom);
-    expect(getComputedStyle(title).fontSize).toBe("24px");
+    expect(Math.abs(back.getBoundingClientRect().top + back.getBoundingClientRect().height / 2 - (title.getBoundingClientRect().top + title.getBoundingClientRect().height / 2))).toBeLessThan(2);
+    expect(getComputedStyle(title).fontSize).toBe("18px");
     await expect.element(screen.getByText("Back to workspace", { exact: true })).toBeVisible();
   }
   await page.screenshot({ path: `../../../.vitest/screenshots/settings-page-top-${width}.png` });
@@ -265,8 +265,11 @@ test("the desktop settings header clears a translucent status bar", async () => 
     const screen = await renderPwa(<SettingsHarness />);
     const back = screen.getByRole("button", { name: "Back to workspace" });
     await expect.element(back).toBeVisible();
-    // 设置页在安全区之下仍保留桌面原有 32px 上边距。
-    expect(Math.round(document.querySelector(".pwa-settings-header")!.getBoundingClientRect().top)).toBe(safeTop + 32);
+    const header = document.querySelector(".pwa-settings-header")!;
+    expect(Math.round(header.getBoundingClientRect().top)).toBe(0);
+    expect(Math.round(header.getBoundingClientRect().height)).toBe(safeTop + 76);
+    expect(getComputedStyle(header).position).toBe("sticky");
+    expect(back.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(safeTop + 12);
   } finally {
     document.documentElement.style.removeProperty("--pwa-safe-top");
   }
@@ -314,17 +317,17 @@ test("scrolled desktop settings content stays below a translucent status bar", a
   try {
     const screen = await renderPwa(<SettingsHarness />);
     await expect.element(screen.getByRole("button", { name: "Back to workspace" })).toBeVisible();
-    // 遮挡条不占布局高度：内容区仍从页面顶端开始，由自身上内边距避让安全区。
-    expect(Math.round(document.querySelector(".pwa-settings-inner")!.getBoundingClientRect().top)).toBe(0);
+    // 完整顶栏在同一滚动宿主内占位；正文从顶栏下方 32px 开始。
+    expect(Math.round(document.querySelector(".pwa-settings-inner")!.getBoundingClientRect().top)).toBe(safeTop + 76 + 32);
     const view = document.querySelector<HTMLElement>(".pwa-settings-view")!;
     expect(view.scrollHeight).toBeGreaterThan(view.clientHeight);
     view.scrollTop = 200;
     await expect.poll(() => view.scrollTop).toBe(200);
-    const shield = document.querySelector(".pwa-status-bar-shield")!;
-    expect(Math.round(shield.getBoundingClientRect().top)).toBe(0);
-    expect(Math.round(shield.getBoundingClientRect().height)).toBe(safeTop);
-    // 状态栏区域内命中的是遮挡条，而不是滚上来的设置内容。
-    expect(document.elementFromPoint(512, safeTop / 2)).toBe(shield);
+    const header = document.querySelector(".pwa-settings-header")!;
+    expect(Math.round(header.getBoundingClientRect().top)).toBe(0);
+    expect(Math.round(header.getBoundingClientRect().height)).toBe(safeTop + 76);
+    // 状态栏区域内命中的是完整顶栏，而不是滚上来的设置内容。
+    expect(document.elementFromPoint(512, safeTop / 2)).toBe(header);
   } finally {
     document.documentElement.style.removeProperty("--pwa-safe-top");
   }
@@ -338,8 +341,8 @@ test("the settings layer insets side safe areas once around the 640px column", a
     const screen = await renderPwa(<SettingsHarness />);
     await expect.element(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     const inner = document.querySelector<HTMLElement>(".pwa-settings-inner")!.getBoundingClientRect();
-    expect(Math.round(inner.left)).toBe(47);
-    expect(Math.round(inner.right)).toBe(600 - 47);
+    expect(Math.round(inner.left)).toBe(47 + 16);
+    expect(Math.round(inner.right)).toBe(600 - 47 - 16);
     const group = document.querySelector(".pwa-settings-group")!.getBoundingClientRect();
     expect(Math.round(group.left)).toBe(47 + 16);
   } finally {

@@ -45,7 +45,7 @@ async function closed() {
   await expect.poll(() => document.querySelector(".pwa-summary-reader")).toBeNull();
 }
 
-test.each([1280, 390, 320])("summary entry opens a named, scrollable reader with safe-area header, copy and focus return at %ipx", async width => {
+test.each([1280, 390, 320])("summary entry opens a named, scrollable reader with safe-area header, no whole-text copy and focus return at %ipx", async width => {
   await page.viewport(width, 844);
   const body = `${"Original paragraph.\n\n".repeat(150)}FINAL_SUMMARY_LINE`;
   const { screen, reading } = await harness([{ ...summary, payload: { summary: `## Original heading\n\n${body}`, details: "HIDDEN_DETAIL" } }]);
@@ -82,9 +82,8 @@ test.each([1280, 390, 320])("summary entry opens a named, scrollable reader with
   expect(Math.round(scroll.scrollTop + scroll.clientHeight)).toBe(Math.round(scroll.scrollHeight));
   expect(scroll.textContent).toContain("FINAL_SUMMARY_LINE");
   expect(reader.textContent).not.toContain("HIDDEN_DETAIL");
-  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  await userEvent.click(screen.getByRole("button", { name: "Copy reader text" }));
-  expect(write).toHaveBeenCalledWith(`## Original heading\n\n${body}`);
+  expect(screen.getByRole("button", { name: "Copy reader text" }).query()).toBeNull();
+  expect(reader.querySelector("header")!.getBoundingClientRect().height).toBe(width >= 768 ? 76 : 48);
   await userEvent.keyboard("{Escape}");
   await closed();
   expect(reading).toHaveBeenLastCalledWith(false);
@@ -92,11 +91,31 @@ test.each([1280, 390, 320])("summary entry opens a named, scrollable reader with
   expect(list.scrollTop).toBe(before);
 });
 
+test.each([
+  { body: "\n  \r\n# Context summary\r\n\r\nBody\n\n## Context summary", count: 1 },
+  { body: "## Context summary\n\nBody", count: 0 },
+  { body: "### Context summary\n\nBody", count: 1 },
+  { body: "## Context summary extra\n\nBody", count: 1 },
+  { body: "Body\n\n## Context summary", count: 1 },
+  { body: "```md\n# Context summary\n```\n\nBody", count: 1 },
+  { body: "    # Context summary\n\nBody", count: 1 },
+])("only an exact first H1/H2 duplicating the reader title is removed: $body", async ({ body, count }) => {
+  await harness([{ ...summary, payload: body }]);
+  const reader = await openReader();
+  const scroll = reader.querySelector(".pwa-summary-reader-scroll")!;
+  expect(scroll.textContent).toContain("Body");
+  expect(scroll.textContent?.match(/Context summary/g) ?? []).toHaveLength(count);
+  if (body.startsWith("```")) expect(scroll.querySelector("code")?.textContent).toContain("# Context summary");
+  await userEvent.keyboard("{Escape}");
+  await closed();
+});
+
 test.each(["compaction", "branch_summary"] as const)("Chinese %s outcome stays visible at 320px without changing reader title", async kind => {
   await page.viewport(320, 844);
   setLanguagePreference("zh");
   try {
-    const { screen } = await harness([{ ...summary, kind }]);
+    const title = kind === "compaction" ? "上下文摘要" : "分支摘要";
+    const { screen } = await harness([{ ...summary, kind, payload: `## ${title}\n\n正文` }]);
     const trigger = document.querySelector<HTMLButtonElement>(".pwa-summary-action")!;
     expect(trigger.textContent).toBe(kind === "compaction" ? "上下文已压缩" : "已生成分支摘要 · 查看摘要");
     expect(trigger.querySelectorAll("svg")).toHaveLength(kind === "compaction" ? 0 : 2);
@@ -110,7 +129,8 @@ test.each(["compaction", "branch_summary"] as const)("Chinese %s outcome stays v
       expect(Math.round(rect.bottom)).toBeLessThanOrEqual(Math.round(bounds.bottom));
     }
     await openReader(trigger);
-    await expect.element(screen.getByRole("dialog", { name: kind === "compaction" ? "上下文摘要" : "分支摘要", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("dialog", { name: title, exact: true })).toBeVisible();
+    expect(document.querySelector(".pwa-summary-reader-scroll")?.textContent?.trim()).toBe("正文");
     await userEvent.keyboard("{Escape}"); await closed();
   } finally { setLanguagePreference("system"); }
 });
@@ -143,17 +163,14 @@ test("provider error entry stays unchanged and legacy messages never reach the r
   const text = "No error details can be safely displayed.";
   expect(reader.querySelector(".pwa-summary-reader-scroll")?.textContent).toBe(text);
   expect(document.body.textContent).not.toMatch(/PRIVATE_TOKEN|429|request body|stack trace/);
-  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  await userEvent.click(screen.getByRole("button", { name: "Copy reader text" }));
-  expect(write).toHaveBeenCalledWith(text);
-  expect(write.mock.calls[0]?.[0]).not.toMatch(/PRIVATE_TOKEN|429|request body|stack trace/);
+  expect(screen.getByRole("button", { name: "Copy reader text" }).query()).toBeNull();
   await userEvent.keyboard("{Escape}");
   await closed();
 });
 
-test("provider error details wrap as plain text and copy exactly what is shown", async () => {
+test("provider error details wrap as plain text and never drop a matching title", async () => {
   await page.viewport(320, 844);
-  const description = `503 Service Unavailable [status](#status) ![detail](./fixture.png) <strong>${"x".repeat(120)}</strong>`;
+  const description = `## Model service error\n\n503 Service Unavailable [status](#status) ![detail](./fixture.png) <strong>${"x".repeat(120)}</strong>`;
   const { screen } = await harness([{ ...error, description, model: "example-model", retry_count: 2 }]);
   const reader = await openReader();
   const scroll = reader.querySelector<HTMLElement>(".pwa-summary-reader-scroll")!;
@@ -163,9 +180,7 @@ test("provider error details wrap as plain text and copy exactly what is shown",
   expect(content.querySelector("a, img, strong")).toBeNull();
   expect(getComputedStyle(content).whiteSpace).toBe("pre-wrap");
   expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
-  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  await userEvent.click(screen.getByRole("button", { name: "Copy reader text" }));
-  expect(write).toHaveBeenCalledWith(content.textContent);
+  expect(screen.getByRole("button", { name: "Copy reader text" }).query()).toBeNull();
   await userEvent.keyboard("{Escape}");
   await closed();
 });

@@ -2,10 +2,10 @@ import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import { enableTouch, resetTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
+import { enableTouch, resetTouch, touchDrag, touchOrigin, touchTap } from "@/test/browser/swipe";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { FileTextContent, type DocumentHeading } from "./file-text-content";
-import { ReaderDocument } from "./reader-document";
+import { ReaderDocument, useReaderDocument, type ReaderDocumentProps } from "./reader-document";
 import { ReaderToc } from "./reader-toc";
 import { ReaderShell } from "./reader-shell";
 import { MarkdownContent } from "./timeline-content";
@@ -26,14 +26,19 @@ test("rendered heading descriptors match actual targets, including duplicates an
   await screen.unmount();
 });
 
+function ControlledDocument(props: ReaderDocumentProps) {
+  const reader = useReaderDocument("fixture", null);
+  return <><header>{reader.actions}</header><ReaderDocument {...reader.props} {...props} /></>;
+}
+
 const frontmatter = '---\nname: example-skill\ndescription: |\n  # literal metadata\n  ![private](https://remote.test/private.png)\n---';
 
-test.each([320, 1280])("frontmatter stays literal, out of the TOC, and lossless in source and copy at width %s", async width => {
+test.each([320, 1280])("frontmatter stays literal, out of the TOC, and lossless in source and code copy at width %s", async width => {
   await page.viewport(width, 740);
   const text = `${frontmatter}\n\n# Body\n\n## Next`;
   const onHeadings = vi.fn();
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  const screen = await renderPwa(<div style={{ width: width === 320 ? "288px" : "680px" }}><ReaderDocument text={text} markdown startLine={1} onHeadings={onHeadings} /></div>);
+  const screen = await renderPwa(<div style={{ width: width === 320 ? "288px" : "680px" }}><ControlledDocument text={text} markdown startLine={1} onHeadings={onHeadings} /></div>);
   try {
     await expect.poll(() => onHeadings.mock.lastCall?.[0]?.map((heading: DocumentHeading) => heading.text)).toEqual(["Body", "Next"]);
     const content = document.querySelector<HTMLElement>(".pwa-file-markdown")!;
@@ -44,8 +49,7 @@ test.each([320, 1280])("frontmatter stays literal, out of the TOC, and lossless 
     expect(Number.parseFloat(getComputedStyle(code).fontSize)).toBeLessThan(Number.parseFloat(getComputedStyle(content.querySelector("h1")!).fontSize));
     await screen.getByRole("button", { name: "Copy code", exact: true }).click();
     expect(copy).toHaveBeenLastCalledWith(frontmatter);
-    await screen.getByRole("button", { name: "Copy content", exact: true }).click();
-    expect(copy).toHaveBeenLastCalledWith(text);
+    expect(screen.getByRole("button", { name: "Copy content", exact: true }).query()).toBeNull();
     await screen.getByRole("button", { name: "Source", exact: true }).click();
     expect([...document.querySelectorAll(".pwa-reader-source-text")].map(line => line.textContent).join("\n")).toBe(text);
     await expect.poll(() => onHeadings.mock.lastCall?.[0]).toEqual([]);
@@ -62,9 +66,9 @@ test.each([
   { startLine: undefined, allowFrontmatter: false, recognized: false },
 ])("partial preview recognizes metadata only at a confirmed file beginning: %j", async ({ startLine, allowFrontmatter, recognized }) => {
   const text = "---\nname: example-skill\ndescription: metadata\n---\n\n# Body";
-  const screen = await renderPwa(<ReaderDocument text={text} markdown partial startLine={startLine} allowFrontmatter={allowFrontmatter} />);
+  const screen = await renderPwa(<ControlledDocument text={text} markdown partial startLine={startLine} allowFrontmatter={allowFrontmatter} />);
   try {
-    await screen.getByRole("button", { name: "Preview", exact: true }).click();
+    await screen.getByRole("button", { name: "Source", exact: true }).click();
     expect(document.querySelector(".pwa-code-language")?.textContent === "yaml").toBe(recognized);
     expect(document.querySelector(".pwa-file-markdown hr") !== null).toBe(!recognized);
     expect(document.querySelector(".pwa-file-markdown h1")?.textContent).toBe("Body");
@@ -73,24 +77,21 @@ test.each([
   }
 });
 
-test("partial Markdown starts in source, preserves file line numbers, and copies the unchanged original", async () => {
+test("partial Markdown starts in source, preserves file line numbers, and exposes no whole-file copy", async () => {
   const text = '# Title\n\n## Next\n';
   const onHeadings = vi.fn();
   const preview = vi.fn();
-  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  const screen = await renderPwa(<ReaderDocument text={text} markdown partial startLine={41} onHeadings={onHeadings} onPreviewChange={preview} />);
+  const screen = await renderPwa(<ControlledDocument text={text} markdown partial startLine={41} onHeadings={onHeadings} onPreviewChange={preview} />);
   await expect.element(screen.getByRole("button", { name: "Source", exact: true })).toHaveAttribute("aria-pressed", "true");
   expect([...document.querySelectorAll(".pwa-reader-line-number")].map(element => element.textContent)).toEqual(["41", "42", "43"]);
   expect(document.querySelector(".pwa-file-markdown")).toBeNull();
-  await screen.getByRole("button", { name: "Copy content", exact: true }).click();
-  expect(copy).toHaveBeenCalledWith(text);
-  await screen.getByRole("button", { name: "Preview", exact: true }).click();
+  expect(screen.getByRole("button", { name: "Copy content", exact: true }).query()).toBeNull();
+  await screen.getByRole("button", { name: "Source", exact: true }).click();
   await expect.poll(() => onHeadings.mock.lastCall?.[0]?.length).toBe(2);
   expect(preview).toHaveBeenLastCalledWith(true);
   await screen.getByRole("button", { name: "Source", exact: true }).click();
   await expect.poll(() => onHeadings.mock.lastCall?.[0]).toEqual([]);
   expect(preview).toHaveBeenLastCalledWith(false);
-  copy.mockRestore();
   await screen.unmount();
 });
 
@@ -102,36 +103,30 @@ test("source without a reliable starting line never fabricates line numbers", as
   await screen.unmount();
 });
 
-test.each(["standard", "large", "xlarge"] as const)("document toolbar matches the compact design at %s text size", async size => {
+test.each(["standard", "large", "xlarge"] as const)("a single header toggle controls the document without a second toolbar at %s text size", async size => {
   setTextSize(size);
-  const screen = await renderPwa(<div style={{ width: "288px" }}><ReaderDocument text="# Title" markdown sourceLabel="Written content" /></div>);
+  const screen = await renderPwa(<div style={{ width: "288px" }}><ControlledDocument text="# Title" markdown sourceLabel="Written content" /></div>);
   try {
-    const toolbar = document.querySelector<HTMLElement>(".pwa-reader-document-toolbar")!;
-    const label = toolbar.querySelector<HTMLElement>(".pwa-reader-source-label")!;
-    const actions = toolbar.querySelector<HTMLElement>(".pwa-reader-document-actions")!;
-    const preview = screen.getByRole("button", { name: "Preview", exact: true }).element();
-    const source = screen.getByRole("button", { name: "Source", exact: true }).element();
+    const label = document.querySelector<HTMLElement>(".pwa-reader-meta-line")!;
+    const toggle = screen.getByRole("button", { name: "Source", exact: true });
+    const source = toggle.element();
     expect(label.textContent).toBe("Written content · Markdown");
+    expect(document.querySelector(".pwa-reader-document-toolbar, .pwa-reader-document button")).toBeNull();
+    expect(source.closest("header")).not.toBeNull();
+    expect(source).toHaveAttribute("aria-pressed", "false");
+    expect(source).toHaveAttribute("title", "Show Markdown source");
+    expect(source.querySelector("svg")).toHaveAttribute("width", "20");
     for (const width of [288, 680]) {
-      toolbar.parentElement!.parentElement!.style.width = `${width}px`;
-      expect(Math.round(label.getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(actions.getBoundingClientRect().left));
-      expect(Math.round(label.getBoundingClientRect().top)).toBeLessThan(Math.round(actions.getBoundingClientRect().bottom));
-      expect(Math.round(label.getBoundingClientRect().bottom)).toBeGreaterThan(Math.round(actions.getBoundingClientRect().top));
-      expect(toolbar.scrollWidth).toBe(toolbar.clientWidth);
-      for (const button of toolbar.querySelectorAll("button")) {
-        expect(Math.round(button.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
-        expect(Math.round(button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
-      }
+      label.parentElement!.parentElement!.style.width = `${width}px`;
+      expect(label.scrollWidth).toBe(label.clientWidth);
+      expect(Math.round(source.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
+      expect(Math.round(source.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     }
-    expect(getComputedStyle(toolbar).borderBottomStyle).toBe("solid");
-    expect(Number.parseFloat(getComputedStyle(toolbar).borderBottomWidth)).toBeGreaterThan(0);
-    expect(getComputedStyle(preview).backgroundColor).toBe("rgba(0, 0, 0, 0)");
-    expect(getComputedStyle(preview).borderRadius).toBe("0px");
-    expect(getComputedStyle(preview).borderBottomColor).toBe(getComputedStyle(preview).color);
-    expect(getComputedStyle(source).borderBottomColor).toBe("rgba(0, 0, 0, 0)");
-    await screen.getByRole("button", { name: "Source", exact: true }).click();
-    await expect.poll(() => getComputedStyle(source).borderBottomColor === getComputedStyle(source).color).toBe(true);
-    await expect.poll(() => getComputedStyle(preview).borderBottomColor).toBe("rgba(0, 0, 0, 0)");
+    expect(label.parentElement).toHaveAttribute("data-reader-preview", "true");
+    await toggle.click();
+    expect(source).toHaveAttribute("aria-pressed", "true");
+    expect(source).toHaveAttribute("title", "Show Markdown preview");
+    expect(label.parentElement).not.toHaveAttribute("data-reader-preview");
     expect(document.querySelector(".pwa-file-plain")?.textContent).toBe("# Title");
   } finally {
     await screen.unmount();
@@ -140,20 +135,17 @@ test.each(["standard", "large", "xlarge"] as const)("document toolbar matches th
   }
 });
 
-test.each([320, 1280])("file metadata shares one toolbar with preview actions at width %s", async width => {
+test.each([320, 1280])("file metadata leads the scrollable document without a toolbar at width %s", async width => {
   await page.viewport(width, 740);
   const screen = await renderPwa(<div style={{ width: width === 320 ? "288px" : "680px" }}><ReaderDocument text="# Title" markdown fileInfo="Markdown · 3 KiB" /></div>);
   try {
-    const toolbar = document.querySelector<HTMLElement>(".pwa-reader-document-toolbar")!;
-    const info = toolbar.querySelector<HTMLElement>(".pwa-reader-file-info")!;
-    const actions = toolbar.querySelector<HTMLElement>(".pwa-reader-document-actions")!;
+    const info = document.querySelector<HTMLElement>(".pwa-reader-document > .pwa-reader-meta-line.pwa-reader-file-info")!;
     const content = document.querySelector<HTMLElement>(".pwa-file-markdown")!;
     expect(info.textContent).toBe("Markdown · 3 KiB");
-    expect(document.querySelectorAll(".pwa-reader-document-toolbar")).toHaveLength(1);
-    expect(Math.round(info.getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(actions.getBoundingClientRect().left));
-    expect(Math.round(content.getBoundingClientRect().top - toolbar.getBoundingClientRect().bottom)).toBe(16);
+    expect(document.querySelector(".pwa-reader-document-toolbar")).toBeNull();
+    expect(Math.round(content.getBoundingClientRect().top - info.getBoundingClientRect().bottom)).toBe(16);
     expect(Number.parseFloat(getComputedStyle(info).borderBottomWidth)).toBe(0);
-    expect(toolbar.scrollWidth).toBe(toolbar.clientWidth);
+    expect(info.scrollWidth).toBe(info.clientWidth);
   } finally {
     await screen.unmount();
     await page.viewport(1280, 900);
@@ -205,8 +197,7 @@ test("document code blocks retain language and a separate original-code copy act
     expect(Math.round(button.element().getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     await button.click();
     expect(copy).toHaveBeenLastCalledWith(code);
-    await screen.getByRole("button", { name: "Copy content", exact: true }).click();
-    expect(copy).toHaveBeenLastCalledWith(text);
+    expect(screen.getByRole("button", { name: "Copy content", exact: true }).query()).toBeNull();
     const pre = block.querySelector("pre")!;
     expect(pre.scrollWidth).toBeGreaterThan(pre.clientWidth);
     expect(block.parentElement!.scrollWidth).toBe(block.parentElement!.clientWidth);
@@ -222,7 +213,7 @@ test("numbered source wraps long lines beneath the first character and keeps a f
   await page.viewport(320, 740);
   const label = "Read · L999–1000 · Only part of this document is available";
   const text = `${"x".repeat(300)}\nshort\n`;
-  const screen = await renderPwa(<div style={{ width: "288px" }}><ReaderDocument text={text} markdown initialSource startLine={999} sourceLabel={label} /></div>);
+  const screen = await renderPwa(<div style={{ width: "288px" }}><ControlledDocument text={text} markdown initialSource startLine={999} sourceLabel={label} /></div>);
   try {
     const source = document.querySelector<HTMLElement>(".pwa-reader-source")!;
     const numbers = [...source.querySelectorAll<HTMLElement>(".pwa-reader-line-number")];
@@ -237,18 +228,11 @@ test("numbered source wraps long lines beneath the first character and keeps a f
     expect(Math.round(wrapped[0].left)).toBe(Math.round(firstLine.getBoundingClientRect().left));
     expect(Math.round(wrapped[1].top)).toBeGreaterThan(Math.round(wrapped[0].top));
     expect(Math.round(source.scrollWidth)).toBeLessThanOrEqual(Math.round(source.clientWidth));
-    const toolbar = document.querySelector<HTMLElement>(".pwa-reader-document-toolbar")!;
-    const sourceLabel = toolbar.querySelector<HTMLElement>(".pwa-reader-source-label")!;
-    const switcher = toolbar.querySelector<HTMLElement>(".pwa-reader-view-switch")!;
+    const sourceLabel = document.querySelector<HTMLElement>(".pwa-reader-meta-line")!;
     expect(sourceLabel.textContent).toBe(`${label} · Markdown`);
-    expect(Math.round(sourceLabel.getBoundingClientRect().right)).toBeLessThanOrEqual(Math.round(switcher.getBoundingClientRect().left));
-    expect(Math.round(toolbar.scrollWidth)).toBeLessThanOrEqual(Math.round(toolbar.clientWidth));
-    await expect.element(screen.getByRole("button", { name: "Copy content", exact: true })).toBeVisible();
-    for (const button of toolbar.querySelectorAll("button")) {
-      expect(Math.round(button.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
-      expect(Math.round(button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
-    }
-    await screen.getByRole("button", { name: "Preview", exact: true }).click();
+    expect(sourceLabel.scrollWidth).toBe(sourceLabel.clientWidth);
+    expect(sourceLabel.getBoundingClientRect().bottom).toBeLessThanOrEqual(source.getBoundingClientRect().top);
+    await screen.getByRole("button", { name: "Source", exact: true }).click();
     expect(document.querySelector(".pwa-reader-source-label")?.textContent).toBe(`${label} · Markdown`);
   } finally {
     await screen.unmount();
@@ -266,7 +250,7 @@ test("inline consumer callbacks settle and source switches never leave invalid T
     return <><button onClick={() => setRevision(value => value + 1)}>Rerender parent {revision}</button>
       <output data-heading-count>{headings.length}</output>
       {preview ? <ReaderToc headings={headings} scroll={null} /> : null}
-      <ReaderDocument text={"# First\n\n## Second"} markdown sourceLabel="Pending write content" onHeadings={value => { headingsChanged(value); setHeadings([...value]); }} onPreviewChange={value => { previewChanged(value); setPreview(value); }} />
+      <ControlledDocument text={"# First\n\n## Second"} markdown sourceLabel="Pending write content" onHeadings={value => { headingsChanged(value); setHeadings([...value]); }} onPreviewChange={value => { previewChanged(value); setPreview(value); }} />
     </>;
   }
   const screen = await renderPwa(<Harness />);
@@ -283,7 +267,7 @@ test("inline consumer callbacks settle and source switches never leave invalid T
   await expect.poll(() => document.querySelector("[data-heading-count]")?.textContent).toBe("0");
   expect(headingsChanged.mock.lastCall?.[0]).toEqual([]);
   expect(previewChanged).toHaveBeenLastCalledWith(false);
-  await screen.getByRole("button", { name: "Preview", exact: true }).click();
+  await screen.getByRole("button", { name: "Source", exact: true }).click();
   await expect.element(screen.getByRole("button", { name: "Contents", exact: true })).toBeVisible();
   expect(headingsChanged).toHaveBeenCalledTimes(3);
   expect(previewChanged).toHaveBeenCalledTimes(3);
@@ -297,10 +281,9 @@ async function tocHarness(text: string, partial = false) {
     const [opened, setOpened] = useState(false);
     const [entered, setEntered] = useState(false);
     const [scroll, setScroll] = useState<HTMLDivElement | null>(null);
-    const [headings, setHeadings] = useState<readonly DocumentHeading[]>([]);
-    const [preview, setPreview] = useState(false);
-    return <><button onClick={() => setOpened(true)}>Open document</button><ReaderShell opened={opened} onClose={() => setOpened(false)} onEnterTransitionEnd={() => setEntered(true)} title="Document fixture" closeLabel="Close document" historyKey="readerDocumentTest" className="pwa-file-reader" actions={preview ? <ReaderToc headings={headings} scroll={scroll} partial={partial} /> : null}>
-      {entered ? <div ref={setScroll} className="pwa-file-reader-scroll"><ReaderDocument text={text} markdown partial={partial} initialSource={false} onHeadings={setHeadings} onPreviewChange={setPreview} /></div> : null}
+    const reader = useReaderDocument("fixture", scroll);
+    return <><button onClick={() => setOpened(true)}>Open document</button><ReaderShell opened={opened} onClose={() => setOpened(false)} onEnterTransitionEnd={() => setEntered(true)} title="Document fixture" closeLabel="Close document" historyKey="readerDocumentTest" className="pwa-file-reader" actions={reader.actions}>
+      {entered ? <div ref={setScroll} className="pwa-file-reader-scroll"><ReaderDocument text={text} markdown partial={partial} initialSource={false} {...reader.props} /></div> : null}
     </ReaderShell></>;
   }
   const screen = await renderPwa(<Harness />);
@@ -326,16 +309,18 @@ test("TOC needs two rendered headings and disappears in source", async () => {
   try {
     const trigger = next.screen.getByRole("button", { name: "Contents", exact: true });
     const navigation = next.screen.getByRole("navigation", { name: "Contents" });
-    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    await trigger.click();
     await expect.element(navigation).toBeVisible();
     await next.screen.getByRole("button", { name: "Source", exact: true }).click();
     await expect.element(trigger).not.toBeInTheDocument();
     await expect.element(navigation).not.toBeInTheDocument();
     const doc = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
     expect(doc.clientWidth).toBe(doc.parentElement!.clientWidth);
-    await next.screen.getByRole("button", { name: "Preview", exact: true }).click();
-    await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
-    await expect.element(navigation).toBeVisible();
+    await next.screen.getByRole("button", { name: "Source", exact: true }).click();
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect.element(navigation).not.toBeInTheDocument();
+    expect(localStorage.getItem(tocPreferenceKey)).toBe("open");
   } finally {
     await next.close();
   }
@@ -346,17 +331,17 @@ test.each([320, 390, 1280].flatMap(width => (["standard", "large", "xlarge"] as 
   setTextSize(size);
   const h = await tocHarness("# First\n\n## Second");
   try {
-    const wide = width >= 640;
     const trigger = h.screen.getByRole("button", { name: "Contents", exact: true });
-    await expect.element(trigger).toHaveAttribute("aria-expanded", String(wide));
+    await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
     const button = trigger.element() as HTMLButtonElement;
     expect(Math.round(button.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
     expect(Math.round(button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     button.focus();
-    if (!wide) await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard("{Enter}");
     const navigation = h.dialog.getByRole("navigation", { name: "Contents" });
-    await expect.element(navigation).toHaveAttribute("data-layout", wide ? "side" : "strip");
+    await expect.element(navigation).toHaveAttribute("data-layout", "popover");
     const panel = navigation.element();
+    await expect.poll(() => getComputedStyle(panel).opacity).toBe("1");
     expect(button.getAttribute("aria-controls")).toBe(panel.id);
     expect(panel.hasAttribute("data-pwa-reader-overlay")).toBe(false);
     const doc = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
@@ -368,13 +353,11 @@ test.each([320, 390, 1280].flatMap(width => (["standard", "large", "xlarge"] as 
     expect(Math.round(item.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     const navRect = panel.getBoundingClientRect();
     const docRect = doc.getBoundingClientRect();
-    if (wide) {
-      expect(Math.round(navRect.left)).toBe(Math.round(docRect.right));
-      expect(Math.round(navRect.top)).toBe(Math.round(docRect.top));
-    } else {
-      expect(Math.round(navRect.bottom)).toBe(Math.round(docRect.top));
-      expect(Math.round(navRect.width)).toBe(Math.round(docRect.width));
-    }
+    expect(doc.clientWidth).toBe(doc.parentElement!.clientWidth);
+    expect(navRect.left).toBeGreaterThanOrEqual(docRect.left + 8);
+    expect(navRect.right).toBeLessThanOrEqual(docRect.right - 8);
+    expect(Math.round(navRect.top)).toBe(Math.round(docRect.top));
+    expect(item).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await expect.element(navigation).not.toBeInTheDocument();
     expect(document.activeElement).toBe(button);
@@ -387,16 +370,26 @@ test.each([320, 390, 1280].flatMap(width => (["standard", "large", "xlarge"] as 
   }
 });
 
-test.each(["Back", "Escape"])("%s closes the drawer in one step even while the TOC is open", async action => {
+test.each(["Back", "Escape"])("%s obeys reader history and the local popover's Escape priority", async action => {
   localStorage.setItem(tocPreferenceKey, "open");
   const h = await tocHarness("# First\n\n## Second");
   try {
+    const trigger = h.dialog.getByRole("button", { name: "Contents", exact: true });
+    await trigger.click();
     const chapter = h.dialog.getByRole("button", { name: "Second", exact: true });
     await expect.element(chapter).toBeVisible();
     (chapter.element() as HTMLButtonElement).focus();
     expect(history.state?.readerDocumentTest).toBeTruthy();
     if (action === "Back") window.history.back();
-    else await userEvent.keyboard("{Escape}");
+    else {
+      chapter.element().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }));
+      await expect.element(chapter).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(trigger).toHaveFocus();
+      await expect.element(chapter).not.toBeInTheDocument();
+      expect(history.state?.readerDocumentTest).toBeTruthy();
+      await userEvent.keyboard("{Escape}");
+    }
     await expect.element(h.dialog).not.toBeInTheDocument();
     await expect.poll(() => history.state?.readerDocumentTest).toBeFalsy();
     expect(localStorage.getItem(tocPreferenceKey)).toBe("open");
@@ -408,8 +401,7 @@ test.each(["Back", "Escape"])("%s closes the drawer in one step even while the T
 const longTitle = "A long chapter title with enough words to wrap over multiple lines on a narrow phone viewport";
 const longDocument = Array.from({ length: 36 }, (_, index) => `## Chapter ${index} ${longTitle}\n\n${"Paragraph content. ".repeat(30)}`).join("\n\n");
 
-test.each([390, 1280])("TOC stays open and reveals the current chapter without scrolling the page at width %s", async width => {
-  const side = width >= 540;
+test.each([390, 1280])("popover reveals the current chapter and closes on selection without scrolling the page at width %s", async width => {
   await page.viewport(width, 740);
   localStorage.setItem(tocPreferenceKey, "open");
   const h = await tocHarness(longDocument, true);
@@ -418,10 +410,14 @@ test.each([390, 1280])("TOC stays open and reveals the current chapter without s
   const historyLength = history.length;
   const backgroundY = window.scrollY;
   try {
+    const trigger = h.dialog.getByRole("button", { name: "Contents", exact: true });
+    await trigger.click();
     const navigation = h.dialog.getByRole("navigation", { name: "Contents" });
     await expect.element(navigation).toBeVisible();
+    await expect.poll(() => getComputedStyle(navigation.element()).opacity).toBe("1");
     const list = navigation.element().querySelector<HTMLElement>(".pwa-reader-toc-scroll")!;
-    expect(side ? list.scrollHeight > list.clientHeight : list.scrollWidth > list.clientWidth).toBe(true);
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+    expect(list.scrollWidth).toBe(list.clientWidth);
     expect(navigation.element().querySelector(".pwa-reader-toc-notice")?.textContent).toContain("preview");
     const scroll = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
     const initial = navigation.getByRole("button", { name: `Chapter 0 ${longTitle}`, exact: true });
@@ -433,14 +429,16 @@ test.each([390, 1280])("TOC stays open and reveals the current chapter without s
     await expect.element(chapter(18)).toHaveAttribute("aria-current", "location");
     const bounds = list.getBoundingClientRect();
     const item = chapter(18).element().getBoundingClientRect();
-    expect(Math.round(side ? item.top : item.left)).toBeGreaterThanOrEqual(Math.round(side ? bounds.top : bounds.left));
-    expect(Math.round(side ? item.bottom : item.right)).toBeLessThanOrEqual(Math.round(side ? bounds.bottom : bounds.right));
+    expect(Math.round(item.top)).toBeGreaterThanOrEqual(Math.round(bounds.top));
+    expect(Math.round(item.bottom)).toBeLessThanOrEqual(Math.round(bounds.bottom));
     await chapter(22).click();
     await expect.poll(() => Math.abs(heading(22).getBoundingClientRect().top - scroll.getBoundingClientRect().top)).toBeLessThanOrEqual(1);
+    await expect.element(navigation).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+    await trigger.click();
     await expect.element(chapter(22)).toHaveAttribute("aria-current", "location");
-    await expect.element(navigation).toBeVisible();
-    await h.dialog.getByRole("heading", { name: `Chapter 22 ${longTitle}`, exact: true }).click();
-    await expect.element(navigation).toBeVisible();
+    await expect.element(chapter(22)).toHaveFocus();
+    await trigger.click();
     expect(location.href).toBe(url);
     expect(history.state).toEqual(state);
     expect(history.length).toBe(historyLength);
@@ -451,21 +449,25 @@ test.each([390, 1280])("TOC stays open and reveals the current chapter without s
   }
 });
 
-test("mobile chapter strip takes a horizontal touch drag without dismissing or scrolling the drawer", async () => {
+test("mobile TOC scrolls vertically; neither an inner swipe nor a dismissing outer swipe drags the drawer", async () => {
   await page.viewport(390, 740);
   localStorage.setItem(tocPreferenceKey, "open");
   const h = await tocHarness(longDocument);
   try {
     const navigation = h.dialog.getByRole("navigation", { name: "Contents" });
-    await expect.element(navigation).toHaveAttribute("data-layout", "strip");
+    await enableTouch();
+    const trigger = h.dialog.getByRole("button", { name: "Contents", exact: true });
+    await touchTap(touchOrigin(trigger.element()));
+    await expect.element(navigation).toHaveAttribute("data-layout", "popover");
+    await expect.poll(() => getComputedStyle(navigation.element()).opacity).toBe("1");
     const list = navigation.element().querySelector<HTMLElement>(".pwa-reader-toc-scroll")!;
     const scroll = document.querySelector<HTMLElement>(".pwa-file-reader-scroll")!;
-    await enableTouch();
-    await touchDrag(touchOrigin(list, 290), -190, 0);
-    await expect.poll(() => list.scrollLeft).toBeGreaterThan(30);
-    const beforeRight = list.scrollLeft;
-    await touchDrag(touchOrigin(list, 55), 280, 0);
-    await expect.poll(() => list.scrollLeft).toBeLessThan(beforeRight);
+    await touchDrag(touchOrigin(list, 100, 300), 0, -190);
+    await expect.poll(() => list.scrollTop).toBeGreaterThan(30);
+    await touchDrag(touchOrigin(list, 30), 240, 0);
+    await expect.element(navigation).toBeVisible();
+    await touchDrag(touchOrigin(scroll, 55, 580), 260, 0);
+    await expect.element(navigation).not.toBeInTheDocument();
     await expect.element(h.dialog).toBeVisible();
     expect(h.dialog.element().hasAttribute("data-pwa-dragging")).toBe(false);
     expect(scroll.scrollTop).toBe(0);

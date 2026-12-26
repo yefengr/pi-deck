@@ -91,7 +91,8 @@ export const zh: Messages = {
     markdown: "Markdown",
     plainText: "纯文本",
     partialPreview: "部分预览",
-    copyContent: "复制内容",
+    showSource: "查看 Markdown 源码",
+    showPreview: "查看 Markdown 预览",
     copyCode: "复制代码",
     closeContents: "关闭目录",
     closeReader: "关闭文件阅读器",
@@ -665,7 +666,6 @@ export const zh: Messages = {
     processGroup: "思考与工具",
     readThinking: "阅读思考",
     closeThinkingReader: "关闭思考阅读器",
-    copyThinking: "复制思考",
     otherRunningTools: (count) => `另有 ${count} 个工具正在运行`,
   },
   summaryReader: {
@@ -680,7 +680,6 @@ export const zh: Messages = {
     errorProvider: (provider) => `供应商：${provider}`,
     errorModel: (model) => `模型：${model}`,
     errorRetryCount: (count) => `重试次数：${count}`,
-    copy: "复制阅读器正文",
     closeReader: "关闭摘要阅读器",
   },
   tools: {

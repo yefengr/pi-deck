@@ -8,6 +8,8 @@ import { useDrawerSwipeClose } from "./use-drawer-swipe-close";
 import { PWA_DRAWER_EASE, pwaDrawerTransitions, pwaFadeTransition, useDrawerMoving, usePwaMotionDuration } from "./use-pwa-motion";
 import { ReaderLayoutContext } from "./reader-layout";
 import { useReaderSurface } from "./reader-session";
+import { readerHasOverlay } from "./reader-shared";
+import { READER_TOC_DISMISS_EVENT, READER_TOC_POPOVER } from "./use-outside-tap-guard";
 import { preserveReaderVideo } from "./reader-media";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { notifyTimelineOverlayExit } from "@/lib/pwa/timeline-viewport-observers";
@@ -107,6 +109,14 @@ export function ReaderShell({ opened, onClose, onExitTransitionEnd, onEnterTrans
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
       if (dock && !surface.contains(document.activeElement)) return;
+      const popover = surface.querySelector(READER_TOC_POPOVER);
+      if (popover) {
+        if (surface.closest("[data-reader-resizing], [data-sidebar-resizing], [inert]") || readerHasOverlay(surface)) return;
+        event.preventDefault();
+        popover.dispatchEvent(new Event(READER_TOC_DISMISS_EVENT));
+        surface.querySelector<HTMLElement>(".pwa-reader-toc-toggle")?.focus({ preventScroll: true });
+        return;
+      }
       close();
     };
     document.addEventListener("keydown", escape);

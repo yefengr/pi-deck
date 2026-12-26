@@ -396,13 +396,40 @@ body:has(.pwa-root) { overflow: hidden; }
 /* 独立设置页：分组列表底色 grouped-bg，内容最大宽 640，分区间距 32，页面本身为主滚动区。 */
 /* 设置层左右都贴屏幕边缘，由页面自身内缩左右安全区；内部 640 容器及其内边距不再叠加。 */
 /* grouped-bg 上的卡片底为 surface：浅色页面底是 panel、深色是 bg，与 bg 上的卡片互为镜像。 */
-.pwa-root .pwa-settings-page { --pwa-card: var(--pwa-surface); min-height: 100%; padding-inline: var(--pwa-safe-left) var(--pwa-safe-right); color: var(--pwa-ink); background: var(--pwa-grouped-bg); }
-/* 桌面设置页没有固定顶栏，顶部吸附一条与页面同底色的遮挡条，系统报告状态栏安全区时内容不滚入状态栏；负外边距使其不占布局高度。 */
+.pwa-root .pwa-settings-page { --pwa-card: var(--pwa-surface); min-height: 100%; padding-inline: var(--pwa-safe-left) var(--pwa-safe-right); color: var(--pwa-ink); background: var(--pwa-grouped-bg); container-type: inline-size; }
+/* 工作树子页沿用原有遮挡条与标题布局：安全区遮挡条的负外边距不占布局高度；设置主页另用完整 sticky 顶栏。 */
 .pwa-root .pwa-status-bar-shield { position: sticky; z-index: 1; top: 0; height: var(--pwa-safe-top); margin-bottom: calc(-1 * var(--pwa-safe-top)); background: var(--pwa-grouped-bg); }
 .pwa-root .pwa-settings-inner { width: min(640px, 100%); margin: 0 auto; padding: calc(32px + var(--pwa-safe-top)) var(--pwa-gutter) calc(48px + var(--pwa-safe-bottom, 0px)); display: grid; gap: 32px; }
 .pwa-root .pwa-settings-header { display: grid; justify-items: start; gap: 8px; }
 .pwa-ui-scope .pwa-root .pwa-button.pwa-settings-back { margin-left: -8px; padding-inline: 8px; }
 .pwa-root .pwa-settings-title { margin: 0; font-size: var(--pwa-text-page); font-weight: var(--pwa-weight-strong); line-height: var(--pwa-leading-title); }
+/* 主页不建立内层滚动盒，也不设置 display，保留原生 [hidden] 与外层滚动恢复。 */
+.pwa-root .pwa-settings-home > .pwa-settings-header { position: sticky; top: 0; z-index: 2; display: block; min-height: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + 64px); padding-top: calc(var(--pwa-safe-top) + var(--pwa-float-inset)); background: var(--pwa-grouped-bg); }
+.pwa-root .pwa-settings-home > .pwa-settings-header::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; border-bottom: var(--pwa-hairline) solid var(--pwa-separator); opacity: 0; pointer-events: none; transition: opacity var(--pwa-duration-fade) var(--pwa-ease-standard); }
+.pwa-root .pwa-settings-view[data-scroll-edge] .pwa-settings-home > .pwa-settings-header::after { opacity: 1; }
+.pwa-root .pwa-settings-header-inner { width: min(680px, 100%); min-height: 64px; margin: 0 auto; padding-inline: var(--pwa-gutter); display: flex; align-items: center; gap: 16px; }
+.pwa-ui-scope .pwa-root .pwa-settings-home .pwa-button.pwa-settings-back { min-width: 0; max-width: 100%; margin: 0; padding-inline: 0; }
+.pwa-settings-home .pwa-settings-back .mantine-Button-inner { min-width: 0; }
+.pwa-settings-home .pwa-settings-back .mantine-Button-label { min-width: 0; }
+.pwa-settings-home .pwa-settings-back-label { overflow: hidden; text-overflow: ellipsis; }
+.pwa-root .pwa-settings-home .pwa-settings-title { flex: none; font-size: var(--pwa-text-title); line-height: var(--pwa-leading-ui); }
+.pwa-root .pwa-settings-layout { width: min(680px, 100%); margin: 0 auto; padding: 32px var(--pwa-gutter) 0; }
+.pwa-root .pwa-settings-home .pwa-settings-inner { width: 100%; padding: 0 0 calc(48px + var(--pwa-safe-bottom)); }
+.pwa-root .pwa-settings-sections { display: none; }
+@media not all and (max-width: 767.98px) {
+  .pwa-root[data-view="settings"]:has(.pwa-settings-home:not([hidden])) .pwa-operation-notifications[data-position="top-center"] { top: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + 64px + 8px); }
+  @container (min-width: 1080px) {
+    .pwa-root .pwa-settings-header-inner,
+    .pwa-root .pwa-settings-layout { width: min(1104px, 100%); display: grid; grid-template-columns: minmax(148px, 180px) minmax(0, 640px) minmax(148px, 180px); column-gap: 32px; }
+    .pwa-root .pwa-settings-header-inner .pwa-settings-back { justify-self: start; }
+    .pwa-root .pwa-settings-header-inner .pwa-settings-title { grid-column: 2; padding-inline: 16px; }
+    .pwa-root .pwa-settings-home .pwa-settings-inner { grid-column: 2; }
+    .pwa-root .pwa-settings-sections { position: sticky; top: calc(var(--pwa-safe-top) + var(--pwa-float-inset) + 64px + 32px); display: grid; align-self: start; }
+    .pwa-root .pwa-settings-sections button { min-width: 0; min-height: var(--pwa-hit-target); padding: 8px 0; border: 0; border-radius: 0; background: transparent; color: var(--pwa-secondary); font-size: var(--pwa-text-list); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+    .pwa-root .pwa-settings-sections button[aria-current="location"] { color: var(--pwa-ink); font-weight: var(--pwa-weight-strong); }
+    @media (hover: hover) { .pwa-root .pwa-settings-sections button:hover { color: var(--pwa-ink); } }
+  }
+}
 .pwa-root .pwa-settings-title:focus { outline: none; }
 .pwa-root .pwa-settings-title:focus-visible { outline: 2px solid var(--pwa-accent); outline-offset: 2px; border-radius: var(--pwa-radius-xs); }
 .pwa-root .pwa-settings-section { min-width: 0; }
@@ -672,6 +699,10 @@ body:has(.pwa-root) { overflow: hidden; }
   /* 移动设置页：返回箭头与标题组成固定顶栏，尺寸同 .pwa-topbar；左右各让出内容区 16px 铺满屏宽，由顶栏遮挡状态栏。 */
   .pwa-root .pwa-settings-inner { padding: 0 var(--pwa-gutter) calc(48px + var(--pwa-safe-bottom, 0px)); }
   .pwa-root .pwa-settings-header { position: sticky; z-index: 2; top: 0; min-height: calc(var(--pwa-topbar-height) + var(--pwa-safe-top)); grid-template-columns: var(--pwa-hit-target) minmax(0, 1fr); align-items: center; gap: 4px; margin: 0 calc(-1 * var(--pwa-gutter)); padding: var(--pwa-safe-top) var(--pwa-gutter) 0 4px; background: var(--pwa-grouped-bg); }
+  .pwa-root .pwa-settings-home > .pwa-settings-header { min-height: calc(var(--pwa-topbar-height) + var(--pwa-safe-top)); margin: 0; padding: var(--pwa-safe-top) 0 0; }
+  .pwa-root .pwa-settings-home .pwa-settings-header-inner { width: 100%; min-height: var(--pwa-topbar-height); display: grid; grid-template-columns: var(--pwa-hit-target) minmax(0, 1fr); gap: 4px; padding: 0 var(--pwa-gutter) 0 4px; }
+  .pwa-root .pwa-settings-layout { padding-inline: var(--pwa-gutter); }
+  .pwa-ui-scope .pwa-root .pwa-settings-home .pwa-button.pwa-settings-back { padding: 0; }
   .pwa-root .pwa-status-bar-shield { display: none; }
   /* 只剩箭头时与其他图标按钮同色：常态 secondary、悬停 ink；桌面带文字时仍为强调色文字按钮。 */
   .pwa-ui-scope .pwa-root .pwa-button.pwa-settings-back { width: var(--pwa-hit-target); height: var(--pwa-hit-target); margin: 0; padding: 0; border-radius: 50%; color: var(--pwa-secondary); }

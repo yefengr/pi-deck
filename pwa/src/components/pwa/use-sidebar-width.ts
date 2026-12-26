@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { DESKTOP_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
+import { pointerDownHadOverlay } from "./use-outside-tap-guard";
 import { parseSidebarWidth, sidebarWidthCap, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_KEYBOARD_STEP, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH_KEY } from "@/lib/ui/sidebar-width";
 
 type WorkspaceSpace = { width: number; safeLeft: number; safeRight: number; desktop: boolean };
@@ -146,6 +147,7 @@ export function useStoredPanelWidth(spec: WidthPreference, cap: number, defaultW
   const width = clampWidth(preview ?? preference ?? defaultWidth, spec.min, cap);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!enabled || dragRef.current || !event.isPrimary || event.button !== 0) return;
+    if (event.pointerType === "touch" && pointerDownHadOverlay(event.nativeEvent)) return;
     dragRef.current = startDrag(event, width, spec.direction, clamp, setPreview, finish);
     setPreview(width);
   };
