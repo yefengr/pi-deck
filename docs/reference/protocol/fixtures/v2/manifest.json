@@ -696,7 +696,7 @@
         "mime_type": "video/mp4",
         "byte_length": 3,
         "preview": {
-          "kind": "video"
+          "kind": "audio"
         }
       }
     },

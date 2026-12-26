@@ -15,6 +15,9 @@ export function publishedFilesView(controller: FileTransferController, _state: F
     get active() { return canShowNow() && controller.snapshot().active; },
     get activeKey() { return canShowNow() ? controller.snapshot().activeKey : undefined; },
     get activeIntent() { return canShowNow() ? controller.snapshot().activeIntent : undefined; },
+    rememberPoster: (id, scope, url, sha256, poster) => {
+      if (canShowNow()) controller.rememberPoster(id, scope, url, sha256, poster);
+    },
     getState: (id) => {
       const entry = canShowNow() ? controller.snapshot().files.get(id) : undefined;
       if (!entry) return undefined;
@@ -22,7 +25,7 @@ export function publishedFilesView(controller: FileTransferController, _state: F
         phase: entry.phase, receivedBytes: entry.receivedBytes,
         fileName: entry.current?.file_name, mimeType: entry.current?.mime_type,
         byteLength: entry.current?.byte_length, preview: entry.current?.preview,
-        url: entry.result?.url, text: entry.result?.text, sha256: entry.result?.sha256, error: entry.error,
+        poster: entry.result?.poster, url: entry.result?.url, text: entry.result?.text, sha256: entry.result?.sha256, error: entry.error,
       };
     },
     open: (descriptor, intent) => canOpen(descriptor) ? controller.open(descriptor, intent) : Promise.resolve(),

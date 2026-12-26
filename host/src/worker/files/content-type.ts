@@ -1,13 +1,12 @@
 import type { FileHandle } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { FILE_MAX_IMAGE_PIXELS } from '@pi-deck/protocol/session';
+import { FILE_MAX_IMAGE_PIXELS, isMp4Video, type FilePreview } from '@pi-deck/protocol/session';
 import { ImageStructureReader, MAX_INSPECTION_READS, staticGif, staticPng, staticWebp, type Dimensions } from './image-structure.js';
 import { FileAccessError } from './safe-open.js';
 
 const HEAD_MAX_BYTES = 256 * 1024;
-type Preview = ({ kind: 'image' } & Dimensions) | { kind: 'text' } | { kind: 'none' };
-type Inspection = { mimeType: string; preview: Preview };
-const NONE: Preview = { kind: 'none' };
+type Inspection = { mimeType: string; preview: FilePreview };
+const NONE: FilePreview = { kind: 'none' };
 
 function image(mimeType: string, dimensions: Dimensions | undefined): Inspection {
   if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0 || dimensions.width * dimensions.height > FILE_MAX_IMAGE_PIXELS) {
@@ -16,7 +15,8 @@ function image(mimeType: string, dimensions: Dimensions | undefined): Inspection
   return { mimeType, preview: { kind: 'image', ...dimensions } };
 }
 
-function jpegDimensions(head: Buffer): Dimensions | undefined {
+export function jpegDimensions(head: Buffer): Dimensions | undefined {
+  if (head.length < 3 || head.readUInt16BE(0) !== 0xffd8) return undefined;
   let offset = 2;
   while (offset < head.length) {
     if (head[offset++] !== 0xff) return undefined;
@@ -77,6 +77,9 @@ export async function inspectFile(handle: FileHandle, byteLength: number, fileNa
   }
   if (head.length >= 5 && head.toString('latin1', 0, 5) === '%PDF-') return { mimeType: 'application/pdf', preview: NONE };
   if (head.length >= 4 && ['504b0304', '504b0506', '504b0708'].includes(head.toString('hex', 0, 4))) return { mimeType: 'application/zip', preview: NONE };
+  if (completeHead && await isMp4Video(byteLength, async (offset, length) => (await reader.get(offset, length)) ?? Buffer.alloc(0))) {
+    return { mimeType: 'video/mp4', preview: { kind: 'video' } };
+  }
   if (!completeHead || !isText(head, byteLength > head.length)) return { mimeType: 'application/octet-stream', preview: NONE };
   const markdown = ['.md', '.markdown'].includes(extname(fileName).toLowerCase());
   return { mimeType: markdown ? 'text/markdown' : 'text/plain', preview: { kind: 'text' } };

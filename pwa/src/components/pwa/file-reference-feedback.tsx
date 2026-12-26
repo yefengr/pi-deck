@@ -50,6 +50,7 @@ export function FileReferenceFeedback({ state, canFetch, downloadBusy, onDownloa
   </div>;
   const error = state?.error === "unsupported" ? t.attachments.fetchUpgrade
     : state?.error === "file_changed" || state?.error === "integrity_mismatch" ? t.attachments.originalChanged
+    : state?.error === "no_space" ? t.files.noMemory
     : state?.error === "too_large" ? t.files.tooLarge
     : state?.error === "not_available" || state?.error === "permission_denied" ? t.files.unavailable
     : canFetch ? t.files.failed : t.files.offline;

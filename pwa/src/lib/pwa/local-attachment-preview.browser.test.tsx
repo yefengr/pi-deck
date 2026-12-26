@@ -1,6 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { ColdAttachmentDraft } from "./cold-attachment-draft";
 import { localPreview } from "./local-attachment-preview";
+import { prepareAttachmentFile } from "./attachment-upload-prepare";
+import sample from "@/test/fixtures/180x320.mp4?url";
 
 // ffmpeg 测试色块（32×16、两帧、VP8），无需系统媒体权限或外部视频源。
 const red = "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEY7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjMuMS4xMDFXQYxMYXZmNjMuMS4xMDEWVK5ryK4BAAAAAAAAP9eBAXPFiLjmtbGstTdLnIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEAmJaAOCQsIEguoEQmoECVbCEVbmBARJUw2fWc3OfY8CAZ8iZRaOHRU5DT0RFUkSHjExhdmY2My4xLjEwMXNzsWPAi2PFiLjmtbGstTdLZ8igRaOHRU5DT0RFUkSHk0xhdmM2My4xLjEwMSBsaWJ2cHgfQ7Z12eeBAKO9gQAAgPACAJ0BKiAAEAAARwiFhYiFhIgCAgJ1qgP4A/oCCgIdwP79bvP/45k3MMT/jm3/8WE8DijI//FRAKOVgQAoALEBAAUQrAAYABhYL/QACEAA";
@@ -36,10 +38,26 @@ test("a real video frame becomes a static local image without playback or changi
   } finally { draft.clear(); }
 });
 
+test("empty MIME MP4 keeps a portrait frame through draft disposal and upload retries", async () => {
+  const file = new File([await (await fetch(sample)).blob()], "clip.MP4");
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob");
+  const changed = vi.fn();
+  const draft = localPreview(file, changed)!;
+  expect(draft.video).toBe(true);
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce(), { timeout: 3500 });
+  const frame = draft.poster;
+  draft.dispose();
+  const prepared = await prepareAttachmentFile(file);
+  expect(prepared.preview).toMatchObject({ width: 180, height: 320, duration_ms: 12000 });
+  expect(frame).toBe(prepared.preview);
+  expect((await prepareAttachmentFile(file)).preview).toEqual(prepared.preview);
+  expect(encode).toHaveBeenCalledOnce();
+});
+
 test("undecodable video releases the source and leaves an ordinary file", async () => {
   const revoke = vi.spyOn(URL, "revokeObjectURL");
   const changed = vi.fn();
-  const preview = localPreview(new File(["bad"], "invalid.mp4", { type: "video/mp4" }), changed)!;
+  const preview = localPreview(new File(["bad"], "invalid.webm", { type: "video/webm" }), changed)!;
   await vi.waitFor(() => expect(revoke).toHaveBeenCalledOnce());
   preview.dispose();
   expect(revoke).toHaveBeenCalledOnce();

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { publishedFileFromEvent } from "@pi-deck/protocol/session";
+import { publishedFileFromEvent, type AttachmentPreview } from "@pi-deck/protocol/session";
 import { MarkdownContent } from "./timeline-content";
 import { WorktreeTurnLinks } from "./session-worktree-context";
 import { CopyButton } from "./copy-button";
@@ -35,7 +35,7 @@ import { TIMELINE_GEOMETRY_EVENT } from "@/lib/pwa/use-timeline-viewport";
 
 type TimelineReader = ProcessReaderSelection
   | { kind: "summary"; key: string; sessionId: string; trigger: HTMLButtonElement }
-  | { kind: "file"; file: FileSource; trigger: HTMLButtonElement; scopeToken: object };
+  | { kind: "file"; file: FileSource; poster?: AttachmentPreview; trigger: HTMLButtonElement; scopeToken: object };
 const historyKeys = { tool: "piDeckToolReader", thinking: "piDeckThinkingReader", summary: "piDeckSummaryReader", file: "piDeckFileReader" };
 
 type ConversationTimelineProps = {
@@ -379,7 +379,7 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
     changeSelection();
     notifyReading();
   };
-  const openFileReader = (descriptor: FileSource, trigger: HTMLButtonElement) => {
+  const openFileReader = (descriptor: FileSource, trigger: HTMLButtonElement, poster?: AttachmentPreview) => {
     if (!files || !canOpen()) return;
     // 正文链接在点击处重新核验。同一项保留实例和阅读位置，加载中重复点击不取消当前任务。
     if (scopedFile && fileKey(scopedFile.file) === fileKey(descriptor)) return;
@@ -389,7 +389,7 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
     } else if (!("reference" in descriptor)) files.touch?.(descriptor);
     changeSelection();
     // 同步提交选择，是否暂停跟随由当前布局和灯箱状态决定。
-    flushSync(() => owner.open({ kind: "file", file: descriptor, trigger, scopeToken: files.scopeToken }, split));
+    flushSync(() => owner.open({ kind: "file", file: descriptor, trigger, poster, scopeToken: files.scopeToken }, split));
   };
   // 关闭、撤回最后一条消息（整条时间线卸载）都释放本次读取。进度更新不更换选择。
   const activeFile = reader?.closing ? null : scopedFile;
@@ -463,7 +463,7 @@ export function ConversationTimeline({ sourceKey, items, live, fileSourceCurrent
       {readerEntry?.kind === "thinking" ? <ThinkingReader key={reader.generation} {...controls} entry={readerEntry}
         status={effectiveProcessStatus(readerEntry, view.entries, activity)} /> : null}
       {summaryEvent ? <SummaryReader key={reader.generation} {...controls} event={summaryEvent} /> : null}
-      {scopedFile ? <PublishedFileReader key={reader.generation} {...controls} file={scopedFile.file} source={scopedFile.trigger} onDismissPending={() => dismissImmediately(true)} onLightboxChange={setLightbox} /> : null}
+      {scopedFile ? <PublishedFileReader key={reader.generation} {...controls} closing={reader.closing} poster={scopedFile.poster} file={scopedFile.file} source={scopedFile.trigger} onDismissPending={() => dismissImmediately(true)} onLightboxChange={setLightbox} /> : null}
     </ReaderSession> : null}
   </FileReferenceActions.Provider>;
 }

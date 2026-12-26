@@ -6,7 +6,7 @@ import {
   type AttachmentMetadata, type ClientFrame, type MessageWithdrawDraft, type ServerFrame,
 } from '@pi-deck/protocol/session';
 import { AttachmentStore, AttachmentStoreError } from './attachments/store.js';
-import { FileReaderRuntime } from './files/reader.js';
+import { FileReaderRuntime, type PublicationInspectionOptions } from './files/reader.js';
 import { attachmentContent, attachmentDisplayBlocks } from './timeline/attachment_content.js';
 import type { TimelineRuntime, TimelineStarted } from './timeline/runtime.js';
 
@@ -29,7 +29,9 @@ export class SessionResources {
 
   get uploadsBusy(): boolean { return this.uploads.receivingBusy; }
 
-  inspectForPublication(path: string) { return this.publications.inspectForPublication(path); }
+  inspectForPublication(path: string, options: PublicationInspectionOptions) {
+    return this.publications.inspectForPublication(path, options);
+  }
 
   async attachment(frame: AttachRequest, ownerId: string): Promise<ServerFrame> {
     const common = { protocol_version: 2 as const, target_channel_id: frame.channel_id, in_reply_to: frame.id, session_id: frame.session_id };

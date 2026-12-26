@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { FilePreview } from "@pi-deck/protocol/session";
+import type { AttachmentPreview, FilePreview } from "@pi-deck/protocol/session";
 import type { FileReferenceSource, FileSourceDescriptor } from "@/lib/pwa/file-source";
 import type { FileTransferConsumer, FileTransferIntent } from "@/lib/pwa/file-transfer";
 
@@ -10,6 +10,7 @@ export type PublishedFileViewState = {
   byteLength?: number;
   receivedBytes: number;
   preview?: FilePreview;
+  poster?: AttachmentPreview;
   url?: string;
   sha256?: string;
   text?: string;
@@ -21,6 +22,7 @@ export type PublishedFilesView = {
   active: boolean;
   readonly activeKey?: string;
   readonly activeIntent?: FileTransferIntent;
+  rememberPoster?: (id: string, scope: object, url: string, sha256: string, poster: AttachmentPreview) => void;
   getState: (id: string) => PublishedFileViewState | undefined;
   open: (descriptor: FileSourceDescriptor, intent: FileTransferIntent) => Promise<void>;
   retry?: (descriptor: FileSourceDescriptor, intent: "view" | "download") => Promise<void>;

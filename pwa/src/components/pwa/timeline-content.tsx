@@ -66,7 +66,7 @@ const MarkdownChunkView = memo(function MarkdownChunkView({ text, base, marks, f
       if (path === null) return <WebLink {...props} />;
       const offset = props.node?.position?.start.offset;
       const reference = fileOrigin && offset !== undefined ? { ...fileOrigin, offset: base + offset } : undefined;
-      return <FileReferenceLink reference={reference} imageHint={/\.(?:png|jpe?g|webp|gif)$/i.test(path)} title={props.title}>{props.children}</FileReferenceLink>;
+      return <FileReferenceLink reference={reference} videoHint={/\.mp4$/i.test(path)} imageHint={/\.(?:png|jpe?g|webp|gif)$/i.test(path)} title={props.title}>{props.children}</FileReferenceLink>;
     },
   }, [base, fileOrigin]);
   const rehypePlugins: MarkdownOptions["rehypePlugins"] = marks.length ? [[rehypeStreamReveal, { source: text, base, marks }]] : undefined;

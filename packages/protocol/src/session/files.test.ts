@@ -58,6 +58,13 @@ describe("published file metadata", () => {
 
   test("keeps metadata strict on file name, MIME and byte length", () => {
     expect(publishedFileMetadataSchema.parse(metadata)).toEqual(metadata);
+    const poster = { mime_type: "image/jpeg", data: "AQ==", byte_length: 1, width: 1, height: 1, duration_ms: 100 };
+    const video = { ...metadata, mime_type: "video/mp4", poster };
+    expect(publishedFileMetadataSchema.parse(video)).toEqual(video);
+    expect(publishedFileMetadataSchema.safeParse({ ...metadata, poster }).success).toBe(false);
+    for (const duration_ms of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(publishedFileMetadataSchema.safeParse({ ...video, poster: { ...poster, duration_ms } }).success).toBe(false);
+    }
     expect(publishedFileMetadataSchema.safeParse({ ...metadata, byte_length: 0 }).success).toBe(true);
     expect(publishedFileMetadataSchema.safeParse({ ...metadata, byte_length: FILE_MAX_BYTES }).success).toBe(true);
     expect(publishedFileMetadataSchema.safeParse({ ...metadata, file_name: "" }).success).toBe(false);
@@ -136,7 +143,8 @@ describe("published file metadata", () => {
     expect(filePreviewSchema.safeParse({ kind: "image", width: 0, height: 10 }).success).toBe(false);
     expect(filePreviewSchema.safeParse({ kind: "image", width: -1, height: 10 }).success).toBe(false);
     expect(filePreviewSchema.safeParse({ kind: "image", width: 1.5, height: 10 }).success).toBe(false);
-    expect(filePreviewSchema.safeParse({ kind: "video" }).success).toBe(false);
+    expect(filePreviewSchema.parse({ kind: "video" })).toEqual({ kind: "video" });
+    expect(filePreviewSchema.safeParse({ kind: "video", poster: {} }).success).toBe(false);
     expect(filePreviewSchema.safeParse({ kind: "text", bytes: 1 }).success).toBe(false);
   });
 });
@@ -170,6 +178,8 @@ describe("published file frames", () => {
     expect(decodeServerFrameV2(image)).toEqual(image);
     expect(decodeServerFrameV2(none)).toEqual(none);
     expect(decodeServerFrameV2(encodeServerFrameTextV2(image))).toEqual(image);
+    const video = { ...base, mime_type: "video/mp4", preview: { kind: "video" } };
+    expect(decodeServerFrameV2(video)).toEqual(video);
     expectCode(() => decodeServerFrameV2({ ...text, preview: { kind: "video" } }), "schema");
     expectCode(() => decodeServerFrameV2({ ...text, source_path: "/tmp/report.txt" }), "schema");
     expectCode(() => decodeServerFrameV2({ ...text, byte_length: FILE_MAX_BYTES + 1 }), "schema");

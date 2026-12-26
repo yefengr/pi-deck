@@ -289,7 +289,7 @@ export const fileOpenedFrameSchema = z.union([
   strictObject({ ...fileOpenedFields, publication_id: idSchema }),
   strictObject({ ...fileOpenedFields, attachment_id: idSchema }),
   strictObject({ ...fileOpenedFields, reference: fileReferenceSchema, file_version: z.string().regex(/^[0-9a-f]{64}$/) }),
-]);
+]).refine(frame => frame.preview.kind !== "video" || frame.mime_type === "video/mp4", { path: ["preview"] });
 
 const fileChunkFields = {
   ...fileResponse,

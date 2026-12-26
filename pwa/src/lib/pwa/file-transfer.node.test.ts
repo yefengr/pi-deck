@@ -66,7 +66,7 @@ function harness(options: FileTransferOptions = {}) {
     preview: FilePreview = { kind: "text" }) {
     const promise = controller.open(descriptor(id), intent);
     await drain();
-    expect(controller.receive(opened(data.byteLength, preview))).toBe(true);
+    expect(controller.receive(opened(data.byteLength, preview, preview.kind === "video" ? { mime_type: "video/mp4" } : {}))).toBe(true);
     await drain();
     for (let offset = 0; offset < data.byteLength || offset === 0; offset += FILE_CHUNK_BYTES) {
       const part = data.subarray(offset, offset + FILE_CHUNK_BYTES);
@@ -84,6 +84,46 @@ function harness(options: FileTransferOptions = {}) {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("FileTransferController", () => {
+  it("reserves video memory only on demand, respects visible pins and evicts the local poster with the original", async () => {
+    // 按生产 64:8:49:40 比例缩小，覆盖相同的准入、共享与逐出路径。
+    const unit = 1024;
+    const h = harness({ cacheBytes: 64 * unit });
+    const file = descriptor("movie");
+    const auto = h.controller.open(file, "auto");
+    await drain();
+    h.controller.receive(h.opened(20, { kind: "video" }, { mime_type: "video/mp4" }));
+    await auto;
+    expect(h.controller.snapshot().files.get("movie")?.phase).toBe("manual");
+    expect(h.frames.some(frame => frame.type === "file_read")).toBe(false);
+    for (const id of ["one", "two"]) {
+      await h.acquire(id, new Uint8Array(8 * unit), "view", { kind: "image", width: 100, height: 100 });
+      h.controller.pin(id);
+    }
+    const blocked = h.controller.open(file, "view");
+    await drain();
+    h.controller.receive(h.opened(49 * unit, { kind: "video" }, { mime_type: "video/mp4" }));
+    await blocked;
+    expect(h.controller.snapshot().files.get("movie")?.error).toBe("no_space");
+    h.controller.unpin("one");
+    const { result } = await h.acquire("movie", new Uint8Array(49 * unit), "view", { kind: "video" });
+    expect(result?.blob.type).toBe("video/mp4");
+    const poster = { mime_type: "image/jpeg" as const, width: 1, height: 1, data: "AQ==", byte_length: 1 };
+    const { scopeToken } = h.controller.snapshot();
+    h.controller.rememberPoster("movie", {}, result!.url, result!.sha256, poster);
+    h.controller.rememberPoster("movie", scopeToken, result!.url, "wrong", poster);
+    expect(h.controller.snapshot().files.get("movie")?.result?.poster).toBeUndefined();
+    h.controller.rememberPoster("movie", scopeToken, result!.url, result!.sha256, poster);
+    expect(h.controller.snapshot().files.get("movie")?.result?.poster).toBe(poster);
+    for (const id of ["a", "b"]) {
+      const ready = await h.acquire(id, new Uint8Array(40 * unit), "view", { kind: "video" });
+      expect(ready.phase).toBe("ready");
+      await h.controller.open(descriptor(id), "download");
+      expect(h.controller.snapshot().files.get(id)?.result).toBe(ready.result);
+    }
+    expect(h.controller.snapshot().files.get("movie")?.result).toBeUndefined();
+    expect(h.controller.snapshot().files.get("two")?.phase).toBe("ready");
+    h.controller.dispose();
+  });
   it("opens only the reference position, checks all echo fields, and refreshes current metadata and bytes", async () => {
     const h = harness();
     const source = { reference: { event_id: "assistant", block_index: 1, offset: 6 } };

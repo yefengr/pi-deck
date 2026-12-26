@@ -2,8 +2,12 @@ import { readFileSync, statSync, type BigIntStats } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseSessionEntries, type FileEntry, type SessionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
-import { idSchema, PUBLISHED_FILE_TYPE, publishedFileMetadataSchema, type PublishedFileMetadata } from "@pi-deck/protocol/session";
+import {
+  idSchema, MAX_FRAGMENT_DECODE_BYTES, MAX_ID_CHARS, PUBLISHED_FILE_TYPE, publishedFileMetadataSchema,
+  validateEncodedSizeV2, type PublishedFileMetadata,
+} from "@pi-deck/protocol/session";
 import { z } from "zod";
+import { systemTimelineEvent } from "../timeline/system_event.js";
 
 export const PUBLISHED_FILE_TOOL_NAME = "publish_file" as const;
 
@@ -17,10 +21,31 @@ export type ConfirmedPublication = {
 };
 
 /** 只存于原生 custom；不能把此 schema 当作 wire payload。 */
-export const publicationDataSchema = publishedFileMetadataSchema.extend({
+export const publicationDataSchema = publishedFileMetadataSchema.safeExtend({
   source_path: z.string().min(1).refine((path) => !path.includes("\0") && isAbsolute(path) && resolve(path) === path),
   group_id: idSchema.optional(),
 }).strict();
+type PublicationData = z.infer<typeof publicationDataSchema>;
+// 写入前还不知道 custom ID；为 Pi 生成的 ASCII 条目 ID 预留协议允许的长度。
+const PROJECTED_ID = '0'.repeat(MAX_ID_CHARS);
+
+export function withPublicationPoster(base: PublicationData, poster: unknown, manager: SessionManager): PublicationData {
+  if (poster === undefined || base.mime_type !== 'video/mp4') return base;
+  const parsed = publicationDataSchema.safeParse({ ...base, poster });
+  if (!parsed.success) return base;
+  const { source_path, group_id, ...metadata } = parsed.data;
+  const now = Date.now();
+  try {
+    const event = systemTimelineEvent({ type: 'custom', customType: PUBLISHED_FILE_TYPE, id: PROJECTED_ID,
+      parentId: manager.getLeafId(), timestamp: new Date(now).toISOString() }, manager, now,
+    { id: PROJECTED_ID, sourcePath: source_path, metadata, groupId: group_id, timestamp: now, branchPosition: 0 });
+    if (!event) return base;
+    // 以真实投影检查 wire 内容，不将只留在本机的来源路径算入事件。同步序号也预留最大字节数。
+    validateEncodedSizeV2({ ...event, event_seq: Number.MAX_SAFE_INTEGER }, MAX_FRAGMENT_DECODE_BYTES);
+    return parsed.data;
+  } catch { return base; }
+}
+
 const resultDetailsSchema = z.object({ publication_id: idSchema }).strict();
 type DiskProof = { path: string; stat: BigIntStats; entries: FileEntry[] };
 // 一个 manager 最多保留一个文件的解析结果；manager 回收时缓存随之回收。

@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { ActionIcon, Progress } from "@mantine/core";
 import { Download, X } from "lucide-react";
+import { videoHint } from "@/lib/pwa/video-preview";
+import { VideoCover } from "./video-cover";
 import { useReaderTrigger } from "./reader-layout";
 import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
 import { useI18n, type Messages } from "@/lib/i18n";
@@ -18,12 +20,13 @@ function fetchError(t: Messages, code: string | undefined): string | null {
   if (!code || code === "cancelled") return null;
   if (code === "unsupported") return t.attachments.fetchUpgrade;
   if (code === "file_changed" || code === "integrity_mismatch") return t.attachments.originalChanged;
+  if (code === "no_space") return t.files.noMemory;
   if (code === "too_large") return t.files.tooLarge;
   if (code === "not_available" || code === "permission_denied" || code === "not_regular_file") return t.files.unavailable;
   return t.files.failed;
 }
 
-/** 在线会话中已发送的附件：点击从电脑取回原件，图片与文本交给既有阅读器，其他类型只保存。 */
+/** 在线会话中已发送的附件：点击从电脑取回原件，媒体与文本交给既有阅读器，其他类型只保存。 */
 function SentAttachmentCard({ attachment, onRead }: { attachment: AttachmentDescriptor; onRead: PublishedFileRead }) {
   const { t, locale } = useI18n();
   const trigger = useReaderTrigger();
@@ -36,7 +39,8 @@ function SentAttachmentCard({ attachment, onRead }: { attachment: AttachmentDesc
   const name = file.file_name;
   const canFetch = files?.canFetch === true;
   const ready = state?.phase === "ready";
-  const previewable = IMAGE_MIME.test(file.mime_type) || TEXT_MIME.test(file.mime_type);
+  const video = state?.preview ? state.preview.kind === "video" : videoHint(name, file.mime_type);
+  const previewable = state?.preview ? state.preview.kind !== "none" : video || IMAGE_MIME.test(file.mime_type) || TEXT_MIME.test(file.mime_type);
   const fetching = !previewable && (acquiring || state?.phase === "opening" || state?.phase === "reading");
   const error = !previewable && state?.phase === "error" ? fetchError(t, state.error) : null;
   const disabled = !canFetch || files?.active === true;
@@ -59,6 +63,15 @@ function SentAttachmentCard({ attachment, onRead }: { attachment: AttachmentDesc
     finally { pending.current = false; setAcquiring(false); }
   };
 
+  if (video) {
+    const poster = state?.poster ?? attachment.preview;
+    const playable = canFetch || ready;
+    const cover = <VideoCover poster={poster} playable={playable} />;
+    const props = { "data-attachment-id": file.attachment_id, title: name, "aria-label": name };
+    return playable ? <button type="button" className="pwa-attachment-card pwa-attachment-open pwa-sent-video" {...props} {...trigger}
+      aria-label={`${t.files.playVideo} ${name}`} onClick={event => onRead(file, event.currentTarget, poster)}>{cover}</button>
+      : <div className="pwa-attachment-card pwa-sent-video" {...props}>{cover}</div>;
+  }
   const progress = file.byte_length > 0 ? Math.min(100, Math.round((state?.receivedBytes ?? 0) / file.byte_length * 100)) : 0;
   const status = state?.phase === "manual" ? t.files.noPreview : error ?? attachmentSizeLabel(file.byte_length, locale);
   const body = <>

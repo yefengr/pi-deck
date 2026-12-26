@@ -2,9 +2,12 @@ import { createHash, randomUUID, type Hash } from 'node:crypto';
 import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
 import { lstat, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, parse } from 'node:path';
-import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-deck/protocol/session';
+import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type AttachmentPreview, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-deck/protocol/session';
 import { inspectFile } from './content-type.js';
+import { discoverPosterTools } from './poster-tools.js';
+import { assertPublicSource, type PrivateRoots } from './reference.js';
 import { FileAccessError, openSourceFile } from './safe-open.js';
+import { extractVideoPoster } from './video-poster.js';
 
 export type FileScope = {
   ownerId: string; channelId: string; deviceId: string; slotId: string; projectId: string; sessionId: string; aclRevision: number;
@@ -27,11 +30,19 @@ type Options = {
   maxResources?: number;
   chunkBytes?: number;
 };
+export type PublicationInspection = {
+  sourcePath: string; fileName: string; mimeType: string; byteLength: number; poster?: AttachmentPreview;
+};
+export type PublicationInspectionOptions = {
+  signal?: AbortSignal;
+  poster?: { roots: PrivateRoots; workerPath?: string; projectDirs: readonly string[] };
+};
 type Resource = {
   scope?: FileScope; key?: string; source?: FileSource; expected?: AuthorizedFile; transferId: string; lease: symbol;
   path?: string; stat?: BigIntStats; handle?: FileHandle; hash: Hash; offset: number;
   invalid: boolean; active: boolean; lastUsed: number; pending?: Promise<Response>;
   cancelled: Promise<never>; cancel: (code: FileErrorCode) => void; closing?: Promise<void>; closeFailed?: boolean; retryAt?: number;
+  publication?: { abort: AbortController; inspection?: Promise<PublicationInspection>; extracting: boolean };
 };
 const DEFAULT_IDLE_MS = 30_000;
 const DEFAULT_MAX_RESOURCES = 8;
@@ -144,6 +155,7 @@ export class FileReaderRuntime {
     resource.invalid = true;
     resource.retryAt ??= Date.now() + this.idleMs;
     resource.cancel(code);
+    resource.publication?.abort.abort();
   }
 
   private assertCurrent(resource: Resource): void {
@@ -399,13 +411,24 @@ export class FileReaderRuntime {
     }
   }
 
-  async inspectForPublication(path: string): Promise<{ sourcePath: string; fileName: string; mimeType: string; byteLength: number }> {
+  async inspectForPublication(path: string, options: PublicationInspectionOptions = {}): Promise<PublicationInspection> {
+    if (options.signal?.aborted) throw new ReaderError('invalid_transfer');
     const resource = this.reserve();
-    const task = this.inspectTask(resource, path);
-    return Promise.race([task, resource.cancelled]);
+    const publication: NonNullable<Resource['publication']> = { abort: new AbortController(), extracting: false };
+    resource.publication = publication;
+    const cancel = () => this.invalidate(resource);
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    const task = publication.inspection = this.inspectTask(resource, path, options.poster);
+    try {
+      return await Promise.race([task, resource.cancelled]);
+    } catch (error) {
+      // 普通文件 I/O 沿用可提前取消的语义；已启动工具时先等待它退出并关闭父句柄。
+      if (publication.extracting) await task.catch(() => undefined);
+      throw error;
+    } finally { options.signal?.removeEventListener('abort', cancel); }
   }
 
-  private async inspectTask(resource: Resource, path: string) {
+  private async inspectTask(resource: Resource, path: string, options: PublicationInspectionOptions['poster']): Promise<PublicationInspection> {
     try {
       this.assertCurrent(resource);
       const opened = await openSourceFile(path, { resolveLinks: true, maxBytes: FILE_MAX_BYTES });
@@ -413,15 +436,50 @@ export class FileReaderRuntime {
       this.assertCurrent(resource);
       const fileName = basename(opened.path);
       if (!fileName || fileName.length > 255 || /\p{Cc}/u.test(fileName)) throw new FileAccessError('not_available');
-      const inspection = await this.checked(resource, () => inspectFile(opened.handle, Number(opened.stat.size), fileName));
+      const byteLength = Number(opened.stat.size);
+      const inspection = await this.checked(resource, () => inspectFile(opened.handle, byteLength, fileName));
+      const poster = inspection.mimeType === 'video/mp4' && options
+        ? await this.inspectPoster(resource, path, byteLength, options) : undefined;
       await this.verify(resource);
+      if (resource.publication?.extracting) await this.verifyRequestedPath(resource, path);
       await this.checked(resource, () => this.closeHandle(resource));
-      return { sourcePath: opened.path, fileName, mimeType: inspection.mimeType, byteLength: Number(opened.stat.size) };
+      return { sourcePath: opened.path, fileName, mimeType: inspection.mimeType, byteLength, ...(poster && { poster }) };
     } catch (error) {
       if (error instanceof FileAccessError && error.handle) { resource.handle = error.handle; resource.closeFailed = true; }
       this.invalidate(resource, error instanceof ReaderError ? error.code : errorCode(error));
       throw error;
     } finally { await this.finish(resource); }
+  }
+
+  private async verifyRequestedPath(resource: Resource, path: string): Promise<void> {
+    const canonical = await this.checked(resource, () => realpath(path).catch(() => undefined));
+    if (canonical !== resource.path) throw new FileAccessError('file_changed');
+  }
+
+  private async inspectPoster(resource: Resource, path: string, byteLength: number,
+    options: NonNullable<PublicationInspectionOptions['poster']>): Promise<AttachmentPreview | undefined> {
+    const roots = await this.checked(resource, async () => {
+      try { return { agentDir: await realpath(options.roots.agentDir), dataRoot: await realpath(options.roots.dataRoot) }; }
+      catch { return undefined; }
+    });
+    if (!roots) return undefined;
+    try {
+      // 引用本身和规范目标都须可公开；不能确认时仍允许沿用原引用发布流程。
+      assertPublicSource(path, options.roots);
+      assertPublicSource(path, roots);
+      assertPublicSource(resource.path!, roots);
+    } catch (error) {
+      if (error instanceof FileAccessError && error.code === 'permission_denied') return undefined;
+      throw error;
+    }
+    const publication = resource.publication!;
+    const signal = publication.abort.signal;
+    const tools = await this.checked(resource, () => discoverPosterTools(options.workerPath, options.projectDirs, process.platform, signal));
+    if (!tools.ffmpeg) return undefined;
+    await this.verify(resource);
+    await this.verifyRequestedPath(resource, path);
+    publication.extracting = true;
+    return this.checked(resource, () => extractVideoPoster(resource.handle!, byteLength, tools, signal));
   }
 
   async closeWhere(predicate: (scope: FileScope, source?: FileSource) => boolean): Promise<void> {
@@ -439,7 +497,10 @@ export class FileReaderRuntime {
     this.disposed = true;
     const resources = [...this.resources];
     for (const resource of resources) this.invalidate(resource);
-    await Promise.all(resources.filter((resource) => !resource.active).map((resource) => this.cleanup(resource)));
+    await Promise.all(resources.map(resource => {
+      if (!resource.active) return this.cleanup(resource);
+      if (resource.publication?.extracting) return resource.publication.inspection?.catch(() => undefined);
+    }));
   }
 }
 

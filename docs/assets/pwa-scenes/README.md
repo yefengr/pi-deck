@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **318 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **324 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -107,6 +107,9 @@
 | 模型服务错误 | [错误描述与重试次数](readers/desktop-model-error-reader.png) | [窄屏错误详情](readers/mobile-model-error-reader.png) |
 | 思考与摘要 | [上下文压缩摘要](readers/desktop-compaction-summary.png) | [思考正文](readers/mobile-thinking-reader.png) · [分支摘要](readers/mobile-branch-summary.png) |
 | 文档阅读 | [分屏阅读与常驻目录](readers/desktop-document-markdown.png) · [阅读时查看会话状态](readers/desktop-document-status.png) | [横向章节条](readers/mobile-document-contents.png) |
+| 视频封面 | [用户附件与交付视频](readers/desktop-video-cards.png) | [窄屏静态封面与时长](readers/mobile-video-cards.png) |
+| 视频阅读器 | [右侧分屏播放](readers/desktop-video-reader.png) | [直接进入视频灯箱](readers/mobile-video-reader.png) |
+| 视频加载 | [完整读取前保留封面和进度](readers/desktop-video-loading.png) | [窄屏加载与关闭入口](readers/mobile-video-loading.png) |
 | 同轮文件交付 | [正文引用与交付物](readers/desktop-delivery.png) | [正文引用与交付物](readers/mobile-delivery.png) |
 | 交付物下载 | [取消、重试与大图](readers/desktop-delivery-downloads.png) | [取消、重试与大图](readers/mobile-delivery-downloads.png) |
 | 手机正文引用等待 | — | [等待文件类型](readers/mobile-reference-wait.png) · [灯箱内等待图片](readers/mobile-reference-image.png) |

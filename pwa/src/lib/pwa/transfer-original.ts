@@ -1,4 +1,5 @@
 import { filePreviewSchema, type AttachmentDescriptor, type FilePreview } from "@pi-deck/protocol/session";
+import { localMp4 } from "./video-preview";
 import { attachmentFile, isAttachmentFile, type FileSource } from "./file-source";
 import { readOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
 
@@ -27,6 +28,7 @@ export async function loadOriginal(scope: OriginalScope, source: FileSource, ver
 }
 
 async function uploadPreview(file: File, mime: string): Promise<FilePreview> {
+  if (await localMp4(file)) return { kind: "video" };
   if (/^(text\/|application\/(json|xml|javascript))/u.test(mime)) return { kind: "text" };
   if (!/^image\/(png|jpeg|gif|webp)$/u.test(mime)) return { kind: "none" };
   let bitmap: ImageBitmap | undefined;
@@ -44,7 +46,7 @@ export function rememberUpload(scope: OriginalScope, file: File, descriptor: Att
   const id = savingKey(scope, key);
   const operation = uploadPreview(file, source.mime_type).then(async preview => {
     const original: OriginalFile = { blob: file.slice(), sha256: source.sha256, byte_length: source.byte_length,
-      file_name: source.file_name, mime_type: source.mime_type, preview };
+      file_name: source.file_name, mime_type: preview.kind === "video" ? "video/mp4" : source.mime_type, preview };
     return writeOriginal(scope, key, original);
   }).catch(() => undefined);
   saving.set(id, operation);

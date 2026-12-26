@@ -17,7 +17,7 @@ export class ColdAttachmentDraft {
   private revision = 0;
   get version() { return this.revision; }
   getFiles(): readonly File[] { return this.entries.map((entry) => entry.file); }
-  items() { return this.entries.map(({ id, file, preview }) => ({ id, fileName: file.name, byteLength: file.size, previewUrl: preview?.previewUrl, video: preview?.video, status: "draft" as const })); }
+  items() { return this.entries.map(({ id, file, preview }) => ({ id, fileName: file.name, byteLength: file.size, previewUrl: preview?.previewUrl, preview: preview?.poster, video: preview?.video, status: "draft" as const })); }
   addFiles(files: readonly File[]): AttachmentComposerIssue | null {
     const issue = validateAttachmentFiles(files, this.items());
     if (issue || files.length === 0) return issue;

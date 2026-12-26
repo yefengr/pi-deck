@@ -101,6 +101,7 @@ export const attachmentByteLengthSchema = z
 
 export const attachmentPreviewSchema = strictObject({
   mime_type: z.literal("image/jpeg"),
+  duration_ms: z.int().positive().optional(),
   data: canonicalBase64Schema(1, ATTACHMENT_PREVIEW_MAX_BYTES),
   byte_length: z.number().int().min(1).finite().max(ATTACHMENT_PREVIEW_MAX_BYTES),
   width: z.number().int().min(1).finite().max(ATTACHMENT_PREVIEW_MAX_DIMENSION),

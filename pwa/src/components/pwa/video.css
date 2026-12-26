@@ -1,0 +1,35 @@
+.pwa-root .pwa-video-cover {
+  position: relative; display: grid; place-items: center; width: 100%; min-width: var(--pwa-hit-target); min-height: var(--pwa-hit-target);
+  --video-limit: 240px;
+  max-width: min(100%, calc(var(--video-limit) * var(--video-ratio))); margin-inline: auto; aspect-ratio: var(--video-ratio); padding: 0; border: none; overflow: hidden; border-radius: var(--pwa-radius-lg);
+  background: var(--pwa-lightbox-scrim); color: var(--pwa-lightbox-ink);
+}
+.pwa-root button.pwa-video-cover { cursor: pointer; }
+.pwa-root .pwa-video-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.pwa-root .pwa-video-play, .pwa-root .pwa-video-duration {
+  position: absolute; display: grid; place-items: center; background: var(--pwa-lightbox-scrim);
+  color: var(--pwa-lightbox-ink); border-radius: 50%;
+}
+.pwa-root .pwa-video-play { width: var(--pwa-hit-target); height: var(--pwa-hit-target); }
+.pwa-root .pwa-video-duration {
+  bottom: var(--pwa-space-xs); right: var(--pwa-space-xs); padding: var(--pwa-space-2xs) var(--pwa-space-xs);
+  border-radius: var(--pwa-radius-md); font: var(--pwa-weight-strong) var(--pwa-text-meta)/var(--pwa-leading-ui) var(--pwa-font-ui); font-variant-numeric: tabular-nums;
+}
+.pwa-root .pwa-attachment-list:has(.pwa-sent-video) { max-height: none; overflow: visible; }
+.pwa-root .pwa-attachment-card.pwa-sent-video {
+  grid-column: 1 / -1; display: block; width: fit-content; max-width: 100%; height: auto; padding: 0; border-radius: var(--pwa-radius-lg);
+}
+.pwa-root .pwa-sent-video .pwa-video-cover { width: min(320px, calc(var(--video-limit) * var(--video-ratio))); max-width: 100%; }
+.pwa-root .pwa-video-stage, .pwa-root .pwa-video-player {
+  position: relative; flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+}
+.pwa-root .pwa-video-player, .pwa-root .pwa-video-player video { width: 100%; height: 100%; object-fit: contain; }
+.pwa-root .pwa-video-player video { background: var(--pwa-lightbox-scrim); }
+.pwa-root .pwa-video-stage > *, .pwa-root .pwa-video-player > * { grid-area: 1 / 1; }
+.pwa-root .pwa-video-stage .pwa-video-cover { max-width: 100%; max-height: 100%; pointer-events: none; }
+.pwa-root .pwa-video-stage .pwa-file-feedback, .pwa-root .pwa-video-player .pwa-file-feedback {
+  position: relative; max-height: 100%; pointer-events: none; color: var(--pwa-lightbox-ink); background: var(--pwa-lightbox-scrim);
+  border-radius: var(--pwa-radius-lg);
+}
+.pwa-root .pwa-video-player .pwa-file-feedback { pointer-events: auto; }
+.pwa-root .pwa-video-player .pwa-file-feedback a { color: inherit; }

@@ -8,6 +8,7 @@ import { useDrawerSwipeClose } from "./use-drawer-swipe-close";
 import { PWA_DRAWER_EASE, pwaDrawerTransitions, pwaFadeTransition, useDrawerMoving, usePwaMotionDuration } from "./use-pwa-motion";
 import { ReaderLayoutContext } from "./reader-layout";
 import { useReaderSurface } from "./reader-session";
+import { preserveReaderVideo } from "./reader-media";
 import { MOBILE_LAYOUT_QUERY } from "@/lib/ui/viewport-queries";
 import { notifyTimelineOverlayExit } from "@/lib/pwa/timeline-viewport-observers";
 import "./tool-reader.css";
@@ -43,10 +44,13 @@ function useReaderMount(heading: string, onSurface: ReaderShellProps["onSurface"
   });
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const restoreMedia = useRef<ReturnType<typeof preserveReaderVideo>>(undefined);
   const position = useRef<{ node: HTMLElement; top: number; left: number } | null>(null);
   const attach = useCallback((next: HTMLDivElement | null) => {
     if (next) {
       next.append(container);
+      if (restoreMedia.current) queueMicrotask(restoreMedia.current);
+      restoreMedia.current = undefined;
       // Mantine 只为 Drawer.Title 自动设置标签；这里的标题与正文一起迁移。
       next.setAttribute("aria-labelledby", heading);
       const saved = position.current;
@@ -60,6 +64,7 @@ function useReaderMount(heading: string, onSurface: ReaderShellProps["onSurface"
       restore?.focus({ preventScroll: true });
       previousFocus.current = null;
     } else {
+      restoreMedia.current = preserveReaderVideo(container);
       const node = container.querySelector<HTMLElement>(".pwa-file-reader-scroll, .pwa-tool-reader-scroll");
       if (node) position.current = { node, top: node.scrollTop, left: node.scrollLeft };
       const focus = document.activeElement;
