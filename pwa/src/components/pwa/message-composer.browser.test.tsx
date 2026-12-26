@@ -1233,6 +1233,30 @@ test("uses 16px action text in composer menus and keeps the current model and th
   probe.remove();
 });
 
+test("retrying a failed model list keeps the open panel through loading and recovery", async () => {
+  const loaded = Promise.withResolvers<void>();
+  function Models() {
+    const [status, setStatus] = useState<ModelListStatus>("error");
+    const retry = async () => {
+      setStatus("loading");
+      await loaded.promise;
+      setStatus("success");
+    };
+    return <ContractComposer overrides={{ commandModelsStatus: status, commandModels: status === "success" ? [model] : [], onRetryModels: retry }} />;
+  }
+  const screen = await renderPwa(<Models />);
+  await screen.getByRole("button", { name: /^Model and thinking settings, current/ }).click();
+  await screen.getByRole("button", { name: /Change model/ }).click();
+  const panel = document.querySelector('[data-composer-inline-panel="open"]')!;
+  await screen.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect.poll(() => panel.querySelector(".pwa-operation-list-status .pwa-spin")).not.toBeNull();
+  expect(getComputedStyle(panel.querySelector(".pwa-operation-list-status")!).gap).toBe("6px");
+  expect(panel.querySelector(".pwa-command-choice")).toBeNull();
+  loaded.resolve();
+  await expect.poll(() => panel.querySelector(".pwa-command-choice")).not.toBeNull();
+  expect(document.querySelector('[data-composer-inline-panel="open"]')).toBe(panel);
+});
+
 test("uses standard row spacing and keeps Retry inside the model error menu", async () => {
   await page.viewport(390, 844);
   const onCommandsOpen = vi.fn();

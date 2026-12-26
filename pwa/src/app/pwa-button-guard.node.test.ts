@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 const SOURCE_ROOT = fileURLToPath(new URL("..", import.meta.url));
-/** 开发展厅与测试夹具不属于产品界面。 */
-const EXCLUDED_DIRECTORIES = new Set(["dev", "test"]);
+/** 测试夹具不属于产品界面。 */
+const EXCLUDED_DIRECTORIES = new Set(["test"]);
 
 function componentFiles(directory: string): string[] {
   return readdirSync(directory).flatMap((name) => {

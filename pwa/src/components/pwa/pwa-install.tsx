@@ -23,7 +23,7 @@ export type PwaInstallState = {
 
 const NO_INSTALL: PwaInstallState = { offer: null, deferred: false, setDeferred: () => {}, install: async () => {} };
 
-/** 测试与状态展厅可直接提供受控值；未挂载 Provider 时视为不可安装。 */
+/** 测试可直接提供受控值；未挂载 Provider 时视为不可安装。 */
 export const PwaInstallContext = createContext<PwaInstallState>(NO_INSTALL);
 
 export function usePwaInstall(): PwaInstallState {

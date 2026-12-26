@@ -318,23 +318,28 @@ test("appended output never takes over the open reader and the single reader kee
 test("a late file result does not replace an open tool reader", async () => {
   await page.viewport(1440, 900);
   const { screen, controls } = await mount(true);
-  // 获取进度就在分屏阅读器里。换项时立即释放旧 pin；迟到的原件只更新卡片。
-  await screen.getByRole("button", { name: "View", exact: true }).click();
+  // 文本卡片不像内联图片那样占用 pin，只有打开的文件阅读器持有原件。
+  const card = screen.getByRole("article", { name: file.file_name, exact: true });
+  const view = card.getByRole("button", { name: "View", exact: true });
+  await view.click();
   await expect.poll(() => reader(".pwa-reader-dock .pwa-file-reader")).not.toBeNull();
-  expect(pin).toHaveBeenCalledTimes(1);
+  expect(pin).toHaveBeenCalledExactlyOnceWith(file.publication_id);
   await openTool();
-  await expect.poll(() => unpin).toHaveBeenCalledTimes(1);
-  flushSync(() => controls.current!.ready());
+  await expect.poll(() => unpin).toHaveBeenCalledExactlyOnceWith(file.publication_id);
+  expect(card.element().querySelector("a[download]")).toBeNull();
+  controls.current!.ready();
   await settle();
   expect(reader(".pwa-reader-dock h2")?.getAttribute("aria-label")).toBe("Read read.txt");
   expect(reader(".pwa-file-reader")).toBeNull();
-  await expect.poll(() => pin).toHaveBeenCalledTimes(2);
-  await screen.getByRole("button", { name: "View", exact: true }).click();
+  expect(card.element().querySelector("a[download]")).toHaveAttribute("download", file.file_name);
+  expect(pin).toHaveBeenCalledTimes(1);
+  await view.click();
   await expect.poll(() => fileReader()?.querySelector("h1")?.textContent).toBe("Reading notes");
-  expect(pin).toHaveBeenCalledTimes(3);
+  expect(pin.mock.calls).toEqual([[file.publication_id], [file.publication_id]]);
+  expect(unpin).toHaveBeenCalledTimes(1);
   await screen.getByRole("button", { name: "Close file reader", exact: true }).click();
   await expect.poll(fileReader).toBeNull();
-  await expect.poll(() => unpin).toHaveBeenCalledTimes(2);
+  await expect.poll(() => unpin.mock.calls).toEqual(pin.mock.calls);
 });
 
 test("scope invalidation releases the text pin and switching session removes the reader", async () => {

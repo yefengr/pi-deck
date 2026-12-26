@@ -9,8 +9,8 @@ const SOURCE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const THEME = readFileSync(new URL("./pwa-theme.css", import.meta.url), "utf8");
 // 阶段2冻结自 pi-reach/docs/DESIGN.md「叠层」表；测试不依赖旧仓存在。
 const DESIGN_LAYERS: { name: string; value: number }[] = JSON.parse(readFileSync(new URL("../test/fixtures/design-layers.json", import.meta.url), "utf8"));
-/** 开发展厅与测试夹具不属于产品界面。 */
-const EXCLUDED_DIRECTORIES = new Set(["dev", "test"]);
+/** 测试夹具不属于产品界面。 */
+const EXCLUDED_DIRECTORIES = new Set(["test"]);
 /** 组件内部的局部堆叠：伪元素垫底、已建立层叠上下文的容器内的吸顶条。 */
 const LOCAL_Z_INDEX = new Set(["-1", "0", "1", "2"]);
 /** 会 Portal 并参与全局叠层的 Mantine 组件；子组件（如 Menu.Dropdown）随根组件取层。 */

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import Dexie from "dexie";
 import { Profiler } from "react";
 import { flushSync } from "react-dom";
 import { page, userEvent } from "vitest/browser";
@@ -16,6 +17,10 @@ import { projectQuotaPrefix } from '@/lib/pwa/project-quota-key';
 import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
 import { DRAFT_STORAGE_KEY, draftEditTime, readStoredDrafts, readStoredDraftMetadata, writeDraftChanges } from "@/lib/pwa/draft-storage";
+import { ENTER_SENDS_STORAGE_KEY } from "@/lib/pwa/keyboard-shortcuts";
+import { SESSION_STATUS_CARD_STORAGE_KEY } from "@/lib/pwa/session-status-card-preference";
+import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
+import { resetTextSizeStateForTest, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { makeTimelineScopeId, mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { NEW_SESSION_DRAFT_KEY } from "@/lib/pwa/new-session-draft";
 import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor } from "@pi-deck/protocol/session";
@@ -4226,6 +4231,47 @@ test("computer filter preserves the live channel and draft, and only preselects 
   } finally { await screen.unmount(); }
 });
 
+test("filter and rename update navigation without moving an open offline history", async () => {
+  await addSecondComputer();
+  const scope = { deviceId: SECOND_DEVICE, endpointId: CURSOR, sessionId: NEW_SESSION, leafId: null };
+  await mergeTimelineEvents(scope, [{ session_id: NEW_SESSION, leaf_id: null, event_id: "saved-reply", event_seq: 1,
+    group_id: "saved-turn", timestamp: 1, kind: "assistant", status: "complete", blocks: [{ type: "text", text: "Offline reply" }] }]);
+  await saveTimelineSessionDetails(scope, { name: "Offline history" });
+  const screen = await renderPwa(<PwaApp />);
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions[0]).toContain(SECOND_DEVICE));
+    const relay = harness.relays[0];
+    relay.emit("control", discovery(false));
+    relay.emit("control", { type: "device_state", device_id: SECOND_DEVICE, online: false });
+    const sidebar = screen.getByRole("complementary", { name: "Workspace navigation" });
+    const chooser = screen.getByRole("dialog");
+    await sidebar.getByRole("button", { name: /^All computers/ }).click();
+    await chooser.getByText("computer-B", { exact: true }).click();
+    const history = sidebar.getByRole("button", { name: "Offline history", exact: true });
+    await history.click();
+    const reply = screen.getByRole("main").getByText("Offline reply", { exact: true });
+    await expect.element(reply).toBeVisible();
+
+    await sidebar.getByRole("button", { name: /^computer-B/ }).click();
+    await chooser.getByRole("button", { name: "Computer actions for computer-B" }).click();
+    await screen.getByRole("menuitem", { name: "Rename computer-B" }).click();
+    const rename = screen.getByRole("dialog", { name: "Rename computer" });
+    await rename.getByRole("textbox").fill("Travel Mac");
+    await rename.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(rename).not.toBeInTheDocument();
+    expect((await getPwaDatabase().devices.get(makePwaDeviceId(SECOND_DEVICE)))?.nickname).toBe("Travel Mac");
+    await expect.element(sidebar.getByTestId("chat-session-row")).toHaveTextContent("Travel Mac");
+
+    await sidebar.getByRole("button", { name: /^Travel Mac/ }).click();
+    await chooser.getByText("test-host", { exact: true }).click();
+    await expect.element(history).not.toBeInTheDocument();
+    await expect.element(reply).toBeVisible();
+    await expect.element(screen.getByRole("heading", { level: 1, name: "Offline history" })).toBeVisible();
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot" || request.type === "resume_slot")).toBe(false);
+  } finally { await screen.unmount(); }
+});
+
 test("restoring an offline computer filter never silently launches on another computer", async () => {
   await addSecondComputer();
   localStorage.setItem("pi-deck-workspace-computer-filter", JSON.stringify(SECOND_DEVICE));
@@ -5055,6 +5101,54 @@ test.each([0, 1_100])("cold uploads outlive the control handshake budget while e
     await expect.element(screen.getByPlaceholder("Message your agent…")).not.toHaveAttribute("readonly");
     await vi.waitFor(() => expect(readStoredDrafts()[NEW_SESSION_DRAFT_KEY]).toBeUndefined());
   } finally { historyReads.mockRestore(); vi.useRealTimers(); await screen.unmount(); }
+});
+
+test("mobile cold draft retains a pasted image and its preview when switching projects", async () => {
+  await page.viewport(390, 844);
+  harness.extraProject = true;
+  const screen = await mountNewWorkspace();
+  const create = vi.spyOn(URL, "createObjectURL");
+  const revoke = vi.spyOn(URL, "revokeObjectURL");
+  let previewUrl: string | undefined;
+  try {
+    const input = screen.getByTestId("chat-first-input");
+    const send = screen.getByTestId("chat-first-send");
+    await expect.element(send).toBeDisabled();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const png = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]!), char => char.charCodeAt(0));
+    const image = new File([png], "sketch.png", { type: "image/png" });
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(image);
+    const textarea = input.element();
+    textarea.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+    await expect.element(send).toBeEnabled();
+    const remove = screen.getByRole("button", { name: "Remove sketch.png", exact: true });
+    await expect.element(remove).toBeVisible();
+    const imageUrls = () => create.mock.calls.flatMap(([blob], index) => blob === image ? [create.mock.results[index].value] : []);
+    expect(imageUrls()).toHaveLength(1);
+    [previewUrl] = imageUrls();
+
+    await input.fill("Keep the draft for the other project");
+    const project = screen.getByTestId("chat-target-project");
+    await project.click();
+    await screen.getByTestId("chat-project").filter({ hasText: "Other project" }).click();
+    await expect.element(project).toHaveTextContent("Other project");
+    await expect.element(input).toHaveValue("Keep the draft for the other project");
+    expect(input.element()).toBe(textarea);
+    await expect.element(remove).toBeVisible();
+    await expect.element(send).toBeEnabled();
+    expect(imageUrls()).toEqual([previewUrl]);
+    expect(revoke).not.toHaveBeenCalledWith(previewUrl);
+    expect(harness.channels).toHaveLength(0);
+    expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
+  } finally {
+    await screen.unmount();
+    const revoked = revoke.mock.calls.flat();
+    revoke.mockRestore();
+    create.mockRestore();
+    if (previewUrl) expect(revoked).toContain(previewUrl);
+  }
 });
 
 test("attachment-only launch keeps distinct same-name local previews and maps progress by receipt until takeover", async () => {
@@ -6294,6 +6388,133 @@ test("device pairing leaves the unpaired view for a new draft without starting o
     expect(controlTraffic().some(({ request }) => request.type === "start_slot")).toBe(false);
     expect(harness.relays[0].routes[0].purpose).toBe("pairing");
   } finally { await screen.unmount(); }
+});
+
+async function openAppSettings(screen: Awaited<ReturnType<typeof renderPwa>>, mobile = false) {
+  if (mobile) await screen.getByRole("button", { name: "Open navigation" }).click();
+  await screen.getByRole("button", { name: "Open settings", exact: true }).click();
+  const settings = screen.getByRole("main", { name: "Settings", exact: true });
+  await expect.element(settings.getByRole("heading", { name: "Settings", level: 1 })).toHaveFocus();
+  await expect.poll(() => document.querySelector(".pwa-root[data-view-transition]")).toBeNull();
+  return settings;
+}
+
+test.each([1280, 390])("reset settings cancels or restores real preferences without clearing data or the workspace at %ipx", async width => {
+  const mobile = width === 390;
+  await page.viewport(width, 844);
+  const preferences = [APPEARANCE_STORAGE_KEY, TEXT_SIZE_STORAGE_KEY, ENTER_SENDS_STORAGE_KEY, SESSION_STATUS_CARD_STORAGE_KEY];
+  const previous = preferences.map(key => localStorage.getItem(key));
+  const db = await openPwaDatabase();
+  await db.settings.put({ key: RELAY_SETTING, value: metadata.content });
+  const screen = await mountNewWorkspace();
+  const input = screen.getByTestId("chat-first-input");
+  try {
+    await input.fill("Keep my workspace draft");
+    const textarea = input.element();
+    const settings = await openAppSettings(screen, mobile);
+    const settingsElement = settings.element();
+    expect(textarea.closest("[inert]")).not.toBeNull();
+    textarea.focus();
+    expect(settingsElement.contains(document.activeElement)).toBe(true);
+    const dark = settings.getByRole("radio", { name: /^Dark/ });
+    const large = settings.getByRole("radio", { name: /^Extra large/ });
+    const enter = settings.getByRole("switch", { name: /Enter sends messages/ });
+    const status = settings.getByRole("switch", { name: /Show session status on desktop/ });
+    await dark.click();
+    await large.click();
+    if ((enter.element() as HTMLInputElement).checked) await enter.click();
+    if ((status.element() as HTMLInputElement).checked) await status.click();
+    const relay = settings.getByRole("textbox", { name: "Relay URL", exact: true });
+    await relay.fill("http://127.0.0.1:8788");
+
+    const reset = settings.getByRole("button", { name: "Reset settings", exact: true });
+    const dialog = screen.getByRole("dialog", { name: "Reset settings?", exact: true });
+    await reset.click();
+    await expect.element(dialog).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(reset).toHaveFocus();
+    await expect.element(dark).toBeChecked();
+    await expect.element(large).toBeChecked();
+    await expect.element(enter).not.toBeChecked();
+    await expect.element(status).not.toBeChecked();
+
+    await reset.click();
+    await dialog.getByRole("button", { name: "Reset settings", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(reset).toHaveFocus();
+    expect(settings.element()).toBe(settingsElement);
+    await expect.element(settings.getByRole("region", { name: "Appearance" }).getByRole("radio", { name: /^System/ })).toBeChecked();
+    await expect.element(large).not.toBeChecked();
+    await expect.element(settings.getByRole("radio", { name: /^Follow browser/ })).toBeChecked();
+    await expect.element(enter).toBeChecked();
+    await expect.element(status).toBeChecked();
+    await expect.element(relay).toHaveValue("http://127.0.0.1:8788");
+    await expect.element(screen.getByText("Default settings restored.", { exact: true })).toBeVisible();
+    expect((await db.settings.get(RELAY_SETTING))?.value).toBe(metadata.content);
+    expect(await db.devices.get(makePwaDeviceId(DEVICE))).toBeDefined();
+    expect(harness.relays).toHaveLength(1);
+
+    await settings.getByRole("button", { name: mobile ? "Back to navigation" : "Back to workspace" }).click();
+    await expect.element(settings).not.toBeInTheDocument();
+    if (mobile) {
+      const navigation = screen.getByRole("dialog", { name: /Workspace/ });
+      await expect.element(navigation.getByRole("button", { name: "Open settings" })).toHaveFocus();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(navigation).not.toBeInTheDocument();
+      await expect.element(screen.getByRole("button", { name: "Open navigation" })).toHaveFocus();
+    }
+    expect(input.element()).toBe(textarea);
+    await expect.element(input).toHaveValue("Keep my workspace draft");
+  } finally {
+    await screen.unmount();
+    preferences.forEach((key, index) => {
+      const value = previous[index];
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    });
+    resetTextSizeStateForTest();
+    window.history.replaceState(null, "");
+  }
+});
+
+test("a pending clear-data transaction rejects duplicates and keeps its error in the same settings dialog", async () => {
+  const db = await openPwaDatabase();
+  const screen = await mountNewWorkspace();
+  const failure = Promise.withResolvers<void>();
+  // 在真实事务内延迟一个表的请求；失败后其余清除也必须回滚。
+  const clearIdentity = vi.spyOn(db.identities, "clear").mockImplementation(() => Dexie.Promise.resolve(Dexie.waitFor(failure.promise)));
+  try {
+    const settings = await openAppSettings(screen);
+    const settingsElement = settings.element();
+    const clear = settings.getByRole("button", { name: "Clear local data", exact: true });
+    await clear.click();
+    const dialog = screen.getByRole("dialog", { name: /^Clear this browser's/ });
+    const confirm = dialog.getByRole("button", { name: "Clear local data", exact: true });
+    const dialogElement = dialog.element();
+    const button = confirm.element();
+    // 同一事件循环内重复提交，不能只靠渲染后的 disabled 防重。
+    for (let click = 0; click < 2; click++) button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect.poll(() => clearIdentity.mock.calls.length).toBe(1);
+    await expect.element(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    expect(dialog.element()).toBe(dialogElement);
+    failure.reject(new Error("test-only storage failure"));
+    await expect.element(dialog.getByRole("alert")).toHaveTextContent("Could not clear local data. Try again.");
+    await expect.element(confirm).toBeEnabled();
+    expect(dialog.element()).toBe(dialogElement);
+    expect(clearIdentity).toHaveBeenCalledTimes(1);
+    expect(await db.devices.get(makePwaDeviceId(DEVICE))).toBeDefined();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(clear).toHaveFocus();
+    expect(settings.element()).toBe(settingsElement);
+  } finally {
+    failure.resolve();
+    clearIdentity.mockRestore();
+    await screen.unmount();
+    window.history.replaceState(null, "");
+  }
 });
 
 test("stored Relay selection is used verbatim without legacy default migration", async () => {

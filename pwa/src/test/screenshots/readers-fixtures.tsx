@@ -7,9 +7,9 @@ import { PwaWorkspaceLayout } from "@/components/pwa/pwa-workspace-layout";
 import { ToolDetailsProvider } from "@/components/pwa/tool-details-context";
 import { TimelineWorkspace } from "@/components/pwa/workspace-content";
 import { cwdName, displayDevice, type WorkspaceNavigationProps } from "@/components/pwa/workspace-view";
-import { createGalleryAssets, GALLERY_FILES, GALLERY_MODELS, galleryItems } from "@/dev/ui-state-fixtures";
-import { GALLERY_DEVICES, GALLERY_ENDPOINTS, GALLERY_HISTORY, gallerySessions } from "@/dev/ui-state-shell-fixtures";
-import { useGalleryToolDetails, type GalleryDetailsReply } from "@/dev/ui-state-tool-details";
+import { createReaderAssets, readerFiles, sentAttachmentItems } from "./shared/reader-assets";
+import { readerDevices, readerEndpoints, readerHistory, readerSessions } from "./shared/reader-navigation";
+import { useReaderToolDetails, type DetailsReply } from "./shared/reader-tools";
 import { useI18n } from "@/lib/i18n";
 import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
 import { fileKey } from "@/lib/pwa/file-source";
@@ -135,8 +135,7 @@ export function publishedText(id: string, name: string, text: string): Published
 
 export const publishedCode = publishedText("code", "navigation.ts", verificationSource);
 export const publishedNotes = publishedText("checks", "验收记录.txt", verificationNotes);
-export const [publishedMarkdown, publishedImage, publishedWaiting, publishedError] = GALLERY_FILES;
-export const sentAttachmentItems = galleryItems("files", false).filter(item => item.kind === "event" && item.event.event_id.startsWith("sent-"));
+export const [publishedMarkdown, publishedImage, publishedWaiting, publishedError] = readerFiles;
 
 export const thoughtItems = [assistantText("我先核对桌面与移动端的会话导航。"), timelineItem({
   ...readerEventBase, event_id: "thought", kind: "assistant", status: "complete", blocks: [{ type: "thinking",
@@ -147,7 +146,7 @@ function useAttachmentThumbnail(items: TimelineViewItem[]) {
   const [preview, setPreview] = useState<AttachmentPreview>();
   useLayoutEffect(() => {
     if (items !== sentAttachmentItems) return;
-    const assets = createGalleryAssets();
+    const assets = createReaderAssets();
     const image = new Image();
     image.onload = () => {
       const canvas = document.createElement("canvas");
@@ -157,7 +156,7 @@ function useAttachmentThumbnail(items: TimelineViewItem[]) {
       const data = canvas.toDataURL("image/jpeg").split(",")[1];
       setPreview({ mime_type: "image/jpeg", data, byte_length: atob(data).length, width: canvas.width, height: canvas.height });
     };
-    image.src = assets.ready("picture").url!;
+    image.src = assets.picture.url;
     return () => { image.onload = null; assets.dispose(); };
   }, [items]);
   return useMemo(() => !preview ? items : items.map(item => {
@@ -171,23 +170,22 @@ function useAttachmentThumbnail(items: TimelineViewItem[]) {
 }
 
 const NOOP = () => {};
-const computer = GALLERY_DEVICES[0];
-const offlineComputer = GALLERY_DEVICES[1];
-const title = "工作区导航验收";
-const endpoint = { ...GALLERY_ENDPOINTS[0], name: title, working: false };
-const history = GALLERY_HISTORY[0];
-const sessions = gallerySessions(GALLERY_DEVICES, [endpoint, ...GALLERY_ENDPOINTS.slice(1)]);
+const [computer, offlineComputer] = readerDevices;
+const endpoint = readerEndpoints[0];
+const title = endpoint.name!;
+const history = readerHistory[0];
+const model = { id: "model-standard", name: "model-standard", provider: "demo", reasoning: true, context_window: 128_000, vision: false };
 
 function readerNavigation(online: boolean): WorkspaceNavigationProps {
   return {
-    devices: GALLERY_DEVICES,
+    devices: readerDevices,
     pairingPresence: {
-      [computer.id]: { status: "online", onlineEndpoints: GALLERY_ENDPOINTS.length, totalEndpoints: GALLERY_ENDPOINTS.length },
+      [computer.id]: { status: "online", onlineEndpoints: readerEndpoints.length, totalEndpoints: readerEndpoints.length },
       [offlineComputer.id]: { status: "offline", onlineEndpoints: 0, totalEndpoints: 0 },
     },
     onPair: NOOP, onSettings: NOOP, onRename: NOOP, onRemove: NOOP,
     chat: {
-      sessions, selectedKey: online ? endpoint.id : history.id,
+      sessions: readerSessions, selectedKey: online ? endpoint.id : history.id,
       computerFilter: { deviceId: null, onChange: NOOP },
       busy: false,
       onNew: NOOP, onRefresh: NOOP, onSelect: NOOP,
@@ -221,18 +219,18 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
     // 发布图片夹具含文字；主题和字体就绪后再创建原件。
     void document.fonts.ready.then(() => {
       if (!active) return;
-      const gallery = createGalleryAssets();
+      const assets = createReaderAssets();
       const texts = [[publishedCode, verificationSource], [publishedNotes, verificationNotes]] as const;
       const states = new Map<string, PublishedFileViewState>([
-        [publishedMarkdown.publication_id, gallery.ready("notes")],
-        [publishedImage.publication_id, gallery.ready("picture")],
+        [publishedMarkdown.publication_id, assets.notes],
+        [publishedImage.publication_id, assets.picture],
       ]);
       const urls = texts.map(([file, text]) => {
         const url = URL.createObjectURL(new Blob([text], { type: file.mime_type }));
         states.set(file.publication_id, { phase: "ready", receivedBytes: file.byte_length, preview: { kind: "text" }, text, url });
         return url;
       });
-      dispose = () => { gallery.dispose(); urls.forEach(url => URL.revokeObjectURL(url)); };
+      dispose = () => { assets.dispose(); urls.forEach(url => URL.revokeObjectURL(url)); };
       setFiles(states);
     });
     return () => { active = false; dispose?.(); };
@@ -284,7 +282,7 @@ function ReaderFiles({ children, mode }: { children: ReactNode; mode: ReaderFile
 export type ReaderSceneOptions = {
   items: TimelineViewItem[];
   running?: boolean;
-  detailsReply?: GalleryDetailsReply;
+  detailsReply?: DetailsReply;
   files?: ReaderFileMode;
 };
 
@@ -294,12 +292,10 @@ export function ReaderWorkspace({ items: initialItems, running = false, detailsR
   const items = useAttachmentThumbnail(initialItems);
   const viewport = useTimelineViewport(items);
   const sourceKey = "reader-screenshot";
-  const details = useGalleryToolDetails(sourceKey);
-  const { reply, setReply } = details;
-  useLayoutEffect(() => { if (detailsReply && reply !== detailsReply) setReply(detailsReply); }, [detailsReply, reply, setReply]);
+  const details = useReaderToolDetails(sourceKey, detailsReply);
   const [draft, setDraft] = useState("");
   const online = files !== "offline";
-  const timeline = <ToolDetailsProvider value={details.view}>
+  const timeline = <ToolDetailsProvider value={details}>
     <MessageList items={items} sourceKey={sourceKey} hasEarlier={false} running={running} isLive={online}
       listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef}
       onScroll={viewport.handleScroll} onReadingChange={viewport.setReadingDetails} />
@@ -307,7 +303,7 @@ export function ReaderWorkspace({ items: initialItems, running = false, detailsR
   const titleContext = [displayDevice(computer), online ? cwdName(endpoint.cwd) : undefined].filter(Boolean).join(" · ");
   const footer = online ? <MessageComposer attachments={[]} canAttach sendingAttachments={false} isOnline isWorking={running} stopping={false}
     draft={draft} onDraftChange={setDraft} onSend={NOOP} onStop={NOOP} onAddFiles={NOOP} onRemoveAttachment={NOOP} onRetryAttachment={NOOP}
-    commandModels={GALLERY_MODELS} commandCurrentModel={GALLERY_MODELS[0]} commandCurrentModelFallback={null}
+    commandModels={[model]} commandCurrentModel={model} commandCurrentModelFallback={null}
     commandThinking="medium" commandPendingAction={null} onCompactSession={NOOP}
     onSetModel={NOOP} onSetThinking={NOOP} onCommandsOpen={NOOP} />
     : <ReadOnlyComposer notice={t.workspace.readOnlyNote} modelName={history.model ?? null} thinking="medium" />;

@@ -22,7 +22,8 @@ export async function runConversation({ page, url, layout, step }) {
   const commands = page.getByRole("region", { name: "Pi 命令", exact: true });
   const modelChip = main.getByRole("button", { name: /^模型与思考设置，当前 Atlas Pro/ });
   const modelSettings = page.getByRole("region", { name: "模型与思考", exact: true });
-  const models = page.getByRole("group", { name: "切换模型", exact: true });
+  const models = modelSettings.getByRole("group", { name: "切换模型", exact: true });
+  const thinking = modelSettings.getByRole("slider", { name: "思考级别", exact: true });
   const audit = () => page.evaluate(() => window.__pwaRecording.snapshot());
   const send = async (text) => {
     await composer.fill(text);
@@ -122,18 +123,25 @@ export async function runConversation({ page, url, layout, step }) {
     await expect(commands).toHaveCount(0);
     await action(modelChip);
     await expect(modelSettings.getByRole("button", { name: /^切换模型/ })).toBeEnabled();
-    await expect(modelSettings.getByRole("slider", { name: "思考级别", exact: true })).toBeVisible();
+    await expect(thinking).toBeVisible();
+    await expect(thinking).toHaveAttribute("aria-valuetext", "medium");
   });
-  await step("在原面板展开模型列表，思考滑杆保留", async () => {
+  await step("进入模型列表，核对当前模型和可选模型", async () => {
     await action(modelSettings.getByRole("button", { name: /^切换模型/ }));
     await expect(models.getByRole("button", { name: /^Atlas Pro/ })).toHaveAttribute("data-selected", "true");
     await expect(models.getByRole("button", { name: /^Cedar Code/ })).toBeEnabled();
-    await expect(modelSettings.getByRole("slider", { name: "思考级别", exact: true })).toBeVisible();
+    await expect(thinking).toHaveCount(0);
+  });
+  await step("返回模型与思考设置，保留原思考级别", async () => {
+    await action(models.getByRole("button", { name: "返回", exact: true }));
+    await expect(models).toHaveCount(0);
+    await expect(thinking).toBeVisible();
+    await expect(thinking).toHaveAttribute("aria-valuetext", "medium");
   });
 
   await step("正文定稿，等待轮次结束前显示 Working", async () => {
     await page.keyboard.press("Escape");
-    await expect(models).toHaveCount(0);
+    await expect(modelSettings).toHaveCount(0);
     await advanceOutput();
     await expect(reply).toHaveCount(0);
     await expect(working).toBeVisible();

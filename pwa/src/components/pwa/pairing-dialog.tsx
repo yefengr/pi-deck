@@ -21,7 +21,7 @@ type PairingDialogProps = {
   focusOrigin?: HTMLElement | null;
   focusFallbackSelectors?: readonly string[];
   withinPortal?: boolean;
-  /** 展厅等隔离场景只允许输入码，不挂载摄像头。 */
+  /** 隔离测试只允许输入码，不挂载摄像头。 */
   codeOnly?: boolean;
 };
 

@@ -108,7 +108,6 @@ const EXCEPTIONS: Exception[] = [
   { file: "app/globals.css", selector: ".pwa-runtime-notice .pwa-runtime-notice-dismiss", property: "margin", values: [-4], reason: ALIGN },
   { file: "app/globals.css", selector: ".pwa-app-shell[data-compact-height] .pwa-runtime-notice-fallback .pwa-runtime-notice-description", property: "margin", values: [-1], reason: OPTICAL },
   { file: "app/workspace-shell.css", selector: ".pwa-root[data-sidebar-collapsed] .pwa-title-bar", property: "padding-left", values: [56], reason: "收起侧栏后标题区避让展开入口（8＋44＋4），另加左安全区" },
-  { file: "dev/ui-states.css", selector: ".pwa-root.pwa-ui-states .pwa-ui-states-frame[data-collapsed] .pwa-title-bar", property: "padding-left", values: [56], reason: "展厅复现正式规则：收起侧栏后标题区避让展开入口（8＋44＋4）" },
   { file: "app/workspace-shell.css", selector: ".pwa-root .pwa-workspace-state", property: "padding", values: [260], reason: "主区空状态顶部 clamp(48px, 24dvh, 260px) 的上限" },
   { file: "components/pwa/attachment-cards.css", selector: ".pwa-attachment-meta", property: "gap", values: [3], reason: "附件卡片 58 高的领域密度" },
   { file: "components/pwa/published-files.css", selector: ".pwa-root .pwa-published-placeholder", property: "padding", values: [20], reason: "媒体占位区留白" },
@@ -213,7 +212,7 @@ describe("CSS static guard", () => {
 
   test("production derived colors are defined once as theme tokens", () => {
     // 历史开发评审样式保留当时的对照取色，与圆角守卫同样不受限制。
-    const offenders = all.filter((entry) => entry.file !== THEME_FILE && !entry.file.startsWith("dev/") && COLOR_MIX.test(entry.value)).map(keyOf);
+    const offenders = all.filter((entry) => entry.file !== THEME_FILE && COLOR_MIX.test(entry.value)).map(keyOf);
     expect(offenders).toEqual([]);
   });
 
@@ -229,13 +228,13 @@ describe("CSS static guard", () => {
 
   test("production functional colors and element opacities come from theme tokens", () => {
     // 半透明色与中间透明度只在主题文件按透明度刻度定义（DESIGN「透明度」）；动效端点 0／1 可直接写。
-    const offenders = all.filter((entry) => entry.file !== THEME_FILE && !entry.file.startsWith("dev/")).filter(({ property, value }) =>
+    const offenders = all.filter((entry) => entry.file !== THEME_FILE).filter(({ property, value }) =>
       FUNCTIONAL_COLOR.test(value) || (property === "opacity" && !OPACITY_VALUE.test(value))).map((entry) => `${keyOf(entry)}: ${entry.value}`);
     expect(offenders).toEqual([]);
   });
 
   test("production motion references duration and easing tokens, with linear only for infinite loops", () => {
-    const offenders = all.filter((entry) => entry.file !== THEME_FILE && !entry.file.startsWith("dev/") && MOTION_PROPERTY.test(entry.property))
+    const offenders = all.filter((entry) => entry.file !== THEME_FILE && MOTION_PROPERTY.test(entry.property))
       .filter((entry) => {
         const bare = entry.value.replace(/var\([^)]*\)/g, "");
         const literal = [...bare.matchAll(DURATION_LITERAL)].some((match) => Number(match[1]) !== 0);
@@ -246,7 +245,7 @@ describe("CSS static guard", () => {
   });
 
   test("production translate distances reference shift tokens or percentages", () => {
-    const offenders = all.filter((entry) => entry.file !== THEME_FILE && !entry.file.startsWith("dev/"))
+    const offenders = all.filter((entry) => entry.file !== THEME_FILE)
       .filter((entry) => translateArguments(entry.property, entry.value).some((args) => pxValues(args).some((value) => value !== 0)))
       .map((entry) => `${keyOf(entry)}: ${entry.value}`);
     expect(offenders).toEqual([]);
@@ -261,7 +260,7 @@ describe("CSS static guard", () => {
   });
 
   test("production font sizes and weights reference typography tokens", () => {
-    const offenders = all.filter((entry) => entry.file !== THEME_FILE && !entry.file.startsWith("dev/")).filter(({ property, value }) => {
+    const offenders = all.filter((entry) => entry.file !== THEME_FILE).filter(({ property, value }) => {
       if (property === "font-size") return !FONT_SIZE_VALUE.test(value);
       if (property === "font-weight") return !FONT_WEIGHT_VALUE.test(value);
       if (property !== "font" || value === "inherit") return false;
@@ -271,7 +270,7 @@ describe("CSS static guard", () => {
   });
 
   test("production hit areas reference the hit target token instead of 44px", () => {
-    const offenders = all.filter((entry) => entry.file !== THEME_FILE && !entry.file.startsWith("dev/") && HIT_TARGET_LITERAL.test(entry.value))
+    const offenders = all.filter((entry) => entry.file !== THEME_FILE && HIT_TARGET_LITERAL.test(entry.value))
       .map((entry) => `${keyOf(entry)}: ${entry.value}`);
     expect(offenders).toEqual([]);
   });
@@ -322,8 +321,7 @@ describe("CSS static guard", () => {
   });
 
   test("production radii use shared tokens, edge or circle geometry, with dedicated radii isolated", () => {
-    const offenders = all.filter((entry) => !entry.file.startsWith("dev/")
-      && entry.property.includes("radius") && !entry.property.startsWith("--pwa-radius-") && !INPUT_RADII.has(entry.property)).filter((entry) => {
+    const offenders = all.filter((entry) => entry.property.includes("radius") && !entry.property.startsWith("--pwa-radius-") && !INPUT_RADII.has(entry.property)).filter((entry) => {
       const value = entry.value.replace(/\s*!important$/, "");
       const dedicated = DEDICATED_RADII.get(value);
       if (dedicated) return entry.property !== "border-radius" || !dedicated.includes(`${entry.file} | ${entry.selector}`);
@@ -419,7 +417,7 @@ describe("CSS static guard", () => {
 
   test("disabled controls keep the default cursor instead of not-allowed", () => {
     // 禁用已由 disabled-bg 与 secondary 表达；与系统控件一致，禁用时不换成禁止光标。
-    const offenders = all.filter((entry) => !entry.file.startsWith("dev/") && entry.property === "cursor" && entry.value.includes("not-allowed")).map(keyOf);
+    const offenders = all.filter((entry) => entry.property === "cursor" && entry.value.includes("not-allowed")).map(keyOf);
     expect(offenders).toEqual([]);
   });
 
@@ -447,7 +445,7 @@ describe("CSS static guard", () => {
 
   test("production tables keep the separate border model so hairlines survive WebKit", () => {
     // WebKit 在 border-collapse: collapse 下画不出 0.5px 边框，iOS 上表格格线会整行消失。
-    const offenders = all.filter((entry) => !entry.file.startsWith("dev/") && entry.property === "border-collapse" && entry.value !== "separate")
+    const offenders = all.filter((entry) => entry.property === "border-collapse" && entry.value !== "separate")
       .map((entry) => `${keyOf(entry)}: ${entry.value}`);
     expect(offenders).toEqual([]);
   });
@@ -455,7 +453,7 @@ describe("CSS static guard", () => {
   test("production hairlines pair the hairline width with the separator or edge color", () => {
     // 发丝线只配行间分隔色或浮层外框色；控件轮廓、选中描边与状态边框仍用 1px，不借用发丝线。
     // 运行时提示经 Mantine Alert 的 --alert-bd 取外框色。
-    const offenders = all.filter((entry) => !entry.file.startsWith("dev/") && entry.file !== THEME_FILE
+    const offenders = all.filter((entry) => entry.file !== THEME_FILE
       && /^border(?:-(?:top|right|bottom|left))?$/.test(entry.property) && entry.value.includes("var(--pwa-hairline)")
       && !/var\(--(?:pwa-separator|pwa-edge|alert-bd)\)/.test(entry.value))
       .map((entry) => `${keyOf(entry)}: ${entry.value}`);
@@ -464,7 +462,7 @@ describe("CSS static guard", () => {
 
   test("embedded cards take their fill and shape from the shared card rule", () => {
     // 卡片底只由公共规则引用，页面只改写 token；各卡片的布局类不再自己写底色、描边或圆角。
-    const production = all.filter((entry) => !entry.file.startsWith("dev/") && entry.file !== THEME_FILE);
+    const production = all.filter((entry) => entry.file !== THEME_FILE);
     expect(production.filter((entry) => entry.value.includes("var(--pwa-card)")).map(keyOf)).toEqual([
       "app/globals.css | :is(.pwa-root, .pwa-startup-error) .pwa-card | background",
     ]);
