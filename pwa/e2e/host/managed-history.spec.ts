@@ -636,9 +636,18 @@ test("真实淘汰：另一页回看时保留，离开后整段回收，离线�
     await other.close();
     await host.stop();
     const offline = sessionRows(desktopNavigation(page), "device_offline");
-    await expect(offline).toHaveCount(101);
+    const readOfflinePages = async () => {
+      await expect(offline).toHaveCount(32);
+      const navigation = desktopNavigation(page).locator(".pwa-navigation-scroll");
+      await navigation.hover();
+      for (const count of [64, 96, 101]) {
+        await page.mouse.wheel(0, 3000);
+        await expect(offline).toHaveCount(count);
+      }
+    };
+    await readOfflinePages();
     await page.reload();
-    await expect(offline).toHaveCount(101);
+    await readOfflinePages();
     const evicted = await localHistoryCounts(page, session);
     expect(evicted).toMatchObject({ total: 100, target: 0, offlineSlot: true });
     await selectSession(offline.filter({ has: page.getByRole("button", { name: evicted.offlineTitle, exact: true }) }));

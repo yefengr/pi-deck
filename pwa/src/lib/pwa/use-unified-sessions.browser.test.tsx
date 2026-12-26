@@ -51,16 +51,18 @@ class LoopbackControl {
     const ct = encodeControlEvent({ type: "session_pins_changed", control_version: 1 });
     for (const callback of this.routes) callback({ ...route, target_owner_id: owner, delivery_id: crypto.randomUUID(), ct });
   }
-  reply(sent: LoopbackControl["requests"][number], result: { items: SlotSummary[]; next_cursor?: string } | "failure" | "invalid_cursor" = { items: [] }) {
+  reply(sent: LoopbackControl["requests"][number], result: { items: SlotSummary[]; next_cursor?: string } | "failure" | "invalid_cursor" | "unauthorized" | "project_failure" = { items: [] }) {
     const { route, request } = sent;
     const head = { control_version: 1 as const, in_reply_to: request.request_id, target_channel_id: request.channel_id };
     let response: ControlResponse;
-    if (request.type === "list_projects") response = { ...head, type: "list_projects_result", status: "ok", result: { items: [{ project_id: project, name: "Project" }] } };
+    if (request.type === "list_projects") response = result === "unauthorized" || result === "project_failure"
+      ? { ...head, type: "list_projects_result", status: "error", error: { code: result === "unauthorized" ? result : "capacity" } }
+      : { ...head, type: "list_projects_result", status: "ok", result: { items: [{ project_id: project, name: "Project" }] } };
     else if (request.type === "list_slots") response = typeof result === "string"
-      ? { ...head, type: "list_slots_result", status: "error", error: { code: result === "failure" ? "capacity" : result } }
+      ? { ...head, type: "list_slots_result", status: "error", error: { code: result === "failure" || result === "project_failure" ? "capacity" : result } }
       : { ...head, type: "list_slots_result", status: "ok", result };
-    else if (request.type === "set_session_pin") response = result === "failure"
-      ? { ...head, type: "set_session_pin_result", status: "error", error: { code: "stale" } }
+    else if (request.type === "set_session_pin") response = result === "failure" || result === "unauthorized"
+      ? { ...head, type: "set_session_pin_result", status: "error", error: { code: result === "failure" ? "stale" : result } }
       : { ...head, type: "set_session_pin_result", status: "ok", result: {
         slot_id: request.slot_id, session_id: request.session_id, ...(request.pinned ? { pinned_at: 10 } : {}),
       } };
@@ -71,17 +73,18 @@ class LoopbackControl {
 
 async function mount(relay: LoopbackControl, deviceList: readonly DiscoveredDevice[], initialHistories: readonly TimelineSessionSummary[] = [], persistent = false) {
   let state!: UnifiedSessions;
-  function Harness({ discovered, selectedKey }: { discovered: ReadonlyMap<string, DiscoveredDevice>; selectedKey?: string }) {
+  function Harness({ discovered, selectedKey, pairedAt }: { discovered: ReadonlyMap<string, DiscoveredDevice>; selectedKey?: string; pairedAt?: string }) {
     const [histories, setHistories] = useState(initialHistories);
     const refreshHistory = useCallback(async () => { setHistories(await listTimelineSessions()); }, []);
-    const result = useUnifiedSessions({ relay, devices, onlineDevices: discovered, histories, selectedKey,
+    const result = useUnifiedSessions({ relay, devices: pairedAt ? [{ deviceId: a, pairedAt }, devices[1]] : devices, onlineDevices: discovered, histories, selectedKey,
       onHistoryOrderSaved: persistent ? refreshHistory : undefined });
     useLayoutEffect(() => { state = result; }, [result]);
     return null;
   }
-  const element = (list: readonly DiscoveredDevice[], selectedKey?: string) => <Harness discovered={new Map(list.map((device) => [device.deviceId, device]))} selectedKey={selectedKey} />;
+  const element = (list: readonly DiscoveredDevice[], selectedKey?: string, pairedAt?: string) =>
+    <Harness discovered={new Map(list.map((device) => [device.deviceId, device]))} selectedKey={selectedKey} pairedAt={pairedAt} />;
   const screen = await render(element(deviceList));
-  return { state: () => state, update: (list: readonly DiscoveredDevice[], selectedKey?: string) => screen.rerender(element(list, selectedKey)), unmount: () => screen.unmount() };
+  return { state: () => state, update: (list: readonly DiscoveredDevice[], selectedKey?: string, pairedAt?: string) => screen.rerender(element(list, selectedKey, pairedAt)), unmount: () => screen.unmount() };
 }
 
 test("pin invalidation refreshes that Host; unpinning returns an old session to its natural page", async () => {
@@ -281,6 +284,154 @@ test("refresh keeps the opened page depth and resumes from its fresh cursor, not
   await vi.waitFor(() => expect(app.state().sessions.at(-1)).toMatchObject({ slotId: uuid(42), title: "Updated", canResume: true }));
   expect(app.state().deviceReads.get(a)?.slotCursor).toBe("fresh3");
   expect(relay.requests).toHaveLength(6);
+});
+
+test("a fourth-page refresh failure commits the verified prefix with active supplements, then retries only page four", async () => {
+  const relay = new LoopbackControl();
+  const live = liveSlot(90);
+  const app = await mount(relay, [discoverSlots([live])]);
+  const page = (n: number) => ({ items: [{ ...stopped(n), created_at: live.created_at + 10 - n }], next_cursor: `page${n + 1}` });
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests.slice()) relay.reply(sent, page(1));
+    await vi.waitFor(() => expect(relay.requests[2]?.request).toMatchObject({ slot_ids: [live.slot_id] }));
+    relay.reply(relay.requests[2], { items: [live] });
+    await vi.waitFor(() => expect(app.state().online[0]?.liveReady).toBe(true));
+    for (const n of [2, 3, 4]) {
+      const pending = app.state().loadMoreSlots(a);
+      await vi.waitFor(() => expect(relay.requests[n + 1]?.request).toMatchObject({ cursor: `page${n}` }));
+      relay.reply(relay.requests[n + 1], page(n));
+      await pending;
+    }
+    await vi.waitFor(() => expect(app.state().offline).toHaveLength(4));
+    app.state().setNavigationDepth(new Map([[a, 4]]));
+    const refreshing = app.state().refresh(a);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(8));
+    for (const sent of relay.requests.slice(6)) relay.reply(sent, { items: [{ ...page(1).items[0], session_name: "fresh" }], next_cursor: "fresh2" });
+    for (const n of [2, 3, 4]) {
+      await vi.waitFor(() => expect(relay.requests[n + 6]?.request).toMatchObject({ cursor: `fresh${n}` }));
+      expect(app.state().offline).toHaveLength(4);
+      expect(app.state().offline[0].title).not.toBe("fresh");
+      relay.reply(relay.requests[n + 6], n === 4 ? "failure" : { items: [stopped(n)], next_cursor: `fresh${n + 1}` });
+    }
+    await vi.waitFor(() => expect(relay.requests[11]?.request).toMatchObject({ slot_ids: [live.slot_id] }));
+    relay.reply(relay.requests[11], { items: [live] });
+    await refreshing;
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({
+      slotError: null, slotAppendError: "capacity", controlReady: true, slotsLoaded: true, pinsComplete: true,
+      slotCursor: "fresh4", slotBoundary: { slot_id: uuid(1) }, slotsLoading: false,
+    }));
+    expect([...app.state().deviceReads.get(a)!.slotPages]).toEqual([[uuid(1), 1], [uuid(2), 2], [uuid(3), 3]]);
+    expect(app.state().offline.map(row => [row.slotId, row.createdAt, row.canResume])).toEqual([1, 2, 3].map(n => [uuid(n), page(n).items[0].created_at, true]));
+    expect(app.state().offline[0].title).toBe("fresh");
+    expect(app.state().online[0]?.liveReady).toBe(true);
+    const retry = app.state().retrySlots(a);
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ slotAppending: true, slotsLoading: false, controlReady: true, pinsComplete: true }));
+    expect(relay.requests[12]?.request).toMatchObject({ cursor: "fresh4" });
+    relay.reply(relay.requests[12], page(4));
+    await retry;
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ slotAppendError: null, slotCursor: "page5", slotBoundary: page(4).items[0] }));
+    expect(relay.requests).toHaveLength(13);
+  } finally { await app.unmount(); }
+});
+
+test("a pin notice spans the queued refresh and later pages; reducing depth does not erase known times or prove a raw boundary", async () => {
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  const old = { ...stopped(31), created_at: 0 };
+  const fresh = { ...stopped(30), created_at: 1 };
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests.slice()) relay.reply(sent, { items: [fresh], next_cursor: "old" });
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.slotsLoaded).toBe(true));
+    const more = app.state().loadMoreSlots(a);
+    await vi.waitFor(() => expect(relay.requests[2]?.request).toMatchObject({ cursor: "old" }));
+    app.state().setNavigationDepth(new Map());
+    relay.pinsChanged(relay.requests[2]);
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.pinNotice).toBeTypeOf("symbol"));
+    const notice = app.state().deviceReads.get(a)!.pinNotice;
+    relay.reply(relay.requests[2], { items: [old] });
+    await more;
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
+    relay.reply(relay.requests[3], { items: [fresh], next_cursor: "fresh" });
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ slotsLoading: false, pinNotice: notice, slots: [fresh] }));
+    expect(relay.requests).toHaveLength(4);
+    const continuation = app.state().loadMoreSlots(a);
+    await vi.waitFor(() => expect(relay.requests[4]?.request).toMatchObject({ cursor: "fresh" }));
+    relay.reply(relay.requests[4], { items: [stopped(31)], next_cursor: "next" });
+    await continuation;
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ pinNotice: notice, slots: [fresh, old], slotBoundary: fresh }));
+    const failing = app.state().loadMoreSlots(a);
+    await vi.waitFor(() => expect(relay.requests[5]?.request).toMatchObject({ cursor: "next" }));
+    relay.reply(relay.requests[5], "failure");
+    await failing;
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ pinNotice: undefined, slotAppendError: "capacity", slotError: null }));
+  } finally { await app.unmount(); }
+});
+
+test.each(["repeated", "empty", "reverse", "invalid_cursor"] as const)("a %s cursor chain gets one clean restart, then stops for manual retry", async problem => {
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  const firstPage = { items: [{ ...stopped(31), created_at: 0 }], next_cursor: "again" };
+  const invalid = problem === "invalid_cursor" ? problem : problem === "empty" ? { items: [], next_cursor: "new" }
+    : problem === "reverse" ? { items: [{ ...stopped(32), created_at: 1 }] } : firstPage;
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests.slice()) relay.reply(sent, firstPage);
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.slotsLoaded).toBe(true));
+    const more = app.state().loadMoreSlots(a);
+    await vi.waitFor(() => expect(relay.requests[2]?.request).toMatchObject({ cursor: "again" }));
+    relay.reply(relay.requests[2], invalid);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
+    expect(relay.requests[3].request).not.toHaveProperty("cursor");
+    relay.reply(relay.requests[3], firstPage);
+    await more;
+    const next = app.state().loadMoreSlots(a);
+    await vi.waitFor(() => expect(relay.requests[4]?.request).toMatchObject({ cursor: "again" }));
+    relay.reply(relay.requests[4], invalid);
+    await next;
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ slotAppendError: "invalid_cursor", slotError: null, controlReady: true }));
+    await app.state().loadMoreSlots(a);
+    expect(relay.requests).toHaveLength(5);
+    const retry = app.state().retrySlots(a);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(6));
+    expect(relay.requests[5].request).not.toHaveProperty("cursor");
+    relay.reply(relay.requests[5], { items: [stopped(35)] });
+    await retry;
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ slotAppendError: null, slots: [stopped(35)] }));
+  } finally { await app.unmount(); }
+});
+
+test.each(["selected", "active", "other"])("an unknown %s pin needs a committed lookup or a later verified page", async source => {
+  const relay = new LoopbackControl();
+  const live = liveSlot(50);
+  const device = source === "active" ? discoverSlots([live]) : discovery(a, first);
+  const app = await mount(relay, [device]);
+  const item = source === "active" ? live : stopped(50), pinned = { ...item, pinned_at: 1 };
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const sent of relay.requests.slice()) relay.reply(sent, { items: [item] });
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.slotsLoaded).toBe(true));
+    if (source === "selected") await app.update([device], app.state().sessions[0].key);
+    relay.refusePin = true;
+    let settled = false;
+    const write = app.state().setSessionPin(app.state().sessions[0], true).then(() => {
+      settled = true;
+      expect(app.state().sessions.find(row => row.slotId === item.slot_id)?.pinnedAt).toBe(1);
+    });
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
+    relay.reply(relay.requests[3], { items: [{ ...stopped(49), pinned_at: 2 }], next_cursor: "pins" });
+    await vi.waitFor(() => expect(relay.requests[4]?.request).toMatchObject({ slot_ids: [item.slot_id] }));
+    expect(settled).toBe(false);
+    relay.reply(relay.requests[4], "failure");
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({ slotsLoading: false, pinsComplete: false }));
+    expect(settled).toBe(false);
+    const more = app.state().loadMoreSlots(a);
+    await vi.waitFor(() => expect(relay.requests[5]?.request).toMatchObject({ cursor: "pins" }));
+    relay.reply(relay.requests[5], { items: [pinned], next_cursor: "later" });
+    await Promise.all([more, write]);
+    expect(relay.requests).toHaveLength(6);
+  } finally { await app.unmount(); }
 });
 
 test("a cursor lost while refreshing multiple pages restarts from one clean first page", async () => {
@@ -579,6 +730,11 @@ test("retains Host creation times on disconnected history without copying them t
   try {
     await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
     for (const sent of relay.requests.slice()) relay.reply(sent, { items: [older, newer] });
+    // 首次返回顺序倒退，须用干净首页校准后才能同步创建时间。
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(3));
+    expect(relay.requests[2].request).toMatchObject({ type: "list_slots" });
+    expect(relay.requests[2].request).not.toHaveProperty("cursor");
+    relay.reply(relay.requests[2], { items: [newer, older] });
     await vi.waitFor(() => expect(app.state().online.map(row => [row.sessionId, row.history?.createdAt, row.liveReady])).toEqual([
       [newer.session_id, newer.created_at, true], [older.session_id, older.created_at, true],
     ]));
@@ -588,17 +744,17 @@ test("retains Host creation times on disconnected history without copying them t
       [a, newer.session_id, newer.created_at], [a, older.session_id, older.created_at], [a, uuid(901), undefined], [b, newer.session_id, undefined],
     ]);
     expect(app.state().offline.every(row => row.liveness === "device_offline" && row.hasLocalHistory && !row.liveReady && !row.canResume)).toBe(true);
-    expect(relay.requests).toHaveLength(2);
+    expect(relay.requests).toHaveLength(3);
     await app.update([discoverSlots([newer, older])]);
-    await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
-    for (const sent of relay.requests.slice(2)) relay.reply(sent, { items: [{ ...older, pinned_at: 12 }, newer] });
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(5));
+    for (const sent of relay.requests.slice(3)) relay.reply(sent, { items: [{ ...older, pinned_at: 12 }, newer] });
     await vi.waitFor(() => expect(app.state().sessions[0].history?.pinnedAt).toBe(12));
     await app.update([]);
     expect(app.state().sessions.map(row => row.pinnedAt)).toEqual([12, undefined, undefined, undefined]);
     expect(app.state().sessions[0]).toMatchObject({ sessionId: older.session_id, liveness: "device_offline", canResume: false });
     await app.update([discovery(a, third)]);
-    await vi.waitFor(() => expect(relay.requests).toHaveLength(6));
-    for (const sent of relay.requests.slice(4)) relay.reply(sent, { items: [newer], next_cursor: "old" });
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(7));
+    for (const sent of relay.requests.slice(5)) relay.reply(sent, { items: [newer], next_cursor: "old" });
     await vi.waitFor(() => expect(app.state().sessions.find(row => row.sessionId === older.session_id)?.history).not.toHaveProperty("pinnedAt"));
     await app.update([]);
     expect(app.state().sessions.every(row => row.pinnedAt === undefined)).toBe(true);
@@ -606,6 +762,119 @@ test("retains Host creation times on disconnected history without copying them t
     await app.unmount();
     await Promise.all([db.devices.clear(), db.events.clear(), db.sessions.clear()]);
   }
+});
+
+test.each(["slots", "projects", "lookup", "pin"] as const)("unauthorized %s closes the reader, drops discovery and blocks automatic retries", async source => {
+  const relay = new LoopbackControl();
+  const live = liveSlot(80);
+  const local = cached(live);
+  const device = discoverSlots([live]);
+  const app = await mount(relay, [device], [local]);
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const request of relay.requests.slice()) relay.reply(request, { items: [live], next_cursor: "next" });
+    await vi.waitFor(() => expect(app.state().online[0]?.liveReady).toBe(true));
+    const original = app.state().getControlClient(a)!;
+    if (source === "slots") {
+      const reading = app.state().loadMoreSlots(a);
+      await vi.waitFor(() => expect(relay.requests[2]?.request).toMatchObject({ cursor: "next" }));
+      // 旧续页被写入确认作废后，明确未授权仍然优先于已排队的刷新。
+      const write = app.state().setSessionPin(app.state().online[0], true);
+      relay.reply(relay.requests[3]);
+      await write;
+      relay.reply(relay.requests[2], "unauthorized");
+      await reading;
+      expect(relay.requests).toHaveLength(4);
+    } else if (source === "projects") {
+      const refreshing = app.state().refresh(a);
+      await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
+      const sent = relay.requests.slice(2);
+      relay.reply(sent.find(s => s.request.type === "list_projects")!, "unauthorized");
+      await refreshing;
+      relay.reply(sent.find(s => s.request.type === "list_slots")!, { items: [live] });
+    } else if (source === "lookup") {
+      await app.update([discoverSlots([live, liveSlot(81)])]);
+      await vi.waitFor(() => expect(relay.requests).toHaveLength(4));
+      for (const request of relay.requests.slice(2)) relay.reply(request, { items: [live] });
+      await vi.waitFor(() => expect(relay.requests[4]?.request).toMatchObject({ slot_ids: [uuid(81)] }));
+      relay.reply(relay.requests[4], "unauthorized");
+    } else {
+      const denied = expect(app.state().setSessionPin(app.state().online[0], true)).rejects.toMatchObject({ code: "unauthorized" });
+      relay.reply(relay.requests[2], "unauthorized");
+      await denied;
+      expect(relay.requests).toHaveLength(3);
+    }
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)).toMatchObject({
+      slotError: "unauthorized", projectError: "unauthorized", controlReady: false, slotsLoaded: false, slots: [], projects: [],
+      slotCursor: undefined, slotAppendError: null, slotBoundary: undefined, pinNotice: undefined,
+    }));
+    expect(app.state().deviceReads.get(a)?.slotPages.size).toBe(0);
+    expect(app.state().getControlClient(a)).toBeNull();
+    await expect(original.listSlots()).rejects.toMatchObject({ code: "closed" });
+    expect(app.state().sessions).toHaveLength(1);
+    expect(app.state().sessions[0]).toMatchObject({ history: local, liveness: "device_offline", liveReady: false, canResume: false });
+    const count = relay.requests.length;
+    relay.pinsChanged(relay.requests[0]);
+    await app.update([discoverSlots([live, liveSlot(82)])]);
+    await Promise.all([app.state().refresh(), app.state().retrySlots(a), app.state().loadMoreSlots(a), app.state().loadMoreProjects(a)]);
+    expect(relay.requests).toHaveLength(count);
+  } finally { await app.unmount(); }
+});
+
+test("manual reauthorization is atomic and a partial result or ordinary read error cannot lift the gate", async () => {
+  const relay = new LoopbackControl();
+  const app = await mount(relay, [discovery(a, first)]);
+  const item = stopped(22);
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    relay.reply(relay.requests.find(s => s.request.type === "list_slots")!, "unauthorized");
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.slotError).toBe("unauthorized"));
+    for (const failed of ["slots", "projects", null]) {
+      const count = relay.requests.length;
+      const attempt = Promise.all([app.state().manualRefresh(), app.state().manualRefresh()]);
+      await vi.waitFor(() => expect(relay.requests).toHaveLength(count + 2));
+      const requests = relay.requests.slice(count);
+      const slots = requests.find(s => s.request.type === "list_slots")!;
+      const projects = requests.find(s => s.request.type === "list_projects")!;
+      relay.reply(slots, failed === "slots" ? "failure" : { items: [item] });
+      await app.update([discovery(a, first)]);
+      expect(app.state().getControlClient(a)).toBeNull();
+      expect(app.state().sessions).toEqual([]);
+      await app.state().refresh();
+      expect(relay.requests).toHaveLength(count + 2);
+      relay.reply(projects, failed === "projects" ? "project_failure" : undefined);
+      await attempt;
+      if (!failed) break;
+      expect(app.state().getControlClient(a)).toBeNull();
+      expect(app.state().deviceReads.get(a)).toMatchObject({ slotError: "unauthorized", projectError: "unauthorized", controlReady: false });
+    }
+    await vi.waitFor(() => expect(app.state().sessions[0]).toMatchObject({ slot: item, canResume: true }));
+    expect(app.state().getControlClient(a)?.channelId).toBe(relay.requests.at(-1)?.request.channel_id);
+  } finally { await app.unmount(); }
+});
+
+test("re-pairing the same id retires the reader, cursor, notification and remembered creation times", async () => {
+  const relay = new LoopbackControl();
+  const device = discovery(a, first);
+  const app = await mount(relay, [device]);
+  try {
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(2));
+    for (const request of relay.requests.slice()) relay.reply(request, { items: [{ ...stopped(20), created_at: 0 }], next_cursor: "old" });
+    await vi.waitFor(() => expect(app.state().sessions[0]?.createdAt).toBe(0));
+    const prior = app.state().deviceReads.get(a)!;
+    relay.pinsChanged(relay.requests[0]);
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(3));
+    await app.update([device], undefined, "new-pair");
+    await vi.waitFor(() => expect(relay.requests).toHaveLength(5));
+    expect(app.state().deviceReads.get(a)?.readerId).not.toBe(prior.readerId);
+    expect(app.state().deviceReads.get(a)).toMatchObject({ slots: [], pinNotice: undefined, slotsLoaded: false, slotCursor: undefined });
+    expect(app.state().getControlClient(a)?.channelId).not.toBe(relay.requests[0].request.channel_id);
+    relay.reply(relay.requests[2], { items: [stopped(21)], next_cursor: "stale" });
+    for (const request of relay.requests.slice(3)) relay.reply(request, { items: [stopped(20)] });
+    await vi.waitFor(() => expect(app.state().deviceReads.get(a)?.controlReady).toBe(true));
+    expect(app.state().sessions.map(row => [row.slotId, row.createdAt])).toEqual([[uuid(20), undefined]]);
+    expect(relay.requests).toHaveLength(5);
+  } finally { await app.unmount(); }
 });
 
 test("drops late lookup replies from a replaced control generation", async () => {

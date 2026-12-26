@@ -2,7 +2,7 @@
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 
-涵盖工作区、设置、弹层、阅读器和异常状态，共 **308 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
+涵盖工作区、设置、弹层、阅读器和异常状态，共 **312 张**。桌面视口 **1440 × 900**（PNG 2880 × 1800），手机触屏视口 **390 × 844**（PNG 780 × 1688）。点击链接查看原图。
 
 本地 Chromium 运行实际 PWA 组件及合成数据，不连接真实设备、Relay 或模型，不读取个人配置。iOS 与 macOS 的安装图是应用内引导，不含原生弹窗；配对扫码不访问真实摄像头。手机触屏仿真不代替真机验收。
 
@@ -34,6 +34,8 @@
 | 首条消息 | [首条气泡与临时在线行](devices/desktop-first-message-launching.png) | [明确失败，原地重试](devices/mobile-first-message-failed.png) · [启动结果未知，仅核对](devices/mobile-first-message-unconfirmed.png) |
 | 跨电脑会话导航 | [侧栏收起](devices/desktop-sidebar-collapsed.png) · [会话菜单重命名与置顶](devices/desktop-session-actions-menu.png) | [统一会话列表](devices/mobile-cross-device-navigation.png) |
 | 会话置顶 | [跨电脑置顶与普通会话](devices/desktop-pinned-sessions.png) | [取消置顶菜单](devices/mobile-pinned-sessions.png) |
+| 会话续页加载 | [侧栏保留已读列表](devices/desktop-session-page-loading.png) | [抽屉保留已读列表](devices/mobile-session-page-loading.png) |
+| 会话续页失败 | [侧栏统一重试](devices/desktop-session-page-failed.png) | [抽屉统一重试](devices/mobile-session-page-failed.png) |
 | 置顶请求在途 | [先换位、保留重命名入口](devices/desktop-session-pin-pending.png) | [窄屏同条置顶防重复](devices/mobile-session-pin-pending.png) |
 | 会话命名 | [重命名在线会话](devices/desktop-rename-session.png) | [重命名在线会话](devices/mobile-rename-session.png) |
 | 按电脑筛选 | [全部电脑面板](devices/desktop-computer-management.png) · [单选与取消筛选](devices/desktop-computer-selected.png) · [只列出一台电脑的会话](devices/desktop-computer-filter.png) | [筛选与管理抽屉](devices/mobile-computer-management.png) · [筛选后保留导航](devices/mobile-computer-filter.png) |

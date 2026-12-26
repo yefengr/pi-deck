@@ -1,5 +1,5 @@
 import Dexie, { liveQuery, type ObservabilitySet } from "dexie";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { getPwaDatabase, type PwaSlotRecord } from "./db";
 import { DRAFT_STORAGE_KEY } from "./draft-storage";
 import { createHistoryCacheGuard } from "./history-cache-guards";
@@ -15,22 +15,29 @@ const ROUND_DELAY_MS = 100;
 const READING_IDLE_MS = 500;
 
 /** 只订阅已回收项的槽位表。另一页完成删除时也要刷新本页的旧历史列表。 */
-export function useOfflineHistorySlots(ready: boolean, refresh: () => Promise<void>) {
-  const [slots, setSlots] = useState<PwaSlotRecord[]>([]);
+const NO_SLOTS: PwaSlotRecord[] = [];
+export function useOfflineHistorySlots(ready: boolean, refresh: () => Promise<void>, scope: string) {
+  const [loaded, setLoaded] = useState<{ scope: string; rows: PwaSlotRecord[] }>();
+  const [failure, setFailure] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => { setFailure(undefined); setAttempt(n => n + 1); }, []);
   useEffect(() => {
     if (!ready) return;
     let first = true;
     const subscription = liveQuery(() => getPwaDatabase().slots.toArray()).subscribe({
       next(rows) {
-        setSlots(rows);
+        setLoaded({ scope, rows });
+        setFailure(undefined);
         if (!first) void refresh();
         first = false;
       },
-      error() { setSlots([]); },
+      // 错误会终止订阅，不能把它解释为入口已全部回收。
+      error() { setFailure(scope); },
     });
     return () => subscription.unsubscribe();
-  }, [ready, refresh]);
-  return slots;
+  }, [attempt, ready, refresh, scope]);
+  const available = ready && loaded?.scope === scope;
+  return { slots: available ? loaded.rows : NO_SLOTS, ready: available, failed: failure === scope, retry };
 }
 
 type Inputs = Omit<HistoryProtection, "pending"> & Pick<UnifiedSessions, "getControlClient" | "deviceReads"> & {

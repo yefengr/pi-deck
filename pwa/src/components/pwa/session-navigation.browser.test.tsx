@@ -9,7 +9,7 @@ import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 import type { UnifiedSession } from "@/lib/pwa/unified-sessions";
 import { renderPwa } from "@/test/browser/render";
-import { enableTouch, resetTouch, touchOrigin, touchTap } from "@/test/browser/swipe";
+import { enableTouch, resetTouch, touchDrag, touchOrigin, touchTap } from "@/test/browser/swipe";
 import { NewSessionWorkspace, TargetSelectionTray, type NewSessionDevice, type NewSessionTarget } from "./new-session-workspace";
 import { MessageComposer } from "./message-composer";
 import { PwaUiProvider } from "./pwa-ui-provider";
@@ -36,11 +36,10 @@ function navigation(onEvent: (name: string) => void): WorkspaceNavigationProps {
     chat: {
       computerFilter: { deviceId: null, onChange: noop },
       sessions: [online, offline, unknown], selectedKey: unknown.key, busy: false,
-      moreSlots: [travel.deviceId],
+      paging: { more: false, loading: false, failed: false, load: () => onEvent("more"), retry: () => onEvent("retry"), setVisible: noop },
       onNew: () => onEvent("new"), onRefresh: () => onEvent("refresh"), onSelect: (row) => onEvent(`select:${row.key}`), onReselect: () => onEvent("reselect"),
       canRename: (row) => row.liveReady || row.canResume,
       onRename: (row, origin) => onEvent(`rename:${row.key}:${origin?.getAttribute("aria-label")}`),
-      onMoreSlots: (id) => onEvent(`more:${id}`),
     },
   };
 }
@@ -191,8 +190,8 @@ test("desktop chat renders unified rows and routes only authorized actions", asy
     await current.click();
     await expect.element(current).toHaveAttribute("aria-current", "true");
     await screen.getByTestId("chat-refresh").click();
-    await screen.getByTestId("chat-more-slots").click();
-    expect(events).toEqual(["rename:live:Session actions", "reselect", "refresh", "more:travel"]);
+    await expect.element(screen.getByTestId("chat-more-slots")).not.toBeInTheDocument();
+    expect(events).toEqual(["rename:live:Session actions", "reselect", "refresh"]);
     expect(screen.getByTestId("chat-new").element().parentElement?.nextElementSibling).toBe(
       screen.getByRole("heading", { name: "Sessions", exact: true }).element().parentElement,
     );
@@ -214,7 +213,7 @@ test("pinned sessions are grouped first without changing the row order or paging
     expect(titles(pinned)).toEqual([offline.title, online.title]);
     expect(titles(regular)).toEqual([unknown.title, another.title]);
     await expect.element(regular.getByRole("button", { name: unknown.title })).toHaveAttribute("aria-current", "true");
-    await expect.element(screen.getByTestId("chat-more-slots")).toBeVisible();
+    await expect.element(screen.getByTestId("chat-more-slots")).not.toBeInTheDocument();
   } finally { await screen.unmount(); }
 });
 
@@ -286,9 +285,9 @@ test.each(["success", "failure", "reduced"] as const)("a fast pin (%s) keeps the
   const chat = props.chat!;
   const calls = vi.spyOn(HTMLElement.prototype, "animate");
   const sessions = [online, offline, unknown];
-  const view = (rows: readonly UnifiedSession[], deviceId: string | null = null) => <PwaUiProvider>
+  const view = (rows: readonly UnifiedSession[], deviceId: string | null = null, keys?: string[]) => <PwaUiProvider>
     <div className="pwa-root" ref={(node) => { if (node && mode === "reduced") node.style.setProperty("--pwa-motion-shift", "0"); }}>
-      <DesktopSidebar {...props} chat={{ ...chat, sessions: rows, computerFilter: { deviceId, onChange: noop },
+      <DesktopSidebar {...props} chat={{ ...chat, sessions: rows, pinMotion: keys && { token: Symbol(), keys: new Set(keys) }, computerFilter: { deviceId, onChange: noop },
         canPin: ({ key }) => key === online.key,
         onSetPinned: () => true }} />
     </div>
@@ -314,7 +313,7 @@ test.each(["success", "failure", "reduced"] as const)("a fast pin (%s) keeps the
     const panel = await choose("Pin session");
     // 模拟写回包及外部更新先于退场结束。第二行必须一起冻结，否则也会拖动锚点。
     const confirmed = [{ ...offline, pinnedAt: 20 }, { ...online, pinnedAt: 10 }, unknown];
-    await screen.rerender(view(mode === "failure" ? sessions : confirmed));
+    await screen.rerender(view(mode === "failure" ? sessions : confirmed, null, mode === "failure" ? undefined : [offline.key]));
     expect(panel.isConnected).toBe(true);
     expect(trigger.element().getBoundingClientRect().top).toBe(initialTop);
     expect(layoutCalls()).toHaveLength(0);
@@ -331,7 +330,7 @@ test.each(["success", "failure", "reduced"] as const)("a fast pin (%s) keeps the
     const newer = [{ ...online, pinnedAt: 30 }, confirmed[0], unknown];
     const select = row.getByRole("button", { name: online.title });
     select.element().focus();
-    await screen.rerender(view(newer));
+    await screen.rerender(view(newer, null, [online.key]));
     expect(pinned.getByTestId("chat-session-row").first().element().textContent).toContain(online.title);
     await expect.element(select).toHaveFocus();
     expect(layoutCalls().some(({ frames }) => typeof frames[0].transform === "string")).toBe(mode !== "reduced");
@@ -355,6 +354,7 @@ function SheetHarness({ onEvent, pinFirst = false }: { onEvent: (event: string) 
   if (pinFirst) props.chat!.sessions = [{ ...online, pinnedAt: 10 }, offline, unknown];
   const [filterId, setFilterId] = useState<string | null>(null);
   props.chat!.computerFilter = { deviceId: filterId, onChange: setFilterId };
+  if (filterId === travel.deviceId) props.chat!.paging = { ...props.chat!.paging!, more: true, load: () => onEvent(`more:${filterId}`) };
   return <>
     <button type="button" onClick={(event) => { setOrigin(event.currentTarget); setOpened(true); }}>Open chat navigation</button>
     <SessionSheet {...props} onClose={() => setOpened(false)} opened={opened} focusOrigin={origin} />
@@ -502,7 +502,8 @@ test("filtering a mobile session list keeps navigation open and limits both grou
     await expect.element(regular.getByRole("button", { name: offline.title })).toBeVisible();
     await expect.element(pinned).not.toBeInTheDocument();
     await expect.element(live).not.toBeInTheDocument();
-    await more.click();
+    await expect.element(more).not.toBeInTheDocument();
+    await expect.poll(() => events).toEqual(["more:travel"]);
     await travelTrigger.click();
     await panel.getByRole("button", { name: "All computers", exact: true }).click();
     await expect.element(all).toHaveFocus();
@@ -789,8 +790,201 @@ test("the offline workspace retains its explanation and management action withou
 
 function StatusHarness({ navigationProps = navigation(noop) }: { navigationProps?: WorkspaceNavigationProps }) {
   const { route, openSettings, closeSettings } = useSettingsRoute();
-  return <PwaWorkspaceLayout navigation={navigationProps} titleBar={{ title: online.title, showTitle: true }} sessionStatus={{ title: online.title, view: { kind: "offline" } }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
+  return <PwaWorkspaceLayout navigation={navigationProps} titleBar={{ title: online.title, showTitle: true }} sessionStatus={{ title: online.title, view: { kind: "offline" }, saved: { model: "Recorded model" } }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
 }
+
+const pageRows = Array.from({ length: 64 }, (_, index) => ({ ...online, key: `item-${index}`, title: `Session ${index}` }));
+const scrollList = () => document.querySelector<HTMLElement>(".pwa-navigation-scroll")!;
+const scrollWheel = (list: HTMLElement, deltaY: number) => list.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+
+test("a short frozen prefix requires user intent even when the list has no scroll range", async () => {
+  await page.viewport(1440, 900);
+  const events: string[] = [];
+  const props = navigation(event => events.push(event));
+  const chat = props.chat!;
+  const screen = await render(<PwaUiProvider><StatusHarness navigationProps={{ ...props, chat: {
+    ...chat, sessions: pageRows.slice(0, 1), paging: { ...chat.paging!, more: true, manualOnly: true },
+  } }} /></PwaUiProvider>);
+  try {
+    await frame(); await frame();
+    const list = scrollList();
+    expect(list.scrollHeight).toBe(list.clientHeight);
+    expect(events).toEqual([]);
+    scrollWheel(list, 80);
+    expect(events).toEqual(["more"]);
+  } finally { await screen.unmount(); }
+});
+
+test("global paging follows forward focus and downward reading, keeps the tail stable and offers one fixed retry", async () => {
+  await page.viewport(1440, 900);
+  const events: string[] = [];
+  const props = navigation(event => events.push(event));
+  const chat = props.chat!;
+  const visible = vi.fn();
+  const view = (count: number, state?: "loading" | "failed") => <PwaUiProvider><StatusHarness navigationProps={{ ...props, chat: {
+    ...chat, canRename: () => false, sessions: pageRows.slice(0, count), paging: { ...chat.paging!, more: true,
+      loading: state === "loading", failed: state === "failed", setVisible: visible },
+  } }} /></PwaUiProvider>;
+  const screen = await render(view(32));
+  try {
+    const list = scrollList();
+    expect(visible).toHaveBeenCalledWith(true);
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight * 1.5);
+    list.scrollTop = list.scrollHeight;
+    await frame();
+    scrollWheel(list, -100);
+    expect(events).toEqual([]);
+    const previous = screen.getByRole("button", { name: "Session 30", exact: true });
+    previous.element().focus({ preventScroll: true });
+    await userEvent.keyboard("{Tab}");
+    await expect.element(screen.getByRole("button", { name: "Session 31", exact: true })).toHaveFocus();
+    expect(events).toEqual(["more"]);
+    const top = list.scrollTop;
+    const y = previous.element().getBoundingClientRect().top;
+    await screen.rerender(view(32, "loading"));
+    expect(list.parentElement?.textContent).not.toContain("Loading sessions…");
+    scrollWheel(list, 80);
+    await userEvent.keyboard("{End}");
+    await expect.element(screen.getByText("Loading sessions…")).toBeVisible();
+    expect(events).toEqual(["more"]);
+    await screen.rerender(view(32, "failed"));
+    const retry = screen.getByRole("button", { name: "Could not load sessions · Retry" });
+    expect(retry.all()).toHaveLength(1);
+    const box = retry.element().getBoundingClientRect();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.top).toBeGreaterThanOrEqual(list.getBoundingClientRect().bottom);
+    expect(box.bottom).toBeLessThanOrEqual(screen.getByRole("button", { name: /^All computers/ }).element().getBoundingClientRect().top);
+    scrollWheel(list, 80);
+    await retry.click();
+    expect(events).toEqual(["more", "retry"]);
+    await screen.rerender(view(64));
+    expect(document.activeElement).toBe(list);
+    expect(list.scrollTop).toBe(top);
+    expect(previous.element().getBoundingClientRect().top).toBe(y);
+    expect(screen.getByTestId("chat-session-row").all()).toHaveLength(64);
+    await userEvent.keyboard("{End}");
+    await expect.poll(() => events).toEqual(["more", "retry", "more"]);
+    expect(visible.mock.calls).toEqual([[true]]);
+  } finally { await screen.unmount(); }
+  expect(visible.mock.calls).toEqual([[true], [false]]);
+});
+
+test("reading holds structural changes until idle, rechecks actions immediately and keeps the nearest retained anchor", async () => {
+  await page.viewport(1440, 900);
+  const props = navigation(noop);
+  const chat = props.chat!;
+  const select = vi.fn();
+  const rows = pageRows.slice(0, 32);
+  const view = (sessions: readonly UnifiedSession[], blocked = false) => <PwaUiProvider><StatusHarness navigationProps={{ ...props, chat: {
+    ...chat, sessions, onSelect: select, canSelect: row => !blocked || row.key !== rows[10].key,
+  } }} /></PwaUiProvider>;
+  const screen = await render(view(rows));
+  try {
+    const list = scrollList();
+    const button = screen.getByRole("button", { name: "Session 10", exact: true });
+    const neighbor = screen.getByRole("button", { name: "Session 11", exact: true });
+    list.scrollTop = button.element().closest<HTMLElement>(".pwa-chat-session-row")!.offsetTop + 5;
+    await frame();
+    const y = neighbor.element().getBoundingClientRect().top;
+    const calls = vi.spyOn(list, "scrollTo");
+    list.dispatchEvent(new TouchEvent("touchstart"));
+    await screen.rerender(view(pageRows));
+    expect(screen.getByTestId("chat-session-row").all()).toHaveLength(64);
+    expect(calls).not.toHaveBeenCalled();
+    await screen.rerender(view([{ ...unknown, title: "Earlier result" }, ...pageRows], true));
+    const added = { ...offline, title: "Latest result", navigationWorkspace: { name: "old-tree", removed: true } };
+    await screen.rerender(view([added, unknown, ...pageRows.filter(row => row.key !== rows[10].key)], true));
+    await expect.element(button).toHaveAttribute("aria-disabled", "true");
+    (button.element() as HTMLButtonElement).click();
+    expect(select).not.toHaveBeenCalled();
+    expect(button.element().closest(".pwa-chat-session-row")?.querySelector(".pwa-chat-row-menu")).toBeNull();
+    expect(list.textContent).not.toContain("Latest result");
+    expect(neighbor.element().getBoundingClientRect().top).toBe(y);
+    list.dispatchEvent(new TouchEvent("touchend"));
+    await frame();
+    expect(list.textContent).not.toContain("Latest result");
+    const latest = screen.getByRole("button", { name: "Latest result" });
+    await expect.element(latest).toBeInTheDocument();
+    expect(latest.element().querySelector(".lucide-folder-x")).not.toBeNull();
+    expect(list.textContent).not.toContain("Earlier result");
+    expect(Math.abs(neighbor.element().getBoundingClientRect().top - y)).toBeLessThanOrEqual(1);
+    expect(calls).toHaveBeenCalledTimes(1);
+    calls.mockRestore();
+  } finally { await screen.unmount(); }
+});
+
+test("an active notification alone animates a pin across the page boundary, and silent calibration cancels ghosts", async () => {
+  const props = navigation(noop);
+  const rows = [online, offline, unknown];
+  const incoming = { ...online, key: "incoming", title: "New pin", pinnedAt: 1 };
+  const pinned = [incoming, online, offline];
+  const motion = () => ({ token: Symbol(), keys: new Set([incoming.key]) });
+  const view = (sessions: UnifiedSession[], pinMotion?: ReturnType<typeof motion>, navigationActive = true) => <PwaUiProvider>
+    <div className="pwa-root"><DesktopSidebar {...props} navigationActive={navigationActive} chat={{ ...props.chat!, sessions, pinMotion }} /></div>
+  </PwaUiProvider>;
+  const screen = await render(view(rows));
+  const calls = vi.spyOn(HTMLElement.prototype, "animate");
+  const moves = () => calls.mock.contexts.filter(node => node instanceof HTMLElement && node.dataset.flipKey?.startsWith("row:"));
+  try {
+    await screen.rerender(view(pinned));
+    await screen.rerender(view(rows));
+    expect(moves()).toHaveLength(0);
+    const pin = motion();
+    await screen.rerender(view(pinned, pin));
+    expect(moves().length).toBeGreaterThan(0);
+    calls.mockClear();
+    await screen.rerender(view(pinned, pin));
+    expect(moves()).toHaveLength(0);
+    await screen.rerender(view(rows, motion()));
+    expect(moves().length).toBeGreaterThan(0);
+    expect(document.querySelector("[data-flip-ghost]")).not.toBeNull();
+    calls.mockClear();
+    await screen.rerender(view(pinned));
+    expect(document.querySelector("[data-flip-ghost]")).toBeNull();
+    expect(moves()).toHaveLength(0);
+    const hidden = motion();
+    await screen.rerender(view(rows, hidden, false));
+    await screen.rerender(view(rows, hidden));
+    expect(moves()).toHaveLength(0);
+  } finally { calls.mockRestore(); await screen.unmount(); }
+});
+
+test("mobile paging ignores preview, restoration, drag and inert; downward touch at the edge requests just one page", async () => {
+  await page.viewport(390, 844);
+  await enableTouch();
+  const events: string[] = [];
+  const props = navigation(event => events.push(event));
+  const visible = vi.fn();
+  const chat = { ...props.chat!, sessions: pageRows.slice(0, 32), paging: { ...props.chat!.paging!, more: true, setVisible: visible },
+    canSelect: () => false };
+  const view = (preview: boolean) => <PwaUiProvider><div className="pwa-root">
+    <SessionSheet {...props} chat={chat} preview={preview} opened instant onClose={noop} restoreScrollTop={10000} />
+  </div></PwaUiProvider>;
+  const screen = await render(view(true));
+  try {
+    const panel = screen.getByRole("dialog");
+    await expect.element(panel).toBeVisible();
+    const list = scrollList();
+    expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+    scrollWheel(list, 100);
+    expect(visible).not.toHaveBeenCalledWith(true);
+    await screen.rerender(view(false));
+    await expect.poll(() => visible.mock.calls.at(-1)).toEqual([true]);
+    const drawer = panel.element();
+    for (const attribute of ["data-pwa-dragging", "inert"]) {
+      drawer.setAttribute(attribute, "");
+      scrollWheel(list, 100);
+      await expect.poll(() => visible.mock.calls.at(-1)).toEqual([false]);
+      drawer.removeAttribute(attribute);
+      await expect.poll(() => visible.mock.calls.at(-1)).toEqual([true]);
+    }
+    (screen.getByRole("button", { name: "Session 31", exact: true }).element() as HTMLButtonElement).click();
+    expect(events).toEqual([]);
+    await touchDrag(touchOrigin(list), 0, -80);
+    await expect.poll(() => events).toEqual(["more"]);
+  } finally { await screen.unmount(); await resetTouch(); }
+});
 
 function expectNavigationFocusFits(button: Element) {
   const scroll = button.closest<HTMLElement>(".pwa-navigation-scroll")!;
@@ -894,7 +1088,7 @@ test("chat status drawer and card are complementary across 1280px, and the colla
 function UnpairedChatHarness({ onEvent }: { onEvent: (name: string) => void }) {
   const { route, openSettings, closeSettings } = useSettingsRoute();
   const base = navigation(onEvent);
-  const unpaired: WorkspaceNavigationProps = { ...base, devices: [], pairingPresence: {}, chat: { ...base.chat!, sessions: [], selectedKey: null, moreSlots: [] } };
+  const unpaired: WorkspaceNavigationProps = { ...base, devices: [], pairingPresence: {}, chat: { ...base.chat!, sessions: [], selectedKey: null } };
   return <PwaWorkspaceLayout navigation={unpaired} titleBar={{ title: "Pi Deck", showTitle: false }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => null} overlays={null} closeBackgroundOverlay={(close) => close()}>{null}</PwaWorkspaceLayout>;
 }
 

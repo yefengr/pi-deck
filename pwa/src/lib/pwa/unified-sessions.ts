@@ -29,13 +29,15 @@ export type UnifiedSession = {
   slot?: SlotSummary;
   /** 启动回包到达前只显示用户选择的名称，不构造槽位。 */
   launchWorktreeName?: string;
+  /** 仅导航保留的工作树外观，不是可用于操作的槽位。 */
+  navigationWorkspace?: { name: string; removed: boolean };
   history?: TimelineSessionSummary;
   /** 没有 slot 时只提供发现身份，打开后仍需握手确认会话。 */
   endpoint?: Endpoint;
 };
 
 export type UnifiedSessionList = { sessions: UnifiedSession[]; online: UnifiedSession[]; offline: UnifiedSession[] };
-export type PairedSessionDevice = { readonly deviceId: string };
+export type PairedSessionDevice = { readonly deviceId: string; readonly pairedAt?: string };
 
 export type UnifiedSessionDeviceRead = {
   readonly controlRuntimeId: string;
@@ -66,17 +68,19 @@ function fallbackTitle(id: string, name?: string): string {
   return name?.trim() || id.slice(0, SHORT_ID_LENGTH);
 }
 
-function compareIdentity(a: UnifiedSession, b: UnifiedSession): number {
+export type SessionOrder = Pick<UnifiedSession, "key" | "endpointId" | "createdAt" | "pinnedAt">;
+
+function compareIdentity(a: SessionOrder, b: SessionOrder): number {
   const left = a.endpointId ?? "", right = b.endpointId ?? "";
   if (left !== right) return left < right ? -1 : 1;
   return a.key < b.key ? -1 : Number(a.key > b.key);
 }
 
-export function compareSessionCreation(a: UnifiedSession, b: UnifiedSession): number {
+export function compareSessionCreation(a: SessionOrder, b: SessionOrder): number {
   return (b.createdAt ?? -1) - (a.createdAt ?? -1) || compareIdentity(a, b);
 }
 
-export function compareSessions(a: UnifiedSession, b: UnifiedSession): number {
+export function compareSessions(a: SessionOrder, b: SessionOrder): number {
   if (a.pinnedAt !== b.pinnedAt) return (b.pinnedAt ?? -1) - (a.pinnedAt ?? -1);
   return a.pinnedAt === undefined ? compareSessionCreation(a, b) : compareIdentity(a, b);
 }

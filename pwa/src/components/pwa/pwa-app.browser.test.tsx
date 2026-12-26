@@ -24,6 +24,7 @@ import { OPERATION_CONFIRMATION_TIMEOUT_MS } from "@/lib/pwa/operation-feedback"
 import { HistoryReadBudget } from "@/lib/pwa/history-read-budget";
 import { ManagedHistorySource } from "@/lib/pwa/read-worktree-history";
 import { renderPwa } from "@/test/browser/render";
+import { enableTouch, resetTouch } from "@/test/browser/swipe";
 import { timelineActionHeight } from "@/test/browser/button-height";
 import { readPwaMotionDuration } from "@/lib/ui/motion-duration";
 import { CONTENT_ENTER_OPACITY } from "./use-timeline-enter-fade";
@@ -71,7 +72,7 @@ type TestChannel = { endpointId: string; channelId: string; frames: ClientFrame[
 type LaunchPreview = Extract<ControlResponse, { type: "inspect_project_launch_result"; status: "ok" }>["result"];
 type ModelPage = Extract<ControlResponse, { type: "list_project_models_result"; status: "ok" }>["result"];
 const harness = vi.hoisted(() => ({
-  relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false,
+  relays: [] as TestRelay[], channels: [] as TestChannel[], slots: [] as SlotSummary[], paginate: false, deferStart: false, deferSlots: false,
   secondProjects: "empty" as "empty" | "loading" | "error" | "ready", extraProject: false, deferModelPages: false, deferLaunchCommands: false,
   launchCatalogFailure: false, deferOperationQuery: false, deferResume: false,
   deferLaunchInspect: false, launchPreview: null as LaunchPreview | null, modelPage: null as ModelPage | null, providerSnapshot: null as ProviderSnapshot | null,
@@ -156,7 +157,12 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
         } else if (request.type === "list_project_commands") {
           if (harness.deferLaunchCommands) return;
           response = { ...head, type: "list_project_commands_result", result: { commands: [], truncated: false } };
-        } else if (request.type === "list_slots") response = { ...head, type: "list_slots_result", result: { items: harness.slots } };
+        } else if (request.type === "list_slots") {
+          if (harness.deferSlots) return;
+          const items = request.slot_ids ? harness.slots.filter(item => request.slot_ids?.includes(item.slot_id)) : harness.slots;
+          response = { ...head, type: "list_slots_result", result: { items: request.cursor ? items.slice(32) : items.slice(0, 32),
+            ...(!request.cursor && items.length > 32 && { next_cursor: "older" }) } };
+        }
         else if (request.type === "set_session_pin") return;
         else if (request.type === "start_slot" && harness.deferStart || request.type === "resume_slot" && harness.deferResume) return;
         else if (request.type === "get_operation_result" && harness.deferOperationQuery) return;
@@ -196,7 +202,7 @@ beforeEach(async () => {
   window.localStorage.removeItem("pi-deck-workspace-computer-filter");
   window.sessionStorage.clear();
   harness.relays.length = 0; harness.channels.length = 0; harness.slots = [slot]; harness.paginate = false; harness.deferStart = false; harness.secondProjects = "empty";
-  harness.extraProject = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
+  harness.extraProject = false; harness.deferSlots = false; harness.deferModelPages = false; harness.deferLaunchCommands = false; harness.launchCatalogFailure = false;
   harness.deferOperationQuery = false; harness.deferResume = false;
   harness.deferLaunchInspect = false; harness.launchPreview = null; harness.modelPage = null; harness.providerSnapshot = null;
   await page.viewport(1280, 900);
@@ -890,6 +896,48 @@ test("pin admission follows the managed session during a Worker replacement", as
     await screen.getByRole("menuitem", { name: "Pin session", exact: true }).click();
     const { request } = await waitForControl(({ request }) => request.type === "set_session_pin");
     expect(request).toMatchObject({ slot_id: SLOT, session_id: SESSION, pinned: true });
+  } finally { await screen.unmount(); }
+});
+
+test("fast unpin confirmation keeps the row locked until its replacement at the window boundary is known", async () => {
+  await page.viewport(1440, 900);
+  const oldest: SlotSummary = { slot_id: SLOT, session_id: SESSION, project_id: PROJECT, state: "stopped",
+    session_name: "Oldest", created_at: 0, pinned_at: 10 };
+  const recent: SlotSummary[] = Array.from({ length: 32 }, (_, index) => ({ slot_id: crypto.randomUUID(), session_id: crypto.randomUUID(),
+    project_id: PROJECT, state: "stopped", session_name: `Recent ${index}`, created_at: 100 - index }));
+  harness.slots = [oldest, ...recent];
+  const screen = await renderPwa(<PwaApp />);
+  const rows = screen.getByTestId("chat-session-row");
+  const target = rows.filter({ has: page.getByRole("button", { name: "Oldest", exact: true }) });
+  const actions = target.getByTestId("chat-session-menu");
+  const pinned = screen.getByRole("region", { name: "Pinned", exact: true });
+  try {
+    await vi.waitFor(() => expect(harness.relays[0]?.subscriptions.length).toBeGreaterThan(0));
+    const relay = harness.relays[0];
+    relay.emit("control", discovery());
+    await expect.element(pinned).toBeVisible();
+    await actions.click();
+    harness.deferSlots = true;
+    await screen.getByRole("menuitem", { name: "Unpin session", exact: true }).click();
+    const ticket = await waitForControl(({ request }) => request.type === "set_session_pin");
+    expect(ticket.request).toMatchObject({ pinned: false, slot_id: SLOT });
+    const before = controlTraffic().length;
+    replyControl(relay, ticket.route, { control_version: 1, type: "set_session_pin_result", status: "ok",
+      target_channel_id: ticket.request.channel_id, in_reply_to: ticket.request.request_id, result: { slot_id: SLOT, session_id: SESSION } });
+    const refresh = () => controlTraffic().slice(before).find(({ request }) => request.type === "list_slots");
+    await vi.waitFor(() => expect(refresh()).toBeDefined());
+    await expect.element(pinned).not.toBeInTheDocument();
+    await expect.element(target).toBeInTheDocument();
+    await actions.click();
+    await expect.element(screen.getByRole("menuitem", { name: "Pin session", exact: true })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    const { route, request } = refresh()!;
+    replyControl(relay, route, { control_version: 1, type: "list_slots_result", status: "ok", target_channel_id: request.channel_id,
+      in_reply_to: request.request_id, result: { items: recent, next_cursor: "older" } });
+    await expect.element(target).not.toBeInTheDocument();
+    await expect.element(rows.last()).toHaveTextContent("Recent 31");
+    expect(rows.elements()).toHaveLength(32);
+    expect(controlTraffic().filter(({ request }) => request.type === "set_session_pin")).toHaveLength(1);
   } finally { await screen.unmount(); }
 });
 
@@ -2957,7 +3005,9 @@ test.each(["removed", "busy", "late"] as const)("worktree history uses ordinary 
     await expect.element(screen.getByText("Historical answer")).not.toBeInTheDocument();
     if (mode === "removed") {
       harness.relays[0].emit("control", { type: "device_offline", device_id: DEVICE, control_runtime_id: CONTROL });
-      await screen.getByRole("button", { name: NEW_SESSION.slice(0, 8), exact: true }).click();
+      const cached = screen.getByTestId("chat-session-row").filter({ hasText: "Child topic" });
+      await expect.element(cached).toHaveAttribute("data-liveness", "device_offline");
+      await cached.getByRole("button", { name: "Child topic", exact: true }).click();
       await expect.element(screen.getByText("Historical answer")).toBeVisible();
       expect(controlTraffic().filter(({ request }) => request.type === "read_session_history" && request.slot_id === CURSOR)).toHaveLength(1);
     }
@@ -4037,6 +4087,97 @@ async function addSecondComputer() {
   await db.devices.put({ id: makePwaDeviceId(SECOND_DEVICE), deviceId: SECOND_DEVICE, hostname: "computer-B", relayUrl: metadata.content, pairedAt: new Date().toISOString() });
 }
 
+test.each([1440, 390])("global navigation preserves the 64-row anchor through staggered foreground discovery and animates an active pin once at %ipx", async width => {
+  const mobile = width === 390;
+  await page.viewport(width, mobile ? 844 : 900);
+  if (mobile) await enableTouch();
+  await addSecondComputer();
+  harness.slots = Array.from({ length: 64 }, (_, i) => ({ slot_id: crypto.randomUUID(), session_id: crypto.randomUUID(),
+    project_id: PROJECT, session_name: `Review ${i}`, created_at: 100 - i, state: "stopped", ...(i === 0 && { pinned_at: 10 }) }));
+  const screen = await renderPwa(<PwaApp />);
+  const relay = () => harness.relays[0];
+  const peer = { type: "device_state", device_id: SECOND_DEVICE, online: false };
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".pwa-chat-session-row")];
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  try {
+    await vi.waitFor(() => expect(relay()?.subscriptions[0]).toContain(SECOND_DEVICE));
+    relay().emit("control", discovery());
+    relay().emit("control", peer);
+    if (mobile) await screen.getByRole("button", { name: "Open navigation" }).click();
+    await expect.poll(() => rows().length).toBe(32);
+    if (mobile) await expect.poll(() => new DOMMatrix(getComputedStyle(document.querySelector(".pwa-session-sheet")!).transform).m41).toBe(0);
+    expect(matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(false);
+    const list = rows()[0].closest<HTMLElement>(".pwa-navigation-scroll")!;
+    list.scrollTop = list.scrollHeight;
+    await frame();
+    const anchor = rows()[27];
+    const y = anchor.getBoundingClientRect().top;
+    list.dispatchEvent(new WheelEvent("wheel", { deltaY: 80, bubbles: true }));
+    await expect.poll(() => rows().length).toBe(64);
+    await frame();
+    expect(Math.abs(anchor.getBoundingClientRect().top - y)).toBeLessThanOrEqual(1);
+    const animations = vi.spyOn(HTMLElement.prototype, "animate");
+    const moves = () => animations.mock.contexts.filter(el => el instanceof HTMLElement && el.dataset.flipKey?.startsWith("row:"));
+    const seen: number[] = [];
+    const observer = new MutationObserver(() => seen.push(rows().length));
+    observer.observe(list, { childList: true, subtree: true });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("pageshow"));
+      await frame();
+      relay().emit("control", discovery());
+      await expect.poll(() => controlTraffic().filter(({ request }) => request.type === "list_slots").length).toBe(4);
+      await frame();
+      expect(rows()[27]).toBe(anchor);
+      relay().emit("control", peer);
+      await frame();
+      expect(relay().subscriptions).toHaveLength(2);
+      expect(controlTraffic().filter(({ request }) => request.type === "list_slots")).toHaveLength(4);
+      expect(seen.every(count => count === 64)).toBe(true);
+      expect(rows()[27]).toBe(anchor);
+      expect(Math.abs(anchor.getBoundingClientRect().top - y)).toBeLessThanOrEqual(1);
+      expect(moves()).toHaveLength(0);
+      list.scrollTop = 0;
+      await new Promise(resolve => window.setTimeout(resolve, 250));
+      const [target] = harness.slots.splice(3, 1);
+      harness.slots.unshift({ ...target, pinned_at: 20 });
+      const { route } = await waitForControl(({ request }) => request.type === "list_slots");
+      relay().emit("route", { ...route, target_owner_id: relay().ownerId, delivery_id: crypto.randomUUID(),
+        ct: encodeControlEvent({ type: "session_pins_changed", control_version: 1 }) });
+      await frame();
+      await frame();
+      await expect.poll(() => rows()[0].innerText).toContain("Review 3");
+      expect(moves().filter(el => el === rows()[0])).toHaveLength(1);
+      expect(list.querySelector("[data-flip-ghost]")).toBeNull();
+    } finally { observer.disconnect(); animations.mockRestore(); }
+  } finally { await screen.unmount(); if (mobile) await resetTouch(); }
+});
+
+test("a slot replaced during mobile sheet exit cannot take over the old click or the live draft", async () => {
+  await page.viewport(390, 844);
+  const second = { ...slot, slot_id: CURSOR, runtime_instance_id: OTHER_PROJECT, session_name: "Switch target", session_id: NEW_SESSION };
+  harness.slots = [slot, second];
+  const { screen, channel } = await enterSession(true);
+  try {
+    const draft = screen.getByPlaceholder(LIVE_INPUT);
+    await draft.fill("Retain current draft");
+    await screen.getByRole("button", { name: "Open navigation" }).click();
+    const button = screen.getByRole("button", { name: "Switch target", exact: true });
+    await expect.element(button).toBeVisible();
+    await expect.poll(() => new DOMMatrix(getComputedStyle(document.querySelector(".pwa-session-sheet")!).transform).m41).toBe(0);
+    (button.element() as HTMLButtonElement).click();
+    harness.slots = [slot, { ...second, session_id: crypto.randomUUID(), session_name: "Replacement" }];
+    const { route } = await waitForControl(({ request }) => request.type === "list_slots");
+    harness.relays[0].emit("route", { ...route, target_owner_id: harness.relays[0].ownerId, delivery_id: crypto.randomUUID(),
+      ct: encodeControlEvent({ type: "session_pins_changed", control_version: 1 }) });
+    await expect.element(screen.getByRole("button", { name: "Replacement", exact: true })).toBeInTheDocument();
+    await expect.poll(() => document.querySelector(".pwa-session-sheet")).toBeNull();
+    await expect.element(draft).toHaveValue("Retain current draft");
+    expect(channel.closed).toBe(false);
+    expect(harness.channels).toHaveLength(1);
+  } finally { await screen.unmount(); }
+});
+
 test("computer filter preserves the live channel and draft, and only preselects a target on New session", async () => {
   await addSecondComputer();
   harness.secondProjects = "ready";
@@ -4049,6 +4190,9 @@ test("computer filter preserves the live channel and draft, and only preselects 
     readySession(channel, true);
     const live = screen.getByPlaceholder("Message your agent…");
     await live.fill("Keep my live draft");
+    // B 尚未回报，主区已可用，导航不能提前发布单机结果。
+    await expect.element(screen.getByTestId("chat-session-row")).not.toBeInTheDocument();
+    relay.emit("control", { type: "device_state", device_id: SECOND_DEVICE, online: false });
     await expect.element(screen.getByTestId("chat-session-row")).toHaveAttribute("data-current", "true");
     harness.slots = [];
     relay.emit("control", { ...discovery(false), device_id: SECOND_DEVICE });

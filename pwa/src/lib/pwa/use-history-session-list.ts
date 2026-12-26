@@ -4,21 +4,23 @@ import { listTimelineSessions, type TimelineSessionSummary } from "./timeline-st
 type UseHistorySessionListOptions = {
   deviceId: string | null;
   allDevices?: boolean;
+  pairingScope?: string;
   onError: (message: string) => void;
   onSessionsLoaded: (sessions: TimelineSessionSummary[]) => void;
 };
 
 type HistorySessionList = {
   historySessions: TimelineSessionSummary[];
+  historyReady: boolean;
   historyListStatus: "idle" | "loading" | "success" | "error";
   refreshHistory: () => Promise<void>;
   invalidateHistoryList: () => void;
 };
 
 /** Keeps local history reads scoped to the computer that started them. */
-export function useHistorySessionList({ deviceId, allDevices = false, onError, onSessionsLoaded }: UseHistorySessionListOptions): HistorySessionList {
-  const scope = allDevices ? "all" : deviceId;
-  const [loadedSessions, setLoadedSessions] = useState<TimelineSessionSummary[]>([]);
+export function useHistorySessionList({ deviceId, allDevices = false, pairingScope, onError, onSessionsLoaded }: UseHistorySessionListOptions): HistorySessionList {
+  const scope = allDevices ? pairingScope ?? "all" : deviceId;
+  const [loaded, setLoaded] = useState<{ scope: string; sessions: TimelineSessionSummary[] }>();
   const [readState, setReadState] = useState<{ deviceId: string | null; status: HistorySessionList["historyListStatus"] }>({ deviceId: null, status: "idle" });
   const scopeRef = useRef(scope);
   const requestGenerationRef = useRef(0);
@@ -50,7 +52,7 @@ export function useHistorySessionList({ deviceId, allDevices = false, onError, o
     await Promise.resolve();
     if (!isCurrentRequest()) return;
     if (!requestedDeviceId) {
-      setLoadedSessions([]);
+      setLoaded(undefined);
       setReadState({ deviceId: null, status: "idle" });
       return;
     }
@@ -58,7 +60,7 @@ export function useHistorySessionList({ deviceId, allDevices = false, onError, o
     try {
       const sessions = await listTimelineSessions(allDevices ? undefined : requestedDeviceId);
       if (!isCurrentRequest()) return;
-      setLoadedSessions(sessions);
+      setLoaded({ scope: requestedDeviceId, sessions });
       setReadState({ deviceId: requestedDeviceId, status: "success" });
       onSessionsLoadedRef.current(sessions);
     } catch {
@@ -83,10 +85,10 @@ export function useHistorySessionList({ deviceId, allDevices = false, onError, o
   }, [refreshHistory]);
 
   const historySessions = useMemo(
-    () => allDevices ? loadedSessions : deviceId ? loadedSessions.filter((session) => session.deviceId === deviceId) : [],
-    [allDevices, deviceId, loadedSessions],
+    () => loaded?.scope !== scope ? [] : allDevices ? loaded.sessions : loaded.sessions.filter((session) => session.deviceId === deviceId),
+    [allDevices, deviceId, loaded, scope],
   );
 
   const historyListStatus = !scope ? "idle" : readState.deviceId !== scope ? "loading" : readState.status;
-  return { historySessions, historyListStatus, refreshHistory, invalidateHistoryList };
+  return { historySessions, historyReady: loaded?.scope === scope, historyListStatus, refreshHistory, invalidateHistoryList };
 }

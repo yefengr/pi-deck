@@ -9,6 +9,7 @@ import { MessageComposer, ReadOnlyComposer } from "@/components/pwa/message-comp
 import { MinimalSessionControls, type PingState } from "./minimal-session-controls";
 import { NewSessionWorkspace, TargetSelectionTray, type NewSessionTarget } from "./new-session-workspace";
 import { useWorkspaceComputers } from "./use-workspace-computers";
+import { useSessionWindow } from "@/lib/pwa/use-session-window";
 import { useUnifiedSessions } from "@/lib/pwa/use-unified-sessions";
 import { workspaceSessionKey } from "@/lib/pwa/active-selection-keys";
 import { submitInBackground, useResumeSends, type ResumeSend } from "@/lib/pwa/use-resume-sends";
@@ -651,7 +652,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setError(null);
   }, [clearTimeline, commitModelConfiguration, operationNotifications, resetActions]);
   const reportRegistryFailure = useCallback(() => operationNotifications.show("registry-save"), [operationNotifications]);
-  const { endpoints, onlineDevices, snapshotDeviceIds, applyControl, markAllOffline, invalidatePersistence } = useEndpointRegistry({ devices, activeDevice: null, onError: reportRegistryFailure });
+  const { endpoints, onlineDevices, snapshotDeviceIds, pendingDeviceIds, beginRecovery, applyControl, markAllOffline, invalidatePersistence } = useEndpointRegistry({ devices, activeDevice: null, onError: reportRegistryFailure });
   const selectedDeviceId = selectedHistory?.deviceId ?? offlineKey?.split("\u0000", 1)[0] ?? liveTarget?.deviceId;
   const activeDevice = devices.find((device) => device.deviceId === selectedDeviceId) ?? null;
   const activeDeviceId = activeDevice?.id ?? null;
@@ -831,8 +832,9 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     background.disconnect();
     clearSessionConnection();
   }, [background, clearSessionConnection, interruptLaunch]);
+  const recoverReaders = useRef<() => void>(undefined);
   const {
-    relay: controlRelay,
+    relay: controlRelay, retryDiscovery, relayUnavailable,
     relayRef,
     onlineRef,
     relayStatus,
@@ -845,7 +847,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     ready: startupState === "ready",
     relayUrl,
     devices,
-    onControl: handleRelayControl,
+    onControl: handleRelayControl, pendingDeviceIds,
+    onRecovery: () => { beginRecovery(); recoverReaders.current?.(); },
     onSessionDisconnect: handleRelayDisconnect,
     onAllEndpointsOffline: markAllOffline,
     onRetryFinished: finishRetry,
@@ -905,21 +908,23 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     setSessionRestartToken((token) => token + 1);
   }, [clearSessionConnection, connection, finishRetry, liveEndpointSnapshot?.endpointId, onlineRef, reconnectRelayNow, relayRef, resubscribeRelay, retryTargetDeviceId, retryTargetEndpointId, setError]);
   const retryCurrentSession = useCallback(() => retrySession(false), [retrySession]);
-  const { historySessions, historyListStatus, refreshHistory } = useHistorySessionList({
-    deviceId: null,
+  const wireOwnerId = identity ? publicKeyToRelayId(identity.publicKey) : null;
+  const pairingScope = JSON.stringify([wireOwnerId, ...devices.map(d => [d.deviceId, d.pairedAt]).sort()]);
+  const { historySessions, historyListStatus, refreshHistory, historyReady } = useHistorySessionList({
+    deviceId: null, pairingScope,
     allDevices: true,
     onError: reportHistoryFailure,
     onSessionsLoaded: useCallback((sessions) => {
       setSelectedHistory((current) => current ? sessions.find((session) => session.id === current.id) ?? current : null);
     }, []),
   });
-  const wireOwnerId = identity ? publicKeyToRelayId(identity.publicKey) : null;
-  const offlineSlots = useOfflineHistorySlots(startupState === "ready", refreshHistory);
+  const localSlots = useOfflineHistorySlots(startupState === "ready", refreshHistory, pairingScope);
   const activeSessionKey = liveTarget ? workspaceSessionKey(liveTarget.deviceId, liveTarget.endpointId, liveSession?.sessionId) : null;
   const unified = useUnifiedSessions({ relay: controlRelay?.ownerId === wireOwnerId ? controlRelay : null, devices, onlineDevices, histories: historySessions,
-    onHistoryOrderSaved: refreshHistory, offlineSlots, selectedKey: offlineKey ?? activeSessionKey ?? startupSessionKey });
+    onHistoryOrderSaved: refreshHistory, offlineSlots: localSlots.slots, selectedKey: offlineKey ?? activeSessionKey ?? startupSessionKey });
   const { sessions, online: onlineSessions, offline: offlineSessions, refresh: refreshSlots, deviceReads, getControlClient } = unified;
-  const pendingPins = useRef(new Set<string>());
+  useLayoutEffect(() => { recoverReaders.current = refreshSlots; }, [refreshSlots]);
+  const pendingPins = useRef(new Map<string, { reader: symbol; finished: boolean; filter: string | null }>());
   const [pinPendingKeys, setPinPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const resourceSession = selectedHistory ?? (liveViewActive ? liveSession ?? liveTarget?.preview : null);
   const resourceClient = resourceSession && getControlClient(resourceSession.deviceId);
@@ -2276,7 +2281,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const targets = devices.map((device) => {
     const read = deviceReads.get(device.deviceId);
     return {
-      device, online: onlineDevices.has(device.deviceId), projects: read?.projects ?? [], loading: read?.projectsLoading ?? false,
+      device, online: onlineDevices.has(device.deviceId) && read?.error !== "unauthorized", projects: read?.projects ?? [], loading: read?.projectsLoading ?? false,
       error: read?.projectError ? t.controlErrors[read.projectError] : undefined, more: Boolean(read?.projectCursor),
     };
   });
@@ -2328,6 +2333,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     await invalidatePersistence();
     await invalidateSessionDetails();
     await clearPwaData();
+    setDevices([]);
     await getPwaDatabase().settings.delete(WORKSPACE_SESSION_SETTING);
     await clearStoredDrafts();
     clearFilter();
@@ -2463,8 +2469,39 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       resetWorkspaceSelection();
     }, !coldLaunch);
   };
-  const selectRow = (row: UnifiedSession) => {
-    if (navigationSourceRef.current !== navigationSource) return;
+  const sessionWindow = useSessionWindow({ owner: wireOwnerId, devices, unified, online: onlineDevices,
+    pending: pendingDeviceIds, unavailable: relayUnavailable, retryDiscovery, filter: computerFilter.deviceId,
+    localPins: pinPendingKeys, localReady: historyReady && localSlots.ready,
+    localFailed: historyListStatus === "error" || localSlots.failed, retryLocal: () => {
+      if (historyListStatus === "error") void refreshHistory();
+      if (localSlots.failed) localSlots.retry();
+    } });
+  useLayoutEffect(() => {
+    let changed = false;
+    for (const [key, action] of pendingPins.current) {
+      const read = deviceReads.get(key.split("\0", 1)[0]);
+      if (read?.readerId === action.reader && read.error !== "unauthorized" && (!action.finished ||
+        (!sessionWindow.settled && !sessionWindow.paging.failed && action.filter === computerFilter.deviceId && !read.slotError && !read.slotAppendError))) continue;
+      pendingPins.current.delete(key);
+      changed = true;
+    }
+    if (changed) setPinPendingKeys(new Set(pendingPins.current.keys()));
+  }, [deviceReads, pinPendingKeys, sessionWindow.settled, sessionWindow.paging.failed, computerFilter.deviceId]);
+  const sessionsByKey = useMemo(() => new Map(sessions.map(row => [row.key, row])), [sessions]);
+  const resolveRow = (row: UnifiedSession) => {
+    const current = sessionsByKey.get(row.key);
+    if (!current || current.sessionId !== row.sessionId || current.endpoint?.runtime_instance_id !== row.endpoint?.runtime_instance_id
+      || current.slot?.runtime_instance_id !== row.slot?.runtime_instance_id) return;
+    return current;
+  };
+  const selectionRef = useRef<{ scope: string; resolve: typeof resolveRow; select: (row: UnifiedSession) => void; commit: (row: UnifiedSession) => void }>(undefined);
+  const latestRow = (row: UnifiedSession) => selectionRef.current?.scope === pairingScope ? selectionRef.current.resolve(row) : undefined;
+  const selectRow = (candidate: UnifiedSession) => {
+    const row = latestRow(candidate);
+    if (!row || navigationSourceRef.current !== navigationSource) { restoreSwitchOut(); return; }
+    selectionRef.current?.select(row);
+  };
+  const beginSelection = (row: UnifiedSession) => {
     if (selectedViewKey === row.key || row.endpoint && findRuntimeRow(row) && !exitedEndpoint) { restoreSwitchOut(); return; }
     leaveLaunch();
     // 移动端在抽屉退场开始时已预读；桌面改选只保留最后一行。
@@ -2472,17 +2509,25 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         && (!isSwitchPending() || preparedPreview.current?.target.endpointId !== row.endpointId
           || preparedPreview.current?.target.deviceId !== row.deviceId || preparedPreview.current?.target.sessionId !== row.sessionId)) prepareSwitch(row);
     navigate(() => {
+      const target = latestRow(row);
+      if (!target) { restoreSwitchOut(); return; }
+      selectionRef.current?.commit(target);
+    }, !coldLaunch);
+  };
+  useLayoutEffect(() => {
+    selectionRef.current = { scope: pairingScope, resolve: resolveRow, select: beginSelection, commit: row => {
       const send = preparing.get(row.key);
       if (send && send.phase !== "ready" && send.phase !== "failed" && send.phase !== "unknown") openOfflineRow(send.row);
       else if (row.endpoint) openLiveEndpoint(row.deviceId, row.endpoint.endpoint_id);
       else openOfflineRow(row);
-    }, !coldLaunch);
-  };
+    } };
+    return () => { selectionRef.current = undefined; };
+  });
   const launchNavigation = coldLaunch?.phase === "launching" && launchAttempt
-    ? coldLaunchNavigation(sessions, launchAttempt.deviceId, coldLaunch, launchAttempt.slot) : null;
+    ? coldLaunchNavigation(sessionWindow.rows, launchAttempt.deviceId, coldLaunch, launchAttempt.slot) : null;
   // 只有在线发现、没有声明会话 ID 的入口按实例高亮；不借用会话行或停止权限。
   const endpointSelection = liveViewActive && !selectedRow ? onlineSessions.find((row) => !row.sessionId && findRuntimeRow(row))?.key : undefined;
-  const navigationSelection = launchNavigation?.selectedKey ?? (coldLaunch ? null : preparingMessage?.row.key ?? selectedRow?.key ?? endpointSelection ?? selectedViewKey);
+  const navigationSelection = launchNavigation?.selectedKey ?? (coldLaunch ? null : preparingMessage?.row.key ?? selectedRow?.key ?? (sessionWindow.rows.some(row => row.key === selectedViewKey) ? selectedViewKey : endpointSelection ?? selectedViewKey));
   const switchesTo = (target: NavigationSwitchTarget) => target.kind === "chat" && (target.key === null ? !freshSelection : target.key !== navigationSelection);
   const targetDevice = targets.find((candidate) => candidate.device.deviceId === target?.deviceId);
   const targetClient = target ? getControlClient(target.deviceId) : null;
@@ -2842,7 +2887,6 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     if (blocksWritesRef.current(scope) || findRuntimeRow(row) && verifiedLiveSessionId !== undefined && row.sessionId !== verifiedLiveSessionId) return null;
     return scope;
   };
-  const sessionsByKey = useMemo(() => new Map(sessions.map(row => [row.key, row])), [sessions]);
   const resolvePinRow = (row: UnifiedSession, generation: number, controlRuntimeId?: string) => {
     if (generation !== relayConnectionGeneration || controlRuntimeId !== deviceReads.get(row.deviceId)?.controlRuntimeId
       || !getControlClient(row.deviceId)) return null;
@@ -2882,8 +2926,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     return title === row.title && sessionName === row.sessionName ? row : { ...row, title, sessionName };
   };
   // 发现常早于槽位清单；准备期间不把同槽位的无身份端点另画成一条项目行，也不据此授予会话身份。
-  const navigationRows = launchNavigation?.sessions ?? sessions;
-  const displayedSessions = navigationRows.filter(row => row.sessionId || !row.endpoint || !preparing.size || !navigationRows.some(original => {
+  const navigationRows = launchNavigation?.sessions ?? sessionWindow.rows;
+  const displayedSessions = navigationRows.filter(row => row.sessionId || !row.endpointId || !preparing.size || !navigationRows.some(original => {
     if (row.deviceId !== original.deviceId || row.endpointId !== original.endpointId) return false;
     const send = preparing.get(original.key);
     return send && send.phase !== "failed" && send.phase !== "unknown";
@@ -2904,7 +2948,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
     chat: {
       computerFilter,
       sessions: displayedSessions, selectedKey: navigationSelection, busy: launcher.busy,
-      moreSlots: [...deviceReads].filter(([, read]) => read.slotCursor).map(([deviceId]) => deviceId),
+      paging: sessionWindow.paging, scopeKey: sessionWindow.scopeKey, pinMotion: sessionWindow.pinMotion,
+      canSelect: row => !!resolveRow(row),
       onNew: newWorkspace, onSelect: selectRow, onReselect: restoreSwitchOut,
       pinPendingKeys,
       canPin: canPinRow,
@@ -2912,16 +2957,28 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         if (pendingPins.current.has(row.key)) return false;
         const current = resolvePinRowRef.current?.(row, relayConnectionGeneration, deviceReads.get(row.deviceId)?.controlRuntimeId);
         if (!current || (current.pinnedAt !== undefined) === pinned) return false;
-        pendingPins.current.add(row.key);
-        setPinPendingKeys(new Set(pendingPins.current));
-        void unified.setSessionPin(current, pinned, () => setError(t.chat.pinUnknown)).catch(() => setError(t.chat.pinFailed)).finally(() => {
+        const reader = deviceReads.get(row.deviceId)?.readerId;
+        if (!reader || !latestRow(row)) return false;
+        const action = { reader, finished: false, filter: computerFilter.deviceId };
+        pendingPins.current.set(row.key, action);
+        const active = () => pendingPins.current.get(row.key) === action;
+        setPinPendingKeys(new Set(pendingPins.current.keys()));
+        void unified.setSessionPin(current, pinned, () => { if (active()) setError(t.chat.pinUnknown); }).then(() => {
+          if (!active()) return;
+          action.finished = true;
+          setPinPendingKeys(new Set(pendingPins.current.keys()));
+        }, () => {
+          if (!active()) return;
           pendingPins.current.delete(row.key);
-          setPinPendingKeys(new Set(pendingPins.current));
+          setPinPendingKeys(new Set(pendingPins.current.keys()));
+          setError(t.chat.pinFailed);
         });
         return true;
       },
       canRename: (row) => !preparing.has(row.key) && (row.canResume && !launchAttempt || renameScopeForRow(row) !== null),
-      onRename: (row, origin) => {
+      onRename: (candidate, origin) => {
+        const row = latestRow(candidate);
+        if (!row) return;
         const client = getControlClient(row.deviceId);
         if (row.canResume && row.slot && client && !launchRef.current) {
           setRenameSession({ row, client, origin, initialName: row.sessionName ?? "" });
@@ -2931,8 +2988,11 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
         if (scope && (!findRuntimeRow(row) || currentLiveSessionOnline && row.sessionId === liveSession?.sessionId)
           && canWriteSessionName(scope)) setRenameSession({ scope, origin, initialName: row.sessionName ?? "" });
       },
-      onRefresh: () => { void refreshSlots(); void refreshHistory(); },
-      onMoreSlots: (deviceId) => { void unified.loadMoreSlots(deviceId); },
+      onRefresh: () => {
+        void unified.manualRefresh();
+        void refreshHistory();
+        if (localSlots.failed) localSlots.retry();
+      },
     },
   };
   const computerName = activeDevice ? displayDevice(activeDevice) : t.navigation.fallbackLabel;
@@ -3328,7 +3388,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
       pending={confirmPending} error={confirmError} onConfirm={() => { if (confirmAction?.kind === "withdraw-message") confirmWithdraw(confirmAction); else void confirmRequestedAction(); }}
       onClose={() => { if (!confirmPendingRef.current) { setConfirmAction(null); setConfirmError(null); } }}
       onExitTransitionEnd={finishConfirmationTransition} /></>} closeBackgroundOverlay={closeBackgroundOverlay}>
-      <SessionWorktreeContext current={coldLaunch ? null : titleRow} sessions={displayedSessions}
+      <SessionWorktreeContext current={coldLaunch ? null : titleRow} sessions={sessions.map(displaySessionRow)}
         items={selectedHistory ? timelineItems : liveItems} onSelect={selectRow}>
         {mainContent}
       </SessionWorktreeContext>

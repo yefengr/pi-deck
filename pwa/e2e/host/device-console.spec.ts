@@ -1,5 +1,5 @@
 import { test, expect } from "playwright/test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -434,10 +434,11 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     await expect(sheet).toBeVisible();
     await expect(sheet.getByTestId("chat-new")).toBeVisible();
     await expect(unknown).toHaveCount(32);
-    await sheet.getByTestId("chat-more-slots").click();
+    const scroll = sheet.locator(".pwa-navigation-scroll");
+    await scroll.hover();
+    await page.mouse.wheel(0, 2400);
     await expect(unknown).toHaveCount(33);
     expect(wire.sent.map(inner).some((frame) => frame?.type === "list_slots" && typeof frame.cursor === "string")).toBe(true);
-    const scroll = sheet.locator(".pwa-navigation-scroll");
     expect(await scroll.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
     await unknown.last().scrollIntoViewIfNeeded();
     await expect(unknown.last()).toBeInViewport();
@@ -455,6 +456,43 @@ test("项目和槽位分页、unknown 禁止恢复、移动 Drawer 与配对焦�
     expect(wire.sent.filter((frame) => inner(frame)?.type === "start_slot")).toHaveLength(0);
     await page.screenshot({ path: "test-results/host/mobile.png", fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  } finally { await context.close(); await world.cleanup(); }
+});
+
+test("真实 Host：原生创建时间齐全时只在下翻后请求第二页", async ({ browser }) => {
+  const world = await startWorld();
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
+  try {
+    const project = await world.cli("project", "add", world.project);
+    const statePath = join(world.root, "state.json");
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    const sessions = join(world.agentDir, "sessions");
+    mkdirSync(sessions, { recursive: true });
+    state.slots = Array.from({ length: 33 }, (_, index) => {
+      const session_id = randomUUID();
+      const sessionPath = join(sessions, `${session_id}.jsonl`);
+      const timestamp = new Date(Date.UTC(2026, 0, 1) + index * 1000).toISOString();
+      writeFileSync(sessionPath, JSON.stringify({ type: "session", version: 3, id: session_id, cwd: world.project, timestamp }) + "\n");
+      const { dev, ino } = statSync(sessionPath, { bigint: true });
+      return { slot_id: randomUUID(), project_id: project.project_id, session_id, sessionPath, state: "stopped", fileIdentity: `${dev}:${ino}` };
+    });
+    writeFileSync(statePath, JSON.stringify(state));
+    await world.host(); await world.online(); await prepareContext(context, world);
+    const page = await context.newPage();
+    const wire = await observeWire(page, world);
+    await pairPage(page, world, wire);
+    const nav = desktopNavigation(page);
+    const rows = sessionRows(nav, "stopped");
+    const cursors = () => wire.sent.map(inner).filter(frame => frame?.type === "list_slots" && typeof frame.cursor === "string");
+    await expect(rows).toHaveCount(32);
+    const first = wire.received.map(inner).find(frame => frame?.type === "list_slots_result")?.result as { items: unknown[]; next_cursor: string };
+    expect(first.items).toHaveLength(32);
+    for (const item of first.items) expect(item).toMatchObject({ created_at: expect.any(Number) });
+    await nav.locator(".pwa-navigation-scroll").hover();
+    expect(cursors()).toHaveLength(0);
+    await page.mouse.wheel(0, 2400);
+    await expect(rows).toHaveCount(33);
+    expect(cursors()).toEqual([expect.objectContaining({ cursor: first.next_cursor })]);
   } finally { await context.close(); await world.cleanup(); }
 });
 

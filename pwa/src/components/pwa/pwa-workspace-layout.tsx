@@ -362,9 +362,10 @@ export function PwaWorkspaceLayout({
     return () => { document.title = previous; };
   }, [settingsRoute.open, settingsRoute.worktrees, t.settings.pageTitle, t.workspace.manageWorktrees]);
 
-  const desktopNavigation: WorkspaceNavigationProps = { ...navigation, onSettings: () => requestSettings({ kind: "workspace" }) };
+  const navigationActive = !settingsRoute.open && !transitioning && !workspaceDrag.dragging;
+  const desktopNavigation: WorkspaceNavigationProps = { ...navigation, navigationActive: navigationActive && !mobileLayout && !sidebarCollapsed, onSettings: () => requestSettings({ kind: "workspace" }) };
   const mobileNavigation: WorkspaceNavigationProps = {
-    ...navigation,
+    ...navigation, navigationActive: navigationActive && !!mobileLayout,
     onSettings: () => requestSettings({ kind: "navigation", scrollTop: document.querySelector<HTMLElement>(".pwa-session-sheet .pwa-navigation-scroll")?.scrollTop ?? 0 }),
     onRename: (device) => {
       navigation.onRename(device);

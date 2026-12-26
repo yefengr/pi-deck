@@ -550,6 +550,29 @@ sceneTest("mobile", "移动导航在同一个列表汇总两台电脑的在线�
 });
 
 for (const layout of ["desktop", "mobile"] as const) {
+  for (const continuation of ["loading", "failed"] as const) sceneTest(layout, `会话续页 ${continuation}`, async () => {
+    const topics = ["整理组件目录", "检查移动端布局", "补充表单校验", "更新界面说明", "复核深色主题", "验证工作树切换"];
+    const slots = Array.from({ length: 32 }, (_, index) => ({ ...STOPPED, slot_id: crypto.randomUUID(), session_id: crypto.randomUUID(),
+      session_name: `${topics[index % topics.length]} · ${Math.floor(index / topics.length) + 1}`, created_at: 100 - index }));
+    const relay = await mountApp(layout, { slots, continuation });
+    relay.publishDiscovery();
+    const nav = layout === "mobile" ? await openMobileNavigation() : desktopNavigation();
+    await expect.poll(() => nav.getByTestId("chat-session-row").all().length).toBe(32);
+    const list = nav.element().querySelector<HTMLElement>(".pwa-navigation-scroll")!;
+    list.scrollTop = list.scrollHeight;
+    await expect.poll(() => {
+      list.dispatchEvent(new WheelEvent("wheel", { deltaY: 80, bubbles: true }));
+      return relay.requests.some(request => request.type === "list_slots" && request.cursor === "older");
+    }).toBe(true);
+    await expect.element(nav.getByText(continuation === "failed" ? copy.chat.retrySessions : copy.chat.loadingSessions)).toBeVisible();
+    expect(nav.getByTestId("chat-session-row").all()).toHaveLength(32);
+    if (continuation === "failed") {
+      if (layout === "mobile") await captureScene("mobile-session-page-failed");
+      else await captureScene("desktop-session-page-failed");
+    } else if (layout === "mobile") await captureScene("mobile-session-page-loading");
+    else await captureScene("desktop-session-page-loading");
+  });
+
   sceneTest(layout, "置顶跨电脑汇总，保留已停止会话及取消置顶入口", async () => {
     const mobile = layout === "mobile";
     const relay = await mountApp(layout, {
