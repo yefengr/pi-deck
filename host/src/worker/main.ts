@@ -68,6 +68,10 @@ class Worker {
   private init?: WorkerInit;
   private active?: Active;
   private readonly activeScope = new AsyncLocalStorage<Active>();
+  private readonly stoppingSignal = new AbortController();
+  // 固定由 Host 配置的值，不在工具执行时重新读取可能被扩展改写的环境。
+  private readonly publicationPath = process.env.PATH;
+  private readonly publicationDataRoot = process.env.PI_DECK_DATA_ROOT;
   private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; outputClosed: boolean };
   private delegationId?: string;
   private acceptingDelegation = false;
@@ -158,9 +162,16 @@ class Worker {
         isCurrent: () => !this.stopping && this.conversation?.canPublish() === true,
         getGeneration: () => this.conversation?.timeline.currentEpoch ?? 0,
         getGroupId: () => this.conversation?.timeline.currentGroupId ?? null,
-        inspect: async (file) => {
-          if (!this.conversation) throw new Error('publication unavailable');
-          return this.conversation.resources.inspectForPublication(file);
+        inspect: async (file, signal) => {
+          const manager = this.runtime?.session.sessionManager;
+          if (!this.conversation || !manager) throw new Error('publication unavailable');
+          return this.conversation.resources.inspectForPublication(file, {
+            signal: signal ? AbortSignal.any([signal, this.stoppingSignal.signal]) : this.stoppingSignal.signal,
+            ...(this.publicationDataRoot && { poster: {
+              roots: { agentDir: init.agentDir, dataRoot: this.publicationDataRoot },
+              workerPath: this.publicationPath, projectDirs: [init.cwd, manager.getCwd()],
+            } }),
+          });
         },
       },
     });
@@ -388,6 +399,7 @@ class Worker {
   async stop(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
+    this.stoppingSignal.abort();
     this.workspace.cancelWorktree(false);
     this.turn?.finishPermit?.(false);
     this.conversation?.cancel();

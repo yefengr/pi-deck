@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { attachmentPreviewSchema } from "./attachments.js";
 import { idSchema, strictObject } from "./schema.js";
 import type { TimelineEvent } from "./schema.js";
 
@@ -143,14 +144,16 @@ const publishedFileMetadataShape = {
   mime_type: fileMimeSchema,
   byte_length: fileByteLengthSchema,
   tool_call_id: idSchema,
+  poster: attachmentPreviewSchema.optional(),
 };
-export const publishedFileMetadataSchema = strictObject(publishedFileMetadataShape);
+export const publishedFileMetadataSchema = strictObject(publishedFileMetadataShape).refine(
+  file => !file.poster || file.mime_type === "video/mp4", { path: ["poster"], message: "only MP4 may include a poster" },
+);
 export type PublishedFileMetadata = z.infer<typeof publishedFileMetadataSchema>;
 
 /** Wires the metadata to its custom entry id; `publication_id` is never duplicated in `data`. */
-export const publishedFileDescriptorSchema = strictObject({
+export const publishedFileDescriptorSchema = publishedFileMetadataSchema.safeExtend({
   publication_id: idSchema,
-  ...publishedFileMetadataShape,
 });
 export type PublishedFileDescriptor = z.infer<typeof publishedFileDescriptorSchema>;
 
@@ -188,6 +191,7 @@ const imagePreviewSchema = strictObject({
 /** Server-advertised preview capability for the current file content. */
 export const filePreviewSchema = z.union([
   imagePreviewSchema,
+  strictObject({ kind: z.literal("video") }),
   strictObject({ kind: z.literal("text") }),
   strictObject({ kind: z.literal("none") }),
 ]);

@@ -40,18 +40,19 @@ function TileFace({ item, ringed }: { item: ComposerAttachmentItem; ringed: bool
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const valid = attachmentPreviewSchema.safeParse(item.preview);
   const source = item.previewUrl?.startsWith("blob:") ? item.previewUrl : valid.success ? `data:image/jpeg;base64,${valid.data.data}` : null;
+  const badge = item.video ? <span className="pwa-tile-video" role="img" aria-label={t.attachments.video}><Video size={16} /></span> : null;
   if (source && source !== failedSource) return <>
     <img className="pwa-attachment-tile-image" src={source} alt="" onError={() => setFailedSource(source)} />
-    {item.video ? <span className="pwa-tile-video" role="img" aria-label={t.attachments.video}><Video size={16} /></span> : null}
+    {badge}
   </>;
   const extension = ringed ? null : fileExtension(item.fileName);
-  return <span className="pwa-attachment-tile-file" aria-hidden="true">
+  return <><span className="pwa-attachment-tile-file" aria-hidden="true">
     {ringed ? <span className="pwa-attachment-tile-name">{item.fileName}</span> : <>
       <File size={20} />
       {extension ? <span className="pwa-attachment-tile-ext">{extension}</span> : null}
     </>}
     <span className="pwa-attachment-tile-size" title={attachmentSizeLabel(item.byteLength, locale)}>{attachmentSizeLabel(item.byteLength, locale, true)}</span>
-  </span>;
+  </span>{badge}</>;
 }
 
 function AttachmentTile({ item, onRemove, onRetry, disabled, leaving = false, trackLayout = true }: {

@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AttachmentPreview } from "@pi-deck/protocol/session";
+import { videoHint } from "@/lib/pwa/video-preview";
+import { VideoCover } from "./video-cover";
+import { VideoPlayer } from "./video-player";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActionIcon } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { Download, Maximize2 } from "lucide-react";
@@ -25,6 +29,8 @@ type PublishedFileReaderProps = {
   file: FileSource; opened: boolean; onClose: () => void; onExitTransitionEnd: () => void;
   source?: HTMLButtonElement; onLightboxChange?: (active: boolean) => void;
   onDismissPending?: () => void;
+  closing?: boolean;
+  poster?: AttachmentPreview;
 };
 
 type Position = { sha256: string; top: number; left: number; source: boolean };
@@ -57,13 +63,12 @@ function useDocumentPosition(sha256: string | undefined) {
 }
 
 /** pin 由业务选择持有，布局迁移、进入灯箱或退出动画不提前释放。 */
-export function PublishedFileReader({ file, opened, onClose, onExitTransitionEnd, source, onLightboxChange, onDismissPending }: PublishedFileReaderProps) {
+export function PublishedFileReader({ file, opened, closing = false, poster, onClose, onExitTransitionEnd, source, onLightboxChange, onDismissPending }: PublishedFileReaderProps) {
   const { t, locale } = useI18n();
   const files = usePublishedFilesView();
   const key = fileKey(file);
   const pin = files?.pin;
   const unpin = files?.unpin;
-  useEffect(() => { pin?.(key); return () => unpin?.(key); }, [pin, unpin, key]);
   const [download, setDownload] = useState(false);
   const [exitState, setExitState] = useState<PublishedFileViewState>();
   const state = exitState ?? files?.getState(key);
@@ -99,14 +104,29 @@ export function PublishedFileReader({ file, opened, onClose, onExitTransitionEnd
   const { attach, scroll, initialSource } = useDocumentPosition("reference" in file ? state?.sha256 : undefined);
   const mobile = useMediaQuery(MOBILE_LAYOUT_QUERY, undefined, { getInitialValueInEffect: false });
   const image = state?.preview ? state.preview.kind === "image" : mime ? IMAGE_MIME.test(mime) : undefined;
+  const reference = "reference" in file;
+  const [lastVideo, setLastVideo] = useState(() => reference && source?.dataset.referenceVideoHint === "true");
+  const video = state?.preview ? state.preview.kind === "video" && mime === "video/mp4"
+    : reference ? lastVideo : videoHint(file.file_name, file.mime_type);
+  if (reference && lastVideo !== video) setLastVideo(video);
+  const videoUrl = ready && video && state.preview?.kind === "video" && !closing ? state.url : undefined;
+  const [primary, setPrimary] = useState<HTMLDivElement | null>(null);
+  const [secondary, setSecondary] = useState<HTMLDivElement | null>(null);
+  const [overlaySurface, setOverlaySurface] = useState<HTMLDivElement | null>(null);
+  // 直接换项时布局清理先于下一项的异步内存申请。视频真正退出时由封面承接退场。
+  const hold = !(closing && video);
+  useLayoutEffect(() => {
+    if (!hold) return;
+    pin?.(key);
+    return () => unpin?.(key);
+  }, [pin, unpin, key, hold]);
   const imageUrl = ready && image ? state.url : undefined;
   const fullscreen = useReaderSelection<HTMLButtonElement>();
   const expanded = fullscreen.state;
-  const reference = "reference" in file;
   const [lastImage, setLastImage] = useState(() => reference && source?.dataset.referenceImageHint === "true");
   if (reference && image !== undefined && lastImage !== image) setLastImage(image);
   // 后缀只决定未分类时的外观。已经打开的灯箱重试不改回普通抽屉。
-  const lightbox = mobile && (image ?? (reference && lastImage));
+  const lightbox = mobile && (video || (image ?? (reference && lastImage)));
   const initialPending = image === undefined && !state?.fileName && state?.phase !== "error" && state?.phase !== "manual" && state?.phase !== "ready";
   const { shellMounted, shellOpened, layer } = useFileReferenceWait({ mobile: mobile && reference,
     showShell: lightbox || !initialPending, opened, source, onDismissPending });
@@ -117,7 +137,7 @@ export function PublishedFileReader({ file, opened, onClose, onExitTransitionEnd
     if (expanded) {
       fullscreenTrigger.current = expanded.selection;
       // 缩到手机宽度时只保留主阅读器这一层，撤回桌面专用的灯箱记录。
-      if (mobile || !imageUrl) resetFullscreen();
+      if (mobile || !(imageUrl || videoUrl)) resetFullscreen();
       return;
     }
     const trigger = fullscreenTrigger.current;
@@ -127,8 +147,8 @@ export function PublishedFileReader({ file, opened, onClose, onExitTransitionEnd
     if (!opened || document.activeElement !== document.body) return;
     const target = mobile ? surface.querySelector(".pwa-tool-reader-close") : trigger;
     if (readerFocusable(target)) target.focus({ preventScroll: true });
-  }, [expanded, imageUrl, mobile, opened, resetFullscreen, surface]);
-  const [allowImageEnter] = useState(() => !!source && publishedImageBounds(source.querySelector("img")) !== null);
+  }, [expanded, imageUrl, videoUrl, mobile, opened, resetFullscreen, surface]);
+  const [allowImageEnter] = useState(() => !video && !!source && publishedImageBounds(source.querySelector("img")) !== null);
   const imageIn = usePwaMotionDuration("--pwa-duration-image-in");
   const imageOut = usePwaMotionDuration("--pwa-duration-image-out");
   const imageProps = { name, canRetry: files?.canFetch === true, onRetry: () => acquire("view"), exitDuration: imageOut };
@@ -139,27 +159,36 @@ export function PublishedFileReader({ file, opened, onClose, onExitTransitionEnd
     return () => onLightboxChange?.(false);
   }, [overlay, onLightboxChange]);
   const save = ready && state.url ? <ActionIcon component="a" className="pwa-icon-button" href={state.url} download={fileSaveName(name)} aria-label={t.files.save} title={t.files.save}><Download size={20} aria-hidden="true" /></ActionIcon> : null;
+  const feedback = <FileReferenceFeedback state={state} canFetch={files?.canFetch === true} downloadBusy={downloadBusy && (download || state?.phase === "manual")}
+    onDownload={() => acquire("download")} onRetry={() => acquire(download ? "download" : "view")} />;
+  const cover = state?.poster ?? poster;
+  const fullscreenLabel = video ? t.files.fullscreenVideo : t.files.fullscreen;
   return <>
     {layer}
+    {videoUrl && shellOpened && <VideoPlayer key={videoUrl} id={key} name={name} url={videoUrl} sha256={state?.sha256}
+      target={expanded && !expanded.closing && !mobile && overlaySurface && secondary || surface && primary} poster={cover} />}
     {shellMounted ? <ReaderShell opened={shellOpened} onClose={close} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)} title={name}
       closeLabel={t.files.closeReader} historyKey="piDeckFileReader" className="pwa-file-reader" onSurface={setSurface}
       publicationId={"publication_id" in file ? file.publication_id : undefined} attachmentId={isAttachmentFile(file) ? file.attachment_id : undefined}
       lightbox={lightbox} covered={overlay} imageEnter={allowImageEnter} actions={<>
         {preview && documentPreview ? <ReaderToc headings={headings} scroll={scroll} partial={preview.truncated} /> : null}
-        {imageUrl && !mobile ? <ActionIcon className="pwa-icon-button" aria-haspopup="dialog" aria-label={t.files.fullscreen} title={t.files.fullscreen} onClick={event => fullscreen.open(event.currentTarget)}><Maximize2 size={20} /></ActionIcon> : null}
+        {(imageUrl || videoUrl) && !mobile ? <ActionIcon className="pwa-icon-button" aria-haspopup="dialog" aria-label={fullscreenLabel} title={fullscreenLabel} onClick={event => fullscreen.open(event.currentTarget)}><Maximize2 size={20} /></ActionIcon> : null}
         {lightbox ? <div className="pwa-file-reader-save-slot">{save}</div> : save}
       </>}>
-      {imageUrl ? <PublishedImage key={imageUrl} {...imageProps} url={imageUrl} opened={shellOpened} lightbox={lightbox} source={lightbox ? source : undefined}
+      {video && !download && (closing || state?.phase !== "error") ? <div ref={setPrimary} className="pwa-video-stage">
+        {(!videoUrl || !opened) && <VideoCover poster={cover} />}
+        {!videoUrl && !closing && feedback}
+      </div> : imageUrl ? <PublishedImage key={imageUrl} {...imageProps} url={imageUrl} opened={shellOpened} lightbox={lightbox} source={lightbox ? source : undefined}
         surface={surface} allowEnter={allowImageEnter && !entered} enterDuration={imageIn} onDismiss={() => { if (!readerHasOverlay(surface)) close(); }} />
       : !entered && text !== undefined ? <div className="pwa-file-reader-scroll" aria-busy="true" /> : preview && size !== undefined ? <div ref={attach} className="pwa-file-reader-scroll">
         <ReaderDocument text={preview.text} markdown={markdown} initialSource={initialSource} fileInfo={`${markdown ? t.files.markdown : t.files.plainText} · ${attachmentSizeLabel(size, locale)}${preview.truncated ? ` · ${t.files.partialPreview}` : ""}`} partial={preview.truncated} onHeadings={setHeadings} onPreviewChange={setDocumentPreview} />
         {preview.truncated ? <p className="pwa-published-meta" role="status">{t.files.truncated}</p> : null}
-      </div> : <FileReferenceFeedback state={state} canFetch={files?.canFetch === true} downloadBusy={downloadBusy && (download || state?.phase === "manual")}
-        onDownload={() => acquire("download")} onRetry={() => acquire(download ? "download" : "view")} />}
+      </div> : feedback}
     </ReaderShell> : null}
-    {expanded && imageUrl ? <ReaderShell lightbox secondary opened={expanded.opened} title={name} closeLabel={t.files.closeFullscreen}
+    {expanded && (imageUrl || videoUrl) ? <ReaderShell lightbox secondary onSurface={setOverlaySurface} opened={expanded.opened} title={name} closeLabel={t.files.closeFullscreen}
       onClose={() => fullscreen.close(expanded.token)} onExitTransitionEnd={() => fullscreen.finish(expanded.token)} className="pwa-file-reader" historyKey="piDeckLightbox" actions={<div className="pwa-file-reader-save-slot">{save}</div>}>
-      <PublishedImage key={imageUrl} {...imageProps} lightbox url={imageUrl} opened={expanded.opened} onDismiss={() => fullscreen.close(expanded.token)} />
+      {imageUrl ? <PublishedImage key={imageUrl} {...imageProps} lightbox url={imageUrl} opened={expanded.opened} onDismiss={() => fullscreen.close(expanded.token)} />
+        : <div ref={setSecondary} className="pwa-video-stage" />}
     </ReaderShell> : null}
   </>;
 }

@@ -13,7 +13,7 @@ export type FileTransferPhase = "idle" | "opening" | "manual" | "reading" | "rea
 export type FileTransferErrorCode = FileErrorCode | "cancelled" | "disconnected" | "timeout"
   | "unsupported" | "invalid_message" | "integrity_mismatch" | "invalid_text" | "no_space";
 export type FileOpened = Extract<ServerFrame, { type: "file_opened" }>;
-export type FileTransferResult = { blob: Blob; url: string; sha256: string; text?: string };
+export type FileTransferResult = { blob: Blob; url: string; sha256: string; text?: string; poster?: import("@pi-deck/protocol/session").AttachmentPreview };
 export type PublishedFileState = {
   phase: FileTransferPhase;
   descriptor: FileSource;

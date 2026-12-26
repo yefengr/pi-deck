@@ -62,6 +62,10 @@ export const en = {
   files: {
     view: "View",
     viewImage: "View image",
+    playVideo: "Play video",
+    fullscreenVideo: "View video in fullscreen",
+    videoError: "This browser can’t play the video. Download the original instead.",
+    noMemory: "Not enough preview memory. Close other previews or scroll images out of view and try again.",
     download: "Download",
     save: "Save file",
     fetchImage: "Fetch image",

@@ -42,7 +42,7 @@ function sameTarget(left: FileTransferScope | undefined, right: Pick<FileTransfe
 function previewAllowed(current: Pick<FileOpened, "preview" | "byte_length">, intent: FileTransferIntent): boolean {
   if (intent === "download") return true;
   if (current.preview.kind === "image") return intent === "view" || current.byte_length <= FILE_AUTO_IMAGE_BYTES;
-  return intent === "view" && current.preview.kind === "text";
+  return intent === "view" && (current.preview.kind === "text" || current.preview.kind === "video");
 }
 function decodeChunk(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value);
@@ -87,6 +87,14 @@ export class FileTransferController {
   };
   pin(id: string): void { if (!this.disposed) this.cache.pin(id); }
   unpin(id: string): void { this.cache.unpin(id); }
+
+  /** 播放后补图仅附着在当前内存结果上，不写入持久缓存或会话。 */
+  rememberPoster(key: string, scope: object, url: string, sha256: string, poster: NonNullable<FileTransferResult["poster"]>): void {
+    const entry = this.state.files.get(key);
+    if (this.state.scopeToken !== scope || entry?.current?.preview.kind !== "video" || entry.phase !== "ready"
+      || entry.result?.url !== url || entry.result.sha256 !== sha256 || entry.result.poster) return;
+    this.publish(key, { ...entry, result: { ...entry.result, poster } });
+  }
 
   connect(scope: FileTransferScope, send: FileTransferSend, pairedAt?: string): void {
     if (this.disposed) return;
@@ -306,9 +314,10 @@ export class FileTransferController {
       text = textFilePreview(new Uint8Array(bytes))?.text;
       if (text === undefined) current.preview = { kind: "none" };
     }
-    // 缓存与传输都只能以合格的栅格图片或二进制原件生成 URL。
-    const mime = current.preview.kind === "image" && /^image\/(png|jpeg|gif|webp)$/u.test(file.mime_type)
-      ? file.mime_type : "application/octet-stream";
+    // 只有分类和 MIME 同时匹配才交给媒体解码器。
+    const media = current.preview.kind === "image" && /^image\/(png|jpeg|gif|webp)$/u.test(file.mime_type)
+      || current.preview.kind === "video" && file.mime_type === "video/mp4";
+    const mime = media ? file.mime_type : "application/octet-stream";
     const blob = file.blob.slice(0, file.byte_length, mime);
     const url = this.urls.createObjectURL(blob);
     if (!this.isCurrent(task)) { this.urls.revokeObjectURL(url); return; }

@@ -64,6 +64,10 @@ export const zh: Messages = {
   files: {
     view: "查看",
     viewImage: "查看图片",
+    playVideo: "播放视频",
+    fullscreenVideo: "全屏查看视频",
+    videoError: "浏览器无法播放此视频，请下载原件。",
+    noMemory: "预览空间不足，请关闭其他预览或将图片移出可见区域后重试。",
     download: "下载",
     save: "保存",
     fetchImage: "获取",

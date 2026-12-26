@@ -38,7 +38,7 @@ function validatedMetadata({ sha256, file_name, mime_type, byte_length, preview,
     || !fileMimeSchema.safeParse(mime_type).success || !fileByteLengthSchema.safeParse(byte_length).success
     || byte_length > MAX_CACHE_BYTES || (version !== undefined && typeof version !== "string")) return;
   const parsed = filePreviewSchema.safeParse(preview);
-  if (!parsed.success) return;
+  if (!parsed.success || parsed.data.kind === "video" && mime_type !== "video/mp4") return;
   return { sha256, file_name, mime_type, byte_length, preview: parsed.data, ...(version === undefined ? {} : { version }) };
 }
 

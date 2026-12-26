@@ -1,10 +1,18 @@
+import clip from "@/test/fixtures/320x180.mp4?url";
+import { createRef, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { FILE_CHUNK_BYTES, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
+import { FILE_CHUNK_BYTES, PUBLISHED_FILE_TYPE, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
+import { MessageList } from "@/components/pwa/message-list";
+import { ReaderLayoutContext } from "@/components/pwa/reader-layout";
+import { PublishedFilesProvider } from "@/components/pwa/published-files-context";
+import { publishedFilesView } from "@/components/pwa/published-files-bridge";
+import { renderPwa } from "@/test/browser/render";
+import { writeOriginal } from "./original-cache";
 import { makePwaDeviceId, openPwaDatabase, removePwaDeviceData } from "./db";
 import { FileTransferController } from "./file-transfer";
 import { fileKey, type FileSource } from "./file-source";
 import { attachmentBytesToBase64 } from "./attachment-upload-prepare";
-import { loadOriginal, rememberUpload } from "./transfer-original";
+import { loadOriginal, originalKey, rememberUpload } from "./transfer-original";
 import { FILE_TEXT_RENDER_CHARACTERS } from "./file-preview";
 
 const scope = { deviceId: "original-test", endpointId: "slot", sessionId: "session", selfSenderRef: "sender", runtimeInstanceId: "instance", channelId: "channel", leafId: null };
@@ -60,6 +68,75 @@ async function preview(controller: FileTransferController, source: FileSource) {
 }
 
 const reads = () => frames.filter(frame => frame.type === "file_read").length;
+
+test("validated empty-MIME upload without a cover opens locally as MP4, including after reload", async () => {
+  const original = new File([await (await fetch(clip)).blob()], "clip.mp4");
+  const digest = await crypto.subtle.digest("SHA-256", await original.arrayBuffer());
+  const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  const attachment = { attachment_id: "movie", file_name: original.name, mime_type: "application/octet-stream", byte_length: original.size, sha256 };
+  const first = await connect("wrong");
+  first.uploaded(scope, original, attachment);
+  for (const controller of [first, await connect("other")]) {
+    await controller.open(attachment, "view");
+    const entry = controller.snapshot().files.get(fileKey(attachment));
+    expect(entry?.current).toMatchObject({ mime_type: "video/mp4", preview: { kind: "video" } });
+    expect(entry?.result?.blob.type).toBe("video/mp4");
+    expect(await entry?.result?.blob.arrayBuffer()).toEqual(await original.arrayBuffer());
+  }
+  expect(attachment.mime_type).toBe("application/octet-stream");
+  expect(frames).toEqual([]);
+});
+
+test("two cached 40 MiB movies hand off the reader pin before switching or immediately downloading", async () => {
+  const controller = await connect("wrong");
+  const target = document.createElement("div");
+  document.body.append(target);
+  const byte_length = 40 * 1024 * 1024;
+  const sources = ["first", "second"].map(publication_id => ({ ...publication, publication_id,
+    file_name: `${publication_id}.mp4`, byte_length, mime_type: "video/mp4" }));
+  const bytes = new Uint8Array(byte_length);
+  const sample = new Uint8Array(await (await fetch(clip)).arrayBuffer());
+  bytes.set(sample);
+  // MP4 末尾的合法 free box 补足真实预算，仍由浏览器解码原有画面。
+  new DataView(bytes.buffer).setUint32(sample.length, byte_length - sample.length);
+  bytes.set(new TextEncoder().encode("free"), sample.length + 4);
+  const items = sources.map(({ publication_id, ...data }) => ({ kind: "event" as const, event: {
+    session_id: scope.sessionId, leaf_id: "leaf", group_id: "group", timestamp: 10, kind: "custom" as const,
+    event_id: publication_id, truncated: false, payload: { custom_type: PUBLISHED_FILE_TYPE, data },
+  } }));
+  function Timeline() {
+    const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
+    return <ReaderLayoutContext.Provider value={{ target, split: true, setActive: () => {} }}>
+      <PublishedFilesProvider value={publishedFilesView(controller, state, true)}>
+        <MessageList items={items} hasEarlier={false} listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} isLive />
+      </PublishedFilesProvider>
+    </ReaderLayoutContext.Provider>;
+  }
+  try {
+    for (const [i, file] of sources.entries()) {
+      bytes[byte_length - 1] = i;
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+      const saved = await writeOriginal({ ...scope, pairedAt: device.pairedAt }, originalKey(file), {
+        blob: new Blob([bytes]), byte_length, sha256, file_name: file.file_name, mime_type: file.mime_type, preview: { kind: "video" },
+      });
+      expect(saved?.sha256).toBe(sha256);
+    }
+    const screen = await renderPwa(<Timeline />);
+    for (const file of sources) {
+      await screen.getByRole("button", { name: `Play video ${file.file_name}` }).click();
+      await expect.poll(() => target.querySelector<HTMLVideoElement>(`video[aria-label="${file.file_name}"]`)?.videoWidth).toBe(320);
+      expect(target.querySelectorAll("video")).toHaveLength(1);
+    }
+    const last = target.querySelector("video")!;
+    target.querySelector<HTMLButtonElement>(".pwa-tool-reader-close")!.click();
+    await controller.open(sources[0], "download");
+    expect(last.paused && !last.hasAttribute("src")).toBe(true);
+    expect(controller.snapshot().files.get("first")?.phase).toBe("ready");
+    expect(frames).toEqual([]);
+    await screen.unmount();
+  } finally { target.remove(); }
+});
 
 test("a reference always reopens, closes cache hits, and never falls back after a rejected open", async () => {
   const source = { reference: { event_id: "assistant", block_index: 0, offset: 10 } };

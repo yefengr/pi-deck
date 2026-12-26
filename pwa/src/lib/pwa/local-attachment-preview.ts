@@ -1,11 +1,22 @@
-import { ATTACHMENT_PREVIEW_MAX_DIMENSION } from "@pi-deck/protocol/session";
+import { ATTACHMENT_PREVIEW_MAX_DIMENSION, type AttachmentPreview } from "@pi-deck/protocol/session";
+import { localVideoPoster, videoHint } from "./video-preview";
 
 const VIDEO_TIMEOUT_MS = 3000;
 
-/** 仅由草稿条目持有。上传准备另行生成协议缩略图，视频首帧始终留在本地。 */
-export type LocalPreview = { previewUrl?: string; video?: boolean; dispose(): void };
+/** 仅由草稿条目持有；MP4 的显示结果与上传共用，其他视频仅在本地取帧。 */
+export type LocalPreview = { previewUrl?: string; poster?: AttachmentPreview; video?: boolean; dispose(): void };
 
 export function localPreview(file: File, changed: () => void): LocalPreview | undefined {
+  if (videoHint(file.name, file.type) && typeof document !== "undefined") {
+    let disposed = false;
+    const preview: LocalPreview = { video: true, dispose() { disposed = true; preview.poster = undefined; } };
+    void localVideoPoster(file).then(poster => {
+      if (disposed || !poster) return;
+      preview.poster = poster;
+      changed();
+    });
+    return preview;
+  }
   const video = file.type.startsWith("video/");
   if (!video && !file.type.startsWith("image/")) return;
   if (video && typeof document === "undefined") return;

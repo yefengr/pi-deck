@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { ActionIcon, UnstyledButton } from "@mantine/core";
-import { Download, Eye, FileArchive, FileText, Image as ImageIcon, RefreshCw, X } from "lucide-react";
-import { FILE_AUTO_IMAGE_BYTES, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import { Download, Eye, FileArchive, FileText, Film, Image as ImageIcon, RefreshCw, X } from "lucide-react";
+import { videoHint } from "@/lib/pwa/video-preview";
+import { VideoCover } from "./video-cover";
+import { FILE_AUTO_IMAGE_BYTES, type AttachmentPreview, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
 import type { FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { useI18n } from "@/lib/i18n";
 import { useReaderTrigger } from "./reader-layout";
@@ -11,7 +13,7 @@ import "./published-files.css";
 
 const iconAction = (label: string) => ({ className: "pwa-published-icon-action", "aria-label": label, title: label });
 
-export type PublishedFileRead = (file: FileSourceDescriptor, trigger: HTMLButtonElement) => void;
+export type PublishedFileRead = (file: FileSourceDescriptor, trigger: HTMLButtonElement, poster?: AttachmentPreview) => void;
 export const IMAGE_MIME = /^image\/(png|jpeg|webp|gif)$/;
 export const TEXT_MIME = /^(text\/|application\/(json|xml|javascript))/;
 const SHORT_EXTENSION = /\.[a-z0-9]{1,8}$/i;
@@ -82,7 +84,9 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
   const ready = state?.phase === "ready";
   const saveUrl = ready ? state.url : undefined;
   const canRead = canFetch || ready;
-  const previewable = canRead && (image || text);
+  const video = state?.preview ? state.preview.kind === "video" : videoHint(name, mime);
+  const poster = state?.poster ?? file.poster;
+  const previewable = canRead && (image || text || video);
   const manualImage = image && size > FILE_AUTO_IMAGE_BYTES;
   const imageBroken = decodeFailure !== null && decodeFailure === saveUrl;
   const imageUrl = image && !manualImage && !imageBroken ? saveUrl : undefined;
@@ -115,7 +119,8 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
     // 预览接管自动意图，但不废弃同件已经发出的下载。
     attempted.current = "manual";
     setAutoError(undefined);
-    onRead(file, event.currentTarget);
+    if (video) onRead(file, event.currentTarget, poster);
+    else onRead(file, event.currentTarget);
   };
   const download = async () => {
     if (!files || !canFetch || files.scopeToken !== scope || downloadBlocked(files, id) || pending.current) return;
@@ -150,14 +155,14 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
     try { if (files.activeKey === id) files.cancel(id, "card"); }
     catch { setDownloadError("io_error"); }
   };
-  const errorText = (error: string) => error === "too_large" ? t.files.tooLarge : error === "not_available" || error === "permission_denied" ? t.files.unavailable : t.files.failed;
+  const errorText = (error: string) => error === "no_space" ? t.files.noMemory : error === "too_large" ? t.files.tooLarge : error === "not_available" || error === "permission_denied" ? t.files.unavailable : t.files.failed;
   const stateError = state?.phase === "error" && state.error !== "cancelled" ? state.error ?? "io_error" : undefined;
-  const error = !saveUrl && (downloadError ?? autoError ?? (image || text ? undefined : stateError));
+  const error = !saveUrl && (downloadError ?? autoError ?? (image || text || video ? undefined : stateError));
   const imageError = autoError ?? stateError;
   const transferring = acquiring || active && files?.activeKey === id && files.activeIntent === "auto" && (state?.phase === "opening" || state?.phase === "reading");
   const progress = size > 0 ? Math.min(100, Math.round((state?.receivedBytes ?? 0) / size * 100)) : 0;
   const progressText = `${t.files.fetchProgress} ${format.number(progress)}%`;
-  const FileIcon = image ? ImageIcon : mime === "application/zip" ? FileArchive : FileText;
+  const FileIcon = video ? Film : image ? ImageIcon : mime === "application/zip" ? FileArchive : FileText;
   const row = <>
     <FileIcon size={20} aria-hidden="true" />
     <span className="pwa-published-info"><PublishedName name={name} />
@@ -168,6 +173,9 @@ export function PublishedFile({ file, live, onRead, timelineKey }: { file: Publi
     </span>
   </>;
   return <article ref={root} aria-label={name} className={`pwa-card pwa-published-file${image ? " is-image" : ""}`} data-publication-id={id} data-viewport-row={timelineKey}>
+    {video ? <VideoCover poster={poster} playable={previewable} button={previewable ? {
+      onClick: read, "aria-label": `${t.files.playVideo} ${name}`, title: name, ...trigger,
+    } : undefined} /> : null}
     {image && previewable && !manualImage ? <button type="button" className={`pwa-published-image${imageUrl ? "" : " pwa-published-placeholder"}`} onClick={read} aria-label={t.files.viewImage} title={name} {...trigger}>
       {imageUrl ? <img src={imageUrl} alt={name} onError={() => setDecodeFailure(imageUrl)} /> : <>
         <ImageIcon size={24} aria-hidden="true" /><span className={imageBroken || imageError ? "pwa-published-error" : undefined}>{imageBroken ? t.files.decodeError : imageError ? errorText(imageError) : t.files.imagePending}</span>

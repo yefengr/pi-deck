@@ -49,7 +49,7 @@ class ComposerBridge {
     const snapshot = this.composer.snapshot();
     return { ...snapshot, items: snapshot.items.map(item => {
       const local = this.previews.get(item.id);
-      return { ...item, previewUrl: local?.previewUrl, video: local?.video, preview: item.attachment?.preview };
+      return { ...item, previewUrl: local?.previewUrl, video: local?.video, preview: item.attachment?.preview ?? local?.poster };
     }) };
   }
   addFiles(files: readonly File[]) {

@@ -13,7 +13,7 @@ export const FileReferenceActions = createContext<{
   onRead: (file: FileReferenceSource, trigger: HTMLButtonElement) => void;
 } | null>(null);
 
-export function FileReferenceLink({ reference, imageHint, children, title }: { reference?: FileReference; imageHint?: boolean; children: ReactNode; title?: string }) {
+export function FileReferenceLink({ reference, imageHint, videoHint, children, title }: { reference?: FileReference; imageHint?: boolean; videoHint?: boolean; children: ReactNode; title?: string }) {
   const files = usePublishedFilesView();
   const actions = useContext(FileReferenceActions);
   const workspace = useContext(FileReferenceWaitContext);
@@ -30,6 +30,6 @@ export function FileReferenceLink({ reference, imageHint, children, title }: { r
     void refresh(file, "view");
     actions.onRead(file, trigger);
   };
-  return <button type="button" className="pwa-file-reference" data-reference-image-hint={imageHint || undefined} title={title} {...triggerProps}
+  return <button type="button" className="pwa-file-reference" data-reference-image-hint={imageHint || undefined} data-reference-video-hint={videoHint || undefined} title={title} {...triggerProps}
     onClick={event => open(event.currentTarget)}>{children}</button>;
 }

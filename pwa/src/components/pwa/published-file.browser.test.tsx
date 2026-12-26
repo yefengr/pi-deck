@@ -9,9 +9,11 @@ import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { renderPwa } from "@/test/browser/render";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { PublishedFile } from "./published-file";
+import clip from "@/test/fixtures/320x180.mp4?url";
 import { IMAGE_MAX_ZOOM, IMAGE_PULL_DISMISS_PX, IMAGE_UNDERZOOM_LIMIT } from "./published-image-gesture";
 import { pointerAt } from "@/test/browser/swipe";
 import { MessageList } from "./message-list";
+import { ReaderLayoutContext } from "./reader-layout";
 import { PublishedFilesProvider, type PublishedFilesView, type PublishedFileViewState } from "./published-files-context";
 
 const readerCallbacks: { close: () => void; exit: () => void }[] = [];
@@ -70,6 +72,7 @@ async function harness({ file = descriptor, initial, canFetch = true, active = f
   let records = items;
   let scopeToken = {};
   let provided = true;
+  let dock: HTMLDivElement | null = null;
   let showModal!: (value: boolean) => void;
   let update!: () => void;
   let notify!: () => void;
@@ -89,11 +92,129 @@ async function harness({ file = descriptor, initial, canFetch = true, active = f
     notify = () => refresh(value => value + 1);
     showModal = value => flushSync(() => setModalOpened(value));
     const view: PublishedFilesView = { scopeToken, canFetch: fetch, active: busy, activeKey, getState, open, refreshReference, cancel, pin, unpin, onReadingChange: reading };
-    return <PublishedFilesProvider value={provided ? view : null!}>{records ? <MessageList items={records} hasEarlier={false} listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} isLive={live} /> : <PublishedFile file={file} live={live} onRead={onRead} />}{modal ? <Modal opened={modalOpened} onClose={() => setModalOpened(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><button>Confirm</button></Modal> : null}</PublishedFilesProvider>;
+    return <ReaderLayoutContext.Provider value={dock ? { target: dock, split: true, setActive: () => {} } : null}>
+      <PublishedFilesProvider value={provided ? view : null!}>{records ? <MessageList items={records} hasEarlier={false} listRef={createRef()} bottomSentinelRef={createRef()} onScroll={() => {}} isLive={live} /> : <PublishedFile file={file} live={live} onRead={onRead} />}{modal ? <Modal opened={modalOpened} onClose={() => setModalOpened(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><button>Confirm</button></Modal> : null}</PublishedFilesProvider>
+    </ReaderLayoutContext.Provider>;
   }
   const screen = await renderPwa(<Harness />);
-  return { screen, publish: (value: PublishedFileViewState) => { state = value; notify(); }, open, refreshReference, cancel, pin, unpin, reading, onRead, showModal, replaceScope: () => { scopeToken = {}; update(); }, removeProvider: () => { provided = false; update(); }, removeState: () => { state = undefined; update(); }, setItems: (next: TimelineViewItem[]) => { records = next; update(); }, update: (value: PublishedFileViewState | undefined = state, options: { canFetch?: boolean; active?: boolean; activeKey?: string } = {}) => { state = value; fetch = options.canFetch ?? fetch; busy = options.active ?? busy; activeKey = options.activeKey; update(); } };
+  return { screen, setDock: (target: HTMLDivElement | null) => { dock = target; update(); }, publish: (value: PublishedFileViewState) => { state = value; notify(); }, open, refreshReference, cancel, pin, unpin, reading, onRead, showModal, replaceScope: () => { scopeToken = {}; update(); }, removeProvider: () => { provided = false; update(); }, removeState: () => { state = undefined; update(); }, setItems: (next: TimelineViewItem[]) => { records = next; update(); }, update: (value: PublishedFileViewState | undefined = state, options: { canFetch?: boolean; active?: boolean; activeKey?: string } = {}) => { state = value; fetch = options.canFetch ?? fetch; busy = options.active ?? busy; activeKey = options.activeKey; update(); } };
 }
+
+const movie = { ...descriptor, file_name: "screen.MP4", mime_type: "application/octet-stream" };
+const mp4 = { phase: "ready", receivedBytes: 20, byteLength: 20, mimeType: "video/mp4", preview: { kind: "video" } } as const;
+
+test("mobile MP4 hint is static, cancellable and never plays a late download", async () => {
+  await page.viewport(390, 844);
+  const h = await harness({ items: [event(published(movie))] });
+  visibility(true);
+  expect(h.open).not.toHaveBeenCalled();
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play");
+  try {
+    h.open.mockImplementationOnce(async () => h.publish({ phase: "opening", receivedBytes: 0 }));
+    await h.screen.getByRole("button", { name: "Play video screen.MP4" }).click();
+    await waitForFileDrawer();
+    expect(document.querySelector(".pwa-file-reader[data-image-reader] .pwa-video-cover")).not.toBeNull();
+    h.update({ ...mp4, phase: "reading", receivedBytes: 5 });
+    expect(document.querySelector(".pwa-file-feedback")?.textContent).toContain("25%");
+    h.update({ ...mp4, phase: "reading" });
+    expect(document.querySelector(".pwa-file-feedback")?.textContent).not.toContain("100%");
+    await userEvent.click(document.querySelector(".pwa-tool-reader-close")!);
+    expect(h.cancel).toHaveBeenCalledWith(movie.publication_id, "reader");
+    h.update({ ...mp4, url: clip });
+    await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+    expect(play).not.toHaveBeenCalled();
+  } finally { play.mockRestore(); }
+});
+
+test("autoplay refusal leaves one native player, manual play works and scope loss stops it", async () => {
+  const h = await harness({ items: [event(published(movie))], initial: { ...mp4, url: clip } });
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValueOnce(new DOMException("blocked", "NotAllowedError"));
+  try {
+    await h.screen.getByRole("button", { name: "Play video screen.MP4" }).click();
+    await waitForFileDrawer();
+    const video = document.querySelector("video")!;
+    expect(video.controls && video.playsInline && video.paused).toBe(true);
+    expect(play).toHaveBeenCalledOnce();
+    await video.play();
+    await expect.poll(() => video.currentTime).toBeGreaterThan(0);
+    h.replaceScope();
+    expect(video.paused).toBe(true);
+    expect(video.hasAttribute("src")).toBe(false);
+    expect(h.open).not.toHaveBeenCalled();
+  } finally { play.mockRestore(); }
+});
+
+test("legacy append restores interrupted playback without restarting a paused video", async () => {
+  const h = await harness({ items: [event(published(movie))], initial: { ...mp4, url: clip } });
+  await h.screen.getByRole("button", { name: "Play video screen.MP4" }).click();
+  await waitForFileDrawer();
+  const video = document.querySelector("video")!;
+  await expect.poll(() => video.currentTime).toBeGreaterThan(0);
+  const dock = document.createElement("div");
+  document.body.append(dock);
+  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  const play = vi.spyOn(video, "play");
+  let shellMoves = 0;
+  const append = Element.prototype.append;
+  const relocate = vi.spyOn(Element.prototype, "append").mockImplementation(function (this: Element, ...nodes) {
+    if (nodes.some(node => node instanceof Element && node.contains(video))) {
+      if (!nodes.includes(video.parentElement!)) shellMoves++;
+      video.pause();
+      video.currentTime = 0;
+      video.muted = false;
+      video.volume = 1;
+    }
+    append.apply(this, nodes);
+  });
+  try {
+    Object.defineProperty(Element.prototype, "moveBefore", { value: undefined, configurable: true });
+    video.currentTime = 3;
+    video.volume = 0.4;
+    video.muted = true;
+    await h.screen.getByRole("button", { name: "View video in fullscreen" }).click();
+    await expect.poll(() => video.paused ? 0 : video.currentTime).toBeGreaterThan(3);
+    video.pause();
+    video.currentTime = 6;
+    await h.screen.getByRole("button", { name: "Exit fullscreen" }).click();
+    await expect.poll(() => document.querySelectorAll("[role=dialog]").length).toBe(1);
+    expect(document.querySelector("video")).toBe(video);
+    expect([video.paused, video.currentTime, video.volume, video.muted]).toEqual([true, 6, 0.4, true]);
+    h.setDock(dock);
+    await expect.poll(() => dock.querySelector("video")).toBe(video);
+    expect(shellMoves).toBe(1);
+    expect([video.paused, video.currentTime, video.volume, video.muted]).toEqual([true, 6, 0.4, true]);
+    await video.play();
+    h.setDock(null);
+    await expect.poll(() => video.paused ? 0 : video.currentTime).toBeGreaterThan(6);
+    expect(document.querySelectorAll("video")).toHaveLength(1);
+    expect([video.volume, video.muted]).toEqual([0.4, true]);
+    play.mockClear();
+    h.setDock(dock);
+    h.replaceScope();
+    await Promise.resolve();
+    expect(shellMoves).toBe(3);
+    expect(video.paused && !video.hasAttribute("src")).toBe(true);
+    expect(play).not.toHaveBeenCalled();
+  } finally {
+    play.mockRestore();
+    dock.remove();
+    relocate.mockRestore();
+    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  }
+});
+
+test("unsupported media offers the same original without retrying or promoting denied previews", async () => {
+  const url = blobUrl(new Blob(["not playable"], { type: "video/mp4" }));
+  const h = await harness({ items: [event(published(movie))], initial: { ...mp4, url } });
+  await h.screen.getByRole("button", { name: "Play video screen.MP4" }).click();
+  await waitForFileDrawer();
+  await expect.poll(() => document.querySelector(".pwa-file-feedback a")?.getAttribute("href")).toBe(url);
+  expect(document.querySelector("video")).toBeNull();
+  expect(h.open).not.toHaveBeenCalled();
+  h.update({ ...mp4, url, preview: { kind: "none" } });
+  expect(document.querySelector("button.pwa-video-cover")).toBeNull();
+});
 
 const linkedText = "正文 😀 [Linked file](./report.md)";
 const linkedReply = event({ ...base, kind: "assistant", event_id: "reply", status: "complete", blocks: [{ type: "thinking", text: "Reasoning" }, { type: "text", text: linkedText }] });
@@ -200,6 +321,36 @@ test("a mobile link with unknown MIME opens only a lightbox when Host identifies
   await expect.element(link).toHaveFocus();
   expect(h.refreshReference).toHaveBeenCalledTimes(1);
   await h.screen.unmount();
+});
+
+test.each([true, false])("mobile reference follows verified video=%s despite the opposite suffix, with one Back", async actualVideo => {
+  await page.viewport(390, 844);
+  const text = actualVideo ? linkedText : linkedText.replace("report.md", "report.mp4");
+  const reply = event({ ...base, kind: "assistant", event_id: "reply", status: "complete", blocks: [{ type: "text", text }] });
+  const h = await harness({ items: [reply] });
+  const link = h.screen.getByRole("button", { name: "Linked file" });
+  h.refreshReference.mockImplementationOnce(async () => h.publish({ phase: "opening", receivedBytes: 0 }));
+  await link.click();
+  await expect.poll(() => history.state?.piDeckFileReader).toBe(true);
+  if (actualVideo) {
+    expect(document.querySelector(".pwa-file-reader")).toBeNull();
+    h.publish({ ...mp4, phase: "reading", fileName: "report.md" });
+    await waitForFileDrawer();
+    expect(document.querySelector(".pwa-file-reader[data-image-reader] .pwa-video-cover")).not.toBeNull();
+    h.publish({ ...mp4, fileName: "report.md", url: clip });
+    await expect.poll(() => document.querySelector("video")?.videoWidth).toBe(320);
+  } else {
+    await waitForFileDrawer();
+    expect(document.querySelector(".pwa-file-reader[data-image-reader] .pwa-video-cover")).not.toBeNull();
+    h.publish({ ...linkedReady, fileName: "report.mp4", url: blobUrl() });
+    await expect.element(h.screen.getByText("result", { exact: true })).toBeVisible();
+    expect(document.querySelector("video, .pwa-file-reader[data-image-reader]")).toBeNull();
+  }
+  expect(h.refreshReference).toHaveBeenCalledOnce();
+  expect(history.state?.piDeckLightbox).toBeUndefined();
+  history.back();
+  await expect.poll(() => document.querySelector(".pwa-file-reader")).toBeNull();
+  await expect.element(link).toHaveFocus();
 });
 
 test("manual file references fetch only after explicit download and present a save action", async () => {
