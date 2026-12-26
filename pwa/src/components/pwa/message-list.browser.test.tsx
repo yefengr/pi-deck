@@ -100,6 +100,38 @@ function renderMessageList(items: ListProps["items"], overrides: Partial<ListPro
 const historyRows = (count: number) => Array.from({ length: count }, (_, index) => eventItem({
   ...assistantEvent, event_id: `body-${index}`, group_id: `body-${index}`, blocks: [{ type: "text", text: `Earlier paragraph ${index}` }],
 }));
+test.each(["complete", "interrupted", "error"] as const)("交付物仅在 %s 后归集，保留过程组与原轮次，前插历史不重复", async status => {
+  const publication = (id: string, group = "group-1") => eventItem({
+    kind: "custom", event_id: id, session_id: "session-1", leaf_id: "history-1", group_id: group, timestamp: 2, truncated: false,
+    payload: { custom_type: PUBLISHED_FILE_TYPE, data: { file_name: "同名.md", mime_type: "text/markdown", byte_length: 10, tool_call_id: id } },
+  });
+  const finish = (group: string) => eventItem({ event_id: `end-${group}`, session_id: "session-1", leaf_id: "history-1", group_id: group, timestamp: 3, kind: "run_end", status });
+  const tail = [eventItem(toolEvent), publication("file-a"), eventItem({ ...toolEvent, event_id: "tool-b", tool_call_id: "call-b" }), publication("file-b"),
+    eventItem({ ...assistantEvent, blocks: [{ type: "text", text: "See [source](file.ts)" }] })];
+  const { screen, update } = await liveList(tail, { running: true });
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".pwa-message-list > :is([data-publication-id], .pwa-process-group, .pwa-message.assistant, .pwa-turn-meta)")]
+    .map(row => row.dataset.publicationId ?? row.dataset.viewportCompletion ?? (row.matches(".pwa-process-group") ? "process" : "answer"));
+  const first = document.querySelector('[data-publication-id="file-a"]');
+  expect(rows()).toEqual(["process", "file-a", "process", "file-b", "answer"]);
+  await userEvent.click(groupButton());
+  const ended = [...tail, finish("group-1")];
+  const original = ["process", "process", "answer", "file-a", "file-b", "group-1"];
+  await update(ended, { running: false });
+  expect(rows()).toEqual(original);
+  expect(groupButton().getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector('[data-publication-id="file-a"]')).toBe(first);
+  const continued = [...ended, publication("file-c", "next"), finish("next")];
+  await update(continued);
+  expect(rows()).toEqual([...original, "file-c", "next"]);
+  await screen.unmount();
+  // 历史首屏只有后半轮，补入更早页，模拟重连重投相同事件集合。
+  const history = await liveList(continued.slice(3), { isLive: false, hasEarlier: true });
+  expect(rows()).toEqual(["answer", "file-b", "group-1", "file-c", "next"]);
+  await history.update(continued, { isLive: false });
+  await history.update([...continued], { isLive: true });
+  expect(rows()).toEqual([...original, "file-c", "next"]);
+});
+
 const foldedTail = [...Array.from({ length: 29 }, (_, index) => eventItem({
   ...toolEvent, event_id: `folded-${index}`, tool_call_id: `folded-${index}`,
 })), runEndItem()];

@@ -18,6 +18,7 @@ export type TimelineViewportAnchor = {
   rowLocator: RowLocator | null;
   scrollTop: number;
   preserveScrollTopFallback: boolean;
+  beforeDeliveryMove?: { row: HTMLElement; offsetTop: number };
 };
 
 function isUsableElement(list: HTMLDivElement, element: HTMLElement): boolean {
@@ -87,6 +88,18 @@ export function captureTimelineViewportAnchor(
     }
   }
   if (!rowElement) return null;
+  // 顶端只露出一部分交付卡时，记录紧随其后的可见行。只有卡片实际跨过它才改用该行。
+  let beforeDeliveryMove: TimelineViewportAnchor["beforeDeliveryMove"];
+  if (rowElement.hasAttribute("data-publication-id")) {
+    for (let next = rowElement.nextElementSibling; next; next = next.nextElementSibling) {
+      if (!(next instanceof HTMLElement)) continue;
+      const rect = next.getBoundingClientRect();
+      if (rect.top >= listBottom) break;
+      if (!next.matches(CONTENT_ROW_SELECTOR) || next.hasAttribute("data-publication-id") || !visible(next)) continue;
+      beforeDeliveryMove = { row: next, offsetTop: rect.top - listTop };
+      break;
+    }
+  }
   const element = [...rowElement.querySelectorAll<HTMLElement>(READABLE_BLOCK_SELECTOR)].find(visible) ?? rowElement;
   return {
     list,
@@ -95,6 +108,7 @@ export function captureTimelineViewportAnchor(
     rowElement,
     rowOffsetTop: rowElement.getBoundingClientRect().top - listTop,
     rowLocator: rowLocator(rowElement, element),
+    beforeDeliveryMove,
     scrollTop: list.scrollTop,
     preserveScrollTopFallback,
   };
@@ -115,6 +129,11 @@ export function timelineAnchorDelta(list: HTMLDivElement, anchor: TimelineViewpo
 
   const sameRow = anchor.rowElement.parentElement === list && isUsableElement(list, anchor.rowElement)
     && anchor.rowElement.getAttribute("data-viewport-row") === anchor.rowLocator?.key;
+  const adjacent = anchor.beforeDeliveryMove;
+  if (sameRow && adjacent && isUsableElement(list, adjacent.row)
+    && (anchor.rowElement.compareDocumentPosition(adjacent.row) & Node.DOCUMENT_POSITION_PRECEDING)) {
+    return adjacent.row.getBoundingClientRect().top - list.getBoundingClientRect().top - adjacent.offsetTop;
+  }
   let target: HTMLElement | null = sameRow && anchor.rowElement.contains(anchor.element)
     && isUsableElement(list, anchor.element) ? anchor.element : null;
   let targetOffset = anchor.offsetTop;

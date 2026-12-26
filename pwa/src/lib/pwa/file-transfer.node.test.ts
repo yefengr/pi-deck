@@ -808,6 +808,187 @@ describe("FileTransferController", () => {
   });
 });
 
+describe("FileTransferController shared consumers", () => {
+  it.each(["view", "download"] as const)("promotes auto to %s on the same promise and notifies through the existing facade", async intent => {
+    const h = harness();
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    const changes: Array<typeof view.activeIntent> = [];
+    const unsubscribe = h.controller.subscribe(() => changes.push(view.activeIntent));
+    try {
+      const auto = view.open(descriptor(), "auto");
+      expect([view.active, view.activeKey, view.activeIntent]).toEqual([true, "publication", "auto"]);
+      await drain();
+      const preview = intent === "view" ? { kind: "text" } as const : { kind: "none" } as const;
+      // 回复已经到达、尚未按 auto 判定时接管：两种显式意图都应按新规则继续。
+      expect(h.controller.receive(h.opened(bytes.length, preview))).toBe(true);
+      expect(view.open(descriptor(), intent)).toBe(auto);
+      expect([view.active, view.activeKey, view.activeIntent]).toEqual([true, "publication", intent]);
+      expect(view.getState("publication")?.phase).toBe("opening");
+      await drain();
+      expect(h.controller.receive(h.chunk())).toBe(true);
+      await auto;
+      expect(h.frames.map(frame => frame.type)).toEqual(["file_open", "file_read", "file_close"]);
+      expect([view.active, view.activeKey, view.activeIntent]).toEqual([false, undefined, undefined]);
+      expect(changes).toEqual(["auto", intent, intent, intent, undefined]);
+    } finally { unsubscribe(); h.controller.dispose(); }
+  });
+
+  it("releases a card download without stopping the same-key view or resurrecting auto", async () => {
+    const h = harness();
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    try {
+      const pending = view.open(descriptor(), "auto");
+      expect(view.open(descriptor(), "view")).toBe(pending);
+      expect(view.open(descriptor(), "download")).toBe(pending);
+      await drain();
+      expect(h.controller.receive(h.opened())).toBe(true);
+      await drain();
+      const final = h.chunk();
+      view.cancel("publication", "card");
+      expect([view.active, view.activeIntent]).toEqual([true, "view"]);
+      expect(view.getState("publication")?.phase).toBe("reading");
+      expect(h.controller.receive(final)).toBe(true);
+      await pending;
+      expect(view.getState("publication")).toMatchObject({ phase: "ready", text: "hello" });
+      expect(h.frames.map(frame => frame.type)).toEqual(["file_open", "file_read", "file_close"]);
+
+      const promoted = view.open(descriptor("other-auto"), "auto");
+      expect(view.open(descriptor("other-auto"), "view")).toBe(promoted);
+      view.cancel("other-auto", "reader");
+      expect(view.getState("other-auto")).toMatchObject({ phase: "error", error: "cancelled" });
+      await promoted;
+      await view.open(descriptor("other-auto"), "auto");
+      expect(h.frames.filter(frame => frame.type === "file_open")).toHaveLength(1);
+    } finally { h.controller.dispose(); }
+  });
+
+  it.each([
+    ["view", "reader"], ["download", "reader"], ["download", "card"],
+  ] as const)("retry(%s) keeps a separate consumer when %s cancels a non-previewable original", async (intent, released) => {
+    const h = harness();
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    try {
+      const pending = view.open(descriptor(), "view");
+      expect(view.open(descriptor(), "download")).toBe(pending);
+      expect(view.retry!(descriptor(), intent)).toBe(pending);
+      await drain();
+      expect(h.controller.receive(h.opened(bytes.length, { kind: "none" }))).toBe(true);
+      await drain();
+      view.cancel("publication", released);
+      // 重复释放也不能删掉仍持有的另一个 download。
+      view.cancel("publication", released);
+      expect([view.active, view.activeKey, view.activeIntent]).toEqual([true, "publication", "download"]);
+      expect(h.controller.receive(h.chunk())).toBe(true);
+      await pending;
+      const result = h.controller.snapshot().files.get("publication");
+      expect(result).toMatchObject({ phase: "ready", intent: "download", current: { preview: { kind: "none" } } });
+      expect(new Uint8Array(await result!.result!.blob.arrayBuffer())).toEqual(bytes);
+      expect(h.frames.map(frame => frame.type)).toEqual(["file_open", "file_read", "file_close"]);
+    } finally { h.controller.dispose(); }
+  });
+
+  it("cancels pending binary reads back to manual when only a reader view remains", async () => {
+    const h = harness({ cacheBytes: FILE_CHUNK_BYTES + bytes.length });
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    try {
+      const pending = view.open(descriptor(), "view");
+      expect(view.open(descriptor(), "download")).toBe(pending);
+      await drain();
+      const opened = h.opened(FILE_CHUNK_BYTES + bytes.length, { kind: "none" });
+      expect(h.controller.receive(opened)).toBe(true);
+      await drain();
+      expect(h.controller.receive(h.chunk(new Uint8Array(FILE_CHUNK_BYTES), false))).toBe(true);
+      await drain();
+      expect(h.last("file_read").offset).toBe(FILE_CHUNK_BYTES);
+      expect(view.getState("publication")?.receivedBytes).toBe(FILE_CHUNK_BYTES);
+      const late = h.chunk();
+      view.cancel("publication", "card");
+      expect([view.active, view.activeKey, view.activeIntent]).toEqual([false, undefined, undefined]);
+      expect(view.getState("publication")).toMatchObject({ phase: "manual", preview: { kind: "none" }, byteLength: opened.byte_length });
+      expect(h.last("file_close").transfer_id).toBe(opened.transfer_id);
+      expect(h.controller.receive(late)).toBe(false);
+      await pending;
+      expect(h.create).not.toHaveBeenCalled();
+      expect((await h.acquire("publication", new Uint8Array(opened.byte_length), "download", { kind: "none" })).phase).toBe("ready");
+    } finally { h.controller.dispose(); }
+  });
+
+  it("treats a reference's original request as reader-owned even when its effective intent is download", async () => {
+    const h = harness();
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    const source = { reference: { event_id: "reply", block_index: 0, offset: 4 } };
+    const key = fileKey(source);
+    try {
+      const pending = view.refreshReference!(source, "view");
+      expect(view.refreshReference!(source, "download")).toBe(pending);
+      expect([view.activeKey, view.activeIntent]).toEqual([key, "download"]);
+      view.cancel(key, "card");
+      expect(view.active).toBe(true);
+      await drain();
+      const late = h.referenceOpened();
+      view.cancel(key, "reader");
+      expect(view.getState(key)).toMatchObject({ phase: "error", error: "cancelled" });
+      expect(h.controller.receive(late)).toBe(true);
+      await pending;
+      expect(h.frames.map(frame => frame.type)).toEqual(["file_reference_open", "file_close"]);
+    } finally { h.controller.dispose(); }
+  });
+
+  it("allows only ready saves during another explicit task, while a different view can switch tasks", async () => {
+    const h = harness();
+    const view = publishedFilesView(h.controller, h.controller.snapshot(), true);
+    try {
+      await h.acquire("ready");
+      const auto = view.open(descriptor("auto"), "auto");
+      const first = view.open(descriptor("first"), "download");
+      await auto;
+      expect(view.getState("auto")?.error).toBe("cancelled");
+      await drain();
+      const old = h.opened();
+      const count = h.frames.length;
+      await view.open(descriptor("ready"), "download");
+      await view.open(descriptor("blocked"), "download");
+      await view.retry!(descriptor("ready"), "download");
+      await view.open(descriptor("queued-auto"), "auto");
+      expect(view.getState("ready")?.phase).toBe("ready");
+      expect(view.getState("blocked")).toBeUndefined();
+      expect(view.getState("queued-auto")).toBeUndefined();
+      expect(view.activeKey).toBe("first");
+      expect(h.frames).toHaveLength(count);
+
+      const next = view.open(descriptor("next"), "view");
+      await first;
+      expect(view.getState("first")?.error).toBe("cancelled");
+      view.cancel("first", "card");
+      expect([view.activeKey, view.activeIntent]).toEqual(["next", "view"]);
+      expect(h.controller.receive(old)).toBe(true);
+      expect(h.last("file_close").transfer_id).toBe(old.transfer_id);
+      expect(h.controller.receive(h.opened())).toBe(true);
+      await drain();
+      expect(h.controller.receive(h.chunk())).toBe(true);
+      await next;
+      const idleAuto = view.open(descriptor("queued-auto"), "auto");
+      expect([view.activeKey, view.activeIntent]).toEqual(["queued-auto", "auto"]);
+      view.cancel();
+      await idleAuto;
+      expect(view.active).toBe(false);
+    } finally { h.controller.dispose(); }
+  });
+
+  it("reads consecutive large originals within the production budget and evicts the unpinned previous URL", async () => {
+    const h = harness();
+    const data = new Uint8Array(33 * 1024 * 1024).fill(65);
+    try {
+      const first = await h.acquire("first-large", data, "download", { kind: "none" });
+      expect(first.result?.blob.size).toBe(data.length);
+      const second = await h.acquire("second-large", data, "download", { kind: "none" });
+      expect(h.controller.snapshot().files.get("first-large")).toMatchObject({ phase: "idle", result: undefined });
+      expect(second.result).toMatchObject({ blob: expect.objectContaining({ size: data.length }), sha256: digest(data) });
+      expect(h.revoke).toHaveBeenCalledExactlyOnceWith(first.result!.url);
+    } finally { h.controller.dispose(); }
+  }, 15_000);
+});
+
 describe("FileTransferController attachment sources", () => {
   const ATTACHMENT_ID = "attachment-1";
   const attachment = (patch: Partial<AttachmentFileDescriptor> = {}): AttachmentFileDescriptor => ({

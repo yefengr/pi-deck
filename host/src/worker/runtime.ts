@@ -8,7 +8,7 @@ import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
 import { mcpCommandFactory } from './commands.js';
-import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
+import { createPublishFileTool, FILE_DELIVERY_GUIDANCE, type PublishFileToolOptions } from './files/publish-tool.js';
 import { createHeadlessTheme } from './headless-theme.js';
 import type { WorkspaceLifecycle } from './workspace-lifecycle.js';
 import { resourceLoadFailed } from './session-reload.js';
@@ -86,7 +86,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       resourceLoaderOptions: {
         ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
         appendSystemPromptOverride: (base) => [...base,
-          '在 Pi Deck 回复中提供可查看的文件时，使用 Markdown 文件链接，如 [说明](docs/guide.md)，项目内优先相对路径，含空格的路径用尖括号包裹。普通提及不调用 publish_file；仅在明确交付文件卡片或展示图片时使用。'],
+          `在 Pi Deck 回复中，${FILE_DELIVERY_GUIDANCE}引用示例：[说明](docs/guide.md)，项目内优先相对路径，含空格的路径用尖括号包裹。交付失败时如实说明，不要声称已交付。`],
         eventBus,
         extensionFactories: [
           registerDeckWorktree,

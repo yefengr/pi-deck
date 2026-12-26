@@ -7,13 +7,13 @@ import { FILE_CACHE_BYTES, FileTransferCache } from "./file-transfer-cache";
 import { FileTransferRequests, isOpenRequest } from "./file-transfer-requests";
 import { fileKey, fileOpenOperation, isAttachmentFile, validFileSource, type FileOpenOperation, type FileSource } from "./file-source";
 import {
-  FileTransferError, type FileOpenRequest, type FileOpened, type FileTransferErrorCode, type FileTransferIntent,
+  FileTransferError, type FileOpenRequest, type FileOpened, type FileTransferConsumer, type FileTransferErrorCode, type FileTransferIntent,
   type FileTransferOptions, type FileTransferRequest, type FileTransferResult, type FileTransferScope, type FileTransferSend, type FileTransferSnapshot,
   type PublishedFileState,
 } from "./file-transfer-types";
 
 export type {
-  FileOpened, FileTransferErrorCode, FileTransferIntent, FileTransferOptions, FileTransferPhase,
+  FileOpened, FileTransferConsumer, FileTransferErrorCode, FileTransferIntent, FileTransferOptions, FileTransferPhase,
   FileTransferResult, FileTransferScope, FileTransferSnapshot, PublishedFileState,
 } from "./file-transfer-types";
 
@@ -21,6 +21,8 @@ type Task = {
   descriptor: FileSource;
   key: string;
   intent: FileTransferIntent;
+  reader?: Exclude<FileTransferIntent, "auto">;
+  card: boolean;
   scope: FileTransferScope;
   storage?: OriginalScope;
   send: FileTransferSend;
@@ -122,47 +124,82 @@ export class FileTransferController {
     if (this.storage && sameTarget(this.scope, scope)) rememberUpload(this.storage, file, attachment);
   }
   receive(frame: ServerFrame): boolean { return !this.disposed && this.requests.receive(frame); }
-  cancel(): void { this.stop("cancelled"); }
-  /** 文件链接重新点击或解码失败后的明确重试，从原件重新获取。 */
-  retry(descriptor: FileSource, intent: FileTransferIntent): Promise<void> {
-    if (this.disposed || !validFileSource(descriptor)) return Promise.resolve();
+  /** 无参用于生命周期全停；单个消费者只能释放指定文件上自己持有的意图。 */
+  cancel(key?: string, consumer?: FileTransferConsumer): void {
+    const task = this.task;
+    if (!task || key !== undefined && task.key !== key) return;
+    if (!consumer) { this.stop("cancelled"); return; }
+    if (key === undefined) return;
+    if (consumer === "reader" && task.reader) task.reader = undefined;
+    else if (consumer === "card" && task.card) task.card = false;
+    else return;
+    this.reconcileIntent(task);
+  }
+
+  /** 文件链接重新点击或解码失败后的明确重试，从阅读器重新获取原件。 */
+  retry(descriptor: FileSource, intent: Exclude<FileTransferIntent, "auto">): Promise<void> {
     if (!this.scope || !this.send) return Promise.resolve();
-    this.cache.drop(fileKey(descriptor));
-    return this.open(descriptor, intent);
+    return this.start(descriptor, intent, true);
   }
 
   /** 失败在 snapshot 中呈现；Promise 在成功、manual、取消或错误时均结束，无自动重试。 */
   open(descriptor: FileSource, intent: FileTransferIntent): Promise<void> {
+    return this.start(descriptor, intent, false);
+  }
+
+  private start(descriptor: FileSource, intent: FileTransferIntent, refresh: boolean): Promise<void> {
     if (this.disposed || !validFileSource(descriptor)) return Promise.resolve();
     const key = fileKey(descriptor);
+    const identity = originalKey(descriptor);
     const existing = this.state.files.get(key);
-    if (existing && (originalKey(existing.descriptor) !== originalKey(descriptor) || (existing.phase === "ready" && "reference" in descriptor))) this.cache.drop(key);
-    else if (existing?.phase === "ready") {
+    const task = this.task;
+    const reader = intent === "view" || refresh && intent === "download" ? intent : undefined;
+    const card = !refresh && intent === "download";
+    if (task?.key === key && originalKey(task.descriptor) === identity) {
+      // 显式意图接管自动任务；同一原件共享请求和 Promise，不因重试丢掉另一消费者。
+      if (reader) task.reader = reader;
+      if (card) task.card = true;
+      if (reader || card) this.reconcileIntent(task);
+      return task.promise;
+    }
+    if (existing && originalKey(existing.descriptor) !== identity) this.cache.drop(key);
+    else if (!refresh && !("reference" in descriptor) && existing?.phase === "ready") {
       this.cache.touch(key);
-      if (this.storage) void touchOriginal(this.storage, originalKey(descriptor)).catch(() => undefined);
+      if (this.storage) void touchOriginal(this.storage, identity).catch(() => undefined);
       if (existing.intent !== intent) this.publish(key, { ...existing, intent });
       return Promise.resolve();
     }
-    if (this.task?.key === key) {
-      // 用户在小图自动核验期间点开时复用句柄，按手动预览的大小限制继续。
-      if (this.task.intent === "auto" && intent !== "auto") this.task.intent = intent;
-      return this.task.promise;
-    }
-    if (intent === "auto" && (this.task || existing?.phase === "error" || existing?.phase === "manual")) return Promise.resolve();
+    if (intent === "auto" && (task || existing?.phase === "error" || existing?.phase === "manual")) return Promise.resolve();
+    // 仅内存 ready 可在另一显式任务进行时直接保存；未就绪下载不抢占。
+    if (intent === "download" && task && task.intent !== "auto") return Promise.resolve();
+    this.cache.drop(key);
     this.stop("cancelled");
     if (!this.scope || !this.send) {
       this.publish(key, { descriptor, intent, phase: "error", receivedBytes: 0, error: "disconnected" });
       return Promise.resolve();
     }
-    const task: Task = {
+    const next: Task = {
       descriptor: "reference" in descriptor ? { reference: { ...descriptor.reference } } : { ...descriptor },
-      key, intent, scope: { ...this.scope }, storage: this.storage, send: this.send,
+      key, intent, reader, card, scope: { ...this.scope }, storage: this.storage, send: this.send,
       valid: true, generation: this.generation, received: 0, promise: Promise.resolve(),
     };
-    this.task = task;
-    task.promise = Promise.resolve().then(() => this.run(task));
-    this.publish(key, { descriptor: task.descriptor, intent, phase: "opening", receivedBytes: 0 });
-    return task.promise;
+    this.task = next;
+    next.promise = Promise.resolve().then(() => this.run(next));
+    this.publish(key, { descriptor: next.descriptor, intent, phase: "opening", receivedBytes: 0 });
+    return next.promise;
+  }
+
+  private reconcileIntent(task: Task): void {
+    const intent = task.card ? "download" : task.reader;
+    if (!intent) { this.stop("cancelled"); return; }
+    if (intent === task.intent) return;
+    task.intent = intent;
+    if (task.current && !previewAllowed(task.current, intent)) {
+      this.manual(task, task.current);
+      return;
+    }
+    const entry = this.state.files.get(task.key);
+    if (entry) this.publish(task.key, { ...entry, intent });
   }
 
   private async run(task: Task): Promise<void> {
@@ -173,8 +210,7 @@ export class FileTransferController {
         if (!this.isCurrent(task)) return;
         if (cached) {
           if (!previewAllowed(cached, task.intent)) {
-            const { file_name, mime_type, byte_length, preview } = cached;
-            this.complete(task, { ...this.taskState(task), current: { file_name, mime_type, byte_length, preview }, phase: "manual" });
+            this.manual(task, cached);
             return;
           }
           if (!this.cache.reserve(cached.byte_length)) throw new FileTransferError("no_space");
@@ -193,8 +229,7 @@ export class FileTransferController {
         throw new FileTransferError("integrity_mismatch");
       }
       if (!previewAllowed(opened, task.intent)) {
-        this.complete(task, { ...this.taskState(task), phase: "manual" });
-        this.close(task);
+        this.manual(task, opened);
         return;
       }
       if (opened.byte_length > FILE_MAX_BYTES || !this.cache.reserve(opened.byte_length)) throw new FileTransferError("no_space");
@@ -313,6 +348,13 @@ export class FileTransferController {
     this.publish(task.key, { ...this.taskState(task), phase: "error", error: code });
     this.close(task);
   }
+  private manual(task: Task, { file_name, mime_type, byte_length, preview }: NonNullable<PublishedFileState["current"]>): void {
+    this.requests.cancel("cancelled");
+    this.cache.release();
+    task.bytes = undefined;
+    this.complete(task, { ...this.taskState(task), current: { file_name, mime_type, byte_length, preview }, phase: "manual", receivedBytes: 0 });
+    this.close(task);
+  }
   private complete(task: Task, state: PublishedFileState): void {
     task.valid = false;
     this.task = undefined;
@@ -325,7 +367,9 @@ export class FileTransferController {
   private replace(id: string, entry: PublishedFileState): void {
     const files = new Map(this.state.files);
     files.set(id, entry);
-    this.state = { scopeToken: this.state.scopeToken, active: !!this.task, files };
+    const task = this.task;
+    this.state = { scopeToken: this.state.scopeToken, active: !!task, files,
+      ...(task ? { activeKey: task.key, activeIntent: task.intent } : {}) };
   }
   private publish(id: string, entry: PublishedFileState): void { this.replace(id, entry); this.notify(); }
   private notify(): void { for (const listener of this.listeners) listener(); }

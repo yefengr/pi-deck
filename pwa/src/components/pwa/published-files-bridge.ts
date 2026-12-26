@@ -11,7 +11,10 @@ export function publishedFilesView(controller: FileTransferController, _state: F
     || !("reference" in descriptor) && controller.snapshot().files.get(fileKey(descriptor))?.phase === "ready");
   return {
     get scopeToken() { return controller.snapshot().scopeToken; },
-    canFetch, get active() { return canShowNow() && controller.snapshot().active; }, onReadingChange,
+    canFetch, onReadingChange,
+    get active() { return canShowNow() && controller.snapshot().active; },
+    get activeKey() { return canShowNow() ? controller.snapshot().activeKey : undefined; },
+    get activeIntent() { return canShowNow() ? controller.snapshot().activeIntent : undefined; },
     getState: (id) => {
       const entry = canShowNow() ? controller.snapshot().files.get(id) : undefined;
       if (!entry) return undefined;
@@ -26,7 +29,7 @@ export function publishedFilesView(controller: FileTransferController, _state: F
     retry: (descriptor, intent) => canRequest() ? controller.retry(descriptor, intent) : Promise.resolve(),
     refreshReference: (source, intent) => canRequest() ? controller.retry(source, intent) : Promise.resolve(),
     touch: descriptor => { if (canOpen(descriptor)) void controller.open(descriptor, "view"); },
-    cancel: () => { if (canRequest()) controller.cancel(); },
+    cancel: (key, consumer) => { if (canRequest()) controller.cancel(key, consumer); },
     pin: (id) => { if (canShowNow()) controller.pin(id); },
     unpin: (id) => { if (canShowNow()) controller.unpin(id); },
   };

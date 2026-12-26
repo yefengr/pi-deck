@@ -7,7 +7,8 @@ import { attachmentSizeLabel } from "./attachment-cards";
 import type { PublishedFileViewState } from "./published-files-context";
 import { readerFocusable } from "./reader-shared";
 
-export function FileReferenceFeedback({ state, canFetch, onDownload, onRetry }: {
+export function FileReferenceFeedback({ state, canFetch, downloadBusy, onDownload, onRetry }: {
+  downloadBusy: boolean;
   state?: PublishedFileViewState;
   canFetch: boolean;
   onDownload: () => void;
@@ -36,7 +37,7 @@ export function FileReferenceFeedback({ state, canFetch, onDownload, onRetry }: 
   const size = state?.byteLength !== undefined && attachmentSizeLabel(state.byteLength, locale);
   if (state?.phase === "manual") return <div className="pwa-file-feedback">
     <span role="status">{t.files.noPreview}</span>
-    <Button ref={action} variant="light" disabled={!canFetch} leftSection={<Download size={16} />} onClick={event => {
+    <Button ref={action} variant="light" disabled={!canFetch || downloadBusy} leftSection={<Download size={16} />} onClick={event => {
       restoreFocus.current = event.currentTarget === document.activeElement;
       onDownload();
     }}>{t.files.downloadOriginal}</Button>
@@ -54,7 +55,7 @@ export function FileReferenceFeedback({ state, canFetch, onDownload, onRetry }: 
     : canFetch ? t.files.failed : t.files.offline;
   return <div className="pwa-file-feedback">
     <span role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</span>
-    <Button ref={action} variant="transparent" disabled={!canFetch} onClick={event => {
+    <Button ref={action} variant="transparent" disabled={!canFetch || downloadBusy} onClick={event => {
       restoreFocus.current = event.currentTarget === document.activeElement;
       onRetry();
     }}>{t.common.retry}</Button>

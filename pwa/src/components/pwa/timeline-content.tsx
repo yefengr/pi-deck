@@ -62,10 +62,11 @@ const MarkdownChunkView = memo(function MarkdownChunkView({ text, base, marks, f
   const components = useMemo<Components>(() => fileOrigin === undefined ? markdownComponents : {
     ...markdownComponents,
     a: function AssistantLink(props) {
-      if (props.href === undefined || fileReferencePath(props.href) === null) return <WebLink {...props} />;
+      const path = props.href === undefined ? null : fileReferencePath(props.href);
+      if (path === null) return <WebLink {...props} />;
       const offset = props.node?.position?.start.offset;
       const reference = fileOrigin && offset !== undefined ? { ...fileOrigin, offset: base + offset } : undefined;
-      return <FileReferenceLink reference={reference} title={props.title}>{props.children}</FileReferenceLink>;
+      return <FileReferenceLink reference={reference} imageHint={/\.(?:png|jpe?g|webp|gif)$/i.test(path)} title={props.title}>{props.children}</FileReferenceLink>;
     },
   }, [base, fileOrigin]);
   const rehypePlugins: MarkdownOptions["rehypePlugins"] = marks.length ? [[rehypeStreamReveal, { source: text, base, marks }]] : undefined;

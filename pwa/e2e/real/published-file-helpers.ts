@@ -91,14 +91,11 @@ function card(page: Page, name: string): Locator {
 }
 
 async function saveAndVerify(page: Page, fileCard: Locator, file: Fixture, outputPath: string): Promise<void> {
-  const save = fileCard.getByRole("link", { name: "Save file", exact: true });
-  if (await save.count() === 0) await fileCard.getByRole("button", { name: "Download", exact: true }).click();
-  await expect(save).toBeVisible({ timeout: 60_000 });
+  const save = fileCard.getByRole("link", { name: "Download", exact: true });
+  const fetch = fileCard.getByRole("button", { name: "Download", exact: true });
+  const [download] = await Promise.all([page.waitForEvent("download", { timeout: 60_000 }), save.or(fetch).click()]);
+  await expect(page.locator(".pwa-file-reader")).toHaveCount(0);
   await expect(save).toHaveAttribute("download", file.name);
-  // 获取完成不自动保存：独立的新手势才触发浏览器下载。
-  const downloadPromise = page.waitForEvent("download", { timeout: 30_000 });
-  await save.click();
-  const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe(file.name);
   await download.saveAs(outputPath);
   expect(await download.failure()).toBeNull();
@@ -191,7 +188,7 @@ async function verifyOwner(page: Page, files: Fixture[], testInfo: TestInfo, lab
   await card(page, "image.png").scrollIntoViewIfNeeded();
   await expect(image).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => image.evaluate(node => node instanceof HTMLImageElement && node.complete && node.naturalWidth === 2 && node.naturalHeight === 1)).toBe(true);
-  await expect(card(page, "image.png").getByRole("link", { name: "Save file", exact: true })).toBeVisible();
+  await expect(card(page, "image.png").getByRole("link", { name: "Download", exact: true })).toBeVisible();
 
   // 首次 View 点击须在异步获取后直接打开阅读器。
   await card(page, "report-中文.md").getByRole("button", { name: "View", exact: true }).click();
