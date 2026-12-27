@@ -14,7 +14,7 @@ import { SteerCorrelations } from "./steer_correlations.js";
 import { recoverToolCalls, ToolLifecycleTracker, toolPartial, toolTimelineEvent, type ToolCallDetails } from "./tool_lifecycle.js";
 import { systemTimelineEvent } from "./system_event.js";
 import { preparingCall, ToolPreparation, type PreparingCall } from "./tool_preparation.js";
-import { collectPublications } from "../files/publications.js";
+import { collectPublications, type SessionEntryParser } from "../files/publications.js";
 import type { ToolRef } from "@pi-air/protocol/session";
 import { previewContent, toolDetailStore } from "./tool_detail_store.js";
 import { sessionToolDetails, type DetailResult } from "./tool_detail_source.js";
@@ -121,7 +121,7 @@ export class TimelineRuntime {
   private readonly onPartial?: (partial: TimelinePartial, correlation: Correlation) => void;
   private readonly prepareStarted?: TimelineRuntimeOptions["prepareStarted"];
 
-  constructor(options: TimelineRuntimeOptions = {}) {
+  constructor(private readonly parseSessionEntries: SessionEntryParser, options: TimelineRuntimeOptions = {}) {
     this.onStarted = options.onStarted;
     this.prepareStarted = options.prepareStarted;
     this.onPartial = options.onPartial;
@@ -369,9 +369,13 @@ export class TimelineRuntime {
     });
   }
 
+  confirmedPublications(manager: SessionManager) {
+    return collectPublications(manager, this.parseSessionEntries);
+  }
+
   private deferConfirmedFiles(manager: SessionManager): void {
     const published = new Set(this.publications.events().map((event) => event.event_id));
-    for (const id of collectPublications(manager).keys()) {
+    for (const id of this.confirmedPublications(manager).keys()) {
       if (!published.has(id)) this.publishWhenVisible(manager, id, { origin: "unknown", delivery: "unknown" });
     }
   }
@@ -394,7 +398,7 @@ export class TimelineRuntime {
     const cutoff = this.publicationCutoff(branch, visible);
     if (cutoff < 0) return events;
     const before = new Set(branch.slice(0, cutoff).map((entry) => entry.id));
-    const files = collectPublications(manager);
+    const files = this.confirmedPublications(manager);
     return events.filter((event) => files.has(event.event_id)
       ? files.get(event.event_id)!.branchPosition < cutoff
       : before.has(event.event_id));
@@ -522,7 +526,7 @@ export class TimelineRuntime {
     const branch = sessionManager.getBranch();
     const legacyGroup = `legacy:${sessionManager.getSessionId()}`;
     const recoveryTools = recoverToolCalls(branch, this.sessionCwd(sessionManager));
-    const files = collectPublications(sessionManager);
+    const files = this.confirmedPublications(sessionManager);
     const positions = new Map(branch.map((entry, index) => [entry.id, index]));
     const { messages: attachmentMessages, hidden } = collectBranchAttachments(branch, positions);
     const matched = new Set<string>();

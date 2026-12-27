@@ -3,7 +3,30 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { resolveFileReference } from '../dist/worker/files/reference.js';
+import { assertPublicSource, resolveFileReference } from '../dist/worker/files/reference.js';
+
+test('自定义目录也必须保护新旧默认目录和备份，不误拒项目内同名文件', t => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'air-private-'));
+  const previous = process.env.HOME;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  });
+  process.env.HOME = home;
+  const roots = { agentDir: join(home, 'custom-agent'), dataRoot: join(home, 'custom-data') };
+  for (const dir of ['.pi/agent', '.pi-air/agent', 'custom-agent']) {
+    for (const file of ['auth.json', 'settings.json', 'models.json', 'provider-manager.json']) {
+      assert.throws(() => assertPublicSource(join(home, dir, file), roots), { code: 'permission_denied' });
+    }
+  }
+  for (const dir of ['.pi-deck', '.pi-air/host', 'custom-data']) {
+    for (const file of ['identity.json', 'state.json', 'settings.json', 'worker-env.json', 'state.before-apfs-42.json', 'state.rebind-uuid.json']) {
+      assert.throws(() => assertPublicSource(join(home, dir, file), roots), { code: 'permission_denied' });
+    }
+  }
+  assert.doesNotThrow(() => assertPublicSource(join(home, 'project', 'settings.json'), roots));
+});
 
 function resolver(cwd, text) {
   const event = { event_id: 'assistant', kind: 'assistant', blocks: [{ type: 'thinking', text }, { type: 'text', text }] };

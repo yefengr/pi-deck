@@ -8,7 +8,7 @@ const WINDOWS_DEVICE_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|C
 
 /** 上传写入与原件取回共用的默认根目录；集成层应传入已校验的显式 Host data-root/attachments。 */
 export function defaultAttachmentRoot(): string {
-  return join(homedir(), ".pi-air", "attachments");
+  return join(process.env.PI_AIR_HOME ?? join(homedir(), ".pi-air"), "host", "attachments");
 }
 
 export function localDateDirectory(date: Date): string {

@@ -7,13 +7,13 @@ import { createInterface } from 'node:readline';
 import { readConfig } from './deploy-self-hosted-config.mjs';
 import { checkMain, parallel, run } from './release-pr.mjs';
 
-function configFor(environment) {
-  const path = `deploy.${environment}.env`;
+export function configFor(environment) {
+  const path = `deploy.air.${environment}.env`;
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (!file?.isFile() || file.uid !== process.getuid() || (file.mode & 0o777) !== 0o600) {
     throw new Error(`请准备自有的 0600 ${path}。`);
   }
-  const config = readConfig(path);
+  const config = readConfig(path, environment);
   if (!config.PWA_URL || !config.RELAY_URL || Number(config.KEEP_IMAGE_VERSIONS) < 2) {
     throw new Error(`${path} 必须配置公网地址并至少保留两个版本。`);
   }
@@ -31,7 +31,7 @@ export function releaseTargets(mode) {
   return { production, staging };
 }
 
-async function buildImage(service, target, { cwd, scratch, sha }) {
+export async function buildImage(service, target, { cwd, scratch, sha }) {
   const arch = await run('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
     `${target.DEPLOY_USER}@${target.DEPLOY_SSH}`, 'uname -m']);
   const platform = new Map([['x86_64', 'linux/amd64'], ['arm64', 'linux/arm64'], ['aarch64', 'linux/arm64']]).get(arch);

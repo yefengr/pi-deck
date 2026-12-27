@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
 import { decodeControlEvent } from '@pi-air/protocol/control';
 import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { WorkerConversation } from '../dist/worker/conversation.js';
@@ -94,20 +94,20 @@ const assistantForMarker = () => ({
 test('marker 后只有透明模型设置时，后续可见事件仍要等原生消息', () => {
   const manager = SessionManager.inMemory(process.cwd());
   const published = [];
-  const timeline = new TimelineRuntime({ onPublished: (event) => published.push(event) });
+  const timeline = new TimelineRuntime(parseSessionEntries, { onPublished: (event) => published.push(event) });
   const assistant = assistantForMarker();
   const started = timeline.onMessageStart(assistant, manager);
   manager.appendModelChange('fixture', 'fixture-model');
   const laterId = timeline.appendDeferredCustom(manager, ATTACHMENT_METADATA_TYPE, linearAttachmentMetadata);
   timeline.onMessageEnd(assistant, manager);
   timeline.onTurnEnd(manager);
-  assert.deepEqual(new TimelineRuntime().recover(manager).map(({ event_id }) => event_id), [laterId]);
+  assert.deepEqual(new TimelineRuntime(parseSessionEntries).recover(manager).map(({ event_id }) => event_id), [laterId]);
   assert.deepEqual(published, []);
 
   manager.appendMessage(assistant);
   timeline.onTurnEnd(manager);
   assert.deepEqual(published.map(({ event_id }) => event_id), [laterId, started.eventId]);
-  assert.deepEqual(published, new TimelineRuntime().recover(manager));
+  assert.deepEqual(published, new TimelineRuntime(parseSessionEntries).recover(manager));
 });
 
 test('透明模型设置不会绕过真正的 marker 边界', async (t) => {
@@ -121,7 +121,7 @@ test('透明模型设置不会绕过真正的 marker 边界', async (t) => {
     await t.test(label, () => {
       const manager = SessionManager.inMemory(process.cwd());
       const published = [];
-      const timeline = new TimelineRuntime({ onPublished: (event) => published.push(event) });
+      const timeline = new TimelineRuntime(parseSessionEntries, { onPublished: (event) => published.push(event) });
       const assistant = assistantForMarker();
       const started = timeline.onMessageStart(assistant, manager);
       manager.appendModelChange('fixture', 'fixture-model');
@@ -133,7 +133,7 @@ test('透明模型设置不会绕过真正的 marker 边界', async (t) => {
 
       const nativeId = manager.appendMessage(assistant);
       timeline.onTurnEnd(manager);
-      const recovered = new TimelineRuntime().recover(manager);
+      const recovered = new TimelineRuntime(parseSessionEntries).recover(manager);
       assert.equal(recovered.find(({ kind }) => kind === 'assistant')?.event_id, nativeId);
       assert.equal(recovered.some(({ event_id }) => event_id === started.eventId), false);
       assert.deepEqual(published.map(({ event_id }) => event_id), [laterId]);
@@ -144,7 +144,7 @@ test('透明模型设置不会绕过真正的 marker 边界', async (t) => {
 test('Worker 会话集成：空叶 ready 后异步追加附件记录，旧空叶 sync 不 reset', async (t) => {
   const manager = SessionManager.inMemory(process.cwd());
   const slot = { session_id: manager.getSessionId() };
-  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id });
+  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id }, parseSessionEntries);
   t.after(() => conversation.dispose());
   const history = [];
   const handle = (frame) => conversation.handle(frame, 'owner', async (outgoing) => { history.push(outgoing); return true; });
@@ -169,7 +169,7 @@ test('仅含第三方 custom 的会话没有时间线事件，异步推进叶后
   const startLeaf = manager.appendCustomEntry('provider-manager.selection', { provider: 'fixture' });
   const slot = { session_id: manager.getSessionId() };
   const pushes = [];
-  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id }, undefined,
+  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id }, parseSessionEntries, undefined,
     async (_owner, frame) => { pushes.push(frame); return true; });
   t.after(() => conversation.dispose());
   const history = [];
@@ -670,7 +670,7 @@ test('手动压缩未获回合许可时不调用 SDK，并返回关联取消终�
   const pushed = [];
   let sdkCalled = false;
   const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id, compact: async () => { sdkCalled = true; } },
-    undefined, async (owner, frame) => { pushed.push({ owner, frame }); return true; }, undefined, async () => false);
+    parseSessionEntries, undefined, async (owner, frame) => { pushed.push({ owner, frame }); return true; }, undefined, async () => false);
   t.after(() => conversation.dispose());
   const handle = (frame) => conversation.handle(frame, 'owner', async () => true);
   const ready = await handle(sessionFrame(slot, 'session_hello', { tool_details: 1 }));
@@ -713,7 +713,7 @@ test('过期的 Worker channel 明确拒绝旧请求，重新握手可恢复', a
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const manager = SessionManager.inMemory(process.cwd());
   const slot = { session_id: manager.getSessionId() };
-  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id });
+  const conversation = new WorkerConversation({ sessionManager: manager, sessionId: slot.session_id }, parseSessionEntries);
   t.after(() => conversation.dispose());
   const hello = sessionFrame(slot, 'session_hello', { tool_details: 1 });
   const handle = (frame) => conversation.handle(frame, 'owner', async () => true);

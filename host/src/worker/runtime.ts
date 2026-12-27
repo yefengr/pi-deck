@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, EventBus, ExtensionError, ExtensionUIContext, InputSource, SessionManager } from '@earendil-works/pi-coding-agent';
 import { thinkingLevelSchema } from '@pi-air/protocol/session';
-import { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
+import type { createManagedProvider } from '@yefengr/pi-provider-manager/managed';
 import { registerAirWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
@@ -78,6 +78,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       configureModelProxy(settingsManager.getGlobalSettings().httpProxy);
       proxyInitialized = true;
     }
+    const { createManagedProvider } = await import('@yefengr/pi-provider-manager/managed');
     const manager=createManagedProvider(agentDir,sessionManager===fresh?init.providerSelection:undefined);
     const eventBus = hooks.workspace.bus(sdk, nextId);
     const services = await sdk.createAgentSessionServices({

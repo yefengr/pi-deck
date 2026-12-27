@@ -15,11 +15,11 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
                                                                           v
                                               macOS Host Daemon (CLI / LaunchAgent / ACL / 租约)
                                                    |                  |
-                                            私有本地 socket      受管子进程 IPC (有界背压)
+                                            私有 air.sock        受管子进程 IPC (有界背压)
                                                    |                  |
                                               pi-air CLI       Pi SDK 1.10.0 Worker (每槽位独立)
                                                                       |
-                                                                Pi 原生会话文件 (~/.pi/agent)
+                                                                Pi 原生会话文件 (~/.pi-air/agent/sessions)
 ```
 
 ---
@@ -30,10 +30,16 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 | --- | --- | --- |
 | `packages/protocol/` | `@pi-air/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v3 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
 | `relay/` | `@pi-air/relay` | Ed25519 challenge-response 认证、Host 设备快照与在线端点发现、按 `purpose/target` 透明路由 `ct`、逐连接 credit 背压与端点公平调度。不解码、不记录、不持久化会话内容。 |
-| `host/` | `@yefengr/pi-air` | 本地设备身份与状态持久层（`~/.pi-air`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.10.0 Worker 进程。 |
+| `host/` | `@yefengr/pi-air` | 本地设备身份与状态持久层（`~/.pi-air/host/`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.10.0 Worker 进程。 |
 | `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对与管理、跨电脑会话导航与显式目标选择、隔离的本地 IndexedDB（`pi-air`）历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
 
 ---
+
+### 本机数据与启动环境
+
+`~/.pi-air/` 是 `0700` 的产品根；`host/`（Store）、`agent/`（Pi 用户配置及原生会话）、`worktrees/` 并列。CLI 从 `PI_AIR_HOME` 派生默认目录，显式覆盖 Store 与 agent 时必须成对；工作树取 agent 父目录下的 `worktrees/`。三者的原始与规范路径不得重叠，也不使用旧 Pi Deck 或终端 Pi 目录作为配置来源。正式 LaunchAgent 的 `com.pi-air.host` label 固定到系统账户 HOME 下的默认目录；测试服务必须指定独立 label 与两个路径。用法见 [Host 目录与隔离](../host/README.md#目录与隔离)。
+
+CLI 在加载 Pi SDK 和依赖它的扩展前绑定 Air 的 `PI_CODING_AGENT_DIR`；会话 Worker、冷查询与额度线程使用同一 agent 目录。会话目录和 SDK 装配不依赖继承的路径覆盖，`PI_AIR_DATA_ROOT` 和附件根从实际 Store 派生。本机扩展管理在打开 Store 或 socket 前分发给锁定版 SDK，只允许操作 Air 的个人资源。会话仍按授权与 Pi 原生路径加载项目资源、通用扩展和共享技能，不把第三方扩展视为受沙箱保护。
 
 ## 3. 核心数据流与生命周期
 
@@ -47,7 +53,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ### 3.2 受管 Worker 与原生会话租约
 
-1. 每个受管槽位（`slot_id`）对应一个独立的 Node 子进程 Worker，装配 Pi SDK `1.10.0`（`createAgentSessionRuntime` + `createAgentSessionServices`），共享终端 Pi 的 `~/.pi/agent` 配置与原生会话目录。
+1. 每个受管槽位（`slot_id`）对应一个独立的 Node 子进程 Worker，装配 Pi SDK `1.10.0`（`createAgentSessionRuntime` + `createAgentSessionServices`），使用同一套 Air 的 `agent/` 配置及原生会话目录，不与终端 Pi 或旧 Pi Deck 共用。
 2. **原生文件租约**：Worker 规划原生路径后须经 Daemon 授予租约才允许读写。新会话首发通过 `start_slot` 分配独立槽位、原生会话和 Worker；停止和恢复保留原槽位与会话身份。其他扩展的受管工作区迁移仍可在原槽位切换文件，须按 §3.2.2 复核身份并重绑租约。
 3. **退出与重启**：空闲回收、工作树交接、本机运维停止与 Host 正常停机共用有界正常退出流程和失败诊断（[清理窗口](../host/README.md#host-重启后会恢复什么)），须确认 SDK `dispose()`、子进程退出和进程组清空；调用端与 macOS 服务的等待覆盖清理及最终结算。Host 启动后先结算上一代实例，再发布设备快照。异常退出只对有匹配运行代证据的已上线实例核验：可信系统启动标识变化，或同一启动代对受管进程组作信号 `0` 探测并明确返回 `ESRCH`，才确认旧组消失。未完成启动、未结算租约或无法确认退出时保持 `unknown`，不接管、不向旧组发终止信号。
    - Host 私有槽位以 `lastOwnerId` 记录曾成功上线及来源，另记本代进程组；新文件在首次消息落盘后核验租用路径并补记身份。本机显式停止、空闲回收与提前交接都写停止标记，重新启动成功才清除。撤权不删除上线证据，来源身份不是恢复凭据。
@@ -123,6 +129,8 @@ PWA 另存两类展示值：正式会话只读自己的 `sessions` 快照；新�
 
 ### 3.5 PWA 本地状态
 
+Pi Air 使用独立的站点 origin、`pi-air` IndexedDB、`pi-air-*` 浏览器键与 Serwist 缓存标识，不读取、导入或清理 Pi Deck 的浏览器数据。以下缓存与 schema 升级都限于当前应用的数据。
+
 **草稿**：正式会话的正文、阅读位置、草稿、本地附件和完成提醒按配对、电脑、槽位和原生会话隔离，不依赖 Worker 运行代。上传租约与在途投递仍受原运行代及通道限制；换代不补发，只有用户重试才重新上传本地原件。窗口之间不实时同步输入。同一浏览器、同一会话只保存最后一次实际编辑的文字；延迟写入或发送收尾不能覆盖较新编辑或复活清空的文字。附件与尚未回填的撤回内容只在操作页面临时保留，详见 [DESIGN](DESIGN.md#组件规则)。
 
 **模型错误与完成提醒。** Host 对实时消息和原生历史使用同一[错误投影](../host/src/worker/timeline/provider-error.ts)，只传已知安全的原语言片段和可核实的诊断字段。PWA 阅读器与复制共用纯文本；IndexedDB v17 分批移除旧错误原文并从正式事件重建预览，保留事件身份、正常历史和配对。旧错误在重新取得安全详情前只显示通用提示。
@@ -147,7 +155,7 @@ PWA 另存两类展示值：正式会话只读自己的 `sessions` 快照；新�
 
 #### 会话文件链接
 
-受管 Worker 在 Pi 原有提示词后追加文件交付约定：需要交给用户的独立成果由 Agent 主动逐件调用 `publish_file`，普通项目改动或正文引用使用 Markdown 链接。只有经当前分支成功工具结果确认的发布记录才生成卡片，PWA 在同组 `run_end` 后将卡片归集到回复下方，不改变原始事件顺序。PWA 在正式助手正文中复用 Markdown 链接的原文位置，点击才通过[会话只读资源](reference/protocol-v3.md#会话只读资源)提交事件、块与偏移。Daemon 从当前分支投影核对链接，按原生会话工作目录解析相对路径，允许项目外普通文件；不接受浏览器自报路径。已知的受管凭据和私钥位置不作为文件交付入口，不对普通文件内容做秘密扫描。
+受管 Worker 在 Pi 原有提示词后追加文件交付约定：需要交给用户的独立成果由 Agent 主动逐件调用 `publish_file`，普通项目改动或正文引用使用 Markdown 链接。只有经当前分支成功工具结果确认的发布记录才生成卡片，PWA 在同组 `run_end` 后将卡片归集到回复下方，不改变原始事件顺序。PWA 在正式助手正文中复用 Markdown 链接的原文位置，点击才通过[会话只读资源](reference/protocol-v3.md#会话只读资源)提交事件、块与偏移。Daemon 从当前分支投影核对链接，按原生会话工作目录解析相对路径，允许项目外普通文件；不接受浏览器自报路径。文件请求路径和规范路径都拒绝已知的 Air 当前／默认私有配置、凭据和私钥位置，以及终端 Pi 与旧 Pi Deck 的敏感路径；不对普通文件内容做秘密扫描。
 
 引用只在本次打开时解析，复用原有文件句柄、磁盘身份检查、分块传输和失效清理。每次点击立即打开阅读器并重新核权。Daemon 在安全打开并核验后对 `dev/ino/mode/size/mtimeNs/ctimeNs` 生成不透明版本标识，不额外通读文件。只有同一引用、同一版本且通过本地完整性复验时才免分块并关闭本次句柄；版本变化则重新获取，核权失败不显示旧内容。加载、失败重试和手动下载都在阅读器内完成，收到真实元数据后按类型展示文本、图片或 MP4，不改写会话正文。关闭只取消该引用尚未完成的读取。链接不触发预取、自动唤醒或原生会话写入。
 

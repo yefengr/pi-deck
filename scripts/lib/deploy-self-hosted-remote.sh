@@ -12,6 +12,16 @@ lock=$root/.deploy-lock
 job=$lock/$job_name
 state=$root/.env
 
+check_directory() (
+    # 检查已存在的父目录，避免通过符号链接在 Deck 目录中创建 Air 状态和锁。
+    local ancestor=$root physical
+    [[ $root == /* && $root != / ]] || return 1
+    while [[ ! -e $ancestor && ! -L $ancestor ]]; do ancestor=${ancestor%/*}; ancestor=${ancestor:-/}; done
+    physical=$(cd -- "$ancestor" && pwd -P) || return 1
+    shopt -s nocasematch
+    [[ ! $root =~ /pi-deck(-[^/]*)?(/|$) && ! $physical =~ /pi-deck(-[^/]*)?(/|$) ]]
+)
+
 prepare() {
     mkdir -p -- "$root"
     mkdir -- "$lock" || return 1
@@ -33,9 +43,16 @@ configure() {
         production) project=pi-air ;;
         *) return 1 ;;
     esac
+    local image_id='^sha256:[0-9a-f]{64}$'
     services=()
-    if [[ $relay_id != - ]]; then services+=(relay); fi
-    if [[ $pwa_id != - ]]; then services+=(pwa); fi
+    if [[ $relay_id != - ]]; then
+        [[ $relay_id =~ $image_id ]] || return 1
+        services+=(relay)
+    fi
+    if [[ $pwa_id != - ]]; then
+        [[ $pwa_id =~ $image_id ]] || return 1
+        services+=(pwa)
+    fi
     [[ ${#services[@]} -gt 0 ]]
 }
 
@@ -43,16 +60,23 @@ repo_for() { printf '%s/pi-air-%s-%s' "$namespace" "$1" "$environment"; }
 
 preserve_state() {
     local key value previous_env= previous_namespace= previous_relay= previous_pwa= previous_url=
-    [[ ! -L $state && ! -L $root/docker-compose.yml && ! -d $root/docker-compose.yml ]] || return 1
+    local compose_file=$root/docker-compose.yml history existing project_line
+    [[ ! -L $state && ! -L $compose_file ]] || return 1
+    for history in "$root/.relay-versions" "$root/.pwa-versions"; do
+        [[ ! -L $history && ( ! -e $history || -f $history ) ]] || return 1
+    done
     if [[ ! -e $state ]]; then
-        # 新目录可以预建，但不能覆盖未被脚本认领的 Compose 项目。
-        [[ ! -e $root/docker-compose.yml ]] || return 1
-        local existing
-        existing=$(docker container ls -aq --filter "label=com.docker.compose.project=$project")
+        # 首次切换必须有两张已固定 ID 的候选镜像，且不能认领残留状态或容器。
+        [[ $relay_id != - && $pwa_id != - && ! -e $compose_file &&
+           ! -e $root/.relay-versions && ! -e $root/.pwa-versions ]] || return 1
+        existing=$(docker container ls -aq --filter "label=com.docker.compose.project=$project") || return 1
+        [[ -z $existing ]] || return 1
+        existing=$(docker container ls -aq --filter "name=^/$project-(relay|pwa)$") || return 1
         [[ -z $existing ]]
         return
     fi
-    [[ -f $state ]] || return 1
+    [[ -f $state && -f $compose_file ]] || return 1
+    IFS= read -r project_line < "$compose_file" && [[ $project_line == "name: $project" ]] || return 1
     while IFS='=' read -r key value; do
         case $key in
             DEPLOY_ENVIRONMENT) previous_env=$value ;;
@@ -99,13 +123,13 @@ apply() {
     configure "$1" "$2" "$3" "$4" "$6" "$7"
     local default_relay=$5 service status
     preserve_state
+    # 先装载并核对候选 ID，再写配置；预装载和激活持有同一把锁，激活会重新检查。
+    if [[ $relay_id != - ]]; then load_image relay "$relay_version" "$relay_id"; fi
+    if [[ $pwa_id != - ]]; then load_image pwa "$pwa_version" "$pwa_id"; fi
     printf 'DEPLOY_ENVIRONMENT=%s\nIMAGE_NAMESPACE=%s\nRELAY_VERSION=%s\nPWA_VERSION=%s\nPI_AIR_DEFAULT_RELAY_URL=%s\n' \
         "$environment" "$namespace" "$relay_version" "$pwa_version" "$default_relay" > "$job/.env"
     chmod 600 "$job/.env"
     (compose "$job/.env" "$job/docker-compose.yml" config --quiet)
-    if [[ $relay_id != - ]]; then load_image relay "$relay_version" "$relay_id"; fi
-    if [[ $pwa_id != - ]]; then load_image pwa "$pwa_version" "$pwa_id"; fi
-    # 在持有同一把锁时先装载，失败不会碰运行中的服务；切换前再次确认镜像 ID。
     if [[ $action == preload ]]; then return 0; fi
     # 发布值是期望状态；保留本次配置可重新执行，避免容器已重建却继续沿用旧配置。
     mv -f -- "$job/docker-compose.yml" "$root/docker-compose.yml"
@@ -168,6 +192,8 @@ finish() {
     fi
 }
 
+check_directory
+[[ ! -L $lock && ! -L $job ]] || exit 1
 case $action in
     prepare) prepare ;;
     cleanup) cleanup ;;

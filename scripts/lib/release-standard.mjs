@@ -31,7 +31,7 @@ async function checkRelay(config) {
 const assets = html => Array.from(html.toString().matchAll(/(?:src|href)="(\/assets\/[\w.-]+\.(?:js|css))"/g), m => m[1]).sort();
 const hash = data => createHash('sha256').update(data).digest('hex');
 
-async function readAssets({ pwaId, scratch }) {
+export async function readAssets({ pwaId, scratch }) {
   const dir = join(scratch, 'static');
   const id = await run('docker', ['create', '--pull=never', pwaId]);
   try {

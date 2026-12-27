@@ -18,6 +18,7 @@ export default (pi) => {
   pi.on('session_start', () => {
     writeFileSync(join(process.env.PI_CODING_AGENT_DIR, 'worker-check.json'), JSON.stringify({ pid: process.pid,
       controlledPath: process.env.PATH === ${JSON.stringify(expectedPath)}, isolatedHome: homedir() === process.env.PI_AIR_DATA_ROOT,
+      dataRoot: process.env.PI_AIR_DATA_ROOT, agentDir: process.env.PI_CODING_AGENT_DIR, attachmentRoot: process.env.PI_AIR_ATTACHMENT_ROOT,
     }), { mode: 0o600 });
   });
   pi.on('session_shutdown', async () => {
@@ -70,6 +71,9 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     assert.equal(spawnSync('/usr/bin/plutil', ['-lint', plist], { stdio: 'ignore' }).status, 0);
     const installed = readFileSync(plist, 'utf8');
     assert.match(installed, /<key>ExitTimeOut<\/key>\s*<integer>70<\/integer>/);
+    assert.ok(installed.includes(`<string>HOME=${f.root}</string>`));
+    assert.ok(installed.includes(`<string>--data-dir</string>\n    <string>${f.root}</string>`));
+    assert.ok(installed.includes(`<string>--agent-dir</string>\n    <string>${f.agentDir}</string>`));
     writeFileSync(plist, installed.replace('<integer>70</integer>', '<integer>20</integer>'));
     assert.equal((await service('status')).installed, true);
     await service('install', '--relay', `ws://127.0.0.1:${f.server.port}`, '--worker-env', path);
@@ -90,6 +94,10 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
     assert.ok(Number.isInteger(worker.pid) && !pidGone(worker.pid));
     assert.equal(worker.controlledPath, true);
     assert.equal(worker.isolatedHome, true);
+    assert.equal(worker.dataRoot, f.root);
+    assert.equal(worker.agentDir, f.agentDir);
+    assert.equal(worker.attachmentRoot, join(f.root, 'attachments'));
+    assert.equal(existsSync(join(f.root, '.pi-air')), false);
 
     await stopAndCheck(service, [boot.pid, worker.pid]);
     assert.equal(readFileSync(join(f.agentDir, 'slow-stop'), 'utf8'), 'completed');

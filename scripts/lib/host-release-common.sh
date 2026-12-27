@@ -24,7 +24,7 @@ read_host_version() {
 host_registry_status() {
   local status output=${2:-/dev/null}
   status=$(curl --disable --silent --show-error --connect-timeout 10 --max-time 30 \
-    --header 'Cache-Control: no-cache' --output "$output" --write-out '%{http_code}' "$HOST_REGISTRY/@yefengr%2fpi-air/$1") \
+    --header 'Cache-Control: no-cache' --output "$output" --write-out '%{http_code}' "$HOST_REGISTRY/${HOST_PACKAGE/\//%2f}/$1") \
     || release_error '查询 npm registry 失败。'
   case "$status" in
     200|404) printf '%s\n' "$status" ;;

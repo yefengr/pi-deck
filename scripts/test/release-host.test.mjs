@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, realpath, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, realpath, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -27,9 +27,13 @@ async function packageAt(pkg, version) {
 async function fixture(t, { loaded = true } = {}) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'release-host-test-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const root = join(home, '.pi-air');
-  const agent = join(home, '.pi', 'agent');
+  const productRoot = join(home, '.pi-air');
+  const root = join(productRoot, 'host');
+  const agent = join(productRoot, 'agent');
+  const worktrees = join(productRoot, 'worktrees');
   const sessions = join(agent, 'sessions');
+  const oldRoot = join(home, '.pi-deck');
+  const terminalAgent = join(home, '.pi', 'agent');
   const plist = join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
   const prefix = join(home, '.nvm', 'versions', 'node', 'v24.22.3');
   const node = join(prefix, 'bin', 'node');
@@ -46,7 +50,15 @@ async function fixture(t, { loaded = true } = {}) {
     format: 1, deviceId: 'test-identity', aclRevision: 2, owners: [{ publicKey: 'test-owner' }], projects: [], operations: [],
     slots: [{ slot_id: 'a', session_id: 'b', state: 'stopped', stopRequested: true }],
   };
-  for (const dir of [dirname(node), dirname(npmScript), dirname(plist), root, sessions]) await mkdir(dir, { recursive: true });
+  await mkdir(productRoot, { mode: 0o700 });
+  for (const dir of [dirname(node), dirname(npmScript), dirname(plist), root, sessions, worktrees, oldRoot, terminalAgent]) {
+    await mkdir(dir, { recursive: true });
+  }
+  await writeFile(join(agent, 'auth.json'), 'fake Air credentials', { mode: 0o600 });
+  await writeFile(join(agent, 'provider-manager.json'), 'fake Air provider settings', { mode: 0o600 });
+  await writeFile(join(oldRoot, 'legacy.json'), 'fake Deck marker');
+  await writeFile(join(terminalAgent, 'auth.json'), 'fake Pi credentials');
+  await writeFile(join(worktrees, 'worktree.txt'), 'fake worktree marker');
   await packageAt(pkg, OLD);
   await writeFile(node, 'fake Node, never executed');
   await writeFile(npmScript, 'fake npm, never executed');
@@ -61,7 +73,8 @@ async function fixture(t, { loaded = true } = {}) {
   await writeFile(original, 'original session content');
   if (loaded) await writeFile(socket, 'fixture socket marker');
   const f = {
-    home, path, state, root, socket, plist, plistArgs, loaded, node, npm, archive,
+    home, path, state, root, productRoot, agent, worktrees, sessions, oldRoot, terminalAgent, socket, plist, plistArgs,
+    loaded, node, npm, archive,
     nowPid: loaded ? PID : undefined, ownerRunning: false, extraProcesses: [], calls: [],
     onPrepare: async () => {}, onStop: async () => {}, onCopy: async () => {}, onInstall: async () => {}, onStart: async () => {},
     candidateVersion: VERSION, doctor: DOCTOR, relayOnline: true,
@@ -74,7 +87,7 @@ async function fixture(t, { loaded = true } = {}) {
     },
   };
   f.runtime = {
-    platform: 'darwin', uid: 1000, home: () => home, pid: 42,
+    platform: 'darwin', uid: process.getuid(), home: () => home, pid: 42,
     env: { HOME: home, PATH: '/untrusted/workspace/node_modules/.bin' },
     sleep: async () => {}, exists: (pid) => f.ownerRunning || pid === f.nowPid,
     async run(file, args, options) {
@@ -171,40 +184,87 @@ for (const loaded of [true, false]) {
       assert.equal(f.loaded, false);
       assert.equal(await f.version(), VERSION);
     });
-    assert.deepEqual(f.calls, ['prepare', ...(loaded ? ['stop'] : []), 'backup:.pi-air', `backup:${LABEL}.plist`, 'backup:sessions', 'install', 'activate', `start:${VERSION}`]);
+    assert.deepEqual(f.calls, ['prepare', ...(loaded ? ['stop'] : []), 'backup:host', `backup:${LABEL}.plist`, 'backup:sessions',
+      'backup:auth.json', 'backup:provider-manager.json', 'install', 'activate', `start:${VERSION}`]);
     const backup = await f.backup();
     assert.equal(await readFile(f.plist, 'utf8'), NEW_PLIST);
     assert.equal(await readFile(join(backup, `${LABEL}.plist`), 'utf8'), OLD_PLIST);
     assert.equal(await readFile(join(backup, 'sessions', 'original.jsonl'), 'utf8'), 'original session content');
     assert.equal(await readFile(join(backup, 'host', 'state.json'), 'utf8'), JSON.stringify(f.state));
     assert.equal(JSON.parse(await readFile(join(backup, 'package', 'package.json'), 'utf8')).version, OLD);
+    assert.equal((await lstat(backup)).mode & 0o777, 0o700);
+    assert.equal((await lstat(join(backup, 'agent'))).mode & 0o777, 0o700);
+    assert.equal(await readFile(join(backup, 'agent', 'auth.json'), 'utf8'), 'fake Air credentials');
+    assert.equal(await readFile(join(backup, 'agent', 'provider-manager.json'), 'utf8'), 'fake Air provider settings');
+    assert.equal(await readFile(join(f.terminalAgent, 'auth.json'), 'utf8'), 'fake Pi credentials');
+    assert.equal(await readFile(join(f.oldRoot, 'legacy.json'), 'utf8'), 'fake Deck marker');
+    assert.equal(await readFile(join(f.worktrees, 'worktree.txt'), 'utf8'), 'fake worktree marker');
+    assert.deepEqual((await readdir(backup)).sort(), [`${LABEL}.plist`, 'agent', 'host', 'package', 'sessions'].sort());
   });
 }
 
 for (const [name, change, reason] of [
-  ['在线 Worker 即使 ready', async (f) => { f.state.slots[0].state = 'ready'; }, /零在线 Worker/],
-  ['unknown', async (f) => { f.state.slots[0].state = 'unknown'; }, /未知写入者/],
-  ['未结算请求', async (f) => { f.state.operations.push({ status: 'intent' }); }, /未结算/],
-  ['工作树迁移', async (f) => { f.state.slots[0].workspaceLease = {}; }, /未结算/],
+  ['在线 Worker 即使 ready', async (f) => { f.state.slots[0].state = 'ready'; await f.save(); }, /零在线 Worker/],
+  ['unknown', async (f) => { f.state.slots[0].state = 'unknown'; await f.save(); }, /未知写入者/],
+  ['未结算请求', async (f) => { f.state.operations.push({ status: 'intent' }); await f.save(); }, /未结算/],
+  ['工作树迁移', async (f) => { f.state.slots[0].workspaceLease = {}; await f.save(); }, /未结算/],
   ['正在传输的附件', async (f) => {
     const dir = join(f.root, 'attachments', '.reservations');
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, 'upload'), 'fixture');
   }, /附件仍在传输/],
   ['并行 Pi', async (f) => { f.extraProcesses.push('400 1 /usr/local/bin/pi --continue'); }, /其他 Pi/],
+  ['并行 Air', async (f) => { f.extraProcesses.push('400 1 /usr/local/bin/pi-air run'); }, /其他 Pi/],
+  ['并行旧 Deck', async (f) => { f.extraProcesses.push('400 1 /usr/local/bin/pi-deck run'); }, /旧 Deck/],
+  ['运行旧 Deck 打包 Worker', async (f) => {
+    f.extraProcesses.push('400 1 /usr/local/bin/node /lib/node_modules/@yefengr/pi-deck/dist/packed/worker/main.js');
+  }, /旧 Deck/],
+  ['来自旧服务进程的终端', async (f) => {
+    f.parent = 400;
+    f.extraProcesses.push('400 1 /usr/local/bin/node /lib/node_modules/@yefengr/pi-deck/dist/packed/cli/main.js run');
+  }, /旧 Deck/],
   ['调用者的上级 Host', async (f) => { f.parent = PID; }, /上级服务/],
   ['已加载但运行的是别的 CLI', async (f) => { f.hostCommand = '/workspace/node_modules/.bin/pi-air run'; }, /不是预期全局安装/],
   ['Relay 配置不符', async (f) => { f.plistArgs[13] = 'wss://other.example.invalid/'; }, /路径或 Relay/],
+  ['Store 未落在 host 子目录', async (f) => { f.plistArgs[9] = f.productRoot; }, /路径或 Relay/],
+  ['agent 指向旧 Pi 目录', async (f) => { f.plistArgs[11] = f.terminalAgent; }, /路径或 Relay/],
+  ['产品根不是私有目录', async (f) => { await chmod(f.productRoot, 0o755); }, /属主或权限/],
+  ['默认 Store 目录是旧 Deck 的链接', async (f) => {
+    await rm(f.root, { recursive: true });
+    await symlink(f.oldRoot, f.root);
+  }, /默认规范目录/],
+  ['agent 是终端 Pi 目录的链接', async (f) => {
+    await rm(f.agent, { recursive: true });
+    await symlink(f.terminalAgent, f.agent);
+  }, /默认规范目录/],
+  ['工作树路径是别名', async (f) => {
+    await rm(f.worktrees, { recursive: true });
+    await symlink(f.oldRoot, f.worktrees);
+  }, /默认规范目录/],
+  ['凭据是终端 Pi 文件的链接', async (f) => {
+    const path = join(f.agent, 'auth.json');
+    await rm(path);
+    await symlink(join(f.terminalAgent, 'auth.json'), path);
+  }, /属主独占的普通文件/],
 ]) {
   test(`${name}阻止预检与切换`, async (t) => {
     const f = await fixture(t);
     await change(f);
-    await f.save();
     await assert.rejects(checkHost(RELAY, f.runtime), reason);
     await assert.rejects(f.switch(), reason);
     assert.deepEqual(f.calls, []);
   });
 }
+
+test('尚无原生会话时仍备份 Air 用户配置', async t => {
+  const f = await fixture(t, { loaded: false });
+  await rm(f.sessions, { recursive: true });
+  assert.deepEqual(await checkHost(RELAY, f.runtime), { loaded: false });
+  await f.switch();
+  assert.ok(!f.calls.includes('backup:sessions'));
+  const backup = await f.backup();
+  assert.equal(await readFile(join(backup, 'agent', 'auth.json'), 'utf8'), 'fake Air credentials');
+});
 
 test('拒绝未加载但仍有 socket 的安装，也拒绝未确认旧进程退出', async (t) => {
   const f = await fixture(t, { loaded: false });
@@ -256,7 +316,7 @@ test('离线备份或安装失败先核对状态，再安全恢复已在线旧�
   const copy = await fixture(t);
   copy.onCopy = async () => { throw new Error('fake copy error'); };
   await assert.rejects(copy.switch(), /离线备份失败.*已恢复旧 Host/);
-  assert.deepEqual(copy.calls, ['prepare', 'stop', 'backup:.pi-air', `start:${OLD}`]);
+  assert.deepEqual(copy.calls, ['prepare', 'stop', 'backup:host', `start:${OLD}`]);
   const install = await fixture(t);
   install.onInstall = async () => { throw new Error('fake install error'); };
   await assert.rejects(install.switch(), /安装新版失败.*已恢复旧 Host/);
@@ -276,6 +336,22 @@ test('离线备份时退出期限被并发改动也不接受为原配置，不�
   assert.equal(await f.version(), OLD);
   assert.ok(!f.calls.includes('install'));
   assert.ok(!f.calls.some(call => call === 'activate' || call.startsWith('start:')));
+});
+
+test('备份凭据时如果原件变化便停止切换，不回写凭据或打印内容', async t => {
+  const f = await fixture(t);
+  const auth = join(f.agent, 'auth.json');
+  f.onCopy = async () => {
+    if (f.calls.at(-1) === 'backup:auth.json') await writeFile(auth, 'changed secret credentials');
+  };
+  await assert.rejects(f.switch(), error => {
+    assert.match(error.message, /离线备份失败.*未确认旧 Host 恢复/);
+    assert.doesNotMatch(error.message, /changed secret credentials/);
+    return true;
+  });
+  assert.equal(await readFile(auth, 'utf8'), 'changed secret credentials');
+  assert.equal(await f.version(), OLD);
+  assert.ok(!f.calls.some(call => call === 'install' || call === 'activate' || call.startsWith('start:')));
 });
 
 test('安装失败且授权已变化时，不覆盖登记或启动不确定版本', async (t) => {
@@ -318,6 +394,8 @@ test('历史维护读取本机已有的安装和 Relay，不改变生产切换�
   assert.equal(ctx.relay, f.plistArgs[13]);
   assert.equal(ctx.node, f.node);
   assert.equal(ctx.root, f.root);
+  assert.equal(ctx.agent, f.agent);
+  assert.equal(ctx.sessions, f.sessions);
   assert.equal(ctx.version, OLD);
   assert.deepEqual(f.calls, []);
   await assert.rejects(checkHost(RELAY, f.runtime), /Relay/);
@@ -329,8 +407,12 @@ test('历史维护读取本机已有的安装和 Relay，不改变生产切换�
   await assert.rejects(historyContext(f.runtime), /无凭据/);
 });
 
-test('非 macOS 或自定义数据环境不读取实际账户', async () => {
-  for (const runtime of [{ platform: 'linux', env: {} }, { platform: 'darwin', env: { PI_AIR_HOME: '/avoided' } }]) {
-    await assert.rejects(checkHost(RELAY, { ...runtime, uid: 1000, home: () => assert.fail('unexpected home lookup') }), /仅支持 Mac/);
+test('非 macOS，或存在旧 Deck、Air 或 Pi 会话环境变量时，不搜索账户目录', async () => {
+  const keys = ['PI_SESSION_ID', 'PI_SESSION_FILE', 'PI_CODING_AGENT_DIR', 'PI_AIR_HOME', 'PI_AIR_AGENT_DIR',
+    'PI_AIR_DATA_ROOT', 'PI_AIR_ATTACHMENT_ROOT', 'PI_DECK_HOME', 'PI_DECK_AGENT_DIR', 'PI_DECK_DATA_ROOT', 'PI_DECK_ATTACHMENT_ROOT'];
+  for (const input of [{ platform: 'linux', env: {} }, ...keys.map(key => ({ platform: 'darwin', env: { [key]: '' } }))]) {
+    const runtime = { ...input, uid: 1000, home: () => assert.fail('unexpected home lookup') };
+    await assert.rejects(checkHost(RELAY, runtime), /仅支持 Mac/);
+    await assert.rejects(historyContext(runtime), /仅支持 Mac/);
   }
 });

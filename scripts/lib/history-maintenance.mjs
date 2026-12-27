@@ -97,8 +97,8 @@ export async function maintainUnknown(ctx, { token, confirm, log, checkFiles = c
   }
   requireSafe(token === plan.token, '清单与本机当前数据不符，请重新预览并核实变动，尤其是停机新增的 unknown');
   assertEntryPresent(root, LOCK_FILE, 'lock_invalid');
-  const anchor = await backupAnchor(ctx);
   await offline(ctx, state, plan, checkFiles);
+  const anchor = await backupAnchor(ctx);
   requireSafe(await confirm(count), '未确认，已取消');
 
   const store = Store.open(root);
@@ -110,7 +110,7 @@ export async function maintainUnknown(ctx, { token, confirm, log, checkFiles = c
     };
     await recheck();
     const directory = await mkdtemp(join(ctx.home, '.pi-air-before-history-'));
-    log(`私有备份目录：~/${basename(directory)}（以核验成功为准）`);
+    log(`私有备份目录：~/${basename(directory)}（以核验成功为准；含本机配置与凭据，请勿转发）`);
     await backup(ctx, directory, { ...anchor, bytes: bytes.toString('utf8') });
     verifyCopies(ctx, directory, plan.files);
     log('备份已核验，正在复查写入者与清单。');

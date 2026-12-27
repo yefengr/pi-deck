@@ -1,7 +1,7 @@
 // 仓库外安装验收：只使用 pnpm pack 产物与离线 store，运行真实 CLI、Worker 和 SDK 会话。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
@@ -78,6 +78,34 @@ ${SDK_RELEASE_AGE_EXCLUDES.map((specifier) => `  - '${specifier}'`).join('\n')}
   return directory;
 }
 
+function poisonInheritedPaths(env) {
+  const legacyPi = join(env.HOME, '.pi', 'agent');
+  const legacyDeck = join(env.HOME, '.pi-deck');
+  const legacySessions = join(env.HOME, 'inherited-sessions');
+  const fakeSdk = join(env.HOME, 'inherited-sdk-package');
+  const sentinels = [
+    [legacyPi, 'settings.json', '{"defaultProvider":"legacy-fixture","defaultModel":"legacy-only"}'],
+    [legacyDeck, 'state.json', '{"deviceId":"legacy-only"}'],
+    [legacySessions, 'sentinel.jsonl', 'legacy session fixture\n'],
+    // SDK 求值时读 package.json；如果在清理 PI_PACKAGE_DIR 前加载，坏 JSON 必须使冒烟失败。
+    [fakeSdk, 'package.json', '{'],
+  ];
+  for (const [dir, name, value] of sentinels) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, name), value, { mode: 0o600 });
+  }
+  Object.assign(env, {
+    PI_CODING_AGENT_DIR: legacyPi, PI_DECK_HOME: legacyDeck,
+    PI_CODING_AGENT_SESSION_DIR: legacySessions, PI_PACKAGE_DIR: fakeSdk,
+  });
+  return () => {
+    for (const [dir, name, value] of sentinels) {
+      assert.deepEqual(readdirSync(dir), [name]);
+      assert.equal(readFileSync(join(dir, name), 'utf8'), value);
+    }
+  };
+}
+
 const options = parseOptions(process.argv.slice(2));
 const pnpmArgs = options.storeDir === undefined ? [] : ['--store-dir', options.storeDir];
 
@@ -147,7 +175,9 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.doesNotMatch(cli, /@pi-air\/protocol/);
   assert.doesNotMatch(worker, /@pi-air\/protocol/);
   assert.match(cli, /from "ws"/);
-  assert.match(worker, /from "@earendil-works\/pi-coding-agent"/);
+  assert.doesNotMatch(cli, /(?:\bfrom\s+|\bimport\s*)["'](?:@earendil-works\/pi-coding-agent|@yefengr\/pi-provider-manager)(?:\/[^"']*)?["']/,
+    'packed CLI must not have eager SDK or provider-manager imports');
+  assert.match(worker, /\bimport\(\s*["']@earendil-works\/pi-coding-agent["']\s*\)/);
   assert.match(worker, /from "typebox"/);
 
   const consumer = prepareConsumer(join(scratch, 'consumer'), archive);
@@ -179,6 +209,7 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   assert.ok(existsSync(join(sdkDirectory, 'schemas', 'settings.schema.json')));
   assert.ok(existsSync(join(sdkDirectory, 'dist', 'modes', 'interactive', 'theme', 'dark.json')));
   const f = await fixture(t, { bin });
+  const checkSentinels = poisonInheritedPaths(f.world);
   const help = await f.cliText('--help');
   assert.match(help, /pi-air \[--data-dir PATH\]/);
   assert.match(help, /service install\|start\|stop\|status\|uninstall/);
@@ -209,6 +240,9 @@ test('packed host runs cold launch queries and a real SDK session outside the re
   } });
   assert.ok(talk.slot.runtime_instance_id, 'a real SDK Worker must start');
   assert.equal(f.inputs.length, 1, 'the fixture model must receive exactly one turn');
+  const sessionPath = f.state().slots.find((slot) => slot.slot_id === talk.slot.slot_id)?.sessionPath;
+  assert.ok(sessionPath?.startsWith(`${join(f.agentDir, 'sessions')}${sep}`), 'Worker writes into the selected Air profile');
+  checkSentinels();
   if (options.launchAgent) {
     assert.equal(process.platform, 'darwin', '--launch-agent needs a logged-in macOS GUI user');
     run(process.execPath, ['--test', fileURLToPath(new URL('./launch-agent-smoke.mjs', import.meta.url))], {

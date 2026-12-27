@@ -5,6 +5,7 @@ import { basename, dirname, parse } from 'node:path';
 import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type AttachmentPreview, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-air/protocol/session';
 import { inspectFile } from './content-type.js';
 import { discoverPosterTools } from './poster-tools.js';
+import { canonicalizeDirectory } from '../../daemon/supervisor-paths.js';
 import { assertPublicSource, type PrivateRoots } from './reference.js';
 import { FileAccessError, openSourceFile } from './safe-open.js';
 import { extractVideoPoster } from './video-poster.js';
@@ -459,7 +460,9 @@ export class FileReaderRuntime {
   private async inspectPoster(resource: Resource, path: string, byteLength: number,
     options: NonNullable<PublicationInspectionOptions['poster']>): Promise<AttachmentPreview | undefined> {
     const roots = await this.checked(resource, async () => {
-      try { return { agentDir: await realpath(options.roots.agentDir), dataRoot: await realpath(options.roots.dataRoot) }; }
+      try {
+        return { agentDir: canonicalizeDirectory(options.roots.agentDir, 'permission_denied'), dataRoot: await realpath(options.roots.dataRoot) };
+      }
       catch { return undefined; }
     });
     if (!roots) return undefined;

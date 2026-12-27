@@ -70,6 +70,8 @@ describe("attachment constants and metadata payloads", () => {
   test("does not recognize old custom types as attachment records", () => {
     // The attachment data schemas do not read custom_type; consumers match these exact identifiers first.
     const attachmentTypes = [ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE];
+    expect(attachmentTypes).not.toContain("pi-deck:attachments-v1");
+    expect(attachmentTypes).not.toContain("pi-deck:attachment-message-v1");
     expect(attachmentTypes).not.toContain("pi-reach:attachments-v1");
     expect(attachmentTypes).not.toContain("pi-reach:attachment-message-v1");
   });

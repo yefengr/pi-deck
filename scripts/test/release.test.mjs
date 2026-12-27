@@ -116,24 +116,46 @@ else if(path==='pulls/1/merge' && process.argv.includes('sha='+head)){
   git('switch', '-qc', 'topic');
   writeFileSync(join(cwd, 'pwa/package.json'), '{"version":"1.0.1"}');
   git('add', 'pwa/package.json');
-  writeFileSync(join(cwd, 'deploy.production.env'), `DEPLOY_SSH=your-ssh-alias
+  const relayUrl = environment => environment === 'staging' ? 'wss://air-relay-stg.example.com' : env.MOCK_META;
+  function writeConfig(environment, dir = remote) {
+    const host = environment === 'staging' ? 'air-stg.example.com' : 'air.example.com';
+    writeFileSync(join(cwd, `deploy.air.${environment}.env`), `DEPLOY_SSH=your-ssh-alias
 DEPLOY_USER=deploy-example
-REMOTE_DIR=${remote}
+REMOTE_DIR=${dir}
 IMAGE_NAMESPACE=pi-air-local
 RELAY_VERSION=unchanged
 PWA_VERSION=old
-PI_AIR_DEFAULT_RELAY_URL=${env.MOCK_META}
-PWA_URL=https://air.example.com/app
-RELAY_URL=https://air-relay.example.com
+PI_AIR_DEFAULT_RELAY_URL=${relayUrl(environment)}
+PWA_URL=https://${host}/app
+RELAY_URL=${relayUrl(environment).replace('wss:', 'https:')}
 `, { mode: 0o600 });
-  return { root, remote, git, env, cwd, release: (extra = {}) => spawnSync(process.execPath,
+  }
+  function install(environment, dir = remote) {
+    mkdirSync(dir, { recursive: true });
+    const compose = environment === 'staging' ? 'docker/staging/compose.yml' : 'docker-compose.yml';
+    const project = environment === 'staging' ? 'pi-air-staging' : 'pi-air';
+    cpSync(join(cwd, compose), join(dir, 'docker-compose.yml'));
+    const state = `DEPLOY_ENVIRONMENT=${environment}\nIMAGE_NAMESPACE=pi-air-local\nRELAY_VERSION=unchanged\nPWA_VERSION=old\nPI_AIR_DEFAULT_RELAY_URL=${relayUrl(environment)}\n`;
+    writeFileSync(join(dir, '.env'), state, { mode: 0o600 });
+    const dbFile = join(root, 'remote.json');
+    const db = JSON.parse(readFileSync(dbFile, 'utf8'));
+    for (const [service, version, digit] of [['relay', 'unchanged', 'a'], ['pwa', 'old', 'b']]) {
+      const id = `sha256:${digit.repeat(64)}`;
+      db.images[`pi-air-local/pi-air-${service}-${environment}:${version}`] = { id, platform: 'linux/amd64' };
+      db.containers[`${project}-${service}`] = { project, image: id };
+    }
+    writeFileSync(dbFile, JSON.stringify(db));
+    return { state, db };
+  }
+  writeConfig('production');
+  return { root, remote, git, env, cwd, install, writeConfig, release: (extra = {}) => spawnSync(process.execPath,
     [join(repo, 'scripts/release.mjs'), 'fast', '--pwa', '-m', 'change'],
     { cwd, encoding: 'utf8', env: { ...env, ...extra }, timeout: 30000 }) };
 }
 
 test('pnpm merge 只提交合并，跨组件也无需部署配置，不执行发布或本机验收', t => {
   const { root, cwd, env, git, remote } = fixture(t);
-  rmSync(join(cwd, 'deploy.production.env'));
+  rmSync(join(cwd, 'deploy.air.production.env'));
   mkdirSync(join(cwd, 'host/src'));
   writeFileSync(join(cwd, 'host/src/test.ts'), 'export {};\n');
   git('add', 'host/src/test.ts');
@@ -153,6 +175,7 @@ test('pnpm merge 只提交合并，跨组件也无需部署配置，不执行发
 
 test('快速发布贯穿提交、PR、合并、一次构建、预装载、切换与健康检查，无预发配置也能完成', t => {
   const f = fixture(t);
+  const before = f.install('production');
   const result = f.release();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const head = f.git('rev-parse', 'HEAD');
@@ -165,25 +188,31 @@ test('快速发布贯穿提交、PR、合并、一次构建、预装载、切换
   assert.equal(calls.filter(c => c.args[0] === 'load').length, 1);
   assert.equal(calls.filter(c => c.args.includes('up')).length, 1);
   assert.equal(calls.find(c => c.args.includes('up')).args.at(-1), 'pwa');
+  const after = JSON.parse(readFileSync(join(f.root, 'remote.json'), 'utf8'));
+  assert.deepEqual(after.containers['pi-air-relay'], before.db.containers['pi-air-relay']);
   assert.ok(!JSON.stringify(calls).includes('staging'));
   assert.equal(existsSync(join(f.remote, '.deploy-lock')), false);
 });
 
 test('Standard 隔离检出验证 PR head，再从 main 拉取实际合入 SHA，用同一产物预装载预发和生产', t => {
-  const { root, env, cwd, git } = fixture(t);
+  const { root, env, cwd, git, remote, install, writeConfig } = fixture(t);
   const checkout = join(root, 'standard');
+  for (const environment of ['staging', 'production']) {
+    const dir = join(remote, environment);
+    writeConfig(environment, dir);
+    install(environment, dir);
+  }
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import { mergeRelease } from '${new URL('../lib/release-pr.mjs', import.meta.url).href}';
     import { buildRelease, withPreparedServer } from '${new URL('../lib/release-deploy.mjs', import.meta.url).href}';
     import { readConfig } from '${new URL('../lib/deploy-self-hosted-config.mjs', import.meta.url).href}';
     const cwd = process.env.CHECKOUT, scratch = process.env.MOCK_ROOT;
     const sha = await mergeRelease({mode:'standard', pwa:true, message:'test'}, cwd);
-    const production = readConfig('deploy.production.env');
-    const staging = {...production, REMOTE_DIR:production.REMOTE_DIR+'/stage'};
-    production.REMOTE_DIR += '/prod';
+    const production = readConfig('deploy.air.production.env', 'production');
+    const staging = readConfig('deploy.air.staging.env', 'staging');
     const context = await buildRelease({sha, cwd, scratch, mode:'standard', pwa:true, targets:{staging, production}});
     for (const env of ['staging', 'production']) await withPreparedServer(context, env, activate => activate());
-  `], { cwd, env: { ...env, CHECKOUT: checkout }, encoding: 'utf8', timeout: 30000 });
+  `], { cwd, env: { ...env, CHECKOUT: checkout, MOCK_USE_STAGING_META: '1' }, encoding: 'utf8', timeout: 30000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const head = git('rev-parse', 'HEAD'), merged = git('-C', checkout, 'rev-parse', 'HEAD');
   assert.equal(readFileSync(join(root, 'macos-head'), 'utf8').trim(), head);
@@ -203,12 +232,13 @@ test('合入树不同时不构建、不触碰部署目标', t => {
 
 test('预装载后 main 推进：取消激活，释放锁，不改远端配置与容器', t => {
   const f = fixture(t);
+  const before = f.install('production');
   const result = f.release({ MAIN_CHANGED: '1' });
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, /远端 main 已变化/);
   assert.equal(existsSync(join(f.remote, '.deploy-lock')), false);
-  assert.equal(existsSync(join(f.remote, '.env')), false);
+  assert.equal(readFileSync(join(f.remote, '.env'), 'utf8'), before.state);
   const db = JSON.parse(readFileSync(join(f.root, 'remote.json'), 'utf8'));
-  assert.equal(Object.keys(db.images).length, 1);
-  assert.deepEqual(db.containers, {});
+  assert.equal(Object.keys(db.images).length, Object.keys(before.db.images).length + 1);
+  assert.deepEqual(db.containers, before.db.containers);
 });

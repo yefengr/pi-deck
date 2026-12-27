@@ -97,7 +97,7 @@ export async function withHistoryBranch<T>(authorization: HistoryAuthorization, 
         // 发布文件证据仅能从已钉住的只读 fd 取得，禁止按原路径再次打开。
         manager.getSessionFile = () => `/dev/fd/${file.fd}`;
       }
-      projection = await project(manager, new TimelineRuntime());
+      projection = await project(manager, new TimelineRuntime(sdk.parseSessionEntries));
       checkHistoryFile(expected, await file.stat({ bigint: true }));
       check();
     } finally { await file.close(); }

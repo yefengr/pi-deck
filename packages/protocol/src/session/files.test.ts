@@ -87,7 +87,7 @@ describe("published file metadata", () => {
     const payload = { custom_type: PUBLISHED_FILE_TYPE, data: metadata };
     expect(publishedFilePayloadSchema.parse(payload)).toEqual(payload);
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE, data: { ...metadata, source_path: "/tmp/report.txt" } }).success).toBe(false);
-    for (const custom_type of ["pi-air:other-v1", "pi-reach:published-file-v1"]) {
+    for (const custom_type of ["pi-air:other-v1", "pi-deck:published-file-v1", "pi-reach:published-file-v1"]) {
       expect(publishedFilePayloadSchema.safeParse({ custom_type, data: metadata }).success).toBe(false);
     }
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE }).success).toBe(false);

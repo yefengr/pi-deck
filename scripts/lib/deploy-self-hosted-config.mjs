@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 
 const required = [
@@ -31,7 +31,40 @@ function validUrl(value, protocol, rootOnly) {
   return URL.canParse(value);
 }
 
-export function readConfig(path) {
+const deckLabel = /^(?:pi-)?deck(?:-|$)/i;
+const airHost = /^(?:pi-)?air(?:-(?:relay|pwa))?(?:-(stg|staging|production))?$/i;
+const airDirectory = /^pi-air(?:-(staging|production))?$/i;
+
+function matchesEnvironment(name, pattern, environment) {
+  const match = pattern.exec(name.toLowerCase());
+  return !match || (['stg', 'staging'].includes(match[1]) ? 'staging' : 'production') === environment;
+}
+
+function authority(url) {
+  // HTTPS 和 WSS 在同一 TLS 端口使用同一 host；比较有效端口，忽略 DNS 尾点。
+  return `${url.hostname.replace(/\.$/, '')}:${url.port || '443'}`;
+}
+
+function checkTarget(config, environment) {
+  const directories = config.REMOTE_DIR.slice(1).split('/');
+  checked('REMOTE_DIR', !directories.some((part) => /^pi-deck(?:-|$)/i.test(part)) &&
+    matchesEnvironment(directories.at(-1), airDirectory, environment));
+  const relayKey = 'PI_AIR_DEFAULT_RELAY_URL';
+  const urls = {};
+  for (const key of [relayKey, 'RELAY_URL', 'PWA_URL']) {
+    if (!config[key]) continue;
+    const url = new URL(config[key]);
+    const labels = url.hostname.split('.');
+    checked(key, !labels.some((label) => deckLabel.test(label)) && matchesEnvironment(labels[0], airHost, environment));
+    urls[key] = url;
+  }
+  const relay = authority(urls[relayKey]);
+  checked('RELAY_URL', !urls.RELAY_URL || authority(urls.RELAY_URL) === relay);
+  checked('PWA_URL', !urls.PWA_URL || authority(urls.PWA_URL) !== relay);
+}
+
+export function readConfig(path, environment) {
+  checked('deployment environment', environment === 'production' || environment === 'staging');
   const config = Object.create(null);
   let contents;
   try {
@@ -59,6 +92,7 @@ export function readConfig(path) {
   checked('PI_AIR_DEFAULT_RELAY_URL', validUrl(config.PI_AIR_DEFAULT_RELAY_URL, 'wss', true));
   checked('RELAY_URL', !config.RELAY_URL || validUrl(config.RELAY_URL, 'https', true));
   checked('PWA_URL', !config.PWA_URL || validUrl(config.PWA_URL, 'https', false));
+  checkTarget(config, environment);
   checked('KEEP_IMAGE_ARCHIVE', /^[01]$/.test(config.KEEP_IMAGE_ARCHIVE));
   checked('KEEP_IMAGE_VERSIONS', /^[1-9][0-9]*$/.test(config.KEEP_IMAGE_VERSIONS) &&
     Number(config.KEEP_IMAGE_VERSIONS) <= 2147483647);
@@ -72,11 +106,20 @@ function verifyHtml(path, expected) {
   return entries.length === 1 && /^<meta name="pi-air-default-relay-url" content="([^"]*)"\s*\/?>$/.exec(entries[0][0])?.[1] === expected;
 }
 
+function requirePrivateConfig(path) {
+  let info;
+  try { info = lstatSync(path, { throwIfNoEntry: false }); } catch { /* 统一报错，隐藏本机路径。 */ }
+  if (!info?.isFile() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o600) {
+    throw new Error('Deployment config must be an owned 0600 file.');
+  }
+}
+
 if (import.meta.main) {
   const [, , command, path, expected] = process.argv;
   if (command === 'config') {
     try {
-      const config = readConfig(path);
+      requirePrivateConfig(path);
+      const config = readConfig(path, expected);
       process.stdout.write(keys.map((key) => config[key]).join('\n') + '\n');
     } catch (error) {
       console.error(error.message);

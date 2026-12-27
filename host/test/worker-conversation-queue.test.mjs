@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as nextTick } from 'node:timers/promises';
-import { createEventBus, SessionManager } from '@earendil-works/pi-coding-agent';
+import { createEventBus, parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
 import { SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_QUEUE_NOT_EMPTY } from '@pi-air/protocol/session';
 import { sessionBuses } from '../dist/worker/runtime.js';
 import { WorkerConversation } from '../dist/worker/conversation.js';
@@ -25,7 +25,7 @@ async function worker(t, { denied, permitGate, persistent = false } = {}) {
   const bus = createEventBus();
   sessionBuses.set(sdk, bus);
   const root = persistent ? mkdtempSync(join(realpathSync(tmpdir()), 'air-queue-')) : undefined;
-  const conversation = new WorkerConversation(sdk, undefined, async (sender, frame) => { pushed.push({ sender, frame }); return true; },
+  const conversation = new WorkerConversation(sdk, parseSessionEntries, undefined, async (sender, frame) => { pushed.push({ sender, frame }); return true; },
     root, async (sender, execute) => {
       permits.push(sender);
       if (sender === denied) return false;

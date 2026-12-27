@@ -1,6 +1,6 @@
 import { relative } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { historyContext, HostReleaseError } from './lib/release-host.mjs';
+import { hasManagedEnvironment, historyContext, HostReleaseError } from './lib/release-host.mjs';
 import { maintainUnknown } from './lib/history-maintenance.mjs';
 
 const usage = `Pi Air 历史数据维护（macOS，独立终端）
@@ -24,7 +24,7 @@ async function main(args) {
     throw new HostReleaseError(usage);
   }
   if (token && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new HostReleaseError('写入必须在独立交互终端中人工确认');
-  if (process.env.PI_SESSION_FILE || process.env.PI_AIR_ATTACHMENT_ROOT) throw new HostReleaseError('请退出 Pi，在 Mac 独立终端执行');
+  if (hasManagedEnvironment(process.env)) throw new HostReleaseError('请退出 Pi，在 Mac 独立终端执行');
   process.umask(0o077);
   const entry = relative(process.cwd(), process.argv[1]);
   if (/\p{Cc}/u.test(entry)) throw new HostReleaseError('请将维护工具放到路径不含控制符的目录再执行');

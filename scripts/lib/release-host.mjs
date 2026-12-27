@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const LABEL = 'com.pi-air.host';
@@ -17,6 +17,11 @@ const INACTIVE = new Set(['stopped', 'failed', 'crashed']);
 const WAIT_POLLS = 60;
 const EXPECT_IDLE = '自动切换只接受零在线 Worker；请暂停新操作，等待回收，或在独立终端确认空闲后正常执行 pi-air service stop';
 const CONFIG_FILES = ['identity.json', 'worker-env.json', 'settings.json'];
+// 仅备份已知的 Air 用户配置与凭据；会话独立备份，不复制扩展安装目录或工作树。
+const AGENT_CONFIG_FILES = ['settings.json', 'auth.json', 'models.json', 'models-store.json', 'provider-manager.json',
+  'trust.json', 'mcp.json', 'mcp-auth.json'];
+const HOST_ENV_KEYS = ['PI_SESSION_ID', 'PI_SESSION_FILE', 'PI_CODING_AGENT_DIR',
+  'PI_AIR_DATA_ROOT', 'PI_AIR_ATTACHMENT_ROOT', 'PI_AIR_HOME', 'PI_AIR_AGENT_DIR'];
 
 export class HostReleaseError extends Error {}
 function requireHost(value, message) {
@@ -46,7 +51,8 @@ async function stat(path) {
 
 async function hash(path) {
   const digest = createHash('sha256');
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  for await (const chunk of createReadStream(path, { flags })) digest.update(chunk);
   return digest.digest('hex');
 }
 
@@ -56,6 +62,11 @@ async function defaultDirectory(path) {
   requireHost(st.isDirectory() && await realpath(path) === path, '数据不在默认规范目录');
 }
 
+export function hasManagedEnvironment(env) {
+  // 旧 Deck 会话同样不得绕过独立终端约束；这里不使用旧变量解析目录。
+  return HOST_ENV_KEYS.some(key => key in env) || Object.keys(env).some(key => key.startsWith('PI_DECK_'));
+}
+
 // 历史维护只在本机运行，不要求具备部署配置。发布入口仍须显式传入预期 Relay。
 const INSTALLED_RELAY = Symbol('installed relay');
 export function historyContext(runtime = runtimeDefaults()) {
@@ -63,13 +74,14 @@ export function historyContext(runtime = runtimeDefaults()) {
 }
 
 async function context(relay, runtime) {
-  requireHost(runtime.platform === 'darwin' && runtime.uid > 0 &&
-    !['PI_SESSION_ID', 'PI_AIR_DATA_ROOT', 'PI_AIR_HOME', 'PI_AIR_AGENT_DIR', 'PI_CODING_AGENT_DIR'].some((key) => key in runtime.env),
-  '仅支持 Mac 独立终端中的默认用户 LaunchAgent');
+  requireHost(runtime.platform === 'darwin' && runtime.uid > 0 && !hasManagedEnvironment(runtime.env),
+    '仅支持 Mac 独立终端中的默认用户 LaunchAgent');
   const home = runtime.home();
   requireHost(runtime.env.HOME === home && await realpath(home) === home, '不是默认账户主目录');
-  const root = join(home, '.pi-air');
-  const agent = join(home, '.pi', 'agent');
+  // 与正式 LaunchAgent 一致；维护工具不接受临时或自定义目录。
+  const productRoot = join(home, '.pi-air');
+  const root = join(productRoot, 'host');
+  const agent = join(productRoot, 'agent');
   const sessions = join(agent, 'sessions');
   const plist = join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
   const run = (file, args, { timeout = 8_000, cwd = home, path = SYSTEM_PATH } = {}) =>
@@ -91,8 +103,12 @@ async function context(relay, runtime) {
   requireHost(JSON.stringify(args) === JSON.stringify(['/usr/bin/env', '-i', `HOME=${home}`, `PATH=${SYSTEM_PATH}`,
     node, '--no-warnings', entry, 'run', '--data-dir', root, '--agent-dir', agent, '--relay', url.href]),
   '已有 LaunchAgent 路径或 Relay 与生产目标不符');
+  const product = await stat(productRoot);
+  requireHost(product?.isDirectory() && product.uid === runtime.uid && (product.mode & 0o7777) === 0o700,
+    'Air 产品根目录属主或权限无效');
   await defaultDirectory(root);
   await defaultDirectory(sessions);
+  await defaultDirectory(join(productRoot, 'worktrees'));
   // 跟随已有 LaunchAgent，而不是使用 pnpm 或工作区插入 PATH 的 Node/npm/CLI。
   requireHost(await realpath(node) === node && await realpath(pkg) === pkg && await realpath(entry) === entry &&
     await realpath(join(bin, 'pi-air')) === entry && await realpath(npm) === join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js') &&
@@ -103,7 +119,7 @@ async function context(relay, runtime) {
   const cli = async (dir, ...args) => JSON.parse(await run(node, ['--no-warnings', join(dir, ENTRY), ...args], {
     timeout: args[0] === 'service' && args[1] === 'stop' ? 90_000 : 30_000,
   }));
-  return { runtime, home, root, sessions, plist, node, bin, npm, pkg, run, cli, relay: url.href, version: manifest.version };
+  return { runtime, home, root, agent, sessions, plist, node, bin, npm, pkg, run, cli, relay: url.href, version: manifest.version };
 }
 
 function validPid(pid) {
@@ -127,8 +143,8 @@ export async function noOtherWriter(ctx, hostPid) {
   for (const row of rows) {
     if (row.pid === hostPid) continue;
     requireHost(!(hostPid && row.parent === hostPid) &&
-      !/(?:^|\s)(?:\S*\/)?(?:pi|pi-air)(?=\s|$)|\/(?:pi-air|pi-coding-agent)\/dist\//.test(row.command),
-    '发现其他 Pi、Air 或 Host 子进程，无法排除并发写入');
+      !/(?:^|\s)(?:\S*\/)?(?:pi|pi-air|pi-deck)(?=\s|$)|\/(?:pi-air|pi-deck|pi-coding-agent)\/dist\//.test(row.command),
+    '发现其他 Pi、Air、旧 Deck 或 Host 子进程，无法排除并发写入');
   }
   return rows.map(row => row.command);
 }
@@ -158,6 +174,17 @@ async function config({ root, plist }) {
   return JSON.stringify([plistHash, ...hashes]);
 }
 
+async function readAgentHashes(agent, uid) {
+  await defaultDirectory(agent);
+  return Object.fromEntries(await Promise.all(AGENT_CONFIG_FILES.map(async (file) => {
+    const path = join(agent, file);
+    const st = await stat(path);
+    if (!st) return [file, null];
+    requireHost(st.isFile() && st.uid === uid && st.nlink === 1, 'Air 用户配置不是属主独占的普通文件');
+    return [file, await hash(path)];
+  })));
+}
+
 async function readState(ctx) {
   const path = join(ctx.root, 'state.json');
   requireHost((await stat(path))?.isFile(), '无法核对既有登记文件');
@@ -176,7 +203,10 @@ export function requireSettled(state) {
 }
 
 export async function backupAnchor(ctx) {
-  return { config: await config(ctx), plistHash: await hash(ctx.plist) };
+  await defaultDirectory(ctx.root);
+  return {
+    config: await config(ctx), plistHash: await hash(ctx.plist), agentHashes: await readAgentHashes(ctx.agent, ctx.runtime.uid),
+  };
 }
 
 async function inspect(ctx, packageDir = ctx.pkg, stoppedPid) {
@@ -237,12 +267,21 @@ async function prepare(ctx, folder, archive, version) {
 }
 
 export async function backup(ctx, folder, anchor) {
-  const copy = { root: join(folder, 'host'), plist: join(folder, basename(ctx.plist)) };
-  for (const [from, to] of [[ctx.root, copy.root], [ctx.plist, copy.plist], [ctx.sessions, join(folder, 'sessions')]]) {
-    if (from !== ctx.sessions || await stat(from)) await ctx.run('/bin/cp', ['-cpPR', from, to], { timeout: 60_000 });
+  const st = await stat(folder);
+  requireHost(st?.isDirectory() && st.uid === ctx.runtime.uid && (st.mode & 0o7777) === 0o700, '离线备份目录不专用');
+  const copy = { root: join(folder, 'host'), plist: join(folder, basename(ctx.plist)), agent: join(folder, 'agent') };
+  await defaultDirectory(ctx.sessions);
+  const copies = [[ctx.root, copy.root], [ctx.plist, copy.plist]];
+  if (await stat(ctx.sessions)) copies.push([ctx.sessions, join(folder, 'sessions')]);
+  await mkdir(copy.agent, { mode: 0o700 });
+  for (const file of AGENT_CONFIG_FILES) {
+    if (anchor.agentHashes[file] !== null) copies.push([join(ctx.agent, file), join(copy.agent, file)]);
   }
+  for (const [from, to] of copies) await ctx.run('/bin/cp', ['-cpPR', from, to], { timeout: 60_000 });
+  await defaultDirectory(copy.root);
   requireHost(await config(copy) === anchor.config && await hash(copy.plist) === anchor.plistHash &&
-    await readFile(join(copy.root, 'state.json'), 'utf8') === anchor.bytes,
+    await readFile(join(copy.root, 'state.json'), 'utf8') === anchor.bytes &&
+    isDeepStrictEqual(await readAgentHashes(copy.agent, ctx.runtime.uid), anchor.agentHashes),
     '离线备份的身份、授权或配置核验失败');
 }
 
@@ -276,8 +315,8 @@ export async function switchHost({ archive, version, relay, activate }, runtime 
   let teardown = false, offline = false, moved = false, swapped = false, activating = false, starting = false;
   async function confirmOffline(pkg = ctx.pkg) {
     const current = await inspect(ctx, pkg, anchor.job.pid);
-    requireHost(!current.job.loaded && current.bytes === anchor.bytes && current.config === anchor.config,
-      '未确认完整停机，或身份、授权和状态发生变化');
+    requireHost(!current.job.loaded && current.bytes === anchor.bytes && current.config === anchor.config &&
+      isDeepStrictEqual(current.agentHashes, anchor.agentHashes), '未确认完整停机，或身份、授权、配置和状态发生变化');
   }
   try {
     ctx = await context(relay, runtime);
@@ -294,8 +333,9 @@ export async function switchHost({ archive, version, relay, activate }, runtime 
     const latest = await context(relay, runtime);
     requireHost(latest.pkg === ctx.pkg && latest.version === ctx.version, '准备期间正式安装发生变化');
     const current = await inspect(latest);
-    requireHost(current.bytes === anchor.bytes && current.config === anchor.config && current.job.loaded === anchor.job.loaded &&
-      current.job.pid === anchor.job.pid, '准备期间服务或登记发生变化，请重新确认空闲');
+    requireHost(current.bytes === anchor.bytes && current.config === anchor.config &&
+      isDeepStrictEqual(current.agentHashes, anchor.agentHashes) && current.job.loaded === anchor.job.loaded &&
+      current.job.pid === anchor.job.pid, '准备期间服务、配置或登记发生变化，请重新确认空闲');
     phase = '正常停机';
     teardown = true;
     if (anchor.job.loaded) await ctx.cli(ctx.pkg, 'service', 'stop');

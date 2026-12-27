@@ -12,7 +12,7 @@ pnpm --filter pwa build
 HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 ```
 
-打开 `http://127.0.0.1:4173/app`。默认 Relay 是 `ws://127.0.0.1:3000`，可在设置页调整。Host 初始化、项目授权和配对码命令见[根 README](../README.md)；电脑执行 `pi-air pair`，网页输入配对码后直接进入「新会话」，无需预先启动 Worker。再次打开时优先回到上次选择且可打开的会话，包括本地可读的历史。
+打开 `http://127.0.0.1:4173/app`。默认 Relay 是 `ws://127.0.0.1:3000`，可在设置页调整。配套使用 `pi-air` Host，它默认只使用 `~/.pi-air/` 下的独立配置；初始化、项目授权与命令见[根 README](../README.md)。电脑执行 `pi-air pair`，网页输入配对码后直接进入「新会话」，无需预先启动 Worker。再次打开时优先回到上次选择且可打开的会话，包括本地可读的历史。
 
 - 在「新会话」中选定电脑与授权项目，发送第一条消息才启动 Worker；打开空态或切换目标不会启动。附件、命令和模型切换在会话握手后按实际能力开放。
 - 实例启动成功后，首条消息若因连接、配置核验或附件准备失败而未发出，会保留气泡和附件，在原会话重试，不再创建实例。实际配置不符或原实例身份已变化时先阻止发送；投递结果未知则先核对，不能直接重发。关闭或刷新页面前请保存未发送的附件，浏览器关闭后不会由 Host 代发。
@@ -49,6 +49,6 @@ HOSTNAME=127.0.0.1 PORT=4173 pnpm --filter pwa start
 - 根 `pnpm verify`；`pwa/` 下 `pnpm test:e2e` 跑完整本地浏览器套件。`pnpm test:e2e:host` 只跑真实本机 Relay／Host／SDK Worker 集成，使用临时 HOME 和 loopback 模型替身。旧 `test:e2e:remote` 入口依赖本仓未包含的迁移测试设施，不属于本地验证。
 - 查看[界面截图索引](../docs/assets/pwa-scenes/README.md)：桌面与手机窄屏的主要页面、弹层和运行状态，均使用隔离的演示数据。
 - 在仓库根目录用 `pnpm --filter pwa record:flows` 生成桌面和手机动线，在 `.pi/tmp/pwa-recordings/index.html` 回放。需要手动调试时，用 `pnpm --filter pwa exec vite --config vite.recordings.config.ts` 启动同一套内存 Relay 环境，在独立浏览器上下文访问终端所示地址的 `/app`（阅读器与设置）或 `/app?recording=02-workspace`（跨电脑工作区）。不要复用正式应用的浏览器存储；配对和流式输出中的暂停点由录屏脚本推进。
-- `/app` 与 `/app/settings` 是正式路由，`/` 重定向到 `/app`。Vite 生产输出含 Serwist `sw.js`；应用壳缓存、更新和软键盘逻辑沿用成熟实现。
-- `pwa/Dockerfile` 从仓库根构建，使用非 root Nginx；启动时通过 `PI_AIR_DEFAULT_RELAY_URL` 注入公开 Relay 地址。见[部署与容器冒烟](../docs/DEPLOYMENT.md)。
-- Host 本地安装包和 macOS 常驻见[根 README](../README.md)。`public/install.sh` 只提示安装途径，不下载产物或安装旧扩展。
+- `/app` 与 `/app/settings` 是正式路由，`/` 重定向到 `/app`。Vite 生产输出含 Serwist `sw.js`；应用壳缓存、更新和软键盘逻辑沿用成熟实现。部署时使用独立于 Pi Deck 的 origin；Air 的 `pi-air` IndexedDB 和 `pi-air-*` 浏览器存储独立，不导入旧站的配对、历史或草稿。
+- `pwa/Dockerfile` 从仓库根构建，使用非 root Nginx；启动时通过 `PI_AIR_DEFAULT_RELAY_URL` 将公开 WSS 地址注入 `pi-air-default-relay-url` meta；设置页的手动地址可覆盖默认值。见[部署与容器冒烟](../docs/DEPLOYMENT.md)。
+- Host 本地安装包和 macOS 常驻见[根 README](../README.md)。`public/install.sh` 只提示使用 Host 本地 tarball，不提供在线安装、不下载产物，也不安装旧扩展。

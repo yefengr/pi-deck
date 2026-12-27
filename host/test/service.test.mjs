@@ -259,25 +259,45 @@ test('自定义 root 需要显式 data/agent/label，且拒绝正式目录树和
   assert.equal(w.launchctl.calls.length, 0);
 });
 
-test('正式 root/agent 使用默认 label，隔离 HOME 指向数据根', (t) => {
-  const home = join(mkdtempSync(join(realpathSync(tmpdir()), 'air-service-home-')), 'home');
-  t.after(() => rmSync(join(home, '..'), { recursive: true, force: true }));
-  mkdirSync(home, { mode: 0o700 });
-  const root = join(home, '.pi-air');
-  const agent = join(home, '.pi', 'agent');
-  mkdirSync(join(home, '.pi'), { mode: 0o700 });
-  mkdirSync(agent, { mode: 0o700 });
+test('正式服务只读查询不创建目录，安装后用账户 HOME 和同级 Host/agent 启动', (t) => {
+  const w = world(t, DEFAULT_LABEL);
+  const product = join(w.home, '.pi-air');
+  const root = join(product, 'host');
+  const agentDir = join(product, 'agent');
+  const target = w.target({ root, agentDir, dataDirExplicit: false, agentDirExplicit: false });
+  assert.deepEqual(serviceStatus(target), { installed: false, loaded: false });
+  assert.equal(existsSync(product), false);
+  assert.equal(existsSync(join(w.home, 'Library')), false);
+  mkdirSync(product, { mode: 0o700 });
   Store.init(root).close();
-  const launchctl = fakeLaunchctl();
-  const target = {
-    root, agentDir: agent, dataDirExplicit: false, agentDirExplicit: false,
-    deps: { home, uid: process.getuid(), platform: 'darwin', launchctl },
-  };
-  launchctl.plistPath = join(home, 'Library', 'LaunchAgents', `${DEFAULT_LABEL}.plist`);
   installService({ ...target, relay: 'ws://127.0.0.1:3000' });
-  const text = readFileSync(join(home, 'Library', 'LaunchAgents', `${DEFAULT_LABEL}.plist`), 'utf8');
+  const text = readFileSync(join(w.home, LAUNCH_AGENTS, `${DEFAULT_LABEL}.plist`), 'utf8');
   assert.match(text, /<key>Label<\/key>\s*<string>com\.pi-air\.host<\/string>/);
-  assert.equal(programArgs(text)[2], `HOME=${home}`);
+  assert.equal(programArgs(text)[2], `HOME=${w.home}`);
+  assert.deepEqual(programArgs(text).slice(7), ['run', '--data-dir', root, '--agent-dir', agentDir, '--relay', 'ws://127.0.0.1:3000/']);
+  assert.equal(existsSync(agentDir), false);
+  assert.deepEqual(serviceStatus(w.target({ root, agentDir })), { installed: true, loaded: false });
+});
+
+test('隔离服务拒绝旧目录、三目录重叠和不安全的 worktrees 父目录', (t) => {
+  const w = world(t);
+  const pi = join(w.home, '.pi');
+  const oldDeck = join(w.home, '.pi-deck');
+  mkdirSync(pi, { mode: 0o700 });
+  mkdirSync(oldDeck, { mode: 0o700 });
+  const oldWorktrees = join(pi, 'worktrees');
+  mkdirSync(oldWorktrees, { mode: 0o700 });
+  const unsafe = join(w.scratch, 'unsafe');
+  mkdirSync(unsafe, { mode: 0o700 });
+  chmodSync(unsafe, 0o777);
+  for (const paths of [
+    { agentDir: join(w.home, 'scratch-agent') }, { agentDir: join(pi, 'scratch-agent') },
+    { root: join(oldDeck, 'host') }, { root: oldWorktrees }, { root: join(w.scratch, 'worktrees') },
+    { agentDir: join(w.root, 'nested') }, { agentDir: join(unsafe, 'agent') },
+    { agentDir: join(realpathSync('/tmp'), 'air-test-not-in-private-parent') },
+  ]) assert.throws(() => serviceStatus(w.target(paths)), { code: 'invalid_service_scope' });
+  assert.equal(w.launchctl.calls.length, 0);
+  assert.equal(existsSync(join(w.home, 'Library')), false);
 });
 
 test('别家 root 的 plist 不被覆盖、启动、停止或删除', (t) => {
@@ -449,4 +469,11 @@ test('正式目录本身是符号链接时，隔离路径仍按真实 formal 树
   symlinkSync(realAgent, join(w.home, '.pi'));
   assert.throws(() => installService({ ...w.target({ agentDir: agentChild }), relay: 'ws://127.0.0.1:3000' }),
     (error) => error.code === 'invalid_service_scope');
+
+  const worktrees = join(w.scratch, 'worktrees');
+  const deck = join(w.home, '.pi-deck');
+  mkdirSync(worktrees, { mode: 0o700 });
+  symlinkSync(worktrees, deck);
+  assert.throws(() => serviceStatus(w.target()), { code: 'invalid_service_scope' });
+  assert.equal(w.launchctl.calls.length, 0);
 });

@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent';
 import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
@@ -206,7 +206,7 @@ function assertFormalEvents(label, events, fixture) {
 
 test('撤回目标严格使用当前分支上的展示 ID，覆盖孤立 marker、透明条目、压缩前消息和原生图片', () => {
   const manager = SessionManager.inMemory(process.cwd());
-  const runtime = new TimelineRuntime();
+  const runtime = new TimelineRuntime(parseSessionEntries);
   const orphan = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser('first-group', 'owner-a'));
   const marker = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser('second-group', 'owner-a'));
   const parent = manager.appendCustomEntry('fixture:transparent', {});
@@ -231,7 +231,7 @@ test('撤回目标严格使用当前分支上的展示 ID，覆盖孤立 marker�
 test('第三方 user、assistant 和 run_end 标记不劫持对话 ID 或产生重复事件', () => {
   const manager = SessionManager.inMemory(process.cwd());
   const pushed = [];
-  const timeline = new TimelineRuntime({ onPublished: (event) => pushed.push(event) });
+  const timeline = new TimelineRuntime(parseSessionEntries, { onPublished: (event) => pushed.push(event) });
   const user = messageUser('真实用户消息', 101);
   const assistant = messageAssistant('真实助手回复', 102);
 
@@ -248,7 +248,7 @@ test('第三方 user、assistant 和 run_end 标记不劫持对话 ID 或产生�
   const runEndId = manager.getLeafId();
   timeline.onTurnEnd(manager);
 
-  const recovered = new TimelineRuntime().recover(manager);
+  const recovered = new TimelineRuntime(parseSessionEntries).recover(manager);
   assert.deepEqual(recovered.map(({ kind, event_id, group_id, event_seq }) => [kind, event_id, group_id, event_seq]), [
     ['user', userStart.eventId, userStart.groupId, 1],
     ['assistant', assistantStart.eventId, userStart.groupId, 2],
@@ -264,7 +264,7 @@ test('模型设置不改变助手与工具结果的 marker、过程组及工具�
   const manager = SessionManager.create(scratch, scratch);
   const partials = [];
   const published = [];
-  const runtime = new TimelineRuntime({ onPartial: (partial) => partials.push(partial), onPublished: (event) => published.push(event) });
+  const runtime = new TimelineRuntime(parseSessionEntries, { onPartial: (partial) => partials.push(partial), onPublished: (event) => published.push(event) });
   const user = messageUser('read fixture', 101);
   const userStart = runtime.onMessageStart(user, manager);
   runtime.onMessageEnd(user, manager);
@@ -293,7 +293,7 @@ test('模型设置不改变助手与工具结果的 marker、过程组及工具�
 
   const file = manager.getSessionFile();
   const bytes = readFileSync(file, 'utf8');
-  const fresh = new TimelineRuntime();
+  const fresh = new TimelineRuntime(parseSessionEntries);
   const recovered = fresh.recover(SessionManager.open(file));
   assert.deepEqual(recovered.map(({ kind, event_id, group_id, tool_ref }) => [kind, event_id, group_id, tool_ref]), [
     ['user', userStart.eventId, userStart.groupId, undefined],
@@ -324,7 +324,7 @@ test('系统事件不投影旧前缀的附件元信息、附件绑定或发布�
     const id = manager.appendCustomEntry(type, data);
     assert.equal(systemTimelineEvent(manager.getEntry(id), manager, 0), null, type);
   }
-  assert.deepEqual(new TimelineRuntime().recover(manager), []);
+  assert.deepEqual(new TimelineRuntime(parseSessionEntries).recover(manager), []);
 });
 
 test('Skill 展开的开始和原生历史共享安全投影，不改变原生消息内容', async (t) => {
@@ -334,7 +334,7 @@ test('Skill 展开的开始和原生历史共享安全投影，不改变原生�
   await mkdir(sessions);
   const manager = SessionManager.create(scratch, sessions);
   const published = [];
-  const runtime = new TimelineRuntime({ onPublished: (event) => published.push(event) });
+  const runtime = new TimelineRuntime(parseSessionEntries, { onPublished: (event) => published.push(event) });
   const location = join(scratch, 'fixture-with-"-and-\n-newline', 'SKILL.md');
   const expand = (name, body = 'private body') => `<skill name="${name}" location="${location}">\nReferences are relative to ${scratch}.\n\n${body}\n</skill>`;
   const clear = expand('isolated-skill');
@@ -371,14 +371,14 @@ test('Skill 展开的开始和原生历史共享安全投影，不改变原生�
   const file = manager.getSessionFile();
   const bytes = readFileSync(file, 'utf8');
   assert.ok(bytes.includes('private fake tail'));
-  const restored = new TimelineRuntime().recover(SessionManager.open(file)).filter((event) => event.kind === 'user');
+  const restored = new TimelineRuntime(parseSessionEntries).recover(SessionManager.open(file)).filter((event) => event.kind === 'user');
   assert.deepEqual(restored.map((event) => event.blocks), published.filter((event) => event.kind === 'user').map((event) => event.blocks));
   assert.equal(readFileSync(file, 'utf8'), bytes);
 });
 
 test('正式引用须同时有本次技能关联、无歧义展开和有效 PWA marker，旧历史不补标', () => {
   const manager = SessionManager.inMemory('/fixture');
-  const runtime = new TimelineRuntime();
+  const runtime = new TimelineRuntime(parseSessionEntries);
   const invocation = '/skill:example';
   const valid = '<skill name="example" location="/fixture/SKILL.md">\nReferences are relative to /fixture.\n\nprivate\n</skill>';
   const cases = [
@@ -399,7 +399,7 @@ test('正式引用须同时有本次技能关联、无歧义展开和有效 PWA 
   }
   const old = manager.appendCustomEntry(TIMELINE_MARKER_NAME, markerUser('legacy', 'owner-a'));
   manager.appendMessage(messageUser(valid, 120));
-  const users = new TimelineRuntime().recover(manager).filter(({ kind }) => kind === 'user');
+  const users = new TimelineRuntime(parseSessionEntries).recover(manager).filter(({ kind }) => kind === 'user');
   assert.equal(users.at(-1).event_id, old);
   assert.deepEqual(users.map(({ skill_ref }) => skill_ref), [true, true, undefined, undefined, undefined, undefined, undefined]);
   assert.ok(!JSON.stringify(users).includes('private'));
@@ -414,7 +414,7 @@ test('同一原生文件保留分支、压缩、附件和可信发布的正式�
   const fixture = await buildNativeFixture(SessionManager, workspace, sessions);
   const bytes = readFileSync(fixture.file, 'utf8');
   const manager = SessionManager.open(fixture.file);
-  const runtime = new TimelineRuntime();
+  const runtime = new TimelineRuntime(parseSessionEntries);
   const events = runtime.recover(manager);
   assertFormalEvents('worker', events, fixture);
   assert.deepEqual(runtime.recover(SessionManager.open(fixture.file)), events);

@@ -2,7 +2,6 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { RESOURCE_CHUNK_BYTES } from '@pi-air/protocol/control';
 import { AttachmentSourceResolver } from '../worker/files/attachment-source.js';
-import { collectPublications } from '../worker/files/publications.js';
 import { FileReaderRuntime, type AuthorizedFile, type FileScope, type FileSource, type ResolvedFile } from '../worker/files/reader.js';
 import { assertPublicSource, resolveFileReference, type PrivateRoots } from '../worker/files/reference.js';
 import { FileAccessError } from '../worker/files/safe-open.js';
@@ -43,7 +42,7 @@ async function resolveSource(ctx: ControlContext, signal: AbortSignal, scope: Fi
       checkWorkspace();
       if (source.kind === 'reference') file = await resolveFileReference(timeline, manager, source.reference, roots);
       else {
-        const published = collectPublications(manager).get(source.id);
+        const published = timeline.confirmedPublications(manager).get(source.id);
         file = published ? { sourcePath: published.sourcePath, fileName: published.metadata.file_name,
           byteLength: published.metadata.byte_length } : null;
       }

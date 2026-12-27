@@ -8,6 +8,7 @@ import { AgentRetry } from './agent-retry.js';
 import { QueuePublisher, queueFrames } from './queue-snapshot.js';
 import { getExtensionCommand, isSessionReloadCommand, listCommands, skillInvocation } from './commands.js';
 import { ExtensionCommandRun, type CommandDisposition } from './extension-command-run.js';
+import type { SessionEntryParser } from './files/publications.js';
 import { confirmsNativeUser } from './native-receipt.js';
 import { DeliveryJournal, type DeliveryRecord } from './delivery-journal.js';
 import { sessionError, unsupportedUiNotice } from './session.js';
@@ -87,7 +88,7 @@ export class WorkerConversation {
   private didObserveInput = false;
   readonly resources: SessionResources;
 
-  constructor(private readonly session: AgentSession, attachmentRoot?: string,
+  constructor(private readonly session: AgentSession, parseSessionEntries: SessionEntryParser, attachmentRoot?: string,
     private readonly push: (owner: string, frame: ServerFrame) => Promise<boolean> = async () => false,
     dataRoot?: string, private readonly permitTurn: (owner: string, execute: () => Promise<void>) => Promise<boolean> = async (_owner, execute) => {
       await execute(); return true;
@@ -100,7 +101,7 @@ export class WorkerConversation {
     this.commandRun = new ExtensionCommandRun(session);
     this.commandRun.activity.onChange = activityChanged;
     this.liveOutput = this.createLiveOutput();
-    this.timeline = new TimelineRuntime({
+    this.timeline = new TimelineRuntime(parseSessionEntries, {
       prepareStarted: (started, _manager, timeline) => {
         const active = this.attempt;
         return active?.attachment && started.role === 'user' && started.correlation.deliveryToken === active.correlation.deliveryToken

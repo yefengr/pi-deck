@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { homedir, userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
-import { agentDirectory, readRelayProxy, workerEnvironment } from '../daemon/environment.js';
+import { prepareAirPaths, readRelayProxy, resolveAirPaths, sdkEnvironment, workerEnvironment } from '../daemon/environment.js';
 import { executeLocal, parseLocal, type LocalCommand } from '../daemon/local.js';
 import { serveLocal, tryLocal } from '../daemon/local-socket.js';
 import {
@@ -22,7 +21,31 @@ const HELP = `pi-air [--data-dir PATH] [--agent-dir PATH] <命令>
   project rebind <id> [--apply]
   stop <slot-id|--all>
   service install|start|stop|status|uninstall [--label LABEL]
-    install 可另外指定 [--relay URL] [--worker-env FILE]`;
+    install 可另外指定 [--relay URL] [--worker-env FILE]
+  install <source> | list | remove <source>
+  update --extensions | update <source> | config
+
+PI_AIR_HOME 默认 ~/.pi-air，host/ 存放 Host 数据，agent/ 存放 Pi 用户配置。
+覆盖目录时须同时指定 --data-dir 和 --agent-dir。扩展命令仅管理 Air 个人资源；
+Pi 原生提示可能显示 pi 或 ~/.pi/agent/settings.json，实际配置默认在
+~/.pi-air/agent/settings.json。维护结束后在会话中重载资源。`;
+
+const EXTENSION_COMMANDS = new Set(['install', 'remove', 'list', 'config', 'update']);
+
+/** 重建参数，避免 Pi 的自更新、项目授权及目录覆盖选项进入原生入口。 */
+function extensionArgs(args: readonly string[]): string[] {
+  const [command, source] = args;
+  if (args.length === 1 && (command === 'config' || command === 'list')) {
+    if (command === 'config' && !(process.stdin.isTTY && process.stdout.isTTY)) throw new AirError('tty_required');
+    return [command, '--no-approve'];
+  }
+  if (args.length !== 2 || !source?.trim()) throw new AirError('invalid_command');
+  if (command === 'update' && source === '--extensions') return ['update', '--extensions', '--no-approve'];
+  if (source.trimStart().startsWith('-')) throw new AirError('invalid_command');
+  if (command === 'install' || command === 'remove') return [command, source, '--no-approve'];
+  if (command === 'update' && !['self', 'pi'].includes(source.trim())) return ['update', '--extension', source, '--no-approve'];
+  throw new AirError('invalid_command');
+}
 
 const SERVICE_ACTIONS = new Set(['install', 'start', 'stop', 'status', 'uninstall']);
 const projectIdSchema = z.string().uuid().refine((id) => id === id.toLowerCase());
@@ -105,7 +128,8 @@ async function main() {
   try {
     parsed = parseArgs({ allowPositionals: true, tokens: true, options: {
       'data-dir': { type: 'string' }, 'agent-dir': { type: 'string' }, relay: { type: 'string' },
-      ttl: { type: 'string' }, force: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean' },
+      ttl: { type: 'string' }, force: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      extensions: { type: 'boolean' },
       label: { type: 'string' }, 'worker-env': { type: 'string' }, apply: { type: 'boolean' },
     } });
   } catch { throw new AirError('invalid_command'); }
@@ -126,18 +150,29 @@ async function main() {
   if (values.relay !== undefined && cmd !== 'run' && !installingService) throw new AirError('invalid_command');
   if (values.label !== undefined && cmd !== 'service') throw new AirError('invalid_command');
   if (values['worker-env'] !== undefined && !installingService) throw new AirError('invalid_command');
-  const root = resolve(values['data-dir'] ?? process.env.PI_AIR_HOME ?? join(homedir(), '.pi-air'));
-  const agentDir = resolve(values['agent-dir'] ?? agentDirectory());
+  if (values.extensions && cmd !== 'update') throw new AirError('invalid_command');
+  const commandIndex = tokens.find(token => token.kind === 'positional')!.index;
+  const extension = EXTENSION_COMMANDS.has(cmd!) ? extensionArgs(process.argv.slice(2 + commandIndex)) : undefined;
+  if (extension && tokens.some(t => t.index < commandIndex && (t.kind !== 'option' || !['agent-dir', 'data-dir'].includes(t.name)))) {
+    throw new AirError('invalid_command');
+  }
+  const paths = resolveAirPaths({ dataDir: values['data-dir'], agentDir: values['agent-dir'], service: cmd === 'service' });
+  const { root, agentDir } = paths;
+  const env = sdkEnvironment(process.env, agentDir);
+  for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
+  Object.assign(process.env, env);
+  if (extension) {
+    prepareAirPaths(paths);
+    const sdk = await import('@earendil-works/pi-coding-agent');
+    if (resolve(sdk.getAgentDir()) !== agentDir) throw new AirError('invalid_agent_dir');
+    return sdk.main(extension);
+  }
   const relay = values.relay ?? process.env.PI_AIR_RELAY_URL ?? 'ws://127.0.0.1:3000';
   let result: unknown;
   if (cmd === 'service') {
     if (positionals.length !== 2 || !SERVICE_ACTIONS.has(sub ?? '')) throw new AirError('invalid_command');
-    // 账户主目录只从系统账户信息取得，不能用于 LaunchAgents 的 HOME 被终端环境改写。
-    const accountHome = userInfo().homedir;
-    const serviceRoot = resolve(values['data-dir'] ?? process.env.PI_AIR_HOME ?? join(accountHome, '.pi-air'));
-    const serviceAgent = resolve(values['agent-dir'] ?? join(accountHome, '.pi', 'agent'));
     const target: ServiceTarget = {
-      root: serviceRoot, agentDir: serviceAgent, label: values.label,
+      root, agentDir, label: values.label,
       dataDirExplicit: values['data-dir'] !== undefined, agentDirExplicit: values['agent-dir'] !== undefined,
     };
     if (sub === 'install') result = installService({ ...target, relay, workerEnvPath: values['worker-env'] });
@@ -146,6 +181,7 @@ async function main() {
     else if (sub === 'status') result = serviceStatus(target);
     else result = uninstallService(target);
   } else if (positionals.length === 1 && cmd === 'init') {
+    prepareAirPaths(paths);
     const store = Store.init(root);
     try { result = { initialized: true, device_id: store.state.deviceId }; } finally { store.close(); }
   } else if (positionals.length === 1 && cmd === 'run') {

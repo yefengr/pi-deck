@@ -20,8 +20,13 @@ reuse=${REUSE_STAGING_IMAGES-0}
 case $reuse in 0) ;; 1) [[ $environment == production ]] || usage ;; *) usage ;; esac
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-config=${DEPLOY_CONFIG-"$root/deploy.$environment.env"}
-if [[ -z ${DEPLOY_CONFIG+x} && ! -e "$config" ]]; then config=$root/deploy.env; fi
+config=$root/deploy.air.$environment.env
+if [[ $prepared == 1 ]]; then
+    [[ ${DEPLOY_CONFIG-} == /* && ${DEPLOY_CONFIG##*/} == "$environment.env" ]] || fail 'invalid prepared deployment config snapshot'
+    config=$DEPLOY_CONFIG
+elif [[ -n ${DEPLOY_CONFIG+x} ]]; then
+    fail 'DEPLOY_CONFIG is only for prepared deployment snapshots'
+fi
 parser=$root/scripts/lib/deploy-self-hosted-config.mjs
 remote_script=$root/scripts/lib/deploy-self-hosted-remote.sh
 compose=$root/docker-compose.yml
@@ -55,7 +60,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-node "$parser" config "$config" > "$scratch/config" || exit 1
+node "$parser" config "$config" "$environment" > "$scratch/config" || exit 1
 {
     IFS= read -r alias; IFS= read -r user; IFS= read -r remote_dir; IFS= read -r namespace
     IFS= read -r relay_version; IFS= read -r pwa_version; IFS= read -r default_relay

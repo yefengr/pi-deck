@@ -9,16 +9,16 @@ import {
 } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { userInfo } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOST_EXIT_TIMEOUT_MS } from '../lifecycle-timeouts.js';
+import { assertServiceAirPaths } from './air-paths.js';
 import {
   SERVICE_PATH, readInstalledWorkerEnvironment, readRelayProxy, readWorkerEnvironmentFile,
 } from './environment.js';
 import { relayUrl } from './relay.js';
 import { AirError, Store } from './store.js';
 import { fsyncDirectory, writePrivateFileAtomic } from './store-files.js';
-import { canonicalizeDirectory } from './supervisor-paths.js';
 
 export const DEFAULT_LABEL = 'com.pi-air.host';
 const TEST_LABEL_PREFIX = 'com.pi-air.host.test-';
@@ -105,66 +105,37 @@ function lstatOrNull(path: string, code: string): Stats | null {
   }
 }
 
-function withinOrEqual(base: string, candidate: string): boolean {
-  const rel = relative(base, candidate);
-  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
-}
-
 function validateAccountHome(home: string, uid: number): string {
   if (!isAbsolute(home) || home.includes('\0') || home.length > MAX_PATH_CHARS) throw new AirError('invalid_service_path');
   let canonical: string;
-  try { canonical = realpathSync(home); } catch { throw new AirError('invalid_service_path'); }
+  try { canonical = realpathSync.native(home); } catch { throw new AirError('invalid_service_path'); }
   const stats = lstatOrNull(canonical, 'invalid_service_path');
   if (!stats || !stats.isDirectory() || stats.isSymbolicLink() || stats.uid !== uid) throw new AirError('invalid_service_path');
   if ((stats.mode & 0o022) !== 0) throw new AirError('invalid_service_path');
   return canonical;
 }
 
-function canonicalServicePath(path: string, code: string): string {
-  if (!isAbsolute(path) || path.includes('\0') || path.length > MAX_PATH_CHARS) throw new AirError(code);
-  let canonical: string;
-  try { canonical = canonicalizeDirectory(path, code); } catch { throw new AirError(code); }
-  // 隔离路径不接受路径别名；root 和 agent 必须就是传给 Store 的规范化路径。
-  if (resolve(path) !== canonical) throw new AirError(code);
-  return canonical;
-}
-
-function canonicalFormalPath(path: string, code: string): string {
-  try { return canonicalizeDirectory(path, code); } catch { throw new AirError(code); }
-}
-
-/** 生产 root/agent 只能是账户主目录下的固定目录；隔离路径不得落在正式目录树内。 */
+/** 生产 root/agent 只能是账户主目录下的固定目录；隔离路径和标签必须同时显式给定。 */
 export function resolveServiceScope(input: {
   root: string; agentDir: string; label?: string;
   dataDirExplicit: boolean; agentDirExplicit: boolean;
   home: string; uid: number;
 }): ServiceScope {
   const home = validateAccountHome(input.home, input.uid);
-  const defaultRoot = join(home, '.pi-air');
-  const defaultAgent = join(home, '.pi', 'agent');
-  // 正式目录自身也可能是指向别处的符号链接；隔离判断必须用解析后的树。
-  const formalRoot = canonicalFormalPath(defaultRoot, 'invalid_service_scope');
-  const formalAgent = canonicalFormalPath(defaultAgent, 'invalid_service_scope');
-  const rawRoot = resolve(input.root);
-  const rawAgent = resolve(input.agentDir);
-  const isolated = rawRoot !== defaultRoot || rawAgent !== defaultAgent;
-  const root = canonicalServicePath(rawRoot, 'invalid_service_scope');
-  const agentDir = canonicalServicePath(rawAgent, 'invalid_service_scope');
-
+  for (const path of [input.root, input.agentDir]) {
+    if (!isAbsolute(path) || path.includes('\0') || path.length > MAX_PATH_CHARS) throw new AirError('invalid_service_scope');
+  }
+  if (input.dataDirExplicit !== input.agentDirExplicit) throw new AirError('invalid_service_scope');
+  const root = resolve(input.root);
+  const agentDir = resolve(input.agentDir);
+  const isolated = assertServiceAirPaths({ root, agentDir }, home, input.uid);
   if (!isolated) {
     if (input.label !== undefined && input.label !== DEFAULT_LABEL) throw new AirError('invalid_service_label');
-    if (root !== formalRoot || agentDir !== formalAgent) throw new AirError('invalid_service_scope');
     return { root, agentDir, label: DEFAULT_LABEL, home, isolated: false };
   }
 
-  if (!input.dataDirExplicit || !input.agentDirExplicit || input.label === undefined) throw new AirError('invalid_service_scope');
+  if (!input.dataDirExplicit || input.label === undefined) throw new AirError('invalid_service_scope');
   if (!TEST_LABEL.test(input.label)) throw new AirError('invalid_service_label');
-  if (root === agentDir) throw new AirError('invalid_service_scope');
-  for (const formal of [formalRoot, formalAgent]) {
-    if ([root, agentDir].some((testPath) => withinOrEqual(formal, testPath) || withinOrEqual(testPath, formal))) {
-      throw new AirError('invalid_service_scope');
-    }
-  }
   return { root, agentDir, label: input.label, home, isolated: true };
 }
 

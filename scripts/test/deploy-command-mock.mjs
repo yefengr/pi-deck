@@ -19,6 +19,10 @@ function ssh() {
   if (command === 'uname -m') return out(process.env.MOCK_ARCH ?? 'x86_64');
   assert.ok(command.startsWith('bash -s -- ') || command.startsWith('umask 077; cat > '));
   assert.ok(command.includes(`${root}/remote`));
+  if (command.startsWith("bash -s -- 'apply' ") && process.env.MOCK_APPLY_CONFLICT) {
+    const dir = /^bash -s -- 'apply' '([^']+)' /.exec(command)[1];
+    writeFileSync(join(dir, '.pwa-versions'), 'unclaimed\n');
+  }
   const result = spawnSync('/bin/bash', ['-c', command], {
     stdio: 'inherit', env: { ...process.env, MOCK_SIDE: 'remote' },
   });
@@ -38,7 +42,9 @@ function curl() {
   const url = new URL(args.at(-1));
   assert.equal(url.protocol, 'https:');
   const relay = url.pathname === '/health';
-  const expected = process.env.MOCK_META ?? 'wss://air-relay-stg.example.com';
+  const stagingMeta = 'wss://air-relay-stg.example.com';
+  const expected = url.hostname === 'air-stg.example.com' && process.env.MOCK_USE_STAGING_META === '1'
+    ? stagingMeta : process.env.MOCK_META ?? stagingMeta;
   writeFileSync(option('--output'), relay ? '{"ok":true}' : `<head><meta name="pi-air-default-relay-url" content="${expected}" />${process.env.MOCK_EXTRA_META ?? ''}</head>`);
   process.stdout.write((relay ? process.env.MOCK_RELAY_CODE : process.env.MOCK_PWA_CODE) ?? '200');
 }
@@ -91,8 +97,12 @@ function docker() {
     return sync();
   }
   if (group === 'container' && action === 'ls') {
-    const project = args.includes('--filter') ? option('--filter').split('=').at(-1) : undefined;
-    return out(Object.entries(db.containers).filter(([, value]) => !project || value.project === project).map(([name]) => name).join('\n'));
+    const filter = args.includes('--filter') ? option('--filter') : '';
+    const project = filter.startsWith('label=com.docker.compose.project=') ? filter.split('=').at(-1) : undefined;
+    const namePattern = filter.startsWith('name=') ? new RegExp(filter.slice('name='.length)) : undefined;
+    assert.ok(!filter || project || namePattern, `unexpected container filter: ${filter}`);
+    return out(Object.entries(db.containers).filter(([name, value]) =>
+      (!project || value.project === project) && (!namePattern || namePattern.test(`/${name}`))).map(([name]) => name).join('\n'));
   }
   if (group === 'container' && action === 'inspect') {
     const container = db.containers[ref];
