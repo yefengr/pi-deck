@@ -1,6 +1,6 @@
-import type { ClientFrame, ServerFrame } from "@pi-deck/protocol/session";
-import { PeerChannel, type EndpointRouteIdentity } from "../pi-deck/peer-channel";
-import type { RelayClient } from "../pi-deck/relay-client";
+import type { ClientFrame, ServerFrame } from "@pi-air/protocol/session";
+import { PeerChannel, type EndpointRouteIdentity } from "../pi-air/peer-channel";
+import type { RelayClient } from "../pi-air/relay-client";
 import type { ConnectionContext } from "./runtime";
 import { workspaceSessionKey } from "./active-selection-keys";
 import { attachmentTargetKey } from "./attachment-composer";
@@ -15,7 +15,7 @@ import { TimelineRuntime, type TimelineRuntimeChange, type TimelineScope } from 
 import { bindLiveHistory, latestTimelineEvent } from "./timeline-store";
 import { TimelineEventFragmentAssembler } from "./timeline-transfer";
 import { branchCheck, commitTimelineReplacement, watchQueue } from "./use-timeline";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import type { UnifiedSession } from "./unified-sessions";
 
 export function subscribeSessionStatus(status: SessionStatusController, channel: PeerChannel, runtime: TimelineRuntime) {

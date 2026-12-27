@@ -1,4 +1,4 @@
-import type { TimelineEvent, TimelinePartial } from "@pi-deck/protocol/session";
+import type { TimelineEvent, TimelinePartial } from "@pi-air/protocol/session";
 import { matchesFormalMessage as legacyMatchesFormalMessage } from "./timeline-identity";
 
 type Tool = Extract<TimelineEvent | TimelinePartial, { kind: "tool" }>;

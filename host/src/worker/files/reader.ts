@@ -2,7 +2,7 @@ import { createHash, randomUUID, type Hash } from 'node:crypto';
 import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
 import { lstat, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, parse } from 'node:path';
-import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type AttachmentPreview, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-deck/protocol/session';
+import { FILE_CHUNK_BYTES, FILE_MAX_BYTES, type AttachmentPreview, type ClientFrame, type FileErrorCode, type FileReference, type ServerFrame } from '@pi-air/protocol/session';
 import { inspectFile } from './content-type.js';
 import { discoverPosterTools } from './poster-tools.js';
 import { assertPublicSource, type PrivateRoots } from './reference.js';
@@ -47,7 +47,7 @@ type Resource = {
 const DEFAULT_IDLE_MS = 30_000;
 const DEFAULT_MAX_RESOURCES = 8;
 // reload 后仍持有的资源继续占额；共享账本只存租约，不复用实例回调或 scope。
-const RESOURCE_LEDGER = Symbol.for('pi-deck:file-reader:resource-leases');
+const RESOURCE_LEDGER = Symbol.for('pi-air:file-reader:resource-leases');
 const processState = globalThis as typeof globalThis & { [key: symbol]: Set<symbol> | undefined };
 const processLeases = processState[RESOURCE_LEDGER] ??= new Set<symbol>();
 

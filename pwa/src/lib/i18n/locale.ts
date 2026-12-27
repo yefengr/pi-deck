@@ -1,5 +1,5 @@
 // 界面语言：偏好只保存在当前浏览器；「跟随浏览器」时不写存储。
-export const LANGUAGE_STORAGE_KEY = "pi-deck-language";
+export const LANGUAGE_STORAGE_KEY = "pi-air-language";
 
 export type Locale = "zh-CN" | "en";
 export type LanguagePreference = "system" | "zh" | "en";

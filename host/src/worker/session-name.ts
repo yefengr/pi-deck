@@ -1,6 +1,6 @@
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import { displayNameSchema } from '@pi-deck/protocol/outer';
-import type { ClientFrame, ServerFrame } from '@pi-deck/protocol/session';
+import { displayNameSchema } from '@pi-air/protocol/outer';
+import type { ClientFrame, ServerFrame } from '@pi-air/protocol/session';
 
 export function displaySessionName(value: unknown): string | undefined {
   const parsed = displayNameSchema.safeParse(value);

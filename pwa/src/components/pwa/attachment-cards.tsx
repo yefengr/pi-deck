@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ActionIcon, Progress } from "@mantine/core";
 import { Check, File, RefreshCw, X } from "lucide-react";
-import { attachmentPreviewSchema, type AttachmentDescriptor, type AttachmentPreview } from "@pi-deck/protocol/session";
+import { attachmentPreviewSchema, type AttachmentDescriptor, type AttachmentPreview } from "@pi-air/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import "./attachment-cards.css";
 

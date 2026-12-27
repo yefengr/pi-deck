@@ -12,7 +12,7 @@ const active = 'docs/plans/active/方案 A.md';
 const completed = 'docs/plans/completed/方案 A.md';
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'deck-verify-changes.'));
+  const root = mkdtempSync(join(tmpdir(), 'air-verify-changes.'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
   mkdirSync(repo);

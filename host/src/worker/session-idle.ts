@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import type { AgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
-import type { ClientFrame } from '@pi-deck/protocol/session';
+import type { ClientFrame } from '@pi-air/protocol/session';
 import { nativeVersion, type IdleProof, type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import type { Sdk } from './runtime.js';
 

@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import { CONTROL_VERSION, RESOURCE_CHUNK_BYTES, controlEventFitsRelayFrame,
-  type SessionResourceEvent, type SessionResourceRequest } from '@pi-deck/protocol/control';
-import { MAX_TOOL_PREVIEW_BYTES, boundedJsonByteLength, toolDetailsContentSchema } from '@pi-deck/protocol/session';
+  type SessionResourceEvent, type SessionResourceRequest } from '@pi-air/protocol/control';
+import { MAX_TOOL_PREVIEW_BYTES, boundedJsonByteLength, toolDetailsContentSchema } from '@pi-air/protocol/session';
 import type { FileScope } from '../worker/files/reader.js';
 import { MarkerSchemaV2, scanTargetAfterMarker, TIMELINE_MARKER_NAME } from '../worker/timeline/marker.js';
 import type { TimelineRuntime } from '../worker/timeline/runtime.js';
@@ -12,7 +12,7 @@ import { nativeToolCalls } from '../worker/timeline/tool_lifecycle.js';
 import type { ControlContext } from './control.js';
 import type { QuotaPush } from './provider-quota-subscriptions.js';
 import { checkResourceScope, ResourceBranch } from './resource-authorization.js';
-import { DeckError } from './store-types.js';
+import { AirError } from './store-types.js';
 
 const PREVIEW_INTERVAL_MS = 250;
 type Open = Extract<SessionResourceRequest, { type: 'tool_details_open' }>;
@@ -76,9 +76,9 @@ export class ResourceDetails {
     const current = this.entries.get(key);
     switch (frame.type) {
       case 'tool_details_open':
-        if (!push) throw new DeckError('runtime_error');
+        if (!push) throw new AirError('runtime_error');
         if (current?.request.id === frame.id) {
-          if (!isDeepStrictEqual(current.request, frame)) throw new DeckError('request_conflict');
+          if (!isDeepStrictEqual(current.request, frame)) throw new AirError('request_conflict');
           return;
         }
         current?.service.dispose();
@@ -90,7 +90,7 @@ export class ResourceDetails {
       case 'ping':
         // PWA 的续租 ID 以本次 open ID 加冒号开头；迟到的旧 ping 不能替新订阅续租。
         if (!current || current.request.leaf_id !== frame.leaf_id || !frame.id.startsWith(`${current.request.id}:`)) {
-          throw new DeckError('stale');
+          throw new AirError('stale');
         }
         current.service.renew(scope.channelId);
         return { protocol_version: 2 as const, type: 'pong' as const, target_channel_id: scope.channelId, in_reply_to: frame.id };

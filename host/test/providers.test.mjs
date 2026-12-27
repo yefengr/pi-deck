@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { decodeControlEvent, encodeControlRequest } from '@pi-deck/protocol/control';
-import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeControlEvent, encodeControlRequest } from '@pi-air/protocol/control';
+import { decodeServerFrameV2 } from '@pi-air/protocol/session';
 import { controlRoute } from '../../relay/test/client.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

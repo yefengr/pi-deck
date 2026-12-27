@@ -3,8 +3,8 @@ import { QUEUED_INSERTION_CONFIRMATION_TIMEOUT_MS, TimelineRuntime, type Timelin
 import { StreamDisplayBuffer } from "./stream-display-buffer";
 import { isQueuedMessage } from "./queued-message-display";
 import { pendingPayloadBytes } from "./timeline-pending";
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
-import { ATTACHMENT_METADATA_TYPE, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, type AttachmentDescriptor, type TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
+import { ATTACHMENT_METADATA_TYPE, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, type AttachmentDescriptor, type TimelineEvent } from "../pi-air/protocol-v2/schema";
 import type { QueueItem, QueueSnapshot } from "./timeline-queue-snapshot";
 
 const scope: TimelineScope = { deviceId: "d", endpointId: "e", runtimeInstanceId: "r", sessionId: "s", leafId: "g", selfSenderRef: "owner", channelId: "c" };

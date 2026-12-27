@@ -12,7 +12,7 @@ import { BackgroundSessions, subscribeSessionStatus } from "./background-session
 import type { ConnectionContext } from "./runtime";
 import { SessionStatusController } from "./session-status";
 import { useSavedSessionStatus } from "./use-saved-session-status";
-import type { ClientFrame, SessionStatus } from "@pi-deck/protocol/session";
+import type { ClientFrame, SessionStatus } from "@pi-air/protocol/session";
 
 const scope: TimelineScope = { deviceId: "device", endpointId: "slot", sessionId: "session", leafId: "tip", channelId: "channel", runtimeInstanceId: "runtime", selfSenderRef: "owner" };
 const device = { id: makePwaDeviceId(scope.deviceId), deviceId: scope.deviceId, pairedAt: "", relayUrl: "ws://127.0.0.1" };

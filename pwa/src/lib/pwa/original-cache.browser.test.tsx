@@ -1,4 +1,4 @@
-import { FILE_MAX_BYTES } from "@pi-deck/protocol/session";
+import { FILE_MAX_BYTES } from "@pi-air/protocol/session";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { clearPwaData, getPwaDatabase, makePwaDeviceId, openPwaDatabase, removePwaDeviceData } from "./db";
 import { readOriginal, touchOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";

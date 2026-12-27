@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { decodeServerFrameV2, encodeServerFrameV2 } from "../pi-deck/protocol-v2/codec";
-import type { ServerFrame, TimelineEvent } from "@pi-deck/protocol/session";
+import { decodeServerFrameV2, encodeServerFrameV2 } from "../pi-air/protocol-v2/codec";
+import type { ServerFrame, TimelineEvent } from "@pi-air/protocol/session";
 import { TimelineRuntime, type TimelineScope } from "./timeline-runtime";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
 import { projectTimeline } from "./timeline-presentation";

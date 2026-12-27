@@ -922,7 +922,7 @@ test("diagnostics sample actual numeric geometry only when enabled and clear on 
   list.style.cssText = "height:300px;width:400px;overflow:auto";
   try {
     viewport().reset();
-    const control = window.__PI_DECK_VIEWPORT__!;
+    const control = window.__PI_AIR_VIEWPORT__!;
     control.disable();
     const inputMeasure = vi.spyOn(input, "getBoundingClientRect");
     flushSync(() => setItems([renderedTimelineItem]));

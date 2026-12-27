@@ -2,10 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  DeckError,
+  AirError,
   LOCK_FILE,
   PRIVATE_FILE_MODE,
-  asDeckError,
+  asAirError,
 } from "./store-types.js";
 import { assertPrivateFile, isErrno, lstatOrNull } from "./store-files.js";
 
@@ -43,11 +43,11 @@ function ensureLockFile(root: string): fs.Stats {
       }
       stat = lstatOrNull(target);
     }
-    if (!stat) throw new DeckError("lock_invalid");
+    if (!stat) throw new AirError("lock_invalid");
     assertPrivateFile(stat, "lock_invalid");
     return stat;
   } catch (error) {
-    throw asDeckError(error, "lock_error");
+    throw asAirError(error, "lock_error");
   }
 }
 
@@ -58,7 +58,7 @@ function isSqliteBusy(error: unknown): boolean {
 }
 
 export function acquireLock(root: string): LockHandle {
-  if (activeRoots.has(root)) throw new DeckError("lock_busy");
+  if (activeRoots.has(root)) throw new AirError("lock_busy");
 
   const before = ensureLockFile(root);
   let db: DatabaseSync | undefined;
@@ -74,12 +74,12 @@ export function acquireLock(root: string): LockHandle {
     try {
       after = lstatOrNull(target);
     } catch {
-      throw new DeckError("lock_invalid");
+      throw new AirError("lock_invalid");
     }
-    if (!after) throw new DeckError("lock_invalid");
+    if (!after) throw new AirError("lock_invalid");
     assertPrivateFile(after, "lock_invalid");
     if (after.dev !== before.dev || after.ino !== before.ino) {
-      throw new DeckError("lock_invalid");
+      throw new AirError("lock_invalid");
     }
 
     activeRoots.add(root);
@@ -97,9 +97,9 @@ export function acquireLock(root: string): LockHandle {
         // 关闭失败时进程退出仍会释放内核锁，但当前调用必须失败。
       }
     }
-    if (error instanceof DeckError) throw error;
-    if (isSqliteBusy(error)) throw new DeckError("lock_busy");
-    throw new DeckError("lock_error");
+    if (error instanceof AirError) throw error;
+    if (isSqliteBusy(error)) throw new AirError("lock_busy");
+    throw new AirError("lock_error");
   }
 }
 

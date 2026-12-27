@@ -13,7 +13,7 @@ import { captureScene, prepareScene, renderScene, sceneTest, type SceneLayout } 
 import { createDemoImage } from "./shared/demo-data";
 import { DEMO_LAUNCH_ALTERNATIVE, DEMO_LAUNCH_MODEL, DEMO_LAUNCH_PROMPT, DEMO_LAUNCH_SKILL } from "./shared/launch-catalog-fixture";
 
-vi.mock("@/lib/pi-deck/relay-client", async () => ({ RelayClient: (await import("./devices-fixtures")).DeviceSceneRelay }));
+vi.mock("@/lib/pi-air/relay-client", async () => ({ RelayClient: (await import("./devices-fixtures")).DeviceSceneRelay }));
 
 const copy = messagesFor("zh-CN");
 const noStartOrResume = (relay: DeviceSceneRelay) => expect(relay.requests.filter(({ type }) => type === "start_slot" || type === "resume_slot")).toHaveLength(0);
@@ -49,7 +49,7 @@ async function mountApp(layout: SceneLayout, options: RelaySceneOptions & { dark
 
 async function openMobileNavigation() {
   await page.getByRole("button", { name: copy.navigation.open, exact: true }).click();
-  const drawer = page.getByRole("dialog", { name: /Pi Deck.*工作区/ });
+  const drawer = page.getByRole("dialog", { name: /Pi Air.*工作区/ });
   await expect.element(drawer).toBeVisible();
   return drawer;
 }
@@ -741,7 +741,7 @@ sceneTest("mobile", "移动端删除配对先要求确认，取消后仍保留�
   await captureScene("mobile-remove-pairing-confirm", { settleSelector: ".pwa-confirm-dialog" });
   await dialog.getByRole("button", { name: copy.common.cancel, exact: true }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  const navigation = page.getByRole("dialog", { name: /Pi Deck.*工作区/ });
+  const navigation = page.getByRole("dialog", { name: /Pi Air.*工作区/ });
   await expect.element(navigation.getByRole("button").filter({ hasText: copy.chat.allComputers })).toHaveTextContent(copy.chat.computersOnline(2, 3));
 });
 

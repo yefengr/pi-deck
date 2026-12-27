@@ -7,7 +7,7 @@ import { refreshPwaApp } from "@/lib/pwa/service-worker-update";
 import { useI18n } from "@/lib/i18n";
 import { presenceProps, usePresence } from "./use-presence";
 
-const DEV_SW_CLEANUP_KEY = "pi-deck-dev-sw-cleanup-v1";
+const DEV_SW_CLEANUP_KEY = "pi-air-dev-sw-cleanup-v1";
 const NOTICE_FOCUS_FALLBACK_SELECTORS = [
   ".pwa-composer textarea:not(:disabled)",
   ".pwa-session-trigger:not(:disabled)",
@@ -144,7 +144,7 @@ function ServiceWorkerRegisterContent({ notifications }: { notifications: Operat
         sessionStorage.setItem(DEV_SW_CLEANUP_KEY, "1");
         void navigator.serviceWorker.getRegistrations().then((registrations) => Promise.all(registrations.map((current) => current.unregister())))
           .then(() => typeof caches === "undefined" ? [] : caches.keys())
-          .then((keys) => Promise.all(keys.filter((key) => key.startsWith("pi-deck-")).map((key) => caches.delete(key))));
+          .then((keys) => Promise.all(keys.filter((key) => key.startsWith("pi-air-")).map((key) => caches.delete(key))));
       }
       return;
     }

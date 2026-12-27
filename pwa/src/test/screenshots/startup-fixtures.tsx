@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, vi } from "vitest";
-import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ProjectSummary } from "@pi-deck/protocol/control";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { decodeControlRequest, decodePairRequest, encodeControlResponse, encodePairOk, type ProjectSummary } from "@pi-air/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { PwaApp } from "@/components/pwa/pwa-app";
 import { PwaInstallContext, type InstallOffer } from "@/components/pwa/pwa-install";
-import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
-import type { OwnerKeyPair } from "@/lib/pi-deck/types";
+import { publicKeyToRelayId } from "@/lib/pi-air/crypto";
+import type { OwnerKeyPair } from "@/lib/pi-air/types";
 import { clearPwaData, openPwaDatabase } from "@/lib/pwa/db";
 import { DEFAULT_RELAY_META_NAME } from "@/lib/pwa/runtime-config";
 import { resetTextSizeStateForTest } from "@/lib/ui/text-size";
@@ -20,7 +20,7 @@ export const DEMO_PAIRED_HOST = "演示 Mac";
 const PROJECT: ProjectSummary = { project_id: "123e4567-e89b-42d3-a456-426614174003", name: "界面回归" };
 export const DEMO_PAIRING_TARGET = `${DEMO_PAIRED_HOST} · ${PROJECT.name}`;
 
-vi.mock("@/lib/pi-deck/relay-client", () => ({
+vi.mock("@/lib/pi-air/relay-client", () => ({
   RelayClient: class {
     state = "idle";
     readonly ownerId: string;

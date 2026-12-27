@@ -1,4 +1,4 @@
-# Pi Deck 协作指南
+# Pi Air 协作指南
 
 本文件记录仓库根目录的协作规则、常用验证命令、跨包约束及文档治理约定；PWA 局部规则见 [pwa/AGENTS.md](pwa/AGENTS.md)。
 
@@ -6,9 +6,9 @@
 
 - **运行环境**：Node 版本固定在 [.node-version](.node-version)（`>=24.20.0 <25`），包管理器锁定 `pnpm@11.20.0`（见 [package.json](package.json)）。依赖版本由根 [pnpm-workspace.yaml](pnpm-workspace.yaml) 统一管理，禁止在子包生成独立锁文件。
 - **模块划分**：
-  - `packages/protocol/`（`@pi-deck/protocol`）：`outer`（v3）、`control`（v1）、`session`（v2）编解码与预算校验。
-  - `relay/`（`@pi-deck/relay`）：认证、发现、透明转发、逐连接 credit 与端点公平调度。
-  - `host/`（`@yefengr/pi-deck`）：`pi-deck` CLI、macOS LaunchAgent、私有控制 socket、ACL 与独立 Pi SDK 1.10.0 Worker 监督。
+  - `packages/protocol/`（`@pi-air/protocol`）：`outer`（v3）、`control`（v1）、`session`（v2）编解码与预算校验。
+  - `relay/`（`@pi-air/relay`）：认证、发现、透明转发、逐连接 credit 与端点公平调度。
+  - `host/`（`@yefengr/pi-air`）：`pi-air` CLI、macOS LaunchAgent、私有控制 socket、ACL 与独立 Pi SDK 1.10.0 Worker 监督。
   - `pwa/`（`pwa`）：React/Mantine/Dexie/Serwist 浏览器端控制台与实时会话界面。
   - `scripts/`：本机 macOS 验证、自托管 SSH 部署与 Host npm/GitHub Release 辅助脚本。
 
@@ -17,7 +17,7 @@
 | 场景 | 命令 |
 | --- | --- |
 | 安装依赖 | `pnpm install --frozen-lockfile` |
-| 协议修改后重建导出 | `pnpm --filter @pi-deck/protocol build` |
+| 协议修改后重建导出 | `pnpm --filter @pi-air/protocol build` |
 | 根级类型/lint/测试/构建 | `pnpm verify` |
 | PWA 重新生成界面截图 | `pnpm --filter pwa screenshots:scenes`（也可按[截图索引](docs/assets/pwa-scenes/README.md#重新生成)只运行受影响场景） |
 | PWA 生产预览 + 真实 Host E2E | `pnpm --filter pwa test:e2e`（仅真实 Host：`pnpm --filter pwa test:e2e:host`） |
@@ -27,7 +27,7 @@
 | 已授权从提交到生产的发布 | 默认 `pnpm release`（Fast），明确常规时 `pnpm release:standard`；组件和前置条件见[部署入口](docs/DEPLOYMENT.md#个人上线的执行边界) |
 
 - 本机按[改动范围](README.md#本地验证)运行直接相关的验证，普通 PR 不强制 macOS 组合；macOS 专属行为须实测，协议、权限、会话一致性、持久化、关键运行时、依赖等风险在开发阶段验证，不以 Fast 代替。获准推送后可与 GitHub Actions 并行，合并前核对最新 PR head、本机结果、当前基线及 `Verify required` 成功。纯 Markdown 文档须确认 `Verify plan` 成功、摘要为 `docs` 且链接检查通过，才豁免业务作业。`pnpm verify:macos:pr` 从 `origin/main` 的共同祖先检查整个分支，显式全量验证不豁免。
-- 所有自动化测试仅使用 loopback 服务与临时 `HOME` / `agentDir` / 假模型替身，不读取真实 `~/.pi/agent` 或 `~/.pi-deck`，不连接生产环境。
+- 所有自动化测试仅使用 loopback 服务与临时 `HOME` / `agentDir` / 假模型替身，不读取真实 `~/.pi/agent` 或 `~/.pi-air`，不连接生产环境。
 - **PWA 截图随改动更新**：每次 PWA 有变更，都用真实界面组件和隔离演示数据重拍并检查受影响的桌面、窄屏场景；新页面或新状态没有截图就补充场景。把实际变化的截图和[索引](docs/assets/pwa-scenes/README.md)随改动放在同一个 PR；如果复拍确认界面没变，在 PR 里注明，不替换无关图片。
 - 提交、push、创建 PR、合并、部署及 npm 上传须明确授权；一次授权包含的环节连续完成，不逐步重复询问。仅授权开发不表示允许发布，仅授权 PWA 不顺带更新 Host／Relay。Host 升版合入 `main` 即触发 OIDC 自动公开发包，即使仅合并或仅预发也须事先确认 npm 发布授权。合并前绑定已核对的 PR head，构建绑定实际合入 SHA；发布前按 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 核对配套版本、目标、审批和切换窗口。范围扩大、迁移、任务可能中断或必要验证失败时停下说明，不绕过平台审批。
 - “提交并合并”默认走 Fast 仅合并入口，不部署；“发版”“发布生产”“合并并发布”默认 Fast 直发。明确完整验证、常规发布或先预发才选对应的 Standard 入口。单纯创建普通 PR 不使用自动合并入口。模式不扩大授权；涉及本机 Host 必须另有明确授权，使用 Mac 独立终端。不要用临时维护脚本绕过在途任务保护。
@@ -35,8 +35,8 @@
 
 ## 开发原则
 
-- **开发阶段不为旧版本做向后兼容**：按配套版本开发、验收和切换受影响的 Pi Deck 组件，不为新旧版本混跑额外建设能力探针、双协议或降级分支。配套切换仍须保留 Pi 原生会话、配对与授权数据。
-- **优先复用 Pi**：开发前先核对项目锁定版本的 Pi SDK 和 Pi TUI。Pi 已实现的功能直接复用，默认沿用 Pi TUI 的命令与行为语义，不在 Deck 重做。Deck 只补远程授权、数据传输、同步和界面适配等必要功能。
+- **开发阶段不为旧版本做向后兼容**：按配套版本开发、验收和切换受影响的 Pi Air 组件，不为新旧版本混跑额外建设能力探针、双协议或降级分支。配套切换仍须保留 Pi 原生会话、配对与授权数据。
+- **优先复用 Pi**：开发前先核对项目锁定版本的 Pi SDK 和 Pi TUI。Pi 已实现的功能直接复用，默认沿用 Pi TUI 的命令与行为语义，不在 Air 重做。Air 只补远程授权、数据传输、同步和界面适配等必要功能。
 
 ## 跨包不变量红线
 

@@ -2,8 +2,8 @@
 set -eu
 
 # 未设置与显式空值不同；只有前者使用镜像的公开生产默认值。
-PI_DECK_DEFAULT_RELAY_URL=${PI_DECK_DEFAULT_RELAY_URL-ws://127.0.0.1:3000}
-export PI_DECK_DEFAULT_RELAY_URL
+PI_AIR_DEFAULT_RELAY_URL=${PI_AIR_DEFAULT_RELAY_URL-ws://127.0.0.1:3000}
+export PI_AIR_DEFAULT_RELAY_URL
 # 仅供离线 fixture 指定入口；生产 entrypoint 始终使用固定 dist 路径。
 index=/usr/share/nginx/html/index.html
 if [ "${1-}" = "--fixture" ]; then
@@ -17,7 +17,7 @@ fail() { printf '%s\n' 'Invalid PWA runtime configuration; refusing startup.' >&
 
 # 不执行网络请求；与浏览器同样仅接收绝对 http(s)/ws(s) URL。
 awk 'BEGIN {
-    value = ENVIRON["PI_DECK_DEFAULT_RELAY_URL"]
+    value = ENVIRON["PI_AIR_DEFAULT_RELAY_URL"]
     # POSIX 字符类把 ] 放在首位；BusyBox awk 不按 JS 规则解释转义方括号。
     if (value !~ /^(https?|wss?):\/\/[][A-Za-z0-9:\/?@!$&\047()*+,;=._~%-]+$/) exit 1
     rest = value
@@ -88,7 +88,7 @@ temporary=$(mktemp "${index}.runtime.XXXXXX") || fail
 trap 'rm -f "$temporary"' EXIT HUP INT TERM
 if ! awk '
 BEGIN {
-    raw = ENVIRON["PI_DECK_DEFAULT_RELAY_URL"]
+    raw = ENVIRON["PI_AIR_DEFAULT_RELAY_URL"]
     escaped = ""
     for (i = 1; i <= length(raw); i++) {
         char = substr(raw, i, 1)
@@ -96,13 +96,13 @@ BEGIN {
         else if (char == "\047") char = "&#39;"
         escaped = escaped char
     }
-    replacement = "<meta name=\"pi-deck-default-relay-url\" content=\"" escaped "\" />"
+    replacement = "<meta name=\"pi-air-default-relay-url\" content=\"" escaped "\" />"
 }
 {
     line = $0
     namesLine = line
-    names += gsub(/name=["\047]pi-deck-default-relay-url["\047]/, "", namesLine)
-    while (match(line, /<meta name="pi-deck-default-relay-url" content="[^"]*" *\/?[>]/)) {
+    names += gsub(/name=["\047]pi-air-default-relay-url["\047]/, "", namesLine)
+    while (match(line, /<meta name="pi-air-default-relay-url" content="[^"]*" *\/?[>]/)) {
         count++
         output = output substr(line, 1, RSTART - 1) replacement
         line = substr(line, RSTART + RLENGTH)

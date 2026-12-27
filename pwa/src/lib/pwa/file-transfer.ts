@@ -1,4 +1,4 @@
-import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ServerFrame } from "@pi-deck/protocol/session";
+import { FILE_AUTO_IMAGE_BYTES, FILE_MAX_BYTES, type ServerFrame } from "@pi-air/protocol/session";
 import type { TimelineScope } from "./timeline-runtime";
 import { FILE_TEXT_PREVIEW_BYTES, textFilePreview } from "./file-preview";
 import { touchOriginal, writeOriginal, type OriginalFile, type OriginalScope } from "./original-cache";
@@ -128,7 +128,7 @@ export class FileTransferController {
     this.reset();
     this.listeners.clear();
   }
-  uploaded(scope: TimelineScope, file: File, attachment: import("@pi-deck/protocol/session").AttachmentDescriptor): void {
+  uploaded(scope: TimelineScope, file: File, attachment: import("@pi-air/protocol/session").AttachmentDescriptor): void {
     if (this.storage && sameTarget(this.scope, scope)) rememberUpload(this.storage, file, attachment);
   }
   receive(frame: ServerFrame): boolean { return !this.disposed && this.requests.receive(frame); }

@@ -4,7 +4,7 @@ import {
   resourceSnapshotRequestSchema, sendToWorker, SESSION_TASKS,
   type ResourceTool, type WorkerMessage, type WorkerResourceSnapshot,
 } from './supervisor-ipc.js';
-import { DeckError } from './store-types.js';
+import { AirError } from './store-types.js';
 import { deferred } from './supervisor-process.js';
 
 const SNAPSHOT_TIMEOUT_MS = 3_000;
@@ -33,12 +33,12 @@ export class SupervisorResources {
   }
 
   read(child: ChildProcess, sessionId: string, tool: ResourceTool | undefined, current: () => boolean): Promise<WorkerResourceSnapshot> {
-    if (!child.connected || !current()) throw new DeckError('stale');
+    if (!child.connected || !current()) throw new AirError('stale');
     const requests = this.children.get(child) ?? new Map<string, Pending>();
-    if (requests.size >= SESSION_TASKS || this.size >= this.maxTasks) throw new DeckError('capacity');
+    if (requests.size >= SESSION_TASKS || this.size >= this.maxTasks) throw new AirError('capacity');
     const id = randomUUID();
     const request = resourceSnapshotRequestSchema.safeParse({ type: 'resource_snapshot', id, sessionId, tool });
-    if (!request.success) throw new DeckError('stale');
+    if (!request.success) throw new AirError('stale');
     const result = deferred<WorkerResourceSnapshot>();
     const finish = (snapshot?: WorkerResourceSnapshot) => {
       if (!requests.delete(id)) return;
@@ -46,7 +46,7 @@ export class SupervisorResources {
       if (!requests.size) this.children.delete(child);
       clearTimeout(timer);
       if (snapshot) result.resolve(snapshot);
-      else result.reject(new DeckError('stale'));
+      else result.reject(new AirError('stale'));
     };
     const timer = setTimeout(finish, SNAPSHOT_TIMEOUT_MS).unref();
     requests.set(id, { sessionId, tool: request.data.tool, current, finish });

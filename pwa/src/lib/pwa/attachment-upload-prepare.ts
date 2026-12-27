@@ -1,4 +1,4 @@
-import type { AttachmentPreview } from "@pi-deck/protocol/session";
+import type { AttachmentPreview } from "@pi-air/protocol/session";
 import { AttachmentUploadError, type PreparedAttachment } from "./attachment-upload-types";
 import { encodeAttachmentPreview } from "./attachment-preview";
 import { localVideoPoster } from "./video-preview";

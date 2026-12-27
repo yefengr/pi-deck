@@ -1,4 +1,4 @@
-import { encodeOuter, type Endpoint, type HostRoute, type OuterFrame, type OwnerRoute } from '@pi-deck/protocol/outer';
+import { encodeOuter, type Endpoint, type HostRoute, type OuterFrame, type OwnerRoute } from '@pi-air/protocol/outer';
 import type WebSocket from 'ws';
 import { Pairing } from './pairing.js';
 import type { TransportPool } from './transport.js';

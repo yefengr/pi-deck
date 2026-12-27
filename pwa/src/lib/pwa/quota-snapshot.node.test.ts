@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import type { ProviderQuota } from '@pi-deck/protocol/control';
+import type { ProviderQuota } from '@pi-air/protocol/control';
 import { displayOrder, type QuotaChange } from './display-snapshot';
 import { mergeQuota, readQuota } from './quota-snapshot';
 

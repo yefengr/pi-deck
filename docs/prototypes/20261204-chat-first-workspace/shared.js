@@ -1,9 +1,9 @@
-/* Pi Deck Chat-First Workspace Prototype Simulation (v2)
+/* Pi Air Chat-First Workspace Prototype Simulation (v2)
  * Only simulates local prototype UI transitions and state.
  */
 (function () {
-  const THEME_KEY = "pi-deck-proto-theme";
-  const COMPUTERS_KEY = "pi-deck-proto-computers-v2";
+  const THEME_KEY = "pi-air-proto-theme";
+  const COMPUTERS_KEY = "pi-air-proto-computers-v2";
 
   const DEFAULT_COMPUTERS = [
     {
@@ -11,7 +11,7 @@
       name: "Demo Mac",
       online: true,
       projects: [
-        { id: "pi-deck", name: "pi-deck" },
+        { id: "pi-air", name: "pi-air" },
         { id: "design-system", name: "design-system" },
       ],
     },
@@ -129,7 +129,7 @@
       id: "s-login-timeout",
       title: "修复登录超时",
       computerId: "demo-mac",
-      project: "pi-deck",
+      project: "pi-air",
       status: "online",
       working: false,
       unread: false,
@@ -221,7 +221,7 @@
       id: "s-gateway-log",
       title: "整理网关错误日志",
       computerId: "demo-mac",
-      project: "pi-deck",
+      project: "pi-air",
       status: "stopped",
       working: false,
       unread: false,
@@ -332,7 +332,7 @@
     centerStyle: initialCenterStyle, // "refined" | "path" | "chips" | "card" | "sentence" | "combined"
     activeSessionId: "s-login-timeout",
     draftComputerId: "demo-mac",
-    draftProject: "pi-deck",
+    draftProject: "pi-air",
     sidebarCollapsed: false,
     mobileNavOpen: false,
     devicesPanelOpen: false,
@@ -1067,7 +1067,7 @@
           <div class="new-session-stage new-session-stage-center new-session-stage-message">
             <div class="stage-mark">${STAGE_MARK}</div>
             <h1 class="stage-message-title">当前没有在线电脑</h1>
-            <p class="stage-message-note">请先确认电脑端 Pi Deck 服务在线，或配对一台新电脑。</p>
+            <p class="stage-message-note">请先确认电脑端 Pi Air 服务在线，或配对一台新电脑。</p>
             <button type="button" class="secondary-btn" id="empty-open-devices-btn">管理已配对电脑</button>
           </div>
         `;

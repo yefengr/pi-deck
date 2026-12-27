@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AgentSession, AgentSessionEvent, ExtensionError, InputSource } from '@earendil-works/pi-coding-agent';
 import { type AttachmentMetadata, type ClientFrame, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, SESSION_RELOAD_BUSY,
   SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_FAILED, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY,
-  type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-deck/protocol/session';
+  type ServerFrame, type TimelineEvent, TOOL_DETAILS_CAPABILITY } from '@pi-air/protocol/session';
 import { AgentRetry } from './agent-retry.js';
 import { QueuePublisher, queueFrames } from './queue-snapshot.js';
 import { getExtensionCommand, isSessionReloadCommand, listCommands, skillInvocation } from './commands.js';
@@ -122,7 +122,7 @@ export class WorkerConversation {
       const [branch, binding] = await Promise.all([
         readStatusBranch(session.sessionManager.getCwd()), managers.get(session)?.binding(),
       ]);
-      // 扩展也能切模型，不一定经过 Deck 的配置操作。
+      // 扩展也能切模型，不一定经过 Air 的配置操作。
       if (model !== session.model || thinkingLevel !== session.thinkingLevel) return DISCARD_STATUS;
       const snapshot = readSessionStatus(session, session.settingsManager.getCompactionSettings(model).enabled,
         this.statusExtensions.snapshot(), branch);
@@ -385,7 +385,7 @@ export class WorkerConversation {
     const channel = this.channel(frame.channel_id);
     if (!channel || channel.owner !== owner) return sessionError(frame, 'invalid_channel', '会话通道不可用');
     channel.seen = Date.now();
-    // /name 是 Deck 的控制操作，不能作为普通消息进入投递或计入回执。
+    // /name 是 Air 的控制操作，不能作为普通消息进入投递或计入回执。
     if (frame.type === 'user_message' && isSessionNameCommand(frame.text)) {
       return sessionError(frame, 'unsupported_type', '请使用会话重命名操作');
     }

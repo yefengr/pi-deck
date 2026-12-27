@@ -6,7 +6,7 @@ source "$ROOT/scripts/lib/host-release-common.sh"
 cd "$ROOT"
 
 HOST_MANIFEST=host/package.json
-GITHUB_REPO=yefengr/pi-deck
+GITHUB_REPO=yefengr/pi-air
 MAIN_REF=refs/remotes/origin/main
 NULL_SHA=0000000000000000000000000000000000000000
 
@@ -88,7 +88,7 @@ host_tag() {
       || release_error "本地 $tag 冲突；不会覆盖。"
   else
     git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-      tag -a "$tag" "$sha" -m "Pi Deck Host $version"
+      tag -a "$tag" "$sha" -m "Pi Air Host $version"
   fi
   git push origin "$ref"
 }
@@ -98,7 +98,7 @@ verify_public_package() (
   local version=$1 integrity=$2 metadata status delay
   validate_host_version "$version"
   [[ "$integrity" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]] || release_error '缺少有效的发包 SHA-512 摘要。'
-  metadata=$(mktemp "${TMPDIR:-/tmp}/pi-deck-registry.XXXXXXXX")
+  metadata=$(mktemp "${TMPDIR:-/tmp}/pi-air-registry.XXXXXXXX")
   trap 'rm -f -- "$metadata"' EXIT
   for delay in 0 2 4 8 16 32; do
     if [[ "$delay" != 0 ]]; then sleep "$delay"; fi
@@ -151,7 +151,7 @@ host_release() {
   esac
   [[ "$version" != "$current" ]] || latest=--latest
   gh release create "$tag" --repo "$GITHUB_REPO" --verify-tag "$latest" \
-    --title "Pi Deck Host $version" \
+    --title "Pi Air Host $version" \
     --notes "npm: https://www.npmjs.com/package/$HOST_PACKAGE/v/$version"
 }
 

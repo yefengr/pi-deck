@@ -1,4 +1,4 @@
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 
 /** Extension 的 partial_id 由源事件 ID、内容类型和内容索引组成；未知格式不猜测归属。 */
 export function partialMessageIdentity(partial: TimelinePartial): { messageId: string; contentIndex: number } | null {

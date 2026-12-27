@@ -1,5 +1,5 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { ServerFrame } from "@pi-deck/protocol/session";
+import type { ServerFrame } from "@pi-air/protocol/session";
 
 type ChannelScope = { sessionId: string; leafId: string | null; valid: boolean };
 type RequestScope = { sessionId?: string; leafId?: string | null };

@@ -30,7 +30,7 @@ function imageUrl() {
   urls.push(url);
   return url;
 }
-const marker = () => history.state?.piDeckFileReader;
+const marker = () => history.state?.piAirFileReader;
 const surface = () => document.querySelector<HTMLElement>(".pwa-file-reader");
 const waitingLayer = () => document.querySelector<HTMLElement>(".pwa-reference-wait");
 const settle = () => expect.poll(() => surface()?.getAnimations().length).toBe(0);
@@ -194,7 +194,7 @@ test("image metadata opens only a lightbox and the real image replaces the place
   const closePosition = close.getBoundingClientRect();
   const loadingPosition = lightbox.querySelector('[role="status"] > span')!.getBoundingClientRect();
   expect(history.length).toBe(length);
-  expect(history.state?.piDeckLightbox).toBeUndefined();
+  expect(history.state?.piAirLightbox).toBeUndefined();
   h.publish({ ...imageMeta, phase: "ready", receivedBytes: 68, url });
   const image = lightbox.querySelector("img")!;
   await expect.poll(() => image.naturalWidth).toBe(1);

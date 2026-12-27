@@ -8,8 +8,8 @@ import { checkHost, historyContext, switchHost } from '../lib/release-host.mjs';
 const RELAY = 'wss://release.example.invalid/';
 const VERSION = '2.0.0';
 const OLD = '1.0.0';
-const LABEL = 'com.pi-deck.host';
-const PACKAGE = '@yefengr/pi-deck';
+const LABEL = 'com.pi-air.host';
+const PACKAGE = '@yefengr/pi-air';
 const ENTRY = 'dist/packed/cli/main.js';
 const PID = 501;
 const NEW_PID = 502;
@@ -21,13 +21,13 @@ async function packageAt(pkg, version) {
   const cli = join(pkg, ENTRY);
   await mkdir(dirname(cli), { recursive: true });
   await writeFile(cli, 'fake CLI, never executed');
-  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: PACKAGE, version, bin: { 'pi-deck': `./${ENTRY}` } }));
+  await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: PACKAGE, version, bin: { 'pi-air': `./${ENTRY}` } }));
 }
 
 async function fixture(t, { loaded = true } = {}) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'release-host-test-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const root = join(home, '.pi-deck');
+  const root = join(home, '.pi-air');
   const agent = join(home, '.pi', 'agent');
   const sessions = join(agent, 'sessions');
   const plist = join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
@@ -38,7 +38,7 @@ async function fixture(t, { loaded = true } = {}) {
   const pkg = join(prefix, 'lib', 'node_modules', PACKAGE);
   const archive = join(home, 'candidate.tgz');
   const path = join(root, 'state.json');
-  const socket = join(root, 'deck.sock');
+  const socket = join(root, 'air.sock');
   const original = join(sessions, 'original.jsonl');
   const plistArgs = ['/usr/bin/env', '-i', `HOME=${home}`, 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', node, '--no-warnings',
     join(pkg, ENTRY), 'run', '--data-dir', root, '--agent-dir', agent, '--relay', RELAY];
@@ -51,7 +51,7 @@ async function fixture(t, { loaded = true } = {}) {
   await writeFile(node, 'fake Node, never executed');
   await writeFile(npmScript, 'fake npm, never executed');
   await symlink(npmScript, npm);
-  await symlink(join(pkg, ENTRY), join(prefix, 'bin', 'pi-deck'));
+  await symlink(join(pkg, ENTRY), join(prefix, 'bin', 'pi-air'));
   await writeFile(archive, 'fake archive');
   await writeFile(plist, OLD_PLIST);
   await writeFile(join(root, 'identity.json'), 'fixture identity, never print');
@@ -68,7 +68,7 @@ async function fixture(t, { loaded = true } = {}) {
     async version() { return JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8')).version; },
     async save() { await writeFile(path, JSON.stringify(state)); },
     async backup() {
-      const dirs = (await readdir(home)).filter((name) => name.startsWith('.pi-deck-release-'));
+      const dirs = (await readdir(home)).filter((name) => name.startsWith('.pi-air-release-'));
       assert.equal(dirs.length, 1);
       return join(home, dirs[0]);
     },
@@ -91,7 +91,7 @@ async function fixture(t, { loaded = true } = {}) {
       }
       if (file === '/bin/cp') {
         assert.equal(args[0], '-cpPR');
-        assert.ok(args[1].startsWith(`${home}/`) && args[2].startsWith(`${home}/.pi-deck-release-`));
+        assert.ok(args[1].startsWith(`${home}/`) && args[2].startsWith(`${home}/.pi-air-release-`));
         assert.equal(f.loaded, false);
         f.calls.push(`backup:${basename(args[1])}`);
         await f.onCopy();
@@ -104,13 +104,13 @@ async function fixture(t, { loaded = true } = {}) {
         const config = name => args.find(a => a.startsWith(`--${name}config=`)).split('=')[1];
         assert.notEqual(config('user'), config('global'), 'npm 拒绝重复加载同一份配置');
         const stage = args[args.indexOf('--prefix') + 1];
-        assert.ok(stage.startsWith(`${home}/.pi-deck-release-`));
+        assert.ok(stage.startsWith(`${home}/.pi-air-release-`));
         const candidate = join(stage, 'lib', 'node_modules', PACKAGE);
         f.calls.push('prepare');
         await f.onPrepare();
         await packageAt(candidate, f.candidateVersion);
         await mkdir(join(stage, 'bin'));
-        await symlink(join(candidate, ENTRY), join(stage, 'bin', 'pi-deck'));
+        await symlink(join(candidate, ENTRY), join(stage, 'bin', 'pi-air'));
         return '';
       }
       assert.equal(args[0], '--no-warnings');
@@ -171,7 +171,7 @@ for (const loaded of [true, false]) {
       assert.equal(f.loaded, false);
       assert.equal(await f.version(), VERSION);
     });
-    assert.deepEqual(f.calls, ['prepare', ...(loaded ? ['stop'] : []), 'backup:.pi-deck', `backup:${LABEL}.plist`, 'backup:sessions', 'install', 'activate', `start:${VERSION}`]);
+    assert.deepEqual(f.calls, ['prepare', ...(loaded ? ['stop'] : []), 'backup:.pi-air', `backup:${LABEL}.plist`, 'backup:sessions', 'install', 'activate', `start:${VERSION}`]);
     const backup = await f.backup();
     assert.equal(await readFile(f.plist, 'utf8'), NEW_PLIST);
     assert.equal(await readFile(join(backup, `${LABEL}.plist`), 'utf8'), OLD_PLIST);
@@ -193,7 +193,7 @@ for (const [name, change, reason] of [
   }, /附件仍在传输/],
   ['并行 Pi', async (f) => { f.extraProcesses.push('400 1 /usr/local/bin/pi --continue'); }, /其他 Pi/],
   ['调用者的上级 Host', async (f) => { f.parent = PID; }, /上级服务/],
-  ['已加载但运行的是别的 CLI', async (f) => { f.hostCommand = '/workspace/node_modules/.bin/pi-deck run'; }, /不是预期全局安装/],
+  ['已加载但运行的是别的 CLI', async (f) => { f.hostCommand = '/workspace/node_modules/.bin/pi-air run'; }, /不是预期全局安装/],
   ['Relay 配置不符', async (f) => { f.plistArgs[13] = 'wss://other.example.invalid/'; }, /路径或 Relay/],
 ]) {
   test(`${name}阻止预检与切换`, async (t) => {
@@ -256,7 +256,7 @@ test('离线备份或安装失败先核对状态，再安全恢复已在线旧�
   const copy = await fixture(t);
   copy.onCopy = async () => { throw new Error('fake copy error'); };
   await assert.rejects(copy.switch(), /离线备份失败.*已恢复旧 Host/);
-  assert.deepEqual(copy.calls, ['prepare', 'stop', 'backup:.pi-deck', `start:${OLD}`]);
+  assert.deepEqual(copy.calls, ['prepare', 'stop', 'backup:.pi-air', `start:${OLD}`]);
   const install = await fixture(t);
   install.onInstall = async () => { throw new Error('fake install error'); };
   await assert.rejects(install.switch(), /安装新版失败.*已恢复旧 Host/);
@@ -330,7 +330,7 @@ test('历史维护读取本机已有的安装和 Relay，不改变生产切换�
 });
 
 test('非 macOS 或自定义数据环境不读取实际账户', async () => {
-  for (const runtime of [{ platform: 'linux', env: {} }, { platform: 'darwin', env: { PI_DECK_HOME: '/avoided' } }]) {
+  for (const runtime of [{ platform: 'linux', env: {} }, { platform: 'darwin', env: { PI_AIR_HOME: '/avoided' } }]) {
     await assert.rejects(checkHost(RELAY, { ...runtime, uid: 1000, home: () => assert.fail('unexpected home lookup') }), /仅支持 Mac/);
   }
 });

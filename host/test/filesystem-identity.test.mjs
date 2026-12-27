@@ -13,7 +13,7 @@ const volume = '131c08d4-1bd2-4c10-9bba-3b0e48cd8d66';
 const otherVolume = '12345678-0000-4000-8000-000000000000';
 
 function scratchDirectory(t) {
-  const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), 'deck-filesystem-identity-'));
+  const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), 'air-filesystem-identity-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   return scratch;
 }
@@ -64,7 +64,7 @@ test('真实属性不一致、符号链接或卷查询期间替换均返回调�
   const { runtime } = lstatIdentity(file);
   let lookedUp = false;
   const resolver = new PersistentIdentities(() => { lookedUp = true; return volume; });
-  assert.throws(() => resolver.read(file, runtime, 'directory', code), { name: 'DeckError', code, message: code });
+  assert.throws(() => resolver.read(file, runtime, 'directory', code), { name: 'AirError', code, message: code });
   assert.throws(() => resolver.read(file, '0:0', 'file', code), { code });
   assert.throws(() => resolver.read(link, lstatIdentity(link).runtime, 'directory', code), { code });
   assert.throws(() => resolver.read(`${link}/`, lstatIdentity(directory).runtime, 'directory', code), { code });
@@ -82,7 +82,7 @@ test('真实属性不一致、符号链接或卷查询期间替换均返回调�
 
 test('format 1 接受旧状态和新稳定身份，拒绝不规范或未知字段', () => {
   const state = emptyState(Buffer.alloc(32).toString('base64'));
-  const cwd = join(realpathSync.native(tmpdir()), 'deck-project');
+  const cwd = join(realpathSync.native(tmpdir()), 'air-project');
   const project_id = randomUUID();
   state.projects.push({ project_id, name: 'Project', cwd, dev: '7', ino: '11' });
   state.slots.push({

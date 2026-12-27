@@ -7,7 +7,7 @@ import {
   ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, MAX_QUEUED_MESSAGES,
   attachmentDescriptorSchema, attachmentIdsSchema, idSchema,
   type AttachmentDescriptor,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { AttachmentHolds } from "./holds.js";
 import { DiskReservation } from "./reservations.js";
 import { attachmentStoragePath, defaultAttachmentRoot } from "./storage-path.js";

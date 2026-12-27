@@ -4,7 +4,7 @@ import {
   attachmentMessageBindingSchema,
   attachmentMetadataSchema,
   type AttachmentMetadata,
-} from "../pi-deck/protocol-v2/schema";
+} from "../pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "./timeline-runtime";
 
 /** 会话内同一 sender/request 的附件元信息键；跨会话与跨 Owner 天然隔离。 */

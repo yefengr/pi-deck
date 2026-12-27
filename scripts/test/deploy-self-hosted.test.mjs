@@ -9,13 +9,13 @@ import { fileURLToPath } from 'node:url';
 const repo = fileURLToPath(new URL('../..', import.meta.url));
 const production = join(repo, 'docker-compose.yml');
 const staging = join(repo, 'docker/staging/compose.yml');
-const previewRelay = 'wss://deck-relay-stg.example.com';
-const mainRelay = 'wss://deck-relay.example.com';
+const previewRelay = 'wss://air-relay-stg.example.com';
+const mainRelay = 'wss://air-relay.example.com';
 const image = (digit, platform = 'linux/amd64') => ({ id: `sha256:${digit.repeat(64)}`, platform });
-const imageRepo = (service, env = 'staging') => `pi-deck-local/pi-deck-${service}-${env}`;
+const imageRepo = (service, env = 'staging') => `pi-air-local/pi-air-${service}-${env}`;
 
 function fixture(t) {
-  const root = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-deploy-test.'));
+  const root = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'air-deploy-test.'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -33,22 +33,22 @@ function fixture(t) {
   function run({ args = ['staging', 'both'], values, extra = '', raw, mock, env = 'staging' } = {}) {
     writeFileSync(calls, '');
     writeFileSync(config, raw ?? Object.entries({
-      DEPLOY_SSH: 'your-ssh-alias', DEPLOY_USER: 'deploy-example', REMOTE_DIR: remote(env), IMAGE_NAMESPACE: 'pi-deck-local',
-      RELAY_VERSION: 'v5', PWA_VERSION: 'v5', PI_DECK_DEFAULT_RELAY_URL: env === 'staging' ? previewRelay : mainRelay,
-      RELAY_URL: env === 'staging' ? 'https://deck-relay-stg.example.com' : 'https://deck-relay.example.com',
-      PWA_URL: env === 'staging' ? 'https://deck-stg.example.com/app' : 'https://deck.example.com/app', ...values,
+      DEPLOY_SSH: 'your-ssh-alias', DEPLOY_USER: 'deploy-example', REMOTE_DIR: remote(env), IMAGE_NAMESPACE: 'pi-air-local',
+      RELAY_VERSION: 'v5', PWA_VERSION: 'v5', PI_AIR_DEFAULT_RELAY_URL: env === 'staging' ? previewRelay : mainRelay,
+      RELAY_URL: env === 'staging' ? 'https://air-relay-stg.example.com' : 'https://air-relay.example.com',
+      PWA_URL: env === 'staging' ? 'https://air-stg.example.com/app' : 'https://air.example.com/app', ...values,
     }).map(([key, value]) => `${key}=${value}`).join('\n') + '\n' + extra);
     const result = spawnSync(join(repo, 'scripts/deploy-self-hosted.sh'), args, {
       cwd: root, encoding: 'utf8', timeout: 30000,
       env: {
         PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root, DEPLOY_CONFIG: 'local.env',
-        PI_DECK_DEFAULT_RELAY_URL: 'wss://stale.example.com', MOCK_ROOT: root, MOCK_NODE: process.execPath,
+        PI_AIR_DEFAULT_RELAY_URL: 'wss://stale.example.com', MOCK_ROOT: root, MOCK_NODE: process.execPath,
         MOCK_FIXTURE: fileURLToPath(new URL('./deploy-command-mock.mjs', import.meta.url)), ...mock,
       },
     });
     assert.ifError(result.error);
     const output = result.stdout + result.stderr;
-    assert.doesNotMatch(output, /your-ssh-alias|deploy-example|example\.com|mock private target diagnostics|deck-deploy-test\./);
+    assert.doesNotMatch(output, /your-ssh-alias|deploy-example|example\.com|mock private target diagnostics|air-deploy-test\./);
     return { ...result, output, commands: readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) };
   }
   return {
@@ -60,8 +60,8 @@ function fixture(t) {
 function selected(commands) { return commands.find(({ tool, args }) => tool.startsWith('docker') && args.includes('up'))?.args.slice(-2); }
 
 for (const scenario of [
-  { label: 'staging', compose: staging, firstPort: 13100, project: 'pi-deck-staging', arch: 'aarch64', platform: 'linux/arm64' },
-  { label: 'production', compose: production, firstPort: 13000, project: 'pi-deck', arch: 'x86_64', platform: 'linux/amd64' },
+  { label: 'staging', compose: staging, firstPort: 13300, project: 'pi-air-staging', arch: 'aarch64', platform: 'linux/arm64' },
+  { label: 'production', compose: production, firstPort: 13200, project: 'pi-air', arch: 'x86_64', platform: 'linux/amd64' },
 ]) {
   test(`${scenario.label} selects Compose, loopback ports, platform and both health checks`, (t) => {
     const f = fixture(t);
@@ -84,7 +84,7 @@ for (const scenario of [
     assert.deepEqual([...source.matchAll(/container_name: (\S+)/g)].map((m) => m[1]), [`${scenario.project}-relay`, `${scenario.project}-pwa`]);
     assert.deepEqual(source.match(/127\.0\.0\.1:\d+:3000/g), [scenario.firstPort, scenario.firstPort + 1].map((port) => `127.0.0.1:${port}:3000`));
     assert.equal(source.match(/restart: unless-stopped/g)?.length, 2);
-    assert.match(source, /\$\{PI_DECK_DEFAULT_RELAY_URL:\?/);
+    assert.match(source, /\$\{PI_AIR_DEFAULT_RELAY_URL:\?/);
     assert.doesNotMatch(source, /healthcheck:/);
     assert.equal(statSync(join(f.remote(scenario.label), '.env')).mode & 0o777, 0o600);
     assert.deepEqual(commands.filter(({ tool }) => tool === 'curl').map(({ args }) => new URL(args.at(-1)).pathname), ['/health', '/app']);
@@ -102,9 +102,9 @@ test('argument and config validation fail before Docker or SSH', (t) => {
   }
   for (const bad of ['ws://example.com', 'https://example.com', 'wss://example.com/a/..', 'wss://example.com/?a=b',
     'wss://user:pass@example.com', 'wss://example.com/#secret', 'wss://bad..example.com', 'wss://example.com:65536', 'wss://[::..]']) {
-    const result = f.run({ values: { PI_DECK_DEFAULT_RELAY_URL: bad } });
+    const result = f.run({ values: { PI_AIR_DEFAULT_RELAY_URL: bad } });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /PI_DECK_DEFAULT_RELAY_URL/);
+    assert.match(result.stderr, /PI_AIR_DEFAULT_RELAY_URL/);
     assert.deepEqual(result.commands, []);
   }
   for (const values of [{ REMOTE_DIR: '/srv/../etc' }, { KEEP_IMAGE_VERSIONS: '0' }, { KEEP_IMAGE_ARCHIVE: 'true' }, { PWA_VERSION: '' }, { RELAY_URL: 'http://example.com' }]) {
@@ -131,17 +131,17 @@ test('single service preserves the other service, probes only the selected endpo
     [`${pwa}:v0`]: image('0'), [`${productionRelay}:v0`]: image('0'), [`${relay}-other:v0`]: image('0') }, { stopped: { image: image('2').id } });
   const initial = f.run({ args: ['staging', 'pwa'], values: { KEEP_IMAGE_VERSIONS: '6' } });
   assert.equal(initial.status, 0, initial.output);
-  const before = f.db('remote').containers['pi-deck-staging-pwa'];
+  const before = f.db('remote').containers['pi-air-staging-pwa'];
   const { status, output, commands } = f.run({ args: ['staging', 'relay'], values: {
-    PWA_VERSION: 'not-deployed', PI_DECK_DEFAULT_RELAY_URL: 'wss://other-relay.example.com', KEEP_IMAGE_VERSIONS: '3', KEEP_IMAGE_ARCHIVE: '1',
+    PWA_VERSION: 'not-deployed', PI_AIR_DEFAULT_RELAY_URL: 'wss://other-relay.example.com', KEEP_IMAGE_VERSIONS: '3', KEEP_IMAGE_ARCHIVE: '1',
   } });
   assert.equal(status, 0, output);
   assert.equal(selected(commands)?.at(-1), 'relay');
   assert.equal(commands.filter(({ args }) => args[0] === 'buildx').length, 1);
-  assert.deepEqual(commands.filter(({ tool }) => tool === 'curl').map(({ args }) => args.at(-1)), ['https://deck-relay-stg.example.com/health']);
-  assert.match(f.state(), /PWA_VERSION=v5\nPI_DECK_DEFAULT_RELAY_URL=wss:\/\/deck-relay-stg\.example\.com/);
+  assert.deepEqual(commands.filter(({ tool }) => tool === 'curl').map(({ args }) => args.at(-1)), ['https://air-relay-stg.example.com/health']);
+  assert.match(f.state(), /PWA_VERSION=v5\nPI_AIR_DEFAULT_RELAY_URL=wss:\/\/air-relay-stg\.example\.com/);
   const after = f.db('remote');
-  assert.deepEqual(after.containers['pi-deck-staging-pwa'], before);
+  assert.deepEqual(after.containers['pi-air-staging-pwa'], before);
   const expectedRelayImages = ['v2', 'v3', 'v4', 'v5'].map((tag) => `${relay}:${tag}`);
   assert.deepEqual(Object.keys(after.images).filter((ref) => ref.startsWith(`${relay}:`)).sort(), expectedRelayImages);
   for (const ref of [`${pwa}:v0`, `${productionRelay}:v0`, `${relay}-other:v0`]) assert.ok(after.images[ref]);
@@ -187,7 +187,7 @@ test('health, strict HTTP 200 and unique PWA metadata are required before retent
     [{ MOCK_RELAY_CODE: '301' }, /Relay public HTTPS health check/],
     [{ MOCK_PWA_CODE: '204' }, /PWA public HTTPS response check/],
     [{ MOCK_META: mainRelay }, /PWA public Relay metadata/],
-    [{ MOCK_EXTRA_META: `<meta name='pi-deck-default-relay-url' content='${previewRelay}'>` }, /PWA public Relay metadata/],
+    [{ MOCK_EXTRA_META: `<meta name='pi-air-default-relay-url' content='${previewRelay}'>` }, /PWA public Relay metadata/],
   ]) {
     // 各用例从独立远端部署目录和容器状态开始。
     f.seed('remote');

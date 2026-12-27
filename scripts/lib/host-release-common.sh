@@ -1,5 +1,5 @@
 # Host 发版入口共用版本格式和 npm registry 查询，避免两条流水线判定不一致。
-HOST_PACKAGE='@yefengr/pi-deck'
+HOST_PACKAGE='@yefengr/pi-air'
 HOST_REGISTRY='https://registry.npmjs.org'
 HOST_VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
@@ -24,7 +24,7 @@ read_host_version() {
 host_registry_status() {
   local status output=${2:-/dev/null}
   status=$(curl --disable --silent --show-error --connect-timeout 10 --max-time 30 \
-    --header 'Cache-Control: no-cache' --output "$output" --write-out '%{http_code}' "$HOST_REGISTRY/@yefengr%2fpi-deck/$1") \
+    --header 'Cache-Control: no-cache' --output "$output" --write-out '%{http_code}' "$HOST_REGISTRY/@yefengr%2fpi-air/$1") \
     || release_error '查询 npm registry 失败。'
   case "$status" in
     200|404) printf '%s\n' "$status" ;;

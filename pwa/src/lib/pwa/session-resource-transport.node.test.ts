@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test, vi } from "vitest";
-import { CONTROL_VERSION, RESOURCE_CHUNK_BYTES, type SessionResourceEvent, type SessionResourceFrame, type SessionResourceRequest } from "@pi-deck/protocol/control";
+import { CONTROL_VERSION, RESOURCE_CHUNK_BYTES, type SessionResourceEvent, type SessionResourceFrame, type SessionResourceRequest } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError } from "../control/control-client";
 import { FileTransferController } from "./file-transfer";
 import { SessionResourceTransport } from "./session-resource-transport";

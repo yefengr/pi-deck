@@ -35,7 +35,7 @@ describe("截图清单", () => {
   });
 
   test("不完整的 staging 不改正式目录，也不生成索引", () => {
-    const root = mkdtempSync(join(tmpdir(), "pi-deck-scenes-check-"));
+    const root = mkdtempSync(join(tmpdir(), "pi-air-scenes-check-"));
     try {
       const stage = join(root, "staging");
       const destination = join(root, "existing");
@@ -51,7 +51,7 @@ describe("截图清单", () => {
   });
 
   test("只有全集和尺寸正确才替换旧图，清理孤儿并保留无关文件", () => {
-    const root = mkdtempSync(join(tmpdir(), "pi-deck-scenes-publish-"));
+    const root = mkdtempSync(join(tmpdir(), "pi-air-scenes-publish-"));
     try {
       const stage = join(root, "staging");
       const destination = join(root, "existing");

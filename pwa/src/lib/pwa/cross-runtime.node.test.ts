@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { decodeClientFrameV2, decodeServerFrameV2, encodeClientFrameV2, encodeServerFrameV2 } from "../pi-deck/protocol-v2/codec";
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import { decodeClientFrameV2, decodeServerFrameV2, encodeClientFrameV2, encodeServerFrameV2 } from "../pi-air/protocol-v2/codec";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 import { TimelineRuntime, type TimelineScope } from "./timeline-runtime";
 import { HistoryWindowAssembler, TimelineEventFragmentAssembler, type HistoryChunkFrame, type TimelineEventFragmentFrame } from "./timeline-transfer";
 

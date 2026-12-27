@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { encodeControlResponse, decodeControlResponse, MAX_LAUNCH_COMMANDS } from '@pi-deck/protocol/control';
-import { encodeOuter, LIMITS } from '@pi-deck/protocol/outer';
+import { encodeControlResponse, decodeControlResponse, MAX_LAUNCH_COMMANDS } from '@pi-air/protocol/control';
+import { encodeOuter, LIMITS } from '@pi-air/protocol/outer';
 import { executeControl } from '../dist/daemon/control.js';
 import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
 import { executeLocal } from '../dist/daemon/local.js';
@@ -28,12 +28,12 @@ const launchCommands = (count = MAX_LAUNCH_COMMANDS) => Array.from({ length: cou
 }));
 
 function setup(t, { drift = false, persistent = false } = {}) {
-  const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'deck-launch-'));
+  const home = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'air-launch-'));
   const agentDir = join(home, '.pi', 'agent');
   const cwd = join(home, 'project');
   fs.mkdirSync(agentDir, { recursive: true });
   fs.mkdirSync(cwd);
-  const store = Store.init(join(home, 'deck'));
+  const store = Store.init(join(home, 'air'));
   const stat = fs.statSync(cwd, { bigint: true });
   let probes = 0;
   const identities = new PersistentIdentities(() => { probes++; return VOLUME; });

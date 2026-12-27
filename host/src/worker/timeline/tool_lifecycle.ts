@@ -1,7 +1,7 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
-import { uuidSchema } from "@pi-deck/protocol/outer";
-import type { ToolRef, ToolSummary } from "@pi-deck/protocol/session";
-import type { JsonValue, TimelineEvent, TimelinePartial } from "@pi-deck/protocol/session";
+import { uuidSchema } from "@pi-air/protocol/outer";
+import type { ToolRef, ToolSummary } from "@pi-air/protocol/session";
+import type { JsonValue, TimelineEvent, TimelinePartial } from "@pi-air/protocol/session";
 import { MarkerSchemaV2, TIMELINE_MARKER_NAME } from "./marker.js";
 import { toolSummary } from "./tool_summary.js";
 

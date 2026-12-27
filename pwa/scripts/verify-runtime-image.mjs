@@ -34,13 +34,13 @@ function run(extra = [], command = []) {
 }
 
 function meta(html) {
-  const values = [...html.matchAll(/<meta name="pi-deck-default-relay-url" content="([^"]*)"\s*\/?>/g)];
+  const values = [...html.matchAll(/<meta name="pi-air-default-relay-url" content="([^"]*)"\s*\/?>/g)];
   assert.equal(values.length, 1, "Expected exactly one runtime Relay metadata entry");
   return values[0][1].replaceAll("&#39;", "'").replaceAll("&amp;", "&");
 }
 
 async function verifyServing(label, relay) {
-  const env = relay === undefined ? [] : ["--env", `PI_DECK_DEFAULT_RELAY_URL=${relay}`];
+  const env = relay === undefined ? [] : ["--env", `PI_AIR_DEFAULT_RELAY_URL=${relay}`];
   const container = run(["--publish", "127.0.0.1::3000", ...env]);
   const deadline = Date.now() + 90_000;
   let base;
@@ -92,7 +92,7 @@ try {
   await verifyServing("explicit-production", production);
   await verifyServing("explicit-staging", staging);
   for (const value of ["", "https://user:secret@relay.invalid", "https://relay.invalid/#fragment", "https://relay.invalid/\"<script>", "http://192.168.001.009:9000/relay", "https://192.168.001.001/relay", "https://[::ffff:192.168.001.009]/relay"]) {
-    await verifyRefusal("invalid-configuration", ["--env", `PI_DECK_DEFAULT_RELAY_URL=${value}`]);
+    await verifyRefusal("invalid-configuration", ["--env", `PI_AIR_DEFAULT_RELAY_URL=${value}`]);
   }
   await verifyRefusal("missing-metadata", ["--entrypoint", "/bin/sh"], ["-c", "printf '<!doctype html><title>Missing runtime metadata</title>' > /usr/share/nginx/html/index.html; exec /docker-entrypoint.sh nginx -g 'daemon off;'"]);
   await verifyRefusal("read-only-injection", ["--read-only", "--entrypoint", "/docker-entrypoint.d/40-runtime-config.sh"]);

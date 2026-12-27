@@ -294,7 +294,7 @@ export function SessionSheet({ onClose, focusOrigin = null, withinPortal = true,
     <Drawer.Content ref={setContentRef} role="dialog" aria-modal="true" data-swipe-drag={dragPreview ? "" : undefined} onFocusCapture={(event) => {
       if (event.target instanceof HTMLElement) onFocusedElement(event.target);
     }}>
-      <Drawer.Header><Drawer.Title className="pwa-sidebar-brand"><BrandMark className="pwa-brand-mark" size={20} /><span>Pi Deck</span><span className="pwa-sr-only"> · {t.navigation.workspace}</span></Drawer.Title><Drawer.CloseButton className="pwa-icon-button pwa-navigation-close" aria-label={t.navigation.close} title={t.navigation.close} /></Drawer.Header>
+      <Drawer.Header><Drawer.Title className="pwa-sidebar-brand"><BrandMark className="pwa-brand-mark" size={20} /><span>Pi Air</span><span className="pwa-sr-only"> · {t.navigation.workspace}</span></Drawer.Title><Drawer.CloseButton className="pwa-icon-button pwa-navigation-close" aria-label={t.navigation.close} title={t.navigation.close} /></Drawer.Header>
       <Drawer.Body>
         <div className="pwa-navigation-content">
           {chat ? <SessionNavigation key={chat.computerFilter.deviceId} scrollRef={scrollRef} restoreScrollTop={restoreScrollTop}

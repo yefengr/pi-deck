@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 
 const required = [
   'DEPLOY_SSH', 'DEPLOY_USER', 'REMOTE_DIR', 'IMAGE_NAMESPACE',
-  'RELAY_VERSION', 'PWA_VERSION', 'PI_DECK_DEFAULT_RELAY_URL',
+  'RELAY_VERSION', 'PWA_VERSION', 'PI_AIR_DEFAULT_RELAY_URL',
 ];
 const defaults = { RELAY_URL: '', PWA_URL: '', KEEP_IMAGE_ARCHIVE: '0', KEEP_IMAGE_VERSIONS: '3' };
 const keys = [...required, ...Object.keys(defaults)];
@@ -56,7 +56,7 @@ export function readConfig(path) {
   checked('IMAGE_NAMESPACE', config.IMAGE_NAMESPACE.length <= 225 &&
     config.IMAGE_NAMESPACE.split('/').every((part) => imageComponent.test(part)));
   for (const key of ['RELAY_VERSION', 'PWA_VERSION']) checked(key, tag.test(config[key]));
-  checked('PI_DECK_DEFAULT_RELAY_URL', validUrl(config.PI_DECK_DEFAULT_RELAY_URL, 'wss', true));
+  checked('PI_AIR_DEFAULT_RELAY_URL', validUrl(config.PI_AIR_DEFAULT_RELAY_URL, 'wss', true));
   checked('RELAY_URL', !config.RELAY_URL || validUrl(config.RELAY_URL, 'https', true));
   checked('PWA_URL', !config.PWA_URL || validUrl(config.PWA_URL, 'https', false));
   checked('KEEP_IMAGE_ARCHIVE', /^[01]$/.test(config.KEEP_IMAGE_ARCHIVE));
@@ -68,8 +68,8 @@ export function readConfig(path) {
 function verifyHtml(path, expected) {
   const html = readFileSync(path, 'utf8');
   // 运行时 entrypoint 生成固定格式的标签；先拒绝缺失、重复或歧义的 metadata。
-  const entries = [...html.matchAll(/<meta\b[^>]*\bname\s*=\s*(['"])pi-deck-default-relay-url\1[^>]*>/gi)];
-  return entries.length === 1 && /^<meta name="pi-deck-default-relay-url" content="([^"]*)"\s*\/?>$/.exec(entries[0][0])?.[1] === expected;
+  const entries = [...html.matchAll(/<meta\b[^>]*\bname\s*=\s*(['"])pi-air-default-relay-url\1[^>]*>/gi)];
+  return entries.length === 1 && /^<meta name="pi-air-default-relay-url" content="([^"]*)"\s*\/?>$/.exec(entries[0][0])?.[1] === expected;
 }
 
 if (import.meta.main) {

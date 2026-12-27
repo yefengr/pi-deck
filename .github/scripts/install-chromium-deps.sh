@@ -26,7 +26,7 @@ download_from() {
 }
 
 # 依赖清单始终由锁定的 Playwright 提供。只给下载限时，避免中断 dpkg 写入。
-config=$(sudo mktemp /etc/apt/apt.conf.d/99pi-deck-XXXXXX)
+config=$(sudo mktemp /etc/apt/apt.conf.d/99pi-air-XXXXXX)
 trap 'sudo rm -f -- "$config"' EXIT
 printf '%s\n' 'APT::Get::Download-Only "true";' | sudo tee "$config" >/dev/null
 if ! download_from "$primary"; then

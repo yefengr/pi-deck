@@ -6,9 +6,9 @@ import {
   MAX_FRAGMENT_DECODE_BYTES,
   parseProtocolJsonV2,
   validateEncodedSizeV2,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 
-export const TIMELINE_MARKER_NAME = "pi-deck:timeline-v2" as const;
+export const TIMELINE_MARKER_NAME = "pi-air:timeline-v2" as const;
 
 type MarkerScan =
   | { status: "matched"; entry: Extract<SessionEntry, { type: "message" }> }

@@ -14,7 +14,7 @@ const VOLUME = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OWNER = Buffer.alloc(32, 42).toString('base64');
 
 function fixture(t) {
-  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'deck-state-upgrade-'));
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'air-state-upgrade-'));
   const root = join(scratch, 'host');
   const cwd = join(scratch, 'project');
   const sessions = join(scratch, 'agent', 'sessions');

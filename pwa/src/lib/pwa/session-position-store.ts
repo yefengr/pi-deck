@@ -13,7 +13,7 @@ export type ReadingPosition = StoredViewportPosition & {
   uncertain?: boolean;
 };
 
-export const SESSION_POSITION_STORAGE_KEY = "pi-deck-session-positions";
+export const SESSION_POSITION_STORAGE_KEY = "pi-air-session-positions";
 export const SESSION_POSITION_MAX_ENTRIES = 50;
 export const MAX_UNREAD_GROUPS = 160;
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);

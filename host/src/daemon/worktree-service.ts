@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
   controlErrorCodeSchema, worktreeSummarySchema, type ControlRequest, type WorktreeRemoval, type WorktreeSummary,
-} from '@pi-deck/protocol/control';
+} from '@pi-air/protocol/control';
 import { WORKTREE_OPERATION_TIMEOUT_MS, WORKTREE_REMOVE_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { PersistentIdentities } from './filesystem-identity.js';
-import { DeckError, type Project, type Slot, type Store } from './store.js';
+import { AirError, type Project, type Slot, type Store } from './store.js';
 import type { Workspace, WorktreeOperation } from './store-types.js';
 import { type SlotJournal } from './supervisor-journal.js';
 import { deferred, type Deferred } from './supervisor-process.js';
@@ -34,7 +34,7 @@ export class WorktreeService {
   }
 
   private guard(projectId: string, actor: Actor, signal?: AbortSignal): Project {
-    if (signal?.aborted) throw new DeckError('stale');
+    if (signal?.aborted) throw new AirError('stale');
     if (typeof actor !== 'string') return actor.check(projectId);
     this.journal.assertOwner(actor);
     return this.journal.checkProject(projectId);
@@ -42,7 +42,7 @@ export class WorktreeService {
 
   private authorize(project: Project, tree: GitTree): Workspace {
     const workspace = authorizeWorkspace(project, tree.root, this.sessionsRoot, this.identities, undefined, true);
-    if (workspace.worktreeId !== tree.id || tree.unavailable) throw new DeckError('worktree_unavailable');
+    if (workspace.worktreeId !== tree.id || tree.unavailable) throw new AirError('worktree_unavailable');
     return workspace;
   }
 
@@ -50,7 +50,7 @@ export class WorktreeService {
     const project = this.guard(projectId, actor, signal);
     const { trees } = await this.git.list(project);
     const tree = trees.find((item) => item.id === id);
-    if (!tree) throw new DeckError('worktree_unavailable');
+    if (!tree) throw new AirError('worktree_unavailable');
     const workspace = this.authorize(this.guard(projectId, actor, signal), tree);
     return { tree, workspace };
   }
@@ -132,8 +132,8 @@ export class WorktreeService {
     const matches = (item: { ownerId: string; requestId: string }) => item.ownerId === owner && item.requestId === requestId;
     const previous = this.store.state.operations.find(matches);
     if (previous) {
-      if (previous.operation !== type || previous.params !== params || 'slotId' in previous) throw new DeckError('request_conflict');
-      if (!previous.result) throw new DeckError(previous.error ?? 'request_conflict');
+      if (previous.operation !== type || previous.params !== params || 'slotId' in previous) throw new AirError('request_conflict');
+      if (!previous.result) throw new AirError(previous.error ?? 'request_conflict');
       return previous.result;
     }
     const operation: WorktreeOperation = { ownerId: owner, requestId, operation: type, params };
@@ -148,9 +148,9 @@ export class WorktreeService {
         occupant => this.remove(actor, request, signal, self, occupant), self?.slot.slot_id);
       return operation.result;
     } catch (error) {
-      const parsed = controlErrorCodeSchema.safeParse(error instanceof DeckError ? error.code : null);
+      const parsed = controlErrorCodeSchema.safeParse(error instanceof AirError ? error.code : null);
       operation.error = parsed.success ? parsed.data : 'runtime_error';
-      throw new DeckError(operation.error);
+      throw new AirError(operation.error);
     } finally {
       this.pending.delete(controller);
       this.store.update((draft) => {
@@ -166,15 +166,15 @@ export class WorktreeService {
     const { tree, workspace } = await this.target(actor, project_id, worktree_id, signal);
     const project = this.guard(project_id, actor, signal);
     if (!request.confirmed || tree.head !== request.head || tree.branch !== request.branch || contains(tree.root, project.cwd)) {
-      throw new DeckError('worktree_conflict');
+      throw new AirError('worktree_conflict');
     }
-    if (tree.locked) throw new DeckError('worktree_locked');
-    if (tree.dirty) throw new DeckError('worktree_dirty');
+    if (tree.locked) throw new AirError('worktree_locked');
+    if (tree.dirty) throw new AirError('worktree_dirty');
     this.refresh(this.store.state.slots.filter((slot) => slot.workspace?.root === tree.root));
-    if (occupant?.slot.state === 'unknown') throw new DeckError('slot_unknown');
+    if (occupant?.slot.state === 'unknown') throw new AirError('slot_unknown');
     const occupied = this.journal.occupancy(tree.root, self?.slot.slot_id ?? occupant?.slot.slot_id);
-    if (occupied) throw new DeckError(occupied);
-    if (this.journal.removing.has(tree.root)) throw new DeckError('slot_active');
+    if (occupied) throw new AirError(occupied);
+    if (this.journal.removing.has(tree.root)) throw new AirError('slot_active');
     this.journal.removing.set(tree.root, null);
     let stopping: Deferred<void> | undefined;
     try {
@@ -190,19 +190,19 @@ export class WorktreeService {
         await this.git.inspect(project, tree, deleteBranch);
         authorized();
       } else if (self) {
-        if (typeof actor === 'string') throw new DeckError('unauthorized');
+        if (typeof actor === 'string') throw new AirError('unauthorized');
         const slot = this.journal.requireSlot(self.slot.slot_id);
         if (slot.workspaceLease || slot.workspace?.worktreeId !== tree.id || slot.session_id !== self.slot.session_id ||
-            slot.runtime_instance_id !== self.slot.runtime_instance_id || !slot.runtime_instance_id) throw new DeckError('stale');
+            slot.runtime_instance_id !== self.slot.runtime_instance_id || !slot.runtime_instance_id) throw new AirError('stale');
         stopping = deferred<void>();
         this.journal.removing.set(tree.root, stopping.promise);
         await self.stop();
         // 自清理由 Host 在停机前接管；之后只能完成这次已确认的删除，仍复核项目、目标和占用。
-        if (signal.aborted) throw new DeckError('stale');
+        if (signal.aborted) throw new AirError('stale');
         this.authorize(this.journal.checkProject(project_id), tree);
       }
       const remaining = this.journal.occupancy(tree.root);
-      if (remaining) throw new DeckError(remaining);
+      if (remaining) throw new AirError(remaining);
       const branch_status = await this.git.remove(project, tree, expected, deleteBranch, signal);
       this.store.update(({ slots }) => {
         for (const slot of slots) {

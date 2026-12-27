@@ -3,13 +3,13 @@ import { constants, lstatSync, realpathSync } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { checkHistoryFile } from './history-authorization.js';
 import { firstLine } from './session-header.js';
-import { DeckError } from './store-types.js';
+import { AirError } from './store-types.js';
 import type { StartPlan } from './supervisor-journal.js';
 
 const READ_BYTES = 64 * 1024;
 const MAX_RECORD_BYTES = 64 * 1024 * 1024;
 const LF = 0x0a;
-const stale = () => new DeckError('stale');
+const stale = () => new AirError('stale');
 type Parse = typeof import('@earendil-works/pi-coding-agent').parseSessionEntries;
 
 function readLength(remaining: bigint): number {

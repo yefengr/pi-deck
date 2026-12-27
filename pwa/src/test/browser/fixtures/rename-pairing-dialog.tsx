@@ -12,7 +12,7 @@ export const renameDevice: PwaDeviceRecord = {
 };
 
 const renameEndpoints: PwaEndpointRecord[] = [
-  { id: "endpoint:current", deviceId: renameDevice.deviceId, endpointId: "endpoint-current", runtimeInstanceId: "runtime-current", name: "Office Pi", cwd: "/work/pi-deck", online: true, updatedAt: 1 },
+  { id: "endpoint:current", deviceId: renameDevice.deviceId, endpointId: "endpoint-current", runtimeInstanceId: "runtime-current", name: "Office Pi", cwd: "/work/pi-air", online: true, updatedAt: 1 },
 ];
 
 type RenameRequest = {

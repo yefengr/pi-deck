@@ -28,7 +28,7 @@ function ssh() {
 function scp() {
   const [target, path] = args.at(-1).split(':');
   assert.equal(target, 'deploy-example@your-ssh-alias');
-  assert.ok(path.startsWith(`${root}/remote/`) && path.includes('/.deploy-lock/pi-deck-deploy.'));
+  assert.ok(path.startsWith(`${root}/remote/`) && path.includes('/.deploy-lock/pi-air-deploy.'));
   copyFileSync(args.at(-2), path);
 }
 
@@ -38,8 +38,8 @@ function curl() {
   const url = new URL(args.at(-1));
   assert.equal(url.protocol, 'https:');
   const relay = url.pathname === '/health';
-  const expected = process.env.MOCK_META ?? 'wss://deck-relay-stg.example.com';
-  writeFileSync(option('--output'), relay ? '{"ok":true}' : `<head><meta name="pi-deck-default-relay-url" content="${expected}" />${process.env.MOCK_EXTRA_META ?? ''}</head>`);
+  const expected = process.env.MOCK_META ?? 'wss://air-relay-stg.example.com';
+  writeFileSync(option('--output'), relay ? '{"ok":true}' : `<head><meta name="pi-air-default-relay-url" content="${expected}" />${process.env.MOCK_EXTRA_META ?? ''}</head>`);
   process.stdout.write((relay ? process.env.MOCK_RELAY_CODE : process.env.MOCK_PWA_CODE) ?? '200');
 }
 
@@ -108,14 +108,14 @@ function docker() {
     assert.equal(tool, process.env.MOCK_STANDALONE === '1' ? 'docker-compose' : 'docker');
     const project = option('--project-name');
     const config = Object.fromEntries(readFileSync(option('--env-file'), 'utf8').trim().split('\n').map((line) => line.split('=')));
-    assert.equal(process.env.PI_DECK_DEFAULT_RELAY_URL, undefined, 'inherited env must not override Compose env file');
+    assert.equal(process.env.PI_AIR_DEFAULT_RELAY_URL, undefined, 'inherited env must not override Compose env file');
     assert.match(readFileSync(option('--file'), 'utf8'), new RegExp(`^name: ${project}\n`));
     if (args.includes('config')) return;
     for (const flag of ['-d', '--no-deps', '--pull', '--wait']) assert.ok(args.includes(flag));
     assert.equal(option('--pull'), 'never');
     for (const service of args.slice(args.indexOf('--wait-timeout') + 2)) {
       const version = config[`${service.toUpperCase()}_VERSION`];
-      const name = `${config.IMAGE_NAMESPACE}/pi-deck-${service}-${config.DEPLOY_ENVIRONMENT}:${version}`;
+      const name = `${config.IMAGE_NAMESPACE}/pi-air-${service}-${config.DEPLOY_ENVIRONMENT}:${version}`;
       assert.ok(db.images[name]);
       db.containers[`${project}-${service}`] = { project, image: db.images[name].id };
     }

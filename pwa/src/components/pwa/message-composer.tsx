@@ -1,5 +1,5 @@
 import { createContext, Fragment, memo, useContext, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type FocusEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import type { WireCommand } from "@pi-deck/protocol/session";
+import type { WireCommand } from "@pi-air/protocol/session";
 import { ActionIcon, Textarea, UnstyledButton } from "@mantine/core";
 import { ArrowUp, LoaderCircle, Plus, Slash, Square } from "lucide-react";
 import type { ComposerAttachmentItem } from "./attachment-cards";
@@ -12,7 +12,7 @@ import { ComposerOverlayProvider, useComposerActionGuard, useComposerOverlay, ty
 import { ComposerQueueLayerContext } from "./composer-queue-layer";
 import { useComposerAutosize } from "./use-composer-autosize";
 import { DraftCommandButton, editInvocation, positionReference, useDraftReference, useReferenceDeletion } from './composer-reference';
-import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
+import type { ThinkingLevel, WireModel } from "@/lib/pi-air/types";
 import type { OperationHint } from "@/lib/pwa/operation-feedback";
 import { useI18n } from "@/lib/i18n";
 import { hasValidPageFocus, scheduleFocusReturn } from "./composer-menu-state";

@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import type { SessionHistoryPage } from "@pi-deck/protocol/control";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { SessionHistoryPage } from "@pi-air/protocol/control";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, type PwaTimelineEventRecord } from "./db";
 import { commitManagedHistory, inspectManagedHistory } from "./managed-history-cache";
 import {

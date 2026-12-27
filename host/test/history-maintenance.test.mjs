@@ -14,10 +14,10 @@ import { checkOpenFiles, maintainUnknown } from '../../scripts/lib/history-maint
 import { buildHistory } from '../scripts/build-history.mjs';
 
 async function fixture(t) {
-  const home = await mkdtemp(join(await realpath(tmpdir()), 'deck-maintenance-'));
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'air-maintenance-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const root = join(home, '.pi-deck'), sessions = join(home, '.pi', 'agent', 'sessions');
-  const plist = join(home, 'com.pi-deck.host.plist');
+  const root = join(home, '.pi-air'), sessions = join(home, '.pi', 'agent', 'sessions');
+  const plist = join(home, 'com.pi-air.host.plist');
   const file = join(root, 'state.json');
   await mkdir(sessions, { recursive: true });
   await writeFile(plist, 'isolated launch agent');
@@ -52,7 +52,7 @@ async function fixture(t) {
       if (command === '/bin/ps') return `42 1 node maintain-history.mjs\n${fixture.extra}`;
       assert.equal(command, '/bin/cp');
       assert.equal(args[0], '-cpPR');
-      assert.ok(args[1].startsWith(home + '/') && args[2].startsWith(home + '/.pi-deck-before-history-'));
+      assert.ok(args[1].startsWith(home + '/') && args[2].startsWith(home + '/.pi-air-before-history-'));
       fixture.copies++;
       if (process.platform === 'darwin') await promisify(execFile)(command, args);
       else await cp(args[1], args[2], { recursive: true });
@@ -83,7 +83,7 @@ test('在线预览只读；离线独占、完整备份、精确写入并防自�
   const body = await readFile(f.row.sessionPath);
   f.afterCopy = () => assert.throws(() => Store.open(f.root), /lock_busy/);
   await f.runMaintenance({ token, ...(process.platform === 'darwin' && { checkFiles: checkOpenFiles }) });
-  const folders = (await readdir(f.home)).filter(name => name.startsWith('.pi-deck-before-history-'));
+  const folders = (await readdir(f.home)).filter(name => name.startsWith('.pi-air-before-history-'));
   assert.equal(folders.length, 1);
   const dir = join(f.home, folders[0]);
   assert.deepEqual(await readFile(join(dir, 'host', 'state.json')), f.original);
@@ -166,7 +166,7 @@ test('拒绝过期清单、取消、并行持锁、其他写入者、未结束�
   await mkdir(reservations, { recursive: true });
   await writeFile(join(reservations, 'busy'), '');
   await assert.rejects(f.runMaintenance({ token }), /传输/);
-  await writeFile(join(f.root, 'deck.sock'), '');
+  await writeFile(join(f.root, 'air.sock'), '');
   await assert.rejects(f.runMaintenance({ token }), /socket/);
   assert.equal(f.copies, 0);
   await f.unchanged();

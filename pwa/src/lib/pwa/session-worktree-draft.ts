@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { WorktreeSummary } from "@pi-deck/protocol/control";
+import type { WorktreeSummary } from "@pi-air/protocol/control";
 import type { Messages } from "@/lib/i18n";
 import type { ControlClient } from "../control/control-client";
 import { draftBelongsToDevice } from "./draft-storage";

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { reduceDeviceDiscovery, type DiscoveredDevice } from "@/lib/pi-deck/device-discovery";
+import { reduceDeviceDiscovery, type DiscoveredDevice } from "@/lib/pi-air/device-discovery";
 import { getPwaDatabase, makePwaDeviceId, makePwaEndpointId, type PwaDeviceRecord, type PwaEndpointRecord } from "./db";
-import type { OuterFrame } from "@pi-deck/protocol/outer";
+import type { OuterFrame } from "@pi-air/protocol/outer";
 
 type ControlFrame = Exclude<OuterFrame<"relayToOwner">, { type: "route" | "challenge" }>;
 export type UseEndpointRegistryOptions = {

@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { FileReference } from "@pi-deck/protocol/session";
+import type { FileReference } from "@pi-air/protocol/session";
 import type { FileReferenceSource } from "@/lib/pwa/file-source";
 import { usePublishedFilesView } from "./published-files-context";
 import { readerHasOverlay } from "./reader-shared";

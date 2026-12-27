@@ -14,7 +14,7 @@ test("renders the pairing dialog with the code form by default on desktop", () =
   expect(html).toMatch(/Pairing code/);
   expect(html).toMatch(/autoCapitalize="characters"/);
   expect(html).toMatch(/placeholder="K7MP4Q2D"/);
-  expect(html).toContain("pi-deck pair");
+  expect(html).toContain("pi-air pair");
   expect(html).not.toMatch(/<video/);
   expect(html).not.toMatch(/type="file"/);
   // 没有摄像头时只剩输入码，不渲染空的方式切换区。

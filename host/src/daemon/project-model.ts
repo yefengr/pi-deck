@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { ProjectModelChoice, ProviderSelection, ProviderSnapshot } from '@pi-deck/protocol/control';
+import type { ProjectModelChoice, ProviderSelection, ProviderSnapshot } from '@pi-air/protocol/control';
 import type { StartRequest } from './supervisor-journal.js';
-import { DeckError, type Project } from './store.js';
+import { AirError, type Project } from './store.js';
 
 type Saved = NonNullable<Project['modelDefault']>;
 export type LaunchSelection = { modelChoice?: ProjectModelChoice; providerSelection?: ProviderSelection };
@@ -25,9 +25,9 @@ export async function inspectPreviewRoute(dir: string, choice: ProjectModelChoic
   };
   const before = version();
   const config = await loadProviderConfig(path);
-  if (before !== version()) throw new DeckError('stale');
+  if (before !== version()) throw new AirError('stale');
   const revision = createHash('sha256').update(`${before}:${JSON.stringify(config)}`).digest('hex');
-  try { checkRevision(config, revision, dir); } catch { throw new DeckError('stale'); }
+  try { checkRevision(config, revision, dir); } catch { throw new AirError('stale'); }
   const group = config.groups?.find((item) => item.id === choice.groupId);
   const selection = group?.routes.length ? { groupId: group.id, revision } : undefined;
   let identity: string[] | undefined;
@@ -79,10 +79,10 @@ export async function resolveLaunch(
 ): Promise<LaunchSelection> {
   const { provider_selection: selection, model_choice: manual, expected_default: expected } = request;
   if (manual || (!expected && selection)) return { providerSelection: selection, modelChoice: manual };
-  if (expected && !isDeepStrictEqual(expected, saved?.choice)) throw new DeckError('stale');
+  if (expected && !isDeepStrictEqual(expected, saved?.choice)) throw new AirError('stale');
   if (!saved) return {};
   const actual = await inspectRoute(dir, saved.choice);
-  if (actual.route !== saved.route) throw new DeckError('missing_credentials');
-  if (selection && !isDeepStrictEqual(actual.selection, selection)) throw new DeckError('stale');
+  if (actual.route !== saved.route) throw new AirError('missing_credentials');
+  if (selection && !isDeepStrictEqual(actual.selection, selection)) throw new AirError('stale');
   return { providerSelection: actual.selection, modelChoice: saved.choice };
 }

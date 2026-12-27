@@ -4,7 +4,7 @@ import { render } from "vitest-browser-react";
 import { useSettingsRoute, type SettingsRoute } from "./settings-route";
 
 const origin = { kind: "navigation", scrollTop: 120 } as const;
-const settingsState = { piDeckSettings: { origin } };
+const settingsState = { piAirSettings: { origin } };
 let originalState: unknown;
 let originalUrl: string;
 
@@ -78,7 +78,7 @@ test("keeps same-view popstate a no-op and removes the listener on unmount", asy
   expect(commits).toHaveLength(1);
   await screen.getByRole("button", { name: "Open settings" }).click();
   const current = commits.at(-1);
-  popstate({ piDeckSettings: { origin: { kind: "workspace" } } }, true);
+  popstate({ piAirSettings: { origin: { kind: "workspace" } } }, true);
   expect(commits.at(-1)).toBe(current);
   expect(commits).toHaveLength(2);
   await screen.unmount();

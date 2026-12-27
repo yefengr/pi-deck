@@ -1,7 +1,7 @@
 import { StrictMode, useLayoutEffect } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import type { SessionResourceEvent, SessionResourceFrame, SessionResourceRequest } from "@pi-deck/protocol/control";
+import type { SessionResourceEvent, SessionResourceFrame, SessionResourceRequest } from "@pi-air/protocol/control";
 import { type ControlClient } from "@/lib/control/control-client";
 import { makePwaDeviceId, openPwaDatabase, removePwaDeviceData } from "@/lib/pwa/db";
 import { attachmentFile, fileKey } from "@/lib/pwa/file-source";

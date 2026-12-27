@@ -4,11 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2 } from '@pi-air/protocol/session';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 import { assertQueueResult, smallQueueSnapshot } from './queue-fixture.mjs';
 
-const TIMELINE_MARKER = 'pi-deck:timeline-v2';
+const TIMELINE_MARKER = 'pi-air:timeline-v2';
 const extension = `export default (pi) => {
   pi.on('input', (event) => {
     if (event.text === 'transform fixture') return { action: 'transform', text: 'transformed fixture' };
@@ -100,9 +100,9 @@ function nativeUserAfterMarker(manager, markerId) {
 
 test('真实 Worker 展开本地 /skill:，扩展命令不冒报正式提交', async (t) => {
   const { f, owner, slot } = await world(t, undefined, ({ agentDir }) => {
-    const skill = join(agentDir, 'skills', 'deck-fixture');
+    const skill = join(agentDir, 'skills', 'air-fixture');
     mkdirSync(skill, { recursive: true });
-    writeFileSync(join(skill, 'SKILL.md'), '---\nname: deck-fixture\ndescription: Isolated Deck test skill.\n---\nAccept only the synthetic skill marker.\n');
+    writeFileSync(join(skill, 'SKILL.md'), '---\nname: air-fixture\ndescription: Isolated Air test skill.\n---\nAccept only the synthetic skill marker.\n');
   });
   const ready = await session(owner, f, slot, sessionFrame(slot, 'session_hello', { tool_details: 1 }));
   const request = (text, leaf) => sessionFrame(slot, 'user_message', { text, leaf_id: leaf, client_request_id: randomUUID() });
@@ -110,7 +110,7 @@ test('真实 Worker 展开本地 /skill:，扩展命令不冒报正式提交', a
   assert.equal(slash.status, 'handled');
   assert.equal(slash.message_id, undefined);
   assert.equal(f.inputs.length, 0);
-  const skill = await submit(owner, f, slot, request('/skill:deck-fixture synthetic-arg', ready.leaf_id));
+  const skill = await submit(owner, f, slot, request('/skill:air-fixture synthetic-arg', ready.leaf_id));
   assert.equal(skill.status, 'committed');
   const end = await waitPush(owner, (frame) => frame.type === 'timeline_event' && frame.event.kind === 'run_end' && frame.event.group_id === skill.group_id);
   assert.match(f.inputs[0].text, /Accept only the synthetic skill marker/);

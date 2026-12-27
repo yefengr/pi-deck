@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { DELIVERY_STATUS_QUERY_TIMEOUT_MS, TimelineRuntime, type TimelineScope } from "./timeline-runtime";
 
 const scope: TimelineScope = { deviceId: "device", endpointId: "endpoint", runtimeInstanceId: "runtime", sessionId: "session", leafId: "leaf", selfSenderRef: "self", channelId: "channel" };

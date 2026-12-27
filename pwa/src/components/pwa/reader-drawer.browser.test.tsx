@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { enableTouch, resetTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
-import { PUBLISHED_FILE_TYPE, type ClientFrame, type PublishedFileDescriptor, type ToolDetailsContent } from "@pi-deck/protocol/session";
+import { PUBLISHED_FILE_TYPE, type ClientFrame, type PublishedFileDescriptor, type ToolDetailsContent } from "@pi-air/protocol/session";
 import { ToolDetailsController } from "@/lib/pwa/tool-details";
 import { ToolDetailsProvider, type ToolDetailsView } from "./tool-details-context";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
@@ -70,7 +70,7 @@ function Harness({ controls, pending = false, details }: { controls: Ref<Control
     ready: () => { flushSync(() => setReady(true)); deferred.finish(); },
   }), [deferred, viewport]);
   const timeline = <PublishedFilesProvider value={view}><MessageList sourceKey={detailsView?.sourceKey} items={items} hasEarlier={false} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} onReadingChange={viewport.setReadingDetails} /></PublishedFilesProvider>;
-  return <PwaAppShell runtimeNotice={null}><PwaWorkspaceLayout navigation={navigation} titleBar={{ title: "Reader drawer", prefix: "Pi Deck", showTitle: true }} toast={null} settingsRoute={{ open: false, origin: null, animate: false, change: 0 }} onOpenSettings={() => {}} onSettingsBack={() => {}} renderSettings={() => null} overlays={<Modal opened={top} onClose={() => setTop(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><Button onClick={() => setTop(false)}>Dismiss</Button></Modal>} closeBackgroundOverlay={close => close()}>
+  return <PwaAppShell runtimeNotice={null}><PwaWorkspaceLayout navigation={navigation} titleBar={{ title: "Reader drawer", prefix: "Pi Air", showTitle: true }} toast={null} settingsRoute={{ open: false, origin: null, animate: false, change: 0 }} onOpenSettings={() => {}} onSettingsBack={() => {}} renderSettings={() => null} overlays={<Modal opened={top} onClose={() => setTop(false)} title="Top confirmation" portalProps={{ target: ".pwa-root" }}><Button onClick={() => setTop(false)}>Dismiss</Button></Modal>} closeBackgroundOverlay={close => close()}>
     {detailsView ? <ToolDetailsProvider value={detailsView}>{timeline}</ToolDetailsProvider> : timeline}
     <MessageComposer draft={draft} onDraftChange={setDraft} attachments={[]} canAttach={false} sendingAttachments={false} onAddFiles={() => {}} onRemoveAttachment={() => {}} onRetryAttachment={() => {}} isOnline isWorking={false} stopping={false} onSend={send} onStop={() => {}} commandModels={[]} commandCurrentModel={null} commandCurrentModelFallback="Model" commandThinking="medium" commandPendingAction={null} onCompactSession={() => {}} onSetModel={() => {}} onSetThinking={() => {}} onCommandsOpen={() => {}} />
   </PwaWorkspaceLayout></PwaAppShell>;
@@ -117,14 +117,14 @@ async function pushDetails(controller: ToolDetailsController, request: Extract<C
   controller.receive({ protocol_version: 2, type: "tool_details_chunk", target_channel_id: request.channel_id, in_reply_to: request.id, session_id: request.session_id, leaf_id: request.leaf_id, group_id: request.group_id, tool_ref: request.tool_ref, revision, index: 0, data_base64: btoa(String.fromCharCode(...bytes)), final: true, total_bytes: bytes.length, sha256: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") });
 }
 beforeEach(async () => {
-  localStorage.removeItem("pi-deck-sidebar-collapsed");
+  localStorage.removeItem("pi-air-sidebar-collapsed");
   pin.mockClear(); unpin.mockClear(); send.mockClear();
-  localStorage.removeItem("pi-deck-reader-width");
+  localStorage.removeItem("pi-air-reader-width");
   // 960 − 280 小于两栏下限，保留覆盖式桌面抽屉的完整回归。
   await page.viewport(960, 1000);
 });
 afterEach(async () => {
-  await expect.poll(() => Boolean(history.state?.piDeckFileReader || history.state?.piDeckToolReader)).toBe(false);
+  await expect.poll(() => Boolean(history.state?.piAirFileReader || history.state?.piAirToolReader)).toBe(false);
   document.documentElement.style.removeProperty("--pwa-safe-left");
   document.documentElement.style.removeProperty("--pwa-safe-right");
   document.documentElement.style.removeProperty("--pwa-safe-top");
@@ -255,7 +255,7 @@ test("narrow desktop keeps the 720px modal Drawer when two columns do not fit", 
   expect(Math.round(surface.getBoundingClientRect().width)).toBe(720);
   expect(document.querySelector(".pwa-scrim")).not.toBeNull();
   expect(scrollLocked()).toBe(true);
-  expect(history.state?.piDeckToolReader).toBe(true);
+  expect(history.state?.piAirToolReader).toBe(true);
   expect(document.querySelector(".pwa-tool-card .pwa-tool-action")?.getAttribute("aria-haspopup")).toBe("dialog");
   expect(document.querySelector(".pwa-work-panel, .pwa-work-panel-layout")).toBeNull();
   // 抽屉打开时焦点在阅读器内，遮罩隔开对话；草稿不被卸载。
@@ -264,7 +264,7 @@ test("narrow desktop keeps the 720px modal Drawer when two columns do not fit", 
   expect(input.value).toBe("Draft before opening");
   await screen.getByRole("button", { name: "Close tool details", exact: true }).click();
   await expect.poll(dialog).toBeNull();
-  await expect.poll(() => history.state?.piDeckToolReader).toBeUndefined();
+  await expect.poll(() => history.state?.piAirToolReader).toBeUndefined();
   expect(scrollLocked()).toBe(false);
   expect(draft().value).toBe("Draft before opening");
 });
@@ -375,19 +375,19 @@ test("a top Modal owns Escape, then the next Escape closes the reader", async ()
 test("system Back with a top Modal keeps the reader record so the next Back closes it", async () => {
   const { screen, controls } = await mount();
   await openTool();
-  await expect.poll(() => history.state?.piDeckToolReader).toBe(true);
+  await expect.poll(() => history.state?.piAirToolReader).toBe(true);
   flushSync(() => controls.current!.top());
   await expect.element(screen.getByRole("dialog", { name: "Top confirmation" })).toBeVisible();
   await settle();
   history.back();
   // 上层叠层拥有本次返回：阅读器保留，记录也要补回，否则关闭上层后的 Back 会直接离开页面。
-  await expect.poll(() => history.state?.piDeckToolReader).toBe(true);
+  await expect.poll(() => history.state?.piAirToolReader).toBe(true);
   expect(dialog()).not.toBeNull();
   await screen.getByRole("button", { name: "Dismiss" }).click();
   await expect.element(screen.getByRole("dialog", { name: "Top confirmation" })).not.toBeInTheDocument();
   history.back();
   await expect.poll(dialog).toBeNull();
-  await expect.poll(() => history.state?.piDeckToolReader).toBeUndefined();
+  await expect.poll(() => history.state?.piAirToolReader).toBeUndefined();
 });
 
 test("system Back closes only the reader and keeps the transfer unpinned", async () => {
@@ -396,10 +396,10 @@ test("system Back closes only the reader and keeps the transfer unpinned", async
   await expect.poll(fileReader).not.toBeNull();
   const body = fileReader()!;
   body.scrollTop = 240;
-  await expect.poll(() => history.state?.piDeckFileReader).toBe(true);
+  await expect.poll(() => history.state?.piAirFileReader).toBe(true);
   history.back();
   await expect.poll(dialog).toBeNull();
-  await expect.poll(() => history.state?.piDeckFileReader).toBeUndefined();
+  await expect.poll(() => history.state?.piAirFileReader).toBeUndefined();
   expect(document.querySelector(".pwa-file-reader-scroll")).toBeNull();
   expect(unpin).toHaveBeenCalledTimes(1);
   expect(document.querySelector(".pwa-composer textarea")).not.toBeNull();
@@ -479,7 +479,7 @@ test("split TOC respects modal and draft focus, blocks the first touch resize an
     await touchDrag(touchOrigin(separator.element()), -56, 0);
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     expect(separator.element()).toHaveAttribute("aria-valuenow", "680");
-    expect(localStorage.getItem("pi-deck-reader-width")).toBeNull();
+    expect(localStorage.getItem("pi-air-reader-width")).toBeNull();
     await touchDrag(touchOrigin(separator.element()), -56, 0);
     await expect.element(separator).toHaveAttribute("aria-valuenow", "736");
     await resetTouch();

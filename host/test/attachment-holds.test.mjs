@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
-import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, messageWithdrawDraftSchema } from '@pi-deck/protocol/session';
+import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, messageWithdrawDraftSchema } from '@pi-air/protocol/session';
 import { AttachmentStore } from '../dist/worker/attachments/store.js';
 import { SessionResources } from '../dist/worker/session-resources.js';
 
@@ -14,7 +14,7 @@ const prompt = (channel_id, attachment_ids) => ({ protocol_version: 2, type: 'us
   channel_id, attachment_ids, text: 'check', id: randomUUID(), client_request_id: randomUUID(), leaf_id: null });
 
 function sandbox(t, create) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'deck-holds-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'air-holds-')));
   const value = create(root);
   t.after(async () => {
     try { await value.dispose(); } finally { rmSync(root, { recursive: true, force: true }); }

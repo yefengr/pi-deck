@@ -56,7 +56,7 @@ jobs:
       - run: pnpm build
       - name: Run tests
         run: |
-          pnpm -r --filter '!pwa' --filter '!pi-deck-workspace' test
+          pnpm -r --filter '!pwa' --filter '!pi-air-workspace' test
           pnpm --filter pwa test:unit
           pnpm --filter pwa test:scripts
           node --test scripts/test/*.test.mjs
@@ -98,7 +98,7 @@ jobs:
         if: matrix.suite == 'e2e-host'
         run: pnpm --filter pwa test:e2e:host
       - if: matrix.suite != 'e2e-preview' && matrix.suite != 'e2e-host'
-        run: pnpm --filter @pi-deck/protocol build
+        run: pnpm --filter @pi-air/protocol build
       - if: matrix.suite != 'e2e-preview' && matrix.suite != 'e2e-host'
         run: pnpm --filter pwa test:component:workspace:${{ matrix.suite }}
       - name: Test service worker registration in production mode
@@ -107,13 +107,13 @@ jobs:
       # 容器冒烟复用 remaining 的 Chromium；本机测试夹具仍需要 Host 和 Relay 的 dist。
       - name: Build Host and Relay for container smoke
         if: matrix.suite == 'remaining'
-        run: pnpm --filter @pi-deck/relay --filter @yefengr/pi-deck build
+        run: pnpm --filter @pi-air/relay --filter @yefengr/pi-air build
       - name: Build and smoke-test both container images
         if: matrix.suite == 'remaining'
         run: |
-          docker build -f relay/Dockerfile -t pi-deck-relay:ci .
-          docker build -f pwa/Dockerfile -t pi-deck-pwa:ci .
-          node pwa/scripts/smoke-containers.mjs pi-deck-relay:ci pi-deck-pwa:ci
+          docker build -f relay/Dockerfile -t pi-air-relay:ci .
+          docker build -f pwa/Dockerfile -t pi-air-pwa:ci .
+          node pwa/scripts/smoke-containers.mjs pi-air-relay:ci pi-air-pwa:ci
       - run: git diff --check
 
   required:

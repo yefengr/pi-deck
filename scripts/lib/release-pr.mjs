@@ -3,8 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const repository = 'yefengr/pi-deck';
-const origin = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)yefengr\/pi-deck(?:\.git)?$/i;
+const repository = 'yefengr/pi-air';
+const origin = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)yefengr\/pi-air(?:\.git)?$/i;
 const isSha = value => /^[0-9a-f]{40}$/.test(value);
 const githubActions = 15368;
 
@@ -106,7 +106,7 @@ export async function mergeRelease(options, checkout) {
   const branch = `release/${mode}-${head}`;
   await git('push', 'origin', `${head}:refs/heads/${branch}`);
   const pr = await api('pulls', '-f', `head=${branch}`, '-f', 'base=main', '-f', `title=${title}`,
-    '-f', `body=Pi Deck ${mode} · ${options.mergeOnly ? '仅合并，不部署' : '发布'} · ${head} · ${mode === 'fast' ? '轻量检查，不含完整回归' : '完整 CI 与 macOS 验证并行'}`);
+    '-f', `body=Pi Air ${mode} · ${options.mergeOnly ? '仅合并，不部署' : '发布'} · ${head} · ${mode === 'fast' ? '轻量检查，不含完整回归' : '完整 CI 与 macOS 验证并行'}`);
   console.log(`PR #${pr.number} · ${head} · 等待 ${mode} 检查`);
   const [, seconds] = await parallel([
     waitForVerify({ branch, head, mode, created: pr.created_at }),

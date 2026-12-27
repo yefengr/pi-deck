@@ -1,4 +1,4 @@
-import { providerQuotaSchema, quotaFailureReasonSchema, type ProviderQuota } from '@pi-deck/protocol/control';
+import { providerQuotaSchema, quotaFailureReasonSchema, type ProviderQuota } from '@pi-air/protocol/control';
 import { z } from 'zod';
 import type { QuotaChange, QuotaRow, QuotaScope, QuotaSnapshot } from './display-snapshot';
 import { safeText } from './safe-display';

@@ -24,7 +24,7 @@ export function releaseTargets(mode) {
   const production = configFor('production');
   if (mode === 'fast') return { production };
   const staging = configFor('staging');
-  if (['PWA_URL', 'RELAY_URL', 'PI_DECK_DEFAULT_RELAY_URL'].some(k => new URL(production[k]).origin === new URL(staging[k]).origin) ||
+  if (['PWA_URL', 'RELAY_URL', 'PI_AIR_DEFAULT_RELAY_URL'].some(k => new URL(production[k]).origin === new URL(staging[k]).origin) ||
       (production.DEPLOY_SSH === staging.DEPLOY_SSH && production.REMOTE_DIR === staging.REMOTE_DIR)) {
     throw new Error('预发和生产必须隔离。');
   }
@@ -47,8 +47,8 @@ async function buildImage(service, target, { cwd, scratch, sha }) {
 
 async function packHost({ cwd, scratch, mode }) {
   const archive = join(scratch, 'host.tgz');
-  if (mode === 'fast') await run('pnpm', ['--filter', '@yefengr/pi-deck...', 'install', '--frozen-lockfile', '--prefer-offline'], { cwd });
-  await run('pnpm', ['--filter', '@yefengr/pi-deck', 'pack', '--out', archive], { cwd });
+  if (mode === 'fast') await run('pnpm', ['--filter', '@yefengr/pi-air...', 'install', '--frozen-lockfile', '--prefer-offline'], { cwd });
+  await run('pnpm', ['--filter', '@yefengr/pi-air', 'pack', '--out', archive], { cwd });
   const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
   console.log(`Host tarball sha256:${digest}`);
   return { archive, digest };
@@ -111,6 +111,6 @@ export async function deployProduction(context) {
     if (!host) return activate();
     if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== digest) throw new Error('Host 包已变更。');
     const { switchHost } = await import('./release-host.mjs');
-    await switchHost({ archive, version: versions.host, relay: targets.production.PI_DECK_DEFAULT_RELAY_URL, activate });
+    await switchHost({ archive, version: versions.host, relay: targets.production.PI_AIR_DEFAULT_RELAY_URL, activate });
   });
 }

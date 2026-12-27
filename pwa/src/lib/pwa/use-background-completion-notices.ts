@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { BackgroundCompletionNotices, type BackgroundCompletionInput, type BackgroundCompletionNoticeSets } from "./background-completion-notices";
 import { chatFooterOf } from "./chat-footer-space";
 import type { PwaDeviceRecord } from "./db";

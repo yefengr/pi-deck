@@ -76,7 +76,7 @@ test('认证占位、原始 TCP deadline 和 CLI SIGTERM 关闭', async (t) => {
   const authorized = await Client.connect(relay.port, 'owner');
   await authorized.close();
   const child = spawn(process.execPath, [new URL('../dist/main.js', import.meta.url).pathname], {
-    env: { PATH: '/usr/bin:/bin', PI_DECK_RELAY_PORT: '0' }, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { PATH: '/usr/bin:/bin', PI_AIR_RELAY_PORT: '0' }, stdio: ['ignore', 'ignore', 'pipe'],
   });
   const done = once(child, 'exit');
   const output = createInterface({ input: child.stderr });

@@ -10,12 +10,12 @@ import { expectLiveSessionConnected, expectLiveSessionDisconnected } from "./ses
 
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const COMPOSE_FILE = "docker/e2e/compose.yml";
-const COMPOSE_PROJECT = "pi-deck-e2e";
+const COMPOSE_PROJECT = "pi-air-e2e";
 const CONTROL_BASE_URL = "http://127.0.0.1:18787";
 const RELAY_URL = "http://127.0.0.1:18786";
-const CONTROL_CAPABILITY_PATH = "/home/pi/.pi/pi-deck/e2e-control-capability";
-const PRE_FILES_LEGACY_DIST = process.env.PI_DECK_E2E_LEGACY_DIST;
-const LEGACY_DIST = PRE_FILES_LEGACY_DIST ?? process.env.PI_DECK_E2E_PRE_STATUS_DIST;
+const CONTROL_CAPABILITY_PATH = "/home/pi/.pi/pi-air/e2e-control-capability";
+const PRE_FILES_LEGACY_DIST = process.env.PI_AIR_E2E_LEGACY_DIST;
+const LEGACY_DIST = PRE_FILES_LEGACY_DIST ?? process.env.PI_AIR_E2E_PRE_STATUS_DIST;
 const legacyFileRequests = new WeakMap<Page, { count: number }>();
 
 type HostState = {
@@ -185,7 +185,7 @@ async function openLegacyPage(context: BrowserContext): Promise<Page | null> {
   return legacy;
 }
 
-// 旧迁移套件只有一个原生 Pi RPC 进程。由隔离控制器准备空历史，不经 Deck 的命令菜单，
+// 旧迁移套件只有一个原生 Pi RPC 进程。由隔离控制器准备空历史，不经 Air 的命令菜单，
 // 也不把该夹具当成多实例新建验收；独立槽位和双端隔离由 e2e/host 覆盖。
 async function prepareNativeFixtureSession(capability: string, previousSessionId: string): Promise<HostState> {
   const response = await controlFetch("/rpc", capability, {
@@ -199,7 +199,7 @@ async function prepareNativeFixtureSession(capability: string, previousSessionId
 async function readPersistenceSnapshot(page: Page): Promise<PersistenceSnapshot> {
   return page.evaluate(async () => {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("pi-deck");
+      const request = indexedDB.open("pi-air");
       request.onerror = () => reject(request.error ?? new Error("Could not open the PWA database."));
       request.onsuccess = () => resolve(request.result);
     });
@@ -269,7 +269,7 @@ async function attachTrace(context: BrowserContext, name: string, testInfo: Test
 async function originalDigests(): Promise<Array<{ size: number; sha256: string }>> {
   // 日期目录不再表达会话归属；隔离容器中比较上传前后快照，保留旧卷内容。
   const script = `const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-    const root='/home/pi/.pi/pi-deck/attachments',files=[];
+    const root='/home/pi/.pi/pi-air/attachments',files=[];
     if(fs.existsSync(root))for(const date of fs.readdirSync(root).sort()){
       if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(date))continue;
       const directory=path.join(root,date);
@@ -293,7 +293,7 @@ async function nativeManifestMatches(sessionId: string, expected: Array<{ name: 
     const blocks=typeof user?.content==='string'?[{type:'text',text:user.content}]:user?.content??[];
     const manifest=blocks.filter(block=>block.type==='text').flatMap(block=>block.text.split('\\n')).flatMap(line=>{
       try{const item=JSON.parse(line);return item&&typeof item.path==='string'?[item]:[];}catch{return [];}});
-    const directory='/home/pi/.pi/pi-deck/attachments';
+    const directory='/home/pi/.pi/pi-air/attachments';
     const matches=blocks.every(block=>block.type==='text')&&manifest.length===expected.length&&expected.every(item=>{
       const file=manifest.find(file=>file.file_name===item.name);
       if(!file||file.byte_length!==item.size)return false;

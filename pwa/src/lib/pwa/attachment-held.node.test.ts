@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
+import type { AttachmentDescriptor } from "@pi-air/protocol/session";
 import {
   createAttachmentBatch, discardIsolatedAttachments, isolateAttachmentBatch, restorableAttachments, restoreIsolatedAttachments,
 } from "./attachment-held";

@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { compareSessions, type SessionOrder } from "./unified-sessions";
 import { coverage, SESSION_BATCH } from "./session-window";
 import { workspaceSessionKey } from "./active-selection-keys";
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 
 const slots = (count: number, time: (n: number) => number | undefined, pins = 0): SlotSummary[] =>
   Array.from({ length: count }, (_, i) => ({ slot_id: `slot${String(i).padStart(4, "0")}`, session_id: String(i), project_id: "p",

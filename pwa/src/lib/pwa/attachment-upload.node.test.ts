@@ -3,7 +3,7 @@ import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES,
   ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES, clientFrameSchema,
   type AttachmentDescriptor, type ClientFrame, type ServerFrame,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { AttachmentUploadClient, AttachmentUploadError } from "./attachment-upload";
 import type { TimelineScope } from "./timeline-runtime";
 import type { AttachmentCapability } from "./attachment-upload-types";

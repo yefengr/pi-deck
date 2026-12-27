@@ -283,7 +283,7 @@ test.each([1280, 390])("closing the direct reader by Escape or history preserves
     update([partial("above", paragraphs("Above", 12)), tool, tail]);
     await settleLayout();
     expect(offset(heading, list)).toBeCloseTo(top, 0);
-    await expect.poll(() => window.history.state?.piDeckToolReader).toBe(true);
+    await expect.poll(() => window.history.state?.piAirToolReader).toBe(true);
     if (width === 390) window.history.back();
     else await userEvent.keyboard("{Escape}");
     await expect.poll(() => document.querySelector(".pwa-tool-reader")).toBeNull();

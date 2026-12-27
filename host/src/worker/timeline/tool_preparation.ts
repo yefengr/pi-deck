@@ -1,4 +1,4 @@
-import type { ToolSummary } from "@pi-deck/protocol/session";
+import type { ToolSummary } from "@pi-air/protocol/session";
 import { toolSummary } from "./tool_summary.js";
 
 /** 参数生成期间的发布间隔：首帧立即发布，之后每个调用最多每 100ms 一帧，避免逐 token 刷帧。 */

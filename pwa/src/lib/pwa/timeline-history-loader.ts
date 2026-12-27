@@ -1,5 +1,5 @@
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
-import { LEGACY_SESSION_SYNC_LIMIT, MAX_SESSION_SYNC_LIMIT, type TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
+import { LEGACY_SESSION_SYNC_LIMIT, MAX_SESSION_SYNC_LIMIT, type TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { HistoryBudgetExceeded, HistoryReadBudget } from "./history-read-budget";
 import { HistoryWindowAssembler, type HistoryWindowResult } from "./timeline-transfer";
 import type { TimelineScope as RuntimeTimelineScope } from "./timeline-runtime";

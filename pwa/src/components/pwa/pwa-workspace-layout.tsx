@@ -96,7 +96,7 @@ export function PwaWorkspaceLayout({
   const [sheetRestore, setSheetRestore] = useState<{ scrollTop: number } | null>(null);
 
   const chatMode = Boolean(navigation.chat);
-  const [sidebarCollapsed, setSidebarCollapsed] = useLocalStorage<boolean>({ key: "pi-deck-sidebar-collapsed", defaultValue: false });
+  const [sidebarCollapsed, setSidebarCollapsed] = useLocalStorage<boolean>({ key: "pi-air-sidebar-collapsed", defaultValue: false });
   const canResize = !settingsRoute.open && !transitioning;
   const sidebarWidth = useSidebarWidth(rootRef, !sidebarCollapsed && canResize, chatMode);
   const [readerActive, setReaderActive] = useState<ReaderPresence>(false);

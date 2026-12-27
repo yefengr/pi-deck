@@ -5,7 +5,7 @@ import { parseSessionEntries, type FileEntry, type SessionEntry, type SessionMan
 import {
   idSchema, MAX_FRAGMENT_DECODE_BYTES, MAX_ID_CHARS, PUBLISHED_FILE_TYPE, publishedFileMetadataSchema,
   validateEncodedSizeV2, type PublishedFileMetadata,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { z } from "zod";
 import { systemTimelineEvent } from "../timeline/system_event.js";
 

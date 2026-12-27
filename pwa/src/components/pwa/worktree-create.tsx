@@ -1,7 +1,7 @@
 import { Checkbox, NativeSelect, TextInput } from "@mantine/core";
 import { ChevronRight } from "lucide-react";
 import { useRef, useState } from "react";
-import { gitBranchSchema, worktreeCreateSchema, worktreeSummarySchema, type WorktreeCreate, type WorktreePage, type WorktreeSummary } from "@pi-deck/protocol/control";
+import { gitBranchSchema, worktreeCreateSchema, worktreeSummarySchema, type WorktreeCreate, type WorktreePage, type WorktreeSummary } from "@pi-air/protocol/control";
 import type { ControlClient } from "@/lib/control/control-client";
 import { useI18n } from "@/lib/i18n";
 import { useComposerActionGuard } from "./composer-overlay";

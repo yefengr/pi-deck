@@ -1,4 +1,4 @@
-import { compactInstructionsSchema, MAX_COMMAND_DESCRIPTION_CHARS, type WireCommand } from "@pi-deck/protocol/session";
+import { compactInstructionsSchema, MAX_COMMAND_DESCRIPTION_CHARS, type WireCommand } from "@pi-air/protocol/session";
 import { normalizeSessionName } from "./session-name-action";
 
 export const NO_SLASH_COMMANDS: readonly WireCommand[] = [];

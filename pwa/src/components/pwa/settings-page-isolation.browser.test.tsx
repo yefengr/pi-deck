@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 test("controlled preferences change selected values without language or keyboard persistence", async () => {
-  const before = [localStorage.getItem("pi-deck-language"), localStorage.getItem(ENTER_SENDS_STORAGE_KEY), localStorage.getItem(SESSION_STATUS_CARD_STORAGE_KEY), localStorage.getItem(TEXT_SIZE_STORAGE_KEY), document.documentElement.lang];
+  const before = [localStorage.getItem("pi-air-language"), localStorage.getItem(ENTER_SENDS_STORAGE_KEY), localStorage.getItem(SESSION_STATUS_CARD_STORAGE_KEY), localStorage.getItem(TEXT_SIZE_STORAGE_KEY), document.documentElement.lang];
   const write = vi.spyOn(Storage.prototype, "setItem");
   const remove = vi.spyOn(Storage.prototype, "removeItem");
   const screen = await renderPwa(<Harness />);
@@ -46,7 +46,7 @@ test("controlled preferences change selected values without language or keyboard
   await userEvent.click(extraLarge);
   expect(extraLarge.checked).toBe(true);
   expect(document.documentElement.dataset.pwaTextSize).toBeUndefined();
-  expect([localStorage.getItem("pi-deck-language"), localStorage.getItem(ENTER_SENDS_STORAGE_KEY), localStorage.getItem(SESSION_STATUS_CARD_STORAGE_KEY), localStorage.getItem(TEXT_SIZE_STORAGE_KEY), document.documentElement.lang]).toEqual(before);
+  expect([localStorage.getItem("pi-air-language"), localStorage.getItem(ENTER_SENDS_STORAGE_KEY), localStorage.getItem(SESSION_STATUS_CARD_STORAGE_KEY), localStorage.getItem(TEXT_SIZE_STORAGE_KEY), document.documentElement.lang]).toEqual(before);
   expect(write).not.toHaveBeenCalled();
   expect(remove).not.toHaveBeenCalled();
   await expect.element(screen.getByRole("heading", { level: 1, name: getMessages().settings.title })).toBeVisible();

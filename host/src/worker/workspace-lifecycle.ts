@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { AgentSession, AgentSessionRuntime, EventBus } from '@earendil-works/pi-coding-agent';
-import type { ServerFrame, WorkspaceSwitchFrame } from '@pi-deck/protocol/session';
+import type { ServerFrame, WorkspaceSwitchFrame } from '@pi-air/protocol/session';
 import { WORKTREE_CREATE_REPLY_TIMEOUT_MS, WORKTREE_REMOVE_REPLY_TIMEOUT_MS } from '../lifecycle-timeouts.js';
 import { delegationSchema, managedWorktreeRequestSchema, type ParentMessage, type WorkerMessage, type WorkspaceRequest } from '../daemon/supervisor-ipc.js';
 import type { WorkerConversation } from './conversation.js';

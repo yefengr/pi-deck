@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
 import { getPwaDatabase, makePwaDeviceId, makePwaEndpointId, removePwaDeviceData } from "./db";
 import { saveDisplayConfiguration } from "./session-status-persistence";
 import { beginTimelinePersistenceEpoch, enqueueTimelinePersistence } from "./timeline-persistence";

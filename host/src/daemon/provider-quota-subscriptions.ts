@@ -2,8 +2,8 @@ import { addAbortListener } from 'node:events';
 import {
   CONTROL_VERSION, QUOTA_SUBSCRIPTION_LEASE_MS, controlEventFitsRelayFrame,
   type ControlEvent, type ProviderOperation, type ProviderQuotaEvent, type ProviderResult,
-} from '@pi-deck/protocol/control';
-import { DeckError } from './store.js';
+} from '@pi-air/protocol/control';
+import { AirError } from './store.js';
 import type { ProviderQuotas, QuotaChange } from './provider-quota.js';
 import { MAX_QUOTA_ROWS } from './provider-quota-targets.js';
 
@@ -38,7 +38,7 @@ export class ProviderQuotaSubscriptions {
 
   async run(owner: string, channel: string, project: string, op: Operation,
     generation?: AbortSignal, check?: () => void, push?: QuotaPush): Promise<ProviderResult> {
-    if (!generation || !check || !push) throw new DeckError('runtime_error');
+    if (!generation || !check || !push) throw new AirError('runtime_error');
     generation.throwIfAborted();
     check();
     const key = `${owner}\u0000${channel}`;
@@ -51,14 +51,14 @@ export class ProviderQuotaSubscriptions {
       const previous = this.entries.get(key);
       if (previous?.id === op.subscriptionId && this.active(previous)) {
         if (previous.project !== project || previous.group !== op.groupId || previous.generation !== generation) {
-          throw new DeckError('stale');
+          throw new AirError('stale');
         }
         previous.check();
         this.renew(previous);
         return reply;
       }
       if (previous) this.stop(previous);
-      else if (this.entries.size >= MAX_SUBSCRIPTIONS) throw new DeckError('capacity');
+      else if (this.entries.size >= MAX_SUBSCRIPTIONS) throw new AirError('capacity');
       const detach = addAbortListener(generation, () => this.stop(subscription));
       const subscription: Subscription = {
         key, owner, channel, project, group: op.groupId, id: op.subscriptionId, generation, check, push, detach,
@@ -74,7 +74,7 @@ export class ProviderQuotaSubscriptions {
       current.group === op.groupId && current.generation === generation && current.expires > Date.now();
     if (!matches) {
       if (op.action === 'unsubscribe') return reply;
-      throw new DeckError('stale');
+      throw new AirError('stale');
     }
     if (op.action === 'renew') {
       current.check();
@@ -83,7 +83,7 @@ export class ProviderQuotaSubscriptions {
     if (op.action === 'unsubscribe') this.stop(current);
     if (op.action === 'refresh') {
       await this.quotas.sync();
-      if (!this.active(current)) throw new DeckError('stale');
+      if (!this.active(current)) throw new AirError('stale');
       current.check();
       this.quotas.refresh(this.requireMembers(op.groupId));
     }
@@ -116,8 +116,8 @@ export class ProviderQuotaSubscriptions {
 
   private requireMembers(group: string): readonly string[] {
     const members = this.quotas.members(group);
-    if (!members) throw new DeckError('not_found');
-    if (members.length > MAX_QUOTA_ROWS) throw new DeckError('capacity');
+    if (!members) throw new AirError('not_found');
+    if (members.length > MAX_QUOTA_ROWS) throw new AirError('capacity');
     return members;
   }
 

@@ -1,4 +1,4 @@
-import type { AttachmentPreview } from "@pi-deck/protocol/session";
+import type { AttachmentPreview } from "@pi-air/protocol/session";
 import { videoHint } from "@/lib/pwa/video-preview";
 import { VideoCover } from "./video-cover";
 import { VideoPlayer } from "./video-player";
@@ -165,7 +165,7 @@ export function PublishedFileReader({ file, opened, closing = false, poster, onC
     {videoUrl && shellOpened && <VideoPlayer key={videoUrl} id={key} name={name} url={videoUrl} sha256={state?.sha256}
       target={expanded && !expanded.closing && !mobile && overlaySurface && secondary || surface && primary} poster={cover} />}
     {shellMounted ? <ReaderShell opened={shellOpened} onClose={close} onExitTransitionEnd={onExitTransitionEnd} onEnterTransitionEnd={() => setEntered(true)} title={name}
-      closeLabel={t.files.closeReader} historyKey="piDeckFileReader" className="pwa-file-reader" onSurface={setSurface}
+      closeLabel={t.files.closeReader} historyKey="piAirFileReader" className="pwa-file-reader" onSurface={setSurface}
       publicationId={"publication_id" in file ? file.publication_id : undefined} attachmentId={isAttachmentFile(file) ? file.attachment_id : undefined}
       lightbox={lightbox} covered={overlay} imageEnter={allowImageEnter} actions={<>
         {reader.actions}
@@ -183,7 +183,7 @@ export function PublishedFileReader({ file, opened, closing = false, poster, onC
       </div> : feedback}
     </ReaderShell> : null}
     {expanded && (imageUrl || videoUrl) ? <ReaderShell lightbox secondary onSurface={setOverlaySurface} opened={expanded.opened} title={name} closeLabel={t.files.closeFullscreen}
-      onClose={() => fullscreen.close(expanded.token)} onExitTransitionEnd={() => fullscreen.finish(expanded.token)} className="pwa-file-reader" historyKey="piDeckLightbox" actions={<div className="pwa-file-reader-save-slot">{save}</div>}>
+      onClose={() => fullscreen.close(expanded.token)} onExitTransitionEnd={() => fullscreen.finish(expanded.token)} className="pwa-file-reader" historyKey="piAirLightbox" actions={<div className="pwa-file-reader-save-slot">{save}</div>}>
       {imageUrl ? <PublishedImage key={imageUrl} {...imageProps} lightbox url={imageUrl} opened={expanded.opened} onDismiss={() => fullscreen.close(expanded.token)} />
         : <div ref={setSecondary} className="pwa-video-stage" />}
     </ReaderShell> : null}

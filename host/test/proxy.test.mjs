@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createServer as createTlsServer } from 'node:tls';
 import { Client, control, eventually, fixture, pair } from './fixture.mjs';
-import { pairAndTalk, talkOnSlot } from './manual/deck-smoke.mjs';
+import { pairAndTalk, talkOnSlot } from './manual/air-smoke.mjs';
 
 const LOOPBACK = '127.0.0.1';
 const BAD_PROXY = 'http://fixture-proxy.invalid:9';
@@ -81,9 +81,9 @@ test('Pi 全局 httpProxy 用于独立新建与恢复的 Worker，Relay 保持�
   const models = join(f.agentDir, 'models.json');
   const config = readJson(models);
   const base = new URL(config.providers.fixture.baseUrl);
-  const modelDestination = `deck-model.invalid:${base.port}`;
+  const modelDestination = `air-model.invalid:${base.port}`;
   const proxy = await connectProxy(t, modelDestination, Number(base.port));
-  base.hostname = 'deck-model.invalid';
+  base.hostname = 'air-model.invalid';
   config.providers.fixture.baseUrl = base.href;
   writeJson(models, config);
   const settings = join(f.agentDir, 'settings.json');
@@ -92,7 +92,7 @@ test('Pi 全局 httpProxy 用于独立新建与恢复的 Worker，Relay 保持�
   mkdirSync(projectSettings);
   writeJson(join(projectSettings, 'settings.json'), { httpProxy: BAD_PROXY });
   setTerminalProxy(f);
-  f.world.NO_PROXY = 'deck-model.invalid';
+  f.world.NO_PROXY = 'air-model.invalid';
   await f.host();
   const { who, generation, slot } = await pairAndTalk(f, f.server.port);
   const owner = await Client.connect(f.server.port, 'owner', who);
@@ -129,11 +129,11 @@ test('非法的 Pi 全局代理使 Worker 启动失败，不静默切到直连',
   } finally { await owner.close(); }
 });
 
-test('Deck Relay 代理用于认证的 WSS CONNECT，Worker 未配置 Pi 代理时直连模型', { timeout: 30_000 }, async (t) => {
+test('Air Relay 代理用于认证的 WSS CONNECT，Worker 未配置 Pi 代理时直连模型', { timeout: 30_000 }, async (t) => {
   const f = await fixture(t);
   const port = await tlsRelay(t, f);
   const endpoint = `${LOOPBACK}:${port}`;
-  const credentials = 'deck-fixture:dummy-only';
+  const credentials = 'air-fixture:dummy-only';
   const auth = `Basic ${Buffer.from(credentials).toString('base64')}`;
   const proxy = await connectProxy(t, endpoint, port, { auth });
   const settings = join(f.root, 'settings.json');
@@ -145,7 +145,7 @@ test('Deck Relay 代理用于认证的 WSS CONNECT，Worker 未配置 Pi 代理�
   assert.deepEqual(proxy.seen, [{ target: endpoint, authorization: auth }]);
 });
 
-test('本地明文 Relay 的 WebSocket Upgrade 也走 Deck 代理', { timeout: 25_000 }, async (t) => {
+test('本地明文 Relay 的 WebSocket Upgrade 也走 Air 代理', { timeout: 25_000 }, async (t) => {
   const f = await fixture(t);
   const expected = `http://${LOOPBACK}:${f.server.port}/`;
   const seen = [];
@@ -181,7 +181,7 @@ test('Relay 代理拒绝 CONNECT 时不回落直连', { timeout: 25_000 }, async
   assert.deepEqual(direct, []);
 });
 
-test('Deck settings 必须是私有文件且代理限 HTTP(S)、拒绝 Worker 覆盖项', async (t) => {
+test('Air settings 必须是私有文件且代理限 HTTP(S)、拒绝 Worker 覆盖项', async (t) => {
   const f = await fixture(t);
   const settings = join(f.root, 'settings.json');
   const source = join(f.scratch, 'settings-source.json');

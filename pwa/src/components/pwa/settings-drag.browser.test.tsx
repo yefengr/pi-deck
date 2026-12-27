@@ -62,7 +62,7 @@ async function openFromNavigation(): Promise<TouchPoint> {
   await expect.poll(() => Math.round(sheet()?.getBoundingClientRect().left ?? -1)).toBe(0);
   await mounted.getByRole("button", { name: "Open settings" }).click();
   await expect.poll(inTransition).toBe(false);
-  await expect.poll(() => window.history.state?.piDeckSettings?.origin?.kind).toBe("navigation");
+  await expect.poll(() => window.history.state?.piAirSettings?.origin?.kind).toBe("navigation");
   return settingsOrigin();
 }
 function settingsOrigin(): TouchPoint {
@@ -97,16 +97,16 @@ const layerAnimations = () => [...(settings()?.getAnimations() ?? []), ...(scrim
 
 beforeEach(async () => {
   window.history.replaceState({ swipeBase: marker }, "", "/app");
-  window.localStorage.removeItem("pi-deck-sidebar-collapsed");
+  window.localStorage.removeItem("pi-air-sidebar-collapsed");
   await page.viewport(390, 700);
   await enableTouch();
 });
 afterEach(async () => {
   await resetTouch();
   vi.restoreAllMocks();
-  if (window.history.state?.piDeckSettings) {
+  if (window.history.state?.piAirSettings) {
     window.history.back();
-    await expect.poll(() => window.history.state?.piDeckSettings).toBeUndefined();
+    await expect.poll(() => window.history.state?.piAirSettings).toBeUndefined();
   }
   await mounted?.unmount();
   mounted = undefined;
@@ -129,7 +129,7 @@ test("D4 settings follow the finger over the stationary workspace while the scri
   expect(inTransition()).toBe(true);
   expect(getComputedStyle(workspace()).visibility).toBe("visible");
   expect(settingsOpen()).toBe(true);
-  expect(window.history.state.piDeckSettings).toBeDefined();
+  expect(window.history.state.piAirSettings).toBeDefined();
   await commitRelease(origin);
   await returned();
   await expect.element(mounted!.getByRole("button", { name: "Open navigation" })).toHaveFocus();
@@ -156,7 +156,7 @@ test("D4 springs back below the threshold and leaves the settings page as the on
   expect(settingsLeft()).toBe(0);
   expect(getComputedStyle(workspace()).visibility).toBe("hidden");
   expect(settingsOpen()).toBe(true);
-  expect(window.history.state.piDeckSettings).toBeDefined();
+  expect(window.history.state.piAirSettings).toBeDefined();
 }, 15000);
 
 test("D4 reversing the finger clamps at the start", async () => {

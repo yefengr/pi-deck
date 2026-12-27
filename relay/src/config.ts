@@ -31,7 +31,7 @@ export function resolveRelayLimits(overrides: Partial<RelayLimits> = {}): RelayL
 }
 
 export function loadCliConfig(env: NodeJS.ProcessEnv = process.env) {
-  const raw = env.PI_DECK_RELAY_PORT ?? String(DEFAULT_RELAY_PORT);
+  const raw = env.PI_AIR_RELAY_PORT ?? String(DEFAULT_RELAY_PORT);
   if (!/^(?:0|[1-9][0-9]*)$/.test(raw) || Number(raw) > 65_535) throw new Error("invalid relay port");
-  return { port: Number(raw), host: env.PI_DECK_RELAY_HOST ?? "127.0.0.1" };
+  return { port: Number(raw), host: env.PI_AIR_RELAY_HOST ?? "127.0.0.1" };
 }

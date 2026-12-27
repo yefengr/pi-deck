@@ -2,7 +2,7 @@ import {
   ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT,
   attachmentFileNameSchema, idSchema, imageMimeSchema,
   type AttachmentDescriptor, type ClientFrame, type ServerFrame,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import type { TimelineScope } from "./timeline-runtime";
 import { attachmentBytesToBase64, prepareAttachmentFile } from "./attachment-upload-prepare";
 import { AttachmentRequests } from "./attachment-upload-requests";

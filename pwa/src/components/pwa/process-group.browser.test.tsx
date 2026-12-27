@@ -24,7 +24,7 @@ const tool = (key: string, status?: "complete" | "error" | "interrupted", comman
   ...scope, kind: "tool", event_id: key, timestamp: 1, tool_call_id: key, tool: "bash", args: { command }, truncated: false,
   ...(status === "error" ? { status, error: "failed" } : status === "interrupted" ? { status } : { status, result: "done" }),
 } });
-const thinking = (text = "**Reviewing Pi Deck**\nDetails.", streaming = true): ThinkingEntry => ({ kind: "thinking", key: "thought", groupId: "run", text, streaming });
+const thinking = (text = "**Reviewing Pi Air**\nDetails.", streaming = true): ThinkingEntry => ({ kind: "thinking", key: "thought", groupId: "run", text, streaming });
 const body = { kind: "text", key: "answer", groupId: "run", text: "Answer.", streaming: false, interrupted: false } satisfies PresentationEntry;
 type Source = {
   entries: readonly PresentationEntry[];
@@ -339,7 +339,7 @@ test.each(["no-preference", "reduce"])("only changed heading layers crossfade on
   const oldCopy = outgoing(copy)!;
   expect(oldStatus.querySelector(".lucide-lightbulb")).not.toBeNull();
   expect(status.querySelector(".pwa-spin")).not.toBeNull();
-  expect(oldCopy.textContent).toBe("Reviewing Pi Deck");
+  expect(oldCopy.textContent).toBe("Reviewing Pi Air");
   expect(copy.textContent).toContain("pnpm check");
   expect(document.activeElement).toBe(head);
   expect(rect(head).toJSON()).toEqual(bounds.toJSON());
@@ -402,7 +402,7 @@ test("rapid retargeting keeps the most visible exit and reverses from the curren
 test("a current Thinking header counts every parallel running tool and does not restart title motion", async () => {
   const view = await harness({ entries: [tool("first"), tool("second"), thinking()] });
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
   expect(view.head().textContent).toContain("+2");
   await expect.element(page.getByRole("status", { name: "2 other running tools" })).toBeVisible();
   const copyAnimations = () => view.head().querySelector(".pwa-process-copy")!.getAnimations({ subtree: true });
@@ -483,7 +483,7 @@ const sizes = [320, 402, 1280].flatMap(width => ["light", "dark"].map(theme => (
 test.each(sizes)("short connectors, fixed left status slots and single-line rows at $width/$theme", async ({ width, theme }) => {
   await page.viewport(width, 900);
   const long = "pwa/src/components/pwa/".repeat(8);
-  const view = await harness({ entries: [thinking("**A long Pi Deck title repeated repeatedly**\nDetails.", false), tool("read", "complete", long), tool("running", undefined, long)] });
+  const view = await harness({ entries: [thinking("**A long Pi Air title repeated repeatedly**\nDetails.", false), tool("read", "complete", long), tool("running", undefined, long)] });
   document.documentElement.setAttribute("data-mantine-color-scheme", theme);
   await openDetails(view);
   const entries = [...view.root().querySelectorAll<HTMLElement>(".pwa-process-entry")];
@@ -674,12 +674,12 @@ test("the full-width head stays clickable up to the right edge without a chevron
 });
 
 test("a running Thinking hands the same focused detail button from its tail to its opening summary", async () => {
-  const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nFirst detail line.\nSecond detail line.")] });
+  const view = await harness({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Air**\nFirst detail line.\nSecond detail line.")] });
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
   await openDetails(view);
   expect(view.head().getAttribute("aria-expanded")).toBe("true");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
   expect(view.head().textContent).not.toContain("+");
   const row = () => view.root().querySelector<HTMLElement>(".pwa-thinking-process-row")!;
   expect(row().hasAttribute("data-heading-in-head")).toBe(true);
@@ -692,16 +692,16 @@ test("a running Thinking hands the same focused detail button from its tail to i
   await userEvent.keyboard("{Enter}");
   expect(view.read).toHaveBeenCalledWith(expect.objectContaining({ kind: "thinking" }), trigger);
   // 思考结束、本轮仍在运行：组头回到分类摘要，开头在同一阅读入口中淡入。
-  view.update({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Deck**\nFirst detail line.\nSecond detail line.", false)] });
+  view.update({ entries: [tool("check", "complete"), thinking("**Reviewing Pi Air**\nFirst detail line.\nSecond detail line.", false)] });
   expect(view.head().getAttribute("aria-expanded")).toBe("true");
-  expect(currentCopy(view.head()).textContent).not.toContain("Reviewing Pi Deck");
+  expect(currentCopy(view.head()).textContent).not.toContain("Reviewing Pi Air");
   expect(currentCopy(view.head()).textContent).toContain(en.tools.groupCommand(1));
   expect(row().hasAttribute("data-heading-in-head")).toBe(false);
   const action = row().querySelector<HTMLElement>(".pwa-thinking-process-row-action")!;
   expect(action).toBe(trigger);
   expect(document.activeElement).toBe(trigger);
   expectAligned(rect(action).height, height);
-  expect(action.textContent).toContain("Reviewing Pi Deck");
+  expect(action.textContent).toContain("Reviewing Pi Air");
   const toolAction = view.root().querySelector<HTMLElement>(".pwa-tool-action")!;
   expect(getComputedStyle(action).paddingRight).toBe("0px");
   expect(getComputedStyle(action).paddingRight).toBe(getComputedStyle(toolAction).paddingRight);
@@ -799,7 +799,7 @@ test.each([{ width: 1280, fontSize: 16 }, { width: 402, fontSize: 16 }, { width:
 );
 
 test("Thinking tail detects overflow against the content width, with one pixel of tolerance", async () => {
-  const entries = [thinking("**Reviewing Pi Deck**\nHere is a note to measure the usable width.")];
+  const entries = [thinking("**Reviewing Pi Air**\nHere is a note to measure the usable width.")];
   const view = await harness({ entries });
   await openDetails(view);
   const preview = view.root().querySelector<HTMLElement>(".pwa-thinking-tail")!;
@@ -827,7 +827,7 @@ test("a newer active tool moves the still-streaming thinking summary back into t
   // 后插到思考之前的工具是最新观察到的活动；思考仍在运行，但摘要归明细行。
   view.update({ entries: [tool("current"), running] });
   expect(row.hasAttribute("data-heading-in-head")).toBe(false);
-  expect(row.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Reviewing Pi Deck");
+  expect(row.querySelector(".pwa-process-thinking-heading")?.textContent).toBe("Reviewing Pi Air");
   expect(row.querySelector(".pwa-thinking-tail")).toBeNull();
   expect(row.querySelector("button")).toBe(action);
   expect(document.activeElement).toBe(action);
@@ -876,11 +876,11 @@ test("a running Thinking with one bold line or only format markers keeps the sam
 
 test("a default-collapsed Thinking-only group keeps its last title at completion without any detail exit", async () => {
   const view = await harness({ entries: [thinking()] });
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
-  view.update({ entries: [thinking("**Reviewing Pi Deck**\nDetails.", false)], ended: true });
+  view.update({ entries: [thinking("**Reviewing Pi Air**\nDetails.", false)], ended: true });
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
   expect(view.head().textContent).not.toBe(en.timeline.thinkingTrace);
   expect(view.root().querySelector(".pwa-process-details")).toBeNull();
 });
@@ -888,10 +888,10 @@ test("a default-collapsed Thinking-only group keeps its last title at completion
 test("a protected Thinking-only group keeps its last title and settles when protection ends", async () => {
   const view = await harness({ entries: [thinking()], protectedReading: true });
   expect(view.head().getAttribute("aria-expanded")).toBe("true");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
-  view.update({ entries: [thinking("**Reviewing Pi Deck**\nDetails.", false)], ended: true, protectedReading: false });
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
+  view.update({ entries: [thinking("**Reviewing Pi Air**\nDetails.", false)], ended: true, protectedReading: false });
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
   expect(view.head().textContent).not.toBe(en.timeline.thinkingTrace);
   const details = view.root().querySelector<HTMLElement>(".pwa-process-details")!;
   expect(details.dataset.exit).toBe("settle");
@@ -900,16 +900,16 @@ test("a protected Thinking-only group keeps its last title and settles when prot
 });
 
 test("an automatic collapse holds the whole heading until the height settles, then takes the latest visual", async () => {
-  const view = await harness({ entries: [tool("check", "complete"), thinking("Reviewing Pi Deck\nDetails.")], protectedReading: true });
+  const view = await harness({ entries: [tool("check", "complete"), thinking("Reviewing Pi Air\nDetails.")], protectedReading: true });
   const copy = currentCopy(view.head());
   const status = currentStatus(view.head());
   expect(view.head().getAttribute("aria-expanded")).toBe("true");
-  expect(copy.textContent).toBe("Reviewing Pi Deck");
+  expect(copy.textContent).toBe("Reviewing Pi Air");
   view.update({ entries: [tool("check", "complete"), thinking("Pending summary\nDetails.")] });
   const finishedThinking = thinking("**New formal title**\nDetails.", false);
   view.update({ entries: [tool("check", "complete"), finishedThinking], ended: true, protectedReading: false });
   expect(view.head().getAttribute("aria-expanded")).toBe("false");
-  expect(copy.textContent).toBe("Reviewing Pi Deck");
+  expect(copy.textContent).toBe("Reviewing Pi Air");
   expect(status.classList.contains("pwa-process-status-running")).toBe(true);
   expect(outgoing(status)).toBeNull();
   // 退出中的明细保持收起前的样子：标题仍在组头，不在淡出内容里重新出现。
@@ -920,13 +920,13 @@ test("an automatic collapse holds the whole heading until the height settles, th
   view.update({ entries: [tool("check", "complete"), finishedThinking, tool("extra", "complete")] });
   await new Promise(resolve => setTimeout(resolve, THINKING_SUMMARY_WINDOW_MS));
   expect(details.isConnected).toBe(true);
-  expect(copy.textContent).toBe("Reviewing Pi Deck");
+  expect(copy.textContent).toBe("Reviewing Pi Air");
   await expect.poll(() => view.root().querySelector(".pwa-process-details")).toBeNull();
   await expect.poll(() => copy.textContent).toBe(en.tools.groupCommand(2));
   expect(status.querySelector(".lucide-terminal")).not.toBeNull();
   expect(view.head().textContent).not.toContain(en.tools.groupCommand(1));
   await finish(view.head());
-  expect(view.head().textContent).not.toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).not.toContain("Reviewing Pi Air");
 });
 
 test("a manual collapse uses the standard exit and keeps the current activity in the head", async () => {
@@ -938,7 +938,7 @@ test("a manual collapse uses the standard exit and keeps the current activity in
   expect(details.dataset.exit).toBeUndefined();
   expect(getComputedStyle(details).transitionDuration.split(", ")).toContain("0.28s");
   // 收起后当前活动仍是运行中的思考，组头保持其标题。
-  expect(view.head().textContent).toContain("Reviewing Pi Deck");
+  expect(view.head().textContent).toContain("Reviewing Pi Air");
 });
 
 test("large text and reduced motion retain icon alignment without geometric title transitions", async () => {

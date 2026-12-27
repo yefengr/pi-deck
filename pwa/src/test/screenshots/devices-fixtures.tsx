@@ -1,7 +1,7 @@
-import { decodeControlRequest, encodeControlResponse, encodeControlEvent, type ProviderQuotaEvent, type ControlRequest, type ControlResponse, type ProjectModelChoice, type ProjectSummary, type SlotSummary, type WorktreePage, type WorktreeSummary } from "@pi-deck/protocol/control";
-import type { DeviceState, Endpoint, OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
-import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
-import type { OwnerKeyPair } from "@/lib/pi-deck/types";
+import { decodeControlRequest, encodeControlResponse, encodeControlEvent, type ProviderQuotaEvent, type ControlRequest, type ControlResponse, type ProjectModelChoice, type ProjectSummary, type SlotSummary, type WorktreePage, type WorktreeSummary } from "@pi-air/protocol/control";
+import type { DeviceState, Endpoint, OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
+import { publicKeyToRelayId } from "@/lib/pi-air/crypto";
+import type { OwnerKeyPair } from "@/lib/pi-air/types";
 import { makePwaDeviceId, openPwaDatabase, type PwaDeviceRecord } from "@/lib/pwa/db";
 import { DEFAULT_RELAY_META_NAME } from "@/lib/pwa/runtime-config";
 import { mergeTimelineEvents, saveTimelineSessionDetails } from "@/lib/pwa/timeline-store";

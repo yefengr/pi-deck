@@ -26,7 +26,7 @@ test("真实 Host：手机抽屉挡住最终失败时保持蓝点，退出后无
     await sendMessage(page).click();
     await expect(page.getByRole("button", { name: "取消重试" })).toBeEnabled();
     const open = page.getByRole("button", { name: "打开导航" });
-    const drawer = page.getByRole("dialog", { name: /Pi Deck.*工作区/ });
+    const drawer = page.getByRole("dialog", { name: /Pi Air.*工作区/ });
     const dot = drawer.getByRole("img", { name: "运行已结束，尚未查看", exact: true });
     await open.click();
     await expect(drawer.getByTestId("chat-session-row")).toBeVisible();

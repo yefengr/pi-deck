@@ -1,38 +1,38 @@
 import { lstatSync, type BigIntStats } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import type { ControlRequest } from '@pi-deck/protocol/control';
+import type { ControlRequest } from '@pi-air/protocol/control';
 import type { ControlContext } from './control.js';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
-import { DeckError, sameSlotIgnoringPin, type Slot } from './store-types.js';
+import { AirError, sameSlotIgnoringPin, type Slot } from './store-types.js';
 import { LIVE_STATES, SlotJournal } from './supervisor-journal.js';
 import { canonicalizeSessionFile, readDirectoryIdentity } from './supervisor-paths.js';
 
 export type HistoryTarget = Extract<ControlRequest, { type: 'read_session_history' | 'verify_session_history' }>;
 type BranchTarget = Pick<HistoryTarget, 'slot_id' | 'session_id' | 'channel_id'>;
-const stale = () => new DeckError('stale');
+const stale = () => new AirError('stale');
 
 function authorizedSlot(ctx: ControlContext, owner: string, request: BranchTarget, signal?: AbortSignal, runtimeId?: string): Slot {
   if (signal?.aborted) throw stale();
-  if (!ctx.accepting()) throw new DeckError('shutting_down');
+  if (!ctx.accepting()) throw new AirError('shutting_down');
   const { owners, slots } = ctx.store.state;
-  if (!owners.some((entry) => entry.publicKey === owner)) throw new DeckError('unauthorized');
+  if (!owners.some((entry) => entry.publicKey === owner)) throw new AirError('unauthorized');
   const slot = slots.find((entry) => entry.slot_id === request.slot_id);
-  if (!slot) throw new DeckError('not_found');
+  if (!slot) throw new AirError('not_found');
   if (slot.session_id !== request.session_id) throw stale();
   if (runtimeId !== undefined) {
     if ((slot.state !== 'ready' && slot.state !== 'running') || slot.stopRequested || slot.runtime_instance_id !== runtimeId) throw stale();
-  } else if (LIVE_STATES.has(slot.state)) throw new DeckError('slot_active');
-  if (slot.state === 'unknown' || slot.workspaceLease || !slot.sessionPath) throw new DeckError('slot_unknown');
+  } else if (LIVE_STATES.has(slot.state)) throw new AirError('slot_active');
+  if (slot.state === 'unknown' || slot.workspaceLease || !slot.sessionPath) throw new AirError('slot_unknown');
   if (ctx.unavailableProjects.has(slot.project_id) || !ctx.store.state.projects.some(item => item.project_id === slot.project_id)) {
-    throw new DeckError('project_unavailable');
+    throw new AirError('project_unavailable');
   }
   for (const other of slots) {
     if (other.slot_id === slot.slot_id) continue;
     if (other.session_id === slot.session_id && (other.state === 'unknown' || LIVE_STATES.has(other.state))) {
-      throw new DeckError(other.state === 'unknown' ? 'slot_unknown' : 'slot_active');
+      throw new AirError(other.state === 'unknown' ? 'slot_unknown' : 'slot_active');
     }
     const lease = other.workspaceLease;
-    if (lease && lease.action !== 'remove' && lease.sessionId === slot.session_id) throw new DeckError('request_conflict');
+    if (lease && lease.action !== 'remove' && lease.sessionId === slot.session_id) throw new AirError('request_conflict');
   }
   return slot;
 }
@@ -88,14 +88,14 @@ function authorizeBranch(ctx: ControlContext, owner: string, request: BranchTarg
   const cwd = slot.workspace?.cwd ?? project.cwd;
   const check = () => {
     const current = authorizedSlot(ctx, owner, request, signal, runtimeId);
-    if (ctx.store.state.aclRevision !== aclRevision || ctx.store.state.deviceId !== deviceId) throw new DeckError('unauthorized');
+    if (ctx.store.state.aclRevision !== aclRevision || ctx.store.state.deviceId !== deviceId) throw new AirError('unauthorized');
     // 同一运行代的 ready/running 转换不改变原件归属。
     if (!sameSlotIgnoringPin(runtimeId ? { ...current, state: slot.state } : current, slot)) throw stale();
     const registered = ctx.store.state.projects.find((entry) => entry.project_id === slot.project_id);
-    if (!isDeepStrictEqual(project, registered)) throw new DeckError('project_unavailable');
+    if (!isDeepStrictEqual(project, registered)) throw new AirError('project_unavailable');
     const directory = readDirectoryIdentity(project.cwd, 'project_unavailable');
     if (!isDeepStrictEqual(directory, projectDirectory) || lstatSync(project.cwd, { bigint: true }).birthtimeNs !== projectBirthtime) {
-      throw new DeckError('project_unavailable');
+      throw new AirError('project_unavailable');
     }
     checkHistoryFile(expected, originalFile(ctx, current));
   };
@@ -103,7 +103,7 @@ function authorizeBranch(ctx: ControlContext, owner: string, request: BranchTarg
     check();
     // 每页交付前重新查卷，绝不把上页或建快照时的卷结果带入本批次。
     const identities = new PersistentIdentities().withVolumeCache();
-    if (!isDeepStrictEqual(project, journal(identities).checkProject(slot.project_id))) throw new DeckError('project_unavailable');
+    if (!isDeepStrictEqual(project, journal(identities).checkProject(slot.project_id))) throw new AirError('project_unavailable');
     checkHistoryFile(expected, originalFile(ctx, slot, identities));
     check();
   };

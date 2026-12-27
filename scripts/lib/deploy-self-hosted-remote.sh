@@ -7,7 +7,7 @@ umask 077
 [[ $# -ge 3 ]] || exit 1
 action=$1 root=$2 job_name=$3
 shift 3
-[[ $job_name =~ ^pi-deck-deploy\.[A-Za-z0-9]+$ ]] || exit 1
+[[ $job_name =~ ^pi-air-deploy\.[A-Za-z0-9]+$ ]] || exit 1
 lock=$root/.deploy-lock
 job=$lock/$job_name
 state=$root/.env
@@ -29,8 +29,8 @@ cleanup() {
 configure() {
     environment=$1 namespace=$2 relay_version=$3 pwa_version=$4 relay_id=$5 pwa_id=$6
     case $environment in
-        staging) project=pi-deck-staging ;;
-        production) project=pi-deck ;;
+        staging) project=pi-air-staging ;;
+        production) project=pi-air ;;
         *) return 1 ;;
     esac
     services=()
@@ -39,7 +39,7 @@ configure() {
     [[ ${#services[@]} -gt 0 ]]
 }
 
-repo_for() { printf '%s/pi-deck-%s-%s' "$namespace" "$1" "$environment"; }
+repo_for() { printf '%s/pi-air-%s-%s' "$namespace" "$1" "$environment"; }
 
 preserve_state() {
     local key value previous_env= previous_namespace= previous_relay= previous_pwa= previous_url=
@@ -59,7 +59,7 @@ preserve_state() {
             IMAGE_NAMESPACE) previous_namespace=$value ;;
             RELAY_VERSION) previous_relay=$value ;;
             PWA_VERSION) previous_pwa=$value ;;
-            PI_DECK_DEFAULT_RELAY_URL) previous_url=$value ;;
+            PI_AIR_DEFAULT_RELAY_URL) previous_url=$value ;;
             *) return 1 ;;
         esac
     done < "$state"
@@ -85,7 +85,7 @@ load_image() {
 }
 
 compose() {
-    unset DEPLOY_ENVIRONMENT IMAGE_NAMESPACE RELAY_VERSION PWA_VERSION PI_DECK_DEFAULT_RELAY_URL
+    unset DEPLOY_ENVIRONMENT IMAGE_NAMESPACE RELAY_VERSION PWA_VERSION PI_AIR_DEFAULT_RELAY_URL
     unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME COMPOSE_PROFILES
     local env_file=$1 compose_file=$2
     shift 2
@@ -99,7 +99,7 @@ apply() {
     configure "$1" "$2" "$3" "$4" "$6" "$7"
     local default_relay=$5 service status
     preserve_state
-    printf 'DEPLOY_ENVIRONMENT=%s\nIMAGE_NAMESPACE=%s\nRELAY_VERSION=%s\nPWA_VERSION=%s\nPI_DECK_DEFAULT_RELAY_URL=%s\n' \
+    printf 'DEPLOY_ENVIRONMENT=%s\nIMAGE_NAMESPACE=%s\nRELAY_VERSION=%s\nPWA_VERSION=%s\nPI_AIR_DEFAULT_RELAY_URL=%s\n' \
         "$environment" "$namespace" "$relay_version" "$pwa_version" "$default_relay" > "$job/.env"
     chmod 600 "$job/.env"
     (compose "$job/.env" "$job/docker-compose.yml" config --quiet)

@@ -1,4 +1,4 @@
-import { projectLaunchSchema } from '@pi-deck/protocol/control';
+import { projectLaunchSchema } from '@pi-air/protocol/control';
 import { readStatusBranch } from '../status-branch.js';
 import { gitEnvironment } from './worktree-git-runner.js';
 

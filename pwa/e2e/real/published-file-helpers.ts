@@ -7,7 +7,7 @@ import { expectTextReader, waitForReaderHistoryClear } from "./reader-helpers";
 import { expectLiveSessionConnected } from "./session-ready-helpers";
 
 const TRIGGER = "E2E publish file fixtures";
-const ROOT = "/workspace/pi-deck-published-files";
+const ROOT = "/workspace/pi-air-published-files";
 type HostState = { ready?: boolean; sessionId?: string | null; endpointId?: string | null; runtimeId?: string | null };
 type HostControls = {
   runCompose: (args: readonly string[]) => Promise<string>;
@@ -69,7 +69,7 @@ async function nativePublicationsMatch(host: HostControls, sessionId: string, fi
     const byId=new Map(records.filter(row=>row.id).map(row=>[row.id,row])),branch=[];
     let entry=records.filter(row=>row.type!=='session'&&row.id).at(-1);
     while(entry){branch.unshift(entry);entry=byId.get(entry.parentId);}
-    const custom=branch.filter(row=>row.type==='custom'&&row.customType==='pi-deck:published-file-v1');
+    const custom=branch.filter(row=>row.type==='custom'&&row.customType==='pi-air:published-file-v1');
     const calls=branch.flatMap(row=>row.type==='message'&&row.message?.role==='assistant'?row.message.content??[]:[])
       .filter(block=>block.type==='toolCall'&&block.name==='publish_file');
     const matches=custom.length===expected.length&&calls.length===expected.length&&expected.every(file=>{

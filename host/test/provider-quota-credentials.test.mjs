@@ -270,7 +270,7 @@ if (process.env.W15_TEST_PACKED === '1') test('packed CLI 从归档布局启动�
     const { join } = await import('node:path');
     const { setTimeout: delay } = await import('node:timers/promises');
     const { promisify } = await import('node:util');
-    const args = ['--import', guard, cli, '--agent-dir', agentDir, '--data-dir', join(process.env.HOME, 'deck')];
+    const args = ['--import', guard, cli, '--agent-dir', agentDir, '--data-dir', join(process.env.HOME, 'air')];
     await promisify(execFile)(process.execPath, [...args, 'init']);
     const host = spawn(process.execPath, [...args, 'run', '--relay', `ws://127.0.0.1:${relayPort}`], { stdio: ['ignore', 'ignore', 'pipe'] });
     const closed = once(host, 'close');

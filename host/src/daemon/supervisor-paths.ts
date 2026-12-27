@@ -6,7 +6,7 @@ import { lstatSync, realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
-import { DeckError, type PersistentIdentity, type Project, type Slot } from './store-types.js';
+import { AirError, type PersistentIdentity, type Project, type Slot } from './store-types.js';
 
 export type DirectoryIdentity = {
   /** realpath 解析后的目录绝对路径。 */
@@ -37,7 +37,7 @@ function lstatOrNull(target: string, code: string): BigIntStats | null {
     return lstatSync(target, { bigint: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new DeckError(code);
+    throw new AirError(code);
   }
 }
 
@@ -46,7 +46,7 @@ function statOrNull(target: string, code: string): BigIntStats | null {
     return statSync(target, { bigint: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new DeckError(code);
+    throw new AirError(code);
   }
 }
 
@@ -55,10 +55,10 @@ function readDirectoryStat(dir: string, code: string): { path: string; stat: Big
   try {
     path = realpathSync.native(dir);
   } catch {
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   const stat = lstatOrNull(path, code);
-  if (!stat || !stat.isDirectory()) throw new DeckError(code);
+  if (!stat || !stat.isDirectory()) throw new AirError(code);
   return { path, stat };
 }
 
@@ -73,29 +73,29 @@ export function readDirectoryIdentity(dir: string, code: string): DirectoryIdent
  * 适用于 sessions 目录本身或会话文件父目录尚未创建的场景。
  */
 export function canonicalizeDirectory(candidate: string, code: string): string {
-  if (!isAbsolute(candidate)) throw new DeckError(code);
+  if (!isAbsolute(candidate)) throw new AirError(code);
   const missing: string[] = [];
   let current = resolve(candidate);
   for (;;) {
     const stat = statOrNull(current, code);
     if (stat) {
-      if (!stat.isDirectory()) throw new DeckError(code);
+      if (!stat.isDirectory()) throw new AirError(code);
       let real: string;
       try {
         real = realpathSync(current);
       } catch {
-        throw new DeckError(code);
+        throw new AirError(code);
       }
       const realStat = lstatOrNull(real, code);
-      if (!realStat || !realStat.isDirectory()) throw new DeckError(code);
+      if (!realStat || !realStat.isDirectory()) throw new AirError(code);
       return missing.length === 0 ? real : join(real, ...missing.reverse());
     }
     const parent = dirname(current);
-    if (parent === current) throw new DeckError(code);
+    if (parent === current) throw new AirError(code);
     const segment = basename(current);
-    if (segment === '' || segment === '.' || segment === '..') throw new DeckError(code);
+    if (segment === '' || segment === '.' || segment === '..') throw new AirError(code);
     missing.push(segment);
-    if (missing.length > MAX_MISSING_SEGMENTS) throw new DeckError(code);
+    if (missing.length > MAX_MISSING_SEGMENTS) throw new AirError(code);
     current = parent;
   }
 }
@@ -103,23 +103,23 @@ export function canonicalizeDirectory(candidate: string, code: string): string {
 function assertInside(root: string, candidate: string, code: string): void {
   const rel = relative(root, candidate);
   if (rel === '' || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
-    throw new DeckError(code);
+    throw new AirError(code);
   }
 }
 
 function canonicalSessionStat(candidate: string, sessionsRoot: string, code: string): { path: string; stat: BigIntStats } | undefined {
-  if (!isAbsolute(candidate) || candidate.length > MAX_PATH_CHARS) throw new DeckError(code);
+  if (!isAbsolute(candidate) || candidate.length > MAX_PATH_CHARS) throw new AirError(code);
   const stat = lstatOrNull(candidate, code);
   if (!stat) return undefined;
-  if (!stat.isFile()) throw new DeckError(code);
+  if (!stat.isFile()) throw new AirError(code);
   let path: string;
   try {
     path = realpathSync(candidate);
   } catch {
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   const canonicalStat = lstatOrNull(path, code);
-  if (!canonicalStat || !canonicalStat.isFile()) throw new DeckError(code);
+  if (!canonicalStat || !canonicalStat.isFile()) throw new AirError(code);
   assertInside(sessionsRoot, path, code);
   return { path, stat: canonicalStat };
 }
@@ -139,7 +139,7 @@ export function canonicalizeSessionFile(
   if (file) return { path: file.path, identity: identityOf(file.stat) };
   const base = basename(candidate);
   if (base === '' || base === '.' || base === '..' || base.length > MAX_PATH_CHARS) {
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   const parent = canonicalizeDirectory(dirname(candidate), code);
   const canonical = join(parent, base);
@@ -208,6 +208,6 @@ export function isUnwrittenSessionPath(path: string, sessionsRoot: string): bool
 export function fileIdentityOf(target: string, code: string): string | undefined {
   const stat = lstatOrNull(target, code);
   if (!stat) return undefined;
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new DeckError(code);
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new AirError(code);
   return identityOf(stat);
 }

@@ -1,7 +1,7 @@
 import {
   clientFrameSchema, fileChunkFrameSchema, fileErrorFrameSchema, fileOpenedFrameSchema,
   protocolErrorFrameSchema, type ServerFrame,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { ControlClientError, ControlResponseError } from "../control/control-client";
 import {
   FileTransferError, type FileOpenRequest, type FileOpened, type FileTransferErrorCode, type FileTransferRequest,

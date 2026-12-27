@@ -49,7 +49,7 @@ function expectCode(action: () => unknown, code: DecodeError["code"]): void {
 
 describe("published file metadata", () => {
   test("pins the shared file limits and custom type", () => {
-    expect(PUBLISHED_FILE_TYPE).toBe("pi-deck:published-file-v1");
+    expect(PUBLISHED_FILE_TYPE).toBe("pi-air:published-file-v1");
     expect(FILE_MAX_BYTES).toBe(50 * 1024 * 1024);
     expect(FILE_CHUNK_BYTES).toBe(64 * 1024);
     expect(FILE_AUTO_IMAGE_BYTES).toBe(10 * 1024 * 1024);
@@ -87,7 +87,7 @@ describe("published file metadata", () => {
     const payload = { custom_type: PUBLISHED_FILE_TYPE, data: metadata };
     expect(publishedFilePayloadSchema.parse(payload)).toEqual(payload);
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE, data: { ...metadata, source_path: "/tmp/report.txt" } }).success).toBe(false);
-    for (const custom_type of ["pi-deck:other-v1", "pi-reach:published-file-v1"]) {
+    for (const custom_type of ["pi-air:other-v1", "pi-reach:published-file-v1"]) {
       expect(publishedFilePayloadSchema.safeParse({ custom_type, data: metadata }).success).toBe(false);
     }
     expect(publishedFilePayloadSchema.safeParse({ custom_type: PUBLISHED_FILE_TYPE }).success).toBe(false);

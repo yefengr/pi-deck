@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { OperationLedger, type PendingOperation } from "./operation-ledger";
 
-const STORAGE_KEY = "pi-deck-control-operations";
+const STORAGE_KEY = "pi-air-control-operations";
 
 class FakeStorage {
   readonly values = new Map<string, string>();

@@ -1,8 +1,8 @@
 import { useLayoutEffect, useState } from 'react';
-import type { SlotSummary } from '@pi-deck/protocol/control';
+import type { SlotSummary } from '@pi-air/protocol/control';
 import { DEFAULT_CONTROL_TIMEOUT_MS, type ControlClient } from '../control/control-client';
-import type { PeerChannel } from '../pi-deck/peer-channel';
-import type { RelayClient } from '../pi-deck/relay-client';
+import type { PeerChannel } from '../pi-air/peer-channel';
+import type { RelayClient } from '../pi-air/relay-client';
 import { attachmentTargetKey, type AttachmentComposer, type AttachmentSendContext } from './attachment-composer';
 import type { BackgroundSessions, RetainedSession } from './background-sessions';
 import { launchScopeMatches } from './launch-handoff';

@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useManagerTransition } from './use-manager-transition';
 import { useProviderOperations } from './use-provider-operations';
 import { ChevronLeft, Copy, Cpu, Image, KeyRound, Pencil, Plus, Server, Trash2, UserRound, X } from 'lucide-react';
-import type { ProviderBinding, ProviderOperation, ProviderSelection, ProviderMutation, ProviderResult } from '@pi-deck/protocol/control';
+import type { ProviderBinding, ProviderOperation, ProviderSelection, ProviderMutation, ProviderResult } from '@pi-air/protocol/control';
 import { useI18n } from '@/lib/i18n';
 import { PWA_DRAWER_EASE, pwaDrawerTransitions, usePwaMotionDuration } from '@/components/pwa/use-pwa-motion';
 import { ProviderDialog, SharedGroups, useQuotaLabel, type Prompt } from './dialog';

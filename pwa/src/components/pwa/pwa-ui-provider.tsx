@@ -8,7 +8,7 @@ import { usePwaMotionDuration } from "@/components/pwa/use-pwa-motion";
 import { usePwaPressFeedback } from "@/components/pwa/use-pwa-press-feedback";
 import { usePwaAnimationVisibility } from "@/components/pwa/use-pwa-animation-visibility";
 import { useOutsideTapGuard } from "@/components/pwa/use-outside-tap-guard";
-import { createPiDeckTheme, piDeckCssVariablesResolver } from "@/lib/ui/pi-deck-theme";
+import { createPiAirTheme, piAirCssVariablesResolver } from "@/lib/ui/pi-air-theme";
 
 const appearanceManager = localStorageColorSchemeManager({ key: APPEARANCE_STORAGE_KEY });
 
@@ -18,11 +18,11 @@ export function PwaUiProvider({ children, colorSchemeManager = appearanceManager
   useOutsideTapGuard();
   const modalIn = usePwaMotionDuration("--pwa-duration-modal-in");
   const modalOut = usePwaMotionDuration("--pwa-duration-modal-out");
-  const theme = useMemo(() => createPiDeckTheme(modalIn, modalOut), [modalIn, modalOut]);
+  const theme = useMemo(() => createPiAirTheme(modalIn, modalOut), [modalIn, modalOut]);
   return (
     <MantineProvider
       theme={theme}
-      cssVariablesResolver={piDeckCssVariablesResolver}
+      cssVariablesResolver={piAirCssVariablesResolver}
       colorSchemeManager={colorSchemeManager}
       defaultColorScheme="auto"
     >

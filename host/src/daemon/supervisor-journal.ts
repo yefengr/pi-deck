@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, type BigIntStats } from 'node:fs';
-import type { ControlRequest, OperationResult, SlotSummary } from '@pi-deck/protocol/control';
+import type { ControlRequest, OperationResult, SlotSummary } from '@pi-air/protocol/control';
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { dirname } from 'node:path';
 import { prepareSlotCreationRead } from './slot-creation.js';
 import type { PersistentIdentity, Workspace, WorkspaceLease } from './store-types.js';
 import { nativeVersion, type WorkspaceRequest } from './supervisor-ipc.js';
 import { assertNotRemoving, authorizeWorkspace, contains, readWorkspaceSession, workspaceSummary } from './workspace.js';
-import { DeckError, type Operation, type Project, type Slot, type Store } from './store.js';
+import { AirError, type Operation, type Project, type Slot, type Store } from './store.js';
 import { canonicalizeDirectory, canonicalizeSessionFile, fileIdentityOf, readDirectoryIdentity, readRegisteredProjectDirectory,
   readRegisteredSessionFile, type RegisteredReadPath, type SessionFile } from './supervisor-paths.js';
 
@@ -63,28 +63,28 @@ export class SlotJournal {
 
   checkProject(projectId: string): Project {
     const project = this.store.state.projects.find((item) => item.project_id === projectId);
-    if (!project) throw new DeckError('not_found');
+    if (!project) throw new AirError('not_found');
     this.checkProjectIdentity(project);
     return project;
   }
 
   private checkEntry(cwd: string, workspace?: Workspace, except?: string, occupiedCode = 'slot_active'): void {
     assertNotRemoving(this.store.state, cwd);
-    for (const root of this.removing.keys()) if (contains(root, cwd)) throw new DeckError('request_conflict');
+    for (const root of this.removing.keys()) if (contains(root, cwd)) throw new AirError('request_conflict');
     if (workspace?.kind === 'worktree') {
       const blocked = this.occupancy(workspace.root, except);
-      if (blocked) throw new DeckError(occupiedCode === 'request_conflict' ? occupiedCode : blocked);
+      if (blocked) throw new AirError(occupiedCode === 'request_conflict' ? occupiedCode : blocked);
     }
     if (!workspace && this.store.state.slots.some((slot) => {
       const target = slot.workspaceLease?.workspace ?? slot.workspace;
       return slot.slot_id !== except && (slot.workspaceLease || LIVE_STATES.has(slot.state) || slot.state === 'unknown') &&
         target?.kind === 'worktree' && contains(target.root, cwd);
-    })) throw new DeckError(occupiedCode);
+    })) throw new AirError(occupiedCode);
   }
 
   prepareStart(projectId: string, workspace?: Workspace, occupant?: Slot): StartPlan {
     const project = this.store.state.projects.find((candidate) => candidate.project_id === projectId);
-    if (!project) throw new DeckError('not_found');
+    if (!project) throw new AirError('not_found');
     const seedProjectIdentity = this.checkProjectIdentity(project);
     this.checkEntry(workspace?.cwd ?? project.cwd, workspace, this.preflightException(workspace, occupant));
     return {
@@ -99,26 +99,26 @@ export class SlotJournal {
   // 只给安全预检让路，persistIntent、启动复核和各类租约申请始终要求占用已实际释放。
   private preflightException(workspace?: Workspace, occupant?: Slot): string | undefined {
     if (!occupant) return;
-    if (occupant.state === 'unknown') throw new DeckError('slot_unknown');
+    if (occupant.state === 'unknown') throw new AirError('slot_unknown');
     if (workspace?.kind !== 'worktree' || !workspace.worktreeId || workspace.worktreeId !== occupant.workspace?.worktreeId ||
-        workspace.root !== occupant.workspace.root) throw new DeckError('slot_active');
+        workspace.root !== occupant.workspace.root) throw new AirError('slot_active');
     return occupant.slot_id;
   }
 
   prepareResume(request: Pick<Extract<StartRequest, { type: 'resume_slot' }>, 'slot_id' | 'session_id'>, occupant?: Slot): StartPlan {
     const slot = this.requireSlot(request.slot_id);
-    if (slot.state === 'unknown') throw new DeckError('slot_unknown');
-    if (LIVE_STATES.has(slot.state)) throw new DeckError('slot_active');
-    if (request.session_id !== slot.session_id) throw new DeckError('stale');
-    if (!slot.sessionPath || slot.workspaceLease) throw new DeckError('slot_unknown');
+    if (slot.state === 'unknown') throw new AirError('slot_unknown');
+    if (LIVE_STATES.has(slot.state)) throw new AirError('slot_active');
+    if (request.session_id !== slot.session_id) throw new AirError('stale');
+    if (!slot.sessionPath || slot.workspaceLease) throw new AirError('slot_unknown');
     const project = this.requireSlotProject(slot);
     const seedProjectIdentity = this.checkProjectIdentity(project);
     assertNotRemoving(this.store.state, slot.workspace?.cwd ?? project.cwd);
     const workspace = slot.workspace && authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, this.identities, slot.workspace);
     const file = canonicalizeSessionFile(slot.sessionPath, this.sessionsRoot, 'stale');
-    if (file.path !== slot.sessionPath) throw new DeckError('stale');
+    if (file.path !== slot.sessionPath) throw new AirError('stale');
     if (slot.persistentFileIdentity === undefined && slot.fileIdentity !== undefined && slot.fileIdentity !== file.identity) {
-      throw new DeckError('stale');
+      throw new AirError('stale');
     }
     this.assertPathAvailable(file.path, file.identity, slot.slot_id);
     this.assertSessionAvailable(slot.session_id, slot.slot_id);
@@ -203,14 +203,14 @@ export class SlotJournal {
 
   private checkSessionIdentity(slot: Slot, file: SessionFile): PersistentIdentity | undefined {
     if (file.identity === undefined) {
-      if (slot.persistentFileIdentity !== undefined) throw new DeckError('stale');
+      if (slot.persistentFileIdentity !== undefined) throw new AirError('stale');
       return undefined;
     }
     // 旧槽可能只有路径；保留租约检查，但没有旧原始身份就不能在 intent 补持久身份。
     if (slot.persistentFileIdentity === undefined && slot.fileIdentity === undefined) return undefined;
     const persistent = this.identities.read(file.path, file.identity, 'file', 'stale');
     if (slot.persistentFileIdentity === undefined) return persistent;
-    if (!samePersistentIdentity(persistent, slot.persistentFileIdentity)) throw new DeckError('stale');
+    if (!samePersistentIdentity(persistent, slot.persistentFileIdentity)) throw new AirError('stale');
     return undefined;
   }
 
@@ -262,9 +262,9 @@ export class SlotJournal {
   checkStarting(plan: StartPlan, runtimeId: string): void {
     const slot = this.requireSlot(plan.slotId);
     if (slot.state !== 'starting' || slot.runtime_instance_id !== runtimeId || slot.session_id !== plan.sessionId ||
-        slot.project_id !== plan.project.project_id || slot.workspaceLease) throw new DeckError('stale');
+        slot.project_id !== plan.project.project_id || slot.workspaceLease) throw new AirError('stale');
     const project = this.checkProject(slot.project_id);
-    if (project.cwd !== plan.project.cwd) throw new DeckError('stale');
+    if (project.cwd !== plan.project.cwd) throw new AirError('stale');
     if (plan.workspace) authorizeWorkspace(project, plan.workspace.cwd, this.sessionsRoot, this.identities, plan.workspace);
     this.checkEntry(plan.workspace?.cwd ?? project.cwd, plan.workspace, plan.slotId);
     this.assertSessionAvailable(plan.sessionId, plan.slotId);
@@ -274,7 +274,7 @@ export class SlotJournal {
     this.store.update((draft) => {
       const slot = draft.slots.find((candidate) => candidate.slot_id === slotId);
       if (!slot || slot.runtime_instance_id !== runtimeId || slot.state !== 'starting') {
-        throw new DeckError('runtime_error');
+        throw new AirError('runtime_error');
       }
       slot.sessionPath = claim.path;
       if (claim.identity !== undefined) slot.fileIdentity = claim.identity;
@@ -287,18 +287,18 @@ export class SlotJournal {
     if (!slot.sessionPath || slot.fileIdentity) return;
     const file = readWorkspaceSession(slot.sessionPath, this.sessionsRoot);
     const cwd = slot.workspace?.cwd ?? this.requireSlotProject(slot).cwd;
-    if (file.sessionId !== slot.session_id || file.cwd !== cwd) throw new DeckError('stale');
+    if (file.sessionId !== slot.session_id || file.cwd !== cwd) throw new AirError('stale');
     this.store.update(draft => {
       const target = draft.slots.find(item => item.slot_id === slot.slot_id)!;
       this.captureSessionIdentity(target, file.sessionPath, 'stale');
-      if (target.fileIdentity !== file.fileIdentity) throw new DeckError('stale');
+      if (target.fileIdentity !== file.fileIdentity) throw new AirError('stale');
     });
   }
 
   /** 仅在已确认写者的 ready、首次落盘或 clean stop 处采纳文件身份。 */
   captureSessionIdentity(slot: Slot, path: string, code: string): void {
     const file = canonicalizeSessionFile(path, this.sessionsRoot, code);
-    if (file.path !== path) throw new DeckError(code);
+    if (file.path !== path) throw new AirError(code);
     if (file.identity === undefined || slot.persistentFileIdentity !== undefined) return;
     // 已登记的文件不能被同路径的替换文件覆盖；resume 会重新核对原身份。
     if (slot.fileIdentity !== undefined && slot.fileIdentity !== file.identity) return;
@@ -313,7 +313,7 @@ export class SlotJournal {
       const held = LIVE_STATES.has(other.state) || other.state === 'unknown';
       const lease = other.workspaceLease;
       if ((held && other.session_id === id) || (lease && lease.action !== 'remove' && lease.sessionId === id)) {
-        throw new DeckError('request_conflict');
+        throw new AirError('request_conflict');
       }
     }
   }
@@ -337,15 +337,15 @@ export class SlotJournal {
 
   /** 复核本运行代已经持有的租约；新会话首次落盘前允许只有规范路径。 */
   checkExecutionLease(slot: Slot): Project {
-    if (slot.stopRequested || slot.workspaceLease || !slot.sessionPath) throw new DeckError('stale');
+    if (slot.stopRequested || slot.workspaceLease || !slot.sessionPath) throw new AirError('stale');
     const project = this.checkProject(slot.project_id);
     if (slot.workspace) {
       const workspace = authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, this.identities, slot.workspace);
-      if (workspace.kind === 'worktree' && this.occupancy(workspace.root, slot.slot_id)) throw new DeckError('request_conflict');
+      if (workspace.kind === 'worktree' && this.occupancy(workspace.root, slot.slot_id)) throw new AirError('request_conflict');
     }
     assertNotRemoving(this.store.state, slot.workspace?.cwd ?? project.cwd);
     const file = canonicalizeSessionFile(slot.sessionPath, this.sessionsRoot, 'stale');
-    if (file.path !== slot.sessionPath || (slot.fileIdentity && file.identity !== slot.fileIdentity)) throw new DeckError('stale');
+    if (file.path !== slot.sessionPath || (slot.fileIdentity && file.identity !== slot.fileIdentity)) throw new AirError('stale');
     this.assertSessionAvailable(slot.session_id, slot.slot_id);
     this.assertPathAvailable(file.path, file.identity, slot.slot_id);
     return project;
@@ -356,19 +356,19 @@ export class SlotJournal {
     const project = this.checkExecutionLease(slot);
     const path = slot.sessionPath!;
     if (version === null) {
-      if (slot.fileIdentity || slot.persistentFileIdentity || fileIdentityOf(path, 'stale')) throw new DeckError('stale');
+      if (slot.fileIdentity || slot.persistentFileIdentity || fileIdentityOf(path, 'stale')) throw new AirError('stale');
       return;
     }
-    if (!slot.fileIdentity) throw new DeckError('stale');
+    if (!slot.fileIdentity) throw new AirError('stale');
     this.checkSource(slot, project);
-    if (nativeVersion(lstatSync(path, { bigint: true })) !== version) throw new DeckError('stale');
+    if (nativeVersion(lstatSync(path, { bigint: true })) !== version) throw new AirError('stale');
   }
 
   private checkSource(slot: Slot, project: Project): void {
-    if (!slot.sessionPath) throw new DeckError('stale');
+    if (!slot.sessionPath) throw new AirError('stale');
     const file = readWorkspaceSession(slot.sessionPath, this.sessionsRoot);
     if (file.sessionId !== slot.session_id || file.cwd !== (slot.workspace?.cwd ?? project.cwd) ||
-        (!slot.persistentFileIdentity && slot.fileIdentity && file.fileIdentity !== slot.fileIdentity)) throw new DeckError('stale');
+        (!slot.persistentFileIdentity && slot.fileIdentity && file.fileIdentity !== slot.fileIdentity)) throw new AirError('stale');
     this.checkSessionIdentity(slot, { path: file.sessionPath, identity: file.fileIdentity });
   }
 
@@ -381,33 +381,33 @@ export class SlotJournal {
       else delete current.workspaceLease;
       return current;
     });
-    if (lease && lease.operationId !== operationId) throw new DeckError('request_conflict');
+    if (lease && lease.operationId !== operationId) throw new AirError('request_conflict');
     if (request.action === 'release') {
-      if (!lease) throw new DeckError('stale');
+      if (!lease) throw new AirError('stale');
       return save();
     }
     const project = this.requireSlotProject(slot);
     this.checkProjectIdentity(project);
     if (slot.workspace) authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, this.identities, slot.workspace);
     if (request.action === 'remove' || request.action === 'reserve') {
-      if (lease) throw new DeckError('request_conflict');
+      if (lease) throw new AirError('request_conflict');
       const workspace = authorizeWorkspace(project, request.cwd, this.sessionsRoot, this.identities, undefined, request.action === 'remove');
       this.checkEntry(request.cwd, undefined, slot.slot_id, 'request_conflict');
       if (request.action === 'remove') {
-        if (this.occupancy(workspace.root)) throw new DeckError('request_conflict');
+        if (this.occupancy(workspace.root)) throw new AirError('request_conflict');
         return save({ action: 'remove', operationId, workspace });
       }
       this.checkEntry(request.cwd, workspace, slot.slot_id, 'request_conflict');
       this.checkSource(slot, project);
       const { sessionId, sessionDir } = request;
       if (dirname(sessionDir) !== this.sessionsRoot || canonicalizeDirectory(sessionDir, 'stale') !== sessionDir ||
-          this.store.state.slots.some((other) => other.session_id === sessionId)) throw new DeckError('stale');
+          this.store.state.slots.some((other) => other.session_id === sessionId)) throw new AirError('stale');
       this.assertSessionAvailable(sessionId, slot.slot_id);
       return save({ action: 'reserve', operationId, workspace, sessionId, sessionDir });
     }
     const file = readWorkspaceSession(request.sessionPath, this.sessionsRoot);
     const { sessionId, cwd, sessionPath, fileIdentity, birthtimeNs } = file;
-    if (sessionId === slot.session_id || sessionPath === slot.sessionPath || fileIdentity === slot.fileIdentity) throw new DeckError('request_conflict');
+    if (sessionId === slot.session_id || sessionPath === slot.sessionPath || fileIdentity === slot.fileIdentity) throw new AirError('request_conflict');
     this.assertSessionAvailable(sessionId, slot.slot_id);
     this.assertPathAvailable(sessionPath, fileIdentity, slot.slot_id);
     assertNotRemoving(this.store.state, cwd);
@@ -416,17 +416,17 @@ export class SlotJournal {
       for (const other of this.store.state.slots) {
         if (other.slot_id === slot.slot_id || (other.sessionPath !== sessionPath && other.session_id !== sessionId)) continue;
         if (other.sessionPath !== sessionPath || other.session_id !== sessionId ||
-            (!other.persistentFileIdentity && other.fileIdentity && other.fileIdentity !== fileIdentity)) throw new DeckError('stale');
+            (!other.persistentFileIdentity && other.fileIdentity && other.fileIdentity !== fileIdentity)) throw new AirError('stale');
         this.checkSessionIdentity(other, { path: sessionPath, identity: fileIdentity });
         if (other.workspace) authorizeWorkspace(project, cwd, this.sessionsRoot, this.identities, other.workspace);
-        else if (this.requireSlotProject(other).cwd !== cwd) throw new DeckError('stale');
+        else if (this.requireSlotProject(other).cwd !== cwd) throw new AirError('stale');
       }
     }
     const workspace = authorizeWorkspace(project, cwd, this.sessionsRoot, this.identities, lease?.workspace);
     this.checkEntry(cwd, workspace, slot.slot_id, 'request_conflict');
     if (request.action === 'activate') {
       if (lease?.action !== 'open' || sessionId !== request.sessionId || sessionId !== lease.sessionId || cwd !== request.cwd ||
-          lease.sessionPath !== sessionPath || lease.fileIdentity !== fileIdentity || lease.birthtimeNs !== birthtimeNs) throw new DeckError('stale');
+          lease.sessionPath !== sessionPath || lease.fileIdentity !== fileIdentity || lease.birthtimeNs !== birthtimeNs) throw new AirError('stale');
       const persistentFileIdentity = this.identities.read(sessionPath, fileIdentity, 'file', 'stale');
       return this.store.update((draft) => {
         const current = draft.slots.find((item) => item.slot_id === slot.slot_id)!;
@@ -438,14 +438,14 @@ export class SlotJournal {
     }
     if (request.action === 'verify') {
       if (lease?.action !== 'reserve' || lease.sessionId !== sessionId || lease.sessionDir !== dirname(sessionPath) ||
-          file.parent !== slot.sessionPath) throw new DeckError('stale');
-    } else if (lease) throw new DeckError('request_conflict');
+          file.parent !== slot.sessionPath) throw new AirError('stale');
+    } else if (lease) throw new AirError('request_conflict');
     return save({ action: 'open', workspace, operationId, sessionId, sessionPath, fileIdentity, birthtimeNs });
   }
 
   operationResult(operation: Operation): OperationResult {
     if (operation.status === 'failed') {
-      throw new DeckError(operation.error ?? 'runtime_error');
+      throw new AirError(operation.error ?? 'runtime_error');
     }
     const slot = this.requireSlot(operation.slotId);
     return { operation: operation.operation, slot: slotSummary(slot) };
@@ -453,7 +453,7 @@ export class SlotJournal {
 
   private requireSlotProject(slot: Slot): Project {
     const project = this.store.state.projects.find((candidate) => candidate.project_id === slot.project_id);
-    if (!project) throw new DeckError('project_unavailable');
+    if (!project) throw new AirError('project_unavailable');
     return project;
   }
 
@@ -461,11 +461,11 @@ export class SlotJournal {
     const code = 'project_unavailable';
     const { path, dev, ino } = readDirectoryIdentity(project.cwd, code);
     if (path !== project.cwd || ino !== project.ino || (project.persistentIdentity === undefined && dev !== project.dev)) {
-      throw new DeckError(code);
+      throw new AirError(code);
     }
     const persistent = this.identities.read(path, `${dev}:${ino}`, 'directory', code);
     if (project.persistentIdentity === undefined) return persistent;
-    if (!samePersistentIdentity(persistent, project.persistentIdentity)) throw new DeckError(code);
+    if (!samePersistentIdentity(persistent, project.persistentIdentity)) throw new AirError(code);
     return undefined;
   }
 
@@ -477,19 +477,19 @@ export class SlotJournal {
     for (const other of this.store.state.slots) {
       if (other.slot_id === exceptSlotId) continue;
       const lease = other.workspaceLease;
-      if (lease?.action === 'open' && (lease.sessionPath === sessionPath || lease.fileIdentity === identity)) throw new DeckError('request_conflict');
+      if (lease?.action === 'open' && (lease.sessionPath === sessionPath || lease.fileIdentity === identity)) throw new AirError('request_conflict');
       // 只有仍可能持有写者的状态才构成路径/别名占用；failed/stopped 不再阻塞。
       if (!LIVE_STATES.has(other.state) && other.state !== 'unknown') continue;
-      if (other.sessionPath === sessionPath) throw new DeckError('request_conflict');
+      if (other.sessionPath === sessionPath) throw new AirError('request_conflict');
       if (identity !== undefined && (other.fileIdentity === identity ||
         (other.sessionPath && fileIdentityOf(other.sessionPath, 'slot_unknown') === identity))) {
-        throw new DeckError('request_conflict');
+        throw new AirError('request_conflict');
       }
     }
   }
 
   assertOwner(ownerId: string): void {
-    if (!this.isOwnerAllowed(ownerId)) throw new DeckError('unauthorized');
+    if (!this.isOwnerAllowed(ownerId)) throw new AirError('unauthorized');
   }
 
   isOwnerAllowed(ownerId: string): boolean {
@@ -500,13 +500,13 @@ export class SlotJournal {
     const entry = this.store.state.operations.find(
       (candidate) => candidate.ownerId === ownerId && candidate.requestId === requestId,
     );
-    if (entry && !('slotId' in entry)) throw new DeckError('request_conflict');
+    if (entry && !('slotId' in entry)) throw new AirError('request_conflict');
     return entry;
   }
 
   requireSlot(slotId: string): Slot {
     const slot = this.store.state.slots.find((candidate) => candidate.slot_id === slotId);
-    if (!slot) throw new DeckError('not_found');
+    if (!slot) throw new AirError('not_found');
     return slot;
   }
 }

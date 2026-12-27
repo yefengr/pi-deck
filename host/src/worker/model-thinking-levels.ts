@@ -2,7 +2,7 @@ import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { ThinkingLevel } from '@pi-deck/protocol/session';
+import type { ThinkingLevel } from '@pi-air/protocol/session';
 
 type Model = NonNullable<ReturnType<ModelRuntime['getModel']>>;
 export type ThinkingApi = {

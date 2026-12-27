@@ -5,7 +5,7 @@ import {
   type AttachmentDescriptor,
   type AttachmentMetadata,
   type TimelineEvent,
-} from "../pi-deck/protocol-v2/schema";
+} from "../pi-air/protocol-v2/schema";
 import { attachmentMessageKey, attachmentRequestKey, projectAttachmentMetadata } from "./timeline-attachments";
 import type { TimelineViewItem } from "./timeline-runtime";
 

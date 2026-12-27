@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { HistoryWindowAssembler, TimelineEventFragmentAssembler } from "./timeline-transfer";
 import type { HistoryChunkFrame, TimelineEventFragmentFrame } from "./timeline-transfer";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 
 const scope = { session_id: "S1", leaf_id: "G1" } as const;
 const version = { protocol_version: 2 as const };

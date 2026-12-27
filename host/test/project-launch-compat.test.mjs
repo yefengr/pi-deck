@@ -14,13 +14,13 @@ const DISPLAY_NAME = 'GPT-6.2 Sol（Codex 订阅）';
 const settings = { defaultProvider: 'pm', defaultModel: MODEL, defaultThinkingLevel: 'xhigh' };
 
 function fixture(t) {
-  const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'deck-launch-compat-'));
+  const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'air-launch-compat-'));
   const home = join(root, 'home');
   const agentDir = join(home, '.pi', 'agent');
   const cwd = join(home, 'project');
   fs.mkdirSync(agentDir, { recursive: true });
   fs.mkdirSync(cwd);
-  const store = Store.init(join(root, 'deck'));
+  const store = Store.init(join(root, 'air'));
   const { dev, ino } = fs.statSync(cwd, { bigint: true });
   const project_id = randomUUID();
   store.update((draft) => draft.projects.push({ project_id, name: 'Fixture', cwd, dev: String(dev), ino: String(ino) }));
@@ -130,7 +130,7 @@ test('不执行 npmCommand，但保留托管 npm/Git 与本地包发现语义', 
   const local = join(f.root, 'packages', 'fixture-local');
   for (const [path, id] of [
     [join(f.agentDir, 'npm', 'node_modules', '@fixture', 'managed'), 'npm'],
-    [join(f.agentDir, 'git', 'github.com', 'pi-deck', 'managed-git'), 'git'],
+    [join(f.agentDir, 'git', 'github.com', 'pi-air', 'managed-git'), 'git'],
     [local, 'local'],
   ]) {
     f.put(join(path, 'package.json'), { name: `fixture-${id}`, version: '1.2.3', pi: { prompts: ['./prompts'] } });
@@ -141,12 +141,12 @@ test('不执行 npmCommand，但保留托管 npm/Git 与本地包发现语义', 
     npmCommand: [process.execPath, script],
     packages: [
       { source: 'npm:@fixture/managed@^1.0.0', prompts: ['+prompts/npm-kept.md', '-prompts/npm-disabled.md'] },
-      'git:github.com/pi-deck/managed-git', local, 'npm:legacy-only', 'git:github.com/pi-deck/missing-git',
+      'git:github.com/pi-air/managed-git', local, 'npm:legacy-only', 'git:github.com/pi-air/missing-git',
     ],
   });
   const [, models, commands] = await f.inspect();
   assert.deepEqual(models.items, []);
   assert.deepEqual(commands.commands.map(({ name }) => name), ['git-disabled', 'git-kept', 'local-disabled', 'local-kept', 'npm-kept']);
   assert.equal(fs.existsSync(probe), false);
-  assert.equal(fs.existsSync(join(f.agentDir, 'git', 'github.com', 'pi-deck', 'missing-git')), false);
+  assert.equal(fs.existsSync(join(f.agentDir, 'git', 'github.com', 'pi-air', 'missing-git')), false);
 });

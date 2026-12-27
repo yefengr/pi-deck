@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { MessageList } from "@/components/pwa/message-list";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { renderPwa } from "@/test/browser/render";
 import { workspaceSessionKey } from "./active-selection-keys";
 import type { PwaDeviceRecord } from "./db";

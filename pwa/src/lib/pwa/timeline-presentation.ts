@@ -1,5 +1,5 @@
-import type { FileReference } from "@pi-deck/protocol/session";
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
+import type { FileReference } from "@pi-air/protocol/session";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "./timeline-runtime";
 import { partialMessageIdentity } from "./timeline-identity";
 import { entersTimeline } from "./queued-message-display";

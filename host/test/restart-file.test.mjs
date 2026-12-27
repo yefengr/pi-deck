@@ -22,7 +22,7 @@ function identity(path) {
 }
 
 function fixture(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-restart-file-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-restart-file-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, 'project');
   const sessionPath = join(root, 'session.jsonl');

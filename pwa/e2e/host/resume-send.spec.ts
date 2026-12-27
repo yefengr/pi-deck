@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 import { expect, test as base, type Locator, type Page, type TestInfo } from "playwright/test";
 import {
   composer, desktopNavigation, inner, observeWire, pairPage, prepareContext, reply, resourceFrame,
@@ -116,9 +116,9 @@ async function startTwoSessions(page: Page, world: World) {
   return { page, world, wire, wireLog, gate, row, a, b };
 }
 
-type Deck = Awaited<ReturnType<typeof startTwoSessions>>;
-const test = base.extend<{ deck: Deck }>({
-  deck: async ({ browser }, run, testInfo) => {
+type Air = Awaited<ReturnType<typeof startTwoSessions>>;
+const test = base.extend<{ air: Air }>({
+  air: async ({ browser }, run, testInfo) => {
     const world = await startWorld({ modelReply: ({ messages }) => JSON.stringify(messages.at(-1)?.content ?? "").includes(TITLE_A)
       ? `local fixture\n\n[${READER_LINK}](${READER_FILE})` : "local fixture" });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block",
@@ -145,22 +145,22 @@ function committedMessage(entries: Entry[], message: Entry) {
     && frame.client_request_id === message.frame.client_request_id && frame.status === "committed");
 }
 
-async function expectBackgroundDelivery(deck: Deck, entries: () => Entry[], text: string) {
+async function expectBackgroundDelivery(air: Air, entries: () => Entry[], text: string) {
   await expect.poll(() => sentMessages(entries(), text).length).toBe(1);
   const [message] = sentMessages(entries(), text);
-  expect(message.frame).toMatchObject({ session_id: deck.a.session_id, text });
-  expect(message.route.target).toMatchObject({ kind: "session", endpoint_id: deck.a.slot_id });
+  expect(message.frame).toMatchObject({ session_id: air.a.session_id, text });
+  expect(message.route.target).toMatchObject({ kind: "session", endpoint_id: air.a.slot_id });
   const committed = () => committedMessage(entries(), message);
   await expect.poll(() => committed()?.frame.group_id).toEqual(expect.any(String));
   await expect.poll(() => entries().some(({ direction, frame }) => {
-    if (direction !== "received" || frame.type !== "timeline_event" || frame.session_id !== deck.a.session_id) return false;
+    if (direction !== "received" || frame.type !== "timeline_event" || frame.session_id !== air.a.session_id) return false;
     const event = frame.event as { kind: string; group_id: string };
     return event.kind === "run_end" && event.group_id === committed()?.frame.group_id;
   })).toBe(true);
-  const modelInputs = deck.world.inputs.filter(input => input.text.includes(text));
+  const modelInputs = air.world.inputs.filter(input => input.text.includes(text));
   expect(modelInputs).toHaveLength(1);
-  await waitSelected(deck.page, deck.row(TITLE_B), TITLE_B);
-  await expect(userRow(deck.page, text)).toHaveCount(0);
+  await waitSelected(air.page, air.row(TITLE_B), TITLE_B);
+  await expect(userRow(air.page, text)).toHaveCount(0);
   return modelInputs[0].text;
 }
 
@@ -236,8 +236,8 @@ async function attachTimings(testInfo: TestInfo, entries: Entry[], slot: SlotSum
 }
 
 for (const withFile of [false, true]) {
-  test(`W37 真实 Host：停机会话${withFile ? "带附件" : "发文字"}，立即切走仍在原会话投递一次`, async ({ deck }, testInfo) => {
-    const { page, world, wireLog, gate, row, a, b } = deck;
+  test(`W37 真实 Host：停机会话${withFile ? "带附件" : "发文字"}，立即切走仍在原会话投递一次`, async ({ air }, testInfo) => {
+    const { page, world, wireLog, gate, row, a, b } = air;
     await stopFixtureSlot(world, a);
     const stopped = row(TITLE_A, "stopped");
     await selectSession(stopped);
@@ -268,7 +268,7 @@ for (const withFile of [false, true]) {
     const draftB = "保留乙的新草稿";
     await composer(page).fill(draftB);
     const heldMs = gate.finish();
-    const receivedText = await expectBackgroundDelivery(deck, entries, text);
+    const receivedText = await expectBackgroundDelivery(air, entries, text);
     await expect(composer(page)).toHaveValue(draftB);
     await expect(composer(page)).toBeFocused();
     await expect(userRow(page, sentB)).toBeVisible();
@@ -306,8 +306,8 @@ for (const withFile of [false, true]) {
 }
 
 for (const width of [1440, 390]) {
-  test(`W37 原页恢复贯穿握手、上传与正式接管，不重建气泡或打断下一条输入（${width}px）`, async ({ deck }) => {
-    const { page, world, row, a, gate, wireLog } = deck;
+  test(`W37 原页恢复贯穿握手、上传与正式接管，不重建气泡或打断下一条输入（${width}px）`, async ({ air }) => {
+    const { page, world, row, a, gate, wireLog } = air;
     await stopFixtureSlot(world, a);
     const stopped = row(TITLE_A, "stopped");
     await selectSession(stopped);
@@ -368,8 +368,8 @@ for (const width of [1440, 390]) {
   });
 }
 
-test("W37 真实 Host：在线附件上传中可切走，独立阅读器仍需确认", async ({ deck }, testInfo) => {
-  const { page, wire, wireLog, gate, row, a } = deck;
+test("W37 真实 Host：在线附件上传中可切走，独立阅读器仍需确认", async ({ air }, testInfo) => {
+  const { page, wire, wireLog, gate, row, a } = air;
   await selectSession(row(TITLE_A));
   await waitSelected(page, row(TITLE_A), TITLE_A);
   await expect(page.getByRole("button", { name: "添加附件", exact: true })).toBeEnabled();
@@ -390,7 +390,7 @@ test("W37 真实 Host：在线附件上传中可切走，独立阅读器仍需�
   await waitSelected(page, row(TITLE_B), TITLE_B);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const heldMs = gate.finish();
-  expect(await expectBackgroundDelivery(deck, entries, text)).toContain(FILE_NAME);
+  expect(await expectBackgroundDelivery(air, entries, text)).toContain(FILE_NAME);
   await attachTimings(testInfo, entries(), a, text, clickToBubble, "attachment_chunk", heldMs);
   await selectSession(row(TITLE_A));
   await expect(userRow(page, text).locator(".pwa-attachment-card")).toContainText(FILE_NAME);

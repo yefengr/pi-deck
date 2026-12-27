@@ -1,15 +1,15 @@
 import { createServer } from "node:http";
 import { test, expect } from "./fixtures/pwa";
 
-const META_PATTERN = /<meta name="pi-deck-default-relay-url" content="[^"]*"\s*\/?>/;
+const META_PATTERN = /<meta name="pi-air-default-relay-url" content="[^"]*"\s*\/?>/;
 const LEGACY_WORKER = `
 self.addEventListener('install', event => event.waitUntil((async () => {
-  await (await caches.open('pi-deck-app')).put('/app', await fetch('/app'));
+  await (await caches.open('pi-air-app')).put('/app', await fetch('/app'));
 })()));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', event => {
   if (event.request.mode === 'navigate' && new URL(event.request.url).pathname.startsWith('/app')) {
-    event.respondWith(caches.open('pi-deck-app').then(cache => cache.match('/app')));
+    event.respondWith(caches.open('pi-air-app').then(cache => cache.match('/app')));
   }
 });`;
 
@@ -33,7 +33,7 @@ async function runtimePreview(upstream: string, relayUrl: string, legacyWorker =
       let body = Buffer.from(await result.arrayBuffer());
       if (headers["content-type"]?.startsWith("text/html")) {
         const content = state.relayUrl.replaceAll("&", "&amp;").replaceAll("'", "&#39;");
-        body = Buffer.from(body.toString().replace(META_PATTERN, `<meta name="pi-deck-default-relay-url" content="${content}" />`));
+        body = Buffer.from(body.toString().replace(META_PATTERN, `<meta name="pi-air-default-relay-url" content="${content}" />`));
       }
       response.writeHead(result.status, headers);
       response.end(body);
@@ -70,7 +70,7 @@ test("boots offline with system fonts after a fresh service worker installation"
 
   await pwa.open();
   await page.evaluate(async () => { await navigator.serviceWorker.ready; });
-  await expect(page).toHaveTitle("Pi Deck");
+  await expect(page).toHaveTitle("Pi Air");
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
 
   // 新安装的 worker 不接管当前页；下一次离线导航必须能直接打开预缓存页面。
@@ -97,7 +97,7 @@ test("preserves each injected environment on fresh offline startup and settings 
       await context.setOffline(true);
       await page.reload();
       await expect(page.getByRole("heading", { name: "No computers paired yet" })).toBeVisible();
-      await expect(page.locator('meta[name="pi-deck-default-relay-url"]')).toHaveAttribute("content", relayUrl);
+      await expect(page.locator('meta[name="pi-air-default-relay-url"]')).toHaveAttribute("content", relayUrl);
       await page.goto(`${preview.origin}/app/settings?offline=uncached`);
       const input = page.getByRole("textbox", { name: "Relay URL" });
       await expect(input).toHaveValue(relayUrl);
@@ -126,7 +126,7 @@ test("hands off a legacy same-origin worker without reusing its old environment 
     await page.evaluate(async () => { await navigator.serviceWorker.ready; });
     await page.reload();
     await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
-    await expect(page.locator('meta[name="pi-deck-default-relay-url"]')).toHaveAttribute("content", oldRelay);
+    await expect(page.locator('meta[name="pi-air-default-relay-url"]')).toHaveAttribute("content", oldRelay);
     preview.state.relayUrl = nextRelay;
     preview.state.legacyWorker = false;
     await page.evaluate(async () => {
@@ -145,7 +145,7 @@ test("hands off a legacy same-origin worker without reusing its old environment 
     await expect.poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistration("/app"))?.active?.state), { timeout: 15_000 }).toBe("activated");
     await context.setOffline(true);
     await page.goto(`${preview.origin}/app/settings?after-upgrade=uncached`);
-    await expect(page.locator('meta[name="pi-deck-default-relay-url"]')).toHaveAttribute("content", nextRelay);
+    await expect(page.locator('meta[name="pi-air-default-relay-url"]')).toHaveAttribute("content", nextRelay);
     await expect(page.getByRole("textbox", { name: "Relay URL" })).toHaveValue(nextRelay);
   } finally {
     await context.setOffline(false);

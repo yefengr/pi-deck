@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { decodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2 } from '@pi-air/protocol/session';
 import { Client, control, eventually, pair, session, sessionFrame, subscribe } from '../fixture.mjs';
 
 export async function pairAndTalk(f, port, { beforeStart } = {}) {
@@ -28,7 +28,7 @@ export async function talkOnSlot(owner, f, slot) {
   assert.equal(ready.type, 'session_ready');
   const requestId = randomUUID();
   const request = sessionFrame(slot, 'user_message', {
-    leaf_id: ready.leaf_id, text: 'deck-isolated-smoke-turn', client_request_id: requestId,
+    leaf_id: ready.leaf_id, text: 'air-isolated-smoke-turn', client_request_id: requestId,
   });
   assert.equal((await session(owner, f, slot, request)).status, 'received');
   const committed = await nextSession(owner, (frame) => frame.type === 'user_message_status' &&

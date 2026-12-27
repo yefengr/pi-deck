@@ -2,7 +2,7 @@ import { Fragment, type ReactNode } from "react";
 import { CopyButton } from "@/components/pwa/copy-button";
 import { useI18n } from "@/lib/i18n";
 
-export const PAIR_COMMAND = "pi-deck pair";
+export const PAIR_COMMAND = "pi-air pair";
 
 /** 命令单独成行：等宽命令加复制按钮，说明文字不再夹着按钮。空态与配对弹窗共用。 */
 export function CopyCommand({ command }: { command: string }) {

@@ -8,7 +8,7 @@ import { ProviderManager } from '../dist/daemon/providers.js';
 const start = { kind: 'authorize', flowId: crypto.randomUUID(), revision: 'a'.repeat(64), name: '测试' };
 
 function managerFor(t, login, ttlMs) {
-  const dir = mkdtempSync(join(tmpdir(), 'deck-provider-auth-'));
+  const dir = mkdtempSync(join(tmpdir(), 'air-provider-auth-'));
   const manager = new ProviderManager(dir, () => {}, () => [], login, ttlMs);
   t.after(async () => {
     manager.close();

@@ -8,8 +8,8 @@ import { enableTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
 import { timelineActionHeight } from "@/test/browser/button-height";
 import { MessageList } from "./message-list";
 import { toolHeaderSummary, toolInlineText } from "./tool-presentation";
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from "@pi-deck/protocol/session";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from "@pi-air/protocol/session";
 import { TimelineRuntime, type TimelinePending, type TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
@@ -47,11 +47,11 @@ async function expandToolGroups() {
   for (const toggle of document.querySelectorAll<HTMLButtonElement>("button.pwa-process-head[aria-expanded='false']")) await userEvent.click(toggle);
 }
 async function closeReader(key: "escape" | "history" = "escape") {
-  await expect.poll(() => window.history.state?.piDeckToolReader).toBe(true);
+  await expect.poll(() => window.history.state?.piAirToolReader).toBe(true);
   if (key === "history") window.history.back();
   else await userEvent.keyboard("{Escape}");
   await expect.poll(() => document.querySelector(".pwa-tool-reader")).toBeNull();
-  await expect.poll(() => window.history.state?.piDeckToolReader === true).toBe(false);
+  await expect.poll(() => window.history.state?.piAirToolReader === true).toBe(false);
 }
 /** 按组内顺序读取实际展示的标题；默认收起时只查组头。 */
 const rowHeadings = () => [...document.querySelectorAll<HTMLElement>(".pwa-process-group")].flatMap(group => {
@@ -1130,12 +1130,12 @@ test.each(["history-replacement", "empty"])("tool removal closes the reader and 
   await expect.element(screen.getByRole("dialog")).toBeVisible();
   expect(reading.at(-1)).toBe(true);
   expect(viewport.followingOutput).toBe(true);
-  await expect.poll(() => window.history.state?.piDeckToolReader).toBe(true);
+  await expect.poll(() => window.history.state?.piAirToolReader).toBe(true);
   const change = runtime.replaceHistory(removal === "empty" ? [] : [assistantEvent]);
   flushSync(() => updateItems(change.items));
   await expect.poll(() => document.querySelector(".pwa-tool-reader")).toBeNull();
   await expect.poll(() => reading.at(-1)).toBe(false);
-  await expect.poll(() => window.history.state?.piDeckToolReader === true).toBe(false);
+  await expect.poll(() => window.history.state?.piAirToolReader === true).toBe(false);
   if (removal !== "empty") expect(document.activeElement).toBe(document.querySelector(".pwa-message-list"));
   const list = viewport.messageListRef.current!;
   Object.defineProperties(list, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 400 }, scrollTop: { configurable: true, writable: true, value: 600 } });

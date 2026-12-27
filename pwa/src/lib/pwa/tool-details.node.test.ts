@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, TOOL_DETAIL_KEEPALIVE_MS, type ClientFrame, type ServerFrame, type ToolDetailsContent } from "@pi-deck/protocol/session";
+import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, TOOL_DETAIL_KEEPALIVE_MS, type ClientFrame, type ServerFrame, type ToolDetailsContent } from "@pi-air/protocol/session";
 import { ControlClientError } from "../control/control-client";
 import { ToolDetailsController, type ToolDetailsConnection, type ToolDetailsTarget } from "./tool-details";
 import { toolDetailsCacheKey, type ToolDetailsCache } from "./tool-details-cache";

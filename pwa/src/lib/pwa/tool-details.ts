@@ -1,6 +1,6 @@
-import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, MAX_TOOL_PREVIEW_BYTES, TOOL_DETAIL_KEEPALIVE_MS, toolDetailsContentSchema, canonicalBase64ByteLength, type ServerFrame, type ToolDetailsContent, type ToolRef } from "@pi-deck/protocol/session";
+import { MAX_FRAGMENT_BYTES, MAX_TOOL_DETAILS_BYTES, MAX_TOOL_PREVIEW_BYTES, TOOL_DETAIL_KEEPALIVE_MS, toolDetailsContentSchema, canonicalBase64ByteLength, type ServerFrame, type ToolDetailsContent, type ToolRef } from "@pi-air/protocol/session";
 import { ControlClientError } from "../control/control-client";
-import { decodeBase64 } from "../pi-deck/encoding";
+import { decodeBase64 } from "../pi-air/encoding";
 import type { ToolResourceRequest } from "./session-resource-transport";
 import { toolDetailsCacheKey, type ToolDetailsCache, type ToolDetailsCacheScope } from "./tool-details-cache";
 

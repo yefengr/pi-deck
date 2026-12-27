@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { RESOURCE_CHUNK_BYTES } from '@pi-deck/protocol/control';
+import { RESOURCE_CHUNK_BYTES } from '@pi-air/protocol/control';
 import { AttachmentSourceResolver } from '../worker/files/attachment-source.js';
 import { collectPublications } from '../worker/files/publications.js';
 import { FileReaderRuntime, type AuthorizedFile, type FileScope, type FileSource, type ResolvedFile } from '../worker/files/reader.js';

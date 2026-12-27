@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { runCompletions } from "./run-completion";
 
 const base = { session_id: "session-1", leaf_id: "leaf-1" };

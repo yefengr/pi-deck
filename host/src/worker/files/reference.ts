@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
-import { fileReferencePath, type FileReference } from '@pi-deck/protocol/session';
+import { fileReferencePath, type FileReference } from '@pi-air/protocol/session';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import remarkRehype from 'remark-rehype';

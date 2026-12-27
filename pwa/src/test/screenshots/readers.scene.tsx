@@ -106,7 +106,7 @@ function scene(layout: SceneLayout, name: string, options: ReaderSceneOptions, i
         const title = offline ? "已保存的界面检查" : "工作区导航验收";
         await expect.element(sidebar.getByRole("button", { name: title, exact: true })).toHaveAttribute("aria-current", "true");
         await expect.element(screen.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
-        await visible(".pwa-title-bar-heading .pwa-title-bar-project", offline ? "工作电脑" : "工作电脑 · pi-deck");
+        await visible(".pwa-title-bar-heading .pwa-title-bar-project", offline ? "工作电脑" : "工作电脑 · pi-air");
       }
       await inspect();
       await capture();

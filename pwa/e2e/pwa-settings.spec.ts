@@ -22,7 +22,7 @@ test("opens settings as its own page, saves a local relay URL, and returns", asy
   await pwa.open();
 
   await openSettings(page, mobile);
-  await expect(page).toHaveTitle("Settings · Pi Deck");
+  await expect(page).toHaveTitle("Settings · Pi Air");
   const relayInput = page.getByRole("textbox", { name: "Relay URL" });
   await relayInput.fill(TEST_RELAY_URL);
   await page.getByRole("button", { name: "Save settings" }).click();
@@ -37,12 +37,12 @@ test("opens settings as its own page, saves a local relay URL, and returns", asy
   await page.getByRole("button", { name: mobile ? "Back to navigation" : "Back to workspace" }).click();
   await expect(settingsPage(page)).toHaveCount(0);
   await expect(page).toHaveURL(/\/app$/);
-  await expect(page).toHaveTitle("Pi Deck");
+  await expect(page).toHaveTitle("Pi Air");
 });
 
 test("restores the entry metadata default after clearing a saved custom Relay", async ({ page, pwa }, testInfo) => {
   await pwa.open();
-  const deploymentDefault = await page.locator('meta[name="pi-deck-default-relay-url"]').getAttribute("content");
+  const deploymentDefault = await page.locator('meta[name="pi-air-default-relay-url"]').getAttribute("content");
   if (!deploymentDefault) throw new Error("Missing runtime Relay metadata");
   await openSettings(page, testInfo.project.name === "mobile");
   const input = page.getByRole("textbox", { name: "Relay URL" });

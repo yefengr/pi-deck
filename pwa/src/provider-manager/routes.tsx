@@ -1,4 +1,4 @@
-import type { ProviderSnapshot } from '@pi-deck/protocol/control';
+import type { ProviderSnapshot } from '@pi-air/protocol/control';
 import { ChevronRight, Check, Image, Layers, Server, Square, SquareCheck, Trash2, UserRound, type LucideIcon } from 'lucide-react';
 import { UnstyledButton } from '@mantine/core';
 import { useState } from 'react';

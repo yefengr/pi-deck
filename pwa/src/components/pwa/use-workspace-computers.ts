@@ -2,8 +2,8 @@ import { useLocalStorage } from "@mantine/hooks";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveNewSessionTarget, type NewSessionDevice, type NewSessionTarget } from "./new-session-workspace";
 
-const FILTER_STORAGE = "pi-deck-workspace-computer-filter";
-const PROJECT_STORAGE = "pi-deck-workspace-project";
+const FILTER_STORAGE = "pi-air-workspace-computer-filter";
+const PROJECT_STORAGE = "pi-air-workspace-project";
 
 /** 筛选只改变导航。只有明确进入「新会话」时，才把本次筛选用作目标。 */
 export function useWorkspaceComputers(devices: readonly NewSessionDevice[], ready: boolean) {

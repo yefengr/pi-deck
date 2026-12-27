@@ -1,7 +1,7 @@
 import {
   boundedJsonByteLength, encodeServerFrameV2, getUtf8ByteLengthV2, MAX_FRAGMENT_DECODE_BYTES,
   TimelinePartialSchema, type ServerFrame, type TimelineEvent,
-} from '@pi-deck/protocol/session';
+} from '@pi-air/protocol/session';
 import { MAX_PARTIAL_DELTA_CHARS } from './timeline/partial_delta.js';
 
 export type OutputFrame = (frame: ServerFrame) => Promise<boolean>;

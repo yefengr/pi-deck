@@ -79,7 +79,7 @@ async function closed() {
 
 beforeEach(async () => {
   window.history.replaceState(null, "", "/app");
-  window.localStorage.removeItem("pi-deck-sidebar-collapsed");
+  window.localStorage.removeItem("pi-air-sidebar-collapsed");
   await page.viewport(390, 700);
   await enableTouch();
 });

@@ -8,14 +8,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const LABEL = 'com.pi-deck.host';
-const PACKAGE = '@yefengr/pi-deck';
+const LABEL = 'com.pi-air.host';
+const PACKAGE = '@yefengr/pi-air';
 const ENTRY = 'dist/packed/cli/main.js';
 const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const INACTIVE = new Set(['stopped', 'failed', 'crashed']);
 const WAIT_POLLS = 60;
-const EXPECT_IDLE = '自动切换只接受零在线 Worker；请暂停新操作，等待回收，或在独立终端确认空闲后正常执行 pi-deck service stop';
+const EXPECT_IDLE = '自动切换只接受零在线 Worker；请暂停新操作，等待回收，或在独立终端确认空闲后正常执行 pi-air service stop';
 const CONFIG_FILES = ['identity.json', 'worker-env.json', 'settings.json'];
 
 export class HostReleaseError extends Error {}
@@ -64,11 +64,11 @@ export function historyContext(runtime = runtimeDefaults()) {
 
 async function context(relay, runtime) {
   requireHost(runtime.platform === 'darwin' && runtime.uid > 0 &&
-    !['PI_SESSION_ID', 'PI_DECK_DATA_ROOT', 'PI_DECK_HOME', 'PI_DECK_AGENT_DIR', 'PI_CODING_AGENT_DIR'].some((key) => key in runtime.env),
+    !['PI_SESSION_ID', 'PI_AIR_DATA_ROOT', 'PI_AIR_HOME', 'PI_AIR_AGENT_DIR', 'PI_CODING_AGENT_DIR'].some((key) => key in runtime.env),
   '仅支持 Mac 独立终端中的默认用户 LaunchAgent');
   const home = runtime.home();
   requireHost(runtime.env.HOME === home && await realpath(home) === home, '不是默认账户主目录');
-  const root = join(home, '.pi-deck');
+  const root = join(home, '.pi-air');
   const agent = join(home, '.pi', 'agent');
   const sessions = join(agent, 'sessions');
   const plist = join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
@@ -95,7 +95,7 @@ async function context(relay, runtime) {
   await defaultDirectory(sessions);
   // 跟随已有 LaunchAgent，而不是使用 pnpm 或工作区插入 PATH 的 Node/npm/CLI。
   requireHost(await realpath(node) === node && await realpath(pkg) === pkg && await realpath(entry) === entry &&
-    await realpath(join(bin, 'pi-deck')) === entry && await realpath(npm) === join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js') &&
+    await realpath(join(bin, 'pi-air')) === entry && await realpath(npm) === join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js') &&
     (await lstat(home)).dev === (await lstat(dirname(pkg))).dev, '已有 npm 全局安装无法安全换包');
   const manifest = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8'));
   requireHost(manifest.name === PACKAGE && VERSION.test(manifest.version), '现有安装不是正式 Host 包');
@@ -127,8 +127,8 @@ export async function noOtherWriter(ctx, hostPid) {
   for (const row of rows) {
     if (row.pid === hostPid) continue;
     requireHost(!(hostPid && row.parent === hostPid) &&
-      !/(?:^|\s)(?:\S*\/)?(?:pi|pi-deck)(?=\s|$)|\/(?:pi-deck|pi-coding-agent)\/dist\//.test(row.command),
-    '发现其他 Pi、Deck 或 Host 子进程，无法排除并发写入');
+      !/(?:^|\s)(?:\S*\/)?(?:pi|pi-air)(?=\s|$)|\/(?:pi-air|pi-coding-agent)\/dist\//.test(row.command),
+    '发现其他 Pi、Air 或 Host 子进程，无法排除并发写入');
   }
   return rows.map(row => row.command);
 }
@@ -184,7 +184,7 @@ async function inspect(ctx, packageDir = ctx.pkg, stoppedPid) {
   requireHost(job.installed === true && typeof job.loaded === 'boolean' && (job.loaded ? validPid(job.pid) : job.pid === undefined),
     '无法确认自有 LaunchAgent 状态');
   if (!job.loaded) {
-    requireHost((!stoppedPid || !ctx.runtime.exists(stoppedPid)) && !await stat(join(ctx.root, 'deck.sock')),
+    requireHost((!stoppedPid || !ctx.runtime.exists(stoppedPid)) && !await stat(join(ctx.root, 'air.sock')),
       '未确认旧 Host 进程和控制 socket 已退出');
     // 离线 status 会尝试锁住 Store；避免在只读预检时创建缺失的 lock.db。
     requireHost((await stat(join(ctx.root, 'lock.db')))?.isFile(), '既有 Host 登记锁缺失或无效');
@@ -227,11 +227,11 @@ async function prepare(ctx, folder, archive, version) {
     throw new HostReleaseError('npm 离线准备失败，请核对候选包与本机 npm 依赖缓存');
   }
   const manifest = JSON.parse(await readFile(join(candidate, 'package.json'), 'utf8'));
-  requireHost(manifest.name === PACKAGE && manifest.version === version && manifest.bin?.['pi-deck'] === `./${ENTRY}`,
+  requireHost(manifest.name === PACKAGE && manifest.version === version && manifest.bin?.['pi-air'] === `./${ENTRY}`,
     '候选正式包名称、版本或入口不符');
   // npm 全局安装只应把直接包放在顶层，其依赖随包一起移动。
-  requireHost((await readdir(modules)).join(',') === '@yefengr' && (await readdir(dirname(candidate))).join(',') === 'pi-deck' &&
-    await realpath(join(stage, 'bin', 'pi-deck')) === join(candidate, ENTRY), '候选包不能独立移入正式安装');
+  requireHost((await readdir(modules)).join(',') === '@yefengr' && (await readdir(dirname(candidate))).join(',') === 'pi-air' &&
+    await realpath(join(stage, 'bin', 'pi-air')) === join(candidate, ENTRY), '候选包不能独立移入正式安装');
   await ctx.run(ctx.node, ['--no-warnings', join(candidate, ENTRY), '--help']);
   return { stage, candidate };
 }
@@ -254,7 +254,7 @@ async function start(ctx, anchor) {
   await ctx.cli(ctx.pkg, 'service', 'start');
   for (let poll = 0; poll < WAIT_POLLS; poll++) {
     const job = await ctx.cli(ctx.pkg, 'service', 'status');
-    if (job.installed && job.loaded && validPid(job.pid) && job.pid !== anchor.job.pid && await stat(join(ctx.root, 'deck.sock'))) {
+    if (job.installed && job.loaded && validPid(job.pid) && job.pid !== anchor.job.pid && await stat(join(ctx.root, 'air.sock'))) {
       const status = await ctx.cli(ctx.pkg, 'status');
       const { state, acl } = await readState(ctx);
       requireHost(acl === anchor.acl && await config(ctx) === anchor.config, '启动后原身份、授权或启动配置未保持');
@@ -285,7 +285,7 @@ export async function switchHost({ archive, version, relay, activate }, runtime 
     requireHost(typeof archive === 'string' && isAbsolute(archive) && archive.endsWith('.tgz') && (await stat(archive))?.isFile() &&
       typeof version === 'string' && VERSION.test(version) && version !== ctx.version && typeof activate === 'function', 'Host 候选包或版本无效');
     phase = '准备候选 Host';
-    folder = await mkdtemp(join(ctx.home, '.pi-deck-release-'));
+    folder = await mkdtemp(join(ctx.home, '.pi-air-release-'));
     saved = join(folder, 'package');
     const { stage, candidate } = await prepare(ctx, folder, archive, version);
 

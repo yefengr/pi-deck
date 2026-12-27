@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { decodeControlEvent, RESOURCE_CHUNK_BYTES } from '@pi-deck/protocol/control';
-import { decodeServerFrameV2, encodeServerFrameV2, parseTimelineEventV2 } from '@pi-deck/protocol/session';
+import { decodeControlEvent, RESOURCE_CHUNK_BYTES } from '@pi-air/protocol/control';
+import { decodeServerFrameV2, encodeServerFrameV2, parseTimelineEventV2 } from '@pi-air/protocol/session';
 import { identity, withLimit } from '../../relay/test/client.mjs';
 import { Client, control, eventually, fixture, pair, session, sessionFrame, subscribe } from './fixture.mjs';
 

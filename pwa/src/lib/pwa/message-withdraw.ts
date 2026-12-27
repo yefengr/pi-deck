@@ -1,6 +1,6 @@
-import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
-import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { AttachmentDescriptor } from "@pi-air/protocol/session";
+import type { ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 
 type UserBlocks = Extract<TimelineEvent, { kind: "user" }>["blocks"];
 export type MessageWithdrawTarget = {

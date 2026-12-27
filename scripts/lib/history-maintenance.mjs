@@ -23,7 +23,7 @@ function planFor(state, sessions) {
   catch (error) {
     const reason = error instanceof HistoryCheckError ? error.message : '无法核实历史原件';
     const issues = error instanceof HistoryCheckError ? error.issues : [];
-    if (!issues.length) throw new HostReleaseError(`${reason}。整批中止，请核对 pi-deck ps 与本机原件。`);
+    if (!issues.length) throw new HostReleaseError(`${reason}。整批中止，请核对 pi-air ps 与本机原件。`);
     const count = state.slots.filter(row => row.state === 'unknown').length;
     const groups = Map.groupBy(issues, issue => issue.reason);
     const details = Array.from(groups, ([message, rows]) =>
@@ -51,7 +51,7 @@ export function checkOpenFiles(files, sentinel) {
 async function offline(ctx, state, plan, checkFiles) {
   const job = await ctx.cli(ctx.pkg, 'service', 'status');
   requireSafe(job.installed === true && job.loaded === false && job.pid === undefined &&
-    !lstatSync(join(ctx.root, 'deck.sock'), { throwIfNoEntry: false }), '请确认任务结束并正常停止 Host，等待服务和控制 socket 退出');
+    !lstatSync(join(ctx.root, 'air.sock'), { throwIfNoEntry: false }), '请确认任务结束并正常停止 Host，等待服务和控制 socket 退出');
   requireSafe(state.slots.every(row => ['unknown', 'failed', 'stopped', 'crashed'].includes(row.state) &&
     !row.runtime_instance_id && !row.workerGroup), '有未退出的实例或残留进程组');
   requireSettled(state);
@@ -83,7 +83,7 @@ export async function maintainUnknown(ctx, { token, confirm, log, checkFiles = c
   log(`Host ${ctx.version}，登记格式 ${state.format}：共 ${state.slots.length} 条，unknown ${count} 条，原件存在 ${plan.files.length}，原件缺失且未登记身份 ${plan.missing}。`);
   if (!count) return;
   if (!token) {
-    log(`只读预览：以下 ${count} 条将标为 stopped 并禁止自动重开。请对照 pi-deck ps 复核槽位：`);
+    log(`只读预览：以下 ${count} 条将标为 stopped 并禁止自动重开。请对照 pi-air ps 复核槽位：`);
     const files = new Set(plan.files);
     const drifted = new Set(plan.drifted);
     for (const row of plan.rows) {
@@ -109,7 +109,7 @@ export async function maintainUnknown(ctx, { token, confirm, log, checkFiles = c
         readState(root).equals(bytes) && planFor(store.state, ctx.sessions).token === token, '维护期间登记、原件或配置发生变化，请重新核实');
     };
     await recheck();
-    const directory = await mkdtemp(join(ctx.home, '.pi-deck-before-history-'));
+    const directory = await mkdtemp(join(ctx.home, '.pi-air-before-history-'));
     log(`私有备份目录：~/${basename(directory)}（以核验成功为准）`);
     await backup(ctx, directory, { ...anchor, bytes: bytes.toString('utf8') });
     verifyCopies(ctx, directory, plan.files);

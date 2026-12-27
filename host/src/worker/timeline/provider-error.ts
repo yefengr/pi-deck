@@ -1,5 +1,5 @@
 import { STATUS_CODES } from 'node:http';
-import { timelineProviderErrorEventSchema } from '@pi-deck/protocol/session';
+import { timelineProviderErrorEventSchema } from '@pi-air/protocol/session';
 
 type Failure = { errorMessage?: string; provider?: string; model?: string };
 const fields = timelineProviderErrorEventSchema.shape;

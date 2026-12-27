@@ -2,7 +2,7 @@ import { managers } from './runtime.js';
 import { createHash } from 'node:crypto';
 import type { AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
 import { boundedJsonByteLength, decodeClientFrameV2, getUtf8ByteLengthV2, MAX_FRAME_BYTES, MODEL_LIST_LIMIT,
-  type ClientFrame, type ServerFrame } from '@pi-deck/protocol/session';
+  type ClientFrame, type ServerFrame } from '@pi-air/protocol/session';
 import { SDK_VERSION } from '../daemon/environment.js';
 import { loadSdkThinkingApi, type ThinkingApi } from './model-thinking-levels.js';
 

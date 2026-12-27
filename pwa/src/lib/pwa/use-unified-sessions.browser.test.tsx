@@ -1,10 +1,10 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-deck/protocol/control";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type ControlRequest, type ControlResponse, type SlotSummary } from "@pi-air/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { DEFAULT_CONTROL_TIMEOUT_MS } from "../control/control-client";
-import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import { getPwaDatabase, makePwaDeviceId } from "./db";
 import { listTimelineSessions, mergeTimelineEvents, type TimelineSessionSummary } from "./timeline-store";
 import { useUnifiedSessions, type UnifiedSessions } from "./use-unified-sessions";

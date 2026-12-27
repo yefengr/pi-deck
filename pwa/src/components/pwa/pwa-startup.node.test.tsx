@@ -53,23 +53,23 @@ test.each([
   },
   {
     code: "indexeddb_unavailable", error: new Error("indexeddb_unavailable"), title: "Local storage unavailable",
-    message: "IndexedDB is disabled in this browser mode. Allow site data for Pi Deck and reload the page.",
+    message: "IndexedDB is disabled in this browser mode. Allow site data for Pi Air and reload the page.",
   },
   {
     code: "blocked", error: { code: "blocked" }, title: "Local workspace is busy",
-    message: "Another Pi Deck tab is using an older local workspace. Close that tab and reload this app.",
+    message: "Another Pi Air tab is using an older local workspace. Close that tab and reload this app.",
   },
   {
     code: "versionchange", error: { code: "versionchange" }, title: "Local workspace changed",
-    message: "Another Pi Deck tab changed the local workspace schema. Reload this app to reopen it.",
+    message: "Another Pi Air tab changed the local workspace schema. Reload this app to reopen it.",
   },
   {
     code: "open_failed", error: { code: "open_failed" }, title: "Could not open local workspace",
-    message: "Pi Deck could not open the saved browser workspace. Allow site data and reload the app.",
+    message: "Pi Air could not open the saved browser workspace. Allow site data and reload the app.",
   },
   {
     code: "startup_timeout", error: new Error("startup_timeout"), title: "Local workspace timed out",
-    message: "The browser did not finish opening local storage. Close other Pi Deck tabs, allow site data, and try again.",
+    message: "The browser did not finish opening local storage. Close other Pi Air tabs, allow site data, and try again.",
   },
 ])("renders the title, explanation and reload action for $code", ({ error, title, message, action }) => {
   stubStartupEnvironment();

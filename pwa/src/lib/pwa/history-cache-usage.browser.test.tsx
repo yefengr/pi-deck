@@ -36,7 +36,7 @@ function eventRecord(target: PwaTimelineSessionRecord, index: number, text = "æ­
 }
 
 beforeEach(async () => {
-  db = new PwaDatabase(`pi-deck-history-usage-test-${crypto.randomUUID()}`);
+  db = new PwaDatabase(`pi-air-history-usage-test-${crypto.randomUUID()}`);
   await db.open();
 });
 

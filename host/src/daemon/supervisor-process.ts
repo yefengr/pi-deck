@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DeckError } from './store.js';
+import { AirError } from './store.js';
 
 import { sendToWorker } from './supervisor-ipc.js';
 
@@ -185,7 +185,7 @@ export function deferred<T>(): Deferred<T> {
 export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new DeckError('runtime_error')), Math.max(0, timeoutMs));
+    timer = setTimeout(() => reject(new AirError('runtime_error')), Math.max(0, timeoutMs));
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
@@ -200,6 +200,6 @@ export function resolveWorkerEntry(entry: string | URL | undefined): string {
 }
 
 function filePathFromModuleUrl(url: URL): string {
-  if (url.protocol !== 'file:') throw new DeckError('runtime_error');
+  if (url.protocol !== 'file:') throw new AirError('runtime_error');
   return fileURLToPath(url);
 }

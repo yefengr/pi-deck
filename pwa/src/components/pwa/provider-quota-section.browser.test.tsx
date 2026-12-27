@@ -2,7 +2,7 @@ import { useState, type ComponentProps } from "react";
 import { QuotaTransportDisconnected } from "@/lib/control/provider-quota-subscription";
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup } from "vitest-browser-react";
-import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/control";
+import type { ProviderQuota, ProviderQuotaEvent } from "@pi-air/protocol/control";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch } from "@/test/browser/swipe";
 import { setLanguagePreference } from "@/lib/i18n";

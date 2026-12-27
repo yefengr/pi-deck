@@ -36,9 +36,9 @@ class PointerSafeBrowserSequencer extends BaseSequencer {
 }
 
 // 本机并行门禁启动多个独立 Vitest 进程，不能同时改写同一份 Vite 预构建缓存。
-const lane = process.env.PI_DECK_VITEST_LANE;
+const lane = process.env.PI_AIR_VITEST_LANE;
 if (lane && !["app", "layout", "remaining", "core"].includes(lane)) {
-  throw new Error("Unknown PI_DECK_VITEST_LANE");
+  throw new Error("Unknown PI_AIR_VITEST_LANE");
 }
 
 export default defineConfig({

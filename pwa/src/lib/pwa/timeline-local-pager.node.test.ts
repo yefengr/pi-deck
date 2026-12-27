@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { TIMELINE_PAGE_SIZE } from "./timeline-history-loader";
 import { TimelineLocalPager } from "./timeline-local-pager";
 

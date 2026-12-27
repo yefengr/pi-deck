@@ -4,7 +4,7 @@ import {
   ATTACHMENT_METADATA_TYPE,
   type AttachmentMetadata,
   type TimelineEvent,
-} from "../pi-deck/protocol-v2/schema";
+} from "../pi-air/protocol-v2/schema";
 import { deriveFirstUserPreview } from "./session-first-user-preview";
 
 function base(seq: number) {

@@ -15,7 +15,7 @@ const OWNER = Buffer.alloc(32, 42).toString('base64');
 const VOLUME = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 function setup(t) {
-  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'deck-history-unknown-'));
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'air-history-unknown-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const sessions = join(root, 'sessions');
   const parent = join(sessions, '--isolated--');

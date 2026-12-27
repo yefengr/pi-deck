@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import type { WorktreeCreate, WorktreePage, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { WorktreeCreate, WorktreePage, WorktreeSummary } from "@pi-air/protocol/control";
 import { ControlClientError, ControlResponseError, type ControlClient } from "@/lib/control/control-client";
 import { setLanguagePreference } from "@/lib/i18n";
 import { renderPwa } from "@/test/browser/render";
@@ -11,7 +11,7 @@ import { WorktreePicker } from "./worktree-picker";
 import "./chat-workspace.css";
 
 const projectId = crypto.randomUUID();
-const project = { project_id: projectId, name: "pi-deck" };
+const project = { project_id: projectId, name: "pi-air" };
 const idle: WorktreeSummary = { worktree_id: "a".repeat(64), name: "pwa-type", branch: "feat/type", head: "a".repeat(40), status: "idle", session_count: 1, locked: false };
 const busy: WorktreeSummary = { ...idle, worktree_id: "b".repeat(64), name: "pwa-queue", status: "busy" };
 const hook = "c".repeat(40);

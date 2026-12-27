@@ -2,14 +2,14 @@ import { addAbortListener } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
-import type { ControlRequest } from '@pi-deck/protocol/control';
-import type { ToolRef } from '@pi-deck/protocol/session';
+import type { ControlRequest } from '@pi-air/protocol/control';
+import type { ToolRef } from '@pi-air/protocol/session';
 import type { FileScope } from '../worker/files/reader.js';
 import type { TimelineRuntime } from '../worker/timeline/runtime.js';
 import type { DetailResult } from '../worker/timeline/tool_detail_source.js';
 import type { ControlContext } from './control.js';
 import { authorizeActiveBranch, authorizeHistory, type HistoryAuthorization } from './history-authorization.js';
-import { DeckError, type Slot } from './store-types.js';
+import { AirError, type Slot } from './store-types.js';
 import { LIVE_STATES } from './supervisor-journal.js';
 import { deferred } from './supervisor-process.js';
 import { withHistoryBranch } from './worktree-history.js';
@@ -18,7 +18,7 @@ export type ResourceRequest = Extract<ControlRequest, { type: 'session_resource'
 type Tool = { groupId: string; ref: ToolRef };
 type Snapshot = { leafId: string | null; detail?: DetailResult };
 type Projection<T> = { authorization: HistoryAuthorization; leaf: string | null; value: T };
-const stale = () => new DeckError('stale');
+const stale = () => new AirError('stale');
 const TRANSITION_WAIT_MS = 50;
 const MAX_TRANSITION_MS = 10_000;
 const MAX_PROJECTION_ATTEMPTS = 3;
@@ -48,7 +48,7 @@ export function resourceScope(ctx: ControlContext, owner: string, request: Resou
   if (frame.channel_id !== channel_id || frame.session_id !== session_id || frame.id === request.request_id) throw stale();
   const { deviceId, aclRevision, slots } = ctx.store.state;
   const slot = slots.find(item => item.slot_id === slot_id);
-  if (!slot) throw new DeckError('not_found');
+  if (!slot) throw new AirError('not_found');
   const scope = { ownerId: owner, deviceId, channelId: channel_id, sessionId: session_id, slotId: slot_id,
     projectId: slot.project_id, aclRevision };
   checkResourceScope(ctx, scope, signal);
@@ -58,15 +58,15 @@ export function resourceScope(ctx: ControlContext, owner: string, request: Resou
 /** 控制代由 Relay 断线信号标识。每次交付前复核准入，不能把重新配对当成原授权继续使用。 */
 export function checkResourceScope(ctx: ControlContext, scope: FileScope, signal: AbortSignal): Slot {
   if (signal.aborted) throw stale();
-  if (!ctx.accepting()) throw new DeckError('shutting_down');
+  if (!ctx.accepting()) throw new AirError('shutting_down');
   const state = ctx.store.state;
   if (state.deviceId !== scope.deviceId || state.aclRevision !== scope.aclRevision ||
-      !state.owners.some(owner => owner.publicKey === scope.ownerId)) throw new DeckError('unauthorized');
+      !state.owners.some(owner => owner.publicKey === scope.ownerId)) throw new AirError('unauthorized');
   const slot = state.slots.find(entry => entry.slot_id === scope.slotId);
   if (!slot || slot.project_id !== scope.projectId || slot.session_id !== scope.sessionId) throw stale();
-  if (slot.state === 'unknown' || slot.workspaceLease || !slot.sessionPath) throw new DeckError('slot_unknown');
+  if (slot.state === 'unknown' || slot.workspaceLease || !slot.sessionPath) throw new AirError('slot_unknown');
   if (ctx.unavailableProjects.has(scope.projectId) || !state.projects.some(project => project.project_id === scope.projectId)) {
-    throw new DeckError('project_unavailable');
+    throw new AirError('project_unavailable');
   }
   return slot;
 }

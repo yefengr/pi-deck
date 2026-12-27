@@ -88,7 +88,7 @@ function appendInlinePanel(main: HTMLElement, dismiss = false) {
 
 beforeEach(async () => {
   window.history.replaceState(null, "", "/app");
-  window.localStorage.removeItem("pi-deck-sidebar-collapsed");
+  window.localStorage.removeItem("pi-air-sidebar-collapsed");
   window.getSelection()?.removeAllRanges();
   await page.viewport(390, 844);
   await enableTouch();

@@ -13,7 +13,7 @@ test.describe("with a Chinese browser language", () => {
   });
 
   test("keeps a stored English choice over the browser language", async ({ page, pwa }) => {
-    await page.addInitScript(() => window.localStorage.setItem("pi-deck-language", "en"));
+    await page.addInitScript(() => window.localStorage.setItem("pi-air-language", "en"));
     await pwa.open();
 
     await expect(page.getByRole("heading", { name: "No computers paired yet" })).toBeVisible();

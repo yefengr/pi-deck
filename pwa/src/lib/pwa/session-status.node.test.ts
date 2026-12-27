@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { SESSION_STATUS_KEEPALIVE_MS, SESSION_STATUS_REQUEST_TIMEOUT_MS, type ClientFrame, type ServerFrame, type SessionStatus } from "@pi-deck/protocol/session";
+import { SESSION_STATUS_KEEPALIVE_MS, SESSION_STATUS_REQUEST_TIMEOUT_MS, type ClientFrame, type ServerFrame, type SessionStatus } from "@pi-air/protocol/session";
 import { SessionStatusController } from "./session-status";
 
 const controllers: SessionStatusController[] = [];

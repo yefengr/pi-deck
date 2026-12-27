@@ -36,7 +36,7 @@ function pendingCopy() {
 async function fixture(feedback?: Feedback) {
   const controller = createOperationNotificationController();
   const notify = vi.spyOn(controller, "notify").mockImplementation(() => {});
-  const screen = await renderPwa(<PwaToastProvider value={controller}><CopyButton text="Pi Deck fixture" label="Copy fixture" feedback={feedback} /></PwaToastProvider>);
+  const screen = await renderPwa(<PwaToastProvider value={controller}><CopyButton text="Pi Air fixture" label="Copy fixture" feedback={feedback} /></PwaToastProvider>);
   const button = screen.getByRole("button", { name: "Copy fixture", exact: true }).element() as HTMLButtonElement;
   return { screen, button, notify };
 }
@@ -56,7 +56,7 @@ test.each([undefined, "inline", "toast"] as const)("%s feedback waits for clipbo
   const { screen, button, notify } = await fixture(feedback);
   const before = geometry(button);
   await userEvent.click(button);
-  expect(write).toHaveBeenCalledWith("Pi Deck fixture");
+  expect(write).toHaveBeenCalledWith("Pi Air fixture");
   expect(button.getAttribute("aria-label")).toBe("Copy fixture");
   expect(notify).not.toHaveBeenCalled();
   if (feedback !== "toast") expect(hasCheck(button)).toBe(false);

@@ -1,5 +1,5 @@
-import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
-import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor, type SequencedTimelineEvent, type ToolDetailsContent } from "@pi-deck/protocol/session";
+import type { ProjectSummary, SlotSummary } from "@pi-air/protocol/control";
+import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor, type SequencedTimelineEvent, type ToolDetailsContent } from "@pi-air/protocol/session";
 
 export const DEMO_BASE_MS = Date.UTC(2026, 11, 4, 0, 30);
 export const DEMO_RELAY_URL = "http://127.0.0.1:8787";
@@ -61,7 +61,7 @@ export async function createDemoImage(): Promise<{ descriptor: PublishedFileDesc
   rect("#233555", 34, 36, 732, 60);
   ctx.fillStyle = "#ffffff";
   ctx.font = "bold 25px system-ui";
-  ctx.fillText("PI DECK / WORKSPACE LAYOUT", 58, 75);
+  ctx.fillText("PI AIR / WORKSPACE LAYOUT", 58, 75);
   rect("#ccd9f4", 34, 112, 214, 352);
   rect("#ffffff", 264, 112, 502, 352);
   for (let i = 0; i < 5; i++) rect(i === 0 ? "#5979ba" : "#a9bcdf", 54, 140 + i * 44, 174, 24);

@@ -1,4 +1,4 @@
-export const SIDEBAR_WIDTH_KEY = "pi-deck-sidebar-width";
+export const SIDEBAR_WIDTH_KEY = "pi-air-sidebar-width";
 export const SIDEBAR_DEFAULT_WIDTH = 280;
 export const SIDEBAR_MIN_WIDTH = 240;
 export const SIDEBAR_MAX_WIDTH = 360;

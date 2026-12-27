@@ -36,5 +36,5 @@ test("renders the unsupported notice as a polite Mantine Alert with only a dismi
 test("keeps install and update actions out of the persistent capability notice", () => {
   const html = renderNotice();
   expect(html).not.toMatch(/Install|Add to Home Screen|Add to Dock/);
-  expect(html).not.toMatch(/Pi Deck update ready|>Refresh</);
+  expect(html).not.toMatch(/Pi Air update ready|>Refresh</);
 });

@@ -37,7 +37,7 @@ export function ThinkingReader({ entry, status, opened, onClose, onExitTransitio
   const statusLabel = status === "neutral" ? t.timeline.thinkingTrace : status === "unknown" ? t.timeline.unknown : t.tools.status[status];
   return <ReaderShell opened={opened} onClose={onClose} onExitTransitionEnd={onExitTransitionEnd}
     onEnterTransitionEnd={follow} title={t.timeline.thinkingTrace} closeLabel={t.timeline.closeThinkingReader}
-    historyKey="piDeckThinkingReader" className="pwa-thinking-reader" describedBy="pwa-thinking-reader-description"
+    historyKey="piAirThinkingReader" className="pwa-thinking-reader" describedBy="pwa-thinking-reader-description"
     actions={<span id="pwa-thinking-reader-description" className={`pwa-tool-reader-status pwa-tool-status-${status}`} title={statusLabel}>
         {status === "running" ? <LoaderCircle className="pwa-spin" size={16} aria-hidden="true" /> : <Lightbulb size={16} aria-hidden="true" />}
         <span className="pwa-sr-only">{statusLabel}</span>

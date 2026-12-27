@@ -8,10 +8,10 @@ export {
   decodeOuter,
   encodeOuter,
   parseOuter,
-} from "@pi-deck/protocol/outer";
+} from "@pi-air/protocol/outer";
 export { decodeBase64, encodeBase64 } from "./encoding";
-import { decodeOuter, encodeOuter, parseOuter } from "@pi-deck/protocol/outer";
-import type { OuterFrame } from "@pi-deck/protocol/outer";
+import { decodeOuter, encodeOuter, parseOuter } from "@pi-air/protocol/outer";
+import type { OuterFrame } from "@pi-air/protocol/outer";
 
 export type OwnerToRelayFrame = OuterFrame<"ownerToRelay">;
 export type RelayToOwnerFrame = OuterFrame<"relayToOwner">;

@@ -9,7 +9,7 @@ import { confirmsNativeUser } from '../dist/worker/native-receipt.js';
 import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
 
 test('用户提交证明接受 marker 与同一落盘消息之间的模型设置', async (t) => {
-  const scratch = await mkdtemp(join(tmpdir(), 'deck-native-model-receipt-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'air-native-model-receipt-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const manager = SessionManager.create(scratch, scratch);
   const markerId = manager.appendCustomEntry(TIMELINE_MARKER_NAME,

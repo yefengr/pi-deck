@@ -1,7 +1,7 @@
 import {
   attachmentDescriptorSchema, fileReferenceSchema, publishedFileDescriptorSchema,
   type AttachmentDescriptor, type FileReference, type PublishedFileDescriptor,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 
 /** 已发送附件的取回描述；缩略图不随任务保存，摘要用于校验取回的原件。 */
 export type AttachmentFileDescriptor = Pick<AttachmentDescriptor, "attachment_id" | "file_name" | "mime_type" | "byte_length" | "sha256">;

@@ -10,7 +10,7 @@ import {
   TimelineEventSchema,
   type ServerFrame,
   type TimelineEvent,
-} from '@pi-deck/protocol/session';
+} from '@pi-air/protocol/session';
 
 const DEFAULT_EVENTS_PER_PAGE = LEGACY_SESSION_SYNC_LIMIT;
 const PROTOCOL_VERSION = 2;

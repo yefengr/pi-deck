@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { decodeControlEvent } from '@pi-deck/protocol/control';
-import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { decodeControlEvent } from '@pi-air/protocol/control';
+import { ATTACHMENT_METADATA_TYPE, decodeServerFrameV2, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { WorkerConversation } from '../dist/worker/conversation.js';
 import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
@@ -112,7 +112,7 @@ test('marker 后只有透明模型设置时，后续可见事件仍要等原生�
 
 test('透明模型设置不会绕过真正的 marker 边界', async (t) => {
   const boundaries = [
-    ['下一 Deck marker', (manager) => manager.appendCustomEntry(TIMELINE_MARKER_NAME,
+    ['下一 Air marker', (manager) => manager.appendCustomEntry(TIMELINE_MARKER_NAME,
       { version: 2, kind: 'run_end', group_id: 'other-run', status: 'complete' })],
     ['角色不符的原生消息', (manager) => manager.appendMessage({ role: 'user', content: 'other user', timestamp: 101 })],
     ['其他非透明设置', (manager) => manager.appendThinkingLevelChange('low')],

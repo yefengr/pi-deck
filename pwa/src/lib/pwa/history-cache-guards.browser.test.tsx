@@ -17,7 +17,7 @@ function createGuard(connection = db): Guard {
 }
 
 function lockPrefix() {
-  return `pi-deck:history-cache-guards:${JSON.stringify(db.name)}`;
+  return `pi-air:history-cache-guards:${JSON.stringify(db.name)}`;
 }
 
 async function holdLock(name: string, mode: LockMode = "exclusive") {
@@ -38,7 +38,7 @@ function protectedKeys(connection = db) {
 }
 
 beforeEach(async () => {
-  db = new PwaDatabase(`pi-deck-history-guards-${crypto.randomUUID()}`);
+  db = new PwaDatabase(`pi-air-history-guards-${crypto.randomUUID()}`);
   connections.push(db);
   await db.open();
 });

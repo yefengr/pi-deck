@@ -4,11 +4,11 @@ import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { CONTROL_VERSION, HISTORY_SNAPSHOT_TTL_MS } from '@pi-deck/protocol/control';
+import { CONTROL_VERSION, HISTORY_SNAPSHOT_TTL_MS } from '@pi-air/protocol/control';
 import { getHistorySnapshot, MAX_HISTORY_SNAPSHOT_BYTES } from '../dist/daemon/history-snapshot.js';
 
 async function fixture(t) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'deck-history-snapshot-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'air-history-snapshot-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const sessionsRoot = join(root, 'sessions');
   await mkdir(sessionsRoot);

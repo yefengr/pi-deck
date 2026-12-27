@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronDown, Star } from "lucide-react";
-import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { ThinkingLevel } from "@/lib/pi-air/types";
 import { useI18n } from "@/lib/i18n";
 import { ComposerPanelItem } from "./composer-menu-state";
 import "./composer-model-dial.css";

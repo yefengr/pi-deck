@@ -8,7 +8,7 @@ import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touchDrag, touchOrigin } from "@/test/browser/swipe";
 import { setLanguagePreference } from "@/lib/i18n";
 import { getLanguageState } from "@/lib/i18n/locale";
-import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import { PUBLISHED_FILE_TYPE, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { useTimelineViewport } from "@/lib/pwa/use-timeline-viewport";
 import { MessageList } from "./message-list";
@@ -40,7 +40,7 @@ const thinkingScroll = () => thinkingDialog()?.querySelector<HTMLElement>(".pwa-
 const toolDialog = () => document.querySelector<HTMLElement>(".pwa-tool-reader[role='dialog']:not(.pwa-thinking-reader):not(.pwa-summary-reader)");
 const fileDialog = () => document.querySelector<HTMLElement>(".pwa-file-reader[role='dialog']");
 const allReaders = () => [...document.querySelectorAll<HTMLElement>(".pwa-tool-reader[role='dialog'], .pwa-file-reader[role='dialog']")];
-const hasHistory = () => Boolean(history.state?.piDeckThinkingReader || history.state?.piDeckToolReader || history.state?.piDeckSummaryReader || history.state?.piDeckFileReader);
+const hasHistory = () => Boolean(history.state?.piAirThinkingReader || history.state?.piAirToolReader || history.state?.piAirSummaryReader || history.state?.piAirFileReader);
 
 beforeEach(async () => {
   setLanguagePreference("en");
@@ -131,14 +131,14 @@ async function openThought() {
   trigger.focus();
   await userEvent.click(trigger);
   await expect.poll(thinkingDialog).not.toBeNull();
-  await expect.poll(() => history.state?.piDeckThinkingReader).toBe(true);
+  await expect.poll(() => history.state?.piAirThinkingReader).toBe(true);
   await expect.poll(() => thinkingDialog()?.hasAttribute("data-pwa-moving")).toBe(false);
   return trigger;
 }
 async function closeThought() {
   await page.getByRole("button", { name: "Close thinking", exact: true }).click();
   await expect.poll(thinkingDialog).toBeNull();
-  await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
+  await expect.poll(() => history.state?.piAirThinkingReader).toBeUndefined();
 }
 async function expandTools() {
   for (const head of groupHeads()) await expandGroup(head);
@@ -248,7 +248,7 @@ test("tool Reader receives exactly the same unknown state as the retained partia
   trigger.focus();
   await userEvent.click(trigger);
   await expect.poll(toolDialog).not.toBeNull();
-  await expect.poll(() => history.state?.piDeckToolReader).toBe(true);
+  await expect.poll(() => history.state?.piAirToolReader).toBe(true);
   view.update({ live: false });
   expect(document.querySelector(".pwa-tool-card")?.getAttribute("data-tool-status")).toBe("unknown");
   expect(toolDialog()?.querySelector(".pwa-tool-reader-status")?.classList.contains("pwa-tool-status-unknown")).toBe(true);
@@ -318,7 +318,7 @@ test("removing the source entry closes its Reader, clears history and releases t
   await openThought();
   view.update({ items: [body("Remaining reply.", "remaining")] });
   await expect.poll(thinkingDialog).toBeNull();
-  await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
+  await expect.poll(() => history.state?.piAirThinkingReader).toBeUndefined();
   await expect.poll(() => view.reading.mock.calls.at(-1)?.[0]).toBe(false);
   expect(document.activeElement).toBe(document.querySelector(".pwa-message-list"));
 });
@@ -389,7 +389,7 @@ test("file selection excludes Thinking until close and its Reader pin is actuall
   const trigger = await prepareThought();
   await userEvent.click(fileButton());
   await expect.poll(fileDialog).not.toBeNull();
-  await expect.poll(() => history.state?.piDeckFileReader).toBe(true);
+  await expect.poll(() => history.state?.piAirFileReader).toBe(true);
   trigger.click();
   expect(thinkingDialog()).toBeNull();
   expect(allReaders()).toHaveLength(1);
@@ -424,13 +424,13 @@ test("Back with a top Modal preserves Thinking's marker; the following Back clos
   view.setTop(true);
   await expect.element(page.getByRole("dialog", { name: "Top reader confirmation" })).toBeVisible();
   history.back();
-  await expect.poll(() => history.state?.piDeckThinkingReader).toBe(true);
+  await expect.poll(() => history.state?.piAirThinkingReader).toBe(true);
   expect(thinkingDialog()).not.toBeNull();
   await page.getByRole("button", { name: "Dismiss confirmation", exact: true }).click();
   await expect.element(page.getByRole("dialog", { name: "Top reader confirmation" })).not.toBeInTheDocument();
   history.back();
   await expect.poll(thinkingDialog).toBeNull();
-  await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
+  await expect.poll(() => history.state?.piAirThinkingReader).toBeUndefined();
   expect(location.href).toBe(url);
 });
 
@@ -442,7 +442,7 @@ test("clicking the desktop scrim closes only Thinking, clears history and return
   expect(dialogLeft).toBeGreaterThan(100);
   await userEvent.click(scrim, { position: { x: Math.round(dialogLeft / 2), y: 400 } });
   await expect.poll(thinkingDialog).toBeNull();
-  await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
+  await expect.poll(() => history.state?.piAirThinkingReader).toBeUndefined();
   expect(document.activeElement).toBe(trigger);
   expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
   await userEvent.click(groupHeadFor(trigger));
@@ -459,7 +459,7 @@ test("mobile right-swipe on the Thinking body closes the Reader through the real
     expect(getComputedStyle(scroll).touchAction).toBe("pan-y");
     await touchDrag(touchOrigin(scroll, 80, 32), 200, 0);
     await expect.poll(thinkingDialog).toBeNull();
-    await expect.poll(() => history.state?.piDeckThinkingReader).toBeUndefined();
+    await expect.poll(() => history.state?.piAirThinkingReader).toBeUndefined();
     expect(document.activeElement).toBe(trigger);
     expect(view.reading.mock.calls.at(-1)?.[0]).toBe(true);
     await userEvent.click(groupHeadFor(trigger));
@@ -493,7 +493,7 @@ test("an invalid tool trigger returns focus to its still-visible group head", as
   trigger.focus();
   await userEvent.click(trigger);
   await expect.poll(toolDialog).not.toBeNull();
-  await expect.poll(() => history.state?.piDeckToolReader).toBe(true);
+  await expect.poll(() => history.state?.piAirToolReader).toBe(true);
   // 原入口在阅读期间失效（禁用）；组仍可见时回到组头而不是列表。
   trigger.disabled = true;
   await page.getByRole("button", { name: "Close tool details", exact: true }).click();
@@ -519,7 +519,7 @@ test("a file acquire finishing after a newer Thinking selection has fully closed
   expect(view.reading.mock.calls.slice(readingCalls).some(([active]) => active)).toBe(false);
   expect(view.fileReading.mock.calls.slice(fileReadingCalls).some(([active]) => active)).toBe(false);
   expect(fileDialog()).toBeNull();
-  expect(history.state?.piDeckFileReader).toBeUndefined();
+  expect(history.state?.piAirFileReader).toBeUndefined();
   await userEvent.click(fileButton());
   await expect.poll(fileDialog).not.toBeNull();
   await userEvent.click(fileDialog()!.querySelector<HTMLButtonElement>(".pwa-tool-reader-close")!);

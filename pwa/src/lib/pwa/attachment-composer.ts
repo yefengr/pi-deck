@@ -2,8 +2,8 @@ import {
   ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_MESSAGE_BYTES,
   attachmentDescriptorSchema,
   type AttachmentDescriptor,
-} from "@pi-deck/protocol/session";
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
+} from "@pi-air/protocol/session";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
 import type { TimelineScope } from "./timeline-runtime";
 import type { SubmitOutcome } from "./message-submission";
 import type { AttachmentCapability } from "./attachment-upload-types";

@@ -1,4 +1,4 @@
-import { TimelineEventSchema, type TimelineEvent } from "@pi-deck/protocol/session";
+import { TimelineEventSchema, type TimelineEvent } from "@pi-air/protocol/session";
 import { MarkerSchemaV2, type MarkerV2 } from "./marker.js";
 
 export type RunEndStatus = "complete" | "interrupted" | "error";

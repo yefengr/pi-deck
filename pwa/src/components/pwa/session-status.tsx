@@ -1,5 +1,5 @@
-import type { ProviderBinding } from "@pi-deck/protocol/control";
-import type { SessionStatus } from "@pi-deck/protocol/session";
+import type { ProviderBinding } from "@pi-air/protocol/control";
+import type { SessionStatus } from "@pi-air/protocol/session";
 import { GitBranch } from "lucide-react";
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { StatusFold } from "./status-fold";

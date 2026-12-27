@@ -12,10 +12,10 @@ import {
 import { rebindProject } from '../daemon/project-rebind.js';
 import { ProjectLaunchBindings } from '../daemon/project-launch-bindings.js';
 import { RelayLink, relayUrl } from '../daemon/relay.js';
-import { DeckError, Store } from '../daemon/store.js';
+import { AirError, Store } from '../daemon/store.js';
 import { Supervisor } from '../daemon/supervisor.js';
 
-const HELP = `pi-deck [--data-dir PATH] [--agent-dir PATH] <命令>
+const HELP = `pi-air [--data-dir PATH] [--agent-dir PATH] <命令>
   init | doctor | run [--relay URL] | status | ps | owners
   pair [--ttl 1..300] | revoke <shortid>
   project add <path> | project list | project remove <id> [--force]
@@ -32,7 +32,7 @@ function toLocal(args: readonly string[], options: Flags): LocalCommand {
   const [cmd, sub, third] = args;
   if (args.length === 1) {
     if (cmd === 'pair') {
-      if (options.ttl !== undefined && !/^[1-9][0-9]{0,2}$/.test(options.ttl)) throw new DeckError('invalid_ttl');
+      if (options.ttl !== undefined && !/^[1-9][0-9]{0,2}$/.test(options.ttl)) throw new AirError('invalid_ttl');
       return parseLocal({ command: 'pair', ttlMs: options.ttl === undefined ? undefined : Number(options.ttl) * 1000 });
     }
     if (cmd === 'stop' && options.all) return parseLocal({ command: 'stop', id: '--all' });
@@ -47,7 +47,7 @@ function toLocal(args: readonly string[], options: Flags): LocalCommand {
     if (sub === 'add' && third) return parseLocal({ command: 'project-add', path: resolve(third) });
     if (sub === 'remove') return parseLocal({ command: 'project-remove', id: third, force: options.force ?? false });
   }
-  throw new DeckError('invalid_command');
+  throw new AirError('invalid_command');
 }
 
 async function foreground(store: Store, agentDir: string, rawUrl: string): Promise<void> {
@@ -108,7 +108,7 @@ async function main() {
       ttl: { type: 'string' }, force: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean' },
       label: { type: 'string' }, 'worker-env': { type: 'string' }, apply: { type: 'boolean' },
     } });
-  } catch { throw new DeckError('invalid_command'); }
+  } catch { throw new AirError('invalid_command'); }
   const { values, positionals, tokens } = parsed;
   const [cmd, sub, id] = positionals;
   const rebindingProject = cmd === 'project' && sub === 'rebind';
@@ -116,25 +116,25 @@ async function main() {
     const applyTokens = tokens.filter((token) => token.kind === 'option' && token.name === 'apply');
     const idToken = tokens.filter((token) => token.kind === 'positional')[2];
     if (!rebindingProject || positionals.length !== 3 || values.help || applyTokens.length !== 1 ||
-        !idToken || applyTokens[0]!.index < idToken.index) throw new DeckError('invalid_command');
+        !idToken || applyTokens[0]!.index < idToken.index) throw new AirError('invalid_command');
   }
   if (values.help || !positionals.length) { process.stdout.write(`${HELP}\n`); return; }
   const installingService = cmd === 'service' && sub === 'install';
-  if (values.ttl !== undefined && cmd !== 'pair') throw new DeckError('invalid_command');
-  if (values.force && (cmd !== 'project' || sub !== 'remove')) throw new DeckError('invalid_command');
-  if (values.all && cmd !== 'stop') throw new DeckError('invalid_command');
-  if (values.relay !== undefined && cmd !== 'run' && !installingService) throw new DeckError('invalid_command');
-  if (values.label !== undefined && cmd !== 'service') throw new DeckError('invalid_command');
-  if (values['worker-env'] !== undefined && !installingService) throw new DeckError('invalid_command');
-  const root = resolve(values['data-dir'] ?? process.env.PI_DECK_HOME ?? join(homedir(), '.pi-deck'));
+  if (values.ttl !== undefined && cmd !== 'pair') throw new AirError('invalid_command');
+  if (values.force && (cmd !== 'project' || sub !== 'remove')) throw new AirError('invalid_command');
+  if (values.all && cmd !== 'stop') throw new AirError('invalid_command');
+  if (values.relay !== undefined && cmd !== 'run' && !installingService) throw new AirError('invalid_command');
+  if (values.label !== undefined && cmd !== 'service') throw new AirError('invalid_command');
+  if (values['worker-env'] !== undefined && !installingService) throw new AirError('invalid_command');
+  const root = resolve(values['data-dir'] ?? process.env.PI_AIR_HOME ?? join(homedir(), '.pi-air'));
   const agentDir = resolve(values['agent-dir'] ?? agentDirectory());
-  const relay = values.relay ?? process.env.PI_DECK_RELAY_URL ?? 'ws://127.0.0.1:3000';
+  const relay = values.relay ?? process.env.PI_AIR_RELAY_URL ?? 'ws://127.0.0.1:3000';
   let result: unknown;
   if (cmd === 'service') {
-    if (positionals.length !== 2 || !SERVICE_ACTIONS.has(sub ?? '')) throw new DeckError('invalid_command');
+    if (positionals.length !== 2 || !SERVICE_ACTIONS.has(sub ?? '')) throw new AirError('invalid_command');
     // 账户主目录只从系统账户信息取得，不能用于 LaunchAgents 的 HOME 被终端环境改写。
     const accountHome = userInfo().homedir;
-    const serviceRoot = resolve(values['data-dir'] ?? process.env.PI_DECK_HOME ?? join(accountHome, '.pi-deck'));
+    const serviceRoot = resolve(values['data-dir'] ?? process.env.PI_AIR_HOME ?? join(accountHome, '.pi-air'));
     const serviceAgent = resolve(values['agent-dir'] ?? join(accountHome, '.pi', 'agent'));
     const target: ServiceTarget = {
       root: serviceRoot, agentDir: serviceAgent, label: values.label,
@@ -154,7 +154,7 @@ async function main() {
     return;
   } else if (rebindingProject) {
     const projectId = projectIdSchema.safeParse(id);
-    if (positionals.length !== 3 || !projectId.success) throw new DeckError('invalid_command');
+    if (positionals.length !== 3 || !projectId.success) throw new AirError('invalid_command');
     // 重绑不通过运行中的 Host 执行，只由持有离线登记锁的 CLI 操作。
     const store = Store.open(root);
     try { result = rebindProject(store, agentDir, projectId.data, values.apply ?? false); } finally { store.close(); }
@@ -173,7 +173,7 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  const event = error instanceof DeckError && /^[a-z_]{1,64}$/.test(error.code) ? error.code : 'runtime_error';
+  const event = error instanceof AirError && /^[a-z_]{1,64}$/.test(error.code) ? error.code : 'runtime_error';
   process.stderr.write(`${JSON.stringify({ error: event })}\n`);
   process.exitCode = 1;
 });

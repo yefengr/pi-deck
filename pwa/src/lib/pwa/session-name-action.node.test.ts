@@ -1,10 +1,10 @@
-import { canonicalBase64Bytes, type OwnerRoute, type RouteToOwner } from "@pi-deck/protocol/outer";
-import { TOOL_DETAILS_CAPABILITY } from "@pi-deck/protocol/session";
+import { canonicalBase64Bytes, type OwnerRoute, type RouteToOwner } from "@pi-air/protocol/outer";
+import { TOOL_DETAILS_CAPABILITY } from "@pi-air/protocol/session";
 import { expect, test } from "vitest";
-import { encodeBase64 } from "../pi-deck/encoding";
-import { decodeClientFrameV2, encodeServerFrameV2 } from "../pi-deck/protocol-v2/codec";
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
-import type { RelayClient } from "../pi-deck/relay-client";
+import { encodeBase64 } from "../pi-air/encoding";
+import { decodeClientFrameV2, encodeServerFrameV2 } from "../pi-air/protocol-v2/codec";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
+import type { RelayClient } from "../pi-air/relay-client";
 import { requestSessionName } from "./session-name-action";
 
 const TARGET = { deviceId: "device", endpointId: "slot", runtimeInstanceId: "runtime", sessionId: "session" };

@@ -1,4 +1,4 @@
-import type { TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { HistoryReadBudget } from "./history-read-budget";
 import { TIMELINE_PAGE_SIZE } from "./timeline-history-loader";
 

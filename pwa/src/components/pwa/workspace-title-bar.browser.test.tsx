@@ -5,7 +5,7 @@ import { PwaUiProvider } from "./pwa-ui-provider";
 import { WorkspaceTitleBar } from "./workspace-title-bar";
 
 const LONG_TITLE = `Release check ${"with a very long conversation title ".repeat(10)}`;
-const LONG_PROJECT = `pi-deck-${"long-project-directory-name-".repeat(10)}`;
+const LONG_PROJECT = `pi-air-${"long-project-directory-name-".repeat(10)}`;
 /** 桌面标题区上方与悬浮侧栏同样留 12（--pwa-float-inset），其下为 64 最小高与 48 首行带。 */
 const FLOAT_INSET = 12;
 const DESKTOP_TITLE_HEIGHT = 64 + FLOAT_INSET;
@@ -14,7 +14,7 @@ const statusEntry = { showStatusEntry: true, onOpenStatus: () => {} };
 
 function renderBar(props: Partial<Parameters<typeof WorkspaceTitleBar>[0]> = {}) {
   return render(<PwaUiProvider><div className="pwa-root" data-sidebar-collapsed={props.showStatusEntry || undefined}>
-    <WorkspaceTitleBar title="Release check" showTitle prefix="pi-deck-desk" navigationExpanded={false} onOpenNavigation={() => {}} {...props} />
+    <WorkspaceTitleBar title="Release check" showTitle prefix="pi-air-desk" navigationExpanded={false} onOpenNavigation={() => {}} {...props} />
   </div></PwaUiProvider>);
 }
 
@@ -55,8 +55,8 @@ test("shows only the session name in h1 and the project as a second line without
   expect(document.querySelectorAll("h1")).toHaveLength(1);
   expect(name.getAttribute("title")).toBe("Release check");
   expect(name.textContent).toBe("Release check");
-  expect(project.textContent).toBe("pi-deck-desk");
-  expect(project.getAttribute("title")).toBe("pi-deck-desk");
+  expect(project.textContent).toBe("pi-air-desk");
+  expect(project.getAttribute("title")).toBe("pi-air-desk");
   expect(name.querySelector(".pwa-title-bar-project")).toBeNull();
 
   // 字号、字重与颜色沿用标题／说明 token。

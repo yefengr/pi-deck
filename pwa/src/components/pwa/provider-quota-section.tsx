@@ -1,7 +1,7 @@
 import { ActionIcon } from "@mantine/core";
 import { RefreshCw } from "lucide-react";
 import { memo, useLayoutEffect, useMemo, type ReactNode } from "react";
-import type { ProviderQuota, QuotaFailureReason } from "@pi-deck/protocol/control";
+import type { ProviderQuota, QuotaFailureReason } from "@pi-air/protocol/control";
 import { useI18n, type Locale } from "@/lib/i18n";
 import type { QuotaRow } from "@/lib/pwa/display-snapshot";
 import type { ProviderQuotaView } from "./provider-quota";

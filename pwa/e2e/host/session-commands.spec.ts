@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { desktopNavigation, inner, observeWire, pairPage, prepareContext, selectSession, sessionRows, startEmptyLiveSession, startWorld } from "./fixture";
 
-const SKILL_NAME = "deck-a1-browser";
+const SKILL_NAME = "air-a1-browser";
 const SKILL_BODY = "Only the native model input should contain this skill body.";
 const COMPACT_INSTRUCTIONS = "fixture-hold 只保留已经确认的决定";
 
@@ -47,7 +47,7 @@ test("真实 Host：Skill 补全与历史投影，自定义压缩保留草稿直
     expect(world.inputs).toHaveLength(inputBaseline);
 
     await composer.fill("");
-    await composer.pressSequentially("/skill:deck-a1");
+    await composer.pressSequentially("/skill:air-a1");
     const command = page.getByRole("region", { name: "Pi 命令", exact: true }).getByRole("button", { name: `/skill:${SKILL_NAME}`, exact: true });
     await expect(command).toBeVisible();
     await expect(command).toContainText("Isolated command discovery fixture");

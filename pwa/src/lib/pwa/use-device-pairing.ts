@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { decodePairOk, encodePairRequest } from "@pi-deck/protocol/control";
-import type { PairingTarget } from "@pi-deck/protocol/outer";
-import { RelayClient } from "@/lib/pi-deck/relay-client";
-import { normalizePairCode } from "@/lib/pi-deck/pairing";
+import { decodePairOk, encodePairRequest } from "@pi-air/protocol/control";
+import type { PairingTarget } from "@pi-air/protocol/outer";
+import { RelayClient } from "@/lib/pi-air/relay-client";
+import { normalizePairCode } from "@/lib/pi-air/pairing";
 import { makePwaDeviceId, type PwaDeviceRecord } from "@/lib/pwa/db";
 
 const PAIRING_REPLAY_MS = 5_000;

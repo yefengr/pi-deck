@@ -1,5 +1,5 @@
-import { MAX_CONTROL_PAGE_ITEMS, type SlotSummary } from "@pi-deck/protocol/control";
-import { uuidSchema } from "@pi-deck/protocol/outer";
+import { MAX_CONTROL_PAGE_ITEMS, type SlotSummary } from "@pi-air/protocol/control";
+import { uuidSchema } from "@pi-air/protocol/outer";
 import { getPwaDatabase, makePwaDeviceId, makePwaEndpointId, type PwaTimelineSessionRecord as Summary } from "./db";
 import { pruneHistoryCacheGuards, readHistoryCacheGuards, withHistoryCacheDeletion } from "./history-cache-guards";
 import { historyCacheProbes, type HistoryCacheClient } from "./history-cache-proof";

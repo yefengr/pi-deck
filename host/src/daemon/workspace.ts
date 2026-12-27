@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { uuidSchema } from '@pi-deck/protocol/outer';
+import { uuidSchema } from '@pi-air/protocol/outer';
 import { sanitizeDisplayName } from './display-name.js';
 import { type PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
-import { DeckError, type Project, type State, type Workspace } from './store-types.js';
+import { AirError, type Project, type State, type Workspace } from './store-types.js';
 import { canonicalizeSessionFile, readDirectoryIdentity } from './supervisor-paths.js';
 import { firstLine } from './session-header.js';
 import { worktreeIdentity } from './worktree-git.js';
@@ -13,7 +13,7 @@ const GIT_TIMEOUT_MS = 1000;
 const MAX_GIT_BYTES = 512 * 1024;
 const MAX_MARKER_BYTES = 4096;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const unavailable = () => new DeckError('project_unavailable');
+const unavailable = () => new AirError('project_unavailable');
 
 export function contains(root: string, path: string): boolean {
   const rel = relative(root, path);
@@ -100,23 +100,23 @@ export function workspaceSummary(workspace: Workspace) {
 
 export function assertNotRemoving(state: Readonly<State>, cwd: string): void {
   if (state.slots.some(({ workspaceLease: lease }) => lease?.action === 'remove' && contains(lease.workspace.root, cwd))) {
-    throw new DeckError('request_conflict');
+    throw new AirError('request_conflict');
   }
 }
 
 /** 禁止用 SDK open 探测：它可能重写空文件或迁移旧格式。 */
 export function readWorkspaceSession(path: string, root: string) {
   const file = canonicalizeSessionFile(path, root, 'stale');
-  if (file.path !== path || !file.identity) throw new DeckError('stale');
+  if (file.path !== path || !file.identity) throw new AirError('stale');
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd, { bigint: true });
-    if (!stat.isFile() || file.identity !== `${stat.dev}:${stat.ino}`) throw new DeckError('stale');
+    if (!stat.isFile() || file.identity !== `${stat.dev}:${stat.ino}`) throw new AirError('stale');
     const line = firstLine(fd, stat.size);
-    if (!line) throw new DeckError('stale');
+    if (!line) throw new AirError('stale');
     const header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line));
     if (header?.type !== 'session' || !uuidSchema.safeParse(header.id).success || typeof header.cwd !== 'string' || !isAbsolute(header.cwd)) {
-      throw new DeckError('stale');
+      throw new AirError('stale');
     }
     return { sessionId: header.id as string, cwd: realpathSync.native(header.cwd), parent: header.parentSession as unknown,
       sessionPath: path, fileIdentity: file.identity, birthtimeNs: String(stat.birthtimeNs) };

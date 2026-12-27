@@ -38,8 +38,8 @@ export function routeForPath(pathname: string): AppRoute {
 }
 
 function settingsEntry(state: unknown): SettingsHistoryEntry | null {
-  if (typeof state !== "object" || state === null || !("piDeckSettings" in state)) return null;
-  const entry = (state as { piDeckSettings: unknown }).piDeckSettings;
+  if (typeof state !== "object" || state === null || !("piAirSettings" in state)) return null;
+  const entry = (state as { piAirSettings: unknown }).piAirSettings;
   if (typeof entry !== "object" || entry === null) return null;
   const subpage = "worktrees" in entry && entry.worktrees === true ? { worktrees: true as const } : {};
   const origin = (entry as { origin?: unknown }).origin;
@@ -56,7 +56,7 @@ function settingsEntry(state: unknown): SettingsHistoryEntry | null {
 function withoutSettings(state: unknown): Record<string, unknown> {
   if (typeof state !== "object" || state === null) return {};
   const rest = { ...(state as Record<string, unknown>) };
-  delete rest.piDeckSettings;
+  delete rest.piAirSettings;
   return rest;
 }
 
@@ -80,7 +80,7 @@ export function normalizeInitialRoute(): SettingsRoute {
   if (route !== "settings") return { open: false, origin: null, animate: false, change: 0 };
   if (entry) return { open: true, ...entry, animate: false, change: 0 };
   window.history.replaceState(withoutSettings(window.history.state), "", `${APP_PATH}${search}`);
-  window.history.pushState({ piDeckSettings: { origin: null } }, "", `${SETTINGS_PATH}${search}`);
+  window.history.pushState({ piAirSettings: { origin: null } }, "", `${SETTINGS_PATH}${search}`);
   return { open: true, origin: null, animate: false, change: 0 };
 }
 
@@ -112,14 +112,14 @@ export function useSettingsRoute() {
     if (settingsEntry(window.history.state)) return;
     const search = `${window.location.search}${window.location.hash}`;
     // /app 下使用真实子路径；其他地址只写 history state，不改变 URL。
-    window.history.pushState({ piDeckSettings: { origin } }, "", underApp(window.location.pathname) ? `${SETTINGS_PATH}${search}` : undefined);
+    window.history.pushState({ piAirSettings: { origin } }, "", underApp(window.location.pathname) ? `${SETTINGS_PATH}${search}` : undefined);
     setRoute((current) => ({ open: true, origin, animate: true, change: current.change + 1 }));
   }, []);
 
   const openWorktrees = useCallback(() => {
     const entry = settingsEntry(window.history.state);
     if (!entry || entry.worktrees) return;
-    window.history.pushState({ piDeckSettings: { ...entry, worktrees: true } }, "");
+    window.history.pushState({ piAirSettings: { ...entry, worktrees: true } }, "");
     setRoute((current) => ({ ...current, worktrees: true }));
   }, []);
 

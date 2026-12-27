@@ -1,4 +1,4 @@
-import type { ClientFrame, SequencedTimelineEvent, ServerFrame } from "@pi-deck/protocol/session";
+import type { ClientFrame, SequencedTimelineEvent, ServerFrame } from "@pi-air/protocol/session";
 import { CONVERSATION_REPLY_CHUNKS, CONVERSATION_THINKING_TITLE } from "./conversation-data";
 import { DEMO_BASE_MS, DEMO_GROUP, DEMO_LEAF_ID, DEMO_SENDER, DEMO_SESSION_ID, DEMO_TOOL, DEMO_TOOL_PATH } from "./demo-data";
 import { SessionReplies } from "./session-replies";

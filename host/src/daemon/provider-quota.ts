@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import type { ProviderQuota, ProviderSnapshot, QuotaFailureReason } from '@pi-deck/protocol/control';
+import type { ProviderQuota, ProviderSnapshot, QuotaFailureReason } from '@pi-air/protocol/control';
 import { readProviders } from '@yefengr/pi-provider-manager/managed';
 import { loadManagedQuotaCredentials } from './provider-quota-credentials.js';
 import { QuotaRequestError, quotaFailureReason } from './provider-quota-errors.js';

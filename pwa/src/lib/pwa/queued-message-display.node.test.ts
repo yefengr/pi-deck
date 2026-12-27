@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { TimelineRuntime, type TimelinePending, type TimelineScope, type TimelineViewItem } from "./timeline-runtime";
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
 import { entersTimeline, isQueuedMessage, leftQueueIntoTimeline, queuedMessageSnapshot } from "./queued-message-display";
 import { projectTimeline } from "./timeline-presentation";
 

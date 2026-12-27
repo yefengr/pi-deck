@@ -8,7 +8,7 @@ import {
 } from "node:crypto";
 import { z } from "zod";
 import {
-  DeckError,
+  AirError,
   IDENTITY_FILE,
   IDENTITY_FORMAT,
   MAX_IDENTITY_BYTES,
@@ -37,7 +37,7 @@ export type LoadedIdentity = IdentityKeys & {
   record: IdentityRecord;
 };
 
-const PROOF_DOMAIN = "pi-deck-identity-v1\n";
+const PROOF_DOMAIN = "pi-air-identity-v1\n";
 
 const canonicalBase64Schema = z
   .string()
@@ -88,8 +88,8 @@ export function verifyIdentityRecord(record: IdentityRecord): IdentityKeys {
     }
     return { privateKey, publicKey };
   } catch (error) {
-    if (error instanceof DeckError) throw error;
-    throw new DeckError("identity_invalid");
+    if (error instanceof AirError) throw error;
+    throw new AirError("identity_invalid");
   }
 }
 
@@ -98,7 +98,7 @@ export function createIdentity(): LoadedIdentity {
   const privateBytes = generated.privateKey.export({ format: "der", type: "pkcs8" });
   const publicBytes = generated.publicKey.export({ format: "der", type: "spki" });
   if (!Buffer.isBuffer(privateBytes) || !Buffer.isBuffer(publicBytes)) {
-    throw new DeckError("identity_invalid");
+    throw new AirError("identity_invalid");
   }
 
   const deviceId = publicBytes.subarray(-32).toString('base64');
@@ -128,10 +128,10 @@ export function loadIdentity(root: string): LoadedIdentity {
   try {
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    throw new DeckError("identity_invalid");
+    throw new AirError("identity_invalid");
   }
   const parsed = identityRecordSchema.safeParse(value);
-  if (!parsed.success) throw new DeckError("identity_invalid");
+  if (!parsed.success) throw new AirError("identity_invalid");
   const record = parsed.data as unknown as IdentityRecord;
   const keys = verifyIdentityRecord(record);
   return { record, ...keys };

@@ -8,9 +8,9 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { CONTROL_VERSION, RESOURCE_CHUNK_BYTES, controlResponseFitsRelayFrame, controlEventFitsRelayFrame,
-  encodeControlEvent, encodeControlResponse, matchesSessionResourceResponse } from '@pi-deck/protocol/control';
-import { encodeOuter, LIMITS } from '@pi-deck/protocol/outer';
-import { ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+  encodeControlEvent, encodeControlResponse, matchesSessionResourceResponse } from '@pi-air/protocol/control';
+import { encodeOuter, LIMITS } from '@pi-air/protocol/outer';
+import { ATTACHMENT_METADATA_TYPE, ATTACHMENT_MESSAGE_TYPE, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { executeControl } from '../dist/daemon/control.js';
 import { PersistentIdentities } from '../dist/daemon/filesystem-identity.js';
 import { authorizeWorkspace } from '../dist/daemon/workspace.js';
@@ -60,7 +60,7 @@ function tree(root, project, sessionsRoot) {
 }
 
 function fixture(t, { worktree = false } = {}) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-resources-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-resources-'));
   const agentDir = join(root, 'agent');
   const data = join(root, 'data');
   const sessionsRoot = join(agentDir, 'sessions');

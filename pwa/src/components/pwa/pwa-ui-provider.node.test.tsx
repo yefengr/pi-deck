@@ -28,7 +28,7 @@ function renderPilot(): string {
   );
 }
 
-test("Mantine PWA pilot renders core controls with the Pi Deck provider", () => {
+test("Mantine PWA pilot renders core controls with the Pi Air provider", () => {
   const html = renderPilot();
 
   expect(html).toMatch(/Save/);
@@ -46,5 +46,5 @@ test("Mantine PWA pilot renders core controls with the Pi Deck provider", () => 
   expect(html).toMatch(/mantine-Badge-root/);
   expect(html).toMatch(/data-variant="filled"/);
   expect(html).toMatch(/:root\[data-mantine-color-scheme="dark"\]/);
-  expect(html).toMatch(/--mantine-color-piDeck-filled/);
+  expect(html).toMatch(/--mantine-color-piAir-filled/);
 });

@@ -1,6 +1,6 @@
-import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
-import type { Endpoint } from "@pi-deck/protocol/outer";
-import type { SequencedTimelineEvent } from "@pi-deck/protocol/session";
+import type { ProjectSummary, SlotSummary } from "@pi-air/protocol/control";
+import type { Endpoint } from "@pi-air/protocol/outer";
+import type { SequencedTimelineEvent } from "@pi-air/protocol/session";
 import { DEMO_BASE_MS } from "./demo-data.ts";
 
 export const RECORDING_SCENARIOS = ["01-onboarding", "02-workspace", "03-conversation", "04-readers-settings"] as const;

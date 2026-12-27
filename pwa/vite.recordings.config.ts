@@ -10,7 +10,7 @@ export default defineConfig({
   cacheDir: fileURLToPath(new URL("../.pi/tmp/pwa-recordings-vite-cache", import.meta.url)),
   appType: "mpa",
   resolve: { alias: [
-    { find: /^@\/lib\/pi-deck\/relay-client$/u, replacement: fileURLToPath(new URL("./src/test/screenshots/shared/memory-relay.ts", import.meta.url)) },
+    { find: /^@\/lib\/pi-air\/relay-client$/u, replacement: fileURLToPath(new URL("./src/test/screenshots/shared/memory-relay.ts", import.meta.url)) },
     { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
   ] },
   plugins: [react(), {

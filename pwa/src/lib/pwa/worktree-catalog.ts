@@ -1,4 +1,4 @@
-import type { ProjectSummary, SlotSummary, WorktreePage, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { ProjectSummary, SlotSummary, WorktreePage, WorktreeSummary } from "@pi-air/protocol/control";
 import { useState } from "react";
 import type { ControlClient } from "@/lib/control/control-client";
 

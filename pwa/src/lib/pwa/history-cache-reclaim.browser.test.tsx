@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 import { getPwaDatabase, makePwaDeviceId, type PwaTimelineSessionRecord as Summary } from "./db";
 import { DRAFT_STORAGE_KEY, writeStoredDrafts } from "./draft-storage";
 import { createHistoryCacheGuard } from "./history-cache-guards";

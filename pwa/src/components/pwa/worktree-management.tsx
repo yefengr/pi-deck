@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionIcon, Button, Checkbox, NativeSelect, UnstyledButton } from "@mantine/core";
 import { ChevronDown, ChevronLeft, Computer, GitBranch, MessagesSquare, RefreshCw, Trash2 } from "lucide-react";
-import type { ProjectSummary, SlotSummary, WorktreeRemoval, WorktreeSummary } from "@pi-deck/protocol/control";
+import type { ProjectSummary, SlotSummary, WorktreeRemoval, WorktreeSummary } from "@pi-air/protocol/control";
 import type { ControlClient } from "@/lib/control/control-client";
 import { useI18n } from "@/lib/i18n";
 import { readWorktreeCatalog, useWorktreeScope, type WorktreeCatalog } from "@/lib/pwa/worktree-catalog";

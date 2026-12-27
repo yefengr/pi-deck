@@ -1,5 +1,5 @@
 import { useState, type ComponentProps } from "react";
-import type { WireCommand } from "@pi-deck/protocol/session";
+import type { WireCommand } from "@pi-air/protocol/session";
 import { beforeEach, expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { isAppleKeyboard } from "@/lib/pwa/keyboard-shortcuts";

@@ -24,8 +24,8 @@ const oidcEnv = {
 };
 const tarballMarker = 'oidc-release';
 const expectedIntegrity = `sha512-${createHash('sha512')
-  .update(`mock tarball bytes for @yefengr/pi-deck ${tarballMarker}`).digest('base64')}`;
-const registryMetadata = { name: '@yefengr/pi-deck', version: '2.0.0', dist: { integrity: expectedIntegrity } };
+  .update(`mock tarball bytes for @yefengr/pi-air ${tarballMarker}`).digest('base64')}`;
+const registryMetadata = { name: '@yefengr/pi-air', version: '2.0.0', dist: { integrity: expectedIntegrity } };
 const realGitPath = (() => {
   const result = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' });
   assert.equal(result.status, 0, 'git must be available for the Host release tests');
@@ -33,7 +33,7 @@ const realGitPath = (() => {
 })();
 
 function fixture(t, { version = '2.0.0' } = {}) {
-  const root = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'deck-host-release-test.'));
+  const root = mkdtempSync(join(realpathSync(process.platform === 'darwin' ? '/tmp' : tmpdir()), 'air-host-release-test.'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
   const bin = join(root, 'bin');
@@ -47,7 +47,7 @@ function fixture(t, { version = '2.0.0' } = {}) {
     copyFileSync(join(repoSource, script), target);
   }
   const manifest = join(repo, 'host/package.json');
-  const writeManifest = (next) => writeFileSync(manifest, `${JSON.stringify({ name: '@yefengr/pi-deck', version: next }, null, 2)}\n`);
+  const writeManifest = (next) => writeFileSync(manifest, `${JSON.stringify({ name: '@yefengr/pi-air', version: next }, null, 2)}\n`);
   writeManifest(version);
   // 隔离用户与系统 git 配置，避免 fixture 的 init/config/commit 受 hooks、签名或全局设置影响。
   const gitEnv = {
@@ -179,7 +179,7 @@ test('decide allows direct publishing only for a 404 registry response', (t) => 
   assert.match(missing.output, /尚未上线，可以直接发布/);
   assert.equal(readFileSync(outputFile, 'utf8'), 'version=2.0.0\nrelease=true\n');
   assert.match(readFileSync(summaryFile, 'utf8'), /尚未上线/);
-  assert.equal(callsOf(missing.calls, 'curl')[0].args.at(-1), 'https://registry.npmjs.org/@yefengr%2fpi-deck/2.0.0');
+  assert.equal(callsOf(missing.calls, 'curl')[0].args.at(-1), 'https://registry.npmjs.org/@yefengr%2fpi-air/2.0.0');
 
   writeFileSync(outputFile, '');
   const published = f.run('scripts/host-github-release.sh', ['decide', 'workflow_dispatch'], {
@@ -190,7 +190,7 @@ test('decide allows direct publishing only for a 404 registry response', (t) => 
   assert.equal(readFileSync(outputFile, 'utf8'), 'version=2.0.0\nrelease=false\n');
 
   for (const [mode, pattern] of [
-    ['500', /无法确认 @yefengr\/pi-deck@2\.0\.0 的 npm 状态（HTTP 500）/],
+    ['500', /无法确认 @yefengr\/pi-air@2\.0\.0 的 npm 状态（HTTP 500）/],
     ['network', /查询 npm registry 失败/],
   ]) {
     const failed = f.run('scripts/host-github-release.sh', ['decide', 'workflow_dispatch'], { MOCK_REGISTRY: mode });
@@ -286,12 +286,12 @@ test('dry run packs, smokes and reports the tarball without uploading', (t) => {
   assert.equal(result.status, 0, result.output);
   const packCalls = callsOf(result.calls, 'pnpm');
   assert.deepEqual(packCalls.map(({ filter, args }) => [filter, args[0]]), [
-    ['@pi-deck/protocol', 'build'],
-    ['@pi-deck/relay', 'build'],
-    ['@yefengr/pi-deck', 'typecheck'],
-    ['@yefengr/pi-deck', 'build'],
-    ['@yefengr/pi-deck', 'test'],
-    ['@yefengr/pi-deck', 'pack'],
+    ['@pi-air/protocol', 'build'],
+    ['@pi-air/relay', 'build'],
+    ['@yefengr/pi-air', 'typecheck'],
+    ['@yefengr/pi-air', 'build'],
+    ['@yefengr/pi-air', 'test'],
+    ['@yefengr/pi-air', 'pack'],
   ]);
   for (const call of packCalls) assert.equal(call.tokenSet, false, 'NPM_TOKEN must not reach the build');
   const pack = packCalls.at(-1);
@@ -301,14 +301,14 @@ test('dry run packs, smokes and reports the tarball without uploading', (t) => {
   assert.ok(smoke.bytes > 0);
   assert.equal(smoke.sha256, pack.archive.sha256);
   assert.deepEqual(smoke.args.slice(1), [pack.archive.path, '--prefetch']);
-  assert.match(result.output, /^package=@yefengr\/pi-deck$/m);
+  assert.match(result.output, /^package=@yefengr\/pi-air$/m);
   assert.match(result.output, /^version=2\.0\.0$/m);
-  assert.match(result.output, /^tarball=pi-deck-2\.0\.0\.tgz$/m);
+  assert.match(result.output, /^tarball=pi-air-2\.0\.0\.tgz$/m);
   assert.match(result.output, new RegExp(`^sha256=${smoke.sha256}$`, 'm'));
   assert.equal(result.output.includes(token), false);
   assert.deepEqual(packageCalls(result.calls), []);
   assert.equal(existsSync(dirname(pack.archive.path)), false, 'scratch directory must be cleaned after exit');
-  assert.deepEqual(readdirSync(f.tmp).filter((name) => name.startsWith('pi-deck-npm.')), []);
+  assert.deepEqual(readdirSync(f.tmp).filter((name) => name.startsWith('pi-air-npm.')), []);
 
   const plain = f.run('host/scripts/publish-npm.sh', ['--dry-run'], { SKIP_REGISTRY_CHECK: '1' });
   assert.equal(plain.status, 0, plain.output);
@@ -364,7 +364,7 @@ test('publish keeps the token behind a literal npmrc placeholder and cleans up',
   assert.equal(result.output.includes(token), false);
   assert.match(result.output, /^mode=npm stage publish$/m);
   assert.equal(existsSync(dirname(pack.archive.path)), false);
-  assert.deepEqual(readdirSync(f.tmp).filter((name) => name.startsWith('pi-deck-npm.')), []);
+  assert.deepEqual(readdirSync(f.tmp).filter((name) => name.startsWith('pi-air-npm.')), []);
 
   const outputFile = join(f.root, 'gh-output');
   writeFileSync(outputFile, '');
@@ -447,7 +447,7 @@ test('finalize retries an npm 404, tags the verified commit and immediately crea
   assert.equal(f.revParse('refs/tags/host-v2.0.0^{commit}'), sha);
   assert.equal(f.remoteState().tags['refs/tags/host-v2.0.0'].commit, sha);
   const [create] = releaseCreates(created.calls);
-  assert.deepEqual(create.args.slice(0, 5), ['release', 'create', 'host-v2.0.0', '--repo', 'yefengr/pi-deck']);
+  assert.deepEqual(create.args.slice(0, 5), ['release', 'create', 'host-v2.0.0', '--repo', 'yefengr/pi-air']);
   assert.ok(create.args.includes('--verify-tag'));
   assert.ok(create.args.includes('--latest'));
   assert.deepEqual(f.remoteState().releases, ['host-v2.0.0']);
@@ -589,7 +589,7 @@ test('release waits for npm and refuses a published version without a remote tag
   const f = fixture(t);
   const waiting = f.run('scripts/host-github-release.sh', ['release'], { MOCK_REGISTRY: '404' });
   assert.equal(waiting.status, 0, waiting.output);
-  assert.match(waiting.output, /@yefengr\/pi-deck@2\.0\.0 尚未在 npm 上线，等待下次检查。/);
+  assert.match(waiting.output, /@yefengr\/pi-air@2\.0\.0 尚未在 npm 上线，等待下次检查。/);
   assert.deepEqual(callsOf(waiting.calls, 'gh'), []);
   assert.equal(callsOf(waiting.calls, 'curl').length, 1);
 
@@ -630,12 +630,12 @@ test('release is idempotent and creates a verified release for the current versi
   assert.equal(created.status, 0, created.output);
   const create = callsOf(created.calls, 'gh').find(({ args }) => args[0] === 'release');
   assert.ok(create);
-  assert.deepEqual(create.args.slice(0, 5), ['release', 'create', 'host-v2.0.0', '--repo', 'yefengr/pi-deck']);
+  assert.deepEqual(create.args.slice(0, 5), ['release', 'create', 'host-v2.0.0', '--repo', 'yefengr/pi-air']);
   assert.ok(create.args.includes('--verify-tag'));
   assert.ok(create.args.includes('--latest'));
   assert.equal(create.args.includes('--latest=false'), false);
-  assert.equal(create.args[create.args.indexOf('--title') + 1], 'Pi Deck Host 2.0.0');
-  assert.equal(create.args[create.args.indexOf('--notes') + 1], 'npm: https://www.npmjs.com/package/@yefengr/pi-deck/v/2.0.0');
+  assert.equal(create.args[create.args.indexOf('--title') + 1], 'Pi Air Host 2.0.0');
+  assert.equal(create.args[create.args.indexOf('--notes') + 1], 'npm: https://www.npmjs.com/package/@yefengr/pi-air/v/2.0.0');
 
   for (const [mode, pattern] of [
     ['500', /无法确认 host-v2\.0\.0 的 GitHub Release 状态（HTTP 500）/],
@@ -667,8 +667,8 @@ test('release of an older version is created without the latest marker', (t) => 
   assert.ok(create);
   assert.ok(create.args.includes('--latest=false'));
   assert.equal(create.args.includes('--latest'), false);
-  assert.equal(create.args[create.args.indexOf('--title') + 1], 'Pi Deck Host 1.0.0');
-  assert.equal(create.args[create.args.indexOf('--notes') + 1], 'npm: https://www.npmjs.com/package/@yefengr/pi-deck/v/1.0.0');
+  assert.equal(create.args[create.args.indexOf('--title') + 1], 'Pi Air Host 1.0.0');
+  assert.equal(create.args[create.args.indexOf('--notes') + 1], 'npm: https://www.npmjs.com/package/@yefengr/pi-air/v/1.0.0');
 
   const invalid = f.run('scripts/host-github-release.sh', ['release', '1.0'], { MOCK_REGISTRY: '200' });
   assert.equal(invalid.status, 1);

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { pinMechanismMotion, unpinMechanismMotion } from "@/test/browser/motion";
 import { cdp, page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { MessageList } from "./message-list";
 

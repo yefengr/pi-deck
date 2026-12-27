@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
-import { FILE_CHUNK_BYTES, FILE_MAX_BYTES } from '@pi-deck/protocol/session';
+import { FILE_CHUNK_BYTES, FILE_MAX_BYTES } from '@pi-air/protocol/session';
 import { FileReaderRuntime } from '../dist/worker/files/reader.js';
 import { FileAccessError } from '../dist/worker/files/safe-open.js';
 
@@ -14,7 +14,7 @@ const reference = { event_id: 'message', block_index: 2, offset: 12 };
 const openReference = { type: 'file_reference_open', id: 'open', reference };
 
 async function fixture(t, { resolve = (sourcePath) => ({ sourcePath }), isCurrent = () => true, recheck = async () => {} } = {}) {
-  const directory = await mkdtemp(join(await realpath(tmpdir()), 'pi-deck-file-reference-'));
+  const directory = await mkdtemp(join(await realpath(tmpdir()), 'pi-air-file-reference-'));
   const file = join(directory, '说明.txt');
   const seen = [];
   const reader = new FileReaderRuntime({

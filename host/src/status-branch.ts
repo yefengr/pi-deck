@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { SESSION_STATUS_BRANCH_CHARS } from '@pi-deck/protocol/session';
+import { SESSION_STATUS_BRANCH_CHARS } from '@pi-air/protocol/session';
 
 const execFileAsync = promisify(execFile);
 const STATUS_GIT_TIMEOUT_MS = 1_000;

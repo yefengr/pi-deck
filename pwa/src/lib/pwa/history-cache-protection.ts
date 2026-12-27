@@ -1,4 +1,4 @@
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 import type { PendingOperation } from "../control/operation-ledger";
 import { makePwaDeviceId, makePwaEndpointId } from "./db";
 import { readStoredDrafts } from "./draft-storage";

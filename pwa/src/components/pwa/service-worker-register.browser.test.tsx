@@ -35,7 +35,7 @@ type FakeServiceWorkerContainer = {
   register: ReturnType<typeof vi.fn>;
 };
 
-const DEV_SW_CLEANUP_KEY = "pi-deck-dev-sw-cleanup-v1";
+const DEV_SW_CLEANUP_KEY = "pi-air-dev-sw-cleanup-v1";
 const navigatorPrototype = Object.getPrototypeOf(navigator);
 const originalServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
 const originalPrototypeServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(navigatorPrototype, "serviceWorker");
@@ -178,7 +178,7 @@ productionTest("registers the production service worker at the app scope and rep
   const screen = await renderPwa(<ServiceWorkerRegister />);
 
   try {
-    await expect.element(screen.getByText("Pi Deck update ready")).toBeVisible();
+    await expect.element(screen.getByText("Pi Air update ready")).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Refresh" })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Dismiss PWA notice" })).not.toBeInTheDocument();
     expect(register).toHaveBeenCalledTimes(1);
@@ -220,7 +220,7 @@ productionTest("only reports updatefound after installation when an existing con
     updateRegistration.waiting = updateWorker;
     updateWorker.state = "installed";
     updateWorker.dispatchEvent(new Event("statechange"));
-    await expect.element(updateScreen.getByText("Pi Deck update ready")).toBeVisible();
+    await expect.element(updateScreen.getByText("Pi Air update ready")).toBeVisible();
   } finally {
     await updateScreen.unmount();
   }

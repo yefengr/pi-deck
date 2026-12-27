@@ -15,7 +15,7 @@ export interface ViewportDiagnosticControl {
 }
 
 declare global {
-  interface Window { __PI_DECK_VIEWPORT__?: ViewportDiagnosticControl }
+  interface Window { __PI_AIR_VIEWPORT__?: ViewportDiagnosticControl }
 }
 
 /** 固定枚举与有限数字白名单；额外字段和运行态对象不能进入内存记录。 */
@@ -67,7 +67,7 @@ const control = Object.freeze({
 });
 
 export function installViewportDiagnostics(): () => void {
-  window.__PI_DECK_VIEWPORT__ = control;
+  window.__PI_AIR_VIEWPORT__ = control;
   return () => { viewportDiagnosticCapture.terminate(); diagnostics.disable(); };
 }
 export function viewportDiagnosticsEnabled(): boolean { return diagnostics.isEnabled() || viewportDiagnosticCapture.pending(); }

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { StreamDisplayBuffer } from "./stream-display-buffer";
 import { STRUCTURE_BULK_LIMIT, STRUCTURE_GAP_MS, STRUCTURE_MAX_LAG_MS } from "./stream-structure-gate";
-import type { TimelineEvent, TimelinePartial } from "../pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "../pi-air/protocol-v2/schema";
 import type { TimelinePartialView, TimelinePending, TimelineViewItem } from "./timeline-runtime";
 import { projectTimeline } from "./timeline-presentation";
 

@@ -8,7 +8,7 @@ import { FLIP_KEY_ATTRIBUTE, useFlipLayout } from "./use-flip-layout";
 import { COMPOSER_COLUMN_SELECTOR, composerHintLayer, composerViewportBounds } from "./composer-inline-panel";
 import { ComposerQueueLayerContext } from "./composer-queue-layer";
 import { ArrowUp, CircleAlert, Clock, LoaderCircle, Paperclip, Pencil, X } from "lucide-react";
-import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
+import type { AttachmentDescriptor } from "@pi-air/protocol/session";
 import { LaunchAttachmentTiles } from "./composer-attachment-tiles";
 import type { UploadPresentation } from "./user-message";
 import type { QueuedRestoreView } from "./use-queued-restore";

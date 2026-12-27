@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decodeServerFrameV2, encodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeServerFrameV2 } from '@pi-air/protocol/session';
 import { readSessionStatus } from '../dist/worker/timeline/session-status-data.js';
 import { DISCARD_STATUS, SessionStatusService } from '../dist/worker/timeline/session-status-service.js';
 

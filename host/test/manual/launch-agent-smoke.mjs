@@ -6,7 +6,7 @@ import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { Client, control, eventually, fixture, subscribe } from '../fixture.mjs';
-import { pairAndTalk } from './deck-smoke.mjs';
+import { pairAndTalk } from './air-smoke.mjs';
 
 const expectedPath = '/bin:/usr/bin:/usr/sbin:/sbin';
 const listeningEvent = '{"event":"host_listening"}';
@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 export default (pi) => {
   pi.on('session_start', () => {
     writeFileSync(join(process.env.PI_CODING_AGENT_DIR, 'worker-check.json'), JSON.stringify({ pid: process.pid,
-      controlledPath: process.env.PATH === ${JSON.stringify(expectedPath)}, isolatedHome: homedir() === process.env.PI_DECK_DATA_ROOT,
+      controlledPath: process.env.PATH === ${JSON.stringify(expectedPath)}, isolatedHome: homedir() === process.env.PI_AIR_DATA_ROOT,
     }), { mode: 0o600 });
   });
   pi.on('session_shutdown', async () => {
@@ -52,8 +52,8 @@ test('macOS GUI LaunchAgent lifecycle, identity and Owner re-authentication', { 
   const { uid, homedir } = userInfo();
   const domain = `gui/${uid}`;
   assert.equal(spawnSync('/bin/launchctl', ['print', domain], { stdio: 'ignore' }).status, 0, 'GUI domain must be available');
-  const f = await fixture(t, { extension, bin: process.env.DECK_SMOKE_BIN });
-  const label = `com.pi-deck.host.test-${randomUUID().slice(0, 12)}`;
+  const f = await fixture(t, { extension, bin: process.env.AIR_SMOKE_BIN });
+  const label = `com.pi-air.host.test-${randomUUID().slice(0, 12)}`;
   const target = `${domain}/${label}`;
   const plist = join(homedir, 'Library', 'LaunchAgents', `${label}.plist`);
   const options = ['--label', label, '--data-dir', f.root, '--agent-dir', f.agentDir];

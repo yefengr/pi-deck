@@ -2,16 +2,16 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { worktreeIdSchema } from '@pi-deck/protocol/control';
+import { worktreeIdSchema } from '@pi-air/protocol/control';
 import { OWNERSHIP_MARKER_FILENAME, parseWorktreePorcelain } from '@yefengr/pi-worktree/core';
-import { DeckError, type Project, type Workspace } from './store-types.js';
+import { AirError, type Project, type Workspace } from './store-types.js';
 import { gitEnvironment } from './worktree-git-runner.js';
 
 const GIT_TIMEOUT_MS = 1000;
 const MAX_GIT_BYTES = 512 * 1024;
 const MAX_MARKER_BYTES = 4096;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const unavailable = () => new DeckError('worktree_unavailable');
+const unavailable = () => new AirError('worktree_unavailable');
 
 export function checkProjectDirectory(project: Project): void {
   const stat = lstatSync(project.cwd, { bigint: true });

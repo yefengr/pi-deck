@@ -86,12 +86,12 @@ test.each([false, true])("dismissing an update toast restores a safe desktop tar
   try {
     expect(document.activeElement).toBe(document.body);
     const onDismiss = vi.fn();
-    controller.showUpdate("Pi Deck update ready", { label: "Refresh", onClick: vi.fn() }, onDismiss);
+    controller.showUpdate("Pi Air update ready", { label: "Refresh", onClick: vi.fn() }, onDismiss);
     const close = screen.getByRole("button", { name: "Dismiss operation notification" });
     await expect.element(close).toBeVisible();
     close.element().focus();
     await userEvent.keyboard("{Enter}");
-    await expect.element(screen.getByText("Pi Deck update ready")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Pi Air update ready")).not.toBeInTheDocument();
     expect(onDismiss).toHaveBeenCalledOnce();
     await expect.element(screen.getByRole("button", { name: collapsed ? "Toggle sidebar" : "Open settings" })).toHaveFocus();
   } finally {

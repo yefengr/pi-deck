@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
-import type { WireModel } from "@/lib/pi-deck/types";
+import type { WireModel } from "@/lib/pi-air/types";
 import { ComposerInlinePanel } from "./composer-inline-panel";
 import { ComposerPanelItem } from "./composer-menu-state";
 import { MessageComposer } from "./message-composer";

@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { beforeEach, expect, test } from "vitest";
 import { page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
 import { isQueuedMessage } from "@/lib/pwa/queued-message-display";
 import { StreamDisplayBuffer } from "@/lib/pwa/stream-display-buffer";
 import type { TimelinePending, TimelineViewItem } from "@/lib/pwa/timeline-runtime";

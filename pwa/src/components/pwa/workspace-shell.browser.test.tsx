@@ -15,7 +15,7 @@ import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
 
 const navigation: WorkspaceNavigationProps = {
   devices: [{ id: "computer", deviceId: "computer-key", nickname: "MacBook Pro", relayUrl: "https://relay.example.test", pairedAt: "2026-01-01" }],
-  endpoints: [{ id: "pi", deviceId: "computer-key", endpointId: "pi", runtimeInstanceId: "runtime", name: "pi-deck", cwd: "/workspace/pi-deck", online: true, updatedAt: 1 }],
+  endpoints: [{ id: "pi", deviceId: "computer-key", endpointId: "pi", runtimeInstanceId: "runtime", name: "pi-air", cwd: "/workspace/pi-air", online: true, updatedAt: 1 }],
   history: [{ id: "saved", deviceId: "computer-key", endpointId: "old", sessionId: "saved", leafId: "saved", startedAt: 1, updatedAt: 2, eventCount: 8, preview: "**Saved** [conversation](https://example.test)" }],
   activeDeviceId: "computer", activeEndpointId: "pi", selectedHistoryId: null, snapshotReady: true,
   pairingPresence: { computer: { status: "online", onlineEndpoints: 1, totalEndpoints: 1 } },
@@ -29,7 +29,7 @@ function ShellHarness({ composer = false }: { composer?: boolean }) {
   const [draft, setDraft] = useState("");
   const { route, openSettings, closeSettings } = useSettingsRoute();
   const viewport = useTimelineViewport(items);
-  return <PwaAppShell runtimeNotice={null}><PwaWorkspaceLayout navigation={navigation} titleBar={{ title: "pi-deck", prefix: "pi-deck", showTitle: true }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => <button onClick={closeSettings}>Return to workspace</button>} overlays={null} closeBackgroundOverlay={(close) => close()}>
+  return <PwaAppShell runtimeNotice={null}><PwaWorkspaceLayout navigation={navigation} titleBar={{ title: "pi-air", prefix: "pi-air", showTitle: true }} toast={null} settingsRoute={route} onOpenSettings={openSettings} onSettingsBack={closeSettings} renderSettings={() => <button onClick={closeSettings}>Return to workspace</button>} overlays={null} closeBackgroundOverlay={(close) => close()}>
     <MessageList items={items} hasEarlier={false} listRef={viewport.messageListRef} bottomSentinelRef={viewport.bottomSentinelRef} onScroll={viewport.handleScroll} isLive />
     <textarea aria-label="Draft" value={draft} onChange={(event) => setDraft(event.currentTarget.value)} />
     {composer ? <ReadOnlyComposer notice="Read-only history" modelName="test-model" thinking="medium" /> : null}
@@ -38,14 +38,14 @@ function ShellHarness({ composer = false }: { composer?: boolean }) {
 const mount = (options: { composer?: boolean } = {}) => render(<PwaUiProvider><ShellHarness {...options} /></PwaUiProvider>);
 
 beforeEach(async () => {
-  localStorage.removeItem("pi-deck-sidebar-collapsed");
-  localStorage.removeItem("pi-deck-sidebar-width");
+  localStorage.removeItem("pi-air-sidebar-collapsed");
+  localStorage.removeItem("pi-air-sidebar-width");
   await page.viewport(1280, 900);
 });
 
 afterEach(async () => {
   await cleanup();
-  localStorage.removeItem("pi-deck-sidebar-width");
+  localStorage.removeItem("pi-air-sidebar-width");
   localStorage.removeItem(APPEARANCE_STORAGE_KEY);
   for (const name of ["top", "bottom", "left", "right"]) document.documentElement.style.removeProperty(`--pwa-safe-${name}`);
   delete document.documentElement.dataset.pwaTextSize;
@@ -158,7 +158,7 @@ test("moves the toggle from the sidebar brand row to the title bar start, preser
   expect(draft.element()).toBe(draftNode);
   await expect.element(draft).toHaveValue("Unsent draft");
   await expect.element(draft).toHaveFocus();
-  await expect.poll(() => localStorage.getItem("pi-deck-sidebar-collapsed")).toBe("true");
+  await expect.poll(() => localStorage.getItem("pi-air-sidebar-collapsed")).toBe("true");
   await page.screenshot({ path: "../../../.vitest/screenshots/workspace-desktop-collapsed.png" });
   await screen.unmount();
 
@@ -253,7 +253,7 @@ test("moves the session title in one direction while the sidebar collapses and e
 });
 
 test("keeps mobile navigation independent from desktop preference and shows both lists", async () => {
-  localStorage.setItem("pi-deck-sidebar-collapsed", "true");
+  localStorage.setItem("pi-air-sidebar-collapsed", "true");
   await page.viewport(390, 844);
   const screen = await mount();
   const trigger = screen.getByRole("button", { name: "Open navigation" });

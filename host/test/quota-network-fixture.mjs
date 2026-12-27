@@ -44,7 +44,7 @@ if (process.env.W15_QUOTA_TEST_GUARD === '1') {
 }
 
 export async function tempHome(t) {
-  const home = await mkdtemp(join(await realpath(tmpdir()), 'deck-quota-'));
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'air-quota-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   return home;
 }
@@ -56,7 +56,7 @@ export async function certificate(home) {
   const env = { PATH: process.env.PATH, HOME: home, OPENSSL_CONF: '/dev/null' };
   const run = (args) => exec('openssl', args, { cwd: home, env });
   await writeFile(join(home, 'ca.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n');
-  await run(['req', '-config', 'ca.cnf', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', 'ca-key.pem', '-out', ca, '-subj', '/CN=Pi Deck quota fixture CA']);
+  await run(['req', '-config', 'ca.cnf', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', 'ca-key.pem', '-out', ca, '-subj', '/CN=Pi Air quota fixture CA']);
   await run(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', 'tls.csr', '-subj', `/CN=${QUOTA_HOST}`]);
   await writeFile(join(home, 'extensions.cnf'), [
     'basicConstraints=critical,CA:FALSE', 'keyUsage=critical,digitalSignature,keyEncipherment', 'extendedKeyUsage=serverAuth',

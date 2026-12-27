@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ATTACHMENT_PREVIEW_MAX_BYTES, ATTACHMENT_PREVIEW_MAX_DIMENSION, attachmentPreviewSchema } from "@pi-deck/protocol/session";
+import { ATTACHMENT_PREVIEW_MAX_BYTES, ATTACHMENT_PREVIEW_MAX_DIMENSION, attachmentPreviewSchema } from "@pi-air/protocol/session";
 import { prepareAttachmentFile } from "./attachment-upload-prepare";
 
 describe("attachment file preparation", () => {

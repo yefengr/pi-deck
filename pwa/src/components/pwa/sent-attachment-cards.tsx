@@ -4,7 +4,7 @@ import { Download, X } from "lucide-react";
 import { videoHint } from "@/lib/pwa/video-preview";
 import { VideoCover } from "./video-cover";
 import { useReaderTrigger } from "./reader-layout";
-import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
+import type { AttachmentDescriptor } from "@pi-air/protocol/session";
 import { useI18n, type Messages } from "@/lib/i18n";
 import { fileSaveName } from "@/lib/pwa/file-preview";
 import { attachmentFile, fileKey } from "@/lib/pwa/file-source";

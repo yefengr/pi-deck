@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { page } from "vitest/browser";
-import { ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
+import { ATTACHMENT_METADATA_TYPE } from "@pi-air/protocol/session";
 import { PublishedFilesProvider, type PublishedFilesView } from "@/components/pwa/published-files-context";
 import { prepareAttachmentFile } from "@/lib/pwa/attachment-upload-prepare";
 import portrait from "@/test/fixtures/180x320.mp4?url";

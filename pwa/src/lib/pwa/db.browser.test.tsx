@@ -45,7 +45,7 @@ test("creates stable device and endpoint keys without room aliases", () => {
 });
 
 test("upgrading v13 indexes existing attachment records in place and preserves pairing and session summaries", async () => {
-  const name = `pi-deck-v13-upgrade-${Date.now()}`;
+  const name = `pi-air-v13-upgrade-${Date.now()}`;
   const legacy = new Dexie(name);
   legacy.version(13).stores({
     events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+endpointId+sessionId+eventSeq], [deviceId+endpointId+sessionId+timestamp+eventId], [deviceId+endpointId+sessionId+hasPreview+timestamp+eventId], [deviceId+timestamp], timestamp, eventId",
@@ -73,7 +73,7 @@ test("upgrading v13 indexes existing attachment records in place and preserves p
 });
 
 test("v16 adds original file stores without changing v15 pairing, history or cache guards", async () => {
-  const name = `pi-deck-v15-upgrade-${Date.now()}`;
+  const name = `pi-air-v15-upgrade-${Date.now()}`;
   const legacy = new Dexie(name);
   legacy.version(15).stores({
     devices: "id, deviceId, relayUrl, pairedAt",
@@ -105,7 +105,7 @@ test("v16 adds original file stores without changing v15 pairing, history or cac
 });
 
 test("v17 清除 v16 错误原文和无来源预览，保留正式事件、普通预览、首条用户消息与配对", async () => {
-  const name = `pi-deck-v16-upgrade-${crypto.randomUUID()}`;
+  const name = `pi-air-v16-upgrade-${crypto.randomUUID()}`;
   const legacy = new Dexie(name);
   legacy.version(16).stores({
     identities: "id, publicKey", devices: "id, deviceId, relayUrl, pairedAt",
@@ -175,7 +175,7 @@ test("v17 清除 v16 错误原文和无来源预览，保留正式事件、普�
 });
 
 test("upgrades v7 timeline records with the v8 device indexes intact", async () => {
-  const databaseName = `pi-deck-v7-upgrade-${Date.now()}`;
+  const databaseName = `pi-air-v7-upgrade-${Date.now()}`;
   const legacy = new Dexie(databaseName);
   legacy.version(7).stores({
     identities: "id, publicKey",
@@ -212,7 +212,7 @@ test("upgrades v7 timeline records with the v8 device indexes intact", async () 
 });
 
 test("upgrades v10 events with sequence and summary indexes", async () => {
-  const databaseName = `pi-deck-v10-upgrade-${Date.now()}`;
+  const databaseName = `pi-air-v10-upgrade-${Date.now()}`;
   const legacy = new Dexie(databaseName);
   legacy.version(10).stores({
     events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+timestamp], timestamp, eventId",
@@ -275,7 +275,7 @@ test("upgrades v10 events with sequence and summary indexes", async () => {
 });
 
 test("rejects conflicting v10 projections without deleting the legacy data", async () => {
-  const databaseName = `pi-deck-v10-conflict-upgrade-${Date.now()}`;
+  const databaseName = `pi-air-v10-conflict-upgrade-${Date.now()}`;
   const schema = {
     events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+timestamp], timestamp, eventId",
     sessions: "id, deviceId, updatedAt",
@@ -339,7 +339,7 @@ test("rejects conflicting v10 projections without deleting the legacy data", asy
 });
 
 test("clears a stale preview when v11 migration has no previewable event", async () => {
-  const databaseName = `pi-deck-v10-preview-upgrade-${Date.now()}`;
+  const databaseName = `pi-air-v10-preview-upgrade-${Date.now()}`;
   const legacy = new Dexie(databaseName);
   legacy.version(10).stores({
     events: "id, deviceId, [deviceId+endpointId+sessionId], [deviceId+timestamp], timestamp, eventId",

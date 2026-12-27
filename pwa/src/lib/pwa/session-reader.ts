@@ -1,6 +1,6 @@
-import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
+import type { ProjectSummary, SlotSummary } from "@pi-air/protocol/control";
 import { ControlClient, ControlClientError, ControlResponseError, type ControlTransport } from "../control/control-client";
-import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import { getPwaDatabase } from "./db";
 import { emptyProgress, readError, readSelectedSlot, readSlotRange, supplementFirst, withKnownCreation } from "./session-reader-slots";
 import type { UnifiedSession } from "./unified-sessions";

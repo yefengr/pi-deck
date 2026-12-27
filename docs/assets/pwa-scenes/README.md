@@ -1,4 +1,4 @@
-# Pi Deck PWA 界面截图
+# Pi Air PWA 界面截图
 
 <!-- 由 pwa/scripts/sync-pwa-scenes.mjs 根据 scene-manifest.ts 生成，请勿手工编辑。 -->
 

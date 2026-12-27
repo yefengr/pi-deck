@@ -23,7 +23,7 @@ const history: TimelineSessionSummary[] = Array.from({ length: 20 }, (_, index) 
 
 const navigation: WorkspaceNavigationProps = {
   devices: [{ id: "device:main", deviceId: "device-key", nickname: "MacBook Pro", relayUrl: "https://relay.example.test", pairedAt: "2026-01-01" }],
-  endpoints: [{ id: "endpoint", deviceId: "device-key", endpointId: "pi", runtimeInstanceId: "runtime", name: "Pi Deck", cwd: "/workspace/pi-deck", online: true, updatedAt: 1 }],
+  endpoints: [{ id: "endpoint", deviceId: "device-key", endpointId: "pi", runtimeInstanceId: "runtime", name: "Pi Air", cwd: "/workspace/pi-air", online: true, updatedAt: 1 }],
   history,
   activeDeviceId: "device:main",
   activeEndpointId: "pi",

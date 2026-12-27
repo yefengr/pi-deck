@@ -1,6 +1,6 @@
 import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { LaunchDirectory } from './project-launch-files.js';
-import { DeckError, type Project, type Store } from './store.js';
+import { AirError, type Project, type Store } from './store.js';
 import { readDirectoryIdentity } from './supervisor-paths.js';
 
 export type ProjectLaunchBinding = Readonly<{
@@ -88,12 +88,12 @@ export class ProjectLaunchBindings {
     const project = this.store.state.projects.find((item) => item.project_id === projectId);
     const binding = this.bindings.get(projectId);
     if (!project || !binding || (expected && expected !== binding) || registration(project) !== binding.registration) {
-      throw new DeckError('project_unavailable');
+      throw new AirError('project_unavailable');
     }
     const directory = LaunchDirectory.open(binding.canonicalPath);
     if (directory.path !== binding.canonicalPath || directory.identity.dev !== binding.dev || directory.identity.ino !== binding.ino) {
       directory.close();
-      throw new DeckError('project_unavailable');
+      throw new AirError('project_unavailable');
     }
     return { binding, directory };
   }

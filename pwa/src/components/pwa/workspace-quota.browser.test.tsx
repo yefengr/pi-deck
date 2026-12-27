@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "vitest-browser-react";
-import type { ProviderQuota } from "@pi-deck/protocol/control";
+import type { ProviderQuota } from "@pi-air/protocol/control";
 import type { QuotaChange, QuotaSnapshot } from "@/lib/pwa/display-snapshot";
 import { ControlResponseError } from "@/lib/control/control-client";
 import { PwaUiProvider } from "./pwa-ui-provider";

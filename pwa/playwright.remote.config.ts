@@ -31,7 +31,7 @@ export default defineConfig({
     trace: "off",
     screenshot: "off",
     launchOptions: {
-      args: ["--host-resolver-rules=MAP pi-deck-relay.example.test ~NOTFOUND, MAP relay-pi.example.test ~NOTFOUND"],
+      args: ["--host-resolver-rules=MAP pi-air-relay.example.test ~NOTFOUND, MAP relay-pi.example.test ~NOTFOUND"],
     },
   },
   projects: [

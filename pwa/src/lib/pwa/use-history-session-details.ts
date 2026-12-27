@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
 import { getPwaDatabase, makePwaDeviceId, type PwaEndpointRecord } from "./db";
 import type { TimelineRuntime, TimelineScope } from "./timeline-runtime";
 import { makeTimelineScopeId, saveTimelineSessionName, type TimelineScope as PersistedTimelineScope } from "./timeline-store";

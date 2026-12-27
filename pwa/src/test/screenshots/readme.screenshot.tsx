@@ -11,16 +11,16 @@ import { PwaApp } from "@/components/pwa/pwa-app";
 import { CONNECTION_HINT_TIMING } from "@/lib/pwa/connection-hint";
 import { setLanguagePreference } from "@/lib/i18n";
 import { APPEARANCE_STORAGE_KEY } from "@/lib/ui/appearance";
-import { generateOwnerKeyPair } from "@/lib/pi-deck/crypto";
-import type { ClientFrame } from "@/lib/pi-deck/protocol-v2";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import { generateOwnerKeyPair } from "@/lib/pi-air/crypto";
+import type { ClientFrame } from "@/lib/pi-air/protocol-v2";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { makePwaDeviceId, makePwaEndpointId, openPwaDatabase } from "@/lib/pwa/db";
 import { toStoredKey } from "@/lib/pwa/runtime";
 import { mergeTimelineEvents } from "@/lib/pwa/timeline-store";
 
 const fixtureMetadata = document.createElement("meta");
-fixtureMetadata.name = "pi-deck-default-relay-url";
-fixtureMetadata.content = "https://pi-deck-relay.example.test";
+fixtureMetadata.name = "pi-air-default-relay-url";
+fixtureMetadata.content = "https://pi-air-relay.example.test";
 beforeEach(() => { document.head.append(fixtureMetadata); });
 afterEach(() => { fixtureMetadata.remove(); });
 
@@ -51,7 +51,7 @@ type Relay = { state: string; emitControl: (frame: unknown) => void };
 type Channel = { channelId: string; frames: ClientFrame[]; emit: (frame: unknown) => void };
 const harness = vi.hoisted(() => ({ relays: [] as Relay[], channels: [] as Channel[] }));
 
-vi.mock("@/lib/pi-deck/relay-client", () => ({
+vi.mock("@/lib/pi-air/relay-client", () => ({
   RelayClient: class {
     state = "idle";
     private readonly stateListeners: Array<(state: string) => void> = [];
@@ -71,7 +71,7 @@ vi.mock("@/lib/pi-deck/relay-client", () => ({
   },
 }));
 
-vi.mock("@/lib/pi-deck/peer-channel", () => ({
+vi.mock("@/lib/pi-air/peer-channel", () => ({
   PeerChannel: class {
     readonly channelId: string;
     readonly frames: ClientFrame[] = [];
@@ -170,7 +170,7 @@ async function seed(lang: Lang, appearance: Appearance) {
   const identity = await generateOwnerKeyPair();
   await Promise.all([
     db.identities.put({ id: "owner", publicKey: toStoredKey(identity.publicKey), secretKey: toStoredKey(identity.privateKey), createdAt: Date.now() }),
-    db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, relayUrl: "https://pi-deck-relay.example.test", pairedAt: "2026-09-20T08:00:00.000Z", hostname: "MacBook Pro" }),
+    db.devices.put({ id: makePwaDeviceId(DEVICE), deviceId: DEVICE, relayUrl: "https://pi-air-relay.example.test", pairedAt: "2026-09-20T08:00:00.000Z", hostname: "MacBook Pro" }),
     db.endpoints.put({ id: makePwaEndpointId(DEVICE, SHOP), deviceId: DEVICE, endpointId: SHOP, runtimeInstanceId: "runtime-shop", cwd: "/Users/demo/code/shop-web", updatedAt: Date.now() }),
     db.settings.put({ key: `active_endpoint:${makePwaDeviceId(DEVICE)}`, value: SHOP }),
   ]);

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-air/protocol/session';
 import { Store } from '../dist/daemon/store.js';
 import { Supervisor } from '../dist/daemon/supervisor.js';
 import { WORKER_IDLE_MS } from '../dist/daemon/worker-idle.js';
@@ -32,7 +32,7 @@ async function world(t, fixtureExtension = extension, supervisorOptions = {}) {
   const errors = [];
   const options = {
     agentDir: f.agentDir,
-    env: { ...f.world, PI_DECK_DATA_ROOT: f.root, PI_DECK_ATTACHMENT_ROOT: join(f.root, 'attachments') },
+    env: { ...f.world, PI_AIR_DATA_ROOT: f.root, PI_AIR_ATTACHMENT_ROOT: join(f.root, 'attachments') },
     idleClock: { now: () => now, after(ms, fire) { deadlines.set(fire, now + ms); return () => deadlines.delete(fire); } },
     onEndpoint() {}, onError(reason) { errors.push(reason); },
     onSessionPush: async (_slot, _runtime, _owner, ct) => { pushed.push(decodeServerFrameV2(Buffer.from(ct, 'base64'))); return true; },

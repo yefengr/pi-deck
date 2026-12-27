@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import WebSocket from 'ws';
-import { decodeOuter, encodeOuter } from '@pi-deck/protocol/outer';
+import { decodeOuter, encodeOuter } from '@pi-air/protocol/outer';
 
 export function identity() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');

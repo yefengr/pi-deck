@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import type { HistoryReadBudget } from "./history-read-budget";
 import type { TimelineEarlierSource } from "@/lib/pwa/timeline-local-pager";
 

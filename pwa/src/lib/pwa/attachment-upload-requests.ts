@@ -1,4 +1,4 @@
-import { clientFrameSchema, serverFrameSchema, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
+import { clientFrameSchema, serverFrameSchema, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
 import { AttachmentUploadError, type SendAttachmentFrame, type UploadResponse } from "./attachment-upload-types";
 
 type RequestFrame = Extract<ClientFrame, { type: `attachment_${string}` }>;

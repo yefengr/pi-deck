@@ -1,11 +1,11 @@
-import { projectModelChoiceSchema, providerSelectionSchema } from '@pi-deck/protocol/control';
+import { projectModelChoiceSchema, providerSelectionSchema } from '@pi-air/protocol/control';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { parentPort, workerData } from 'node:worker_threads';
 import { z } from 'zod';
 import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
-import { displayNameSchema, identitySchema } from '@pi-deck/protocol/outer';
-import { encodeServerFrameV2, type ServerFrame } from '@pi-deck/protocol/session';
+import { displayNameSchema, identitySchema } from '@pi-air/protocol/outer';
+import { encodeServerFrameV2, type ServerFrame } from '@pi-air/protocol/session';
 import { delegationSchema, idleLockSchema, idleReleaseSchema, resourceSnapshotRequestSchema, SESSION_BYTES, worktreeTaskSchema,
   type ParentMessage, type WorkerMessage } from '../daemon/supervisor-ipc.js';
 import { idleSnapshot, pristineLeaf, SessionIdle, sessionWork } from './session-idle.js';
@@ -71,7 +71,7 @@ class Worker {
   private readonly stoppingSignal = new AbortController();
   // 固定由 Host 配置的值，不在工具执行时重新读取可能被扩展改写的环境。
   private readonly publicationPath = process.env.PATH;
-  private readonly publicationDataRoot = process.env.PI_DECK_DATA_ROOT;
+  private readonly publicationDataRoot = process.env.PI_AIR_DATA_ROOT;
   private turn?: { id: string; owner: string; finishPermit?: (allowed: boolean) => void; outputClosed: boolean };
   private delegationId?: string;
   private acceptingDelegation = false;
@@ -310,8 +310,8 @@ class Worker {
   }
   private async rebindConversation(session: AgentSession): Promise<void> {
     const previous = this.conversation;
-    const next = new WorkerConversation(session, process.env.PI_DECK_ATTACHMENT_ROOT,
-      (owner, frame) => this.pushes.output(owner, frame), process.env.PI_DECK_DATA_ROOT,
+    const next = new WorkerConversation(session, process.env.PI_AIR_ATTACHMENT_ROOT,
+      (owner, frame) => this.pushes.output(owner, frame), process.env.PI_AIR_DATA_ROOT,
       (owner, execute) => this.runTurn(owner, execute), (sessionId, name) => this.projectSessionName(sessionId, name),
       () => this.idle?.changed(),
       (sessionId) => { void this.send({ type: 'resource_branch_changed', sessionId }); });

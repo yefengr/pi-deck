@@ -1,5 +1,5 @@
-import { providerBindingSchema } from '@pi-deck/protocol/control';
-import { sessionStatusSchema } from '@pi-deck/protocol/session';
+import { providerBindingSchema } from '@pi-air/protocol/control';
+import { sessionStatusSchema } from '@pi-air/protocol/session';
 import { liveQuery } from 'dexie';
 import { useEffect, useMemo, useState } from 'react';
 import { getPwaDatabase, makePwaDeviceId, type PwaTimelineSessionRecord } from './db';

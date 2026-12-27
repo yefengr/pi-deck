@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { projectLaunchSchema, providerSelectionSchema, launchWireCommandSchema, launchWireModelSchema, MAX_LAUNCH_COMMANDS } from '@pi-deck/protocol/control';
-import { thinkingLevelSchema } from '@pi-deck/protocol/session';
+import { projectLaunchSchema, providerSelectionSchema, launchWireCommandSchema, launchWireModelSchema, MAX_LAUNCH_COMMANDS } from '@pi-air/protocol/control';
+import { thinkingLevelSchema } from '@pi-air/protocol/session';
 
 export const LAUNCH_INSPECT_ARG = '--launch-inspect';
 const path = z.string().min(1).max(4096);

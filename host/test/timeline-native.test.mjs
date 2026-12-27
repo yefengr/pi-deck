@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { TIMELINE_MARKER_NAME } from '../dist/worker/timeline/marker.js';
 import { TimelineRuntime } from '../dist/worker/timeline/runtime.js';
 import { systemTimelineEvent } from '../dist/worker/timeline/system_event.js';
@@ -259,7 +259,7 @@ test('第三方 user、assistant 和 run_end 标记不劫持对话 ID 或产生�
 });
 
 test('模型设置不改变助手与工具结果的 marker、过程组及工具引用', async (t) => {
-  const scratch = await mkdtemp(join(tmpdir(), 'deck-native-model-timeline-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'air-native-model-timeline-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const manager = SessionManager.create(scratch, scratch);
   const partials = [];
@@ -328,7 +328,7 @@ test('系统事件不投影旧前缀的附件元信息、附件绑定或发布�
 });
 
 test('Skill 展开的开始和原生历史共享安全投影，不改变原生消息内容', async (t) => {
-  const scratch = await mkdtemp(join(tmpdir(), 'deck-native-skills-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'air-native-skills-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const sessions = join(scratch, 'sessions');
   await mkdir(sessions);
@@ -406,7 +406,7 @@ test('正式引用须同时有本次技能关联、无歧义展开和有效 PWA 
 });
 
 test('同一原生文件保留分支、压缩、附件和可信发布的正式序号', async (t) => {
-  const scratch = await mkdtemp(join(tmpdir(), 'deck-native-history-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'air-native-history-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const workspace = join(scratch, 'workspace');
   const sessions = join(scratch, 'sessions');

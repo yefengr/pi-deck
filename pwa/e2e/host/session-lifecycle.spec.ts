@@ -1,13 +1,13 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "playwright/test";
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 import {
   composer, desktopNavigation, initFixtureRepository, inner, observeWire, pairPage, prepareContext, reply, resourceFrame,
   selectSession, sendMessage, sessionRows, startLiveSession, startWorld, submitFirstMessage,
 } from "./fixture";
 
-const TREE = "deck-lifecycle";
+const TREE = "air-lifecycle";
 const FIRST = "工作树原会话";
 const BUSY = "fixture-hold 工作树下一会话";
 const FOLLOWUP = "只发送一次的原会话续写";

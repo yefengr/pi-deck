@@ -1,13 +1,13 @@
 import {
   decodeControlRequest, decodePairRequest, encodeControlEvent, encodeControlResponse, encodePairOk, matchesSessionResourceResponse,
   type ControlRequest, type ControlResponse, type SessionResourceEvent,
-} from "@pi-deck/protocol/control";
-import { canonicalBase64Bytes, parseOuter, type DeviceState, type OwnerRoute, type RouteToOwner } from "@pi-deck/protocol/outer";
-import { decodeClientFrameV2, encodeServerFrameV2, type ServerFrame } from "@pi-deck/protocol/session";
-import { publicKeyToRelayId } from "@/lib/pi-deck/crypto";
-import { encodeBase64 } from "@/lib/pi-deck/encoding";
-import type { RelayClientEventMap, RelayClientOptions } from "@/lib/pi-deck/relay-client";
-import type { ControlFrame, ControlOutbound, RelayClientState } from "@/lib/pi-deck/types";
+} from "@pi-air/protocol/control";
+import { canonicalBase64Bytes, parseOuter, type DeviceState, type OwnerRoute, type RouteToOwner } from "@pi-air/protocol/outer";
+import { decodeClientFrameV2, encodeServerFrameV2, type ServerFrame } from "@pi-air/protocol/session";
+import { publicKeyToRelayId } from "@/lib/pi-air/crypto";
+import { encodeBase64 } from "@/lib/pi-air/encoding";
+import type { RelayClientEventMap, RelayClientOptions } from "@/lib/pi-air/relay-client";
+import type { ControlFrame, ControlOutbound, RelayClientState } from "@/lib/pi-air/types";
 import { validateDefaultRelayUrl } from "@/lib/pwa/runtime-config";
 import { ConversationReplies } from "./conversation-replies";
 import { DEMO_COMPUTER, DEMO_CONTROL_ID, DEMO_DEVICE_ID, DEMO_ENDPOINT, DEMO_PROJECT, DEMO_SLOT } from "./demo-data";

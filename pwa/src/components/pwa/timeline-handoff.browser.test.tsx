@@ -2,8 +2,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { finishCssTransitions, pinMechanismMotion, unpinMechanismMotion } from "@/test/browser/motion";
 import { flushSync } from "react-dom";
 import { cdp, page } from "vitest/browser";
-import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { TimelineViewportLayout } from "@/lib/pwa/timeline-viewport-layout";
 import { TimelineViewportCoordinator } from "@/lib/pwa/timeline-viewport-coordinator";
 import { ReplyContinuity } from "@/lib/pwa/timeline-viewport-continuity";
@@ -55,7 +55,7 @@ function drainQueue(h: HandoffHarness) {
 
 /** 只记录有限几何与控制状态，不记录消息正文。每次操作清空诊断，避免环形容量截掉交接边界。 */
 function recordHandoff(h: HandoffHarness) {
-  const diagnostics = window.__PI_DECK_VIEWPORT__!;
+  const diagnostics = window.__PI_AIR_VIEWPORT__!;
   diagnostics.enable();
   const old = h.list.querySelector("article")!;
   const geometry = () => ({ top: Math.round(h.list.scrollTop), bottom: h.list.scrollHeight - h.list.clientHeight,
@@ -511,7 +511,7 @@ test("Reduced Motion immediately releases queue dimensions and skips the inherit
     const working = h.list.querySelector<HTMLElement>(".pwa-turn-activity");
     expect(working).not.toBeNull();
     const position = recording.geometry();
-    const reduce = window.__PI_DECK_VIEWPORT__!.read().findLast(entry => entry.reason === "reduce");
+    const reduce = window.__PI_AIR_VIEWPORT__!.read().findLast(entry => entry.reason === "reduce");
     expect(reduce?.mode).toBe("follow");
     expect(reduce?.effectiveTarget).not.toBeNull();
     expect(position.top).toBe(Math.round(reduce!.effectiveTarget!));

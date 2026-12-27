@@ -1,6 +1,6 @@
-import type { LaunchWireModel, StartModelOptions } from "@pi-deck/protocol/control";
-import type { ClientFrame, ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import type { ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
+import type { LaunchWireModel, StartModelOptions } from "@pi-air/protocol/control";
+import type { ClientFrame, ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
+import type { ThinkingLevel, WireModel } from "@/lib/pi-air/types";
 import type { TimelineScope } from "./timeline-runtime";
 
 export type LaunchOverrides = { model?: LaunchWireModel; thinkingLevel?: ThinkingLevel };

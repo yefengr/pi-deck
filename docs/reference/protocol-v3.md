@@ -1,4 +1,4 @@
-# Pi Deck Protocol v3
+# Pi Air Protocol v3
 
 外层服务是 Relay；设备控制端和受管会话均由同一个 Host 主连接承载。Relay 是认证与路由的信任方，不提供端到端认证或加密。它只计量和转发 `ct` 字符串，不解码、记录或持久化。配对和会话仍需要受信任的 Relay；非 loopback 的 Host 连接只使用 WSS。
 
@@ -6,9 +6,9 @@
 
 | 域 | 版本 | 消费者 |
 | --- | --- | --- |
-| Relay 信封 | `hello.protocol_version: 3` | `@pi-deck/protocol/outer`；拒绝 v2 外层，无自动回退 |
-| 设备配对和控制 | `control_version: 1` | `@pi-deck/protocol/control`；根据 `purpose` 选配对或控制解码器；`ct` 是 UTF-8 JSON 的标准 canonical Base64 |
-| 会话 | `protocol_version: 2` | `@pi-deck/protocol/session`；保留现有会话编解码与持久 marker，移除会话域旧配对帧 |
+| Relay 信封 | `hello.protocol_version: 3` | `@pi-air/protocol/outer`；拒绝 v2 外层，无自动回退 |
+| 设备配对和控制 | `control_version: 1` | `@pi-air/protocol/control`；根据 `purpose` 选配对或控制解码器；`ct` 是 UTF-8 JSON 的标准 canonical Base64 |
+| 会话 | `protocol_version: 2` | `@pi-air/protocol/session`；保留现有会话编解码与持久 marker，移除会话域旧配对帧 |
 
 JSON 对象拒绝未知字段，缺必填字段和错方向。Relay 入站拒绝重复键、孤立 UTF-16 代理项；整数必须用非负十进制整数字面量，不能用 `-0`、指数或小数。JSON 整数范围 `0..9007199254740991`；`expires_at`、`started_at` 用毫秒 epoch。以下字段通用于各节：
 
@@ -179,11 +179,11 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 
 会话继续使用 [v2 编解码](../../packages/protocol/src/session/)。生产 PWA 在 `session_hello` 请求 `tool_details:1`；只有当前目标的匹配 `session_ready` 回显该能力，才开启正式历史、实时输出及相关会话操作。旧 Worker 不回显，界面保持最小会话。
 
-- Host 用 `pi-deck:timeline-v2` 标记原生对话。系统事件的白名单只包含 Pi 原生 `compaction`、`branch_summary`，以及 Deck 自有 `pi-deck:attachments-v1`、`pi-deck:attachment-message-v1` 和已确认的 `pi-deck:published-file-v1`。其他扩展的私有 `custom` 不投影、不占 `head_seq`，也不实时推送。旧前缀不再识别；Host 与 PWA 需同步升级才能识别新前缀的附件与发布文件。
+- Host 用 `pi-air:timeline-v2` 标记原生对话。系统事件的白名单只包含 Pi 原生 `compaction`、`branch_summary`，以及 Air 自有 `pi-air:attachments-v1`、`pi-air:attachment-message-v1` 和已确认的 `pi-air:published-file-v1`。其他扩展的私有 `custom` 不投影、不占 `head_seq`，也不实时推送。旧前缀不再识别；Host 与 PWA 需同步升级才能识别新前缀的附件与发布文件。
 - `session_ready` 中的 `head_seq` 是当前原生分支的最后一个正式序号；`session_sync` 按排他 `before` 向前分页（默认 80、最多 160），分片长事件后以 `final_chunk:true` 结束。分支或快照冲突返回目标通道 `reset`，不带 `in_reply_to`；PWA 清理该通道的同步状态并重新握手，不能拿流式临时内容替代正式记录。
 - `session_status_subscribe` 的 `session_status.status` 可带 `model` 和 `thinking_level`。任一实际值改变都会更新，缺失不推断默认值；状态不推进时间线。可见页面每 10 秒续租，租期 30 秒。
 - [会话只读资源](#会话只读资源)内的文件请求共用 `protocol_version:2,id,channel_id,session_id`，不带 `leaf_id`。打开来源三选一：`file_open {publication_id}`、`file_attachment_open {attachment_id}`、`file_reference_open {reference:{event_id,block_index,offset}}`。`reference` 只定位当前分支正式 `assistant` 事件的 `text` 块；块号在 `blocks` 内从零开始，偏移量是该块中 Markdown 链接起点的 UTF-16 码元数，从零开始，不是字节数或 DOM 坐标。Host 从正文提取目标；请求不接受路径或工作目录。
-- MP4 的静态封面复用附件 JPEG `preview`（最长边 320 px、解码后至多 32 KiB），增加可选 `duration_ms`（正安全整数）。上传时通过 `attachment_begin.preview`、正式附件描述及历史同步；不改写原件声明 MIME。仅 `mime_type:"video/mp4"` 的 `pi-deck:published-file-v1` 元数据和发布描述可携带同结构的可选 `poster`。封面不是原件读取凭证，不进入 `file_opened`、工具结果或撤回回执。
+- MP4 的静态封面复用附件 JPEG `preview`（最长边 320 px、解码后至多 32 KiB），增加可选 `duration_ms`（正安全整数）。上传时通过 `attachment_begin.preview`、正式附件描述及历史同步；不改写原件声明 MIME。仅 `mime_type:"video/mp4"` 的 `pi-air:published-file-v1` 元数据和发布描述可携带同结构的可选 `poster`。封面不是原件读取凭证，不进入 `file_opened`、工具结果或撤回回执。
 - `file_opened.preview` 除原有 `image`、`text`、`none` 外，允许 `{kind:"video"}`，仅匹配 `mime_type:"video/mp4"`。这表示已识别视频容器和轨道，不承诺浏览器支持具体编码；只在显式操作时读取完整原件。
 - `file_opened` 定向回显同一来源（且只能有一种）、`transfer_id,file_name,mime_type,byte_length,preview`。只有正文引用必须另带 `file_version`（64 个小写十六进制字符）：由已打开文件的身份、模式、大小及纳秒级修改和状态变化时间生成，不传路径或原始属性，不是内容摘要。每次点击仍重新打开核权；同引用同版本且本地完整原件通过长度和摘要复验时直接 `file_close`，核验失败不能展示历史副本。未命中继续使用 `file_read {transfer_id,offset}`（这里的 `offset` 是文件字节偏移）、`file_chunk`、`file_close` / `file_closed` 和 `file_error`。每个原件最多 50 MiB，Session 编解码上限 64 KiB，Control 实际分块按上节 24 KiB，末块核对总字节数与 SHA-256。失效引用返回 `not_available`，不搜索同名文件或回退到其他来源。
 - 业务回执与外层接纳独立。上传、Relay 转发和 Host IPC 等待均不算接收。撤权前已获 Host 单笔许可的同步入口可完成当次交接；正式会话由 Worker 校验、保护附件、登记 Owner／请求／内容指纹并接入直发预约、等待队列或插入流程，才回 `received`。后续执行按 Host 的项目、槽位、运行代和会话租约核权，不依赖来源端在线或仍配对。`committed` 需有当前分支的原生用户记录证据；`handled` 仅表示已注册扩展命令本身已处理且没有对应的原生用户记录，不搭载 `message_id`／`group_id`，也不代表它启动的任务完成。两种终态均可用原请求 ID 查询；无法证明时返回 `unknown_delivery`，查询回执不重新执行原请求。每个原生会话保留最多 2048 个请求、4 MiB 私有投递日志，不删除幂等记录腾位。满额或日志不可用时拒绝新投递，用户可新建会话继续。
@@ -198,7 +198,7 @@ Session v2 的 `provider_select` 同时绑定 channel、session 和 leaf。`acti
 - `session_message_withdraw` 沿用正式会话请求信封，另带当前分支的用户 `message_id`。Host 将展示 ID 映射为 Pi 原生用户节点，调用 `navigateTree(..., {summarize:false})` 回到该消息发送前，原记录与旧分支保留。任意已授权会话 Owner 都可操作，不另加消息作者限制。存在未开始的排队、预留或插队项时，在停止当前执行前返回 `session_withdraw_queue_not_empty`；仅有当前执行时先停止，确认结束后导航。操作中拒绝冲突投递，不自动清空或重投队列。忙碌、失效目标及其他失败分别使用定向 `action_error` 的 `session_withdraw_busy`、`session_withdraw_invalid_target`、`session_withdraw_failed`，不传原始异常。
 - `action_ok(action:session_message_withdraw)` 必带 `session_id,message_id`，`phase:accepted` 仅确认受理，`cancelled` 表示 Pi 钩子取消；`completed` 必带 `draft {attachments_unavailable,attachments?}`。回执不重复传输正文或预览；发起页面在点击时保存已加载的正式安全投影，以附件元数据原文优先，否则取用户事件的文本块，成功关联后用于回填，不直接使用 SDK `editorText`。可复用附件为 `{upload_scope,items}`，条目沿用附件 descriptor 并排除 `preview`，沿用唯一 ID、数量和总字节预算，仅限发起 Owner 的当前会话上传租约。不可复用时 `attachments_unavailable:true`，导航仍成功。Host 先向发起通道发送完成结果，再对各订阅通道发送 `reset(branch_changed)`；接收端在旧请求仍匹配且文字与附件草稿整体为空时回填，然后重新握手同步，发送继续受既有同步门槛限制。已有草稿整组保留，其他端不回填；结果未知不重发导航或回填。旧投递的 `committed` 不变，编辑后手动发送使用新投递 ID。
 - 导航调用前复核发起 Owner、通道和分支，停止造成的同分支叶节点推进不算冲突。进入 SDK 导航后沿用 Pi 钩子的协作取消语义，不保证强制打断本机扩展；已经发生的导航始终按实际分支同步，不自动回滚文件或命令。无摘要导航沿用 Pi 内存叶节点语义，尚无后续原生记录追加就重启 Worker 时，不保证保留这次位置。
-- `list_commands` 仅在正式会话中使用，沿用 `{protocol_version:2,type,id,channel_id,session_id,leaf_id}` 请求信封。`commands_list` 定向回复 `{protocol_version:2,type,target_channel_id,in_reply_to,commands,truncated}`，不含 `session_id` 或 `leaf_id`。条目为 `{name,source,description?}`，`source` 可为 `skill`、`prompt` 或 `extension`。`name` 为 1–128 个 UTF-16 码元，不含 `/`、JavaScript 空白和 C0／DEL／C1 控制字符。先按 SDK 实际派发优先级处理扩展、Skill、模板的同名遮蔽（隐藏项仍可遮蔽），再去除 Deck 内置项与不可见项；先 Skill、再模板、最后扩展，组内按 UTF-16 码元排序。最多 256 条，`truncated` 仅表示数量截断。
+- `list_commands` 仅在正式会话中使用，沿用 `{protocol_version:2,type,id,channel_id,session_id,leaf_id}` 请求信封。`commands_list` 定向回复 `{protocol_version:2,type,target_channel_id,in_reply_to,commands,truncated}`，不含 `session_id` 或 `leaf_id`。条目为 `{name,source,description?}`，`source` 可为 `skill`、`prompt` 或 `extension`。`name` 为 1–128 个 UTF-16 码元，不含 `/`、JavaScript 空白和 C0／DEL／C1 控制字符。先按 SDK 实际派发优先级处理扩展、Skill、模板的同名遮蔽（隐藏项仍可遮蔽），再去除 Air 内置项与不可见项；先 Skill、再模板、最后扩展，组内按 UTF-16 码元排序。最多 256 条，`truncated` 仅表示数量截断。
 - 两类命令目录的 `description` 只取胜出条目的公开原文，非空白、最多 1024 个 UTF-16 码元；可含 LF、Tab，不允许其余 C0、DEL、C1、孤立代理码元或双向控制符。Host 对可能包含本机路径、凭据或来自模板正文回退的说明整段省略，保留命令。仅定向返回，不传来源路径、模板或技能正文；PWA 按纯文本展示，不持久化描述。
 - `session_compact` 可附 `instructions`，为 1–4096 个 UTF-16 码元、修剪后非空的字符串，仅允许 Tab 与 LF 两种 C0 控制字符，禁止 DEL／C1。Host 修剪后交给 SDK，省略时仍执行无参压缩。`action_ok` 的 `accepted` 只表示接纳，`completed` 才表示完成；继续沿用 `cancelled`、`action_error` 和独立广播的 `compaction_activity`。
 - 高级会话通道的 `list_models` 回 `models_list {models,truncated,current?,provider_binding?,thinking_level,available_thinking_levels?}`。`models` 条目在 `WireModel` 基础上必带 SDK 给出的 `available_thinking_levels`，不从 `reasoning` 推断；同帧 `current` 保留普通 `WireModel` 结构。目录最多 1024 条，并计入当前模型、绑定及定向信封实际编码后的 Session 字节预算，按原顺序返回能容纳的完整条目。必填 `truncated:boolean` 表示是否有数量或字节截断；当前模型不要求在返回的候选中。

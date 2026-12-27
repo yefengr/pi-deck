@@ -1,4 +1,4 @@
-import { ATTACHMENT_PREVIEW_MAX_DIMENSION, type AttachmentPreview } from "@pi-deck/protocol/session";
+import { ATTACHMENT_PREVIEW_MAX_DIMENSION, type AttachmentPreview } from "@pi-air/protocol/session";
 import { localVideoPoster, videoHint } from "./video-preview";
 
 const VIDEO_TIMEOUT_MS = 3000;

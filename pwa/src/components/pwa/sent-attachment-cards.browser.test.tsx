@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
-import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
+import type { AttachmentDescriptor } from "@pi-air/protocol/session";
 import { renderPwa } from "@/test/browser/render";
 import { fileKey, type FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { PublishedFilesProvider, type PublishedFilesView, type PublishedFileViewState } from "./published-files-context";

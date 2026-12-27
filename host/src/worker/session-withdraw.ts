@@ -2,7 +2,7 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import {
   SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_FAILED, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY,
   messageWithdrawDraftSchema, type ClientFrame, type MessageWithdrawDraft, type ServerFrame,
-} from '@pi-deck/protocol/session';
+} from '@pi-air/protocol/session';
 import type { SessionResources } from './session-resources.js';
 import type { TimelineUserTarget } from './timeline/runtime.js';
 

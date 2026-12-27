@@ -1,4 +1,4 @@
-export const READER_WIDTH_KEY = "pi-deck-reader-width";
+export const READER_WIDTH_KEY = "pi-air-reader-width";
 export const READER_MIN_WIDTH = 360;
 export const SPLIT_CHAT_MIN_WIDTH = 360;
 const PREFERRED_CHAT_MAX_WIDTH = 480;

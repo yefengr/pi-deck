@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { encodeServerFrameV2, MAX_TOOL_DETAIL_SUBSCRIPTIONS, type ServerFrame } from '@pi-deck/protocol/session';
+import { encodeServerFrameV2, MAX_TOOL_DETAIL_SUBSCRIPTIONS, type ServerFrame } from '@pi-air/protocol/session';
 import type { WorkerMessage } from '../daemon/supervisor-ipc.js';
 
 const OWNER_QUEUE_BYTES = 512 * 1024;

@@ -1,5 +1,5 @@
 import Dexie from "dexie";
-import { sessionHistoryPageSchema, type HistoryCheckpoint, type SessionHistoryPage } from "@pi-deck/protocol/control";
+import { sessionHistoryPageSchema, type HistoryCheckpoint, type SessionHistoryPage } from "@pi-air/protocol/control";
 import { getPwaDatabase, type PwaTimelineEventRecord, type PwaTimelineSessionRecord } from "./db";
 import { markOf } from "./timeline-reading";
 import { putHistoryRecord } from "./history-cache-record";

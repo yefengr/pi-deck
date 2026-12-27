@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
-import { decodeServerFrameV2, encodeServerFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeServerFrameV2 } from '@pi-air/protocol/session';
 import { QueuePublisher, queueFrames } from '../dist/worker/queue-snapshot.js';
 import { PushQueue } from '../dist/worker/push-queue.js';
 

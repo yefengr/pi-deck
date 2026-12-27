@@ -1,4 +1,4 @@
-import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES, attachmentFileNameSchema } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES, attachmentFileNameSchema } from "@pi-air/protocol/session";
 import { localPreview, type LocalPreview } from "./local-attachment-preview";
 import type { AttachmentComposerIssue } from "./attachment-composer";
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LIMITS } from '@pi-deck/protocol/outer';
-import { encodeServerFrameV2, MAX_COMMANDS, MAX_COMMAND_DESCRIPTION_CHARS, MAX_COMMAND_NAME_CHARS } from '@pi-deck/protocol/session';
+import { LIMITS } from '@pi-air/protocol/outer';
+import { encodeServerFrameV2, MAX_COMMANDS, MAX_COMMAND_DESCRIPTION_CHARS, MAX_COMMAND_NAME_CHARS } from '@pi-air/protocol/session';
 import { OUTPUT_BYTES } from '../dist/daemon/supervisor-ipc.js';
 import { listCommands, staticCommands } from '../dist/worker/commands.js';
 

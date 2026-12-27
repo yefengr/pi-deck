@@ -1,6 +1,6 @@
 import { useState, type ButtonHTMLAttributes, type CSSProperties } from "react";
 import { Film, Play } from "lucide-react";
-import type { AttachmentPreview } from "@pi-deck/protocol/session";
+import type { AttachmentPreview } from "@pi-air/protocol/session";
 import "./video.css";
 
 function durationLabel(ms: number) {

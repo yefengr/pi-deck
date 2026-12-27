@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
 import { WebSocketServer } from 'ws';
-import { decodeOuter, encodeOuter, LIMITS } from '@pi-deck/protocol/outer';
+import { decodeOuter, encodeOuter, LIMITS } from '@pi-air/protocol/outer';
 import { identity } from '../../relay/test/client.mjs';
 import { RelayLink } from '../dist/daemon/relay.js';
 import { eventually } from './fixture.mjs';

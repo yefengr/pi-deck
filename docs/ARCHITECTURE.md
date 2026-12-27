@@ -1,12 +1,12 @@
-# Pi Deck 系统架构
+# Pi Air 系统架构
 
-本文描述 Pi Deck 当前的总体架构、模块边界、核心数据流与安全模型。线上帧格式与字节预算见 [Protocol v3](reference/protocol-v3.md)，容器部署与发版见 [独立部署](DEPLOYMENT.md)。
+本文描述 Pi Air 当前的总体架构、模块边界、核心数据流与安全模型。线上帧格式与字节预算见 [Protocol v3](reference/protocol-v3.md)，容器部署与发版见 [独立部署](DEPLOYMENT.md)。
 
 ---
 
 ## 1. 总体拓扑
 
-Pi Deck 由三个运行组件组成，PWA 与 Relay 可独立部署升级，Host 与 Pi 原生会话始终留在用户电脑上：
+Pi Air 由三个运行组件组成，PWA 与 Relay 可独立部署升级，Host 与 Pi 原生会话始终留在用户电脑上：
 
 ```text
 Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无状态转发)
@@ -17,7 +17,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
                                                    |                  |
                                             私有本地 socket      受管子进程 IPC (有界背压)
                                                    |                  |
-                                              pi-deck CLI       Pi SDK 1.10.0 Worker (每槽位独立)
+                                              pi-air CLI       Pi SDK 1.10.0 Worker (每槽位独立)
                                                                       |
                                                                 Pi 原生会话文件 (~/.pi/agent)
 ```
@@ -28,10 +28,10 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 | 目录 | 包名 | 职责边界 |
 | --- | --- | --- |
-| `packages/protocol/` | `@pi-deck/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v3 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
-| `relay/` | `@pi-deck/relay` | Ed25519 challenge-response 认证、Host 设备快照与在线端点发现、按 `purpose/target` 透明路由 `ct`、逐连接 credit 背压与端点公平调度。不解码、不记录、不持久化会话内容。 |
-| `host/` | `@yefengr/pi-deck` | 本地设备身份与状态持久层（`~/.pi-deck`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.10.0 Worker 进程。 |
-| `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对与管理、跨电脑会话导航与显式目标选择、隔离的本地 IndexedDB（`pi-deck`）历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
+| `packages/protocol/` | `@pi-air/protocol` | 浏览器与 Node 共用的协议编解码与 Zod 严格校验：`./outer`（Relay v3 信封）、`./control`（v1 配对与设备控制）、`./session`（v2 会话时间线、排队、附件、文件、工具详情、状态）。 |
+| `relay/` | `@pi-air/relay` | Ed25519 challenge-response 认证、Host 设备快照与在线端点发现、按 `purpose/target` 透明路由 `ct`、逐连接 credit 背压与端点公平调度。不解码、不记录、不持久化会话内容。 |
+| `host/` | `@yefengr/pi-air` | 本地设备身份与状态持久层（`~/.pi-air`）、授权项目 allowlist、Owner ACL、私有控制 socket、macOS LaunchAgent 管理、Worker 生命周期监督，以及独立的 Pi SDK 1.10.0 Worker 进程。 |
+| `pwa/` | `pwa` | React 19 + Vite + Mantine + Dexie + Serwist 前端：设备配对与管理、跨电脑会话导航与显式目标选择、隔离的本地 IndexedDB（`pi-air`）历史缓存、实时流式时间线、排队管理、附件上传、文件阅读器与工具详情按需拉取。 |
 
 ---
 
@@ -40,7 +40,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 ### 3.1 配对与零 Worker 设备控制
 
 1. Host 启动后以设备 Ed25519 身份连接 Relay，上报 `device_snapshot`（含 `control_runtime_id`、`acl_revision`、已授权 Owner 列表与当前在线端点）。此时无需启动任何 Worker。
-2. 电脑通过 `pi-deck pair` 生成短时效配对码；PWA 发送 Control v1 `pair_request`，验证通过后 Host 原子写入 Owner 公钥并向 Relay 推送 `acl_update`。
+2. 电脑通过 `pi-air pair` 生成短时效配对码；PWA 发送 Control v1 `pair_request`，验证通过后 Host 原子写入 Owner 公钥并向 Relay 推送 `acl_update`。
 3. PWA 复用在线设备发现，按「设备 + 控制代次」维护控制连接，从 `list_slots` 读取每台在线电脑的会话并按设备游标续页。同一控制代次刷新时重读已经展开的页数。已发现的端点或当前查看的会话不在这些页内时，按槽位 ID 定向补齐，不消耗历史续页游标。只有身份核对完才合并同一会话的离线缓存；同槽位的旧会话不受影响。上线、换代、端点变化、前台恢复、操作结算或手动刷新可更新列表；单台读取失败不阻塞其他电脑，不用端点消失推断槽位已停。端点在停止开始时移除，`list_slots` 遇到本代正在停止的槽位，会等这次停止结算后重新核对授权并读取登记结果。权威状态来自 Host 的控制回执与列表，较早读取或旧代回执不能覆盖已确认的新状态。
 4. 侧栏把控制槽位、Relay 端点和 IndexedDB 历史合为一份会话列表。历史仅在设备、端点（槽位）与 `session_id` 均匹配时归并；仅缓存或未核对的历史只读，不能证明在线或授权。控制连接不发送 `session_hello`；首次进入在线会话或按需恢复发送时才建立实时通道，切走后复用同一条 Relay WebSocket 保留原通道、时间线、分片、队列和状态订阅。前台续租，整页隐藏暂停续租。重连先处理当前会话，再按最新授权和发现恢复本页连接过的会话；单个通道失效不关闭其他通道。只有当前视图构建展示列表、滚动和播放动效。侧栏改名使用短时 Session v2 通道，不切换阅读目标。
 5. 首次配对进入「新会话」。输入框上沿顶托盘按设备读取 `list_projects`，选定「电脑 + 项目」后通过 Control v1 查询 `inspect_project_launch`、`list_project_models` 与 `list_project_commands`。冷查询仅面向已配对 Owner 及经 `ProjectLaunchBindings` 核验的已授权项目：Host 经现有 Worker 打包入口派生短生命周期子进程，调用 Pi SDK 解析模型（含 `enabledModels` 和扩展注册的 provider）及静态 `skill` / `prompt` 命令，以授权代次绑定缓存，并按完整 Relay 帧真实字节预算动态分页/截断。SDK 侧不创建或写入会话、配置与锁目录，不写 Jiti 磁盘缓存；`PI_OFFLINE=1` 禁止自动装包，并跳过依赖 `npmCommand` 探测的历史全局 npm 包，不执行命令型凭据，不派发 `session_start`。扩展加载（包括已安装包和符号链接目录）与 `start_slot` 共享本机用户信任边界，不沙箱化扩展自身行为。提交第一条消息（文字或冷草稿附件，可选预设模型/思考）才冻结目标与内容，并在现有操作台账登记后发 `start_slot`。已确认可恢复的槽位在发送、执行命令、调模型或思考级别、保存改名或确认撤回时才以原 `slot_id + session_id` 调用 `resume_slot`。PWA 不提供实例启停按钮。
@@ -85,7 +85,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ### 3.2.2 其他扩展的通用工作区生命周期
 
-这些宿主钩子不用于 Deck 内置的工作树工具。
+这些宿主钩子不用于 Air 内置的工作树工具。
 
 - **宿主契约**：Worker 在加载扩展前为每个 SDK 运行时绑定 `pi.events`。迁移请求 `pi:workspace:migrate {targetCwd,created,withSession,claim}` 与移除请求 `pi:workspace:remove {targetCwd,remove,claim}` 均须同步 `claim(promise)`；迁移返回 `{cancelled,sessionPath?}`，移除透传扩展的实际结果。已有会话走原生 `ctx.switchSession()`。这些入口仅在 Worker 进程内使用，Host 按当前运行代、轮次和来源会话核权，扩展不能自报执行身份。
 - **写入与重绑**：Daemon 分开核对项目授权目录、Git 工作区根与会话实际 cwd。只允许同仓主工作区或仍登记、位于 Pi 工作树范围且有管理标记的 linked worktree。核验时记录类型，工作树按根目录名展示，执行和恢复仍按实际 cwd；删除后仍可从已登记槽位识别原工作树。派生前预留会话 ID、执行目录和原生存储目录；`SessionManager.forkFrom()` 返回后复核文件身份、会话头和父会话。已有会话先核验原件再预留。SDK 清理旧上下文后，Host 激活登记，Worker 切换进程目录并重建工具、设置、扩展与订阅。槽位和运行代不变，停止后按最后登记的实际 cwd 复核恢复。
@@ -94,7 +94,7 @@ Browser / iOS PWA  <-- WSS (v3 outer + v1 control / v2 session) -->  Relay (无�
 
 ### 3.3 实时会话与精确投递证明
 
-1. **历史与实时分离**：握手（`session_hello` → `session_ready`）携带 `session_id`、`leaf_id`、`head_seq` 与能力位；历史由 `TimelineHistoryPager` 按密排 `event_seq` 分页同步并支持超大分片，实时输出经有界队列推送，背压过载时下发 `reset` 引导重同步。Deck 标记与原生消息、工具入口的关联可跨过透明 `custom` 与 `model_change`，但不跨过下一 Deck 标记、角色不符的真实消息或其他硬边界；尾部尚无目标时继续等待。
+1. **历史与实时分离**：握手（`session_hello` → `session_ready`）携带 `session_id`、`leaf_id`、`head_seq` 与能力位；历史由 `TimelineHistoryPager` 按密排 `event_seq` 分页同步并支持超大分片，实时输出经有界队列推送，背压过载时下发 `reset` 引导重同步。Air 标记与原生消息、工具入口的关联可跨过透明 `custom` 与 `model_change`，但不跨过下一 Air 标记、角色不符的真实消息或其他硬边界；尾部尚无目标时继续等待。
 2. **首条消息交接**：只在本次启动／恢复收到与原意图匹配的直接成功回包，而且设备、槽位端点、运行代、`session_id` 和 Session 发送门槛均匹配时，才沿用现有发送路径交接一次。启动配置由 Host／Worker 初始化；需要确认本次选择时，PWA 只通过 `list_models` 读回模型、档位及实际分组，不重复发送 `model_set` / `thinking_set`，覆盖模型优先于项目默认，线路失效或结果不符时停止发送。含冷草稿附件时须等附件能力确认并一次导入同一个 `AttachmentComposer`，直到进入投递账本（`handled`）才清空新会话草稿源。首发与普通发送的正文、目标和请求身份在点击时固定，不占用下一条文字的草稿。恢复发送按原会话保留准备状态；同一页面切换会话不取消握手、检查点核对或上传，前后台交接同一通道与时间线。普通在线附件也在原通道继续，阅读器文件读取独立取消。恢复请求结果未知只查原操作，查账成功不补发。上传中逐件移除或重试；所有保留件就绪才提交一次，同租约已成功件不重传。预计排队的上传只在发起窗口排队区展示，不占电脑队位；Worker 收到消息后决定直发或排队。启动成功后，连接、配置或附件交接失败仍保留原实例身份、气泡和原件，手动重试留在原槽位，不再发 `start_slot`；运行代或会话变化时阻止向旧目标发送。接管后按普通投递处理，不恢复为可重发草稿。
 3. **控制结果与投递回执分离**：启动／恢复结果未知时不自动重发，只由同一设备和认证 Owner 使用原请求 ID 查询 `get_operation_result`。查询只结算并刷新列表，所附槽位不是操作完成快照，也不是投递凭据。收到 `user_message` 后，Host 先写入私有 `DeliveryJournal`；仅在观察到公开 SDK 事件对应的原生用户记录落地后才返回 `committed`。无法证明时保守报告 `unknown_delivery`，日志满额或损坏时拒绝新投递而不淘汰既有幂等记录。
 4. **准入与执行分离**：Host 串行决定请求许可与撤权的先后。上传完成、Relay 转发、IPC 等待都不算接收；已获许可的单笔请求可完成当次交接。Worker 校验、保护附件、登记投递意图并接入直投预约、等待队列或有效插入流程后，会话工作归属 Host。轮次由 Host 复核当前项目、槽位、运行代、原生会话租约及停止状态；来源终端离线或撤权不取消已接收的工作，包括普通模型重试。未交接的直接远程启动仍可因操作者撤权取消。
@@ -172,5 +172,5 @@ PWA 按请求和会话关联操作回执，区分已受理、已完成和结果�
 - **Relay 信任边界**：Relay 位于认证与路由信任边界内，不提供端到端加密；非 loopback 的 Host 与生产 PWA 均强制使用 WSS/HTTPS。
 - **Host 隔离边界**：数据目录 `0700`、私有配置/日志 `0600`；LaunchAgent 启动前清空继承环境，仅从私有 `0600` 的 `worker-env.json` 导入白名单变量（`PATH`、`NODE_EXTRA_CA_CERTS`），Relay 代理与 Pi 模型代理独立读取本机配置（见 [host/README.md](../host/README.md#代理配置)）。同一系统用户的其他本地进程不受文件权限隔离。
 - **会话共享与私有交互**：仍获准进入同一项目和会话的终端可平等操作。Owner 标识独立配对、来源和幂等键，通道区分同一身份的多个窗口。撤权阻止新准入和旧通道输出；文件传输、未交付上传、额度订阅、设备码、只读历史和定向结果仍按各自协议绑定发起方，失效时取消或阻断交付。无界面 Worker 安全取消远程扩展弹窗，不提供跨端接管。
-- **项目 allowlist 边界**：项目列表限制远程可选择的目录范围，并非 Pi 工具的文件系统沙箱；终端 Pi 不遵守 Deck 的槽位锁，不可与 Deck 同时写入同一原生会话。
+- **项目 allowlist 边界**：项目列表限制远程可选择的目录范围，并非 Pi 工具的文件系统沙箱；终端 Pi 不遵守 Air 的槽位锁，不可与 Air 同时写入同一原生会话。
 - **信息脱敏**：控制层、错误码与文件发布元数据不暴露宿主机绝对路径、凭据、私钥或未脱敏的系统错误。

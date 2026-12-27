@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { parseHttpProxyUrl } from '../proxy-url.js';
-import { DeckError } from './store.js';
+import { AirError } from './store.js';
 
 const SDK_PACKAGE = '@earendil-works/pi-coding-agent';
 export const SDK_VERSION = '1.10.0';
@@ -25,7 +25,7 @@ const hostSettings = z.strictObject({
 export type WorkerEnvironmentConfig = Record<string, string>;
 
 export function agentDirectory(): string {
-  return resolve(process.env.PI_DECK_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent'));
+  return resolve(process.env.PI_AIR_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent'));
 }
 
 function readJson(path: string, maxBytes: number, requirePrivate: boolean, code: string, missingOk = false): unknown {
@@ -34,15 +34,15 @@ function readJson(path: string, maxBytes: number, requirePrivate: boolean, code:
     file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if (missingOk && (error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw new DeckError(code);
+    throw new AirError(code);
   }
   try {
     const stats = fstatSync(file);
-    if (!stats.isFile() || stats.size > maxBytes) throw new DeckError(code);
+    if (!stats.isFile() || stats.size > maxBytes) throw new AirError(code);
     if (requirePrivate && ((stats.mode & 0o7777) !== 0o600 || stats.uid !== process.getuid?.() || stats.nlink !== 1)) {
-      throw new DeckError(code);
+      throw new AirError(code);
     }
-    try { return JSON.parse(readFileSync(file, 'utf8')); } catch { throw new DeckError(code); }
+    try { return JSON.parse(readFileSync(file, 'utf8')); } catch { throw new AirError(code); }
   } finally { closeSync(file); }
 }
 
@@ -51,19 +51,19 @@ export function readRelayProxy(root: string): URL | undefined {
   const value = readJson(join(root, 'settings.json'), CONFIG_LIMIT, true, code, true);
   if (value === undefined) return undefined;
   const parsed = hostSettings.safeParse(value);
-  if (!parsed.success) throw new DeckError(code);
+  if (!parsed.success) throw new AirError(code);
   const rawProxy = parsed.data.relay?.httpProxy;
   if (rawProxy === undefined) return undefined;
   const proxy = parseHttpProxyUrl(rawProxy);
-  if (!proxy) throw new DeckError(code);
+  if (!proxy) throw new AirError(code);
   return proxy;
 }
 
 function parseWorkerEnvironment(value: unknown): WorkerEnvironmentConfig {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new DeckError('invalid_worker_env');
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new AirError('invalid_worker_env');
   const config: WorkerEnvironmentConfig = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (!MANUAL_ENV.has(key) || typeof entry !== 'string' || entry.length === 0 || entry.includes('\0')) throw new DeckError('invalid_worker_env');
+    if (!MANUAL_ENV.has(key) || typeof entry !== 'string' || entry.length === 0 || entry.includes('\0')) throw new AirError('invalid_worker_env');
     config[key] = entry;
   }
   return config;
@@ -87,7 +87,7 @@ function applyWorkerEnvironment(env: NodeJS.ProcessEnv, config: WorkerEnvironmen
 
 export function workerEnvironment(root: string, agentDir: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: process.env.PATH || FALLBACK_PATH, PI_CODING_AGENT_DIR: agentDir,
-    PI_DECK_DATA_ROOT: root, PI_DECK_ATTACHMENT_ROOT: join(root, 'attachments') };
+    PI_AIR_DATA_ROOT: root, PI_AIR_ATTACHMENT_ROOT: join(root, 'attachments') };
   // Worker 从明确的 Node 可执行文件启动，不继承会偷偷修改 SDK 装配的运行参数。
   delete env.NODE_OPTIONS;
   delete env.NODE_PATH;
@@ -99,7 +99,7 @@ export function workerEnvironment(root: string, agentDir: string): NodeJS.Proces
 }
 
 export function isIsolatedRoot(root: string, accountHome: string): boolean {
-  return resolve(root) !== resolve(join(accountHome, '.pi-deck'));
+  return resolve(root) !== resolve(join(accountHome, '.pi-air'));
 }
 
 /**

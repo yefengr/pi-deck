@@ -22,7 +22,7 @@ import { WorktreeManagement } from "./worktree-management";
 import { useManagedHistory } from "@/lib/pwa/session-worktree-history";
 import { useHistoryCache, useOfflineHistorySlots } from "@/lib/pwa/use-history-cache";
 import type { ManagedHistoryView } from "@/lib/pwa/read-worktree-history";
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 import { DEFAULT_CONTROL_TIMEOUT_MS, type ControlClient } from "@/lib/control/control-client";
 import { WorkspaceTransition } from "@/lib/pwa/workspace-transition";
 import { migrateProvisionalDraft } from "@/lib/pwa/session-draft-handoff";
@@ -62,8 +62,8 @@ import { PwaWorkspaceLayout } from "@/components/pwa/pwa-workspace-layout";
 import { PwaOperationNotifications, PwaToastProvider, useToast } from "@/components/pwa/pwa-operation-notifications";
 import { ConnectionIssueWorkspace, TimelineWorkspace, UnpairedWorkspace, useDelayedVisibility, WorkspaceSkeleton } from "@/components/pwa/workspace-content";
 import type { WorkspaceTitleBarProps } from "@/components/pwa/workspace-title-bar";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
-import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-deck/crypto";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
+import { generateOwnerKeyPair, publicKeyToRelayId } from "@/lib/pi-air/crypto";
 import { assertBrowserCapabilities, fromStoredKey, toStoredKey, type ConnectionContext } from "@/lib/pwa/runtime";
 import { deriveDeviceActivity, derivePairingPresence } from "@/lib/pwa/pwa-view-model";
 import { readDefaultRelayUrl } from "@/lib/pwa/runtime-config";
@@ -102,9 +102,9 @@ import { ReconnectState } from "@/lib/pwa/reconnect-state";
 import { actionErrorFeedback, actionSendFailureFeedback, createOperationNotificationController } from "@/lib/pwa/operation-notifications";
 import { LAUNCH_FAILED_FEEDBACK, safeFeedbackMessage, type FeedbackSource } from "@/lib/pwa/feedback-messages";
 import { recoverServerFrame } from "@/lib/pwa/server-frame-recovery";
-import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-deck/types";
-import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { ControlFrame, OwnerKeyPair, ThinkingLevel, WireModel } from "@/lib/pi-air/types";
+import { SESSION_RELOAD_BUSY, SESSION_RELOAD_FAILED, SESSION_WITHDRAW_BUSY, SESSION_WITHDRAW_INVALID_TARGET, SESSION_WITHDRAW_QUEUE_NOT_EMPTY, type ClientFrame, type ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import { getMessages, useI18n } from "@/lib/i18n";
 import {
   clearPwaData,
@@ -244,8 +244,8 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const [models, setModels] = useState<WireModel[]>([]);
   const [pmPage,setPmPage]=useState<import('@/provider-manager').Page>();
   const [pmVersion,setPmVersion]=useState(0);
-  const [pmBinding,setPmBinding]=useState<import('@pi-deck/protocol/control').ProviderBinding>();
-  const [pmChoice,setPmChoice]=useState<{key:string;value:import('@pi-deck/protocol/control').ProviderSelection}>();
+  const [pmBinding,setPmBinding]=useState<import('@pi-air/protocol/control').ProviderBinding>();
+  const [pmChoice,setPmChoice]=useState<{key:string;value:import('@pi-air/protocol/control').ProviderSelection}>();
   const [pmModelRequest, setPmModelRequest] = useState(0);
   const [onlineConfig, setOnlineConfig] = useState<OnlineView>();
   const [modelConfiguration, setModelConfiguration] = useState(EMPTY_MODEL_CONFIGURATION);
@@ -3008,7 +3008,7 @@ function PwaAppContent({ operationNotifications, standalone = false }: { operati
   const titleBar: PwaWorkspaceTitleBar = coldLaunch ? { title: coldLaunch.projectName,
     prefix: sessionLocation(coldLaunch.deviceName, coldLaunch.projectName, undefined, t.sessionStatus.worktree, coldLaunch.worktree?.name),
     showTitle: true, navigationNotice: completedSessionKeys.size > 0 } : {
-    title: activeTitle ?? "Pi Deck", prefix: titleContext, showTitle: Boolean(activeTitle),
+    title: activeTitle ?? "Pi Air", prefix: titleContext, showTitle: Boolean(activeTitle),
     statusLabel: liveReadOnly ? t.common.readOnly : undefined,
     navigationNotice: completedSessionKeys.size > 0,
   };

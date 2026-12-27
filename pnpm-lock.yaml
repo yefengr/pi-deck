@@ -116,10 +116,10 @@ importers:
         specifier: ^4.6.6
         version: 4.6.7
     devDependencies:
-      '@pi-deck/protocol':
+      '@pi-air/protocol':
         specifier: workspace:*
         version: link:../packages/protocol
-      '@pi-deck/relay':
+      '@pi-air/relay':
         specifier: workspace:*
         version: link:../relay
       '@types/node':
@@ -162,7 +162,7 @@ importers:
       '@noble/ed25519':
         specifier: 'catalog:'
         version: 3.1.0
-      '@pi-deck/protocol':
+      '@pi-air/protocol':
         specifier: workspace:*
         version: link:../packages/protocol
       dexie:
@@ -265,7 +265,7 @@ importers:
 
   relay:
     dependencies:
-      '@pi-deck/protocol':
+      '@pi-air/protocol':
         specifier: workspace:*
         version: link:../packages/protocol
       ws:

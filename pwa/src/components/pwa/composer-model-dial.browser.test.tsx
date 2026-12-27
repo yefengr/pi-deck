@@ -1,7 +1,7 @@
 import { useState, type ComponentProps } from "react";
 import { expect, test, vi } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
-import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { ThinkingLevel } from "@/lib/pi-air/types";
 import { resetTextSizeStateForTest, setTextSize, TEXT_SIZE_STORAGE_KEY } from "@/lib/ui/text-size";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, pointer, resetTouch, touch, touchDrag, touchOrigin, touchTap, viewportPoint } from "@/test/browser/swipe";

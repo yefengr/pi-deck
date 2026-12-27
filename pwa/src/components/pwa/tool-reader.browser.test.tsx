@@ -2,10 +2,10 @@ import { useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import type { ClientFrame, ServerFrame, ToolDetailsContent } from "@pi-deck/protocol/session";
+import type { ClientFrame, ServerFrame, ToolDetailsContent } from "@pi-air/protocol/session";
 import { renderPwa } from "@/test/browser/render";
 import { getMessages } from "@/lib/i18n";
-import { encodeBase64 } from "@/lib/pi-deck/encoding";
+import { encodeBase64 } from "@/lib/pi-air/encoding";
 import { ToolDetailsController } from "@/lib/pwa/tool-details";
 import { ToolDetailsProvider, type ToolDetailsView } from "./tool-details-context";
 import { ToolReader } from "./tool-reader";
@@ -201,7 +201,7 @@ test.each([1280, 390])("reader images stay 12px and small thumbnails stay 4px at
       expect(getComputedStyle(readerImage).maxHeight).toBe("none");
       await userEvent.keyboard("{Escape}");
       await expect.poll(() => document.querySelector(".pwa-tool-reader")).toBeNull();
-      await expect.poll(() => window.history.state?.piDeckToolReader === true).toBe(false);
+      await expect.poll(() => window.history.state?.piAirToolReader === true).toBe(false);
     }
   } finally {
     if (previousScheme === null) document.documentElement.removeAttribute("data-mantine-color-scheme");

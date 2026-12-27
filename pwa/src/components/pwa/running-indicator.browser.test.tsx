@@ -8,13 +8,13 @@ import { MessageList } from "./message-list";
 import { RunningIndicator } from "./running-indicator";
 import { OnlinePiRow } from "./workspace-view";
 import type { PwaEndpointRecord } from "@/lib/pwa/db";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 
 type RowState = { working: boolean; current: boolean; completed: boolean };
 const sessionName = "A session with a deliberately long name for ellipsis";
 
-function endpoint(cwd: string | null = "/workspace/pi-deck"): PwaEndpointRecord {
+function endpoint(cwd: string | null = "/workspace/pi-air"): PwaEndpointRecord {
   return { id: "endpoint-alpha", deviceId: "e5FRoCabBqVX", endpointId: "alpha", runtimeInstanceId: "runtime-alpha", name: sessionName, cwd: cwd ?? undefined, online: true, updatedAt: 1 };
 }
 
@@ -84,7 +84,7 @@ test("shows one accessible status mark per row and restores the completed hint",
   const screen = await renderPwa(<RowHarness initial={{ working: false, current: false, completed: false }} />);
   const slot = () => document.querySelector<HTMLElement>(".pwa-pi-status-slot")!;
   expect(document.querySelector(".pwa-pi-title")?.textContent).toBe(sessionName);
-  expect(document.querySelector(".pwa-pi-directory")?.textContent).toBe("pi-deck");
+  expect(document.querySelector(".pwa-pi-directory")?.textContent).toBe("pi-air");
   expect(document.body.textContent).not.toContain("Idle");
   expect(slot().childElementCount).toBe(0);
 

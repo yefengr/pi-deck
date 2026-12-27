@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_CONTROL_PAGE_ITEMS } from '@pi-deck/protocol/control';
+import { MAX_CONTROL_PAGE_ITEMS } from '@pi-air/protocol/control';
 import { executeControl } from '../dist/daemon/control.js';
 
 const id = (index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;

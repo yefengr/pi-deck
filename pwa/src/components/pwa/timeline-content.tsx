@@ -1,7 +1,7 @@
 import { Fragment, isValidElement, memo, useMemo, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type Options as MarkdownOptions } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { fileReferencePath, type FileReference } from "@pi-deck/protocol/session";
+import { fileReferencePath, type FileReference } from "@pi-air/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import { highlightCode, languageForFence } from "@/lib/pwa/code-highlight";
 import { CopyButton } from "./copy-button";

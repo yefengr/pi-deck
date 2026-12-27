@@ -2,9 +2,9 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   CONTROL_HISTORY_FRAGMENT_BYTES, CONTROL_VERSION, MAX_CONTROL_PAGE_ITEMS, controlResponseFitsRelayFrame, sessionHistoryPageSchema,
   type ControlRequest, type SessionHistoryPage,
-} from '@pi-deck/protocol/control';
-import { MAX_WINDOW_DECODE_BYTES, type TimelineEvent } from '@pi-deck/protocol/session';
-import { DeckError } from './store-types.js';
+} from '@pi-air/protocol/control';
+import { MAX_WINDOW_DECODE_BYTES, type TimelineEvent } from '@pi-air/protocol/session';
+import { AirError } from './store-types.js';
 
 export type HistoryRequest = Extract<ControlRequest, { type: 'read_session_history' }>;
 type Direction = 'b' | 'f' | 'p';
@@ -23,10 +23,10 @@ export function historyCursor(cursor: string): HistoryPosition {
   const seq = Number(sequence), fragment = Number(part);
   if (!/^[A-Za-z0-9_-]{24}$/.test(snapshotId ?? '') || !['b', 'f', 'p'].includes(direction) || extra !== undefined ||
       !Number.isSafeInteger(seq) || seq < 1 || !Number.isSafeInteger(fragment) || fragment < 0 ||
-      (direction !== 'p' && fragment !== 0) || typeof signature !== 'string') throw new DeckError('invalid_cursor');
+      (direction !== 'p' && fragment !== 0) || typeof signature !== 'string') throw new AirError('invalid_cursor');
   const expected = Buffer.from(cursorFor(snapshotId, direction as Direction, seq, fragment));
   const supplied = Buffer.from(cursor);
-  if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) throw new DeckError('invalid_cursor');
+  if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) throw new AirError('invalid_cursor');
   return { snapshotId, direction: direction as Direction, seq, fragment };
 }
 
@@ -51,13 +51,13 @@ function pageBase(request: HistoryRequest, snapshotId: string, projection: Histo
 function fragmentPage(request: HistoryRequest, snapshotId: string, projection: HistoryProjection, seq: number, index: number): SessionHistoryPage {
   const bytes = projection.fragments.get(seq);
   const offset = index * CONTROL_HISTORY_FRAGMENT_BYTES;
-  if (!bytes || offset >= bytes.length) throw new DeckError('invalid_cursor');
+  if (!bytes || offset >= bytes.length) throw new AirError('invalid_cursor');
   const final = offset + CONTROL_HISTORY_FRAGMENT_BYTES >= bytes.length;
   const result = pageBase(request, snapshotId, projection, seq, seq);
   result.fragments.push({ event_id: projection.events[seq - 1].event_id, index, final,
     data_base64: bytes.subarray(offset, offset + CONTROL_HISTORY_FRAGMENT_BYTES).toString('base64') });
   if (!final) result.fragment_cursor = cursorFor(snapshotId, 'p', seq, index + 1);
-  if (!fits(request, result)) throw new DeckError('capacity');
+  if (!fits(request, result)) throw new AirError('capacity');
   return result;
 }
 
@@ -68,17 +68,17 @@ export function projectHistory(request: HistoryRequest, snapshotId: string, leaf
     checkpoint: { event_seq: 1, event_id: 'checkpoint' } };
   const ids = new Set<string>();
   for (const [index, event] of events.entries()) {
-    if (ids.has(event.event_id)) throw new DeckError('stale');
+    if (ids.has(event.event_id)) throw new AirError('stale');
     ids.add(event.event_id);
     const bytes = Buffer.from(JSON.stringify(event));
     // 同时计入对象正文与可能保留的编码副本，避免只计序列化长度低估缓存占用。
     projection.bytes += bytes.length * 2;
-    if (projection.bytes > maxBytes || bytes.length > MAX_WINDOW_DECODE_BYTES) throw new DeckError('capacity');
+    if (projection.bytes > maxBytes || bytes.length > MAX_WINDOW_DECODE_BYTES) throw new AirError('capacity');
     const single = pageBase(worst, snapshotId, projection, index + 1, index + 1);
     single.events = [event];
     if (fits(worst, single)) continue;
     // fits 也会因字段或序号不合法失败。分片只能解决帧过大，不能让不可解码事件通过回读核验。
-    if (!sessionHistoryPageSchema.safeParse(single).success) throw new DeckError('stale');
+    if (!sessionHistoryPageSchema.safeParse(single).success) throw new AirError('stale');
     projection.fragments.set(index + 1, bytes);
     for (let part = 0; part * CONTROL_HISTORY_FRAGMENT_BYTES < bytes.length; part++) {
       fragmentPage(worst, snapshotId, projection, index + 1, part);
@@ -91,13 +91,13 @@ export function projectHistory(request: HistoryRequest, snapshotId: string, leaf
 export function historyPage(request: HistoryRequest, snapshotId: string, projection: HistoryProjection, position?: HistoryPosition): SessionHistoryPage {
   const head = projection.events.length;
   if (!head) {
-    if (position) throw new DeckError('invalid_cursor');
+    if (position) throw new AirError('invalid_cursor');
     const empty = pageBase(request, snapshotId, projection, 0, 0);
-    if (!fits(request, empty)) throw new DeckError('capacity');
+    if (!fits(request, empty)) throw new AirError('capacity');
     return empty;
   }
   const seq = position?.seq ?? Math.min(request.anchor_seq ?? head, head);
-  if (seq < 1 || seq > head) throw new DeckError('invalid_cursor');
+  if (seq < 1 || seq > head) throw new AirError('invalid_cursor');
   if (position?.direction === 'p' || projection.fragments.has(seq)) {
     return fragmentPage(request, snapshotId, projection, seq, position?.fragment ?? 0);
   }
@@ -112,6 +112,6 @@ export function historyPage(request: HistoryRequest, snapshotId: string, project
     if (!fits(request, candidate)) break;
     best = candidate;
   }
-  if (!best) throw new DeckError('capacity');
+  if (!best) throw new AirError('capacity');
   return best;
 }

@@ -1,4 +1,4 @@
-import type { Endpoint, OuterFrame } from "@pi-deck/protocol/outer";
+import type { Endpoint, OuterFrame } from "@pi-air/protocol/outer";
 
 export type DiscoveryFrame = Extract<
   OuterFrame<"relayToOwner">,

@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES, ATTACHMENT_PREVIEW_MAX_DIMENSION, FILE_MAX_IMAGE_PIXELS,
   attachmentPreviewSchema, type AttachmentPreview,
-} from '@pi-deck/protocol/session';
+} from '@pi-air/protocol/session';
 import { jpegDimensions } from './content-type.js';
 import { readPosterTool, type PosterTools } from './poster-tools.js';
 

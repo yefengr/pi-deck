@@ -10,9 +10,9 @@ export const readerDevices: PwaDeviceRecord[] = [
 ];
 const [computer, offlineComputer] = readerDevices;
 export const readerEndpoints: PwaEndpointRecord[] = [
-  { id: "reader-live", deviceId: computer.id, endpointId: "reader-live", runtimeInstanceId: "reader-runtime", name: "工作区导航验收", cwd: "/workspace/pi-deck", working: false, online: true, updatedAt: 1 },
-  { id: "reader-idle", deviceId: computer.id, endpointId: "reader-idle", runtimeInstanceId: "reader-other-runtime", name: "另一段已完成的会话", cwd: "/workspace/pi-deck/pwa", working: false, online: true, updatedAt: 1 },
-  { id: "reader-quiet", deviceId: computer.id, endpointId: "reader-quiet", runtimeInstanceId: "reader-quiet-runtime", name: "普通空闲会话", cwd: "/workspace/pi-deck/docs", working: false, online: true, updatedAt: 2 },
+  { id: "reader-live", deviceId: computer.id, endpointId: "reader-live", runtimeInstanceId: "reader-runtime", name: "工作区导航验收", cwd: "/workspace/pi-air", working: false, online: true, updatedAt: 1 },
+  { id: "reader-idle", deviceId: computer.id, endpointId: "reader-idle", runtimeInstanceId: "reader-other-runtime", name: "另一段已完成的会话", cwd: "/workspace/pi-air/pwa", working: false, online: true, updatedAt: 1 },
+  { id: "reader-quiet", deviceId: computer.id, endpointId: "reader-quiet", runtimeInstanceId: "reader-quiet-runtime", name: "普通空闲会话", cwd: "/workspace/pi-air/docs", working: false, online: true, updatedAt: 2 },
 ];
 const yesterday = Date.now() - 24 * 60 * 60 * 1000;
 export const readerHistory: TimelineSessionSummary[] = [

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import { FILE_AUTO_IMAGE_BYTES, type ClientFrame, type FilePreview, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import { FILE_AUTO_IMAGE_BYTES, type ClientFrame, type FilePreview, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import { FileTransferController } from "@/lib/pwa/file-transfer";
 import { renderPwa } from "@/test/browser/render";
 import { PublishedFile } from "./published-file";

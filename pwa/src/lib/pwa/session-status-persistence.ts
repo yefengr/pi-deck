@@ -1,4 +1,4 @@
-import type { SessionStatus } from "@pi-deck/protocol/session";
+import type { SessionStatus } from "@pi-air/protocol/session";
 import { displayOrder, type QuotaChange, type QuotaScope } from "./display-snapshot";
 import type { DisplayResult, DisplayUpdate, HistoryWriter } from "./history-cache-record";
 import { mergeQuota, readQuota } from "./quota-snapshot";

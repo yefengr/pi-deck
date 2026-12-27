@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ConnectionIssueKind } from "@/lib/pwa/connection-hint";
 import type { ConnectionViewState } from "@/components/pwa/workspace-view";
-import { RelayClient } from "@/lib/pi-deck/relay-client";
-import type { ControlFrame, OwnerKeyPair } from "@/lib/pi-deck/types";
+import { RelayClient } from "@/lib/pi-air/relay-client";
+import type { ControlFrame, OwnerKeyPair } from "@/lib/pi-air/types";
 import { reconnectDelayMs, ReconnectState, type ReconnectTrigger } from "@/lib/pwa/reconnect-state";
 import type { PwaDeviceRecord } from "@/lib/pwa/db";
 

@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { CONTROL_VERSION, HISTORY_SNAPSHOT_TTL_MS, controlResponseFitsRelayFrame } from '@pi-deck/protocol/control';
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { CONTROL_VERSION, HISTORY_SNAPSHOT_TTL_MS, controlResponseFitsRelayFrame } from '@pi-air/protocol/control';
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import { readSessionHistory, verifySessionHistory } from '../dist/daemon/worktree-history.js';
 import { TIMELINE_MARKER, TimelineRuntime } from '../dist/worker/timeline/runtime.js';
 
@@ -19,7 +19,7 @@ const identity = (path) => {
 };
 
 async function fixture(t, build = (manager) => manager.appendMessage(user('message')), options = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'deck-worktree-history-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'air-worktree-history-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const sessionsRoot = join(root, 'sessions');
   const worktree = join(root, 'trees', 'example');
@@ -97,7 +97,7 @@ test('工作目录已删除仍只读投影原生当前分支、正式序号、�
   assert.equal(page.events.at(-1).kind, 'run_end');
   assert.ok(page.events.some((event) => event.payload?.custom_type === PUBLISHED_FILE_TYPE));
   assert.ok(page.events.some((event) => event.blocks?.[0]?.text?.includes('picture.png')));
-  assert.doesNotMatch(JSON.stringify(page), /不可见的旁支|扩展私有内容|private-attachment|source_path|deck-worktree-history-/);
+  assert.doesNotMatch(JSON.stringify(page), /不可见的旁支|扩展私有内容|private-attachment|source_path|air-worktree-history-/);
   assert.deepEqual(await readFile(path), before);
   assert.equal(lstatSync(path, { bigint: true }).mtimeNs, mtime);
   assert.equal(existsSync(worktree), false);

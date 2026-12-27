@@ -1,5 +1,5 @@
 import { setLanguagePreference } from "@/lib/i18n";
-import { generateOwnerKeyPair } from "@/lib/pi-deck/crypto";
+import { generateOwnerKeyPair } from "@/lib/pi-air/crypto";
 import { ACTIVE_DEVICE_SETTING, activeEndpointSettingKey } from "@/lib/pwa/active-selection-keys";
 import { makePwaDeviceId, openPwaDatabase, RELAY_SETTING } from "@/lib/pwa/db";
 import { toStoredKey } from "@/lib/pwa/runtime";

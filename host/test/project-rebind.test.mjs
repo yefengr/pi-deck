@@ -23,8 +23,8 @@ function runtimeIdentity(path, drift = false) {
 }
 
 function fixture(t) {
-  const home = mkdtempSync(join(realpathSync(tmpdir()), 'deck-rebind-'));
-  const root = join(home, 'deck');
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'air-rebind-'));
+  const root = join(home, 'air');
   const agentDir = join(home, 'agent');
   const sessions = join(agentDir, 'sessions');
   const cwd = join(home, 'project');
@@ -230,7 +230,7 @@ test('sessions 根目录被替换成链接时，不迁移任何指向该树的�
 test('CLI 仅接受放在项目 ID 之后的 --apply，且预览与应用均服从进程间独占锁', (t) => {
   const f = fixture(t);
   const id = f.project.project_id;
-  const env = { HOME: f.home, PI_DECK_HOME: f.root, PI_DECK_AGENT_DIR: f.agentDir, NODE_NO_WARNINGS: '1' };
+  const env = { HOME: f.home, PI_AIR_HOME: f.root, PI_AIR_AGENT_DIR: f.agentDir, NODE_NO_WARNINGS: '1' };
   const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: f.home, env, encoding: 'utf8', timeout: 6000 });
   for (const args of [
     ['--apply'], ['status', '--apply'], ['project', 'list', '--apply'], ['project', 'remove', id, '--apply'],

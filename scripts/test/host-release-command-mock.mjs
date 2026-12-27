@@ -120,7 +120,7 @@ function curl() {
   assert.ok(args.includes('--output'));
   const output = args[args.indexOf('--output') + 1];
   assert.equal(args[args.indexOf('--write-out') + 1], '%{http_code}');
-  assert.equal(args.at(-1), `https://registry.npmjs.org/@yefengr%2fpi-deck/${process.env.MOCK_REGISTRY_VERSION ?? '2.0.0'}`);
+  assert.equal(args.at(-1), `https://registry.npmjs.org/@yefengr%2fpi-air/${process.env.MOCK_REGISTRY_VERSION ?? '2.0.0'}`);
 
   const metadata = process.env.MOCK_REGISTRY_METADATA;
   if (output !== '/dev/null') {
@@ -146,7 +146,7 @@ function gh() {
   record({ tool: 'gh', args });
   if (args[0] === 'api') {
     assert.equal(args[1], '--include');
-    assert.match(args[2], /^repos\/yefengr\/pi-deck\/releases\/tags\/host-v\d+\.\d+\.\d+$/);
+    assert.match(args[2], /^repos\/yefengr\/pi-air\/releases\/tags\/host-v\d+\.\d+\.\d+$/);
     const tag = args[2].split('/').at(-1);
     const mode = process.env.MOCK_GH_API ?? (remoteState().releases?.includes(tag) ? '200' : '404');
     if (mode === 'network') fail('gh: dial tcp: lookup api.github.com: no such host');
@@ -165,7 +165,7 @@ function gh() {
     assert.ok(!state.releases.includes(tag), 'an existing release must not be recreated');
     state.releases.push(tag);
     writeFileSync(statePath, JSON.stringify(state));
-    return out('https://github.com/yefengr/pi-deck/releases/tag/mock\n');
+    return out('https://github.com/yefengr/pi-air/releases/tag/mock\n');
   }
   fail(`unexpected gh invocation: ${args.join(' ')}`);
 }

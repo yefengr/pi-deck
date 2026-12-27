@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionIcon, RingProgress } from "@mantine/core";
 import { File, Pause, RefreshCw, Video, X } from "lucide-react";
-import { attachmentPreviewSchema } from "@pi-deck/protocol/session";
+import { attachmentPreviewSchema } from "@pi-air/protocol/session";
 import { useI18n } from "@/lib/i18n";
 import { attachmentSizeLabel, type ComposerAttachmentItem } from "./attachment-cards";
 import { detachInPlace, useLeavingItems, withLeavingItems } from "./use-leaving-items";

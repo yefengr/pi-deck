@@ -1,6 +1,6 @@
 // 字号偏好：跟随系统或标准／大／特大三档，放大字号与行内图标，不缩放间距、其他图标与点击区。
 // 保持为纯模块，使启动恢复、设置页与测试共用同一存储键与解析规则。
-export const TEXT_SIZE_STORAGE_KEY = "pi-deck-text-size";
+export const TEXT_SIZE_STORAGE_KEY = "pi-air-text-size";
 
 export type PwaTextSize = "standard" | "large" | "xlarge";
 /** 存储的偏好；`system` 按设备的文字大小设置解析到三档之一。 */

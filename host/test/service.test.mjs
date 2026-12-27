@@ -48,8 +48,8 @@ function fakeLaunchctl() {
   };
 }
 
-function world(t, label = 'com.pi-deck.host.test-a') {
-  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'deck-service-'));
+function world(t, label = 'com.pi-air.host.test-a') {
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'air-service-'));
   const home = join(scratch, 'home');
   const root = join(scratch, 'data');
   const agent = join(scratch, 'agent');
@@ -84,15 +84,15 @@ function programArgs(plist) {
 test('install 写入自有 plist、日志和最小登录环境，且不读取终端环境', (t) => {
   const w = world(t);
   const plist = join(w.home, 'Library', 'LaunchAgents', `${w.target().label}.plist`);
-  process.env.PI_DECK_SERVICE_SECRET = 'must-not-reach-plist';
+  process.env.PI_AIR_SERVICE_SECRET = 'must-not-reach-plist';
   try {
     assert.deepEqual(installService({ ...w.target(), relay: 'ws://127.0.0.1:3000' }), { installed: true });
   } finally {
-    delete process.env.PI_DECK_SERVICE_SECRET;
+    delete process.env.PI_AIR_SERVICE_SECRET;
   }
 
   const text = readFileSync(plist, 'utf8');
-  assert.match(text, /<key>Label<\/key>\s*<string>com\.pi-deck\.host\.test-a<\/string>/);
+  assert.match(text, /<key>Label<\/key>\s*<string>com\.pi-air\.host\.test-a<\/string>/);
   assert.match(text, /<key>RunAtLoad<\/key>\s*<true\/>/);
   assert.match(text, /<string>--no-warnings<\/string>/);
   assert.match(text, /<key>KeepAlive<\/key>\s*<true\/>/);
@@ -228,7 +228,7 @@ test('worker-env 拒绝非 0600、未知键和符号链接', (t) => {
 
 test('自定义 root 需要显式 data/agent/label，且拒绝正式目录树和路径别名', (t) => {
   const w = world(t);
-  const defaultRoot = join(w.home, '.pi-deck');
+  const defaultRoot = join(w.home, '.pi-air');
   const defaultAgent = join(w.home, '.pi', 'agent');
   mkdirSync(defaultRoot, { mode: 0o700 });
   mkdirSync(defaultAgent, { recursive: true, mode: 0o700 });
@@ -260,10 +260,10 @@ test('自定义 root 需要显式 data/agent/label，且拒绝正式目录树和
 });
 
 test('正式 root/agent 使用默认 label，隔离 HOME 指向数据根', (t) => {
-  const home = join(mkdtempSync(join(realpathSync(tmpdir()), 'deck-service-home-')), 'home');
+  const home = join(mkdtempSync(join(realpathSync(tmpdir()), 'air-service-home-')), 'home');
   t.after(() => rmSync(join(home, '..'), { recursive: true, force: true }));
   mkdirSync(home, { mode: 0o700 });
-  const root = join(home, '.pi-deck');
+  const root = join(home, '.pi-air');
   const agent = join(home, '.pi', 'agent');
   mkdirSync(join(home, '.pi'), { mode: 0o700 });
   mkdirSync(agent, { mode: 0o700 });
@@ -276,7 +276,7 @@ test('正式 root/agent 使用默认 label，隔离 HOME 指向数据根', (t) =
   launchctl.plistPath = join(home, 'Library', 'LaunchAgents', `${DEFAULT_LABEL}.plist`);
   installService({ ...target, relay: 'ws://127.0.0.1:3000' });
   const text = readFileSync(join(home, 'Library', 'LaunchAgents', `${DEFAULT_LABEL}.plist`), 'utf8');
-  assert.match(text, /<key>Label<\/key>\s*<string>com\.pi-deck\.host<\/string>/);
+  assert.match(text, /<key>Label<\/key>\s*<string>com\.pi-air\.host<\/string>/);
   assert.equal(programArgs(text)[2], `HOME=${home}`);
 });
 
@@ -320,23 +320,23 @@ test('plist 符号链接和错误权限都按外来配置失败关闭', (t) => {
 });
 
 test('plist XML 转义特殊路径，并能重新解析为自有配置', (t) => {
-  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'deck-service-xml-'));
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'air-service-xml-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const home = join(scratch, 'home');
   mkdirSync(home, { mode: 0o700 });
-  const root = join(scratch, 'host & <deck> "quote" \'apos\'');
+  const root = join(scratch, 'host & <air> "quote" \'apos\'');
   const agent = join(scratch, 'agent & <x>');
   mkdirSync(agent, { mode: 0o700 });
   Store.init(root).close();
   const launchctl = fakeLaunchctl();
   const target = {
-    root, agentDir: agent, label: 'com.pi-deck.host.test-xml', dataDirExplicit: true, agentDirExplicit: true,
+    root, agentDir: agent, label: 'com.pi-air.host.test-xml', dataDirExplicit: true, agentDirExplicit: true,
     deps: { home, uid: process.getuid(), platform: 'darwin', launchctl },
   };
   launchctl.plistPath = join(home, 'Library', 'LaunchAgents', `${target.label}.plist`);
   installService({ ...target, relay: 'ws://127.0.0.1:3000' });
   const text = readFileSync(join(home, 'Library', 'LaunchAgents', `${target.label}.plist`), 'utf8');
-  assert.match(text, /host &amp; &lt;deck&gt; &quot;quote&quot; &apos;apos&apos;/);
+  assert.match(text, /host &amp; &lt;air&gt; &quot;quote&quot; &apos;apos&apos;/);
   assert.match(text, /agent &amp; &lt;x&gt;/);
   assert.deepEqual(serviceStatus(target), { installed: true, loaded: false });
 });
@@ -438,7 +438,7 @@ test('正式目录本身是符号链接时，隔离路径仍按真实 formal 树
   const child = join(realRoot, 'child');
   mkdirSync(realRoot, { mode: 0o700 });
   mkdirSync(child, { mode: 0o700 });
-  symlinkSync(realRoot, join(w.home, '.pi-deck'));
+  symlinkSync(realRoot, join(w.home, '.pi-air'));
   assert.throws(() => installService({ ...w.target({ root: child }), relay: 'ws://127.0.0.1:3000' }),
     (error) => error.code === 'invalid_service_scope');
 

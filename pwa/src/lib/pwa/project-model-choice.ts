@@ -1,8 +1,8 @@
-import { thinkingLevelSchema } from '@pi-deck/protocol/session';
-import { launchWireModelSchema, type LaunchWireModel, type ProjectModelChoice, type ProviderSelection, type StartModelOptions } from '@pi-deck/protocol/control';
+import { thinkingLevelSchema } from '@pi-air/protocol/session';
+import { launchWireModelSchema, type LaunchWireModel, type ProjectModelChoice, type ProviderSelection, type StartModelOptions } from '@pi-air/protocol/control';
 import type { ControlClient } from '../control/control-client';
 import type { LaunchPreview } from './use-project-launch-catalog';
-import type { ThinkingLevel, WireModel } from '../pi-deck/types';
+import type { ThinkingLevel, WireModel } from '../pi-air/types';
 import { sameLaunchModel, type LaunchOverrides } from './launch-configuration';
 
 export type DraftPreset = {

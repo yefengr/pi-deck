@@ -1,4 +1,4 @@
-import type { PeerChannel } from '../pi-deck/peer-channel';
+import type { PeerChannel } from '../pi-air/peer-channel';
 import { workspaceSessionKey } from './active-selection-keys';
 import { attachmentTargetKey, type AttachmentComposer, type AttachmentSendContext } from './attachment-composer';
 import type { BackgroundSessions } from './background-sessions';

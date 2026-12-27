@@ -1,5 +1,5 @@
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
-import { MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES } from "../pi-deck/protocol-v2/schema";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
+import { MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES } from "../pi-air/protocol-v2/schema";
 import type { TimelineScope } from "./timeline-runtime";
 
 export type QueueSnapshot = Extract<ServerFrame, { type: "queued_message_state" }>;

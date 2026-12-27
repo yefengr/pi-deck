@@ -1,4 +1,4 @@
-import type { WorkspaceSwitchFrame } from "@pi-deck/protocol/session";
+import type { WorkspaceSwitchFrame } from "@pi-air/protocol/session";
 import { expect, test, vi } from "vitest";
 import { getMessages } from "../i18n";
 import { AttachmentComposer, type AttachmentUploadPort } from "./attachment-composer";

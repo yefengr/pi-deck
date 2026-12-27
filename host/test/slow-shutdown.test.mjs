@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { eventually, fixture, slowShutdownExtension, SLOW_SHUTDOWN_MARKER } from './fixture.mjs';
-import { pairAndTalk } from './manual/deck-smoke.mjs';
+import { pairAndTalk } from './manual/air-smoke.mjs';
 
 test('Host 停机等真实 SDK 的慢扩展收尾，重启自动恢复同一会话且不重发', { timeout: 45_000 }, async (t) => {
   const f = await fixture(t, { extension: slowShutdownExtension });

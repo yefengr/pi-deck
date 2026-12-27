@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor, type AttachmentMetadata, type TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE, type AttachmentDescriptor, type AttachmentMetadata, type TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { getPwaDatabase, makePwaDeviceId, openPwaDatabase, type PwaTimelineEventRecord } from "./db";
 import { attachmentMessageKey, projectAttachmentMetadata } from "./timeline-attachments";
 import {

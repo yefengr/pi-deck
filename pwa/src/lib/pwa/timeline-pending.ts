@@ -1,4 +1,4 @@
-import type { AttachmentDescriptor, WireImage } from "../pi-deck/protocol-v2/schema";
+import type { AttachmentDescriptor, WireImage } from "../pi-air/protocol-v2/schema";
 
 export const DEFAULT_TIMELINE_PENDING_LIMITS = {
   maxEntries: 128,

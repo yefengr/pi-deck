@@ -1,4 +1,4 @@
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
 
 export type ServerFrameRecoveryAction = "rehello" | "reconnect" | "disconnect" | "ignore";
 

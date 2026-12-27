@@ -9,7 +9,7 @@ import {
   type ProviderOperation,
   type ProviderResult,
   type ProviderSnapshot,
-} from '@pi-deck/protocol/control';
+} from '@pi-air/protocol/control';
 
 import { ProviderQuotas } from './provider-quota.js';
 import { ProviderQuotaSubscriptions, type QuotaPush } from './provider-quota-subscriptions.js';

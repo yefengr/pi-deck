@@ -1,4 +1,4 @@
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 
 export type RunCompletion = Readonly<{
   /** 一轮结束的时间，仅来自 run_end。 */

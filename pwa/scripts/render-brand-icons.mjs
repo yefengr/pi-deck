@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 生成 Pi Deck「桥」标识的 favicon、单色 Logo 与安装图标。
+// 生成 Pi Air「桥」标识的 favicon、单色 Logo 与安装图标。
 // 用法（在 pwa/ 下）：node scripts/render-brand-icons.mjs
 // 标识几何与 src/components/pwa/brand-mark.tsx 相同；修改时两处同步，并重新运行本脚本。
 import { writeFile } from "node:fs/promises";

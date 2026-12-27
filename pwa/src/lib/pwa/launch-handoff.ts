@@ -1,4 +1,4 @@
-import type { SlotSummary } from "@pi-deck/protocol/control";
+import type { SlotSummary } from "@pi-air/protocol/control";
 import { attachmentTargetKey, type AttachmentImportReceipt } from "./attachment-composer";
 import type { TimelineScope } from "./timeline-runtime";
 

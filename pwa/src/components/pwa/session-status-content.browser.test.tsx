@@ -1,10 +1,10 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { ProviderQuota, ProviderQuotaEvent } from "@pi-deck/protocol/control";
+import type { ProviderQuota, ProviderQuotaEvent } from "@pi-air/protocol/control";
 import { cleanup, render } from "vitest-browser-react";
 import { renderPwa } from "@/test/browser/render";
 import { setLanguagePreference } from "@/lib/i18n";
 import { page } from "vitest/browser";
-import type { SessionStatus } from "@pi-deck/protocol/session";
+import type { SessionStatus } from "@pi-air/protocol/session";
 import type { SessionStatusView } from "@/lib/pwa/session-status";
 import type { TimelineSessionDetails } from "@/lib/pwa/timeline-store";
 import { SessionStatusContent, sessionContextGauge, type SessionStatusProps } from "./session-status";

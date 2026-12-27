@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ProjectModelChoice, ProviderBinding, ProviderSelection, ProviderSnapshot } from '@pi-deck/protocol/control';
+import type { ProjectModelChoice, ProviderBinding, ProviderSelection, ProviderSnapshot } from '@pi-air/protocol/control';
 import { Check, Layers } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
 import { ComposerPanelItem } from './composer-menu-state';

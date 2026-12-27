@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES } from "@pi-air/protocol/session";
 import { ColdAttachmentDraft, validateAttachmentFiles } from "./cold-attachment-draft";
 const file = (name: string, type = "text/plain") => new File(["original"], name, { type });
 test("cold files keep identity and order; rejected batches change nothing", () => {

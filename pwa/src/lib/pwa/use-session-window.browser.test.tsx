@@ -1,8 +1,8 @@
 import { useLayoutEffect } from "react";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type SlotSummary, type ControlResponse } from "@pi-deck/protocol/control";
-import type { OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { decodeControlRequest, encodeControlEvent, encodeControlResponse, type SlotSummary, type ControlResponse } from "@pi-air/protocol/control";
+import type { OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import type { TimelineSessionSummary } from "./timeline-store";
 import { useUnifiedSessions } from "./use-unified-sessions";
 import { useSessionWindow } from "./use-session-window";

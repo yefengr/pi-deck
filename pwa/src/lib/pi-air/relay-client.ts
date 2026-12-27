@@ -1,5 +1,5 @@
-import { LIMITS, PROTOCOL_VERSION } from "@pi-deck/protocol/outer";
-import type { OuterFrame, OwnerRoute, RouteToOwner } from "@pi-deck/protocol/outer";
+import { LIMITS, PROTOCOL_VERSION } from "@pi-air/protocol/outer";
+import type { OuterFrame, OwnerRoute, RouteToOwner } from "@pi-air/protocol/outer";
 import { signChallenge, publicKeyToRelayId } from "./crypto";
 import { decodeRelayFrame, encodeOwnerFrame } from "./protocol";
 import { decodeUtf8, toWebSocketUrl, truncateUtf8 } from "./encoding";

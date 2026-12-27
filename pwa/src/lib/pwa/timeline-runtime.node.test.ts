@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { DELIVERY_STATUS_QUERY_TIMEOUT_MS, USER_MESSAGE_CONFIRMATION_TIMEOUT_MS, PendingCapacityError, TimelineRuntime, type TimelineScope } from "./timeline-runtime";
-import type { ServerFrame } from "../pi-deck/protocol-v2/frames";
-import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES, type AttachmentDescriptor, type TimelineEvent } from "../pi-deck/protocol-v2/schema";
+import type { ServerFrame } from "../pi-air/protocol-v2/frames";
+import { ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_MESSAGE_BYTES, type AttachmentDescriptor, type TimelineEvent } from "../pi-air/protocol-v2/schema";
 import { pendingPayloadBytes } from "./timeline-pending";
 import { DELIVERY_STATUS_RETRY_DELAYS_MS } from "./delivery-query-retry";
 import { captureLocalCommand, matchesLocalCommand } from "./pending-command";

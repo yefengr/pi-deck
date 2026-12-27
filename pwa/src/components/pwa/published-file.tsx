@@ -3,7 +3,7 @@ import { ActionIcon, UnstyledButton } from "@mantine/core";
 import { Download, Eye, FileArchive, FileText, Film, Image as ImageIcon, RefreshCw, X } from "lucide-react";
 import { videoHint } from "@/lib/pwa/video-preview";
 import { VideoCover } from "./video-cover";
-import { FILE_AUTO_IMAGE_BYTES, type AttachmentPreview, type PublishedFileDescriptor } from "@pi-deck/protocol/session";
+import { FILE_AUTO_IMAGE_BYTES, type AttachmentPreview, type PublishedFileDescriptor } from "@pi-air/protocol/session";
 import type { FileSourceDescriptor } from "@/lib/pwa/file-source";
 import { useI18n } from "@/lib/i18n";
 import { useReaderTrigger } from "./reader-layout";

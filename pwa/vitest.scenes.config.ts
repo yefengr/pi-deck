@@ -33,7 +33,7 @@ export default defineConfig({
           } }),
         };
       }),
-      commands: { writeScenePng: sceneCaptureCommand(process.env.PI_DECK_SCENE_STAGING_RUN) },
+      commands: { writeScenePng: sceneCaptureCommand(process.env.PI_AIR_SCENE_STAGING_RUN) },
       screenshotDirectory: "../.pi/tmp/pwa-scene-failures",
     },
   },

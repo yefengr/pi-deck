@@ -6,7 +6,7 @@ import type {
   ProviderOperation,
   ProviderSelection,
   ProviderSnapshot,
-} from '@pi-deck/protocol/control';
+} from '@pi-air/protocol/control';
 import type { ControlClient } from '@/lib/control/control-client';
 import { useI18n } from '@/lib/i18n';
 

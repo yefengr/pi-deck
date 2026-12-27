@@ -66,7 +66,7 @@ test.each(["enable", "disable", "clear", "reset", "bind", "hidden", "unbind"] as
     viewportDiagnosticCapture.arm({ appVersion: "0.0.31", entryResource: null, standalone: true, displayMode: "standalone", dpr: 3, reducedMotion: false });
     recordViewportDiagnostic({ ...entry, reason: "send" }, () => geometry);
     expect(viewportDiagnosticCapture.getSnapshot().phase).toBe("recording");
-    const control = window.__PI_DECK_VIEWPORT__!;
+    const control = window.__PI_AIR_VIEWPORT__!;
     if (action === "enable" || action === "disable" || action === "clear") control[action]();
     else if (action === "unbind") clearViewportDiagnostics();
     else recordViewportDiagnostic({ ...entry, reason: action });
@@ -81,7 +81,7 @@ test("production control keeps its fixed API and unbinding clears and disables s
   vi.stubGlobal("window", {});
   try {
     const cleanup = installViewportDiagnostics();
-    const control = window.__PI_DECK_VIEWPORT__!;
+    const control = window.__PI_AIR_VIEWPORT__!;
     expect(Object.keys(control).sort()).toEqual(["clear", "disable", "enable", "read"]);
     control.enable();
     const sample = vi.fn(() => geometry);

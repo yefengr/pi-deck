@@ -1,6 +1,6 @@
 import { expect, test as base, type Page } from "playwright/test";
 
-const DATABASE_NAME = "pi-deck";
+const DATABASE_NAME = "pi-air";
 // Dexie schema v17 对应原生 IndexedDB version 170。
 const DATABASE_VERSION = 170;
 const FIXTURE_RELAY_URL = "http://127.0.0.1:9";

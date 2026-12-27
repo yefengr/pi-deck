@@ -1,5 +1,5 @@
 import { MAX_TOOL_PREVIEW_BYTES, MAX_TOOL_PREVIEWS, MAX_TOOL_PREVIEWS_BYTES, MAX_TOOL_DETAIL_SUBSCRIPTIONS,
-  boundedJsonByteLength, type ToolDetailsContent, type JsonValue } from "@pi-deck/protocol/session";
+  boundedJsonByteLength, type ToolDetailsContent, type JsonValue } from "@pi-air/protocol/session";
 import { PUBLISHED_FILE_TOOL_NAME } from "../files/publications.js";
 
 export const TOOL_DETAIL_UPDATE_INTERVAL_MS = 100;

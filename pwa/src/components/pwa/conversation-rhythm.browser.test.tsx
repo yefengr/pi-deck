@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { afterEach, expect, test } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { setLanguagePreference } from "@/lib/i18n";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { timelineActionHeight } from "@/test/browser/button-height";
 import { renderPwa } from "@/test/browser/render";

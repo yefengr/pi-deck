@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { encodeOuter, LIMITS } from '@pi-deck/protocol/outer';
+import { encodeOuter, LIMITS } from '@pi-air/protocol/outer';
 import { startRelay } from '../dist/server.js';
 import { bulkRoute, Client, controlRoute, endpoint, identity, withLimit } from './client.mjs';
 

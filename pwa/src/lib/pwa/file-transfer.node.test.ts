@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FILE_AUTO_IMAGE_BYTES, FILE_CHUNK_BYTES, FILE_MAX_BYTES,
   type ClientFrame, type FilePreview, type FileReference, type PublishedFileDescriptor, type ServerFrame,
-} from "@pi-deck/protocol/session";
+} from "@pi-air/protocol/session";
 import { FileTransferController, type FileOpened, type FileTransferOptions } from "./file-transfer";
 import type { TimelineScope } from "./timeline-runtime";
 import { FILE_TEXT_PREVIEW_BYTES, FILE_TEXT_RENDER_CHARACTERS } from "./file-preview";

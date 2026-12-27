@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-deck/protocol/session";
+import { ATTACHMENT_MESSAGE_TYPE, ATTACHMENT_METADATA_TYPE } from "@pi-air/protocol/session";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -7,9 +7,9 @@ import { positionKey, SESSION_POSITION_STORAGE_KEY, type ReadingPosition } from 
 import { renderPwa } from "@/test/browser/render";
 import { TimelineWorkspace } from "./workspace-content";
 import { chatFooterSpace } from "@/lib/pwa/chat-footer-space";
-import type { PeerChannel } from "@/lib/pi-deck/peer-channel";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
-import type { ThinkingLevel } from "@/lib/pi-deck/types";
+import type { PeerChannel } from "@/lib/pi-air/peer-channel";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
+import type { ThinkingLevel } from "@/lib/pi-air/types";
 import type { ManagedHistorySource, ManagedHistoryView } from "@/lib/pwa/read-worktree-history";
 import { loadTimeline } from "@/lib/pwa/timeline-store";
 import { SCROLL_IDLE_MS } from "@/lib/pwa/scroll-idle-gate";

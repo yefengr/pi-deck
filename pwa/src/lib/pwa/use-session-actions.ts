@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
+import type { ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
 import { actionReply, OPERATION_CONFIRMATION_TIMEOUT_MS, stopStillPending, type ExecutionSnapshot, type PendingSessionAction, type PendingStop } from "./operation-feedback";
 
 /** 复用调用方的 request id 与连接作用域；ref 是同步门禁，state 只负责呈现。 */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { PUBLISHED_FILE_TYPE } from "@pi-deck/protocol/session";
-import type { TimelineEvent, TimelinePartial } from "@/lib/pi-deck/protocol-v2/schema";
+import { PUBLISHED_FILE_TYPE } from "@pi-air/protocol/session";
+import type { TimelineEvent, TimelinePartial } from "@/lib/pi-air/protocol-v2/schema";
 import type { TimelineViewItem } from "@/lib/pwa/timeline-runtime";
 import { projectTimeline, type PresentationEntry, type PresentationSnapshot } from "@/lib/pwa/timeline-presentation";
 import {

@@ -12,7 +12,7 @@ import { authorizeWorkspace } from '../dist/daemon/workspace.js';
 import { WorktreeService } from '../dist/daemon/worktree-service.js';
 
 function setup(t) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'deck-workspaces-'));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'air-workspaces-'));
   const sessions = join(root, 'agent', 'sessions');
   const sessionDir = join(sessions, 'fixture');
   const source = join(root, 'repo');

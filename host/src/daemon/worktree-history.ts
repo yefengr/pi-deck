@@ -3,20 +3,20 @@ import { open, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { FileEntry, SessionManager } from '@earendil-works/pi-coding-agent';
 import type { TimelineRuntime } from '../worker/timeline/runtime.js';
-import { CONTROL_VERSION, controlResponseFitsRelayFrame, type SessionHistoryPage, type SessionHistoryVerification } from '@pi-deck/protocol/control';
-import { PUBLISHED_FILE_TYPE } from '@pi-deck/protocol/session';
+import { CONTROL_VERSION, controlResponseFitsRelayFrame, type SessionHistoryPage, type SessionHistoryVerification } from '@pi-air/protocol/control';
+import { PUBLISHED_FILE_TYPE } from '@pi-air/protocol/session';
 import type { ControlContext } from './control.js';
 import { checkHistoryFile, type HistoryAuthorization, type HistoryTarget } from './history-authorization.js';
 import { checkHistorySnapshot, getHistorySnapshot, MAX_HISTORY_SNAPSHOT_BYTES } from './history-snapshot.js';
 import { LaunchDirectory } from './project-launch-files.js';
-import { DeckError } from './store-types.js';
+import { AirError } from './store-types.js';
 import { LIVE_STATES } from './supervisor-journal.js';
 import { historyPage, projectHistory, type HistoryRequest, type HistoryProjection } from './worktree-history-page.js';
 
 const READ_BYTES = 64 * 1024;
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 const MAX_SOURCE_ENTRIES = 100_000;
-const stale = () => new DeckError('stale');
+const stale = () => new AirError('stale');
 
 /** 拒绝残缺行、第二个会话头和断链。SDK getBranch 按 parentId 回溯，调用前必须排除环。 */
 async function readEntries(file: FileHandle, size: bigint, check: () => void,
@@ -25,7 +25,7 @@ async function readEntries(file: FileHandle, size: bigint, check: () => void,
   const ids = new Set<string>();
   function append(line: string) {
     if (!line.trim()) return;
-    if (entries.length >= MAX_SOURCE_ENTRIES) throw new DeckError('capacity');
+    if (entries.length >= MAX_SOURCE_ENTRIES) throw new AirError('capacity');
     const entry = sdk.parseSessionEntries(line)[0];
     if (!entry || typeof entry.id !== 'string' || !entry.id || ids.has(entry.id)) throw stale();
     if (!entries.length) {
@@ -69,7 +69,7 @@ export async function withHistoryBranch<T>(authorization: HistoryAuthorization, 
   const { slot, expected, cwd, check } = authorization;
   check();
   if (!expected || LIVE_STATES.has(slot.state) !== (leaf !== undefined)) throw stale();
-  if (expected.size > BigInt(MAX_SOURCE_BYTES)) throw new DeckError('capacity');
+  if (expected.size > BigInt(MAX_SOURCE_BYTES)) throw new AirError('capacity');
   const path = slot.sessionPath!;
   const directory = LaunchDirectory.open(dirname(path));
   try {
@@ -125,7 +125,7 @@ export async function readSessionHistory(ctx: ControlContext, owner: string, req
     const page = historyPage(request, snapshot.id, snapshot.projection, position);
     checkHistorySnapshot(snapshot, true);
     return page;
-  } catch (error) { throw error instanceof DeckError ? error : stale(); }
+  } catch (error) { throw error instanceof AirError ? error : stale(); }
 }
 
 export async function verifySessionHistory(ctx: ControlContext, owner: string,
@@ -138,8 +138,8 @@ export async function verifySessionHistory(ctx: ControlContext, owner: string,
     const result = { slot_id: request.slot_id, session_id: request.session_id, snapshot_id: snapshot.id,
       head_seq: projection.events.length, valid_for_ms: snapshot.expires - Date.now() };
     if (!controlResponseFitsRelayFrame({ control_version: CONTROL_VERSION, type: 'verify_session_history_result',
-      status: 'ok', in_reply_to: request.request_id, target_channel_id: request.channel_id, result })) throw new DeckError('capacity');
+      status: 'ok', in_reply_to: request.request_id, target_channel_id: request.channel_id, result })) throw new AirError('capacity');
     checkHistorySnapshot(snapshot, true);
     return result;
-  } catch (error) { throw error instanceof DeckError ? error : stale(); }
+  } catch (error) { throw error instanceof AirError ? error : stale(); }
 }

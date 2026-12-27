@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MODEL_LIST_LIMIT, type WireCommand } from "@pi-deck/protocol/session";
-import type { WireModel } from "@/lib/pi-deck/types";
+import { MODEL_LIST_LIMIT, type WireCommand } from "@pi-air/protocol/session";
+import type { WireModel } from "@/lib/pi-air/types";
 import { ComposerCommandMenuPanel, type ComposerCommandMenuPanelProps } from "./composer-command-menu";
 import { ComposerModelSettingsMenuPanel, type ComposerModelSettingsMenuPanelProps } from "./composer-model-settings";
 import { PwaUiProvider } from "./pwa-ui-provider";

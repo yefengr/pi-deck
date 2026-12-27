@@ -1,6 +1,6 @@
-import type { ProjectSummary, SlotSummary } from "@pi-deck/protocol/control";
-import type { Endpoint } from "@pi-deck/protocol/outer";
-import type { DiscoveredDevice } from "../pi-deck/device-discovery";
+import type { ProjectSummary, SlotSummary } from "@pi-air/protocol/control";
+import type { Endpoint } from "@pi-air/protocol/outer";
+import type { DiscoveredDevice } from "../pi-air/device-discovery";
 import type { TimelineSessionSummary } from "./timeline-store";
 import type { PwaSlotRecord } from "./db";
 import { workspaceSessionKey } from "./active-selection-keys";

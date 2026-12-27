@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-deck/protocol/session';
+import { decodeServerFrameV2, encodeClientFrameV2 } from '@pi-air/protocol/session';
 import { parseWorkerMessage } from '../dist/daemon/supervisor-ipc.js';
 
 const ownerId = Buffer.alloc(32, 7).toString('base64');
@@ -29,7 +29,7 @@ function nativePackage(path, log) {
 }
 
 async function worker(t, { delegation = selection, configure, tool } = {}) {
-  const home = mkdtempSync(join(realpathSync(tmpdir()), 'deck-managed-worker-'));
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'air-managed-worker-'));
   const cwd = join(home, 'project');
   const agentDir = join(home, 'profile');
   const sessionId = randomUUID();
@@ -59,7 +59,7 @@ async function worker(t, { delegation = selection, configure, tool } = {}) {
   put(join(agentDir, 'settings.json'), settings);
   const child = fork(new URL('../dist/worker/main.js', import.meta.url), [], { cwd, silent: true,
     env: { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1',
-      JITI_FS_CACHE: '0', PI_DECK_DATA_ROOT: home } });
+      JITI_FS_CACHE: '0', PI_AIR_DATA_ROOT: home } });
   const closed = once(child, 'exit');
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');

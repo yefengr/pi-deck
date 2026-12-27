@@ -1,7 +1,7 @@
 import clip from "@/test/fixtures/320x180.mp4?url";
 import { createRef, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { FILE_CHUNK_BYTES, PUBLISHED_FILE_TYPE, type ClientFrame, type ServerFrame } from "@pi-deck/protocol/session";
+import { FILE_CHUNK_BYTES, PUBLISHED_FILE_TYPE, type ClientFrame, type ServerFrame } from "@pi-air/protocol/session";
 import { MessageList } from "@/components/pwa/message-list";
 import { ReaderLayoutContext } from "@/components/pwa/reader-layout";
 import { PublishedFilesProvider } from "@/components/pwa/published-files-context";

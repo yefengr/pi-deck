@@ -10,7 +10,7 @@ import { page } from "vitest/browser";
 import { renderPwa } from "@/test/browser/render";
 import { enableTouch, resetTouch, touch, touchReleaseAtRest } from "@/test/browser/swipe";
 import { SessionStatusContent, formatStatusTokens, type SessionStatusProps } from "./session-status";
-import type { ProviderQuota } from "@pi-deck/protocol/control";
+import type { ProviderQuota } from "@pi-air/protocol/control";
 import { PwaWorkspaceLayout } from "./pwa-workspace-layout";
 import { SessionEmptyContent } from "./new-session-workspace";
 import "./timeline-content.css";
@@ -27,7 +27,7 @@ const view: SessionStatusView = { kind: "ready", status: {
   usage: { input: 1_200_000, output: 48_000, cache_read: 840_000, cache_write: 120_000, cost: 0, cache_hit_rate_session: 87.5, cache_hit_rate_latest: 92.4 },
   branch: "feature/session-status", extensions: [{ key: "ci", label: "CI", text: "<b>plain text</b>" }],
 } };
-const status = { view, title: "Status example", deviceName: "Office", cwd: "/work/pi-deck", identity: "office/session-a" };
+const status = { view, title: "Status example", deviceName: "Office", cwd: "/work/pi-air", identity: "office/session-a" };
 const quotaGroupId = "00000000-0000-4000-8000-000000000010";
 const providerBinding = { groupId: quotaGroupId, stale: false };
 const quotaEntry = (name: string): ProviderQuota => ({ id: "00000000-0000-4000-8000-000000000001", name, value: { kind: "deepseek", balances: [{ currency: "USD", balance: 10 }] } });
@@ -50,7 +50,7 @@ function ReaderToggle() {
 function Layout({ children, overlays = null, realSettings = false, statusAvailable = true, statusView = view, notifications, togglePreference = false, toggleReader = false, chatMode = false, unpaired = false, quotaSource, savedStatus, identity = status.identity }: { children?: ReactNode; overlays?: ReactNode; realSettings?: boolean; statusAvailable?: boolean; statusView?: SessionStatusView; notifications?: OperationNotificationController; togglePreference?: boolean; toggleReader?: boolean; chatMode?: boolean; unpaired?: boolean; quotaSource?: SessionStatusProps["quotaSource"]; savedStatus?: SessionStatusProps["saved"]; identity?: string }) {
   const settings = useSettingsRoute();
   const chat = chatMode ? { computerFilter: { deviceId: null, onChange() {} }, sessions: [], selectedKey: null, busy: false, onNew() {}, onRefresh() {}, onSelect() {}, onStop() {}, onResume() {} } : undefined;
-  return <PwaWorkspaceLayout unpaired={unpaired} sessionStatus={statusAvailable ? { ...status, identity, view: statusView, saved: savedStatus, providerBinding: quotaSource ? providerBinding : undefined, quotaSource } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: !chatMode || statusAvailable, prefix: chatMode ? "Office · pi-deck" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
+  return <PwaWorkspaceLayout unpaired={unpaired} sessionStatus={statusAvailable ? { ...status, identity, view: statusView, saved: savedStatus, providerBinding: quotaSource ? providerBinding : undefined, quotaSource } : undefined} navigation={{ chat, devices: [], endpoints: [], history: [], activeDeviceId: null, activeEndpointId: null, selectedHistoryId: null, snapshotReady: true, pairingPresence: {}, onPair() {}, onSettings() {}, onSelectDevice() {}, onSelectEndpoint() {}, onSelectHistory() {}, onRename() {}, onRemove() {} }} titleBar={{ title: status.title, showTitle: !chatMode || statusAvailable, prefix: chatMode ? "Office · pi-air" : undefined }} toast={<PwaStatusError message="Conversation could not be updated" onDismiss={() => {}} />} operationNotifications={notifications ? <PwaOperationNotifications controller={notifications} /> : null} settingsRoute={realSettings ? settings.route : { open: false, change: 0, animate: false, origin: null }} onOpenSettings={settings.openSettings} onSettingsBack={settings.closeSettings} renderSettings={() => <h2>Settings content</h2>} overlays={overlays} closeBackgroundOverlay={close => close()}>
     {/* 与正式会话共用消息内边距、浮动 footer、Composer 卡片和 Latest，不给夹具另造居中规则。 */}
     <div className="pwa-message-list">{children ?? <div data-reading-content>Conversation{togglePreference ? <StatusPreferenceToggle /> : null}{toggleReader ? <ReaderToggle /> : null}</div>}</div>
     <div className="pwa-chat-footer">
@@ -93,8 +93,8 @@ function observeStatusSideEffects() {
   return {
     assertUnused() {
       locks.push(...observer.takeRecords());
-      expect(push.mock.calls.some(([state]) => state?.piDeckSessionStatus)).toBe(false);
-      expect(push.mock.calls.filter(([state]) => state?.piDeckSettings)).toHaveLength(1);
+      expect(push.mock.calls.some(([state]) => state?.piAirSessionStatus)).toBe(false);
+      expect(push.mock.calls.filter(([state]) => state?.piAirSettings)).toHaveLength(1);
       expect(locks).toHaveLength(0);
       expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
     },
@@ -103,17 +103,17 @@ function observeStatusSideEffects() {
 }
 
 beforeEach(() => {
-  window.localStorage.removeItem("pi-deck-sidebar-collapsed");
-  window.localStorage.removeItem("pi-deck-sidebar-width");
+  window.localStorage.removeItem("pi-air-sidebar-collapsed");
+  window.localStorage.removeItem("pi-air-sidebar-width");
   window.localStorage.removeItem(SESSION_STATUS_CARD_STORAGE_KEY);
 });
 
 afterEach(async () => {
   await resetTouch();
   await cleanup();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBeUndefined();
-  if (window.history.state?.piDeckSettings) window.history.back();
-  await expect.poll(() => window.history.state?.piDeckSettings).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBeUndefined();
+  if (window.history.state?.piAirSettings) window.history.back();
+  await expect.poll(() => window.history.state?.piAirSettings).toBeUndefined();
   await page.viewport(1280, 900);
 });
 
@@ -693,7 +693,7 @@ test("empty status has neither a trigger nor a swipe-open path", async () => {
   await touchReleaseAtRest();
   await new Promise(requestAnimationFrame);
   expect(document.querySelector(".pwa-session-status-drawer")).toBeNull();
-  expect(window.history.state?.piDeckSessionStatus).toBeUndefined();
+  expect(window.history.state?.piAirSessionStatus).toBeUndefined();
 });
 
 test("open drawer keeps the same session during a slow reconnect but releases on confirmed empty or replacement", async () => {
@@ -1007,7 +1007,7 @@ test("mobile left-swipe preview rolls back without history, then commits and clo
   await move(285);
   await move(245);
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")?.hasAttribute("data-swipe-drag")).toBe(true);
-  expect(window.history.state?.piDeckSessionStatus).toBeUndefined();
+  expect(window.history.state?.piAirSessionStatus).toBeUndefined();
   expect(document.querySelector(".pwa-session-status-drawer")?.contains(document.activeElement)).toBe(false);
   await touchReleaseAtRest();
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
@@ -1016,7 +1016,7 @@ test("mobile left-swipe preview rolls back without history, then commits and clo
   await move(285);
   await move(70);
   await touchReleaseAtRest();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBe(true);
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")?.hasAttribute("data-swipe-drag")).toBe(false);
   await expect.poll(() => subscribe.mock.calls.map(([group]) => group)).toEqual([quotaGroupId]);
   window.history.back();
@@ -1032,14 +1032,14 @@ test("crossing to desktop before the opening frame leaves settings and mobile dr
     try {
       // 原生点击同步进入真实布局入口，冻结挂载收起态和正式打开之间的那一帧。
       (screen.getByRole("button", { name: "Session status", exact: true }).element() as HTMLButtonElement).click();
-      expect(window.history.state?.piDeckSessionStatus).toBeUndefined();
+      expect(window.history.state?.piAirSessionStatus).toBeUndefined();
       await page.viewport(1280, 700);
       await expect.poll(() => window.matchMedia(DESKTOP_LAYOUT_QUERY).matches).toBe(true);
     } finally {
       resumeFrames();
     }
     await screen.getByRole("button", { name: "Open settings", exact: true }).click();
-    await expect.poll(() => Boolean(window.history.state?.piDeckSettings)).toBe(true);
+    await expect.poll(() => Boolean(window.history.state?.piAirSettings)).toBe(true);
     effects.assertUnused();
   } finally {
     effects.restore();
@@ -1055,10 +1055,10 @@ test("crossing to desktop before the opening frame leaves settings and mobile dr
   (trigger.element() as HTMLButtonElement).focus();
   await trigger.click();
   await expect.element(page.getByRole("dialog", { name: "Session status", exact: true })).toBeVisible();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBe(true);
   document.querySelector<HTMLButtonElement>(".pwa-session-status-drawer .mantine-Drawer-close")!.click();
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
-  expect(window.history.state?.piDeckSessionStatus).toBeUndefined();
+  expect(window.history.state?.piAirSessionStatus).toBeUndefined();
   expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
   expect(document.activeElement).toBe(trigger.element());
 });
@@ -1083,7 +1083,7 @@ test("the opening frame discards a no-longer-mobile instance before a media chan
     mediaSpy.mockRestore();
     await page.viewport(1280, 700);
     await screen.getByRole("button", { name: "Open settings", exact: true }).click();
-    await expect.poll(() => Boolean(window.history.state?.piDeckSettings)).toBe(true);
+    await expect.poll(() => Boolean(window.history.state?.piAirSettings)).toBe(true);
     effects.assertUnused();
   } finally {
     mediaSpy.mockRestore();
@@ -1103,14 +1103,14 @@ test("a settings request during the unopened status frame is handed off once wit
     (screen.getByRole("button", { name: "Session status", exact: true }).element() as HTMLButtonElement).click();
     // 工作区入口与桌面快捷键共用 requestSettings；在一帧窗口内同步登记请求。
     document.querySelector<HTMLButtonElement>(".pwa-desktop-navigation .pwa-nav-settings")!.click();
-    await expect.poll(() => Boolean(window.history.state?.piDeckSettings)).toBe(true);
+    await expect.poll(() => Boolean(window.history.state?.piAirSettings)).toBe(true);
     effects.assertUnused();
   } finally {
     resumeFrames();
     effects.restore();
   }
   await expect.poll(() => document.querySelector(".pwa-settings-view")).not.toBeNull();
-  expect(window.history.state?.piDeckSessionStatus).toBeUndefined();
+  expect(window.history.state?.piAirSessionStatus).toBeUndefined();
   window.history.back();
   await expect.poll(() => document.querySelector(".pwa-settings-view")).toBeNull();
 });
@@ -1119,15 +1119,15 @@ test("crossing to desktop releases status history and the next settings route su
   await page.viewport(390, 700);
   const screen = await renderLayout({ realSettings: true });
   await screen.getByRole("button", { name: "Session status", exact: true }).click();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBe(true);
   await page.viewport(1280, 700);
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBeUndefined();
   await screen.getByRole("button", { name: "Open settings", exact: true }).click();
-  await expect.poll(() => Boolean(window.history.state?.piDeckSettings)).toBe(true);
-  expect(window.history.state?.piDeckSessionStatus).toBeUndefined();
+  await expect.poll(() => Boolean(window.history.state?.piAirSettings)).toBe(true);
+  expect(window.history.state?.piAirSessionStatus).toBeUndefined();
   window.history.back();
-  await expect.poll(() => window.history.state?.piDeckSettings).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirSettings).toBeUndefined();
 });
 
 test("losing the active session while status is open releases history, scroll lock and navigation", async () => {
@@ -1135,10 +1135,10 @@ test("losing the active session while status is open releases history, scroll lo
   const fixture = (available: boolean) => <PwaUiProvider><PwaAppShell runtimeNotice={null}><Layout statusAvailable={available} /></PwaAppShell></PwaUiProvider>;
   const screen = await render(fixture(true));
   await screen.getByRole("button", { name: "Session status", exact: true }).click();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBe(true);
   await screen.rerender(fixture(false));
   expect(screen.getByText("<b>plain text</b>").query()).toBeNull();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBeUndefined();
   await expect.poll(() => document.querySelector(".pwa-session-status-drawer")).toBeNull();
   expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
   await screen.getByRole("button", { name: "Open navigation", exact: true }).click();
@@ -1152,15 +1152,15 @@ test("an upper confirmation consumes Escape without closing status", async () =>
     return <><SessionStatusDrawer {...status} opened={opened} gesture={null} onClose={() => setOpened(false)} onExitTransitionEnd={() => {}} /><button onClick={() => setConfirm(true)}>Show confirmation</button><ConfirmActionDialog action={confirm ? { kind: "clear-local-data" } : null} pending={false} onConfirm={() => {}} onClose={() => setConfirm(false)} /></>;
   }
   const screen = await renderPwa(<Harness />);
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBe(true);
   (screen.getByRole("button", { name: "Show confirmation" }).element() as HTMLButtonElement).click();
   await expect.poll(() => document.querySelectorAll('[role="dialog"]').length).toBe(2);
   document.querySelector<HTMLElement>('.pwa-confirm-dialog button')?.focus();
   document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await expect.poll(() => document.querySelectorAll('[role="dialog"]').length).toBe(1);
-  expect(window.history.state?.piDeckSessionStatus).toBe(true);
+  expect(window.history.state?.piAirSessionStatus).toBe(true);
   document.querySelector<HTMLElement>('.pwa-session-status-drawer button')?.click();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBeUndefined();
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBeUndefined();
 });
 
 test("the card and reopened drawer share one fold choice, while Escape closes the full name first", async () => {
@@ -1212,7 +1212,7 @@ test("mobile status owns one history entry, closes on Escape, and restores its t
   await trigger.click();
   const drawer = page.getByRole("dialog", { name: "Session status" });
   await expect.element(drawer).toBeVisible();
-  await expect.poll(() => window.history.state?.piDeckSessionStatus).toBe(true);
+  await expect.poll(() => window.history.state?.piAirSessionStatus).toBe(true);
   expect(drawer.element().closest(".pwa-root")).not.toBeNull();
   const title = drawer.getByText("Session status", { exact: true }).element();
   expect(title.classList.contains("pwa-sr-only")).toBe(false);

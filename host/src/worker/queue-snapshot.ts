@@ -1,4 +1,4 @@
-import { MAX_FRAGMENT_BYTES, type ServerFrame } from '@pi-deck/protocol/session';
+import { MAX_FRAGMENT_BYTES, type ServerFrame } from '@pi-air/protocol/session';
 
 type Snapshot = Extract<ServerFrame, { type: 'queued_message_state' }>;
 type Item = Snapshot['items'][number];

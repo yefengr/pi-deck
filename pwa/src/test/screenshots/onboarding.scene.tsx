@@ -19,7 +19,7 @@ sceneTest("mobile", "启动加载页", async () => {
 });
 
 for (const [layout, offer, title, capture] of [
-  ["desktop", "prompt", "安装 Pi Deck", () => captureScene("desktop-install-chromium")],
+  ["desktop", "prompt", "安装 Pi Air", () => captureScene("desktop-install-chromium")],
   ["desktop", "mac-safari", "添加到程序坞", () => captureScene("desktop-install-safari-dock")],
   ["mobile", "ios", "添加到主屏幕", () => captureScene("mobile-install-ios-home-screen")],
 ] as const) {
@@ -133,6 +133,6 @@ sceneTest("mobile", "检测到新版本的刷新提示", async () => {
   await prepareScene("mobile", { appearance: "dark" });
   const screen = await renderStartApp({ notice: <UpdateNotice /> });
   await expect.element(screen.getByRole("heading", { name: "还没有配对的电脑" })).toBeVisible();
-  await expect.element(page.getByText("Pi Deck 有新版本")).toBeVisible();
+  await expect.element(page.getByText("Pi Air 有新版本")).toBeVisible();
   await captureScene("mobile-update-ready");
 });

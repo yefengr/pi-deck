@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { MessageUpdateEvent, SessionManager, ToolExecutionEndEvent, ToolExecutionStartEvent, ToolExecutionUpdateEvent } from "@earendil-works/pi-coding-agent";
-import { TimelineEventSchema, type JsonValue, type TimelineEvent, type TimelinePartial } from "@pi-deck/protocol/session";
+import { TimelineEventSchema, type JsonValue, type TimelineEvent, type TimelinePartial } from "@pi-air/protocol/session";
 import { attachmentRecords, attachmentDisplayBlocks, collectBranchAttachments } from "./attachment_content.js";
-import type { AttachmentMetadata } from "@pi-deck/protocol/session";
+import type { AttachmentMetadata } from "@pi-air/protocol/session";
 import { partialDeltaChunks } from "./partial_delta.js";
 import { providerErrorDetails } from "./provider-error.js";
 import { TimelinePublications } from "./publication.js";
@@ -15,7 +15,7 @@ import { recoverToolCalls, ToolLifecycleTracker, toolPartial, toolTimelineEvent,
 import { systemTimelineEvent } from "./system_event.js";
 import { preparingCall, ToolPreparation, type PreparingCall } from "./tool_preparation.js";
 import { collectPublications } from "../files/publications.js";
-import type { ToolRef } from "@pi-deck/protocol/session";
+import type { ToolRef } from "@pi-air/protocol/session";
 import { previewContent, toolDetailStore } from "./tool_detail_store.js";
 import { sessionToolDetails, type DetailResult } from "./tool_detail_source.js";
 import { toolDetailResult } from "./tool_detail_result.js";

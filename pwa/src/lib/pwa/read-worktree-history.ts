@@ -1,5 +1,5 @@
-import { MAX_CONTROL_PAGE_ITEMS, type HistoryCheckpoint, type SessionHistoryPage } from "@pi-deck/protocol/control";
-import type { TimelineEvent } from "@pi-deck/protocol/session";
+import { MAX_CONTROL_PAGE_ITEMS, type HistoryCheckpoint, type SessionHistoryPage } from "@pi-air/protocol/control";
+import type { TimelineEvent } from "@pi-air/protocol/session";
 import { ControlResponseError, type ControlClient } from "../control/control-client";
 import { ControlHistoryReader, type HistoryQuery } from "./control-history-reader";
 import type { PwaTimelineSessionRecord } from "./db";

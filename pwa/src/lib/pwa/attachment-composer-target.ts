@@ -1,5 +1,5 @@
-import type { AttachmentDescriptor } from "@pi-deck/protocol/session";
-import type { ClientFrame, ServerFrame } from "../pi-deck/protocol-v2/frames";
+import type { AttachmentDescriptor } from "@pi-air/protocol/session";
+import type { ClientFrame, ServerFrame } from "../pi-air/protocol-v2/frames";
 import type { TimelineScope } from "./timeline-runtime";
 import type { LocalCommand } from "./pending-command";
 import type { AttachmentCapability, AttachmentUploadProgress } from "./attachment-upload-types";

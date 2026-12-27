@@ -16,7 +16,7 @@ const ENTRIES = [
 
 /** 内部协议始终内联；其余裸导入（含 SDK 与运行时依赖）保持外部。 */
 function isExternal(id, _parentId, isResolved) {
-  if (id === '@pi-deck/protocol' || id.startsWith('@pi-deck/protocol/')) return false;
+  if (id === '@pi-air/protocol' || id.startsWith('@pi-air/protocol/')) return false;
   if (isResolved) return false;
   return !id.startsWith('.') && !isAbsolute(id) && !id.startsWith('file:');
 }

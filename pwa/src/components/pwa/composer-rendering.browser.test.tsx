@@ -2,7 +2,7 @@ import { useLayoutEffect, useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { getMessages } from "@/lib/i18n";
-import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES } from "@pi-deck/protocol/session";
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_FILE_BYTES, ATTACHMENT_MAX_IN_FLIGHT, ATTACHMENT_MAX_MESSAGE_BYTES } from "@pi-air/protocol/session";
 import { renderPwa } from "@/test/browser/render";
 import { useAttachmentComposer } from "@/lib/pwa/use-attachment-composer";
 import { MessageComposer } from "./message-composer";

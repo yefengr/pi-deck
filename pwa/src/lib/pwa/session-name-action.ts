@@ -1,9 +1,9 @@
-import { canonicalBase64Bytes, displayNameSchema, type RouteToOwner } from "@pi-deck/protocol/outer";
-import { sessionNameChangedFrameSchema, TOOL_DETAILS_CAPABILITY } from "@pi-deck/protocol/session";
-import { PeerChannel, type EndpointRouteIdentity } from "@/lib/pi-deck/peer-channel";
-import type { RelayClient } from "@/lib/pi-deck/relay-client";
-import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import { decodeUtf8 } from "@/lib/pi-deck/encoding";
+import { canonicalBase64Bytes, displayNameSchema, type RouteToOwner } from "@pi-air/protocol/outer";
+import { sessionNameChangedFrameSchema, TOOL_DETAILS_CAPABILITY } from "@pi-air/protocol/session";
+import { PeerChannel, type EndpointRouteIdentity } from "@/lib/pi-air/peer-channel";
+import type { RelayClient } from "@/lib/pi-air/relay-client";
+import type { ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
+import { decodeUtf8 } from "@/lib/pi-air/encoding";
 import { OPERATION_CONFIRMATION_TIMEOUT_MS } from "./operation-feedback";
 
 export type SessionNameTarget = EndpointRouteIdentity & { sessionId: string };

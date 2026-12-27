@@ -40,7 +40,7 @@ async function runStep(lane, { command, args, env }) {
   const child = spawn(command, args, {
     stdio: 'inherit',
     detached: true,
-    env: { ...process.env, PI_DECK_VITEST_LANE: lane, ...env },
+    env: { ...process.env, PI_AIR_VITEST_LANE: lane, ...env },
   });
   groups.add(child.pid);
   try {

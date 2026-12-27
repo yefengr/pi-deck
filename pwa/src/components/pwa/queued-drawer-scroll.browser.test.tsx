@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "vitest";
 import { page } from "vitest/browser";
 import { finishCssTransitions } from "@/test/browser/motion";
 import { HANDOFF_SCOPE, renderHandoffHarness, type HandoffHarness } from "@/test/browser/timeline-handoff";
-import type { ServerFrame } from "@/lib/pi-deck/protocol-v2/frames";
-import type { TimelineEvent } from "@/lib/pi-deck/protocol-v2/schema";
+import type { ServerFrame } from "@/lib/pi-air/protocol-v2/frames";
+import type { TimelineEvent } from "@/lib/pi-air/protocol-v2/schema";
 
 const paragraphs = (prefix: string, count: number) => Array.from({ length: count }, (_, index) =>
   `${prefix} ${index}: Text keeps its position while the composer drawer changes.`,
