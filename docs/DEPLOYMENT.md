@@ -33,7 +33,7 @@ node pwa/scripts/smoke-containers.mjs pi-air-relay:local pi-air-pwa:local
 
 本轮只准备一套独立的 Pi Air 服务及 `deploy.air.production.env`，不申请预发域名、不部署 staging、不执行预发晋升。Pi Deck 服务与数据原样保留，既不充当预发，也不与 Air 共用站点 origin、部署目录、Compose 项目、回环端口、Host 身份或 Pi 用户配置。新服务试用是对外启用入口，须另获授权并实查 DNS、TLS、SSH 目标、路径、端口和资源；冲突即停。
 
-- **锁定候选。** Host、PWA、Relay 和协议包使用同一 `1.0.0-rc.N`（从 `1.0.0-rc.1` 起）。只认改名前的原仓同仓 PR：开放、非草稿、非 Fast、目标是最新 `main`，以完整 head SHA 为准。要求该 PR 同一次 `verify.yml` 运行的同一轮执行中 `Verify plan`、`Verify required`、Core 与五组 Browser（`e2e-preview`、`e2e-host`、`app`、`layout`、`remaining`）均成功，缺失、跳过或其他来源的同名结果不算。另跑完整本机 macOS 验证、隔离安装与容器冒烟。除 [#125 单次例外](#rc1-开发基线例外)外，RC 不合入原仓 `main`。RC 不走 `pnpm release`、npm publish/stage 或公开 GitHub Release，不放宽正式主干或版本门禁。
+- **锁定候选。** Host、PWA、Relay 和协议包使用同一 `1.0.0-rc.N`（从 `1.0.0-rc.1` 起）。只认改名前的原仓同仓 PR：开放、非草稿、非 Fast、目标是最新 `main`，以完整 head SHA 为准。要求该 PR 同一次 `verify.yml` 运行的同一轮执行中 `Verify plan`、`Verify required`、Core 与五组 Browser（`e2e-preview`、`e2e-host`、`app`、`layout`、`remaining`）均成功，缺失、跳过或其他来源的同名结果不算。另跑完整本机 macOS 验证、隔离安装与容器冒烟。RC.1 的 [#125 单次例外](#rc1-开发基线例外)仅为开发基线；RC.2 起，获准的配套内部更新按下方流程合入原仓 `main`，无需 npm 发布授权。RC 不走 `pnpm release`、npm publish/stage 或公开 GitHub Release，不放宽正式主干或版本门禁。
 - **固定产物后才可激活。** 绑定批准的完整 SHA、干净检出、Host tarball 摘要和两张镜像 ID，记录版本与 SHA；构建时和每次激活前复核远端 PR head、基线、批准项及产物，变化即停。生产试用获准后，只预装载并激活本轮已验收的配套镜像，首次必须同时部署 Relay 和 PWA。确认实际镜像、TLS、`/health`、WSS 长连接、两条 PWA 路由与静态资源摘要，以及浏览器实际连接的 Relay。修复后递增 RC 号并重新验收。改仓库名后不再使用原仓的 RC 校验入口。
 - **RC.1 由用户在独立 Mac 终端新装。** 交付已验收的 tarball、摘要和对应安装命令；用户用默认 nvm/npm 全局路径从本地 tarball 以 `--ignore-scripts` 安装，核对 `pi-air` bin 链接、依赖及原生模块。已有目录、安装或 label 来历不明时停止；不走正式升级器，不覆盖或停用 Pi Deck，也不复制旧配置和数据。按[本机使用说明](../host/README.md#首次配置)新建 Air 身份、授权项目并配置模型，再验证 Mac/iPhone 安装、配对与跨端会话。真机结果单独记录，不以浏览器窄屏替代。
 - **切换边界。** 后续 RC 或 RC 到正式版不直接走仅支持正式版的常规 Host 升级器。受控维护须在独立终端核对当前安装与目标 tarball，排空会话、队列、后台任务及传输，确认无未知写入者后停机备份。保留 Air 的 Store、用户配置、授权和原生会话，不回退到旧产品数据；并发写入保护阻塞时另约获准窗口，不为升级自动停用备用服务。RC 试用通过也不自动授权仓库改名、正式切换或公开发包。
@@ -41,6 +41,43 @@ node pwa/scripts/smoke-containers.mjs pi-air-relay:local pi-air-pwa:local
 RC.1 初装固定 `REMOTE_DIR=/home/<DEPLOY_USER>/pi-air`（替换为部署账户），而非下方通用自托管示例的 `/srv/pi-air`。PWA、Relay WebSocket 地址严格使用[本轮约定](plans/active/20261226-pi-air-migration.md#基础设施与短期并行)的完整字符串，Relay HTTPS 为 `https://air-relay.yefengr.cn`，均不加尾斜杠。
 
 首次试用专用命令：在原仓已审 SHA 的干净检出根目录完成冻结安装、全量验证，并准备独立的 `deploy.air.production.env` 后，执行 `node scripts/air-rc.mjs <PR编号> <40位head-SHA> --first-install`。该命令会实际部署，仅限已授权的新站初装。候选记录和安装包保存在 `.pi/tmp/rc/`。若预装载或激活中断，先核实远端状态，不要重复执行初装。初装要求目标目录不存在，即使预装载取消后只留下空目录也会拒绝重试。仅在核实本次任务已结束、没有部署状态、作业锁、容器或端口占用后，由管理员确认并用 `rmdir` 移除本次新建的空目录，再重新验收；非空或来源不明时停止。
+
+### 更新已有试用站
+
+只限原仓 `yefengr/pi-deck`、现有 `pi-air` 站点和四包配套递增的 `1.0.0-rc.N`。**合并、上线和各机操作分别需要授权**。不创建标签或 Release，不更改仓名、npm 开关、Pi Deck 或预发环境。发布人和 Mac 使用者须事先约好维护窗口。
+
+1. 在独立干净检出中核对开放 PR 的完整 `HEAD`、最新 `main`、同轮八项成功和完整本机验证。确认 `Protect main` 仍要求最新基线、无绕过、必需检查绑定 GitHub Actions；[发包保护](#host-npm-发布与-github-release)仍关闭。`--macos-passed` 是本人核实结果后的声明，不替代测试。`PREVIOUS` 是**上次实际部署的完整镜像标签**，不是开发分支或基线 SHA。下例前序仅适用于 RC.2。
+
+   ```sh
+   PR=126
+   HEAD_SHA=$(git rev-parse HEAD)
+   PREVIOUS=1.0.0-rc.1-394dac73404e47278034b5cb5b0db46a8f0932e4
+   # 证书测试需要 OpenSSL 3；若系统 openssl 为 LibreSSL，先切换 PATH。
+   pnpm verify:macos
+   # 核实通过后单独执行：
+   node scripts/air-rc-update.mjs approve "$PR" "$HEAD_SHA" "$PREVIOUS" --macos-passed
+   ```
+
+2. 按获准的 `HEAD_SHA` 绑定 squash 合入。继续使用同一干净检出，保留 `.pi/tmp/rc-<PR>-<head>/approval.json`，从 GitHub 核对实际合入 SHA（下文的 `MERGE_SHA`）。更新检出到该提交，准备自有 `0600` 的 `deploy.air.production.env`。构建时仅通过 SSH 查询目标架构，不更新远端。合入后会重新核对原 PR、最新 `main`、唯一父提交、源码树、记录的运行及轮次；即使原分支删除也不能改用其他运行。
+
+   ```sh
+   git fetch origin main
+   git switch --detach "$MERGE_SHA"
+   pnpm install --frozen-lockfile
+   node scripts/air-rc-update.mjs build "$PR" "$HEAD_SHA" "$MERGE_SHA"
+   ```
+
+3. 构建通过后，从上述私有目录取 `pi-air-<版本>-mac.zip`，只分发该 ZIP，另通过可信渠道提供 ZIP SHA-256。不要转发整个目录。`candidate.json` 记录源码、验收轮次、镜像、配置和产物摘要；保留命令输出的**候选记录 SHA-256**（`CANDIDATE_SHA256`），它不同于 ZIP 摘要。构建包含解压和真实依赖准备、隔离安装与一次性 LaunchAgent、双容器冒烟。
+4. **先停旧版，再切站点，最后启新版。** 所有 Mac 和浏览器暂停操作，确认任务、队列、后台工作与传输结束，关闭 PWA。各机用户在独立终端按[安装说明](../host/README.md#安装)运行安装器，等到旧服务停稳的提示，**先不要继续**。若需手工停机，仅在确认空闲后正常 `pi-air service stop`，不用 `stop --all`。无法确认写入者或仍有冲突则另约窗口。未参与的离线电脑重新接入前须防止旧服务自动上线。
+5. 全部停稳并获准后，发布人在独立 Mac 终端执行下列命令。脚本只认 `/home/deploy/pi-air` 既有站点；持锁核验上次标签、容器归属、回环端口、健康和镜像。预装载后再次核对同一候选，才会实际切换。
+
+   ```sh
+   node scripts/air-rc-update.mjs activate "$PR" "$HEAD_SHA" "$MERGE_SHA" "$CANDIDATE_SHA256" --hosts-offline
+   ```
+
+6. 核对两容器、HTTPS、WSS、入口资源和浏览器连接后通知各机继续。升级器复核离线、备份、换包、启动并检查连接；新电脑此时才开始安装。刷新 PWA，真机核对原身份、授权、会话与跨端操作，记录本次验收版本、两张镜像 ID、安装包摘要和站点标签，供下次更新使用。
+
+**失败处理**：不覆盖批准记录或候选，不重跑首次部署。中断先核对本机与远端实际状态、锁和备份，收集不含凭据的回执。停稳后取消或升级失败不会自动重启旧版；尝试启动新版后不自动回滚。只有确认数据兼容、版本配套并重新获准，才安排恢复或新的 RC；不把旧备份直接覆盖到已写入的新数据上。
 
 ### RC.1 开发基线例外
 
@@ -176,7 +213,7 @@ REUSE_STAGING_IMAGES=1 ./scripts/deploy-self-hosted.sh production both
 
 ## 个人上线的执行边界
 
-**默认 Fast；明确常规或完整验证才走 Standard。** 只授权提交并合并时用 `pnpm merge -m '提交标题'`（已提交则省略 `-m`），完整验证后合并用 `pnpm merge:standard`。两者沿用下方同一套基线和 PR 门禁，不接受组件或预发参数，不读部署配置，确认合入代码树后即结束。**仅合并不部署服务。除 [#125 单次例外](#rc1-开发基线例外)外，Host 升版合入 `main` 前仍须确认 npm 发布授权；当前原仓的[自动公开发包](#host-npm-发布与-github-release)已关闭，只在未来新仓满足发布门禁后恢复。**
+**默认 Fast；明确常规或完整验证才走 Standard。** 只授权提交并合并时用 `pnpm merge -m '提交标题'`（已提交则省略 `-m`），完整验证后合并用 `pnpm merge:standard`。两者沿用下方同一套基线和 PR 门禁，不接受组件或预发参数，不读部署配置，确认合入代码树后即结束。**仅合并不部署服务。正式 Host 升版合入 `main` 前仍须确认 npm 发布授权，原仓[内部 RC](#内部-rc-试用)另走独立流程；当前原仓的[自动公开发包](#host-npm-发布与-github-release)已关闭，只在未来新仓满足发布门禁后恢复。**
 
 以下入口用于正式维护流程，从开发分支发起发布。内部 RC 和首次由 RC 转正式版不走这些入口。命令会推送、开 PR、合并及部署，只有这些步骤都获授权才运行。只授权开发、普通 PR 或单独一个环节时不要运行整条命令。指定 `--host` 意味着升级本机，必须明确授权；PWA 或 Relay 部署不隐含本机操作。遇到范围扩大、数据迁移、活跃任务或必要检查失败时停止。
 

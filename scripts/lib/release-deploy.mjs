@@ -69,9 +69,20 @@ export async function buildRelease(context) {
   return { ...context, ...pkg, versions, pwaId, relayId };
 }
 
+function requireRcUpgrade({ rcPrevious, pwa, relay, versions, sha }, environment) {
+  const previous = typeof rcPrevious === 'string' && /^1\.0\.0-rc\.([1-9]\d{0,15})-[a-f0-9]{40}$/.exec(rcPrevious);
+  const next = typeof versions?.pwa === 'string' && /^1\.0\.0-rc\.([1-9]\d{0,15})$/.exec(versions.pwa);
+  if (environment !== 'production' || !pwa || !relay || versions?.relay !== versions?.pwa ||
+      typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || !previous || !next ||
+      !Number.isSafeInteger(Number(next[1])) || Number(next[1]) !== Number(previous[1]) + 1) {
+    throw new Error('RC 升级只接受生产双服务和连续的完整 RC 版本。');
+  }
+}
+
 // SSH 脚本持有远端锁；预装载成功才允许停 Host，父进程终止或关闭输入都不会触发上线。
 export async function withPreparedServer(context, environment, switchServices) {
-  const { pwa, relay, pwaId, relayId, targets, versions, sha, scratch, cwd } = context;
+  const { pwa, relay, pwaId, relayId, targets, versions, sha, scratch, cwd, rcPrevious } = context;
+  if (rcPrevious !== undefined) requireRcUpgrade(context, environment);
   if (!pwa && !relay) return switchServices(async () => {});
   const config = { ...targets[environment] };
   if (pwa) config.PWA_VERSION = `${versions.pwa}-${sha}`;
@@ -81,7 +92,7 @@ export async function withPreparedServer(context, environment, switchServices) {
   const services = relay && pwa ? 'both' : pwa ? 'pwa' : 'relay';
   const child = spawn('bash', ['scripts/deploy-self-hosted.sh', environment, services, '--prepared'], {
     cwd, stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, DEPLOY_CONFIG: path, REUSE_STAGING_IMAGES: '0',
-      RELEASE_PWA_ID: pwaId || '', RELEASE_RELAY_ID: relayId || '' },
+      RELEASE_PWA_ID: pwaId || '', RELEASE_RELAY_ID: relayId || '', RELEASE_RC_PREVIOUS: rcPrevious ?? '' },
   });
   const done = once(child, 'close').then(([code]) => code === 0, () => false);
   child.stdin.on('error', () => {}); // SSH 提前失败时以进程退出码为准。

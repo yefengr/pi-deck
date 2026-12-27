@@ -6,7 +6,7 @@ import { Type } from 'typebox';
 import { publicationDataSchema, PUBLISHED_FILE_TOOL_NAME, withPublicationPoster } from './publications.js';
 import type { PublicationInspection } from './reader.js';
 
-export const FILE_DELIVERY_GUIDANCE = '按用户意图区分交付和引用。用户要拿到独立成果（如生成的文档、图片、原型、压缩包或要求发送的现有文件）时，主动逐件调用 publish_file，无需用户指定文件卡片。仅在项目内开发、维护源码、README 或方案，以及顺带提到文件时，使用 Markdown 文件链接，不调用 publish_file。不要根据扩展名、新建或修改动作决定交付。';
+export const FILE_DELIVERY_GUIDANCE = `Distinguish file delivery from references based on user intent. When the user wants standalone deliverables (such as documents, images, prototypes, archives, or existing files they ask you to send), proactively call publish_file once per file without waiting for a request for file cards. For development within a project, maintaining source files, READMEs or plans, or mentioning files in passing, use Markdown file links instead of publish_file. Do not decide based on the file extension or whether the file was created or modified.`;
 
 const parameters = Type.Object({ path: Type.String({ minLength: 1 }) }, { additionalProperties: false });
 export type PublishFileToolOptions = {
@@ -30,7 +30,7 @@ export function createPublishFileTool(options: PublishFileToolOptions): ToolDefi
   return {
     name: PUBLISHED_FILE_TOOL_NAME,
     label: '发布文件',
-    description: `${FILE_DELIVERY_GUIDANCE}已授权 PWA 可能自动获取受支持的小图片。path 相对当前工作目录或为绝对路径，允许项目外的普通文件；只保存文件引用和可选缩略图，不复制原件。`,
+    description: `${FILE_DELIVERY_GUIDANCE} Authorized PWA clients may automatically fetch small supported images. Use an absolute path or a path relative to the current working directory. Regular files outside the project are allowed. Only a reference and an optional thumbnail are saved, not a copy of the original.`,
     parameters,
     executionMode: 'sequential',
     async execute(toolCallId, args, signal, _onUpdate, ctx) {

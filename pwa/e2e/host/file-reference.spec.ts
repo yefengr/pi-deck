@@ -180,9 +180,9 @@ test("会话文件链接只在点击后取回原件，重开读取最新版本�
     const checkPrompt = () => {
       expect(system).toContain("W20 append fixture");
       expect(system).toContain("W20 project fixture");
-      expect(system.match(/按用户意图区分交付和引用/g)).toHaveLength(1);
-      expect(system).toContain("主动逐件调用 publish_file");
-      expect(system).toContain("使用 Markdown 文件链接，不调用 publish_file");
+      expect(system.match(/Distinguish file delivery from references based on user intent/g)).toHaveLength(1);
+      expect(system).toContain("proactively call publish_file once per file");
+      expect(system).toContain("use Markdown file links instead of publish_file");
     };
     checkPrompt();
     expect(opens()).toHaveLength(0);

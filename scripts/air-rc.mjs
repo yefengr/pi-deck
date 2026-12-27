@@ -12,14 +12,20 @@ const cwd = fileURLToPath(new URL('../', import.meta.url));
 const manifests = { host: '@yefengr/pi-air', pwa: 'pwa', relay: '@pi-air/relay', 'packages/protocol': '@pi-air/protocol' };
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 
-export function rcVersion(load) {
+export function matchedVersion(load) {
   const versions = Object.entries(manifests).map(([dir, name]) => {
     const pkg = load(dir);
     if (pkg.name !== name) throw new Error('候选包名不匹配。');
     return pkg.version;
   });
-  if (versions[0] !== '1.0.0-rc.1' || new Set(versions).size !== 1) throw new Error('首次试用只接受配套的 1.0.0-rc.1。');
+  if (new Set(versions).size !== 1) throw new Error('四个候选包的版本必须配套。');
   return versions[0];
+}
+
+export function rcVersion(load) {
+  const version = matchedVersion(load);
+  if (version !== '1.0.0-rc.1') throw new Error('首次试用只接受配套的 1.0.0-rc.1。');
+  return version;
 }
 
 // SSH 前绑定已确认的两条入口；不接受 staging、旧产品或路径别名。

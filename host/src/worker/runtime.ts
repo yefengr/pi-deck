@@ -7,8 +7,9 @@ import { registerAirWorktree } from './managed-worktree.js';
 import type { Delegation, ParentMessage } from '../daemon/supervisor-ipc.js';
 import { parseHttpProxyUrl } from '../proxy-url.js';
 import { worktreeLoader } from './managed-worktree-loader.js';
+import { AIR_DELIVERY, airEnvironmentPrompt } from './system-prompt.js';
 import { mcpCommandFactory } from './commands.js';
-import { createPublishFileTool, FILE_DELIVERY_GUIDANCE, type PublishFileToolOptions } from './files/publish-tool.js';
+import { createPublishFileTool, type PublishFileToolOptions } from './files/publish-tool.js';
 import { createHeadlessTheme } from './headless-theme.js';
 import type { WorkspaceLifecycle } from './workspace-lifecycle.js';
 import { resourceLoadFailed } from './session-reload.js';
@@ -56,6 +57,8 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
   let leasedPath = nativePath;
   let leasedId = init.sessionId;
   let leasedCwd = init.cwd;
+  // 加载用户扩展之前固定本次 Worker 的目录，重载时仍由 SDK 重新提供 base。
+  const environment = airEnvironmentPrompt(init.agentDir, process.env.PI_AIR_DATA_ROOT);
   let proxyInitialized = false;
   return sdk.createAgentSessionRuntime(async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const directory = realpathSync.native(cwd);
@@ -86,8 +89,7 @@ export async function createRuntime(sdk: Sdk, init: WorkerInit, nativePath: stri
       // 宿主持有总线，先绑定再加载扩展；/reload 仅注销旧扩展的订阅，不会注销宿主。
       resourceLoaderOptions: {
         ...worktreeLoader(sdk, cwd, agentDir, settingsManager),
-        appendSystemPromptOverride: (base) => [...base,
-          `在 Pi Air 回复中，${FILE_DELIVERY_GUIDANCE}引用示例：[说明](docs/guide.md)，项目内优先相对路径，含空格的路径用尖括号包裹。交付失败时如实说明，不要声称已交付。`],
+        appendSystemPromptOverride: (base) => [...base, environment, AIR_DELIVERY],
         eventBus,
         extensionFactories: [
           registerAirWorktree,

@@ -1,6 +1,6 @@
 {
   "name": "@yefengr/pi-air",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "Pi Air 本机 Host：pi-air CLI、macOS 常驻服务与受管会话的 Pi SDK Worker 监督",
   "license": "MIT",
   "keywords": [
@@ -30,7 +30,8 @@
   },
   "files": [
     "dist/packed/cli/main.js",
-    "dist/packed/worker/main.js"
+    "dist/packed/worker/main.js",
+    "docs/*.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

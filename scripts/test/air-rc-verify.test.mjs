@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { verifyRcHead } from '../lib/air-rc-verify.mjs';
+import { verifyRcHead, verifyRcMerge } from '../lib/air-rc-verify.mjs';
 
 const repository = 'yefengr/pi-deck';
 const base = 'b'.repeat(40);
 const sha = 'c'.repeat(40);
 const other = 'd'.repeat(40);
+const merge = 'e'.repeat(40);
+const tree = 'f'.repeat(40);
 const branch = 'feat/pi-air-rc';
 const cwd = '/isolated/rc';
 const number = 126;
@@ -16,6 +18,10 @@ const checksPath = 'check-suites/501/check-runs?filter=all&per_page=100';
 const prPath = `pulls/${number}`;
 const basePath = 'git/ref/heads/main';
 const headPath = `git/ref/heads/${branch}`;
+const mergedCommitPath = `git/commits/${merge}`;
+const headCommitPath = `git/commits/${sha}`;
+const parentsCmd = 'rev-list --parents -n 1 HEAD';
+const treeCmd = 'rev-parse --verify HEAD^{tree}';
 const statusCmd = 'status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none';
 const configCmd = 'config --null --get-regexp ^remote\\.origin\\.(url|pushurl)$';
 const url = `remote.origin.url\nhttps://github.com/${repository}.git\0`;
@@ -28,15 +34,16 @@ const names = [
   'Browser (ubuntu-24.04, layout)', 'Browser (ubuntu-24.04, remaining)', 'Verify required',
 ];
 
-function fixture({ api = {}, git = {}, input = {} } = {}) {
-  const pr = { ...pull, head: { sha, ref: branch, repo }, base: { sha: base, ref: 'main', repo } };
+function fixture({ merged = false, api = {}, git = {}, input = {} } = {}) {
+  const mergedPull = { state: 'closed', merged: true, merged_at: '2026-12-27T08:00:00Z', merge_commit_sha: merge };
+  const pr = { ...pull, ...(merged ? mergedPull : {}), head: { sha, ref: branch, repo }, base: { sha: base, ref: 'main', repo } };
   const id = 401;
   const suite = 501;
   const run = {
     id, workflow_id: 301, check_suite_id: suite, run_attempt: 2, ...success,
     head_sha: sha, head_branch: branch, repository: repo, head_repository: repo, event: 'pull_request',
     created_at: '2026-12-27T07:00:02Z',
-    pull_requests: [{ number, base: pr.base, head: pr.head }],
+    pull_requests: merged ? [] : [{ number, base: pr.base, head: pr.head }],
   };
   const jobs = names.map((name, i) => ({ name, id: 601 + i, run_id: id, run_attempt: 2, head_sha: sha, ...success,
     check_run_url: `https://api.github.com/repos/${repository}/check-runs/${701 + i}` }));
@@ -44,7 +51,11 @@ function fixture({ api = {}, git = {}, input = {} } = {}) {
     app: { id: 15368 }, check_suite: { id: suite }, details_url: `https://github.com/${repository}/actions/runs/${id}/job/${job.id}` }));
   const ref = (name, sha) => ({ ref: `refs/heads/${name}`, object: { type: 'commit', sha } });
   const paths = {
-    [prPath]: pr, [basePath]: ref('main', base), [headPath]: ref(branch, sha),
+    [prPath]: pr, [basePath]: ref('main', merged ? merge : base),
+    ...(merged ? {
+      [mergedCommitPath]: { sha: merge, parents: [{ sha: base }], tree: { sha: tree } },
+      [headCommitPath]: { sha, tree: { sha: tree } },
+    } : { [headPath]: ref(branch, sha) }),
     [workflowPath]: { id: 301, path: '.github/workflows/verify.yml', state: 'active' },
     [runsPath]: { workflow_runs: [run] },
     [jobsPath]: { total_count: jobs.length, jobs },
@@ -54,9 +65,10 @@ function fixture({ api = {}, git = {}, input = {} } = {}) {
     'rev-parse --is-inside-work-tree': 'true', 'rev-parse --show-prefix': '',
     'remote': 'origin', [configCmd]: url, 'remote get-url --all origin': `https://github.com/${repository}.git`,
     'remote get-url --push --all origin': `git@github.com:${repository}.git`,
-    'rev-parse --verify HEAD^{commit}': sha,
+    'rev-parse --verify HEAD^{commit}': merged ? merge : sha,
     'ls-files -v -z': 'H tracked.txt\0', [statusCmd]: '',
-    [`check-ref-format refs/heads/${branch}`]: '', [`merge-base --is-ancestor ${base} ${sha}`]: '',
+    [`check-ref-format refs/heads/${branch}`]: '',
+    ...(merged ? { [parentsCmd]: `${merge} ${base}`, [treeCmd]: tree } : { [`merge-base --is-ancestor ${base} ${sha}`]: '' }),
   };
   const calls = [];
   const unexpected = [];
@@ -93,7 +105,8 @@ function fixture({ api = {}, git = {}, input = {} } = {}) {
   };
   return {
     calls, unexpected,
-    run: () => verifyRcHead({ number, sha, cwd, ...input }, { run: mock }),
+    run: () => merged ? verifyRcMerge({ number, sha, base, branch, runId: id, attempt: 2, merge, cwd, ...input }, { run: mock }) :
+      verifyRcHead({ number, sha, cwd, ...input }, { run: mock }),
   };
 }
 
@@ -216,4 +229,88 @@ test('执行器失败不透出路径、响应内容或凭据', async () => {
   const mockError = () => { throw new Error('/private/token=secret'); };
   await reject({ api: { [prPath]: mockError } }, { message: '读取改名前原仓库的 GitHub 门禁信息失败。' });
   await reject({ git: { [statusCmd]: mockError } }, { message: '读取 RC 本地检出失败。' });
+});
+
+const association = { number, head: { sha, ref: branch, repo }, base: { sha: base, ref: 'main', repo } };
+const mergeRun = (changes, times = [1, 2]) => (payload, n) => ({ workflow_runs: [
+  times.includes(n) ? { ...payload.workflow_runs[0], ...changes } : payload.workflow_runs[0],
+  payload.workflow_runs[0],
+] });
+
+test('已合入门禁允许已删源分支、没有本地旧 head，并复读 GitHub 和本地合入证据', async () => {
+  for (const pull_requests of [[], [association]]) {
+    const f = fixture({ merged: true, api: { [runsPath]: mergeRun({ pull_requests }) } });
+    assert.deepEqual(await f.run(), { runId: 401, attempt: 2, base, branch });
+    assert.deepEqual(f.unexpected, []);
+    for (const key of [prPath, basePath, mergedCommitPath, headCommitPath, runsPath, parentsCmd, treeCmd, statusCmd]) {
+      assert.equal(f.calls.filter(call => call === key).length, 2, key);
+    }
+    for (const key of [workflowPath, jobsPath, checksPath]) {
+      assert.equal(f.calls.filter(call => call === key).length, 1, key);
+    }
+  }
+});
+
+test('拒绝非法合入记录、未合并或不匹配的 GitHub PR，并沿用干净检出门禁', async () => {
+  for (const input of [{ number: 0 }, { runId: '401' }, { attempt: 0 }, { attempt: 2.5 }, { merge: sha }, { merge: base },
+    { merge: merge.toUpperCase() }, { sha: undefined }, { base: '0'.repeat(40) }, { cwd: 'not-absolute' }, { branch: '' },
+    { branch: 'main' }, { branch: 'release/fast-abc' }]) {
+    assert.deepEqual(await reject({ merged: true, input }, /合入门禁要求/), []);
+  }
+  for (const mutate of [
+    p => { p.number++; }, p => { p.state = 'open'; }, p => { p.merged = false; }, p => { p.draft = true; },
+    p => { p.merged_at = null; }, p => { p.merged_at = '2026-12-27T06:59:59Z'; }, p => { p.created_at = 'invalid'; },
+    p => { p.head.sha = other; }, p => { p.head.ref = 'feat/other'; }, p => { p.head.repo = null; },
+    p => { p.head.repo.fork = true; }, p => { p.head.repo = { ...repo, id: 999 }; }, p => { p.base.ref = 'other'; },
+    p => { p.base.repo.full_name = 'yefengr/pi-air'; }, p => { p.base.sha = other; }, p => { p.merge_commit_sha = other; },
+  ]) {
+    await reject({ merged: true, api: { [prPath]: p => { mutate(p); return p; } } }, /已合并 RC PR/);
+  }
+  await reject({ merged: true, git: { 'rev-parse --verify HEAD^{commit}': sha } }, /本地 HEAD/);
+  await reject({ merged: true, git: { [statusCmd]: '?? untracked\0' } }, /不干净/);
+});
+
+test('只接受当前 main、批准的唯一合入父及三方一致的树', async () => {
+  for (const parents of [merge, `${merge} ${other}`, `${merge} ${base} ${sha}`]) {
+    await reject({ merged: true, git: { [parentsCmd]: parents } }, /本地 RC 合入提交.*唯一父提交/);
+  }
+  for (const parents of [[], [{ sha: other }], [{ sha: base }, { sha }]]) {
+    await reject({ merged: true, api: { [mergedCommitPath]: commit => ({ ...commit, parents }) } }, /GitHub RC 合入提交.*唯一父提交/);
+  }
+  await reject({ merged: true, api: { [basePath]: ref => ({ ...ref, object: { ...ref.object, sha: other } }) } }, /远端 main/);
+  for (const commitPath of [mergedCommitPath, headCommitPath]) {
+    await reject({ merged: true, api: { [commitPath]: commit => ({ ...commit, tree: { sha: other } }) } }, /本地 RC 合入树/);
+  }
+  await reject({ merged: true, api: { [headCommitPath]: commit => ({ ...commit, sha: other }) } }, /本地 RC 合入树/);
+  await reject({ merged: true, git: { [treeCmd]: other } }, /本地 RC 合入树/);
+});
+
+test('合入门禁只认同分支最新同轮完整运行、PR 生存期和无冲突关联', async () => {
+  for (const change of [{ head_sha: other }, { head_branch: 'other' }, { event: 'workflow_dispatch' }, { conclusion: 'failure' },
+    { created_at: '2026-12-27T06:59:59Z' }, { created_at: '2026-12-27T08:00:01Z' }]) {
+    await reject({ merged: true, api: { [runsPath]: mergeRun(change) } }, /最新 Verify 运行未成功/);
+  }
+  for (const change of [{ id: 402 }, { run_attempt: 3 }]) {
+    const calls = await reject({ merged: true, api: { [runsPath]: mergeRun(change) } }, /运行或轮次与验收记录不一致/);
+    assert.ok(!calls.includes(jobsPath));
+  }
+  for (const pull_requests of [undefined, null, {}, [association, association], [association, { number: 127 }],
+    [{ ...association, number: 127 }], [{ ...association, base: { ...association.base, sha: other } }],
+    [{ ...association, head: { ...association.head, repo: { id: 999 } } }]]) {
+    await reject({ merged: true, api: { [runsPath]: mergeRun({ pull_requests }) } }, /最新 Verify 未绑定指定 PR/);
+  }
+  await reject({ merged: true, api: { [jobsPath]: payload => { payload.jobs[0].conclusion = 'skipped'; return payload; } } }, /本轮 Verify/);
+  await reject({ merged: true, api: { [checksPath]: payload => { payload.check_runs[0].head_sha = other; return payload; } } }, /本轮 Verify/);
+});
+
+test('合入门禁拒绝检查期间的 PR、main、树、最新运行、轮次和本地状态漂移', async () => {
+  await reject({ merged: true, api: { [prPath]: (p, n) => n === 2 ? { ...p, merged_at: '2026-12-27T09:00:00Z' } : p } },
+    /检查期间 RC PR 的来源或时间已变化/);
+  await reject({ merged: true, api: { [basePath]: (ref, n) => n === 2 ? { ...ref, object: { ...ref.object, sha: other } } : ref } }, /远端 main/);
+  await reject({ merged: true, git: { [treeCmd]: (t, n) => n === 2 ? other : t } }, /本地 RC 合入树/);
+  await reject({ merged: true, git: { [statusCmd]: (_, n) => n === 2 ? '?? added-after-check\0' : '' } }, /不干净/);
+  for (const change of [{ id: 402 }, { run_attempt: 3 }, { check_suite_id: 502 }]) {
+    await reject({ merged: true, api: { [runsPath]: mergeRun(change, [2]) } }, /检查期间最新 Verify 运行或轮次已变化/);
+  }
+  await reject({ merged: true, api: { [runsPath]: mergeRun({ head_sha: other }, [2]) } }, /最新 Verify 运行未成功/);
 });
