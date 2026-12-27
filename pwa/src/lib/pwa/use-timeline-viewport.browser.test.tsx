@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { startTransition, useEffect, useState, useSyncExternalStore } from "react";
+import { userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { renderPwa } from "@/test/browser/render";
@@ -115,6 +116,50 @@ test.each(["pagehide", "visibility", "unmount"] as const)("native %s cancels arm
       viewportDiagnosticCapture.clear();
     }
   }
+});
+
+test.each([
+  { mode: "keyboard", text: "fast" },
+  { mode: "fill", text: "保留乙的新草稿" },
+])("interrupting a send preserves native $mode input before React onChange", async ({ mode, text }) => {
+  let current!: TimelineViewport;
+  let revision = 0;
+  // 模拟后台更新已排队、外部快照已变化但订阅通知尚未送达的窗口。
+  const subscribe = () => () => {};
+  function Composer() {
+    const viewport = useTimelineViewport();
+    const { messageListRef } = viewport;
+    useEffect(() => { current = viewport; });
+    const [draft, setDraft] = useState("");
+    const [updated, setUpdated] = useState(false);
+    const snapshot = useSyncExternalStore(subscribe, () => revision);
+    return <main className="pwa-main" onInputCapture={() => {
+      startTransition(() => setUpdated(true));
+      revision = 1;
+    }}>
+      <div className="pwa-message-list" ref={messageListRef}>{updated && snapshot}</div>
+      <div className="pwa-chat-footer">
+        <textarea className="pwa-composer-input" value={draft} onChange={event => setDraft(event.target.value)} />
+      </div>
+    </main>;
+  }
+  const screen = await renderPwa(<Composer />);
+  try {
+    const field = screen.getByRole("textbox");
+    const input = field.element() as HTMLTextAreaElement;
+    input.focus();
+    // 保持发送动画在首帧，不让测试进程与浏览器之间的往返耗时决定是否命中。
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    current.followOwnSend(current.captureOwnSend());
+    expect(input.parentElement!.hasAttribute("data-own-send")).toBe(true);
+    if (mode === "keyboard") await userEvent.keyboard(text);
+    else await field.fill(text);
+    await expect.element(screen.getByText("1")).toBeInTheDocument();
+    expect(input.value).toBe(text);
+    expect(document.activeElement).toBe(input);
+    expect(input.parentElement!.hasAttribute("data-own-send")).toBe(false);
+    expect(current.followingOutput).toBe(true);
+  } finally { await screen.unmount(); }
 });
 
 test("send capture is readonly and activation after autosize preserves its natural target", () => {

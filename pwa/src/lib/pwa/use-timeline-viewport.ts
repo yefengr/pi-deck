@@ -47,10 +47,18 @@ export function useTimelineViewport(items?: readonly TimelineViewItem[], enabled
   const layoutRef = useRef<TimelineViewportLayout | null>(null);
   const observersRef = useRef<TimelineViewportObservers | null>(null);
   const commitRef = useRef<{ items: typeof items; enabled: boolean; layout: TimelineViewportLayout | null } | null>(null);
-  const [core] = useState(() => new TimelineViewportCoordinator<OwnSendLayoutCapture, TimelineViewportAnchor>({
-    now: () => performance.now(), request: (callback) => requestAnimationFrame(callback), cancel: (frame) => cancelAnimationFrame(frame),
-  }, (state) => setUi((previous) => previous.followingOutput === state.following && previous.unreadOutput === state.unread
-    ? previous : { followingOutput: state.following, unreadOutput: state.unread })));
+  const [core] = useState(() => {
+    let published = ui;
+    return new TimelineViewportCoordinator<OwnSendLayoutCapture, TimelineViewportAnchor>({
+      now: () => performance.now(), request: (callback) => requestAnimationFrame(callback), cancel: (frame) => cancelAnimationFrame(frame),
+    }, ({ following, unread }) => {
+      // 原生 input 捕获阶段会结束发送动画。即使 updater 返回旧值，调用 setUi 也可能
+      // 在 onChange 前触发 React 提交，把受控输入框写回旧草稿。因此按上次发布值提前去重。
+      if (published.followingOutput === following && published.unreadOutput === unread) return;
+      published = { followingOutput: following, unreadOutput: unread };
+      setUi(published);
+    });
+  });
   const [idleGate] = useState(() => new ScrollIdleGate({
     now: () => performance.now(), setTimeout: (run, ms) => window.setTimeout(run, ms), clearTimeout: (id) => window.clearTimeout(id),
   }));
