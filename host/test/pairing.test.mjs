@@ -7,7 +7,7 @@ import { Client, eventually, fixture, pair, subscribe } from './fixture.mjs';
 import { hostRelayTunnel } from './relay-ack-gate.mjs';
 
 test('真实 Host 只在持久 ACL 确认且连接、代次、revision 均匹配后返回设备配对结果', async (t) => {
-  const f = await fixture(t, { hostname: `  de/ck\\\u0000\u007f\u0085-${'界'.repeat(40)}  ` });
+  const f = await fixture(t, { hostname: `  a/ir\\\u0000\u007f\u0085-${'界'.repeat(40)}  ` });
   const expectedHostname = `air-${'界'.repeat(30)}`;
   const pending = [];
   const tunnelPort = await hostRelayTunnel(t, f.server.port, (host, value) => {

@@ -38,7 +38,9 @@ node pwa/scripts/smoke-containers.mjs pi-air-relay:local pi-air-pwa:local
 - **RC.1 由用户在独立 Mac 终端新装。** 交付已验收的 tarball、摘要和对应安装命令；用户用默认 nvm/npm 全局路径从本地 tarball 以 `--ignore-scripts` 安装，核对 `pi-air` bin 链接、依赖及原生模块。已有目录、安装或 label 来历不明时停止；不走正式升级器，不覆盖或停用 Pi Deck，也不复制旧配置和数据。按[本机使用说明](../host/README.md#首次配置)新建 Air 身份、授权项目并配置模型，再验证 Mac/iPhone 安装、配对与跨端会话。真机结果单独记录，不以浏览器窄屏替代。
 - **切换边界。** 后续 RC 或 RC 到正式版不直接走仅支持正式版的常规 Host 升级器。受控维护须在独立终端核对当前安装与目标 tarball，排空会话、队列、后台任务及传输，确认无未知写入者后停机备份。保留 Air 的 Store、用户配置、授权和原生会话，不回退到旧产品数据；并发写入保护阻塞时另约获准窗口，不为升级自动停用备用服务。RC 试用通过也不自动授权仓库改名、正式切换或公开发包。
 
-首次试用专用命令：在原仓已审 SHA 的干净检出根目录完成冻结安装、全量验证，并准备独立的 `deploy.air.production.env` 后，执行 `node scripts/air-rc.mjs <PR编号> <40位head-SHA> --first-install`。该命令会实际部署，仅限已授权的新站初装。候选记录和安装包保存在 `.pi/tmp/rc/`。若预装载或激活中断，先核实远端状态，不要重复执行初装。
+RC.1 初装固定 `REMOTE_DIR=/home/<DEPLOY_USER>/pi-air`（替换为部署账户），而非下方通用自托管示例的 `/srv/pi-air`。PWA、Relay WebSocket 地址严格使用[本轮约定](plans/active/20261226-pi-air-migration.md#基础设施与短期并行)的完整字符串，Relay HTTPS 为 `https://air-relay.yefengr.cn`，均不加尾斜杠。
+
+首次试用专用命令：在原仓已审 SHA 的干净检出根目录完成冻结安装、全量验证，并准备独立的 `deploy.air.production.env` 后，执行 `node scripts/air-rc.mjs <PR编号> <40位head-SHA> --first-install`。该命令会实际部署，仅限已授权的新站初装。候选记录和安装包保存在 `.pi/tmp/rc/`。若预装载或激活中断，先核实远端状态，不要重复执行初装。初装要求目标目录不存在，即使预装载取消后只留下空目录也会拒绝重试。仅在核实本次任务已结束、没有部署状态、作业锁、容器或端口占用后，由管理员确认并用 `rmdir` 移除本次新建的空目录，再重新验收；非空或来源不明时停止。
 
 ## 拓扑与环境变量
 
