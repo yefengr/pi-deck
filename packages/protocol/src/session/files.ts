@@ -32,42 +32,17 @@ export function fileReferencePath(href: string): string | null {
 }
 
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const BINARY_STRING_CHUNK = 8192;
-
-function toBinaryString(bytes: Uint8Array): string {
-  let binary = "";
-  for (let offset = 0; offset < bytes.byteLength; offset += BINARY_STRING_CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + BINARY_STRING_CHUNK));
-  }
-  return binary;
-}
-
-function encodeCanonicalBase64(bytes: Uint8Array): string {
-  return btoa(toBinaryString(bytes));
-}
-
-/**
- * Decodes a string only when it is *canonical* Base64: valid alphabet/padding and
- * no non-zero trailing bits. Returns null for anything that would re-encode differently.
- */
-function decodeCanonicalBase64(value: string): Uint8Array | null {
-  if (!BASE64_PATTERN.test(value)) return null;
-  try {
-    const binary = atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
-    }
-    return encodeCanonicalBase64(bytes) === value ? bytes : null;
-  } catch {
-    return null;
-  }
-}
 
 /** Decoded byte length of a canonical Base64 string, or null when it is not canonical. */
 export function canonicalBase64ByteLength(value: string): number | null {
-  const bytes = decodeCanonicalBase64(value);
-  return bytes === null ? null : bytes.byteLength;
+  if (!BASE64_PATTERN.test(value)) return null;
+  try {
+    // atob returns one code unit per byte. Round-trip it directly to reject non-zero padding bits.
+    const binary = atob(value);
+    return btoa(binary) === value ? binary.length : null;
+  } catch {
+    return null;
+  }
 }
 
 function canonicalBase64Schema(maxBytes: number): z.ZodString {
@@ -77,12 +52,12 @@ function canonicalBase64Schema(maxBytes: number): z.ZodString {
     .max(maxChars)
     .regex(BASE64_PATTERN)
     .superRefine((value, ctx) => {
-      const decoded = decodeCanonicalBase64(value);
-      if (decoded === null) {
+      const byteLength = canonicalBase64ByteLength(value);
+      if (byteLength === null) {
         ctx.addIssue({ code: "custom", message: "value must be canonical Base64" });
         return;
       }
-      if (decoded.byteLength > maxBytes) {
+      if (byteLength > maxBytes) {
         ctx.addIssue({ code: "custom", message: `decoded value must be at most ${maxBytes} bytes` });
       }
     });

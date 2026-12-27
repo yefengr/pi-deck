@@ -7,6 +7,7 @@ import {
   FILE_MAX_BYTES,
   FILE_MAX_IMAGE_PIXELS,
   PUBLISHED_FILE_TYPE,
+  canonicalBase64ByteLength,
   decodeClientFrameV2,
   decodeServerFrameV2,
   encodeClientFrameTextV2,
@@ -252,6 +253,15 @@ describe("published file frames", () => {
 describe("published file read chunks", () => {
   const base = { ...version, ...direct, in_reply_to: "read-1", session_id: "session-1", type: "file_chunk" as const, transfer_id: "transfer-1" };
   const chunk = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({ ...base, offset: 0, data_base64: "aGk=", final: false, ...overrides });
+
+  test("counts binary bytes and rejects non-zero padding bits with either padding length", () => {
+    expect(canonicalBase64ByteLength("")).toBe(0);
+    expect(canonicalBase64ByteLength("/w==")).toBe(1);
+    expect(canonicalBase64ByteLength("/x==")).toBeNull();
+    expect(canonicalBase64ByteLength("//8=")).toBe(2);
+    expect(canonicalBase64ByteLength("//9=")).toBeNull();
+    expect(canonicalBase64ByteLength("AP+A")).toBe(3);
+  });
 
   test("accepts 1..64 KiB non-final chunks and canonical Base64 only", () => {
     const oneByte = chunk({ data_base64: base64OfBytes(1) });

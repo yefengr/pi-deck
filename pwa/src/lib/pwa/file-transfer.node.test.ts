@@ -1015,6 +1015,17 @@ describe("FileTransferController shared consumers", () => {
     } finally { h.controller.dispose(); }
   });
 
+  it("preserves every byte value across a full chunk and a short final chunk", async () => {
+    const h = harness();
+    const data = new Uint8Array(FILE_CHUNK_BYTES + 2);
+    for (let i = 0; i < data.length; i += 1) data[i] = i % 256;
+    try {
+      const { result } = await h.acquire("binary", data, "download", { kind: "none" });
+      expect(result?.sha256).toBe(digest(data));
+      expect(Buffer.from(await result!.blob.arrayBuffer()).equals(data)).toBe(true);
+    } finally { h.controller.dispose(); }
+  });
+
   it("reads consecutive large originals within the production budget and evicts the unpinned previous URL", async () => {
     const h = harness();
     const data = new Uint8Array(33 * 1024 * 1024).fill(65);
