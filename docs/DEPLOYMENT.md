@@ -42,6 +42,20 @@ RC.1 初装固定 `REMOTE_DIR=/home/<DEPLOY_USER>/pi-air`（替换为部署账�
 
 首次试用专用命令：在原仓已审 SHA 的干净检出根目录完成冻结安装、全量验证，并准备独立的 `deploy.air.production.env` 后，执行 `node scripts/air-rc.mjs <PR编号> <40位head-SHA> --first-install`。该命令会实际部署，仅限已授权的新站初装。候选记录和安装包保存在 `.pi/tmp/rc/`。若预装载或激活中断，先核实远端状态，不要重复执行初装。初装要求目标目录不存在，即使预装载取消后只留下空目录也会拒绝重试。仅在核实本次任务已结束、没有部署状态、作业锁、容器或端口占用后，由管理员确认并用 `rmdir` 移除本次新建的空目录，再重新验收；非空或来源不明时停止。
 
+### 首次试用部署记录
+
+2026-12-27，`1.0.0-rc.1` 已在 [Pi Air](https://air.yefengr.cn/app) 独立上线。**新站初装已完成，不要再次执行 `--first-install`。** [开发 PR #125](https://github.com/yefengr/pi-deck/pull/125) 保持开放，未合入 `main`，未公开发包。部署绑定下列产物，不随分支后续提交变化：
+
+| 核对项 | RC.1 验收值 |
+| --- | --- |
+| 原仓 head | `394dac73404e47278034b5cb5b0db46a8f0932e4`（基线 `e66f861`） |
+| Host 安装包 SHA-256 | `d3a88d3bc84e9127d54fe930c32df8ef761a4689b2dc9993be72b31f0789c2c4` |
+| Relay 镜像 ID | `sha256:022acbbde6b4fd365666a9801a491031727ccd6a8feca9d6cc5d6df7d749a093` |
+| PWA 镜像 ID | `sha256:16b4492b54a70c58e58dadc72e8694abad8b536d7761486622774ec2097e4827` |
+
+- 上线前：[完整 Verify](https://github.com/yefengr/pi-deck/actions/runs/52054240974) 第 1 轮 8 项成功，`pnpm verify`、`pnpm verify:macos`、仓库外安装与隔离 LaunchAgent、双容器配对及 Worker 回复均通过。构建 Relay 时，私有父目录内的公开源码和编译产物须能被镜像内的非 root 用户读取；不要放宽部署配置的 `0600` 权限。
+- 上线后：两个容器均健康，运行镜像及 revision 与候选一致；原 Deck、Reach 八个容器的身份、启动时间、健康和端口未变。公网 `/health`、WSS、`/app` 和 `/app/settings` 以及 JS、CSS、Service Worker、清单与图标均已核对。独立 Chromium 验证了 Relay 认证、离线打开两个路由及联网自动恢复；真机结果按 [W30 试用交接](plans/active/20261226-pi-air-migration.md#试用交接) 另行核对。
+
 ## 拓扑与环境变量
 
 | 组件 | 对公网入口 | 容器设置 |
