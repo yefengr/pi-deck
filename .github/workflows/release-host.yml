@@ -15,7 +15,10 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'yefengr/pi-deck' && github.ref == 'refs/heads/main'
+    # 改名并核验手工首发后才启用自动发布，变量未配置时保持关闭。
+    if: >-
+      github.repository == 'yefengr/pi-air' && github.ref == 'refs/heads/main' &&
+      vars.PI_AIR_HOST_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -55,7 +58,9 @@ jobs:
 
   finalize:
     needs: publish
-    if: needs.publish.outputs.release == 'true'
+    if: >-
+      github.repository == 'yefengr/pi-air' && github.ref == 'refs/heads/main' &&
+      vars.PI_AIR_HOST_PUBLISH_ENABLED == 'true' && needs.publish.outputs.release == 'true'
     concurrency:
       group: host-github-release
       cancel-in-progress: false

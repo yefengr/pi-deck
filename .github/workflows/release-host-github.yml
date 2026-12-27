@@ -19,7 +19,9 @@ concurrency:
 
 jobs:
   release:
-    if: github.repository == 'yefengr/pi-deck' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'yefengr/pi-air' && github.ref == 'refs/heads/main' &&
+      vars.PI_AIR_HOST_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
