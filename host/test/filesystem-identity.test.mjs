@@ -80,6 +80,23 @@ test('真实属性不一致、符号链接或卷查询期间替换均返回调�
   assert.throws(() => replaced.read(file, runtime, 'file', code), { code });
 });
 
+test('同步查卷批次只复用同设备上的成功结果，不缓存失败', (t) => {
+  const directory = scratchDirectory(t);
+  const file = join(directory, 'session.jsonl');
+  writeFileSync(file, '{}');
+  const seen = [];
+  const identities = new PersistentIdentities((path) => {
+    seen.push(path);
+    if (seen.length === 1) throw new Error('volume lookup failed');
+    return volume;
+  }).withVolumeCache();
+  const read = (path, kind) => identities.read(path, lstatIdentity(path).runtime, kind, code);
+  assert.equal(read(directory, 'directory'), undefined);
+  assert.equal(read(file, 'file').volumeUuid, volume);
+  assert.equal(read(directory, 'directory').volumeUuid, volume);
+  assert.deepEqual(seen, [directory, file]);
+});
+
 test('format 1 接受旧状态和新稳定身份，拒绝不规范或未知字段', () => {
   const state = emptyState(Buffer.alloc(32).toString('base64'));
   const cwd = join(realpathSync.native(tmpdir()), 'air-project');

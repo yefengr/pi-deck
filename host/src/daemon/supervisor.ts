@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { CONTROL_VERSION, type OperationResult, type SlotSummary } from '@pi-air/protocol/control';
 
 import { NORMAL_STOP_TIMEOUT_MS, WORKER_START_PHASE_TIMEOUT_MS } from '../lifecycle-timeouts.js';
-import { samePersistentIdentity, type PersistentIdentities } from './filesystem-identity.js';
+import { PersistentIdentities, samePersistentIdentity } from './filesystem-identity.js';
 import { readSlotCreationTime, type SlotCreationTime } from './slot-creation.js';
 import { readSlotSessionName } from './slot-session-name.js';
 import { workspaceDisplayName } from './workspace.js';
@@ -161,7 +161,8 @@ export class Supervisor {
     this.store = store;
     this.agentDir = canonicalizeDirectory(options.agentDir, 'runtime_error');
     this.sessionsRoot = canonicalizeDirectory(join(this.agentDir, 'sessions'), 'runtime_error');
-    this.journal = new SlotJournal(store, this.sessionsRoot, options.persistentIdentities);
+    const identities = options.persistentIdentities ?? new PersistentIdentities();
+    this.journal = new SlotJournal(store, this.sessionsRoot, identities);
     this.onEndpoint = options.onEndpoint;
     this.onSessionPush = options.onSessionPush;
     this.onError = options.onError;
@@ -172,7 +173,7 @@ export class Supervisor {
       const runtime = this.runtimes.get(slot.slot_id);
       return runtime && this.currentRuntimeSlot(runtime)?.runtime_instance_id === slot.runtime_instance_id ? runtime.idle : undefined;
     });
-    this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, options.persistentIdentities, handoff);
+    this.worktrees = new WorktreeService(store, this.journal, this.sessionsRoot, this.agentDir, this.childEnv, identities, handoff);
     this.workerEntry = resolveWorkerEntry(options.workerEntry);
     this.normalStopTimeoutMs = options.stopTimeoutMs ?? NORMAL_STOP_TIMEOUT_MS;
     this.faultStopTimeoutMs = options.stopTimeoutMs ?? FAULT_STOP_TIMEOUT_MS;
@@ -510,12 +511,18 @@ export class Supervisor {
     return this.launch(source, plan, selection, request.request_id, params);
   }
 
-  private checkStartSource(source: StartSource, plan: StartPlan): void {
+  private checkStartSource(source: StartSource, plan: StartPlan, batch?: PersistentIdentities): void {
     if (this.shuttingDown) throw new AirError('shutting_down');
     if (source.kind === 'recovery') return;
     if (source.signal.aborted) throw new AirError('stale');
     if (source.kind === 'remote') this.journal.assertOwner(source.ownerId);
-    else source.check(plan.project.project_id);
+    else source.check(plan.project.project_id, batch);
+  }
+
+  private checkStartStage(source: StartSource, plan: StartPlan, runtimeId: string): void {
+    const batch = this.journal.createIdentityBatch();
+    this.checkStartSource(source, plan, batch);
+    this.journal.checkStarting(plan, runtimeId, batch);
   }
 
   private async launch(source: StartSource, plan: StartPlan, selection: LaunchSelection, requestId?: string, params = ''): Promise<OperationResult> {
@@ -625,8 +632,7 @@ export class Supervisor {
     };
     if (!sendToWorker(runtime.child, init)) throw new AirError('runtime_error');
     const planned = await withTimeout(runtime.plan.promise, this.startupTimeoutMs);
-    this.checkStartSource(source, plan);
-    this.journal.checkStarting(plan, runtime.runtimeId);
+    this.checkStartStage(source, plan, runtime.runtimeId);
     const claim = this.claimSessionFile(plan, planned.sessionPath, runtime);
     this.journal.persistClaim(plan.slotId, runtime.runtimeId, claim);
     runtime.session.path = claim.path;
@@ -673,8 +679,7 @@ export class Supervisor {
   }
 
   private completeStart(runtime: Runtime, plan: StartPlan, claim: SessionFile, source: StartSource, requestId?: string): OperationResult {
-    this.checkStartSource(source, plan);
-    this.journal.checkStarting(plan, runtime.runtimeId);
+    this.checkStartStage(source, plan, runtime.runtimeId);
     if (runtime.phase !== 'starting' || runtime.child.exitCode !== null || runtime.child.signalCode !== null) {
       throw new AirError('runtime_error');
     }
@@ -867,12 +872,13 @@ export class Supervisor {
     const slot = this.currentRuntimeSlot(runtime);
     if (!slot || runtime.turn) return false;
     try {
-      this.journal.checkExecutionLease(slot);
+      const batch = this.journal.createIdentityBatch();
+      this.journal.checkExecutionLease(slot, batch);
       // 派生任务交给 Pi 前最后一次核对父轮；许可后子会话独立执行。
       if (runtime.delivery) {
         const { actor } = runtime.delivery;
         if (!actor || actor.ownerId !== message.ownerId) return false;
-        actor.check(slot.project_id);
+        actor.check(slot.project_id, batch);
         runtime.delivery.actor = undefined;
       }
       return true;
@@ -896,11 +902,11 @@ export class Supervisor {
     runtime.worktree = { id, cancel };
     const actor: ManagedWorktreeActor = {
       ownerId: turn.ownerId, signal: cancel.signal,
-      check: (projectId) => {
+      check: (projectId, batch) => {
         const current = this.currentRuntimeSlot(runtime);
         if (cancel.signal.aborted || runtime.worktree?.cancel !== cancel || runtime.turn !== turn ||
             current?.session_id !== sessionId || current.project_id !== projectId) throw new AirError('stale');
-        return this.journal.checkExecutionLease(current);
+        return this.journal.checkExecutionLease(current, batch);
       },
     };
     try {

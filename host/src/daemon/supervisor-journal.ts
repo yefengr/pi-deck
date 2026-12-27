@@ -61,10 +61,17 @@ export class SlotJournal {
     readonly removing = new Map<string, Promise<void> | null>(),
   ) {}
 
-  checkProject(projectId: string): Project {
+  /** 只为当前同步授权创建批次；不同来源仍使用各自的解析器。 */
+  createIdentityBatch(): PersistentIdentities;
+  createIdentityBatch(source: PersistentIdentities): PersistentIdentities | undefined;
+  createIdentityBatch(source = this.identities): PersistentIdentities | undefined {
+    return source === this.identities ? this.identities.withVolumeCache() : undefined;
+  }
+
+  checkProject(projectId: string, identities = this.identities): Project {
     const project = this.store.state.projects.find((item) => item.project_id === projectId);
     if (!project) throw new AirError('not_found');
-    this.checkProjectIdentity(project);
+    this.checkProjectIdentity(project, identities);
     return project;
   }
 
@@ -138,7 +145,7 @@ export class SlotJournal {
   }
 
   private createReadBatch() {
-    // 只在单个同步预检批次内复用查卷结果；创建时间与名称各自查卷，租约路径不使用此缓存。
+    // 创建时间与名称各自查卷，读批次不会传给租约核对。
     const identities = this.identities.withVolumeCache();
     const state = this.store.state;
     const projects = new Map(state.projects.map((project) => [project.project_id, project]));
@@ -259,13 +266,13 @@ export class SlotJournal {
   }
 
   /** fork、grant 和 ready 之间可发生项目移除、目录替换或停止。 */
-  checkStarting(plan: StartPlan, runtimeId: string): void {
+  checkStarting(plan: StartPlan, runtimeId: string, identities = this.identities): void {
     const slot = this.requireSlot(plan.slotId);
     if (slot.state !== 'starting' || slot.runtime_instance_id !== runtimeId || slot.session_id !== plan.sessionId ||
         slot.project_id !== plan.project.project_id || slot.workspaceLease) throw new AirError('stale');
-    const project = this.checkProject(slot.project_id);
+    const project = this.checkProject(slot.project_id, identities);
     if (project.cwd !== plan.project.cwd) throw new AirError('stale');
-    if (plan.workspace) authorizeWorkspace(project, plan.workspace.cwd, this.sessionsRoot, this.identities, plan.workspace);
+    if (plan.workspace) authorizeWorkspace(project, plan.workspace.cwd, this.sessionsRoot, identities, plan.workspace);
     this.checkEntry(plan.workspace?.cwd ?? project.cwd, plan.workspace, plan.slotId);
     this.assertSessionAvailable(plan.sessionId, plan.slotId);
   }
@@ -336,11 +343,12 @@ export class SlotJournal {
   }
 
   /** 复核本运行代已经持有的租约；新会话首次落盘前允许只有规范路径。 */
-  checkExecutionLease(slot: Slot): Project {
+  checkExecutionLease(slot: Slot, batch?: PersistentIdentities): Project {
     if (slot.stopRequested || slot.workspaceLease || !slot.sessionPath) throw new AirError('stale');
-    const project = this.checkProject(slot.project_id);
+    const identities = batch ?? this.createIdentityBatch();
+    const project = this.checkProject(slot.project_id, identities);
     if (slot.workspace) {
-      const workspace = authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, this.identities, slot.workspace);
+      const workspace = authorizeWorkspace(project, slot.workspace.cwd, this.sessionsRoot, identities, slot.workspace);
       if (workspace.kind === 'worktree' && this.occupancy(workspace.root, slot.slot_id)) throw new AirError('request_conflict');
     }
     assertNotRemoving(this.store.state, slot.workspace?.cwd ?? project.cwd);
@@ -457,13 +465,13 @@ export class SlotJournal {
     return project;
   }
 
-  private checkProjectIdentity(project: Project): PersistentIdentity | undefined {
+  private checkProjectIdentity(project: Project, identities = this.identities): PersistentIdentity | undefined {
     const code = 'project_unavailable';
     const { path, dev, ino } = readDirectoryIdentity(project.cwd, code);
     if (path !== project.cwd || ino !== project.ino || (project.persistentIdentity === undefined && dev !== project.dev)) {
       throw new AirError(code);
     }
-    const persistent = this.identities.read(path, `${dev}:${ino}`, 'directory', code);
+    const persistent = identities.read(path, `${dev}:${ino}`, 'directory', code);
     if (project.persistentIdentity === undefined) return persistent;
     if (!samePersistentIdentity(persistent, project.persistentIdentity)) throw new AirError(code);
     return undefined;

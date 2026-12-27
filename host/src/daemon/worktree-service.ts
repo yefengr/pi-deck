@@ -14,7 +14,7 @@ import { WorktreeHandoff, type Occupant } from './worktree-handoff.js';
 
 export type WorktreeWrite = Extract<ControlRequest, { type: 'create_worktree' | 'remove_worktree' }>;
 /** 受管入口只由 Supervisor 用当前轮上下文构造；Control 仅能提供认证后的公钥。 */
-export type ManagedWorktreeActor = { ownerId: string; signal: AbortSignal; check(projectId: string): Project };
+export type ManagedWorktreeActor = { ownerId: string; signal: AbortSignal; check(projectId: string, batch?: PersistentIdentities): Project };
 type Actor = string | ManagedWorktreeActor;
 type Cleanup = { slot: Slot; stop: () => Promise<void> };
 
@@ -33,17 +33,22 @@ export class WorktreeService {
     for (const [controller, actor] of this.pending) if (!owner || actor === owner) controller.abort();
   }
 
-  private guard(projectId: string, actor: Actor, signal?: AbortSignal): Project {
+  private guard(projectId: string, actor: Actor, signal?: AbortSignal, batch?: PersistentIdentities): Project {
     if (signal?.aborted) throw new AirError('stale');
-    if (typeof actor !== 'string') return actor.check(projectId);
+    if (typeof actor !== 'string') return actor.check(projectId, batch);
     this.journal.assertOwner(actor);
-    return this.journal.checkProject(projectId);
+    return this.journal.checkProject(projectId, batch);
   }
 
-  private authorize(project: Project, tree: GitTree): Workspace {
-    const workspace = authorizeWorkspace(project, tree.root, this.sessionsRoot, this.identities, undefined, true);
+  private authorize(project: Project, tree: GitTree, identities = this.identities): Workspace {
+    const workspace = authorizeWorkspace(project, tree.root, this.sessionsRoot, identities, undefined, true);
     if (workspace.worktreeId !== tree.id || tree.unavailable) throw new AirError('worktree_unavailable');
     return workspace;
+  }
+
+  private authorizeTarget(actor: Actor, projectId: string, tree: GitTree, signal?: AbortSignal): Workspace {
+    const batch = this.journal.createIdentityBatch(this.identities);
+    return this.authorize(this.guard(projectId, actor, signal, batch), tree, batch);
   }
 
   async target(actor: Actor, projectId: string, id: string, signal?: AbortSignal) {
@@ -51,7 +56,7 @@ export class WorktreeService {
     const { trees } = await this.git.list(project);
     const tree = trees.find((item) => item.id === id);
     if (!tree) throw new AirError('worktree_unavailable');
-    const workspace = this.authorize(this.guard(projectId, actor, signal), tree);
+    const workspace = this.authorizeTarget(actor, projectId, tree, signal);
     return { tree, workspace };
   }
 
@@ -142,7 +147,7 @@ export class WorktreeService {
     try {
       if (request.type === 'create_worktree') {
         const tree = await this.git.create(project, request.worktree, signal);
-        this.authorize(this.guard(projectId, actor, signal), tree);
+        this.authorizeTarget(actor, projectId, tree, signal);
         operation.result = this.summary(tree);
       } else operation.result = await this.handoff.run(request.worktree_id,
         occupant => this.remove(actor, request, signal, self, occupant), self?.slot.slot_id);
